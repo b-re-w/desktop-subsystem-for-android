@@ -5,8 +5,9 @@ import java.util.concurrent.Executor;
 
 /**
  * The framework's server-configurable flags, by namespace; declarations only. The activity
- * manager reads its cached process limit from here (namespace "activity_manager", key
- * "max_cached_processes"), not from the global setting it once read it from.
+ * manager reads its limits on idle processes from here (namespace "activity_manager", keys
+ * "max_cached_processes" and "max_empty_time_millis"), not from the global setting it once read
+ * the cached process limit from.
  */
 public final class DeviceConfig {
     private DeviceConfig() {

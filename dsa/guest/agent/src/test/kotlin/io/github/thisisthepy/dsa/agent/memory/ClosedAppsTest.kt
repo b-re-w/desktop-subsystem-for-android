@@ -45,15 +45,33 @@ class FakeProcesses : AppProcesses {
     }
 
     val disabled = mutableListOf<String>()
-    var cachedLimit: Int? = null
 
     override fun disable(packageName: String): Boolean {
         disabled += packageName
         return true
     }
 
-    override fun limitCachedProcesses(max: Int) {
-        cachedLimit = max
+    /** The activity manager's device configuration, by key, and the agent's writes to it. */
+    val settings = mutableMapOf<String, String>()
+    val writes = mutableListOf<Pair<String, String>>()
+    private var watcher: ((Set<String>) -> Unit)? = null
+
+    override fun activityManagerSetting(key: String) = settings[key]
+
+    override fun setActivityManagerSetting(key: String, value: String) {
+        writes += key to value
+        settings[key] = value
+        watcher?.invoke(setOf(key))
+    }
+
+    override fun watchActivityManagerSettings(changed: (Set<String>) -> Unit) {
+        watcher = changed
+    }
+
+    /** Another writer (Google Play services' flag sync) sets [key] to [value], or removes it. */
+    fun changeSetting(key: String, value: String?) {
+        if (value == null) settings.remove(key) else settings[key] = value
+        watcher?.invoke(setOf(key))
     }
 }
 
@@ -193,8 +211,70 @@ class ClosedAppsTest {
     @Test
     fun nfr2_the_guest_keeps_few_cached_processes_and_turns_off_phone_only_apps() {
         apps.configure()
-        assertEquals(ClosedApps.MAX_CACHED_PROCESSES, processes.cachedLimit)
+        assertEquals("8", processes.settings["max_cached_processes"])
         assertEquals(listOf("com.android.google.gce.gceservice", "com.android.devicelockcontroller"), processes.disabled)
+    }
+
+    @Test
+    fun nfr1_the_activity_manager_ends_an_empty_process_30_s_after_its_last_use() {
+        // Android's default is 1000 hours: the Play Store's two processes, started for FLO's
+        // licence check and one job, stayed empty with 163 MiB (build 1.0.1-dev.42).
+        processes.settings["max_empty_time_millis"] = "3600000000"
+        apps.configure()
+        assertEquals("30000", processes.settings["max_empty_time_millis"])
+        assertTrue(processes.settings.getValue("max_empty_time_millis").toLong() <= 60_000)
+        assertEquals("8", processes.settings["max_cached_processes"])
+        scheduler.runDue()
+        assertEquals(
+            log.lines.toString(),
+            listOf(
+                "info: the activity manager keeps at most 8 cached processes and ends an empty one 30 s " +
+                    "after its last use, unless it is one of the 3 most recently used",
+            ),
+            log.lines.filter { it.startsWith("info: the activity manager") },
+        )
+    }
+
+    @Test
+    fun nfr1_the_idle_process_limits_are_set_again_when_something_else_changes_them() {
+        apps.configure()
+        processes.changeSetting("max_empty_time_millis", "3600000000")
+        scheduler.runDue()
+        assertEquals("30000", processes.settings["max_empty_time_millis"])
+        processes.changeSetting("max_cached_processes", null)
+        scheduler.runDue()
+        assertEquals("8", processes.settings["max_cached_processes"])
+        assertTrue(
+            log.lines.toString(),
+            log.lines.contains("info: the activity manager's max_empty_time_millis was changed to 3600000000; set it back to 30000"),
+        )
+        assertTrue(
+            log.lines.toString(),
+            log.lines.contains("info: the activity manager's max_cached_processes was changed to nothing; set it back to 8"),
+        )
+        // Its own writes come back as changes too, and are not written again.
+        assertEquals(4, processes.writes.size)
+    }
+
+    @Test
+    fun nfr1_setting_the_idle_process_limits_touches_nothing_else() {
+        processes.settings["max_cached_processes"] = "8"
+        processes.settings["max_phantom_processes"] = "32"
+        processes.settings["bg_auto_restricted_bucket_on_bg_restricted"] = "true"
+        processes.running["com.google.android.gms"] = mutableMapOf(1120 to 91L * 1024)
+        processes.running["com.android.vending"] = mutableMapOf(4624 to 93L * 1024)
+        apps.configure()
+        // A limit already in place is not written again; only the one that differed is.
+        assertEquals(listOf("max_empty_time_millis" to "30000"), processes.writes)
+        processes.changeSetting("max_phantom_processes", "64")
+        scheduler.runDue()
+        assertEquals("64", processes.settings["max_phantom_processes"])
+        assertEquals("true", processes.settings["bg_auto_restricted_bucket_on_bg_restricted"])
+        assertEquals(1, processes.writes.size)
+        // Setting the limits ends no process: Google Play services and the Play Store run on.
+        assertTrue(processes.stopped.toString(), processes.stopped.isEmpty())
+        assertEquals(setOf("com.google.android.gms", "com.android.vending"), processes.running.keys)
+        assertEquals(ClosedApps.DESKTOP_UNNEEDED, processes.disabled)
     }
 
     @Test

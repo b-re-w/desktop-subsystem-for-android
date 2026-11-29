@@ -67,28 +67,28 @@ class AndroidAppProcesses(context: Context) : AppProcesses {
     }
 
     /**
-     * The activity manager reads the cached process limit from the device configuration
-     * (namespace activity_manager, key max_cached_processes), and only without one from the
-     * framework's config_customizedMaxCachedProcesses, which the image's framework overlay sets
-     * to the same limit. The global setting activity_manager_constants no longer carries it:
-     * Android 17 parses that setting for its other limits and ignores this key, so the limit
-     * written there before never applied and the activity manager kept up to 1024.
-     *
-     * The flag is set now, takes effect at once, and is set again whenever something else
-     * changes it (Google Play services' flag sync may), so the limit holds for as long as the
-     * agent runs. What earlier agents wrote to the global setting is taken back.
+     * The activity manager reads its limits on idle processes (max_cached_processes,
+     * max_empty_time_millis) from the device configuration, namespace activity_manager, at
+     * boot and whenever one changes. The global setting activity_manager_constants does not
+     * carry them: Android 17 parses that setting for its other limits and ignores these keys,
+     * so a limit written there never applies.
      */
-    override fun limitCachedProcesses(max: Int) {
-        val wanted = max.toString()
-        if (DeviceConfig.getProperty(NAMESPACE, MAX_CACHED) != wanted) {
-            DeviceConfig.setProperty(NAMESPACE, MAX_CACHED, wanted, false)
-        }
+    override fun activityManagerSetting(key: String): String? = DeviceConfig.getProperty(NAMESPACE, key)
+
+    override fun setActivityManagerSetting(key: String, value: String) {
+        DeviceConfig.setProperty(NAMESPACE, key, value, false)
+    }
+
+    /**
+     * Follows the namespace's changes on the main thread. Watching starts once, at the agent's
+     * start, which is also when what earlier agents wrote to the global setting (a cached
+     * process limit Android 17 never applied) is taken back.
+     */
+    override fun watchActivityManagerSettings(changed: (Set<String>) -> Unit) {
         if (!watching) {
             watching = true
-            DeviceConfig.addOnPropertiesChangedListener(NAMESPACE, mainExecutor) { changed ->
-                if (MAX_CACHED in changed.keyset && changed.getString(MAX_CACHED, null) != wanted) {
-                    DeviceConfig.setProperty(NAMESPACE, MAX_CACHED, wanted, false)
-                }
+            DeviceConfig.addOnPropertiesChangedListener(NAMESPACE, mainExecutor) { properties ->
+                changed(properties.keyset.toSet())
             }
         }
         val legacy = Settings.Global.getString(resolver, AM_CONSTANTS)

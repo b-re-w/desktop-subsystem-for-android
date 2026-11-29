@@ -43,8 +43,20 @@ interface AppProcesses {
     /** Turns the app off if it is installed and on. True when it was turned off now. */
     fun disable(packageName: String): Boolean
 
-    /** Keeps at most [max] cached app processes, however much memory is free. */
-    fun limitCachedProcesses(max: Int)
+    /**
+     * The activity manager's setting [key] in the device configuration (namespace
+     * activity_manager); null when it has none.
+     */
+    fun activityManagerSetting(key: String): String?
+
+    /** Sets the activity manager's [key] in the device configuration; it applies at once. */
+    fun setActivityManagerSetting(key: String, value: String)
+
+    /**
+     * Calls [changed], on any thread, with the keys of the activity manager's settings that
+     * changed, whoever changed them.
+     */
+    fun watchActivityManagerSettings(changed: (Set<String>) -> Unit)
 
     companion object {
         val NONE = object : AppProcesses {
@@ -52,7 +64,9 @@ interface AppProcesses {
             override fun stop(packageName: String) = Unit
             override fun memory(): GuestMemInfo? = null
             override fun disable(packageName: String) = false
-            override fun limitCachedProcesses(max: Int) = Unit
+            override fun activityManagerSetting(key: String): String? = null
+            override fun setActivityManagerSetting(key: String, value: String) = Unit
+            override fun watchActivityManagerSettings(changed: (Set<String>) -> Unit) = Unit
         }
     }
 }
@@ -98,22 +112,61 @@ class ClosedApps(
 
     private val closing = HashMap<String, Before>()
 
+    private var watchingLimits = false
+
     /**
-     * Sets the guest up for a desktop at the agent's start: few cached processes, and the
-     * phone-only apps that start by themselves turned off.
+     * Sets the guest up for a desktop at the agent's start: few cached processes, empty ones
+     * ended soon after their last use, and the phone-only apps that start by themselves turned
+     * off.
      */
     fun configure() {
-        try {
-            processes.limitCachedProcesses(MAX_CACHED_PROCESSES)
-            log.info("the activity manager keeps at most $MAX_CACHED_PROCESSES cached processes")
-        } catch (e: Exception) {
-            log.warn("could not limit the cached processes", e)
-        }
+        limitIdleProcesses()
         for (packageName in DESKTOP_UNNEEDED) {
             try {
                 if (processes.disable(packageName)) log.info("turned off $packageName, which a desktop does not use")
             } catch (e: Exception) {
                 log.warn("could not turn off $packageName", e)
+            }
+        }
+    }
+
+    /**
+     * Sets the activity manager's limits on idle processes ([ACTIVITY_MANAGER_LIMITS]) where
+     * they differ, and from then on sets each back whenever something else changes it (Google
+     * Play services' flag sync may), so they hold for as long as the agent runs. No other key
+     * is written.
+     */
+    private fun limitIdleProcesses() {
+        try {
+            // Watched first, so its own writes come back as changes that hold its values.
+            if (!watchingLimits) {
+                watchingLimits = true
+                processes.watchActivityManagerSettings { changed -> scheduler.post { restoreLimits(changed) } }
+            }
+            for ((key, value) in ACTIVITY_MANAGER_LIMITS) {
+                if (processes.activityManagerSetting(key) != value) processes.setActivityManagerSetting(key, value)
+            }
+            log.info(
+                "the activity manager keeps at most $MAX_CACHED_PROCESSES cached processes and ends an empty one " +
+                    "${MAX_EMPTY_TIME_MILLIS / 1000} s after its last use, unless it is one of the " +
+                    "$EMPTY_KEPT_BY_ANDROID most recently used",
+            )
+        } catch (e: Exception) {
+            log.warn("could not set the activity manager's limits on idle processes", e)
+        }
+    }
+
+    /** Sets back those of [changed] that are limits this sets and no longer hold its value. */
+    private fun restoreLimits(changed: Set<String>) {
+        for (key in changed) {
+            val wanted = ACTIVITY_MANAGER_LIMITS[key] ?: continue
+            try {
+                val now = processes.activityManagerSetting(key)
+                if (now == wanted) continue
+                processes.setActivityManagerSetting(key, wanted)
+                log.info("the activity manager's $key was changed to ${now ?: "nothing"}; set it back to $wanted")
+            } catch (e: Exception) {
+                log.warn("could not set the activity manager's $key back to $wanted", e)
             }
         }
     }
@@ -307,10 +360,53 @@ class ClosedApps(
         /**
          * Cached processes the activity manager keeps: a phone keeps 32 so apps resume fast,
          * but here a closed window ends its app, and what stays cached is services and
-         * providers started in the background. The activity manager keeps half of this many
-         * empty ones for good, so [CachedProcesses] ends those that stay idle.
+         * providers started in the background. Half of them may be empty (no activity, and no
+         * service or provider in use), and a quarter of them, plus one, are the empty ones it
+         * keeps however long they stay unused ([EMPTY_KEPT_BY_ANDROID]); [CachedProcesses]
+         * ends those.
+         *
+         * The activity manager reads it from the device configuration (activity_manager,
+         * max_cached_processes) at boot and whenever it changes, and without it from the
+         * framework resource config_customizedMaxCachedProcesses, which the image's framework
+         * overlay sets to the same value.
          */
         const val MAX_CACHED_PROCESSES = 8
+
+        /**
+         * How long an empty process may stay after its last use (its last service, provider or
+         * broadcast call) before the activity manager ends it. Android's default is 1000 hours,
+         * so empty processes stayed until memory ran short, which in this guest it never does,
+         * since the host takes free memory back: Google Play's processes, started for one
+         * licence check or job, held 160 MiB of the host's memory. 30 s is past the quiet spell
+         * after a job or a bound call ends, in which the same work often comes back (the same
+         * wait [CachedProcesses] uses). The activity manager acts on it at its next update of
+         * the process scores, which any app start, broadcast, job or service call brings. An
+         * empty process that is needed again is started again, as on a phone short of memory:
+         * the cost is that start.
+         *
+         * The activity manager reads it from the device configuration (activity_manager,
+         * max_empty_time_millis) at boot and whenever it changes; no framework resource
+         * carries it, so the overlay cannot set it. It spares the [EMPTY_KEPT_BY_ANDROID] most
+         * recently used empty processes, which [CachedProcesses] ends instead.
+         */
+        const val MAX_EMPTY_TIME_MILLIS = 30_000L
+
+        /**
+         * The empty processes the activity manager never ends for their age: it ends one only
+         * when more than CUR_TRIM_EMPTY_PROCESSES (a quarter of the cached limit) more recently
+         * used empty ones stay, so that many plus one are kept.
+         */
+        const val EMPTY_KEPT_BY_ANDROID = MAX_CACHED_PROCESSES / 2 / 2 + 1
+
+        /** The activity manager's device configuration keys for the limits above. */
+        const val MAX_CACHED_PROCESSES_KEY = "max_cached_processes"
+        const val MAX_EMPTY_TIME_MILLIS_KEY = "max_empty_time_millis"
+
+        /** What the agent sets in the activity manager's device configuration, by key. */
+        val ACTIVITY_MANAGER_LIMITS = mapOf(
+            MAX_CACHED_PROCESSES_KEY to MAX_CACHED_PROCESSES.toString(),
+            MAX_EMPTY_TIME_MILLIS_KEY to MAX_EMPTY_TIME_MILLIS.toString(),
+        )
 
         /**
          * Apps the build has that start by themselves and do nothing on a desktop:
