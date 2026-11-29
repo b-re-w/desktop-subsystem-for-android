@@ -4235,3 +4235,33 @@ Virtualization 문서의 "Memory" 묶음에는 풍선 장치만 있고, "Custom 
 - 창 관리자의 GPU-mapped 22 MiB가 스왑체인인지, 두 번째 창의 증가가 첫 창과 같은지.
 - SurfaceFlinger의 64 MiB 허가를 부르는 호출과, 그것이 dev.40의 이미지 변경인지 호스트 변경인지.
 - 페이지 캐시 229 MiB의 파일별 몫.
+
+## R63. 빈 캐시 프로세스를 안드로이드 17이 얼마나, 몇 개 남기는가 (NFR-1, NFR-2)
+
+2026-11-29. 1.0.1-dev.42에서 FLO를 연 뒤 `dsa memory`가 883 MiB를 보였고, 그 가운데 Play 스토어의 두 프로세스(`com.android.vending` 93, `:background` 70)가 `cch-empty`였다. 같은 시점의 스냅숏(`dumpsys activity`, logcat)과, 이미지가 만들어진 `frameworks/base` 소스를 읽었다. 빌드도 실행도 하지 않았고 기기는 건드리지 않았다.
+
+### 기준
+
+| 자료 | 버전 |
+|---|---|
+| 스냅숏 `android/{dumpsys,logcat,getprop}.txt`, `host/memory.txt` | 1.0.1-dev.42, 빌드 `CP2A.260605.016`(SDK 37) |
+| `frameworks/base` | `framework-lock.json`의 Android 17 커밋 `94b4c163`. `services/core/java/com/android/server/am/ActivityManagerConstants.java`, `ProcessList.java`, `PhantomProcessList.java`, `am/psc/OomAdjuster.java`, `am/psc/OomAdjusterImpl.java`, `am/psc/ProcessStateController.java` |
+
+### 결과
+
+- 스냅숏(확인): FLO는 04:01:50에 열렸다. 그 시작이 Play 스토어의 `LicensingService`를 묶어 `com.android.vending`(04:01:51)이, Play 스토어의 작업 `PhoneskyJobServiceBackground`가 `:background`(04:01:52)를 띄웠다. 둘은 약 55초 동안 캐시가 아니었고, `dumpsys activity`의 UID 줄(`bg:+24s929ms`)로 보면 스냅숏(04:03:11) 25초 전에 빈 캐시가 되었다. 에이전트의 규칙(캐시로 30초)은 아직 때가 되지 않았다. 같은 로그에서 에이전트는 03:25:28(캐시 30초)과 03:34:43(캐시 45초와 60초, 15분 안에 다시 떠서 두 배)에 같은 두 프로세스를 끝냈다. 883 MiB는 끝나기 약 20-35초 전의 값이다.
+- 나이 제한(확인): `activity_manager/max_empty_time_millis`(DeviceConfig, `ActivityManagerConstants.java` 950-955행). 기본값은 `1000L * 60L * 60L * 1000L`, 곧 1000시간이다(30분이 아니다). 프레임워크 리소스는 없다. `start()`가 부르는 `loadDeviceConfigConstants()`(1526행)가 부팅 때 네임스페이스 전체를 리스너에 넘기고, 리스너(1325행)가 바뀔 때마다 `updateMaxEmptyTimeMillis()`(1956행)로 `ProcessStateController.setMaxEmptyTimeMillis`에 넘긴다. 그래서 저장된 값은 부팅 때와 바뀐 즉시 적용된다.
+- 나이로 끝내는 곳(확인): `OomAdjuster.updateAndTrimProcessLSP`의 `case PROCESS_STATE_CACHED_EMPTY`(1440행). 최근 쓴 순서로 빈 프로세스를 세면서, 이미 센 빈 프로세스가 `CUR_TRIM_EMPTY_PROCESSES`보다 많고 마지막 사용(`getLastActivityTime`, LRU를 갱신할 때마다 `ProcessList.java` 4136행에서 새로 적는 uptime)이 `now - max_empty_time_millis`(`OomAdjusterImpl.java` 752, 828행)보다 오래면 `"empty for Ns"`로 끝낸다. 점수를 다시 매길 때(앱 시작, 브로드캐스트, 작업, 서비스 호출)만 돈다. 이 경로는 부팅 직후의 `shouldKillExcessiveProcesses`(1696행) 제한을 받지 않는다.
+- 개수 제한(확인): `CUR_MAX_EMPTY_PROCESSES = CUR_MAX_CACHED_PROCESSES / 2`, `CUR_TRIM_EMPTY_PROCESSES = min(CUR_MAX_CACHED_PROCESSES, 1024) / 2 / 2`(`ActivityManagerConstants.java` 1565, 2092행). 캐시 상한 8이면 빈 프로세스는 4개까지, 나이 제한에서 빠지는 것은 최근 3개다(앞에 센 것이 2개를 넘어야 끝낸다). 개수로 끝내는 `"empty #N"`은 사용자 잠금 해제 뒤 10분(`no_kill_cached_processes_post_boot_completed_duration_millis`, 기본 600000) 동안 꺼진다. `max_cached_processes`만 이 값을 바꾸며, 전역 설정 `activity_manager_constants`는 이 키들을 읽지 않는다.
+- 팬텀 프로세스(확인): `max_phantom_processes`(기본 32, `PhantomProcessList.trimPhantomProcessesIfNecessary` 406행)는 앱이 포크한 네이티브 자식 프로세스의 수 상한이다. 빈 앱 프로세스와 관계없다.
+
+### 결정
+
+- 에이전트가 `activity_manager/max_empty_time_millis`를 30000으로 쓰고, 다른 쪽이 바꾸면 다시 쓴다(`max_cached_processes`와 같은 길). 리소스가 없어 오버레이로는 줄 수 없다. 이 값만으로는 FLO의 경우가 풀리지 않는다. 그때 빈 프로세스는 셋(FLO, Play 스토어 둘)이었고, 안드로이드는 최근 셋을 나이로 끝내지 않는다.
+- 최근 셋을 끝내는 것은 에이전트의 캐시 프로세스 규칙이다. 빈 프로세스는 다시 떠도 최대 45초만 기다리게 했다. 15초마다 보므로 빈 프로세스가 된 뒤 1분 안에 끝난다. 캐시 상한을 3 이하로 내리면 안드로이드가 최근 하나만 남기지만, 캐시 액티비티 프로세스 상한도 2로 내려가므로 하지 않았다.
+- `max_phantom_processes`와 부팅 뒤 10분의 개수 제한은 바꾸지 않았다.
+
+### 확인하지 못한 것
+
+- 실기에서 `dumpsys activity settings`의 `max_empty_time_millis=30000`과 `CUR_TRIM_EMPTY_PROCESSES=2`, 넷째 빈 프로세스의 `Killing ... : empty for Ns`.
+- FLO를 연 뒤 Play 스토어 두 프로세스가 빈 캐시가 된 지 1분 안에 끝나는지.
