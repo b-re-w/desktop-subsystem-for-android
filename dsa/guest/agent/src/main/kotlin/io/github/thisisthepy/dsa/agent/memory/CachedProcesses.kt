@@ -128,6 +128,13 @@ object ProcessRecords {
  * after it was ended waits twice as long the next time, up to [MAX_IDLE_MILLIS], so work that
  * keeps restarting does not cost a process start every few seconds.
  *
+ * An empty process (cached with no activity, and no service or provider in use) waits at most
+ * [MAX_EMPTY_IDLE_MILLIS], however often it comes back, so it ends within a minute of becoming
+ * empty. Those are what one-off work leaves (the Play Store started for an app's licence check
+ * or a job, an app started for its widget's broadcast), they come back whenever an app starts,
+ * and the activity manager's own age limit ([ClosedApps.MAX_EMPTY_TIME_MILLIS]) spares the most
+ * recently used of them. Ending one costs only its start when it is needed again.
+ *
  * Never ended: a persistent process, the system's own, the agent, Google Play services' main
  * processes ([KEPT_PROCESSES], which keep push messages arriving), a process whose packages
  * have a task (a shown or minimized window) or run a foreground service, and any process that
@@ -200,7 +207,8 @@ class CachedProcesses(
     /** Starts looking at the processes every [intervalMillis], the first time after [firstDelayMillis]. */
     fun start(firstDelayMillis: Long = FIRST_DELAY_MILLIS) {
         log.info(
-            "ending app processes left cached (after ${idleMillis / 1000} s) or running only services " +
+            "ending app processes left cached (after ${idleMillis / 1000} s; an empty one after at most " +
+                "${emptyIdleFor(idleMillis) / 1000} s, however often it comes back) or running only services " +
                 "(after ${serviceIdleMillis / 1000} s) with no task window: a look every ${intervalMillis / 1000} s, " +
                 "the first in ${firstDelayMillis / 1000} s",
         )
@@ -234,7 +242,10 @@ class CachedProcesses(
             return
         }
         follow(running, now)
-        val idleCached = running.filter { endable(it) && cachedFor(it, now) >= idleFor(it.name, now) }
+        val idleCached = running.filter { process ->
+            val longest = if (process.state == STATE_CACHED_EMPTY) emptyIdleFor(idleMillis) else MAX_IDLE_MILLIS
+            endable(process) && cachedFor(process, now) >= idleFor(process.name, now, idleMillis, longest)
+        }
         val idleServing = running.filter {
             serviceEndable(it) && servingFor(it, now) >= idleFor(it.name, now, serviceIdleMillis, MAX_SERVICE_IDLE_MILLIS)
         }
@@ -439,6 +450,9 @@ class CachedProcesses(
         return (base shl last.streak.coerceAtMost(MAX_STREAK)).coerceAtMost(max.coerceAtLeast(base))
     }
 
+    /** The longest an empty process waits, however often it came back: never less than [base]. */
+    private fun emptyIdleFor(base: Long): Long = MAX_EMPTY_IDLE_MILLIS.coerceAtLeast(base)
+
     private fun noteEnded(name: String, now: Long) {
         val last = ended[name]
         if (last != null && now - last.at < CHURN_WINDOW_MILLIS) {
@@ -496,6 +510,17 @@ class CachedProcesses(
         /** The longest a process that keeps coming back waits before it is ended again. */
         const val MAX_IDLE_MILLIS = 8 * 60_000L
 
+        /**
+         * The longest an empty process waits before it is ended, however often it came back:
+         * with a look every [INTERVAL_MILLIS], which sees a process empty at most that long
+         * after it became so, it ends within a minute of becoming empty. One that keeps coming
+         * back costs a process start at most about once a minute.
+         */
+        const val MAX_EMPTY_IDLE_MILLIS = 45_000L
+
+        /** How soon an empty process is ended at the latest, counted from when it became empty. */
+        const val EMPTY_WITHIN_MILLIS = MAX_EMPTY_IDLE_MILLIS + INTERVAL_MILLIS
+
         /** A process that comes back within this long of being ended counts as coming back soon. */
         const val CHURN_WINDOW_MILLIS = 15 * 60_000L
 
@@ -526,6 +551,13 @@ class CachedProcesses(
 
         /** ActivityManager.PROCESS_STATE_CACHED_ACTIVITY: from here on a process is cached. */
         const val STATE_CACHED_ACTIVITY = 16
+
+        /**
+         * ActivityManager.PROCESS_STATE_CACHED_EMPTY: cached with no activity, and no service or
+         * provider in use (`cch-empty` in `dumpsys activity`). The agent reads it from the
+         * process list's hidden state field; without that field no process reads as empty.
+         */
+        const val STATE_CACHED_EMPTY = 19
 
         /**
          * The activity manager's score of a process running a started service (SERVICE_ADJ):
