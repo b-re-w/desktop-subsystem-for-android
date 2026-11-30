@@ -1,0 +1,12 @@
+run8 (2026-11-30): C (control) vs R (rereport blocked), swap and init reclaim on.
+Before the Mac host rebooted (host watchdog panic 16:37 after host memory ran out, ~60 MB free):
+  C1 panic 11 s (EXT4 error on vdb3, likely different), R1 panic 131 s (__kmem_cache_alloc_bulk <- mas_alloc_nodes <- munmap),
+  C2 R2 C3 clean.
+After the host reboot, with a guard that stops at host memorystatus_level < 15 (never fired; level stayed ~80):
+  C4..C12 0/9, R4..R12 0/9. 18 clean boots.
+Reading: rereport blocking does not prevent the panic (R1). The guest panic rate dropped to 0/18 once the host
+had free memory. Panics correlate with host memory pressure (JetsamEvent 10:03, free ~60 MB before the host panic),
+not with a guest-side path. Hypothesis: Virtualization.framework guest memory gets corrupted or lost when the
+host is under heavy memory pressure (guest RAM compressed/swapped by macOS).
+Next: record host memorystatus_level with every boot; deliberately apply host pressure in a controlled test.
+Windows: not affected by this macOS host mechanism.

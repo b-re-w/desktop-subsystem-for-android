@@ -1,0 +1,124 @@
+START R uptime 6.74
+bind rereport rc=0 uptime 6.76
+2390 30 254:19 /local/tmp/rereport.sink /sys/module/page_reporting/parameters/rereport rw,nosuid,nodev,noatime shared:33 - ext4 /dev/block/vdb3 rw,seclabel,errors=panic
+== uptime 6.81
+MemFree:          440496 kB
+MemAvailable:    1328304 kB
+SwapTotal:       2023484 kB
+SwapFree:        2023484 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		0		-2
+== uptime 66.93
+MemFree:         1363784 kB
+MemAvailable:    1438308 kB
+SwapTotal:       2023484 kB
+SwapFree:        1772572 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		250900		-2
+== uptime 127.00
+MemFree:         1490132 kB
+MemAvailable:    1505556 kB
+SwapTotal:       2023484 kB
+SwapFree:        1699892 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		322516		-2
+== uptime 187.04
+MemFree:         1500912 kB
+MemAvailable:    1504832 kB
+SwapTotal:       2023484 kB
+SwapFree:        1721544 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		301936		-2
+== uptime 247.08
+MemFree:         1478084 kB
+MemAvailable:    1499108 kB
+SwapTotal:       2023484 kB
+SwapFree:        1725836 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		297648		-2
+== uptime 307.14
+MemFree:         1450916 kB
+MemAvailable:    1472092 kB
+SwapTotal:       2023484 kB
+SwapFree:        1757508 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		265976		-2
+== uptime 367.19
+MemFree:         1481440 kB
+MemAvailable:    1495628 kB
+SwapTotal:       2023484 kB
+SwapFree:        1732116 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		291368		-2
+== uptime 427.23
+MemFree:         1487860 kB
+MemAvailable:    1510036 kB
+SwapTotal:       2023484 kB
+SwapFree:        1713232 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		310252		-2
+== uptime 487.29
+MemFree:         1528848 kB
+MemAvailable:    1510616 kB
+SwapTotal:       2023484 kB
+SwapFree:        1712124 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		311356		-2
+== uptime 547.34
+MemFree:         1502848 kB
+MemAvailable:    1487868 kB
+SwapTotal:       2023484 kB
+SwapFree:        1752440 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		271036		-2
+== uptime 607.40
+MemFree:         1519604 kB
+MemAvailable:    1512764 kB
+SwapTotal:       2023484 kB
+SwapFree:        1710776 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		312708		-2
+== uptime 667.46
+MemFree:         1541624 kB
+MemAvailable:    1510608 kB
+SwapTotal:       2023484 kB
+SwapFree:        1713984 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		309500		-2
+== uptime 727.51
+MemFree:         1491872 kB
+MemAvailable:    1509128 kB
+SwapTotal:       2023484 kB
+SwapFree:        1715052 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		308432		-2
+== uptime 787.56
+MemFree:         1491264 kB
+MemAvailable:    1508584 kB
+SwapTotal:       2023484 kB
+SwapFree:        1715200 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		308284		-2
+== uptime 847.61
+MemFree:         1460660 kB
+MemAvailable:    1480932 kB
+SwapTotal:       2023484 kB
+SwapFree:        1755400 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		268080		-2
+== uptime 907.66
+MemFree:         1459248 kB
+MemAvailable:    1480284 kB
+SwapTotal:       2023484 kB
+SwapFree:        1755432 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		268052		-2
+== uptime 967.71
+MemFree:         1461916 kB
+MemAvailable:    1488852 kB
+SwapTotal:       2023484 kB
+SwapFree:        1755592 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		267892		-2
+END R uptime 967.74
+--- su session ended 2026-11-30T07:14:33

@@ -1,0 +1,24 @@
+START R uptime 11.62
+bind rereport rc=0 uptime 11.68
+2252 30 254:19 /local/tmp/rereport.sink /sys/module/page_reporting/parameters/rereport rw,nosuid,nodev,noatime shared:33 - ext4 /dev/block/vdb3 rw,seclabel,errors=panic
+== uptime 11.73
+MemFree:          922200 kB
+MemAvailable:    1366192 kB
+SwapTotal:       2023484 kB
+SwapFree:        2006220 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		20712		-2
+== uptime 71.99
+MemFree:         1450560 kB
+MemAvailable:    1459736 kB
+SwapTotal:       2023484 kB
+SwapFree:        1733420 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		288580		-2
+== uptime 132.11
+MemFree:         1590480 kB
+MemAvailable:    1527916 kB
+SwapTotal:       2023484 kB
+SwapFree:        1765420 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		257608		-2

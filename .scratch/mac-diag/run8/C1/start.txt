@@ -1,0 +1,128 @@
+dsa: Android did not start: Android: Stopped (last stopped: Android stopped unexpectedly. Open an app to start Android again. Reason: kernel panic: Kernel panic - not syncing: EXT4-fs (device vdb3): panic forced after error)
+details: Android crashed (kernel panic: Kernel panic - not syncing: EXT4-fs (device vdb3): panic forced after error)
+the guest's console at the crash:
+[    7.567101] servicemanager: Caller(pid=489,uid=1041,sid=u:r:audioserver:s0) Since 'activity' could not be found trying to start it as a lazy AIDL service. (if it's not configured to be a lazy service, it may be stuck starting or still starting).
+[    7.567690] init: Control message: Could not find 'aidl/activity' for ctl.interface_start from pid: 261 (/system/bin/servicemanager)
+[    7.567806] servicemanager: Caller(pid=489,uid=1041,sid=u:r:audioserver:s0) Tried to start aidl service activity as a lazy service, but was unable to. Usually this happens when a service is not installed, but if the service is intended to be used as a lazy service, then it may be configured incorrectly.
+[    7.846458] libbinder.BpBinder: onLastStrongRef automatically unlinking death recipients for binder (0xb400e27aa30094f0) with descriptor: '(not cached)'
+[    7.852424] servicemanager: Caller(pid=489,uid=1041,sid=u:r:audioserver:s0) Since 'sensor_privacy' could not be found trying to start it as a lazy AIDL service. (if it's not configured to be a lazy service, it may be stuck starting or still starting).
+[    7.853051] init: Control message: Could not find 'aidl/sensor_privacy' for ctl.interface_start from pid: 261 (/system/bin/servicemanager)
+[    7.853407] servicemanager: Caller(pid=489,uid=1041,sid=u:r:audioserver:s0) Tried to start aidl service sensor_privacy as a lazy service, but was unable to. Usually this happens when a service is not installed, but if the service is intended to be used as a lazy service, then it may be configured incorrectly.
+[    7.973112] libbinder.BpBinder: onLastStrongRef automatically unlinking death recipients for binder (0xb400e27aa300c1a0) with descriptor: '(not cached)'
+[    7.975482] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.sensors.ISensors/default in device VINTF manifest.
+[    7.984589] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.health.IHealth/default in device VINTF manifest.
+[    8.105554] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.power.IPower/default in device VINTF manifest.
+[    8.115141] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Could not find android.hardware.vibrator.IVibratorManager/default in the VINTF manifest. No alternative instances declared in VINTF.
+[    8.115398] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Could not find android.hardware.vibrator.IVibrator/default in the VINTF manifest. No alternative instances declared in VINTF.
+[    8.116572] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.frameworks.vibrator.IVibratorControlService/default in framework VINTF manifest.
+[    8.116761] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.frameworks.vibrator.IVibratorControlService/default in framework VINTF manifest.
+[    8.135432] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.frameworks.devicestate.IDeviceStateService/default in framework VINTF manifest.
+[    8.135717] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.frameworks.devicestate.IDeviceStateService/default in framework VINTF manifest.
+[    8.198745] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.frameworks.sensorservice.ISensorManager/default in framework VINTF manifest.
+[    8.276171] init: processing action (sys.sysctl.extra_free_kbytes=*) from (/system/etc/init/hw/init.rc:1285)
+[    8.291971] init: starting service 'exec 19 (/system/bin/extra_free_kbytes.sh 43200)'...
+[    8.293337] libprocessgroup: Created cgroup /sys/fs/cgroup/system/uid_0/pid_759
+[    8.307637] init: ... started service 'exec 19 (/system/bin/extra_free_kbytes.sh 43200)' has pid 759
+[    8.330873] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Could not find android.hardware.oemlock.IOemLock/default in the VINTF manifest. No alternative instances declared in VINTF.
+[    8.381541] init: Service 'exec 19 (/system/bin/extra_free_kbytes.sh 43200)' (pid 759) exited with status 0 oneshot service took 0.088000 seconds in background
+[    8.381818] init: Sending SIGKILL to service 'exec 19 (/system/bin/extra_free_kbytes.sh 43200)' (pid 759) process group...
+[    8.382527] libprocessgroup: Removed cgroup /sys/fs/cgroup/system/uid_0/pid_759
+[    8.458465] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.wifi.IWifi/default in device VINTF manifest.
+[    8.460675] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.wifi.supplicant.ISupplicant/default in device VINTF manifest.
+[    8.463768] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.wifi.supplicant.ISupplicant/default in device VINTF manifest.
+[    8.615429] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.frameworks.location.altitude.IAltitudeService/default in framework VINTF manifest.
+[    8.670207] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Could not find android.hardware.soundtrigger3.ISoundTriggerHw/default in the VINTF manifest. No alternative instances declared in VINTF.
+[    8.680643] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.thermal.IThermal/default in device VINTF manifest.
+[    8.687871] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Could not find android.hardware.usb.IUsb/default in the VINTF manifest. No alternative instances declared in VINTF.
+[    8.884670] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Could not find android.hardware.authsecret.IAuthSecret/default in the VINTF manifest. No alternative instances declared in VINTF.
+[    9.055411] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.wifi.IWifi/default in device VINTF manifest.
+[    9.066239] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.wifi.IWifi/default in device VINTF manifest.
+[    9.069590] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.wifi.IWifi/default in device VINTF manifest.
+[    9.080155] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.health.IHealth/default in device VINTF manifest.
+[    9.112006] logd: logdr: UID=1000 GID=1000 PID=860 n tail=127 logMask=19 pid=0 start=0ns deadline=0ns
+[    9.118707] apexd: getSessions() received by ApexService
+[    9.218893] logd: logdr: UID=1000 GID=1000 PID=869 n tail=127 logMask=80 pid=0 start=0ns deadline=0ns
+[    9.253708] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.thermal.IThermal/default in device VINTF manifest.
+[    9.292071] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Could not find android.hardware.input.processor.IInputProcessor/default in the VINTF manifest. No alternative instances declared in VINTF.
+[    9.303828] servicemanager: Caller(pid=587,uid=1013,sid=u:r:mediaserver:s0) Since 'media.codeclist.generator' could not be found trying to start it as a lazy AIDL service. (if it's not configured to be a lazy service, it may be stuck starting or still starting).
+[    9.308404] init: starting service 'media.codeclist.generator'...
+[    9.311289] libprocessgroup: Created cgroup /sys/fs/cgroup/system/uid_1013/pid_875
+[    9.329328] init: ... started service 'media.codeclist.generator' has pid 875
+[    9.329715] init: Control message: Processed ctl.interface_start for 'aidl/media.codeclist.generator' from pid: 261 (/system/bin/servicemanager)
+[    9.383924] servicemanager: Notifying media.codeclist.generator they do (previously: don't) have clients when service is guaranteed to be in use
+[    9.384357] libbinder.BpBinder: onLastStrongRef automatically unlinking death recipients for binder (0xb400e27aa301a950) with descriptor: '(not cached)'
+[    9.406080] servicemanager: Caller(pid=875,uid=1013,sid=u:r:mediacodeclist_generator:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[    9.407358] servicemanager: Caller(pid=875,uid=1013,sid=u:r:mediacodeclist_generator:s0) Found android.hardware.media.c2.IComponentStore/software in framework VINTF manifest.
+[    9.430884] servicemanager: Caller(pid=589,uid=1046,sid=u:r:mediaswcodec:s0) Found android.hardware.graphics.allocator.IAllocator/default in device VINTF manifest.
+[    9.431311] servicemanager: Caller(pid=589,uid=1046,sid=u:r:mediaswcodec:s0) Found android.hardware.graphics.allocator.IAllocator/default in device VINTF manifest.
+[    9.431479] servicemanager: Caller(pid=589,uid=1046,sid=u:r:mediaswcodec:s0) Found mapper/minigbm in device VINTF manifest.
+[    9.664920] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[    9.686935] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[    9.689475] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[    9.693418] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/software in framework VINTF manifest.
+[    9.736319] dsa-channeld: reclaiming the guest's memory (Idle, 0 tasks in use): 752 MiB droppable and 224 MiB anonymous of 1139 MiB in use
+[    9.788049] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[    9.796060] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[    9.824595] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[    9.832677] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.gnss.IGnss/default in device VINTF manifest.
+[    9.834778] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[   10.088383] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[   10.131466] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[   10.922401] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[   10.928576] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[   11.031298] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[   11.041242] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.media.c2.IComponentStore/default in device VINTF manifest.
+[   11.105971] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.wifi.IWifi/default in device VINTF manifest.
+[   11.106396] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.wifi.IWifi/default in device VINTF manifest.
+[   11.144894] servicemanager: Caller(pid=663,uid=1000,sid=u:r:system_server:s0) Found android.hardware.wifi.IWifi/default in device VINTF manifest.
+[   11.228847] binder: undelivered TRANSACTION_COMPLETE
+[   11.229125] binder: undelivered transaction 11682, process died.
+[   11.243281] logd: logdr: UID=1000 GID=1000 PID=962 n tail=127 logMask=19 pid=0 start=0ns deadline=0ns
+[   11.264199] EXT4-fs error (device vdb3): ext4_lookup:1791: inode #409202: comm thepy.dsa.agent: deleted inode referenced: 409382
+[   11.264803] Aborting journal on device vdb3-8.
+[   11.274680] Kernel panic - not syncing: EXT4-fs (device vdb3): panic forced after error
+[   11.274823] CPU: 0 UID: 10085 PID: 963 Comm: thepy.dsa.agent Not tainted 6.18.54.1-dsa #1 PREEMPT(full) 
+[   11.274896] Call trace:
+[   11.274907]  show_stack+0x18/0x24 (C)
+[   11.274973]  dump_stack_lvl+0xc4/0xf0
+[   11.275071]  dump_stack+0x18/0x24
+[   11.275138]  vpanic+0x2ec/0x30c
+[   11.275264]  nmi_panic+0x0/0x64
+[   11.275287]  __ext4_error+0x0/0x1f4
+[   11.275361]  __ext4_error_inode+0xd4/0x238
+[   11.275406]  ext4_lookup+0x25c/0x270
+[   11.275456]  __lookup_slow+0x8c/0x15c
+[   11.275513]  walk_component+0xd8/0x190
+the guest's console ended with:
+[   11.274680] Kernel panic - not syncing: EXT4-fs (device vdb3): panic forced after error
+[   11.274823] CPU: 0 UID: 10085 PID: 963 Comm: thepy.dsa.agent Not tainted 6.18.54.1-dsa #1 PREEMPT(full) 
+[   11.274896] Call trace:
+[   11.274907]  show_stack+0x18/0x24 (C)
+[   11.274973]  dump_stack_lvl+0xc4/0xf0
+[   11.275071]  dump_stack+0x18/0x24
+[   11.275138]  vpanic+0x2ec/0x30c
+[   11.275264]  nmi_panic+0x0/0x64
+[   11.275287]  __ext4_error+0x0/0x1f4
+[   11.275361]  __ext4_error_inode+0xd4/0x238
+[   11.275406]  ext4_lookup+0x25c/0x270
+[   11.275456]  __lookup_slow+0x8c/0x15c
+[   11.275513]  walk_component+0xd8/0x190
+[   11.275573]  path_lookupat+0x58/0x190
+[   11.275643]  filename_lookup+0xa4/0x1ac
+[   11.275675]  vfs_statx+0x7c/0x140
+[   11.275696]  vfs_fstatat+0x64/0xd8
+[   11.275724]  __do_sys_newfstatat+0x30/0x74
+[   11.275742]  __arm64_sys_newfstatat+0x20/0x2c
+[   11.275772]  invoke_syscall+0x58/0xc8
+[   11.275793]  el0_svc_common.constprop.0+0xc0/0xe0
+[   11.275831]  do_el0_svc+0x1c/0x28
+[   11.275984]  el0_svc+0x3c/0x168
+[   11.276060]  el0t_64_sync_handler+0xa0/0xe4
+[   11.276114]  el0t_64_sync+0x1b0/0x1b4
+[   11.276133] SMP: stopping secondary CPUs
+[   11.276186] Kernel Offset: 0x211670c00000 from 0xffff800080000000
+[   11.276293] PHYS_OFFSET: 0x40000000
+[   11.276317] CPU features: 0x000000,00006000,42242281,9407f723
+[   11.276358] Memory Limit: none
+(the whole console is in /Users/ibrew/Library/Application Support/DSA/logs/android-console.log)
+started 2026-11-30T06:39:05

@@ -1,0 +1,24 @@
+C1 | started=0 ended=0 | last  | panic: [   11.274680] Kernel panic - not syncing: EXT4-fs (device vdb3): panic forced after error | first sign: none
+R1 | started=1 ended=0 | last uptime 70.58 | panic: [  130.641956] Kernel panic - not syncing: Oops: Fatal exception | first sign: [  130.639609] Unable to handle kernel paging request at virtual address 5993d8dfcc7691cb
+C2 | started=1 ended=1 | last uptime 969.11 | panic: none | first sign: none
+R2 | started=1 ended=1 | last uptime 967.71 | panic: none | first sign: none
+C3 | started=1 ended=1 | last uptime 967.66 | panic: none | first sign: none
+C4 | started=1 ended=1 | last uptime 989.76 | panic: none | first sign: none
+R4 | started=1 ended=1 | last uptime 986.41 | panic: none | first sign: none
+C5 | started=1 ended=1 | last uptime 987.37 | panic: none | first sign: none
+R5 | started=1 ended=1 | last uptime 986.58 | panic: none | first sign: none
+C6 | started=1 ended=1 | last uptime 986.49 | panic: none | first sign: none
+R6 | started=1 ended=1 | last uptime 986.58 | panic: none | first sign: none
+C7 | started=1 ended=1 | last uptime 985.33 | panic: none | first sign: none
+R7 | started=1 ended=1 | last uptime 985.65 | panic: none | first sign: none
+C8 | started=1 ended=1 | last uptime 985.49 | panic: none | first sign: none
+R8 | started=1 ended=1 | last uptime 986.99 | panic: none | first sign: none
+C9 | started=1 ended=1 | last uptime 986.46 | panic: none | first sign: none
+R9 | started=1 ended=1 | last uptime 986.54 | panic: none | first sign: none
+C10 | started=1 ended=1 | last uptime 985.65 | panic: none | first sign: none
+R10 | started=1 ended=1 | last uptime 985.38 | panic: none | first sign: none
+C11 | started=1 ended=1 | last uptime 986.25 | panic: none | first sign: none
+R11 | started=1 ended=1 | last uptime 985.64 | panic: none | first sign: none
+C12 | started=1 ended=1 | last uptime 986.63 | panic: none | first sign: none
+R12 | started=1 ended=1 | last uptime 986.19 | panic: none | first sign: none
+series done 2026-11-30T13:03:33
