@@ -1,0 +1,18 @@
+START D uptime 6.63
+bind drop_caches rc=0 uptime 6.64
+2318 29 254:19 /local/tmp/dropcaches.sink /proc/sys/vm/drop_caches rw,nosuid,nodev,noatime shared:33 - ext4 /dev/block/vdb3 rw,seclabel,errors=panic
+== uptime 6.67
+MemFree:          464296 kB
+MemAvailable:    1308240 kB
+SwapTotal:       2023484 kB
+SwapFree:        2023484 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		0		-2
+== uptime 66.75
+MemFree:         1480580 kB
+MemAvailable:    1485628 kB
+SwapTotal:       2023484 kB
+SwapFree:        1711032 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		312428		-2
+--- su session ended 2026-11-30T03:10:13

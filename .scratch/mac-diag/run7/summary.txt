@@ -1,0 +1,19 @@
+C1 | started=1 ended=1 | last uptime 968.20 | panic: none | first sign: none
+D1 | started=1 ended=1 | last uptime 967.57 | panic: none | first sign: none
+R1 | started=1 ended=1 | last uptime 969.13 | panic: none | first sign: none
+C2 | started=1 ended=1 | last uptime 967.89 | panic: none | first sign: none
+D2 | started=1 ended=0 | last uptime 66.75 | panic: [   96.728947] Kernel panic - not syncing: Oops: Fatal exception | first sign: [   96.725184] Unable to handle kernel NULL pointer dereference at virtual address 0000000000000000
+R2 | started=1 ended=1 | last uptime 970.82 | panic: none | first sign: none
+C3 | started=1 ended=1 | last uptime 968.96 | panic: none | first sign: none
+D3 | started=1 ended=1 | last uptime 967.46 | panic: none | first sign: none
+R3 | started=1 ended=1 | last uptime 967.49 | panic: none | first sign: none
+C4 | started=1 ended=1 | last uptime 967.46 | panic: none | first sign: none
+D4 | started=1 ended=1 | last uptime 967.56 | panic: none | first sign: none
+R4 | started=1 ended=1 | last uptime 967.90 | panic: none | first sign: none
+C5 | started=1 ended=1 | last uptime 967.58 | panic: none | first sign: none
+D5 | started=1 ended=0 | last uptime 608.64 | panic: [  639.733392] Kernel panic - not syncing: Oops: Fatal exception | first sign: [  639.730635] Unable to handle kernel NULL pointer dereference at virtual address 0000000000000000
+R5 | started=1 ended=1 | last uptime 967.67 | panic: none | first sign: none
+C6 | started=1 ended=0 | last uptime 128.12 | panic: [  128.143449] Kernel panic - not syncing: Oops: Fatal exception | first sign: [  128.141839] Unable to handle kernel paging request at virtual address 003c12baa19b752a
+D6 | started=1 ended=1 | last uptime 969.58 | panic: none | first sign: none
+R6 | started=1 ended=1 | last uptime 967.68 | panic: none | first sign: none
+series done 2026-11-30T06:27:03

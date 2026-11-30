@@ -1,0 +1,23 @@
+START C uptime 7.92
+== uptime 7.93
+MemFree:          909224 kB
+MemAvailable:    1308868 kB
+SwapTotal:       2023484 kB
+SwapFree:        2021056 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		3016		-2
+== uptime 68.02
+MemFree:         1373728 kB
+MemAvailable:    1462820 kB
+SwapTotal:       2023484 kB
+SwapFree:        1743644 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		279816		-2
+== uptime 128.12
+MemFree:         1472692 kB
+MemAvailable:    1500792 kB
+SwapTotal:       2023484 kB
+SwapFree:        1706484 kB
+Filename				Type		Size		Used		Priority
+/dev/block/zram0                        partition	2023484		315892		-2
+--- su session ended 2026-11-30T05:53:54
