@@ -1,0 +1,13 @@
+C1 | started=1 ended=1 | last uptime 986.18 | panic: none | first sign: none
+C2 | started=1 ended=1 | last uptime 986.38 | panic: none | first sign: none
+C3 | started=1 ended=1 | last uptime 985.57 | panic: none | first sign: none
+C4 | started=1 ended=1 | last uptime 986.50 | panic: none | first sign: none
+C5 | started=1 ended=1 | last uptime 986.40 | panic: none | first sign: none
+C6 | started=1 ended=1 | last uptime 986.54 | panic: none | first sign: none
+C7 | started=1 ended=1 | last uptime 985.53 | panic: none | first sign: none
+C8 | started=1 ended=1 | last uptime 987.69 | panic: none | first sign: none
+C9 | started=1 ended=1 | last uptime 985.59 | panic: none | first sign: none
+C10 | started=1 ended=1 | last uptime 985.42 | panic: none | first sign: none
+C11 | started=1 ended=1 | last uptime 986.52 | panic: none | first sign: none
+C12 | started=1 ended=1 | last uptime 985.64 | panic: none | first sign: none
+series done 2026-12-04T02:58:51

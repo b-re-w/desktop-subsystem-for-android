@@ -1,0 +1,8 @@
+run9 (2026-12-04): guest kernel 6.18.64.1-dsa (Kernel test run 47223373320, arm64 Image swapped into the
+installed dev.10 image), swap and init reclaim on, 12 control boots of 16 min: 0/12 panics.
+Root cause candidate: 6.18.54.1 swap_cache_get_folio can return a folio freed and reused before the
+reference is taken (fixed in 6.18.64.1; first warning in run2 was mm/swap_state.c:155
+WARN_ON_ONCE(swp_tb_is_folio(old_tb))). Kernel tag moved in thisisthepy PR #1122.
+Limit: the host was never short of memory during this run (no new "pressure level 2" lines in
+dsa-hostd.log), and the old kernel was also 0/18 in that state, so this does not yet prove the fix.
+A 10 min guest swap churn on the old kernel without host pressure did not reproduce the panic either.
