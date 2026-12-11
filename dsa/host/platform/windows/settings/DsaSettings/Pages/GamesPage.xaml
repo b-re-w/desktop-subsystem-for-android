@@ -48,7 +48,7 @@
                                             <TextBlock Text="{Binding Battery}" Style="{StaticResource CardDescription}"
                                                        Visibility="{Binding HasBattery, Converter={StaticResource Visible}}" />
                                         </StackPanel>
-                                        <ui:ToggleSwitch Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"
+                                        <l:SettingSwitch Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"
                                                          IsChecked="{Binding Android, Mode=OneWay}" Tag="{Binding Key}"
                                                          Click="OnControllerAndroidChanged"
                                                          OnContent="{l:Text GamesControllerAndroid.Text}"
@@ -109,7 +109,7 @@
                                     <ui:Button Content="{l:Text GamesKeyMapDeleteButton.Content}" Tag="{Binding Package}"
                                                Click="OnDeleteKeyMap" Margin="0,0,8,0"
                                                AutomationProperties.Name="{l:ItemName GamesKeyMapDeleteButton.Content}" />
-                                    <ui:ToggleSwitch IsChecked="{Binding On, Mode=OneWay}" Tag="{Binding Package}"
+                                    <l:SettingSwitch IsChecked="{Binding On, Mode=OneWay}" Tag="{Binding Package}"
                                                      Click="OnKeyMapChanged"
                                                      AutomationProperties.Name="{l:ItemName GamesKeyMapCard.Header}" />
                                 </StackPanel>
@@ -152,7 +152,7 @@
                         <l:RowList ItemsSource="{Binding PickerApps, Mode=OneWay}">
                             <l:RowList.ItemTemplate>
                                 <DataTemplate>
-                                    <CheckBox IsChecked="{Binding Picked, Mode=OneWay}" Tag="{Binding Package}"
+                                    <l:SettingCheckBox IsChecked="{Binding Picked, Mode=OneWay}" Tag="{Binding Package}"
                                               Click="OnPickChanged" Margin="0,2,0,2"
                                               AutomationProperties.Name="{Binding Label}">
                                         <StackPanel Orientation="Horizontal">
@@ -164,7 +164,7 @@
                                                 <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
                                             </StackPanel>
                                         </StackPanel>
-                                    </CheckBox>
+                                    </l:SettingCheckBox>
                                 </DataTemplate>
                             </l:RowList.ItemTemplate>
                         </l:RowList>
@@ -199,7 +199,7 @@
                                                Visibility="{Binding Removable, Converter={StaticResource Visible}}"
                                                IsEnabled="{Binding DataContext.IsIdle, RelativeSource={RelativeSource AncestorType=Page}, Mode=OneWay}"
                                                AutomationProperties.Name="{l:ItemName GamesRemoveButton.Content}" />
-                                    <ui:ToggleSwitch IsChecked="{Binding KeepFocus, Mode=OneWay}" Tag="{Binding Package}"
+                                    <l:SettingSwitch IsChecked="{Binding KeepFocus, Mode=OneWay}" Tag="{Binding Package}"
                                                      Click="OnKeepFocusChanged"
                                                      IsEnabled="{Binding DataContext.IsIdle, RelativeSource={RelativeSource AncestorType=Page}, Mode=OneWay}"
                                                      AutomationProperties.Name="{l:ItemName GamesKeepFocusCard.Header}" />
