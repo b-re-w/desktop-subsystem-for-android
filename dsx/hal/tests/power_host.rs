@@ -231,3 +231,32 @@ fn nfr2_a_moment_ends_the_memory_wait_and_the_stop_ends_it_for_good() {
     );
     assert_eq!(memory.wait(MemorySignal::Low), None);
 }
+
+/// Where the watches hand what they read: nowhere, as these tests only register.
+struct Nowhere;
+
+impl dsx_hal::power::PowerReports for Nowhere {
+    fn update(&self, _state: PowerState) {}
+
+    fn update_memory(&self, _low: bool) {}
+
+    fn on_sleep_event(&self, _event: dsx_hal::power::SleepEvent) -> bool {
+        true
+    }
+
+    fn on_memory_moment(&self, _hook: Box<dyn Fn() + Send + Sync>) {}
+}
+
+#[test]
+fn fr10_the_service_can_follow_this_computers_sleep() {
+    let watch =
+        dsx_hal::power::host::watch_sleep(std::sync::Arc::new(Nowhere)).expect("the registration");
+    drop(watch);
+}
+
+#[test]
+fn nfr3_the_service_hears_this_computers_power_without_reading_it_again() {
+    let watch = dsx_hal::power::host::watch_power(std::sync::Arc::new(Nowhere), None, "the guest")
+        .expect("the registrations");
+    drop(watch);
+}

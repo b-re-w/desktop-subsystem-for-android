@@ -12,22 +12,6 @@ fn fr10_the_hosts_sleep_with_no_android_running_does_not_wait() {
 
 #[cfg(windows)]
 #[test]
-fn fr10_the_service_can_follow_this_computers_sleep() {
-    let hub = std::sync::Arc::new(dsa_host_core::power::PowerHub::new());
-    let watch = dsa_host_windows::power::watch_sleep(hub).expect("the registration");
-    drop(watch);
-}
-
-#[cfg(windows)]
-#[test]
-fn nfr3_the_service_hears_this_computers_power_without_reading_it_again() {
-    let hub = std::sync::Arc::new(dsa_host_core::power::PowerHub::new());
-    let watch = dsa_host_windows::power::watch_power(hub, None).expect("the registrations");
-    drop(watch);
-}
-
-#[cfg(windows)]
-#[test]
 fn fr10_energy_saver_on_windows_11_24h2_is_battery_saver_in_the_guest() {
     use dsa_host_core::guest_refresh::refresh_rate;
     use dsa_host_core::power::PowerState;

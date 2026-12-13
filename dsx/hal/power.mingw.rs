@@ -6,8 +6,19 @@
 //! [`sleep_event`] reads its suspend and resume notifications. [`WindowsMemory`] waits on
 //! Windows' memory notifications and on the subsystem's own moments, and reads the computer's
 //! physical memory then.
+//!
+//! [`watch_power`] reads the power when Windows says it changed and hands each change to the
+//! subsystem's [`PowerReports`], which tells every running guest. [`follow`] keeps that watch
+//! and also reads the computer's physical memory when Windows' memory notifications or the
+//! subsystem's own use of memory say to, so every guest gives back what it can spare.
+//! [`watch_sleep`] hands Windows' suspend and resume notifications on.
 
-use crate::power::{HostMemorySource, MemorySignal, MemoryWake, PowerState, SleepEvent};
+use std::sync::{Arc, Mutex};
+
+use crate::power::{
+    follow_memory, HostMemorySource, MemoryFollow, MemorySignal, MemoryWake, PowerReports,
+    PowerState, SleepEvent,
+};
 
 /// `SYSTEM_POWER_STATUS.ACLineStatus`: on AC power.
 const AC_ONLINE: u8 = 1;
@@ -322,5 +333,358 @@ pub fn sleep_event(broadcast_type: u32) -> Option<SleepEvent> {
         PBT_APMSUSPEND => Some(SleepEvent::Sleeping),
         PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => Some(SleepEvent::Woke),
         _ => None,
+    }
+}
+
+/// The power watch's shared state: where the readings go, and what the notifications said,
+/// under a lock that also keeps two notifications from handing their reads out of order.
+struct PowerFollower {
+    reports: Arc<dyn PowerReports>,
+    settings: Mutex<PowerSettings>,
+    /// The computer's memory as [`follow`] follows it, read along with a power notification
+    /// at most every [`crate::power::OTHER_WAKE_READ_GAP`].
+    memory: Option<Arc<MemoryFollow>>,
+}
+
+impl PowerFollower {
+    /// Reads the power now, with `setting` taken in first, and hands it on. Windows woke this
+    /// thread for the notification, so the memory may be read too.
+    fn changed(&self, setting: Option<PowerSetting>) {
+        {
+            let mut settings = self.settings.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(setting) = setting {
+                settings.take(setting);
+            }
+            if let Some(state) = read() {
+                self.reports.update(settings.apply(state));
+            }
+        }
+        if let Some(memory) = &self.memory {
+            memory.woke(
+                &*self.reports,
+                MemoryWake::Other,
+                std::time::Instant::now(),
+                dsx_memory::host_facts::host::read_memory,
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn power_setting_callback(
+    context: *const std::ffi::c_void,
+    kind: u32,
+    setting: *const std::ffi::c_void,
+) -> u32 {
+    if kind != PBT_POWERSETTINGCHANGE || setting.is_null() {
+        return 0;
+    }
+    // SAFETY: for a power setting notification the setting is a POWERBROADCAST_SETTING: a
+    // 16-byte GUID, a 32-bit length, and that many bytes of data.
+    let broadcast = unsafe {
+        let length = std::ptr::read_unaligned(setting.cast::<u8>().add(16).cast::<u32>());
+        std::slice::from_raw_parts(setting.cast::<u8>(), 20 + length as usize)
+    };
+    // SAFETY: the context is the follower the watch keeps alive until it ends the
+    // registrations.
+    let follower = unsafe { &*(context as *const PowerFollower) };
+    let decoded = decode_setting(broadcast);
+    // A panic must not cross into Windows.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| follower.changed(decoded)));
+    0
+}
+
+#[link(name = "powrprof")]
+extern "system" {
+    fn PowerSettingRegisterNotification(
+        setting: *const windows_sys::core::GUID,
+        flags: u32,
+        recipient: *const std::ffi::c_void,
+        handle: *mut *mut std::ffi::c_void,
+    ) -> u32;
+    fn PowerSettingUnregisterNotification(handle: *mut std::ffi::c_void) -> u32;
+}
+
+/// Windows' notifications of the computer's power, handed on for as long as this lives.
+/// Nothing reads the power between them.
+pub struct PowerWatch {
+    handles: Vec<*mut std::ffi::c_void>,
+    /// The battery whose charging state is followed, and the handler's token.
+    battery: Option<(windows::Devices::Power::Battery, i64)>,
+    /// The callbacks' context; freed only after every registration ends.
+    follower: *mut PowerFollower,
+    /// The parameters Windows was handed, kept for as long as the registrations.
+    _params: Box<DeviceNotifySubscribeParameters>,
+}
+
+// SAFETY: the handles and the follower are used only to end the registrations, from whichever
+// thread drops the watch; the reports behind the follower are shared across threads already,
+// and the battery is an agile WinRT object.
+unsafe impl Send for PowerWatch {}
+
+/// Starts handing the computer's power to `reports` whenever Windows says it changed, until
+/// the watch is dropped. Windows calls each registration back at once with the setting's value
+/// now, so `reports` hears the power as it is when this returns.
+///
+/// The power source, the charge and the saver come from power setting notifications. Whether
+/// the battery charges comes from the battery's own report (`Battery.ReportUpdated`), which
+/// Windows raises at once when the battery starts or stops charging, also at a full charge with
+/// the power source and the charge unchanged.
+///
+/// With `memory`, a notification also reads the computer's memory into it, at most every
+/// [`crate::power::OTHER_WAKE_READ_GAP`], as Windows woke a thread for it anyway. `guest` is
+/// what the guest is called, in the log.
+pub fn watch_power(
+    reports: Arc<dyn PowerReports>,
+    memory: Option<Arc<MemoryFollow>>,
+    guest: &str,
+) -> Result<PowerWatch, String> {
+    let follower = Box::into_raw(Box::new(PowerFollower {
+        reports,
+        settings: Mutex::new(PowerSettings::default()),
+        memory,
+    }));
+    let params = Box::new(DeviceNotifySubscribeParameters {
+        callback: power_setting_callback,
+        context: follower.cast(),
+    });
+    let mut watch = PowerWatch {
+        handles: Vec::new(),
+        battery: None,
+        follower,
+        _params: params,
+    };
+    let required = [
+        (GUID_ACDC_POWER_SOURCE, "the power source"),
+        (GUID_BATTERY_PERCENTAGE_REMAINING, "the battery's charge"),
+        (GUID_POWER_SAVING_STATUS, "battery saver"),
+    ];
+    for (guid, what) in required {
+        match register_setting(guid, &watch._params) {
+            Ok(handle) => watch.handles.push(handle),
+            // Dropping the watch ends what was registered and frees the follower.
+            Err(code) => {
+                return Err(format!(
+                    "registering for notifications of {what}: {}",
+                    std::io::Error::from_raw_os_error(code as i32)
+                ))
+            }
+        }
+    }
+    // Windows before 11 24H2 does not know energy saver's setting, and has battery saver,
+    // registered above, in its place.
+    if let Ok(handle) = register_setting(GUID_ENERGY_SAVER_STATUS, &watch._params) {
+        watch.handles.push(handle);
+    }
+    watch.battery = match follow_charging(follower) {
+        Ok(battery) => Some(battery),
+        Err(why) => {
+            eprintln!("power: {guest} will hear the battery's charging state only with its charge or power source: {why}");
+            None
+        }
+    };
+    Ok(watch)
+}
+
+fn register_setting(
+    guid: u128,
+    params: &DeviceNotifySubscribeParameters,
+) -> Result<*mut std::ffi::c_void, u32> {
+    let guid = windows_sys::core::GUID::from_u128(guid);
+    let mut handle: *mut std::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: the parameters and their context outlive the registration, which the watch ends.
+    let code = unsafe {
+        PowerSettingRegisterNotification(
+            &guid,
+            DEVICE_NOTIFY_CALLBACK,
+            (params as *const DeviceNotifySubscribeParameters).cast(),
+            &mut handle,
+        )
+    };
+    if code == 0 {
+        Ok(handle)
+    } else {
+        Err(code)
+    }
+}
+
+/// Hands the follower every change of the computer's batteries' report (charging, idle,
+/// discharging, gone).
+fn follow_charging(
+    follower: *mut PowerFollower,
+) -> windows::core::Result<(windows::Devices::Power::Battery, i64)> {
+    use windows::core::IInspectable;
+    use windows::Devices::Power::Battery;
+    use windows::Foundation::TypedEventHandler;
+    let battery = Battery::AggregateBattery()?;
+    // The follower's address, carried as a number so the handler can be sent to WinRT's
+    // threads; the watch removes the handler before it frees the follower.
+    let follower = follower as usize;
+    let token = battery.ReportUpdated(&TypedEventHandler::<Battery, IInspectable>::new(
+        move |_, _| {
+            // SAFETY: the follower lives until the watch has removed this handler.
+            let follower = unsafe { &*(follower as *const PowerFollower) };
+            let _ =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| follower.changed(None)));
+            Ok(())
+        },
+    ))?;
+    Ok((battery, token))
+}
+
+impl Drop for PowerWatch {
+    fn drop(&mut self) {
+        if let Some((battery, token)) = self.battery.take() {
+            let _ = battery.RemoveReportUpdated(token);
+        }
+        // SAFETY: the registrations made in watch_power; once they end no callback runs, so
+        // the follower can be freed.
+        unsafe {
+            for handle in self.handles.drain(..) {
+                PowerSettingUnregisterNotification(handle);
+            }
+            drop(Box::from_raw(self.follower));
+        }
+    }
+}
+
+/// Follows the computer's power through [`watch_power`] and its memory through
+/// [`WindowsMemory`] until `stop` is used, handing both to `reports`, which passes on only what
+/// changed. The memory is read at the start, when Windows' low or high memory notification is
+/// set, at each moment the subsystem changes how much memory it uses
+/// ([`PowerReports::on_memory_moment`]), and with a power notification at most every
+/// [`crate::power::OTHER_WAKE_READ_GAP`]. Between them the thread sleeps with no time limit.
+/// `guest` is what the guest is called, in the log.
+pub fn follow(reports: Arc<dyn PowerReports>, guest: &'static str, stop: dsx_transport::Stop) {
+    let memory_follow = Arc::new(MemoryFollow::new());
+    let _power = match watch_power(
+        Arc::clone(&reports),
+        Some(Arc::clone(&memory_follow)),
+        guest,
+    ) {
+        Ok(watch) => Some(watch),
+        Err(why) => {
+            eprintln!("power: {guest} will not hear when the computer's power changes: {why}");
+            None
+        }
+    };
+    let memory = match WindowsMemory::new(guest) {
+        Ok(memory) => Arc::new(memory),
+        Err(why) => {
+            eprintln!("power: {guest} will not hear when the computer runs short of memory: {why}");
+            // The power notifications go on for as long as the service runs.
+            stop.wait();
+            return;
+        }
+    };
+    {
+        let memory = Arc::clone(&memory);
+        reports.on_memory_moment(Box::new(move || memory.moment()));
+    }
+    let _stopping = {
+        let memory = Arc::clone(&memory);
+        stop.close_on_stop(dsx_transport::Closer::new(move || memory.stop()))
+    };
+    follow_memory(&*reports, &memory_follow, &*memory);
+}
+
+/// Hands `event` to `reports`: before the computer sleeps every guest writes its data, waited
+/// for at most [`crate::power::SLEEP_WAIT`]; when it wakes every guest has its clock set.
+pub fn on_sleep_event(reports: &dyn PowerReports, event: SleepEvent) {
+    reports.on_sleep_event(event);
+}
+
+/// `DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS`.
+#[repr(C)]
+struct DeviceNotifySubscribeParameters {
+    callback:
+        unsafe extern "system" fn(*const std::ffi::c_void, u32, *const std::ffi::c_void) -> u32,
+    context: *mut std::ffi::c_void,
+}
+
+#[link(name = "powrprof")]
+extern "system" {
+    fn PowerRegisterSuspendResumeNotification(
+        flags: u32,
+        recipient: *const std::ffi::c_void,
+        handle: *mut *mut std::ffi::c_void,
+    ) -> u32;
+    fn PowerUnregisterSuspendResumeNotification(handle: *mut std::ffi::c_void) -> u32;
+}
+
+/// `DEVICE_NOTIFY_CALLBACK`.
+const DEVICE_NOTIFY_CALLBACK: u32 = 2;
+
+/// Windows' suspend and resume notifications, handed on for as long as this lives. They come
+/// for sleep, hibernation and, on a computer with modern standby, when it goes from the screen
+/// being off into its sleep.
+pub struct SleepWatch {
+    handle: *mut std::ffi::c_void,
+    /// The callback's context; freed only after the registration ends.
+    context: *mut Arc<dyn PowerReports>,
+    /// The parameters Windows was handed, kept for as long as the registration.
+    _params: Box<DeviceNotifySubscribeParameters>,
+}
+
+// SAFETY: the handle and context are used only to end the registration, from whichever thread
+// drops the watch; the reports behind the context are shared across threads already.
+unsafe impl Send for SleepWatch {}
+
+unsafe extern "system" fn sleep_callback(
+    context: *const std::ffi::c_void,
+    broadcast_type: u32,
+    _setting: *const std::ffi::c_void,
+) -> u32 {
+    if let Some(event) = sleep_event(broadcast_type) {
+        // SAFETY: the context is the reports the watch keeps alive until it ends the
+        // registration.
+        let reports = unsafe { &*(context as *const Arc<dyn PowerReports>) };
+        // A panic must not cross into Windows.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            on_sleep_event(&**reports, event)
+        }));
+    }
+    0
+}
+
+/// Starts handing Windows' suspend and resume notifications to `reports`, until the watch is
+/// dropped.
+pub fn watch_sleep(reports: Arc<dyn PowerReports>) -> Result<SleepWatch, String> {
+    let context = Box::into_raw(Box::new(reports));
+    let params = Box::new(DeviceNotifySubscribeParameters {
+        callback: sleep_callback,
+        context: context.cast(),
+    });
+    let mut handle: *mut std::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: the parameters and the context outlive the registration, which the watch ends.
+    let code = unsafe {
+        PowerRegisterSuspendResumeNotification(
+            DEVICE_NOTIFY_CALLBACK,
+            (&*params as *const DeviceNotifySubscribeParameters).cast(),
+            &mut handle,
+        )
+    };
+    if code != 0 {
+        // SAFETY: made above and never handed out.
+        drop(unsafe { Box::from_raw(context) });
+        return Err(format!(
+            "registering for suspend and resume notifications: {}",
+            std::io::Error::from_raw_os_error(code as i32)
+        ));
+    }
+    Ok(SleepWatch {
+        handle,
+        context,
+        _params: params,
+    })
+}
+
+impl Drop for SleepWatch {
+    fn drop(&mut self) {
+        // SAFETY: the registration made in watch_sleep; once it ends no callback runs, so the
+        // context can be freed.
+        unsafe {
+            PowerUnregisterSuspendResumeNotification(self.handle);
+            drop(Box::from_raw(self.context));
+        }
     }
 }

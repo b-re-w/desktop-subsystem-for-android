@@ -27,68 +27,10 @@ use crate::queue::Bell;
 use crate::session::Session;
 
 pub use dsx_hal::power::{
-    HostMemorySource, MemorySignal, MemoryWake, PowerReports, PowerState, SleepEvent, SLEEP_WAIT,
+    follow_memory, HostMemorySource, MemoryFollow, MemoryPressure, MemoryReads, MemorySignal,
+    MemoryWake, PowerReports, PowerState, SleepEvent, CLEAR_PERCENT, LOW_PERCENT,
+    OTHER_WAKE_READ_GAP, SLEEP_WAIT,
 };
-
-/// Says from the host's physical memory whether the host is short of it, with a margin so a
-/// host near the line does not flip back and forth: short once less than [`LOW_PERCENT`] of
-/// its memory is available, and no longer short once [`CLEAR_PERCENT`] is.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct MemoryPressure {
-    low: bool,
-}
-
-/// Below this share of physical memory available, in percent, the host is short of memory.
-pub const LOW_PERCENT: u64 = 10;
-/// At or above this share of physical memory available, in percent, it no longer is.
-pub const CLEAR_PERCENT: u64 = 20;
-
-impl MemoryPressure {
-    pub fn new() -> MemoryPressure {
-        MemoryPressure::default()
-    }
-
-    /// Takes in the host's memory now, both in KiB, and says whether the host is short of it.
-    /// A total of zero (unknown) changes nothing.
-    pub fn update(&mut self, total_kb: u64, available_kb: u64) -> bool {
-        if total_kb == 0 {
-            return self.low;
-        }
-        let percent = available_kb.saturating_mul(100) / total_kb;
-        if self.low {
-            self.low = percent < CLEAR_PERCENT;
-        } else {
-            self.low = percent < LOW_PERCENT;
-        }
-        self.low
-    }
-
-    pub fn low(&self) -> bool {
-        self.low
-    }
-
-    /// Takes in the host's memory now (both in KiB), logs when the host turns short of it or
-    /// stops being short, and hands the answer to `hub`.
-    pub fn observe(&mut self, hub: &PowerHub, total_kb: u64, available_kb: u64) -> bool {
-        let was_low = self.low;
-        let low = self.update(total_kb, available_kb);
-        if low != was_low {
-            eprintln!("{}", Self::change_line(total_kb, available_kb, low));
-        }
-        hub.update_memory(low);
-        low
-    }
-
-    /// The log line for the host turning short of memory (`low`) or no longer short.
-    pub fn change_line(total_kb: u64, available_kb: u64, low: bool) -> String {
-        format!(
-            "host memory: {} MiB of {} MiB available, {}",
-            available_kb / 1024,
-            total_kb / 1024,
-            if low { "short" } else { "no longer short" }
-        )
-    }
-}
 
 /// A moment when DSA itself changes how much of the host's memory it uses. The host's memory
 /// is read at each one, so a change DSA makes is weighed at once rather than at a later turn
@@ -140,119 +82,6 @@ impl MemoryMoment {
 /// What the platform does at a [`MemoryMoment`]: asks for a reading of the host's memory. It
 /// must not wait for the reading, as it runs on the session's thread.
 pub type MemoryMomentHook = Arc<dyn Fn(MemoryMoment) + Send + Sync>;
-
-/// A wake for another reason reads the host's memory at most this often. Such a wake comes for
-/// something else, and the memory rides along; it is never a reason of its own to read it.
-pub const OTHER_WAKE_READ_GAP: Duration = Duration::from_secs(10);
-
-/// When the host's memory is read, and which of the platform's signals to wait on next.
-///
-/// A set signal stays set while its condition holds, so after reading at the low signal the
-/// wait turns to the high one, and back after that: waiting on a signal that is already set
-/// would wake at once, again and again. The two never hold at once, so the turns never spin.
-/// While the wait is on the high signal the host is short of memory by the platform's measure,
-/// which is well below [`LOW_PERCENT`]; it cannot reach [`CLEAR_PERCENT`] without the high
-/// signal being set, so nothing is missed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MemoryReads {
-    watching: MemorySignal,
-    last_read: Option<Instant>,
-}
-
-impl Default for MemoryReads {
-    fn default() -> MemoryReads {
-        MemoryReads::new()
-    }
-}
-
-impl MemoryReads {
-    pub fn new() -> MemoryReads {
-        MemoryReads {
-            watching: MemorySignal::Low,
-            last_read: None,
-        }
-    }
-
-    /// The signal to wait on next.
-    pub fn watching(&self) -> MemorySignal {
-        self.watching
-    }
-
-    /// Takes in why the wait ended, at `now`, and says whether to read the memory now.
-    pub fn woke(&mut self, wake: MemoryWake, now: Instant) -> bool {
-        let read = match wake {
-            MemoryWake::Signaled(MemorySignal::Low) => {
-                self.watching = MemorySignal::High;
-                true
-            }
-            MemoryWake::Signaled(MemorySignal::High) => {
-                self.watching = MemorySignal::Low;
-                true
-            }
-            MemoryWake::Moment => true,
-            MemoryWake::Other => self
-                .last_read
-                .is_none_or(|at| now.saturating_duration_since(at) >= OTHER_WAKE_READ_GAP),
-        };
-        if read {
-            self.last_read = Some(now);
-        }
-        read
-    }
-}
-
-/// The host's memory as followed so far: whether it is short ([`MemoryPressure`]) and when to
-/// read it next ([`MemoryReads`]). Shared by the thread that waits and by threads that wake
-/// for something else ([`MemoryWake::Other`]), so they read in turn.
-#[derive(Debug, Default)]
-pub struct MemoryFollow {
-    state: Mutex<(MemoryPressure, MemoryReads)>,
-}
-
-impl MemoryFollow {
-    pub fn new() -> MemoryFollow {
-        MemoryFollow::default()
-    }
-
-    /// The signal to wait on next.
-    pub fn watching(&self) -> MemorySignal {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .1
-            .watching()
-    }
-
-    /// Takes in why a thread woke, and when the rule says so reads the memory with `read` and
-    /// hands the answer to `hub`. Returns whether it read.
-    pub fn woke(
-        &self,
-        hub: &PowerHub,
-        wake: MemoryWake,
-        now: Instant,
-        read: impl FnOnce() -> Option<(u64, u64)>,
-    ) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !state.1.woke(wake, now) {
-            return false;
-        }
-        if let Some((total_kb, available_kb)) = read() {
-            state.0.observe(hub, total_kb, available_kb);
-        }
-        true
-    }
-}
-
-/// Follows the host's memory for `hub` until `source` says to end: reads it once at the start,
-/// then only when [`MemoryReads`] says to, after each wait. The wait has no time limit, so the
-/// thread sleeps while nothing happens.
-pub fn follow_memory(hub: &PowerHub, follow: &MemoryFollow, source: &dyn HostMemorySource) {
-    // The memory as it is now, as the start is a moment of its own.
-    follow.woke(hub, MemoryWake::Moment, Instant::now(), || source.read());
-    while let Some(wake) = source.wait(follow.watching()) {
-        follow.woke(hub, wake, Instant::now(), || source.read());
-    }
-}
 
 /// Hands the host's power, and whether the host is short of memory, to every Android the
 /// service runs: the latest state to each new one, and every change to all of them.
@@ -477,155 +306,15 @@ impl PowerReports for PowerHub {
     fn on_sleep_event(&self, event: SleepEvent) -> bool {
         PowerHub::on_sleep_event(self, event)
     }
+
+    fn on_memory_moment(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        PowerHub::on_memory_moment(self, move |_| hook());
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn host_memory_turns_short_below_ten_percent_and_clears_at_twenty() {
-        let hub = PowerHub::new();
-        let mut pressure = MemoryPressure::new();
-        assert!(!pressure.observe(&hub, 1000, 500));
-        assert!(pressure.observe(&hub, 1000, 99));
-        assert!(pressure.observe(&hub, 1000, 199));
-        assert!(!pressure.observe(&hub, 1000, 200));
-    }
-
-    /// A platform whose waits end as `wakes` says, in turn, and whose memory reads as
-    /// `readings` says, in turn (total 1000 KiB, so each reading is the available share in
-    /// tenths of a percent). It records the signal each wait was on and how often it read.
-    struct FakeSource {
-        wakes: Mutex<std::collections::VecDeque<MemoryWake>>,
-        readings: Mutex<std::collections::VecDeque<u64>>,
-        waited_on: Mutex<Vec<MemorySignal>>,
-        reads: Mutex<usize>,
-    }
-
-    impl FakeSource {
-        fn new(wakes: &[MemoryWake], readings: &[u64]) -> FakeSource {
-            FakeSource {
-                wakes: Mutex::new(wakes.iter().copied().collect()),
-                readings: Mutex::new(readings.iter().copied().collect()),
-                waited_on: Mutex::new(Vec::new()),
-                reads: Mutex::new(0),
-            }
-        }
-    }
-
-    impl HostMemorySource for FakeSource {
-        fn wait(&self, watching: MemorySignal) -> Option<MemoryWake> {
-            self.waited_on.lock().unwrap().push(watching);
-            self.wakes.lock().unwrap().pop_front()
-        }
-
-        fn read(&self) -> Option<(u64, u64)> {
-            *self.reads.lock().unwrap() += 1;
-            let available = self.readings.lock().unwrap().pop_front()?;
-            Some((1000, available))
-        }
-    }
-
-    #[test]
-    fn nfr2_a_low_signal_reports_short_without_a_timer() {
-        let hub = PowerHub::new();
-        // Plenty at the start; the platform's low signal comes with 5% available.
-        let source = FakeSource::new(&[MemoryWake::Signaled(MemorySignal::Low)], &[500, 50]);
-        follow_memory(&hub, &MemoryFollow::new(), &source);
-        assert!(hub.memory_low());
-        assert_eq!(
-            *source.reads.lock().unwrap(),
-            2,
-            "once at the start, once at the signal"
-        );
-        // After the low signal the wait turns to the high one, so a low signal that stays set
-        // does not wake the thread again and again.
-        assert_eq!(
-            *source.waited_on.lock().unwrap(),
-            [MemorySignal::Low, MemorySignal::High]
-        );
-    }
-
-    #[test]
-    fn nfr2_reaching_twenty_percent_at_the_next_event_clears() {
-        let hub = PowerHub::new();
-        let source = FakeSource::new(
-            &[
-                MemoryWake::Signaled(MemorySignal::Low),
-                // An app closes: 15% is not yet enough.
-                MemoryWake::Moment,
-                // Another closes: 20% is.
-                MemoryWake::Moment,
-            ],
-            &[500, 50, 150, 200],
-        );
-        let follow = MemoryFollow::new();
-        follow_memory(&hub, &follow, &source);
-        assert!(!hub.memory_low());
-        assert_eq!(*source.reads.lock().unwrap(), 4);
-        // A moment does not turn the wait back to the low signal, which may still be set.
-        assert_eq!(
-            *source.waited_on.lock().unwrap(),
-            [
-                MemorySignal::Low,
-                MemorySignal::High,
-                MemorySignal::High,
-                MemorySignal::High
-            ]
-        );
-    }
-
-    #[test]
-    fn nfr2_the_high_signal_turns_the_wait_back_to_the_low_one() {
-        let mut reads = MemoryReads::new();
-        let now = Instant::now();
-        assert_eq!(reads.watching(), MemorySignal::Low);
-        assert!(reads.woke(MemoryWake::Signaled(MemorySignal::Low), now));
-        assert_eq!(reads.watching(), MemorySignal::High);
-        assert!(reads.woke(MemoryWake::Signaled(MemorySignal::High), now));
-        assert_eq!(reads.watching(), MemorySignal::Low);
-    }
-
-    #[test]
-    fn nfr2_no_reading_happens_on_a_timer() {
-        // The wait has no time limit: the follow reads at its start and after each wake, and
-        // never between them.
-        let hub = PowerHub::new();
-        let source = FakeSource::new(&[MemoryWake::Moment, MemoryWake::Moment], &[500, 500, 500]);
-        follow_memory(&hub, &MemoryFollow::new(), &source);
-        assert_eq!(*source.reads.lock().unwrap(), 3);
-
-        // A wake for something else reads at most once every ten seconds.
-        let mut reads = MemoryReads::new();
-        let start = Instant::now();
-        assert!(reads.woke(MemoryWake::Other, start));
-        assert!(!reads.woke(MemoryWake::Other, start + Duration::from_secs(1)));
-        assert!(!reads.woke(MemoryWake::Other, start + Duration::from_secs(9)));
-        assert!(reads.woke(MemoryWake::Other, start + OTHER_WAKE_READ_GAP));
-        // A moment always reads, and counts as the latest reading.
-        let later = start + Duration::from_secs(30);
-        assert!(reads.woke(MemoryWake::Moment, later));
-        assert!(!reads.woke(MemoryWake::Other, later + Duration::from_secs(5)));
-    }
-
-    #[test]
-    fn nfr2_a_wake_for_something_else_reads_through_the_shared_follow() {
-        let hub = PowerHub::new();
-        let follow = MemoryFollow::new();
-        let now = Instant::now();
-        assert!(follow.woke(&hub, MemoryWake::Other, now, || Some((1000, 50))));
-        assert!(hub.memory_low());
-        let mut asked = false;
-        assert!(!follow.woke(&hub, MemoryWake::Other, now, || {
-            asked = true;
-            Some((1000, 500))
-        }));
-        assert!(
-            !asked,
-            "nothing is read within ten seconds of the last reading"
-        );
-    }
 
     #[test]
     fn nfr2_doze_and_the_vms_start_and_stop_are_memory_moments() {
@@ -653,18 +342,6 @@ mod tests {
         assert_eq!(
             *moments.lock().unwrap(),
             [MemoryMoment::HostWoke, MemoryMoment::WindowOpened]
-        );
-    }
-
-    #[test]
-    fn host_memory_change_line_names_the_sizes_in_mib() {
-        assert_eq!(
-            MemoryPressure::change_line(8 * 1024 * 1024, 512 * 1024, true),
-            "host memory: 512 MiB of 8192 MiB available, short"
-        );
-        assert_eq!(
-            MemoryPressure::change_line(2048, 1024, false),
-            "host memory: 1 MiB of 2 MiB available, no longer short"
         );
     }
 }

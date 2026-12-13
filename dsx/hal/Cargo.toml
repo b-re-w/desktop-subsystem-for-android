@@ -118,6 +118,8 @@ windows-future = "0.3"
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The computer's memory from /proc/meminfo, which the power follow reads on the kernel's word.
+dsx-memory.workspace = true
 # The session bus and the system bus: GeoClue2 for the location, the desktop portals and the
 # device services. Pure Rust, so the host links no D-Bus C library.
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
