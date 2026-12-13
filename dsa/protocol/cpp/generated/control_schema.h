@@ -5,6 +5,6 @@
 namespace dsa::control::v1 {
 
 // SHA-256 of the normalised control.proto these sources were generated from.
-inline constexpr char kSchemaHashHex[] = "e5bf10acb153400f13b33e96e4b5ccef455ee8d3b092f1d77e137041d62bd914";
+inline constexpr char kSchemaHashHex[] = "d4f52cb3fb55e7f4cd568a9e13dbfc3798df2536fb2d0edab74cdc19afae8df0";
 
 }  // namespace dsa::control::v1

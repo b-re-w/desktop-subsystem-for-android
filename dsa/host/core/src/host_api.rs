@@ -1915,6 +1915,7 @@ fn task_to_wire(task: Task) -> types::Task {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             density_dpi: overlay.density_dpi,
+            owner_task_id: overlay.owner_task_id,
         }),
         below_title_bar: task.below_title_bar,
         title_bar_contract_forced: task.title_bar_contract_forced,
@@ -1978,6 +1979,7 @@ fn task_from_wire(task: types::Task) -> Task {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             density_dpi: overlay.density_dpi,
+            owner_task_id: overlay.owner_task_id,
         }),
         below_title_bar: task.below_title_bar,
         title_bar_contract_forced: task.title_bar_contract_forced,
@@ -5050,7 +5052,7 @@ impl HostApiService {
             bell,
             |out| {
                 for alert in android.untold_update_alerts(&peer.user) {
-                    let posted = NotificationEvent::Posted(alert.notification());
+                    let posted = NotificationEvent::posted(alert.notification());
                     if !out.send(notification_to_wire(posted)) {
                         return false;
                     }
@@ -12813,7 +12815,7 @@ impl NotificationStream {
         match decode(&frame) {
             Ok(Envelope {
                 body: Some(Body::Notification(n)),
-            }) => Ok(Some(NotificationEvent::Posted(Notification {
+            }) => Ok(Some(NotificationEvent::posted(Notification {
                 key: n.key,
                 package_name: n.package_name,
                 app_label: n.app_label,
