@@ -1,0 +1,116 @@
+diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
+index 6ee3b140f32..55f1198cd3f 100644
+--- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
++++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
+@@ -18,6 +18,15 @@
+ #include <atomic>
+ #if DETECT_OS_ANDROID
+ #include <sys/system_properties.h>
++#if defined(VK_USE_PLATFORM_ANDROID_KHR) || DETECT_OS_LINUX
++#include <fcntl.h>
++#include <linux/dma-buf.h>
++#include <linux/dma-heap.h>
++#include <errno.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++#endif
+ #endif
+ 
+ #include "CommandBufferStagingStream.h"
+@@ -5611,6 +5620,54 @@ VkResult ResourceTracker::on_vkImportFenceFdKHR(void* context, VkResult, VkDevic
+ #endif
+ }
+ 
++#if defined(VK_USE_PLATFORM_ANDROID_KHR) || DETECT_OS_LINUX
++#ifndef DMA_BUF_IOCTL_EXPORT_SYNC_FILE
++struct dma_buf_export_sync_file {
++    __u32 flags;
++    __s32 fd;
++};
++#define DMA_BUF_IOCTL_EXPORT_SYNC_FILE _IOWR(DMA_BUF_BASE, 2, struct dma_buf_export_sync_file)
++#endif
++
++// A sync file that is already signalled. Without a virtio-gpu device or a goldfish sync device
++// (a Hyper-V VM) nothing in the guest can make a sync file the host signals later, so a fence
++// is exported once the host has finished it, as a signalled sync file. A dma-buf with no
++// fences on it exports one (DMA_BUF_IOCTL_EXPORT_SYNC_FILE, Linux 6.0); the process keeps one
++// page of the system heap for it.
++static int signaledSyncFd() {
++    static const int buffer = [] {
++        const int heap = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
++        if (heap < 0) {
++            mesa_loge("cannot open /dev/dma_heap/system (%s): a fence cannot be exported",
++                      strerror(errno));
++            return -1;
++        }
++        struct dma_heap_allocation_data allocation = {};
++        allocation.len = 4096;
++        allocation.fd_flags = O_RDWR | O_CLOEXEC;
++        const int result = ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &allocation);
++        close(heap);
++        if (result != 0) {
++            mesa_loge("cannot allocate a dma-buf (%s): a fence cannot be exported",
++                      strerror(errno));
++            return -1;
++        }
++        return static_cast<int>(allocation.fd);
++    }();
++    if (buffer < 0) {
++        return -1;
++    }
++    struct dma_buf_export_sync_file exported = {};
++    exported.flags = DMA_BUF_SYNC_READ;
++    exported.fd = -1;
++    if (ioctl(buffer, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &exported) != 0) {
++        mesa_loge("cannot export a signalled sync file (%s)", strerror(errno));
++        return -1;
++    }
++    return exported.fd;
++}
++#endif
++
+ VkResult ResourceTracker::on_vkGetFenceFdKHR(void* context, VkResult, VkDevice device,
+                                              const VkFenceGetFdInfoKHR* pGetFdInfo, int* pFd) {
+     // export operation.
+@@ -5648,6 +5705,40 @@ VkResult ResourceTracker::on_vkGetFenceFdKHR(void* context, VkResult, VkDevice d
+         // Without a sync device the fence comes back signalled, so whoever waits on it reads
+         // the buffers at once: they must hold the drawing by then.
+         readBackForCpu(enc, device);
++
++        bool hostSignals = mFeatureInfo.hasVirtioGpuNativeSync;
++#if GFXSTREAM_ENABLE_GUEST_GOLDFISH
++        hostSignals = hostSignals || mSyncDeviceFd >= 0;
++#endif
++        if (!hostSignals) {
++            // No device makes a sync file the host signals. The fence used to come back as -1
++            // with VK_SUCCESS, which ANGLE takes as a failed export: eglCreateSyncKHR of a
++            // native fence failed, and Chrome showed buffers its GPU had not drawn yet (black
++            // frames). The fence is waited for on the host and goes out signalled instead.
++            {
++                std::lock_guard<std::recursive_mutex> lock(mLock);
++                auto it = info_VkFence.find(pGetFdInfo->fence);
++                if (it == info_VkFence.end() || !it->second.external ||
++                    !(it->second.exportFenceCreateInfo.handleTypes &
++                      VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT)) {
++                    mesa_loge("%s: VK_ERROR_OUT_OF_HOST_MEMORY: no sync fd created\n", __func__);
++                    return VK_ERROR_OUT_OF_HOST_MEMORY;
++                }
++                it->second.syncFd.reset();
++            }
++            if (currentFenceStatus == VK_NOT_READY) {
++                const VkResult waited = enc->vkWaitForFences(device, 1, &pGetFdInfo->fence, VK_TRUE,
++                                                             UINT64_MAX, true /* do lock */);
++                if (waited != VK_SUCCESS) {
++                    *pFd = -1;
++                    return waited == VK_ERROR_DEVICE_LOST ? VK_ERROR_DEVICE_LOST
++                                                          : VK_ERROR_OUT_OF_HOST_MEMORY;
++                }
++            }
++            *pFd = signaledSyncFd();
++            return *pFd >= 0 ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
++        }
++
+         // Fence is valid. We also create a new sync fd for a signaled
+         // fence, because ANGLE will use the returned fd directly to
+         // implement eglDupNativeFenceFDANDROID, where -1 is only returned
