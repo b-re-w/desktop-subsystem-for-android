@@ -1,11 +1,9 @@
-# 호스트 아키텍처: core와 플랫폼 어댑터의 경계
+# 호스트 아키텍처: `dsx/` core와 어댑터의 경계
 
-이 문서는 호스트를 `dsa/host/core`(정책)와 `dsa/host/platform/<os>`(어댑터)로 나누는 선을 긋고,
-지금 플랫폼마다 따로 있는 정책을 core로 옮기는 순서를 정한다. 근거는 INTENT D9와 AGENTS.md의
-"Policy in core, adapters thin (D9)" 규칙이다.
-
-구현은 이 문서의 단계를 하나씩 따라 한다. 단계마다 PR 하나다. 단계 안에서 판단이 필요한 곳은
-"구현자가 확인한다"로 적어 두었다. 그 밖의 판단은 하지 않는다.
+이 문서는 DSA의 코드를 두 저장소가 함께 쓰는 core(`dsx/`)와 DSA만 쓰는 것(`subsystems/dsa/`)으로
+나누는 선을 긋고, 지금 `dsa/`에 있는 코드를 그리로 옮기는 순서를 정한다. 근거는 INTENT D13(플랫폼
+중립 core, 정책은 core에, 어댑터는 얇게), D34(두 저장소와 함께 쓰는 core), D1(커널 프로세스 구조)과
+AGENTS.md의 "Repositories"와 "Architecture rules"다.
 
 기준은 세 가지다.
 
@@ -14,144 +12,86 @@
 - core는 OS API를 부르지 않고, OS 핸들을 들지 않고, `cfg(target_os)`나 `cfg(windows)`로
   갈라지지 않는다. `std::fs`, `std::time`, `std::thread`처럼 모든 OS에 같은 뜻으로 있는 표준
   라이브러리는 OS API로 보지 않는다.
-- 플랫폼 crate는 다른 플랫폼도 필요한 규칙, 상태 기계, 큐, 공식, 지역화 문자열의 사본을 갖지
+- 어댑터는 다른 호스트도 필요한 규칙, 상태 기계, 큐, 공식, 지역화 문자열의 사본을 갖지 않는다.
+
+## 1. 목표 배치
+
+### 1.1 `dsx/`: 층마다 폴더 하나
+
+`dsx/`는 DSA와 DSX 두 저장소에 같은 내용으로 있고, Core sync 워크플로가 양쪽을 맞춘다. 패키지나
+태그로 의존하지 않는다(INTENT D34). 층은 모든 Desktop Subsystem이 같이 쓰는 구조의 층이다.
+
+| 폴더 | 층 | 지금 코드에서 오는 것 |
+|---|---|---|
+| `dsx/process/` | 호스트가 보는 게스트의 사용자 영역: 게스트 프로세스마다의 호스트 프로세스와 그 수명, 우선순위(SPEC FR-44) | `dsa/host/core`의 세션 수명주기(`session`), 상태 보고, 전원과 Doze 정책 |
+| `dsx/syscall/` | 게스트 프로세스의 시스템 콜을 커널로 보내기(격리 칸, WHP와 Hypervisor.framework) | 새로 만든다(INTENT D1) |
+| `dsx/memory/` | 앱 메모리와 호스트로의 반환 | `memory` 정책, 메모리 로그, 공유 메모리 슬롯 규칙(SPEC PR-7) |
+| `dsx/files/` | 파일과 호스트 파일 캐시, 볼륨 값 | `disk` 정책의 볼륨 따라가기, 경로 규칙(`HostPaths`) |
+| `dsx/hal/` | HAL 경계 뒤의 장치: 소리, 카메라, 위치, 그래픽, 네트워크, USB 등 | `devices` 정책(audio, camera, sensors, location …), 렌더 GPU 고르기, Vulkan 구현 고르기 |
+| `dsx/window/` | 게스트 창마다 호스트 창 하나와 그 제목 표시줄 | `compositor`(크기 요청 큐, 캡션 띠, 캡션 아이콘, 히트 테스트, 접근성 이름), 창 메뉴 문구 |
+| `dsx/` 바로 아래 | 모든 층이 쓰는 것 | 프로토콜 정의와 생성기(`dsa/protocol`), 로컬 API 틀(`host_api`), 설정 저장소, 업데이트 |
+
+### 1.2 운영체제 차이는 파일로
+
+층 안에서 모든 호스트에 공통인 코드는 접미사 없는 이름이고, 한 호스트나 한 호스트 무리의 코드는
+Kotlin Multiplatform의 기본 소스 세트 이름을 접미사로 단다.
+
+```
+window.rs            모든 호스트 (core, OS API를 부르지 않는다)
+window.linux.rs      모든 Linux 호스트 (어댑터)
+window.linuxX64.rs   x86_64 Linux만
+window.mingw.rs      Windows
+window.macos.rs      macOS
+```
+
+- 접미사 없는 파일이 core다. OS API를 부르지 않고, OS 핸들을 들지 않으며, 플랫폼으로 갈라지지
   않는다.
+- 접미사 파일이 어댑터다. OS의 창, 장치, 파일, 서비스 관리자를 core의 타입과 호출로 옮기는 일만
+  한다.
+- Rust는 모듈에 `#[cfg]`와 `#[path]`를 달아 파일을 고르고, Kotlin은 같은 이름의 소스 세트를 쓴다.
+- 게스트 사이의 차이는 접미사가 아니다. 그 subsystem의 폴더(`subsystems/dsa/`)에 둔다.
 
-이 문서를 쓴 시점의 기준 커밋은 `feat/refactor-base`(b804229b)다. 줄 번호는 그 커밋 기준이다.
-구현자는 줄 번호가 아니라 함수 이름으로 찾는다.
+지금의 `dsa/host/platform/<os>/`는 이 접미사 파일이 된다. `windows/`는 `.mingw.rs`, `macos/`는
+`.macos.rs`, `unix/`(Linux와 macOS가 같이 쓰는 유닉스 소켓 로컬 API)는 둘 다에 맞는 소스 세트
+이름(`.native.rs`에서 Windows를 뺀 무리, 구현자가 확인한다)이 된다.
 
-## 1. 구조
+### 1.3 `subsystems/dsa/`: DSA만 쓰는 것
 
-### 1.1 계층
+- 안드로이드 쪽: 에이전트(시스템 앱), hwcomposer, HAL 클라이언트, 이미지 구성(`dsa/guest/`).
+- 안드로이드 커널 구성(binder 내장)과 그 빌드(`dsa/kernel/`).
+- 안드로이드 이미지 고르기와 구성 읽기(`image.json`), 안드로이드 버전 목록.
+- 안드로이드 고유 제어 메시지를 core의 층에 잇는 부분. 지금 `session.rs`가 안드로이드 프로토콜에
+  묶여 있는 것이 옮기기의 걸림돌이다. 세션의 OS 중립 상태 기계는 `dsx/process/`로, 안드로이드
+  메시지 해석은 여기로 나눈다.
+- 이미지에 싣는 바깥 앱과 그 설정은 `apps/`, 의존하는 라이브러리의 패치는 `patches/<라이브러리>/`다.
+- Vulkan 원격(`dsa/graphics/`)은 게스트에 기대지 않는 부분이 `dsx/hal/`로, 안드로이드 드라이버
+  쪽이 여기로 간다.
 
-```mermaid
-flowchart TB
-  subgraph Guest["게스트 (Android VM 안)"]
-    Agent["에이전트 (시스템 앱)"]
-    HWC["hwcomposer"]
-    HAL["HAL 클라이언트"]
-  end
+### 1.4 옮기는 순서
 
-  subgraph Protocol["dsa/protocol"]
-    Schema["메시지 정의 + 생성된 코덱\n(버전, 스키마 해시)"]
-  end
+1. 아래 §4의 단계로 플랫폼마다 따로 있는 정책을 지금의 `dsa/host/core`로 모은다. 그래야 옮길
+   것이 한 곳에 있다.
+2. 프로토콜과 로컬 API 틀을 `dsx/` 바로 아래로 옮긴다. 모든 층이 쓰기 때문이다.
+3. `dsx/window/`: 합성기와 캡션. 가장 크고, 게스트에 기대지 않는다.
+4. `dsx/process/`: 세션 상태 기계와 전원 정책. `session.rs`에서 안드로이드 메시지 해석을
+   `subsystems/dsa/`로 먼저 뗀다.
+5. `dsx/memory/`, `dsx/files/`: 메모리와 볼륨 정책.
+6. `dsx/hal/`: 장치 정책과 GPU 고르기.
+7. `dsx/syscall/`: 새 구조의 격리 칸. 처음부터 여기에 만든다.
+8. 남은 `dsa/` 코드(안드로이드 쪽, 커널, 이미지)를 `subsystems/dsa/`로 옮기고 `dsa/`를 없앤다.
 
-  subgraph Graphics["dsa/graphics"]
-    GFX["gfxstream 기반 Vulkan 원격"]
-  end
+각 단계는 PR 하나이고, 옮긴 뒤 Windows의 동작이 같음을 시험이 보인다. 단계마다 Core sync가 DSX로
+가져간다.
 
-  subgraph Core["dsa/host/core (정책, OS 중립)"]
-    Session["session\nSession, GuestLauncher"]
-    Boot["boot (신설)\nBootPlanner, BootPlan"]
-    Image["update\nImageStore, CurrentImage(신설)\nopen_updates, run_update_checks"]
-    Disk["disk (신설)\ngpt, user_disk::bring_disk_to"]
-    Mem["memory\nMemoryPlan(신설), GrowthPolicy(신설)"]
-    Comp["compositor\nResizeQueue(신설), caption, caption_icon"]
-    Text["ui_text (신설)\n캡션, 메뉴, 승인 문구"]
-    Signs["boot_signs (신설)\nBootSigns, watch_boot_signs"]
-    Api["host_api\nUserAndroid, UserAndroids"]
-    Dev["devices 정책\naudio, camera, sensors, location, ..."]
-  end
+### 1.5 VM 구조에만 있는 것
 
-  subgraph Ports["core가 정의하고 어댑터가 구현하는 포트"]
-    PLaunch["GuestLauncher"]
-    PDisk["DiskBackend (신설)"]
-    PFacts["HostFacts (신설)"]
-    PSettings["SettingsStore"]
-    PFetch["Fetch"]
-    PMemory["HostMemory, MemoryResizer"]
-    PRender["GraphicsRenderer, RendererLauncher"]
-    PDevices["AudioDevice, Cameras, HostSensors,\nLocationProvider, ShareHost, HostRootStore,\nApprovalPrompt, ..."]
-  end
+1.2.x(`preview`)의 VM 구조에만 있는 코드(HCS VM 구성, hvsocket, 사용자 디스크와 GPT, pstore 디스크,
+bootconfig 부팅 계획, VM 메모리 키우기)는 `dsx/`로 옮기지 않는다. 새 구조에는 그 자리가 없기
+때문이다. 아래 단계 가운데 그런 것은 "VM 구조만"이라고 적었다.
 
-  subgraph Win["platform/windows"]
-    WVM["HCS, hvsocket"]
-    WWin["Win32 + DirectComposition, TSF, UIA"]
-    WDisk["VHDX attach"]
-  end
-  subgraph Mac["platform/macos"]
-    MVM["Virtualization.framework, vsock"]
-    MWin["NSWindow + Metal, NSTextInput, AX"]
-    MDisk["raw 파일"]
-  end
-  subgraph Lin["platform/linux"]
-    LVM["crosvm, vhost-vsock"]
-    LWin["Wayland, text-input, AT-SPI"]
-    LDisk["raw 파일, 계정 권한"]
-  end
-  subgraph Unix["platform/unix (macOS와 Linux 공용)"]
-    USock["Unix 소켓 로컬 API, fd 프레임"]
-    UDisk["raw 디스크 DiskBackend (신설)"]
-  end
-
-  Agent <-->|"제어 채널 (vsock/hvsocket)"| Schema
-  HAL <--> Schema
-  HWC -->|"태스크별 레이어"| GFX
-  Schema <--> Session
-  GFX <--> PRender
-
-  Session --> PLaunch
-  Boot --> Image
-  Boot --> Disk
-  Boot --> Mem
-  Disk --> PDisk
-  Boot --> PFacts
-  Mem --> PFacts
-  Image --> PFetch
-  Session --> PMemory
-  Comp --> PRender
-  Dev --> PDevices
-  Api --> Session
-
-  PLaunch -.구현.- WVM & MVM & LVM
-  PDisk -.구현.- WDisk & UDisk
-  UDisk --- MDisk & LDisk
-  PRender -.구현.- WWin & MWin & LWin
-  USock --- Mac & Lin
-```
-
-### 1.2 흐름
-
-```mermaid
-sequenceDiagram
-  participant OS as 플랫폼 서비스 (serve)
-  participant BP as core boot::BootPlanner
-  participant IS as core update (ImageStore)
-  participant DK as core disk + DiskBackend
-  participant MM as core memory::MemoryPlan
-  participant VL as GuestLauncher (어댑터)
-  participant SS as core session::Session
-  participant WM as 어댑터 창 관리자
-  participant CQ as core compositor::ResizeQueue
-
-  OS->>BP: plan(user)
-  BP->>IS: current_image()
-  BP->>DK: prepare_user_disk(current, files)
-  BP->>MM: memory_plan(fixed, limit, HostFacts)
-  BP-->>OS: BootPlan (OS 중립)
-  OS->>VL: BootPlan을 HCS/VZ/crosvm 설정으로 옮김
-  SS->>VL: start(secret)
-  VL-->>SS: 게스트 시작
-  SS-->>OS: 태스크, 프레임, 장치 요청
-  OS->>WM: 태스크마다 창
-  WM->>CQ: 크기 요청, 그린 프레임
-  CQ-->>SS: 접고 속도를 맞춘 요청
-  SS->>VL: memory_growth_failed(why)
-  VL->>MM: GrowthPolicy가 정한다
-```
-
-데이터와 제어의 길은 이렇다.
-
-- **세션**: core `Session`이 핸드셰이크, 상태(시작, 지연, 실행, 도즈), 재시작을 가진다. 어댑터는
-  `GuestLauncher`로 VM을 켜고 끈다.
-- **VM 실행기**: core `BootPlanner`가 이미지, 디스크, 메모리를 정한 `BootPlan`을 만든다. 어댑터는
-  그것을 자기 하이퍼바이저 설정으로 옮기기만 한다.
-- **컴포지터**: 태스크와 창의 상태, 캡션 규칙, 크기 요청 큐는 core다. 창을 만들고 그리는 일은
-  어댑터다.
-- **장치**: 장치마다 core가 정책과 포트 trait을 갖고, 어댑터가 OS 장치를 붙인다(이미 대부분 그렇다).
-- **파일**: 공유 폴더 정책은 core `file_share`, OS 파일 시스템과 권한은 어댑터다.
-- **메모리**: 크기 공식, 증가 정책, 로그 문장은 core다. 물리 메모리 읽기와 VM 크기 바꾸기는
-  어댑터다.
+이 아래(§2부터)는 지금의 `dsa/host/core`와 `dsa/host/platform/<os>` 사이의 선이다. 옮긴 뒤에는
+`dsa/host/core`를 해당 층의 접미사 없는 파일로, 플랫폼 crate를 접미사 파일로 읽는다. 줄 번호는
+`feat/refactor-base`(b804229b) 기준이다. 구현자는 줄 번호가 아니라 함수 이름으로 찾는다.
 
 ## 2. 경계 규칙
 
@@ -428,7 +368,7 @@ pub fn log_memory(androids: &dyn UserAndroids, host: &dyn HostMemory,
   `memory_range_mb`(`android_vm.rs`)에서 `max > base`로 거른다. macOS는 `(start.min(max), ...)`로
   고친다. `memory_plan`은 Windows의 최종 효과(최대가 시작보다 크지 않으면 증가 없음)를 낸다.
 
-### 단계 4. 메모리 증가 실패 정책을 core로 (단계 3 뒤)
+### 단계 4. 메모리 증가 실패 정책을 core로 (단계 3 뒤) (VM 구조만)
 
 - **출발**: `windows/src/android_vm.rs:944` `memory_growth_failed`.
 - **도착**: `core/src/memory.rs` `GrowthPolicy`. `failed`는 로그 문장을 돌려주고, 4절 V4의 결정에
@@ -498,7 +438,7 @@ pub fn log_memory(androids: &dyn UserAndroids, host: &dyn HostMemory,
   `d9_image_without_manifest_falls_back_to_system_vhdx`.
 - **지움**: 두 `ImageFiles`와 `image_files`.
 
-### 단계 9. GPT와 사용자 디스크 알고리즘을 core로 (병렬 C)
+### 단계 9. GPT와 사용자 디스크 알고리즘을 core로 (병렬 C) (VM 구조만)
 
 - **출발**: `windows/src/gpt.rs` 전체, `windows/src/user_disk.rs:159` `bring_disk_to`와 그 도우미
   (`fit_to_data_template`, `replace_if_unused`에 해당하는 부분, `disk_image_version`,
@@ -520,7 +460,7 @@ pub fn log_memory(androids: &dyn UserAndroids, host: &dyn HostMemory,
 - **지움**: `macos/src/lib.rs:67`의 `#[path]`, macOS `user_disk.rs`의 알고리즘 사본, Linux
   `image.rs:424` `bring_disk_to`. Windows `gpt.rs`.
 
-### 단계 10. pstore 디스크를 공용 위치로 (병렬 C)
+### 단계 10. pstore 디스크를 공용 위치로 (병렬 C) (VM 구조만)
 
 - **출발**: `windows/src/pstore_disk.rs`.
 - **도착**: OS API를 쓰지 않으면 `core/src/disk/pstore.rs`, 쓰면 OS 중립 부분만 core로 가고 나머지는
@@ -530,7 +470,7 @@ pub fn log_memory(androids: &dyn UserAndroids, host: &dyn HostMemory,
 - **테스트**: 기존 테스트를 옮긴다. `d9_pstore_disk_is_made_once`.
 - **지움**: `#[path]`와 사본.
 
-### 단계 11. 부팅 계획을 core로 (단계 3, 5, 8, 9 뒤)
+### 단계 11. 부팅 계획을 core로 (단계 3, 5, 8, 9 뒤) (VM 구조만)
 
 - **출발**: Windows `create_user_android`의 updates 클로저(`erase_if_newer`, 템플릿 또는 빈 디스크,
   이미지 파일, 메모리). macOS `Planner::plan`. Linux `create_user_android`의 `plan` 클로저.
