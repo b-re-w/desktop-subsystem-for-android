@@ -2136,8 +2136,8 @@ mod tests {
 
     #[test]
     fn fr24_the_tray_follows_the_service_and_passes_a_stop_back() {
+        use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
         use dsa_host_core::host_api::UserAndroid;
-        use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
         use dsa_host_core::session::BackgroundRequest;
         use std::time::Instant;
 
@@ -2211,9 +2211,9 @@ mod tests {
 
     #[test]
     fn fr24_the_taskbar_preview_buttons_follow_the_session_and_reach_it() {
+        use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
         use dsa_host_core::background::Playback;
         use dsa_host_core::host_api::UserAndroid;
-        use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
         use dsa_host_core::session::BackgroundRequest;
         use std::time::Instant;
 

@@ -9,8 +9,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids};
 use dsa_host_core::host_api::{ProgramPhase, ProgramProgress, UserAndroid, UserAndroids};
-use dsa_host_core::host_api_conformance::{FakeAndroid, FakeAndroids};
 use dsa_host_core::input::{PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::session::SessionState;
 use dsa_host_core::ui_language::UiLanguage;
@@ -1439,7 +1439,7 @@ impl dsa_transport::Connector for DesktopOf {
 fn desktops(
     status: &Arc<ProgramStatus>,
 ) -> (
-    dsa_host_core::host_api_conformance::RunningService,
+    dsa_host_core::android_api::conformance::RunningService,
     dsa_transport::local::MemoryLocalConnector,
 ) {
     let (listener, connector) = dsa_transport::local::pair();
@@ -1450,8 +1450,10 @@ fn desktops(
             status: Arc::clone(&status),
         }) as Arc<dyn UserAndroid>)
     }));
-    let service =
-        dsa_host_core::host_api_conformance::RunningService::start(Box::new(listener), androids);
+    let service = dsa_host_core::android_api::conformance::RunningService::start(
+        Box::new(listener),
+        androids,
+    );
     (service, connector)
 }
 

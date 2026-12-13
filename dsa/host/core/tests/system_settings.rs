@@ -5,6 +5,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::android_api::{AndroidClient, AndroidService};
 use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::gamepads::{buttons, GamepadEvent, GamepadInfo, GamepadRumble, GamepadState};
@@ -12,7 +13,6 @@ use dsa_host_core::host_api::{
     ClientError, GamepadList, GamepadListStream, HostApiClient, HostApiService, PerUser,
     ServiceFacts, UserAndroid,
 };
-use dsa_host_core::host_api_conformance::RunningService;
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -315,7 +315,7 @@ fn serve(listener: Box<dyn LocalListener>, android: Arc<Following>) -> RunningSe
         Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
     }));
     let service = HostApiService::new(androids, "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
     RunningService::start_service(listener, service)
 }
@@ -1107,7 +1107,7 @@ fn fr44_a_control_without_a_key_is_refused_and_one_kept_before_is_left_out() {
         Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
     }));
     let service = HostApiService::new(androids, "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(
             Arc::clone(&store) as Arc<dyn SettingsStore>,
             ServiceFacts::default(),
@@ -1776,7 +1776,7 @@ fn fr35_the_settings_say_when_polkit_does_not_record_the_approving_admin() {
     }));
     let read = Arc::clone(&unrecorded);
     let service = HostApiService::new(androids, "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default())
         .with_approver_record(Arc::new(move || read.load(Ordering::Relaxed)));
     let _service = RunningService::start_service(Box::new(listener), service);

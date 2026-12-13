@@ -15,11 +15,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids, RunningService};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::compositor::window_sizing::{density_for_dpi, min_client_size, rescale};
 use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::host_api::{HostApiService, ServiceFacts, UserAndroid, UserAndroids};
-use dsa_host_core::host_api_conformance::{FakeAndroid, FakeAndroids, RunningService};
 use dsa_host_core::ime::{ImeCursor, ImeEditor, ImeEvent, InputKind};
 use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::keys::{keycode, meta, KeyAction, KeyEvent};
@@ -476,7 +476,7 @@ fn start_with(
     // The touch gestures follow the user's setting, which the service keeps.
     let service = if touch_gestures.is_some() {
         let service = HostApiService::new(androids.clone(), "test service")
-            .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+            .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
             .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
         RunningService::start_service(Box::new(api_listener), service)
     } else {

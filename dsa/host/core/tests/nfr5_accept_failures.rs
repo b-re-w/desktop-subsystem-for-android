@@ -10,9 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use dsa_host_core::accept_wait::{Held, Release};
+use dsa_host_core::android_api::conformance::FakeAndroids;
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::host_api::HostApiService;
-use dsa_host_core::host_api_conformance::FakeAndroids;
 use dsa_transport::local::{LocalListener, Peer};
 use dsa_transport::{memory, Closer, Connection, Connector, Listener, Stop, TransportError};
 
@@ -84,7 +84,7 @@ impl LocalListener for Scripted {
 fn serve(listener: Scripted, stop: Stop) -> mpsc::Receiver<Result<(), TransportError>> {
     let service = Arc::new(
         HostApiService::new(Arc::new(FakeAndroids::default()), "dsa-host test")
-            .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>(),
+            .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>(),
     );
     let (done, finished) = mpsc::channel();
     thread::spawn(move || {

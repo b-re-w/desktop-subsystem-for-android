@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::host_certificates::{
     self, added_roots, facts, source, FoundCertificate, HostRootStore,
 };

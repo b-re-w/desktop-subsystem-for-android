@@ -8,10 +8,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::device_crash::DeviceCrash;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
-use dsa_host_core::host_api_conformance::RunningService;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig};
 
 const WAIT: Duration = Duration::from_secs(10);

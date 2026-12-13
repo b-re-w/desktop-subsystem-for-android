@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
 use dsa_host_core::host_api::HostApiClient;
-use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
 use dsa_host_core::notifications::{Notification, NotificationEvent};
 use dsa_host_core::tasks::{Task, TaskEvent};
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};

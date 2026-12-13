@@ -11,10 +11,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use dsa_host_core::android_api::conformance::FakeAndroids;
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::camera::{self, Camera, CameraStream, CameraWatch, Cameras, Frame, Mode};
 use dsa_host_core::host_api::HostApiService;
-use dsa_host_core::host_api_conformance::FakeAndroids;
 use dsa_transport::{local, memory, Listener, Stop};
 
 /// How long each check leaves the port alone. Every loop this replaces woke at least every
@@ -93,7 +93,7 @@ fn nfr3_an_idle_local_api_waits_without_waking() {
     let served = stop.clone();
     let service = Arc::new(
         HostApiService::new(Arc::new(FakeAndroids::default()), "dsa-host test")
-            .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>(),
+            .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>(),
     );
     idle_then_stopped(wakeups, &stop, move || {
         service

@@ -8836,7 +8836,7 @@ fn next_language_answer(agent: &mut Box<dyn Connection>) -> Body {
 fn service_over(
     session: &Arc<Session>,
 ) -> (
-    dsa_host_core::host_api_conformance::RunningService,
+    dsa_host_core::android_api::conformance::RunningService,
     dsa_transport::local::MemoryLocalConnector,
 ) {
     use dsa_host_core::host_api::{PerUser, UserAndroid};
@@ -8845,8 +8845,10 @@ fn service_over(
     let androids = Arc::new(PerUser::new(move |_: &str| {
         Ok(Arc::clone(&session) as Arc<dyn UserAndroid>)
     }));
-    let service =
-        dsa_host_core::host_api_conformance::RunningService::start(Box::new(listener), androids);
+    let service = dsa_host_core::android_api::conformance::RunningService::start(
+        Box::new(listener),
+        androids,
+    );
     (service, connector)
 }
 

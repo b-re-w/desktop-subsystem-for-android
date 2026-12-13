@@ -7,9 +7,9 @@ mod common;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{ClientError, HostApiClient, PerUser, UserAndroid};
-use dsa_host_core::host_api_conformance::RunningService;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
 use dsa_host_core::tasks::{AppInfo, Bounds, Task, TaskEvent};
 use dsa_protocol::auth::BootSecret;
@@ -24,7 +24,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// A guest that only remembers the secret it was started with.
 #[derive(Clone, Default)]
-struct Guest(Arc<dsa_host_core::host_api_conformance::Waited<Option<BootSecret>>>);
+struct Guest(Arc<dsa_host_core::android_api::conformance::Waited<Option<BootSecret>>>);
 
 impl GuestLauncher for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {

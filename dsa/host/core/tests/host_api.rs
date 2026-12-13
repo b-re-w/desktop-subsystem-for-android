@@ -3,10 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dsa_host_core::android_api::conformance::{
+    FakeAndroid, FakeAndroids, PlainGuests, RunningService,
+};
 use dsa_host_core::android_api::{AndroidClient, AndroidService};
 use dsa_host_core::android_settings::AndroidSettings;
 use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid, UserAndroids};
-use dsa_host_core::host_api_conformance::{FakeAndroid, FakeAndroids, RunningService};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -17,12 +19,13 @@ use dsa_transport::{Connection, Connector, TransportError};
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn memory_local_pair() -> dsa_host_core::host_api_conformance::LocalPair {
+fn memory_local_pair() -> dsa_host_core::android_api::conformance::LocalPair {
     let (listener, connector) = local::pair();
     (Box::new(listener), Box::new(connector), "test".into())
 }
 
 dsa_host_core::host_api_conformance!(memory_local_pair());
+dsa_host_core::android_api_conformance!(memory_local_pair());
 
 /// Connects as a chosen user, as if the OS had reported that user.
 struct As(MemoryLocalConnector, &'static str);
@@ -54,7 +57,7 @@ fn settings_service(
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
     let store = Arc::new(dsa_host_core::settings::MemorySettings::default());
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(store.clone(), ServiceFacts::default());
     (
         RunningService::start_service(Box::new(listener), service),
@@ -153,7 +156,7 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
         })
     });
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(store.clone(), ServiceFacts::default())
         .with_network(network);
     let _service = RunningService::start_service(Box::new(listener), service);
@@ -204,7 +207,7 @@ fn fr28_the_network_says_whether_the_hosts_resolver_answers_androids_names() {
     });
     let androids = Arc::new(FakeAndroids::default());
     let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(
             Arc::new(dsa_host_core::settings::MemorySettings::default()),
             ServiceFacts::default(),
@@ -773,7 +776,7 @@ fn fr31_a_data_reset_stops_android_and_gives_it_a_fresh_disk_keeping_the_image_a
         .unwrap();
     let (listener, connector) = local::pair();
     let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(store.clone(), ServiceFacts::default())
         .with_widget_placements(placements.clone())
         .with_data_reset(Arc::new(template_reset(paths, template.clone(), None)));
@@ -826,7 +829,7 @@ fn fr31_a_reset_that_cannot_make_a_new_disk_keeps_the_old_one() {
     std::fs::write(user_root.join("android.image-version"), "1").unwrap();
     let (listener, connector) = local::pair();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_data_reset(Arc::new(template_reset(
             paths,
             dir.join("no-template"),
@@ -1390,11 +1393,18 @@ fn nfr3_a_tree_watch_wakes_for_what_rings_it_and_for_nothing_else() {
     assert_eq!(following.join().unwrap().unwrap(), TreeTurn::End);
 }
 
-/// A guest's own part of the local API that is not Android's: it answers one request every
-/// service hands on, and notes who asked.
-struct DesktopPart {
-    asked: Arc<std::sync::Mutex<Vec<String>>>,
+/// What only the fake desktop guest has: who asked its part of the service for something.
+#[derive(Default)]
+struct DesktopFake {
+    asked: std::sync::Mutex<Vec<String>>,
 }
+
+/// A fake guest of another kind than Android.
+type FakeDesktop = dsa_host_core::host_api_conformance::FakeGuest<DesktopFake>;
+
+/// A guest's own part of the local API that is not Android's: it answers one request every
+/// service hands on, and has the caller's guest note who asked.
+struct DesktopPart;
 
 impl dsa_host_core::host_api::GuestApi for DesktopPart {
     fn as_any(&self) -> &dyn std::any::Any {
@@ -1407,13 +1417,18 @@ impl dsa_host_core::host_api::GuestApi for DesktopPart {
 
     fn serve_request(
         &self,
-        _: &dsa_host_core::host_api::HostApiService,
+        service: &dsa_host_core::host_api::HostApiService,
         connection: Box<dyn Connection>,
         peer: &Peer,
         request: dsa_protocol::host_api::types::Request,
     ) -> Option<(Box<dyn Connection>, dsa_protocol::host_api::types::Response)> {
         use dsa_protocol::host_api::types::{self, response, Response};
-        self.asked.lock().unwrap().push(peer.user.clone());
+        let guest = service.androids().android(&peer.user).unwrap();
+        let fake = guest
+            .guest_part()
+            .and_then(|part| part.downcast_ref::<FakeDesktop>())
+            .expect("the desktop guest hands out its own part");
+        fake.asked.lock().unwrap().push(peer.user.clone());
         Some((
             connection,
             Response {
@@ -1427,23 +1442,22 @@ impl dsa_host_core::host_api::GuestApi for DesktopPart {
 #[test]
 fn nfr12_the_service_hands_what_it_does_not_answer_to_any_guests_own_part() {
     use dsa_host_core::host_api::HostApiService;
+    use dsa_host_core::host_api_conformance::FakeGuests;
     use dsa_protocol::host_api::types::{self, request, response};
     let (listener, connector) = local::pair();
-    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_guest(DesktopPart {
-            asked: Arc::clone(&asked),
-        });
+    let guests = Arc::new(FakeGuests::<DesktopFake>::default());
+    let service = HostApiService::new(guests.clone(), "test service").with_guest(DesktopPart);
     assert!(service.guest::<DesktopPart>().is_some());
     let _service = RunningService::start_service(Box::new(listener), service);
     let mut client = HostApiClient::connect(&mut As(connector, "dave"), "test", WAIT).unwrap();
     // A request the service has no answer of its own for reaches the guest's part, with the
-    // caller, and its answer comes back on the same connection.
+    // caller, and its answer comes back on the same connection. The part reaches the caller's
+    // guest, and the fake guest carries that kind of guest's own fields.
     let answer = client
         .exchange(request::Body::GetGapps(types::GetGapps {}), WAIT)
         .unwrap();
     assert!(matches!(answer, response::Body::Done(_)));
-    assert_eq!(*asked.lock().unwrap(), ["dave"]);
+    assert_eq!(*guests.of("dave").unwrap().asked.lock().unwrap(), ["dave"]);
     // What every guest has is still the service's own.
     assert!(client.status().is_ok());
 }
@@ -1453,7 +1467,7 @@ fn nfr12_a_service_without_a_guests_own_part_answers_those_requests_as_unknown()
     use dsa_host_core::host_api::{ClientError, HostApiService};
     use dsa_protocol::host_api::types::{self, request, ErrorCode};
     let (listener, connector) = local::pair();
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service");
+    let service = HostApiService::new(Arc::new(PlainGuests::default()), "test service");
     let _service = RunningService::start_service(Box::new(listener), service);
     let mut client = HostApiClient::connect(&mut As(connector, "dave"), "test", WAIT).unwrap();
     let refused = client

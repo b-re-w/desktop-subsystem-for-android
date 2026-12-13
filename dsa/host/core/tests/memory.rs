@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiClient, HostApiService, PerUser, UserAndroid, UserAndroids};
-use dsa_host_core::host_api_conformance::RunningService;
 use dsa_host_core::memory::{
     held_line, snapshot_from_wire, snapshot_json, snapshot_to_wire, summary_lines,
     GooglePlayMemory, GuestMemory, GuestMemoryReport, HeldMemory, HostMemory, HostProcessMemory,
@@ -428,7 +428,7 @@ const WAIT: Duration = Duration::from_secs(10);
 const MIB: u64 = 1024;
 
 #[derive(Clone, Default)]
-struct Guest(Arc<dsa_host_core::host_api_conformance::Waited<Option<BootSecret>>>);
+struct Guest(Arc<dsa_host_core::android_api::conformance::Waited<Option<BootSecret>>>);
 
 impl GuestLauncher for Guest {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
@@ -548,7 +548,7 @@ fn setup() -> Setup {
         Ok(Arc::clone(&for_service) as Arc<dyn UserAndroid>)
     }));
     let service = HostApiService::new(androids, "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_host_memory(Arc::clone(&host) as Arc<dyn HostMemory>)
         .with_memory_wait(WAIT);
     let service = RunningService::start_service(Box::new(api_listener), service);

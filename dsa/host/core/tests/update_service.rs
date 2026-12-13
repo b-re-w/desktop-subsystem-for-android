@@ -2340,7 +2340,7 @@ impl Connector for DesktopOf {
 fn desktops(
     android: &Arc<UpdatingAndroid>,
 ) -> (
-    dsa_host_core::host_api_conformance::RunningService,
+    dsa_host_core::android_api::conformance::RunningService,
     dsa_transport::local::MemoryLocalConnector,
 ) {
     let (listener, connector) = dsa_transport::local::pair();
@@ -2348,8 +2348,10 @@ fn desktops(
     let androids = Arc::new(dsa_host_core::host_api::PerUser::new(move |_: &str| {
         Ok(Arc::clone(&android) as Arc<dyn UserAndroid>)
     }));
-    let service =
-        dsa_host_core::host_api_conformance::RunningService::start(Box::new(listener), androids);
+    let service = dsa_host_core::android_api::conformance::RunningService::start(
+        Box::new(listener),
+        androids,
+    );
     (service, connector)
 }
 

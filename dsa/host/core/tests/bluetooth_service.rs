@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::{RunningService, Waited};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
-use dsa_host_core::host_api_conformance::{RunningService, Waited};
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::{ProgramStatus, WithProgramStatus};

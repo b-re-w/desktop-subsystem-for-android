@@ -306,7 +306,7 @@ fn fr21_the_archive_is_a_zip_of_the_guest_and_host_files() {
 
 /// A guest whose only state is the secret its daemon would know.
 #[derive(Clone, Default)]
-struct Launcher(Arc<dsa_host_core::host_api_conformance::Waited<Option<BootSecret>>>);
+struct Launcher(Arc<dsa_host_core::android_api::conformance::Waited<Option<BootSecret>>>);
 
 impl Launcher {
     /// The secret of the boot, once the session has started the guest.
@@ -640,7 +640,7 @@ fn service_for(alice: &Guest, bob: &Guest) -> (MemoryLocalConnector, Stop) {
     });
     let service = Arc::new(
         HostApiService::new(Arc::new(androids), "test service")
-            .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>(),
+            .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>(),
     );
     let (listener, connector) = dsa_transport::local::pair();
     let stop = Stop::new();

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
 use dsa_host_core::compositor::FakeRenderer;
-use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
 use dsa_host_windows::app_window::launch::{ensure_window_manager, prepare_app};
 use dsa_host_windows::app_window::{

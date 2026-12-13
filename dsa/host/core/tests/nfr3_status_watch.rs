@@ -7,12 +7,12 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::host_api::{
     HostApiClient, HostApiService, ServiceFacts, StatusNews, StatusNow, UserAndroid,
 };
-use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
 use dsa_host_core::session::SessionState;
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};
 use dsa_transport::{Connection, Connector, Stop, TransportError};
@@ -38,7 +38,7 @@ fn service() -> (RunningService, Arc<FakeAndroids>, MemoryLocalConnector) {
     let (listener, connector) = local::pair();
     let androids = Arc::new(FakeAndroids::default());
     let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(
             Arc::new(dsa_host_core::settings::MemorySettings::default()),
             ServiceFacts::default(),
@@ -167,7 +167,7 @@ fn fr45_a_change_of_the_organization_policy_is_told_on_the_watch() {
         Arc::clone(&policy),
     ));
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(store, ServiceFacts::default())
         .with_organization_policy(Arc::clone(&policy));
     let _service = RunningService::start_service(Box::new(listener), service);
@@ -407,8 +407,8 @@ fn nfr3_a_follower_that_cannot_reach_the_service_tries_again_only_when_it_starts
 
 #[test]
 fn nfr3_the_service_hears_of_every_users_android_changing_and_of_one_made() {
+    use dsa_host_core::android_api::conformance::FakeAndroid;
     use dsa_host_core::host_api::{PerUser, UserAndroids};
-    use dsa_host_core::host_api_conformance::FakeAndroid;
     use dsa_host_core::queue::Bell;
     let made: Arc<std::sync::Mutex<Vec<Arc<FakeAndroid>>>> = Arc::default();
     let androids = {

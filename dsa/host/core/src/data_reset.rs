@@ -196,8 +196,8 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::android_api::conformance::FakeAndroid;
     use crate::host_api::stop_every;
-    use crate::host_api_conformance::FakeAndroid;
     use crate::ime::ImeEvent;
     use crate::input::{CaptureInput, PointerEvent};
     use crate::keys::KeyEvent;

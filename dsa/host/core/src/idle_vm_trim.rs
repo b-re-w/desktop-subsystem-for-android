@@ -797,7 +797,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::host_api_conformance::FakeAndroids;
+    use crate::android_api::conformance::FakeAndroids;
 
     const WAIT: Duration = Duration::from_secs(10);
 
