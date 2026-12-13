@@ -3955,6 +3955,13 @@ CUTTLEFISH_COMPOSER_APEXES = [
 # Cuttlefish's power APEX also holds its power statistics HAL, a mock the framework does not
 # need. Each runs in the vendor policy's own domain for its HAL; power.cil lets both reach
 # dsa-channeld.
+#
+# The fingerprint HAL is built with them (dsa/guest/power). Its one finger is the host's owner
+# check: an app's biometric prompt succeeds when the host's FingerprintTouch says the owner
+# confirmed it is them. It is also a party of KeyMint's shared secret
+# (ISharedSecret/fingerprint), so the tokens it signs are KeyMint's to trust. It declares the
+# fingerprint feature itself (dsa-fingerprint-feature.xml), which the image otherwise
+# withdraws, and keeps each user's finger in its own folder.
 POWER_DIR = REPO / "dsa/guest/power"
 POWER_FILES = {
     "VENDOR/bin/hw/dsa-power": None,
@@ -3963,10 +3970,22 @@ POWER_FILES = {
     "VENDOR/etc/init/dsa-health.rc": POWER_DIR / "dsa-health.rc",
     "VENDOR/etc/vintf/manifest/dsa-power.xml": POWER_DIR / "dsa-power.xml",
     "VENDOR/etc/vintf/manifest/dsa-health.xml": POWER_DIR / "dsa-health.xml",
+    "VENDOR/bin/hw/dsa-fingerprint": None,
+    "VENDOR/etc/init/dsa-fingerprint.rc": POWER_DIR / "dsa-fingerprint.rc",
+    "VENDOR/etc/vintf/manifest/dsa-fingerprint.xml": POWER_DIR / "dsa-fingerprint.xml",
+    "VENDOR/etc/permissions/dsa-fingerprint.xml": POWER_DIR / "dsa-fingerprint-feature.xml",
 }
+FINGERPRINT_DATA_DIR = "/data/vendor/dsa_fingerprint"
+FINGERPRINT_SECRET_INSTANCE = "android.hardware.security.sharedsecret.ISharedSecret/fingerprint"
+FINGERPRINT_SECRET_CONTEXT = f"{FINGERPRINT_SECRET_INSTANCE} u:object_r:hal_sharedsecret_service:s0"
+FINGERPRINT_FEATURE = "android.hardware.fingerprint"
 POWER_CONTEXTS = [
     (r"/vendor/bin/hw/dsa-power", "/vendor/bin/hw/dsa-power u:object_r:hal_power_default_exec:s0"),
     (r"/vendor/bin/hw/dsa-health", "/vendor/bin/hw/dsa-health u:object_r:hal_health_default_exec:s0"),
+    (r"/vendor/bin/hw/dsa-fingerprint",
+     "/vendor/bin/hw/dsa-fingerprint u:object_r:hal_fingerprint_default_exec:s0"),
+    ("/data/vendor/dsa_fingerprint(",
+     "/data/vendor/dsa_fingerprint(/.*)? u:object_r:dsa_fingerprint_data_file:s0"),
 ]
 CUTTLEFISH_POWER_APEXES = [
     "com.android.hardware.power",
@@ -4038,13 +4057,14 @@ BLUETOOTH_DATA_MKDIR = f"    mkdir {BLUETOOTH_DATA_DIR} 0700 bluetooth bluetooth
 BLUETOOTH_FEATURES = ["android.hardware.bluetooth", "android.hardware.bluetooth_le"]
 
 
-def unavailable_features(bluetooth=False):
+def unavailable_features(bluetooth=False, fingerprint=False):
     """The features the image withdraws (unavailable-features.xml), the Bluetooth ones only
-    while it has no Bluetooth HAL."""
+    while it has no Bluetooth HAL, and the fingerprint one only while it has no fingerprint HAL
+    (`fingerprint`, which comes with the power HALs)."""
     text = (HERE / "unavailable-features.xml").read_text()
-    if bluetooth:
-        text = "".join(line for line in text.splitlines(keepends=True)
-                       if not any(f'<unavailable-feature name="{f}" />' in line for f in BLUETOOTH_FEATURES))
+    kept = (BLUETOOTH_FEATURES if bluetooth else []) + ([FINGERPRINT_FEATURE] if fingerprint else [])
+    text = "".join(line for line in text.splitlines(keepends=True)
+                   if not any(f'<unavailable-feature name="{f}" />' in line for f in kept))
     return text.encode()
 
 # DSA's Codec 2.0 HAL (dsa/guest/codec2), whose video decoders decode on the host's GPU. It
@@ -7207,9 +7227,10 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     return "\n".join(lines) + ("\n" if lines else "")
 
 
-def update_vendor_service_contexts(text, codec2=False, channeld=True, camera=False):
+def update_vendor_service_contexts(text, codec2=False, channeld=True, camera=False, fingerprint=False):
     """Labels the daemon's binder service in vendor_service_contexts if it is not yet, the
-    codec HAL's when `codec2` is set, and the camera HAL's when `camera` is set."""
+    codec HAL's when `codec2` is set, the camera HAL's when `camera` is set, and the
+    fingerprint HAL's shared secret party (a shared secret service) when `fingerprint` is set."""
     lines = text.splitlines()
     if channeld and not any(line.split()[:1] == [CHANNEL_INSTANCE] for line in lines):
         lines.append(CHANNEL_SERVICE_CONTEXT)
@@ -7217,6 +7238,8 @@ def update_vendor_service_contexts(text, codec2=False, channeld=True, camera=Fal
         lines.append(CODEC2_SERVICE_CONTEXT)
     if camera and not any(line.split()[:1] == [CAMERA_INSTANCE] for line in lines):
         lines.append(CAMERA_SERVICE_CONTEXT)
+    if fingerprint and not any(line.split()[:1] == [FINGERPRINT_SECRET_INSTANCE] for line in lines):
+        lines.append(FINGERPRINT_SECRET_CONTEXT)
     return "\n".join(lines) + "\n"
 
 
@@ -7413,6 +7436,8 @@ CHANNEL_CALLBACK_HALS = [
     ("dsa-hwcomposer", "hal_graphics_composer_server", "channeld.cil", "no task gets a window"),
     ("dsa-power", "hal_power_server", "power.cil", "the host never hears the guest's power hints"),
     ("dsa-health", "hal_health_server", "power.cil", "the guest's battery never follows the host's power"),
+    ("dsa-fingerprint", "hal_fingerprint_server", "power.cil",
+     "an app's biometric prompt never hears the host's owner check"),
     ("dsa-gnss", "hal_gnss_server", "gnss.cil", "the guest's location never follows the host's"),
     ("dsa-bluetooth", "hal_bluetooth_server", "bluetooth.cil", "apps never reach the host's Bluetooth"),
 ]
@@ -8451,10 +8476,10 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     if widevine_hal:
                         data = with_widevine_file_contexts(data.decode()).encode()
                 elif name == VENDOR_SERVICE_CONTEXTS:
-                    if channeld_payload is not None or has_codec2 or has_camera:
+                    if channeld_payload is not None or has_codec2 or has_camera or has_power:
                         data = update_vendor_service_contexts(
                             data.decode(), codec2=has_codec2, channeld=channeld_payload is not None,
-                            camera=has_camera).encode()
+                            camera=has_camera, fingerprint=has_power).encode()
                     # Whatever the vendor policy declares: a vendor built without Widevine
                     # labels no such service, and servicemanager would refuse the module's.
                     data = with_widevine_service_context(data.decode()).encode()
@@ -8507,7 +8532,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(directory_entry(folder + "/"), b"")
         if VENDOR_PROPERTY_CONTEXTS not in names:
             zout.writestr(VENDOR_PROPERTY_CONTEXTS, update_vendor_property_contexts(""))
-        zout.writestr(UNAVAILABLE_FEATURES, unavailable_features(has_bluetooth))
+        zout.writestr(UNAVAILABLE_FEATURES, unavailable_features(has_bluetooth, fingerprint=has_power))
         if has_hwcomposer:
             zout.writestr(HWCOMPOSER_BINARY, hwcomposer_payload)
             zout.writestr(HWCOMPOSER_RC, (HWCOMPOSER_DIR / "dsa-hwcomposer.rc").read_bytes())
@@ -8559,7 +8584,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             zout.writestr(KEYMINT_RC, KEYMINT_RC_SOURCE.read_bytes())
         if VENDOR_SERVICE_CONTEXTS not in names:
             contexts = update_vendor_service_contexts(
-                "", codec2=has_codec2, channeld=channeld_payload is not None, camera=has_camera)
+                "", codec2=has_codec2, channeld=channeld_payload is not None, camera=has_camera,
+                fingerprint=has_power)
             contexts = with_widevine_service_context(contexts)
             zout.writestr(VENDOR_SERVICE_CONTEXTS, contexts)
         if overlay_payload is not None:

@@ -2827,6 +2827,7 @@ class ImageLayoutTests(unittest.TestCase):
             hal.mkdir()
             (hal / "dsa-power").write_bytes(b"\x7fELF power")
             (hal / "dsa-health").write_bytes(b"\x7fELF health")
+            (hal / "dsa-fingerprint").write_bytes(b"\x7fELF fingerprint")
             channeld = root / "dsa-channeld"
             channeld.write_bytes(b"\x7fELF channeld")
             with zipfile.ZipFile(source, "w") as archive:
@@ -2883,6 +2884,32 @@ class ImageLayoutTests(unittest.TestCase):
                 # Both subscribe when servicemanager calls them back with the daemon's registration.
                 self.assertIn("(allow servicemanager hal_power_server (binder (call transfer)))", policy)
                 self.assertIn("(allow servicemanager hal_health_server (binder (call transfer)))", policy)
+
+                # The fingerprint HAL comes with them: its finger is the host's owner check.
+                self.assertEqual(archive.read("VENDOR/bin/hw/dsa-fingerprint"), b"\x7fELF fingerprint")
+                self.assertIn("service vendor.dsa-fingerprint /vendor/bin/hw/dsa-fingerprint",
+                              archive.read("VENDOR/etc/init/dsa-fingerprint.rc").decode())
+                fingerprint = archive.read("VENDOR/etc/vintf/manifest/dsa-fingerprint.xml").decode()
+                self.assertIn("<fqname>IFingerprint/default</fqname>", fingerprint)
+                self.assertIn("<fqname>ISharedSecret/fingerprint</fqname>", fingerprint)
+                self.assertIn('<feature name="android.hardware.fingerprint" />',
+                              archive.read("VENDOR/etc/permissions/dsa-fingerprint.xml").decode())
+                self.assertIn("/vendor/bin/hw/dsa-fingerprint u:object_r:hal_fingerprint_default_exec:s0", contexts)
+                self.assertIn("/data/vendor/dsa_fingerprint(/.*)? u:object_r:dsa_fingerprint_data_file:s0", contexts)
+                self.assertIn(make_image.FINGERPRINT_SECRET_CONTEXT,
+                              archive.read("VENDOR/etc/selinux/vendor_service_contexts").decode())
+                self.assertIn("(typeattributeset hal_sharedsecret_server (hal_fingerprint_default))", policy)
+                self.assertNotIn('<unavailable-feature name="android.hardware.fingerprint" />',
+                                 archive.read("VENDOR/etc/permissions/dsa-unavailable-features.xml").decode())
+
+    def test_fr36_without_the_fingerprint_hal_the_feature_stays_withdrawn(self):
+        self.assertIn(b'<unavailable-feature name="android.hardware.fingerprint" />',
+                      make_image.unavailable_features())
+        self.assertNotIn(b'<unavailable-feature name="android.hardware.fingerprint" />',
+                         make_image.unavailable_features(fingerprint=True))
+        # Bluetooth's lines go only with its own HAL.
+        self.assertIn(b'<unavailable-feature name="android.hardware.bluetooth" />',
+                      make_image.unavailable_features(fingerprint=True))
 
     def test_pr4_the_power_hals_need_the_channel_daemon(self):
         with tempfile.TemporaryDirectory() as tmp:
