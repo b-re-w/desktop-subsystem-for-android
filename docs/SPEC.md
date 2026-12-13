@@ -1265,7 +1265,7 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 남은 측정: 커널 프로세스의 실제 크기(지금 VM 커널은 회수 불가 slab 77, 페이지 표 28, vmalloc 41 MiB), 호스트가 건드리지 않은 페이지를 내보내는 속도, 앱이 떠 있을 때의 값. 측정 순서는 PROJECT에 있다.
 
 - 수용 기준: 위 ART와 zygote 규칙이 이미지와 에이전트에 있다(`nfr1_art_keeps_less_free_heap_without_lowering_what_an_app_may_use`, `nfr1_zygote_does_not_preload_what_a_desktop_never_uses`, `nfr1_a_hidden_app_is_trimmed_then_compacted_once`, `nfr1_an_app_playing_audio_or_with_a_foreground_service_gets_only_ui_hidden`, `nfr1_a_covered_window_counts_as_hidden_but_does_not_let_the_guest_sleep`).
-- 수용 기준: 실제 PC에서 앱 없이 10분 쉰 뒤 DSA 전체의 실제 RAM이 100 MiB 미만이다. FLO를 연 상태의 값을 같은 방법으로 적는다. (수동 확인, 수치와 환경을 기록한다)
+- 수용 기준: 실제 PC에서 앱이 없을 때 DSA 전체의 실제 RAM이 100 MiB 미만이다. FLO를 연 상태의 값을 같은 방법으로 적는다. (수동 확인, 수치와 환경을 기록한다)
 
 ### NFR-2 메모리 반환 (`Draft`)
 - 안드로이드에 고정된 메모리 상한이 없다. 메모리는 프로세스마다의 호스트 메모리이므로 쓰는 만큼만 잡고, 프로세스가 놓거나 끝나면 바로 호스트로 돌아간다. 핫애드, 시작 크기, 페이지 구조 예약이 없다.
@@ -1382,7 +1382,7 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 - 수용 기준: 소유자 PC에서 설정 `dozen`으로 OpenGL ES 앱 하나와 Vulkan 앱 하나가 태스크 창에 올바르게 그려지고, PR-3의 세 측정을 같은 GPU의 네이티브 드라이버와 함께 기록한다. 네이티브 Vulkan이 없는 실기(예: Haswell, Broadwell, 옛 Snapdragon)를 구하면 같은 확인을 그 기기에서도 한다. (수동 확인)
 - 수용 기준: 활성 디스플레이 목록이 주어지면, 설정이 없거나 `display`일 때 주 모니터 어댑터의 LUID를 고르고, `integrated`, `discrete`, 장치 이름은 각각 그 규칙이 되며, 주 모니터를 찾지 못하면 기본 순위로 돌아간다. 잘못된 설정은 거부되고 기본값으로 돌아간다.
 - 수용 기준: 렌더러는 요청한 규칙에 맞는 Vulkan 장치를 고르고, 맞는 장치가 없으면 기본 순위로 고르며, 어느 쪽이었는지 알려 준다.
-- 측정 기준: 일반 앱 스크롤, OpenGL ES 게임, Vulkan 게임 세 가지로 프레임 시간, CPU 사용률, 게스트와 호스트 메모리를 기록한다. dxg 대안 경로를 실험하면 같은 세 가지로 비교한다.
+- 측정 기준: 일반 앱 스크롤, OpenGL ES 게임, Vulkan 게임 세 가지로 프레임 시간, CPU 사용률, 게스트와 호스트 메모리를 기록한다.
 
 ### PR-4 호스트 HAL (`Agreed`)
 - 호스트로 옮기는 HAL은 안드로이드에 진짜 HAL 서비스로 두고, 그 서비스가 부르는 장치 일은 커널 프로세스가 호스트 API로 직접 한다(INTENT D5). 커널 프로세스 밖의 호스트 프로세스와 주고받는 메시지는 제어 채널과 같은 프로토콜 정의(PR-2)로 만들고, 연결할 때 프로토콜 버전과 스키마 해시를 확인한다. 처음 대상은 동영상 코덱, 오디오, 전원과 배터리다.
