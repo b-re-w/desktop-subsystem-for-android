@@ -5599,7 +5599,7 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
 #[test]
 fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
     use dsa_host_core::host_api::SettingsReport;
-    use dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND;
+    use dsa_host_core::root_approval::ui_text::POLKIT_INFO_COMMAND;
     let report = |unrecorded: bool| SettingsReport {
         install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),

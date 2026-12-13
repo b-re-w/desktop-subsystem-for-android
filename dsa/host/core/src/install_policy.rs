@@ -18,6 +18,12 @@
 
 use crate::apk_info::signing::{certificate_hex_is, normalise_certificate_sha256};
 
+/// The install policy's words in each interface language. They are this module's own, built on
+/// the shared [`crate::ui_language::UiLanguage`], so the shared word tables know nothing of the
+/// install policy.
+#[path = "ui_text/install_policy.rs"]
+pub mod ui_text;
+
 /// The agent's package: an install it makes is one the host sent (the install window, drag
 /// and drop, `dsa install`, and the stores and apps DSA installs itself).
 pub const AGENT_PACKAGE: &str = "io.github.thisisthepy.dsa.agent";

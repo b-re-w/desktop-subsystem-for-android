@@ -64,6 +64,12 @@ use crate::tasks::AppInfo;
 use crate::ui_language::UiLanguage;
 use crate::ui_text::fill;
 
+/// The root approval's words in each interface language. They are this module's own, built on
+/// the shared [`crate::ui_text::fill`] and [`UiLanguage`], so the shared word tables know nothing
+/// of root approval.
+#[path = "ui_text/root_approval.rs"]
+pub mod ui_text;
+
 /// The file in a [`FolderApprover`]'s folder where each asked request is appended as one JSON
 /// line.
 pub const REQUESTS_FILE: &str = "requests.jsonl";
@@ -282,7 +288,7 @@ impl ApprovalRequest {
     /// before who asks runs what it asks for.
     pub fn owner_check_text_in(&self, language: UiLanguage) -> String {
         fill(
-            crate::ui_text::root_approval::owner_words(language).check,
+            crate::root_approval::ui_text::owner_words(language).check,
             &[
                 ("who", &self.name_in(language)),
                 ("command", &self.command_text_in(language)),
@@ -423,10 +429,10 @@ impl ApprovalRequest {
             Purpose::Run if self.interactive => words.interactive_shell.to_string(),
             Purpose::Run => words.shell.to_string(),
             Purpose::KeepRoot => words.any_command.to_string(),
-            Purpose::OwnerMode => crate::ui_text::root_approval::owner_words(language)
+            Purpose::OwnerMode => crate::root_approval::ui_text::owner_words(language)
                 .mode_command
                 .to_string(),
-            Purpose::InstallPolicy => crate::ui_text::install_policy::words(language)
+            Purpose::InstallPolicy => crate::install_policy::ui_text::words(language)
                 .loosen_command
                 .to_string(),
         }
@@ -466,13 +472,13 @@ impl ApprovalRequest {
     /// all of them and says they share a user ID.
     pub fn message_in(&self, language: UiLanguage) -> String {
         if self.purpose == Purpose::OwnerMode {
-            return crate::ui_text::root_approval::owner_words(language)
+            return crate::root_approval::ui_text::owner_words(language)
                 .mode
                 .to_string();
         }
         if self.purpose == Purpose::InstallPolicy {
             return fill(
-                crate::ui_text::install_policy::words(language).loosen,
+                crate::install_policy::ui_text::words(language).loosen,
                 &[("what", &self.command.join(", "))],
             );
         }

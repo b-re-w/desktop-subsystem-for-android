@@ -1,8 +1,8 @@
 //! The words a host shows around a root request itself: the name of an app the guest gave
 //! none, and how long the person has, in every interface language.
 
+use dsa_host_core::root_approval::ui_text::{request_words, time_limit_text, time_words};
 use dsa_host_core::ui_language::{placeholders, UiLanguage};
-use dsa_host_core::ui_text::root_approval::{request_words, time_limit_text, time_words};
 
 /// Panics when `text`, the `language` translation of `english`, is empty, holds an em dash or
 /// has other placeholders than the English one.
