@@ -27,14 +27,14 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
-use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{
+use dsx_protocol::control::envelope::Body;
+use dsx_protocol::control::{
     CameraDevice, CameraError, CameraFacing, CameraFrame, CameraList, CameraMode, CameraOpened,
     CameraStillTaken, Envelope, Role,
 };
-use dsa_protocol::handshake::{host_accept_open, local_hello};
-use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
+use dsx_protocol::handshake::{host_accept_open, local_hello};
+use dsx_protocol::{decode, encode};
+use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 /// The vsock port the guest's camera provider HAL connects to.
 pub const CAMERA_PORT: u32 = 5572;
@@ -814,7 +814,7 @@ pub fn serve_connection(
 /// The answer to the guest's `open`, and the camera's stream when it opened.
 fn open_camera(
     cameras: &dyn Cameras,
-    open: &dsa_protocol::control::CameraOpen,
+    open: &dsx_protocol::control::CameraOpen,
 ) -> (Body, Option<Box<dyn CameraStream>>) {
     // Listed again, so a camera blocked since the list does not open.
     let present = listed(cameras);
@@ -847,7 +847,7 @@ fn open_camera(
 fn still_of(
     cameras: &dyn Cameras,
     last: Option<&Frame>,
-    still: &dsa_protocol::control::CameraStill,
+    still: &dsx_protocol::control::CameraStill,
 ) -> CameraStillTaken {
     let fail = |why: String| CameraStillTaken {
         request_id: still.request_id,
@@ -883,7 +883,7 @@ fn still_of(
 /// Accepts connections on `listener` until `stop` is set, and runs each on a thread of its
 /// own, at most [`MAX_CONNECTIONS`] at once. `log` takes a line for each connection that ends
 /// on an error. A listener that fails sleeps until it can accept again
-/// ([`crate::accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes;
+/// ([`dsx_transport::accept_wait::accept_until_stopped`]): for the guest's VM, until the VM changes;
 /// otherwise until one of its connections ends.
 ///
 /// The platform's watch ([`Cameras::watch`]) runs as long as this does. Each change it
@@ -899,7 +899,7 @@ pub fn serve(
     let news = Arc::new(CameraNews::new());
     let _watch = follow_changes(&cameras, &news, &log);
     let running = Arc::new(AtomicUsize::new(0));
-    let ended = crate::accept_wait::accept_until_stopped(
+    let ended = dsx_transport::accept_wait::accept_until_stopped(
         &mut *listener,
         &stop,
         |error| {

@@ -6,20 +6,20 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use dsa_host_core::camera::{
+use dsx_hal::camera::{
     center_crop, choose_mode, facing_of, list_text, nv12_to_bgr, offered_modes, parse_list_text,
     scale_nv12, sensor_orientation, serve, serve_connection, Camera, CameraEnd, CameraNews,
     CameraStream, CameraWatch, Cameras, Facing, Frame, Mode, Panel,
 };
-use dsa_host_core::queue::Bell;
-use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{
+use dsx_protocol::control::envelope::Body;
+use dsx_protocol::control::{
     CameraFacing, CameraList, CameraOpen, CameraOpened, CameraStill, CameraStop, Envelope, Role,
 };
-use dsa_protocol::handshake::local_hello;
-use dsa_protocol::{decode, encode};
-use dsa_transport::memory;
-use dsa_transport::{Connection, Connector, Listener, Stop};
+use dsx_protocol::handshake::local_hello;
+use dsx_protocol::queue::Bell;
+use dsx_protocol::{decode, encode};
+use dsx_transport::memory;
+use dsx_transport::{Connection, Connector, Listener, Stop};
 
 const WAIT: Duration = Duration::from_secs(5);
 /// How long a test watches for traffic that must not come.
@@ -745,7 +745,7 @@ fn nfr1_a_camera_line_that_does_not_read_is_left_out() {
 
 #[test]
 fn nfr8_a_4_3_still_of_a_16_9_picture_is_cropped_at_the_centre_not_stretched() {
-    use dsa_host_core::camera::Crop;
+    use dsx_hal::camera::Crop;
     let crop = |x, y, width, height| Crop {
         x,
         y,

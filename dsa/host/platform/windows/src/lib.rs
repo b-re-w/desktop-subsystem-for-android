@@ -29,7 +29,7 @@
 //! - [`host_memory`]: the host's memory for each user's Android: its VM and its window
 //!   processes (the measuring part on Windows only).
 //! - [`host_virtualization`]: what keeps the computer's hypervisor from running, read when
-//!   Android cannot start without one (the reading part on Windows only).
+//!   Android cannot start without one .
 //! - [`vm_working_set`]: emptying the working set of an idle VM's `vmmem` process, and the
 //!   page file writes that cost (Windows only).
 //! - [`service`]: the local API and one VM per user behind it, as `dsa-hostd` serves them
@@ -66,7 +66,7 @@
 //!   only).
 //! - [`com_apartment`]: COM for as long as the process runs (Windows only).
 //! - [`sensors`]: the computer's motion, light and environment sensors, read for the guest's
-//!   sensors HAL (the reading part on Windows only).
+//!   sensors HAL.
 //! - [`start_menu`]: a Start menu shortcut for each app installed in the user's Android, which
 //!   Windows search finds (Windows only).
 //! - [`ui_language`]: the language DSA's own words are shown in, from the user's Windows
@@ -171,7 +171,8 @@ pub use dsx_files::safe_paths;
 pub mod scheduling;
 #[cfg(windows)]
 pub mod scm;
-pub mod sensors;
+#[cfg(windows)]
+pub use dsx_hal::sensors::host as sensors;
 #[cfg(windows)]
 pub mod service;
 pub mod setup;

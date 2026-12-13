@@ -43,7 +43,7 @@
 
 use std::time::Duration;
 
-use dsa_host_core::sensors::{HostSensorInfo, HostSensors, ReadingSink, RunningSensor, SensorKind};
+use crate::sensors::{HostSensorInfo, HostSensors, ReadingSink, RunningSensor, SensorKind};
 
 /// The Mac's sensors: none that macOS lets a program read.
 #[derive(Debug, Default)]
@@ -69,7 +69,7 @@ impl HostSensors for MacSensors {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::sensors::{ScreenOrientation, ScreenOrientationCell};
+    use crate::sensors::{ScreenOrientation, ScreenOrientationCell};
     use std::sync::Arc;
 
     #[test]
