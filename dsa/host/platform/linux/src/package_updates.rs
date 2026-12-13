@@ -361,7 +361,7 @@ mod tests {
     #[test]
     fn fr44_fr45_linux_the_games_page_and_the_install_policy_are_kept_through_the_channel() {
         use dsa_host_core::android_settings::AndroidSettings;
-        use dsa_host_core::games::GameSettings;
+        use dsa_host_core::games::{GameSettings, GameSettingsStore};
         use dsa_host_core::install_policy::{InstallPolicy, Mode};
         use dsa_host_core::settings::MemorySettings;
         let root = scratch("kept-through");
