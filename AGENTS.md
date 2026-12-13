@@ -98,8 +98,11 @@ This file is shared by both repositories and kept identical in them (rule 5).
 5. **The core and this file are synced both ways.** `dsx/` and `AGENTS.md` are the same in
    both repositories.
    - Each repository changes them through its own pull requests, as usual.
-   - When such a change reaches `develop`, the "Core sync" workflow takes the commits that
-     touched `dsx/` or `AGENTS.md` and opens a pull request with them in the other
+   - The "Core sync" workflow of each repository reads the other repository's `develop`
+     (both are public, so no credential is needed), takes the commits that touched `dsx/` or
+     `AGENTS.md` since the last sync, and opens a pull request with them in its own
+     repository. It runs when its own `develop` moves, and by hand right after the other
+     repository merged a core change, since GitHub sends it no event for the other
      repository. The commits keep their author and message, and get a
      `Core-Sync-From: <dsa|dsx>@<commit>` trailer. Commits that carry that trailer are not
      sent back, so a change never echoes.
