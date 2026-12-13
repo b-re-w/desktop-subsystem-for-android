@@ -215,6 +215,7 @@ fn fr35_the_window_program_reads_what_the_service_asks() {
         command: "sh -c 'echo hi'".into(),
         language: UiLanguage::Korean,
         seconds: 55,
+        confirm: false,
     };
     let line = approval_arguments(&pipe, &words);
     let args: Vec<String> = line.split(' ').map(str::to_string).collect();
@@ -552,6 +553,7 @@ fn fr35_the_owner_check_answers_only_as_the_session_user() {
         command: "id".into(),
         language: UiLanguage::Korean,
         seconds: 55,
+        confirm: false,
     };
     let args: Vec<String> = owner_arguments(&pipe, &words)
         .split(' ')
@@ -584,6 +586,39 @@ fn fr35_the_owner_check_answers_only_as_the_session_user() {
         PromptAnswer::Unavailable(_)
     ));
     assert_eq!(answer_of_exit(exit::REFUSED), PromptAnswer::Denied);
+}
+
+#[test]
+fn fr36_device_credential_prompts_are_answered_by_the_host_owner_check() {
+    // An Android app's own prompt reaches the window program as an owner check that says it
+    // confirms the user, so Windows Hello shows the app's words, not a root command.
+    let pipe = secret();
+    let request = ApprovalRequest::confirm_user(
+        7,
+        AppInfo {
+            package_name: "com.mercadopago.wallet".into(),
+            label: "Mercado Pago".into(),
+            ..Default::default()
+        },
+        10_123,
+        "Unlock Mercado Pago",
+        "",
+    )
+    .with_language("en");
+    let words = AskedWords::of(&request);
+    assert!(words.confirm);
+    let args: Vec<String> = owner_arguments(&pipe, &words)
+        .split(' ')
+        .map(str::to_string)
+        .collect();
+    let Some(HelperMode::Owner { words: read, .. }) = helper_mode(&args) else {
+        panic!("the program was not asked for the owner check");
+    };
+    assert_eq!(read, words);
+    let text = dsa_host_core::ui_text::root_approval::owner_check_text_for(&read);
+    assert!(text.contains("Mercado Pago"), "{text}");
+    assert!(text.contains("Unlock Mercado Pago"), "{text}");
+    assert!(!text.contains("root"), "{text}");
 }
 
 /// A platform whose administrator approval is the one the test gives and whose owner check

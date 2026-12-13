@@ -122,6 +122,10 @@ pub const LANGUAGE_ARGUMENT: &str = "--root-language";
 /// says in its text.
 pub const TIME_ARGUMENT: &str = "--root-time";
 
+/// Says the owner check confirms the user for an Android app's own prompt (a device credential
+/// or a biometric), not a root request, so its dialog says so.
+pub const CONFIRM_ARGUMENT: &str = "--root-confirm-user";
+
 /// The argument the service starts the window program with in the user's session to learn
 /// whether a screen reader runs there. It answers with [`exit::SCREEN_READER_RUNNING`] or
 /// [`exit::NO_SCREEN_READER`] and shows nothing.
@@ -278,7 +282,7 @@ pub fn owner_arguments(pipe: &str, words: &AskedWords) -> String {
 }
 
 fn arguments_with(mode: &str, pipe: &str, words: &AskedWords) -> String {
-    format!(
+    let mut arguments = format!(
         "{mode} {pipe} {LABEL_ARGUMENT} {} {DETAIL_ARGUMENT} {} \
          {COMMAND_ARGUMENT} {} {LANGUAGE_ARGUMENT} {} {TIME_ARGUMENT} {}",
         argument_hex(&words.label),
@@ -286,7 +290,12 @@ fn arguments_with(mode: &str, pipe: &str, words: &AskedWords) -> String {
         argument_hex(&words.command),
         words.language.tag(),
         words.seconds,
-    )
+    );
+    if words.confirm {
+        arguments.push(' ');
+        arguments.push_str(CONFIRM_ARGUMENT);
+    }
+    arguments
 }
 
 /// `text` hex-encoded for the command line; `-` for nothing, so every flag keeps a value.
@@ -347,6 +356,7 @@ pub fn helper_mode(args: &[String]) -> Option<HelperMode> {
         seconds: value(TIME_ARGUMENT)
             .and_then(|seconds| seconds.parse().ok())
             .unwrap_or(0),
+        confirm: args.iter().any(|arg| arg == CONFIRM_ARGUMENT),
     };
     if args.iter().any(|arg| arg == OWNER_ARGUMENT) {
         return Some(match value(OWNER_ARGUMENT) {
