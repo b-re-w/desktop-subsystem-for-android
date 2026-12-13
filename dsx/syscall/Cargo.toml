@@ -1,0 +1,19 @@
+[package]
+name = "dsx-syscall"
+version = "0.1.0"
+description = "A guest process's isolation compartment, and the delivery of its system calls to the guest's kernel"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[target.'cfg(windows)'.dependencies]
+# The Windows Hypervisor Platform, which runs a compartment's code.
+windows-sys = { version = "0.61", features = ["Win32_System_Hypervisor"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Events for measuring what a hand-off to another process costs (`examples/cost.rs`).
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Threading"] }

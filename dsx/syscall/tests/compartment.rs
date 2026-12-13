@@ -1,0 +1,206 @@
+//! Unmodified x86-64 code in a compartment: its system calls reach the host, and it reaches no
+//! memory but what is attached.
+//!
+//! These need the computer's hypervisor. Where it is off (most hosted CI runners), each test
+//! says so and passes without running.
+#![cfg(windows)]
+
+use dsx_syscall::x86_64::{Reg, Value};
+use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};
+
+const CODE_AT: u64 = 0x40_0000;
+const DATA_AT: u64 = 0x60_0000;
+
+/// The hypervisor's turn, for one test at a time: a process holds one compartment at a time.
+/// `None` where the hypervisor is off.
+fn hypervisor() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if Compartment::available() {
+        return Some(
+            ONE_AT_A_TIME
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+    }
+    eprintln!("skipped: this computer's hypervisor is off");
+    None
+}
+
+/// A compartment with `code` at `CODE_AT` (read and execute) and one zeroed page at `DATA_AT`
+/// attached as `data` says.
+fn with_code(trap: SyscallTrap, code: &[u8], data: Access) -> (Compartment, Pages, Pages) {
+    let compartment =
+        Compartment::new(trap).unwrap_or_else(|error| panic!("a compartment: {error}"));
+    let mut text = Pages::new(code.len());
+    text.bytes_mut()[..code.len()].copy_from_slice(code);
+    let mut page = Pages::new(1);
+    // SAFETY: both allocations are returned with the compartment and outlive its use.
+    unsafe {
+        compartment
+            .attach(
+                CODE_AT,
+                text.bytes_mut().as_mut_ptr(),
+                text.len(),
+                Access::READ_EXECUTE,
+            )
+            .expect("code attached");
+        compartment
+            .attach(DATA_AT, page.bytes_mut().as_mut_ptr(), page.len(), data)
+            .expect("data attached");
+    }
+    (compartment, text, page)
+}
+
+// mov eax, 39; syscall; mov edi, eax; mov eax, 60; syscall
+const TWO_CALLS: &[u8] = &[
+    0xB8, 39, 0, 0, 0, 0x0F, 0x05, 0x89, 0xC7, 0xB8, 60, 0, 0, 0, 0x0F, 0x05,
+];
+
+fn two_calls_reach_the_host(trap: SyscallTrap) {
+    let (compartment, _text, _page) = with_code(trap, TWO_CALLS, Access::READ_WRITE);
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [39]);
+
+    // The host's answer goes back in rax, and the code carries on behind the instruction.
+    thread.set(&[(Reg::Rax, Value::Word(1234))]).unwrap();
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax, Reg::Rdi]).unwrap(), [60, 1234]);
+}
+
+#[test]
+fn fr48_a_syscall_of_unmodified_code_reaches_the_host_through_the_target() {
+    if let Some(_turn) = hypervisor() {
+        two_calls_reach_the_host(SyscallTrap::Target);
+    }
+}
+
+#[test]
+fn fr48_a_syscall_of_unmodified_code_reaches_the_host_as_an_undefined_instruction() {
+    if let Some(_turn) = hypervisor() {
+        two_calls_reach_the_host(SyscallTrap::Undefined);
+    }
+}
+
+#[test]
+fn fr48_the_kernel_reads_the_return_address_and_flags_the_processor_saves() {
+    let Some(_turn) = hypervisor() else { return };
+    // `syscall` leaves the address behind it in rcx and the flags in r11, on either path.
+    for trap in [SyscallTrap::Target, SyscallTrap::Undefined] {
+        let (compartment, _text, _page) = with_code(trap, TWO_CALLS, Access::READ_WRITE);
+        let mut thread = compartment
+            .thread(CODE_AT, DATA_AT + 0x1000)
+            .expect("a thread");
+        assert_eq!(thread.run().unwrap(), Exit::Syscall);
+        let saved = thread.get(&[Reg::Rcx, Reg::R11]).unwrap();
+        assert_eq!(saved[0], CODE_AT + 7, "{trap:?}");
+        assert_eq!(saved[1] & 0x2, 0x2, "{trap:?}");
+    }
+}
+
+#[test]
+fn fr52_code_reads_no_memory_that_is_not_attached() {
+    let Some(_turn) = hypervisor() else { return };
+    // mov rax, [0x40000000]
+    let code = [0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x40];
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    assert_eq!(
+        thread.run().unwrap(),
+        Exit::Memory {
+            address: 0x4000_0000,
+            write: false,
+            execute: false
+        }
+    );
+}
+
+#[test]
+fn fr52_code_writes_no_memory_attached_for_reading() {
+    let Some(_turn) = hypervisor() else { return };
+    // mov [0x600000], eax
+    let code = [0x89, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00];
+    let (compartment, _text, page) = with_code(SyscallTrap::Target, &code, Access::READ);
+    let mut thread = compartment
+        .thread(CODE_AT, CODE_AT + 0x800)
+        .expect("a thread");
+    thread.set(&[(Reg::Rax, Value::Word(0xDEAD_BEEF))]).unwrap();
+    assert_eq!(
+        thread.run().unwrap(),
+        Exit::Memory {
+            address: DATA_AT,
+            write: true,
+            execute: false
+        }
+    );
+    assert!(page.bytes().iter().all(|byte| *byte == 0));
+}
+
+#[test]
+fn fr52_code_does_not_run_memory_attached_as_data() {
+    let Some(_turn) = hypervisor() else { return };
+    // mov eax, 0x600000; jmp rax
+    let code = [0xB8, 0x00, 0x00, 0x60, 0x00, 0xFF, 0xE0];
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    assert_eq!(
+        thread.run().unwrap(),
+        Exit::Memory {
+            address: DATA_AT,
+            write: false,
+            execute: true
+        }
+    );
+}
+
+#[test]
+fn fr52_code_cannot_rewrite_the_system_call_target() {
+    let Some(_turn) = hypervisor() else { return };
+    // mov byte [0x5000], 0x90: the target's page, which user code has no mapping of.
+    let code = [0xC6, 0x04, 0x25, 0x00, 0x50, 0x00, 0x00, 0x90];
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    assert_eq!(
+        thread.run().unwrap(),
+        Exit::Memory {
+            address: 0x5000,
+            write: true,
+            execute: false
+        }
+    );
+}
+
+#[test]
+fn fr48_memory_detached_from_a_compartment_is_gone_for_its_code() {
+    let Some(_turn) = hypervisor() else { return };
+    // mov rax, [0x600000]; syscall; mov rax, [0x600000]
+    let code = [
+        0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x0F, 0x05, 0x48, 0x8B, 0x04, 0x25, 0x00,
+        0x00, 0x60, 0x00,
+    ];
+    let (compartment, _text, mut page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
+    page.bytes_mut()[..8].copy_from_slice(&77u64.to_le_bytes());
+    let mut thread = compartment
+        .thread(CODE_AT, CODE_AT + 0x800)
+        .expect("a thread");
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [77]);
+    compartment.detach(DATA_AT, page.len()).unwrap();
+    assert_eq!(
+        thread.run().unwrap(),
+        Exit::Memory {
+            address: DATA_AT,
+            write: false,
+            execute: false
+        }
+    );
+}

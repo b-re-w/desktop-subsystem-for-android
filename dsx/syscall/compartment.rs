@@ -1,0 +1,303 @@
+//! A compartment: the place one guest process's code runs, the memory attached to it, and the
+//! threads that run in it.
+//!
+//! The compartment holds no kernel and no part of the guest's system. It is an address space
+//! that starts empty; the host attaches the process's memory to it at the addresses the guest's
+//! kernel chose, and a thread runs the process's own code there until something needs the
+//! kernel: a system call, a touch of memory that is not attached, a fault. Then the thread
+//! leaves the compartment and [`Thread::run`] returns what happened.
+
+use crate::x86_64::{self, Reg, Value};
+
+#[cfg(windows)]
+#[path = "compartment.mingw.rs"]
+mod host;
+
+/// What code in a compartment may do with a range of attached memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+}
+
+impl Access {
+    pub const READ: Access = Access {
+        read: true,
+        write: false,
+        execute: false,
+    };
+    pub const READ_WRITE: Access = Access {
+        read: true,
+        write: true,
+        execute: false,
+    };
+    pub const READ_EXECUTE: Access = Access {
+        read: true,
+        write: false,
+        execute: true,
+    };
+}
+
+/// How a `syscall` instruction leaves the compartment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyscallTrap {
+    /// The processor takes the instruction and enters the two-instruction target in ring 0,
+    /// whose `hlt` leaves the compartment. The thread returns through `sysretq`.
+    Target,
+    /// The instruction is left undefined, and the invalid opcode exception it raises leaves the
+    /// compartment. The host steps over the instruction itself.
+    Undefined,
+}
+
+/// Why a thread left its compartment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// The code made a system call. Its number and arguments are in the thread's registers.
+    Syscall,
+    /// The code touched an address in a way the memory attached there does not allow, or where
+    /// nothing is attached.
+    Memory {
+        address: u64,
+        write: bool,
+        execute: bool,
+    },
+    /// The processor raised an exception: a division by zero, an instruction it does not have,
+    /// a breakpoint. The compartment has no handlers of its own, so every exception leaves it
+    /// and the guest's kernel decides what the process gets for it.
+    Fault { vector: u8 },
+    /// The host asked the thread to stop running.
+    Stopped,
+    /// The compartment cannot run any further, for a reason the host's hypervisor gives as its
+    /// own code: the processor's state is not one it can run, or the code did something a
+    /// compartment has no answer to.
+    Broken { reason: i32 },
+}
+
+/// A call to the host's hypervisor that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Error {
+    /// The name of the call.
+    pub call: &'static str,
+    /// The host's own error code.
+    pub code: i32,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} failed with {:#010x}", self.call, self.code as u32)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// One guest process's isolation compartment.
+pub struct Compartment {
+    host: host::Compartment,
+    trap: SyscallTrap,
+    // The fixed pages, kept for as long as they are attached.
+    _fixed: Pages,
+}
+
+impl Compartment {
+    /// Whether this computer can make compartments at all: its hypervisor is on and gives
+    /// programs the interface.
+    pub fn available() -> bool {
+        host::available()
+    }
+
+    /// An empty compartment whose threads leave it at a `syscall` the way `trap` says.
+    ///
+    /// A host process holds one compartment at a time: each guest process is a host process
+    /// of its own. Windows refuses memory for a second one in the same process (measured on
+    /// Windows 11 build 26300: the first attach fails with 0xC0370008).
+    pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
+        let host = host::Compartment::new(trap)?;
+        let mut fixed = Pages::new(x86_64::FIXED_LEN as usize);
+        fixed.bytes_mut().copy_from_slice(&x86_64::fixed_pages());
+        // SAFETY: `fixed` lives as long as the compartment, which detaches nothing before it
+        // is dropped, and the drop order below releases the compartment first.
+        unsafe {
+            let start = fixed.bytes_mut().as_mut_ptr();
+            let (tables, tables_len) = x86_64::TABLES;
+            host.attach(
+                tables,
+                start.add(tables as usize),
+                tables_len as usize,
+                Access::READ_WRITE,
+            )?;
+            host.attach(
+                x86_64::ENTRY_PAGE,
+                start.add(x86_64::ENTRY_PAGE as usize),
+                x86_64::PAGE as usize,
+                Access::READ_EXECUTE,
+            )?;
+        }
+        Ok(Compartment {
+            host,
+            trap,
+            _fixed: fixed,
+        })
+    }
+
+    /// Attaches `len` bytes of host memory at `guest`, for the code to use as `access` says.
+    ///
+    /// # Safety
+    /// `memory` must be page aligned and stay valid until it is detached or the compartment is
+    /// dropped. Code in the compartment reads and writes it at any time.
+    pub unsafe fn attach(
+        &self,
+        guest: u64,
+        memory: *mut u8,
+        len: usize,
+        access: Access,
+    ) -> Result<(), Error> {
+        debug_assert!(guest >= x86_64::USER_START && guest + len as u64 <= x86_64::USER_END);
+        self.host.attach(guest, memory, len, access)
+    }
+
+    /// Detaches what is attached in `len` bytes from `guest`.
+    pub fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
+        self.host.detach(guest, len)
+    }
+
+    /// A thread that starts at `entry` with its stack at `stack`.
+    pub fn thread(&self, entry: u64, stack: u64) -> Result<Thread<'_>, Error> {
+        let host = self.host.thread()?;
+        let thread = Thread {
+            host,
+            trap: self.trap,
+        };
+        thread.set(&x86_64::user_start(
+            entry,
+            stack,
+            self.trap == SyscallTrap::Target,
+        ))?;
+        Ok(thread)
+    }
+}
+
+/// A thread of a guest process, which runs in the process's compartment.
+pub struct Thread<'a> {
+    host: host::Thread<'a>,
+    trap: SyscallTrap,
+}
+
+impl Thread<'_> {
+    /// Runs the thread until it leaves the compartment, and says why it left.
+    ///
+    /// After [`Exit::Syscall`] the thread stands just behind the call: running it again
+    /// continues the code, with whatever [`Thread::set`] put in its registers as the result.
+    pub fn run(&mut self) -> Result<Exit, Error> {
+        match self.host.run()? {
+            host::Left::Halted { at }
+                if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
+            {
+                Ok(Exit::Syscall)
+            }
+            host::Left::Halted { .. } => Ok(Exit::Fault { vector: 13 }),
+            host::Left::Exception {
+                vector: 6,
+                at,
+                instruction,
+                ..
+            } if self.trap == SyscallTrap::Undefined
+                && instruction == x86_64::SYSCALL_INSTRUCTION =>
+            {
+                // The processor did not take the instruction, so the host does what it would
+                // have done to the registers the kernel reads and steps over it.
+                let flags = self.get(&[Reg::Rflags])?[0];
+                let next = at + x86_64::SYSCALL_INSTRUCTION.len() as u64;
+                self.set(&[
+                    (Reg::Rcx, Value::Word(next)),
+                    (Reg::R11, Value::Word(flags)),
+                    (Reg::Rip, Value::Word(next)),
+                ])?;
+                Ok(Exit::Syscall)
+            }
+            // A page fault: the address has no mapping at all (the first 2 MiB), or ring 3
+            // reached for ring 0's. The error code says what the code was doing.
+            host::Left::Exception {
+                vector: 14,
+                code,
+                address,
+                ..
+            } => Ok(Exit::Memory {
+                address,
+                write: code & 0x2 != 0,
+                execute: code & 0x10 != 0,
+            }),
+            host::Left::Exception { vector, .. } => Ok(Exit::Fault { vector }),
+            host::Left::Memory {
+                address,
+                write,
+                execute,
+            } => Ok(Exit::Memory {
+                address,
+                write,
+                execute,
+            }),
+            host::Left::Stopped => Ok(Exit::Stopped),
+            host::Left::Broken { reason } => Ok(Exit::Broken { reason }),
+        }
+    }
+
+    /// The values of `registers`, in their order.
+    pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
+        self.host.get(registers)
+    }
+
+    /// Sets each register to its value.
+    pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
+        self.host.set(registers)
+    }
+}
+
+/// Page aligned host memory, zeroed, for attaching to a compartment.
+pub struct Pages {
+    start: *mut u8,
+    layout: std::alloc::Layout,
+}
+
+impl Pages {
+    /// `len` bytes, rounded up to whole pages.
+    pub fn new(len: usize) -> Self {
+        let page = x86_64::PAGE as usize;
+        let len = len.div_ceil(page).max(1) * page;
+        let layout = std::alloc::Layout::from_size_align(len, page).expect("a page aligned layout");
+        // SAFETY: the layout has a size above zero.
+        let start = unsafe { std::alloc::alloc_zeroed(layout) };
+        if start.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        Pages { start, layout }
+    }
+
+    pub fn len(&self) -> usize {
+        self.layout.size()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: the allocation is `len` bytes and initialised (zeroed).
+        unsafe { std::slice::from_raw_parts(self.start, self.layout.size()) }
+    }
+
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as above, and `self` is borrowed for writing.
+        unsafe { std::slice::from_raw_parts_mut(self.start, self.layout.size()) }
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        // SAFETY: `start` came from `alloc_zeroed` with this layout.
+        unsafe { std::alloc::dealloc(self.start, self.layout) }
+    }
+}
+
+// SAFETY: the memory is owned and has no thread affinity.
+unsafe impl Send for Pages {}

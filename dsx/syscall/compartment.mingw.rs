@@ -1,0 +1,336 @@
+//! A compartment on Windows: a partition of the Windows Hypervisor Platform with nothing in it
+//! but the memory attached to it, and one virtual processor for each thread.
+
+// The platform's constants keep the names its headers give them.
+#![allow(non_upper_case_globals)]
+
+use super::{Access, Error, SyscallTrap};
+use crate::x86_64::{Reg, Value};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
+use windows_sys::Win32::System::Hypervisor::*;
+
+fn check(call: &'static str, code: i32) -> Result<(), Error> {
+    if code < 0 {
+        Err(Error { call, code })
+    } else {
+        Ok(())
+    }
+}
+
+pub fn available() -> bool {
+    let mut present = 0i32;
+    let mut written = 0u32;
+    // SAFETY: the buffer is the four bytes the capability takes.
+    let code = unsafe {
+        WHvGetCapability(
+            WHvCapabilityCodeHypervisorPresent,
+            (&mut present as *mut i32).cast(),
+            size_of::<i32>() as u32,
+            &mut written,
+        )
+    };
+    code >= 0 && present != 0
+}
+
+pub struct Compartment {
+    partition: WHV_PARTITION_HANDLE,
+    threads: AtomicU32,
+}
+
+/// How many threads one compartment can have. A partition's processor count is fixed before it
+/// is set up.
+const MAX_THREADS: u32 = 64;
+
+const INVALID_OPCODE: u64 = 6;
+/// The processor's exceptions, vectors 0 to 31, without the non-maskable interrupt (2).
+const EXCEPTIONS: u64 = 0xFFFF_FFFB;
+const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
+
+impl Compartment {
+    pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
+        let mut partition: WHV_PARTITION_HANDLE = 0;
+        // SAFETY: the calls take the handle and plain values that live across each call.
+        unsafe {
+            check("WHvCreatePartition", WHvCreatePartition(&mut partition))?;
+            let compartment = Compartment {
+                partition,
+                threads: AtomicU32::new(0),
+            };
+            compartment.property(WHvPartitionPropertyCodeProcessorCount, &MAX_THREADS)?;
+            // Every exception leaves the compartment: there is no handler inside it. Bit 2 of
+            // the extended exits asks for that, for the exceptions the bitmap names. The
+            // invalid opcode exception must be among them when `syscall` is left undefined.
+            let mut can_exit = 0u64;
+            let mut written = 0u32;
+            check(
+                "WHvGetCapability",
+                WHvGetCapability(
+                    WHvCapabilityCodeExceptionExitBitmap,
+                    (&mut can_exit as *mut u64).cast(),
+                    size_of::<u64>() as u32,
+                    &mut written,
+                ),
+            )?;
+            let exceptions = can_exit & EXCEPTIONS;
+            if trap == SyscallTrap::Undefined && exceptions & (1 << INVALID_OPCODE) == 0 {
+                return Err(Error {
+                    call: "WHvGetCapability",
+                    code: E_NOTIMPL,
+                });
+            }
+            compartment.property(WHvPartitionPropertyCodeExtendedVmExits, &4u64)?;
+            compartment.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)?;
+            check("WHvSetupPartition", WHvSetupPartition(partition))?;
+            Ok(compartment)
+        }
+    }
+
+    unsafe fn property<T>(
+        &self,
+        code: WHV_PARTITION_PROPERTY_CODE,
+        value: &T,
+    ) -> Result<(), Error> {
+        check(
+            "WHvSetPartitionProperty",
+            WHvSetPartitionProperty(
+                self.partition,
+                code,
+                (value as *const T).cast(),
+                size_of::<T>() as u32,
+            ),
+        )
+    }
+
+    pub unsafe fn attach(
+        &self,
+        guest: u64,
+        memory: *mut u8,
+        len: usize,
+        access: Access,
+    ) -> Result<(), Error> {
+        let mut flags = WHvMapGpaRangeFlagNone;
+        if access.read {
+            flags |= WHvMapGpaRangeFlagRead;
+        }
+        if access.write {
+            flags |= WHvMapGpaRangeFlagWrite;
+        }
+        if access.execute {
+            flags |= WHvMapGpaRangeFlagExecute;
+        }
+        check(
+            "WHvMapGpaRange",
+            WHvMapGpaRange(
+                self.partition,
+                memory as *const c_void,
+                guest,
+                len as u64,
+                flags,
+            ),
+        )
+    }
+
+    pub fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
+        // SAFETY: the call takes plain values.
+        check("WHvUnmapGpaRange", unsafe {
+            WHvUnmapGpaRange(self.partition, guest, len as u64)
+        })
+    }
+
+    pub fn thread(&self) -> Result<Thread<'_>, Error> {
+        let index = self.threads.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: the call takes plain values.
+        check("WHvCreateVirtualProcessor", unsafe {
+            WHvCreateVirtualProcessor(self.partition, index, 0)
+        })?;
+        Ok(Thread {
+            compartment: self,
+            index,
+        })
+    }
+}
+
+impl Drop for Compartment {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this compartment's own and is not used again.
+        unsafe {
+            WHvDeletePartition(self.partition);
+        }
+    }
+}
+
+// SAFETY: a partition handle may be used from any thread.
+unsafe impl Send for Compartment {}
+unsafe impl Sync for Compartment {}
+
+pub struct Thread<'a> {
+    compartment: &'a Compartment,
+    index: u32,
+}
+
+pub enum Left {
+    Halted {
+        at: u64,
+    },
+    Exception {
+        vector: u8,
+        at: u64,
+        instruction: [u8; 2],
+        code: u32,
+        address: u64,
+    },
+    Memory {
+        address: u64,
+        write: bool,
+        execute: bool,
+    },
+    Stopped,
+    Broken {
+        reason: i32,
+    },
+}
+
+fn name(register: Reg) -> WHV_REGISTER_NAME {
+    match register {
+        Reg::Rax => WHvX64RegisterRax,
+        Reg::Rcx => WHvX64RegisterRcx,
+        Reg::Rdx => WHvX64RegisterRdx,
+        Reg::Rbx => WHvX64RegisterRbx,
+        Reg::Rsp => WHvX64RegisterRsp,
+        Reg::Rbp => WHvX64RegisterRbp,
+        Reg::Rsi => WHvX64RegisterRsi,
+        Reg::Rdi => WHvX64RegisterRdi,
+        Reg::R8 => WHvX64RegisterR8,
+        Reg::R9 => WHvX64RegisterR9,
+        Reg::R10 => WHvX64RegisterR10,
+        Reg::R11 => WHvX64RegisterR11,
+        Reg::R12 => WHvX64RegisterR12,
+        Reg::R13 => WHvX64RegisterR13,
+        Reg::R14 => WHvX64RegisterR14,
+        Reg::R15 => WHvX64RegisterR15,
+        Reg::Rip => WHvX64RegisterRip,
+        Reg::Rflags => WHvX64RegisterRflags,
+        Reg::Cr0 => WHvX64RegisterCr0,
+        Reg::Cr3 => WHvX64RegisterCr3,
+        Reg::Cr4 => WHvX64RegisterCr4,
+        Reg::Efer => WHvX64RegisterEfer,
+        Reg::Star => WHvX64RegisterStar,
+        Reg::Lstar => WHvX64RegisterLstar,
+        Reg::Sfmask => WHvX64RegisterSfmask,
+        Reg::Cs => WHvX64RegisterCs,
+        Reg::Ss => WHvX64RegisterSs,
+    }
+}
+
+/// The most registers one call reads or writes.
+const MOST: usize = 16;
+
+impl Thread<'_> {
+    pub fn run(&mut self) -> Result<Left, Error> {
+        let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
+        // SAFETY: the buffer is the exit context the call fills, of the size given.
+        check("WHvRunVirtualProcessor", unsafe {
+            WHvRunVirtualProcessor(
+                self.compartment.partition,
+                self.index,
+                (&mut context as *mut WHV_RUN_VP_EXIT_CONTEXT).cast(),
+                size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
+            )
+        })?;
+        let at = context.VpContext.Rip;
+        // SAFETY: each arm reads the member of the union its exit reason fills.
+        Ok(unsafe {
+            match context.ExitReason {
+                WHvRunVpExitReasonX64Halt => Left::Halted { at },
+                WHvRunVpExitReasonException => {
+                    let exception = &context.Anonymous.VpException;
+                    Left::Exception {
+                        vector: exception.ExceptionType,
+                        at,
+                        instruction: [exception.InstructionBytes[0], exception.InstructionBytes[1]],
+                        code: exception.ErrorCode,
+                        address: exception.ExceptionParameter,
+                    }
+                }
+                WHvRunVpExitReasonMemoryAccess => {
+                    let access = &context.Anonymous.MemoryAccess;
+                    // The low two bits of the access info are the kind: read, write, execute.
+                    let kind = access.AccessInfo.AsUINT32 & 3;
+                    Left::Memory {
+                        address: access.Gpa,
+                        write: kind == 1,
+                        execute: kind == 2,
+                    }
+                }
+                WHvRunVpExitReasonCanceled => Left::Stopped,
+                reason => Left::Broken { reason },
+            }
+        })
+    }
+
+    pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
+        assert!(registers.len() <= MOST);
+        let mut names = [0 as WHV_REGISTER_NAME; MOST];
+        for (slot, register) in names.iter_mut().zip(registers) {
+            *slot = name(*register);
+        }
+        let mut values = [WHV_REGISTER_VALUE::default(); MOST];
+        // SAFETY: both arrays hold at least `registers.len()` entries.
+        check("WHvGetVirtualProcessorRegisters", unsafe {
+            WHvGetVirtualProcessorRegisters(
+                self.compartment.partition,
+                self.index,
+                names.as_ptr(),
+                registers.len() as u32,
+                values.as_mut_ptr(),
+            )
+        })?;
+        // SAFETY: the general, control and model specific registers are 64-bit values.
+        Ok(values[..registers.len()]
+            .iter()
+            .map(|value| unsafe { value.Reg64 })
+            .collect())
+    }
+
+    pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
+        assert!(registers.len() <= MOST);
+        let mut names = [0 as WHV_REGISTER_NAME; MOST];
+        let mut values = [WHV_REGISTER_VALUE::default(); MOST];
+        for (at, (register, value)) in registers.iter().enumerate() {
+            names[at] = name(*register);
+            match value {
+                Value::Word(word) => values[at].Reg64 = *word,
+                Value::Segment(segment) => {
+                    let mut held = WHV_X64_SEGMENT_REGISTER {
+                        Base: 0,
+                        Limit: 0xFFFF_FFFF,
+                        Selector: segment.selector,
+                        ..Default::default()
+                    };
+                    held.Anonymous.Attributes = segment.attributes;
+                    values[at].Segment = held;
+                }
+            }
+        }
+        // SAFETY: both arrays hold at least `registers.len()` entries.
+        check("WHvSetVirtualProcessorRegisters", unsafe {
+            WHvSetVirtualProcessorRegisters(
+                self.compartment.partition,
+                self.index,
+                names.as_ptr(),
+                registers.len() as u32,
+                values.as_ptr(),
+            )
+        })
+    }
+}
+
+impl Drop for Thread<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the processor is this thread's own and is not used again.
+        unsafe {
+            WHvDeleteVirtualProcessor(self.compartment.partition, self.index);
+        }
+    }
+}
