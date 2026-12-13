@@ -1516,7 +1516,7 @@ mod tests {
     fn fr23_the_last_list_of_apps_outlives_the_service() {
         let dir = scratch("last-apps");
         let user = "S-1-5-21-1-2-3-1001";
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert_eq!(store.last_apps(user).unwrap(), None, "nothing kept yet");
         let apps = vec![AppInfo {
             package_name: "com.example.clock".into(),
@@ -1526,7 +1526,12 @@ mod tests {
             ..Default::default()
         }];
         store.set_last_apps(user, &apps).unwrap();
-        assert_eq!(FileSettings::new(&dir).last_apps(user).unwrap(), Some(apps));
+        assert_eq!(
+            FileSettings::new(&dir, &GuestLayout::NONE)
+                .last_apps(user)
+                .unwrap(),
+            Some(apps)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
