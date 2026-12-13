@@ -136,6 +136,8 @@ git -C $GfxstreamDir clean -fdx
 # Without 0055 a driver that imports host memory into fewer types than it has (Qualcomm's Adreno)
 # keeps every buffer of a guest that maps the shared graphics memory to those types, and ANGLE
 # finds no type it can allocate a buffer from.
+# Without 0056 a driver that refuses a ColorBuffer format with its create flags or its external
+# memory handle type leaves the renderer no format, and it stops itself at every start.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "dsa/graphics/patches"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -189,7 +191,8 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0052-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0053-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0054-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0055-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0055-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0056-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName

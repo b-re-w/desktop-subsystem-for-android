@@ -108,6 +108,12 @@ mkdir -p "$out"
     "$here/color_buffer_tiling_test.cpp" -o "$out/color_buffer_tiling_test"
 "$out/color_buffer_tiling_test"
 
+# Which query a ColorBuffer format is made with where the driver refuses gfxstream's own (patch
+# 0056).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
+    "$here/color_buffer_formats_test.cpp" -o "$out/color_buffer_formats_test"
+"$out/color_buffer_formats_test"
+
 # The graphics memory the host shares with the guest: the renderer's grants and the guest
 # kernel's side of them, over a fake region (patch 0037, guest/mesa 0015).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$here/../include" \
