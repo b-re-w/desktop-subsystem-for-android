@@ -413,3 +413,109 @@ fn fr48_a_stop_is_for_one_thread_and_dies_with_it() {
     compartment.stop(Compartment::MAX_THREADS - 1).unwrap();
     compartment.stop(usize::MAX).unwrap();
 }
+
+// mov eax, 0x42; movd xmm1, eax; vpcmpeqd ymm2, ymm2, ymm2; syscall; movd eax, xmm1; syscall
+const VECTORS: &[u8] = &[
+    0xB8, 0x42, 0, 0, 0, 0x66, 0x0F, 0x6E, 0xC8, 0xC5, 0xED, 0x76, 0xD2, 0x0F, 0x05, 0x66, 0x0F,
+    0x7E, 0xC8, 0x0F, 0x05,
+];
+/// Where the standard form keeps XMM1, and the upper half of YMM2 on every processor with AVX.
+const XMM1: usize = 160 + 16;
+const YMM2_UPPER: usize = 576 + 2 * 16;
+const AVX: u64 = 1 << 2;
+
+fn words(area: &[u8]) -> (u64, u32) {
+    (
+        u64::from_le_bytes(area[512..520].try_into().unwrap()),
+        u32::from_le_bytes(area[XMM1..XMM1 + 4].try_into().unwrap()),
+    )
+}
+
+/// Whether XMM1 and the upper half of YMM2 are zero, as a processor starts with them. A part
+/// the area says holds no values is.
+fn vectors_are_clear(area: &[u8]) -> bool {
+    let (valued, xmm1) = words(area);
+    (valued & 2 == 0 || xmm1 == 0)
+        && (valued & AVX == 0 || area[YMM2_UPPER..YMM2_UPPER + 16] == [0; 16])
+}
+
+#[test]
+fn fr48_a_threads_vector_registers_are_read_and_written_from_outside() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, VECTORS, Access::READ_WRITE);
+    let mut thread = compartment.thread(CODE_AT, DATA_AT + 0x1000).unwrap();
+    if thread.features() & AVX == 0 {
+        eprintln!("skipped: this computer's hypervisor gives a thread no AVX");
+        return;
+    }
+    assert!(vectors_are_clear(&thread.extended().unwrap()));
+
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    let mut area = thread.extended().unwrap();
+    let (valued, xmm1) = words(&area);
+    assert_eq!(valued & 6, 6, "the SSE and AVX parts hold values");
+    assert_eq!(xmm1, 0x42);
+    assert_eq!(area[YMM2_UPPER..YMM2_UPPER + 16], [0xFF; 16]);
+
+    // What the kernel writes is what the code computes with next.
+    area[XMM1..XMM1 + 4].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    assert!(thread.set_extended(&area).unwrap());
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [0x1234_5678]);
+}
+
+#[test]
+fn fr48_an_extended_state_the_thread_cannot_take_is_refused_and_leaves_it_as_it_was() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, VECTORS, Access::READ_WRITE);
+    let mut thread = compartment.thread(CODE_AT, DATA_AT + 0x1000).unwrap();
+    if thread.features() & AVX == 0 {
+        eprintln!("skipped: this computer's hypervisor gives a thread no AVX");
+        return;
+    }
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    let area = thread.extended().unwrap();
+
+    assert!(!thread.set_extended(&area[..600]).unwrap(), "too short");
+    let mut unknown = area.clone();
+    unknown[519] = 0x40;
+    assert!(
+        !thread.set_extended(&unknown).unwrap(),
+        "a part no thread has"
+    );
+    let mut mxcsr = area.clone();
+    mxcsr[27] = 0x80;
+    assert!(!thread.set_extended(&mxcsr).unwrap(), "a bit MXCSR lacks");
+
+    assert_eq!(thread.extended().unwrap(), area);
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [0x42]);
+}
+
+#[test]
+fn fr48_a_thread_does_not_start_with_the_vector_registers_of_the_one_before() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, VECTORS, Access::READ_WRITE);
+    let place = {
+        let mut first = compartment.thread(CODE_AT, DATA_AT + 0x1000).unwrap();
+        assert_eq!(first.run().unwrap(), Exit::Syscall);
+        assert!(!vectors_are_clear(&first.extended().unwrap()));
+        first.place()
+    };
+    // movd eax, xmm1; syscall
+    let mut second = compartment.thread(CODE_AT + 15, DATA_AT + 0x1000).unwrap();
+    assert_eq!(
+        second.place(),
+        place,
+        "the thread runs where the first one did"
+    );
+    let area = second.extended().unwrap();
+    assert!(
+        vectors_are_clear(&area),
+        "the first thread's values are gone"
+    );
+    // MXCSR is what a processor starts with: every exception masked.
+    assert!(words(&area).0 & 2 == 0 || area[24..28] == 0x1F80u32.to_le_bytes());
+    assert_eq!(second.run().unwrap(), Exit::Syscall);
+    assert_eq!(second.get(&[Reg::Rax]).unwrap(), [0]);
+}

@@ -7,8 +7,10 @@
 //! kernel: a system call, a touch of memory that is not attached, a fault. Then the thread
 //! leaves the compartment and [`Thread::run`] returns what happened.
 
+use crate::extended::{self, Layout};
 use crate::x86_64::{self, Reg, Value};
 pub use dsx_memory::Access;
+use std::sync::OnceLock;
 
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
@@ -70,6 +72,10 @@ impl std::error::Error for Error {}
 pub struct Compartment {
     host: host::Compartment,
     trap: SyscallTrap,
+    layout: Layout,
+    // The parts the hypervisor keeps in a thread's extended state: the second word of the
+    // area's header, which is the same for every thread.
+    held: OnceLock<u64>,
     // The fixed pages, kept for as long as they are attached.
     _fixed: Pages,
 }
@@ -111,6 +117,8 @@ impl Compartment {
         Ok(Compartment {
             host,
             trap,
+            layout: Layout::of_this_processor(),
+            held: OnceLock::new(),
             _fixed: fixed,
         })
     }
@@ -153,17 +161,33 @@ impl Compartment {
     pub const MAX_THREADS: usize = host::MAX_THREADS as usize;
 
     /// A thread that starts at `entry` with its stack at `stack` and every other register its
-    /// code sees at zero, whatever ran in its place before. It fails when the compartment
-    /// already runs [`Compartment::MAX_THREADS`].
+    /// code sees at zero, the floating point and vector registers among them, whatever ran in
+    /// its place before. It fails when the compartment already runs
+    /// [`Compartment::MAX_THREADS`].
     pub fn thread(&self, entry: u64, stack: u64) -> Result<Thread<'_>, Error> {
         let host = self.host.thread()?;
+        let held = match self.held.get() {
+            Some(&held) => held,
+            None => {
+                let (_, held) = extended::header(&host.area()?).expect("an area has its header");
+                *self.held.get_or_init(|| held)
+            }
+        };
         let thread = Thread {
             host,
+            layout: &self.layout,
+            features: held & extended::USER,
             trap: self.trap,
             in_target: false,
             stop_owed: false,
         };
-        let start = x86_64::user_start(entry, stack, self.trap == SyscallTrap::Target);
+        thread.host.set_area(&extended::cleared(held))?;
+        let start = x86_64::user_start(
+            entry,
+            stack,
+            self.trap == SyscallTrap::Target,
+            thread.features,
+        );
         let cleared: Vec<(Reg, Value)> = x86_64::FRAME
             .iter()
             .filter(|register| !start.iter().any(|(set, _)| set == *register))
@@ -178,6 +202,9 @@ impl Compartment {
 /// A thread of a guest process, which runs in the process's compartment.
 pub struct Thread<'a> {
     host: host::Thread<'a>,
+    layout: &'a Layout,
+    // The parts of the extended state the thread's code may use: its XCR0.
+    features: u64,
     trap: SyscallTrap,
     // The thread stands inside the system call target, in ring 0, with the caller's
     // instruction pointer in rcx and its flags in r11, as `syscall` left them.
@@ -290,6 +317,45 @@ impl Thread<'_> {
         self.host.set(registers)
     }
 
+    /// The parts of the extended state the thread's code may use, as the bits of XCR0: the
+    /// ones among [`extended::USER`] that the host's hypervisor keeps for a thread.
+    pub fn features(&self) -> u64 {
+        self.features
+    }
+
+    /// The thread's extended state: its floating point and vector registers, as an XSAVE area
+    /// in the standard form with the parts [`Thread::features`] names. It is what the kernel
+    /// puts in a signal's frame and shows a debugger.
+    pub fn extended(&self) -> Result<Vec<u8>, Error> {
+        let area = self.host.area()?;
+        Ok(self
+            .layout
+            .to_standard(&area, self.features)
+            .expect("the hypervisor's area is a whole compacted one"))
+    }
+
+    /// Replaces the thread's extended state with a standard XSAVE area, as when a signal's
+    /// handler returns. A part the area says holds no values becomes what a processor starts
+    /// with.
+    ///
+    /// `false`, with the thread as it was, when the area is not one the thread can take. The
+    /// area comes from the guest process's own memory, so that is the process's error and not
+    /// the host's: the area is too short, it names a part outside [`Thread::features`], or it
+    /// sets a bit of MXCSR the processor does not know.
+    pub fn set_extended(&self, standard: &[u8]) -> Result<bool, Error> {
+        let mut area = self.host.area()?;
+        // The processor's own word for the bits of MXCSR it knows, beside MXCSR.
+        let mxcsr_mask = u32::from_le_bytes(area[28..32].try_into().expect("four bytes"));
+        if !self
+            .layout
+            .into_compacted(standard, self.features, mxcsr_mask, &mut area)
+        {
+            return Ok(false);
+        }
+        self.host.set_area(&area)?;
+        Ok(true)
+    }
+
     /// The thread's frame: the registers its code sees, in the order of [`x86_64::FRAME`], as
     /// they are for the code at the point it left the compartment.
     pub fn frame(&self) -> Result<[u64; x86_64::FRAME.len()], Error> {
@@ -315,7 +381,7 @@ impl Thread<'_> {
             .collect();
         // The thread may stand in the target, in ring 0: the user selectors take it out.
         registers.extend(
-            x86_64::user_start(0, 0, self.trap == SyscallTrap::Target)
+            x86_64::user_start(0, 0, self.trap == SyscallTrap::Target, self.features)
                 .into_iter()
                 .filter(|(register, _)| matches!(register, Reg::Cs | Reg::Ss)),
         );

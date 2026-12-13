@@ -47,6 +47,8 @@ pub enum Reg {
     FsBase,
     /// The base address of GS.
     GsBase,
+    /// Which parts of the extended state the processor keeps: XCR0.
+    Xcr0,
 }
 
 /// The registers a thread's code can see and change: what the kernel saves and restores when
@@ -196,8 +198,15 @@ pub fn fixed_pages() -> Vec<u8> {
 
 /// The registers a thread starts with so that it runs 64-bit code in ring 3 at `entry` with its
 /// stack at `stack`. With `syscall_enabled`, `syscall` goes to the system call target; without
-/// it the instruction is undefined and raises the invalid opcode exception.
-pub fn user_start(entry: u64, stack: u64, syscall_enabled: bool) -> Vec<(Reg, Value)> {
+/// it the instruction is undefined and raises the invalid opcode exception. `features` names
+/// the parts of the extended state the code may use (XCR0), as a kernel turns them on for its
+/// processes.
+pub fn user_start(
+    entry: u64,
+    stack: u64,
+    syscall_enabled: bool,
+    features: u64,
+) -> Vec<(Reg, Value)> {
     let mut efer = EFER_LME | EFER_LMA | EFER_NXE;
     if syscall_enabled {
         efer |= EFER_SCE;
@@ -206,8 +215,9 @@ pub fn user_start(entry: u64, stack: u64, syscall_enabled: bool) -> Vec<(Reg, Va
         // PE, MP, ET, NE, WP, PG
         (Reg::Cr0, Value::Word(0x8001_0033)),
         (Reg::Cr3, Value::Word(TOP_TABLE)),
-        // PAE, OSFXSR, OSXMMEXCPT
-        (Reg::Cr4, Value::Word(0x620)),
+        // PAE, OSFXSR, OSXMMEXCPT, OSXSAVE
+        (Reg::Cr4, Value::Word(0x4_0620)),
+        (Reg::Xcr0, Value::Word(features)),
         (Reg::Efer, Value::Word(efer)),
         // `syscall` loads ring 0's code selector from bits 32 to 47; `sysretq` loads user
         // selectors from bits 48 to 63 (data at +8, code at +16, both with ring 3 requested).
@@ -286,7 +296,7 @@ mod tests {
 
     #[test]
     fn fr48_sysretq_returns_to_the_user_selectors() {
-        let start = user_start(0x10_0000, 0x20_0000, true);
+        let start = user_start(0x10_0000, 0x20_0000, true, 7);
         let star = start.iter().find(|(r, _)| *r == Reg::Star).unwrap().1;
         let Value::Word(star) = star else { panic!() };
         let base = (star >> 48) as u16;

@@ -21,6 +21,7 @@
 pub mod channel;
 #[cfg(windows)]
 pub mod compartment;
+pub mod extended;
 #[cfg(windows)]
 pub mod stop;
 pub mod x86_64;
