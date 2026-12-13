@@ -2437,4 +2437,32 @@ mod tests {
                 .0
         );
     }
+
+    #[test]
+    fn fr44_saving_with_a_conflict_warns_first() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        windows.set_maps(&[space_tap(true)], &frame);
+        let now = Instant::now();
+        let e = keycode::letter('e').unwrap();
+        windows.key(1, e, true, ctrl_shift(), &frame, now);
+        // A second control takes Space too.
+        let menu = windows.editor_menu(1, (100.0, 100.0), &frame).unwrap();
+        windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Hold), &frame, now);
+        windows.key(1, keycode::SPACE, true, Modifiers::default(), &frame, now);
+        // The first try to save warns and keeps the editor open.
+        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        assert_eq!(out.save, None);
+        assert!(windows.editing(1));
+        let warning = windows
+            .scene(1, &frame, now)
+            .and_then(|scene| scene.warning);
+        assert!(warning.is_some_and(|words| words.contains('2')));
+        // The next keeps the map, and the first control takes the key.
+        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        let saved = out.save.expect("the map is kept");
+        assert_eq!(saved.conflicts(), vec![0, 1]);
+        assert_eq!(saved.control_of(Trigger::Key(keycode::SPACE)), Some(0));
+        assert!(!windows.editing(1));
+    }
 }
