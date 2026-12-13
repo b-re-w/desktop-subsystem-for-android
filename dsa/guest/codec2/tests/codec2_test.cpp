@@ -31,6 +31,7 @@
 #include "config_rules.h"
 #include "fake_port_news.h"
 #include "host_link.h"
+#include "mapped_buffers.h"
 #include "output_buffer.h"
 #include "output_gate.h"
 #include "picture_copy.h"
@@ -342,6 +343,75 @@ std::vector<int> crosHandleWords(uint32_t id, int fd, uint32_t firstOffset, uint
     std::memcpy(&words[32], &reserved, sizeof(reserved));
     std::memcpy(&words[34], &total, sizeof(total));
     return words;
+}
+
+TEST(pr4_a_minigbm_handle_says_its_buffer_id_memory_and_first_plane) {
+    const std::vector<int> words = crosHandleWords(42, 7, 0, 3133440 + 4096, 4096);
+    // Three plane descriptors, then the rest as ints.
+    const std::optional<GrallocLayout> layout = grallocLayout(words.data(), 3, 33);
+    EXPECT_TRUE(layout.has_value());
+    EXPECT_EQ(layout->id, 42u);
+    EXPECT_EQ(layout->fd, 7);
+    EXPECT_EQ(layout->planeBytes, 3133440u);
+    EXPECT_EQ(layout->firstPlaneOffset, 0u);
+    std::vector<int> other = words;
+    other[26] = 0;  // not minigbm's magic
+    EXPECT_TRUE(!grallocLayout(other.data(), 3, 33).has_value());
+    EXPECT_TRUE(!grallocLayout(words.data(), 3, 20).has_value());  // too short to be one
+}
+
+TEST(pr4_a_buffer_in_its_surfaces_rotation_is_mapped_once) {
+    int unmapped = 0;
+    MappedBuffers buffers([&unmapped](const MappedBuffer&) { ++unmapped; });
+    int mapped = 0;
+    // Eight buffers handed out in turn for a thousand pictures, as a surface's queue does.
+    for (uint32_t picture = 0; picture < 1000; ++picture) {
+        const uint32_t id = 100 + picture % 8;
+        if (buffers.handedOut(id) == nullptr) {
+            ++mapped;
+            buffers.add(id, MappedBuffer{});
+        }
+    }
+    EXPECT_EQ(mapped, 8);
+    EXPECT_EQ(unmapped, 0);
+    EXPECT_EQ(buffers.size(), 8u);
+    // One the consumer holds a little longer than the others stays mapped.
+    for (uint32_t picture = 0; picture < 14; ++picture) {
+        const uint32_t id = 100 + picture % 7;
+        EXPECT_TRUE(buffers.handedOut(id) != nullptr);
+    }
+    EXPECT_TRUE(buffers.handedOut(107) != nullptr);
+    EXPECT_EQ(unmapped, 0);
+}
+
+TEST(pr4_a_buffer_that_left_the_rotation_is_unmapped) {
+    std::vector<uint32_t> unmapped;
+    MappedBuffers buffers([&unmapped](const MappedBuffer& m) { unmapped.push_back(static_cast<uint32_t>(m.fd)); });
+    for (uint32_t id = 1; id <= 4; ++id) {
+        EXPECT_TRUE(buffers.handedOut(id) == nullptr);
+        MappedBuffer m;
+        m.fd = static_cast<int>(id);
+        buffers.add(id, m);
+    }
+    // The surface made new buffers in place of the old ones (same size, same surface): the
+    // old ones are not handed out again, and their mappings go while the new ones turn.
+    for (uint32_t picture = 0; picture < 40; ++picture) {
+        const uint32_t id = 11 + picture % 4;
+        if (buffers.handedOut(id) == nullptr) {
+            MappedBuffer m;
+            m.fd = static_cast<int>(id);
+            buffers.add(id, m);
+        }
+    }
+    std::sort(unmapped.begin(), unmapped.end());
+    EXPECT_EQ(unmapped, (std::vector<uint32_t>{1, 2, 3, 4}));
+    EXPECT_EQ(buffers.size(), 4u);
+    // A failed write forgets one; a new surface, a stop or a reset forgets them all.
+    buffers.forget(11);
+    EXPECT_EQ(buffers.size(), 3u);
+    buffers.clear();
+    EXPECT_EQ(buffers.size(), 0u);
+    EXPECT_EQ(unmapped.size(), 8u);
 }
 
 TEST(fr26_a_failure_on_every_picture_is_logged_once_in_a_while) {

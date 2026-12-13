@@ -28,6 +28,7 @@ mkdir -p "$out"
     "$protocol/cpp/generated/control.pb.cc" -o "$out/control.pb.o"
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$here/shim" -I"$here/../hwcomposer/tests" -I"$protocol/cpp/generated" "${protobuf[@]}" \
     "$here/src/video_messages.cpp" "$here/src/picture_copy.cpp" "$here/src/output_buffer.cpp" \
+    "$here/src/mapped_buffers.cpp" \
     "$here/src/config_rules.cpp" "$here/src/output_gate.cpp" "$here/src/send_queue.cpp" \
     "$here/src/arrival_queue.cpp" "$here/src/picture_stats.cpp" "$here/src/message_reader.cpp" \
     "$here/src/bounded_thread.cpp" "$here/src/host_link.cpp" "$here/src/picture_region.cpp" \
