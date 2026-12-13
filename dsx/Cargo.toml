@@ -4,7 +4,7 @@
 # path.
 [workspace]
 resolver = "2"
-members = ["base"]
+members = ["base", "syscall"]
 
 [workspace.package]
 edition = "2021"
@@ -14,3 +14,4 @@ publish = false
 
 [workspace.dependencies]
 dsx-base = { path = "base" }
+dsx-syscall = { path = "syscall" }
