@@ -112,7 +112,9 @@ This file is shared by both repositories and kept identical in them (rule 5).
      repository merged a core change, since GitHub sends it no event for the other
      repository. The commits keep their author and message, and get a
      `Core-Sync-From: <dsa|dsx>@<commit>` trailer. Commits that carry that trailer are not
-     sent back, so a change never echoes.
+     sent back, so a change never echoes. When commits do not apply one by one (their branch
+     settled a conflict in a merge commit, which is not replayed), the whole change since
+     the last sync goes as one commit that lists them, with a trailer for each.
    - **A sync pull request is merged as soon as it appears.** It is never left open. The
      session that merged a core change runs "Core sync" in the other repository right away
      and merges the pull request it opens, in the same turn; a session that finds one open
