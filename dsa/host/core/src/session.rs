@@ -6708,7 +6708,7 @@ impl Worker {
         if !verdict.allowed() {
             let language =
                 crate::ui_language::UiLanguage::from_tag_or_english(&self.shared.prompt_language());
-            let words = crate::ui_text::install_policy::words(language);
+            let words = crate::install_policy::ui_text::words(language);
             self.shared
                 .publish_notification(NotificationEvent::Posted(Notification {
                     key: format!(

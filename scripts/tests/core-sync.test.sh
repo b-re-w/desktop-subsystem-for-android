@@ -56,4 +56,37 @@ branch="$("$script" "$last" HEAD "$work/peer" dsa 2>/dev/null)" || { echo "fail:
 cd "$work/peer"
 [[ "$(cat dsx/d.rs)" == after ]] || { echo "fail: the commit after it was not carried"; exit 1; }
 [[ "$(git rev-list --count develop..core-sync/from-dsa)" == 1 ]] || { echo "fail: an empty commit was left"; exit 1; }
+
+# Commits that do not apply one by one still arrive, as one commit. Here a branch changed a
+# line that the base changed too, and settled it in a merge commit, which is not replayed:
+# the branch's own commit no longer applies. The whole change of the range is carried as one
+# commit that names every commit it stands for, so none of them is carried or sent again.
+git switch -q develop; git merge -q --ff-only core-sync/from-dsa
+cd "$work/self"
+last="$(git rev-parse HEAD)"
+printf 'one\ntwo\nthree\n' > dsx/e.rs; git add -A; git "${cfg[@]}" commit -q -m "Start a file"
+"$script" "$last" HEAD "$work/peer" dsa >/dev/null 2>&1
+git -C "$work/peer" switch -q develop; git -C "$work/peer" merge -q --ff-only core-sync/from-dsa
+last="$(git rev-parse HEAD)"
+git switch -q -c topic
+printf 'one\ntwo by topic\nthree\n' > dsx/e.rs; git add -A
+git -c user.name=Author -c user.email=a@a commit -q -m "Change it on a branch"
+topic="$(git rev-parse HEAD)"
+git switch -q develop
+printf 'one\ntwo by base\nthree\n' > dsx/e.rs; git add -A; git "${cfg[@]}" commit -q -m "Change it on the base"
+on_base="$(git rev-parse HEAD)"
+"$script" "$last" HEAD "$work/peer" dsa >/dev/null 2>&1
+git -C "$work/peer" switch -q develop; git -C "$work/peer" merge -q --ff-only core-sync/from-dsa
+git "${cfg[@]}" merge -q topic >/dev/null 2>&1 || true
+printf 'one\ntwo by both\nthree\n' > dsx/e.rs; git add -A; git "${cfg[@]}" commit -q -m "Merge topic"
+branch="$("$script" "$on_base" HEAD "$work/peer" dsa 2>/dev/null)" || { echo "fail: commits settled in a merge were not carried as one"; exit 1; }
+[[ "$branch" == core-sync/from-dsa ]] || { echo "fail: no branch for the commit that stands for the range"; exit 1; }
+cd "$work/peer"
+[[ "$(sed -n 2p dsx/e.rs)" == "two by both" ]] || { echo "fail: the range's change did not arrive"; exit 1; }
+[[ "$(git rev-list --count develop..core-sync/from-dsa)" == 1 ]] || { echo "fail: the range is not one commit"; exit 1; }
+git log -1 --format=%B | grep -q "^Core-Sync-From: dsa@$topic$" || { echo "fail: the commit it stands for is not named"; exit 1; }
+git log -1 --format=%B | grep -q "Change it on a branch (Author)" || { echo "fail: the commit's subject and author are not listed"; exit 1; }
+git switch -q develop; git merge -q --ff-only core-sync/from-dsa
+cd "$work/self"
+[[ -z "$("$script" "$on_base" HEAD "$work/peer" dsa 2>/dev/null)" ]] || { echo "fail: a commit carried in one was carried again"; exit 1; }
 echo "ok    core sync carries the core, keeps the author and does not echo"

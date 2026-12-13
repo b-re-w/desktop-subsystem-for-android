@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use dsa_host_core::window_manager::WindowManagerHost;
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PRIVILEGE_NOT_HELD, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSActive, WTSConnected, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory,
@@ -27,75 +27,8 @@ use windows_sys::Win32::System::Threading::{
 use crate::app_window::launch::{pipe_exists, run_in_background, window_manager_path};
 use crate::compositor::current_session;
 use crate::compositor::hosts::pipe_name;
-use crate::pipe::{current_user_sid, token_user_sid, OwnedHandle};
-
-/// One of the user's Windows sessions.
-struct UserSession {
-    id: u32,
-    active: bool,
-    token: OwnedHandle,
-}
-
-/// The sessions the user with SID `sid` is signed in to. An error when this process may not ask.
-fn sessions_of(sid: &str) -> io::Result<Vec<UserSession>> {
-    let mut list: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
-    let mut count = 0u32;
-    // SAFETY: this server (a null handle), and out pointers that outlive the call.
-    if unsafe { WTSEnumerateSessionsW(std::ptr::null_mut(), 0, 1, &mut list, &mut count) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: Windows returned `count` entries at `list`, freed below.
-    let infos = unsafe { std::slice::from_raw_parts(list, count as usize) };
-    let mut sessions = Vec::new();
-    let mut refused = None;
-    for info in infos {
-        let usable = [WTSActive, WTSConnected, WTSDisconnected].contains(&info.State);
-        if !usable {
-            continue;
-        }
-        let mut token: HANDLE = std::ptr::null_mut();
-        // SAFETY: an out pointer that outlives the call.
-        if unsafe { WTSQueryUserToken(info.SessionId, &mut token) } == 0 {
-            let error = io::Error::last_os_error();
-            // Most other failures just mean that no one is signed in to that session.
-            if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD as i32) {
-                refused = Some(error);
-            }
-            continue;
-        }
-        let token = OwnedHandle(token);
-        if token_user_sid(&token).is_ok_and(|user| user == sid) {
-            sessions.push(UserSession {
-                id: info.SessionId,
-                active: info.State == WTSActive,
-                token,
-            });
-        }
-    }
-    // SAFETY: the list WTSEnumerateSessionsW allocated, freed once; `infos` is not used after.
-    unsafe { WTSFreeMemory(list.cast()) };
-    match refused {
-        Some(error) => Err(error),
-        None => Ok(sessions),
-    }
-}
-
-/// The token of the user with SID `sid` from a session they are signed in to, the active one
-/// first. An error when they are signed in nowhere, or this process may not ask.
-pub(crate) fn user_token(sid: &str) -> io::Result<OwnedHandle> {
-    let mut sessions = sessions_of(sid)?;
-    sessions.sort_by_key(|session| !session.active);
-    sessions
-        .into_iter()
-        .next()
-        .map(|session| session.token)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("{sid} is not signed in to any session"),
-            )
-        })
-}
+use crate::pipe::{current_user_sid, OwnedHandle};
+use dsx_base::user::sessions_of;
 
 /// Starts the window manager at `program` in every session someone is signed in to, as that
 /// session's user, the way signing in starts it. A window manager already running in a

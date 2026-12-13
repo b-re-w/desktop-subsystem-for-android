@@ -1,5 +1,6 @@
 //! `dsa` against a running service, over the platform's real local transport.
 
+use dsa_host_core::android_settings::AndroidSettings;
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -5448,7 +5449,7 @@ fn fr32_dsa_gapps_remove_works_while_android_is_stopped_and_starts_nothing() {
     // An Android that Google's apps keep from starting is exactly when they must go.
     use dsa_host_core::gapps::GappsPackage;
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
-    use dsa_host_core::settings::{MemorySettings, SettingsStore};
+    use dsa_host_core::settings::MemorySettings;
     let ((listener, _, user), endpoint) = local_pair();
     let store = Arc::new(MemorySettings::default());
     // What 0.2.0 recorded, from an image this DSA no longer lays over.
@@ -5611,7 +5612,7 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
 #[test]
 fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
     use dsa_host_core::host_api::SettingsReport;
-    use dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND;
+    use dsa_host_core::root_approval::ui_text::POLKIT_INFO_COMMAND;
     let report = |unrecorded: bool| SettingsReport {
         install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
@@ -5678,9 +5679,10 @@ fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
 #[test]
 fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_manages() {
     use dsa_cli::Change;
+    use dsa_host_core::android_policy::AndroidPolicy;
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
     use dsa_host_core::install_policy::Mode;
-    use dsa_host_core::org_policy::{ManagedSettings, OrgPolicy, OrganizationPolicy};
+    use dsa_host_core::org_policy::{ManagedSettings, OrganizationPolicy};
     use dsa_host_core::settings::MemorySettings;
     assert_eq!(
         parse(&args("settings set install-policy no-sideload"))
@@ -5691,10 +5693,13 @@ fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_m
     assert!(parse(&args("settings set install-policy closed")).is_err());
     assert!(parse(&args("settings set install-allowlist-add nothex")).is_err());
 
-    let policy = OrganizationPolicy::fixed(OrgPolicy {
-        developer_mode: Some(false),
-        ..OrgPolicy::default()
-    });
+    let policy = OrganizationPolicy::fixed(
+        AndroidPolicy {
+            developer_mode: Some(false),
+            ..AndroidPolicy::default()
+        }
+        .to_policy(),
+    );
     let store = Arc::new(ManagedSettings::new(
         Arc::new(MemorySettings::default()),
         policy.clone(),

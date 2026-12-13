@@ -36,19 +36,15 @@
 //!                              "app_full_screen": {"fullscreen": "screen",
 //!                                                    "immersive": "window",
 //!                                                    "top_edge_reveal": false}}
-//! <dir>/install-policy.json  {"mode": "no-sideload", "allowlist": ["<sha256> <package>"]},
-//!                             the computer's install policy, while it is not open
 //! <dir>/users/<user>.app-windows.json
 //!                             the user's window settings for each app
-//! <dir>/users/<user>.arm-translation.json
-//!                             the ARM translation package the user installed, if any
-//! <dir>/users/<user>.arm-translation-boot.json
-//!                             the translator the user's latest boot of Android was told to use
-//! <dir>/users/<user>.gapps.json
-//!                             the build of Google's apps the user installed, if any
-//! <dir>/users/<user>.widevine.json
-//!                             the Widevine module the user installed, if any
+//! <dir>/users/<user>.<name>.json
+//!                             a section a guest keeps for the user ([`Section::User`])
+//! <dir>/<name>.json           a section a guest keeps for the machine ([`Section::Machine`])
 //! ```
+//!
+//! A guest keeps the parts of the settings only it has in sections of its own, which the store
+//! keeps as text without knowing what they hold ([`Section`], [`Sections`]).
 //!
 //! A missing file means the defaults. A user who has never saved settings starts from what
 //! the platform finds for them (on Windows, the render GPU in the window manager's own
@@ -66,13 +62,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::app_windows::{AppWindowSettings, FullScreenDefaults};
-use crate::arm_translation::{Package, Translator};
 use crate::file_share;
-use crate::games::GameSettings;
-use crate::gapps::GappsPackage;
-use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
 use crate::update::program::ReleaseChannel;
-use crate::widevine::WidevinePackage;
 
 /// The longest render GPU value accepted, in characters.
 const MAX_RENDER_GPU: usize = 128;
@@ -445,6 +436,17 @@ pub(crate) fn user_file_stem(user: &str) -> Result<String, String> {
     Ok(user.replace(':', "_"))
 }
 
+/// A value something above the store decides over what the users choose (an organization's
+/// policy), as the parts of the settings that follow it read it ([`SettingsStore::decided`]).
+/// The store does not know what decides it or which values there are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decided {
+    Flag(bool),
+    /// Text as the one who declared the value keeps it, such as `no-sideload`.
+    Text(String),
+    List(Vec<String>),
+}
+
 /// Where the service keeps the settings.
 pub trait SettingsStore: Send + Sync {
     /// The settings of `user`, an identity as the transport reports it.
@@ -457,25 +459,6 @@ pub trait SettingsStore: Send + Sync {
     /// Replaces the machine's settings alone, as the service does itself (bringing over a
     /// choice an earlier release kept elsewhere), with no user to act for.
     fn set_machine(&self, machine: MachineSettings) -> Result<(), String>;
-    /// The ARM translation package `user` has installed, if any.
-    fn arm_translation(&self, user: &str) -> Result<Option<Package>, String>;
-    /// Records the ARM translation package `user` has installed, or that there is none.
-    fn set_arm_translation(&self, user: &str, package: Option<&Package>) -> Result<(), String>;
-    /// The ARM translator `user`'s latest boot of Android was told to use, if any.
-    fn arm_translation_boot(&self, user: &str) -> Result<Option<Translator>, String> {
-        let _ = user;
-        Ok(None)
-    }
-    /// Records the ARM translator a boot of `user`'s Android is told to use, or that it is told
-    /// to use none.
-    fn set_arm_translation_boot(
-        &self,
-        user: &str,
-        translator: Option<&Translator>,
-    ) -> Result<(), String> {
-        let _ = (user, translator);
-        Ok(())
-    }
     /// The window settings of `user` for every app that has any, by package name.
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
         let _ = user;
@@ -486,146 +469,90 @@ pub trait SettingsStore: Send + Sync {
         let _ = (user, apps);
         Err("this service keeps no window settings for apps".into())
     }
-    /// What `user` chose on the Games page for controllers and key maps; the defaults when
-    /// nothing was chosen.
-    fn games(&self, user: &str) -> Result<GameSettings, String> {
-        let _ = user;
-        Ok(GameSettings::default())
-    }
-    /// Replaces what `user` chose on the Games page for controllers and key maps.
-    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
-        let _ = (user, games);
-        Err("this service keeps no game settings".into())
-    }
-    /// The build of Google's apps `user` has installed, if any.
-    fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
-        let _ = user;
-        Ok(None)
-    }
-    /// Records the build of Google's apps `user` has installed, or that there is none.
-    fn set_gapps(&self, user: &str, package: Option<&GappsPackage>) -> Result<(), String> {
-        let _ = (user, package);
-        Err("this service keeps no Google apps".into())
-    }
-    /// The Widevine module `user` has installed, if any.
-    fn widevine(&self, user: &str) -> Result<Option<WidevinePackage>, String> {
-        let _ = user;
-        Ok(None)
-    }
-    /// Records the Widevine module `user` has installed, or that there is none.
-    fn set_widevine(&self, user: &str, package: Option<&WidevinePackage>) -> Result<(), String> {
-        let _ = (user, package);
-        Err("this service keeps no Widevine module".into())
-    }
-    /// The root elevation level of each of `user`'s apps that has one other than off, by
-    /// package name. Apps the user has not set are off and are not listed.
-    fn root_apps(&self, user: &str) -> Result<Vec<RootApp>, String> {
-        let _ = user;
-        Ok(Vec::new())
-    }
-    /// Records the root elevation level of one of `user`'s apps. The package's default level
-    /// (off for an app, ask for adb shell) forgets it.
-    fn set_root_app(&self, user: &str, package: &str, level: &str) -> Result<(), String> {
-        let _ = (user, package, level);
-        Err("this service keeps no app root levels".into())
-    }
-    /// How `user`'s root requests are approved: `admin` unless the account switched.
-    fn root_approval(&self, user: &str) -> Result<crate::root_approval::ApprovalMode, String> {
-        let _ = user;
-        Ok(crate::root_approval::ApprovalMode::Admin)
-    }
-    /// Records how `user`'s root requests are approved. `admin`, the default, forgets it.
-    fn set_root_approval(
+    /// What `section` holds as the store keeps it; `None` when it holds nothing.
+    fn section(&self, section: Section<'_>) -> Result<Option<Stored>, String>;
+    /// Replaces what `section` holds with `text`, or forgets it with `None`.
+    fn put_section(&self, section: Section<'_>, text: Option<&str>) -> Result<(), String>;
+    /// Replaces what `section` holds with what `change` makes of it, with no other change of
+    /// the section in between. `None` from `change` forgets it; an error changes nothing.
+    fn change_section(
         &self,
-        user: &str,
-        mode: crate::root_approval::ApprovalMode,
-    ) -> Result<(), String> {
-        let _ = (user, mode);
-        Err("this service keeps no root approval mode".into())
-    }
-    /// The public key of `user`'s owner check (the account's own key, which only its owner can
-    /// have sign), as it was registered at the account's first owner check; `None` before
-    /// that.
-    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
-        let _ = user;
-        Ok(None)
-    }
-    /// Registers the public key of `user`'s owner check, or forgets it with `None`.
-    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
-        let _ = (user, key);
-        Err("this service keeps no owner check keys".into())
-    }
-    /// The computer's install policy: which installs Android lets through. Open, with an empty
-    /// allowlist, unless someone changed it.
-    fn install_policy(&self) -> Result<InstallPolicy, String> {
-        Ok(InstallPolicy::default())
-    }
-    /// Replaces the computer's install policy. Whether the caller may is the service's
-    /// question, not the store's.
-    fn set_install_policy(&self, policy: &InstallPolicy) -> Result<(), String> {
-        let _ = policy;
-        Err("this service keeps no install policy".into())
-    }
-    /// What the organization's policy locks for every user of the computer (the alternative
-    /// stores and microG, and Google Play). Nothing is locked unless an organization policy
-    /// says so; see [`crate::org_policy::ManagedSettings`].
-    fn locks(&self) -> crate::org_policy::Locked {
-        crate::org_policy::Locked::default()
+        section: Section<'_>,
+        change: &mut dyn FnMut(Option<Stored>) -> Result<Option<String>, String>,
+    ) -> Result<(), String>;
+    /// What something above the store (an organization's policy) decides for the value
+    /// `name`; `None` leaves it to the user. A store with nothing above it decides nothing.
+    fn decided(&self, name: &str) -> Option<Decided> {
+        let _ = name;
+        None
     }
 }
 
-/// An account's stored root approval state, kept per user in
-/// `<dir>/users/<user>.root-approval.json` while it is not the default: the approval mode, and
-/// the public key of the account's owner check once it has one.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-struct RootApprovalFile {
-    mode: String,
-    /// The owner check's public key, as hex; empty until the account's first owner check.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    owner_key: String,
+/// A part of the settings kept beside the shared ones, in a section of its own: one user's, or
+/// the machine's. A guest names its sections; the store keeps each as text and knows nothing of
+/// what it holds. [`FileSettings`] keeps a user's section in `users/<user>.<name>.json` and the
+/// machine's in `<name>.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section<'a> {
+    /// The section `name` of the user `user`, an identity as the transport reports it.
+    User(&'a str, &'static str),
+    /// The machine's section `name`, shared by every user.
+    Machine(&'static str),
 }
 
-impl RootApprovalFile {
-    /// Whether the file says nothing beyond the defaults, so it need not be kept.
-    fn is_default(&self) -> bool {
-        self.owner_key.is_empty()
-            && crate::root_approval::ApprovalMode::from_code(&self.mode)
-                .is_none_or(|mode| mode == crate::root_approval::ApprovalMode::Admin)
-    }
-}
-
-/// The computer's install policy as `<dir>/install-policy.json` keeps it, while it is not the
-/// default (open, with no allowlist).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-struct InstallPolicyFile {
-    mode: String,
-    #[serde(default)]
-    allowlist: Vec<String>,
-}
-
-impl InstallPolicyFile {
-    fn of(policy: &InstallPolicy) -> InstallPolicyFile {
-        InstallPolicyFile {
-            mode: policy.mode.code().to_string(),
-            allowlist: policy.allowlist_text(),
+impl Section<'_> {
+    fn name(&self) -> &'static str {
+        match self {
+            Section::User(_, name) | Section::Machine(name) => name,
         }
     }
+}
 
-    fn policy(&self) -> Result<InstallPolicy, String> {
-        Ok(InstallPolicy {
-            mode: Mode::parse(&self.mode)?,
-            allowlist: parse_allowlist(&self.allowlist)?,
-        })
+/// A section as the store keeps it: its text, and where it is kept, for a message that says
+/// which one does not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stored {
+    pub text: String,
+    pub place: String,
+}
+
+impl Stored {
+    /// The section's value, or why it does not read.
+    pub fn parse<T: for<'de> Deserialize<'de>>(&self) -> Result<T, String> {
+        serde_json::from_str(&self.text)
+            .map_err(|e| format!("the settings in {} are not usable: {e}", self.place))
     }
 }
 
-/// One app's stored root elevation level: the package and its level ("off", "ask" or
-/// "remember"). Kept per user in `<dir>/users/<user>.root-apps.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RootApp {
-    pub package: String,
-    pub level: String,
+/// `value` as a section keeps it.
+pub fn section_text<T: Serialize + ?Sized>(value: &T) -> String {
+    serde_json::to_string_pretty(value).expect("settings serialise")
 }
+
+/// A section's value read and written as JSON, on any store.
+pub trait Sections: SettingsStore {
+    /// The value `section` holds; `None` when it holds nothing.
+    fn read_section<T: for<'de> Deserialize<'de>>(
+        &self,
+        section: Section<'_>,
+    ) -> Result<Option<T>, String> {
+        self.section(section)?
+            .map(|stored| stored.parse())
+            .transpose()
+    }
+
+    /// Keeps `value` in `section`, or forgets what it holds with `None`.
+    fn write_section<T: Serialize + ?Sized>(
+        &self,
+        section: Section<'_>,
+        value: Option<&T>,
+    ) -> Result<(), String> {
+        let text = value.map(section_text);
+        self.put_section(section, text.as_deref())
+    }
+}
+
+impl<S: SettingsStore + ?Sized> Sections for S {}
 
 /// Finds the render GPU a user chose before they first saved settings, if any.
 pub type PreviousRenderGpu = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -713,22 +640,11 @@ impl FileSettings {
         self.dir.join("machine.json")
     }
 
-    fn install_policy_file(&self) -> PathBuf {
-        self.dir.join("install-policy.json")
-    }
-
     fn user_file(&self, user: &str) -> Result<PathBuf, String> {
         Ok(self
             .dir
             .join("users")
             .join(format!("{}.json", user_file_stem(user)?)))
-    }
-
-    fn games_file(&self, user: &str) -> Result<PathBuf, String> {
-        Ok(self
-            .dir
-            .join("users")
-            .join(format!("{}.games.json", user_file_stem(user)?)))
     }
 
     fn app_windows_file(&self, user: &str) -> Result<PathBuf, String> {
@@ -738,46 +654,34 @@ impl FileSettings {
             .join(format!("{}.app-windows.json", user_file_stem(user)?)))
     }
 
-    fn arm_translation_file(&self, user: &str) -> Result<PathBuf, String> {
-        Ok(self
-            .dir
-            .join("users")
-            .join(format!("{}.arm-translation.json", user_file_stem(user)?)))
-    }
-
-    fn gapps_file(&self, user: &str) -> Result<PathBuf, String> {
-        Ok(self
-            .dir
-            .join("users")
-            .join(format!("{}.gapps.json", user_file_stem(user)?)))
-    }
-
-    fn widevine_file(&self, user: &str) -> Result<PathBuf, String> {
-        Ok(self
-            .dir
-            .join("users")
-            .join(format!("{}.widevine.json", user_file_stem(user)?)))
-    }
-
-    fn root_apps_file(&self, user: &str) -> Result<PathBuf, String> {
-        Ok(self
-            .dir
-            .join("users")
-            .join(format!("{}.root-apps.json", user_file_stem(user)?)))
-    }
-
-    fn root_approval_file(&self, user: &str) -> Result<PathBuf, String> {
-        Ok(self
-            .dir
-            .join("users")
-            .join(format!("{}.root-approval.json", user_file_stem(user)?)))
-    }
-
-    fn arm_translation_boot_file(&self, user: &str) -> Result<PathBuf, String> {
-        Ok(self.dir.join("users").join(format!(
-            "{}.arm-translation-boot.json",
-            user_file_stem(user)?
-        )))
+    /// Where `section` is kept: `users/<user>.<name>.json` for a user's, `<name>.json` for the
+    /// machine's.
+    fn section_file(&self, section: Section<'_>) -> Result<PathBuf, String> {
+        let valid = |name: &str| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        };
+        match section {
+            Section::User(user, name) => {
+                let stem = user_file_stem(user)?;
+                if !valid(name) {
+                    return Err(format!(
+                        "{name:?} is not a name a settings section can have"
+                    ));
+                }
+                Ok(self.dir.join("users").join(format!("{stem}.{name}.json")))
+            }
+            Section::Machine(name) => {
+                if !valid(name) || name == "machine" {
+                    return Err(format!(
+                        "{name:?} is not a name a settings section can have"
+                    ));
+                }
+                Ok(self.dir.join(format!("{name}.json")))
+            }
+        }
     }
 
     fn read_machine(&self) -> Result<MachineSettings, String> {
@@ -827,10 +731,17 @@ pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Opt
 
 /// Writes `value` to `path` through a file beside it, so a reader never sees half a file.
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    write_text(
+        path,
+        &serde_json::to_string_pretty(value).expect("settings serialise"),
+    )
+}
+
+/// Writes `text` to `path` through a file beside it, so a reader never sees half a file.
+fn write_text(path: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     }
-    let text = serde_json::to_string_pretty(value).expect("settings serialise");
     let partial = path.with_extension("json.partial");
     std::fs::write(&partial, text).map_err(|e| format!("writing {}: {e}", partial.display()))?;
     std::fs::rename(&partial, path).map_err(|e| format!("replacing {}: {e}", path.display()))
@@ -927,48 +838,6 @@ impl SettingsStore for FileSettings {
         write_json(&self.machine_file(), &machine)
     }
 
-    fn arm_translation(&self, user: &str) -> Result<Option<Package>, String> {
-        let file = self.arm_translation_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        read_json(&file)
-    }
-
-    fn set_arm_translation(&self, user: &str, package: Option<&Package>) -> Result<(), String> {
-        let file = self.arm_translation_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        match package {
-            Some(package) => write_json(&file, package),
-            None => match std::fs::remove_file(&file) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("removing {}: {e}", file.display())),
-            },
-        }
-    }
-
-    fn arm_translation_boot(&self, user: &str) -> Result<Option<Translator>, String> {
-        let file = self.arm_translation_boot_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        read_json(&file)
-    }
-
-    fn set_arm_translation_boot(
-        &self,
-        user: &str,
-        translator: Option<&Translator>,
-    ) -> Result<(), String> {
-        let file = self.arm_translation_boot_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        match translator {
-            Some(translator) => write_json(&file, translator),
-            None => match std::fs::remove_file(&file) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("removing {}: {e}", file.display())),
-            },
-        }
-    }
-
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
         let file = self.app_windows_file(user)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -981,193 +850,53 @@ impl SettingsStore for FileSettings {
         write_json(&file, &apps)
     }
 
-    fn games(&self, user: &str) -> Result<GameSettings, String> {
-        let file = self.games_file(user)?;
+    fn section(&self, section: Section<'_>) -> Result<Option<Stored>, String> {
+        let file = self.section_file(section)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        read_json(&file).map(Option::unwrap_or_default)
+        read_stored(&file)
     }
 
-    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
-        let file = self.games_file(user)?;
+    fn put_section(&self, section: Section<'_>, text: Option<&str>) -> Result<(), String> {
+        let file = self.section_file(section)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        write_json(&file, games)
+        keep_text(&file, text)
     }
 
-    fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
-        let file = self.gapps_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        read_json(&file)
-    }
-
-    fn set_gapps(&self, user: &str, package: Option<&GappsPackage>) -> Result<(), String> {
-        let file = self.gapps_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        match package {
-            Some(package) => write_json(&file, package),
-            None => match std::fs::remove_file(&file) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("removing {}: {e}", file.display())),
-            },
-        }
-    }
-
-    fn widevine(&self, user: &str) -> Result<Option<WidevinePackage>, String> {
-        let file = self.widevine_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        read_json(&file)
-    }
-
-    fn set_widevine(&self, user: &str, package: Option<&WidevinePackage>) -> Result<(), String> {
-        let file = self.widevine_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        match package {
-            Some(package) => write_json(&file, package),
-            None => match std::fs::remove_file(&file) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("removing {}: {e}", file.display())),
-            },
-        }
-    }
-
-    fn root_apps(&self, user: &str) -> Result<Vec<RootApp>, String> {
-        let file = self.root_apps_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(read_json::<Vec<RootApp>>(&file)?.unwrap_or_default())
-    }
-
-    fn set_root_app(&self, user: &str, package: &str, level: &str) -> Result<(), String> {
-        let file = self.root_apps_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut apps = read_json::<Vec<RootApp>>(&file)?.unwrap_or_default();
-        update_root_apps(&mut apps, package, level);
-        if apps.is_empty() {
-            match std::fs::remove_file(&file) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("removing {}: {e}", file.display())),
-            }
-        } else {
-            write_json(&file, &apps)
-        }
-    }
-
-    fn root_approval(&self, user: &str) -> Result<crate::root_approval::ApprovalMode, String> {
-        let file = self.root_approval_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        match read_json::<RootApprovalFile>(&file)? {
-            None => Ok(crate::root_approval::ApprovalMode::Admin),
-            Some(stored) => {
-                crate::root_approval::ApprovalMode::from_code(&stored.mode).ok_or_else(|| {
-                    format!(
-                        "{} names the root approval mode {:?}, which is neither admin nor owner",
-                        file.display(),
-                        stored.mode
-                    )
-                })
-            }
-        }
-    }
-
-    fn set_root_approval(
+    fn change_section(
         &self,
-        user: &str,
-        mode: crate::root_approval::ApprovalMode,
+        section: Section<'_>,
+        change: &mut dyn FnMut(Option<Stored>) -> Result<Option<String>, String>,
     ) -> Result<(), String> {
-        let file = self.root_approval_file(user)?;
+        let file = self.section_file(section)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stored = read_json::<RootApprovalFile>(&file)?.unwrap_or_default();
-        stored.mode = mode.code().to_string();
-        keep_root_approval_file(&file, &stored)
-    }
-
-    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
-        let file = self.root_approval_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(stored) = read_json::<RootApprovalFile>(&file)? else {
-            return Ok(None);
-        };
-        if stored.owner_key.is_empty() {
-            return Ok(None);
-        }
-        crate::hex::decode(&stored.owner_key)
-            .map(Some)
-            .ok_or_else(|| {
-                format!(
-                    "{} holds an owner check key that is not hex",
-                    file.display()
-                )
-            })
-    }
-
-    fn install_policy(&self) -> Result<InstallPolicy, String> {
-        let file = self.install_policy_file();
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        match read_json::<InstallPolicyFile>(&file)? {
-            None => Ok(InstallPolicy::default()),
-            Some(stored) => stored.policy().map_err(|why| {
-                format!(
-                    "the install policy in {} is not usable: {why}",
-                    file.display()
-                )
-            }),
-        }
-    }
-
-    fn set_install_policy(&self, policy: &InstallPolicy) -> Result<(), String> {
-        let file = self.install_policy_file();
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        if *policy == InstallPolicy::default() {
-            return match std::fs::remove_file(&file) {
-                Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(format!("removing {}: {e}", file.display())),
-            };
-        }
-        write_json(&file, &InstallPolicyFile::of(policy))
-    }
-
-    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
-        let file = self.root_approval_file(user)?;
-        let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stored = read_json::<RootApprovalFile>(&file)?.unwrap_or_default();
-        if stored.mode.is_empty() {
-            stored.mode = crate::root_approval::ApprovalMode::Admin.code().to_string();
-        }
-        stored.owner_key = key.map(crate::hex::encode).unwrap_or_default();
-        keep_root_approval_file(&file, &stored)
+        let text = change(read_stored(&file)?)?;
+        keep_text(&file, text.as_deref())
     }
 }
 
-/// Writes an account's root approval state to `file`, or removes the file when the state is
-/// all defaults.
-fn keep_root_approval_file(file: &Path, stored: &RootApprovalFile) -> Result<(), String> {
-    if stored.is_default() {
-        return match std::fs::remove_file(file) {
+/// What `path` holds, as a section keeps it; `None` when there is no file.
+fn read_stored(path: &Path) -> Result<Option<Stored>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(Stored {
+            text,
+            place: path.display().to_string(),
+        })),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("reading the settings {}: {e}", path.display())),
+    }
+}
+
+/// Writes `text` to `path`, or removes the file with `None`; a file that is not there is not
+/// an error.
+fn keep_text(path: &Path, text: Option<&str>) -> Result<(), String> {
+    match text {
+        Some(text) => write_text(path, text),
+        None => match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("removing {}: {e}", file.display())),
-        };
+            Err(e) => Err(format!("removing {}: {e}", path.display())),
+        },
     }
-    write_json(file, stored)
-}
-
-/// Sets `package`'s level among `apps`. The adb shell item is kept only while it differs from
-/// its default (ask). An app's level is kept even when it is off: apps that share an Android
-/// user ID are one group, and one of them set to off keeps the whole group off, which an app
-/// merely left at the default does not.
-fn update_root_apps(apps: &mut Vec<RootApp>, package: &str, level: &str) {
-    apps.retain(|app| app.package != package);
-    if !crate::root_elevation::is_adb_shell(package)
-        || level != crate::root_elevation::default_level(package).code()
-    {
-        apps.push(RootApp {
-            package: package.to_string(),
-            level: level.to_string(),
-        });
-    }
-    apps.sort_by(|a, b| a.package.cmp(&b.package));
 }
 
 /// Settings kept in memory, for tests and for a service that keeps no folder.
@@ -1175,16 +904,25 @@ fn update_root_apps(apps: &mut Vec<RootApp>, package: &str, level: &str) {
 pub struct MemorySettings {
     users: Mutex<std::collections::HashMap<String, UserSettings>>,
     machine: Mutex<MachineSettings>,
-    arm_translation: Mutex<std::collections::HashMap<String, Package>>,
-    arm_translation_boot: Mutex<std::collections::HashMap<String, Translator>>,
     app_windows: Mutex<std::collections::HashMap<String, Vec<AppWindowSettings>>>,
-    games: Mutex<std::collections::HashMap<String, GameSettings>>,
-    gapps: Mutex<std::collections::HashMap<String, GappsPackage>>,
-    widevine: Mutex<std::collections::HashMap<String, WidevinePackage>>,
-    root_apps: Mutex<std::collections::HashMap<String, Vec<RootApp>>>,
-    root_approval: Mutex<std::collections::HashMap<String, crate::root_approval::ApprovalMode>>,
-    root_owner_keys: Mutex<std::collections::HashMap<String, Vec<u8>>>,
-    install_policy: Mutex<InstallPolicy>,
+    /// Each section's text, by its user (`None` for the machine's) and its name.
+    sections: Mutex<std::collections::HashMap<(Option<String>, &'static str), String>>,
+}
+
+impl MemorySettings {
+    fn section_key(section: Section<'_>) -> (Option<String>, &'static str) {
+        match section {
+            Section::User(user, name) => (Some(user.to_string()), name),
+            Section::Machine(name) => (None, name),
+        }
+    }
+
+    fn stored(section: Section<'_>, text: Option<&String>) -> Option<Stored> {
+        text.map(|text| Stored {
+            text: text.clone(),
+            place: format!("the {} section kept in memory", section.name()),
+        })
+    }
 }
 
 impl SettingsStore for MemorySettings {
@@ -1227,52 +965,6 @@ impl SettingsStore for MemorySettings {
         Ok(())
     }
 
-    fn arm_translation(&self, user: &str) -> Result<Option<Package>, String> {
-        Ok(self
-            .arm_translation
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(user)
-            .cloned())
-    }
-
-    fn set_arm_translation(&self, user: &str, package: Option<&Package>) -> Result<(), String> {
-        let mut packages = self
-            .arm_translation
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        match package {
-            Some(package) => packages.insert(user.to_string(), package.clone()),
-            None => packages.remove(user),
-        };
-        Ok(())
-    }
-
-    fn arm_translation_boot(&self, user: &str) -> Result<Option<Translator>, String> {
-        Ok(self
-            .arm_translation_boot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(user)
-            .cloned())
-    }
-
-    fn set_arm_translation_boot(
-        &self,
-        user: &str,
-        translator: Option<&Translator>,
-    ) -> Result<(), String> {
-        let mut boots = self
-            .arm_translation_boot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        match translator {
-            Some(translator) => boots.insert(user.to_string(), translator.clone()),
-            None => boots.remove(user),
-        };
-        Ok(())
-    }
-
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
         Ok(self
             .app_windows
@@ -1291,134 +983,34 @@ impl SettingsStore for MemorySettings {
         Ok(())
     }
 
-    fn games(&self, user: &str) -> Result<GameSettings, String> {
-        Ok(self
-            .games
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(user)
-            .cloned()
-            .unwrap_or_default())
+    fn section(&self, section: Section<'_>) -> Result<Option<Stored>, String> {
+        let sections = self.sections.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Self::stored(
+            section,
+            sections.get(&Self::section_key(section)),
+        ))
     }
 
-    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
-        self.games
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(user.to_string(), games.clone());
-        Ok(())
-    }
-
-    fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
-        Ok(self
-            .gapps
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(user)
-            .cloned())
-    }
-
-    fn set_gapps(&self, user: &str, package: Option<&GappsPackage>) -> Result<(), String> {
-        let mut packages = self.gapps.lock().unwrap_or_else(|e| e.into_inner());
-        match package {
-            Some(package) => packages.insert(user.to_string(), package.clone()),
-            None => packages.remove(user),
+    fn put_section(&self, section: Section<'_>, text: Option<&str>) -> Result<(), String> {
+        let mut sections = self.sections.lock().unwrap_or_else(|e| e.into_inner());
+        let key = Self::section_key(section);
+        match text {
+            Some(text) => sections.insert(key, text.to_string()),
+            None => sections.remove(&key),
         };
         Ok(())
     }
 
-    fn widevine(&self, user: &str) -> Result<Option<WidevinePackage>, String> {
-        Ok(self
-            .widevine
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(user)
-            .cloned())
-    }
-
-    fn set_widevine(&self, user: &str, package: Option<&WidevinePackage>) -> Result<(), String> {
-        let mut packages = self.widevine.lock().unwrap_or_else(|e| e.into_inner());
-        match package {
-            Some(package) => packages.insert(user.to_string(), package.clone()),
-            None => packages.remove(user),
-        };
-        Ok(())
-    }
-
-    fn root_apps(&self, user: &str) -> Result<Vec<RootApp>, String> {
-        Ok(self
-            .root_apps
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(user)
-            .cloned()
-            .unwrap_or_default())
-    }
-
-    fn set_root_app(&self, user: &str, package: &str, level: &str) -> Result<(), String> {
-        let mut all = self.root_apps.lock().unwrap_or_else(|e| e.into_inner());
-        let apps = all.entry(user.to_string()).or_default();
-        update_root_apps(apps, package, level);
-        Ok(())
-    }
-
-    fn root_approval(&self, user: &str) -> Result<crate::root_approval::ApprovalMode, String> {
-        Ok(self
-            .root_approval
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(user)
-            .copied()
-            .unwrap_or_default())
-    }
-
-    fn set_root_approval(
+    fn change_section(
         &self,
-        user: &str,
-        mode: crate::root_approval::ApprovalMode,
+        section: Section<'_>,
+        change: &mut dyn FnMut(Option<Stored>) -> Result<Option<String>, String>,
     ) -> Result<(), String> {
-        let mut all = self.root_approval.lock().unwrap_or_else(|e| e.into_inner());
-        if mode == crate::root_approval::ApprovalMode::Admin {
-            all.remove(user);
-        } else {
-            all.insert(user.to_string(), mode);
-        }
-        Ok(())
-    }
-
-    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
-        Ok(self
-            .root_owner_keys
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(user)
-            .cloned())
-    }
-
-    fn install_policy(&self) -> Result<InstallPolicy, String> {
-        Ok(self
-            .install_policy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone())
-    }
-
-    fn set_install_policy(&self, policy: &InstallPolicy) -> Result<(), String> {
-        *self
-            .install_policy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = policy.clone();
-        Ok(())
-    }
-
-    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
-        let mut all = self
-            .root_owner_keys
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        match key {
-            Some(key) => all.insert(user.to_string(), key.to_vec()),
-            None => all.remove(user),
+        let mut sections = self.sections.lock().unwrap_or_else(|e| e.into_inner());
+        let key = Self::section_key(section);
+        match change(Self::stored(section, sections.get(&key)))? {
+            Some(text) => sections.insert(key, text),
+            None => sections.remove(&key),
         };
         Ok(())
     }
@@ -1446,25 +1038,6 @@ mod tests {
             "freeze is off unless the user turns it on"
         );
         assert_eq!(store.machine(), MachineSettings::default());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn fr45_the_install_policy_is_open_until_changed_and_is_kept() {
-        let dir = scratch("install-policy");
-        let store = FileSettings::new(&dir);
-        assert_eq!(store.install_policy().unwrap(), InstallPolicy::default());
-        let chosen = InstallPolicy {
-            mode: Mode::NoSideload,
-            allowlist: parse_allowlist(&[
-                "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99 com.example.notes",
-            ])
-            .unwrap(),
-        };
-        store.set_install_policy(&chosen).unwrap();
-        assert_eq!(FileSettings::new(&dir).install_policy().unwrap(), chosen);
-        store.set_install_policy(&InstallPolicy::default()).unwrap();
-        assert!(!dir.join("install-policy.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2068,148 +1641,6 @@ mod tests {
     }
 
     #[test]
-    fn fr25_arm_translation_is_on_by_default_and_its_package_is_kept_per_user() {
-        let dir = scratch("arm-translation");
-        let store = FileSettings::new(&dir);
-        assert!(store.get("uid:1000").unwrap().arm_translation);
-        assert_eq!(store.arm_translation("uid:1000").unwrap(), None);
-        let package = Package {
-            name: "Translator".into(),
-            version: "1".into(),
-            library: "libtranslator.so".into(),
-            abis: vec!["arm64-v8a".into()],
-            license: "Apache-2.0".into(),
-        };
-        store
-            .set_arm_translation("uid:1000", Some(&package))
-            .unwrap();
-        let again = FileSettings::new(&dir);
-        assert_eq!(again.arm_translation("uid:1000").unwrap(), Some(package));
-        assert_eq!(again.arm_translation("uid:1001").unwrap(), None);
-        again.set_arm_translation("uid:1000", None).unwrap();
-        assert_eq!(again.arm_translation("uid:1000").unwrap(), None);
-        // Removing what is not there is not an error.
-        again.set_arm_translation("uid:1000", None).unwrap();
-        let off = again
-            .set(
-                "uid:1000",
-                &Settings {
-                    arm_translation: false,
-                    ..Settings::default()
-                },
-            )
-            .unwrap();
-        assert!(!off.arm_translation);
-        assert!(
-            !FileSettings::new(&dir)
-                .get("uid:1000")
-                .unwrap()
-                .arm_translation
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn fr25_the_translator_a_boot_was_told_to_use_is_kept_per_user() {
-        use crate::arm_translation::Source;
-        let dir = scratch("arm-translation-boot");
-        let store = FileSettings::new(&dir);
-        assert_eq!(store.arm_translation_boot("uid:1000").unwrap(), None);
-        let booted = Translator {
-            source: Source::Default,
-            package: Package {
-                name: "Digitalis".into(),
-                version: "17-abefbe2b1600".into(),
-                library: "libberberis_arm64.so".into(),
-                abis: vec!["arm64-v8a".into()],
-                license: "Apache-2.0".into(),
-            },
-        };
-        store
-            .set_arm_translation_boot("uid:1000", Some(&booted))
-            .unwrap();
-        let again = FileSettings::new(&dir);
-        assert_eq!(
-            again.arm_translation_boot("uid:1000").unwrap(),
-            Some(booted.clone())
-        );
-        assert_eq!(again.arm_translation_boot("uid:1001").unwrap(), None);
-        again.set_arm_translation_boot("uid:1000", None).unwrap();
-        assert_eq!(again.arm_translation_boot("uid:1000").unwrap(), None);
-        again.set_arm_translation_boot("uid:1000", None).unwrap();
-        let memory = MemorySettings::default();
-        memory
-            .set_arm_translation_boot("uid:1000", Some(&booted))
-            .unwrap();
-        assert_eq!(
-            memory.arm_translation_boot("uid:1000").unwrap(),
-            Some(booted)
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn fr32_the_google_apps_a_user_installed_are_kept_per_user() {
-        let dir = scratch("gapps");
-        let store = FileSettings::new(&dir);
-        assert_eq!(store.gapps("uid:1000").unwrap(), None);
-        let package = GappsPackage {
-            variant: "core".into(),
-            version: "20261001".into(),
-            android_version: "16.0".into(),
-            sdk: 36,
-            arch: "x86_64".into(),
-            file: "LiteGapps-core-x86_64-16.0-20261001-official.zip".into(),
-            source: "https://example.com/build.zip".into(),
-            md5: "ea9945a6d63849fa9e51782edfe613a4".into(),
-            image_format: crate::gapps::IMAGE_FORMAT,
-            services: Some(crate::gapps::ServicesPackage {
-                version: "20261001".into(),
-                android_version: "17.0".into(),
-                sdk: 37,
-                file: "LiteGapps-core-x86_64-17.0-20261001-official.zip".into(),
-                source: "https://example.com/services.zip".into(),
-                md5: "0ba555455f04e4a667ebac137fbe4c02".into(),
-                services_version: "26.26.34".into(),
-            }),
-        };
-        store.set_gapps("uid:1000", Some(&package)).unwrap();
-        let again = FileSettings::new(&dir);
-        assert_eq!(again.gapps("uid:1000").unwrap(), Some(package));
-        assert_eq!(again.gapps("uid:1001").unwrap(), None);
-        again.set_gapps("uid:1000", None).unwrap();
-        assert_eq!(again.gapps("uid:1000").unwrap(), None);
-        // Removing what is not there is not an error.
-        again.set_gapps("uid:1000", None).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn fr37_the_widevine_module_a_user_installed_is_kept_per_user() {
-        let dir = scratch("widevine");
-        let store = FileSettings::new(&dir);
-        assert_eq!(store.widevine("uid:1000").unwrap(), None);
-        let package = WidevinePackage {
-            apex: "com.google.android.widevine.apex".into(),
-            version: "BE2A.250530.026.F3 (API 36, r7)".into(),
-            android_major: 16,
-            abi: "x86_64".into(),
-            source: "https://dl.google.com/android/repository/sys-img/google_apis/x.zip".into(),
-            size: 4096,
-            sha256: "0".repeat(64),
-            license: "android-sdk-license".into(),
-        };
-        store.set_widevine("uid:1000", Some(&package)).unwrap();
-        let again = FileSettings::new(&dir);
-        assert_eq!(again.widevine("uid:1000").unwrap(), Some(package));
-        assert_eq!(again.widevine("uid:1001").unwrap(), None);
-        again.set_widevine("uid:1000", None).unwrap();
-        assert_eq!(again.widevine("uid:1000").unwrap(), None);
-        again.set_widevine("uid:1000", None).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn fr17_a_user_identity_never_leaves_the_settings_folder() {
         let dir = scratch("identity");
         let store = FileSettings::new(&dir);
@@ -2358,6 +1789,82 @@ mod tests {
         );
         assert_eq!(store.get("uid:1000").unwrap().render_gpu, "RTX");
         assert_eq!(store.get("uid:1001").unwrap().render_gpu, "display");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A part of the settings a guest that is not Android keeps: the store keeps it as the
+    /// guest wrote it and knows nothing of what it holds.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct Theme {
+        name: String,
+        dark: bool,
+    }
+
+    const THEME: &str = "theme";
+
+    #[test]
+    fn fr17_a_guest_keeps_a_section_of_its_own_beside_the_shared_settings() {
+        let dir = scratch("sections");
+        let file = FileSettings::new(&dir);
+        let memory = MemorySettings::default();
+        let stores: [&dyn SettingsStore; 2] = [&file, &memory];
+        let user = "uid:1000";
+        let theme = Theme {
+            name: "high contrast".into(),
+            dark: true,
+        };
+        for store in stores {
+            let mine = Section::User(user, THEME);
+            assert_eq!(store.read_section::<Theme>(mine).unwrap(), None);
+            store.write_section(mine, Some(&theme)).unwrap();
+            assert_eq!(store.read_section(mine).unwrap(), Some(theme.clone()));
+            assert_eq!(
+                store
+                    .read_section::<Theme>(Section::User("uid:1001", THEME))
+                    .unwrap(),
+                None,
+                "the user's own"
+            );
+            // A change sees what is kept and replaces it.
+            store
+                .change_section(mine, &mut |stored| {
+                    let mut kept: Theme = stored.expect("kept").parse()?;
+                    kept.dark = false;
+                    Ok(Some(section_text(&kept)))
+                })
+                .unwrap();
+            assert!(!store.read_section::<Theme>(mine).unwrap().unwrap().dark);
+            // A change that fails changes nothing.
+            assert!(store
+                .change_section(mine, &mut |_| Err("no".into()))
+                .is_err());
+            assert!(store.read_section::<Theme>(mine).unwrap().is_some());
+            store.write_section::<Theme>(mine, None).unwrap();
+            assert_eq!(store.read_section::<Theme>(mine).unwrap(), None);
+            // The machine's section is one for every user.
+            let machine = Section::Machine(THEME);
+            store.write_section(machine, Some(&theme)).unwrap();
+            assert_eq!(store.read_section(machine).unwrap(), Some(theme.clone()));
+            assert_eq!(
+                store.decided("Theme"),
+                None,
+                "nothing decides over a plain store"
+            );
+        }
+        // Each section is a file of its own beside the shared ones, as the guest wrote it.
+        assert_eq!(
+            std::fs::read_to_string(dir.join("theme.json")).unwrap(),
+            section_text(&theme)
+        );
+        assert!(!dir.join("users").join("uid_1000.theme.json").exists());
+        file.write_section(Section::User(user, THEME), Some(&theme))
+            .unwrap();
+        assert!(dir.join("users").join("uid_1000.theme.json").exists());
+        // A name that could leave the folder or take a shared file is refused.
+        for bad in ["../x", "", "Theme"] {
+            assert!(file.section(Section::User(user, bad)).is_err(), "{bad:?}");
+        }
+        assert!(file.section(Section::Machine("machine")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

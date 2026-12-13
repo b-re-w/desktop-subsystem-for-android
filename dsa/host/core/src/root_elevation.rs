@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::android_api::AndroidUser;
+use crate::android_settings::AndroidSettings;
 use crate::settings::SettingsStore;
 
 /// How long an approval lasts, per app. Linux sudo's `timestamp_timeout` default.
@@ -347,7 +348,7 @@ pub fn stored(store: &dyn SettingsStore, user: &str) -> (bool, Vec<AppLevel>) {
 }
 
 /// The adb shell item's level among `saved`: its stored level, or ask when none is stored.
-pub fn adb_shell_level(saved: &[crate::settings::RootApp]) -> Level {
+pub fn adb_shell_level(saved: &[crate::android_settings::RootApp]) -> Level {
     saved
         .iter()
         .find(|app| is_adb_shell(&app.package))
@@ -384,7 +385,7 @@ pub fn shared_user_group(installed: &[crate::tasks::AppInfo], package: &str) -> 
 /// their uid, so one app kept from root keeps the whole group from it), otherwise the
 /// highest level set for any of them, and the first app's default when none was set. For a
 /// group of one, the app's own level.
-pub fn group_level(saved: &[crate::settings::RootApp], group: &[String]) -> Level {
+pub fn group_level(saved: &[crate::android_settings::RootApp], group: &[String]) -> Level {
     let levels: Vec<Level> = group
         .iter()
         .filter_map(|member| {
@@ -652,7 +653,7 @@ mod tests {
         let saved = |levels: &[(&str, &str)]| {
             levels
                 .iter()
-                .map(|(package, level)| crate::settings::RootApp {
+                .map(|(package, level)| crate::android_settings::RootApp {
                     package: (*package).into(),
                     level: (*level).into(),
                 })

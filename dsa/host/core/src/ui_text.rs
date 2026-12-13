@@ -4,13 +4,15 @@
 //! A host keeps only the words its operating system owns (a menu item the desktop names
 //! itself, a shortcut key written the way that system writes it) and takes the rest from
 //! here, so a translation is corrected in one place.
+//!
+//! The tables here do not know which guest runs. Words that only one guest's features use (the
+//! root approval and the install policy of Android, for example) are that guest's module's own
+//! table, built on [`fill`] and the same languages, so this module calls nothing of theirs.
 
 pub mod bluetooth_pairing;
 pub mod caption;
-pub mod install_policy;
 pub mod key_map;
 pub mod pin_shortcut;
-pub mod root_approval;
 pub mod window_menu;
 
 /// `template` with each `{name}` among `values` replaced by its value, in one pass, so a value

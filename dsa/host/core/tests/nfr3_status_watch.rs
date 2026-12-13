@@ -155,13 +155,12 @@ fn nfr3_a_save_of_settings_is_told_on_the_watch() {
 
 #[test]
 fn fr45_a_change_of_the_organization_policy_is_told_on_the_watch() {
-    use dsa_host_core::org_policy::{
-        names, ManagedSettings, OrgPolicy, OrganizationPolicy, PolicyValue,
-    };
+    use dsa_host_core::android_policy::{names, ENTRIES};
+    use dsa_host_core::org_policy::{ManagedSettings, OrgPolicy, OrganizationPolicy, PolicyValue};
     use dsa_host_core::settings::{MemorySettings, SettingsStore};
 
     let (listener, connector) = local::pair();
-    let policy = OrganizationPolicy::fixed(OrgPolicy::default());
+    let policy = OrganizationPolicy::fixed(OrgPolicy::new(&ENTRIES));
     let store: Arc<dyn SettingsStore> = Arc::new(ManagedSettings::new(
         Arc::new(MemorySettings::default()),
         Arc::clone(&policy),
@@ -178,10 +177,13 @@ fn fr45_a_change_of_the_organization_policy_is_told_on_the_watch() {
 
     // The organization sets an install policy: the settings apps hear of it at once, as of a
     // save, and show it locked without starting again or asking on a timer.
-    policy.set(OrgPolicy::from_values(&[(
-        names::INSTALL_POLICY.to_string(),
-        PolicyValue::Text("no-sideload".into()),
-    )]));
+    policy.set(OrgPolicy::from_values(
+        &ENTRIES,
+        &[(
+            names::INSTALL_POLICY.to_string(),
+            PolicyValue::Text("no-sideload".into()),
+        )],
+    ));
     assert_eq!(
         stream.next(WAIT).unwrap(),
         Some(StatusNews::SettingsChanged)
@@ -192,10 +194,13 @@ fn fr45_a_change_of_the_organization_policy_is_told_on_the_watch() {
     );
 
     // The same policy again is no change.
-    policy.set(OrgPolicy::from_values(&[(
-        names::INSTALL_POLICY.to_string(),
-        PolicyValue::Text("no-sideload".into()),
-    )]));
+    policy.set(OrgPolicy::from_values(
+        &ENTRIES,
+        &[(
+            names::INSTALL_POLICY.to_string(),
+            PolicyValue::Text("no-sideload".into()),
+        )],
+    ));
     assert!(
         matches!(stream.next(QUIET), Ok(None)),
         "no change, no frame"

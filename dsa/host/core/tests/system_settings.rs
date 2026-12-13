@@ -5,6 +5,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_settings::AndroidSettings;
 use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::gamepads::{buttons, GamepadEvent, GamepadInfo, GamepadRumble, GamepadState};
 use dsa_host_core::host_api::{
@@ -1762,10 +1763,10 @@ fn fr44_nfr3_an_idle_controllers_battery_is_read_again_on_a_word_or_when_the_gam
 
 #[test]
 fn fr35_the_settings_say_when_polkit_does_not_record_the_approving_admin() {
-    use dsa_host_core::ui_language::UiLanguage;
-    use dsa_host_core::ui_text::root_approval::{
+    use dsa_host_core::root_approval::ui_text::{
         approver_unrecorded_notice, approver_unrecorded_words, POLKIT_INFO_COMMAND,
     };
+    use dsa_host_core::ui_language::UiLanguage;
     use std::sync::atomic::{AtomicBool, Ordering};
     let android = Arc::new(Following::default());
     let unrecorded = Arc::new(AtomicBool::new(true));

@@ -48,7 +48,8 @@ pub mod print_jobs;
 pub mod sensors;
 pub mod settings;
 pub mod share;
-pub mod shared_folders;
+#[cfg(target_os = "macos")]
+pub use dsx_files::file_share::host as shared_folders;
 pub mod system_volume;
 pub mod video;
 

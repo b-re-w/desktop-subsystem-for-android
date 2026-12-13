@@ -47,6 +47,7 @@
 //! receives the tree and its changes, and sends actions on its nodes, on the same connection.
 //! The caller's Android reads the task's tree only while such a connection is open.
 
+use crate::android_settings::AndroidSettings;
 use crate::queue::{Bell, Receiver};
 use std::collections::HashMap;
 use std::fmt;
@@ -2398,7 +2399,7 @@ pub struct SettingsReport {
     pub root_approval: String,
     /// Whether the computer's authorization service, at its default settings, keeps no record
     /// of which administrator approved a root request, so a client says so and how to turn the
-    /// record on (`ui_text::root_approval::approver_unrecorded_notice`). Only a Linux service
+    /// record on (`root_approval::ui_text::approver_unrecorded_notice`). Only a Linux service
     /// sets it.
     pub root_approver_unrecorded: bool,
     /// The root certificates added to the computer that the caller's Android is given while
@@ -5580,7 +5581,9 @@ impl HostApiService {
                 ),
             );
         }
-        if let Some(why) = crate::org_policy::root_approval_refusal(&self.org_policy_now(), mode) {
+        if let Some(why) =
+            crate::android_policy::root_approval_refusal(&self.org_policy_now(), mode)
+        {
             return error(ErrorCode::NotAllowed, why);
         }
         let current = store.root_approval(&account).unwrap_or_default();
@@ -5651,7 +5654,7 @@ impl HostApiService {
             (Err(why), _) | (_, Err(why)) => return error(ErrorCode::InvalidSetting, why),
         };
         if let Some(why) =
-            crate::org_policy::install_policy_refusal(&self.org_policy_now(), &wanted)
+            crate::android_policy::install_policy_refusal(&self.org_policy_now(), &wanted)
         {
             return error(ErrorCode::NotAllowed, why);
         }
