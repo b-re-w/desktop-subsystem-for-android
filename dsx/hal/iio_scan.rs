@@ -1,8 +1,8 @@
-//! An IIO sensor's buffered samples: how a scan element is stored, and where each one sits in
-//! a sample, as the kernel lays them out. Plain rules on the files under
-//! `/sys/bus/iio/devices`, which anyone may read, tested on every host; the service sets a
-//! buffer up ([`crate::sensor_buffers`]) and the user's lender reads it
-//! (`devices::iio_buffer`).
+//! An IIO sensor's buffered samples on a Linux host: how a scan element is stored, and where
+//! each one sits in a sample, as the kernel lays them out. Plain rules on the files under
+//! `/sys/bus/iio/devices`, which anyone may read, tested on every host. Whoever may set a
+//! buffer up (it needs root) uses them to turn its scan elements on, and the Linux sensors
+//! (`sensors::host`) to read the samples.
 
 use std::fs;
 use std::path::{Path, PathBuf};

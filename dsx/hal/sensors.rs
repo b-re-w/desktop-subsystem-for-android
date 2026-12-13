@@ -42,6 +42,9 @@
 #[cfg(windows)]
 #[path = "sensors.mingw.rs"]
 pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "sensors.linux.rs"]
+pub mod host;
 #[cfg(target_os = "macos")]
 #[path = "sensors.macos.rs"]
 pub mod host;

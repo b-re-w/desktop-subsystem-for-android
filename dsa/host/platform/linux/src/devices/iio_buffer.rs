@@ -11,17 +11,18 @@
 //! Setting a buffer up writes files only root may write (its scan elements, its trigger,
 //! `buffer/enable`), and the device node is root's alone, so the service does that and hands
 //! the open node to the user's lender ([`crate::sensor_buffers`], over
-//! [`LENDER_SOCKET`]). This module is the lender's half: asking the service for the node.
-//! How a sample is laid out is [`crate::iio_scan`].
+//! [`LENDER_SOCKET`]). This module is the lender's half: asking the service for the node,
+//! as the Linux sensors' [`BufferLender`] ([`ServiceLender`]). How a sample is laid out is
+//! [`crate::iio_scan`].
 
-use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dsa_host_unix::fd_frames::FdConnection;
 use dsa_protocol::host_api::types::{envelope::Body, Envelope, OpenSensorBuffer, Role};
 use dsa_transport::Connection;
+use dsx_hal::sensors::host::{BufferLease, BufferLender, LentBuffer};
 
 /// Where the service lends sensor buffers.
 pub const LENDER_SOCKET: &str = "/run/dsa/sensors.sock";
@@ -29,11 +30,45 @@ pub const LENDER_SOCKET: &str = "/run/dsa/sensors.sock";
 /// How long the service has to answer.
 const ANSWER_TIME: Duration = Duration::from_secs(5);
 
-/// A buffer the service has lent: the device node, open for reading, and the connection whose
-/// end turns the buffer off.
-pub struct LentBuffer {
-    pub node: OwnedFd,
-    pub connection: FdConnection,
+/// The service's lending of IIO buffers, at the socket it listens on.
+pub struct ServiceLender {
+    socket: PathBuf,
+}
+
+impl ServiceLender {
+    /// The service listening at `socket`, [`LENDER_SOCKET`] on a computer DSA is installed on.
+    pub fn new(socket: impl Into<PathBuf>) -> ServiceLender {
+        ServiceLender {
+            socket: socket.into(),
+        }
+    }
+}
+
+impl BufferLender for ServiceLender {
+    fn borrow(
+        &self,
+        device: &Path,
+        channels: &[&str],
+        interval: Duration,
+    ) -> Result<LentBuffer, String> {
+        borrow(&self.socket, device, channels, interval)
+    }
+}
+
+/// The connection a buffer was lent on: its end has the service turn the buffer off.
+struct ServiceLease(FdConnection);
+
+impl BufferLease for ServiceLease {
+    fn set_rate(&mut self, interval: Duration) -> Result<(), String> {
+        set_rate(&mut self.0, interval)
+    }
+}
+
+impl Drop for ServiceLease {
+    fn drop(&mut self) {
+        // The service sees the connection end and turns the buffer off.
+        self.0.close();
+    }
 }
 
 /// What the service said to a request.
@@ -101,7 +136,10 @@ pub fn borrow(
                 .unwrap_or_else(|e| e.into_inner())
                 .pop_front()
                 .ok_or("the service said the buffer is open but sent no device node")?;
-            Ok(LentBuffer { node, connection })
+            Ok(LentBuffer {
+                node,
+                lease: Box::new(ServiceLease(connection)),
+            })
         }
         LendAnswer::Refused(detail) => Err(detail),
         LendAnswer::Unexpected => Err("the service answered with something else".into()),

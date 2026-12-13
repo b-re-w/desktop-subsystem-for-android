@@ -23,6 +23,8 @@
 //!   which it grows and shrinks; [`graphics_state`]: what the user's renderer runs on.
 //! - [`host_certificates`]: the root certificates a user or an administrator added to the host,
 //!   which the guest trusts beside its own.
+//! - [`iio_scan`]: how a Linux IIO sensor's buffer lays out its samples, which the Linux
+//!   sensors read.
 //! - [`location`]: the host's location, which the guest's GNSS HAL gives its apps.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], the memory the host shares with the guest for them.
@@ -47,6 +49,7 @@ pub mod geocode;
 pub mod graphics_memory;
 pub mod graphics_state;
 pub mod host_certificates;
+pub mod iio_scan;
 pub mod location;
 pub mod print;
 pub mod print_region;

@@ -176,7 +176,7 @@ pub fn start_guest_ports(
         log,
     ) {
         let (stop, log) = (stop.clone(), Arc::clone(log));
-        let sensors = Arc::new(sensors::LinuxSensors::new());
+        let sensors = Arc::new(sensors::linux_sensors());
         threads.extend(spawn("dsa-sensors", &Arc::clone(&log), move || {
             dsa_host_core::sensors::serve(listener, sensors, build("sensors"), stop, log)
         }));
