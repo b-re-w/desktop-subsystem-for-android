@@ -64,6 +64,9 @@ impl Notifier {
         let mut hints: HashMap<&str, Value> = HashMap::new();
         hints.insert("urgency", Value::from(notify.urgency));
         hints.insert("desktop-entry", Value::from(notify.desktop_entry.as_str()));
+        if let Some(percent) = notify.progress {
+            hints.insert("value", Value::from(i32::from(percent)));
+        }
         if notify.resident {
             hints.insert("resident", Value::from(true));
         }

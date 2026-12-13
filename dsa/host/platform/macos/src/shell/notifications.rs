@@ -231,13 +231,26 @@ pub fn content(notification: &Notification) -> Content {
             interruption,
             category,
         },
+        // A banner has no progress bar: the progress follows the text ("36 seconds left · 28%").
+        // A new version replaces the banner by its identifier; one Android would not alert for
+        // (only the progress moved, or the app asked to alert once) is passive.
         None => Content {
             identifier: notification.key.clone(),
             title,
             subtitle,
-            body: notification.text.clone(),
-            thread: notification.package_name.clone(),
-            interruption,
+            body: dsa_host_core::notifications::body_with_progress(notification),
+            thread: if notification.group.is_empty() {
+                notification.package_name.clone()
+            } else {
+                format!("{}\n{}", notification.package_name, notification.group)
+            },
+            interruption: if notification.silenced
+                || (notification.alert_once && notification.progress.is_some())
+            {
+                Interruption::Passive
+            } else {
+                interruption
+            },
             category,
         },
     }
@@ -797,6 +810,7 @@ mod tests {
             clearable: true,
             when_millis: 0,
             buttons: Vec::new(),
+            ..Notification::default()
         }
     }
 
@@ -823,6 +837,23 @@ mod tests {
                 ..NotificationButton::default()
             },
         ]
+    }
+
+    #[test]
+    fn fr8_a_banner_shows_the_progress_after_the_text_and_a_group_is_its_thread() {
+        let download = Notification {
+            key: "0|com.android.vending|1|null|10050".into(),
+            package_name: "com.android.vending".into(),
+            text: "36 seconds left".into(),
+            progress: dsa_host_core::notifications::Progress::of(28, 100, false),
+            alert_once: true,
+            group: "installs".into(),
+            ..note("Game", 3)
+        };
+        let banner = content(&download);
+        assert_eq!(banner.body, "36 seconds left \u{00B7} 28%");
+        assert_eq!(banner.thread, "com.android.vending\ninstalls");
+        assert_eq!(banner.interruption, Interruption::Passive);
     }
 
     #[test]

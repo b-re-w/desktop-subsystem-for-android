@@ -122,6 +122,9 @@ pub struct Notify {
     /// The placeholder of the inline reply field (`x-kde-reply-placeholder-text`); empty
     /// when the notification has no inline reply.
     pub reply_placeholder: String,
+    /// The `value` hint: the progress in percent, which a notification service draws as a
+    /// bar; `None` for no progress, or work with no known end.
+    pub progress: Option<u8>,
 }
 
 /// The `Notify` call for one of DSA's own notices that the compositor raises itself, such as
@@ -138,6 +141,7 @@ pub fn dsa_notice(notification: &Notification) -> Notify {
         desktop_entry: SETTINGS_ENTRY.to_string(),
         resident: false,
         reply_placeholder: String::new(),
+        progress: None,
     }
 }
 
@@ -235,6 +239,9 @@ impl Shown {
             desktop_entry,
             resident: !notification.clearable,
             reply_placeholder,
+            progress: notification
+                .progress
+                .and_then(|progress| progress.percent()),
         }
     }
 
@@ -365,6 +372,16 @@ mod tests {
         assert_eq!(notify.desktop_entry, "dsa-com.example.chat");
         assert_eq!(notify.urgency, 1);
         assert!(!notify.resident);
+    }
+
+    #[test]
+    fn fr8_a_notifications_progress_is_the_value_hint() {
+        let download = Notification {
+            progress: dsa_host_core::notifications::Progress::of(28, 100, false),
+            ..notification("0|com.android.vending|1|null|10050")
+        };
+        assert_eq!(Shown::new().notify(&download).progress, Some(28));
+        assert_eq!(Shown::new().notify(&notification("k")).progress, None);
     }
 
     #[test]

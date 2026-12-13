@@ -40,6 +40,7 @@ pub fn question(request: &PinShortcutRequest, language: UiLanguage) -> Notify {
         desktop_entry: app_id(&request.package_name),
         resident: true,
         reply_placeholder: String::new(),
+        progress: None,
     }
 }
 
