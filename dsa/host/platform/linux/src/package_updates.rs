@@ -273,6 +273,25 @@ impl SettingsStore for ChannelFollowingSettings {
     fn set_app_windows(&self, user: &str, apps: &[AppWindowSettings]) -> Result<(), String> {
         self.inner.set_app_windows(user, apps)
     }
+    fn games(&self, user: &str) -> Result<dsa_host_core::games::GameSettings, String> {
+        self.inner.games(user)
+    }
+    fn set_games(
+        &self,
+        user: &str,
+        games: &dsa_host_core::games::GameSettings,
+    ) -> Result<(), String> {
+        self.inner.set_games(user, games)
+    }
+    fn install_policy(&self) -> Result<dsa_host_core::install_policy::InstallPolicy, String> {
+        self.inner.install_policy()
+    }
+    fn set_install_policy(
+        &self,
+        policy: &dsa_host_core::install_policy::InstallPolicy,
+    ) -> Result<(), String> {
+        self.inner.set_install_policy(policy)
+    }
     fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
         self.inner.gapps(user)
     }
@@ -401,6 +420,32 @@ mod tests {
         store.set("uid:1000", &Settings::default()).unwrap();
         assert_eq!(std::fs::read_to_string(&entries.apt).unwrap(), APT_STABLE);
         assert_eq!(std::fs::read_to_string(&entries.dnf).unwrap(), DNF_STABLE);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fr44_fr45_linux_the_games_page_and_the_install_policy_are_kept_through_the_channel() {
+        use dsa_host_core::games::GameSettings;
+        use dsa_host_core::install_policy::{InstallPolicy, Mode};
+        use dsa_host_core::settings::MemorySettings;
+        let root = scratch("kept-through");
+        let inner: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
+        let store =
+            ChannelFollowingSettings::new(Arc::clone(&inner), RepositoryEntries::in_root(&root));
+        let games = GameSettings {
+            controllers_not_in_android: vec!["usb:045e:028e".into()],
+            ..GameSettings::default()
+        };
+        store.set_games("uid:1000", &games).unwrap();
+        assert_eq!(store.games("uid:1000").unwrap(), games);
+        assert_eq!(inner.games("uid:1000").unwrap(), games);
+        let policy = InstallPolicy {
+            mode: Mode::NoSideload,
+            allowlist: Vec::new(),
+        };
+        store.set_install_policy(&policy).unwrap();
+        assert_eq!(store.install_policy().unwrap(), policy);
+        assert_eq!(inner.install_policy().unwrap(), policy);
         let _ = std::fs::remove_dir_all(&root);
     }
 
