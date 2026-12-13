@@ -22,6 +22,11 @@
 //! Nothing here names a host operating system API. The platform supplies the cameras through
 //! [`Cameras`].
 
+// Each host's `Cameras`: its own camera stack.
+#[cfg(windows)]
+#[path = "camera.mingw.rs"]
+pub mod host;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
@@ -991,4 +996,28 @@ pub fn follow_changes(
             None
         }
     }
+}
+
+/// A frame rate given as a fraction, rounded to whole frames a second; 0 when it is not one.
+pub fn frame_rate(numerator: u32, denominator: u32) -> u32 {
+    if denominator == 0 {
+        return 0;
+    }
+    ((u64::from(numerator) + u64::from(denominator) / 2) / u64::from(denominator)) as u32
+}
+
+/// The argument that makes the host program list the computer's cameras and print them
+/// ([`list_text`]), then end. The host program runs itself with it, so the camera stack and
+/// the camera drivers load in a process that ends, and into the host program only once an app
+/// opens a camera. The links that follow it are cameras whose modes the host program already
+/// knows, which the child does not open again.
+pub const LIST_ARGUMENT: &str = "--list-cameras";
+
+/// The links given after [`LIST_ARGUMENT`] in `args`; empty when it is not there.
+pub fn known_links(args: &[String]) -> Vec<String> {
+    args.iter()
+        .skip_while(|arg| arg.as_str() != LIST_ARGUMENT)
+        .skip(1)
+        .cloned()
+        .collect()
 }

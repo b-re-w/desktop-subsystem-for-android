@@ -36,6 +36,10 @@
 //!
 //! Nothing here names a host operating system API.
 
+// Each host's `HostBluetooth`: its own Bluetooth stack.
+#[cfg(windows)]
+#[path = "bluetooth.mingw.rs"]
+pub mod host;
 pub mod relay;
 
 use std::sync::{Arc, Condvar, Mutex};

@@ -23,7 +23,8 @@
 //! The choice itself ([`choose`], and the log lines that say what was asked for and what the
 //! renderer got) is the shared device layer's, re-exported here. What is left here is
 //! `compositor.json`, plain data tested on every platform; the Windows calls that
-//! find the displays and name the adapters are in `compositor::display_gpu`.
+//! find the displays and name the adapters are in `dsx_hal::render_gpu::host`
+//! (`compositor::display_gpu`).
 
 use std::path::{Path, PathBuf};
 

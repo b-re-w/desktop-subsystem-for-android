@@ -23,6 +23,11 @@
 //! document reaches the window manager as its place in that memory ([`PrintPdf::InRegion`]),
 //! which reads it there. Otherwise, or for a document larger than its slot, it comes in pieces.
 
+// Each host's print dialog, and the printer the user picks there.
+#[cfg(windows)]
+#[path = "print.mingw.rs"]
+pub mod host;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

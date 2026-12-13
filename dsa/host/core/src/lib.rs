@@ -98,7 +98,7 @@
 // These moved to the shared core and keep their old paths here until their users name it.
 pub use dsa_protocol::queue;
 pub use dsa_transport::accept_wait;
-pub use dsx_base::{color, hex, percent};
+pub use dsx_base::{color, hex, loaded_modules, percent};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
 pub use dsx_hal::{
@@ -202,7 +202,6 @@ pub mod keymint_root;
 pub mod keys;
 pub mod language;
 pub mod links;
-pub mod loaded_modules;
 pub mod location;
 pub mod log_file;
 pub mod memory;

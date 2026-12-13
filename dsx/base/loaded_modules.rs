@@ -10,6 +10,11 @@
 //! The platform lists the loaded libraries' file names; this keeps the ones seen and says
 //! which are new.
 
+// Listing the loaded libraries on Windows.
+#[cfg(windows)]
+#[path = "loaded_modules.mingw.rs"]
+pub mod host;
+
 use std::collections::BTreeSet;
 
 /// The libraries seen loaded so far.
@@ -85,12 +90,12 @@ mod tests {
     #[test]
     fn nfr1_the_libraries_a_closed_decoder_left_are_named_when_they_go() {
         let before = names(&[
-            "dsa-wm.exe",
+            "host-wm.exe",
             "msmpeg2vdec.dll",
             "mfx_mft_h264vd_64.dll",
             "d3d11.dll",
         ]);
-        let after = names(&["DSA-WM.EXE", "d3d11.dll"]);
+        let after = names(&["HOST-WM.EXE", "d3d11.dll"]);
         assert_eq!(
             unloaded_line("the last video decoder closed", before, after).as_deref(),
             Some(
@@ -110,13 +115,13 @@ mod tests {
 
     #[test]
     fn nfr1_a_stage_names_only_the_libraries_it_loaded() {
-        let mut watch = ModuleWatch::new(names(&["dsa-gfx.exe", "ntdll.dll", "KERNEL32.DLL"]));
+        let mut watch = ModuleWatch::new(names(&["host-gfx.exe", "ntdll.dll", "KERNEL32.DLL"]));
         assert_eq!(
             watch
                 .note(
                     "the Vulkan probe",
                     names(&[
-                        "dsa-gfx.exe",
+                        "host-gfx.exe",
                         "ntdll.dll",
                         "kernel32.dll",
                         "vulkan-1.dll",

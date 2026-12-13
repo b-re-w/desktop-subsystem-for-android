@@ -23,47 +23,12 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
-use dsa_protocol::control;
-
 use crate::queue::Bell;
 use crate::session::Session;
 
-/// The host's power at one moment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PowerState {
-    /// Whether the host runs on AC power; false while it runs on its battery.
-    pub ac_online: bool,
-    /// Whether the host has a battery.
-    pub battery_present: bool,
-    /// The battery's charge, from 0 to 100.
-    pub battery_percent: u8,
-    /// Whether the battery is charging.
-    pub charging: bool,
-    /// Whether the host's battery saver is on.
-    pub power_saver: bool,
-}
-
-impl PowerState {
-    /// A host without a battery: a full battery on AC power, as the guest is told.
-    pub const MAINS_ONLY: PowerState = PowerState {
-        ac_online: true,
-        battery_present: false,
-        battery_percent: 100,
-        charging: false,
-        power_saver: false,
-    };
-
-    /// The control message that carries this state.
-    pub fn to_control(&self) -> control::PowerState {
-        control::PowerState {
-            ac_online: self.ac_online,
-            battery_present: self.battery_present,
-            battery_percent: u32::from(self.battery_percent.min(100)),
-            charging: self.charging,
-            power_saver: self.power_saver,
-        }
-    }
-}
+pub use dsx_hal::power::{
+    HostMemorySource, MemorySignal, MemoryWake, PowerState, SleepEvent, SLEEP_WAIT,
+};
 
 /// Says from the host's physical memory whether the host is short of it, with a margin so a
 /// host near the line does not flip back and forth: short once less than [`LOW_PERCENT`] of
@@ -176,28 +141,6 @@ impl MemoryMoment {
 /// must not wait for the reading, as it runs on the session's thread.
 pub type MemoryMomentHook = Arc<dyn Fn(MemoryMoment) + Send + Sync>;
 
-/// The platform's own signals about the host's memory, which it waits on. Each is set while
-/// its condition holds, and the two never hold at once: there is a gap between them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemorySignal {
-    /// The host's memory is low, by the platform's own measure.
-    Low,
-    /// The host's memory is plentiful again, by the platform's own measure.
-    High,
-}
-
-/// Why the platform's memory wait ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryWake {
-    /// The signal it waited on is set.
-    Signaled(MemorySignal),
-    /// DSA changed how much memory it uses ([`MemoryMoment`]).
-    Moment,
-    /// Something else woke a thread that may read the memory while it is awake anyway, such as
-    /// a power notification.
-    Other,
-}
-
 /// A wake for another reason reads the host's memory at most this often. Such a wake comes for
 /// something else, and the memory rides along; it is never a reason of its own to read it.
 pub const OTHER_WAKE_READ_GAP: Duration = Duration::from_secs(10);
@@ -258,17 +201,6 @@ impl MemoryReads {
     }
 }
 
-/// Where the host's memory comes from: the platform's reading, and its wait for the next
-/// reason to read it.
-pub trait HostMemorySource {
-    /// Waits, with no time limit, until `watching` is set, a [`MemoryMoment`] or another wake
-    /// comes; `None` once the follow is to end.
-    fn wait(&self, watching: MemorySignal) -> Option<MemoryWake>;
-    /// The host's physical memory, total and available, in KiB, or `None` when the platform
-    /// cannot say.
-    fn read(&self) -> Option<(u64, u64)>;
-}
-
 /// The host's memory as followed so far: whether it is short ([`MemoryPressure`]) and when to
 /// read it next ([`MemoryReads`]). Shared by the thread that waits and by threads that wake
 /// for something else ([`MemoryWake::Other`]), so they read in turn.
@@ -321,20 +253,6 @@ pub fn follow_memory(hub: &PowerHub, follow: &MemoryFollow, source: &dyn HostMem
         follow.woke(hub, wake, Instant::now(), || source.read());
     }
 }
-
-/// What the host's platform says about its sleep, from its suspend and resume notification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SleepEvent {
-    /// The host is about to sleep, hibernate or enter modern standby's sleep.
-    Sleeping,
-    /// The host woke.
-    Woke,
-}
-
-/// How long the host's sleep waits for the guests to put their data on disk. A host's suspend
-/// notification gives its programs only a short time, and a sleep that a person asked for
-/// must not wait on a guest that does not answer.
-pub const SLEEP_WAIT: Duration = Duration::from_secs(2);
 
 /// Hands the host's power, and whether the host is short of memory, to every Android the
 /// service runs: the latest state to each new one, and every change to all of them.

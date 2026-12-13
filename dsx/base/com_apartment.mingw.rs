@@ -17,3 +17,29 @@ pub fn keep_for_process() {
         unsafe { CoIncrementMTAUsage(&mut cookie) };
     });
 }
+
+/// COM for the calling thread, in a single-threaded apartment, while it lives: what the
+/// shell's objects and the dialogs that show on the thread need.
+pub struct ComApartment {
+    initialised: bool,
+}
+
+impl ComApartment {
+    pub fn enter() -> ComApartment {
+        use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        // SAFETY: initialises COM for this thread; undone on drop when it succeeded.
+        let result = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+        ComApartment {
+            initialised: result >= 0,
+        }
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.initialised {
+            // SAFETY: balances the successful CoInitializeEx of this thread.
+            unsafe { windows_sys::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}

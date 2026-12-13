@@ -1,9 +1,15 @@
 //! The copy of a decoded picture out of the decoder's padded surface.
 
-use dsa_host_core::video::Codec;
-use dsa_host_windows::video_decoder::{
-    free_unused_libraries, parse_probe, picture_from_planes, probe_line, UNLOAD_CALLS,
-};
+#[cfg(windows)]
+use dsx_hal::video::host::{free_unused_libraries, PictureRegion, UNLOAD_CALLS};
+use dsx_hal::video::{parse_probe, probe_line, Codec};
+use dsx_hal::video_layout::picture_from_planes;
+
+/// No memory for decoded pictures: these tests read the pictures the decoder hands back.
+#[cfg(windows)]
+fn no_picture_region() -> PictureRegion {
+    Box::new(|| Err("no memory is shared for pictures in this test".into()))
+}
 
 #[test]
 fn nfr1_the_video_probe_report_round_trips_the_formats_the_gpu_decodes() {
@@ -60,8 +66,8 @@ fn nfr2_the_decoders_let_their_device_go_with_the_last_of_them() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    use dsa_host_core::video::VideoDecoders;
-    use dsa_host_windows::video_decoder::MediaFoundationDecoders;
+    use dsx_hal::video::host::MediaFoundationDecoders;
+    use dsx_hal::video::VideoDecoders;
 
     let let_go = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&let_go);
@@ -70,6 +76,7 @@ fn nfr2_the_decoders_let_their_device_go_with_the_last_of_them() {
         Box::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
         }),
+        no_picture_region(),
     );
     let first = match decoders.open(Codec::H264, 1280, 720) {
         Ok(decoder) => decoder,
@@ -100,6 +107,7 @@ fn nfr2_the_decoders_let_their_device_go_with_the_last_of_them() {
     assert_eq!(let_go.load(Ordering::SeqCst), 2);
 }
 
+#[cfg(windows)]
 #[test]
 fn nfr3_the_decoder_libraries_go_with_back_to_back_calls_and_no_wait() {
     let started = std::time::Instant::now();
@@ -173,7 +181,7 @@ impl Bits {
 #[cfg(windows)]
 const STREAM_MBS: (u32, u32) = (20, 15);
 
-/// A short H.264 stream as Android's extractor hands it to a decoder: its SPS and PPS as two
+/// A short H.264 stream as the guest's media extractor hands it to a decoder: its SPS and PPS as two
 /// codec configuration packets, then an IDR picture and `p_frames` P pictures, each an access
 /// unit in Annex B. 320x240, Main profile at level 5.1 with no VUI, so a decoder that waits
 /// for its picture buffer to fill (16 pictures at this level) before it gives the first holds
@@ -256,13 +264,14 @@ fn short_stream(p_frames: u32) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
 #[cfg(windows)]
 #[test]
 fn pr4_a_short_h264_stream_gives_its_pictures_before_its_picture_buffer_fills() {
-    use dsa_host_core::video::{Packet, VideoDecoders};
-    use dsa_host_windows::video_decoder::MediaFoundationDecoders;
+    use dsx_hal::video::host::MediaFoundationDecoders;
+    use dsx_hal::video::{Packet, VideoDecoders};
 
     // Fewer packets than the framework lets in while no picture has come back (about 15),
     // and than the decoder's picture buffer holds (16).
     const PICTURES: u32 = 10;
-    let decoders = MediaFoundationDecoders::lazy(Box::new(|_: &str| {}), Box::new(|| {}));
+    let decoders =
+        MediaFoundationDecoders::lazy(Box::new(|_: &str| {}), Box::new(|| {}), no_picture_region());
     let mut decoder = match decoders.open(Codec::H264, 320, 240) {
         Ok(decoder) => decoder,
         Err(why) => {

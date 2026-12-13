@@ -593,3 +593,25 @@ fn av1_sequence_size(header: &[u8]) -> Option<Size> {
     let height = bits.bits(height_bits)? + 1;
     Some((width, height))
 }
+
+/// Copies the visible `width` by `height` of an NV12 picture whose rows are `pitch` bytes
+/// apart and whose chroma plane starts `plane_rows` rows after the luma plane (the decoder
+/// pads its surfaces to a multiple of 16 or more). Returns `None` when `data` is too short.
+pub fn picture_from_planes(
+    id: u64,
+    data: &[u8],
+    pitch: usize,
+    plane_rows: usize,
+    width: u32,
+    height: u32,
+) -> Option<Picture> {
+    picture_from_surface(
+        id,
+        data,
+        SurfaceFormat::Nv12,
+        pitch,
+        plane_rows,
+        width,
+        height,
+    )
+}

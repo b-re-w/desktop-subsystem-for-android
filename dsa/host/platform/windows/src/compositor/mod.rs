@@ -30,18 +30,20 @@
 //! they use it ([`bluetooth`]).
 
 pub mod adapter;
-pub mod audio;
+// The guest's sound and microphone on the user's default devices, from the shared device layer.
+pub use dsx_hal::audio::host as audio;
 pub mod background;
 pub mod bluetooth;
 pub mod clipboard;
 pub mod committed;
 pub mod device_recovery;
-pub mod display_gpu;
+// The Windows calls behind the render GPU choice, in the shared device layer.
+pub use dsx_hal::render_gpu::host as display_gpu;
 pub mod fluent;
 pub mod fluent_dialog;
 pub mod fluent_menu;
 pub mod frames;
-pub mod game_input;
+pub use dsx_hal::gamepads::host::game_input;
 pub mod gamepads;
 pub mod geocode;
 pub mod gpu;
@@ -52,14 +54,14 @@ pub mod language;
 pub mod links;
 pub mod location;
 pub mod log;
-pub mod microphone;
+pub use dsx_hal::audio::host::microphone;
 pub mod notifications;
 pub mod occlusion;
 pub mod passkeys;
 pub mod pin_shortcuts;
 pub mod present;
 pub mod print;
-pub mod raw_input;
+pub use dsx_hal::gamepads::host::raw_input;
 pub mod share;
 pub mod shutdown;
 pub mod single_instance;
@@ -110,6 +112,21 @@ use crate::pipe::{current_user_only_sddl, NamedPipeConnector, NamedPipeListener}
 use crate::start_menu::StartMenuSetup;
 use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
+
+/// What Windows' volume mixer shows for the sound of the user's Android: DSA's line for the
+/// shared output, and for each app its name and the icon of its own window program, under
+/// session identities made from DSA's desktop ID.
+const MIXER_NAMES: audio::MixerNames = audio::MixerNames {
+    shared_label: app_audio::SHARED_LABEL,
+    session_prefix: dsa_host_core::IDENTITY.desktop_id,
+    program: app_program,
+    icon_group: dsa_exe_resources::ICON_GROUP_ID,
+};
+
+/// The window program of the app `package`, labelled `label`, in the user's apps folder.
+fn app_program(package: &str, label: &str) -> Option<PathBuf> {
+    crate::app_exe::default_apps_dir().map(|dir| crate::app_exe::program_path(&dir, package, label))
+}
 
 /// How long the window manager waits for the service's answer when it reads the settings it
 /// follows.
@@ -937,6 +954,7 @@ impl Compositor {
                         let_go.store(true, Ordering::SeqCst);
                         trim_wake.ring();
                     }),
+                    crate::video_decoder::vm_picture_region(),
                 );
                 let build = format!("dsa-wm {}", crate::VERSION);
                 dsa_host_core::video::serve(
@@ -999,6 +1017,7 @@ impl Compositor {
                 let device: Arc<dyn AudioDevice> = Arc::new(audio::DefaultOutput::new(
                     Arc::clone(&log),
                     Arc::clone(&volumes),
+                    MIXER_NAMES,
                 ));
                 serve_audio_port(&mut listener, device, &build, &stop, log);
                 if let Ok(follower) = follower {
@@ -1411,7 +1430,7 @@ impl Compositor {
         thread::Builder::new()
             .name("dsa-wm-print-jobs".into())
             .spawn(move || {
-                let printer = Arc::new(print::WindowsPrinter);
+                let printer = Arc::new(print::WindowsPrinter::new(dsa_host_core::IDENTITY.guest));
                 print::serve(connector, printer, stop, logger);
             })
             .map_err(|e| {

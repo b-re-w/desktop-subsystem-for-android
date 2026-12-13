@@ -2,7 +2,7 @@
 //! report, that one arrived or left, and that a controller's report changed its battery
 //! strength.
 //!
-//! The window manager registers a message-only window of its own for the Generic Desktop
+//! The host registers a message-only window of its own for the Generic Desktop
 //! page's joysticks and game pads (`RegisterRawInputDevices` with `RIDEV_INPUTSINK`, so the
 //! reports come whichever program is in front, and `RIDEV_DEVNOTIFY`, so arrivals and
 //! removals come as `WM_INPUT_DEVICE_CHANGE`). Each `WM_INPUT` carries a controller's HID
@@ -28,7 +28,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
 
-use dsa_host_core::gamepads::PadEar;
+use crate::gamepads::PadEar;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HidP_GetButtonCaps, HidP_GetCaps, HidP_GetUsageValue, HidP_GetUsages, HidP_GetValueCaps,
     HidP_Input, HidP_MaxUsageListLength, HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_STATUS_SUCCESS,
@@ -420,7 +420,7 @@ impl RawInput {
         let thread = {
             let hwnd = Arc::clone(&hwnd);
             std::thread::Builder::new()
-                .name("dsa-wm-raw-input".into())
+                .name("raw-input".into())
                 .spawn(move || run(ear, input, hwnd, ready))
                 .map_err(|why| format!("no thread for raw input: {why}"))?
         };
@@ -462,7 +462,7 @@ fn run(
     slot: Arc<AtomicIsize>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
-    let class_name = wide(&format!("DsaWmRawInput_{}", std::process::id()));
+    let class_name = wide(&format!("HostRawInput_{}", std::process::id()));
     // SAFETY: the module handle of this process.
     let instance = unsafe { GetModuleHandleW(null()) };
     let class = WNDCLASSEXW {

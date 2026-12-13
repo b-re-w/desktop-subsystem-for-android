@@ -26,6 +26,7 @@
 //! - [`location`]: the host's location, which the guest's GNSS HAL gives its apps.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], the memory the host shares with the guest for them.
+//!   [`print_job`] is one job's line between the host's print dialog and the guest.
 //! - [`render_gpu`]: which GPU the user wants the host renderer on, and the request for it.
 //! - [`sensors`]: the host's motion, light and environment sensors, read by the guest's sensors
 //!   HAL.
@@ -48,7 +49,9 @@ pub mod graphics_memory;
 pub mod graphics_state;
 pub mod host_certificates;
 pub mod location;
+pub mod power;
 pub mod print;
+pub mod print_job;
 pub mod print_region;
 pub mod render_gpu;
 pub mod sensors;

@@ -9,7 +9,7 @@
 //!
 //! Windows applies its own privacy setting: when the user turned the microphone off for
 //! desktop apps, the client does not initialise (access denied), and the guest's stream does
-//! not open, with the reason. Android's own permission is checked in the guest before any
+//! not open, with the reason. The guest's own permission is checked in the guest before any
 //! stream is opened, so both apply.
 //!
 //! When the user picks another default capture device, or the device goes away, Windows says
@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use dsa_host_core::audio::{CaptureSink, Recording, BYTES_PER_FRAME, SAMPLE_RATE};
+use crate::audio::{CaptureSink, Recording, BYTES_PER_FRAME, SAMPLE_RATE};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
@@ -32,9 +32,7 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 
-use super::audio::{
-    device_id, moved_from, wait_either, Com, EndpointWatch, Event, Wake, Woken, FORMAT,
-};
+use super::{device_id, moved_from, wait_either, Com, EndpointWatch, Event, Wake, Woken, FORMAT};
 
 /// The device buffer each client asks for: 20 ms, in 100 ns units.
 const BUFFER_DURATION: i64 = 20 * 10_000;
@@ -90,7 +88,7 @@ pub fn record(
         let device_frames = Arc::clone(&device_frames);
         let name = name.to_string();
         thread::Builder::new()
-            .name("dsa-audio-capture".into())
+            .name("audio-capture".into())
             .spawn(move || capture(&name, sink, &stop, &wake, &device_frames, opened_tx, &*log))
             .map_err(|e| format!("no thread to record on: {e}"))?
     };

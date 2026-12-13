@@ -8,6 +8,11 @@
 
 pub mod request;
 
+// Each host's displays and adapters, as Windows names them.
+#[cfg(windows)]
+#[path = "render_gpu.mingw.rs"]
+pub mod host;
+
 use std::fmt;
 
 use serde::{Deserialize, Deserializer};

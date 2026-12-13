@@ -291,6 +291,7 @@ name = "dsx-hal"
 version = "0.1.0"
 dependencies = [
  "dsx-base",
+ "dsx-memory",
  "dsx-protocol",
  "dsx-transport",
  "getrandom 0.2.17",
@@ -299,6 +300,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows",
+ "windows-collections",
+ "windows-core",
+ "windows-future",
  "windows-sys 0.61.2",
 ]
 

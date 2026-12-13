@@ -1,11 +1,14 @@
-//! What the Windows cameras are offered as: the privacy settings that block them, where the
-//! enclosure places them, and their rates.
+//! What a host's cameras are offered as: on Windows the privacy settings that block them and
+//! where the enclosure places them, and on every host their rates and the child that lists
+//! them.
 
-use dsa_host_core::camera::{facing_of, Facing, Panel};
-use dsa_host_windows::camera_capture::{
-    consent_blocks, device_key, frame_rate, known_links, panel_from_windows, LIST_ARGUMENT,
-};
+#[cfg(windows)]
+use dsx_hal::camera::host::{consent_blocks, device_key, panel_from_windows};
+#[cfg(windows)]
+use dsx_hal::camera::{facing_of, Facing, Panel};
+use dsx_hal::camera::{frame_rate, known_links, LIST_ARGUMENT};
 
+#[cfg(windows)]
 #[test]
 fn fr26_cameras_blocked_in_the_privacy_settings_are_not_offered() {
     let allow = Some("Allow".to_string());
@@ -27,6 +30,7 @@ fn fr26_cameras_blocked_in_the_privacy_settings_are_not_offered() {
     assert!(consent_blocks(&[allow, None, deny]));
 }
 
+#[cfg(windows)]
 #[test]
 fn fr26_the_enclosure_panel_gives_the_android_facing() {
     assert_eq!(facing_of(Some(panel_from_windows(1))), Facing::Front);
@@ -38,6 +42,7 @@ fn fr26_the_enclosure_panel_gives_the_android_facing() {
     assert_eq!(facing_of(Some(panel_from_windows(42))), Facing::External);
 }
 
+#[cfg(windows)]
 #[test]
 fn fr26_a_camera_and_its_enclosure_are_matched_by_device() {
     // Media Foundation's camera interface and the video capture interface of one device.
@@ -59,10 +64,10 @@ fn fr26_frame_rates_round_to_whole_frames() {
 
 #[test]
 fn nfr1_the_window_manager_lists_cameras_in_a_child_and_names_the_ones_it_knows() {
-    // The child is the window manager run with this argument, never the window manager
-    // itself, so Media Foundation stays out of the long-running process.
+    // The child is the host program run with this argument, never the host program itself,
+    // so the camera stack stays out of the long-running process.
     assert_eq!(LIST_ARGUMENT, "--list-cameras");
-    let args: Vec<String> = ["dsa-wm.exe", LIST_ARGUMENT, r"\\?\usb#a#{x}", "usb#b"]
+    let args: Vec<String> = ["host-wm.exe", LIST_ARGUMENT, r"\\?\usb#a#{x}", "usb#b"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -70,6 +75,6 @@ fn nfr1_the_window_manager_lists_cameras_in_a_child_and_names_the_ones_it_knows(
         known_links(&args),
         vec![r"\\?\usb#a#{x}".to_string(), "usb#b".into()]
     );
-    let plain: Vec<String> = vec!["dsa-wm.exe".into()];
+    let plain: Vec<String> = vec!["host-wm.exe".into()];
     assert!(known_links(&plain).is_empty());
 }

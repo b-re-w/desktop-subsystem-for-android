@@ -1,10 +1,10 @@
 //! The guest's sound on the user's default output device, through WASAPI. The guest's
-//! microphone, the default capture device, is in [`super::microphone`].
+//! microphone, the default capture device, is in [`microphone`].
 //!
-//! The window manager runs in the user's session, so the sound plays where the user hears
-//! it. Each stream of the audio port gets a shared-mode client of the default output device
-//! in the guest's own format (48 kHz, stereo, 16-bit); Windows converts to the device's mix
-//! format and mixes it with every other program. A thread per stream fills the device's
+//! The program that plays it runs in the user's session, so the sound plays where the user
+//! hears it. Each stream of the audio port gets a shared-mode client of the default output
+//! device in the guest's own format (48 kHz, stereo, 16-bit); Windows converts to the device's
+//! mix format and mixes it with every other program. A thread per stream fills the device's
 //! buffer each time the device asks, from the stream's jitter buffer, and never waits on
 //! the guest. When the user picks another default device, or the device goes away, Windows
 //! says so (`IMMNotificationClient`) and the stream moves to the new default at once; with no
@@ -14,13 +14,17 @@
 //! output at full scale. Each output's client is in an audio session of the app it plays
 //! ([`AppVolumes`]). The session's identity comes from the app's package, so the mixer keeps
 //! one line for the app across runs, and the line has the app's name and the icon of the app's
-//! own window program. The session plays at the volume Android gives the app, and takes a new
-//! one when the app sets its volume or a volume key is pressed in Android. A volume or a mute
-//! the user sets on the line is heard through the session's events and goes back to Android.
-//! A change of what an output plays, or of its volume, wakes its thread
-//! ([`AppVolumes::listen`]).
+//! own window program ([`MixerNames`]). The session plays at the volume the guest gives the
+//! app, and takes a new one when the app sets its volume or a volume key is pressed in the
+//! guest. A volume or a mute the user sets on the line is heard through the session's events
+//! and goes back to the guest. A change of what an output plays, or of its volume, wakes its
+//! thread ([`AppVolumes::listen`]).
 //! The guest's shared output, which every sound of an app without an output of its own plays
-//! on, is DSA's line.
+//! on, is the subsystem's line.
+
+// The guest's microphone: the default capture device.
+#[path = "audio/microphone.mingw.rs"]
+pub mod microphone;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -29,8 +33,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use dsa_host_core::app_audio::{session_id, AppStream, AppVolumes};
-use dsa_host_core::audio::{
+use crate::app_audio::{session_id, AppStream, AppVolumes};
+use crate::audio::{
     AudioDevice, CaptureSink, DeviceFormat, Playback, Recording, Renderer, SampleType,
     SharedBuffer, CHANNELS, SAMPLE_RATE,
 };
@@ -64,22 +68,47 @@ pub(super) const FORMAT: DeviceFormat = DeviceFormat {
 /// The device buffer each client asks for: 20 ms, in 100 ns units.
 const BUFFER_DURATION: i64 = 20 * 10_000;
 
-/// The context the window manager's own changes of a session carry, so the session's events
+/// The context the host's own changes of a session carry, so the session's events
 /// tell them apart from the user's.
 const OWN_CHANGE: GUID = GUID::from_u128(0x3c1f5a2e_8d47_4b6a_9e0f_d5a17c2b6e94);
+
+/// What Windows' volume mixer shows for the guest's outputs, as the subsystem names them.
+#[derive(Debug, Clone, Copy)]
+pub struct MixerNames {
+    /// The name of the line the guest's shared output plays on: the subsystem's own
+    /// ([`AppStream::name_shown`]).
+    pub shared_label: &'static str,
+    /// What each app's session identity is made from beside the app's package
+    /// ([`session_id`]), so a line keeps its identity across runs.
+    pub session_prefix: &'static str,
+    /// The program an app's line shows the icon of, from the app's package and label; `None`
+    /// when the app has none, and the line shows this program's own icon.
+    pub program: fn(package: &str, label: &str) -> Option<PathBuf>,
+    /// The resource ID of the icon group in that program.
+    pub icon_group: u16,
+}
 
 /// The user's default output device, and their default capture device for the guest's
 /// microphone.
 pub struct DefaultOutput {
     log: Arc<dyn Fn(&str) + Send + Sync>,
     volumes: Arc<AppVolumes>,
+    names: MixerNames,
 }
 
 impl DefaultOutput {
-    /// Plays on the default output device, each output as the app `volumes` says it plays;
-    /// `log` takes lines for the window manager's log.
-    pub fn new(log: Arc<dyn Fn(&str) + Send + Sync>, volumes: Arc<AppVolumes>) -> DefaultOutput {
-        DefaultOutput { log, volumes }
+    /// Plays on the default output device, each output as the app `volumes` says it plays,
+    /// under the lines `names` gives; `log` takes lines for the host's log.
+    pub fn new(
+        log: Arc<dyn Fn(&str) + Send + Sync>,
+        volumes: Arc<AppVolumes>,
+        names: MixerNames,
+    ) -> DefaultOutput {
+        DefaultOutput {
+            log,
+            volumes,
+            names,
+        }
     }
 }
 
@@ -118,13 +147,15 @@ impl AudioDevice for DefaultOutput {
             let device_frames = Arc::clone(&device_frames);
             let log = Arc::clone(&self.log);
             let volumes = Arc::clone(&self.volumes);
+            let names = self.names;
             let name = name.to_string();
             thread::Builder::new()
-                .name("dsa-audio-render".into())
+                .name("audio-render".into())
                 .spawn(move || {
                     let stream = Stream {
                         name: &name,
                         volumes: &volumes,
+                        names: &names,
                         log: &*log,
                     };
                     render(&stream, source, &stop, &wake, &device_frames, opened_tx)
@@ -147,7 +178,7 @@ impl AudioDevice for DefaultOutput {
     }
 
     fn record(&self, name: &str, sink: CaptureSink) -> Result<Box<dyn Recording>, String> {
-        super::microphone::record(name, sink, Arc::clone(&self.log))
+        microphone::record(name, sink, Arc::clone(&self.log))
     }
 }
 
@@ -370,9 +401,9 @@ impl Drop for Session {
 }
 
 impl Session {
-    /// Sets the session's volume and mute to what Android gives the app.
+    /// Sets the session's volume and mute to what the guest gives the app.
     fn apply(&self, app: &AppStream) {
-        // SAFETY: the session's volume, on this thread's COM, with the window manager's context.
+        // SAFETY: the session's volume, on this thread's COM, with the host's context.
         unsafe {
             let _ = self.volume.SetMasterVolume(app.volume, &OWN_CHANGE);
             let _ = self.volume.SetMute(app.muted, &OWN_CHANGE);
@@ -434,28 +465,28 @@ impl IAudioSessionEvents_Impl for SessionEvents_Impl {
     }
 }
 
-/// The session identity of `app`: one for each app, and one for DSA's shared output.
-fn session_guid(app: &AppStream) -> GUID {
+/// The session identity of `app`: one for each app, and one for the subsystem's shared
+/// output.
+fn session_guid(app: &AppStream, names: &MixerNames) -> GUID {
     GUID::from_u128(u128::from_be_bytes(session_id(
-        dsa_host_core::IDENTITY.desktop_id,
+        names.session_prefix,
         &app.package_name,
     )))
 }
 
 /// The icon the volume mixer shows for `app`: the icon of the app's own window program, as
 /// Windows names a resource of a file (`path,-id`), else this program's own.
-fn icon_path(app: &AppStream) -> String {
+fn icon_path(app: &AppStream, names: &MixerNames) -> String {
     let own = std::env::current_exe()
         .map(|path| format!("{},0", path.display()))
         .unwrap_or_default();
     if app.is_shared() {
         return own;
     }
-    let program: Option<PathBuf> = crate::app_exe::default_apps_dir()
-        .map(|dir| crate::app_exe::program_path(&dir, &app.package_name, &app.app_label));
+    let program: Option<PathBuf> = (names.program)(&app.package_name, &app.app_label);
     match program {
         Some(path) if path.is_file() => {
-            format!("{},-{}", path.display(), dsa_exe_resources::ICON_GROUP_ID)
+            format!("{},-{}", path.display(), names.icon_group)
         }
         _ => own,
     }
@@ -477,9 +508,9 @@ fn open_session(
     // SAFETY: an initialised client of this thread's COM.
     let volume: ISimpleAudioVolume =
         unsafe { client.GetService() }.map_err(|e| format!("the session has no volume: {e}"))?;
-    let name = wide(app.name_shown(dsa_host_core::IDENTITY.product));
-    let icon = wide(&icon_path(app));
-    // SAFETY: NUL-terminated strings that outlive the calls, and the window manager's context.
+    let name = wide(app.name_shown(stream.names.shared_label));
+    let icon = wide(&icon_path(app, stream.names));
+    // SAFETY: NUL-terminated strings that outlive the calls, and the host's context.
     unsafe {
         let _ = control.SetDisplayName(PCWSTR(name.as_ptr()), &OWN_CHANGE);
         let _ = control.SetIconPath(PCWSTR(icon.as_ptr()), &OWN_CHANGE);
@@ -545,6 +576,7 @@ fn default_device(enumerator: &IMMDeviceEnumerator) -> Result<IMMDevice, String>
 struct Stream<'a> {
     name: &'a str,
     volumes: &'a Arc<AppVolumes>,
+    names: &'a MixerNames,
     log: &'a (dyn Fn(&str) + Send + Sync),
 }
 
@@ -566,7 +598,7 @@ fn open(enumerator: &IMMDeviceEnumerator, stream: &Stream) -> Result<(Client, u3
         cbSize: 0,
     };
     // The app's own session: every output that plays the app shares its line in the mixer.
-    let session_guid = session_guid(&app);
+    let session_guid = session_guid(&app, stream.names);
     // SAFETY: a valid format; Windows converts it to the device's mix format. The session's
     // identity outlives the call.
     unsafe {
@@ -660,7 +692,7 @@ fn follow_app(client: &mut Client, stream: &Stream) -> bool {
         (stream.log)(&format!(
             "audio stream {} now plays {}",
             stream.name,
-            app.name_shown(dsa_host_core::IDENTITY.product)
+            app.name_shown(stream.names.shared_label)
         ));
         return false;
     }
@@ -726,7 +758,7 @@ fn render(
                 report(&mut opened, Ok(()));
                 log(&format!(
                     "audio stream {name} plays as {} on {} ({} frames of device buffer)",
-                    client.app.name_shown(dsa_host_core::IDENTITY.product),
+                    client.app.name_shown(stream.names.shared_label),
                     client.id,
                     client.buffer_frames
                 ));
@@ -785,10 +817,19 @@ mod tests {
             muted: false,
         };
         let shared = AppStream::unknown("primary");
-        assert_eq!(session_guid(&music), session_guid(&music.clone()));
-        assert_ne!(session_guid(&music), session_guid(&shared));
-        assert_ne!(session_guid(&music), GUID::from_u128(0));
+        let names = MixerNames {
+            shared_label: "Subsystem",
+            session_prefix: "subsystem",
+            program: |_, _| None,
+            icon_group: 1,
+        };
+        assert_eq!(
+            session_guid(&music, &names),
+            session_guid(&music.clone(), &names)
+        );
+        assert_ne!(session_guid(&music, &names), session_guid(&shared, &names));
+        assert_ne!(session_guid(&music, &names), GUID::from_u128(0));
         // The shared output shows this program's own icon.
-        assert!(icon_path(&shared).ends_with(",0"));
+        assert!(icon_path(&shared, &names).ends_with(",0"));
     }
 }

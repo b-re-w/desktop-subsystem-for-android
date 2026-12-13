@@ -1,5 +1,5 @@
 //! The Windows calls behind the render GPU choice: which adapter drives each display, and
-//! what each adapter is called. The choice itself is in [`crate::render_gpu`].
+//! what each adapter is called. The choice itself is in [`crate::render_gpu::request`].
 //!
 //! The displays come from the display configuration (`QueryDisplayConfig`) rather than from
 //! DXGI's outputs. On a hybrid laptop DXGI can list the built-in panel under the discrete
@@ -15,7 +15,7 @@ use windows_sys::Win32::Devices::Display::{
 };
 use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
 
-use crate::render_gpu::{AdapterName, DisplaySource, Luid};
+use crate::render_gpu::request::{AdapterName, DisplaySource, Luid};
 
 /// The active display sources: each adapter's desktop area and where it is.
 pub fn display_sources() -> Result<Vec<DisplaySource>, String> {

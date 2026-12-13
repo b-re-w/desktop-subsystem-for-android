@@ -31,10 +31,11 @@ use dsa_protocol::renderer::types::{envelope::Body, FrameDone, FramePath, Note, 
 use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::local::LocalListener;
 use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+pub(crate) use dsx_base::loaded_modules::host::loaded as loaded_modules;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::ProcessStatus::{
-    K32EmptyWorkingSet, K32EnumProcessModules, K32GetModuleBaseNameW, K32GetProcessMemoryInfo,
-    PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
@@ -182,49 +183,6 @@ fn own_memory_kb() -> (Option<u64>, Option<u64>) {
         Some(counters.WorkingSetSize as u64 / 1024),
         Some(counters.PrivateUsage as u64 / 1024),
     )
-}
-
-/// The file names of the libraries loaded in this process now, for [`ModuleWatch`]. Empty
-/// when Windows does not list them.
-pub(crate) fn loaded_modules() -> Vec<String> {
-    // SAFETY: our own process's pseudo handle.
-    let process = unsafe { GetCurrentProcess() };
-    let mut handles: Vec<HMODULE> = vec![std::ptr::null_mut(); 512];
-    let width = std::mem::size_of::<HMODULE>();
-    loop {
-        let mut needed = 0u32;
-        // SAFETY: room for `handles.len()` handles, as the size given says.
-        let listed = unsafe {
-            K32EnumProcessModules(
-                process,
-                handles.as_mut_ptr(),
-                (handles.len() * width) as u32,
-                &mut needed,
-            )
-        };
-        if listed == 0 {
-            return Vec::new();
-        }
-        let count = needed as usize / width;
-        if count <= handles.len() {
-            handles.truncate(count);
-            break;
-        }
-        // More libraries than room: again with room for them, and for a few loaded meanwhile.
-        handles.resize(count + 64, std::ptr::null_mut());
-    }
-    handles
-        .iter()
-        .filter_map(|&module| {
-            let mut name = [0u16; 260];
-            // SAFETY: a module of this process (one unloaded meanwhile only fails), and a
-            // buffer of the length given.
-            let length = unsafe {
-                K32GetModuleBaseNameW(process, module, name.as_mut_ptr(), name.len() as u32)
-            } as usize;
-            (length > 0).then(|| String::from_utf16_lossy(&name[..length.min(name.len())]))
-        })
-        .collect()
 }
 
 /// What this process holds, with the renderer's own count.

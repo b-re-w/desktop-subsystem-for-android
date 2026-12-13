@@ -1,5 +1,5 @@
 //! GameInput's word that a game controller sent new input, so the controllers are read only
-//! then ([`dsa_host_core::gamepads::hear`]).
+//! then ([`crate::gamepads::hear`]).
 //!
 //! GameInput calls back on a thread of its own with each new reading of a controller. The
 //! callback compares the reading's buttons, sticks, triggers and switches with the device's
@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
 
-use dsa_host_core::gamepads::PadEar;
+use crate::gamepads::PadEar;
 use windows_sys::core::GUID;
 
 /// `IGameInput` of version 0, as `GameInput.h` declares it.
