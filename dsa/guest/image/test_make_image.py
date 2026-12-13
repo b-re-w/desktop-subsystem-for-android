@@ -5610,7 +5610,7 @@ class SettingsWithoutRemovedAppsTests(unittest.TestCase):
         # provider com.android.emergency.gesture for its summary, and EmergencyInfo, which
         # has that provider, is not in the image ("Unknown authority").
         self.assertIn("EmergencyInfo", make_image.UNNEEDED_APPS)
-        self.assertEqual(make_image.SETTINGS_OVERLAY_BOOLEANS[EMERGENCY_GESTURE_SHOWN], False)
+        self.assertEqual(make_image.SETTINGS_OVERLAY_BOOLEANS, {EMERGENCY_GESTURE_SHOWN: False})
         self.assertEqual(make_image.settings_overlay_map()[f"bool/{EMERGENCY_GESTURE_SHOWN}"],
                          f"bool/{EMERGENCY_GESTURE_SHOWN}")
         self.assertIn(f"bool/{EMERGENCY_GESTURE_SHOWN}", make_image.overlaid_resources("DsaSettingsOverlay.apk"))
@@ -5619,25 +5619,31 @@ class SettingsWithoutRemovedAppsTests(unittest.TestCase):
             # Settings' own value is in its default configuration, so the overlay's is too.
             values = ET.fromstring((Path(tmp) / "res/values/dsa_config.xml").read_text())
             overlay_map = ET.fromstring((Path(tmp) / f"res/xml/{make_image.SETTINGS_OVERLAY_MAP}.xml").read_text())
-        self.assertIn((EMERGENCY_GESTURE_SHOWN, "false"),
-                      [(item.get("name"), item.text) for item in values.findall("bool")])
+        self.assertEqual([(item.get("name"), item.text) for item in values.findall("bool")],
+                         [(EMERGENCY_GESTURE_SHOWN, "false")])
         self.assertIn((f"bool/{EMERGENCY_GESTURE_SHOWN}", f"@bool/{EMERGENCY_GESTURE_SHOWN}"),
                       [(item.get("target"), item.get("value")) for item in overlay_map.findall("item")])
 
-    def test_fr36_settings_hides_the_screen_lock_entry(self):
-        # The PC's sign-in is the lock, and the framework refuses a lock Settings would set.
-        self.assertEqual(make_image.SETTINGS_OVERLAY_BOOLEANS[SCREEN_LOCK_SHOWN], False)
-        self.assertEqual(make_image.settings_overlay_map()[f"bool/{SCREEN_LOCK_SHOWN}"], f"bool/{SCREEN_LOCK_SHOWN}")
-        self.assertIn(f"bool/{SCREEN_LOCK_SHOWN}", make_image.overlaid_resources("DsaSettingsOverlay.apk"))
+    def test_fr36_settings_says_the_pc_sign_in_is_the_screen_lock(self):
+        # The entry stays shown, and its summary names the PC's sign-in for every kind of lock.
+        self.assertNotIn(SCREEN_LOCK_SHOWN, make_image.SETTINGS_OVERLAY_BOOLEANS)
+        self.assertEqual(len(make_image.SETTINGS_LOCK_SUMMARY_TEXT), 14)
+        for name in make_image.SETTINGS_LOCK_SUMMARIES:
+            self.assertEqual(make_image.settings_overlay_map()[f"string/{name}"], f"string/{name}")
         with tempfile.TemporaryDirectory() as tmp:
             make_image.settings_overlay_sources(Path(tmp))
-            values = ET.fromstring((Path(tmp) / "res/values/dsa_config.xml").read_text())
-        self.assertIn((SCREEN_LOCK_SHOWN, "false"),
-                      [(item.get("name"), item.text) for item in values.findall("bool")])
-        # A Settings whose entry is still shown is caught before the image is made.
-        shown = dict(make_image.SETTINGS_OVERLAY_BOOLEANS, **{SCREEN_LOCK_SHOWN: True})
-        self.assertEqual(make_image.settings_overlay_problems(booleans_table(shown)),
-                         [f"{SCREEN_LOCK_SHOWN} is true, not false"])
+            for folder, text in make_image.SETTINGS_LOCK_SUMMARY_TEXT.items():
+                values = ET.fromstring((Path(tmp) / f"res/{folder}/dsa_lock.xml").read_text(encoding="utf-8"))
+                self.assertEqual([(item.get("name"), item.text.replace("\\'", "'"))
+                                  for item in values.findall("string")],
+                                 [(name, text) for name in make_image.SETTINGS_LOCK_SUMMARIES])
+        self.assertEqual(make_image.SETTINGS_LOCK_SUMMARY_TEXT["values"], "Uses your PC sign-in")
+        # Clicking it opens neither the lock chooser nor the lock's settings, and it has no gear.
+        utils = "Lcom/android/settings/security/ScreenLockPreferenceDetailsUtils;"
+        self.assertEqual(make_image.SETTINGS_CODE[utils + "->openChooseLockGenericFragment"], ("return false", None))
+        self.assertEqual(make_image.SETTINGS_CODE[utils + "->shouldShowGearMenu"], ("return false", None))
+        self.assertEqual(make_image.SETTINGS_CODE[utils + "->openScreenLockSettings"],
+                         [("skip call", "Landroid/content/Context;->startActivity")])
 
     def test_fr1_an_overlay_for_a_settings_without_the_emergency_switch_is_not_built(self):
         # A Settings build that names the switch otherwise would keep the entry, and the crash.

@@ -335,6 +335,16 @@ SETTINGS_CODE_WITHOUT_REMOVED_APPS = {
         SETTINGS_BRIGHTNESS_DIALOG_STARTS,
     "Lcom/android/settings/display/BrightnessLevelPreference;->onPreferenceClick": SETTINGS_BRIGHTNESS_DIALOG_STARTS,
     "Lcom/android/settings/BrightnessPreference;->onClick": SETTINGS_BRIGHTNESS_DIALOG_STARTS,
+    # The "Screen lock" entry shows the PC's sign-in as the lock and opens nothing: the lock
+    # chooser and the lock's own settings page could only change a lock the framework lets
+    # no one but DSA's agent change. A click is not handled, and the gear is not shown.
+    "Lcom/android/settings/security/ScreenLockPreferenceDetailsUtils;->openChooseLockGenericFragment": (
+        "return false", None),
+    "Lcom/android/settings/security/ScreenLockPreferenceDetailsUtils;->shouldShowGearMenu": (
+        "return false", None),
+    "Lcom/android/settings/security/ScreenLockPreferenceDetailsUtils;->openScreenLockSettings": [
+        ("skip call", "Landroid/content/Context;->startActivity"),
+    ],
 }
 # The Display page's Brightness category, taken out of the compiled page with everything in
 # it: "Brightness level", "Adaptive brightness" and "HDR brightness". On a PC the host owns the
@@ -1536,6 +1546,7 @@ def settings_overlay_map():
     Settings' ids."""
     mapping = {name: name for name in SETTINGS_OVERLAID}
     mapping.update({f"bool/{name}": f"bool/{name}" for name in SETTINGS_OVERLAY_BOOLEANS})
+    mapping.update({f"string/{name}": f"string/{name}" for name in SETTINGS_LOCK_SUMMARIES})
     mapping[f"style/{SETTINGS_TITLE_THEME}"] = "style/DsaAppBarTheme"
     mapping[f"style/{SETTINGS_TITLE_THEME_PARENT}"] = f"style/{SETTINGS_TITLE_THEME_PARENT}"
     mapping["attr/expanded"] = "attr/expanded"
@@ -1563,6 +1574,10 @@ def settings_overlay_files():
         f"res/layout-h{DESIGN_TALL_WINDOW_DP}dp/{SETTINGS_HOME_LAYOUT}.xml": settings_home_layout(large_title=True),
         f"res/drawable/{SETTINGS_SEARCH_ICON}.xml": search_icon(),
     }
+    for folder, text in SETTINGS_LOCK_SUMMARY_TEXT.items():
+        escaped = text.replace("'", "\\'")
+        files[f"res/{folder}/dsa_lock.xml"] = resources_xml(
+            [f'<string name="{name}">{escaped}</string>' for name in SETTINGS_LOCK_SUMMARIES])
     for folder, expanded in SETTINGS_TITLE_EXPANDS.items():
         files[f"res/{folder}/dsa_title.xml"] = resources_xml([
             f'<style name="DsaAppBarTheme" parent="@style/{SETTINGS_TITLE_THEME_PARENT}">'
@@ -6621,14 +6636,37 @@ SETTINGS_OVERLAID = [
 # which ended Settings each time the page opened (see SETTINGS_CODE_WITHOUT_REMOVED_APPS).
 # Off, the entry's controller is unavailable: the page leaves the row out and asks nothing,
 # and search does not list the gesture's page.
-#
-# The PC's sign-in is the guest's screen lock: DSA's agent sets Android's lock with the host's
-# credential, and the framework refuses a lock set by anything else (framework patch 0032).
-# Settings' "Screen lock" entry (ScreenLockPreferenceDetailsUtils.isAvailable) would only lead to
-# that refusal, so it is not shown, nor listed by search.
+
 SETTINGS_OVERLAY_BOOLEANS = {
     "config_show_emergency_gesture_settings": False,
-    "config_show_unlock_set_or_change": False,
+}
+# The PC's sign-in is the guest's screen lock: DSA's agent sets Android's lock with the host's
+# credential, and the framework refuses a lock set by anything else (framework patch 0032).
+# Settings' "Screen lock" entry stays on the Security page and says so: its summary, whatever
+# kind of lock Android holds (or none, when the PC has no sign-in lock), reads "Uses your PC
+# sign-in" in each of DSA's languages. An overlay value is used only where its locale matches
+# at least as well as Settings' own, so every language has its folder.
+# The "off" summaries are left: Settings shows them only for a work profile or a lock screen
+# turned off, which the guest has neither of, and one of them exists only in Android 17.
+SETTINGS_LOCK_SUMMARIES = [
+    "unlock_set_unlock_mode_none", "unlock_set_unlock_mode_pattern",
+    "unlock_set_unlock_mode_pin", "unlock_set_unlock_mode_password",
+]
+SETTINGS_LOCK_SUMMARY_TEXT = {
+    "values": "Uses your PC sign-in",
+    "values-ko": "PC 로그인 사용",
+    "values-ja": "PC のサインインを使用",
+    "values-zh-rCN": "使用电脑的登录方式",
+    "values-zh-rTW": "使用電腦的登入方式",
+    "values-es": "Usa el inicio de sesión del PC",
+    "values-fr": "Utilise la connexion du PC",
+    "values-de": "Verwendet die Anmeldung des PCs",
+    "values-pt-rBR": "Usa o login do PC",
+    "values-ru": "Используется вход в систему ПК",
+    "values-it": "Usa l'accesso del PC",
+    "values-vi": "Dùng thông tin đăng nhập của PC",
+    "values-in": "Menggunakan proses masuk PC",
+    "values-tr": "Bilgisayarın oturum açma yöntemini kullanır",
 }
 # SettingsLib's arrow (packages/SettingsLib/CollapsingToolbarBaseActivity, Android 16).
 SETTINGS_BACK_ARROW = (
