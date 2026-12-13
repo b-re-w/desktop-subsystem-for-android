@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use dsa_protocol::control::{self, envelope::Body};
+use dsx_protocol::control::{self, envelope::Body};
 
 use super::{
     cut, is_host_message, AdapterState, Outcome, Radio, MAX_ADVERTISING_DATA, MAX_ATTRIBUTES,
@@ -40,13 +40,13 @@ pub struct Served {
     /// Names the client in [`Relay::answer`] and [`Relay::server_gone`].
     pub id: u64,
     /// The guest's messages for this client, each a whole control message.
-    pub requests: crate::queue::Receiver<control::Envelope>,
+    pub requests: dsx_protocol::queue::Receiver<control::Envelope>,
 }
 
 /// Which client serves the guest's Bluetooth, what the guest uses, and what it has open.
 #[derive(Default)]
 pub struct Relay {
-    servers: Vec<(u64, crate::queue::Sender<control::Envelope>)>,
+    servers: Vec<(u64, dsx_protocol::queue::Sender<control::Envelope>)>,
     next_id: u64,
     /// What the guest last said it uses.
     using: control::BluetoothUse,
@@ -139,7 +139,7 @@ impl Relay {
     /// watching, so this one gets them once those before it have gone. A client that is
     /// first is told at once what the guest uses now.
     pub fn serve(&mut self) -> Served {
-        let (tx, rx) = crate::queue::channel();
+        let (tx, rx) = dsx_protocol::queue::channel();
         self.next_id += 1;
         let first = self.servers.is_empty();
         if first && (self.using.radio || self.using.hal) {
