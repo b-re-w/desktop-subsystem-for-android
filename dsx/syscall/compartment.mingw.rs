@@ -7,7 +7,7 @@
 use super::{Access, Error, SyscallTrap};
 use crate::x86_64::{Reg, Value};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 use windows_sys::Win32::System::Hypervisor::*;
 
 fn check(call: &'static str, code: i32) -> Result<(), Error> {
@@ -35,12 +35,25 @@ pub fn available() -> bool {
 
 pub struct Compartment {
     partition: WHV_PARTITION_HANDLE,
-    threads: AtomicU32,
+    places: Mutex<Places>,
 }
 
-/// How many threads one compartment can have. A partition's processor count is fixed before it
-/// is set up.
-const MAX_THREADS: u32 = 64;
+/// The virtual processors of a partition. Making one takes about 3 ms and deleting one 0.7 ms
+/// (measured on Windows 11 build 26300), far more than a guest's kernel takes to make a
+/// thread, so a processor outlives its thread and the next thread takes it over.
+struct Places {
+    /// How many processors were made: their indices are below this.
+    made: u32,
+    /// The made processors no thread holds.
+    free: Vec<u32>,
+}
+
+/// How many threads one compartment can have: the most virtual processors Windows gives a
+/// partition. A partition's processor count is fixed before it is set up, and the 241st
+/// processor is refused with 0xC035000E whatever the count says (measured on Windows 11 build
+/// 26300).
+pub const MAX_THREADS: u32 = 240;
+const NO_PLACE_LEFT: i32 = 0xC035_000Eu32 as i32;
 
 const INVALID_OPCODE: u64 = 6;
 /// The processor's exceptions, vectors 0 to 31, without the non-maskable interrupt (2).
@@ -55,7 +68,10 @@ impl Compartment {
             check("WHvCreatePartition", WHvCreatePartition(&mut partition))?;
             let compartment = Compartment {
                 partition,
-                threads: AtomicU32::new(0),
+                places: Mutex::new(Places {
+                    made: 0,
+                    free: Vec::new(),
+                }),
             };
             compartment.property(WHvPartitionPropertyCodeProcessorCount, &MAX_THREADS)?;
             // Every exception leaves the compartment: there is no handler inside it. Bit 2 of
@@ -139,11 +155,28 @@ impl Compartment {
     }
 
     pub fn thread(&self) -> Result<Thread<'_>, Error> {
-        let index = self.threads.fetch_add(1, Ordering::Relaxed);
+        let mut places = self.places.lock().unwrap_or_else(|held| held.into_inner());
+        if let Some(index) = places.free.pop() {
+            drop(places);
+            let thread = Thread {
+                compartment: self,
+                index,
+            };
+            thread.forget_floating_point()?;
+            return Ok(thread);
+        }
+        if places.made == MAX_THREADS {
+            return Err(Error {
+                call: "WHvCreateVirtualProcessor",
+                code: NO_PLACE_LEFT,
+            });
+        }
+        let index = places.made;
         // SAFETY: the call takes plain values.
         check("WHvCreateVirtualProcessor", unsafe {
             WHvCreateVirtualProcessor(self.partition, index, 0)
         })?;
+        places.made += 1;
         Ok(Thread {
             compartment: self,
             index,
@@ -220,11 +253,34 @@ fn name(register: Reg) -> WHV_REGISTER_NAME {
         Reg::Sfmask => WHvX64RegisterSfmask,
         Reg::Cs => WHvX64RegisterCs,
         Reg::Ss => WHvX64RegisterSs,
+        // The hypervisor keeps a base inside its segment register.
+        Reg::FsBase => WHvX64RegisterFs,
+        Reg::GsBase => WHvX64RegisterGs,
     }
 }
 
+fn is_base(register: Reg) -> bool {
+    matches!(register, Reg::FsBase | Reg::GsBase)
+}
+
+/// What FS and GS hold beside their base: no selector, and a data segment's attributes, as
+/// 64-bit user code has them. Only the base means anything to 64-bit code.
+const BASE_ATTRIBUTES: u16 = 0xC0F3;
+
 /// The most registers one call reads or writes.
 const MOST: usize = 32;
+
+/// The values of one call. The hypervisor's library reads and writes them as 16-byte aligned
+/// data, which the type's own alignment (8) does not promise: without this an optimised build
+/// faults inside the call whenever the array lands on an odd multiple of 8.
+#[repr(C, align(16))]
+struct Values([WHV_REGISTER_VALUE; MOST]);
+
+impl Values {
+    fn new() -> Self {
+        Values([WHV_REGISTER_VALUE::default(); MOST])
+    }
+}
 
 impl Thread<'_> {
     pub fn run(&mut self) -> Result<Left, Error> {
@@ -275,7 +331,7 @@ impl Thread<'_> {
         for (slot, register) in names.iter_mut().zip(registers) {
             *slot = name(*register);
         }
-        let mut values = [WHV_REGISTER_VALUE::default(); MOST];
+        let mut values = Values::new();
         // SAFETY: both arrays hold at least `registers.len()` entries.
         check("WHvGetVirtualProcessorRegisters", unsafe {
             WHvGetVirtualProcessorRegisters(
@@ -283,24 +339,42 @@ impl Thread<'_> {
                 self.index,
                 names.as_ptr(),
                 registers.len() as u32,
-                values.as_mut_ptr(),
+                values.0.as_mut_ptr(),
             )
         })?;
-        // SAFETY: the general, control and model specific registers are 64-bit values.
-        Ok(values[..registers.len()]
+        // SAFETY: a base is read from the segment register it is part of; the general, control
+        // and model specific registers are 64-bit values.
+        Ok(values.0[..registers.len()]
             .iter()
-            .map(|value| unsafe { value.Reg64 })
+            .zip(registers)
+            .map(|(value, register)| unsafe {
+                if is_base(*register) {
+                    value.Segment.Base
+                } else {
+                    value.Reg64
+                }
+            })
             .collect())
     }
 
     pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
         assert!(registers.len() <= MOST);
         let mut names = [0 as WHV_REGISTER_NAME; MOST];
-        let mut values = [WHV_REGISTER_VALUE::default(); MOST];
+        let mut values = Values::new();
         for (at, (register, value)) in registers.iter().enumerate() {
             names[at] = name(*register);
             match value {
-                Value::Word(word) => values[at].Reg64 = *word,
+                Value::Word(base) if is_base(*register) => {
+                    let mut held = WHV_X64_SEGMENT_REGISTER {
+                        Base: *base,
+                        Limit: 0xFFFF_FFFF,
+                        Selector: 0,
+                        ..Default::default()
+                    };
+                    held.Anonymous.Attributes = BASE_ATTRIBUTES;
+                    values.0[at].Segment = held;
+                }
+                Value::Word(word) => values.0[at].Reg64 = *word,
                 Value::Segment(segment) => {
                     let mut held = WHV_X64_SEGMENT_REGISTER {
                         Base: 0,
@@ -309,7 +383,7 @@ impl Thread<'_> {
                         ..Default::default()
                     };
                     held.Anonymous.Attributes = segment.attributes;
-                    values[at].Segment = held;
+                    values.0[at].Segment = held;
                 }
             }
         }
@@ -320,7 +394,34 @@ impl Thread<'_> {
                 self.index,
                 names.as_ptr(),
                 registers.len() as u32,
-                values.as_ptr(),
+                values.0.as_ptr(),
+            )
+        })
+    }
+}
+
+impl Thread<'_> {
+    /// Puts the floating point control words back to what a processor starts with, so that a
+    /// thread does not compute with the rounding and masks of the thread before it.
+    fn forget_floating_point(&self) -> Result<(), Error> {
+        let names = [
+            WHvX64RegisterFpControlStatus,
+            WHvX64RegisterXmmControlStatus,
+        ];
+        let mut values = Values::new();
+        // The x87 control word, with every exception masked, in the low 16 bits; the status
+        // and the tags (none in use) are zero.
+        values.0[0].Reg128.Anonymous.Low64 = 0x037F;
+        // MXCSR, with every exception masked, in bits 64 to 95, and its mask above it.
+        values.0[1].Reg128.Anonymous.High64 = 0x0000_FFFF_0000_1F80;
+        // SAFETY: both arrays hold the two entries the call reads.
+        check("WHvSetVirtualProcessorRegisters", unsafe {
+            WHvSetVirtualProcessorRegisters(
+                self.compartment.partition,
+                self.index,
+                names.as_ptr(),
+                names.len() as u32,
+                values.0.as_ptr(),
             )
         })
     }
@@ -328,9 +429,12 @@ impl Thread<'_> {
 
 impl Drop for Thread<'_> {
     fn drop(&mut self) {
-        // SAFETY: the processor is this thread's own and is not used again.
-        unsafe {
-            WHvDeleteVirtualProcessor(self.compartment.partition, self.index);
-        }
+        // The processor stays: the next thread takes it over.
+        self.compartment
+            .places
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .free
+            .push(self.index);
     }
 }

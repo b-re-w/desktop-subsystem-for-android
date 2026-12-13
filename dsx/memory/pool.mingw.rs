@@ -3,7 +3,6 @@
 
 use std::io::{Error, Result};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, VirtualAlloc, FILE_MAP_ALL_ACCESS,
     MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, PAGE_READWRITE, SEC_RESERVE,
@@ -22,18 +21,13 @@ unsafe impl Sync for Section {}
 
 impl Section {
     pub(crate) fn create(len: u64) -> Result<Self> {
-        // A process this one starts inherits the handle, so no name is needed that another
-        // program could open.
-        let inherited = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: std::ptr::null_mut(),
-            bInheritHandle: 1,
-        };
-        // SAFETY: the attributes live across the call, and no name is passed.
+        // No name that another program could open, and not inherited: a guest process is
+        // given a handle of its own.
+        // SAFETY: the call takes plain values; no attributes and no name are passed.
         let section = unsafe {
             CreateFileMappingW(
                 INVALID_HANDLE_VALUE,
-                &inherited,
+                std::ptr::null(),
                 PAGE_READWRITE | SEC_RESERVE,
                 (len >> 32) as u32,
                 len as u32,

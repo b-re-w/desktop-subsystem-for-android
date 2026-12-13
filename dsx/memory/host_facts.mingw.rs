@@ -6,31 +6,16 @@ pub struct ComputerFacts;
 
 impl super::HostFacts for ComputerFacts {
     fn physical_memory_kb(&self) -> Option<u64> {
-        #[cfg(windows)]
-        {
-            read_memory().map(|(total_kb, _)| total_kb)
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
+        read_memory().map(|(total_kb, _)| total_kb)
     }
 
     fn installed_memory_kb(&self) -> Option<u64> {
-        #[cfg(windows)]
-        {
-            read_installed_memory_kb()
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
+        read_installed_memory_kb()
     }
 }
 
 /// The computer's physical memory, total and available, in KiB, or `None` when Windows
 /// cannot say.
-#[cfg(windows)]
 pub fn read_memory() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     // SAFETY: a plain structure Windows fills in.
@@ -47,7 +32,6 @@ pub fn read_memory() -> Option<(u64, u64)> {
 /// (`GetPhysicallyInstalledSystemMemory`): 32 GiB on a "32 GB" PC, where [`read_memory`] says
 /// less, as the firmware and the graphics hardware keep some. `None` when Windows cannot say
 /// (some virtual machines).
-#[cfg(windows)]
 pub fn read_installed_memory_kb() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
     let mut kb: u64 = 0;
