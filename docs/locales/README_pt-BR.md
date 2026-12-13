@@ -23,276 +23,43 @@
 
 ## O que é
 
-O DSA executa o Android em uma VM leve própria e mostra cada tarefa do Android em uma janela
+<p align="center">
+  <img src="../../.github/assets/dsa-concept.png" alt="Imagem conceitual do DSA: apps Android em janelas próprias na área de trabalho do Windows" width="860"><br>
+  <sub>Imagem conceitual do DSA</sub>
+</p>
+
+O DSA executa apps Android na área de trabalho e mostra cada tarefa do Android em uma janela
 nativa da área de trabalho. Cada app tem seu próprio botão na barra de tarefas, sua entrada no
 menu Iniciar, suas notificações e sua entrada na lista de aplicativos instalados, como acontecia
 com o Windows Subsystem for Android (WSA), que a Microsoft encerrou em 5 de março de 2025. Todas
 as partes do DSA são de código aberto, então qualquer pessoa pode dar continuidade a ele.
 
+**Duas estruturas.** A versão atual, 1.2.x, executa o Android em uma VM leve própria. O DSA
+1.3.0, em desenvolvimento na `develop` e ainda não lançado, não tem VM: o kernel Linux real
+roda como um único programa do host (`dsa-kernel.exe` no Windows), e cada processo do
+Android é um processo do host (veja [Arquitetura](#arquitetura)). Tudo o que vem a seguir e
+não está marcado como 1.3.0 descreve a versão lançada 1.2.x.
+
 **Status.** O DSA funciona no Windows 11, em PCs x64 e ARM64. As versões abaixo da 1.0 são
 pré-lançamentos; a partir da 1.0, as versões saem em um canal estável e em um canal de
 pré-lançamento (veja [Atualizações e canais de versão](#atualizações-e-canais-de-versão)). Os
 recursos são testados na CI, e a verificação manual em hardware real continua a cada versão,
-então informe o que você encontrar. Linux e macOS estão em andamento e não foram lançados (veja
-[Plataformas compatíveis](#plataformas-compatíveis)).
+então informe o que você encontrar. Os outros hosts estão em andamento e não foram lançados
+(veja [Plataformas compatíveis](#plataformas-compatíveis)).
 
-## Recursos
-
-**Janelas e entrada**
-
-- Uma janela nativa por tarefa do Android, desenhada como o próprio app, com o nome de programa
-  e o ícone do app na barra de tarefas, no Alt+Tab e no Gerenciador de Tarefas. Não há moldura
-  de emulador mostrando a tela inteira.
-- Uma barra de título que faz parte do app: as cores do app chegam ao topo da janela, os botões
-  de legenda do Windows 11 ficam sobre ela, e o ícone e o nome do app ficam à esquerda. O ícone
-  vira uma seta de voltar quando o app pode voltar. Layouts de ajuste, arrastar, clicar duas
-  vezes para maximizar e o menu da janela (Alt+Espaço) funcionam como em qualquer app do
-  Windows.
-- O menu da janela acrescenta **Full screen** (tela cheia), **New window** (nova janela, para
-  apps que permitem várias), **Screenshot** (captura de tela), **Aspect ratio** (proporção),
-  **Open by default** (abrir por padrão) e **App info** (informações do app).
-- Redimensionamento ao vivo sem recriar o app, e maximização que preenche a área de trabalho do
-  monitor.
-- Um pedido de tela cheia do app, como o botão de tela cheia de um player de vídeo, preenche a
-  tela; a barra de título aparece quando o ponteiro toca a borda superior. Apps que apenas
-  escondem suas barras, como um feed de vídeos curtos, ficam na própria janela. Os dois
-  comportamentos podem ser escolhidos nas DSA Settings, para todos os apps ou para cada um, e
-  F11 sempre alterna a tela cheia.
-- Imagem nítida em todos os monitores. Quando você move um app para um monitor com outra
-  escala, ele é redesenhado na nova escala assim que a janela chega lá, ou o DSA escala a
-  janela, conforme você escolher para cada app. Por padrão, um app que diz tratar sozinho uma
-  mudança de escala é redesenhado, e o DSA escala todos os outros. Apps que sabidamente
-  quebram quando a escala muda durante a execução, como o YouTube, são escalados pelo DSA
-  por padrão.
-- O texto nos apps segue a configuração de tamanho do texto do Windows.
-- Mouse (com hover), toque com até dez dedos, caneta (pressão, borracha, botão lateral) e o
-  teclado em qualquer layout.
-- Entrada de texto pela estrutura de serviços de texto do Windows (TSF): o seu método de
-  entrada do Windows, inclusive o coreano, compõe o texto diretamente no editor do Android, com
-  a janela de candidatos ao lado do cursor. Reconversão, o teclado virtual, a digitação por voz
-  (Win+H), a escrita à mão e o painel de emojis funcionam sobre o próprio texto do editor. Não
-  há app de teclado do Android.
-- Arquivos arrastados entre o Explorador de Arquivos e as janelas dos apps, nos dois sentidos.
-- Os gestos de toque com três e quatro dedos do Windows 11 desativados enquanto uma janela do
-  DSA está em primeiro plano (ativado por padrão), para que o app os receba.
-- A árvore de acessibilidade de cada app exposta ao UI Automation do Windows, para leitores de
-  tela e ferramentas de automação (veja [UI Automation](#ui-automation) e
-  [Acessibilidade](#acessibilidade)).
-
-**Integração com o shell**
-
-- Entradas no menu Iniciar e na Pesquisa do Windows para cada app Android, mesmo com o Android
-  parado; apps listados em Configurações > Aplicativos > Aplicativos instalados, onde podem ser
-  desinstalados.
-- Atalhos na área de trabalho e os atalhos do próprio app (como uma nova conversa de um
-  mensageiro) na lista de atalhos da barra de tarefas e do menu Iniciar. Quando um app é
-  renomeado, sua entrada no menu Iniciar, seus atalhos na área de trabalho e sua fixação na
-  barra de tarefas seguem o novo nome.
-- Notificações do Android como notificações do Windows, com o nome e o ícone de cada app;
-  selecionar uma abre o app, e descartar uma a descarta no Android.
-- Apps que rodam em segundo plano como ícones na área de notificação, com as teclas de mídia e
-  os controles de mídia do Windows para apps que reproduzem mídia.
-- Widgets do Android colocados na área de trabalho, cada um em uma janela própria.
-- Área de transferência de texto compartilhada nos dois sentidos, links da web abertos no
-  navegador do Windows, arquivos do Windows abertos em apps Android e compartilhados com eles, e
-  suas pastas do Windows compartilhadas com o Android.
-- Os arquivos do Android no Explorador de Arquivos, em **Android** no painel de navegação.
-- Instalação de APK com clique duplo, pelo menu de contexto, soltando o arquivo em uma janela ou
-  com `dsa install`, com uma janela que mostra o que é o APK antes de o Android iniciar.
-- "Share on PC" na planilha de compartilhamento do Android: texto, links e arquivos vão para a
-  janela de compartilhamento do Windows, incluindo o Compartilhamento por proximidade.
-
-**Mídia e dispositivos**
-
-- Áudio pelos dispositivos padrão de saída e entrada do Windows, com uma linha para cada app no
-  mixer de volume.
-- Vídeo decodificado na GPU do host pelo Media Foundation: H.264, HEVC, VP9 e AV1, até
-  4096x2304. As imagens decodificadas chegam ao Android por uma região de memória que o host e a
-  VM compartilham, em vez de serem copiadas pelo canal de vídeo. Os formatos que a GPU não
-  decodifica são decodificados no Android, em software.
-- Renderização na GPU do host: Vulkan remoto via gfxstream e OpenGL ES via ANGLE sobre ele.
-- Câmera, microfone, localização, sensores (acelerômetro, giroscópio, orientação, luz) e
-  energia, cada um protegido tanto pelas configurações de privacidade do Windows quanto pelas
-  permissões do Android.
-- A localização por rede do Android respondida pelo host, com ou sem o Google Play. Sem o Google
-  Play, as consultas de endereço (`Geocoder`) são respondidas no computador a partir de dados de
-  limites administrativos que vêm com o DSA: uma posição vira seu país, estado e cidade e, na
-  Coreia, seu distrito e bairro. Nenhum servidor e nenhuma chave são usados, e a posição fica no
-  computador. Endereços com rua, e a conversão de um endereço em uma posição, não são
-  oferecidos. Com o Google Play, quem responde é o geocodificador do Google.
-
-**Sistema**
-
-- O Doze do Android como estado ocioso: 30 segundos depois que a última janela do Android é
-  fechada ou minimizada, o Android entra em Doze, as notificações continuam chegando enquanto a
-  CPU descansa, e a memória ociosa volta para o Windows enquanto o Android roda. Abrir um app o
-  acorda na hora, sem esperar por uma inicialização. Congelar o Android é uma opção, desativada
-  por padrão.
-- Cada usuário do Windows tem seu próprio Android e seu próprio disco de dados, no próprio
-  perfil.
-- Acesso root como o `sudo`, desativado por padrão. Um administrador o ativa; depois, cada app,
-  e o `adb shell` no modo de desenvolvedor, pode ser configurado para pedir. Um pedido mostra a
-  solicitação de administrador do Windows (UAC) com o nome e o ícone do próprio app, e uma
-  aprovação vale por 15 minutos. Apps sem permissão nem enxergam o `su`. Todo pedido é
-  registrado.
-- Backup criptografado dos dados dos apps na sua pasta de usuário, desativado por padrão.
-- DSA Settings (as configurações do DSA): apps e suas janelas, apps em segundo plano, widgets,
-  tela e GPU, memória, rede, identidade do dispositivo, atualizações, complementos, acesso root,
-  modo de desenvolvedor com adb, o log ao vivo do Android e diagnósticos. Tudo nelas também
-  existe como comando `dsa`.
-
-**Complementos que você escolhe**
-
-O DSA não inclui nenhum software do Google. Cada um destes itens é baixado da sua origem apenas
-quando você pede, depois que o DSA mostra a origem e os termos, e vai para um disco de
-complementos ao lado do Android. A imagem do sistema nunca é alterada, e cada item pode ser
-removido de novo pelas DSA Settings ou pela linha de comando.
-
-- **Google Play.** `dsa gapps install`, ou **Advanced** > **Google Play** nas DSA Settings,
-  baixa o pacote público LiteGapps Core (Google Play services, a Play Store e a sincronização de
-  conta) para a sua versão do Android. Este Android não é certificado pelo Google, então o Google
-  pode pedir que você registre o dispositivo; as DSA Settings mostram o ID do Android e a página
-  onde fazer isso. O Google Play nunca impede o Android de iniciar. Os apps do Google seguem os
-  termos do Google.
-- **Widevine L3.** `dsa drm widevine install`, ou **Advanced** > **Protected content**, obtém o
-  módulo Widevine do Google, sem alterações, da imagem do emulador Android do Google para a sua
-  versão do Android (cerca de 2 GB para baixar; só o Widevine é mantido). Assim, apps de
-  streaming podem reproduzir vídeo protegido. No nível de segurança L3, os serviços de streaming
-  enviam no máximo definição padrão, então assista em alta definição em um navegador ou app do
-  Windows.
-- **Tradução de ARM.** Em PCs x64, apps feitos só para ARM rodam por meio de um tradutor. O
-  tradutor de código aberto Digitalis vem com a imagem x64 e é usado desde a primeira
-  inicialização. Você pode substituí-lo pelo tradutor do Google
-  (`dsa arm-translation fetch google`) ou por um pacote seu. Só apps ARM de 64 bits
-  (`arm64-v8a`) rodam. Em PCs ARM64, o próprio Android roda os apps ARM.
-
-**Não incluídos:** Google Play services, uma loja de apps ou qualquer outro binário do Google
-(as licenças deles fazem disso uma escolha do usuário), e nenhum dos binários do WSA da
-Microsoft.
-
-## UI Automation
-
-O DSA expõe a interface de usuário dentro de cada janela de app Android ao UI Automation (UIA)
-do Windows, a mesma interface que os apps do Windows usam. Leitores de tela, ferramentas de
-teste e outros clientes de UIA veem os botões, listas e campos de texto de um app Android como
-elementos da janela dele, e não como uma única imagem.
-
-**Como funciona.** Quando um cliente de UIA pede pela primeira vez a árvore de uma janela de app
-do DSA, a janela pede ao agente do DSA no Android que observe aquela tarefa. O agente lê os nós
-de acessibilidade do Android apenas daquela tarefa e os envia ao host: primeiro a árvore
-inteira, depois as alterações. O host mantém a árvore no processo da janela, então cada leitura
-de propriedade e cada chamada de navegação é respondida localmente, sem ida e volta até a VM.
-Quando nenhum cliente de UIA escuta por 30 segundos, a observação para, e o Android deixa de ler
-os nós. Quem não usa nenhum cliente de UIA não paga nada por isso.
-
-**O que cada elemento traz.**
-
-- **Control type** (tipo de controle), a partir da classe de view do Android e do seu estado:
-  botão, caixa de seleção, botão de opção, campo de edição, controle deslizante, barra de
-  progresso, caixa de combinação, lista, item de lista, guia, menu, imagem, texto, documento
-  (para uma `WebView`), barra de ferramentas e grupo. Um switch do Android é um botão com o
-  padrão Toggle, e um título é texto.
-- **Name**: a descrição de conteúdo; se não houver, o texto; se não houver, a dica de um campo
-  de edição vazio. Um elemento clicável sem nome próprio recebe os nomes dos filhos.
-- **AutomationId**: o ID de recurso da view do Android, como `com.example:id/send`.
-- **ClassName**: a classe de view do Android. **FrameworkId** é `Android`.
-- **HelpText** (a dica), **ItemStatus** (a descrição de estado do Android), **IsEnabled**,
-  **IsKeyboardFocusable**, **HasKeyboardFocus**, **IsPassword** e um **BoundingRectangle** em
-  coordenadas de tela.
-- Os elementos que o Android informa como não visíveis para o usuário ficam fora da árvore.
-- Campos de senha nunca saem do Android como texto: cada caractere chega como um marcador.
-
-**Os padrões e o que eles fazem no Android.**
-
-| Padrão de UIA | Ação no Android |
-|---|---|
-| Invoke | `ACTION_CLICK` |
-| Value (`SetValue`) | `ACTION_SET_TEXT`, que substitui todo o texto do campo |
-| Toggle | `ACTION_CLICK` |
-| SelectionItem (`Select`) | `ACTION_SELECT`, ou `ACTION_CLICK` quando o nó não tem ação de seleção |
-| Scroll | `ACTION_SCROLL_FORWARD` e `ACTION_SCROLL_BACKWARD`, por página; sem porcentagem de rolagem |
-| `SetFocus` | `ACTION_FOCUS`, ou `ACTION_ACCESSIBILITY_FOCUS` quando o nó não pode receber o foco de entrada |
-
-Essas ações vão direto para o nó. Elas não movem o mouse nem injetam toques.
-
-**Eventos.** A janela gera foco alterado (enquanto está em primeiro plano), estrutura alterada
-quando filhos aparecem ou somem, e propriedade alterada para o nome, o valor, o estado de
-alternância, a seleção, o estado habilitado e o retângulo delimitador. Os eventos só são gerados
-enquanto um cliente escuta.
-
-**Entrada de texto.** `SetValue` define o texto de um campo em um único passo. A digitação, a
-composição e os métodos de entrada passam pelo TSF e pelo `InputConnection` do app, como
-acontece com uma pessoa ao teclado.
-
-**A própria janela.** O nome da janela é o nome do app. Os botões de legenda (minimizar,
-maximizar ou restaurar, fechar) e a seta de voltar da barra de título são botões com nome na
-árvore.
-
-**Uso a partir de outras ferramentas.** Qualquer cliente de UIA funciona, como o Inspect e o
-Accessibility Insights for Windows, ou bibliotecas como o FlaUI. Encontre a janela do app pelo
-nome e, depois, os elementos por AutomationId, nome ou tipo de controle. Para scripts que
-precisam pressionar um ponto em vez de um elemento, `dsa tap <package> <x> <y>` pressiona dentro
-da tarefa do app.
-
-**Ainda não disponível.** Não há padrão Text, nem padrão RangeValue ou ExpandCollapse, nem toque
-longo pelo UIA, nem nível de título, nem eventos de notificação ou de região dinâmica. O foco de
-acessibilidade do Android não é exportado; só o foco de entrada é. As melhorias são
-acompanhadas na issue
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) (aberta).
-
-## Acessibilidade
-
-**Leitores de tela.** O NVDA e o Narrador (Narrator) leem os apps Android pela árvore de UI
-Automation descrita acima: os controles têm nomes e funções, o foco segue o teclado, e botões,
-switches, listas e campos de texto podem ser usados sem mouse. O JAWS usa a mesma árvore; o
-projeto ainda não o verificou, então relatos são bem-vindos.
-
-**O que está sendo melhorado.** Estes itens vêm do relato de um usuário de leitor de tela, a
-issue [#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744). Cada um
-está aberto e é acompanhado lá:
-
-- **Foco mais rápido.** Hoje uma mudança de foco espera no Android antes de chegar ao Windows,
-  cerca de 250 a 450 ms depois de pressionar uma tecla, e segurar uma tecla de seta avança cerca
-  de quatro passos por segundo. O plano é enviar as mudanças de foco na hora, ler apenas a
-  tarefa de onde veio o evento e manter os tempos curtos só para quando um cliente de UIA
-  escuta.
-- **Foco de acessibilidade.** Hoje só o foco de entrada é exportado, então os movimentos do foco
-  de acessibilidade do Android não geram evento de foco.
-- **Padrão Text.** Os campos de edição ainda não têm o padrão Text, que o NVDA usa para ler e
-  revisar o texto por caractere, palavra e linha. O valor deles pode ser lido e definido.
-
-**As janelas do próprio DSA.**
-
-- **DSA Settings** funciona com o teclado e com leitores de tela: a navegação, as linhas e os
-  controles são elementos de UIA com nome.
-- **The APK Installer** (o instalador de APK) dá nome a cada um dos seus elementos, e o link
-  **More** expande e recolhe pelo UIA.
-- **Os widgets na área de trabalho** recebem o foco do teclado. Enter, Espaço, a tecla de menu
-  e Shift+F10 abrem o menu do widget.
-- **Os menus** dos widgets e dos ícones da área de notificação são menus de UIA com navegação
-  pelo teclado, e **as caixas de diálogo de confirmação** têm teclas de acesso e um botão
-  padrão.
-- **A solicitação de root** é a própria solicitação de administrador do Windows (UAC).
-- Os botões de legenda usam as cores do sistema em um tema de alto contraste.
-
-No Linux, o host exporta a mesma árvore para o AT-SPI, com texto por caractere, palavra e linha,
-para o Orca; o Linux ainda não foi lançado. O host do macOS ainda não exporta as árvores dos
-apps.
-
-**Como relatar um problema.** Abra uma
-[issue](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/new) com o leitor de
-tela e a versão dele, o app, o que você fez, o que ouviu e o que esperava. Um pacote de
-diagnóstico gerado por `dsa logs collect -o diag.zip` ajuda. O
-[Discord do DSA](https://discord.gg/MtpQnR4eQQ) também está aberto para perguntas.
+**O DSA 1.0 chegou.** A primeira versão estável traz os apps Android de volta à área de
+trabalho do Windows. [Assista ao filme de lançamento](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Plataformas compatíveis
 
 | Host | Status |
 |---|---|
-| Windows 11, x64 | Lançado como `DSA-v<version>-win-x64-setup.exe` |
+| Windows 11, x64 | Lançado como `DSA-v<version>-win-x64-setup.exe` (1.2.x, VM dedicada). Na 1.3.0, em desenvolvimento, o kernel roda como `dsa-kernel.exe` e cada processo do Android recebe um compartimento WHP |
 | Windows 11, ARM64 | Lançado como `DSA-v<version>-win-arm64-setup.exe`. O Android também é ARM64, então os apps ARM rodam sem tradução |
-| Linux (x64, ARM64) | Em andamento, não lançado. O host KVM, o compositor Wayland e os pacotes `.deb` e `.rpm` são compilados e executados na CI |
-| macOS (Apple silicon) | Em andamento, não lançado. O host sobre o Virtualization framework da Apple e o pacote do app são compilados na CI |
+| Linux (x64, ARM64) | Em andamento, não lançado. O host KVM da estrutura com VM, o compositor Wayland e os pacotes `.deb` e `.rpm` são compilados e executados na CI. Na 1.3.0, o kernel convidado verifica cada chamada e repassa a maioria ao kernel do host |
+| macOS (Apple silicon) | Em andamento, não lançado. O host sobre o Virtualization framework da Apple e o pacote do app são compilados na CI. Na 1.3.0, cada processo do Android recebe um compartimento do Hypervisor.framework |
+| Android | Planejado para a 1.3.0, não lançado. Como no Linux, o kernel convidado verifica cada chamada e repassa a maioria ao kernel do host |
+| Navegador web (WASM) | Planejado para a 1.3.0, não lançado. O kernel é compilado como WebAssembly |
 
 ### Versões do Android
 
@@ -309,6 +76,49 @@ consegue ler dados gravados por uma versão mais nova.
 </p>
 
 As datas posteriores a hoje são previsões, não lançamentos.
+
+## Arquitetura
+
+<p align="center">
+  <img src="../../.github/assets/dsa-architecture.svg" alt="Arquitetura do DSA: processos do Android em compartimentos de isolamento, o kernel Linux real como um processo do host, dispositivos usados pelas APIs do próprio host por trás da HAL, uma janela do host por tarefa do Android" width="860">
+</p>
+
+Esta é a estrutura do DSA 1.3.0, em desenvolvimento na `develop`. A versão atual, 1.2.x,
+executa o Android em uma VM leve dedicada.
+
+## O que o torna diferente
+
+- **Sem VM.** O kernel Linux real, com binder, roda como um único programa do host:
+  `dsa-kernel.exe` no Windows. Só o `arch/` do kernel é novo; o VFS, a rede, o escalonador,
+  o gerenciamento de memória e o SELinux são os do kernel real. Não há VM, memória fixa de
+  VM, disco virtual, NIC virtual nem inicialização do convidado.
+- **Cada processo do Android é um processo do host com um compartimento de isolamento.** No
+  Windows o compartimento usa o WHP; no macOS, o Hypervisor.framework. Ele não contém nem o
+  Android nem um kernel: executa o código do app sem modificação e envia cada `syscall` ao
+  processo do kernel. bionic, ART, o framework e os serviços do sistema são os reais. O
+  Windows ainda precisa do recurso Plataforma de Máquina Virtual para os compartimentos.
+- **A memória é memória de processos do host.** Não há memória fixa de VM, limite de
+  memória, reserva de inicialização, zram no convidado nem hot-add; o host comprime e
+  pagina. A meta é menos de 100 MiB de RAM real sem nenhum app aberto; abrir um app
+  acrescenta só o que esse app usa, e fechá-lo devolve essa parte na hora.
+- **Um só cache de arquivos.** O sistema de arquivos do kernel roda sobre arquivos do host e
+  usa o cache de arquivos do host, então o mesmo arquivo nunca fica em dois caches. O disco
+  ocupa só o que é usado, e o que é apagado volta ao host na hora.
+- **Os dispositivos são usados como qualquer programa do host os usa.** O processo do
+  kernel faz o trabalho de dispositivo dos serviços HAL do Android pelas APIs do próprio
+  host. Não há hardware virtual, etapa que entregue um dispositivo nem consentimento por
+  dispositivo. Um dispositivo abre quando um app o abre e é liberado quando o app o fecha;
+  se dois programas podem compartilhá-lo é a regra do próprio sistema do host.
+- **Cada processo do Android aparece no Gerenciador de Tarefas.** Não uma VM (`vmmem`), mas
+  os serviços e apps do Android, cada um com sua memória e CPU. Encerrar ali o processo de
+  um app é, para o Android, como se esse processo tivesse morrido.
+- **O sandbox tem três camadas.** O kernel convidado (SELinux, um uid por app, seccomp)
+  entre os apps e o sistema, o compartimento entre os apps e o host, e um token de baixo
+  privilégio, como o AppContainer, entre o processo do kernel e o host.
+- **Uma janela do host por tarefa do Android.** O hwcomposer entrega as camadas de cada
+  tarefa ao compositor do host, e o canal de controle é uma conexão dentro do processo do
+  kernel, não um socket de VM.
+- **Doze é o estado ocioso.** O Android nunca para, e nenhum snapshot é usado.
 
 ## Instalação
 
@@ -376,17 +186,20 @@ host enquanto algo o lê. Anexe `diag.zip` a um relato de problema.
 
 ## Limitações
 
-Isto vale hoje:
+Isto vale hoje, na versão lançada 1.2.x:
 
-- Só o Windows foi lançado. Linux e macOS estão em andamento.
-- As DSA Settings aparecem só em inglês e coreano.
+- Só o Windows foi lançado. Linux e macOS estão em andamento, e os hosts Android e navegador
+  web estão planejados para a 1.3.0.
+- O Android roda em uma VM dedicada, então o Gerenciador de Tarefas mostra a VM (`vmmem`) em
+  vez de cada processo do Android. A estrutura sem VM é a 1.3.0, em desenvolvimento.
 - Só apps de 64 bits rodam: `arm64-v8a` e, em x64, `x86_64`. Apps de 32 bits não rodam.
 - O Widevine é L3, então os streams protegidos são reproduzidos no máximo em definição padrão.
 - O Google Play não é certificado pelo Google no DSA; o Google pode pedir que você registre o
   dispositivo.
-- A área de transferência compartilha só texto.
+- A área de transferência compartilha texto e imagens. Uma imagem maior que 12 MiB em PNG
+  não é compartilhada, e outros tipos de conteúdo, como arquivos copiados, ficam no lado em
+  que foram copiados.
 - A opção de escala **System (forced)** ainda não está disponível e funciona como **System**.
-- A exportação para o UI Automation tem as lacunas listadas em [UI Automation](#ui-automation).
 - As consultas de endereço sem o Google Play dão a região (do país até a cidade, ou o distrito
   na Coreia), não endereços com rua.
 
@@ -397,44 +210,310 @@ configurações, memória, modo de desenvolvedor, solução de problemas e desin
 [docs/guides](../guides/pt-BR/README.md). A [página de introdução](../guides/intro/index.html)
 explica o projeto para quem está chegando agora.
 
-## Arquitetura
+## Recursos
 
-```mermaid
-flowchart LR
-  subgraph guest["Android VM (guest)"]
-    apps["Android apps"] --> sf["SurfaceFlinger"]
-    sf --> hwc["hwcomposer"]
-    apps --> angle["ANGLE"] --> vk["Vulkan (gfxstream guest)"]
-    agent["DSA agent"]
-    hal["HAL clients"]
-    hwc & agent --> channeld["channeld"]
-  end
-  subgraph host["Host"]
-    service["dsa-hostd service"]
-    wm["dsa-wm window manager"]
-    win["one window per task"]
-    renderer["host Vulkan renderer"]
-    devices["host devices"]
-    cli["dsa / DSA Settings"]
-  end
-  channeld <-- "control protocol over vsock" --> service
-  vk -- "Vulkan remoting" --> renderer --> wm --> win
-  hal -- "RPC Binder" --> devices
-  service <-- "local API" --> wm & cli
-```
+<details>
+<summary><h3>Janelas e entrada</h3></summary>
 
-- **Convidado.** Um agente assinado com a chave da plataforma deixa a tela em modo de forma
-  livre e informa tarefas, apps, notificações e árvores de acessibilidade. O hwcomposer entrega
-  as camadas de cada tarefa ao host como uma tela própria. Os clientes de HAL alcançam os
-  dispositivos do host por RPC Binder. Não há launcher, barra de status nem app de teclado: o
-  host é o shell.
-- **Protocolo.** Uma única definição, `dsa/protocol/control.proto`, com codecs gerados para
-  Rust, Java e C++. Toda conexão verifica a versão do protocolo, o hash do esquema e um segredo
-  por inicialização.
-- **Host.** `dsa/host/core/` é neutro em relação à plataforma: sessões, o registro de apps e a
-  política de ciclo de vida. Cada sistema operacional acrescenta a VM, o transporte e o sistema
-  de janelas em `dsa/host/platform/<os>/`. No Windows, a VM é criada pelo Host Compute System, e
-  os quadros vão da GPU para cada janela por Direct3D 11 e DirectComposition, nunca pela CPU.
+- Uma janela nativa por tarefa do Android, desenhada como o próprio app, com o nome de programa
+  e o ícone do app na barra de tarefas, no Alt+Tab e no Gerenciador de Tarefas. Não há moldura
+  de emulador mostrando a tela inteira.
+- Uma barra de título que faz parte do app: as cores do app chegam ao topo da janela, os botões
+  de legenda do Windows 11 ficam sobre ela, e o ícone e o nome do app ficam à esquerda. O ícone
+  vira uma seta de voltar quando o app pode voltar. Layouts de ajuste, arrastar, clicar duas
+  vezes para maximizar e o menu da janela (Alt+Espaço) funcionam como em qualquer app do
+  Windows.
+- O menu da janela acrescenta **Full screen** (tela cheia), **New window** (nova janela, para
+  apps que permitem várias), **Screenshot** (captura de tela), **Aspect ratio** (proporção),
+  **Open by default** (abrir por padrão) e **App info** (informações do app).
+- Redimensionamento ao vivo sem recriar o app, e maximização que preenche a área de trabalho do
+  monitor.
+- Um pedido de tela cheia do app, como o botão de tela cheia de um player de vídeo, preenche a
+  tela; Alt mostra a barra de título, e o ponteiro na borda superior também, se você ativar
+  isso (fica desativado para nunca cobrir um jogo). Apps que apenas escondem suas barras,
+  como um feed de vídeos curtos, ficam na própria janela. Os dois comportamentos podem ser
+  escolhidos nas DSA Settings, para todos os apps ou para cada um, e F11 sempre alterna a
+  tela cheia.
+- Imagem nítida em todos os monitores. Quando você move um app para um monitor com outra
+  escala, ele é redesenhado na nova escala assim que a janela chega lá, ou o DSA escala a
+  janela, conforme você escolher para cada app. Por padrão, um app que diz tratar sozinho uma
+  mudança de escala é redesenhado, e o DSA escala todos os outros. Apps que sabidamente
+  quebram quando a escala muda durante a execução, como o YouTube, são escalados pelo DSA
+  por padrão.
+- O texto nos apps segue a configuração de tamanho do texto do Windows.
+- Mouse (com hover), toque com até dez dedos, caneta (pressão, borracha, botão lateral) e o
+  teclado em qualquer layout.
+- Entrada de texto pela estrutura de serviços de texto do Windows (TSF): o seu método de
+  entrada do Windows, inclusive o coreano, compõe o texto diretamente no editor do Android, com
+  a janela de candidatos ao lado do cursor. Reconversão, o teclado virtual, a digitação por voz
+  (Win+H), a escrita à mão e o painel de emojis funcionam sobre o próprio texto do editor. Não
+  há app de teclado do Android.
+- Arquivos arrastados entre o Explorador de Arquivos e as janelas dos apps, nos dois sentidos.
+- Os gestos de toque com três e quatro dedos do Windows 11 desativados enquanto uma janela do
+  DSA está em primeiro plano (ativado por padrão), para que o app os receba.
+- A árvore de acessibilidade de cada app exposta ao UI Automation do Windows, para leitores de
+  tela e ferramentas de automação (veja [UI Automation](#ui-automation) e
+  [Acessibilidade](#acessibilidade)).
+
+</details>
+
+<details>
+<summary><h3>Integração com o shell</h3></summary>
+
+- Entradas no menu Iniciar e na Pesquisa do Windows para cada app Android, mesmo com o Android
+  parado; apps listados em Configurações > Aplicativos > Aplicativos instalados, onde podem ser
+  desinstalados.
+- Atalhos na área de trabalho e os atalhos do próprio app (como uma nova conversa de um
+  mensageiro) na lista de atalhos da barra de tarefas e do menu Iniciar. Quando um app é
+  renomeado, sua entrada no menu Iniciar, seus atalhos na área de trabalho e sua fixação na
+  barra de tarefas seguem o novo nome.
+- Notificações do Android como notificações do Windows, com o nome e o ícone de cada app;
+  selecionar uma abre o app, e descartar uma a descarta no Android.
+- Apps que rodam em segundo plano como ícones na área de notificação, com as teclas de mídia e
+  os controles de mídia do Windows para apps que reproduzem mídia.
+- Widgets do Android colocados na área de trabalho, cada um em uma janela própria.
+- Área de transferência de texto e imagens compartilhada nos dois sentidos, links da web
+  abertos no navegador do Windows, arquivos do Windows abertos em apps Android e
+  compartilhados com eles, e suas pastas do Windows compartilhadas com o Android.
+- Os arquivos do Android no Explorador de Arquivos, em **Android** no painel de navegação.
+- Instalação de APK com clique duplo, pelo menu de contexto, soltando o arquivo em uma janela ou
+  com `dsa install`, com uma janela que mostra o que é o APK antes de o Android iniciar.
+- "Share on PC" na planilha de compartilhamento do Android: texto, links e arquivos vão para a
+  janela de compartilhamento do Windows, incluindo o Compartilhamento por proximidade.
+
+</details>
+
+<details>
+<summary><h3>Mídia e dispositivos</h3></summary>
+
+- Áudio pelos dispositivos padrão de saída e entrada do Windows, com uma linha para cada app no
+  mixer de volume.
+- Vídeo decodificado na GPU do host pelo Media Foundation: H.264, HEVC, VP9 e AV1, até
+  4096x2304. As imagens decodificadas chegam ao Android por uma região de memória que o host e a
+  VM compartilham, em vez de serem copiadas pelo canal de vídeo. Os formatos que a GPU não
+  decodifica são decodificados no Android, em software.
+- Renderização na GPU do host: Vulkan remoto via gfxstream e OpenGL ES via ANGLE sobre ele.
+- Câmera, microfone, localização, sensores (acelerômetro, giroscópio, orientação, luz) e
+  energia, cada um protegido tanto pelas configurações de privacidade do Windows quanto pelas
+  permissões do Android.
+- A localização por rede do Android respondida pelo host, com ou sem o Google Play. Sem o Google
+  Play, as consultas de endereço (`Geocoder`) são respondidas no computador a partir de dados de
+  limites administrativos que vêm com o DSA: uma posição vira seu país, estado e cidade e, na
+  Coreia, seu distrito e bairro. Nenhum servidor e nenhuma chave são usados, e a posição fica no
+  computador. Endereços com rua, e a conversão de um endereço em uma posição, não são
+  oferecidos. Com o Google Play, quem responde é o geocodificador do Google.
+
+</details>
+
+<details>
+<summary><h3>Sistema</h3></summary>
+
+- O Doze do Android como estado ocioso: 30 segundos depois que a última janela do Android é
+  fechada ou minimizada, o Android entra em Doze, as notificações continuam chegando enquanto a
+  CPU descansa, e a memória ociosa volta para o Windows enquanto o Android roda. Abrir um app o
+  acorda na hora, sem esperar por uma inicialização. Congelar o Android é uma opção, desativada
+  por padrão.
+- Cada usuário do Windows tem seu próprio Android e seu próprio disco de dados, no próprio
+  perfil.
+- Acesso root como o `sudo`, desativado por padrão. Um administrador o ativa; depois, cada app,
+  e o `adb shell` no modo de desenvolvedor, pode ser configurado para pedir. Um pedido mostra a
+  solicitação de administrador do Windows (UAC) com o nome e o ícone do próprio app, e uma
+  aprovação vale por 15 minutos. Apps sem permissão nem enxergam o `su`. Todo pedido é
+  registrado.
+- Backup criptografado dos dados dos apps na sua pasta de usuário, desativado por padrão.
+- DSA Settings (as configurações do DSA): apps e suas janelas, apps em segundo plano, widgets,
+  tela e GPU, memória, rede, identidade do dispositivo, atualizações, complementos, acesso root,
+  modo de desenvolvedor com adb, o log ao vivo do Android e diagnósticos. Tudo nelas também
+  existe como comando `dsa`.
+
+</details>
+
+<details open>
+<summary><h3>Complementos que você escolhe</h3></summary>
+
+O DSA não inclui nenhum software do Google. Cada um destes itens é baixado da sua origem apenas
+quando você pede, depois que o DSA mostra a origem e os termos, e vai para um disco de
+complementos ao lado do Android. A imagem do sistema nunca é alterada, e cada item pode ser
+removido de novo pelas DSA Settings ou pela linha de comando.
+
+- **Google Play.** `dsa gapps install`, ou **Advanced** > **Google Play** nas DSA Settings,
+  baixa o pacote público LiteGapps Core (Google Play services, a Play Store e a sincronização de
+  conta) para a sua versão do Android. Este Android não é certificado pelo Google, então o Google
+  pode pedir que você registre o dispositivo; as DSA Settings mostram o ID do Android e a página
+  onde fazer isso. O Google Play nunca impede o Android de iniciar. Os apps do Google seguem os
+  termos do Google.
+- **Widevine L3.** `dsa drm widevine install`, ou **Advanced** > **Protected content**, obtém o
+  módulo Widevine do Google, sem alterações, da imagem do emulador Android do Google para a sua
+  versão do Android (cerca de 2 GB para baixar; só o Widevine é mantido). Assim, apps de
+  streaming podem reproduzir vídeo protegido. No nível de segurança L3, os serviços de streaming
+  enviam no máximo definição padrão, então assista em alta definição em um navegador ou app do
+  Windows.
+- **Tradução de ARM.** Em PCs x64, apps feitos só para ARM rodam por meio de um tradutor. O
+  tradutor de código aberto [Digitalis](https://digitalisx64.github.io/) vem com a imagem x64 e é usado desde a primeira
+  inicialização. Você pode substituí-lo pelo tradutor do Google
+  (`dsa arm-translation fetch google`) ou por um pacote seu. Só apps ARM de 64 bits
+  (`arm64-v8a`) rodam. Em PCs ARM64, o próprio Android roda os apps ARM.
+
+**Não incluídos:** Google Play services, uma loja de apps ou qualquer outro binário do Google
+(as licenças deles fazem disso uma escolha do usuário), e nenhum dos binários do WSA da
+Microsoft.
+
+</details>
+
+<a id="ui-automation"></a>
+
+<details>
+<summary><h3>UI Automation</h3></summary>
+
+O DSA expõe a interface de usuário dentro de cada janela de app Android ao UI Automation (UIA)
+do Windows, a mesma interface que os apps do Windows usam. Leitores de tela, ferramentas de
+teste e outros clientes de UIA veem os botões, listas e campos de texto de um app Android como
+elementos da janela dele, e não como uma única imagem.
+
+**Como funciona.** Enquanto um leitor de tela está ligado, ou um cliente de UIA escuta as
+mudanças de foco, a janela pede ao agente do DSA no Android que observe a tarefa dela. O
+agente lê os nós de acessibilidade do Android só dessa tarefa e os envia ao host: primeiro a
+árvore inteira, depois as mudanças, e as mudanças de foco são enviadas na hora. O host
+mantém a árvore no processo da janela, então cada leitura de propriedade e cada chamada de
+navegação é respondida localmente, sem ida e volta até a VM. Qualquer outro cliente de UIA
+recebe a árvore lida uma vez quando pede, no máximo a cada 5 segundos, porque uma observação
+contínua faz os apps travarem. Quando não resta nenhum cliente, a observação para e o
+Android deixa de ler nós. Quem não usa nenhum cliente de UIA não paga nada por isso.
+
+**O que cada elemento traz.**
+
+- **Control type** (tipo de controle), a partir da classe de view do Android e do seu estado:
+  botão, caixa de seleção, botão de opção, campo de edição, controle deslizante, barra de
+  progresso, caixa de combinação, lista, item de lista, guia, menu, imagem, texto, documento
+  (para uma `WebView`), barra de ferramentas e grupo. Um switch do Android é um botão com o
+  padrão Toggle, e um título é texto.
+- **Name**: a descrição de conteúdo; se não houver, o texto; se não houver, a dica de um campo
+  de edição vazio. Um elemento clicável sem nome próprio recebe os nomes dos filhos.
+- **AutomationId**: o ID de recurso da view do Android, como `com.example:id/send`.
+- **ClassName**: a classe de view do Android. **FrameworkId** é `Android`.
+- **HelpText** (a dica), **ItemStatus** (a descrição de estado do Android), **IsEnabled**,
+  **IsKeyboardFocusable**, **HasKeyboardFocus**, **IsPassword** e um **BoundingRectangle** em
+  coordenadas de tela.
+- Os elementos que o Android informa como não visíveis para o usuário ficam fora da árvore.
+- Campos de senha nunca saem do Android como texto: cada caractere chega como um marcador.
+
+**Os padrões e o que eles fazem no Android.**
+
+| Padrão de UIA | Ação no Android |
+|---|---|
+| Invoke | `ACTION_CLICK` |
+| Value (`SetValue`) | `ACTION_SET_TEXT`, que substitui todo o texto do campo |
+| Toggle | `ACTION_CLICK` |
+| SelectionItem (`Select`) | `ACTION_SELECT`, ou `ACTION_CLICK` quando o nó não tem ação de seleção |
+| Scroll | `ACTION_SCROLL_FORWARD` e `ACTION_SCROLL_BACKWARD`, por página, com a porcentagem de rolagem |
+| `SetFocus` | `ACTION_FOCUS`, ou `ACTION_ACCESSIBILITY_FOCUS` quando o nó não pode receber o foco de entrada |
+| Text (campos de edição) | intervalos por caractere, palavra e linha; `Select` move o cursor |
+| RangeValue (controles deslizantes) | `ACTION_SET_PROGRESS` |
+| ExpandCollapse | `ACTION_EXPAND` e `ACTION_COLLAPSE` |
+| Grid, Table, GridItem, TableItem | listas e grades, e seus itens |
+| ScrollItem | `ACTION_SHOW_ON_SCREEN`, ou `ACTION_SCROLL_TO_POSITION` para um item fora da tela |
+| Menu de contexto, LegacyIAccessible | `ACTION_LONG_CLICK` para o menu de contexto |
+
+Essas ações vão direto para o nó. Elas não movem o mouse nem injetam toques.
+
+**Eventos.** A janela gera foco alterado (enquanto está em primeiro plano), estrutura alterada
+quando filhos aparecem ou somem, e propriedade alterada para o nome, o valor, o estado de
+alternância, a seleção, o estado habilitado e o retângulo delimitador. Os eventos só são gerados
+enquanto um cliente escuta.
+
+**Entrada de texto.** `SetValue` define o texto de um campo em um único passo. A digitação, a
+composição e os métodos de entrada passam pelo TSF e pelo `InputConnection` do app, como
+acontece com uma pessoa ao teclado.
+
+**A própria janela.** O nome da janela é o nome do app. Os botões de legenda (minimizar,
+maximizar ou restaurar, fechar) e a seta de voltar da barra de título são botões com nome na
+árvore.
+
+**Uso a partir de outras ferramentas.** Qualquer cliente de UIA funciona, como o Inspect e o
+Accessibility Insights for Windows, ou bibliotecas como o FlaUI. Encontre a janela do app pelo
+nome e, depois, os elementos por AutomationId, nome ou tipo de controle. Para scripts que
+precisam pressionar um ponto em vez de um elemento, `dsa tap <package> <x> <y>` pressiona dentro
+da tarefa do app.
+
+Os títulos levam seu nível de título, caixas de diálogo e pop-ups são janelas que geram um
+evento de janela aberta, e regiões ativas e os anúncios e toasts do app são gerados como
+notificações. O foco que um cliente vê é aquele, entre o foco de entrada e o foco de
+acessibilidade do Android, que se moveu por último.
+
+**Rastrear um movimento de foco.** Cada movimento de foco registra uma linha em cada um de
+três saltos, então um foco lento ou perdido pode ser localizado no salto em que parou. Toda
+linha começa com
+`accessibility focus trace: task <task>: focus <id>, accessibility focus <id>` e depois diz
+o salto e o momento em que passou por ele, em milissegundos desde 1970 pelo relógio da
+máquina que o registrou:
+
+1. O agente no Android, quando enviou o movimento (`the agent sent it at <ms> ms`, depois
+   quanto tempo após o evento do Android). Vai para o log do Android (tag `DsaAgent`) e fica
+   guardado na memória para o arquivo de diagnóstico, porque o log do Android é
+   compartilhado e sobrescrito em poucos minutos.
+2. O serviço do host, quando repassou o movimento (`the host service sent it on at <ms> ms`).
+   Vai para o log do serviço, `dsa-hostd.log` na pasta de dados do DSA da máquina, depois do
+   ID do usuário de cujo Android veio. Só administradores podem ler essa pasta.
+3. A janela, quando gerou o evento de foco do UI Automation
+   (`the window raised UI Automation's focus event at <ms> ms`). Vai para `dsa-wm.log` em
+   `%LOCALAPPDATA%\DSA\logs`.
+
+Para ler os três juntos, execute `dsa logs collect -o diag.zip`. O arquivo traz as linhas do
+agente em `android/focus-trace.txt`, as do serviço em `host/dsa-hostd.log` (só as linhas
+sobre o seu usuário) e as da janela em `host/dsa-wm.log`. Procure em cada um
+`accessibility focus trace: task <task>: focus <id>` e alinhe os momentos: a diferença entre
+dois saltos é quanto tempo o movimento passou entre eles.
+
+</details>
+
+<a id="acessibilidade"></a>
+
+<details>
+<summary><h3>Acessibilidade</h3></summary>
+
+**Leitores de tela.** O NVDA e o Narrador (Narrator) leem os apps Android pela árvore de UI
+Automation descrita acima: os controles têm nomes e funções, o foco segue o teclado, e botões,
+switches, listas e campos de texto podem ser usados sem mouse. O JAWS usa a mesma árvore; o
+projeto ainda não o verificou, então relatos são bem-vindos.
+
+**O que mudou depois do relato de um usuário de leitor de tela.** A issue
+[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) encontrou
+três lacunas. O código de cada uma já entrou, e a issue fica aberta até que usuários de
+leitores de tela confirmem:
+
+- **Foco mais rápido.** Enquanto um leitor de tela escuta, uma mudança de foco vai para o
+  Windows na hora, em vez de esperar de 250 a 450 ms no Android, e o Android lê só o nó que
+  mudou.
+- **Foco de acessibilidade.** Movimentos do foco de acessibilidade do Android geram um evento
+  de foco.
+- **Padrão Text.** Os campos de edição têm o padrão Text, que o NVDA usa para ler e revisar o
+  texto por caractere, palavra e linha.
+
+**As janelas do próprio DSA.**
+
+- **DSA Settings** funciona com o teclado e com leitores de tela: a navegação, as linhas e os
+  controles são elementos de UIA com nome.
+- **The APK Installer** (o instalador de APK) dá nome a cada um dos seus elementos, e o link
+  **More** expande e recolhe pelo UIA.
+- **Os widgets na área de trabalho** recebem o foco do teclado. Enter, Espaço, a tecla de menu
+  e Shift+F10 abrem o menu do widget.
+- **Os menus** dos widgets e dos ícones da área de notificação são menus de UIA com navegação
+  pelo teclado, e **as caixas de diálogo de confirmação** têm teclas de acesso e um botão
+  padrão.
+- **A solicitação de root** é a própria solicitação de administrador do Windows (UAC).
+- Os botões de legenda usam as cores do sistema em um tema de alto contraste.
+
+No Linux, o host exporta a mesma árvore para o AT-SPI, com texto por caractere, palavra e linha,
+para o Orca; o Linux ainda não foi lançado. O host do macOS ainda não exporta as árvores dos
+apps.
+
+**Como relatar um problema.** Abra uma
+[issue](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/new) com o leitor de
+tela e a versão dele, o app, o que você fez, o que ouviu e o que esperava. Um pacote de
+diagnóstico gerado por `dsa logs collect -o diag.zip` ajuda. O
+[Discord do DSA](https://discord.gg/MtpQnR4eQQ) também está aberto para perguntas.
+
+</details>
 
 ## Compilar a partir do código-fonte
 

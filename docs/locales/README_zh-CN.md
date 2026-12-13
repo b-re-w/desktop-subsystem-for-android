@@ -24,13 +24,24 @@
 
 ## 这是什么
 
-DSA 在自己的轻量级虚拟机中运行 Android，
+<p align="center">
+  <img src="../../.github/assets/dsa-concept.png" alt="DSA 概念图：Android 应用在 Windows 桌面上各自的窗口中打开" width="860"><br>
+  <sub>DSA 概念图</sub>
+</p>
+
+DSA 在桌面上运行 Android 应用，
 并把每个 Android 任务显示在一个原生桌面窗口中。
 每个应用都有自己的任务栏按钮、开始菜单项、通知，
 以及在已安装应用列表中的条目，
 就像 Windows Subsystem for Android（WSA）那样。
 Microsoft 已于 2025 年 3 月 5 日终止了 WSA。
 DSA 的每个部分都是开源的，因此任何人都可以让它延续下去。
+
+**两种结构。** 当前版本 1.2.x 在自己的轻量级虚拟机中运行 Android。
+DSA 1.3.0 正在 `develop` 上开发，尚未发布，它没有虚拟机：
+真正的 Linux 内核作为一个主机程序运行（在 Windows 上是 `dsa-kernel.exe`），
+每个 Android 进程都是一个主机进程（参见[架构](#架构)）。
+下文中没有标明 1.3.0 的内容，描述的都是已发布的 1.2.x。
 
 **状态。** DSA 可在 Windows 11 上运行，支持 x64 和 ARM64 电脑。
 1.0 之前的版本都是预发布版本；
@@ -39,289 +50,22 @@ DSA 的每个部分都是开源的，因此任何人都可以让它延续下去�
 各项功能都在 CI 中测试，
 在真实硬件上的手动检查会随每个版本持续进行，
 所以请把您发现的问题告诉我们。
-Linux 和 macOS 正在开发中，尚未发布
+其他主机正在开发中，尚未发布
 （参见[支持的平台](#支持的平台)）。
 
-## 功能
-
-**窗口与输入**
-
-- 每个 Android 任务对应一个原生窗口，窗口就是应用本身。
-  任务栏、Alt+Tab 和任务管理器中显示应用自己的程序名称和图标。
-  没有显示整个屏幕的模拟器边框。
-- 标题栏是应用的一部分：应用的颜色一直延伸到窗口顶部，
-  Windows 11 的标题栏按钮位于其上，应用的图标和名称位于左侧。
-  当应用可以返回时，图标会变成返回箭头。
-  贴靠布局、拖动、双击最大化和窗口菜单（Alt+Space）
-  都与其他 Windows 应用一样可用。
-- 窗口菜单增加了 **Full screen**（全屏）、
-  **New window**（新窗口，适用于允许多个窗口的应用）、
-  **Screenshot**（截图）、**Aspect ratio**（宽高比）、
-  **Open by default**（默认打开）和 **App info**（应用信息）。
-- 实时调整窗口大小而无需重新创建应用，最大化时填满显示器的工作区。
-- 应用的全屏请求（例如视频播放器的全屏按钮）会填满屏幕；
-  指针碰到屏幕顶部边缘时会显示标题栏。
-  只隐藏自身栏的应用（例如短视频信息流）则留在窗口中。
-  这两种行为都可以在 DSA Settings 中为所有应用或单个应用设置，
-  F11 始终可以切换全屏。
-- 在每台显示器上都输出清晰的画面。
-  当您把应用移到缩放比例不同的显示器上时，
-  窗口一到达那里，应用就会以新的比例重新绘制，
-  或者由 DSA 缩放其窗口，您可以为每个应用分别选择。
-  默认情况下，声明自己能处理缩放变化的应用会重新绘制，其他应用由 DSA 缩放。
-  已知在运行中更改缩放比例会出问题的应用（例如 YouTube），
-  默认由 DSA 缩放。
-- 应用中的文字跟随 Windows 的文本大小设置。
-- 鼠标（支持悬停）、最多十指的触控、
-  触控笔（压感、橡皮擦、笔杆按钮），以及支持所有布局的键盘。
-- 通过 Windows 文本服务框架（TSF）进行文本输入：
-  您的 Windows 输入法（包括韩语输入法）
-  会在 Android 编辑框中直接组字，候选窗口显示在光标旁边。
-  重新转换、触摸键盘、语音输入（Win+H）、手写和表情符号面板
-  都直接作用于编辑框自身的文本。
-  没有 Android 键盘应用。
-- 可以在文件资源管理器和应用窗口之间双向拖放文件。
-- DSA 窗口处于前台时，关闭 Windows 11 的三指和四指触控手势
-  （默认开启此行为），让应用接收这些手势。
-- 每个应用的无障碍树都公开给 Windows UI Automation（界面自动化），
-  供屏幕阅读器和自动化工具使用
-  （参见 [UI Automation](#ui-automation) 和[无障碍](#无障碍)）。
-
-**外壳集成**
-
-- 每个 Android 应用都有开始菜单项，并可通过 Windows 搜索找到，
-  即使 Android 已停止也是如此；
-  应用列在“设置 > 应用 > 已安装的应用”下，可以在那里卸载。
-- 桌面快捷方式，以及应用自己的快捷方式（例如聊天应用的“新建聊天”）
-  会出现在其任务栏和开始菜单的跳转列表中。
-  应用改名后，其开始菜单项、桌面快捷方式和任务栏固定项都会使用新名称。
-- Android 通知以 Windows 通知的形式显示，带有各应用的名称和图标；
-  选择通知会打开应用，关闭通知会在 Android 中将其关闭。
-- 在后台运行的应用显示为通知区域图标；
-  播放媒体的应用支持媒体键和 Windows 媒体控件。
-- Android 小部件可以放在桌面上，每个小部件都有自己的窗口。
-- 文本剪贴板双向共享，网页链接在 Windows 浏览器中打开，
-  Windows 文件可以在 Android 应用中打开或分享给 Android 应用，
-  您的 Windows 文件夹也可以与 Android 共享。
-- Android 的文件显示在文件资源管理器导航窗格的 **Android** 下。
-- 安装 APK 的方式包括：双击、使用上下文菜单、把文件拖到窗口上，
-  或使用 `dsa install`。
-  在 Android 启动之前，会有一个窗口显示该 APK 的信息。
-- Android 分享面板中的“Share on PC”：
-  文本、链接和文件会发送到 Windows 共享窗口，包括附近共享。
-
-**媒体与设备**
-
-- 音频使用 Windows 默认的输出和输入设备，
-  每个应用在音量合成器中都有单独的一行。
-- 视频通过 Media Foundation 在主机 GPU 上解码：
-  支持 H.264、HEVC、VP9 和 AV1，最高 4096x2304。
-  解码后的画面通过主机与虚拟机共享的一块内存区域到达 Android，
-  而不是通过视频通道复制。
-  GPU 无法解码的格式由 Android 进行软件解码。
-- 在主机上进行 GPU 渲染：
-  通过 gfxstream 进行 Vulkan 远程调用，
-  并在其上通过 ANGLE 提供 OpenGL ES。
-- 摄像头、麦克风、位置、传感器（加速度计、陀螺仪、方向、光线）和电源，
-  每一项都同时受 Windows 隐私设置和 Android 权限的控制。
-- Android 的网络位置由主机提供，无论是否安装 Google Play。
-  没有 Google Play 时，地址查询（`Geocoder`）
-  会在本机上根据 DSA 自带的行政区划边界数据给出答案：
-  一个位置会被转换为所在的国家、省和城市，
-  在韩国还会转换为区和洞。
-  整个过程不涉及服务器，也不需要密钥，位置信息始终留在本机。
-  不提供街道地址，也不提供从地址转换为位置的功能。
-  安装 Google Play 后，由 Google 的地理编码服务回答。
-
-**系统**
-
-- 以 Android 的 Doze 作为空闲状态：
-  最后一个 Android 窗口关闭或最小化 30 秒后，Android 进入 Doze。
-  CPU 休息时通知仍会到达，
-  Android 运行期间空闲内存会归还给 Windows。
-  打开应用时会立即唤醒它，无需等待启动。
-  冻结 Android 是一个可选项，默认关闭。
-- 每个 Windows 用户都有自己的 Android 和数据磁盘，存放在各自的用户配置文件中。
-- 类似 `sudo` 的 root 访问权限，默认关闭。
-  由管理员开启后，可以把每个应用以及开发者模式下的 `adb shell`
-  设置为每次询问。
-  请求会以该应用自己的名称和图标显示 Windows 管理员提示（UAC），
-  批准有效 15 分钟。
-  未获允许的应用完全看不到 `su`。
-  每个请求都会被记录。
-- 把应用数据加密备份到您的用户文件夹，默认关闭。
-- DSA Settings：应用及其窗口、后台应用、小部件、显示与 GPU、内存、
-  网络、设备标识、更新、附加组件、root 访问权限、带 adb 的开发者模式、
-  Android 实时日志和诊断。
-  其中的每一项也都有对应的 `dsa` 命令。
-
-**由您选择的附加组件**
-
-DSA 不附带任何 Google 软件。
-下面每一项都只在您要求时才从其来源下载，
-下载前 DSA 会向您显示来源和条款，
-下载后会放在 Android 旁边的附加组件磁盘上。
-系统映像永远不会被修改，
-每一项都可以通过 DSA Settings 或命令行再次删除。
-
-- **Google Play。** 使用 `dsa gapps install`，
-  或 DSA Settings 中的 **Advanced** > **Google Play**，
-  下载适用于您 Android 版本的公开 LiteGapps Core 软件包
-  （Google Play 服务、Play 商店和账号同步）。
-  此 Android 未经 Google 认证，因此 Google 可能会要求您注册设备；
-  DSA Settings 会显示 Android ID 和用于注册的页面。
-  Google Play 绝不会妨碍 Android 启动。
-  Google 的应用遵循 Google 的条款。
-- **Widevine L3。** 使用 `dsa drm widevine install`，
-  或 **Advanced** > **Protected content**，
-  从适用于您 Android 版本的 Google Android 模拟器映像中
-  原样取出 Google 的 Widevine 模块
-  （下载约 2 GB，只保留 Widevine）。
-  之后流媒体应用就可以播放受保护的视频。
-  在 L3 安全级别下，流媒体服务最多只提供标清画质，
-  因此请在 Windows 浏览器或应用中观看高清内容。
-- **ARM 转译。** 在 x64 电脑上，仅为 ARM 构建的应用通过转译器运行。
-  开源转译器 Digitalis 随 x64 映像提供，从第一次启动起就会使用。
-  您可以把它换成 Google 的转译器（`dsa arm-translation fetch google`）
-  或您自己的软件包。
-  只有 64 位 ARM 应用（`arm64-v8a`）可以运行。
-  在 ARM64 电脑上，Android 本身就能运行 ARM 应用。
-
-**不附带：** Google Play 服务、应用商店或任何其他 Google 二进制文件
-（它们的许可证决定了应由用户自行选择），
-以及 Microsoft 的任何 WSA 二进制文件。
-
-## UI Automation
-
-DSA 把每个 Android 应用窗口中的用户界面
-公开给 Windows UI Automation（UIA），也就是 Windows 应用使用的同一套接口。
-屏幕阅读器、测试工具和其他 UIA 客户端
-会把 Android 应用的按钮、列表和文本框看作其窗口中的元素，
-而不是一张图片。
-
-**工作原理。** 当某个 UIA 客户端第一次向 DSA 应用窗口请求其树时，
-窗口会请 Android 中的 DSA 代理开始监视该任务。
-代理只读取该任务的 Android 无障碍节点，并发送给主机：
-先发送整棵树，之后只发送变化部分。
-主机把这棵树保存在窗口进程中，
-因此每次读取属性和每次导航调用都在本地回答，无需往返虚拟机。
-如果 30 秒内没有 UIA 客户端监听，监视就会停止，Android 也会停止读取节点。
-不使用任何 UIA 客户端的用户不会为此付出任何开销。
-
-**每个元素携带的信息。**
-
-- **Control type**（控件类型），根据 Android 视图类及其状态确定：
-  按钮、复选框、单选按钮、编辑框、滑块、进度条、组合框、列表、列表项、
-  选项卡、菜单、图像、文本、文档（用于 `WebView`）、工具栏和组。
-  Android 的开关是带有 Toggle 模式的按钮，标题是文本。
-- **Name**（名称）：内容描述；没有时使用文本；
-  再没有时使用空编辑框的提示文字。
-  没有自己名称的可点击元素会采用其子元素的名称。
-- **AutomationId**：Android 视图的资源 ID，例如 `com.example:id/send`。
-- **ClassName**：Android 视图类。**FrameworkId** 为 `Android`。
-- **HelpText**（提示文字）、**ItemStatus**（Android 的状态描述）、
-  **IsEnabled**、**IsKeyboardFocusable**、**HasKeyboardFocus**、
-  **IsPassword**，以及屏幕坐标下的 **BoundingRectangle**。
-- Android 报告为对用户不可见的元素不会出现在树中。
-- 密码框的内容绝不会以文本形式离开 Android：每个字符都以圆点表示。
-
-**模式及其在 Android 中的操作。**
-
-| UIA 模式 | Android 操作 |
-|---|---|
-| Invoke | `ACTION_CLICK` |
-| Value (`SetValue`) | `ACTION_SET_TEXT`，替换字段的全部文本 |
-| Toggle | `ACTION_CLICK` |
-| SelectionItem (`Select`) | `ACTION_SELECT`；节点没有选择操作时使用 `ACTION_CLICK` |
-| Scroll | `ACTION_SCROLL_FORWARD` 和 `ACTION_SCROLL_BACKWARD`，按页滚动；不支持滚动百分比 |
-| `SetFocus` | `ACTION_FOCUS`；节点无法获得输入焦点时使用 `ACTION_ACCESSIBILITY_FOCUS` |
-
-这些操作直接作用于节点。它们不会移动鼠标，也不会注入触摸。
-
-**事件。** 窗口会引发以下事件：
-焦点变化（窗口位于前台时）；
-子元素出现或消失时的结构变化；
-名称、值、切换状态、选择、启用状态和边界矩形的属性变化。
-只有在有客户端监听时才会引发事件。
-
-**文本输入。** `SetValue` 一步设置字段的文本。
-打字、组字和输入法则像人在键盘前操作一样，
-通过 TSF 和应用的 `InputConnection` 进行。
-
-**窗口本身。** 窗口的名称就是应用的名称。
-标题栏按钮（最小化、最大化或还原、关闭）和标题栏上的返回箭头
-都是树中带名称的按钮。
-
-**在其他工具中使用。** 任何 UIA 客户端都可以使用，
-例如 Inspect 和 Accessibility Insights for Windows，
-或 FlaUI 等库。
-先按名称找到应用的窗口，
-再按 AutomationId、名称或控件类型找到其中的元素。
-对于需要按下某个坐标点而不是某个元素的脚本，
-`dsa tap <package> <x> <y>` 会在应用的任务内按下该点。
-
-**尚未支持。** 目前没有 Text 模式，没有 RangeValue 或 ExpandCollapse 模式，
-不能通过 UIA 长按，没有标题级别，
-也没有通知或实时区域事件。
-Android 的无障碍焦点不会导出，只导出输入焦点。
-改进工作在议题
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744)
-（未关闭）中跟踪。
-
-## 无障碍
-
-**屏幕阅读器。** NVDA 和讲述人（Narrator）
-通过上面介绍的 UI Automation 树朗读 Android 应用：
-控件有名称和角色，焦点跟随键盘，
-按钮、开关、列表和文本框都可以不用鼠标操作。
-JAWS 使用同一棵树；项目尚未对其进行检查，欢迎反馈。
-
-**正在改进的内容。** 以下各项来自一位屏幕阅读器用户的报告，即议题
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744)。
-每一项都尚未完成，并在该议题中跟踪：
-
-- **更快的焦点。** 目前焦点变化会先在 Android 中等待，然后才到达 Windows，
-  按键后大约需要 250 到 450 毫秒；
-  按住方向键时，每秒大约移动四步。
-  计划是立即发送焦点变化，只读取事件来源的任务，
-  并且只在有 UIA 客户端监听时使用较短的时间间隔。
-- **无障碍焦点。** 目前只导出输入焦点，
-  因此 Android 无障碍焦点的移动不会引发焦点事件。
-- **Text 模式。** 编辑框还没有 Text 模式，
-  NVDA 需要用它按字符、单词和行来朗读和查看文本。
-  编辑框的值可以读取和设置。
-
-**DSA 自己的窗口。**
-
-- **DSA Settings** 可以用键盘和屏幕阅读器操作：
-  其导航、行和控件都是带名称的 UIA 元素。
-- **APK Installer** 为其每个元素命名，
-  其 **More** 链接可以通过 UIA 展开和折叠。
-- **桌面上的小部件**可以获得键盘焦点。
-  Enter、空格键、菜单键和 Shift+F10 会打开小部件的菜单。
-- 小部件和通知区域图标的**菜单**是支持键盘导航的 UIA 菜单，
-  **确认对话框**有访问键和默认按钮。
-- **root 提示**就是 Windows 自己的管理员提示（UAC）。
-- 在高对比度主题下，标题栏按钮使用系统颜色。
-
-在 Linux 上，主机把同一棵树导出到 AT-SPI，
-并支持按字符、单词和行读取文本，供 Orca 使用；
-Linux 版本尚未发布。macOS 主机目前还不导出应用树。
-
-**报告问题。** 请提交一个
-[议题](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/new)，
-写明屏幕阅读器及其版本、应用、您做了什么、听到了什么以及期望听到什么。
-附上由 `dsa logs collect -o diag.zip` 生成的诊断包会有帮助。
-也欢迎到 [DSA Discord](https://discord.gg/MtpQnR4eQQ) 提问。
+**DSA 1.0 来了。** 第一个稳定版本让 Android 应用重新回到 Windows 桌面。
+[观看发布影片](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
 
 ## 支持的平台
 
 | 主机 | 状态 |
 |---|---|
-| Windows 11，x64 | 已发布，文件名为 `DSA-v<version>-win-x64-setup.exe` |
+| Windows 11，x64 | 已发布，文件名为 `DSA-v<version>-win-x64-setup.exe`（1.2.x，专用虚拟机）。在开发中的 1.3.0 里，内核作为 `dsa-kernel.exe` 运行，每个 Android 进程都有一个 WHP 隔离区 |
 | Windows 11，ARM64 | 已发布，文件名为 `DSA-v<version>-win-arm64-setup.exe`。Android 同样是 ARM64，因此 ARM 应用无需转译即可运行 |
-| Linux（x64、ARM64） | 开发中，尚未发布。KVM 主机、Wayland 合成器以及 `.deb` 和 `.rpm` 软件包已在 CI 中构建并运行 |
-| macOS（Apple 芯片） | 开发中，尚未发布。基于 Apple Virtualization 框架的主机及其应用包已在 CI 中构建 |
+| Linux（x64、ARM64） | 开发中，尚未发布。虚拟机结构的 KVM 主机、Wayland 合成器以及 `.deb` 和 `.rpm` 软件包已在 CI 中构建并运行。在 1.3.0 中，客户机内核检查每个调用，并把其中大部分直接交给主机内核 |
+| macOS（Apple 芯片） | 开发中，尚未发布。基于 Apple Virtualization 框架的主机及其应用包已在 CI 中构建。在 1.3.0 中，每个 Android 进程都有一个 Hypervisor.framework 隔离区 |
+| Android | 计划在 1.3.0 中提供，尚未发布。与 Linux 一样，客户机内核检查每个调用，并把其中大部分直接交给主机内核 |
+| 网页浏览器（WASM） | 计划在 1.3.0 中提供，尚未发布。内核被构建为 WebAssembly |
 
 ### Android 版本
 
@@ -340,6 +84,37 @@ DSA 支持最新的两个 Android 主版本：目前是 Android 16 和 Android 1
 </p>
 
 今天之后的日期是预计日期，并非已发布版本。
+
+## 架构
+
+<p align="center">
+  <img src="../../.github/assets/dsa-architecture.svg" alt="DSA 架构：隔离区中的 Android 进程，作为一个主机进程运行的真正 Linux 内核，在 HAL 之后通过主机自身 API 使用的设备，每个 Android 任务一个主机窗口" width="860">
+</p>
+
+这是正在 `develop` 上开发的 DSA 1.3.0 的结构。
+当前版本 1.2.x 在专用的轻量级虚拟机中运行 Android。
+
+## 有何不同
+
+- **没有虚拟机。** 包含 binder 的真正 Linux 内核作为一个主机程序运行：在 Windows 上是 `dsa-kernel.exe`。
+  内核中新写的只有 `arch/`；VFS、网络、调度器、内存管理和 SELinux 都是真正内核的。
+  没有虚拟机，没有虚拟机的固定内存，没有虚拟磁盘，没有虚拟网卡，也没有客户机启动。
+- **每个 Android 进程都是一个带隔离区的主机进程。** 隔离区在 Windows 上使用 WHP，在 macOS 上使用 Hypervisor.framework。
+  隔离区既不包含 Android，也不包含内核：它不加修改地运行应用代码，并把每一个 `syscall` 发给内核进程。
+  bionic、ART、框架和系统服务都是真正的。
+  由于隔离区，Windows 仍然需要开启“虚拟机平台”功能。
+- **内存就是主机进程的内存。** 没有虚拟机的固定内存、内存上限、启动预留、客户机 zram 或热添加；压缩和分页由主机负责。
+  目标是没有应用打开时实际内存低于 100 MiB；打开一个应用只增加该应用使用的部分，关闭后这部分立即归还。
+- **只有一个文件缓存。** 内核的文件系统运行在主机文件之上，使用主机的文件缓存，因此同一个文件不会同时在两个缓存里。
+  磁盘只占用实际使用的部分，删除的部分立即归还主机。
+- **设备的使用方式与任何主机程序相同。** Android HAL 服务的设备工作由内核进程通过主机自身的 API 完成。
+  没有虚拟硬件，没有移交设备的步骤，也没有逐个设备的授权。
+  应用打开设备时设备才打开，应用关闭时设备即释放；两个程序能否共享设备，由主机操作系统自己的规则决定。
+- **每个 Android 进程都显示在任务管理器中。** 显示的不是一个虚拟机（`vmmem`），而是 Android 的服务和应用，各自带有内存和 CPU 占用。
+  在那里结束一个应用的进程，在 Android 看来就是该进程已终止。
+- **沙箱有三层。** 应用与系统之间是客户机内核（SELinux、每个应用一个 uid、seccomp），应用与主机之间是隔离区，内核进程与主机之间是 AppContainer 这类低权限。
+- **每个 Android 任务一个主机窗口。** hwcomposer 把每个任务的图层交给主机合成器，控制通道是内核进程内部的连接，而不是虚拟机套接字。
+- **Doze 是空闲状态。** Android 从不停止，也不使用快照。
 
 ## 安装
 
@@ -414,18 +189,16 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 
 ## 限制
 
-以下是目前的情况：
+在已发布的 1.2.x 中，以下是目前的情况：
 
-- 只发布了 Windows 版本。Linux 和 macOS 正在开发中。
-- DSA Settings 只有英语和韩语界面。
+- 只发布了 Windows 版本。Linux 和 macOS 正在开发中，Android 和网页浏览器主机计划在 1.3.0 中提供。
+- Android 在专用虚拟机中运行，因此任务管理器显示的是虚拟机（`vmmem`），而不是每个 Android 进程。没有虚拟机的结构是正在开发中的 1.3.0。
 - 只能运行 64 位应用：`arm64-v8a`，以及在 x64 上的 `x86_64`。32 位应用无法运行。
 - Widevine 为 L3 级别，因此受保护的视频流最多以标清播放。
 - Google Play 在 DSA 上未经 Google 认证；Google 可能会要求您注册设备。
-- 剪贴板只共享文本。
+- 剪贴板共享文本和图片。转换为 PNG 后大于 12 MiB 的图片不会共享，其他类型的内容（例如复制的文件）会留在复制它的那一侧。
 - 缩放选项 **System (forced)** 尚不可用，其效果与 **System** 相同。
-- UI Automation 导出存在 [UI Automation](#ui-automation) 一节中列出的不足。
-- 没有 Google Play 时，地址查询给出的是区域
-  （从国家到城市，在韩国则到区），而不是街道地址。
+- 没有 Google Play 时，地址查询给出的是区域（从国家到城市，在韩国到区），而不是街道地址。
 
 ## 用户指南
 
@@ -434,46 +207,294 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 [docs/guides](../guides/zh-CN/README.md)。
 [介绍页面](../guides/intro/index.html)为初次接触的用户介绍本项目。
 
-## 架构
+## 功能
 
-```mermaid
-flowchart LR
-  subgraph guest["Android VM (guest)"]
-    apps["Android apps"] --> sf["SurfaceFlinger"]
-    sf --> hwc["hwcomposer"]
-    apps --> angle["ANGLE"] --> vk["Vulkan (gfxstream guest)"]
-    agent["DSA agent"]
-    hal["HAL clients"]
-    hwc & agent --> channeld["channeld"]
-  end
-  subgraph host["Host"]
-    service["dsa-hostd service"]
-    wm["dsa-wm window manager"]
-    win["one window per task"]
-    renderer["host Vulkan renderer"]
-    devices["host devices"]
-    cli["dsa / DSA Settings"]
-  end
-  channeld <-- "control protocol over vsock" --> service
-  vk -- "Vulkan remoting" --> renderer --> wm --> win
-  hal -- "RPC Binder" --> devices
-  service <-- "local API" --> wm & cli
-```
+<details>
+<summary><h3>窗口与输入</h3></summary>
 
-- **客户机。** 一个使用平台签名的代理把显示设为自由窗口模式，
-  并报告任务、应用、通知和无障碍树。
-  hwcomposer 把每个任务的图层作为单独的显示交给主机。
-  HAL 客户端通过 RPC Binder 访问主机设备。
-  客户机中没有启动器、状态栏或键盘应用：主机就是外壳。
-- **协议。** 只有一个定义 `dsa/protocol/control.proto`，
-  并为 Rust、Java 和 C++ 生成编解码器。
-  每个连接都会检查协议版本、架构哈希和每次启动生成的密钥。
-- **主机。** `dsa/host/core/` 与平台无关：会话、应用注册表和生命周期策略。
-  每个操作系统在 `dsa/host/platform/<os>/` 下
-  添加虚拟机、传输层和窗口系统。
-  在 Windows 上，虚拟机通过 Host Compute System 创建，
-  画面通过 Direct3D 11 和 DirectComposition 从 GPU 送到每个窗口，
-  从不经过 CPU。
+- 每个 Android 任务对应一个原生窗口，窗口就是应用本身。
+  任务栏、Alt+Tab 和任务管理器中显示应用自己的程序名称和图标。
+  没有显示整个屏幕的模拟器边框。
+- 标题栏是应用的一部分：应用的颜色一直延伸到窗口顶部，
+  Windows 11 的标题栏按钮位于其上，应用的图标和名称位于左侧。
+  当应用可以返回时，图标会变成返回箭头。
+  贴靠布局、拖动、双击最大化和窗口菜单（Alt+Space）
+  都与其他 Windows 应用一样可用。
+- 窗口菜单增加了 **Full screen**（全屏）、
+  **New window**（新窗口，适用于允许多个窗口的应用）、
+  **Screenshot**（截图）、**Aspect ratio**（宽高比）、
+  **Open by default**（默认打开）和 **App info**（应用信息）。
+- 实时调整窗口大小而无需重新创建应用，最大化时填满显示器的工作区。
+- 应用的全屏请求（例如视频播放器的全屏按钮）会填满屏幕；
+  按 Alt 会显示标题栏，如果您打开相应选项，把指针移到屏幕顶部边缘也会显示（默认关闭，以免遮住游戏）。
+  只是隐藏自身栏的应用（例如短视频信息流）会留在窗口中。
+  这两种行为都可以在 DSA Settings 中为所有应用或单个应用选择，F11 始终可以切换全屏。
+- 在每台显示器上都输出清晰的画面。
+  当您把应用移到缩放比例不同的显示器上时，
+  窗口一到达那里，应用就会以新的比例重新绘制，
+  或者由 DSA 缩放其窗口，您可以为每个应用分别选择。
+  默认情况下，声明自己能处理缩放变化的应用会重新绘制，其他应用由 DSA 缩放。
+  已知在运行中更改缩放比例会出问题的应用（例如 YouTube），
+  默认由 DSA 缩放。
+- 应用中的文字跟随 Windows 的文本大小设置。
+- 鼠标（支持悬停）、最多十指的触控、
+  触控笔（压感、橡皮擦、笔杆按钮），以及支持所有布局的键盘。
+- 通过 Windows 文本服务框架（TSF）进行文本输入：
+  您的 Windows 输入法（包括韩语输入法）
+  会在 Android 编辑框中直接组字，候选窗口显示在光标旁边。
+  重新转换、触摸键盘、语音输入（Win+H）、手写和表情符号面板
+  都直接作用于编辑框自身的文本。
+  没有 Android 键盘应用。
+- 可以在文件资源管理器和应用窗口之间双向拖放文件。
+- DSA 窗口处于前台时，关闭 Windows 11 的三指和四指触控手势
+  （默认开启此行为），让应用接收这些手势。
+- 每个应用的无障碍树都公开给 Windows UI Automation（界面自动化），
+  供屏幕阅读器和自动化工具使用
+  （参见 [UI Automation](#ui-automation) 和[无障碍](#无障碍)）。
+
+</details>
+
+<details>
+<summary><h3>外壳集成</h3></summary>
+
+- 每个 Android 应用都有开始菜单项，并可通过 Windows 搜索找到，
+  即使 Android 已停止也是如此；
+  应用列在“设置 > 应用 > 已安装的应用”下，可以在那里卸载。
+- 桌面快捷方式，以及应用自己的快捷方式（例如聊天应用的“新建聊天”）
+  会出现在其任务栏和开始菜单的跳转列表中。
+  应用改名后，其开始菜单项、桌面快捷方式和任务栏固定项都会使用新名称。
+- Android 通知以 Windows 通知的形式显示，带有各应用的名称和图标；
+  选择通知会打开应用，关闭通知会在 Android 中将其关闭。
+- 在后台运行的应用显示为通知区域图标；
+  播放媒体的应用支持媒体键和 Windows 媒体控件。
+- Android 小部件可以放在桌面上，每个小部件都有自己的窗口。
+- 文本和图片剪贴板双向共享，网页链接在 Windows 浏览器中打开，
+  Windows 文件可以在 Android 应用中打开或分享到 Android 应用，您的 Windows 文件夹也可以与 Android 共享。
+- Android 的文件显示在文件资源管理器导航窗格的 **Android** 下。
+- 安装 APK 的方式包括：双击、使用上下文菜单、把文件拖到窗口上，
+  或使用 `dsa install`。
+  在 Android 启动之前，会有一个窗口显示该 APK 的信息。
+- Android 分享面板中的“Share on PC”：
+  文本、链接和文件会发送到 Windows 共享窗口，包括附近共享。
+
+</details>
+
+<details>
+<summary><h3>媒体与设备</h3></summary>
+
+- 音频使用 Windows 默认的输出和输入设备，
+  每个应用在音量合成器中都有单独的一行。
+- 视频通过 Media Foundation 在主机 GPU 上解码：
+  支持 H.264、HEVC、VP9 和 AV1，最高 4096x2304。
+  解码后的画面通过主机与虚拟机共享的一块内存区域到达 Android，
+  而不是通过视频通道复制。
+  GPU 无法解码的格式由 Android 进行软件解码。
+- 在主机上进行 GPU 渲染：
+  通过 gfxstream 进行 Vulkan 远程调用，
+  并在其上通过 ANGLE 提供 OpenGL ES。
+- 摄像头、麦克风、位置、传感器（加速度计、陀螺仪、方向、光线）和电源，
+  每一项都同时受 Windows 隐私设置和 Android 权限的控制。
+- Android 的网络位置由主机提供，无论是否安装 Google Play。
+  没有 Google Play 时，地址查询（`Geocoder`）
+  会在本机上根据 DSA 自带的行政区划边界数据给出答案：
+  一个位置会被转换为所在的国家、省和城市，
+  在韩国还会转换为区和洞。
+  整个过程不涉及服务器，也不需要密钥，位置信息始终留在本机。
+  不提供街道地址，也不提供从地址转换为位置的功能。
+  安装 Google Play 后，由 Google 的地理编码服务回答。
+
+</details>
+
+<details>
+<summary><h3>系统</h3></summary>
+
+- 以 Android 的 Doze 作为空闲状态：
+  最后一个 Android 窗口关闭或最小化 30 秒后，Android 进入 Doze。
+  CPU 休息时通知仍会到达，
+  Android 运行期间空闲内存会归还给 Windows。
+  打开应用时会立即唤醒它，无需等待启动。
+  冻结 Android 是一个可选项，默认关闭。
+- 每个 Windows 用户都有自己的 Android 和数据磁盘，存放在各自的用户配置文件中。
+- 类似 `sudo` 的 root 访问权限，默认关闭。
+  由管理员开启后，可以把每个应用以及开发者模式下的 `adb shell`
+  设置为每次询问。
+  请求会以该应用自己的名称和图标显示 Windows 管理员提示（UAC），
+  批准有效 15 分钟。
+  未获允许的应用完全看不到 `su`。
+  每个请求都会被记录。
+- 把应用数据加密备份到您的用户文件夹，默认关闭。
+- DSA Settings：应用及其窗口、后台应用、小部件、显示与 GPU、内存、
+  网络、设备标识、更新、附加组件、root 访问权限、带 adb 的开发者模式、
+  Android 实时日志和诊断。
+  其中的每一项也都有对应的 `dsa` 命令。
+
+</details>
+
+<details open>
+<summary><h3>由您选择的附加组件</h3></summary>
+
+DSA 不附带任何 Google 软件。
+下面每一项都只在您要求时才从其来源下载，
+下载前 DSA 会向您显示来源和条款，
+下载后会放在 Android 旁边的附加组件磁盘上。
+系统映像永远不会被修改，
+每一项都可以通过 DSA Settings 或命令行再次删除。
+
+- **Google Play。** 使用 `dsa gapps install`，
+  或 DSA Settings 中的 **Advanced** > **Google Play**，
+  下载适用于您 Android 版本的公开 LiteGapps Core 软件包
+  （Google Play 服务、Play 商店和账号同步）。
+  此 Android 未经 Google 认证，因此 Google 可能会要求您注册设备；
+  DSA Settings 会显示 Android ID 和用于注册的页面。
+  Google Play 绝不会妨碍 Android 启动。
+  Google 的应用遵循 Google 的条款。
+- **Widevine L3。** 使用 `dsa drm widevine install`，
+  或 **Advanced** > **Protected content**，
+  从适用于您 Android 版本的 Google Android 模拟器映像中
+  原样取出 Google 的 Widevine 模块
+  （下载约 2 GB，只保留 Widevine）。
+  之后流媒体应用就可以播放受保护的视频。
+  在 L3 安全级别下，流媒体服务最多只提供标清画质，
+  因此请在 Windows 浏览器或应用中观看高清内容。
+- **ARM 转译。** 在 x64 电脑上，仅为 ARM 构建的应用通过转译器运行。
+  开源转译器 [Digitalis](https://digitalisx64.github.io/) 随 x64 映像提供，从第一次启动起就会使用。
+  您可以把它换成 Google 的转译器（`dsa arm-translation fetch google`）
+  或您自己的软件包。
+  只有 64 位 ARM 应用（`arm64-v8a`）可以运行。
+  在 ARM64 电脑上，Android 本身就能运行 ARM 应用。
+
+**不附带：** Google Play 服务、应用商店或任何其他 Google 二进制文件
+（它们的许可证决定了应由用户自行选择），
+以及 Microsoft 的任何 WSA 二进制文件。
+
+</details>
+
+<a id="ui-automation"></a>
+
+<details>
+<summary><h3>UI Automation</h3></summary>
+
+DSA 把每个 Android 应用窗口中的用户界面
+公开给 Windows UI Automation（UIA），也就是 Windows 应用使用的同一套接口。
+屏幕阅读器、测试工具和其他 UIA 客户端
+会把 Android 应用的按钮、列表和文本框看作其窗口中的元素，
+而不是一张图片。
+
+**工作原理。** 当屏幕阅读器开启，或者有 UIA 客户端监听焦点变化时，窗口会请求 Android 中的 DSA 代理监视它的任务。
+代理只读取该任务的 Android 无障碍节点并发送给主机：先发送整棵树，之后发送变化，焦点变化会立即发送。
+主机把树保存在窗口进程中，因此每次读取属性和每次导航调用都在本地应答，无需与虚拟机往返。
+其他 UIA 客户端在请求时会得到一次读取的树，间隔至少 5 秒，因为持续监视会让应用卡顿。
+没有客户端时，监视就会停止，Android 也不再读取节点。
+不使用 UIA 客户端的用户不会为此付出任何代价。
+
+**每个元素携带的信息。**
+
+- **Control type**（控件类型），根据 Android 视图类及其状态确定：
+  按钮、复选框、单选按钮、编辑框、滑块、进度条、组合框、列表、列表项、选项卡、菜单、图像、文本、文档（`WebView`）、工具栏和组。
+  Android 的开关是带 Toggle 模式的按钮，标题是文本。
+- **Name**（名称）：内容描述；没有时使用文本；再没有时使用空编辑框的提示。
+  没有自己名称的可点击元素会使用其子元素的名称。
+- **AutomationId**：Android 视图的资源 ID，例如 `com.example:id/send`。
+- **ClassName**：Android 视图类。**FrameworkId** 为 `Android`。
+- **HelpText**（提示文字）、**ItemStatus**（Android 的状态描述）、**IsEnabled**、**IsKeyboardFocusable**、**HasKeyboardFocus**、**IsPassword**，以及以屏幕坐标表示的 **BoundingRectangle**。
+- Android 报告为对用户不可见的元素不会出现在树中。
+- 密码框的内容绝不会以文本形式离开 Android：每个字符都以圆点表示。
+
+**模式及其在 Android 中的操作。**
+
+| UIA 模式 | Android 操作 |
+|---|---|
+| Invoke | `ACTION_CLICK` |
+| Value（`SetValue`） | `ACTION_SET_TEXT`，替换字段的全部文本 |
+| Toggle | `ACTION_CLICK` |
+| SelectionItem（`Select`） | `ACTION_SELECT`，节点没有选择操作时为 `ACTION_CLICK` |
+| Scroll | `ACTION_SCROLL_FORWARD` 和 `ACTION_SCROLL_BACKWARD`，按页滚动，并提供滚动百分比 |
+| `SetFocus` | `ACTION_FOCUS`，节点无法获得输入焦点时为 `ACTION_ACCESSIBILITY_FOCUS` |
+| Text（编辑框） | 按字符、单词和行的范围；`Select` 移动光标 |
+| RangeValue（滑块） | `ACTION_SET_PROGRESS` |
+| ExpandCollapse | `ACTION_EXPAND` 和 `ACTION_COLLAPSE` |
+| Grid、Table、GridItem、TableItem | 列表和网格及其项目 |
+| ScrollItem | `ACTION_SHOW_ON_SCREEN`，屏幕外的项目为 `ACTION_SCROLL_TO_POSITION` |
+| 上下文菜单、LegacyIAccessible | 上下文菜单为 `ACTION_LONG_CLICK` |
+
+这些操作直接发送给节点，不会移动鼠标，也不会注入触摸。
+
+**事件。** 窗口会引发焦点变化（窗口在前台时）、子元素出现或消失时的结构变化，以及名称、值、切换状态、选择、启用状态和边界矩形的属性变化。
+只有在有客户端监听时才会引发事件。
+
+**文本输入。** `SetValue` 一步设置字段的文本。
+打字、输入法组字和输入法则和坐在键盘前的人一样，通过 TSF 和应用的 `InputConnection` 进行。
+
+**窗口本身。** 窗口的名称就是应用的名称。
+标题栏按钮（最小化、最大化或还原、关闭）和标题栏的返回箭头是树中带名称的按钮。
+
+**在其他工具中使用。** 任何 UIA 客户端都可以使用，例如 Inspect 和 Accessibility Insights for Windows，或 FlaUI 等库。
+按名称找到应用的窗口，再按 AutomationId、名称或控件类型找到其中的元素。
+对于需要按某个位置而不是某个元素的脚本，`dsa tap <package> <x> <y>` 可以在应用的任务内按下。
+
+标题带有标题级别，对话框和弹出窗口是会引发窗口打开事件的窗口，实时区域以及应用的播报和 Toast 以通知形式引发。
+客户端看到的焦点是 Android 的输入焦点和无障碍焦点中最后移动的那一个。
+
+**追踪一次焦点移动。** 每次焦点移动会在三个环节各记录一行，因此可以找出变慢或丢失的焦点停在了哪个环节。
+每一行都以 `accessibility focus trace: task <task>: focus <id>, accessibility focus <id>` 开头，然后写出它的环节和经过的时间，时间是记录该行的机器的时钟自 1970 年起的毫秒数：
+
+1. Android 中的代理发送移动时（`the agent sent it at <ms> ms`，然后是距 Android 事件多久）。
+   这一行写入 Android 的日志（标签 `DsaAgent`），并保存在内存中供诊断包使用，因为 Android 的日志是共享的，几分钟内就会被覆盖。
+2. 主机服务转发移动时（`the host service sent it on at <ms> ms`）。
+   这一行写入服务的日志，即机器 DSA 数据文件夹中的 `dsa-hostd.log`，写在该 Android 所属用户的 ID 之后。
+   只有管理员可以读取该文件夹。
+3. 窗口引发 UI Automation 焦点事件时（`the window raised UI Automation's focus event at <ms> ms`）。
+   这一行写入 `%LOCALAPPDATA%\DSA\logs` 中的 `dsa-wm.log`。
+
+要把三者放在一起阅读，请运行 `dsa logs collect -o diag.zip`。
+诊断包中，代理的行在 `android/focus-trace.txt`，服务的行在 `host/dsa-hostd.log`（只有与您的用户相关的行），窗口的行在 `host/dsa-wm.log`。
+在每个文件中搜索 `accessibility focus trace: task <task>: focus <id>` 并对齐时间：两个环节之间的差值就是移动在它们之间花费的时间。
+
+</details>
+
+<a id="无障碍"></a>
+
+<details>
+<summary><h3>无障碍</h3></summary>
+
+**屏幕阅读器。** NVDA 和讲述人（Narrator）
+通过上面介绍的 UI Automation 树朗读 Android 应用：
+控件有名称和角色，焦点跟随键盘，
+按钮、开关、列表和文本框都可以不用鼠标操作。
+JAWS 使用同一棵树；项目尚未对其进行检查，欢迎反馈。
+
+**一位屏幕阅读器用户报告后的改变。** 议题
+[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) 发现了三处不足。
+每一项的代码都已加入，议题会保持打开，直到屏幕阅读器用户确认：
+
+- **更快的焦点。** 屏幕阅读器监听时，焦点变化会立即发送到 Windows，而不是在 Android 中等待 250 到 450 毫秒，Android 也只读取发生变化的节点。
+- **无障碍焦点。** Android 无障碍焦点的移动会引发焦点事件。
+- **Text 模式。** 编辑框具有 Text 模式，NVDA 用它按字符、单词和行来朗读和查看文本。
+
+**DSA 自己的窗口。**
+
+- **DSA Settings** 可以用键盘和屏幕阅读器操作：
+  其导航、行和控件都是带名称的 UIA 元素。
+- **APK Installer** 为其每个元素命名，
+  其 **More** 链接可以通过 UIA 展开和折叠。
+- **桌面上的小部件**可以获得键盘焦点。
+  Enter、空格键、菜单键和 Shift+F10 会打开小部件的菜单。
+- 小部件和通知区域图标的**菜单**是支持键盘导航的 UIA 菜单，
+  **确认对话框**有访问键和默认按钮。
+- **root 提示**就是 Windows 自己的管理员提示（UAC）。
+- 在高对比度主题下，标题栏按钮使用系统颜色。
+
+在 Linux 上，主机把同一棵树导出到 AT-SPI，
+并支持按字符、单词和行读取文本，供 Orca 使用；
+Linux 版本尚未发布。macOS 主机目前还不导出应用树。
+
+**报告问题。** 请提交一个
+[议题](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/new)，
+写明屏幕阅读器及其版本、应用、您做了什么、听到了什么以及期望听到什么。
+附上由 `dsa logs collect -o diag.zip` 生成的诊断包会有帮助。
+也欢迎到 [DSA Discord](https://discord.gg/MtpQnR4eQQ) 提问。
+
+</details>
 
 ## 从源代码构建
 
