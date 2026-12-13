@@ -421,6 +421,23 @@ Linux에서는 호스트가 같은 트리를 AT-SPI로 내보내며, Orca를 위
 
 </details>
 
+## 형제 프로젝트: Desktop Subsystem for Everything
+
+[Desktop Subsystem for Everything (DSX)](https://github.com/thisisthepy/desktop-subsystem-for-everything)는
+DSA가 Android에 하는 일을 다른 운영체제에 합니다. 앱마다 호스트 창 하나로 띄우고, 그 아래에는
+그 운영체제의 진짜 커널과 진짜 라이브러리가 있으며, 가상 머신을 쓰지 않습니다. DSX는 설계
+단계이고, 아직 나온 릴리스가 없습니다.
+
+| 서브시스템 | 게스트 | 호스트 |
+| --- | --- | --- |
+| DSL, Desktop Subsystem for Linux | Linux 배포판, 기본은 Ubuntu Server | Windows, macOS, Linux, Android |
+| DSW, Windmill | Microsoft Windows용 앱 | Windows, macOS, Linux |
+| DSG, Galápagos | macOS와 iOS용 앱 | Windows, macOS, Linux |
+
+DSA와 DSX는 코어 하나(`dsx/` 폴더)를 함께 쓰고, 두 저장소가 그 폴더를 똑같이 유지합니다.
+Android에 관한 질문, 이슈, 풀 리퀘스트는 이 저장소에서 받고, 다른 게스트에 관한 것은 DSX
+저장소에서 받습니다.
+
 ## 저장소 구성
 
 | 경로 | 내용 |
@@ -465,8 +482,11 @@ DSA는 아직 초기이고 안정화 중이라, 고칠 방법을 몰라도 알�
 
 ## 상표
 
-Android는 Google LLC의 상표입니다. Windows는 Microsoft 그룹의 상표입니다. DSA는 Microsoft나
-Google과 제휴하거나 그들의 보증, 후원을 받지 않습니다.
+Android는 Google LLC의 상표입니다. Microsoft와 Windows는 Microsoft 그룹의 상표입니다. Linux는
+미국과 그 밖의 나라에서 Linus Torvalds의 등록 상표입니다. Apple, macOS, iOS는 미국과 그 밖의
+나라에 등록된 Apple Inc.의 상표입니다. iOS는 미국과 그 밖의 나라에서 Cisco의 상표 또는 등록
+상표이며 라이선스를 받아 사용합니다. Ubuntu는 Canonical Ltd.의 등록 상표입니다. DSA는 이들 중
+누구와도 제휴하거나 보증, 후원을 받지 않습니다.
 
 Android 로봇은 Google이 만들어 공유한 저작물을 복제하거나 수정한 것이며, 크리에이티브 커먼즈
 3.0 저작자표시 라이선스에 설명된 조건에 따라 사용합니다. 원문: The Android robot is reproduced
