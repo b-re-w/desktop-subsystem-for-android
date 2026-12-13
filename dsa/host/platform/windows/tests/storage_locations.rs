@@ -30,9 +30,9 @@ const FORBIDDEN: &[&str] = &[
 /// The host API conformance kit lives in the core's `src` so every platform's tests can run
 /// it, but only tests call it, and its scratch folders are a test's own.
 fn is_test_kit(path: &Path) -> bool {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .ends_with("core/src/host_api_conformance.rs")
+    let text = path.to_string_lossy().replace('\\', "/");
+    text.ends_with("core/src/host_api_conformance.rs")
+        || text.ends_with("core/src/android_api/conformance.rs")
 }
 
 fn is_paths_module(path: &Path) -> bool {
