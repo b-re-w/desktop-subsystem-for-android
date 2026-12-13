@@ -5,7 +5,7 @@
 //! running.
 #![cfg(windows)]
 
-use dsx_memory::{AddressSpace, Change, Pool, PAGE};
+use dsx_memory::{AddressSpace, Attach, Change, Pool, PAGE};
 use dsx_syscall::{Access, Compartment, Exit, SyscallTrap};
 use std::sync::Arc;
 
@@ -101,12 +101,26 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
         )
         .unwrap();
     let mut again = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
-    assert_eq!(
-        again.run().unwrap(),
-        Exit::Memory {
-            address: DATA_AT,
-            write: false,
-            execute: false
-        }
-    );
+    let exit = again.run().unwrap();
+    let gone = Exit::Memory {
+        address: DATA_AT,
+        write: false,
+        execute: false,
+    };
+    if exit != gone {
+        // Which page the code still reached says what the hypervisor kept: the copy counts one
+        // more when the last mapping stayed, the shared page when the first one came back.
+        let (mut copy, mut shared) = ([0], [0]);
+        pool.read(COPY, &mut copy).unwrap();
+        pool.read(SHARED, &mut shared).unwrap();
+        let second = Attach::detach(&compartment, DATA_AT, PAGE as usize).is_ok();
+        panic!(
+            "the page is still there after it was unmapped: the code left with {exit:?}, not \
+             {gone:?}; the copy holds {} (42 before), the shared page {} (41 before), and \
+             detaching the page a second time {}",
+            copy[0],
+            shared[0],
+            if second { "succeeded" } else { "failed" }
+        );
+    }
 }
