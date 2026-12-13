@@ -219,7 +219,7 @@ erklärt das Projekt für Neueinsteiger.
 ## Funktionen
 
 <details>
-<summary><h3>Fenster und Eingabe</h3></summary>
+<summary><b>Fenster und Eingabe</b></summary>
 
 - Ein natives Fenster pro Android-Task, das als die App selbst erscheint, mit dem eigenen
   Programmnamen und Symbol der App in der Taskleiste, bei Alt+Tab und im Task-Manager. Kein
@@ -263,7 +263,7 @@ erklärt das Projekt für Neueinsteiger.
 </details>
 
 <details>
-<summary><h3>Integration in die Shell</h3></summary>
+<summary><b>Integration in die Shell</b></summary>
 
 - Einträge im Startmenü und in der Windows-Suche für jede Android-App, auch während Android
   gestoppt ist. Apps erscheinen unter Einstellungen > Apps > Installierte Apps und lassen sich
@@ -291,7 +291,7 @@ erklärt das Projekt für Neueinsteiger.
 </details>
 
 <details>
-<summary><h3>Medien und Geräte</h3></summary>
+<summary><b>Medien und Geräte</b></summary>
 
 - Audio über die Standardgeräte von Windows für Wiedergabe und Aufnahme, mit einer Zeile für
   jede App im Lautstärkemixer.
@@ -313,7 +313,7 @@ erklärt das Projekt für Neueinsteiger.
 </details>
 
 <details>
-<summary><h3>System</h3></summary>
+<summary><b>System</b></summary>
 
 - Doze von Android als Ruhezustand: 30 Sekunden nachdem das letzte Android-Fenster geschlossen
   oder minimiert wurde, wechselt Android in Doze. Benachrichtigungen kommen weiter an, während
@@ -335,7 +335,7 @@ erklärt das Projekt für Neueinsteiger.
 </details>
 
 <details open>
-<summary><h3>Add-ons Ihrer Wahl</h3></summary>
+<summary><b>Add-ons Ihrer Wahl</b></summary>
 
 DSA liefert keine Google-Software mit. Jedes dieser Add-ons wird nur auf Ihren Wunsch von seiner
 Quelle heruntergeladen, nachdem DSA Ihnen die Quelle und die Bedingungen gezeigt hat, und landet
@@ -369,7 +369,7 @@ Microsoft.
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA stellt die Benutzeroberfläche in jedem Android-App-Fenster für Windows UI Automation (UIA,
 Benutzeroberflächenautomatisierung) bereit, dieselbe Schnittstelle, die Windows-Apps nutzen.
@@ -479,7 +479,7 @@ verbrachte.
 <a id="barrierefreiheit"></a>
 
 <details>
-<summary><h3>Barrierefreiheit</h3></summary>
+<summary><b>Barrierefreiheit</b></summary>
 
 **Bildschirmleseprogramme.** NVDA und die Sprachausgabe (Narrator) lesen Android-Apps über den
 oben beschriebenen UI-Automation-Baum: Steuerelemente haben Namen und Rollen, der Fokus folgt

@@ -199,7 +199,7 @@ dsa logs collect -o diag.zip        # 문제 보고에 필요한 모든 것을 z
 ## 기능
 
 <details>
-<summary><h3>창과 입력</h3></summary>
+<summary><b>창과 입력</b></summary>
 
 - Android 태스크마다 네이티브 창 하나. 앱 모습 그대로 그리고, 작업 표시줄, Alt+Tab,
   작업 관리자에 앱 자신의 프로그램 이름과 아이콘이 보입니다. 화면 전체를 담는 에뮬레이터 틀은
@@ -236,7 +236,7 @@ dsa logs collect -o diag.zip        # 문제 보고에 필요한 모든 것을 z
 </details>
 
 <details>
-<summary><h3>셸 통합</h3></summary>
+<summary><b>셸 통합</b></summary>
 
 - 모든 Android 앱의 시작 메뉴 항목과 Windows 검색(Android가 멈춘 동안에도). 앱은
   설정 > 앱 > 설치된 앱에 나오고 거기서 제거할 수 있습니다.
@@ -259,7 +259,7 @@ dsa logs collect -o diag.zip        # 문제 보고에 필요한 모든 것을 z
 </details>
 
 <details>
-<summary><h3>미디어와 장치</h3></summary>
+<summary><b>미디어와 장치</b></summary>
 
 - Windows 기본 출력 장치와 입력 장치로 오가는 오디오. 볼륨 믹서에 앱마다 줄이 있습니다.
 - Media Foundation으로 호스트 GPU에서 디코딩하는 동영상: H.264, HEVC, VP9, AV1, 최대
@@ -278,7 +278,7 @@ dsa logs collect -o diag.zip        # 문제 보고에 필요한 모든 것을 z
 </details>
 
 <details>
-<summary><h3>시스템</h3></summary>
+<summary><b>시스템</b></summary>
 
 - 대기 상태는 Android의 Doze입니다. 마지막 Android 창을 닫거나 최소화하고 30초가 지나면
   Android가 Doze로 들어갑니다. CPU가 쉬는 동안에도 알림이 오고, 쓰지 않는 메모리는 Android가
@@ -297,7 +297,7 @@ dsa logs collect -o diag.zip        # 문제 보고에 필요한 모든 것을 z
 </details>
 
 <details open>
-<summary><h3>직접 고르는 추가 구성 요소</h3></summary>
+<summary><b>직접 고르는 추가 구성 요소</b></summary>
 
 DSA에는 Google 소프트웨어가 들어 있지 않습니다. 아래 구성 요소는 요청할 때만, DSA가 출처와
 약관을 보여 준 뒤 출처에서 내려받아 Android 옆의 추가 구성 요소 디스크에 둡니다. 시스템
@@ -326,7 +326,7 @@ DSA에는 Google 소프트웨어가 들어 있지 않습니다. 아래 구성 �
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA는 Android 앱 창 안의 사용자 인터페이스를 Windows 앱이 쓰는 것과 같은 인터페이스인
 Windows UI Automation(UIA, UI 자동화)에 노출합니다. 화면 읽기 프로그램, 테스트 도구, 그 밖의
@@ -422,7 +422,7 @@ AutomationId, 이름, 컨트롤 유형으로 찾습니다. 요소가 아니라 �
 <a id="접근성"></a>
 
 <details>
-<summary><h3>접근성</h3></summary>
+<summary><b>접근성</b></summary>
 
 **화면 읽기 프로그램.** NVDA와 내레이터(Narrator)는 위의 UI Automation 트리로 Android 앱을
 읽습니다. 컨트롤에 이름과 역할이 있고, 포커스가 키보드를 따르며, 단추, 스위치, 목록, 텍스트

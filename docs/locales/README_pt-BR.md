@@ -213,7 +213,7 @@ explica o projeto para quem está chegando agora.
 ## Recursos
 
 <details>
-<summary><h3>Janelas e entrada</h3></summary>
+<summary><b>Janelas e entrada</b></summary>
 
 - Uma janela nativa por tarefa do Android, desenhada como o próprio app, com o nome de programa
   e o ícone do app na barra de tarefas, no Alt+Tab e no Gerenciador de Tarefas. Não há moldura
@@ -258,7 +258,7 @@ explica o projeto para quem está chegando agora.
 </details>
 
 <details>
-<summary><h3>Integração com o shell</h3></summary>
+<summary><b>Integração com o shell</b></summary>
 
 - Entradas no menu Iniciar e na Pesquisa do Windows para cada app Android, mesmo com o Android
   parado; apps listados em Configurações > Aplicativos > Aplicativos instalados, onde podem ser
@@ -284,7 +284,7 @@ explica o projeto para quem está chegando agora.
 </details>
 
 <details>
-<summary><h3>Mídia e dispositivos</h3></summary>
+<summary><b>Mídia e dispositivos</b></summary>
 
 - Áudio pelos dispositivos padrão de saída e entrada do Windows, com uma linha para cada app no
   mixer de volume.
@@ -306,7 +306,7 @@ explica o projeto para quem está chegando agora.
 </details>
 
 <details>
-<summary><h3>Sistema</h3></summary>
+<summary><b>Sistema</b></summary>
 
 - O Doze do Android como estado ocioso: 30 segundos depois que a última janela do Android é
   fechada ou minimizada, o Android entra em Doze, as notificações continuam chegando enquanto a
@@ -329,7 +329,7 @@ explica o projeto para quem está chegando agora.
 </details>
 
 <details open>
-<summary><h3>Complementos que você escolhe</h3></summary>
+<summary><b>Complementos que você escolhe</b></summary>
 
 O DSA não inclui nenhum software do Google. Cada um destes itens é baixado da sua origem apenas
 quando você pede, depois que o DSA mostra a origem e os termos, e vai para um disco de
@@ -363,7 +363,7 @@ Microsoft.
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 O DSA expõe a interface de usuário dentro de cada janela de app Android ao UI Automation (UIA)
 do Windows, a mesma interface que os apps do Windows usam. Leitores de tela, ferramentas de
@@ -469,7 +469,7 @@ dois saltos é quanto tempo o movimento passou entre eles.
 <a id="acessibilidade"></a>
 
 <details>
-<summary><h3>Acessibilidade</h3></summary>
+<summary><b>Acessibilidade</b></summary>
 
 **Leitores de tela.** O NVDA e o Narrador (Narrator) leem os apps Android pela árvore de UI
 Automation descrita acima: os controles têm nomes e funções, o foco segue o teclado, e botões,

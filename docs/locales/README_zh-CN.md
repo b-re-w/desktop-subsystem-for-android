@@ -210,7 +210,7 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 ## 功能
 
 <details>
-<summary><h3>窗口与输入</h3></summary>
+<summary><b>窗口与输入</b></summary>
 
 - 每个 Android 任务对应一个原生窗口，窗口就是应用本身。
   任务栏、Alt+Tab 和任务管理器中显示应用自己的程序名称和图标。
@@ -255,7 +255,7 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 </details>
 
 <details>
-<summary><h3>外壳集成</h3></summary>
+<summary><b>外壳集成</b></summary>
 
 - 每个 Android 应用都有开始菜单项，并可通过 Windows 搜索找到，
   即使 Android 已停止也是如此；
@@ -280,7 +280,7 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 </details>
 
 <details>
-<summary><h3>媒体与设备</h3></summary>
+<summary><b>媒体与设备</b></summary>
 
 - 音频使用 Windows 默认的输出和输入设备，
   每个应用在音量合成器中都有单独的一行。
@@ -306,7 +306,7 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 </details>
 
 <details>
-<summary><h3>系统</h3></summary>
+<summary><b>系统</b></summary>
 
 - 以 Android 的 Doze 作为空闲状态：
   最后一个 Android 窗口关闭或最小化 30 秒后，Android 进入 Doze。
@@ -331,7 +331,7 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 </details>
 
 <details open>
-<summary><h3>由您选择的附加组件</h3></summary>
+<summary><b>由您选择的附加组件</b></summary>
 
 DSA 不附带任何 Google 软件。
 下面每一项都只在您要求时才从其来源下载，
@@ -372,7 +372,7 @@ DSA 不附带任何 Google 软件。
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA 把每个 Android 应用窗口中的用户界面
 公开给 Windows UI Automation（UIA），也就是 Windows 应用使用的同一套接口。
@@ -455,7 +455,7 @@ DSA 把每个 Android 应用窗口中的用户界面
 <a id="无障碍"></a>
 
 <details>
-<summary><h3>无障碍</h3></summary>
+<summary><b>无障碍</b></summary>
 
 **屏幕阅读器。** NVDA 和讲述人（Narrator）
 通过上面介绍的 UI Automation 树朗读 Android 应用：

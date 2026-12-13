@@ -234,7 +234,7 @@ et la désinstallation : [docs/guides](../guides/fr/README.md). La
 ## Fonctionnalités
 
 <details>
-<summary><h3>Fenêtres et saisie</h3></summary>
+<summary><b>Fenêtres et saisie</b></summary>
 
 - Une fenêtre native par tâche Android, affichée comme l'application elle-même, avec le nom
   de programme et l'icône de l'application dans la barre des tâches, Alt+Tab et le
@@ -282,7 +282,7 @@ et la désinstallation : [docs/guides](../guides/fr/README.md). La
 </details>
 
 <details>
-<summary><h3>Intégration au shell</h3></summary>
+<summary><b>Intégration au shell</b></summary>
 
 - Des entrées dans le menu Démarrer et dans la recherche Windows pour chaque application
   Android, même quand Android est arrêté ; les applications figurent dans Paramètres >
@@ -312,7 +312,7 @@ et la désinstallation : [docs/guides](../guides/fr/README.md). La
 </details>
 
 <details>
-<summary><h3>Multimédia et périphériques</h3></summary>
+<summary><b>Multimédia et périphériques</b></summary>
 
 - Le son passe par les périphériques de sortie et d'entrée par défaut de Windows, avec une
   ligne par application dans le mélangeur de volume.
@@ -335,7 +335,7 @@ et la désinstallation : [docs/guides](../guides/fr/README.md). La
 </details>
 
 <details>
-<summary><h3>Système</h3></summary>
+<summary><b>Système</b></summary>
 
 - Le mode Doze d'Android comme état de repos : 30 secondes après la fermeture ou la réduction
   de la dernière fenêtre Android, Android passe en Doze, les notifications continuent
@@ -361,7 +361,7 @@ et la désinstallation : [docs/guides](../guides/fr/README.md). La
 </details>
 
 <details open>
-<summary><h3>Modules complémentaires à votre choix</h3></summary>
+<summary><b>Modules complémentaires à votre choix</b></summary>
 
 DSA ne fournit aucun logiciel Google. Chacun des éléments ci-dessous est téléchargé depuis sa
 source uniquement quand vous le demandez, après que DSA vous a montré la source et les
@@ -398,7 +398,7 @@ Microsoft.
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA expose l'interface utilisateur de chaque fenêtre d'application Android à Windows UI
 Automation (UIA), la même interface que celle des applications Windows. Les lecteurs d'écran,
@@ -513,7 +513,7 @@ deux étapes est le temps que le déplacement a passé entre elles.
 <a id="accessibilité"></a>
 
 <details>
-<summary><h3>Accessibilité</h3></summary>
+<summary><b>Accessibilité</b></summary>
 
 **Lecteurs d'écran.** NVDA et le Narrateur (Narrator) lisent les applications Android grâce à
 l'arbre UI Automation décrit ci-dessus : les contrôles ont des noms et des rôles, le focus
