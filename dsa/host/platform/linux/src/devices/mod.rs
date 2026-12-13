@@ -36,14 +36,14 @@
 //! is not running, is logged; the guest sees no such device, and everything else goes on.
 
 pub mod audio;
-pub mod camera;
 pub use dsx_base::dbus;
 pub use dsx_files::file_share::host as file_share;
+pub use dsx_hal::camera::host as camera;
 pub mod iio_buffer;
 pub mod language;
 pub mod links;
 pub mod location;
-pub mod portal_camera;
+pub use dsx_hal::camera::host::portal as portal_camera;
 pub mod power;
 pub mod print;
 pub mod pulse_stream;
@@ -51,7 +51,7 @@ pub mod relay;
 pub mod sensors;
 pub mod settings;
 pub mod share;
-pub mod v4l2;
+pub use dsx_hal::camera::host::v4l2;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -160,7 +160,10 @@ pub fn start_guest_ports(
         log,
     ) {
         let (stop, log) = (stop.clone(), Arc::clone(log));
-        let cameras = Arc::new(portal_camera::HostCameras::new(Arc::clone(&log)));
+        let cameras = Arc::new(portal_camera::HostCameras::new(
+            Arc::clone(&log),
+            dsa_host_core::IDENTITY,
+        ));
         threads.extend(spawn("dsa-camera", &Arc::clone(&log), move || {
             dsa_host_core::camera::serve(listener, cameras, build("camera"), stop, log)
         }));
