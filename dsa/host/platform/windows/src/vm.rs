@@ -109,46 +109,20 @@ impl GuestArch {
     }
 }
 
-/// The ARM64 kernel's view of its memory, for a VM HCS starts with `memory_mb` MiB.
+/// What the ARM64 kernel's command line adds for the firmware boot.
 ///
 /// HCS places the shared memory regions (decoded pictures, graphics memory and its grants
-/// table) right after the VM's RAM. On x86_64 the guest's memory map marks them reserved. The
-/// ARM64 guest's kernel took them for usable RAM: it allocated its first page tables at the top
-/// of them, and its first write to the grants table, which the guest may not write, ended the
-/// boot with an asynchronous SError in `paging_init` before the console was up.
-///
-/// `mem=` tells the kernel how much RAM to keep, but it counts size, not addresses: the kernel
-/// keeps the first N MiB of what the firmware's map describes, in address order. The ARM64
-/// firmware describes the regions as write-back persistent memory right after RAM, which the
-/// kernel counts as RAM, and it leaves holes in the map below the end of RAM (a 144 KiB one at
-/// `0x800000` on a Snapdragon X). Every hole moves the cut up by its size, so `mem=` with the
-/// whole RAM cut inside the first region, and the kernel's page tables landed there.
-///
-/// The limit is therefore the RAM HCS gives the VM less [`ARM64_RAM_LIMIT_MARGIN_MB`], which is
-/// larger than all the holes the firmware leaves below the end of RAM together, so the cut
-/// always falls inside RAM and never reaches the regions. The RAM above the cut is never
-/// touched by the guest, so the host never commits it: the margin costs the host no memory,
-/// only the guest that many MiB of usable RAM. ARM64's balloon driver has no memory hot-add,
-/// so the VM's RAM never grows past the limit either.
-///
-/// The kernel has no option that excludes an address range on ARM64 (`memmap=` is x86 only),
-/// and the firmware map cannot be changed from the host, so a limit under the end of RAM is
-/// the one way the command line can keep the kernel off the regions.
+/// table) right after the VM's RAM, and the ARM64 firmware describes them as write-back
+/// persistent memory. The guest kernel keeps persistent memory out of its RAM (a patch in
+/// `dsa/kernel/patches`), as the x86_64 kernel does, so the command line needs no `mem=`
+/// limit: one could not be exact, because `mem=` counts size from address 0 and every hole in
+/// the firmware's map moves its cut up into the regions.
 ///
 /// `efi=debug` prints the firmware's memory map on the console at each boot, in release
-/// builds too. It is the only record of how the firmware describes the regions and where its
-/// holes are, which is what a failed ARM64 boot on new hardware is diagnosed from; it costs a
-/// few dozen console lines and no memory.
-pub fn arm64_ram_cmdline(memory_mb: u32) -> String {
-    let limit_mb = memory_mb.saturating_sub(ARM64_RAM_LIMIT_MARGIN_MB).max(1);
-    format!("mem={limit_mb}M efi=debug")
-}
-
-/// How far under the end of the VM's RAM the ARM64 kernel's `mem=` limit is, in MiB. It must
-/// be larger than the holes the firmware leaves in its map below the end of RAM together; the
-/// largest seen is 144 KiB, and 8 MiB leaves room for firmware that leaves more, at no cost to
-/// the host.
-pub const ARM64_RAM_LIMIT_MARGIN_MB: u32 = 8;
+/// builds too. It is the only record of how the firmware describes the regions, which a failed
+/// ARM64 boot on new hardware is diagnosed from, and it costs a few dozen console lines and no
+/// memory.
+pub const ARM64_BOOT_CMDLINE: &str = "efi=debug";
 
 const PIPE_PREFIX: &str = r"\\.\pipe\";
 
@@ -760,7 +734,7 @@ impl AndroidVmConfig {
         ));
         if arch == GuestArch::Arm64 {
             cmdline.push(' ');
-            cmdline.push_str(&arm64_ram_cmdline(self.hcs_memory_mb()));
+            cmdline.push_str(ARM64_BOOT_CMDLINE);
         }
         if self.pstore_disk.is_some() {
             cmdline.push(' ');

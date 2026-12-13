@@ -4,10 +4,9 @@ use std::path::PathBuf;
 
 use dsa_host_windows::guid::Guid;
 use dsa_host_windows::vm::{
-    arm64_ram_cmdline, fine_grained_memory_supported, hosting_process_name_suffix_supported,
-    memory_resize_request, runtime_id_from_properties, shared_memory_regions_supported,
-    sparse_files_setting_supported, AndroidVmConfig, GuestArch, ARM64_RAM_LIMIT_MARGIN_MB,
-    HOSTING_PROCESS_NAME_SUFFIX,
+    fine_grained_memory_supported, hosting_process_name_suffix_supported, memory_resize_request,
+    runtime_id_from_properties, shared_memory_regions_supported, sparse_files_setting_supported,
+    AndroidVmConfig, GuestArch, HOSTING_PROCESS_NAME_SUFFIX,
 };
 
 #[test]
@@ -382,9 +381,9 @@ fn fr27_an_arm64_boot_folder_stays_while_the_vm_runs() {
 
 #[test]
 fn fr27_an_arm64_kernel_keeps_to_its_ram_and_off_the_shared_memory() {
-    // HCS places the shared memory right after the VM's RAM. The ARM64 kernel took it for
-    // RAM and faulted writing its page tables into the grants table; told its RAM (the size
-    // HCS gives, rounded down to 2 MiB), it leaves everything above alone.
+    // HCS places the shared memory right after the VM's RAM, and the ARM64 firmware lists it
+    // as write-back persistent memory. The guest kernel keeps that out of its RAM itself, so
+    // the command line carries no limit that holes in the firmware's map could push into it.
     let mut shared = arm64_config();
     shared.graphics_region = dsa_host_windows::graphics_region::graphics_region(
         Some("S-1-5-21-1-2-3-1001"),
@@ -400,11 +399,10 @@ fn fr27_an_arm64_kernel_keeps_to_its_ram_and_off_the_shared_memory() {
         .as_str()
         .unwrap();
     let words: Vec<&str> = options.split_whitespace().collect();
-    let mem: Vec<&&str> = words.iter().filter(|w| w.starts_with("mem=")).collect();
-    // Under the RAM by the margin, so holes in the firmware's map below the end of RAM cannot
-    // push the cut into the regions.
-    let expected = format!("mem={}M", 4096 - ARM64_RAM_LIMIT_MARGIN_MB);
-    assert_eq!(mem, [&expected.as_str()], "{options}");
+    // The kernel keeps the firmware's persistent memory, which the regions are, out of its
+    // RAM, so no `mem=` limit is given: one counts size, not addresses, and every hole in the
+    // firmware's map would move its cut up into the regions.
+    assert!(!words.iter().any(|w| w.starts_with("mem=")), "{options}");
     // The firmware's memory map goes to the console, the record of how it described the
     // regions.
     assert!(words.contains(&"efi=debug"), "{options}");
@@ -421,31 +419,6 @@ fn fr27_an_arm64_kernel_keeps_to_its_ram_and_off_the_shared_memory() {
             .any(|w| w.starts_with("mem=") || w == "efi=debug"),
         "{x86}"
     );
-}
-
-#[test]
-fn fr27_an_arm64_kernel_limit_stays_under_its_ram_across_the_firmware_map_holes() {
-    // The Snapdragon X firmware's map (#1056): RAM from 0 with a 144 KiB hole at 0x800000,
-    // then the shared regions as write-back persistent memory, which the kernel counts as
-    // RAM. `mem=` keeps the first N MiB of what the map describes, so the cut lands at N MiB
-    // plus every hole below it, and must stay at or under the end of RAM.
-    const MIB: u64 = 1 << 20;
-    for memory_mb in [1024u32, 1536, 4096, 16384] {
-        let ram_end = u64::from(memory_mb) * MIB;
-        let hole = 0x24000u64;
-        let cmdline = arm64_ram_cmdline(memory_mb);
-        let limit_mb: u64 = cmdline
-            .split_whitespace()
-            .find_map(|w| w.strip_prefix("mem=")?.strip_suffix('M'))
-            .expect("a mem= limit")
-            .parse()
-            .unwrap();
-        let cut = limit_mb * MIB + hole;
-        assert!(
-            cut <= ram_end,
-            "{cmdline}: the cut at {cut:#x} reaches past the RAM's end at {ram_end:#x}"
-        );
-    }
 }
 
 #[test]
