@@ -8,7 +8,7 @@
 //! every program when another app comes to the front (`NSWorkspace`'s
 //! `didActivateApplicationNotification`); nothing asks on a timer.
 
-use dsa_host_core::gamepads::controllers_reach_android;
+use dsa_host_core::gamepads::controllers_reach_guest;
 
 use crate::shell::app_stubs::{bundle_identifier, BUNDLE_PREFIX};
 
@@ -34,7 +34,7 @@ pub fn reach(front: &str, last: Option<&str>, keeps_focus: &[String]) -> bool {
             .iter()
             .any(|package| bundle_identifier(package) == bundle)
     });
-    controllers_reach_android(in_front, kept)
+    controllers_reach_guest(in_front, kept)
 }
 
 #[cfg(target_os = "macos")]

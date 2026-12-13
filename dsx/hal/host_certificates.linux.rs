@@ -1,5 +1,5 @@
 //! The root certificates an administrator added to the Linux system's certificate store, for
-//! the user's Android to trust beside its own.
+//! the user's guest to trust beside its own.
 //!
 //! Every distribution builds its trust store from the Mozilla bundle it packages and from the
 //! folders an administrator puts certificates in. Those folders hold only what someone added,
@@ -179,8 +179,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("dsa-linux-certs-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dsx-hal-certs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

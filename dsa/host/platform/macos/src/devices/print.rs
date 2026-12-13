@@ -339,7 +339,7 @@ unsafe fn print_on_main(link: Arc<PrintJobLink>) -> PrintOutcome {
         if operation.is_null() {
             return Err("the document could not be prepared for printing".into());
         }
-        let _: () = msg_send![operation, setJobTitle: &*ns_string(&link.request().title())];
+        let _: () = msg_send![operation, setJobTitle: &*ns_string(&link.request().title_for(dsa_host_core::IDENTITY.guest))];
         let _: () = msg_send![operation, setShowsPrintPanel: true];
         let _: () = msg_send![operation, setShowsProgressPanel: true];
         let print_panel: *mut AnyObject = msg_send![operation, printPanel];

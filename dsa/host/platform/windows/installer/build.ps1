@@ -196,8 +196,9 @@ $stageGeodata = Join-Path $stage "geodata"
 New-Item -ItemType Directory -Force $stageGeodata | Out-Null
 if (-not $GeodataDir) {
     $GeodataDir = Join-Path $out "geodata"
-    $geodataScript = Join-Path $dsa "host\core\geodata\build-geodata.py"
-    $geodataArgs = @($geodataScript, "--out", (Join-Path $GeodataDir "address-boundaries.bin"))
+    $geodataScript = Join-Path $dsa "..\dsx\hal\geodata\build-geodata.py"
+    $geodataArgs = @($geodataScript, "--out", (Join-Path $GeodataDir "address-boundaries.bin"),
+        "--product", "Desktop Subsystem for Android", "--short-name", "DSA")
     if (Get-Command uv -ErrorAction SilentlyContinue) {
         uv run @geodataArgs
     } else {

@@ -681,7 +681,7 @@ impl BluetoothBridge {
                     self.radio = state.radio;
                     (self.log)(&format!(
                         "bluetooth: the host's Bluetooth is {}: {}",
-                        state.radio.describe(),
+                        state.radio.describe(crate::IDENTITY.short),
                         state.detail
                     ));
                     return vec![Body::HostBluetoothAdapter(state.to_control())];
@@ -1253,7 +1253,7 @@ impl BluetoothBridge {
                 if state.radio != self.radio {
                     (self.log)(&format!(
                         "bluetooth: the host's Bluetooth is {}",
-                        state.radio.describe()
+                        state.radio.describe(crate::IDENTITY.short)
                     ));
                 }
                 let off = state.radio != Radio::On;

@@ -478,7 +478,7 @@ fn start_job(
     let spawned = thread::Builder::new()
         .name(following.thread_name.into())
         .spawn(move || {
-            let title = link.request().title();
+            let title = link.request().title_for(crate::IDENTITY.guest);
             let outcome =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(Arc::clone(&link))))
                     .unwrap_or_else(|_| PrintOutcome::Failed("the printing code failed".into()));

@@ -312,7 +312,7 @@ fn report_json(report: &GamepadReport) -> Value {
         "link": report.details.link.name(),
         "battery_percent": report.details.battery_percent,
         "rumble": report.info.rumble,
-        "android": report.android,
+        "android": report.guest,
         "pad_id": report.info.pad_id,
         "state": {
             "buttons": state.buttons,
@@ -353,7 +353,7 @@ pub fn gamepads_text(list: &GamepadList, json: bool) -> String {
                 report.details.key,
                 report.details.interface_name,
                 report.details.link.name(),
-                if report.android { "in" } else { "not in" },
+                if report.guest { "in" } else { "not in" },
                 held_buttons(report.state.buttons).join(" "),
             )
         })
@@ -863,7 +863,7 @@ mod tests {
                 link: GamepadLink::Bluetooth,
                 battery_percent: Some(70),
             },
-            android: true,
+            guest: true,
             state: GamepadState {
                 pad_id: 0,
                 buttons: buttons::A,

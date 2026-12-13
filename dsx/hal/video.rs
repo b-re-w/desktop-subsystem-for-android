@@ -743,7 +743,7 @@ impl Outgoing {
         };
         let (queue, waiting) = sync_channel::<(Vec<u8>, bool)>(PICTURES_IN_FLIGHT);
         let spawned = thread::Builder::new()
-            .name("dsa-video-send".into())
+            .name("video-send".into())
             .spawn(move || Outgoing::run(sender, waiting, failed, stats));
         if let Ok(thread) = spawned {
             outgoing.queue = Some(queue);
@@ -1557,24 +1557,22 @@ pub fn serve(
                 Arc::clone(&running),
                 Arc::clone(&log),
             );
-            let spawned = thread::Builder::new()
-                .name("dsa-video".into())
-                .spawn(move || {
-                    let _hold = hold;
-                    let end = serve_connection_logged(
-                        connection,
-                        decoders.as_ref(),
-                        &build,
-                        &|line: &str| log(line),
-                    );
-                    if let VideoEnd::Failed(why) = end {
-                        log(&format!("video: a decoder ended: {why}"));
-                    }
-                    // The connection's decoder was dropped when serve_connection returned.
-                    if counter.fetch_sub(1, Ordering::SeqCst) == 1 {
-                        decoders.all_closed();
-                    }
-                });
+            let spawned = thread::Builder::new().name("video".into()).spawn(move || {
+                let _hold = hold;
+                let end = serve_connection_logged(
+                    connection,
+                    decoders.as_ref(),
+                    &build,
+                    &|line: &str| log(line),
+                );
+                if let VideoEnd::Failed(why) = end {
+                    log(&format!("video: a decoder ended: {why}"));
+                }
+                // The connection's decoder was dropped when serve_connection returned.
+                if counter.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    decoders.all_closed();
+                }
+            });
             if spawned.is_err() {
                 running.fetch_sub(1, Ordering::SeqCst);
             }

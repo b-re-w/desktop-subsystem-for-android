@@ -2,7 +2,7 @@
 //!
 //! The platform reads the controllers the user's session has (on Windows, through XInput) and
 //! hands each change to the user's window manager, which passes it over the local API to the
-//! service, and the service to the user's Android. The guest's control daemon makes each
+//! service, and the service to the user's guest. The guest's control daemon makes each
 //! controller a gamepad device of its own, so a game sees it as it would a USB or Bluetooth
 //! gamepad: its buttons, sticks and triggers, its connection and disconnection, and its rumble,
 //! which comes back the same way.
@@ -151,7 +151,7 @@ impl GamepadLink {
     }
 }
 
-/// What the Games page shows of a controller beyond what Android is told.
+/// What the Games page shows of a controller beyond what the guest is told.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GamepadDetails {
     /// Names the controller for the user's choice: stable while it stays connected and, where
@@ -175,13 +175,13 @@ impl GamepadDetails {
 }
 
 /// A controller as the Games page lists it: what the host sees of it, whether the user gives
-/// it to Android, and its state now, read whether Android has it or not.
+/// it to the guest, and its state now, read whether the guest has it or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GamepadReport {
     pub info: GamepadInfo,
     pub details: GamepadDetails,
-    /// Whether the user gives it to Android.
-    pub android: bool,
+    /// Whether the user gives it to the guest.
+    pub guest: bool,
     pub state: GamepadState,
 }
 
@@ -197,7 +197,7 @@ impl GamepadReport {
                 .battery_percent
                 .map_or(-1, |percent| i32::from(percent.min(100))),
             rumble: self.info.rumble,
-            android: self.android,
+            android: self.guest,
             pad_id: self.info.pad_id,
             state: Some(types::GamepadState {
                 pad_id: self.info.pad_id,
@@ -232,7 +232,7 @@ impl GamepadReport {
                     .ok()
                     .map(|percent| percent.min(100)),
             },
-            android: report.android,
+            guest: report.android,
             state: GamepadState {
                 pad_id: report.pad_id,
                 buttons: state.buttons & buttons::ALL,
@@ -250,9 +250,9 @@ impl GamepadReport {
 /// What the service sends on a connection that carries the controllers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromService {
-    /// An app in Android plays a rumble effect.
+    /// An app in the guest plays a rumble effect.
     Rumble(GamepadRumble),
-    /// The keys of the controllers the user keeps away from Android, now.
+    /// The keys of the controllers the user keeps away from the guest, now.
     Choices(Vec<String>),
     /// The Games page's rumble test on the controller of `key`.
     TestRumble {
@@ -285,7 +285,7 @@ pub fn inventory_due(
         && last
             .iter()
             .zip(now)
-            .all(|(a, b)| a.info == b.info && a.details == b.details && a.android == b.android);
+            .all(|(a, b)| a.info == b.info && a.details == b.details && a.guest == b.guest);
     if !same_but_state {
         return true;
     }
@@ -352,16 +352,16 @@ impl GamepadHub {
         }
     }
 
-    /// `user`'s controllers, each with its choice as `not_in_android` says, and whether a
+    /// `user`'s controllers, each with its choice as `not_in_guest` says, and whether a
     /// window manager reads them.
-    pub fn list(&self, user: &str, not_in_android: &[String]) -> (Vec<GamepadReport>, bool) {
+    pub fn list(&self, user: &str, not_in_guest: &[String]) -> (Vec<GamepadReport>, bool) {
         match self.lock().get(user) {
             Some(entry) => (
                 entry
                     .inventory
                     .iter()
                     .map(|report| GamepadReport {
-                        android: !not_in_android.contains(&report.details.key),
+                        guest: !not_in_guest.contains(&report.details.key),
                         ..report.clone()
                     })
                     .collect(),
@@ -524,29 +524,29 @@ pub trait GamepadSource {
     }
 }
 
-/// The controllers of `now` the user gives to Android: those whose key is not among
-/// `not_in_android`.
-pub fn given_to_android(
+/// The controllers of `now` the user gives to the guest: those whose key is not among
+/// `not_in_guest`.
+pub fn given_to_guest(
     now: &[(GamepadInfo, GamepadState, GamepadDetails)],
-    not_in_android: &[String],
+    not_in_guest: &[String],
 ) -> Vec<(GamepadInfo, GamepadState)> {
     now.iter()
-        .filter(|(_, _, details)| !not_in_android.contains(&details.key))
+        .filter(|(_, _, details)| !not_in_guest.contains(&details.key))
         .map(|(info, state, _)| (info.clone(), *state))
         .collect()
 }
 
-/// Whether the controllers reach Android: while one of its windows is the active window, as
-/// the keyboard does, and also while no window of Android is but the last one that was shows
+/// Whether the controllers reach the guest: while one of its windows is the active window, as
+/// the keyboard does, and also while no window of the guest is but the last one that was shows
 /// an app that keeps its focus (the Games page's "keep game focus"), so a game that keeps
 /// running in the background can still be played with a controller.
-pub fn controllers_reach_android(any_window_active: bool, last_active_keeps_focus: bool) -> bool {
+pub fn controllers_reach_guest(any_window_active: bool, last_active_keeps_focus: bool) -> bool {
     any_window_active || last_active_keeps_focus
 }
 
 /// What reading the controllers changed, compared with the controllers `known`: the new
 /// ones, those that are gone, and each state. While `active` is false (no window of the
-/// user's Android is in front) every state reads as nothing held, so a game does not act on
+/// user's guest is in front) every state reads as nothing held, so a game does not act on
 /// what the user does in another program.
 pub fn changes(
     known: &[u32],
@@ -682,7 +682,7 @@ mod tests {
                 link: GamepadLink::Bluetooth,
                 battery_percent: Some(60),
             },
-            android: true,
+            guest: true,
             state: GamepadState {
                 pad_id,
                 ..GamepadState::default()
@@ -692,15 +692,15 @@ mod tests {
 
     #[test]
     fn fr44_controllers_reach_a_game_that_keeps_focus_after_its_window_loses_it() {
-        assert!(controllers_reach_android(true, false));
-        assert!(controllers_reach_android(false, true));
-        // An app that does not keep its focus gets nothing once no window of Android is
+        assert!(controllers_reach_guest(true, false));
+        assert!(controllers_reach_guest(false, true));
+        // An app that does not keep its focus gets nothing once no window of the guest is
         // active, as before.
-        assert!(!controllers_reach_android(false, false));
+        assert!(!controllers_reach_guest(false, false));
     }
 
     #[test]
-    fn fr44_a_controller_kept_away_from_android_is_not_given_to_it() {
+    fn fr44_a_controller_kept_away_from_the_guest_is_not_given_to_it() {
         let read = vec![
             (pad(0), GamepadState::default(), GamepadDetails::of(&pad(0))),
             (
@@ -713,15 +713,15 @@ mod tests {
                 GamepadDetails::of(&pad(1)),
             ),
         ];
-        assert_eq!(given_to_android(&read, &[]).len(), 2);
-        let given = given_to_android(&read, &["pad:0".to_string()]);
+        assert_eq!(given_to_guest(&read, &[]).len(), 2);
+        let given = given_to_guest(&read, &["pad:0".to_string()]);
         assert_eq!(given.len(), 1);
         assert_eq!(given[0].0.pad_id, 1);
-        // Taken away while Android has it: Android hears it disconnect, and connect again
+        // Taken away while the guest has it: the guest hears it disconnect, and connect again
         // when it is given back.
         let events = changes(&[0, 1], &given, true);
         assert!(events.contains(&GamepadEvent::Disconnected { pad_id: 0 }));
-        let back = changes(&[1], &given_to_android(&read, &[]), true);
+        let back = changes(&[1], &given_to_guest(&read, &[]), true);
         assert!(back.contains(&GamepadEvent::Connected(pad(0))));
     }
 
@@ -763,7 +763,7 @@ mod tests {
         assert_eq!(back.details, sent.details);
         assert_eq!(back.state, sent.state);
         assert_eq!(back.info.name, sent.info.name);
-        assert!(back.android);
+        assert!(back.guest);
         let mut wired = sent.clone();
         wired.details.battery_percent = None;
         assert_eq!(wired.to_wire().battery_percent, -1);
@@ -784,7 +784,7 @@ mod tests {
         hub.report("alice", vec![report(0, "xinput:0"), report(1, "xinput:1")]);
         let (list, watched) = hub.list("alice", &["xinput:1".to_string()]);
         assert!(watched);
-        assert!(list[0].android && !list[1].android);
+        assert!(list[0].guest && !list[1].guest);
         // Another user sees none of them.
         assert_eq!(hub.list("bob", &[]).0.len(), 0);
         assert!(hub.send("alice", HubCommand::Choices(vec!["xinput:1".into()])));

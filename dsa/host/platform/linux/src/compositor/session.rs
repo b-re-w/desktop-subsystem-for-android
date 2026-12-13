@@ -52,7 +52,7 @@ use crate::shell::desktop_entry::{self, Folders};
 use crate::shell::notifications::{dsa_notice, Shown as ShownNotifications, UPDATE_PAGE_ARGUMENTS};
 use crate::shell::pin_shortcuts::{self, Questions};
 use dsa_host_core::android_presence::{follow_in_background as follow_presence, SharedPresence};
-use dsa_host_core::gamepads::{controllers_reach_android, PadSignals, PadWaits};
+use dsa_host_core::gamepads::{controllers_reach_guest, PadSignals, PadWaits};
 use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
 use dsa_host_core::update::alerts::is_update_key;
 use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
@@ -1343,7 +1343,7 @@ impl Main {
                 let kept = self
                     .last_focused
                     .is_some_and(|task| self.windows.keeps_focus(task));
-                let reach = controllers_reach_android(self.focused.is_some(), kept);
+                let reach = controllers_reach_guest(self.focused.is_some(), kept);
                 if reach != self.controllers_reach {
                     self.controllers_reach = reach;
                     self.pad_signals.active(reach);

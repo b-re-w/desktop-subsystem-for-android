@@ -1,10 +1,10 @@
 //! The host computer's cameras, used by the apps in the guest.
 //!
-//! The guest's camera provider HAL shows each camera of the host to Android as a camera of
+//! The guest's camera provider HAL shows each camera of the host to the guest as a camera of
 //! its own. It keeps one connection to the camera port open to follow the cameras, and opens
 //! one for each camera an app opens. On the first the host sends a new list each time its
 //! cameras change, from the platform's notifications ([`Cameras::watch`], [`CameraNews`]), so
-//! the guest never asks again. On the others the host starts the camera at the size the
+//! The guest never asks again. On the others the host starts the camera at the size the
 //! app's streams need and sends each picture as 8-bit 4:2:0 (NV12); the HAL fills the app's
 //! buffers from it. A still picture (JPEG) is encoded on the host from the newest picture.
 //!
@@ -98,7 +98,7 @@ pub fn facing_of(panel: Option<Panel>) -> Facing {
     }
 }
 
-/// The sensor orientation Android takes (0, 90, 180 or 270) for a camera mounted turned
+/// The sensor orientation the guest takes (0, 90, 180 or 270) for a camera mounted turned
 /// `degrees` clockwise in its enclosure, rounded to the nearest quarter turn.
 pub fn sensor_orientation(degrees: i64) -> u32 {
     let quarter = ((degrees.rem_euclid(360) + 45) / 90) % 4;
@@ -121,7 +121,7 @@ pub struct Camera {
     pub id: String,
     pub name: String,
     pub facing: Facing,
-    /// Android's sensor orientation; see [`sensor_orientation`].
+    /// The guest's sensor orientation; see [`sensor_orientation`].
     pub sensor_orientation: u32,
     /// Every mode it delivers, as the platform lists them.
     pub modes: Vec<Mode>,
@@ -554,7 +554,7 @@ fn start_capture(
         Arc::clone(sequence),
     );
     thread::Builder::new()
-        .name("dsa-camera-capture".into())
+        .name("camera-capture".into())
         .spawn(move || {
             capture(
                 stream,
@@ -889,15 +889,17 @@ fn still_of(
 /// The platform's watch ([`Cameras::watch`]) runs as long as this does. Each change it
 /// reports wakes one thread of the camera port's, which lists the cameras once and tells the
 /// connections that follow them ([`CameraNews`]); with no change, nothing lists the cameras.
+/// `guest` is the guest's name, for the lines in `log` that speak of it.
 pub fn serve(
     mut listener: Box<dyn Listener>,
     cameras: Arc<dyn Cameras>,
     build: String,
+    guest: &str,
     stop: Stop,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let news = Arc::new(CameraNews::new());
-    let _watch = follow_changes(&cameras, &news, &log);
+    let _watch = follow_changes(&cameras, &news, guest, &log);
     let running = Arc::new(AtomicUsize::new(0));
     let ended = dsx_transport::accept_wait::accept_until_stopped(
         &mut *listener,
@@ -923,16 +925,14 @@ pub fn serve(
                 Arc::clone(&running),
                 Arc::clone(&log),
             );
-            let spawned = thread::Builder::new()
-                .name("dsa-camera".into())
-                .spawn(move || {
-                    let _hold = hold;
-                    let end = serve_connection(connection, cameras.as_ref(), &news, &build);
-                    if let CameraEnd::Failed(why) = end {
-                        log(&format!("camera: a connection ended: {why}"));
-                    }
-                    counter.fetch_sub(1, Ordering::SeqCst);
-                });
+            let spawned = thread::Builder::new().name("camera".into()).spawn(move || {
+                let _hold = hold;
+                let end = serve_connection(connection, cameras.as_ref(), &news, &build);
+                if let CameraEnd::Failed(why) = end {
+                    log(&format!("camera: a connection ended: {why}"));
+                }
+                counter.fetch_sub(1, Ordering::SeqCst);
+            });
             if spawned.is_err() {
                 running.fetch_sub(1, Ordering::SeqCst);
             }
@@ -949,10 +949,12 @@ pub fn serve(
 /// Starts the platform's watch of `cameras`, and a thread that waits for its reports and
 /// tells `news` of each. Reports that come while one is handled are taken as one. The thread
 /// ends when the watch ends, which dropping what this returns does. `None`, with a line in
-/// `log`, when the platform cannot watch or the thread cannot start.
+/// `log`, when the platform cannot watch or the thread cannot start; that line calls the guest
+/// `guest`.
 pub fn follow_changes(
     cameras: &Arc<dyn Cameras>,
     news: &Arc<CameraNews>,
+    guest: &str,
     log: &Arc<dyn Fn(&str) + Send + Sync>,
 ) -> Option<CameraWatch> {
     let (tx, rx) = mpsc::channel::<()>();
@@ -965,14 +967,14 @@ pub fn follow_changes(
         Err(why) => {
             log(&format!(
                 "camera: the cameras cannot be followed, so a camera plugged in later is not \
-                 offered until Android's camera service starts again: {why}"
+                 offered until {guest}'s camera service starts again: {why}"
             ));
             return None;
         }
     };
     let (cameras, news) = (Arc::clone(cameras), Arc::clone(news));
     let spawned = thread::Builder::new()
-        .name("dsa-camera-news".into())
+        .name("camera-news".into())
         .spawn(move || {
             // Ends once the watch drops its callback, which holds the only sender.
             while rx.recv().is_ok() {

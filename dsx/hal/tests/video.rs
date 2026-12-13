@@ -128,10 +128,10 @@ fn connect(role: Role) -> Connected {
     };
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
-        serve_connection(connection, &decoders, "dsa-host test")
+        serve_connection(connection, &decoders, "host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
-    let hello: Hello = local_hello(role, "dsa-codec2 test");
+    let hello: Hello = local_hello(role, "guest video test");
     send(guest.as_mut(), Body::Hello(hello));
     (guest, host, log)
 }
@@ -354,12 +354,12 @@ fn pr4_each_packet_reaches_the_decoder_with_its_presentation_time() {
     };
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
-        serve_connection(connection, &decoders, "dsa-host test")
+        serve_connection(connection, &decoders, "host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestVideo, "dsa-codec2 test")),
+        Body::Hello(local_hello(Role::GuestVideo, "guest video test")),
     );
     open(guest.as_mut(), VideoCodec::H264, 1280, 720);
     assert!(matches!(next(guest.as_mut()), Body::VideoDecoderOpened(o) if o.ok));
@@ -449,7 +449,7 @@ fn nfr2_the_platform_hears_once_the_last_decoder_closed_so_it_lets_its_device_go
             dsx_hal::video::serve(
                 Box::new(listener),
                 decoders,
-                "dsa-host test".into(),
+                "host test".into(),
                 stop,
                 Arc::new(|_: &str| {}),
             )
@@ -460,7 +460,7 @@ fn nfr2_the_platform_hears_once_the_last_decoder_closed_so_it_lets_its_device_go
         let mut guest = connector.clone().connect(WAIT).expect("connects");
         send(
             guest.as_mut(),
-            Body::Hello(local_hello(Role::GuestVideo, "dsa-codec2 test")),
+            Body::Hello(local_hello(Role::GuestVideo, "guest video test")),
         );
         open(guest.as_mut(), VideoCodec::H264, 1280, 720);
         assert!(matches!(next(guest.as_mut()), Body::VideoDecoderOpened(o) if o.ok));
@@ -564,7 +564,7 @@ fn connect_freeing(idle_after: Duration) -> Freeing {
             dsx_hal::video::serve_connection_idle(
                 connection,
                 &decoders,
-                "dsa-host test",
+                "host test",
                 &|line: &str| lines.lock().unwrap().push(line.to_string()),
                 idle_after,
             )
@@ -573,7 +573,7 @@ fn connect_freeing(idle_after: Duration) -> Freeing {
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestVideo, "dsa-codec2 test")),
+        Body::Hello(local_hello(Role::GuestVideo, "guest video test")),
     );
     open(guest.as_mut(), VideoCodec::H264, 1280, 720);
     assert!(matches!(next(guest.as_mut()), Body::VideoDecoderOpened(o) if o.ok));

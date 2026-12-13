@@ -402,7 +402,7 @@ fn fr26_an_av1_sequence_header_gives_its_size() {
         stream_frame_size(Codec::Av1, &av1_temporal_unit(360, 640)),
         Some((360, 640))
     );
-    // The codec configuration record Android passes: four bytes, then the OBUs.
+    // The codec configuration record the guest passes: four bytes, then the OBUs.
     let mut record = vec![0x81, 0x00, 0x0c, 0x00];
     record.extend_from_slice(&av1_temporal_unit(360, 640)[2..]);
     assert_eq!(av1_frame_size(&record), Some((360, 640)));

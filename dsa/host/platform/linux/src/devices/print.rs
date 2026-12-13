@@ -212,7 +212,10 @@ fn lp_print(link: &PrintJobLink) -> PrintOutcome {
         Err(error) => return error.outcome(),
     };
     let child = Command::new("lp")
-        .args(lp_arguments(&link.request().title(), &layout))
+        .args(lp_arguments(
+            &link.request().title_for(dsa_host_core::IDENTITY.guest),
+            &layout,
+        ))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -387,7 +390,7 @@ fn portal_print(link: &PrintJobLink) -> Result<PrintOutcome, PortalError> {
             let _ = closing.close();
         });
     }
-    let title = link.request().title();
+    let title = link.request().title_for(dsa_host_core::IDENTITY.guest);
     let token = format!("dsa_print_{}", link.request().job_id);
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("handle_token", Value::from(token.as_str()));

@@ -299,12 +299,12 @@ fn connect_to(cameras: FakeCameras) -> Connected {
     let record = Arc::clone(&cameras.record);
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
-        serve_connection(connection, &cameras, &CameraNews::new(), "dsa-host test")
+        serve_connection(connection, &cameras, &CameraNews::new(), "host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestCamera, "dsa-camera test")),
+        Body::Hello(local_hello(Role::GuestCamera, "guest camera test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     let list = match next(guest.as_mut()) {
@@ -633,12 +633,12 @@ fn fr26_the_control_role_is_refused_on_the_camera_port() {
     let cameras = FakeCameras::new(None);
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
-        serve_connection(connection, &cameras, &CameraNews::new(), "dsa-host test")
+        serve_connection(connection, &cameras, &CameraNews::new(), "host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::Guest, "dsa-channeld test")),
+        Body::Hello(local_hello(Role::Guest, "guest daemon test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloRejected(_)));
     assert!(matches!(host.join().unwrap(), CameraEnd::Failed(_)));
@@ -791,7 +791,7 @@ fn follow_on(connector: &mut dyn Connector) -> (Box<dyn Connection>, CameraList)
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestCamera, "dsa-camera test")),
+        Body::Hello(local_hello(Role::GuestCamera, "guest camera test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     match next(guest.as_mut()) {
@@ -812,7 +812,8 @@ fn fr26_the_camera_list_follows_the_platforms_changes_and_is_never_polled() {
             serve(
                 Box::new(listener),
                 Arc::new(cameras),
-                "dsa-host test".into(),
+                "host test".into(),
+                "Guest",
                 stop,
                 Arc::new(|_: &str| {}),
             )
@@ -871,7 +872,7 @@ fn fr26_a_connection_running_a_camera_is_not_sent_the_list() {
         let (news, cameras) = (Arc::clone(&news), Arc::clone(&cameras));
         thread::spawn(move || {
             let connection = listener.accept(Some(WAIT)).expect("accepts");
-            serve_connection(connection, cameras.as_ref(), &news, "dsa-host test")
+            serve_connection(connection, cameras.as_ref(), &news, "host test")
         })
     };
     let (mut guest, _) = follow_on(&mut connector);

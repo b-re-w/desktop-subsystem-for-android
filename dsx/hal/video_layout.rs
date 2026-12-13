@@ -510,7 +510,7 @@ fn leb128(data: &[u8], at: usize) -> Option<(usize, usize)> {
 }
 
 /// The largest frame size an AV1 packet's sequence header gives. The packet is a temporal
-/// unit of OBUs with their sizes, or the codec configuration record (`av1C`) Android passes
+/// unit of OBUs with their sizes, or the codec configuration record (`av1C`) the guest passes
 /// as codec configuration, whose OBUs follow its first four bytes.
 pub fn av1_frame_size(data: &[u8]) -> Option<Size> {
     let mut at = if data.first() == Some(&0x81) && data.len() > 4 {

@@ -6,6 +6,7 @@
 //!
 //! - [`color`]: colors as the hosts draw them.
 //! - [`hex`]: bytes as lower-case hexadecimal text.
+//! - [`identity`]: the names a subsystem goes by, which the core shows for it.
 //! - [`percent`]: percent-encoded text.
 //! - `security` (macOS): the part of CoreFoundation and Security.framework the host calls.
 //! - `user` (Windows): the host's users, their tokens and the sessions they are signed in to.
@@ -13,6 +14,7 @@
 
 pub mod color;
 pub mod hex;
+pub mod identity;
 pub mod percent;
 #[cfg(target_os = "macos")]
 #[path = "security.macos.rs"]

@@ -23,7 +23,6 @@
 //! - [`host_certificates`]: the root certificates a user or an administrator added to the host,
 //!   which the guest trusts beside its own.
 //! - [`location`]: the host's location, which the guest's GNSS HAL gives its apps.
-//! - [`power_hints`]: the guest's power hints, and how hard the host runs its processors.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], the memory the host shares with the guest for them.
 //! - [`render_gpu`]: which GPU the user wants the host renderer on, and the request for it.
@@ -47,7 +46,6 @@ pub mod graphics_memory;
 pub mod graphics_state;
 pub mod host_certificates;
 pub mod location;
-pub mod power_hints;
 pub mod print;
 pub mod print_region;
 pub mod render_gpu;

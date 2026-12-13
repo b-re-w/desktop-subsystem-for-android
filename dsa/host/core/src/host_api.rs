@@ -6148,11 +6148,14 @@ impl HostApiService {
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
-                if self.graphics_of(&peer.user).refuses_start().is_some() =>
+                if self
+                    .graphics_of(&peer.user)
+                    .refuses_start(crate::IDENTITY.guest)
+                    .is_some() =>
             {
                 let why = self
                     .graphics_of(&peer.user)
-                    .refuses_start()
+                    .refuses_start(crate::IDENTITY.guest)
                     .unwrap_or_default();
                 eprintln!(
                     "local API: not starting the Android of {}: {why}",

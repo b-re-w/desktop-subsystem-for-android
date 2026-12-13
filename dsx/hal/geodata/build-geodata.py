@@ -1,6 +1,6 @@
 """Builds the boundary data the host turns positions into addresses with.
 
-Android's Geocoder asks the host for the address of a position. The host answers from this
+The guest asks the host for the address of a position. The host answers from this
 file alone: no server, no key, and the position never leaves the computer. The file holds
 administrative boundaries, simplified and packed:
 
@@ -17,13 +17,13 @@ Every source is fetched at a pinned revision and checked against its SHA-256 bef
 read, so the same script always makes the same file. Downloads are kept in the cache folder
 (by default .scratch/geodata/ in the repository) and reused.
 
-    build-geodata.py [--cache <folder>] --out <file>
+    build-geodata.py [--cache <folder>] --out <file> --product <name> --short-name <name>
 
 It writes NOTICE.txt beside the file, with the attribution the sources' licences ask for:
 CC BY 4.0 and KOGL Type 1 for the Korean boundaries; Natural Earth is in the public domain.
 The packaging scripts run it and install both files beside the host programs: in geodata/
-under the install folder on Windows, /usr/lib/dsa/geodata/ on Linux and
-DSA.app/Contents/Resources/geodata/ on macOS.
+under the install folder on Windows, /usr/lib/<subsystem>/geodata/ on Linux and
+<app>.app/Contents/Resources/geodata/ on macOS.
 
 The format (little endian; "varint" is LEB128, "zigzag" a signed varint):
 
@@ -74,11 +74,11 @@ SOURCES = {
                    "boundaries released by Statistics Korea SGIS (https://sgis.kostat.go.kr) under KOGL "
                    "Type 1 (https://www.kogl.or.kr/info/licenseType1.do), modified by vuski/admdongkor "
                    "(https://github.com/vuski/admdongkor), distributed under CC BY 4.0 "
-                   "(https://creativecommons.org/licenses/by/4.0/). DSA simplified the boundaries and "
+                   "(https://creativecommons.org/licenses/by/4.0/). {short_name} simplified the boundaries and "
                    "keeps only their names.\n"
                    "본 데이터는 통계청 통계지리정보서비스(SGIS, https://sgis.kostat.go.kr)에서 공공누리 제1유형으로 "
                    "개방한 행정동 경계를 가공한 것이며(가공: vuski/admdongkor, https://github.com/vuski/admdongkor), "
-                   "CC BY 4.0으로 배포됩니다. DSA가 경계를 단순화하고 이름만 남겼습니다."),
+                   "CC BY 4.0으로 배포됩니다. {short_name}가 경계를 단순화하고 이름만 남겼습니다."),
     },
     "admin1": {
         "url": f"{_NE}/ne_10m_admin_1_states_provinces.geojson",
@@ -137,7 +137,7 @@ def fetch(name, cache):
     if not path.exists() or sha256_of(path) != source["sha256"]:
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_suffix(".part")
-        request = urllib.request.Request(source["url"], headers={"User-Agent": "dsa-build-geodata"})
+        request = urllib.request.Request(source["url"], headers={"User-Agent": "dsx-build-geodata"})
         with urllib.request.urlopen(request, timeout=300) as response, partial.open("wb") as out:
             while chunk := response.read(1 << 20):
                 out.write(chunk)
@@ -559,14 +559,15 @@ def check(decoded):
     return problems
 
 
-def notice():
-    """The attribution the sources ask for, for NOTICE.txt beside the file."""
-    lines = [f"{OUTPUT_NAME}: the administrative boundaries Desktop Subsystem for Android turns",
+def notice(product, short_name):
+    """The attribution the sources ask for, for NOTICE.txt beside the file. `product` is the
+    name of the program that ships the file, and `short_name` the short name its notice uses."""
+    lines = [f"{OUTPUT_NAME}: the administrative boundaries {product} turns",
              "positions into addresses with. It is made from:", ""]
     for source in SOURCES.values():
         lines += [f"* {source['what']}", f"  {source['url']}"]
         if source.get("notice"):
-            lines += [f"  {line}" for line in source["notice"].split("\n")]
+            lines += [f"  {line}" for line in source["notice"].replace("{short_name}", short_name).split("\n")]
         lines.append("")
     return "\n".join(lines)
 
@@ -574,8 +575,12 @@ def notice():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--cache", type=Path,
-                        default=Path(__file__).resolve().parents[4] / ".scratch" / "geodata")
+                        default=Path(__file__).resolve().parents[3] / ".scratch" / "geodata")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--product", required=True,
+                        help="the name of the program that ships the file, for NOTICE.txt")
+    parser.add_argument("--short-name", required=True,
+                        help="the short name of that program, for NOTICE.txt")
     args = parser.parse_args(argv)
     sources = {name: fetch(name, args.cache) for name in SOURCES}
     data, stats = build(sources)
@@ -584,7 +589,7 @@ def main(argv=None):
         raise SystemExit("the boundary data places known positions wrongly:\n  " + "\n  ".join(problems))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_bytes(data)
-    (args.out.parent / NOTICE_NAME).write_text(notice(), encoding="utf-8")
+    (args.out.parent / NOTICE_NAME).write_text(notice(args.product, args.short_name), encoding="utf-8")
     print(f"{args.out}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}")
     print(", ".join(f"{key} {value}" for key, value in stats.items()))
 

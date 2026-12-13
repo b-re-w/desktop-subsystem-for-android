@@ -6,7 +6,7 @@
 //! client that does not have it (late, or made up) is dropped; and which connections and
 //! RFCOMM connections the guest has, so that when the client goes away the guest hears they
 //! are lost. A request nobody serves fails at once, and a guest that wants the radio while
-//! nobody serves it is told there is none, so the agent keeps Android's adapter off. Nothing a
+//! nobody serves it is told there is none, so the agent keeps the guest's adapter off. Nothing a
 //! client sends reaches the guest unless it is a message the host sends, of the right size.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -239,7 +239,7 @@ static KEPT_FOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// Whether the game controllers reach Android now: a task window is the active window, or the
 /// last one was and its app keeps its focus.
 pub fn controllers_reach_android() -> bool {
-    dsa_host_core::gamepads::controllers_reach_android(
+    dsa_host_core::gamepads::controllers_reach_guest(
         any_window_focused(),
         KEPT_FOCUS.load(Ordering::Relaxed),
     )

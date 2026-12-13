@@ -107,7 +107,7 @@ impl Link {
             .map(|(info, state, details)| GamepadReport {
                 info: info.clone(),
                 details: details.clone(),
-                android: !self.not_in_android.contains(&details.key),
+                guest: !self.not_in_android.contains(&details.key),
                 state: *state,
             })
             .collect();
@@ -123,7 +123,7 @@ impl Link {
         } else {
             self.report_waiting = last.is_some_and(|last| last != inventory.as_slice());
         }
-        let now = given_to_android(&self.read, &self.not_in_android);
+        let now = given_to_guest(&self.read, &self.not_in_android);
         for event in changes(&self.table.connected(), &now, active) {
             match &event {
                 GamepadEvent::Connected(info) => log(&format!("gamepads: {} connected", info.name)),
@@ -251,7 +251,7 @@ pub enum PadSignal {
     /// The controllers connected now, each with its state and what the Games page shows of it,
     /// after any of them came, went or changed.
     Pads(Vec<(GamepadInfo, GamepadState, GamepadDetails)>),
-    /// Whether the controllers reach Android ([`controllers_reach_android`]) changed.
+    /// Whether the controllers reach Android ([`controllers_reach_guest`]) changed.
     Active(bool),
 }
 

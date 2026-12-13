@@ -1182,7 +1182,7 @@ mod tests {
         assert!((x - 0.1).abs() < 1e-6, "{x}");
         assert!(y.abs() < 1e-6, "{y}");
         assert!((z + 1.0).abs() < 1e-6, "{z}");
-        let android = reading.to_android().unwrap();
+        let android = reading.to_guest().unwrap();
         assert!((android[2] - 9.80665).abs() < 1e-3);
         let _ = fs::remove_dir_all(dir);
     }
@@ -1313,7 +1313,7 @@ mod tests {
         assert!((y - 10.0).abs() < 1e-6, "{y}");
         assert!((z + 40.0).abs() < 1e-6, "{z}");
         assert_eq!(accuracy, MagneticAccuracy::High);
-        let android = reading.to_android().unwrap();
+        let android = reading.to_guest().unwrap();
         assert_eq!(android.len(), 4);
         let _ = fs::remove_dir_all(dir);
     }

@@ -102,11 +102,20 @@ pub use dsx_base::{color, hex, percent};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
 pub use dsx_hal::{
-    audio, boundaries, camera, dns, graphics_memory, graphics_state, host_certificates,
-    power_hints, print, print_region, render_gpu, sensors, video, video_keyframe, video_layout,
-    video_restore, video_slots,
+    audio, boundaries, dns, graphics_memory, graphics_state, host_certificates, print,
+    print_region, render_gpu, sensors, video, video_keyframe, video_layout, video_restore,
+    video_slots,
 };
 pub use dsx_memory::host_facts;
+
+/// The names DSA goes by, which the shared core shows for it: in messages that name the
+/// guest, in the host's mixer and prompts, and to a Linux desktop's portals.
+pub const IDENTITY: dsx_base::identity::Identity = dsx_base::identity::Identity {
+    guest: "Android",
+    product: "Desktop Subsystem for Android",
+    short: "DSA",
+    desktop_id: "dsa",
+};
 pub use dsx_process::awake;
 
 /// What the programs that follow the user's Android for a host share: the shared core's
@@ -141,6 +150,7 @@ pub mod boot;
 pub mod boot_files;
 pub mod boot_signs;
 pub mod bootconfig;
+pub mod camera;
 pub mod clipboard;
 pub mod clock_trace;
 pub mod compositor;
@@ -205,6 +215,7 @@ pub mod pin_questions;
 pub mod png;
 pub mod pointer_lock;
 pub mod power;
+pub mod power_hints;
 pub mod print_follower;
 pub mod renderer;
 pub mod resize_trace;

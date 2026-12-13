@@ -26,7 +26,7 @@ pub fn follow(
 ) {
     // The Windows location service is a WinRT object, used from this thread and its events.
     let _com = MultithreadedApartment::enter();
-    let mut provider = WindowsGeolocator::default();
+    let mut provider = WindowsGeolocator::new(dsa_host_core::IDENTITY.short);
     let log = |line: &str| note(logger.as_deref(), line);
     location::follow(
         &mut *connector,

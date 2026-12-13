@@ -1,6 +1,6 @@
 //! The host's Bluetooth, lent to the apps in the guest.
 //!
-//! The guest's Bluetooth HAL is a virtual controller: it answers Android's Bluetooth stack
+//! The guest's Bluetooth HAL is a virtual controller: it answers the guest's Bluetooth stack
 //! itself, and turns what the stack asks of the radio into control messages (scan, connect,
 //! read and write a GATT attribute, open an RFCOMM connection, pair, look up a name). They
 //! reach the session over the control channel, and the session hands them to the first
@@ -13,19 +13,19 @@
 //!
 //! - Nothing of the host's Bluetooth runs while the guest does not use it. The guest says so
 //!   with `BluetoothUse`: the agent while an app uses Bluetooth, with a window open or without
-//!   one (the host then watches its adapter and its paired devices), the HAL while Android's
+//!   one (the host then watches its adapter and its paired devices), the HAL while the guest's
 //!   stack runs (the host
 //!   then serves its requests). The [`HostBluetooth`] is made when use starts and dropped when
 //!   it ends, which stops every scan, connection and watch it had.
 //! - A radio that is off, absent or denied is a state the guest is told, never an error: the
-//!   agent then keeps Android's adapter off, and a request that comes anyway fails with
+//!   agent then keeps the guest's adapter off, and a request that comes anyway fails with
 //!   `BLUETOOTH_OUTCOME_RADIO_OFF`.
 //! - A device's GATT database is numbered here ([`gatt_table`]), the same way each time, so
-//!   the handles Android caches for a bonded device stay right. The client configuration
+//!   the handles the guest caches for a bonded device stay right. The client configuration
 //!   descriptor of a characteristic that notifies or indicates is always there, and writing it
 //!   subscribes on the host, whose Bluetooth keeps the real descriptor itself.
 //! - Every message from the guest is checked, and a bad one fails that request only; nothing
-//!   the guest sends takes the host down.
+//!   The guest sends takes the host down.
 //! - Apps play the low energy peripheral role too. The stack's GATT server database comes as
 //!   the stack numbered it, and is checked and grouped here ([`served_database`]); the host
 //!   publishes it and advertises each of the stack's advertising sets ([`Advertisement`]),
@@ -42,7 +42,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use dsx_protocol::control;
 
-/// The most connections the guest has open at once. Android's stack keeps a handful.
+/// The most connections the guest has open at once. The guest's stack keeps a handful.
 pub const MAX_LINKS: usize = 16;
 /// The most RFCOMM connections open at once.
 pub const MAX_STREAMS: usize = 16;
@@ -204,7 +204,7 @@ pub enum Radio {
     Off,
     /// The host has no Bluetooth adapter.
     Absent,
-    /// The host's privacy settings keep DSA from Bluetooth.
+    /// The host's privacy settings keep the subsystem from Bluetooth.
     Denied,
 }
 
@@ -218,13 +218,14 @@ impl Radio {
         }
     }
 
-    /// In words, for the logs.
-    pub fn describe(self) -> &'static str {
+    /// In words, for the logs. `subsystem` is the name the host's privacy settings list the
+    /// subsystem by.
+    pub fn describe(self, subsystem: &str) -> String {
         match self {
-            Radio::On => "on",
-            Radio::Off => "turned off",
-            Radio::Absent => "not there",
-            Radio::Denied => "turned off for DSA in the privacy settings",
+            Radio::On => "on".to_string(),
+            Radio::Off => "turned off".to_string(),
+            Radio::Absent => "not there".to_string(),
+            Radio::Denied => format!("turned off for {subsystem} in the privacy settings"),
         }
     }
 }
@@ -457,7 +458,7 @@ impl GattTable {
 /// Numbers a device's GATT database from handle 1: each service's declaration, then each of
 /// its characteristics (declaration, value, then descriptors), with a client configuration
 /// descriptor right after the value of each characteristic that notifies or indicates. The
-/// same services give the same handles every time, so what Android caches for a bonded
+/// same services give the same handles every time, so what the guest caches for a bonded
 /// device stays right. A database too large for [`MAX_ATTRIBUTES`] is cut at the last service
 /// that fits whole.
 pub fn gatt_table(services: &[GattService]) -> GattTable {
@@ -555,8 +556,8 @@ pub fn gatt_table(services: &[GattService]) -> GattTable {
 }
 
 /// The profiles the host's own audio stack holds a device by: headset and hands-free (both
-/// sides), and A2DP and AVRCP (both sides). Their services are shown to the guest, so Android
-/// knows the device for what it is, but without a channel, so Android's own profiles never
+/// sides), and A2DP and AVRCP (both sides). Their services are shown to the guest, so the guest
+/// knows the device for what it is, but without a channel, so the guest's own profiles never
 /// open them and take the device's audio from the host.
 pub const HOST_AUDIO_PROFILES: [u16; 10] = [
     0x1108, 0x1112, 0x111E, 0x111F, 0x110A, 0x110B, 0x110C, 0x110D, 0x110E, 0x110F,
@@ -776,8 +777,8 @@ impl LinkSecurity {
     }
 }
 
-/// The permissions Android's stack gives a served attribute, as BluetoothGattCharacteristic
-/// and BluetoothGattDescriptor number them.
+/// The permissions the guest's stack gives a served attribute, as the Bluetooth port's
+/// `permissions` field numbers them.
 const PERMISSION_READ_ENCRYPTED: u16 = 0x0002;
 const PERMISSION_READ_ENCRYPTED_MITM: u16 = 0x0004;
 const PERMISSION_WRITE_ENCRYPTED: u16 = 0x0020;
@@ -785,7 +786,7 @@ const PERMISSION_WRITE_ENCRYPTED_MITM: u16 = 0x0040;
 const PERMISSION_WRITE_SIGNED: u16 = 0x0080;
 const PERMISSION_WRITE_SIGNED_MITM: u16 = 0x0100;
 
-/// The protection Android's stack asks of a central's connection before it lets the central
+/// The protection the guest's stack asks of a central's connection before it lets the central
 /// read an attribute with `permissions`. The host's GATT server asks the central for the same,
 /// so a request it passes on comes over a connection the stack would grant.
 pub fn read_protection(permissions: u16) -> LinkSecurity {
@@ -1159,7 +1160,7 @@ pub enum LinkPreference {
 }
 
 impl LinkPreference {
-    /// The preference the stack's parameters stand for: Android asks for at most 15 ms
+    /// The preference the stack's parameters stand for: the guest asks for at most 15 ms
     /// (12 steps of 1.25 ms) for high priority, and at least 100 ms (80 steps) for low power.
     pub fn of_interval(interval_max: u32) -> LinkPreference {
         match interval_max {

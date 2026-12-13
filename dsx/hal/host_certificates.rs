@@ -1,13 +1,13 @@
-//! The root certificates a user or an administrator added to the host, which Android trusts as
+//! The root certificates a user or an administrator added to the host, which the guest trusts as
 //! system certificates beside its own.
 //!
 //! Internet filters and company proxies that inspect HTTPS install a root certificate of their
-//! own in the computer's trust store. The host's browsers trust it, and Android's apps reach the
-//! internet on that computer only if Android trusts it too. The platform reads its trust stores
+//! own in the computer's trust store. The host's browsers trust it, and the guest's apps reach the
+//! internet on that computer only if the guest trusts it too. The platform reads its trust stores
 //! ([`HostRootStore`]) and leaves out the roots its operating system ships, so only what someone
 //! added reaches the guest. The session sends what it found to the guest's control daemon each
 //! time the daemon or the agent connects, and again whenever the store or the user's setting
-//! changes ([`watch`]); the daemon adds them to Android's system certificate folders and takes
+//! changes ([`watch`]); the daemon adds them to the guest's system certificate folders and takes
 //! away those it added that are no longer named.
 //!
 //! Nothing here names a host API: each platform reads its own stores, and the parsing, the
@@ -115,7 +115,7 @@ pub trait HostRootStore: Send + Sync {
 pub struct CertificateFacts {
     pub subject: String,
     pub issuer: String,
-    /// The subject Name as it is encoded, which Android names its certificate files by.
+    /// The subject Name as it is encoded, which the guest names its certificate files by.
     pub subject_der: Vec<u8>,
     pub not_after: i64,
 }
@@ -291,14 +291,14 @@ pub fn imported(certificate: &FoundCertificate) -> ImportedCertificate {
 /// Follows `store` on a thread of its own until `alive` returns `None`: reads it now, and again
 /// each time it may have changed, and hands each new set of added roots to `changed`. A read that
 /// fails is logged and the last set kept, so a store that cannot be read for a moment does not
-/// take Android's certificates away.
+/// take the guest's certificates away.
 pub fn watch<T: Send + Sync + 'static>(
     store: Arc<dyn HostRootStore>,
     owner: Weak<T>,
     changed: impl Fn(&T, Vec<FoundCertificate>) + Send + 'static,
 ) {
     let spawned = thread::Builder::new()
-        .name("dsa-host-certificates".into())
+        .name("host-certificates".into())
         .spawn(move || {
             let mut last: Option<Vec<FoundCertificate>> = None;
             let mut reported = false;

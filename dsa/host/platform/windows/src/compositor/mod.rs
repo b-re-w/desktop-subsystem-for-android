@@ -1039,7 +1039,10 @@ impl Compositor {
                 let build = format!("dsa-wm {}", crate::VERSION);
                 dsa_host_core::sensors::serve(
                     Box::new(listener),
-                    Arc::new(crate::sensors::WindowsSensors::new(screen)),
+                    Arc::new(crate::sensors::WindowsSensors::new(
+                        screen,
+                        dsa_host_core::IDENTITY.short,
+                    )),
                     build,
                     stop,
                     log,

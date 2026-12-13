@@ -8716,7 +8716,7 @@ impl Worker {
         // The slots of the memory this boot shares for print documents, which each print layout
         // is lent one of.
         let region = self.launcher.print_region();
-        self.prints().set_region(region);
+        self.prints().set_region(region, crate::IDENTITY.guest);
         Taken::Connected
     }
 
@@ -9891,7 +9891,7 @@ impl Worker {
         self.shared.set_vm_id(None);
         // The guest writes no slot any more: the session lets the print documents' memory go,
         // so the launcher's section closes with the VM and its commit goes back.
-        self.prints().set_region(None);
+        self.prints().set_region(None, crate::IDENTITY.guest);
         match self.launcher.stop(self.config.stop_timeout) {
             Ok(()) => {
                 let reason = reason(self.launcher.as_mut());

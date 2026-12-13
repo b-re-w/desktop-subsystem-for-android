@@ -91,11 +91,11 @@ impl Wanted {
     }
 }
 
-/// Whether the host lets DSA read its location.
+/// Whether the host lets the subsystem read its location.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Access {
     Allowed,
-    /// Turned off for DSA, or for the whole computer, in the host's privacy settings.
+    /// Turned off for the subsystem, or for the whole computer, in the host's privacy settings.
     Denied,
     /// No location device, or the location service failed.
     Unavailable,
@@ -239,7 +239,7 @@ impl Fix {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LocationEvent {
     Fix(Fix),
-    /// Whether DSA may read the location, and why, in words for the logs.
+    /// Whether the subsystem may read the location, and why, in words for the logs.
     Status {
         access: Access,
         detail: String,
@@ -285,8 +285,8 @@ impl LocationEvent {
 /// The host's location service, as the platform runs it.
 pub trait LocationProvider {
     /// Starts giving a position about every `interval` to `events`, and a status each time
-    /// access changes. An error says the service cannot run: DSA may not read the location,
-    /// or there is none to read.
+    /// access changes. An error says the service cannot run: the subsystem may not read the
+    /// location, or there is none to read.
     fn start(
         &mut self,
         interval: Duration,
@@ -298,7 +298,7 @@ pub trait LocationProvider {
     /// computer's location switch, may have changed, from the platform's own notification of
     /// it, until the returned watch is dropped. The follower watches only while a location is
     /// wanted and the service was refused, and tries the service again at each call. An error
-    /// says the platform cannot tell; the service is then tried again only when Android asks
+    /// says the platform cannot tell; the service is then tried again only when the guest asks
     /// anew.
     fn watch_access(&mut self, changed: Box<dyn Fn() + Send + Sync>)
         -> Result<AccessWatch, String>;

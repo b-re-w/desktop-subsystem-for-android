@@ -1,6 +1,6 @@
 //! Positions to addresses from administrative boundaries kept on the host.
 //!
-//! The host answers Android's reverse geocoding (a position to an address) from one file,
+//! The host answers the guest's reverse geocoding (a position to an address) from one file,
 //! `address-boundaries.bin`, which `dsx/hal/geodata/build-geodata.py` makes from pinned
 //! open data and the packages install beside the host programs. Nothing is asked of a server,
 //! so no key is needed and the position stays on the computer. The file holds:
@@ -777,9 +777,9 @@ impl BoundaryData {
 }
 
 /// Where the boundary file is for a host program at `exe`: in a `geodata` folder beside it
-/// (Windows), beside its folder (Linux, /usr/lib/dsa/geodata), or in the bundle's Resources
-/// (macOS), also from a helper bundle in the app's `Contents/Helpers`, where the macOS device
-/// lender runs. The first that exists, else the first place looked.
+/// (Windows), beside its folder (Linux, `/usr/lib/<subsystem>/geodata`), or in the
+/// bundle's Resources (macOS), also from a helper bundle in the app's `Contents/Helpers`,
+/// where the macOS device lender runs. The first that exists, else the first place looked.
 pub fn installed_file(exe: &Path) -> PathBuf {
     let folder = exe.parent().unwrap_or(Path::new("."));
     let candidates = [

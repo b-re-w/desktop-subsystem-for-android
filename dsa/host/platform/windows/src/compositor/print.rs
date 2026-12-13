@@ -906,7 +906,7 @@ mod dialog {
             windows::core::factory::<PrintManager, IPrintManagerInterop>().map_err(opening)?;
         // SAFETY: the owner window lives on this thread for as long as the dialog.
         let manager: PrintManager = unsafe { interop.GetForWindow(owner.0) }.map_err(opening)?;
-        let title = HSTRING::from(link.request().title());
+        let title = HSTRING::from(link.request().title_for(dsa_host_core::IDENTITY.guest));
         let task_slot: Arc<Mutex<Option<Shared<PrintTask>>>> = Arc::new(Mutex::new(None));
         let requested = {
             let source = Shared(source.clone());

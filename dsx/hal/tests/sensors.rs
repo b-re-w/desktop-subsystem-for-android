@@ -1,5 +1,5 @@
 //! The sensor port: the handshake, the sensor list, sensors that run only while the guest
-//! has them on, and readings in Android's units on the axes of the screen as the user holds
+//! has them on, and readings in the sensor port's units on the axes of the screen as the user holds
 //! it, with fake sensors standing in for the platform's.
 
 use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
@@ -129,7 +129,7 @@ fn sensor(kind: SensorKind, min_interval_ms: u64) -> HostSensorInfo {
     HostSensorInfo {
         kind,
         name: format!("Test {}", kind.name()),
-        vendor: "DSA".into(),
+        vendor: "Host".into(),
         min_interval: Duration::from_millis(min_interval_ms),
         max_range: None,
     }
@@ -233,10 +233,10 @@ fn connect_as(role: Role, present: Vec<HostSensorInfo>, broken_light: bool) -> C
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
         let report = |line: &str| lines.lock().unwrap().push(line.to_string());
-        serve_connection(connection, &sensors, &host_screen, "dsa-host test", &report)
+        serve_connection(connection, &sensors, &host_screen, "host test", &report)
     });
     let mut guest = connector.connect(WAIT).expect("connects");
-    let hello = local_hello(role, "dsa-sensors test");
+    let hello = local_hello(role, "guest sensors test");
     send(guest.as_mut(), Body::Hello(hello));
     Connected {
         guest,
@@ -310,7 +310,7 @@ fn fr26_the_list_carries_ranges_and_rates_in_android_units() {
     assert_eq!(list.len(), 4);
     let accelerometer = &list[0];
     assert_eq!(accelerometer.name, "Test accelerometer");
-    assert_eq!(accelerometer.vendor, "DSA");
+    assert_eq!(accelerometer.vendor, "Host");
     assert!((accelerometer.max_range - 39.2266).abs() < 0.001);
     assert_eq!(accelerometer.min_interval_us, 16_000);
     assert!((list[1].max_range - 34.9066).abs() < 0.001);
@@ -482,27 +482,27 @@ fn fr26_the_orientation_is_a_unit_quaternion_whose_real_part_is_not_negative() {
         y: 0.0,
         z: 0.0,
     };
-    assert_eq!(turned.to_android(), Some(vec![0.0, 0.0, 0.0, 1.0]));
+    assert_eq!(turned.to_guest(), Some(vec![0.0, 0.0, 0.0, 1.0]));
     let scaled = HostReading::Orientation {
         w: 0.0,
         x: 0.0,
         y: 3.0,
         z: 4.0,
     };
-    assert_eq!(scaled.to_android(), Some(vec![0.0, 0.6, 0.8, 0.0]));
+    assert_eq!(scaled.to_guest(), Some(vec![0.0, 0.6, 0.8, 0.0]));
     let empty = HostReading::Orientation {
         w: 0.0,
         x: 0.0,
         y: 0.0,
         z: 0.0,
     };
-    assert_eq!(empty.to_android(), None);
+    assert_eq!(empty.to_guest(), None);
     let broken = HostReading::Acceleration {
         x: f64::NAN,
         y: 0.0,
         z: 0.0,
     };
-    assert_eq!(broken.to_android(), None);
+    assert_eq!(broken.to_guest(), None);
 }
 
 #[test]
@@ -606,7 +606,7 @@ fn fr26_sensor_axes_follow_the_host_screen_orientation() {
         });
         let got = readings(guest);
         assert_eq!(got[0].kind, ControlKind::Accelerometer as i32);
-        // Android's sign: the acceleration that holds the device up.
+        // The guest's sign: the acceleration that holds the device up.
         let wanted = turned(screen, ax, ay, az).map(|v| -v * g);
         assert_close(&values(&got[0]), &wanted, &format!("accelerometer {what}"));
 
@@ -633,7 +633,7 @@ fn fr26_sensor_axes_follow_the_host_screen_orientation() {
         let got = readings(guest);
         assert_eq!(got[0].kind, ControlKind::RotationVector as i32);
         let v = values(&got[0]);
-        // Android gives x, y, z, then w, which is never negative.
+        // The guest gives x, y, z, then w, which is never negative.
         assert!(v[3] >= 0.0, "{what}: {v:?}");
         let screen_q = [v[3], v[0], v[1], v[2]];
         // The screen's quaternion takes the screen's right and up to where the device's
@@ -690,7 +690,7 @@ fn fr26_the_screens_quaternion_is_the_devices_turned_about_z() {
         (ScreenOrientation::Deg270, [0.0, 0.0, -half, half]),
     ];
     for (screen, values) in wanted {
-        let got = to_screen(flat, screen).to_android().unwrap();
+        let got = to_screen(flat, screen).to_guest().unwrap();
         let got: Vec<f64> = got.iter().map(|v| f64::from(*v)).collect();
         let values: Vec<f64> = values.iter().map(|v| f64::from(*v)).collect();
         assert_close(&got, &values, &format!("{screen:?}"));
@@ -737,19 +737,19 @@ fn fr26_the_first_reading_after_a_turn_is_on_the_new_axes_and_no_reading_asks_th
         let stop = stop.clone();
         let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_: &str| {});
         let listener: Box<dyn Listener> = Box::new(listener);
-        thread::spawn(move || serve(listener, sensors, "dsa-host test".into(), stop, log))
+        thread::spawn(move || serve(listener, sensors, "host test".into(), stop, log))
     };
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestSensors, "dsa-sensors test")),
+        Body::Hello(local_hello(Role::GuestSensors, "guest sensors test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     assert!(matches!(next(guest.as_mut()), Body::SensorList(_)));
     let guest = guest.as_mut();
     turn(guest, ControlKind::Accelerometer, true, 20_000);
     let sink = sink_of(&sinks, SensorKind::Accelerometer);
-    // Android reads +g up the screen's y however the screen is turned, as long as the
+    // The guest reads +g up the screen's y however the screen is turned, as long as the
     // reading is turned by the screen's orientation at the moment it is taken.
     let upright = [0.0, STANDARD_GRAVITY, 0.0];
 
@@ -862,7 +862,7 @@ fn fr26_magnetometer_barometer_proximity_and_hinge_are_listed_only_when_present(
         ControlKind::HingeAngle,
     ];
     assert_eq!(kinds, expected.map(|k| k as i32));
-    // Ranges in Android's units: microtesla, hectopascals, the proximity sensor's own far
+    // Ranges in the sensor port's units: microtesla, hectopascals, the proximity sensor's own far
     // reading in centimetres, and degrees.
     assert_eq!(list[0].max_range, 2000.0);
     assert_eq!(list[1].max_range, 1100.0);
@@ -886,7 +886,7 @@ fn fr26_magnetometer_barometer_proximity_and_hinge_reach_the_guest_in_android_un
     let (mut connected, _) = connect(more_sensors());
     let guest = connected.guest.as_mut();
 
-    // Microtesla stay microtesla, then the calibration as Android's sensor status.
+    // Microtesla stay microtesla, then the calibration as the guest's sensor status.
     turn(guest, ControlKind::MagneticField, true, 20_000);
     let sink = sink_of(&connected.sinks, SensorKind::MagneticField);
     sink(HostReading::MagneticField {

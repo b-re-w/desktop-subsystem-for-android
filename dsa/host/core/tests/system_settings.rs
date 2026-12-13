@@ -993,14 +993,14 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
         !list.controllers.is_empty()
     })
     .controllers;
-    assert!(list[0].android);
+    assert!(list[0].guest);
     assert_eq!(list[0].details.key, "pad:0");
     assert_eq!(list[0].state, held);
 
     // Taken away: Android hears it go, and the choice is kept.
     let mut client = HostApiClient::connect(&mut page, "settings", WAIT).unwrap();
     let after = client.set_gamepad_android("pad:0", false).unwrap();
-    assert!(!after.controllers[0].android);
+    assert!(!after.controllers[0].guest);
     let events = wait_for(
         &android.told,
         || {
@@ -1014,7 +1014,7 @@ fn fr44_a_controller_taken_away_on_the_games_page_leaves_android_and_comes_back_
         1,
     );
     assert!(events.contains(&GamepadEvent::Disconnected { pad_id: 0 }));
-    assert!(!client.gamepads().unwrap().controllers[0].android);
+    assert!(!client.gamepads().unwrap().controllers[0].guest);
 
     // Given back: it is connected again.
     client.set_gamepad_android("pad:0", true).unwrap();
@@ -1319,7 +1319,7 @@ fn fr44_the_games_page_hears_each_change_to_the_controllers_without_asking_again
             link: GamepadLink::Bluetooth,
             battery_percent: Some(80),
         },
-        android: true,
+        guest: true,
         state: GamepadState {
             pad_id: 0,
             buttons: buttons::A,
@@ -1331,14 +1331,14 @@ fn fr44_the_games_page_hears_each_change_to_the_controllers_without_asking_again
     assert_eq!(listed.controllers.len(), 1);
     assert_eq!(listed.controllers[0].details, report.details);
     assert_eq!(listed.controllers[0].state.buttons, buttons::A);
-    assert!(listed.controllers[0].android);
+    assert!(listed.controllers[0].guest);
 
     // The user keeps it away from Android: the page hears the choice.
     HostApiClient::connect(&mut connector, "settings", WAIT)
         .unwrap()
         .set_gamepad_android("bluetooth:aa:bb:cc:dd:ee:ff", false)
         .unwrap();
-    assert!(!changes.changed().unwrap().controllers[0].android);
+    assert!(!changes.changed().unwrap().controllers[0].guest);
 
     // The window manager goes: the page hears that nothing reads the controllers now.
     drop(stream);

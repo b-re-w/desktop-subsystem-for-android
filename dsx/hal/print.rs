@@ -1,6 +1,6 @@
-//! Printing from a user's Android on the host's printers, as a desktop app prints.
+//! Printing from a user's guest on the host's printers, as a desktop app prints.
 //!
-//! When an app in the guest starts printing, the agent takes the job before Android's own print
+//! When an app in the guest starts printing, the agent takes the job before the guest's own print
 //! screen shows and tells the host ([`Assembler::start`]). The host opens its print dialog at
 //! once, in the user's session, where the user picks the printer, copies, pages and paper and
 //! sees the preview. Each time the user's choices change what the app lays out (the paper, its
@@ -165,13 +165,14 @@ pub struct PrintRequest {
 }
 
 impl PrintRequest {
-    /// The name to show for the job: the document's, else the app's, else a plain one.
-    pub fn title(&self) -> String {
+    /// The name to show for the job: the document's, else the app's, else a plain one that
+    /// calls the guest `guest`.
+    pub fn title_for(&self, guest: &str) -> String {
         [&self.document_name, &self.app_label, &self.package_name]
             .into_iter()
             .find(|name| !name.trim().is_empty())
             .cloned()
-            .unwrap_or_else(|| "Android document".into())
+            .unwrap_or_else(|| format!("{guest} document"))
     }
 }
 
@@ -282,7 +283,7 @@ impl PrintDocument {
     /// The pages of the PDF to print, numbered from 0, for the pages of the whole document the
     /// user wants (`wanted`, empty for every page), when the PDF has `pdf_pages` pages.
     ///
-    /// An app may write more pages than it was asked for, as Android allows; only the wanted
+    /// An app may write more pages than it was asked for, as the guest allows; only the wanted
     /// ones print. A PDF that says nothing of its pages (`written` empty) holds the whole
     /// document from its first page.
     pub fn pdf_pages(&self, wanted: &[PageRange], pdf_pages: u32) -> Vec<u32> {
@@ -444,8 +445,8 @@ impl Assembler {
     /// forgotten: that guest writes nothing any more, and a document a window manager still
     /// reads lies in its own view, which keeps the memory. The same
     /// region again (the control daemon connected again within a boot) keeps its slots, since
-    /// the window manager may still read some.
-    pub fn set_region(&mut self, region: Option<Arc<dyn SharedRegion>>) {
+    /// the window manager may still read some. `guest` is the guest's name, for the log.
+    pub fn set_region(&mut self, region: Option<Arc<dyn SharedRegion>>, guest: &str) {
         if let (Some(slots), Some(region)) = (&self.slots, &region) {
             if crate::print_region::region_id(region.as_ref()).ok() == Some(slots.id()) {
                 return;
@@ -454,7 +455,7 @@ impl Assembler {
         self.slots = match region.map(DocumentSlots::open) {
             Some(Ok(slots)) => {
                 eprintln!(
-                    "print: documents go through {} MiB of memory shared with Android",
+                    "print: documents go through {} MiB of memory shared with {guest}",
                     slots.capacity() >> 20
                 );
                 Some(slots)
@@ -826,7 +827,7 @@ mod tests {
         let Step::Open(request) = assembler.start(job(7)) else {
             panic!("the dialog opens before any document is written");
         };
-        assert_eq!(request.title(), "Report");
+        assert_eq!(request.title_for("Guest"), "Report");
         assert_eq!(assembler.answered(request.job_id), Some(7));
         assert_eq!(assembler.answered(request.job_id), None, "answered once");
     }

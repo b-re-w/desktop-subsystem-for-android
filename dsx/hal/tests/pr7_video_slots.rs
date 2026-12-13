@@ -162,14 +162,14 @@ fn open(decoders: SharedDecoders, guest_id: u64) -> Stream {
     let host_log = Arc::clone(&log);
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
-        serve_connection_logged(connection, &decoders, "dsa-host test", &|line: &str| {
+        serve_connection_logged(connection, &decoders, "host test", &|line: &str| {
             host_log.lock().unwrap().push(line.to_string())
         })
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestVideo, "dsa-codec2 test")),
+        Body::Hello(local_hello(Role::GuestVideo, "guest video test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     assert!(matches!(next(guest.as_mut()), Body::VideoCapabilities(_)));
@@ -465,12 +465,12 @@ fn pr7_the_default_host_shares_nothing_and_says_so() {
     let (mut listener, mut connector) = memory::pair();
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
-        serve_connection(connection, &Plain, "dsa-host test")
+        serve_connection(connection, &Plain, "host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestVideo, "dsa-codec2 test")),
+        Body::Hello(local_hello(Role::GuestVideo, "guest video test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     guest.close();
