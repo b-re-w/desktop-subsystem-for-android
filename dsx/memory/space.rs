@@ -88,6 +88,12 @@ impl AddressSpace {
 
     /// Applies the kernel's changes, in order, to the compartment `to`.
     ///
+    /// A mapping over pages that are attached replaces them: they are detached and the new
+    /// ones attached. Between the two the pages are not there, so another thread of the
+    /// process that touches them just then leaves its compartment with a fault for a page the
+    /// kernel has mapped. The kernel answers such a fault by letting the thread go on, as it
+    /// does for any fault it finds already settled.
+    ///
     /// # Panics
     ///
     /// When a change is not in whole pages or names pages outside the pool. The kernel's
@@ -106,6 +112,12 @@ impl AddressSpace {
                     let end = pages.checked_mul(PAGE).and_then(|len| at.checked_add(len));
                     assert!(end.is_some_and(|end| end <= self.pool.len()));
                     assert!(guest.checked_add(pages * PAGE).is_some());
+                    // What is attached there goes first. A hypervisor may keep both when pages
+                    // are attached over attached ones, and a later detach then takes only one
+                    // of them away (Windows Server 2025's does; Windows 11 build 26300 replaces).
+                    for (start, pages) in self.forget(guest, pages) {
+                        to.detach(start, (pages * PAGE) as usize)?;
+                    }
                     // SAFETY: the pages are inside the pool, which this address space keeps
                     // alive, and the pool's view does not move.
                     unsafe {
@@ -116,7 +128,6 @@ impl AddressSpace {
                             access,
                         )?;
                     }
-                    self.forget(guest, pages);
                     self.runs.insert(guest, Run { pages, at, access });
                 }
                 Change::Unmap { guest, pages } => {

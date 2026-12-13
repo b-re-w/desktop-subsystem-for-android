@@ -793,7 +793,10 @@ mod tests {
 
     #[test]
     fn nfr3_a_kernel_without_the_pressure_file_reads_the_memory_on_a_timer() {
-        let watch = MemoryWatch::choose(Path::new("/nonexistent/pressure/memory"));
+        let watch = MemoryWatch::choose(
+            Path::new("/nonexistent/pressure/memory"),
+            "some 70000 1000000",
+        );
         assert!(matches!(watch, MemoryWatch::Poll { .. }), "{watch:?}");
         assert_eq!(POLL_WITHOUT_PSI, Duration::from_secs(10));
     }
@@ -802,7 +805,7 @@ mod tests {
     fn nfr3_a_kernel_that_refuses_the_trigger_reads_the_memory_on_a_timer() {
         // /dev/full opens for writing and refuses every write, as a kernel booted with psi=0
         // refuses the trigger.
-        let watch = MemoryWatch::choose(Path::new("/dev/full"));
+        let watch = MemoryWatch::choose(Path::new("/dev/full"), "some 70000 1000000");
         match watch {
             MemoryWatch::Poll { why } => assert!(why.contains("trigger"), "{why}"),
             other => panic!("the refused trigger was taken: {other:?}"),
