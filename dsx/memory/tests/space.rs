@@ -98,8 +98,9 @@ fn fr48_a_private_copy_of_one_shared_page_leaves_its_neighbours_shared() {
         .unwrap();
     assert_eq!(
         *compartment.calls.borrow(),
-        ["attach 0x402000+1 pool 20 rw"],
-        "one call, and the neighbours are not touched"
+        ["detach 0x402000+1", "attach 0x402000+1 pool 20 rw"],
+        "the shared page is taken away before the copy is attached, so the hypervisor never \
+         holds two mappings of one address, and the neighbours are not touched"
     );
     assert_eq!(space.lookup(AT + PAGE), Some((PAGE, Access::READ)));
     assert_eq!(
