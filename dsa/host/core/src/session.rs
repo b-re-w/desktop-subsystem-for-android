@@ -199,31 +199,11 @@ mod host_services;
 mod power_off;
 pub use host_services::{KeyMintKeyState, RestoreOutcome};
 
-/// Where the session is in its life.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SessionState {
-    /// No guest is running.
-    Stopped,
-    /// The guest is being started, and has not yet finished booting with its agent connected.
-    Starting,
-    /// The guest has finished booting and the agent is connected.
-    Active,
-    /// No task window is visible and the guest is in Doze.
-    Dozing,
-    /// The guest's processes are frozen.
-    Frozen,
-    /// The guest is being stopped.
-    Stopping,
-    /// The guest runs but is not ready and has taken too long; [`Session::problem`] says why.
-    /// The session leaves this state by itself when the cause goes away.
-    Stalled,
-}
-
-impl fmt::Display for SessionState {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, f)
-    }
-}
+use dsx_process::session::{Act, BootCheck, Lifecycle, Overdue, Timing};
+/// The session's states and the rules that move it from one to the next are the shared
+/// core's; this session interprets the guest's messages for them and carries out what they
+/// say.
+pub use dsx_process::session::{GuestStall, SessionState};
 
 /// What the guest says that tells whether it has settled after touching its memory, for
 /// whoever empties an idle VM's working set ([`Session::watch_guest_idle`]).
@@ -455,13 +435,6 @@ impl fmt::Display for BootProblem {
             }
         }
     }
-}
-
-/// Which delay a launcher is asked to explain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GuestStall {
-    BootUnfinished,
-    AgentUnreachable,
 }
 
 /// Puts a launcher's diagnostics on the lines after a reason, so they can be copied whole.
@@ -881,6 +854,20 @@ impl Default for SessionConfig {
             doze_delay: DEFAULT_DOZE_DELAY,
             freeze_after: None,
             notice_burst: Duration::from_secs(20),
+        }
+    }
+}
+
+impl SessionConfig {
+    /// The waits of the lifecycle, as this configuration sets them now.
+    fn timing(&self) -> Timing {
+        Timing {
+            ready_timeout: self.ready_timeout,
+            agent_timeout: self.agent_timeout,
+            prerequisite_grace: self.prerequisite_grace,
+            prerequisite_stop_after: self.prerequisite_stop_after,
+            doze_delay: self.doze_delay,
+            freeze_after: self.freeze_after,
         }
     }
 }
@@ -2245,10 +2232,7 @@ impl Session {
             ticked_at: Instant::now(),
             secret: None,
             shutting_down: false,
-            shown: false,
-            hidden_since: Instant::now(),
-            screen_on: true,
-            dozing_since: None,
+            lifecycle: Lifecycle::new(Instant::now()),
             power: None,
             power_pending: false,
             monitor_hz: None,
@@ -2270,22 +2254,14 @@ impl Session {
             gamepads: GamepadTable::new(),
             system_pending: false,
             memory_growth: None,
-            started_at: Instant::now(),
-            boot_completed_at: None,
-            agent_connected: false,
-            agent_lost_at: None,
-            prerequisite_missing: None,
             next_prerequisite_check: Instant::now(),
             prerequisite_notified: false,
             prerequisite_told: false,
             window_managers: 0,
             next_exit_check: Instant::now(),
             next_diagnosis: Instant::now(),
-            guest_is_idle: false,
-            stall_doze: None,
             retry_boot: false,
             silent_retried: false,
-            frozen_at: None,
             links_in_android: false,
             link_gate: LinkGate::default(),
             next_clock_probe: Instant::now(),
@@ -2299,7 +2275,6 @@ impl Session {
             notice_posted: HashMap::new(),
             dismissals: Vec::new(),
             offered_reinstalls: HashMap::new(),
-            host_asleep: None,
             sleep_waiters: Vec::new(),
             clock_pending: None,
             disk_follow: SpaceFollower::new(),
@@ -5830,12 +5805,6 @@ fn read_channel(
     }
 }
 
-/// Adds `after` to `base`, or `None` when that is beyond what the clock can say, as for a
-/// delay of "never".
-fn later(base: Instant, after: Duration) -> Option<Instant> {
-    base.checked_add(after)
-}
-
 struct Worker {
     /// Where work the session hands to other threads posts its outcome.
     own_commands: Sender<Command>,
@@ -5874,15 +5843,10 @@ struct Worker {
     /// The running boot's secret, made anew at each start.
     secret: Option<BootSecret>,
     shutting_down: bool,
-    /// Whether any task window is shown, as last said. Kept across restarts.
-    shown: bool,
-    /// Since when no window has been shown, or since the agent connected if later.
-    hidden_since: Instant,
-    /// Whether the guest was last told its screen is on. An agent that connects takes it to
-    /// be on.
-    screen_on: bool,
-    /// Since when the session has been `Dozing`.
-    dozing_since: Option<Instant>,
+    /// Where the session is in its life, and what the rules that move it look at: the shown
+    /// windows, the guest's screen and deep idle, its boot, its agent, its prerequisite, its
+    /// freeze and the host's sleep.
+    lifecycle: Lifecycle,
     /// The host's power, as last recorded.
     power: Option<PowerState>,
     /// Set when the power changed while the guest was frozen, so it is told after the thaw.
@@ -5929,16 +5893,6 @@ struct Worker {
     system_pending: bool,
     /// Grows and shrinks the guest's memory while it runs, when the launcher can.
     memory_growth: Option<MemoryGrowth>,
-    /// When the guest was started.
-    started_at: Instant,
-    /// When the guest said it had finished booting.
-    boot_completed_at: Option<Instant>,
-    /// Whether the guest says its agent is connected.
-    agent_connected: bool,
-    /// When the guest said its agent had gone.
-    agent_lost_at: Option<Instant>,
-    /// Since when a prerequisite is missing, and what the launcher says about it.
-    prerequisite_missing: Option<(Instant, String)>,
     /// When the launcher is next asked on the clock, which it is only while
     /// [`Worker::prerequisite_on_clock`] says so.
     next_prerequisite_check: Instant,
@@ -5951,20 +5905,12 @@ struct Worker {
     /// When the session next asks the launcher whether the guest has ended by itself.
     next_exit_check: Instant,
     next_diagnosis: Instant,
-    /// The agent's last word on whether the device is idle. Unknown, so false, for a new agent.
-    guest_is_idle: bool,
-    /// Set when a stall interrupted Doze with the agent still there: how long the freeze timer
-    /// had counted, if it was still counting. Time spent stalled does not count.
-    stall_doze: Option<Option<Duration>>,
     /// Set while a failed start is being stopped to boot the same image once more, without
     /// publishing the stop.
     retry_boot: bool,
     /// Whether the start the user asked for has already had its one retry of a boot whose guest
     /// never ran.
     silent_retried: bool,
-    /// When the guest was frozen, while it is. Nothing runs in it then, so that time does not
-    /// count against it.
-    frozen_at: Option<Instant>,
     /// Whether web links open in the guest, as the user last said.
     links_in_android: bool,
     /// Keeps a flood of links from reaching the host.
@@ -5995,8 +5941,6 @@ struct Worker {
     /// The installs of an app again as ARM that the user asked for from a notification, by
     /// request ID, with the app's package: their outcome is a notification too.
     offered_reinstalls: HashMap<u32, String>,
-    /// While the host sleeps: when it said it would, and whether the guest's screen was on.
-    host_asleep: Option<(Instant, bool)>,
     /// Who waits for the guest to say its data is on disk before the host sleeps.
     sleep_waiters: Vec<Sender<()>>,
     /// The host's wall clock when it woke, and when that was, while the guest has yet to be
@@ -6015,11 +5959,28 @@ struct Worker {
 
 impl Worker {
     fn state(&self) -> SessionState {
-        self.shared
-            .status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .0
+        self.lifecycle.state()
+    }
+
+    /// Carries out what follows from what the lifecycle was told, in order: publishes each
+    /// change of state, tells the guest of its screen, and tells the watchers of deep idle.
+    fn apply_acts(&mut self) {
+        self.apply_acts_with(None);
+    }
+
+    /// [`Worker::apply_acts`], publishing a change of state with `reason`.
+    fn apply_acts_with(&mut self, mut reason: Option<StopReason>) {
+        for act in self.lifecycle.take_acts() {
+            match act {
+                Act::State(state) => self.shared.set(state, reason.take()),
+                Act::Screen(on) => {
+                    self.send_body(Body::ScreenState(control::ScreenState { on }));
+                }
+                Act::DeepIdle(idle) => self
+                    .shared
+                    .publish_guest_idle(GuestIdleEvent::DeepIdle(idle)),
+            }
+        }
     }
 
     fn run(mut self) {
@@ -6112,7 +6073,7 @@ impl Worker {
                 let _ = reply.send(());
             }
             // A stopped guest's clock is set when it next boots.
-            Command::HostWoke(_) => self.host_asleep = None,
+            Command::HostWoke(_) => self.lifecycle.forget_sleep(),
             Command::MemoryResized(outcome) => self.memory_resized(outcome),
             command => self.not_running(command),
         }
@@ -6297,7 +6258,7 @@ impl Worker {
                 if matches!(self.state(), SessionState::Dozing | SessionState::Frozen) {
                     // The press may open an app, which opens on a screen that is on; the
                     // screen's word reaches the agent before the press does.
-                    self.hidden_since = Instant::now();
+                    self.lifecycle.touched(Instant::now());
                     self.wake();
                 }
                 let _ = reply.send(());
@@ -6371,21 +6332,11 @@ impl Worker {
     /// put its data on disk; `reply` is told when it has. A frozen guest runs nothing that could
     /// write, so `reply` is told at once.
     fn host_sleeping(&mut self, reply: Sender<()>) {
-        if self.host_asleep.is_none() {
-            self.host_asleep = Some((Instant::now(), self.screen_on));
-        }
-        match self.state() {
-            SessionState::Active | SessionState::Dozing => {
-                if self.screen_on {
-                    self.screen_on = false;
-                    self.send_body(Body::ScreenState(control::ScreenState { on: false }));
-                }
-            }
-            SessionState::Starting | SessionState::Stalled => {}
-            _ => {
-                let _ = reply.send(());
-                return;
-            }
+        let hears = self.lifecycle.host_sleeping(Instant::now());
+        self.apply_acts();
+        if !hears {
+            let _ = reply.send(());
+            return;
         }
         eprintln!("lifecycle: the host is going to sleep; asking the guest to write its data");
         self.send_body(Body::HostSleep(control::HostSleep {
@@ -6409,28 +6360,16 @@ impl Worker {
         self.sleep_waiters.clear();
         let now = Instant::now();
         self.clock_pending = Some((wall_clock, now));
-        let Some((slept_at, screen_was_on)) = self.host_asleep.take() else {
+        let Some(slept) = self.lifecycle.host_woke(now) else {
             self.send_clock();
             return;
         };
-        let slept = now.saturating_duration_since(slept_at);
         eprintln!(
             "lifecycle: the host woke after {:.1} s; setting the guest's clock",
-            slept.as_secs_f64()
+            slept.slept.as_secs_f64()
         );
-        self.discount_frozen_time(slept);
-        self.hidden_since += slept;
-        if let Some(since) = &mut self.dozing_since {
-            *since += slept;
-        }
-        if let Some(frozen_at) = &mut self.frozen_at {
-            *frozen_at += slept;
-        }
         self.send_clock();
-        if screen_was_on
-            && !self.screen_on
-            && matches!(self.state(), SessionState::Active | SessionState::Dozing)
-        {
+        if slept.wake {
             self.wake();
         }
     }
@@ -6441,7 +6380,7 @@ impl Worker {
         let Some((wall_clock, at)) = self.clock_pending else {
             return;
         };
-        let can_hear = self.agent_connected
+        let can_hear = self.lifecycle.agent_connected()
             && matches!(
                 self.state(),
                 SessionState::Starting
@@ -6707,7 +6646,7 @@ impl Worker {
                 }));
             }
             native_abi::Notice::Done => {
-                self.hidden_since = Instant::now();
+                self.lifecycle.touched(Instant::now());
                 self.wake();
                 if !self.running() {
                     return Err(SessionError::NotActive(self.state()));
@@ -7126,7 +7065,7 @@ impl Worker {
         if !matches!(
             state,
             SessionState::Active | SessionState::Dozing | SessionState::Frozen
-        ) || !self.agent_connected
+        ) || !self.lifecycle.agent_connected()
         {
             return Err(SessionError::NotActive(state));
         }
@@ -7147,7 +7086,7 @@ impl Worker {
                 // The app opens on a screen that is on: the guest leaves Doze before the
                 // click, which it reads after the screen's word on the same channel. The
                 // screen stays on for the doze delay while the app's window comes.
-                self.hidden_since = Instant::now();
+                self.lifecycle.touched(Instant::now());
                 self.wake();
                 if !self.running() {
                     return Err(SessionError::NotActive(self.state()));
@@ -7172,7 +7111,7 @@ impl Worker {
                 // The action runs in an app that may open a window or send the reply over the
                 // network, which Doze holds back: the guest leaves Doze first, as for a click,
                 // and reads the button after the screen's word on the same channel.
-                self.hidden_since = Instant::now();
+                self.lifecycle.touched(Instant::now());
                 self.wake();
                 if !self.running() {
                     return Err(SessionError::NotActive(self.state()));
@@ -7226,7 +7165,7 @@ impl Worker {
         if !matches!(
             state,
             SessionState::Active | SessionState::Dozing | SessionState::Frozen
-        ) || !self.agent_connected
+        ) || !self.lifecycle.agent_connected()
         {
             return Err(SessionError::NotActive(state));
         }
@@ -7254,7 +7193,7 @@ impl Worker {
                 }
                 if command == control::BackgroundAppCommand::Open {
                     // The app opens on a screen that is on, as for a notification's click.
-                    self.hidden_since = Instant::now();
+                    self.lifecycle.touched(Instant::now());
                     self.wake();
                 } else {
                     self.thaw_for_work();
@@ -7301,8 +7240,8 @@ impl Worker {
         if !self.resume_frozen() {
             return;
         }
-        self.dozing_since = Some(Instant::now());
-        self.shared.set(SessionState::Dozing, None);
+        self.lifecycle.back_to_doze(Instant::now());
+        self.apply_acts();
         self.send_clock();
         self.send_dismissals();
     }
@@ -7334,7 +7273,7 @@ impl Worker {
     /// not have it yet. An image goes in pieces, which other threads' messages pass between.
     fn offer_host_clipboard(&mut self) {
         if !self.clipboard_sharing
-            || !self.agent_connected
+            || !self.lifecycle.agent_connected()
             || !matches!(self.state(), SessionState::Active | SessionState::Dozing)
         {
             return;
@@ -7403,7 +7342,7 @@ impl Worker {
         self.clipboard_last = None;
         self.clipboard_image_in.reset();
         eprintln!("clipboard: sharing is {}", if on { "on" } else { "off" });
-        if self.running() && self.agent_connected {
+        if self.running() && self.lifecycle.agent_connected() {
             self.send_body(Body::ClipboardSharing(control::ClipboardSharing { on }));
         }
     }
@@ -7418,7 +7357,7 @@ impl Worker {
             "links: web links open {}",
             if on { "in Android" } else { "on the host" }
         );
-        if self.running() && self.agent_connected {
+        if self.running() && self.lifecycle.agent_connected() {
             self.send_body(Body::LinkHandling(control::LinkHandling { in_guest: on }));
         }
     }
@@ -7453,14 +7392,7 @@ impl Worker {
     }
 
     fn running(&self) -> bool {
-        matches!(
-            self.state(),
-            SessionState::Starting
-                | SessionState::Stalled
-                | SessionState::Active
-                | SessionState::Dozing
-                | SessionState::Frozen
-        )
+        self.lifecycle.running()
     }
 
     /// Sends a message of the lifecycle to the guest, in any running state. A frame that does
@@ -7477,13 +7409,7 @@ impl Worker {
 
     /// Takes the word on shown windows. A window shown again wakes a running guest.
     fn set_shown(&mut self, shown: bool) {
-        if shown == self.shown {
-            return;
-        }
-        self.shown = shown;
-        if !shown {
-            self.hidden_since = Instant::now();
-        } else if self.running() {
+        if self.lifecycle.windows_shown(shown, Instant::now()) {
             self.wake();
         }
     }
@@ -7494,16 +7420,8 @@ impl Worker {
         if self.state() == SessionState::Frozen && !self.resume_frozen() {
             return;
         }
-        if !self.screen_on {
-            self.screen_on = true;
-            self.set_guest_idle(false);
-            self.stall_doze = None;
-            self.send_body(Body::ScreenState(control::ScreenState { on: true }));
-        }
-        self.dozing_since = None;
-        if matches!(self.state(), SessionState::Dozing | SessionState::Frozen) {
-            self.shared.set(SessionState::Active, None);
-        }
+        self.lifecycle.wake();
+        self.apply_acts();
         // A guest frozen while the host slept has its clock set now.
         self.send_clock();
         self.send_dismissals();
@@ -7519,9 +7437,7 @@ impl Worker {
             });
             return false;
         }
-        if let Some(frozen_at) = self.frozen_at.take() {
-            self.discount_frozen_time(frozen_at.elapsed());
-        }
+        self.lifecycle.thawed(Instant::now());
         if std::mem::take(&mut self.power_pending) {
             if let Some(power) = self.power {
                 self.send_body(Body::PowerState(power.to_control()));
@@ -7561,21 +7477,6 @@ impl Worker {
         let body = self.shared.host_certificates_body();
         self.send_body(body);
         true
-    }
-
-    /// Moves what the boot timers count from past a freeze of length `frozen`, so a thawed guest
-    /// has the time it had left when it was frozen.
-    fn discount_frozen_time(&mut self, frozen: Duration) {
-        self.started_at += frozen;
-        if let Some(booted) = &mut self.boot_completed_at {
-            *booted += frozen;
-        }
-        if let Some(lost) = &mut self.agent_lost_at {
-            *lost += frozen;
-        }
-        if let Some((since, _)) = &mut self.prerequisite_missing {
-            *since += frozen;
-        }
     }
 
     /// Records the host's power and tells a guest that can hear it.
@@ -7766,7 +7667,7 @@ impl Worker {
             | SessionState::Stalled
             | SessionState::Active
             | SessionState::Dozing
-                if self.agent_connected =>
+                if self.lifecycle.agent_connected() =>
             {
                 if low {
                     eprintln!(
@@ -7848,19 +7749,15 @@ impl Worker {
     /// Freezes the running guest, turning its screen off first so it wakes as a device whose
     /// screen comes on.
     fn freeze_now(&mut self) -> Result<(), SessionError> {
-        match self.state() {
-            SessionState::Frozen => return Ok(()),
-            SessionState::Active | SessionState::Dozing => {}
-            other => return Err(SessionError::NotActive(other)),
-        }
-        if self.screen_on {
-            self.screen_on = false;
-            self.send_body(Body::ScreenState(control::ScreenState { on: false }));
+        let freeze = self.lifecycle.freezing().map_err(SessionError::NotActive)?;
+        // The screen's word reaches the guest before it is frozen.
+        self.apply_acts();
+        if !freeze {
+            return Ok(());
         }
         self.launcher.freeze().map_err(SessionError::FreezeFailed)?;
-        self.frozen_at = Some(Instant::now());
-        self.dozing_since = None;
-        self.shared.set(SessionState::Frozen, None);
+        self.lifecycle.frozen(Instant::now());
+        self.apply_acts();
         Ok(())
     }
 
@@ -7868,33 +7765,15 @@ impl Worker {
     /// for the doze delay, and a guest in Doze is frozen after `freeze_after`, when set.
     fn tick_lifecycle(&mut self) {
         // Nothing moves on while the host sleeps; its timers start again when it wakes.
-        if self.host_asleep.is_some() {
-            return;
-        }
-        let now = Instant::now();
-        match self.state() {
-            SessionState::Active
-                if !self.shown
-                    && self.screen_on
-                    && now.duration_since(self.hidden_since) >= self.config.doze_delay =>
-            {
-                self.screen_on = false;
-                self.send_body(Body::ScreenState(control::ScreenState { on: false }));
+        let timing = self.config.timing();
+        let freeze = self.lifecycle.tick(Instant::now(), &timing);
+        self.apply_acts();
+        if freeze {
+            if let Err(why) = self.freeze_now() {
+                // Tried once per stay in Doze, not again at every turn of the loop.
+                self.lifecycle.freeze_failed();
+                eprintln!("lifecycle: {why}");
             }
-            SessionState::Dozing => {
-                let (Some(after), Some(since)) = (self.config.freeze_after, self.dozing_since)
-                else {
-                    return;
-                };
-                if now.duration_since(since) >= after {
-                    if let Err(why) = self.freeze_now() {
-                        // Tried once per stay in Doze, not again at every turn of the loop.
-                        self.dozing_since = None;
-                        eprintln!("lifecycle: {why}");
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -8023,53 +7902,34 @@ impl Worker {
     /// guest is in Doze with its screen off. The guest leaves deep idle for short maintenance
     /// windows while it dozes; the session stays `Dozing` through them, and leaves it only
     /// when the screen comes on.
+    /// Each change of whether the guest's device is in deep idle goes to the watchers of
+    /// [`Session::watch_guest_idle`].
     fn guest_idle(&mut self, idle: bool) {
         // The state first, so a watcher that hears of deep idle finds the session dozing.
-        self.doze_on_idle(idle);
-        self.set_guest_idle(idle);
-    }
-
-    /// Records whether the guest's device is in deep idle, and tells the watchers of
-    /// [`Session::watch_guest_idle`] each time that changes.
-    fn set_guest_idle(&mut self, idle: bool) {
-        if self.guest_is_idle != idle {
-            self.guest_is_idle = idle;
-            self.shared
-                .publish_guest_idle(GuestIdleEvent::DeepIdle(idle));
-        }
-    }
-
-    /// The session becomes `Dozing` once the guest is in deep idle with its screen off.
-    fn doze_on_idle(&mut self, idle: bool) {
-        if idle && !self.screen_on && self.state() == SessionState::Active {
-            self.dozing_since = Some(Instant::now());
-            self.shared.set(SessionState::Dozing, None);
-        }
+        self.lifecycle.guest_idle(idle, Instant::now());
+        self.apply_acts();
     }
 
     /// The guest says how far it has got. An agent that comes takes the screen to be on and
     /// knows nothing of the power, so it is told both.
     fn guest_boot(&mut self, boot: control::GuestBoot) {
         let now = Instant::now();
-        if boot.boot_completed && self.boot_completed_at.is_none() {
-            self.boot_completed_at = Some(now);
+        if boot.boot_completed && self.lifecycle.boot_finished(now) {
             eprintln!(
                 "lifecycle: Android finished booting after {:.1} s",
-                now.duration_since(self.started_at).as_secs_f64()
+                now.duration_since(self.lifecycle.started_at())
+                    .as_secs_f64()
             );
             self.start_following_disk_space();
         }
-        if boot.agent_connected == self.agent_connected {
+        // A new agent takes the screen to be on, so what the last one said of Doze is over.
+        if !self.lifecycle.agent(boot.agent_connected, now) {
             return;
         }
-        self.agent_connected = boot.agent_connected;
         // The jobs of the agent that was there end with it.
         self.end_print_jobs();
-        // A new agent takes the screen to be on, so what the last one said of Doze is over.
-        self.set_guest_idle(false);
-        self.stall_doze = None;
+        self.apply_acts();
         if boot.agent_connected {
-            self.agent_lost_at = None;
             eprintln!("lifecycle: the agent is connected");
             if let Some(power) = self.power {
                 self.send_body(Body::PowerState(power.to_control()));
@@ -8099,7 +7959,7 @@ impl Worker {
             if let Some(name) = source.and_then(|source| source()) {
                 self.send_body(Body::DeviceName(control::DeviceName { name }));
             }
-            if !self.screen_on {
+            if !self.lifecycle.screen_on() {
                 self.send_body(Body::ScreenState(control::ScreenState { on: false }));
             }
             // An agent that was gone when the host woke has the guest's clock set now.
@@ -8167,7 +8027,6 @@ impl Worker {
             let body = self.shared.host_certificates_body();
             self.send_body(body);
         } else {
-            self.agent_lost_at = Some(now);
             // The tasks are what the agent reported, and the agent goes when Android's framework
             // restarts, which ends every app's task with it. Their windows close rather than
             // keep a last frame nothing answers, and a task number the new framework hands out
@@ -8187,7 +8046,7 @@ impl Worker {
     /// yet. Otherwise it is asked only when told.
     fn prerequisite_on_clock(&self) -> bool {
         !self.prerequisite_notified
-            || self.prerequisite_missing.is_some()
+            || self.lifecycle.prerequisite_missing()
             || (self.window_managers == 0 && self.launcher.keeps_window_manager())
     }
 
@@ -8201,38 +8060,16 @@ impl Worker {
         }
         self.next_prerequisite_check = now + PREREQUISITE_POLL;
         let missing = self.launcher.prerequisite();
-        self.prerequisite_missing = missing.map(|why| {
-            let since = self
-                .prerequisite_missing
-                .as_ref()
-                .map_or(now, |(since, _)| *since);
-            (since, why)
-        });
+        self.lifecycle.prerequisite(missing, now);
     }
 
-    /// What keeps the running guest from being ready and has lasted too long, if anything.
-    fn overdue(&mut self, now: Instant) -> Option<BootProblem> {
-        if let Some((since, why)) = &self.prerequisite_missing {
-            if now.duration_since(*since) >= self.config.prerequisite_grace {
-                return Some(BootProblem::Prerequisite(why.clone()));
-            }
-        }
-        let (stall, waited, limit) = match self.boot_completed_at {
-            None => (
-                GuestStall::BootUnfinished,
-                now.duration_since(self.started_at),
-                self.config.ready_timeout,
-            ),
-            Some(_) if self.agent_connected => return None,
-            Some(booted) => (
-                GuestStall::AgentUnreachable,
-                now.duration_since(self.agent_lost_at.map_or(booted, |lost| lost.max(booted))),
-                self.config.agent_timeout,
-            ),
+    /// What keeps the running guest from being ready, which has lasted too long, as the
+    /// problem the session reports: with what the launcher can tell about a guest that is late.
+    fn problem_for(&mut self, overdue: Overdue, now: Instant) -> BootProblem {
+        let (stall, waited) = match overdue {
+            Overdue::Prerequisite(why) => return BootProblem::Prerequisite(why),
+            Overdue::Late { stall, waited } => (stall, waited),
         };
-        if waited < limit {
-            return None;
-        }
         // The launcher reads its console for this, so only every so often.
         let known = if now < self.next_diagnosis {
             match (stall, self.shared.problem()) {
@@ -8258,13 +8095,13 @@ impl Worker {
                 stall == GuestStall::AgentUnreachable && self.launcher.agent_refused_for_keys();
             (self.launcher.explain_stall(stall), other_keys)
         });
-        Some(match stall {
+        match stall {
             GuestStall::BootUnfinished => BootProblem::BootUnfinished { waited, detail },
             GuestStall::AgentUnreachable if other_keys => {
                 BootProblem::DiskFromOtherKeys { waited, detail }
             }
             GuestStall::AgentUnreachable => BootProblem::AgentUnreachable { waited, detail },
-        })
+        }
     }
 
     /// Records `problem` as what keeps the guest from being ready, logging a new kind of it.
@@ -8302,54 +8139,24 @@ impl Worker {
             }
         }
         self.check_prerequisite(now);
-        if let Some((since, why)) = &self.prerequisite_missing {
-            if now.duration_since(*since) >= self.config.prerequisite_stop_after {
-                let why = why.clone();
+        let timing = self.config.timing();
+        match self.lifecycle.check_boot(now, &timing) {
+            BootCheck::Lost(why) => {
                 self.stop(StopReason::PrerequisiteLost(why));
                 return false;
             }
-        }
-        if let Some(problem) = self.overdue(now) {
-            self.report_problem(problem);
-            if self.state() != SessionState::Stalled {
-                if self.state() == SessionState::Dozing && self.agent_connected {
-                    self.stall_doze =
-                        Some(self.dozing_since.map(|since| now.duration_since(since)));
-                }
-                self.dozing_since = None;
-                self.shared.set(SessionState::Stalled, None);
+            BootCheck::Overdue(overdue) => {
+                let problem = self.problem_for(overdue, now);
+                self.report_problem(problem);
             }
-            return true;
-        }
-        let ready = self.boot_completed_at.is_some()
-            && self.agent_connected
-            && self.prerequisite_missing.is_none();
-        match self.state() {
-            SessionState::Starting | SessionState::Stalled if ready => {
+            BootCheck::Ready => {
                 self.shared.set_problem(None);
                 self.shared.forget_last_reason();
-                // The doze delay counts from here when no window is shown.
-                self.hidden_since = now;
-                let doze = self.stall_doze.take();
-                if !self.screen_on && (doze.is_some() || self.guest_is_idle) {
-                    // The guest has dozed all along. A timer that had given up stays given up.
-                    self.dozing_since = match doze {
-                        Some(counted) => {
-                            counted.map(|counted| now.checked_sub(counted).unwrap_or(now))
-                        }
-                        None => Some(now),
-                    };
-                    self.shared.set(SessionState::Dozing, None);
-                } else {
-                    self.shared.set(SessionState::Active, None);
-                }
             }
-            SessionState::Stalled => {
-                self.shared.set_problem(None);
-                self.shared.set(SessionState::Starting, None);
-            }
-            _ => {}
+            BootCheck::Recovered => self.shared.set_problem(None),
+            BootCheck::Unchanged => {}
         }
+        self.apply_acts();
         true
     }
 
@@ -8359,17 +8166,15 @@ impl Worker {
         loop {
             let Some(why) = self.launcher.prerequisite() else {
                 self.shared.set_problem(None);
-                if self.state() == SessionState::Stalled {
-                    self.shared.set(SessionState::Starting, None);
-                }
+                self.lifecycle.prerequisite_ready();
+                self.apply_acts();
                 return true;
             };
             self.report_problem(BootProblem::Prerequisite(why));
-            if self.state() == SessionState::Starting
-                && began.elapsed() >= self.config.prerequisite_grace
-            {
-                self.shared.set(SessionState::Stalled, None);
-            }
+            let timing = self.config.timing();
+            self.lifecycle
+                .prerequisite_awaited(began.elapsed(), &timing);
+            self.apply_acts();
             match self.next_command(Some(Instant::now() + PREREQUISITE_POLL)) {
                 Ok(command) => {
                     if !self.handle_starting(command) {
@@ -8388,18 +8193,12 @@ impl Worker {
 
     fn start(&mut self, reason: &str) {
         eprintln!("session: starting Android, asked by: {reason}");
-        self.shared.set(SessionState::Starting, None);
-        self.boot_completed_at = None;
+        self.lifecycle.starting();
+        self.apply_acts();
         self.disk_follow.reset();
         self.disk_pending = false;
         self.disk_error_logged = false;
         self.disk_room_sent = None;
-        self.agent_connected = false;
-        self.agent_lost_at = None;
-        self.prerequisite_missing = None;
-        self.set_guest_idle(false);
-        self.stall_doze = None;
-        self.frozen_at = None;
         if !self.wait_for_prerequisite() {
             return;
         }
@@ -8407,13 +8206,11 @@ impl Worker {
             Ok(secret) => secret,
             Err(why) => {
                 // The host's own random source failed: nothing of the image ran.
-                self.shared.set(
-                    SessionState::Stopped,
-                    Some(StopReason::HostFailed {
-                        why,
-                        diagnostics: None,
-                    }),
-                );
+                self.lifecycle.stopped();
+                self.apply_acts_with(Some(StopReason::HostFailed {
+                    why,
+                    diagnostics: None,
+                }));
                 return;
             }
         };
@@ -8456,7 +8253,8 @@ impl Worker {
             // The launcher may have got part of the way; make sure nothing is left behind. A
             // guest it did start is stopped as any other.
             if self.launcher.can_power_off() {
-                self.shared.set(SessionState::Stopping, None);
+                self.lifecycle.stopping();
+                self.apply_acts();
                 self.exit_notified = self.launcher.notify_exit(self.exit_notice());
                 let limit = self.channel_send_limit();
                 self.power_off(true, limit);
@@ -8469,7 +8267,8 @@ impl Worker {
                 },
                 crate::start_failure::FailureSide::Guest => StopReason::GuestFailedToStart(why),
             };
-            self.shared.set(SessionState::Stopped, Some(reason));
+            self.lifecycle.stopped();
+            self.apply_acts_with(Some(reason));
             return;
         }
         // The guest renders while it boots, before the agent connects, and the compositor
@@ -8493,7 +8292,7 @@ impl Worker {
         self.shared
             .set_vm_memory_mb(self.memory_growth.as_ref().map(MemoryGrowth::current_mb));
         let started = Instant::now();
-        self.started_at = started;
+        self.lifecycle.launched(started);
         // A new boot of Android: the root policy is read again and no app keeps a grace.
         if let Some((approval, _)) = &*self
             .shared
@@ -8676,9 +8475,7 @@ impl Worker {
         }
         // The agent takes the screen to be on when it connects. The session stays Starting
         // until the guest says it is ready.
-        self.screen_on = true;
-        self.hidden_since = Instant::now();
-        self.dozing_since = None;
+        self.lifecycle.daemon_connected(Instant::now());
         self.power_pending = false;
         self.host_memory_pending = false;
         // The control daemon takes every task to be shown until it is told.
@@ -8794,7 +8591,7 @@ impl Worker {
             }
             // A guest still connecting is told the clock once its agent is there.
             Command::HostWoke(wall_clock) => {
-                self.host_asleep = None;
+                self.lifecycle.forget_sleep();
                 self.clock_pending = Some((wall_clock, Instant::now()));
                 true
             }
@@ -8909,39 +8706,16 @@ impl Worker {
             if self.prerequisite_on_clock() {
                 at(Some(self.next_prerequisite_check));
             }
-            if let Some((since, _)) = &self.prerequisite_missing {
-                at(fresh(later(*since, self.config.prerequisite_grace)));
-                at(fresh(later(*since, self.config.prerequisite_stop_after)));
-            }
-            match self.boot_completed_at {
-                None => at(fresh(later(self.started_at, self.config.ready_timeout))),
-                Some(booted) if !self.agent_connected => {
-                    let since = self.agent_lost_at.map_or(booted, |lost| lost.max(booted));
-                    at(fresh(later(since, self.config.agent_timeout)));
-                }
-                Some(_) => {}
-            }
             // A stall's detail is read again as the counts in it grow.
             if state == SessionState::Stalled {
                 at(fresh(Some(self.next_diagnosis)));
             }
         }
-        // tick_lifecycle, which waits while the host sleeps.
-        if self.host_asleep.is_none() {
-            match state {
-                SessionState::Active if !self.shown && self.screen_on => {
-                    at(later(self.hidden_since, self.config.doze_delay));
-                }
-                SessionState::Dozing => {
-                    if let (Some(after), Some(since)) =
-                        (self.config.freeze_after, self.dozing_since)
-                    {
-                        at(later(since, after));
-                    }
-                }
-                _ => {}
-            }
-        }
+        // The lifecycle's own: the boot's waits, which a frozen guest skips, and the screen's and
+        // the freeze's, which wait while the host sleeps.
+        at(self
+            .lifecycle
+            .next_deadline(self.ticked_at, &self.config.timing()));
         // tick_refresh.
         at(self
             .shared
@@ -8971,7 +8745,7 @@ impl Worker {
     /// booted the daemon is not asked; a frozen guest cannot answer, so it is asked when it
     /// thaws.
     fn follow_disk_space(&mut self) {
-        if self.boot_completed_at.is_none() {
+        if !self.lifecycle.booted() {
             return;
         }
         if self.state() == SessionState::Frozen {
@@ -9839,7 +9613,8 @@ impl Worker {
         // take is ended before long.
         let limit = self.channel_send_limit();
         self.shared.set_problem(None);
-        self.shared.set(SessionState::Stopping, None);
+        self.lifecycle.stopping();
+        self.apply_acts();
         // The guest's tasks end with it, so their windows close even when it died.
         self.shared.clear_tasks();
         // So do its print jobs.
@@ -9901,13 +9676,14 @@ impl Worker {
                 if std::mem::take(&mut self.retry_boot) {
                     self.start("a boot whose guest never ran, tried once more");
                 } else {
-                    self.shared.set(SessionState::Stopped, Some(reason))
+                    self.lifecycle.stopped();
+                    self.apply_acts_with(Some(reason));
                 }
             }
             Err(why) => {
                 self.retry_boot = false;
-                self.shared
-                    .set(SessionState::Stopping, Some(StopReason::StopFailed(why)))
+                self.lifecycle.stopping();
+                self.apply_acts_with(Some(StopReason::StopFailed(why)));
             }
         }
     }

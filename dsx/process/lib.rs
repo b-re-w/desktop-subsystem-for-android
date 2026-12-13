@@ -11,6 +11,8 @@
 //!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
+//! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
+//!   from one to the next.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
@@ -20,6 +22,7 @@ pub mod follower;
 pub mod guest;
 #[cfg(windows)]
 pub mod kernel;
+pub mod session;
 mod start;
 #[cfg(windows)]
 pub mod tie;
