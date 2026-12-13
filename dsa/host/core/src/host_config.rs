@@ -369,7 +369,12 @@ pub fn settings_store(
     first_channel: Option<ReleaseChannel>,
     previous_render_gpu: Option<PreviousRenderGpu>,
 ) -> Arc<dyn SettingsStore> {
-    Arc::new(service_settings(dir, first_channel, previous_render_gpu))
+    Arc::new(service_settings(
+        dir,
+        &crate::android_settings::LAYOUT,
+        first_channel,
+        previous_render_gpu,
+    ))
 }
 
 /// The settings in `dir`, with the release channel recorded first when the settings record none
@@ -381,7 +386,12 @@ pub fn service_file_settings(
     previous_render_gpu: Option<PreviousRenderGpu>,
     build: &str,
 ) -> FileSettings {
-    let files = service_settings(dir, Some(first_channel), previous_render_gpu);
+    let files = service_settings(
+        dir,
+        &crate::android_settings::LAYOUT,
+        Some(first_channel),
+        previous_render_gpu,
+    );
     keep_first_channel_logged(&files, build);
     files
 }

@@ -166,7 +166,8 @@ impl AndroidClient for HostApiClient {
     }
 
     fn set_android_settings(&mut self, settings: &Settings) -> Result<SettingsReport, ClientError> {
-        self.set_settings_wire(settings).map(settings_from_wire)
+        self.set_settings_wire(settings, &super::SETTINGS_WIRE)
+            .map(settings_from_wire)
     }
 
     fn arm_translation(&mut self) -> Result<ArmTranslationStatus, ClientError> {

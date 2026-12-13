@@ -548,13 +548,18 @@ fn fr30_an_apps_full_screen_choice_and_the_default_cross_the_local_api() {
     );
     // The default for every app is a setting of its own, which the window manager reads with
     // the apps' choices.
-    let mut settings = client.settings().unwrap().settings;
+    let mut settings = client
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap()
+        .settings;
     settings.app_full_screen = FullScreenDefaults {
         fullscreen: FullScreenPlace::Window,
         immersive: FullScreenPlace::Window,
         top_edge_reveal: true,
     };
-    let changed = client.set_settings(&settings).unwrap();
+    let changed = client
+        .set_settings(&settings, &dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap();
     assert_eq!(changed.settings.app_full_screen, settings.app_full_screen);
     let windows = client.app_windows().unwrap();
     assert_eq!(windows.apps, vec![video]);

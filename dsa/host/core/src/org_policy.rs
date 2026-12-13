@@ -516,8 +516,8 @@ impl ManagedSettings {
         let mut stored = None;
         for (_, field, _) in policy.fields() {
             if let Some(machine_field) = field.machine {
-                let stored = *stored.get_or_insert_with(|| self.inner.machine());
-                (machine_field.set)(&mut kept, (machine_field.get)(&stored));
+                let stored = stored.get_or_insert_with(|| self.inner.machine());
+                (machine_field.set)(&mut kept, (machine_field.get)(stored));
             }
         }
         self.inner.set_machine(kept)
@@ -578,7 +578,7 @@ mod tests {
     use super::*;
     use crate::settings::MemorySettings;
 
-    /// The values of a guest that is not Android: one flag over a user's setting, one over a
+    /// The values of a made-up guest: one flag over a user's setting, one over a
     /// setting that is the machine's too, and one text value the guest applies itself.
     static OTHER_GUEST: [PolicyEntry; 3] = [
         PolicyEntry {

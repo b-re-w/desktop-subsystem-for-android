@@ -20,13 +20,13 @@ use dsa_transport::{Connection, Stop};
 use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk};
 use crate::alt_stores::{self, PlayPackages};
-use crate::android_settings::AndroidSettings;
+use crate::android_settings::{AndroidMachineOptions, AndroidOptionsOf, AndroidSettings};
 use crate::apk::{self, InstallPart, InstalledPackage};
 use crate::arm_translation::{self, GuestArmTranslation, Package};
 use crate::gapps::{self, GappsPackage, GuestGapps};
 use crate::host_api::{
-    error, installed_of, not_a_package, now_stamp, on_off, GuestApi, HostApiService,
-    PolicyFollower, UserAndroid,
+    error, installed_of, not_a_package, now_stamp, on_off, GuestApi, GuestSettingsWire,
+    HostApiService, PolicyFollower, UserAndroid,
 };
 use crate::native_abi::{self, NativeLibraries};
 use crate::session::SessionState;
@@ -281,6 +281,29 @@ impl GuestApi for AndroidApi {
         self.fill_app_root(service, user, installed);
     }
 
+    fn settings_wire(&self) -> &dyn GuestSettingsWire {
+        &super::SETTINGS_WIRE
+    }
+
+    fn settings_said(&self, settings: &Settings) -> Vec<(&'static str, String)> {
+        let android = settings.android();
+        vec![
+            (
+                "clipboard",
+                format!("links in Android {}", on_off(android.links_in_android)),
+            ),
+            (
+                "resize_trace",
+                format!(
+                    "developer mode {} (adb port {}, auto-connect {})",
+                    on_off(android.developer_mode),
+                    android.adb_port,
+                    on_off(android.adb_auto_connect)
+                ),
+            ),
+        ]
+    }
+
     fn settings_into(
         &self,
         service: &HostApiService,
@@ -314,9 +337,11 @@ impl GuestApi for AndroidApi {
         settings: &Settings,
     ) -> Result<(), String> {
         let part = self.android_parts.of(android);
-        part.adb_auto_connect(settings.adb_auto_connect);
+        let options = settings.android();
+        part.links_in_android(options.links_in_android);
+        part.adb_auto_connect(options.adb_auto_connect);
         crate::root_elevation::apply(part, store, user);
-        if let Err(why) = part.developer_mode(settings.developer_mode, settings.adb_port) {
+        if let Err(why) = part.developer_mode(options.developer_mode, options.adb_port) {
             // Kept as chosen, so it applies when the port is free again (the next start of the
             // service), but the caller learns why adb cannot connect now.
             eprintln!("local API: developer mode for {user}: {why}");
@@ -333,7 +358,8 @@ impl GuestApi for AndroidApi {
         before: &MachineSettings,
         settings: &Settings,
     ) {
-        if settings.root_elevation != before.root_elevation {
+        let root_elevation = settings.android().root_elevation;
+        if root_elevation != before.root_elevation() {
             // The switch is the computer's, so every user's Android follows it. The feature is
             // set up at boot (the kernel hook and the guest relay), so turning it on applies
             // from the next start of Android; turning it off hides su from every app of a
@@ -350,8 +376,8 @@ impl GuestApi for AndroidApi {
             eprintln!(
                 "local API: {} turned root elevation {} ({})",
                 user,
-                on_off(settings.root_elevation),
-                if settings.root_elevation {
+                on_off(root_elevation),
+                if root_elevation {
                     "it applies from the next start of Android"
                 } else {
                     "su is hidden from every app of a running Android now"
@@ -476,7 +502,7 @@ impl AndroidApi {
                 "the level must be off, ask or remember",
             );
         };
-        if !store.machine().root_elevation {
+        if !store.machine().root_elevation() {
             return app_root(
                 types::AppRootStatus::FeatureOff,
                 "off",
@@ -737,10 +763,10 @@ impl AndroidApi {
         let Some((store, _facts)) = service.settings_store() else {
             return String::new();
         };
-        if !settings.developer_mode {
+        if !settings.android().developer_mode {
             return String::new();
         }
-        if !store.machine().root_elevation {
+        if !store.machine().root_elevation() {
             return "unavailable".to_string();
         }
         let Ok(saved) = store.root_apps(user) else {
@@ -763,7 +789,7 @@ impl AndroidApi {
         let Some((store, _facts)) = service.settings_store() else {
             return;
         };
-        if !store.machine().root_elevation {
+        if !store.machine().root_elevation() {
             for app in &mut installed.apps {
                 app.root = "unavailable".to_string();
             }
@@ -974,7 +1000,7 @@ impl AndroidApi {
         guest: Option<GuestArmTranslation>,
     ) -> Result<ArmTranslationStatus, String> {
         let package = store.arm_translation(&peer.user)?;
-        let enabled = store.get(&peer.user)?.arm_translation;
+        let enabled = store.get(&peer.user)?.android().arm_translation;
         let default = self
             .default_arm_translation
             .as_ref()
@@ -2305,7 +2331,10 @@ fn apply_managed(android: &dyn AndroidUser, store: &dyn SettingsStore, user: &st
     crate::root_elevation::apply(android, store, user);
     match store.get(user) {
         Ok(settings) => {
-            if let Err(why) = android.developer_mode(settings.developer_mode, settings.adb_port) {
+            if let Err(why) = android.developer_mode(
+                settings.android().developer_mode,
+                settings.android().adb_port,
+            ) {
                 eprintln!("organization policy: developer mode for {user}: {why}");
             }
         }

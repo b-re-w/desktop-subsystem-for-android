@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::AndroidService;
+use dsa_host_core::android_settings::AndroidOptionsOf;
 use dsa_host_core::boot::{BootPlanner, MemoryInputs};
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
@@ -610,7 +611,11 @@ fn apply_settings(
 ) {
     android.freeze_when_idle(settings.as_ref().is_some_and(|s| s.freeze));
     android.share_clipboard(settings.as_ref().is_none_or(|s| s.clipboard));
-    android.links_in_android(settings.as_ref().is_some_and(|s| s.links_in_android));
+    dsa_host_core::android_api::session_part(android.as_ref()).links_in_android(
+        settings
+            .as_ref()
+            .is_some_and(|s| s.android().links_in_android),
+    );
     android.image_auto_restart(settings.as_ref().is_none_or(|s| s.image_auto_restart));
     android.trust_host_certificates(settings.as_ref().is_none_or(|s| s.host_certificates));
     android.share_folders(
@@ -621,11 +626,14 @@ fn apply_settings(
                 s.shared_folders.clone()
             }),
     );
-    dsa_host_core::android_api::session_part(android.as_ref())
-        .adb_auto_connect(settings.as_ref().is_none_or(|s| s.adb_auto_connect));
-    if let Some(settings) = settings.as_ref().filter(|s| s.developer_mode) {
+    dsa_host_core::android_api::session_part(android.as_ref()).adb_auto_connect(
+        settings
+            .as_ref()
+            .is_none_or(|s| s.android().adb_auto_connect),
+    );
+    if let Some(settings) = settings.as_ref().filter(|s| s.android().developer_mode) {
         if let Err(why) = dsa_host_core::android_api::session_part(android.as_ref())
-            .developer_mode(true, settings.adb_port)
+            .developer_mode(true, settings.android().adb_port)
         {
             eprintln!("{build}: developer mode: {why}");
         }

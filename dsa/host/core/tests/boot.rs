@@ -115,7 +115,10 @@ fn rules() -> ImageRulesOwned {
 fn memory(root: &Path, fixed_mb: Option<u32>, total_kb: Option<u64>) -> MemoryInputs {
     MemoryInputs {
         fixed_mb,
-        settings: Arc::new(FileSettings::new(root.join("settings"))),
+        settings: Arc::new(FileSettings::new(
+            root.join("settings"),
+            &dsa_host_core::android_settings::LAYOUT,
+        )),
         user: "u".into(),
         ceiling: GrowthCeiling::HostLessReserve,
         facts: Arc::new(Facts(total_kb)),

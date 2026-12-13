@@ -4,11 +4,12 @@
 use dsa_protocol::host_api::types;
 
 use crate::adb_discovery::AutoConnectState;
+use crate::android_settings::{normalise_adb_port, AndroidOptions};
 use crate::arm_translation::{GuestArmTranslation, Package, Source, Translator};
 use crate::gapps::{self, GappsPackage, GuestGapps};
 use crate::graphics_state::GraphicsState;
-use crate::host_api::{NetworkStatus, ServiceFacts, ServiceSettings};
-use crate::settings::Settings;
+use crate::host_api::{GuestSettingsWire, NetworkStatus, ServiceFacts, ServiceSettings};
+use crate::settings::{GuestSettings, Settings};
 use crate::touch_gestures::TouchGesturesState;
 use crate::widevine::{WidevinePackage, WidevineStatus};
 
@@ -400,7 +401,7 @@ pub(crate) fn settings_from_wire(mut settings: types::Settings) -> SettingsRepor
         touch_gestures,
         graphics,
         imported_certificates,
-    } = ServiceSettings::from_wire(settings);
+    } = ServiceSettings::from_wire(settings, &SETTINGS_WIRE);
     SettingsReport {
         settings,
         facts,
@@ -413,5 +414,49 @@ pub(crate) fn settings_from_wire(mut settings: types::Settings) -> SettingsRepor
         root_approver_unrecorded,
         imported_certificates,
         install,
+    }
+}
+
+/// How Android's own settings travel in the local API's settings message: the link, developer
+/// mode, adb, ARM translation and root elevation fields.
+pub struct AndroidSettingsWire;
+
+/// Android's own settings in the local API's settings message, for its part of the service and
+/// for every client of a service with Android.
+pub static SETTINGS_WIRE: AndroidSettingsWire = AndroidSettingsWire;
+
+impl GuestSettingsWire for AndroidSettingsWire {
+    fn read(&self, wire: &types::Settings) -> GuestSettings {
+        let mut guest = GuestSettings::default();
+        AndroidOptions {
+            links_in_android: wire.links_in_android,
+            developer_mode: wire.developer_mode,
+            // 0 means the default port, and so does one that is not a port at all.
+            adb_port: normalise_adb_port(u16::try_from(wire.adb_port).unwrap_or(0)),
+            adb_auto_connect: wire.adb_auto_connect,
+            arm_translation: wire.arm_translation,
+            root_elevation: wire.root_elevation,
+        }
+        .put_guest(&mut guest);
+        guest
+    }
+
+    fn refusal(&self, wire: &types::Settings) -> Option<String> {
+        u16::try_from(wire.adb_port).err().map(|_| {
+            format!(
+                "the adb port {} is not a TCP port; use one from 1 to 65535",
+                wire.adb_port
+            )
+        })
+    }
+
+    fn write(&self, settings: &GuestSettings, wire: &mut types::Settings) {
+        let android = AndroidOptions::of_guest(settings);
+        wire.links_in_android = android.links_in_android;
+        wire.root_elevation = android.root_elevation;
+        wire.developer_mode = android.developer_mode;
+        wire.adb_port = android.adb_port.into();
+        wire.adb_auto_connect = android.adb_auto_connect;
+        wire.arm_translation = android.arm_translation;
     }
 }

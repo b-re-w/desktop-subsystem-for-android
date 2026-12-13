@@ -32,8 +32,9 @@ use crate::background::{
 };
 use crate::files::{FileAction, FileTransfer, MAX_FILE_BYTES};
 use crate::host_api::{
-    running_of, stop_every, ClientError, HostApiClient, HostApiService, ProgramUpdate,
-    ServiceFacts, UpdateProgram, UserAndroid, UserAndroids,
+    running_of, stop_every, ClientError, GuestApi, GuestSettingsWire, HostApiClient,
+    HostApiService, NoGuestSettings, ProgramUpdate, ServiceFacts, UpdateProgram, UserAndroid,
+    UserAndroids,
 };
 use crate::ime::{ImeCursor, ImeEvent};
 use crate::input::{
@@ -47,7 +48,9 @@ use crate::print::{
     Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintRequest,
 };
 use crate::session::{BackgroundRequest, SessionState};
-use crate::settings::{MemorySettings, Settings, SettingsStore};
+use crate::settings::{
+    GuestKey, GuestSettings, GuestValue, MemorySettings, Settings, SettingsStore,
+};
 use crate::tasks::{
     Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest, TaskRequestError, TaskTable,
     TaskWatch,
@@ -109,8 +112,6 @@ pub struct FakeGuest<P> {
     pub tasks_shown: Mutex<Vec<Vec<i32>>>,
     /// Each word on whether it may be frozen when idle, in order.
     pub freeze_when_idle: Mutex<Vec<bool>>,
-    /// Each word on whether web links open in it, in order.
-    pub links_in_android: Mutex<Vec<bool>>,
     /// Each word that a window manager began (`true`) or stopped watching the tasks, in order.
     pub window_manager_watching: Waited<Vec<bool>>,
     /// Whether it says the host's resolver answers its DNS queries.
@@ -464,7 +465,6 @@ impl<P: Default> FakeGuest<P> {
             shown: Mutex::new(Vec::new()),
             tasks_shown: Mutex::new(Vec::new()),
             freeze_when_idle: Mutex::new(Vec::new()),
-            links_in_android: Mutex::new(Vec::new()),
             window_manager_watching: Waited::default(),
             dns_answered_by_host: Mutex::new(None),
             shared_folders: Mutex::new(Vec::new()),
@@ -632,9 +632,6 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
     }
     fn freeze_when_idle(&self, on: bool) {
         self.freeze_when_idle.lock().unwrap().push(on);
-    }
-    fn links_in_android(&self, on: bool) {
-        self.links_in_android.lock().unwrap().push(on);
     }
     fn image_auto_restart(&self, on: bool) {
         self.image_auto_restart.lock().unwrap().push(on);
@@ -1542,8 +1539,8 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::android_files_reach_the_caller(&mut || $make);
         }
         #[test]
-        fn fr9_the_link_setting_reaches_the_callers_android() {
-            $crate::host_api_conformance::link_setting_reaches_the_caller(&mut || $make);
+        fn fr17_a_guests_own_settings_travel_with_the_settings() {
+            $crate::host_api_conformance::guest_settings_travel_with_the_settings(&mut || $make);
         }
         #[test]
         fn fr5_touch_gestures_off_is_on_by_default_and_reports_what_the_window_manager_said() {
@@ -3231,18 +3228,27 @@ pub fn clipboard_setting_reaches_the_caller(make: MakeLocal<'_>) {
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     assert!(
-        client.settings().unwrap().settings.clipboard,
+        client
+            .settings(&NoGuestSettings)
+            .unwrap()
+            .settings
+            .clipboard,
         "on by default"
     );
     let off = client
-        .set_settings(&Settings {
-            clipboard: false,
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings {
+                clipboard: false,
+                ..Settings::default()
+            },
+            &NoGuestSettings,
+        )
         .expect("turning clipboard sharing off");
     assert!(!off.settings.clipboard);
     assert!(!store.get(&user).unwrap().clipboard);
-    client.set_settings(&Settings::default()).unwrap();
+    client
+        .set_settings(&Settings::default(), &NoGuestSettings)
+        .unwrap();
     assert_eq!(
         *androids.of(&user).unwrap().clipboard_shared.lock().unwrap(),
         vec![false, true]
@@ -3537,7 +3543,7 @@ pub fn touch_gestures_report_reaches_the_settings(make: MakeLocal<'_>) {
         HostApiService::new(androids, "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
-    let fresh = client.settings().unwrap();
+    let fresh = client.settings(&NoGuestSettings).unwrap();
     assert!(fresh.settings.touch_gestures_off, "on by default");
     assert_eq!(fresh.touch_gestures, TouchGesturesState::Unknown);
 
@@ -3545,7 +3551,7 @@ pub fn touch_gestures_report_reaches_the_settings(make: MakeLocal<'_>) {
         .report_touch_gestures(&TouchGesturesState::Available)
         .expect("the window manager's report");
     assert_eq!(
-        client.settings().unwrap().touch_gestures,
+        client.settings(&NoGuestSettings).unwrap().touch_gestures,
         TouchGesturesState::Available
     );
 
@@ -3553,10 +3559,13 @@ pub fn touch_gestures_report_reaches_the_settings(make: MakeLocal<'_>) {
     client.report_touch_gestures(&failed).unwrap();
     // A client that turns the setting off still sees why it cannot be used.
     let off = client
-        .set_settings(&Settings {
-            touch_gestures_off: false,
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings {
+                touch_gestures_off: false,
+                ..Settings::default()
+            },
+            &NoGuestSettings,
+        )
         .expect("turning the setting off");
     assert!(!off.settings.touch_gestures_off);
     assert_eq!(off.touch_gestures, failed);
@@ -3566,7 +3575,7 @@ pub fn touch_gestures_report_reaches_the_settings(make: MakeLocal<'_>) {
         .report_touch_gestures(&TouchGesturesState::Unsupported)
         .unwrap();
     assert_eq!(
-        client.settings().unwrap().touch_gestures,
+        client.settings(&NoGuestSettings).unwrap().touch_gestures,
         TouchGesturesState::Unsupported
     );
 }
@@ -3580,23 +3589,29 @@ pub fn graphics_report_reaches_the_settings_and_gates_the_start(make: MakeLocal<
         HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
-    let fresh = client.settings().unwrap();
+    let fresh = client.settings(&NoGuestSettings).unwrap();
     assert_eq!(fresh.settings.vulkan_driver, "auto", "auto by default");
     assert_eq!(fresh.graphics, GraphicsState::Unknown);
 
     // The setting is the user's, normalised, and anything else is refused.
     let dozen = client
-        .set_settings(&Settings {
-            vulkan_driver: "Dozen".into(),
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings {
+                vulkan_driver: "Dozen".into(),
+                ..Settings::default()
+            },
+            &NoGuestSettings,
+        )
         .expect("choosing dozen");
     assert_eq!(dozen.settings.vulkan_driver, "dozen");
     assert_eq!(store.get(&user).unwrap().vulkan_driver, "dozen");
-    match client.set_settings(&Settings {
-        vulkan_driver: "swiftshader".into(),
-        ..Settings::default()
-    }) {
+    match client.set_settings(
+        &Settings {
+            vulkan_driver: "swiftshader".into(),
+            ..Settings::default()
+        },
+        &NoGuestSettings,
+    ) {
         Err(ClientError::Service { code, detail }) => {
             assert_eq!(code, ErrorCode::InvalidSetting);
             assert!(detail.contains("Vulkan driver"), "{detail}");
@@ -3610,7 +3625,7 @@ pub fn graphics_report_reaches_the_settings_and_gates_the_start(make: MakeLocal<
     client
         .report_graphics(&missing)
         .expect("the window manager's report");
-    assert_eq!(client.settings().unwrap().graphics, missing);
+    assert_eq!(client.settings(&NoGuestSettings).unwrap().graphics, missing);
     match client.start() {
         Err(ClientError::Service { code, detail }) => {
             assert_eq!(code, ErrorCode::Unavailable);
@@ -3629,35 +3644,154 @@ pub fn graphics_report_reaches_the_settings_and_gates_the_start(make: MakeLocal<
     // Once the renderer runs, even on the CPU, Android starts.
     let cpu = GraphicsState::LayeredOnCpu("Microsoft Basic Render Driver".into());
     client.report_graphics(&cpu).unwrap();
-    assert_eq!(client.settings().unwrap().graphics, cpu);
+    assert_eq!(client.settings(&NoGuestSettings).unwrap().graphics, cpu);
     assert_eq!(client.start().unwrap().state, SessionState::Active);
 }
 
-pub fn link_setting_reaches_the_caller(make: MakeLocal<'_>) {
+/// A made-up guest's own setting of each user: how far its windows are zoomed, in percent.
+pub static MADE_UP_ZOOM: GuestKey = GuestKey {
+    name: "zoom",
+    after: "freeze",
+    default: GuestValue::U16(100),
+    keep: GuestKey::as_given,
+};
+
+/// A made-up guest's own setting of the computer: whether its printer is shared.
+pub static MADE_UP_PRINTER: GuestKey = GuestKey {
+    name: "shared_printer",
+    after: "image_updates",
+    default: GuestValue::Bool(false),
+    keep: GuestKey::as_given,
+};
+
+/// How the made-up guest's settings travel: as `name=value` words in the list of managed
+/// settings, which the service every guest shares leaves to the guest.
+pub struct MadeUpSettingsWire;
+
+/// The made-up guest's settings in the settings message.
+pub static MADE_UP_SETTINGS: MadeUpSettingsWire = MadeUpSettingsWire;
+
+impl MadeUpSettingsWire {
+    fn value(wire: &types::Settings, key: &GuestKey) -> Option<String> {
+        let prefix = format!("{}=", key.name);
+        wire.managed
+            .iter()
+            .find_map(|word| word.strip_prefix(&prefix).map(str::to_string))
+    }
+}
+
+impl GuestSettingsWire for MadeUpSettingsWire {
+    fn read(&self, wire: &types::Settings) -> GuestSettings {
+        let mut settings = GuestSettings::default();
+        if let Some(zoom) = Self::value(wire, &MADE_UP_ZOOM).and_then(|zoom| zoom.parse().ok()) {
+            settings.user.set(&MADE_UP_ZOOM, GuestValue::U16(zoom));
+        }
+        if let Some(shared) = Self::value(wire, &MADE_UP_PRINTER) {
+            settings
+                .machine
+                .set(&MADE_UP_PRINTER, GuestValue::Bool(shared == "on"));
+        }
+        settings
+    }
+
+    fn refusal(&self, wire: &types::Settings) -> Option<String> {
+        (Self::value(wire, &MADE_UP_ZOOM).as_deref() == Some("0"))
+            .then(|| "a zoom of 0 shows nothing; use one from 1".to_string())
+    }
+
+    fn write(&self, settings: &GuestSettings, wire: &mut types::Settings) {
+        if let GuestValue::U16(zoom) = settings.user.get(&MADE_UP_ZOOM) {
+            wire.managed.push(format!("zoom={zoom}"));
+        }
+        if let GuestValue::Bool(shared) = settings.machine.get(&MADE_UP_PRINTER) {
+            wire.managed.push(format!(
+                "shared_printer={}",
+                if shared { "on" } else { "off" }
+            ));
+        }
+    }
+}
+
+/// The made-up guest's part of the service: its settings, and nothing else.
+pub struct MadeUpGuestPart;
+
+impl GuestApi for MadeUpGuestPart {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn settings_wire(&self) -> &dyn GuestSettingsWire {
+        &MADE_UP_SETTINGS
+    }
+}
+
+/// The made-up guest's settings in `settings`: the zoom of the user's windows, and whether the
+/// computer's printer is shared.
+pub fn made_up_settings(settings: &GuestSettings) -> (GuestValue, GuestValue) {
+    (
+        settings.user.get(&MADE_UP_ZOOM),
+        settings.machine.get(&MADE_UP_PRINTER),
+    )
+}
+
+pub fn guest_settings_travel_with_the_settings(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(PlainGuests::default());
-    let service =
-        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids, "test service")
+        .with_guest(MadeUpGuestPart)
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
-    assert!(
-        !client.settings().unwrap().settings.links_in_android,
-        "links open on the host by default"
-    );
-    let changed = client
-        .set_settings(&Settings {
-            links_in_android: true,
-            ..Settings::default()
-        })
-        .expect("letting links open in Android");
-    assert!(changed.settings.links_in_android);
-    assert!(store.get(&user).unwrap().links_in_android);
-    client.set_settings(&Settings::default()).unwrap();
+    let fresh = client.settings(&MADE_UP_SETTINGS).unwrap().settings;
     assert_eq!(
-        *androids.of(&user).unwrap().links_in_android.lock().unwrap(),
-        vec![true, false]
+        made_up_settings(&fresh.guest),
+        (GuestValue::U16(100), GuestValue::Bool(false)),
+        "the guest's defaults"
     );
+
+    // The guest's own setting is saved and answered with the others.
+    let mut zoomed = fresh.clone();
+    zoomed.guest.user.set(&MADE_UP_ZOOM, GuestValue::U16(150));
+    let changed = client.set_settings(&zoomed, &MADE_UP_SETTINGS).unwrap();
+    assert_eq!(changed.settings, zoomed);
+    assert_eq!(
+        store.get(&user).unwrap().guest.user.get(&MADE_UP_ZOOM),
+        GuestValue::U16(150)
+    );
+
+    // A change of a setting every guest has keeps the guest's own as they were read.
+    let mut read = client.settings(&MADE_UP_SETTINGS).unwrap().settings;
+    assert_eq!(read, zoomed);
+    read.clipboard = false;
+    client.set_settings(&read, &MADE_UP_SETTINGS).unwrap();
+    let kept = store.get(&user).unwrap();
+    assert!(!kept.clipboard);
+    assert_eq!(kept.guest.user.get(&MADE_UP_ZOOM), GuestValue::U16(150));
+
+    // What the guest refuses is not saved, and the caller learns why.
+    let mut nothing = read.clone();
+    nothing.guest.user.set(&MADE_UP_ZOOM, GuestValue::U16(0));
+    match client.set_settings(&nothing, &MADE_UP_SETTINGS) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::InvalidSetting);
+            assert!(detail.contains("a zoom of 0"), "{detail}");
+        }
+        other => panic!("expected the guest to refuse the zoom, got {other:?}"),
+    }
+    assert_eq!(
+        store.get(&user).unwrap().guest.user.get(&MADE_UP_ZOOM),
+        GuestValue::U16(150)
+    );
+
+    // A client that knows none of the guest's settings reads only the shared ones.
+    let plain = client.settings(&NoGuestSettings).unwrap().settings;
+    assert_eq!(plain.guest, GuestSettings::default());
+    assert!(!plain.clipboard);
 }
 
 pub fn file_sharing_setting_reaches_the_caller(make: MakeLocal<'_>) {
@@ -3668,28 +3802,37 @@ pub fn file_sharing_setting_reaches_the_caller(make: MakeLocal<'_>) {
         HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
-    let read = client.settings().unwrap().settings;
+    let read = client.settings(&NoGuestSettings).unwrap().settings;
     assert!(read.file_sharing, "folders are shared by default");
     assert_eq!(read.shared_folders, crate::file_share::all_folders());
     let changed = client
-        .set_settings(&Settings {
-            shared_folders: vec!["Pictures".into(), "Documents".into()],
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings {
+                shared_folders: vec!["Pictures".into(), "Documents".into()],
+                ..Settings::default()
+            },
+            &NoGuestSettings,
+        )
         .expect("choosing the shared folders");
     assert_eq!(changed.settings.shared_folders, ["Documents", "Pictures"]);
     client
-        .set_settings(&Settings {
-            file_sharing: false,
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings {
+                file_sharing: false,
+                ..Settings::default()
+            },
+            &NoGuestSettings,
+        )
         .expect("turning file sharing off");
     assert!(!store.get(&user).unwrap().file_sharing);
     assert!(client
-        .set_settings(&Settings {
-            shared_folders: vec!["..".into()],
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings {
+                shared_folders: vec!["..".into()],
+                ..Settings::default()
+            },
+            &NoGuestSettings
+        )
         .is_err());
     assert_eq!(
         *androids.of(&user).unwrap().shared_folders.lock().unwrap(),
@@ -4694,17 +4837,34 @@ pub fn android_version_follows_the_image(make: MakeLocal<'_>) {
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     assert_eq!(
-        client.settings().unwrap().facts.android_version.as_deref(),
+        client
+            .settings(&NoGuestSettings)
+            .unwrap()
+            .facts
+            .android_version
+            .as_deref(),
         Some("16.0.0-15581820-7")
     );
     // An image update moves the next start to another image while the service runs.
     *next.lock().unwrap() = Some("17.0.0-16373615-7".into());
     assert_eq!(
-        client.settings().unwrap().facts.android_version.as_deref(),
+        client
+            .settings(&NoGuestSettings)
+            .unwrap()
+            .facts
+            .android_version
+            .as_deref(),
         Some("17.0.0-16373615-7")
     );
     *next.lock().unwrap() = None;
-    assert_eq!(client.settings().unwrap().facts.android_version, None);
+    assert_eq!(
+        client
+            .settings(&NoGuestSettings)
+            .unwrap()
+            .facts
+            .android_version,
+        None
+    );
 }
 
 pub fn settings_round_trip(make: MakeLocal<'_>) {
@@ -4715,18 +4875,21 @@ pub fn settings_round_trip(make: MakeLocal<'_>) {
         HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
-    let report = client.settings().expect("the settings");
+    let report = client.settings(&NoGuestSettings).expect("the settings");
     assert_eq!(report.settings, Settings::default());
     assert!(!report.settings.freeze, "freeze is off by default");
     assert_eq!(report.facts, facts());
 
     // The caller's own settings: any user may change them.
     let changed = client
-        .set_settings(&Settings {
-            render_gpu: "Discrete".into(),
-            freeze: true,
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings {
+                render_gpu: "Discrete".into(),
+                freeze: true,
+                ..Settings::default()
+            },
+            &NoGuestSettings,
+        )
         .expect("changing the settings");
     assert_eq!(changed.settings.render_gpu, "discrete");
     assert!(changed.settings.freeze);
@@ -4741,7 +4904,10 @@ pub fn settings_round_trip(make: MakeLocal<'_>) {
     );
     assert_eq!(store.get(&user).unwrap().render_gpu, "discrete");
     assert!(store.machine().program_updates);
-    assert_eq!(client.settings().unwrap().settings, changed.settings);
+    assert_eq!(
+        client.settings(&NoGuestSettings).unwrap().settings,
+        changed.settings
+    );
 }
 
 pub fn invalid_setting_is_refused(make: MakeLocal<'_>) {
@@ -4750,17 +4916,23 @@ pub fn invalid_setting_is_refused(make: MakeLocal<'_>) {
         .with_settings(Arc::new(MemorySettings::default()), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
-    match client.set_settings(&Settings {
-        render_gpu: "  ".into(),
-        ..Settings::default()
-    }) {
+    match client.set_settings(
+        &Settings {
+            render_gpu: "  ".into(),
+            ..Settings::default()
+        },
+        &NoGuestSettings,
+    ) {
         Err(ClientError::Service { code, detail }) => {
             assert_eq!(code, ErrorCode::InvalidSetting);
             assert!(detail.contains("render GPU"), "{detail}");
         }
         other => panic!("expected the service to refuse, got {other:?}"),
     }
-    assert_eq!(client.settings().unwrap().settings, Settings::default());
+    assert_eq!(
+        client.settings(&NoGuestSettings).unwrap().settings,
+        Settings::default()
+    );
 }
 
 /// The clock widget of the widget checks.

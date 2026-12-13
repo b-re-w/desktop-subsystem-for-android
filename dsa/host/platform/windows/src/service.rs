@@ -30,6 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::AndroidService;
+use dsa_host_core::android_settings::AndroidOptionsOf;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
@@ -1278,7 +1279,11 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
                 let settings = factory_store.get(sid).ok();
                 android.freeze_when_idle(settings.as_ref().is_some_and(|s| s.freeze));
                 android.share_clipboard(settings.as_ref().is_none_or(|s| s.clipboard));
-                android.links_in_android(settings.as_ref().is_some_and(|s| s.links_in_android));
+                dsa_host_core::android_api::session_part(android.as_ref()).links_in_android(
+                    settings
+                        .as_ref()
+                        .is_some_and(|s| s.android().links_in_android),
+                );
                 // So is restarting into a downloaded Android image by itself; on unless they
                 // turned it off.
                 android.image_auto_restart(settings.as_ref().is_none_or(|s| s.image_auto_restart));
@@ -1297,12 +1302,15 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
                 );
                 // So is attaching developer mode's port to their adb server, on unless they
                 // turned it off.
-                dsa_host_core::android_api::session_part(android.as_ref())
-                    .adb_auto_connect(settings.as_ref().is_none_or(|s| s.adb_auto_connect));
+                dsa_host_core::android_api::session_part(android.as_ref()).adb_auto_connect(
+                    settings
+                        .as_ref()
+                        .is_none_or(|s| s.android().adb_auto_connect),
+                );
                 // So is developer mode, off unless they turned it on, and its adb port.
-                if let Some(settings) = settings.as_ref().filter(|s| s.developer_mode) {
+                if let Some(settings) = settings.as_ref().filter(|s| s.android().developer_mode) {
                     if let Err(why) = dsa_host_core::android_api::session_part(android.as_ref())
-                        .developer_mode(true, settings.adb_port)
+                        .developer_mode(true, settings.android().adb_port)
                     {
                         eprintln!("{factory_build}: developer mode for {sid}: {why}");
                     }

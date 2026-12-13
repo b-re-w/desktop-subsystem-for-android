@@ -106,7 +106,7 @@ use crate::print::{
 };
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
 use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
-use crate::settings::{MachineSettings, Settings, SettingsStore};
+use crate::settings::{GuestSettings, MachineSettings, Settings, SettingsStore};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
 use crate::tasks::{
@@ -323,11 +323,6 @@ pub trait UserAndroid: Send + Sync {
     /// [`UserAndroid::watch_clipboard`].
     fn watch_clips(&self) -> Option<Receiver<crate::clipboard::Clip>> {
         None
-    }
-    /// Lets the web links apps in this Android open go to apps in it (`on`), or to the host,
-    /// as the user's setting says.
-    fn links_in_android(&self, on: bool) {
-        let _ = on;
     }
     /// The host has just started listening on this Android's device port `port`, so a HAL in
     /// it that could not reach the port tries again.
@@ -959,9 +954,6 @@ impl UserAndroid for Session {
     }
     fn watch_gamepad_rumble(&self) -> Option<Receiver<GamepadRumble>> {
         Some(Session::watch_gamepad_rumble(self))
-    }
-    fn links_in_android(&self, on: bool) {
-        Session::links_in_android(self, on)
     }
     fn device_port_listening(&self, port: u32) {
         Session::device_port_listening(self, port)
@@ -2336,8 +2328,9 @@ pub struct ServiceFacts {
 pub type AndroidVersionSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 /// The settings as the service reported them, with what it says about itself: what a service
-/// reports whatever its guest. A guest's own part of the settings comes in the same answer, and
-/// its side reads it from there ([`HostApiClient::settings_wire`]).
+/// reports whatever its guest. The guest's own settings are in `settings`, as its
+/// [`GuestSettingsWire`] read them; what else the guest reports comes in the same answer, and its
+/// side reads it from there ([`HostApiClient::settings_wire`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceSettings {
     pub settings: Settings,
@@ -2356,12 +2349,12 @@ pub struct ServiceSettings {
 }
 
 impl ServiceSettings {
-    /// The settings in a service's answer, without the guest's own part.
-    pub fn from_wire(settings: types::Settings) -> ServiceSettings {
+    /// The settings in a service's answer, with the guest's own part as `guest` reads it.
+    pub fn from_wire(settings: types::Settings, guest: &dyn GuestSettingsWire) -> ServiceSettings {
+        let guest = guest.read(&settings);
         ServiceSettings {
             settings: Settings {
                 render_gpu: settings.render_gpu,
-                links_in_android: settings.links_in_android,
                 memory_limit_mb: settings.memory_limit_mb,
                 freeze: settings.freeze,
                 clipboard: settings.clipboard,
@@ -2371,13 +2364,6 @@ impl ServiceSettings {
                 image_updates: settings.image_updates,
                 input_trace: settings.input_trace,
                 resize_trace: settings.resize_trace,
-                root_elevation: settings.root_elevation,
-                developer_mode: settings.developer_mode,
-                adb_port: crate::settings::normalise_adb_port(
-                    u16::try_from(settings.adb_port).unwrap_or(0),
-                ),
-                adb_auto_connect: settings.adb_auto_connect,
-                arm_translation: settings.arm_translation,
                 file_sharing: settings.file_sharing,
                 shared_folders: settings.shared_folders,
                 advanced_networking: settings.advanced_networking,
@@ -2392,6 +2378,7 @@ impl ServiceSettings {
                 // An older service sends none: its renderer chooses as `auto` does.
                 vulkan_driver: crate::settings::normalise_vulkan_driver(&settings.vulkan_driver)
                     .unwrap_or_else(|_| crate::settings::VULKAN_DRIVERS[0].to_string()),
+                guest,
             },
             facts: ServiceFacts {
                 version: settings.version,
@@ -2491,6 +2478,40 @@ pub type NetworkSource = Arc<dyn Fn(&str, &Settings) -> Option<NetworkStatus> + 
 /// How long the service waits for the fresh memory report it asks Android for.
 const MEMORY_WAIT: Duration = Duration::from_secs(3);
 
+/// How one kind of guest's own settings travel in the local API's settings message: the
+/// fields of it only that guest has. The guest's side supplies it to its part of the service
+/// ([`GuestApi::settings_wire`]) and to the clients that read and change the settings
+/// ([`HostApiClient::settings`]), so a client that changes a setting every guest has sends the
+/// guest's own back as it read them.
+pub trait GuestSettingsWire: Sync {
+    /// The guest's own settings in `wire`.
+    fn read(&self, wire: &types::Settings) -> GuestSettings;
+
+    /// Why the guest's own settings in a request cannot be saved; `None` when they can.
+    fn refusal(&self, wire: &types::Settings) -> Option<String> {
+        let _ = wire;
+        None
+    }
+
+    /// Puts the guest's own settings `settings` into `wire`.
+    fn write(&self, settings: &GuestSettings, wire: &mut types::Settings);
+}
+
+/// The settings of a guest with none of its own: the message carries only the settings every
+/// guest has.
+pub struct NoGuestSettings;
+
+impl GuestSettingsWire for NoGuestSettings {
+    fn read(&self, wire: &types::Settings) -> GuestSettings {
+        let _ = wire;
+        GuestSettings::default()
+    }
+
+    fn write(&self, settings: &GuestSettings, wire: &mut types::Settings) {
+        let _ = (settings, wire);
+    }
+}
+
 /// The part of the local API that belongs to one kind of guest: the requests only that guest
 /// answers, what it adds to the settings, and what it looks after while the service runs. The
 /// service answers every request any guest has, and hands the rest to its guest's part
@@ -2539,6 +2560,19 @@ pub trait GuestApi: Send + Sync {
         installed: &mut types::InstalledApps,
     ) {
         let _ = (service, user, installed);
+    }
+
+    /// How the guest's own settings travel in the settings message.
+    fn settings_wire(&self) -> &dyn GuestSettingsWire {
+        &NoGuestSettings
+    }
+
+    /// What the log line of a change of the settings says of the guest's own settings `settings`:
+    /// each part with the setting every guest has that it follows, by its name in the
+    /// settings file.
+    fn settings_said(&self, settings: &Settings) -> Vec<(&'static str, String)> {
+        let _ = settings;
+        Vec::new()
     }
 
     /// Adds the part's own settings, and what it reports about them, to `wire`: the settings
@@ -6496,7 +6530,11 @@ impl HostApiService {
         };
         match store.get(&peer.user) {
             Ok(settings) => {
-                let mut wire = settings_to_wire(&settings, &self.facts_now(facts));
+                let mut wire = settings_to_wire(
+                    &settings,
+                    &self.facts_now(facts),
+                    self.guest.settings_wire(),
+                );
                 wire.network = self.network_now(&peer.user, &settings);
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
@@ -6754,22 +6792,23 @@ impl HostApiService {
                 "the request carries no settings".into(),
             );
         };
+        // The guest's own settings come as its part reads them, unless it refuses them.
+        let guest_wire = self.guest.settings_wire();
+        if let Some(why) = guest_wire.refusal(&wanted) {
+            return error(ErrorCode::InvalidSetting, why);
+        }
+        let guest = guest_wire.read(&wanted);
         let wanted = Settings {
             render_gpu: wanted.render_gpu,
             freeze: wanted.freeze,
             clipboard: wanted.clipboard,
             stop_without_asking: wanted.stop_without_asking,
-            links_in_android: wanted.links_in_android,
             memory_limit_mb: wanted.memory_limit_mb,
             program_updates: wanted.program_updates,
             prerelease_updates: wanted.prerelease_updates,
             image_updates: wanted.image_updates,
             input_trace: wanted.input_trace,
             resize_trace: wanted.resize_trace,
-            root_elevation: wanted.root_elevation,
-            developer_mode: wanted.developer_mode,
-            adb_auto_connect: wanted.adb_auto_connect,
-            arm_translation: wanted.arm_translation,
             file_sharing: wanted.file_sharing,
             shared_folders: wanted.shared_folders,
             advanced_networking: wanted.advanced_networking,
@@ -6790,18 +6829,7 @@ impl HostApiService {
             } else {
                 wanted.vulkan_driver
             },
-            adb_port: match u16::try_from(wanted.adb_port) {
-                Ok(port) => port,
-                Err(_) => {
-                    return error(
-                        ErrorCode::InvalidSetting,
-                        format!(
-                            "the adb port {} is not a TCP port; use one from 1 to 65535",
-                            wanted.adb_port
-                        ),
-                    )
-                }
-            },
+            guest,
         };
         // What the organization's policy decides is not the caller's to change, whoever asks.
         if let Some(why) = crate::org_policy::settings_refusal(&self.org_policy_now(), &wanted) {
@@ -6810,7 +6838,7 @@ impl HostApiService {
         // The update and trace settings apply to every user of the machine, so only an
         // administrator may change them; the caller's own settings are theirs to change.
         let machine = store.machine();
-        let changed: Vec<&str> = [
+        let mut changed: Vec<String> = [
             (
                 "program updates",
                 wanted.program_updates != machine.program_updates,
@@ -6825,14 +6853,20 @@ impl HostApiService {
             ),
             ("input trace", wanted.input_trace != machine.input_trace),
             ("resize trace", wanted.resize_trace != machine.resize_trace),
-            (
-                "root elevation",
-                wanted.root_elevation != machine.root_elevation,
-            ),
         ]
         .into_iter()
-        .filter_map(|(name, changed)| changed.then_some(name))
+        .filter(|(_, changed)| *changed)
+        .map(|(name, _)| name.to_string())
         .collect();
+        // And the guest's own settings of the machine, by their names in the file.
+        changed.extend(
+            wanted
+                .guest
+                .machine
+                .changed(&machine.guest)
+                .into_iter()
+                .map(|name| name.replace('_', " ")),
+        );
         if !changed.is_empty() && !peer.administrator {
             return error(
                 ErrorCode::NotAllowed,
@@ -6847,12 +6881,11 @@ impl HostApiService {
             Ok(settings) => {
                 // Saved, whatever follows: the window managers read them again.
                 self.settings_saves.saved();
-                // The caller's Android follows the freeze, clipboard, link and developer mode
-                // settings at once.
+                // The caller's guest follows the freeze, clipboard, file sharing, restart and
+                // certificate settings at once.
                 if let Ok(android) = self.androids.android(&peer.user) {
                     android.freeze_when_idle(settings.freeze);
                     android.share_clipboard(settings.clipboard);
-                    android.links_in_android(settings.links_in_android);
                     android.share_folders(settings.file_sharing, settings.shared_folders.clone());
                     android.image_auto_restart(settings.image_auto_restart);
                     android.trust_host_certificates(settings.host_certificates);
@@ -6872,40 +6905,96 @@ impl HostApiService {
                     *self.resize_trace.lock().unwrap_or_else(|e| e.into_inner()) =
                         ResizeTrace::new(settings.resize_trace, Instant::now());
                 }
-                eprintln!(
-                    "local API: {} changed the settings: render GPU {}, Vulkan driver {}, \
-                     freeze {}, clipboard \
-                     {}, links in Android {}, program updates {} ({} channel), image updates \
-                     {}, input trace {}, resize trace {}, developer mode {} (adb port {}, \
-                     auto-connect {}), file sharing {} ({}), advanced networking {}, touch \
-                     gestures off in task windows {}, image auto-restart {}, host certificates {}, \
-                     app full screen on the {} (bars hidden alone: on the {}), full screen \
-                     title bar at the top edge {}",
-                    peer.user,
-                    settings.render_gpu,
-                    settings.vulkan_driver,
-                    on_off(settings.freeze),
-                    on_off(settings.clipboard),
-                    on_off(settings.links_in_android),
-                    on_off(settings.program_updates),
-                    crate::update::program::ReleaseChannel::from_prereleases(
-                        settings.prerelease_updates
+                // One line says what each setting now is, the guest's own among the others.
+                let mut said: Vec<(&str, String)> = vec![
+                    ("render_gpu", format!("render GPU {}", settings.render_gpu)),
+                    (
+                        "vulkan_driver",
+                        format!("Vulkan driver {}", settings.vulkan_driver),
                     ),
-                    on_off(settings.image_updates),
-                    on_off(settings.input_trace),
-                    on_off(settings.resize_trace),
-                    on_off(settings.developer_mode),
-                    settings.adb_port,
-                    on_off(settings.adb_auto_connect),
-                    on_off(settings.file_sharing),
-                    settings.shared_folders.join(", "),
-                    on_off(settings.advanced_networking),
-                    on_off(settings.touch_gestures_off),
-                    on_off(settings.image_auto_restart),
-                    on_off(settings.host_certificates),
-                    settings.app_full_screen.fullscreen.name(),
-                    settings.app_full_screen.immersive.name(),
-                    on_off(settings.app_full_screen.top_edge_reveal)
+                    ("freeze", format!("freeze {}", on_off(settings.freeze))),
+                    (
+                        "clipboard",
+                        format!("clipboard {}", on_off(settings.clipboard)),
+                    ),
+                    (
+                        "program_updates",
+                        format!(
+                            "program updates {} ({} channel)",
+                            on_off(settings.program_updates),
+                            crate::update::program::ReleaseChannel::from_prereleases(
+                                settings.prerelease_updates
+                            )
+                        ),
+                    ),
+                    (
+                        "image_updates",
+                        format!("image updates {}", on_off(settings.image_updates)),
+                    ),
+                    (
+                        "input_trace",
+                        format!("input trace {}", on_off(settings.input_trace)),
+                    ),
+                    (
+                        "resize_trace",
+                        format!("resize trace {}", on_off(settings.resize_trace)),
+                    ),
+                    (
+                        "file_sharing",
+                        format!(
+                            "file sharing {} ({})",
+                            on_off(settings.file_sharing),
+                            settings.shared_folders.join(", ")
+                        ),
+                    ),
+                    (
+                        "advanced_networking",
+                        format!(
+                            "advanced networking {}",
+                            on_off(settings.advanced_networking)
+                        ),
+                    ),
+                    (
+                        "touch_gestures_off",
+                        format!(
+                            "touch gestures off in task windows {}",
+                            on_off(settings.touch_gestures_off)
+                        ),
+                    ),
+                    (
+                        "image_auto_restart",
+                        format!("image auto-restart {}", on_off(settings.image_auto_restart)),
+                    ),
+                    (
+                        "host_certificates",
+                        format!("host certificates {}", on_off(settings.host_certificates)),
+                    ),
+                    (
+                        "app_full_screen",
+                        format!(
+                            "app full screen on the {} (bars hidden alone: on the {}), full \
+                             screen title bar at the top edge {}",
+                            settings.app_full_screen.fullscreen.name(),
+                            settings.app_full_screen.immersive.name(),
+                            on_off(settings.app_full_screen.top_edge_reveal)
+                        ),
+                    ),
+                ];
+                for (after, part) in self.guest.settings_said(&settings) {
+                    // After the setting it follows, and after what the guest said there before.
+                    let at = said
+                        .iter()
+                        .rposition(|(name, _)| *name == after)
+                        .map_or(said.len(), |at| at + 1);
+                    said.insert(at, (after, part));
+                }
+                eprintln!(
+                    "local API: {} changed the settings: {}",
+                    peer.user,
+                    said.into_iter()
+                        .map(|(_, part)| part)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 );
                 // What the guest does at once for a change of the computer's settings.
                 self.guest.machine_settings_changed(
@@ -6915,7 +7004,11 @@ impl HostApiService {
                     &machine,
                     &settings,
                 );
-                let mut wire = settings_to_wire(&settings, &self.facts_now(facts));
+                let mut wire = settings_to_wire(
+                    &settings,
+                    &self.facts_now(facts),
+                    self.guest.settings_wire(),
+                );
                 wire.network = self.network_now(&peer.user, &settings);
                 self.guest
                     .settings_into(self, &peer.user, &settings, store.as_ref(), &mut wire);
@@ -6972,11 +7065,16 @@ fn identity_report(body: response::Body) -> Result<IdentityReport, ClientError> 
     }
 }
 
-fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Settings {
-    types::Settings {
+/// The settings `settings` as a local API message, with what `facts` says of the service and the
+/// guest's own settings as `guest` writes them.
+fn settings_to_wire(
+    settings: &Settings,
+    facts: &ServiceFacts,
+    guest: &dyn GuestSettingsWire,
+) -> types::Settings {
+    let mut wire = types::Settings {
         render_gpu: settings.render_gpu.clone(),
         freeze: settings.freeze,
-        links_in_android: settings.links_in_android,
         memory_limit_mb: settings.memory_limit_mb,
         program_updates: settings.program_updates,
         prerelease_updates: settings.prerelease_updates,
@@ -6985,12 +7083,6 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         stop_without_asking: settings.stop_without_asking,
         input_trace: settings.input_trace,
         resize_trace: settings.resize_trace,
-        root_elevation: settings.root_elevation,
-        developer_mode: settings.developer_mode,
-        adb_port: settings.adb_port.into(),
-        adb_auto_connect: settings.adb_auto_connect,
-        adb_auto_connect_state: String::new(),
-        arm_translation: settings.arm_translation,
         file_sharing: settings.file_sharing,
         shared_folders: settings.shared_folders.clone(),
         advanced_networking: settings.advanced_networking,
@@ -7006,9 +7098,6 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         vulkan_driver: settings.vulkan_driver.clone(),
         graphics_state: String::new(),
         graphics_detail: String::new(),
-        adb_shell_root: String::new(),
-        root_approval: String::new(),
-        root_approver_unrecorded: false,
         install_policy: String::new(),
         install_allowlist: Vec::new(),
         managed: Vec::new(),
@@ -7021,7 +7110,11 @@ fn settings_to_wire(settings: &Settings, facts: &ServiceFacts) -> types::Setting
         version: facts.version.clone(),
         log_dir: facts.log_dir.clone().unwrap_or_default(),
         android_version: facts.android_version.clone().unwrap_or_default(),
-    }
+        // The guest's own settings, which its part writes.
+        ..Default::default()
+    };
+    guest.write(&settings.guest, &mut wire);
+    wire
 }
 
 fn versions_to_wire(report: &crate::update::versions::VersionReport) -> types::AndroidVersions {
@@ -7672,8 +7765,13 @@ impl HostApiClient {
         }
     }
 
-    pub fn settings(&mut self) -> Result<ServiceSettings, ClientError> {
-        self.settings_wire().map(ServiceSettings::from_wire)
+    /// The settings of the caller's DSA, with the guest's own as `guest` reads them.
+    pub fn settings(
+        &mut self,
+        guest: &dyn GuestSettingsWire,
+    ) -> Result<ServiceSettings, ClientError> {
+        self.settings_wire()
+            .map(|settings| ServiceSettings::from_wire(settings, guest))
     }
 
     /// The settings as the service answered them, for a guest's side that reads its own part
@@ -7724,11 +7822,15 @@ impl HostApiClient {
         identity_report(self.exchange(body, self.timeout)?)
     }
 
-    /// Replaces the settings of the caller's DSA, and returns them as the service now keeps
-    /// them.
-    pub fn set_settings(&mut self, settings: &Settings) -> Result<ServiceSettings, ClientError> {
-        self.set_settings_wire(settings)
-            .map(ServiceSettings::from_wire)
+    /// Replaces the settings of the caller's DSA, the guest's own as `guest` writes them, and
+    /// returns them as the service now keeps them.
+    pub fn set_settings(
+        &mut self,
+        settings: &Settings,
+        guest: &dyn GuestSettingsWire,
+    ) -> Result<ServiceSettings, ClientError> {
+        self.set_settings_wire(settings, guest)
+            .map(|answer| ServiceSettings::from_wire(answer, guest))
     }
 
     /// Replaces the settings as [`set_settings`](Self::set_settings) does, and returns them as
@@ -7736,9 +7838,10 @@ impl HostApiClient {
     pub fn set_settings_wire(
         &mut self,
         settings: &Settings,
+        guest: &dyn GuestSettingsWire,
     ) -> Result<types::Settings, ClientError> {
         let body = request::Body::SetSettings(types::SetSettings {
-            settings: Some(settings_to_wire(settings, &ServiceFacts::default())),
+            settings: Some(settings_to_wire(settings, &ServiceFacts::default(), guest)),
         });
         match self.exchange(body, self.timeout)? {
             response::Body::Settings(settings) => Ok(settings),

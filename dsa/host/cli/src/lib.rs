@@ -543,6 +543,7 @@ use dsa_host_core::alt_stores;
 use dsa_host_core::android_api::{
     AndroidClient, AppRootStatus, ArmTranslationStatus, GappsStatus, SettingsReport,
 };
+use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
 use dsa_host_core::apk::{InstallKind, InstallOutcome, InstalledPackage};
 use dsa_host_core::apk_bundle::{Bundle, Device, InstallFile, Refusal, Selection};
 use dsa_host_core::apk_info::{signing, ApkInfo, Icon, Layer, Vector};
@@ -3511,22 +3512,22 @@ fn settings_json_fields(report: &SettingsReport) -> Value {
         "graphics_state": report.graphics.as_str(),
         "graphics_detail": report.graphics.detail(),
         "freeze": report.settings.freeze,
-        "links_in_android": report.settings.links_in_android,
+        "links_in_android": report.settings.android().links_in_android,
         "clipboard": report.settings.clipboard,
         "program_updates": report.settings.program_updates,
         "prerelease_updates": report.settings.prerelease_updates,
         "image_updates": report.settings.image_updates,
         "input_trace": report.settings.input_trace,
         "resize_trace": report.settings.resize_trace,
-        "root_elevation": report.settings.root_elevation,
+        "root_elevation": report.settings.android().root_elevation,
         "adb_shell_root": report.adb_shell_root,
         "memory_limit_mb": report.settings.memory_limit_mb,
-        "developer_mode": report.settings.developer_mode,
-        "adb_port": report.settings.adb_port,
+        "developer_mode": report.settings.android().developer_mode,
+        "adb_port": report.settings.android().adb_port,
         "adb_address": adb_address(&report.settings),
-        "adb_auto_connect": report.settings.adb_auto_connect,
+        "adb_auto_connect": report.settings.android().adb_auto_connect,
         "adb_auto_connect_state": report.adb_auto_connect_state.as_str(),
-        "arm_translation": report.settings.arm_translation,
+        "arm_translation": report.settings.android().arm_translation,
         "stop_without_asking": report.settings.stop_without_asking,
         "file_sharing": report.settings.file_sharing,
         "shared_folders": report.settings.shared_folders,
@@ -3675,7 +3676,7 @@ pub fn describe_touch_gestures(state: &TouchGesturesState) -> String {
 
 /// The address `adb connect` takes in developer mode.
 pub fn adb_address(settings: &dsa_host_core::settings::Settings) -> String {
-    format!("127.0.0.1:{}", settings.adb_port)
+    format!("127.0.0.1:{}", settings.android().adb_port)
 }
 
 fn on_off(value: bool) -> &'static str {
@@ -4331,7 +4332,7 @@ pub fn describe_settings(report: &SettingsReport) -> String {
         format!("Freeze when idle: {}", on_off(settings.freeze)),
         format!(
             "Web links open in: {}",
-            if settings.links_in_android {
+            if settings.android().links_in_android {
                 "Android apps"
             } else {
                 "the default browser"
@@ -4357,7 +4358,7 @@ pub fn describe_settings(report: &SettingsReport) -> String {
         format!("Resize trace: {}", on_off(settings.resize_trace)),
         format!(
             "Root elevation: {} (the computer's; it applies from the next start of Android)",
-            on_off(settings.root_elevation)
+            on_off(settings.android().root_elevation)
         ),
         format!(
             "adb shell root: {}",
@@ -4402,19 +4403,22 @@ pub fn describe_settings(report: &SettingsReport) -> String {
                 mb => format!("{mb} MiB"),
             }
         ),
-        if settings.developer_mode {
+        if settings.android().developer_mode {
             format!("Developer mode: on (adb connect {})", adb_address(settings))
         } else {
-            format!("Developer mode: off (adb port {})", settings.adb_port)
+            format!(
+                "Developer mode: off (adb port {})",
+                settings.android().adb_port
+            )
         },
         format!(
             "adb auto-connect: {} ({})",
-            on_off(settings.adb_auto_connect),
+            on_off(settings.android().adb_auto_connect),
             describe_auto_connect(report.adb_auto_connect_state)
         ),
         format!(
             "ARM translation: {} (dsa arm-translation status says whether a package is installed)",
-            on_off(settings.arm_translation)
+            on_off(settings.android().arm_translation)
         ),
         format!(
             "Stop background apps without asking: {}",
@@ -4866,7 +4870,10 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             }
             Change::VulkanDriver(value) => wanted.vulkan_driver = value.clone(),
             Change::Freeze(on) => wanted.freeze = *on,
-            Change::LinksInAndroid(on) => wanted.links_in_android = *on,
+            Change::LinksInAndroid(on) => wanted.set_android(AndroidOptions {
+                links_in_android: *on,
+                ..wanted.android()
+            }),
             Change::Clipboard(on) => wanted.clipboard = *on,
             Change::ProgramUpdates(on) => wanted.program_updates = *on,
             Change::PrereleaseUpdates(on) => wanted.prerelease_updates = *on,
@@ -4874,10 +4881,22 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::InputTrace(on) => wanted.input_trace = *on,
             Change::ResizeTrace(on) => wanted.resize_trace = *on,
             Change::MemoryLimit(mb) => wanted.memory_limit_mb = *mb,
-            Change::DeveloperMode(on) => wanted.developer_mode = *on,
-            Change::AdbPort(port) => wanted.adb_port = *port,
-            Change::AdbAutoConnect(on) => wanted.adb_auto_connect = *on,
-            Change::ArmTranslation(on) => wanted.arm_translation = *on,
+            Change::DeveloperMode(on) => wanted.set_android(AndroidOptions {
+                developer_mode: *on,
+                ..wanted.android()
+            }),
+            Change::AdbPort(port) => wanted.set_android(AndroidOptions {
+                adb_port: *port,
+                ..wanted.android()
+            }),
+            Change::AdbAutoConnect(on) => wanted.set_android(AndroidOptions {
+                adb_auto_connect: *on,
+                ..wanted.android()
+            }),
+            Change::ArmTranslation(on) => wanted.set_android(AndroidOptions {
+                arm_translation: *on,
+                ..wanted.android()
+            }),
             Change::ShowDevice | Change::Device(..) | Change::ResetDevice(_) => {
                 unreachable!("answered above")
             }
@@ -4891,7 +4910,10 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::AppTopEdgeReveal(on) => wanted.app_full_screen.top_edge_reveal = *on,
             Change::ImageAutoRestart(on) => wanted.image_auto_restart = *on,
             Change::HostCertificates(on) => wanted.host_certificates = *on,
-            Change::RootElevation(on) => wanted.root_elevation = *on,
+            Change::RootElevation(on) => wanted.set_android(AndroidOptions {
+                root_elevation: *on,
+                ..wanted.android()
+            }),
             Change::RootApproval(_) => {}
             Change::InstallPolicy(_)
             | Change::InstallAllowlist(_)
@@ -6186,7 +6208,9 @@ fn android_major(client: &mut HostApiClient) -> u32 {
             return report.android_major;
         }
     }
-    let settings = client.settings().ok();
+    let settings = client
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .ok();
     let named = settings.and_then(|report| report.facts.android_version);
     named
         .as_deref()

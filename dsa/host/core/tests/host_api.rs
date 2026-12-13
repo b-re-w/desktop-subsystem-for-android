@@ -7,7 +7,7 @@ use dsa_host_core::android_api::conformance::{
     FakeAndroid, FakeAndroids, PlainGuests, RunningService,
 };
 use dsa_host_core::android_api::{AndroidClient, AndroidService};
-use dsa_host_core::android_settings::AndroidSettings;
+use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidOptionsOf, AndroidSettings};
 use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid, UserAndroids};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
@@ -78,7 +78,7 @@ fn fr17_only_an_administrator_changes_the_machines_update_settings() {
         program_updates: false,
         ..Settings::default()
     };
-    match user.set_settings(&off) {
+    match user.set_settings(&off, &dsa_host_core::android_api::SETTINGS_WIRE) {
         Err(ClientError::Service { code, detail }) => {
             assert_eq!(code, ErrorCode::NotAllowed);
             assert!(detail.contains("only an administrator"), "{detail}");
@@ -91,17 +91,22 @@ fn fr17_only_an_administrator_changes_the_machines_update_settings() {
 
     // The user's own settings stay theirs to change, with the machine's left as they are.
     let mine = user
-        .set_settings(&Settings {
-            render_gpu: "integrated".into(),
-            freeze: true,
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings {
+                render_gpu: "integrated".into(),
+                freeze: true,
+                ..Settings::default()
+            },
+            &dsa_host_core::android_api::SETTINGS_WIRE,
+        )
         .unwrap();
     assert_eq!(mine.settings.render_gpu, "integrated");
 
     let mut admin =
         HostApiClient::connect(&mut AsAdmin(connector, "bob", true), "b", WAIT).unwrap();
-    let changed = admin.set_settings(&off).unwrap();
+    let changed = admin
+        .set_settings(&off, &dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap();
     assert!(!changed.settings.program_updates);
     assert!(!store.machine().program_updates);
 }
@@ -119,7 +124,7 @@ fn fr19_the_trace_switches_are_machine_settings_only_an_administrator_changes() 
     };
     let mut user =
         HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap();
-    match user.set_settings(&traced) {
+    match user.set_settings(&traced, &dsa_host_core::android_api::SETTINGS_WIRE) {
         Err(ClientError::Service { detail, .. }) => {
             assert!(detail.contains("input trace"), "{detail}");
         }
@@ -128,10 +133,17 @@ fn fr19_the_trace_switches_are_machine_settings_only_an_administrator_changes() 
     assert!(!store.machine().input_trace);
     let mut admin =
         HostApiClient::connect(&mut AsAdmin(connector, "bob", true), "b", WAIT).unwrap();
-    let changed = admin.set_settings(&traced).unwrap();
+    let changed = admin
+        .set_settings(&traced, &dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap();
     assert!(changed.settings.input_trace && changed.settings.resize_trace);
     // Every user reads them, so their processes trace too.
-    assert!(user.settings().unwrap().settings.input_trace);
+    assert!(
+        user.settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+            .unwrap()
+            .settings
+            .input_trace
+    );
 }
 
 #[test]
@@ -163,7 +175,9 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
 
     let mut alice =
         HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap();
-    let report = alice.settings().unwrap();
+    let report = alice
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap();
     assert!(!report.settings.advanced_networking, "off by default");
     let status = report.network.expect("the network is reported");
     assert_eq!(status.mode, NetworkStatus::NAT);
@@ -173,10 +187,13 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
 
     // Any user may turn it on for themselves, without being an administrator.
     let on = alice
-        .set_settings(&Settings {
-            advanced_networking: true,
-            ..report.settings.clone()
-        })
+        .set_settings(
+            &Settings {
+                advanced_networking: true,
+                ..report.settings.clone()
+            },
+            &dsa_host_core::android_api::SETTINGS_WIRE,
+        )
         .unwrap();
     assert!(on.settings.advanced_networking);
     assert_eq!(on.network.unwrap().mode, NetworkStatus::ADVANCED);
@@ -185,7 +202,11 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
 
     let mut bob = HostApiClient::connect(&mut AsAdmin(connector, "bob", false), "b", WAIT).unwrap();
     assert_eq!(
-        bob.settings().unwrap().network.unwrap().mode,
+        bob.settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+            .unwrap()
+            .network
+            .unwrap()
+            .mode,
         NetworkStatus::OFF
     );
 }
@@ -218,7 +239,11 @@ fn fr28_the_network_says_whether_the_hosts_resolver_answers_androids_names() {
         HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap();
 
     // Still booting: nobody can say yet.
-    let status = alice.settings().unwrap().network.unwrap();
+    let status = alice
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap()
+        .network
+        .unwrap();
     assert_eq!(status.dns_resolver, "");
 
     // The guest's control daemon holds the DNS port: the host's resolver answers.
@@ -228,7 +253,11 @@ fn fr28_the_network_says_whether_the_hosts_resolver_answers_androids_names() {
         .dns_answered_by_host
         .lock()
         .unwrap() = Some(true);
-    let status = alice.settings().unwrap().network.unwrap();
+    let status = alice
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap()
+        .network
+        .unwrap();
     assert_eq!(status.dns_resolver, NetworkStatus::DNS_HOST);
 
     // It does not reach the host's DNS service: Android asks its network's DNS servers.
@@ -238,13 +267,21 @@ fn fr28_the_network_says_whether_the_hosts_resolver_answers_androids_names() {
         .dns_answered_by_host
         .lock()
         .unwrap() = Some(false);
-    let status = alice.settings().unwrap().network.unwrap();
+    let status = alice
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap()
+        .network
+        .unwrap();
     assert_eq!(status.dns_resolver, NetworkStatus::DNS_NETWORK);
     assert_eq!(status.dns_servers, vec!["172.28.0.1"]);
 
     // A stopped Android has no network, so nothing answers its names.
     let mut bob = HostApiClient::connect(&mut AsAdmin(connector, "bob", false), "b", WAIT).unwrap();
-    let status = bob.settings().unwrap().network.unwrap();
+    let status = bob
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap()
+        .network
+        .unwrap();
     assert_eq!(status.mode, NetworkStatus::OFF);
     assert_eq!(status.dns_resolver, "");
 }
@@ -874,6 +911,53 @@ fn fr31_a_service_that_cannot_reset_says_so() {
 }
 
 #[test]
+fn fr17_a_guests_own_machine_setting_is_the_administrators_to_change() {
+    use dsa_host_core::host_api::{ClientError, HostApiService, ServiceFacts};
+    use dsa_host_core::host_api_conformance::{
+        made_up_settings, MadeUpGuestPart, MADE_UP_PRINTER, MADE_UP_SETTINGS,
+    };
+    use dsa_host_core::settings::{GuestValue, MemorySettings, Settings, SettingsStore};
+    use dsa_protocol::host_api::types::ErrorCode;
+    let (listener, connector) = local::pair();
+    let store = Arc::new(MemorySettings::default());
+    let service = HostApiService::new(Arc::new(PlainGuests::default()), "test service")
+        .with_guest(MadeUpGuestPart)
+        .with_settings(store.clone(), ServiceFacts::default());
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let mut shared = Settings::default();
+    shared
+        .guest
+        .machine
+        .set(&MADE_UP_PRINTER, GuestValue::Bool(true));
+    let mut user =
+        HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap();
+    match user.set_settings(&shared, &MADE_UP_SETTINGS) {
+        Err(ClientError::Service { code, detail }) => {
+            assert_eq!(code, ErrorCode::NotAllowed);
+            assert!(detail.contains("only an administrator"), "{detail}");
+            // Named as the guest names it in the file, with spaces for its underscores.
+            assert!(detail.contains("(shared printer)"), "{detail}");
+        }
+        other => panic!("expected the service to refuse, got {other:?}"),
+    }
+    assert_eq!(
+        store.machine().guest.get(&MADE_UP_PRINTER),
+        GuestValue::Bool(false),
+        "nothing changed"
+    );
+    let mut admin =
+        HostApiClient::connect(&mut AsAdmin(connector, "bob", true), "b", WAIT).unwrap();
+    let changed = admin.set_settings(&shared, &MADE_UP_SETTINGS).unwrap();
+    assert_eq!(
+        made_up_settings(&changed.settings.guest).1,
+        GuestValue::Bool(true)
+    );
+    // Every user reads it, as they read the computer's other settings.
+    let read = user.settings(&MADE_UP_SETTINGS).unwrap().settings;
+    assert_eq!(made_up_settings(&read.guest).1, GuestValue::Bool(true));
+}
+
+#[test]
 fn fr15_only_an_administrator_chooses_the_release_channel_and_every_user_sees_it() {
     use dsa_host_core::host_api::ClientError;
     use dsa_host_core::settings::{Settings, SettingsStore};
@@ -885,7 +969,7 @@ fn fr15_only_an_administrator_chooses_the_release_channel_and_every_user_sees_it
     };
     let mut user =
         HostApiClient::connect(&mut AsAdmin(connector.clone(), "alice", false), "a", WAIT).unwrap();
-    match user.set_settings(&prereleases) {
+    match user.set_settings(&prereleases, &dsa_host_core::android_api::SETTINGS_WIRE) {
         Err(ClientError::Service { detail, .. }) => {
             assert!(detail.contains("pre-release updates"), "{detail}");
         }
@@ -894,10 +978,17 @@ fn fr15_only_an_administrator_chooses_the_release_channel_and_every_user_sees_it
     assert!(!store.machine().prerelease_updates);
     let mut admin =
         HostApiClient::connect(&mut AsAdmin(connector, "bob", true), "b", WAIT).unwrap();
-    let changed = admin.set_settings(&prereleases).unwrap();
+    let changed = admin
+        .set_settings(&prereleases, &dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap();
     assert!(changed.settings.prerelease_updates);
     assert!(store.machine().prerelease_updates);
-    assert!(user.settings().unwrap().settings.prerelease_updates);
+    assert!(
+        user.settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+            .unwrap()
+            .settings
+            .prerelease_updates
+    );
 }
 
 /// An Android that keeps the root elevation settings it is given.
@@ -983,10 +1074,7 @@ fn fr35_a_user_who_is_not_an_administrator_has_one_approve_remember_in_their_ses
     let (listener, connector) = local::pair();
     let store = Arc::new(dsa_host_core::settings::MemorySettings::default());
     store
-        .set_machine(MachineSettings {
-            root_elevation: true,
-            ..Default::default()
-        })
+        .set_machine(MachineSettings::default().with_root_elevation(true))
         .unwrap();
     let made: Arc<Mutex<HashMap<String, Arc<RootRecorder>>>> = Arc::default();
     let androids = {
@@ -1081,10 +1169,10 @@ fn fr35_the_running_android_is_given_each_change_to_root_elevation() {
     let mut admin =
         HostApiClient::connect(&mut AsAdmin(connector.clone(), "bob", true), "b", WAIT).unwrap();
     admin
-        .set_settings(&Settings {
-            root_elevation: true,
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings::default().with_android(|android| android.root_elevation = true),
+            &dsa_host_core::android_api::SETTINGS_WIRE,
+        )
         .unwrap();
     assert_eq!(android_of("bob").last(), Some((true, Vec::new())));
 
@@ -1110,7 +1198,12 @@ fn fr35_the_running_android_is_given_each_change_to_root_elevation() {
     alice.set_app_root("com.example.root", "ask").unwrap();
 
     // The administrator turns the feature off: every user's Android is told, not only theirs.
-    admin.set_settings(&Settings::default()).unwrap();
+    admin
+        .set_settings(
+            &Settings::default(),
+            &dsa_host_core::android_api::SETTINGS_WIRE,
+        )
+        .unwrap();
     assert_eq!(android_of("alice").last(), Some((false, ask)));
     assert_eq!(android_of("bob").last(), Some((false, Vec::new())));
 }

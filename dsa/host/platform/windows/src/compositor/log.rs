@@ -468,7 +468,9 @@ pub fn read_trace_settings(pipe_name: &str, build: &str) -> Result<(), String> {
         Duration::from_secs(5),
     )
     .map_err(|e| e.to_string())?;
-    let report = client.settings().map_err(|e| e.to_string())?;
+    let report = client
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .map_err(|e| e.to_string())?;
     use_trace_settings(report.settings.input_trace, report.settings.resize_trace);
     Ok(())
 }

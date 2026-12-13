@@ -1322,9 +1322,6 @@ impl UserAndroid for WithProgramStatus {
     fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
         self.android.fixed_graphics_memory()
     }
-    fn links_in_android(&self, on: bool) {
-        self.android.links_in_android(on)
-    }
     fn dns_answered_by_host(&self) -> Option<bool> {
         self.android.dns_answered_by_host()
     }

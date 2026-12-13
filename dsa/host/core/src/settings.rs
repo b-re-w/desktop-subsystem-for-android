@@ -1,18 +1,19 @@
 //! The settings a user changes from the settings app, kept by the service.
 //!
-//! Six of them are the user's own: the GPU their window manager renders on, whether their
-//! Android may be frozen when idle, whether their clipboard is shared with it, whether web
-//! links open in apps in their Android instead of the host's browser, and developer mode
-//! (whether adb reaches their Android) with the loopback port adb connects to and whether that
-//! port is attached to their adb server by itself, file sharing
-//! (which of their host folders their Android shows in its shared storage), and whether the
-//! host's own touch gestures are off while one of their task windows is in front, and whether
-//! their Android restarts by itself into an Android image the service downloaded, and whether their
-//! Android trusts the root certificates added to the computer. The others are the
-//! machine's, shared by every user: whether the service updates DSA itself, whether it takes
-//! pre-releases of DSA as well as stable releases, whether it downloads new Android images,
-//! and whether DSA's processes write the input trace and the per-stage resize trace to their
-//! logs.
+//! Some of them are the user's own: the GPU their window manager renders on, whether their
+//! guest may be frozen when idle, the most memory it may have, whether their clipboard is
+//! shared with it, file sharing (which of their host folders their guest shows), whether the
+//! host's own touch gestures are off while one of their task windows is in front, whether
+//! their guest restarts by itself into a guest image the service downloaded, whether it trusts
+//! the root certificates added to the computer, where apps that ask to fill the screen show,
+//! and the Vulkan driver. The others are the machine's, shared by every user: whether the
+//! service updates the program itself, whether it takes pre-releases as well as stable
+//! releases, whether it downloads new guest images, and whether the program's processes write
+//! the input trace and the per-stage resize trace to their logs.
+//!
+//! A guest adds settings of its own to the same files ([`GuestLayout`]): each key it declares
+//! is written at the place it names among the shared keys, and kept typed by the guest
+//! ([`GuestValues`]). The store knows the keys only as names and plain values.
 //!
 //! Clients read and change them through the local API only. The service keeps them in its
 //! own folder, which users cannot write to, so the values a client sees are the values the
@@ -21,21 +22,21 @@
 //! ```text
 //! <dir>/machine.json          {"program_updates": true, "prerelease_updates": false,
 //!                              "image_updates": true, "input_trace": false,
-//!                              "resize_trace": false}
-//! <dir>/users/<user>.json     {"render_gpu": "display", "freeze": false, "clipboard": true,
-//!                              "links_in_android": false, "developer_mode": false,
-//!                              "adb_port": 58526, "adb_auto_connect": true,
-//!                              "arm_translation": true,
+//!                              "resize_trace": false, <the guest's machine keys>}
+//! <dir>/users/<user>.json     {"render_gpu": "display", "freeze": false,
+//!                              "memory_limit_mb": 0, "clipboard": true,
+//!                              "stop_without_asking": false,
 //!                              "file_sharing": true,
 //!                              "shared_folders": ["Documents", "Pictures"],
 //!                              "advanced_networking": false,
 //!                              "touch_gestures_off": true,
 //!                              "image_auto_restart": true,
 //!                              "host_certificates": true,
-//!                              "vulkan_driver": "auto",
 //!                              "app_full_screen": {"fullscreen": "screen",
 //!                                                    "immersive": "window",
-//!                                                    "top_edge_reveal": false}}
+//!                                                    "top_edge_reveal": false},
+//!                              "vulkan_driver": "auto",
+//!                              <the guest's user keys, each at its place>}
 //! <dir>/users/<user>.app-windows.json
 //!                             the user's window settings for each app
 //! <dir>/users/<user>.<name>.json
@@ -43,23 +44,26 @@
 //! <dir>/<name>.json           a section a guest keeps for the machine ([`Section::Machine`])
 //! ```
 //!
-//! A guest keeps the parts of the settings only it has in sections of its own, which the store
-//! keeps as text without knowing what they hold ([`Section`], [`Sections`]).
+//! A guest keeps the larger parts of the settings only it has in sections of its own, which
+//! the store keeps as text without knowing what they hold ([`Section`], [`Sections`]).
 //!
 //! A missing file means the defaults. A user who has never saved settings starts from what
 //! the platform finds for them (on Windows, the render GPU in the window manager's own
 //! `compositor.json`), so a choice made before the settings app existed is kept.
 //!
-//! Whether pre-releases are taken starts from the installer that put DSA on the computer
-//! ([`FileSettings::with_first_channel`]): a pre-release installer takes pre-releases, a
-//! stable one does not. The service records that first value when it starts
+//! Whether pre-releases are taken starts from the installer that put the program on the
+//! computer ([`FileSettings::with_first_channel`]): a pre-release installer takes pre-releases,
+//! a stable one does not. The service records that first value when it starts
 //! ([`FileSettings::keep_first_channel`]), so an upgrade, whichever installer it comes from,
 //! keeps what the computer had.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::app_windows::{AppWindowSettings, FullScreenDefaults};
 use crate::file_share;
@@ -68,59 +72,40 @@ use crate::update::program::ReleaseChannel;
 /// The longest render GPU value accepted, in characters.
 const MAX_RENDER_GPU: usize = 128;
 
-/// The loopback port adb connects to in developer mode unless the user picks another: the one
-/// Windows Subsystem for Android used, which adb users and tools already know.
-pub const DEFAULT_ADB_PORT: u16 = 58526;
-
 /// The settings as a client sees them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
     /// `display` (the default), `integrated`, `discrete`, or part of a GPU's name.
     pub render_gpu: String,
-    /// Whether the user's Android may be frozen when idle. Off by default.
+    /// Whether the user's guest may be frozen when idle. Off by default.
     pub freeze: bool,
-    /// Whether the web links apps in the user's Android open go to apps in it rather than to
-    /// the host's default browser. Off by default.
-    pub links_in_android: bool,
-    /// The most memory the user's Android may have, in MiB. 0 (the default) is automatic:
+    /// The most memory the user's guest may have, in MiB. 0 (the default) is automatic:
     /// the service's default size.
     pub memory_limit_mb: u32,
-    /// Whether text copied on the host can be pasted in the user's Android, and the reverse.
+    /// Whether text copied on the host can be pasted in the user's guest, and the reverse.
     /// On by default.
     pub clipboard: bool,
     /// Whether stopping an app that runs in the background skips the question that confirms
     /// it. Off by default, so the first stop asks.
     pub stop_without_asking: bool,
-    /// Whether the user's Android joins the host's LAN as a device of its own, rather than
-    /// sitting behind the NAT network the service makes for its VM. Off by default; it applies
-    /// from the next start of Android.
+    /// Whether the user's guest joins the host's LAN as a device of its own, rather than
+    /// sitting behind the NAT network the service makes for it. Off by default; it applies
+    /// from the next start of the guest.
     pub advanced_networking: bool,
-    /// Whether the service updates DSA itself.
+    /// Whether the service updates the program itself.
     pub program_updates: bool,
-    /// Whether DSA is updated to pre-releases as well as stable releases (the pre-release
-    /// channel). The machine's; it starts from the installer that was used.
+    /// Whether the program is updated to pre-releases as well as stable releases (the
+    /// pre-release channel). The machine's; it starts from the installer that was used.
     pub prerelease_updates: bool,
-    /// Whether the service downloads new Android images.
+    /// Whether the service downloads new guest images.
     pub image_updates: bool,
-    /// Whether every DSA process writes the input trace to its log. The machine's; off by
-    /// default.
-    pub input_trace: bool,
-    /// Whether every DSA process writes each stage of each resize to its log. The machine's;
+    /// Whether every process of the program writes the input trace to its log. The machine's;
     /// off by default.
+    pub input_trace: bool,
+    /// Whether every process of the program writes each stage of each resize to its log. The
+    /// machine's; off by default.
     pub resize_trace: bool,
-    /// Whether adb reaches the user's Android through the host's loopback address. Off by
-    /// default.
-    pub developer_mode: bool,
-    /// The port on `127.0.0.1` adb connects to in developer mode. [`DEFAULT_ADB_PORT`] by
-    /// default.
-    pub adb_port: u16,
-    /// Whether, while developer mode is on, the service attaches the port to the user's adb
-    /// server by itself, so adb lists it without `adb connect`. On by default.
-    pub adb_auto_connect: bool,
-    /// Whether the user's Android uses an installed ARM translation package, from its next
-    /// start. On by default; it does nothing while no package is installed.
-    pub arm_translation: bool,
-    /// Whether the user's host folders show in their Android's shared storage. On by default.
+    /// Whether the user's host folders show in their guest. On by default.
     pub file_sharing: bool,
     /// The host folders shared while file sharing is on, by name, in the order of
     /// [`file_share::FOLDERS`]. All of them by default.
@@ -129,17 +114,13 @@ pub struct Settings {
     /// user's task windows is in front, so apps get every finger. On by default; the user's
     /// window manager applies it.
     pub touch_gestures_off: bool,
-    /// Whether the user's Android restarts by itself into an Android image the service
-    /// downloaded: at once while no app window is open, else after asking, or once every
-    /// window is closed. On by default; off, a downloaded image waits for the next start.
+    /// Whether the user's guest restarts by itself into a guest image the service downloaded:
+    /// at once while no app window is open, else after asking, or once every window is
+    /// closed. On by default; off, a downloaded image waits for the next start.
     pub image_auto_restart: bool,
-    /// Whether the user's Android trusts, as system certificates, the root certificates a user
+    /// Whether the user's guest trusts, as system certificates, the root certificates a user
     /// or an administrator added to the computer. On by default; it applies at once.
     pub host_certificates: bool,
-    /// Whether apps may elevate to root through the host's administrator approval. The
-    /// machine's, shared by every user; off by default. It takes effect from the next start
-    /// of Android.
-    pub root_elevation: bool,
     /// Where the windows of every app without its own choice show a clear full screen
     /// request and an app hiding both its bars alone: the whole screen and inside the window
     /// by default. The user's own; it applies at once.
@@ -148,6 +129,8 @@ pub struct Settings {
     /// `native` or `dozen` ([`normalise_vulkan_driver`]). The user's own; the window manager
     /// reads it when it starts.
     pub vulkan_driver: String,
+    /// The guest's own settings, the user's and the machine's ([`GuestLayout`]).
+    pub guest: GuestSettings,
 }
 
 impl Default for Settings {
@@ -156,7 +139,6 @@ impl Default for Settings {
             vulkan_driver: auto(),
             render_gpu: "display".into(),
             freeze: false,
-            links_in_android: false,
             memory_limit_mb: 0,
             clipboard: true,
             stop_without_asking: false,
@@ -166,44 +148,160 @@ impl Default for Settings {
             image_updates: true,
             input_trace: false,
             resize_trace: false,
-            developer_mode: false,
-            adb_port: DEFAULT_ADB_PORT,
-            adb_auto_connect: true,
-            arm_translation: true,
             file_sharing: true,
             shared_folders: file_share::all_folders(),
             touch_gestures_off: true,
             image_auto_restart: true,
             host_certificates: true,
-            root_elevation: false,
             app_full_screen: FullScreenDefaults::default(),
+            guest: GuestSettings::default(),
         }
     }
 }
 
+/// A value of one of the guest's own settings, as the store keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestValue {
+    /// A switch.
+    Bool(bool),
+    /// A number from 0 to 65535, such as a port.
+    U16(u16),
+}
+
+impl Serialize for GuestValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            GuestValue::Bool(on) => serializer.serialize_bool(on),
+            GuestValue::U16(number) => serializer.serialize_u16(number),
+        }
+    }
+}
+
+/// Reads a value of the kind `default` has, so a value of another kind is refused as the
+/// field of a struct would refuse it.
+struct GuestValueSeed(GuestValue);
+
+impl<'de> DeserializeSeed<'de> for GuestValueSeed {
+    type Value = GuestValue;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<GuestValue, D::Error> {
+        Ok(match self.0 {
+            GuestValue::Bool(_) => GuestValue::Bool(bool::deserialize(deserializer)?),
+            GuestValue::U16(_) => GuestValue::U16(u16::deserialize(deserializer)?),
+        })
+    }
+}
+
+/// One of the guest's own settings in the settings files: its key, the shared key it is
+/// written after (an empty name puts it first; a name the file does not have, last), its value
+/// while the user or the machine has not changed it, and how a value is kept (a port of 0
+/// kept as the default port, say); [`GuestKey::as_given`] keeps it as it is.
+#[derive(Debug, Clone, Copy)]
+pub struct GuestKey {
+    pub name: &'static str,
+    pub after: &'static str,
+    pub default: GuestValue,
+    pub keep: fn(GuestValue) -> GuestValue,
+}
+
+impl GuestKey {
+    /// Keeps a value as it is given.
+    pub fn as_given(value: GuestValue) -> GuestValue {
+        value
+    }
+}
+
+/// The guest's own settings in the shared files: the keys in each user's file and in the
+/// machine's, in the order they are written. A guest declares it once, as a `static`, and the
+/// service's store is made with it ([`FileSettings::new`]).
+#[derive(Debug, Clone, Copy)]
+pub struct GuestLayout {
+    pub user: &'static [GuestKey],
+    pub machine: &'static [GuestKey],
+}
+
+impl GuestLayout {
+    /// A guest with no settings of its own in the shared files.
+    pub const NONE: GuestLayout = GuestLayout {
+        user: &[],
+        machine: &[],
+    };
+}
+
+/// The guest's own values of one file, by key, holding only those that differ from the
+/// key's default, so two values that mean the same compare equal.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuestValues(Vec<(&'static str, GuestValue)>);
+
+impl GuestValues {
+    /// The value of `key`: its own, or its default.
+    pub fn get(&self, key: &GuestKey) -> GuestValue {
+        match self.0.binary_search_by(|(name, _)| name.cmp(&key.name)) {
+            Ok(at) => self.0[at].1,
+            Err(_) => key.default,
+        }
+    }
+
+    /// Sets `key` to `value` as the key keeps it; its default forgets it.
+    pub fn set(&mut self, key: &GuestKey, value: GuestValue) {
+        let value = (key.keep)(value);
+        match self.0.binary_search_by(|(name, _)| name.cmp(&key.name)) {
+            Ok(at) if value == key.default => {
+                self.0.remove(at);
+            }
+            Ok(at) => self.0[at].1 = value,
+            Err(_) if value == key.default => {}
+            Err(at) => self.0.insert(at, (key.name, value)),
+        }
+    }
+
+    /// The keys whose values differ between these and `other`, by name in order.
+    pub fn changed(&self, other: &GuestValues) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = self
+            .0
+            .iter()
+            .chain(&other.0)
+            .map(|(name, _)| *name)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let value = |values: &GuestValues, name: &str| {
+            values
+                .0
+                .iter()
+                .find(|(each, _)| *each == name)
+                .map(|(_, value)| *value)
+        };
+        names
+            .into_iter()
+            .filter(|name| value(self, name) != value(other, name))
+            .collect()
+    }
+}
+
+/// The guest's own settings as a client sees them: the user's and the machine's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuestSettings {
+    pub user: GuestValues,
+    pub machine: GuestValues,
+}
+
 /// The machine's share of the settings, which the update loops read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineSettings {
-    #[serde(default = "yes")]
     pub program_updates: bool,
     /// The release channel: true takes pre-releases too. A file without it reads as the
     /// channel of the installer that was used ([`FileSettings::with_first_channel`]).
-    #[serde(default)]
     pub prerelease_updates: bool,
-    #[serde(default = "yes")]
     pub image_updates: bool,
-    #[serde(default)]
     pub input_trace: bool,
-    #[serde(default)]
     pub resize_trace: bool,
-    /// Whether apps may elevate to root through the host's administrator approval. Off
-    /// unless an administrator turns it on. It takes effect from the next start of Android.
-    #[serde(default)]
-    pub root_elevation: bool,
+    /// The guest's own settings of the machine ([`GuestLayout::machine`]).
+    pub guest: GuestValues,
 }
 
 impl MachineSettings {
-    /// The release channel DSA follows.
+    /// The release channel the program follows.
     pub fn release_channel(&self) -> ReleaseChannel {
         ReleaseChannel::from_prereleases(self.prerelease_updates)
     }
@@ -217,13 +315,9 @@ impl Default for MachineSettings {
             image_updates: true,
             input_trace: false,
             resize_trace: false,
-            root_elevation: false,
+            guest: GuestValues::default(),
         }
     }
-}
-
-fn yes() -> bool {
-    true
 }
 
 fn display() -> String {
@@ -253,59 +347,24 @@ pub fn normalise_vulkan_driver(value: &str) -> Result<String, String> {
     ))
 }
 
-fn default_adb_port() -> u16 {
-    DEFAULT_ADB_PORT
-}
-
-/// The adb port as kept: 0, which a client sends for "the default", becomes
-/// [`DEFAULT_ADB_PORT`].
-pub fn normalise_adb_port(port: u16) -> u16 {
-    if port == 0 {
-        DEFAULT_ADB_PORT
-    } else {
-        port
-    }
-}
-
 /// One user's share of the settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserSettings {
-    #[serde(default = "display")]
     pub render_gpu: String,
-    #[serde(default)]
     pub freeze: bool,
-    #[serde(default)]
-    pub links_in_android: bool,
-    #[serde(default)]
     pub memory_limit_mb: u32,
-    #[serde(default = "yes")]
     pub clipboard: bool,
-    #[serde(default)]
-    pub developer_mode: bool,
-    #[serde(default = "default_adb_port")]
-    pub adb_port: u16,
-    #[serde(default = "yes")]
-    pub adb_auto_connect: bool,
-    #[serde(default = "yes")]
-    pub arm_translation: bool,
-    #[serde(default)]
     pub stop_without_asking: bool,
-    #[serde(default = "yes")]
     pub file_sharing: bool,
-    #[serde(default = "file_share::all_folders")]
     pub shared_folders: Vec<String>,
-    #[serde(default)]
     pub advanced_networking: bool,
-    #[serde(default = "yes")]
     pub touch_gestures_off: bool,
-    #[serde(default = "yes")]
     pub image_auto_restart: bool,
-    #[serde(default = "yes")]
     pub host_certificates: bool,
-    #[serde(default)]
     pub app_full_screen: FullScreenDefaults,
-    #[serde(default = "auto")]
     pub vulkan_driver: String,
+    /// The guest's own settings of the user ([`GuestLayout::user`]).
+    pub guest: GuestValues,
 }
 
 impl Default for UserSettings {
@@ -314,13 +373,8 @@ impl Default for UserSettings {
             vulkan_driver: auto(),
             render_gpu: display(),
             freeze: false,
-            links_in_android: false,
             memory_limit_mb: 0,
             clipboard: true,
-            developer_mode: false,
-            adb_port: DEFAULT_ADB_PORT,
-            adb_auto_connect: true,
-            arm_translation: true,
             stop_without_asking: false,
             file_sharing: true,
             shared_folders: file_share::all_folders(),
@@ -329,6 +383,7 @@ impl Default for UserSettings {
             image_auto_restart: true,
             host_certificates: true,
             app_full_screen: FullScreenDefaults::default(),
+            guest: GuestValues::default(),
         }
     }
 }
@@ -344,13 +399,8 @@ impl UserSettings {
         UserSettings {
             render_gpu,
             freeze: settings.freeze,
-            links_in_android: settings.links_in_android,
             memory_limit_mb: settings.memory_limit_mb,
             clipboard: settings.clipboard,
-            developer_mode: settings.developer_mode,
-            adb_port: normalise_adb_port(settings.adb_port),
-            adb_auto_connect: settings.adb_auto_connect,
-            arm_translation: settings.arm_translation,
             stop_without_asking: settings.stop_without_asking,
             file_sharing: settings.file_sharing,
             shared_folders,
@@ -362,7 +412,306 @@ impl UserSettings {
             // Checked by the caller; a value that does not check is kept as the default.
             vulkan_driver: normalise_vulkan_driver(&settings.vulkan_driver)
                 .unwrap_or_else(|_| auto()),
+            guest: settings.guest.user.clone(),
         }
+    }
+}
+
+/// A part of the settings kept as one JSON object: its shared fields, by key, and the guest's
+/// own values of it, written among them where the guest's layout puts them.
+trait SharedFields: Sized {
+    /// The name of the object in messages about a file that does not read.
+    const NAME: &'static str;
+    /// The shared keys, in the order they are written.
+    const KEYS: &'static [&'static str];
+
+    /// Writes the shared field `key`.
+    fn write_field<S: SerializeStruct>(
+        &self,
+        key: &'static str,
+        out: &mut S,
+    ) -> Result<(), S::Error>;
+
+    /// Reads the shared field `key` from `value`. A key that is not one of [`Self::KEYS`] is
+    /// not passed here.
+    fn read_field<'de, D: Deserializer<'de>>(
+        &mut self,
+        key: &str,
+        value: D,
+    ) -> Result<(), D::Error>;
+
+    fn guest(&self) -> &GuestValues;
+    fn guest_mut(&mut self) -> &mut GuestValues;
+}
+
+/// A key of a part as it is written: shared, or the guest's.
+#[derive(Clone, Copy)]
+enum Field<'a> {
+    Shared(&'static str),
+    Guest(&'a GuestKey),
+}
+
+/// The keys of a part with shared keys `shared` and the guest's `layout`, in the order they
+/// are written: the guest's keys that come first, then each shared key followed by the guest's
+/// keys written after it, then the guest's keys that name no shared key.
+fn written_order<'a>(shared: &'static [&'static str], layout: &'a [GuestKey]) -> Vec<Field<'a>> {
+    let mut order = Vec::with_capacity(shared.len() + layout.len());
+    order.extend(
+        layout
+            .iter()
+            .filter(|key| key.after.is_empty())
+            .map(Field::Guest),
+    );
+    for &name in shared {
+        order.push(Field::Shared(name));
+        order.extend(
+            layout
+                .iter()
+                .filter(|key| key.after == name)
+                .map(Field::Guest),
+        );
+    }
+    order.extend(
+        layout
+            .iter()
+            .filter(|key| !key.after.is_empty() && !shared.contains(&key.after))
+            .map(Field::Guest),
+    );
+    order
+}
+
+/// A part as its file keeps it: every key, in the written order, the guest's included.
+struct Kept<'a, T> {
+    part: &'a T,
+    layout: &'a [GuestKey],
+}
+
+impl<T: SharedFields> Serialize for Kept<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = serializer.serialize_struct(T::NAME, T::KEYS.len() + self.layout.len())?;
+        for field in written_order(T::KEYS, self.layout) {
+            match field {
+                Field::Shared(key) => self.part.write_field(key, &mut out)?,
+                Field::Guest(key) => out.serialize_field(key.name, &self.part.guest().get(key))?,
+            }
+        }
+        out.end()
+    }
+}
+
+/// Reads a part from its file: each shared key as its field reads, each of the guest's keys
+/// as its default's kind reads, anything else skipped; a key that is missing keeps its
+/// default, and a key given twice is refused.
+struct Reading<'a, T> {
+    layout: &'a [GuestKey],
+    start: T,
+}
+
+impl<'de, T: SharedFields> DeserializeSeed<'de> for Reading<'_, T> {
+    type Value = T;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
+        deserializer.deserialize_struct(T::NAME, T::KEYS, self)
+    }
+}
+
+/// Reads one shared field into the part.
+struct SharedSeed<'a, T> {
+    key: &'static str,
+    part: &'a mut T,
+}
+
+impl<'de, T: SharedFields> DeserializeSeed<'de> for SharedSeed<'_, T> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        self.part.read_field(self.key, deserializer)
+    }
+}
+
+impl<'de, T: SharedFields> Visitor<'de> for Reading<'_, T> {
+    type Value = T;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(formatter, "struct {}", T::NAME)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<T, A::Error> {
+        let mut part = self.start;
+        let mut seen = vec![false; T::KEYS.len() + self.layout.len()];
+        while let Some(key) = map.next_key::<String>()? {
+            if let Some(at) = T::KEYS.iter().position(|shared| *shared == key) {
+                if std::mem::replace(&mut seen[at], true) {
+                    return Err(de::Error::duplicate_field(T::KEYS[at]));
+                }
+                map.next_value_seed(SharedSeed {
+                    key: T::KEYS[at],
+                    part: &mut part,
+                })?;
+            } else if let Some(at) = self.layout.iter().position(|guest| guest.name == key) {
+                let guest = &self.layout[at];
+                if std::mem::replace(&mut seen[T::KEYS.len() + at], true) {
+                    return Err(de::Error::duplicate_field(guest.name));
+                }
+                let value = map.next_value_seed(GuestValueSeed(guest.default))?;
+                part.guest_mut().set(guest, value);
+            } else {
+                map.next_value::<de::IgnoredAny>()?;
+            }
+        }
+        Ok(part)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<T, A::Error> {
+        let mut part = self.start;
+        for field in written_order(T::KEYS, self.layout) {
+            match field {
+                Field::Shared(key) => {
+                    let seed = SharedSeed {
+                        key,
+                        part: &mut part,
+                    };
+                    if seq.next_element_seed(seed)?.is_none() {
+                        break;
+                    }
+                }
+                Field::Guest(guest) => {
+                    match seq.next_element_seed(GuestValueSeed(guest.default))? {
+                        Some(value) => part.guest_mut().set(guest, value),
+                        None => break,
+                    }
+                }
+            }
+        }
+        Ok(part)
+    }
+}
+
+impl SharedFields for UserSettings {
+    const NAME: &'static str = "UserSettings";
+    const KEYS: &'static [&'static str] = &[
+        "render_gpu",
+        "freeze",
+        "memory_limit_mb",
+        "clipboard",
+        "stop_without_asking",
+        "file_sharing",
+        "shared_folders",
+        "advanced_networking",
+        "touch_gestures_off",
+        "image_auto_restart",
+        "host_certificates",
+        "app_full_screen",
+        "vulkan_driver",
+    ];
+
+    fn write_field<S: SerializeStruct>(
+        &self,
+        key: &'static str,
+        out: &mut S,
+    ) -> Result<(), S::Error> {
+        match key {
+            "render_gpu" => out.serialize_field(key, &self.render_gpu),
+            "freeze" => out.serialize_field(key, &self.freeze),
+            "memory_limit_mb" => out.serialize_field(key, &self.memory_limit_mb),
+            "clipboard" => out.serialize_field(key, &self.clipboard),
+            "stop_without_asking" => out.serialize_field(key, &self.stop_without_asking),
+            "file_sharing" => out.serialize_field(key, &self.file_sharing),
+            "shared_folders" => out.serialize_field(key, &self.shared_folders),
+            "advanced_networking" => out.serialize_field(key, &self.advanced_networking),
+            "touch_gestures_off" => out.serialize_field(key, &self.touch_gestures_off),
+            "image_auto_restart" => out.serialize_field(key, &self.image_auto_restart),
+            "host_certificates" => out.serialize_field(key, &self.host_certificates),
+            "app_full_screen" => out.serialize_field(key, &self.app_full_screen),
+            "vulkan_driver" => out.serialize_field(key, &self.vulkan_driver),
+            _ => Ok(()),
+        }
+    }
+
+    fn read_field<'de, D: Deserializer<'de>>(
+        &mut self,
+        key: &str,
+        value: D,
+    ) -> Result<(), D::Error> {
+        match key {
+            "render_gpu" => self.render_gpu = Deserialize::deserialize(value)?,
+            "freeze" => self.freeze = Deserialize::deserialize(value)?,
+            "memory_limit_mb" => self.memory_limit_mb = Deserialize::deserialize(value)?,
+            "clipboard" => self.clipboard = Deserialize::deserialize(value)?,
+            "stop_without_asking" => self.stop_without_asking = Deserialize::deserialize(value)?,
+            "file_sharing" => self.file_sharing = Deserialize::deserialize(value)?,
+            "shared_folders" => self.shared_folders = Deserialize::deserialize(value)?,
+            "advanced_networking" => self.advanced_networking = Deserialize::deserialize(value)?,
+            "touch_gestures_off" => self.touch_gestures_off = Deserialize::deserialize(value)?,
+            "image_auto_restart" => self.image_auto_restart = Deserialize::deserialize(value)?,
+            "host_certificates" => self.host_certificates = Deserialize::deserialize(value)?,
+            "app_full_screen" => self.app_full_screen = Deserialize::deserialize(value)?,
+            "vulkan_driver" => self.vulkan_driver = Deserialize::deserialize(value)?,
+            _ => {
+                de::IgnoredAny::deserialize(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn guest(&self) -> &GuestValues {
+        &self.guest
+    }
+
+    fn guest_mut(&mut self) -> &mut GuestValues {
+        &mut self.guest
+    }
+}
+
+impl SharedFields for MachineSettings {
+    const NAME: &'static str = "MachineSettings";
+    const KEYS: &'static [&'static str] = &[
+        "program_updates",
+        "prerelease_updates",
+        "image_updates",
+        "input_trace",
+        "resize_trace",
+    ];
+
+    fn write_field<S: SerializeStruct>(
+        &self,
+        key: &'static str,
+        out: &mut S,
+    ) -> Result<(), S::Error> {
+        match key {
+            "program_updates" => out.serialize_field(key, &self.program_updates),
+            "prerelease_updates" => out.serialize_field(key, &self.prerelease_updates),
+            "image_updates" => out.serialize_field(key, &self.image_updates),
+            "input_trace" => out.serialize_field(key, &self.input_trace),
+            "resize_trace" => out.serialize_field(key, &self.resize_trace),
+            _ => Ok(()),
+        }
+    }
+
+    fn read_field<'de, D: Deserializer<'de>>(
+        &mut self,
+        key: &str,
+        value: D,
+    ) -> Result<(), D::Error> {
+        match key {
+            "program_updates" => self.program_updates = Deserialize::deserialize(value)?,
+            "prerelease_updates" => self.prerelease_updates = Deserialize::deserialize(value)?,
+            "image_updates" => self.image_updates = Deserialize::deserialize(value)?,
+            "input_trace" => self.input_trace = Deserialize::deserialize(value)?,
+            "resize_trace" => self.resize_trace = Deserialize::deserialize(value)?,
+            _ => {
+                de::IgnoredAny::deserialize(value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn guest(&self) -> &GuestValues {
+        &self.guest
+    }
+
+    fn guest_mut(&mut self) -> &mut GuestValues {
+        &mut self.guest
     }
 }
 
@@ -560,21 +909,23 @@ pub type PreviousRenderGpu = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// The settings in JSON files in the service's own folder.
 pub struct FileSettings {
     dir: PathBuf,
+    layout: &'static GuestLayout,
     previous_render_gpu: Option<PreviousRenderGpu>,
     first_channel: ReleaseChannel,
     lock: Mutex<()>,
 }
 
-/// The settings of a service, in its own folder `dir`: with `first_channel`, the channel of
+/// The settings of a service, in its own folder `dir`, with the guest's own keys in `layout`: with `first_channel`, the channel of
 /// the installer that put DSA on the computer, for a computer whose settings record none yet,
 /// and `previous_render_gpu`, how a user who has never saved settings finds the render GPU
 /// they chose before settings existed. Each is left out with `None`.
 pub fn service_settings(
     dir: PathBuf,
+    layout: &'static GuestLayout,
     first_channel: Option<ReleaseChannel>,
     previous_render_gpu: Option<PreviousRenderGpu>,
 ) -> FileSettings {
-    let mut store = FileSettings::new(dir);
+    let mut store = FileSettings::new(dir, layout);
     if let Some(previous) = previous_render_gpu {
         store = store.with_previous_render_gpu(previous);
     }
@@ -598,9 +949,12 @@ pub fn keep_first_channel_logged(store: &FileSettings, build: &str) {
 const PRERELEASE_KEY: &str = "prerelease_updates";
 
 impl FileSettings {
-    pub fn new(dir: impl Into<PathBuf>) -> FileSettings {
+    /// The settings in the folder `dir`, with the guest's own keys in `layout`
+    /// ([`GuestLayout::NONE`] for a guest with none).
+    pub fn new(dir: impl Into<PathBuf>, layout: &'static GuestLayout) -> FileSettings {
         FileSettings {
             dir: dir.into(),
+            layout,
             previous_render_gpu: None,
             first_channel: ReleaseChannel::Stable,
             lock: Mutex::new(()),
@@ -625,7 +979,7 @@ impl FileSettings {
             .is_some_and(|value| value.get(PRERELEASE_KEY).is_some());
         let machine = self.read_machine()?;
         if !recorded {
-            write_json(&path, &machine)?;
+            write_json(&path, &self.kept_machine(&machine))?;
         }
         Ok(machine.release_channel())
     }
@@ -634,6 +988,14 @@ impl FileSettings {
     pub fn with_previous_render_gpu(mut self, previous: PreviousRenderGpu) -> FileSettings {
         self.previous_render_gpu = Some(previous);
         self
+    }
+
+    /// `machine` as its file keeps it, with the guest's keys.
+    fn kept_machine<'a>(&self, machine: &'a MachineSettings) -> Kept<'a, MachineSettings> {
+        Kept {
+            part: machine,
+            layout: self.layout.machine,
+        }
     }
 
     fn machine_file(&self) -> PathBuf {
@@ -694,7 +1056,12 @@ impl FileSettings {
             return Ok(first);
         };
         let recorded = value.get(PRERELEASE_KEY).is_some();
-        let mut machine: MachineSettings = serde_json::from_value(value)
+        let reading = Reading {
+            layout: self.layout.machine,
+            start: MachineSettings::default(),
+        };
+        let mut machine = reading
+            .deserialize(value)
             .map_err(|e| format!("the settings in {} are not usable: {e}", path.display()))?;
         if !recorded {
             // Saved before the channel existed: the installer's channel, as on a new install.
@@ -704,7 +1071,11 @@ impl FileSettings {
     }
 
     fn read_user(&self, user: &str) -> Result<UserSettings, String> {
-        match read_json::<UserSettings>(&self.user_file(user)?)? {
+        let reading = Reading {
+            layout: self.layout.user,
+            start: UserSettings::default(),
+        };
+        match read_json_with(&self.user_file(user)?, reading)? {
             Some(settings) => Ok(settings),
             None => Ok(UserSettings {
                 render_gpu: self
@@ -720,13 +1091,39 @@ impl FileSettings {
 }
 
 pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
+    read_json_with(path, std::marker::PhantomData::<T>)
+}
+
+/// What `path` holds, read with `seed`, as [`serde_json::from_str`] reads it; `None` when there
+/// is no file.
+fn read_json_with<T>(
+    path: &Path,
+    seed: impl for<'de> DeserializeSeed<'de, Value = T>,
+) -> Result<Option<T>, String> {
     match std::fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text)
-            .map(Some)
-            .map_err(|e| format!("the settings in {} are not usable: {e}", path.display())),
+        Ok(text) => {
+            let mut json = serde_json::Deserializer::from_str(&text);
+            seed.deserialize(&mut json)
+                .and_then(|value| json.end().map(|()| value))
+                .map(Some)
+                .map_err(|e| format!("the settings in {} are not usable: {e}", path.display()))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("reading the settings {}: {e}", path.display())),
     }
+}
+
+/// A user's settings as their file `text` reads with the guest's keys in `layout`, for tests.
+#[cfg(test)]
+pub(crate) fn user_from_text(text: &str, layout: &GuestLayout) -> Result<UserSettings, String> {
+    let mut json = serde_json::Deserializer::from_str(text);
+    Reading {
+        layout: layout.user,
+        start: UserSettings::default(),
+    }
+    .deserialize(&mut json)
+    .and_then(|value| json.end().map(|()| value))
+    .map_err(|e| e.to_string())
 }
 
 /// Writes `value` to `path` through a file beside it, so a reader never sees half a file.
@@ -752,7 +1149,6 @@ fn combine(mine: UserSettings, machine: MachineSettings) -> Settings {
     Settings {
         render_gpu: mine.render_gpu,
         freeze: mine.freeze,
-        links_in_android: mine.links_in_android,
         memory_limit_mb: mine.memory_limit_mb,
         clipboard: mine.clipboard,
         stop_without_asking: mine.stop_without_asking,
@@ -762,11 +1158,6 @@ fn combine(mine: UserSettings, machine: MachineSettings) -> Settings {
         image_updates: machine.image_updates,
         input_trace: machine.input_trace,
         resize_trace: machine.resize_trace,
-        root_elevation: machine.root_elevation,
-        developer_mode: mine.developer_mode,
-        adb_port: normalise_adb_port(mine.adb_port),
-        adb_auto_connect: mine.adb_auto_connect,
-        arm_translation: mine.arm_translation,
         file_sharing: mine.file_sharing,
         // A folder name a later release no longer knows is dropped rather than refused, so
         // a file kept by another release still reads.
@@ -778,6 +1169,10 @@ fn combine(mine: UserSettings, machine: MachineSettings) -> Settings {
         app_full_screen: mine.app_full_screen.resolved(),
         // A value a later release no longer knows reads as the default.
         vulkan_driver: normalise_vulkan_driver(&mine.vulkan_driver).unwrap_or_else(|_| auto()),
+        guest: GuestSettings {
+            user: mine.guest,
+            machine: machine.guest,
+        },
     }
 }
 
@@ -789,7 +1184,7 @@ fn machine_part(settings: &Settings) -> MachineSettings {
         image_updates: settings.image_updates,
         input_trace: settings.input_trace,
         resize_trace: settings.resize_trace,
-        root_elevation: settings.root_elevation,
+        guest: settings.guest.machine.clone(),
     }
 }
 
@@ -807,15 +1202,22 @@ impl SettingsStore for FileSettings {
         let shared_folders = file_share::normalise_folders(&settings.shared_folders)?;
         let user_file = self.user_file(user)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mine =
+            UserSettings::from_settings(settings, render_gpu.clone(), shared_folders.clone());
         write_json(
             &user_file,
-            &UserSettings::from_settings(settings, render_gpu.clone(), shared_folders.clone()),
+            &Kept {
+                part: &mine,
+                layout: self.layout.user,
+            },
         )?;
-        write_json(&self.machine_file(), &machine_part(settings))?;
+        write_json(
+            &self.machine_file(),
+            &self.kept_machine(&machine_part(settings)),
+        )?;
         Ok(Settings {
             render_gpu,
             vulkan_driver,
-            adb_port: normalise_adb_port(settings.adb_port),
             shared_folders,
             app_full_screen: settings.app_full_screen.resolved(),
             ..settings.clone()
@@ -835,7 +1237,7 @@ impl SettingsStore for FileSettings {
 
     fn set_machine(&self, machine: MachineSettings) -> Result<(), String> {
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        write_json(&self.machine_file(), &machine)
+        write_json(&self.machine_file(), &self.kept_machine(&machine))
     }
 
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
@@ -949,7 +1351,6 @@ impl SettingsStore for MemorySettings {
         Ok(Settings {
             render_gpu,
             vulkan_driver,
-            adb_port: normalise_adb_port(settings.adb_port),
             shared_folders,
             app_full_screen: settings.app_full_screen.resolved(),
             ..settings.clone()
@@ -957,7 +1358,10 @@ impl SettingsStore for MemorySettings {
     }
 
     fn machine(&self) -> MachineSettings {
-        *self.machine.lock().unwrap_or_else(|e| e.into_inner())
+        self.machine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn set_machine(&self, machine: MachineSettings) -> Result<(), String> {
@@ -1029,7 +1433,7 @@ mod tests {
     #[test]
     fn fr17_settings_default_to_the_display_gpu_freeze_off_and_updates_on() {
         let dir = scratch("defaults");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         let settings = store.get("S-1-5-21-1-2-3-1001").unwrap();
         assert_eq!(settings, Settings::default());
         assert_eq!(settings.render_gpu, "display");
@@ -1044,7 +1448,9 @@ mod tests {
     #[test]
     fn fr29_file_sharing_is_on_with_every_folder_by_default() {
         let dir = scratch("sharing-default");
-        let settings = FileSettings::new(&dir).get("S-1-5-21-1-2-3-1001").unwrap();
+        let settings = FileSettings::new(&dir, &GuestLayout::NONE)
+            .get("S-1-5-21-1-2-3-1001")
+            .unwrap();
         assert!(settings.file_sharing);
         assert_eq!(settings.shared_folders, file_share::all_folders());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1053,7 +1459,7 @@ mod tests {
     #[test]
     fn fr29_chosen_folders_are_kept_and_an_unknown_one_is_refused() {
         let dir = scratch("sharing-chosen");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         let user = "S-1-5-21-1-2-3-1001";
         let chosen = Settings {
             file_sharing: false,
@@ -1062,7 +1468,9 @@ mod tests {
         };
         let kept = store.set(user, &chosen).unwrap();
         assert_eq!(kept.shared_folders, ["Documents", "Pictures"]);
-        let again = FileSettings::new(&dir).get(user).unwrap();
+        let again = FileSettings::new(&dir, &GuestLayout::NONE)
+            .get(user)
+            .unwrap();
         assert!(!again.file_sharing);
         assert_eq!(again.shared_folders, ["Documents", "Pictures"]);
         let unknown = Settings {
@@ -1080,14 +1488,13 @@ mod tests {
     #[test]
     fn fr17_saved_settings_are_read_back_per_user_and_per_machine() {
         let dir = scratch("saved");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         let saved = store
             .set(
                 "S-1-5-21-1-2-3-1001",
                 &Settings {
                     render_gpu: " Discrete ".into(),
                     freeze: true,
-                    links_in_android: true,
                     memory_limit_mb: 0,
                     clipboard: false,
                     stop_without_asking: false,
@@ -1097,25 +1504,21 @@ mod tests {
                     image_updates: true,
                     input_trace: true,
                     resize_trace: false,
-                    developer_mode: true,
-                    adb_port: 5037,
-                    adb_auto_connect: false,
-                    arm_translation: false,
                     file_sharing: false,
                     shared_folders: vec!["Pictures".into()],
                     touch_gestures_off: false,
                     image_auto_restart: true,
                     host_certificates: true,
-                    root_elevation: false,
                     app_full_screen: crate::app_windows::FullScreenDefaults::default(),
                     vulkan_driver: " Dozen ".into(),
+                    guest: GuestSettings::default(),
                 },
             )
             .unwrap();
         assert_eq!(saved.render_gpu, "discrete");
         assert_eq!(saved.vulkan_driver, "dozen");
 
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &GuestLayout::NONE);
         let mine = again.get("S-1-5-21-1-2-3-1001").unwrap();
         assert_eq!(mine.render_gpu, "discrete");
         assert!(mine.freeze);
@@ -1156,7 +1559,7 @@ mod tests {
     #[test]
     fn pr3_an_invalid_vulkan_driver_changes_nothing() {
         let dir = scratch("invalid-vulkan");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         let error = store
             .set(
                 "uid:1000",
@@ -1190,7 +1593,7 @@ mod tests {
             r#"{"render_gpu": "display", "vulkan_driver": "something-newer"}"#,
         )
         .unwrap();
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert_eq!(store.get("uid:1000").unwrap().vulkan_driver, "auto");
         assert_eq!(store.get("uid:1001").unwrap().vulkan_driver, "auto");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1199,7 +1602,7 @@ mod tests {
     #[test]
     fn fr17_an_invalid_render_gpu_changes_nothing() {
         let dir = scratch("invalid");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         for bad in ["", "   ", "a\nb", &"x".repeat(MAX_RENDER_GPU + 1)] {
             let error = store
                 .set(
@@ -1218,38 +1621,9 @@ mod tests {
     }
 
     #[test]
-    fn fr9_links_open_on_the_host_by_default_and_the_choice_is_kept() {
-        let dir = scratch("links");
-        let store = FileSettings::new(&dir);
-        assert!(!store.get("uid:1000").unwrap().links_in_android);
-        // A file saved before the setting existed keeps links on the host.
-        std::fs::create_dir_all(dir.join("users")).unwrap();
-        std::fs::write(
-            dir.join("users").join("uid_1001.json"),
-            r#"{"render_gpu": "display", "freeze": true}"#,
-        )
-        .unwrap();
-        assert!(!store.get("uid:1001").unwrap().links_in_android);
-        store
-            .set(
-                "uid:1000",
-                &Settings {
-                    links_in_android: true,
-                    memory_limit_mb: 0,
-                    ..Settings::default()
-                },
-            )
-            .unwrap();
-        let again = FileSettings::new(&dir);
-        assert!(again.get("uid:1000").unwrap().links_in_android);
-        assert!(!again.get("uid:1001").unwrap().links_in_android);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn fr13_clipboard_sharing_is_on_by_default_and_kept_when_turned_off() {
         let dir = scratch("clipboard");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(store.get("uid:1000").unwrap().clipboard);
         // A file saved before the setting existed keeps it on.
         std::fs::create_dir_all(dir.join("users")).unwrap();
@@ -1268,14 +1642,19 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(!FileSettings::new(&dir).get("uid:1000").unwrap().clipboard);
+        assert!(
+            !FileSettings::new(&dir, &GuestLayout::NONE)
+                .get("uid:1000")
+                .unwrap()
+                .clipboard
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn fr24_stopping_asks_by_default_and_do_not_ask_again_is_kept() {
         let dir = scratch("stop");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(!store.get("uid:1000").unwrap().stop_without_asking);
         // A file saved before the setting existed asks.
         std::fs::create_dir_all(dir.join("users")).unwrap();
@@ -1294,7 +1673,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(again.get("uid:1000").unwrap().stop_without_asking);
         assert!(!again.get("uid:1001").unwrap().stop_without_asking);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1303,7 +1682,7 @@ mod tests {
     #[test]
     fn fr28_advanced_networking_is_off_by_default_and_kept_per_user() {
         let dir = scratch("network");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(!store.get("uid:1000").unwrap().advanced_networking);
         // A file saved before the setting existed stays on NAT.
         std::fs::create_dir_all(dir.join("users")).unwrap();
@@ -1322,7 +1701,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(again.get("uid:1000").unwrap().advanced_networking);
         assert!(!again.get("uid:1001").unwrap().advanced_networking);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1331,7 +1710,7 @@ mod tests {
     #[test]
     fn fr19_trace_switches_are_machine_settings_off_by_default() {
         let dir = scratch("traces");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         let settings = store.get("uid:1000").unwrap();
         assert!(!settings.input_trace && !settings.resize_trace);
         // A file saved before the switches existed keeps them off.
@@ -1348,7 +1727,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(again.machine().input_trace && again.machine().resize_trace);
         // The machine's: another user sees them on too.
         assert!(again.get("uid:1001").unwrap().input_trace);
@@ -1411,9 +1790,9 @@ mod tests {
     #[test]
     fn fr17_a_user_without_settings_keeps_the_gpu_chosen_before() {
         let dir = scratch("previous");
-        let store = FileSettings::new(&dir).with_previous_render_gpu(Box::new(|user| {
-            (user == "S-1-5-21-1-2-3-1001").then(|| "RTX".to_string())
-        }));
+        let store = FileSettings::new(&dir, &GuestLayout::NONE).with_previous_render_gpu(Box::new(
+            |user| (user == "S-1-5-21-1-2-3-1001").then(|| "RTX".to_string()),
+        ));
         assert_eq!(store.get("S-1-5-21-1-2-3-1001").unwrap().render_gpu, "RTX");
         assert_eq!(
             store.get("S-1-5-21-1-2-3-1002").unwrap().render_gpu,
@@ -1437,72 +1816,9 @@ mod tests {
     }
 
     #[test]
-    fn fr20_developer_mode_is_off_by_default_on_port_58526_and_kept_per_user() {
-        let dir = scratch("developer-mode");
-        let store = FileSettings::new(&dir);
-        let fresh = store.get("uid:1000").unwrap();
-        assert!(!fresh.developer_mode);
-        assert_eq!(fresh.adb_port, 58526);
-        let saved = store
-            .set(
-                "uid:1000",
-                &Settings {
-                    developer_mode: true,
-                    adb_port: 0,
-                    ..Settings::default()
-                },
-            )
-            .unwrap();
-        assert!(saved.developer_mode);
-        assert_eq!(saved.adb_port, 58526, "0 means the default port");
-        store
-            .set(
-                "uid:1000",
-                &Settings {
-                    developer_mode: true,
-                    adb_port: 5037,
-                    ..Settings::default()
-                },
-            )
-            .unwrap();
-        let again = FileSettings::new(&dir);
-        assert!(again.get("uid:1000").unwrap().developer_mode);
-        assert_eq!(again.get("uid:1000").unwrap().adb_port, 5037);
-        assert!(
-            !again.get("uid:1001").unwrap().developer_mode,
-            "the user's own"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn fr20_adb_auto_connect_is_on_by_default_and_kept_per_user() {
-        let dir = scratch("adb-auto-connect");
-        let store = FileSettings::new(&dir);
-        assert!(store.get("uid:1000").unwrap().adb_auto_connect);
-        let saved = store
-            .set(
-                "uid:1000",
-                &Settings {
-                    adb_auto_connect: false,
-                    ..Settings::default()
-                },
-            )
-            .unwrap();
-        assert!(!saved.adb_auto_connect);
-        let again = FileSettings::new(&dir);
-        assert!(!again.get("uid:1000").unwrap().adb_auto_connect);
-        assert!(
-            again.get("uid:1001").unwrap().adb_auto_connect,
-            "the user's own"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn fr14_image_auto_restart_is_on_by_default_and_kept_per_user() {
         let dir = scratch("image-auto-restart");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(store.get("uid:1000").unwrap().image_auto_restart);
         let saved = store
             .set(
@@ -1514,7 +1830,7 @@ mod tests {
             )
             .unwrap();
         assert!(!saved.image_auto_restart);
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(!again.get("uid:1000").unwrap().image_auto_restart);
         assert!(
             again.get("uid:1001").unwrap().image_auto_restart,
@@ -1526,7 +1842,7 @@ mod tests {
     #[test]
     fn fr28_host_certificates_are_trusted_by_default_and_kept_per_user() {
         let dir = scratch("host-certificates");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(store.get("uid:1000").unwrap().host_certificates);
         let saved = store
             .set(
@@ -1538,7 +1854,7 @@ mod tests {
             )
             .unwrap();
         assert!(!saved.host_certificates);
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(!again.get("uid:1000").unwrap().host_certificates);
         assert!(
             again.get("uid:1001").unwrap().host_certificates,
@@ -1553,7 +1869,7 @@ mod tests {
     #[test]
     fn fr5_touch_gestures_off_is_on_by_default_and_kept_per_user() {
         let dir = scratch("touch-gestures");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(store.get("uid:1000").unwrap().touch_gestures_off);
         let saved = store
             .set(
@@ -1565,7 +1881,7 @@ mod tests {
             )
             .unwrap();
         assert!(!saved.touch_gestures_off);
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(!again.get("uid:1000").unwrap().touch_gestures_off);
         assert!(
             again.get("uid:1001").unwrap().touch_gestures_off,
@@ -1578,7 +1894,7 @@ mod tests {
     fn fr30_the_full_screen_defaults_are_kept_per_user() {
         use crate::app_windows::FullScreenPlace;
         let dir = scratch("app-full-screen");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert_eq!(
             store.get("uid:1000").unwrap().app_full_screen,
             FullScreenDefaults::default()
@@ -1598,7 +1914,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(saved.app_full_screen, chosen);
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &GuestLayout::NONE);
         assert_eq!(again.get("uid:1000").unwrap().app_full_screen, chosen);
         assert_eq!(
             again.get("uid:1001").unwrap().app_full_screen,
@@ -1620,30 +1936,24 @@ mod tests {
             )
             .unwrap();
         assert_eq!(unset.app_full_screen, FullScreenDefaults::default());
-        let old: UserSettings = serde_json::from_str(r#"{"clipboard": false}"#).unwrap();
+        let old: UserSettings =
+            user_from_text(r#"{"clipboard": false}"#, &GuestLayout::NONE).unwrap();
         assert_eq!(old.app_full_screen, FullScreenDefaults::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn fr5_a_settings_file_from_before_touch_gestures_reads_it_as_on() {
-        let kept: UserSettings = serde_json::from_str(r#"{"clipboard": false}"#).unwrap();
+        let kept: UserSettings =
+            user_from_text(r#"{"clipboard": false}"#, &GuestLayout::NONE).unwrap();
         assert!(!kept.clipboard);
         assert!(kept.touch_gestures_off);
     }
 
     #[test]
-    fn fr20_a_settings_file_from_before_auto_connect_reads_it_as_on() {
-        let kept: UserSettings =
-            serde_json::from_str(r#"{"developer_mode": true, "adb_port": 58526}"#).unwrap();
-        assert!(kept.developer_mode);
-        assert!(kept.adb_auto_connect);
-    }
-
-    #[test]
     fn fr17_a_user_identity_never_leaves_the_settings_folder() {
         let dir = scratch("identity");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         for bad in ["..\\..\\x", "../x", "a/b", ""] {
             assert!(store.get(bad).is_err(), "{bad:?}");
         }
@@ -1656,7 +1966,7 @@ mod tests {
         let dir = scratch("broken");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("machine.json"), "{").unwrap();
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(store.get("uid:1000").unwrap_err().contains("not usable"));
         assert_eq!(store.machine(), MachineSettings::default());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1672,7 +1982,7 @@ mod tests {
             r#"{"render_gpu": "discrete", "run_mode": "as-needed", "stop_after_secs": 300, "keep_for_notifications": true}"#,
         )
         .unwrap();
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         let mine = store.get("uid:1000").unwrap();
         assert_eq!(
             mine.render_gpu, "discrete",
@@ -1692,7 +2002,7 @@ mod tests {
             (ReleaseChannel::Stable, false),
         ] {
             let dir = scratch(&format!("first-channel-{}", installer.as_str()));
-            let store = FileSettings::new(&dir).with_first_channel(installer);
+            let store = FileSettings::new(&dir, &GuestLayout::NONE).with_first_channel(installer);
             assert_eq!(
                 store.get("uid:1000").unwrap().prerelease_updates,
                 prereleases
@@ -1703,7 +2013,7 @@ mod tests {
                 ReleaseChannel::Stable => ReleaseChannel::Prerelease,
                 ReleaseChannel::Prerelease => ReleaseChannel::Stable,
             };
-            let upgraded = FileSettings::new(&dir).with_first_channel(other);
+            let upgraded = FileSettings::new(&dir, &GuestLayout::NONE).with_first_channel(other);
             assert_eq!(upgraded.keep_first_channel().unwrap(), installer);
             assert_eq!(upgraded.machine().prerelease_updates, prereleases);
             let _ = std::fs::remove_dir_all(&dir);
@@ -1713,7 +2023,8 @@ mod tests {
     #[test]
     fn fr15_an_upgrade_keeps_the_channel_the_user_chose() {
         let dir = scratch("chosen-channel");
-        let store = FileSettings::new(&dir).with_first_channel(ReleaseChannel::Prerelease);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE)
+            .with_first_channel(ReleaseChannel::Prerelease);
         store.keep_first_channel().unwrap();
         store
             .set(
@@ -1725,7 +2036,8 @@ mod tests {
             )
             .unwrap();
         // A pre-release installer upgrades DSA: the stable channel the user chose stays.
-        let upgraded = FileSettings::new(&dir).with_first_channel(ReleaseChannel::Prerelease);
+        let upgraded = FileSettings::new(&dir, &GuestLayout::NONE)
+            .with_first_channel(ReleaseChannel::Prerelease);
         assert_eq!(
             upgraded.keep_first_channel().unwrap(),
             ReleaseChannel::Stable
@@ -1743,7 +2055,8 @@ mod tests {
             r#"{"program_updates": false, "image_updates": true}"#,
         )
         .unwrap();
-        let store = FileSettings::new(&dir).with_first_channel(ReleaseChannel::Prerelease);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE)
+            .with_first_channel(ReleaseChannel::Prerelease);
         assert!(store.machine().prerelease_updates);
         assert_eq!(
             store.keep_first_channel().unwrap(),
@@ -1758,12 +2071,22 @@ mod tests {
     #[test]
     fn d9_first_channel_is_recorded_once() {
         let dir = scratch("service-first-channel");
-        let store = service_settings(dir.clone(), Some(ReleaseChannel::Prerelease), None);
+        let store = service_settings(
+            dir.clone(),
+            &GuestLayout::NONE,
+            Some(ReleaseChannel::Prerelease),
+            None,
+        );
         keep_first_channel_logged(&store, "test");
         let text = std::fs::read_to_string(dir.join("machine.json")).unwrap();
         assert!(text.contains("\"prerelease_updates\": true"), "{text}");
         // A later start from a stable installer finds the channel recorded and leaves it.
-        let again = service_settings(dir.clone(), Some(ReleaseChannel::Stable), None);
+        let again = service_settings(
+            dir.clone(),
+            &GuestLayout::NONE,
+            Some(ReleaseChannel::Stable),
+            None,
+        );
         keep_first_channel_logged(&again, "test");
         assert!(again.machine().prerelease_updates);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1772,7 +2095,7 @@ mod tests {
     #[test]
     fn d9_service_settings_without_a_first_channel_start_stable() {
         let dir = scratch("service-no-channel");
-        let store = service_settings(dir.clone(), None, None);
+        let store = service_settings(dir.clone(), &GuestLayout::NONE, None, None);
         assert!(!store.machine().prerelease_updates);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1782,6 +2105,7 @@ mod tests {
         let dir = scratch("service-previous-gpu");
         let store = service_settings(
             dir.clone(),
+            &GuestLayout::NONE,
             None,
             Some(Box::new(|user: &str| {
                 (user == "uid:1000").then(|| "RTX".to_string())
@@ -1792,7 +2116,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A part of the settings a guest that is not Android keeps: the store keeps it as the
+    /// A part of the settings a made-up guest keeps: the store keeps it as the
     /// guest wrote it and knows nothing of what it holds.
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     struct Theme {
@@ -1805,7 +2129,7 @@ mod tests {
     #[test]
     fn fr17_a_guest_keeps_a_section_of_its_own_beside_the_shared_settings() {
         let dir = scratch("sections");
-        let file = FileSettings::new(&dir);
+        let file = FileSettings::new(&dir, &GuestLayout::NONE);
         let memory = MemorySettings::default();
         let stores: [&dyn SettingsStore; 2] = [&file, &memory];
         let user = "uid:1000";
@@ -1865,6 +2189,120 @@ mod tests {
             assert!(file.section(Section::User(user, bad)).is_err(), "{bad:?}");
         }
         assert!(file.section(Section::Machine("machine")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A made-up guest's own keys: one first, one after a shared key, one kept in a form of
+    /// its own, and one in the machine's file.
+    static FAKE_GUEST: GuestLayout = GuestLayout {
+        user: &[
+            GuestKey {
+                name: "dark",
+                after: "",
+                default: GuestValue::Bool(false),
+                keep: GuestKey::as_given,
+            },
+            GuestKey {
+                name: "zoom",
+                after: "freeze",
+                default: GuestValue::U16(100),
+                keep: |value| match value {
+                    GuestValue::U16(0) => GuestValue::U16(100),
+                    other => other,
+                },
+            },
+        ],
+        machine: &[GuestKey {
+            name: "shared_printer",
+            after: "image_updates",
+            default: GuestValue::Bool(true),
+            keep: GuestKey::as_given,
+        }],
+    };
+
+    #[test]
+    fn fr17_a_guest_adds_keys_of_its_own_at_the_places_it_names() {
+        let dir = scratch("guest-keys");
+        let store = FileSettings::new(&dir, &FAKE_GUEST);
+        let [dark, zoom] = FAKE_GUEST.user else {
+            unreachable!()
+        };
+        let printer = &FAKE_GUEST.machine[0];
+        let mut mine = Settings {
+            shared_folders: vec!["Pictures".into()],
+            ..Settings::default()
+        };
+        mine.guest.user.set(dark, GuestValue::Bool(true));
+        mine.guest.user.set(zoom, GuestValue::U16(150));
+        mine.guest.machine.set(printer, GuestValue::Bool(false));
+        store.set("uid:1000", &mine).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("users").join("uid_1000.json")).unwrap(),
+            r#"{
+  "dark": true,
+  "render_gpu": "display",
+  "freeze": false,
+  "zoom": 150,
+  "memory_limit_mb": 0,
+  "clipboard": true,
+  "stop_without_asking": false,
+  "file_sharing": true,
+  "shared_folders": [
+    "Pictures"
+  ],
+  "advanced_networking": false,
+  "touch_gestures_off": true,
+  "image_auto_restart": true,
+  "host_certificates": true,
+  "app_full_screen": {
+    "fullscreen": "screen",
+    "immersive": "window",
+    "top_edge_reveal": false
+  },
+  "vulkan_driver": "auto"
+}"#
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("machine.json")).unwrap(),
+            r#"{
+  "program_updates": true,
+  "prerelease_updates": false,
+  "image_updates": true,
+  "shared_printer": false,
+  "input_trace": false,
+  "resize_trace": false
+}"#
+        );
+        assert_eq!(store.get("uid:1000").unwrap(), mine);
+        // Another user has the defaults of the user's keys and the machine's value.
+        let theirs = store.get("uid:1001").unwrap();
+        assert_eq!(theirs.guest.user.get(zoom), GuestValue::U16(100));
+        assert_eq!(theirs.guest.machine.get(printer), GuestValue::Bool(false));
+        // A value is kept in the key's own form, so it compares equal to its default.
+        let mut zero = Settings::default();
+        zero.guest.user.set(zoom, GuestValue::U16(0));
+        assert_eq!(zero, Settings::default());
+        // A key of the wrong kind, or given twice, is refused as a shared field is.
+        std::fs::write(dir.join("users").join("uid_1002.json"), r#"{"zoom": true}"#).unwrap();
+        let why = store.get("uid:1002").unwrap_err();
+        assert!(
+            why.contains("invalid type: boolean `true`, expected u16"),
+            "{why}"
+        );
+        std::fs::write(
+            dir.join("users").join("uid_1003.json"),
+            r#"{"dark": true, "dark": false}"#,
+        )
+        .unwrap();
+        let why = store.get("uid:1003").unwrap_err();
+        assert!(why.contains("duplicate field `dark`"), "{why}");
+        // A store without the guest's keys leaves them out and reads the shared ones.
+        let plain = FileSettings::new(&dir, &GuestLayout::NONE);
+        assert_eq!(
+            plain.get("uid:1000").unwrap().guest,
+            GuestSettings::default()
+        );
+        assert_eq!(plain.get("uid:1000").unwrap().shared_folders, ["Pictures"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

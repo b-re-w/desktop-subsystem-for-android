@@ -126,6 +126,7 @@ use std::time::{Duration, Instant};
 use boot_check::{lock, run_bounded, Process as Service, Watchdog};
 
 use dsa_host_core::android_api::AndroidClient;
+use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
 use dsa_host_core::gapps::listing::fixture as feed;
 use dsa_host_core::gapps::md5::{hex, Md5};
 use dsa_host_core::gapps::package::fixture as build;
@@ -2305,14 +2306,17 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
     );
 
     // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings() {
+    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
         Ok(report) => report.settings,
         Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
     };
-    wanted.developer_mode = true;
-    wanted.adb_auto_connect = false;
-    let port = wanted.adb_port;
-    if let Err(why) = api.set_settings(&wanted) {
+    wanted.set_android(AndroidOptions {
+        developer_mode: true,
+        adb_auto_connect: false,
+        ..wanted.android()
+    });
+    let port = wanted.android().adb_port;
+    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
         fail(format!("turning developer mode on: {why}"), &service, &log);
     }
     let adb = Adb {
@@ -2750,14 +2754,17 @@ fn boot_with_google_play(
     }
 
     // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings() {
+    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
         Ok(report) => report.settings,
         Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
     };
-    wanted.developer_mode = true;
-    wanted.adb_auto_connect = false;
-    let port = wanted.adb_port;
-    if let Err(why) = api.set_settings(&wanted) {
+    wanted.set_android(AndroidOptions {
+        developer_mode: true,
+        adb_auto_connect: false,
+        ..wanted.android()
+    });
+    let port = wanted.android().adb_port;
+    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
         fail(format!("turning developer mode on: {why}"), &service, &log);
     }
     let adb = Adb {
