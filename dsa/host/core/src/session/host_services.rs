@@ -327,6 +327,55 @@ impl Session {
         })
     }
 
+    /// The KeyMint root key, encrypted under the user's backup key so that their recovery key
+    /// opens it on another computer ([`crate::key_transfer`]).
+    pub fn export_keys(&self) -> Result<Vec<u8>, String> {
+        let backup = self
+            .backup()
+            .ok_or("this computer keeps no backup key, which the keys are moved with")?;
+        let recovery = backup.recovery_key().map_err(|why| why.0)?;
+        let backup_key = crate::backup::crypto::parse_recovery_key(&recovery)?;
+        let store = self
+            .shared
+            .services()
+            .keymint_keys
+            .clone()
+            .ok_or("this Android's KeyMint takes no root key from the host")?;
+        let root = store
+            .load(KeyPurpose::KeyMintRoot)
+            .map_err(|why| why.to_string())?
+            .ok_or("this Android has no KeyMint root key yet")?;
+        crate::key_transfer::seal(&root, &backup_key)
+    }
+
+    /// Takes the KeyMint root key from `data`, a key backup [`Session::export_keys`] made on
+    /// another computer, opened with `recovery_key`, which also becomes the backup key here.
+    /// It replaces a root key this computer cannot open, as one sealed by another computer's
+    /// TPM is; Android must be stopped, since it is read as Android starts.
+    pub fn import_keys(&self, recovery_key: &str, data: &[u8]) -> Result<(), String> {
+        if !matches!(self.state(), SessionState::Stopped) {
+            return Err("stop Android first: the key is read as Android starts".into());
+        }
+        let backup_key = crate::backup::crypto::parse_recovery_key(recovery_key)?;
+        let root = crate::key_transfer::open(data, &backup_key)?;
+        if let Some(backup) = self.backup() {
+            backup.use_recovery_key(recovery_key)?;
+        }
+        let store = self
+            .shared
+            .services()
+            .keymint_keys
+            .clone()
+            .ok_or("this Android's KeyMint takes no root key from the host")?;
+        let _ = store.remove(KeyPurpose::KeyMintRoot);
+        store
+            .store(KeyPurpose::KeyMintRoot, &root)
+            .map_err(|why| why.to_string())?;
+        self.shared.services().keymint_problem = None;
+        eprintln!("keymint: the root key was taken from a key backup");
+        Ok(())
+    }
+
     /// Lets go of the KeyMint root key after the user's Android data was reset: the fresh
     /// data holds no key wrapped under it, so the next start makes a new one. It is how a key
     /// that can no longer be opened (its TPM was cleared) is left behind.
