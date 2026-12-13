@@ -552,6 +552,14 @@ impl SettingsStore for ManagedSettings {
         self.inner.set_app_windows(user, apps)
     }
 
+    fn last_apps(&self, user: &str) -> Result<Option<Vec<crate::tasks::AppInfo>>, String> {
+        self.inner.last_apps(user)
+    }
+
+    fn set_last_apps(&self, user: &str, apps: &[crate::tasks::AppInfo]) -> Result<(), String> {
+        self.inner.set_last_apps(user, apps)
+    }
+
     fn section(&self, section: Section<'_>) -> Result<Option<Stored>, String> {
         self.inner.section(section)
     }

@@ -411,6 +411,9 @@ extern FileProgressDefaultTypeInternal _FileProgress_default_instance_;
 class FileSharing;
 struct FileSharingDefaultTypeInternal;
 extern FileSharingDefaultTypeInternal _FileSharing_default_instance_;
+class FingerprintTouch;
+struct FingerprintTouchDefaultTypeInternal;
+extern FingerprintTouchDefaultTypeInternal _FingerprintTouch_default_instance_;
 class GamepadConnected;
 struct GamepadConnectedDefaultTypeInternal;
 extern GamepadConnectedDefaultTypeInternal _GamepadConnected_default_instance_;
@@ -495,6 +498,12 @@ extern HostBluetoothDeviceDefaultTypeInternal _HostBluetoothDevice_default_insta
 class HostCertificates;
 struct HostCertificatesDefaultTypeInternal;
 extern HostCertificatesDefaultTypeInternal _HostCertificates_default_instance_;
+class HostLock;
+struct HostLockDefaultTypeInternal;
+extern HostLockDefaultTypeInternal _HostLock_default_instance_;
+class HostLockRequest;
+struct HostLockRequestDefaultTypeInternal;
+extern HostLockRequestDefaultTypeInternal _HostLockRequest_default_instance_;
 class HostMemory;
 struct HostMemoryDefaultTypeInternal;
 extern HostMemoryDefaultTypeInternal _HostMemory_default_instance_;
@@ -858,6 +867,12 @@ extern UninstallAppDefaultTypeInternal _UninstallApp_default_instance_;
 class UninstallResult;
 struct UninstallResultDefaultTypeInternal;
 extern UninstallResultDefaultTypeInternal _UninstallResult_default_instance_;
+class UserAuthRequest;
+struct UserAuthRequestDefaultTypeInternal;
+extern UserAuthRequestDefaultTypeInternal _UserAuthRequest_default_instance_;
+class UserAuthResult;
+struct UserAuthResultDefaultTypeInternal;
+extern UserAuthResultDefaultTypeInternal _UserAuthResult_default_instance_;
 class VideoCapabilities;
 struct VideoCapabilitiesDefaultTypeInternal;
 extern VideoCapabilitiesDefaultTypeInternal _VideoCapabilities_default_instance_;
@@ -1047,6 +1062,7 @@ template<> ::dsa::control::v1::Envelope* Arena::CreateMaybeMessage<::dsa::contro
 template<> ::dsa::control::v1::FileChunk* Arena::CreateMaybeMessage<::dsa::control::v1::FileChunk>(Arena*);
 template<> ::dsa::control::v1::FileProgress* Arena::CreateMaybeMessage<::dsa::control::v1::FileProgress>(Arena*);
 template<> ::dsa::control::v1::FileSharing* Arena::CreateMaybeMessage<::dsa::control::v1::FileSharing>(Arena*);
+template<> ::dsa::control::v1::FingerprintTouch* Arena::CreateMaybeMessage<::dsa::control::v1::FingerprintTouch>(Arena*);
 template<> ::dsa::control::v1::GamepadConnected* Arena::CreateMaybeMessage<::dsa::control::v1::GamepadConnected>(Arena*);
 template<> ::dsa::control::v1::GamepadDisconnected* Arena::CreateMaybeMessage<::dsa::control::v1::GamepadDisconnected>(Arena*);
 template<> ::dsa::control::v1::GamepadRumble* Arena::CreateMaybeMessage<::dsa::control::v1::GamepadRumble>(Arena*);
@@ -1075,6 +1091,8 @@ template<> ::dsa::control::v1::HelloRejected* Arena::CreateMaybeMessage<::dsa::c
 template<> ::dsa::control::v1::HostBluetoothAdapter* Arena::CreateMaybeMessage<::dsa::control::v1::HostBluetoothAdapter>(Arena*);
 template<> ::dsa::control::v1::HostBluetoothDevice* Arena::CreateMaybeMessage<::dsa::control::v1::HostBluetoothDevice>(Arena*);
 template<> ::dsa::control::v1::HostCertificates* Arena::CreateMaybeMessage<::dsa::control::v1::HostCertificates>(Arena*);
+template<> ::dsa::control::v1::HostLock* Arena::CreateMaybeMessage<::dsa::control::v1::HostLock>(Arena*);
+template<> ::dsa::control::v1::HostLockRequest* Arena::CreateMaybeMessage<::dsa::control::v1::HostLockRequest>(Arena*);
 template<> ::dsa::control::v1::HostMemory* Arena::CreateMaybeMessage<::dsa::control::v1::HostMemory>(Arena*);
 template<> ::dsa::control::v1::HostSleep* Arena::CreateMaybeMessage<::dsa::control::v1::HostSleep>(Arena*);
 template<> ::dsa::control::v1::ImeCommit* Arena::CreateMaybeMessage<::dsa::control::v1::ImeCommit>(Arena*);
@@ -1196,6 +1214,8 @@ template<> ::dsa::control::v1::TaskUpdated* Arena::CreateMaybeMessage<::dsa::con
 template<> ::dsa::control::v1::TasksShown* Arena::CreateMaybeMessage<::dsa::control::v1::TasksShown>(Arena*);
 template<> ::dsa::control::v1::UninstallApp* Arena::CreateMaybeMessage<::dsa::control::v1::UninstallApp>(Arena*);
 template<> ::dsa::control::v1::UninstallResult* Arena::CreateMaybeMessage<::dsa::control::v1::UninstallResult>(Arena*);
+template<> ::dsa::control::v1::UserAuthRequest* Arena::CreateMaybeMessage<::dsa::control::v1::UserAuthRequest>(Arena*);
+template<> ::dsa::control::v1::UserAuthResult* Arena::CreateMaybeMessage<::dsa::control::v1::UserAuthResult>(Arena*);
 template<> ::dsa::control::v1::VideoCapabilities* Arena::CreateMaybeMessage<::dsa::control::v1::VideoCapabilities>(Arena*);
 template<> ::dsa::control::v1::VideoCodecSupport* Arena::CreateMaybeMessage<::dsa::control::v1::VideoCodecSupport>(Arena*);
 template<> ::dsa::control::v1::VideoDecoderOpen* Arena::CreateMaybeMessage<::dsa::control::v1::VideoDecoderOpen>(Arena*);
@@ -1390,12 +1410,13 @@ enum AppSettingsPage : int {
   APP_SETTINGS_PAGE_DETAILS = 0,
   APP_SETTINGS_PAGE_ASPECT_RATIO = 1,
   APP_SETTINGS_PAGE_OPEN_BY_DEFAULT = 2,
+  APP_SETTINGS_PAGE_NOTIFICATIONS = 3,
   AppSettingsPage_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
   AppSettingsPage_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
 };
 bool AppSettingsPage_IsValid(int value);
 constexpr AppSettingsPage AppSettingsPage_MIN = APP_SETTINGS_PAGE_DETAILS;
-constexpr AppSettingsPage AppSettingsPage_MAX = APP_SETTINGS_PAGE_OPEN_BY_DEFAULT;
+constexpr AppSettingsPage AppSettingsPage_MAX = APP_SETTINGS_PAGE_NOTIFICATIONS;
 constexpr int AppSettingsPage_ARRAYSIZE = AppSettingsPage_MAX + 1;
 
 const std::string& AppSettingsPage_Name(AppSettingsPage value);
@@ -2368,6 +2389,28 @@ inline const std::string& PasskeyStatus_Name(T enum_t_value) {
 }
 bool PasskeyStatus_Parse(
     ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, PasskeyStatus* value);
+enum UserAuthKind : int {
+  USER_AUTH_KIND_UNSPECIFIED = 0,
+  USER_AUTH_KIND_CREDENTIAL = 1,
+  USER_AUTH_KIND_BIOMETRIC = 2,
+  UserAuthKind_INT_MIN_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::min(),
+  UserAuthKind_INT_MAX_SENTINEL_DO_NOT_USE_ = std::numeric_limits<int32_t>::max()
+};
+bool UserAuthKind_IsValid(int value);
+constexpr UserAuthKind UserAuthKind_MIN = USER_AUTH_KIND_UNSPECIFIED;
+constexpr UserAuthKind UserAuthKind_MAX = USER_AUTH_KIND_BIOMETRIC;
+constexpr int UserAuthKind_ARRAYSIZE = UserAuthKind_MAX + 1;
+
+const std::string& UserAuthKind_Name(UserAuthKind value);
+template<typename T>
+inline const std::string& UserAuthKind_Name(T enum_t_value) {
+  static_assert(::std::is_same<T, UserAuthKind>::value ||
+    ::std::is_integral<T>::value,
+    "Incorrect type passed to function UserAuthKind_Name.");
+  return UserAuthKind_Name(static_cast<UserAuthKind>(enum_t_value));
+}
+bool UserAuthKind_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, UserAuthKind* value);
 enum SpeechOutcome : int {
   SPEECH_OUTCOME_UNSPECIFIED = 0,
   SPEECH_OUTCOME_DONE = 1,
@@ -3887,6 +3930,7 @@ class OverlayWindow final :
     kFocusableFieldNumber = 2,
     kTouchableFieldNumber = 3,
     kDensityDpiFieldNumber = 4,
+    kOwnerTaskIdFieldNumber = 5,
   };
   // int32 window_type = 1;
   void clear_window_type();
@@ -3924,6 +3968,15 @@ class OverlayWindow final :
   void _internal_set_density_dpi(uint32_t value);
   public:
 
+  // int32 owner_task_id = 5;
+  void clear_owner_task_id();
+  int32_t owner_task_id() const;
+  void set_owner_task_id(int32_t value);
+  private:
+  int32_t _internal_owner_task_id() const;
+  void _internal_set_owner_task_id(int32_t value);
+  public:
+
   // @@protoc_insertion_point(class_scope:dsa.control.v1.OverlayWindow)
  private:
   class _Internal;
@@ -3936,6 +3989,7 @@ class OverlayWindow final :
     bool focusable_;
     bool touchable_;
     uint32_t density_dpi_;
+    int32_t owner_task_id_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -18646,10 +18700,23 @@ class GuestNotification final :
     kTitleFieldNumber = 4,
     kTextFieldNumber = 5,
     kIconPngFieldNumber = 6,
+    kAppIconPngFieldNumber = 15,
+    kSubTextFieldNumber = 16,
+    kGroupFieldNumber = 18,
+    kGroupTitleFieldNumber = 19,
+    kPictureJpegFieldNumber = 20,
+    kCategoryFieldNumber = 24,
     kImportanceFieldNumber = 7,
+    kProgressFieldNumber = 12,
+    kWhenMillisFieldNumber = 10,
     kHighPriorityFieldNumber = 8,
     kClearableFieldNumber = 9,
-    kWhenMillisFieldNumber = 10,
+    kProgressIndeterminateFieldNumber = 14,
+    kAlertOnceFieldNumber = 17,
+    kProgressMaxFieldNumber = 13,
+    kIconIsPersonFieldNumber = 21,
+    kOngoingFieldNumber = 22,
+    kSilencedFieldNumber = 23,
   };
   // repeated .dsa.control.v1.NotificationButton buttons = 11;
   int buttons_size() const;
@@ -18753,6 +18820,90 @@ class GuestNotification final :
   std::string* _internal_mutable_icon_png();
   public:
 
+  // bytes app_icon_png = 15;
+  void clear_app_icon_png();
+  const std::string& app_icon_png() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_app_icon_png(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_app_icon_png();
+  PROTOBUF_NODISCARD std::string* release_app_icon_png();
+  void set_allocated_app_icon_png(std::string* app_icon_png);
+  private:
+  const std::string& _internal_app_icon_png() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_app_icon_png(const std::string& value);
+  std::string* _internal_mutable_app_icon_png();
+  public:
+
+  // string sub_text = 16;
+  void clear_sub_text();
+  const std::string& sub_text() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_sub_text(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_sub_text();
+  PROTOBUF_NODISCARD std::string* release_sub_text();
+  void set_allocated_sub_text(std::string* sub_text);
+  private:
+  const std::string& _internal_sub_text() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_sub_text(const std::string& value);
+  std::string* _internal_mutable_sub_text();
+  public:
+
+  // string group = 18;
+  void clear_group();
+  const std::string& group() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_group(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_group();
+  PROTOBUF_NODISCARD std::string* release_group();
+  void set_allocated_group(std::string* group);
+  private:
+  const std::string& _internal_group() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_group(const std::string& value);
+  std::string* _internal_mutable_group();
+  public:
+
+  // string group_title = 19;
+  void clear_group_title();
+  const std::string& group_title() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_group_title(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_group_title();
+  PROTOBUF_NODISCARD std::string* release_group_title();
+  void set_allocated_group_title(std::string* group_title);
+  private:
+  const std::string& _internal_group_title() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_group_title(const std::string& value);
+  std::string* _internal_mutable_group_title();
+  public:
+
+  // bytes picture_jpeg = 20;
+  void clear_picture_jpeg();
+  const std::string& picture_jpeg() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_picture_jpeg(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_picture_jpeg();
+  PROTOBUF_NODISCARD std::string* release_picture_jpeg();
+  void set_allocated_picture_jpeg(std::string* picture_jpeg);
+  private:
+  const std::string& _internal_picture_jpeg() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_picture_jpeg(const std::string& value);
+  std::string* _internal_mutable_picture_jpeg();
+  public:
+
+  // string category = 24;
+  void clear_category();
+  const std::string& category() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_category(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_category();
+  PROTOBUF_NODISCARD std::string* release_category();
+  void set_allocated_category(std::string* category);
+  private:
+  const std::string& _internal_category() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_category(const std::string& value);
+  std::string* _internal_mutable_category();
+  public:
+
   // int32 importance = 7;
   void clear_importance();
   int32_t importance() const;
@@ -18760,6 +18911,24 @@ class GuestNotification final :
   private:
   int32_t _internal_importance() const;
   void _internal_set_importance(int32_t value);
+  public:
+
+  // int32 progress = 12;
+  void clear_progress();
+  int32_t progress() const;
+  void set_progress(int32_t value);
+  private:
+  int32_t _internal_progress() const;
+  void _internal_set_progress(int32_t value);
+  public:
+
+  // int64 when_millis = 10;
+  void clear_when_millis();
+  int64_t when_millis() const;
+  void set_when_millis(int64_t value);
+  private:
+  int64_t _internal_when_millis() const;
+  void _internal_set_when_millis(int64_t value);
   public:
 
   // bool high_priority = 8;
@@ -18780,13 +18949,58 @@ class GuestNotification final :
   void _internal_set_clearable(bool value);
   public:
 
-  // int64 when_millis = 10;
-  void clear_when_millis();
-  int64_t when_millis() const;
-  void set_when_millis(int64_t value);
+  // bool progress_indeterminate = 14;
+  void clear_progress_indeterminate();
+  bool progress_indeterminate() const;
+  void set_progress_indeterminate(bool value);
   private:
-  int64_t _internal_when_millis() const;
-  void _internal_set_when_millis(int64_t value);
+  bool _internal_progress_indeterminate() const;
+  void _internal_set_progress_indeterminate(bool value);
+  public:
+
+  // bool alert_once = 17;
+  void clear_alert_once();
+  bool alert_once() const;
+  void set_alert_once(bool value);
+  private:
+  bool _internal_alert_once() const;
+  void _internal_set_alert_once(bool value);
+  public:
+
+  // int32 progress_max = 13;
+  void clear_progress_max();
+  int32_t progress_max() const;
+  void set_progress_max(int32_t value);
+  private:
+  int32_t _internal_progress_max() const;
+  void _internal_set_progress_max(int32_t value);
+  public:
+
+  // bool icon_is_person = 21;
+  void clear_icon_is_person();
+  bool icon_is_person() const;
+  void set_icon_is_person(bool value);
+  private:
+  bool _internal_icon_is_person() const;
+  void _internal_set_icon_is_person(bool value);
+  public:
+
+  // bool ongoing = 22;
+  void clear_ongoing();
+  bool ongoing() const;
+  void set_ongoing(bool value);
+  private:
+  bool _internal_ongoing() const;
+  void _internal_set_ongoing(bool value);
+  public:
+
+  // bool silenced = 23;
+  void clear_silenced();
+  bool silenced() const;
+  void set_silenced(bool value);
+  private:
+  bool _internal_silenced() const;
+  void _internal_set_silenced(bool value);
   public:
 
   // @@protoc_insertion_point(class_scope:dsa.control.v1.GuestNotification)
@@ -18804,10 +19018,23 @@ class GuestNotification final :
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr title_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr text_;
     ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr icon_png_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr app_icon_png_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr sub_text_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr group_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr group_title_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr picture_jpeg_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr category_;
     int32_t importance_;
+    int32_t progress_;
+    int64_t when_millis_;
     bool high_priority_;
     bool clearable_;
-    int64_t when_millis_;
+    bool progress_indeterminate_;
+    bool alert_once_;
+    int32_t progress_max_;
+    bool icon_is_person_;
+    bool ongoing_;
+    bool silenced_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
   union { Impl_ _impl_; };
@@ -48390,6 +48617,796 @@ class KeyMintRootKey final :
 };
 // -------------------------------------------------------------------
 
+class HostLockRequest final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.HostLockRequest) */ {
+ public:
+  inline HostLockRequest() : HostLockRequest(nullptr) {}
+  ~HostLockRequest() override;
+  explicit PROTOBUF_CONSTEXPR HostLockRequest(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  HostLockRequest(const HostLockRequest& from);
+  HostLockRequest(HostLockRequest&& from) noexcept
+    : HostLockRequest() {
+    *this = ::std::move(from);
+  }
+
+  inline HostLockRequest& operator=(const HostLockRequest& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline HostLockRequest& operator=(HostLockRequest&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const HostLockRequest& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const HostLockRequest* internal_default_instance() {
+    return reinterpret_cast<const HostLockRequest*>(
+               &_HostLockRequest_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    274;
+
+  friend void swap(HostLockRequest& a, HostLockRequest& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(HostLockRequest* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(HostLockRequest* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  HostLockRequest* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<HostLockRequest>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const HostLockRequest& from);
+  void MergeFrom(const HostLockRequest& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(HostLockRequest* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.HostLockRequest";
+  }
+  protected:
+  explicit HostLockRequest(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kRequestIdFieldNumber = 1,
+  };
+  // uint64 request_id = 1;
+  void clear_request_id();
+  uint64_t request_id() const;
+  void set_request_id(uint64_t value);
+  private:
+  uint64_t _internal_request_id() const;
+  void _internal_set_request_id(uint64_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.HostLockRequest)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    uint64_t request_id_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class HostLock final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.HostLock) */ {
+ public:
+  inline HostLock() : HostLock(nullptr) {}
+  ~HostLock() override;
+  explicit PROTOBUF_CONSTEXPR HostLock(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  HostLock(const HostLock& from);
+  HostLock(HostLock&& from) noexcept
+    : HostLock() {
+    *this = ::std::move(from);
+  }
+
+  inline HostLock& operator=(const HostLock& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline HostLock& operator=(HostLock&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const HostLock& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const HostLock* internal_default_instance() {
+    return reinterpret_cast<const HostLock*>(
+               &_HostLock_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    275;
+
+  friend void swap(HostLock& a, HostLock& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(HostLock* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(HostLock* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  HostLock* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<HostLock>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const HostLock& from);
+  void MergeFrom(const HostLock& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(HostLock* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.HostLock";
+  }
+  protected:
+  explicit HostLock(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kCredentialFieldNumber = 3,
+    kMessageFieldNumber = 4,
+    kRequestIdFieldNumber = 1,
+    kSecuredFieldNumber = 2,
+  };
+  // bytes credential = 3;
+  void clear_credential();
+  const std::string& credential() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_credential(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_credential();
+  PROTOBUF_NODISCARD std::string* release_credential();
+  void set_allocated_credential(std::string* credential);
+  private:
+  const std::string& _internal_credential() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_credential(const std::string& value);
+  std::string* _internal_mutable_credential();
+  public:
+
+  // string message = 4;
+  void clear_message();
+  const std::string& message() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_message(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_message();
+  PROTOBUF_NODISCARD std::string* release_message();
+  void set_allocated_message(std::string* message);
+  private:
+  const std::string& _internal_message() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_message(const std::string& value);
+  std::string* _internal_mutable_message();
+  public:
+
+  // uint64 request_id = 1;
+  void clear_request_id();
+  uint64_t request_id() const;
+  void set_request_id(uint64_t value);
+  private:
+  uint64_t _internal_request_id() const;
+  void _internal_set_request_id(uint64_t value);
+  public:
+
+  // bool secured = 2;
+  void clear_secured();
+  bool secured() const;
+  void set_secured(bool value);
+  private:
+  bool _internal_secured() const;
+  void _internal_set_secured(bool value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.HostLock)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr credential_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr message_;
+    uint64_t request_id_;
+    bool secured_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class UserAuthRequest final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.UserAuthRequest) */ {
+ public:
+  inline UserAuthRequest() : UserAuthRequest(nullptr) {}
+  ~UserAuthRequest() override;
+  explicit PROTOBUF_CONSTEXPR UserAuthRequest(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  UserAuthRequest(const UserAuthRequest& from);
+  UserAuthRequest(UserAuthRequest&& from) noexcept
+    : UserAuthRequest() {
+    *this = ::std::move(from);
+  }
+
+  inline UserAuthRequest& operator=(const UserAuthRequest& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline UserAuthRequest& operator=(UserAuthRequest&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const UserAuthRequest& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const UserAuthRequest* internal_default_instance() {
+    return reinterpret_cast<const UserAuthRequest*>(
+               &_UserAuthRequest_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    276;
+
+  friend void swap(UserAuthRequest& a, UserAuthRequest& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(UserAuthRequest* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(UserAuthRequest* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  UserAuthRequest* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<UserAuthRequest>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const UserAuthRequest& from);
+  void MergeFrom(const UserAuthRequest& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(UserAuthRequest* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.UserAuthRequest";
+  }
+  protected:
+  explicit UserAuthRequest(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kPackageFieldNumber = 2,
+    kTitleFieldNumber = 4,
+    kDescriptionFieldNumber = 5,
+    kRequestIdFieldNumber = 1,
+    kUidFieldNumber = 3,
+    kKindFieldNumber = 6,
+  };
+  // string package = 2;
+  void clear_package();
+  const std::string& package() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_package(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_package();
+  PROTOBUF_NODISCARD std::string* release_package();
+  void set_allocated_package(std::string* package);
+  private:
+  const std::string& _internal_package() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_package(const std::string& value);
+  std::string* _internal_mutable_package();
+  public:
+
+  // string title = 4;
+  void clear_title();
+  const std::string& title() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_title(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_title();
+  PROTOBUF_NODISCARD std::string* release_title();
+  void set_allocated_title(std::string* title);
+  private:
+  const std::string& _internal_title() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_title(const std::string& value);
+  std::string* _internal_mutable_title();
+  public:
+
+  // string description = 5;
+  void clear_description();
+  const std::string& description() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_description(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_description();
+  PROTOBUF_NODISCARD std::string* release_description();
+  void set_allocated_description(std::string* description);
+  private:
+  const std::string& _internal_description() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_description(const std::string& value);
+  std::string* _internal_mutable_description();
+  public:
+
+  // uint64 request_id = 1;
+  void clear_request_id();
+  uint64_t request_id() const;
+  void set_request_id(uint64_t value);
+  private:
+  uint64_t _internal_request_id() const;
+  void _internal_set_request_id(uint64_t value);
+  public:
+
+  // uint32 uid = 3;
+  void clear_uid();
+  uint32_t uid() const;
+  void set_uid(uint32_t value);
+  private:
+  uint32_t _internal_uid() const;
+  void _internal_set_uid(uint32_t value);
+  public:
+
+  // .dsa.control.v1.UserAuthKind kind = 6;
+  void clear_kind();
+  ::dsa::control::v1::UserAuthKind kind() const;
+  void set_kind(::dsa::control::v1::UserAuthKind value);
+  private:
+  ::dsa::control::v1::UserAuthKind _internal_kind() const;
+  void _internal_set_kind(::dsa::control::v1::UserAuthKind value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.UserAuthRequest)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr package_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr title_;
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr description_;
+    uint64_t request_id_;
+    uint32_t uid_;
+    int kind_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class UserAuthResult final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.UserAuthResult) */ {
+ public:
+  inline UserAuthResult() : UserAuthResult(nullptr) {}
+  ~UserAuthResult() override;
+  explicit PROTOBUF_CONSTEXPR UserAuthResult(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  UserAuthResult(const UserAuthResult& from);
+  UserAuthResult(UserAuthResult&& from) noexcept
+    : UserAuthResult() {
+    *this = ::std::move(from);
+  }
+
+  inline UserAuthResult& operator=(const UserAuthResult& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline UserAuthResult& operator=(UserAuthResult&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const UserAuthResult& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const UserAuthResult* internal_default_instance() {
+    return reinterpret_cast<const UserAuthResult*>(
+               &_UserAuthResult_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    277;
+
+  friend void swap(UserAuthResult& a, UserAuthResult& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(UserAuthResult* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(UserAuthResult* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  UserAuthResult* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<UserAuthResult>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const UserAuthResult& from);
+  void MergeFrom(const UserAuthResult& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(UserAuthResult* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.UserAuthResult";
+  }
+  protected:
+  explicit UserAuthResult(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kReasonFieldNumber = 3,
+    kRequestIdFieldNumber = 1,
+    kApprovedFieldNumber = 2,
+  };
+  // string reason = 3;
+  void clear_reason();
+  const std::string& reason() const;
+  template <typename ArgT0 = const std::string&, typename... ArgT>
+  void set_reason(ArgT0&& arg0, ArgT... args);
+  std::string* mutable_reason();
+  PROTOBUF_NODISCARD std::string* release_reason();
+  void set_allocated_reason(std::string* reason);
+  private:
+  const std::string& _internal_reason() const;
+  inline PROTOBUF_ALWAYS_INLINE void _internal_set_reason(const std::string& value);
+  std::string* _internal_mutable_reason();
+  public:
+
+  // uint64 request_id = 1;
+  void clear_request_id();
+  uint64_t request_id() const;
+  void set_request_id(uint64_t value);
+  private:
+  uint64_t _internal_request_id() const;
+  void _internal_set_request_id(uint64_t value);
+  public:
+
+  // bool approved = 2;
+  void clear_approved();
+  bool approved() const;
+  void set_approved(bool value);
+  private:
+  bool _internal_approved() const;
+  void _internal_set_approved(bool value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.UserAuthResult)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr reason_;
+    uint64_t request_id_;
+    bool approved_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
+class FingerprintTouch final :
+    public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.FingerprintTouch) */ {
+ public:
+  inline FingerprintTouch() : FingerprintTouch(nullptr) {}
+  ~FingerprintTouch() override;
+  explicit PROTOBUF_CONSTEXPR FingerprintTouch(::PROTOBUF_NAMESPACE_ID::internal::ConstantInitialized);
+
+  FingerprintTouch(const FingerprintTouch& from);
+  FingerprintTouch(FingerprintTouch&& from) noexcept
+    : FingerprintTouch() {
+    *this = ::std::move(from);
+  }
+
+  inline FingerprintTouch& operator=(const FingerprintTouch& from) {
+    CopyFrom(from);
+    return *this;
+  }
+  inline FingerprintTouch& operator=(FingerprintTouch&& from) noexcept {
+    if (this == &from) return *this;
+    if (GetOwningArena() == from.GetOwningArena()
+  #ifdef PROTOBUF_FORCE_COPY_IN_MOVE
+        && GetOwningArena() != nullptr
+  #endif  // !PROTOBUF_FORCE_COPY_IN_MOVE
+    ) {
+      InternalSwap(&from);
+    } else {
+      CopyFrom(from);
+    }
+    return *this;
+  }
+
+  static const FingerprintTouch& default_instance() {
+    return *internal_default_instance();
+  }
+  static inline const FingerprintTouch* internal_default_instance() {
+    return reinterpret_cast<const FingerprintTouch*>(
+               &_FingerprintTouch_default_instance_);
+  }
+  static constexpr int kIndexInFileMessages =
+    278;
+
+  friend void swap(FingerprintTouch& a, FingerprintTouch& b) {
+    a.Swap(&b);
+  }
+  inline void Swap(FingerprintTouch* other) {
+    if (other == this) return;
+  #ifdef PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() != nullptr &&
+        GetOwningArena() == other->GetOwningArena()) {
+   #else  // PROTOBUF_FORCE_COPY_IN_SWAP
+    if (GetOwningArena() == other->GetOwningArena()) {
+  #endif  // !PROTOBUF_FORCE_COPY_IN_SWAP
+      InternalSwap(other);
+    } else {
+      ::PROTOBUF_NAMESPACE_ID::internal::GenericSwap(this, other);
+    }
+  }
+  void UnsafeArenaSwap(FingerprintTouch* other) {
+    if (other == this) return;
+    GOOGLE_DCHECK(GetOwningArena() == other->GetOwningArena());
+    InternalSwap(other);
+  }
+
+  // implements Message ----------------------------------------------
+
+  FingerprintTouch* New(::PROTOBUF_NAMESPACE_ID::Arena* arena = nullptr) const final {
+    return CreateMaybeMessage<FingerprintTouch>(arena);
+  }
+  void CheckTypeAndMergeFrom(const ::PROTOBUF_NAMESPACE_ID::MessageLite& from)  final;
+  void CopyFrom(const FingerprintTouch& from);
+  void MergeFrom(const FingerprintTouch& from);
+  PROTOBUF_ATTRIBUTE_REINITIALIZES void Clear() final;
+  bool IsInitialized() const final;
+
+  size_t ByteSizeLong() const final;
+  const char* _InternalParse(const char* ptr, ::PROTOBUF_NAMESPACE_ID::internal::ParseContext* ctx) final;
+  uint8_t* _InternalSerialize(
+      uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const final;
+  int GetCachedSize() const final { return _impl_._cached_size_.Get(); }
+
+  private:
+  void SharedCtor(::PROTOBUF_NAMESPACE_ID::Arena* arena, bool is_message_owned);
+  void SharedDtor();
+  void SetCachedSize(int size) const;
+  void InternalSwap(FingerprintTouch* other);
+
+  private:
+  friend class ::PROTOBUF_NAMESPACE_ID::internal::AnyMetadata;
+  static ::PROTOBUF_NAMESPACE_ID::StringPiece FullMessageName() {
+    return "dsa.control.v1.FingerprintTouch";
+  }
+  protected:
+  explicit FingerprintTouch(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                       bool is_message_owned = false);
+  public:
+
+  std::string GetTypeName() const final;
+
+  // nested types ----------------------------------------------------
+
+  // accessors -------------------------------------------------------
+
+  enum : int {
+    kRequestIdFieldNumber = 1,
+  };
+  // uint64 request_id = 1;
+  void clear_request_id();
+  uint64_t request_id() const;
+  void set_request_id(uint64_t value);
+  private:
+  uint64_t _internal_request_id() const;
+  void _internal_set_request_id(uint64_t value);
+  public:
+
+  // @@protoc_insertion_point(class_scope:dsa.control.v1.FingerprintTouch)
+ private:
+  class _Internal;
+
+  template <typename T> friend class ::PROTOBUF_NAMESPACE_ID::Arena::InternalHelper;
+  typedef void InternalArenaConstructable_;
+  typedef void DestructorSkippable_;
+  struct Impl_ {
+    uint64_t request_id_;
+    mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
+  };
+  union { Impl_ _impl_; };
+  friend struct ::TableStruct_control_2eproto;
+};
+// -------------------------------------------------------------------
+
 class DnsQuery final :
     public ::PROTOBUF_NAMESPACE_ID::MessageLite /* @@protoc_insertion_point(class_definition:dsa.control.v1.DnsQuery) */ {
  public:
@@ -48429,7 +49446,7 @@ class DnsQuery final :
                &_DnsQuery_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    274;
+    279;
 
   friend void swap(DnsQuery& a, DnsQuery& b) {
     a.Swap(&b);
@@ -48586,7 +49603,7 @@ class DnsAnswer final :
                &_DnsAnswer_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    275;
+    280;
 
   friend void swap(DnsAnswer& a, DnsAnswer& b) {
     a.Swap(&b);
@@ -48732,7 +49749,7 @@ class ListSpeechVoices final :
                &_ListSpeechVoices_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    276;
+    281;
 
   friend void swap(ListSpeechVoices& a, ListSpeechVoices& b) {
     a.Swap(&b);
@@ -48849,7 +49866,7 @@ class SpeechVoice final :
                &_SpeechVoice_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    277;
+    282;
 
   friend void swap(SpeechVoice& a, SpeechVoice& b) {
     a.Swap(&b);
@@ -49038,7 +50055,7 @@ class SpeechVoices final :
                &_SpeechVoices_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    278;
+    283;
 
   friend void swap(SpeechVoices& a, SpeechVoices& b) {
     a.Swap(&b);
@@ -49204,7 +50221,7 @@ class SpeakText final :
                &_SpeakText_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    279;
+    284;
 
   friend void swap(SpeakText& a, SpeakText& b) {
     a.Swap(&b);
@@ -49404,7 +50421,7 @@ class SpeechAudio final :
                &_SpeechAudio_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    280;
+    285;
 
   friend void swap(SpeechAudio& a, SpeechAudio& b) {
     a.Swap(&b);
@@ -49572,7 +50589,7 @@ class SpeechDone final :
                &_SpeechDone_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    281;
+    286;
 
   friend void swap(SpeechDone& a, SpeechDone& b) {
     a.Swap(&b);
@@ -49729,7 +50746,7 @@ class StopSpeaking final :
                &_StopSpeaking_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    282;
+    287;
 
   friend void swap(StopSpeaking& a, StopSpeaking& b) {
     a.Swap(&b);
@@ -49859,7 +50876,7 @@ class StartRecognition final :
                &_StartRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    283;
+    288;
 
   friend void swap(StartRecognition& a, StartRecognition& b) {
     a.Swap(&b);
@@ -50038,7 +51055,7 @@ class StopRecognition final :
                &_StopRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    284;
+    289;
 
   friend void swap(StopRecognition& a, StopRecognition& b) {
     a.Swap(&b);
@@ -50168,7 +51185,7 @@ class CancelRecognition final :
                &_CancelRecognition_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    285;
+    290;
 
   friend void swap(CancelRecognition& a, CancelRecognition& b) {
     a.Swap(&b);
@@ -50298,7 +51315,7 @@ class RecognitionEvent final :
                &_RecognitionEvent_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    286;
+    291;
 
   friend void swap(RecognitionEvent& a, RecognitionEvent& b) {
     a.Swap(&b);
@@ -50516,7 +51533,7 @@ class CheckSpelling final :
                &_CheckSpelling_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    287;
+    292;
 
   friend void swap(CheckSpelling& a, CheckSpelling& b) {
     a.Swap(&b);
@@ -50699,7 +51716,7 @@ class SpellingMistake final :
                &_SpellingMistake_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    288;
+    293;
 
   friend void swap(SpellingMistake& a, SpellingMistake& b) {
     a.Swap(&b);
@@ -50877,7 +51894,7 @@ class SpellingText final :
                &_SpellingText_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    289;
+    294;
 
   friend void swap(SpellingText& a, SpellingText& b) {
     a.Swap(&b);
@@ -51016,7 +52033,7 @@ class SpellingResult final :
                &_SpellingResult_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    290;
+    295;
 
   friend void swap(SpellingResult& a, SpellingResult& b) {
     a.Swap(&b);
@@ -51430,6 +52447,11 @@ class Envelope final :
     kGuestDiskRoom = 832,
     kDevicePortListening = 833,
     kPowerOff = 836,
+    kHostLockRequest = 900,
+    kHostLock = 901,
+    kUserAuthRequest = 902,
+    kUserAuthResult = 903,
+    kFingerprintTouch = 904,
     BODY_NOT_SET = 0,
   };
 
@@ -51438,7 +52460,7 @@ class Envelope final :
                &_Envelope_default_instance_);
   }
   static constexpr int kIndexInFileMessages =
-    291;
+    296;
 
   friend void swap(Envelope& a, Envelope& b) {
     a.Swap(&b);
@@ -51759,6 +52781,11 @@ class Envelope final :
     kGuestDiskRoomFieldNumber = 832,
     kDevicePortListeningFieldNumber = 833,
     kPowerOffFieldNumber = 836,
+    kHostLockRequestFieldNumber = 900,
+    kHostLockFieldNumber = 901,
+    kUserAuthRequestFieldNumber = 902,
+    kUserAuthResultFieldNumber = 903,
+    kFingerprintTouchFieldNumber = 904,
   };
   // .dsa.control.v1.Hello hello = 1;
   bool has_hello() const;
@@ -56386,6 +57413,96 @@ class Envelope final :
       ::dsa::control::v1::PowerOff* power_off);
   ::dsa::control::v1::PowerOff* unsafe_arena_release_power_off();
 
+  // .dsa.control.v1.HostLockRequest host_lock_request = 900;
+  bool has_host_lock_request() const;
+  private:
+  bool _internal_has_host_lock_request() const;
+  public:
+  void clear_host_lock_request();
+  const ::dsa::control::v1::HostLockRequest& host_lock_request() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::HostLockRequest* release_host_lock_request();
+  ::dsa::control::v1::HostLockRequest* mutable_host_lock_request();
+  void set_allocated_host_lock_request(::dsa::control::v1::HostLockRequest* host_lock_request);
+  private:
+  const ::dsa::control::v1::HostLockRequest& _internal_host_lock_request() const;
+  ::dsa::control::v1::HostLockRequest* _internal_mutable_host_lock_request();
+  public:
+  void unsafe_arena_set_allocated_host_lock_request(
+      ::dsa::control::v1::HostLockRequest* host_lock_request);
+  ::dsa::control::v1::HostLockRequest* unsafe_arena_release_host_lock_request();
+
+  // .dsa.control.v1.HostLock host_lock = 901;
+  bool has_host_lock() const;
+  private:
+  bool _internal_has_host_lock() const;
+  public:
+  void clear_host_lock();
+  const ::dsa::control::v1::HostLock& host_lock() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::HostLock* release_host_lock();
+  ::dsa::control::v1::HostLock* mutable_host_lock();
+  void set_allocated_host_lock(::dsa::control::v1::HostLock* host_lock);
+  private:
+  const ::dsa::control::v1::HostLock& _internal_host_lock() const;
+  ::dsa::control::v1::HostLock* _internal_mutable_host_lock();
+  public:
+  void unsafe_arena_set_allocated_host_lock(
+      ::dsa::control::v1::HostLock* host_lock);
+  ::dsa::control::v1::HostLock* unsafe_arena_release_host_lock();
+
+  // .dsa.control.v1.UserAuthRequest user_auth_request = 902;
+  bool has_user_auth_request() const;
+  private:
+  bool _internal_has_user_auth_request() const;
+  public:
+  void clear_user_auth_request();
+  const ::dsa::control::v1::UserAuthRequest& user_auth_request() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::UserAuthRequest* release_user_auth_request();
+  ::dsa::control::v1::UserAuthRequest* mutable_user_auth_request();
+  void set_allocated_user_auth_request(::dsa::control::v1::UserAuthRequest* user_auth_request);
+  private:
+  const ::dsa::control::v1::UserAuthRequest& _internal_user_auth_request() const;
+  ::dsa::control::v1::UserAuthRequest* _internal_mutable_user_auth_request();
+  public:
+  void unsafe_arena_set_allocated_user_auth_request(
+      ::dsa::control::v1::UserAuthRequest* user_auth_request);
+  ::dsa::control::v1::UserAuthRequest* unsafe_arena_release_user_auth_request();
+
+  // .dsa.control.v1.UserAuthResult user_auth_result = 903;
+  bool has_user_auth_result() const;
+  private:
+  bool _internal_has_user_auth_result() const;
+  public:
+  void clear_user_auth_result();
+  const ::dsa::control::v1::UserAuthResult& user_auth_result() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::UserAuthResult* release_user_auth_result();
+  ::dsa::control::v1::UserAuthResult* mutable_user_auth_result();
+  void set_allocated_user_auth_result(::dsa::control::v1::UserAuthResult* user_auth_result);
+  private:
+  const ::dsa::control::v1::UserAuthResult& _internal_user_auth_result() const;
+  ::dsa::control::v1::UserAuthResult* _internal_mutable_user_auth_result();
+  public:
+  void unsafe_arena_set_allocated_user_auth_result(
+      ::dsa::control::v1::UserAuthResult* user_auth_result);
+  ::dsa::control::v1::UserAuthResult* unsafe_arena_release_user_auth_result();
+
+  // .dsa.control.v1.FingerprintTouch fingerprint_touch = 904;
+  bool has_fingerprint_touch() const;
+  private:
+  bool _internal_has_fingerprint_touch() const;
+  public:
+  void clear_fingerprint_touch();
+  const ::dsa::control::v1::FingerprintTouch& fingerprint_touch() const;
+  PROTOBUF_NODISCARD ::dsa::control::v1::FingerprintTouch* release_fingerprint_touch();
+  ::dsa::control::v1::FingerprintTouch* mutable_fingerprint_touch();
+  void set_allocated_fingerprint_touch(::dsa::control::v1::FingerprintTouch* fingerprint_touch);
+  private:
+  const ::dsa::control::v1::FingerprintTouch& _internal_fingerprint_touch() const;
+  ::dsa::control::v1::FingerprintTouch* _internal_mutable_fingerprint_touch();
+  public:
+  void unsafe_arena_set_allocated_fingerprint_touch(
+      ::dsa::control::v1::FingerprintTouch* fingerprint_touch);
+  ::dsa::control::v1::FingerprintTouch* unsafe_arena_release_fingerprint_touch();
+
   void clear_body();
   BodyCase body_case() const;
   // @@protoc_insertion_point(class_scope:dsa.control.v1.Envelope)
@@ -56648,6 +57765,11 @@ class Envelope final :
   void set_has_guest_disk_room();
   void set_has_device_port_listening();
   void set_has_power_off();
+  void set_has_host_lock_request();
+  void set_has_host_lock();
+  void set_has_user_auth_request();
+  void set_has_user_auth_result();
+  void set_has_fingerprint_touch();
 
   inline bool has_body() const;
   inline void clear_has_body();
@@ -56916,6 +58038,11 @@ class Envelope final :
       ::dsa::control::v1::GuestDiskRoom* guest_disk_room_;
       ::dsa::control::v1::DevicePortListening* device_port_listening_;
       ::dsa::control::v1::PowerOff* power_off_;
+      ::dsa::control::v1::HostLockRequest* host_lock_request_;
+      ::dsa::control::v1::HostLock* host_lock_;
+      ::dsa::control::v1::UserAuthRequest* user_auth_request_;
+      ::dsa::control::v1::UserAuthResult* user_auth_result_;
+      ::dsa::control::v1::FingerprintTouch* fingerprint_touch_;
     } body_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
     uint32_t _oneof_case_[1];
@@ -58311,6 +59438,26 @@ inline void OverlayWindow::_internal_set_density_dpi(uint32_t value) {
 inline void OverlayWindow::set_density_dpi(uint32_t value) {
   _internal_set_density_dpi(value);
   // @@protoc_insertion_point(field_set:dsa.control.v1.OverlayWindow.density_dpi)
+}
+
+// int32 owner_task_id = 5;
+inline void OverlayWindow::clear_owner_task_id() {
+  _impl_.owner_task_id_ = 0;
+}
+inline int32_t OverlayWindow::_internal_owner_task_id() const {
+  return _impl_.owner_task_id_;
+}
+inline int32_t OverlayWindow::owner_task_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.OverlayWindow.owner_task_id)
+  return _internal_owner_task_id();
+}
+inline void OverlayWindow::_internal_set_owner_task_id(int32_t value) {
+  
+  _impl_.owner_task_id_ = value;
+}
+inline void OverlayWindow::set_owner_task_id(int32_t value) {
+  _internal_set_owner_task_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.OverlayWindow.owner_task_id)
 }
 
 // -------------------------------------------------------------------
@@ -68122,6 +69269,446 @@ inline const ::PROTOBUF_NAMESPACE_ID::RepeatedPtrField< ::dsa::control::v1::Noti
 GuestNotification::buttons() const {
   // @@protoc_insertion_point(field_list:dsa.control.v1.GuestNotification.buttons)
   return _impl_.buttons_;
+}
+
+// int32 progress = 12;
+inline void GuestNotification::clear_progress() {
+  _impl_.progress_ = 0;
+}
+inline int32_t GuestNotification::_internal_progress() const {
+  return _impl_.progress_;
+}
+inline int32_t GuestNotification::progress() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.progress)
+  return _internal_progress();
+}
+inline void GuestNotification::_internal_set_progress(int32_t value) {
+  
+  _impl_.progress_ = value;
+}
+inline void GuestNotification::set_progress(int32_t value) {
+  _internal_set_progress(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.progress)
+}
+
+// int32 progress_max = 13;
+inline void GuestNotification::clear_progress_max() {
+  _impl_.progress_max_ = 0;
+}
+inline int32_t GuestNotification::_internal_progress_max() const {
+  return _impl_.progress_max_;
+}
+inline int32_t GuestNotification::progress_max() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.progress_max)
+  return _internal_progress_max();
+}
+inline void GuestNotification::_internal_set_progress_max(int32_t value) {
+  
+  _impl_.progress_max_ = value;
+}
+inline void GuestNotification::set_progress_max(int32_t value) {
+  _internal_set_progress_max(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.progress_max)
+}
+
+// bool progress_indeterminate = 14;
+inline void GuestNotification::clear_progress_indeterminate() {
+  _impl_.progress_indeterminate_ = false;
+}
+inline bool GuestNotification::_internal_progress_indeterminate() const {
+  return _impl_.progress_indeterminate_;
+}
+inline bool GuestNotification::progress_indeterminate() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.progress_indeterminate)
+  return _internal_progress_indeterminate();
+}
+inline void GuestNotification::_internal_set_progress_indeterminate(bool value) {
+  
+  _impl_.progress_indeterminate_ = value;
+}
+inline void GuestNotification::set_progress_indeterminate(bool value) {
+  _internal_set_progress_indeterminate(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.progress_indeterminate)
+}
+
+// bytes app_icon_png = 15;
+inline void GuestNotification::clear_app_icon_png() {
+  _impl_.app_icon_png_.ClearToEmpty();
+}
+inline const std::string& GuestNotification::app_icon_png() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.app_icon_png)
+  return _internal_app_icon_png();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void GuestNotification::set_app_icon_png(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.app_icon_png_.SetBytes(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.app_icon_png)
+}
+inline std::string* GuestNotification::mutable_app_icon_png() {
+  std::string* _s = _internal_mutable_app_icon_png();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.GuestNotification.app_icon_png)
+  return _s;
+}
+inline const std::string& GuestNotification::_internal_app_icon_png() const {
+  return _impl_.app_icon_png_.Get();
+}
+inline void GuestNotification::_internal_set_app_icon_png(const std::string& value) {
+  
+  _impl_.app_icon_png_.Set(value, GetArenaForAllocation());
+}
+inline std::string* GuestNotification::_internal_mutable_app_icon_png() {
+  
+  return _impl_.app_icon_png_.Mutable(GetArenaForAllocation());
+}
+inline std::string* GuestNotification::release_app_icon_png() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.GuestNotification.app_icon_png)
+  return _impl_.app_icon_png_.Release();
+}
+inline void GuestNotification::set_allocated_app_icon_png(std::string* app_icon_png) {
+  if (app_icon_png != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.app_icon_png_.SetAllocated(app_icon_png, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.app_icon_png_.IsDefault()) {
+    _impl_.app_icon_png_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.GuestNotification.app_icon_png)
+}
+
+// string sub_text = 16;
+inline void GuestNotification::clear_sub_text() {
+  _impl_.sub_text_.ClearToEmpty();
+}
+inline const std::string& GuestNotification::sub_text() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.sub_text)
+  return _internal_sub_text();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void GuestNotification::set_sub_text(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.sub_text_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.sub_text)
+}
+inline std::string* GuestNotification::mutable_sub_text() {
+  std::string* _s = _internal_mutable_sub_text();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.GuestNotification.sub_text)
+  return _s;
+}
+inline const std::string& GuestNotification::_internal_sub_text() const {
+  return _impl_.sub_text_.Get();
+}
+inline void GuestNotification::_internal_set_sub_text(const std::string& value) {
+  
+  _impl_.sub_text_.Set(value, GetArenaForAllocation());
+}
+inline std::string* GuestNotification::_internal_mutable_sub_text() {
+  
+  return _impl_.sub_text_.Mutable(GetArenaForAllocation());
+}
+inline std::string* GuestNotification::release_sub_text() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.GuestNotification.sub_text)
+  return _impl_.sub_text_.Release();
+}
+inline void GuestNotification::set_allocated_sub_text(std::string* sub_text) {
+  if (sub_text != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.sub_text_.SetAllocated(sub_text, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.sub_text_.IsDefault()) {
+    _impl_.sub_text_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.GuestNotification.sub_text)
+}
+
+// bool alert_once = 17;
+inline void GuestNotification::clear_alert_once() {
+  _impl_.alert_once_ = false;
+}
+inline bool GuestNotification::_internal_alert_once() const {
+  return _impl_.alert_once_;
+}
+inline bool GuestNotification::alert_once() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.alert_once)
+  return _internal_alert_once();
+}
+inline void GuestNotification::_internal_set_alert_once(bool value) {
+  
+  _impl_.alert_once_ = value;
+}
+inline void GuestNotification::set_alert_once(bool value) {
+  _internal_set_alert_once(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.alert_once)
+}
+
+// string group = 18;
+inline void GuestNotification::clear_group() {
+  _impl_.group_.ClearToEmpty();
+}
+inline const std::string& GuestNotification::group() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.group)
+  return _internal_group();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void GuestNotification::set_group(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.group_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.group)
+}
+inline std::string* GuestNotification::mutable_group() {
+  std::string* _s = _internal_mutable_group();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.GuestNotification.group)
+  return _s;
+}
+inline const std::string& GuestNotification::_internal_group() const {
+  return _impl_.group_.Get();
+}
+inline void GuestNotification::_internal_set_group(const std::string& value) {
+  
+  _impl_.group_.Set(value, GetArenaForAllocation());
+}
+inline std::string* GuestNotification::_internal_mutable_group() {
+  
+  return _impl_.group_.Mutable(GetArenaForAllocation());
+}
+inline std::string* GuestNotification::release_group() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.GuestNotification.group)
+  return _impl_.group_.Release();
+}
+inline void GuestNotification::set_allocated_group(std::string* group) {
+  if (group != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.group_.SetAllocated(group, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.group_.IsDefault()) {
+    _impl_.group_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.GuestNotification.group)
+}
+
+// string group_title = 19;
+inline void GuestNotification::clear_group_title() {
+  _impl_.group_title_.ClearToEmpty();
+}
+inline const std::string& GuestNotification::group_title() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.group_title)
+  return _internal_group_title();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void GuestNotification::set_group_title(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.group_title_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.group_title)
+}
+inline std::string* GuestNotification::mutable_group_title() {
+  std::string* _s = _internal_mutable_group_title();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.GuestNotification.group_title)
+  return _s;
+}
+inline const std::string& GuestNotification::_internal_group_title() const {
+  return _impl_.group_title_.Get();
+}
+inline void GuestNotification::_internal_set_group_title(const std::string& value) {
+  
+  _impl_.group_title_.Set(value, GetArenaForAllocation());
+}
+inline std::string* GuestNotification::_internal_mutable_group_title() {
+  
+  return _impl_.group_title_.Mutable(GetArenaForAllocation());
+}
+inline std::string* GuestNotification::release_group_title() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.GuestNotification.group_title)
+  return _impl_.group_title_.Release();
+}
+inline void GuestNotification::set_allocated_group_title(std::string* group_title) {
+  if (group_title != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.group_title_.SetAllocated(group_title, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.group_title_.IsDefault()) {
+    _impl_.group_title_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.GuestNotification.group_title)
+}
+
+// bytes picture_jpeg = 20;
+inline void GuestNotification::clear_picture_jpeg() {
+  _impl_.picture_jpeg_.ClearToEmpty();
+}
+inline const std::string& GuestNotification::picture_jpeg() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.picture_jpeg)
+  return _internal_picture_jpeg();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void GuestNotification::set_picture_jpeg(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.picture_jpeg_.SetBytes(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.picture_jpeg)
+}
+inline std::string* GuestNotification::mutable_picture_jpeg() {
+  std::string* _s = _internal_mutable_picture_jpeg();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.GuestNotification.picture_jpeg)
+  return _s;
+}
+inline const std::string& GuestNotification::_internal_picture_jpeg() const {
+  return _impl_.picture_jpeg_.Get();
+}
+inline void GuestNotification::_internal_set_picture_jpeg(const std::string& value) {
+  
+  _impl_.picture_jpeg_.Set(value, GetArenaForAllocation());
+}
+inline std::string* GuestNotification::_internal_mutable_picture_jpeg() {
+  
+  return _impl_.picture_jpeg_.Mutable(GetArenaForAllocation());
+}
+inline std::string* GuestNotification::release_picture_jpeg() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.GuestNotification.picture_jpeg)
+  return _impl_.picture_jpeg_.Release();
+}
+inline void GuestNotification::set_allocated_picture_jpeg(std::string* picture_jpeg) {
+  if (picture_jpeg != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.picture_jpeg_.SetAllocated(picture_jpeg, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.picture_jpeg_.IsDefault()) {
+    _impl_.picture_jpeg_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.GuestNotification.picture_jpeg)
+}
+
+// bool icon_is_person = 21;
+inline void GuestNotification::clear_icon_is_person() {
+  _impl_.icon_is_person_ = false;
+}
+inline bool GuestNotification::_internal_icon_is_person() const {
+  return _impl_.icon_is_person_;
+}
+inline bool GuestNotification::icon_is_person() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.icon_is_person)
+  return _internal_icon_is_person();
+}
+inline void GuestNotification::_internal_set_icon_is_person(bool value) {
+  
+  _impl_.icon_is_person_ = value;
+}
+inline void GuestNotification::set_icon_is_person(bool value) {
+  _internal_set_icon_is_person(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.icon_is_person)
+}
+
+// bool ongoing = 22;
+inline void GuestNotification::clear_ongoing() {
+  _impl_.ongoing_ = false;
+}
+inline bool GuestNotification::_internal_ongoing() const {
+  return _impl_.ongoing_;
+}
+inline bool GuestNotification::ongoing() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.ongoing)
+  return _internal_ongoing();
+}
+inline void GuestNotification::_internal_set_ongoing(bool value) {
+  
+  _impl_.ongoing_ = value;
+}
+inline void GuestNotification::set_ongoing(bool value) {
+  _internal_set_ongoing(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.ongoing)
+}
+
+// bool silenced = 23;
+inline void GuestNotification::clear_silenced() {
+  _impl_.silenced_ = false;
+}
+inline bool GuestNotification::_internal_silenced() const {
+  return _impl_.silenced_;
+}
+inline bool GuestNotification::silenced() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.silenced)
+  return _internal_silenced();
+}
+inline void GuestNotification::_internal_set_silenced(bool value) {
+  
+  _impl_.silenced_ = value;
+}
+inline void GuestNotification::set_silenced(bool value) {
+  _internal_set_silenced(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.silenced)
+}
+
+// string category = 24;
+inline void GuestNotification::clear_category() {
+  _impl_.category_.ClearToEmpty();
+}
+inline const std::string& GuestNotification::category() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.GuestNotification.category)
+  return _internal_category();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void GuestNotification::set_category(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.category_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.GuestNotification.category)
+}
+inline std::string* GuestNotification::mutable_category() {
+  std::string* _s = _internal_mutable_category();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.GuestNotification.category)
+  return _s;
+}
+inline const std::string& GuestNotification::_internal_category() const {
+  return _impl_.category_.Get();
+}
+inline void GuestNotification::_internal_set_category(const std::string& value) {
+  
+  _impl_.category_.Set(value, GetArenaForAllocation());
+}
+inline std::string* GuestNotification::_internal_mutable_category() {
+  
+  return _impl_.category_.Mutable(GetArenaForAllocation());
+}
+inline std::string* GuestNotification::release_category() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.GuestNotification.category)
+  return _impl_.category_.Release();
+}
+inline void GuestNotification::set_allocated_category(std::string* category) {
+  if (category != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.category_.SetAllocated(category, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.category_.IsDefault()) {
+    _impl_.category_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.GuestNotification.category)
 }
 
 // -------------------------------------------------------------------
@@ -88725,6 +90312,506 @@ inline void KeyMintRootKey::set_allocated_message(std::string* message) {
   }
 #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.KeyMintRootKey.message)
+}
+
+// -------------------------------------------------------------------
+
+// HostLockRequest
+
+// uint64 request_id = 1;
+inline void HostLockRequest::clear_request_id() {
+  _impl_.request_id_ = uint64_t{0u};
+}
+inline uint64_t HostLockRequest::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint64_t HostLockRequest::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostLockRequest.request_id)
+  return _internal_request_id();
+}
+inline void HostLockRequest::_internal_set_request_id(uint64_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void HostLockRequest::set_request_id(uint64_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostLockRequest.request_id)
+}
+
+// -------------------------------------------------------------------
+
+// HostLock
+
+// uint64 request_id = 1;
+inline void HostLock::clear_request_id() {
+  _impl_.request_id_ = uint64_t{0u};
+}
+inline uint64_t HostLock::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint64_t HostLock::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostLock.request_id)
+  return _internal_request_id();
+}
+inline void HostLock::_internal_set_request_id(uint64_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void HostLock::set_request_id(uint64_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostLock.request_id)
+}
+
+// bool secured = 2;
+inline void HostLock::clear_secured() {
+  _impl_.secured_ = false;
+}
+inline bool HostLock::_internal_secured() const {
+  return _impl_.secured_;
+}
+inline bool HostLock::secured() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostLock.secured)
+  return _internal_secured();
+}
+inline void HostLock::_internal_set_secured(bool value) {
+  
+  _impl_.secured_ = value;
+}
+inline void HostLock::set_secured(bool value) {
+  _internal_set_secured(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostLock.secured)
+}
+
+// bytes credential = 3;
+inline void HostLock::clear_credential() {
+  _impl_.credential_.ClearToEmpty();
+}
+inline const std::string& HostLock::credential() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostLock.credential)
+  return _internal_credential();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void HostLock::set_credential(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.credential_.SetBytes(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostLock.credential)
+}
+inline std::string* HostLock::mutable_credential() {
+  std::string* _s = _internal_mutable_credential();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.HostLock.credential)
+  return _s;
+}
+inline const std::string& HostLock::_internal_credential() const {
+  return _impl_.credential_.Get();
+}
+inline void HostLock::_internal_set_credential(const std::string& value) {
+  
+  _impl_.credential_.Set(value, GetArenaForAllocation());
+}
+inline std::string* HostLock::_internal_mutable_credential() {
+  
+  return _impl_.credential_.Mutable(GetArenaForAllocation());
+}
+inline std::string* HostLock::release_credential() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.HostLock.credential)
+  return _impl_.credential_.Release();
+}
+inline void HostLock::set_allocated_credential(std::string* credential) {
+  if (credential != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.credential_.SetAllocated(credential, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.credential_.IsDefault()) {
+    _impl_.credential_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.HostLock.credential)
+}
+
+// string message = 4;
+inline void HostLock::clear_message() {
+  _impl_.message_.ClearToEmpty();
+}
+inline const std::string& HostLock::message() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostLock.message)
+  return _internal_message();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void HostLock::set_message(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.message_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostLock.message)
+}
+inline std::string* HostLock::mutable_message() {
+  std::string* _s = _internal_mutable_message();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.HostLock.message)
+  return _s;
+}
+inline const std::string& HostLock::_internal_message() const {
+  return _impl_.message_.Get();
+}
+inline void HostLock::_internal_set_message(const std::string& value) {
+  
+  _impl_.message_.Set(value, GetArenaForAllocation());
+}
+inline std::string* HostLock::_internal_mutable_message() {
+  
+  return _impl_.message_.Mutable(GetArenaForAllocation());
+}
+inline std::string* HostLock::release_message() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.HostLock.message)
+  return _impl_.message_.Release();
+}
+inline void HostLock::set_allocated_message(std::string* message) {
+  if (message != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.message_.SetAllocated(message, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.message_.IsDefault()) {
+    _impl_.message_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.HostLock.message)
+}
+
+// -------------------------------------------------------------------
+
+// UserAuthRequest
+
+// uint64 request_id = 1;
+inline void UserAuthRequest::clear_request_id() {
+  _impl_.request_id_ = uint64_t{0u};
+}
+inline uint64_t UserAuthRequest::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint64_t UserAuthRequest::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.UserAuthRequest.request_id)
+  return _internal_request_id();
+}
+inline void UserAuthRequest::_internal_set_request_id(uint64_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void UserAuthRequest::set_request_id(uint64_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.UserAuthRequest.request_id)
+}
+
+// string package = 2;
+inline void UserAuthRequest::clear_package() {
+  _impl_.package_.ClearToEmpty();
+}
+inline const std::string& UserAuthRequest::package() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.UserAuthRequest.package)
+  return _internal_package();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void UserAuthRequest::set_package(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.package_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.UserAuthRequest.package)
+}
+inline std::string* UserAuthRequest::mutable_package() {
+  std::string* _s = _internal_mutable_package();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.UserAuthRequest.package)
+  return _s;
+}
+inline const std::string& UserAuthRequest::_internal_package() const {
+  return _impl_.package_.Get();
+}
+inline void UserAuthRequest::_internal_set_package(const std::string& value) {
+  
+  _impl_.package_.Set(value, GetArenaForAllocation());
+}
+inline std::string* UserAuthRequest::_internal_mutable_package() {
+  
+  return _impl_.package_.Mutable(GetArenaForAllocation());
+}
+inline std::string* UserAuthRequest::release_package() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.UserAuthRequest.package)
+  return _impl_.package_.Release();
+}
+inline void UserAuthRequest::set_allocated_package(std::string* package) {
+  if (package != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.package_.SetAllocated(package, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.package_.IsDefault()) {
+    _impl_.package_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.UserAuthRequest.package)
+}
+
+// uint32 uid = 3;
+inline void UserAuthRequest::clear_uid() {
+  _impl_.uid_ = 0u;
+}
+inline uint32_t UserAuthRequest::_internal_uid() const {
+  return _impl_.uid_;
+}
+inline uint32_t UserAuthRequest::uid() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.UserAuthRequest.uid)
+  return _internal_uid();
+}
+inline void UserAuthRequest::_internal_set_uid(uint32_t value) {
+  
+  _impl_.uid_ = value;
+}
+inline void UserAuthRequest::set_uid(uint32_t value) {
+  _internal_set_uid(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.UserAuthRequest.uid)
+}
+
+// string title = 4;
+inline void UserAuthRequest::clear_title() {
+  _impl_.title_.ClearToEmpty();
+}
+inline const std::string& UserAuthRequest::title() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.UserAuthRequest.title)
+  return _internal_title();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void UserAuthRequest::set_title(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.title_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.UserAuthRequest.title)
+}
+inline std::string* UserAuthRequest::mutable_title() {
+  std::string* _s = _internal_mutable_title();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.UserAuthRequest.title)
+  return _s;
+}
+inline const std::string& UserAuthRequest::_internal_title() const {
+  return _impl_.title_.Get();
+}
+inline void UserAuthRequest::_internal_set_title(const std::string& value) {
+  
+  _impl_.title_.Set(value, GetArenaForAllocation());
+}
+inline std::string* UserAuthRequest::_internal_mutable_title() {
+  
+  return _impl_.title_.Mutable(GetArenaForAllocation());
+}
+inline std::string* UserAuthRequest::release_title() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.UserAuthRequest.title)
+  return _impl_.title_.Release();
+}
+inline void UserAuthRequest::set_allocated_title(std::string* title) {
+  if (title != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.title_.SetAllocated(title, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.title_.IsDefault()) {
+    _impl_.title_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.UserAuthRequest.title)
+}
+
+// string description = 5;
+inline void UserAuthRequest::clear_description() {
+  _impl_.description_.ClearToEmpty();
+}
+inline const std::string& UserAuthRequest::description() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.UserAuthRequest.description)
+  return _internal_description();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void UserAuthRequest::set_description(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.description_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.UserAuthRequest.description)
+}
+inline std::string* UserAuthRequest::mutable_description() {
+  std::string* _s = _internal_mutable_description();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.UserAuthRequest.description)
+  return _s;
+}
+inline const std::string& UserAuthRequest::_internal_description() const {
+  return _impl_.description_.Get();
+}
+inline void UserAuthRequest::_internal_set_description(const std::string& value) {
+  
+  _impl_.description_.Set(value, GetArenaForAllocation());
+}
+inline std::string* UserAuthRequest::_internal_mutable_description() {
+  
+  return _impl_.description_.Mutable(GetArenaForAllocation());
+}
+inline std::string* UserAuthRequest::release_description() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.UserAuthRequest.description)
+  return _impl_.description_.Release();
+}
+inline void UserAuthRequest::set_allocated_description(std::string* description) {
+  if (description != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.description_.SetAllocated(description, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.description_.IsDefault()) {
+    _impl_.description_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.UserAuthRequest.description)
+}
+
+// .dsa.control.v1.UserAuthKind kind = 6;
+inline void UserAuthRequest::clear_kind() {
+  _impl_.kind_ = 0;
+}
+inline ::dsa::control::v1::UserAuthKind UserAuthRequest::_internal_kind() const {
+  return static_cast< ::dsa::control::v1::UserAuthKind >(_impl_.kind_);
+}
+inline ::dsa::control::v1::UserAuthKind UserAuthRequest::kind() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.UserAuthRequest.kind)
+  return _internal_kind();
+}
+inline void UserAuthRequest::_internal_set_kind(::dsa::control::v1::UserAuthKind value) {
+  
+  _impl_.kind_ = value;
+}
+inline void UserAuthRequest::set_kind(::dsa::control::v1::UserAuthKind value) {
+  _internal_set_kind(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.UserAuthRequest.kind)
+}
+
+// -------------------------------------------------------------------
+
+// UserAuthResult
+
+// uint64 request_id = 1;
+inline void UserAuthResult::clear_request_id() {
+  _impl_.request_id_ = uint64_t{0u};
+}
+inline uint64_t UserAuthResult::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint64_t UserAuthResult::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.UserAuthResult.request_id)
+  return _internal_request_id();
+}
+inline void UserAuthResult::_internal_set_request_id(uint64_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void UserAuthResult::set_request_id(uint64_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.UserAuthResult.request_id)
+}
+
+// bool approved = 2;
+inline void UserAuthResult::clear_approved() {
+  _impl_.approved_ = false;
+}
+inline bool UserAuthResult::_internal_approved() const {
+  return _impl_.approved_;
+}
+inline bool UserAuthResult::approved() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.UserAuthResult.approved)
+  return _internal_approved();
+}
+inline void UserAuthResult::_internal_set_approved(bool value) {
+  
+  _impl_.approved_ = value;
+}
+inline void UserAuthResult::set_approved(bool value) {
+  _internal_set_approved(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.UserAuthResult.approved)
+}
+
+// string reason = 3;
+inline void UserAuthResult::clear_reason() {
+  _impl_.reason_.ClearToEmpty();
+}
+inline const std::string& UserAuthResult::reason() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.UserAuthResult.reason)
+  return _internal_reason();
+}
+template <typename ArgT0, typename... ArgT>
+inline PROTOBUF_ALWAYS_INLINE
+void UserAuthResult::set_reason(ArgT0&& arg0, ArgT... args) {
+ 
+ _impl_.reason_.Set(static_cast<ArgT0 &&>(arg0), args..., GetArenaForAllocation());
+  // @@protoc_insertion_point(field_set:dsa.control.v1.UserAuthResult.reason)
+}
+inline std::string* UserAuthResult::mutable_reason() {
+  std::string* _s = _internal_mutable_reason();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.UserAuthResult.reason)
+  return _s;
+}
+inline const std::string& UserAuthResult::_internal_reason() const {
+  return _impl_.reason_.Get();
+}
+inline void UserAuthResult::_internal_set_reason(const std::string& value) {
+  
+  _impl_.reason_.Set(value, GetArenaForAllocation());
+}
+inline std::string* UserAuthResult::_internal_mutable_reason() {
+  
+  return _impl_.reason_.Mutable(GetArenaForAllocation());
+}
+inline std::string* UserAuthResult::release_reason() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.UserAuthResult.reason)
+  return _impl_.reason_.Release();
+}
+inline void UserAuthResult::set_allocated_reason(std::string* reason) {
+  if (reason != nullptr) {
+    
+  } else {
+    
+  }
+  _impl_.reason_.SetAllocated(reason, GetArenaForAllocation());
+#ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (_impl_.reason_.IsDefault()) {
+    _impl_.reason_.Set("", GetArenaForAllocation());
+  }
+#endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.UserAuthResult.reason)
+}
+
+// -------------------------------------------------------------------
+
+// FingerprintTouch
+
+// uint64 request_id = 1;
+inline void FingerprintTouch::clear_request_id() {
+  _impl_.request_id_ = uint64_t{0u};
+}
+inline uint64_t FingerprintTouch::_internal_request_id() const {
+  return _impl_.request_id_;
+}
+inline uint64_t FingerprintTouch::request_id() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.FingerprintTouch.request_id)
+  return _internal_request_id();
+}
+inline void FingerprintTouch::_internal_set_request_id(uint64_t value) {
+  
+  _impl_.request_id_ = value;
+}
+inline void FingerprintTouch::set_request_id(uint64_t value) {
+  _internal_set_request_id(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.FingerprintTouch.request_id)
 }
 
 // -------------------------------------------------------------------
@@ -109529,6 +111616,376 @@ inline ::dsa::control::v1::PowerOff* Envelope::mutable_power_off() {
   return _msg;
 }
 
+// .dsa.control.v1.HostLockRequest host_lock_request = 900;
+inline bool Envelope::_internal_has_host_lock_request() const {
+  return body_case() == kHostLockRequest;
+}
+inline bool Envelope::has_host_lock_request() const {
+  return _internal_has_host_lock_request();
+}
+inline void Envelope::set_has_host_lock_request() {
+  _impl_._oneof_case_[0] = kHostLockRequest;
+}
+inline void Envelope::clear_host_lock_request() {
+  if (_internal_has_host_lock_request()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.host_lock_request_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::HostLockRequest* Envelope::release_host_lock_request() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.host_lock_request)
+  if (_internal_has_host_lock_request()) {
+    clear_has_body();
+    ::dsa::control::v1::HostLockRequest* temp = _impl_.body_.host_lock_request_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.host_lock_request_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::HostLockRequest& Envelope::_internal_host_lock_request() const {
+  return _internal_has_host_lock_request()
+      ? *_impl_.body_.host_lock_request_
+      : reinterpret_cast< ::dsa::control::v1::HostLockRequest&>(::dsa::control::v1::_HostLockRequest_default_instance_);
+}
+inline const ::dsa::control::v1::HostLockRequest& Envelope::host_lock_request() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.host_lock_request)
+  return _internal_host_lock_request();
+}
+inline ::dsa::control::v1::HostLockRequest* Envelope::unsafe_arena_release_host_lock_request() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.host_lock_request)
+  if (_internal_has_host_lock_request()) {
+    clear_has_body();
+    ::dsa::control::v1::HostLockRequest* temp = _impl_.body_.host_lock_request_;
+    _impl_.body_.host_lock_request_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_host_lock_request(::dsa::control::v1::HostLockRequest* host_lock_request) {
+  clear_body();
+  if (host_lock_request) {
+    set_has_host_lock_request();
+    _impl_.body_.host_lock_request_ = host_lock_request;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.host_lock_request)
+}
+inline ::dsa::control::v1::HostLockRequest* Envelope::_internal_mutable_host_lock_request() {
+  if (!_internal_has_host_lock_request()) {
+    clear_body();
+    set_has_host_lock_request();
+    _impl_.body_.host_lock_request_ = CreateMaybeMessage< ::dsa::control::v1::HostLockRequest >(GetArenaForAllocation());
+  }
+  return _impl_.body_.host_lock_request_;
+}
+inline ::dsa::control::v1::HostLockRequest* Envelope::mutable_host_lock_request() {
+  ::dsa::control::v1::HostLockRequest* _msg = _internal_mutable_host_lock_request();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.host_lock_request)
+  return _msg;
+}
+
+// .dsa.control.v1.HostLock host_lock = 901;
+inline bool Envelope::_internal_has_host_lock() const {
+  return body_case() == kHostLock;
+}
+inline bool Envelope::has_host_lock() const {
+  return _internal_has_host_lock();
+}
+inline void Envelope::set_has_host_lock() {
+  _impl_._oneof_case_[0] = kHostLock;
+}
+inline void Envelope::clear_host_lock() {
+  if (_internal_has_host_lock()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.host_lock_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::HostLock* Envelope::release_host_lock() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.host_lock)
+  if (_internal_has_host_lock()) {
+    clear_has_body();
+    ::dsa::control::v1::HostLock* temp = _impl_.body_.host_lock_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.host_lock_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::HostLock& Envelope::_internal_host_lock() const {
+  return _internal_has_host_lock()
+      ? *_impl_.body_.host_lock_
+      : reinterpret_cast< ::dsa::control::v1::HostLock&>(::dsa::control::v1::_HostLock_default_instance_);
+}
+inline const ::dsa::control::v1::HostLock& Envelope::host_lock() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.host_lock)
+  return _internal_host_lock();
+}
+inline ::dsa::control::v1::HostLock* Envelope::unsafe_arena_release_host_lock() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.host_lock)
+  if (_internal_has_host_lock()) {
+    clear_has_body();
+    ::dsa::control::v1::HostLock* temp = _impl_.body_.host_lock_;
+    _impl_.body_.host_lock_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_host_lock(::dsa::control::v1::HostLock* host_lock) {
+  clear_body();
+  if (host_lock) {
+    set_has_host_lock();
+    _impl_.body_.host_lock_ = host_lock;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.host_lock)
+}
+inline ::dsa::control::v1::HostLock* Envelope::_internal_mutable_host_lock() {
+  if (!_internal_has_host_lock()) {
+    clear_body();
+    set_has_host_lock();
+    _impl_.body_.host_lock_ = CreateMaybeMessage< ::dsa::control::v1::HostLock >(GetArenaForAllocation());
+  }
+  return _impl_.body_.host_lock_;
+}
+inline ::dsa::control::v1::HostLock* Envelope::mutable_host_lock() {
+  ::dsa::control::v1::HostLock* _msg = _internal_mutable_host_lock();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.host_lock)
+  return _msg;
+}
+
+// .dsa.control.v1.UserAuthRequest user_auth_request = 902;
+inline bool Envelope::_internal_has_user_auth_request() const {
+  return body_case() == kUserAuthRequest;
+}
+inline bool Envelope::has_user_auth_request() const {
+  return _internal_has_user_auth_request();
+}
+inline void Envelope::set_has_user_auth_request() {
+  _impl_._oneof_case_[0] = kUserAuthRequest;
+}
+inline void Envelope::clear_user_auth_request() {
+  if (_internal_has_user_auth_request()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.user_auth_request_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::UserAuthRequest* Envelope::release_user_auth_request() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.user_auth_request)
+  if (_internal_has_user_auth_request()) {
+    clear_has_body();
+    ::dsa::control::v1::UserAuthRequest* temp = _impl_.body_.user_auth_request_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.user_auth_request_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::UserAuthRequest& Envelope::_internal_user_auth_request() const {
+  return _internal_has_user_auth_request()
+      ? *_impl_.body_.user_auth_request_
+      : reinterpret_cast< ::dsa::control::v1::UserAuthRequest&>(::dsa::control::v1::_UserAuthRequest_default_instance_);
+}
+inline const ::dsa::control::v1::UserAuthRequest& Envelope::user_auth_request() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.user_auth_request)
+  return _internal_user_auth_request();
+}
+inline ::dsa::control::v1::UserAuthRequest* Envelope::unsafe_arena_release_user_auth_request() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.user_auth_request)
+  if (_internal_has_user_auth_request()) {
+    clear_has_body();
+    ::dsa::control::v1::UserAuthRequest* temp = _impl_.body_.user_auth_request_;
+    _impl_.body_.user_auth_request_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_user_auth_request(::dsa::control::v1::UserAuthRequest* user_auth_request) {
+  clear_body();
+  if (user_auth_request) {
+    set_has_user_auth_request();
+    _impl_.body_.user_auth_request_ = user_auth_request;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.user_auth_request)
+}
+inline ::dsa::control::v1::UserAuthRequest* Envelope::_internal_mutable_user_auth_request() {
+  if (!_internal_has_user_auth_request()) {
+    clear_body();
+    set_has_user_auth_request();
+    _impl_.body_.user_auth_request_ = CreateMaybeMessage< ::dsa::control::v1::UserAuthRequest >(GetArenaForAllocation());
+  }
+  return _impl_.body_.user_auth_request_;
+}
+inline ::dsa::control::v1::UserAuthRequest* Envelope::mutable_user_auth_request() {
+  ::dsa::control::v1::UserAuthRequest* _msg = _internal_mutable_user_auth_request();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.user_auth_request)
+  return _msg;
+}
+
+// .dsa.control.v1.UserAuthResult user_auth_result = 903;
+inline bool Envelope::_internal_has_user_auth_result() const {
+  return body_case() == kUserAuthResult;
+}
+inline bool Envelope::has_user_auth_result() const {
+  return _internal_has_user_auth_result();
+}
+inline void Envelope::set_has_user_auth_result() {
+  _impl_._oneof_case_[0] = kUserAuthResult;
+}
+inline void Envelope::clear_user_auth_result() {
+  if (_internal_has_user_auth_result()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.user_auth_result_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::UserAuthResult* Envelope::release_user_auth_result() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.user_auth_result)
+  if (_internal_has_user_auth_result()) {
+    clear_has_body();
+    ::dsa::control::v1::UserAuthResult* temp = _impl_.body_.user_auth_result_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.user_auth_result_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::UserAuthResult& Envelope::_internal_user_auth_result() const {
+  return _internal_has_user_auth_result()
+      ? *_impl_.body_.user_auth_result_
+      : reinterpret_cast< ::dsa::control::v1::UserAuthResult&>(::dsa::control::v1::_UserAuthResult_default_instance_);
+}
+inline const ::dsa::control::v1::UserAuthResult& Envelope::user_auth_result() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.user_auth_result)
+  return _internal_user_auth_result();
+}
+inline ::dsa::control::v1::UserAuthResult* Envelope::unsafe_arena_release_user_auth_result() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.user_auth_result)
+  if (_internal_has_user_auth_result()) {
+    clear_has_body();
+    ::dsa::control::v1::UserAuthResult* temp = _impl_.body_.user_auth_result_;
+    _impl_.body_.user_auth_result_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_user_auth_result(::dsa::control::v1::UserAuthResult* user_auth_result) {
+  clear_body();
+  if (user_auth_result) {
+    set_has_user_auth_result();
+    _impl_.body_.user_auth_result_ = user_auth_result;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.user_auth_result)
+}
+inline ::dsa::control::v1::UserAuthResult* Envelope::_internal_mutable_user_auth_result() {
+  if (!_internal_has_user_auth_result()) {
+    clear_body();
+    set_has_user_auth_result();
+    _impl_.body_.user_auth_result_ = CreateMaybeMessage< ::dsa::control::v1::UserAuthResult >(GetArenaForAllocation());
+  }
+  return _impl_.body_.user_auth_result_;
+}
+inline ::dsa::control::v1::UserAuthResult* Envelope::mutable_user_auth_result() {
+  ::dsa::control::v1::UserAuthResult* _msg = _internal_mutable_user_auth_result();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.user_auth_result)
+  return _msg;
+}
+
+// .dsa.control.v1.FingerprintTouch fingerprint_touch = 904;
+inline bool Envelope::_internal_has_fingerprint_touch() const {
+  return body_case() == kFingerprintTouch;
+}
+inline bool Envelope::has_fingerprint_touch() const {
+  return _internal_has_fingerprint_touch();
+}
+inline void Envelope::set_has_fingerprint_touch() {
+  _impl_._oneof_case_[0] = kFingerprintTouch;
+}
+inline void Envelope::clear_fingerprint_touch() {
+  if (_internal_has_fingerprint_touch()) {
+    if (GetArenaForAllocation() == nullptr) {
+      delete _impl_.body_.fingerprint_touch_;
+    }
+    clear_has_body();
+  }
+}
+inline ::dsa::control::v1::FingerprintTouch* Envelope::release_fingerprint_touch() {
+  // @@protoc_insertion_point(field_release:dsa.control.v1.Envelope.fingerprint_touch)
+  if (_internal_has_fingerprint_touch()) {
+    clear_has_body();
+    ::dsa::control::v1::FingerprintTouch* temp = _impl_.body_.fingerprint_touch_;
+    if (GetArenaForAllocation() != nullptr) {
+      temp = ::PROTOBUF_NAMESPACE_ID::internal::DuplicateIfNonNull(temp);
+    }
+    _impl_.body_.fingerprint_touch_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline const ::dsa::control::v1::FingerprintTouch& Envelope::_internal_fingerprint_touch() const {
+  return _internal_has_fingerprint_touch()
+      ? *_impl_.body_.fingerprint_touch_
+      : reinterpret_cast< ::dsa::control::v1::FingerprintTouch&>(::dsa::control::v1::_FingerprintTouch_default_instance_);
+}
+inline const ::dsa::control::v1::FingerprintTouch& Envelope::fingerprint_touch() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.Envelope.fingerprint_touch)
+  return _internal_fingerprint_touch();
+}
+inline ::dsa::control::v1::FingerprintTouch* Envelope::unsafe_arena_release_fingerprint_touch() {
+  // @@protoc_insertion_point(field_unsafe_arena_release:dsa.control.v1.Envelope.fingerprint_touch)
+  if (_internal_has_fingerprint_touch()) {
+    clear_has_body();
+    ::dsa::control::v1::FingerprintTouch* temp = _impl_.body_.fingerprint_touch_;
+    _impl_.body_.fingerprint_touch_ = nullptr;
+    return temp;
+  } else {
+    return nullptr;
+  }
+}
+inline void Envelope::unsafe_arena_set_allocated_fingerprint_touch(::dsa::control::v1::FingerprintTouch* fingerprint_touch) {
+  clear_body();
+  if (fingerprint_touch) {
+    set_has_fingerprint_touch();
+    _impl_.body_.fingerprint_touch_ = fingerprint_touch;
+  }
+  // @@protoc_insertion_point(field_unsafe_arena_set_allocated:dsa.control.v1.Envelope.fingerprint_touch)
+}
+inline ::dsa::control::v1::FingerprintTouch* Envelope::_internal_mutable_fingerprint_touch() {
+  if (!_internal_has_fingerprint_touch()) {
+    clear_body();
+    set_has_fingerprint_touch();
+    _impl_.body_.fingerprint_touch_ = CreateMaybeMessage< ::dsa::control::v1::FingerprintTouch >(GetArenaForAllocation());
+  }
+  return _impl_.body_.fingerprint_touch_;
+}
+inline ::dsa::control::v1::FingerprintTouch* Envelope::mutable_fingerprint_touch() {
+  ::dsa::control::v1::FingerprintTouch* _msg = _internal_mutable_fingerprint_touch();
+  // @@protoc_insertion_point(field_mutable:dsa.control.v1.Envelope.fingerprint_touch)
+  return _msg;
+}
+
 inline bool Envelope::has_body() const {
   return body_case() != BODY_NOT_SET;
 }
@@ -109541,6 +111998,16 @@ inline Envelope::BodyCase Envelope::body_case() const {
 #ifdef __GNUC__
   #pragma GCC diagnostic pop
 #endif  // __GNUC__
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
+// -------------------------------------------------------------------
+
 // -------------------------------------------------------------------
 
 // -------------------------------------------------------------------
@@ -110179,6 +112646,7 @@ template <> struct is_proto_enum< ::dsa::control::v1::BackupStatus> : ::std::tru
 template <> struct is_proto_enum< ::dsa::control::v1::BackupDataKind> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::PasskeyOperation> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::PasskeyStatus> : ::std::true_type {};
+template <> struct is_proto_enum< ::dsa::control::v1::UserAuthKind> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::SpeechOutcome> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::RecognitionEventKind> : ::std::true_type {};
 template <> struct is_proto_enum< ::dsa::control::v1::RecognitionError> : ::std::true_type {};

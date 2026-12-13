@@ -233,6 +233,12 @@ pub struct OverlayWindow {
     /// rest of its process, as every overlay the host gave no density.
     #[prost(uint32, tag = "4")]
     pub density_dpi: u32,
+    /// For a dialog of the system (an app not responding, an app that keeps stopping): the task
+    /// of the app it is about. The host shows it in a window that task's window owns, modal to
+    /// that window only. 0 for an app's overlay, and for a system dialog about no app or about an
+    /// app with no task, which the host shows on its own. `package_name` is then that app's.
+    #[prost(int32, tag = "5")]
+    pub owner_task_id: i32,
 }
 /// Host to guest: the apps whose tasks start below the title bar, as the user chose for each
 /// (the per-app window setting). A task of one of these packages gets no status bar inset,
@@ -1774,7 +1780,8 @@ pub struct InstallPolicyState {
 /// posted before under the same key, which replaces it. Only notifications a person would see
 /// come: not the ongoing notice of a foreground service, and not a group's summary, whose
 /// members come one by one. The icon is a PNG image of at most 96 pixels on a side and 64 KiB;
-/// a larger one is left out.
+/// a larger one is left out. The text is what Android's shade shows expanded: the big text,
+/// an inbox's lines, or a conversation's latest messages with their senders.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GuestNotification {
     /// Android's key of the notification: unique in the guest while it is posted.
@@ -1790,7 +1797,8 @@ pub struct GuestNotification {
     pub title: ::prost::alloc::string::String,
     #[prost(string, tag = "5")]
     pub text: ::prost::alloc::string::String,
-    /// The notification's large icon, else the app's icon, as a PNG image; empty for none.
+    /// The notification's large icon (a contact's picture, an album's cover), or the latest
+    /// sender's picture in a conversation, as a PNG image; empty for none.
     #[prost(bytes = "vec", tag = "6")]
     pub icon_png: ::prost::alloc::vec::Vec<u8>,
     /// The importance of its channel, as Android numbers it (NotificationManager.IMPORTANCE_*):
@@ -1812,6 +1820,52 @@ pub struct GuestNotification {
     /// shows them on its own notification, so a person can act from the notification centre.
     #[prost(message, repeated, tag = "11")]
     pub buttons: ::prost::alloc::vec::Vec<NotificationButton>,
+    /// How far its work has come (Notification.EXTRA_PROGRESS and EXTRA_PROGRESS_MAX): `progress`
+    /// of `progress_max`. A `progress_max` of 0 means it shows no progress, unless
+    /// `progress_indeterminate` says the work goes on with no known end.
+    #[prost(int32, tag = "12")]
+    pub progress: i32,
+    #[prost(int32, tag = "13")]
+    pub progress_max: i32,
+    #[prost(bool, tag = "14")]
+    pub progress_indeterminate: bool,
+    /// The app's own icon, as a PNG image of at most 96 pixels on a side and 64 KiB, drawn from
+    /// its adaptive icon with the launcher's mask, for the host to show the app by; empty for
+    /// none. `icon_png` is the notification's own large icon only.
+    #[prost(bytes = "vec", tag = "15")]
+    pub app_icon_png: ::prost::alloc::vec::Vec<u8>,
+    /// The line Android shows beside the app's name (Notification.EXTRA_SUB_TEXT, such as an
+    /// account); empty for none.
+    #[prost(string, tag = "16")]
+    pub sub_text: ::prost::alloc::string::String,
+    /// Whether the app asked for it to sound and pop up only the first time
+    /// (FLAG_ONLY_ALERT_ONCE): a new version of it replaces the old one quietly.
+    #[prost(bool, tag = "17")]
+    pub alert_once: bool,
+    /// The app's group of notifications (Notification.getGroup()), and the group's title, from
+    /// its summary or its conversation; empty for none.
+    #[prost(string, tag = "18")]
+    pub group: ::prost::alloc::string::String,
+    #[prost(string, tag = "19")]
+    pub group_title: ::prost::alloc::string::String,
+    /// The big picture of a BigPictureStyle notification, as a JPEG image of at most 720 by 720
+    /// pixels and 512 KiB; empty for none.
+    #[prost(bytes = "vec", tag = "20")]
+    pub picture_jpeg: ::prost::alloc::vec::Vec<u8>,
+    /// Whether `icon_png` is a person (the sender of a message), which the host shows round.
+    #[prost(bool, tag = "21")]
+    pub icon_is_person: bool,
+    /// Whether the app keeps it until its work ends (FLAG_ONGOING_EVENT).
+    #[prost(bool, tag = "22")]
+    pub ongoing: bool,
+    /// Whether Android's Do Not Disturb holds it back: it is kept, but makes no sound and does not
+    /// pop up.
+    #[prost(bool, tag = "23")]
+    pub silenced: bool,
+    /// What it is about, as Android names it (Notification.category: "call", "alarm", "msg",
+    /// ...); empty for none.
+    #[prost(string, tag = "24")]
+    pub category: ::prost::alloc::string::String,
 }
 /// One action button of a notification (Notification.Action).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -4496,6 +4550,77 @@ pub struct KeyMintRootKey {
     #[prost(string, tag = "2")]
     pub message: ::prost::alloc::string::String,
 }
+/// Guest to host, from the agent each time it connects: how Android's lock is to be set for
+/// this boot. The host's sign-in is Android's lock: Android shows no lock screen of its own.
+/// Answered with HostLock.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct HostLockRequest {
+    /// Pairs the request with its HostLock; unique while the agent runs.
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+}
+/// Host to guest, to the agent: whether the host account has a sign-in lock (a password, a PIN,
+/// Windows Hello, Touch ID), and the credential Android's lock is set with. With a lock, the
+/// agent sets the credential where Android has none and unlocks the user's credential
+/// encrypted storage with it at boot; without one, it removes the lock it set. Only the agent
+/// knows the credential: the host keeps it in the user's credential store.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct HostLock {
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+    /// True when the host account has a sign-in lock, so Android is a secured device.
+    #[prost(bool, tag = "2")]
+    pub secured: bool,
+    /// 32 random bytes; empty when the host cannot give it, with the reason in message.
+    #[prost(bytes = "vec", tag = "3")]
+    pub credential: ::prost::alloc::vec::Vec<u8>,
+    #[prost(string, tag = "4")]
+    pub message: ::prost::alloc::string::String,
+}
+/// Guest to host, from the agent: an app asked Android to confirm the user is there. The host
+/// asks the account's owner through its own authenticator (Windows Hello, Touch ID or the
+/// login password, polkit), the same owner check root requests use, and answers with
+/// UserAuthResult.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UserAuthRequest {
+    /// Pairs the request with its UserAuthResult; unique while the agent runs.
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+    /// The app that asked, from Android's own record of the call.
+    #[prost(string, tag = "2")]
+    pub package: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "3")]
+    pub uid: u32,
+    /// The title and the description the app gave its prompt; empty when it gave none.
+    #[prost(string, tag = "4")]
+    pub title: ::prost::alloc::string::String,
+    #[prost(string, tag = "5")]
+    pub description: ::prost::alloc::string::String,
+    #[prost(enumeration = "UserAuthKind", tag = "6")]
+    pub kind: i32,
+}
+/// Host to guest, to the agent: whether the account's owner confirmed it is them.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UserAuthResult {
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+    #[prost(bool, tag = "2")]
+    pub approved: bool,
+    /// Why not, in words a person can act on; empty when approved.
+    #[prost(string, tag = "3")]
+    pub reason: ::prost::alloc::string::String,
+}
+/// Host to guest, to the fingerprint HAL (every listener hears it, only the HAL acts on it): the
+/// account's owner confirmed it is them for a UserAuthRequest of kind BIOMETRIC, so the guest's
+/// fingerprint sensor reports its one enrolled finger as touched. The HAL answers the
+/// authentication it is running, signing the token with KeyMint's shared HMAC key; with none
+/// running it does nothing. Only the host sends it: the daemon never passes a guest's copy on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FingerprintTouch {
+    /// The UserAuthRequest it answers.
+    #[prost(uint64, tag = "1")]
+    pub request_id: u64,
+}
 /// Guest to host, on the DNS port, from the control daemon after the handshake: one DNS query
 /// that a program in the guest made, as a whole DNS message (RFC 1035) with one question. The
 /// host answers it with its operating system's resolver, so the host's hosts file, its name
@@ -4724,7 +4849,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -5246,6 +5371,16 @@ pub mod envelope {
         DevicePortListening(super::DevicePortListening),
         #[prost(message, tag = "836")]
         PowerOff(super::PowerOff),
+        #[prost(message, tag = "900")]
+        HostLockRequest(super::HostLockRequest),
+        #[prost(message, tag = "901")]
+        HostLock(super::HostLock),
+        #[prost(message, tag = "902")]
+        UserAuthRequest(super::UserAuthRequest),
+        #[prost(message, tag = "903")]
+        UserAuthResult(super::UserAuthResult),
+        #[prost(message, tag = "904")]
+        FingerprintTouch(super::FingerprintTouch),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
@@ -5534,6 +5669,8 @@ pub enum AppSettingsPage {
     /// Whether the links the app supports open in the app or in the browser
     /// (Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS).
     OpenByDefault = 2,
+    /// The app's notifications: which it may post, and how each kind sounds and shows.
+    Notifications = 3,
 }
 impl AppSettingsPage {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -5545,6 +5682,7 @@ impl AppSettingsPage {
             Self::Details => "APP_SETTINGS_PAGE_DETAILS",
             Self::AspectRatio => "APP_SETTINGS_PAGE_ASPECT_RATIO",
             Self::OpenByDefault => "APP_SETTINGS_PAGE_OPEN_BY_DEFAULT",
+            Self::Notifications => "APP_SETTINGS_PAGE_NOTIFICATIONS",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -5553,6 +5691,7 @@ impl AppSettingsPage {
             "APP_SETTINGS_PAGE_DETAILS" => Some(Self::Details),
             "APP_SETTINGS_PAGE_ASPECT_RATIO" => Some(Self::AspectRatio),
             "APP_SETTINGS_PAGE_OPEN_BY_DEFAULT" => Some(Self::OpenByDefault),
+            "APP_SETTINGS_PAGE_NOTIFICATIONS" => Some(Self::Notifications),
             _ => None,
         }
     }
@@ -7180,6 +7319,39 @@ impl PasskeyStatus {
             "PASSKEY_STATUS_UNAVAILABLE" => Some(Self::Unavailable),
             "PASSKEY_STATUS_ERROR" => Some(Self::Error),
             "PASSKEY_STATUS_NOT_ALLOWED" => Some(Self::NotAllowed),
+            _ => None,
+        }
+    }
+}
+/// What an app asked Android to confirm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum UserAuthKind {
+    Unspecified = 0,
+    /// The device credential (BiometricPrompt with DEVICE_CREDENTIAL, KeyguardManager's confirm
+    /// credential).
+    Credential = 1,
+    /// A biometric (fingerprint, face).
+    Biometric = 2,
+}
+impl UserAuthKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "USER_AUTH_KIND_UNSPECIFIED",
+            Self::Credential => "USER_AUTH_KIND_CREDENTIAL",
+            Self::Biometric => "USER_AUTH_KIND_BIOMETRIC",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "USER_AUTH_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "USER_AUTH_KIND_CREDENTIAL" => Some(Self::Credential),
+            "USER_AUTH_KIND_BIOMETRIC" => Some(Self::Biometric),
             _ => None,
         }
     }

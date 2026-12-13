@@ -236,6 +236,17 @@ pub trait UserAndroid: Send + Sync {
     fn watch_tasks(&self) -> Option<TaskWatch> {
         None
     }
+    /// Shows `kept`, the installed apps the host kept from before, among the tasks until this
+    /// Android lists its own, and has `keeper` keep every list it gives from now on, so the
+    /// apps can be shown and set up while Android is stopped, even after the host restarted.
+    /// An Android that does not report its tasks keeps nothing.
+    fn keep_installed(
+        &self,
+        kept: crate::session::KeptApps,
+        keeper: crate::session::InstalledKeeper,
+    ) {
+        let _ = (kept, keeper);
+    }
     /// A window manager of this Android's user began (`true`) or stopped (`false`) watching
     /// the tasks. An Android that keeps the window manager running looks at it again then.
     fn window_manager_watching(&self, watching: bool) {
@@ -705,11 +716,11 @@ pub trait UserAndroid: Send + Sync {
     ) -> Result<(), TaskRequestError> {
         match page {
             AppSettingsPage::Details => self.open_app_settings(package),
-            AppSettingsPage::AspectRatio | AppSettingsPage::OpenByDefault => {
-                Err(TaskRequestError::Failed(
-                    "this Android cannot open that settings page of an app".into(),
-                ))
-            }
+            AppSettingsPage::AspectRatio
+            | AppSettingsPage::OpenByDefault
+            | AppSettingsPage::Notifications => Err(TaskRequestError::Failed(
+                "this Android cannot open that settings page of an app".into(),
+            )),
         }
     }
     /// Uninstalls the user app `package` and says how it went.
@@ -836,6 +847,13 @@ impl UserAndroid for Session {
     }
     fn watch_tasks(&self) -> Option<TaskWatch> {
         Some(Session::watch_tasks(self))
+    }
+    fn keep_installed(
+        &self,
+        kept: crate::session::KeptApps,
+        keeper: crate::session::InstalledKeeper,
+    ) {
+        Session::keep_installed(self, kept, keeper)
     }
     fn window_manager_watching(&self, watching: bool) {
         Session::window_manager_watching(self, watching)
@@ -1543,6 +1561,7 @@ fn task_to_wire(task: Task) -> types::Task {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             density_dpi: overlay.density_dpi,
+            owner_task_id: overlay.owner_task_id,
         }),
         below_title_bar: task.below_title_bar,
         title_bar_contract_forced: task.title_bar_contract_forced,
@@ -1606,6 +1625,7 @@ fn task_from_wire(task: types::Task) -> Task {
             focusable: overlay.focusable,
             touchable: overlay.touchable,
             density_dpi: overlay.density_dpi,
+            owner_task_id: overlay.owner_task_id,
         }),
         below_title_bar: task.below_title_bar,
         title_bar_contract_forced: task.title_bar_contract_forced,
@@ -1879,7 +1899,7 @@ fn tasks_to_wire(events: Vec<TaskEvent>) -> types::Tasks {
 }
 
 /// The installed apps on the wire; `None` when the Android has not said which it has.
-fn installed_to_wire(apps: Option<Vec<AppInfo>>) -> types::InstalledApps {
+pub(crate) fn installed_to_wire(apps: Option<Vec<AppInfo>>) -> types::InstalledApps {
     types::InstalledApps {
         known: apps.is_some(),
         apps: apps
@@ -1890,7 +1910,7 @@ fn installed_to_wire(apps: Option<Vec<AppInfo>>) -> types::InstalledApps {
     }
 }
 
-fn installed_from_wire(installed: types::InstalledApps) -> Option<Vec<AppInfo>> {
+pub(crate) fn installed_from_wire(installed: types::InstalledApps) -> Option<Vec<AppInfo>> {
     installed
         .known
         .then(|| installed.apps.into_iter().map(app_from_wire).collect())
@@ -3181,13 +3201,16 @@ impl HostApiService {
     ) {
         let watch = match self.androids.android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
-            Ok(android) => match android.watch_tasks() {
-                Some(watch) => Ok((watch, android)),
-                None => Err(error(
-                    ErrorCode::Unavailable,
-                    "this Android does not report its tasks".into(),
-                )),
-            },
+            Ok(android) => {
+                self.keep_apps(&peer.user, android.as_ref());
+                match android.watch_tasks() {
+                    Some(watch) => Ok((watch, android)),
+                    None => Err(error(
+                        ErrorCode::Unavailable,
+                        "this Android does not report its tasks".into(),
+                    )),
+                }
+            }
         };
         let (watch, android) = match watch {
             Ok(watch) => watch,
@@ -4218,7 +4241,7 @@ impl HostApiService {
             bell,
             |out| {
                 for alert in android.untold_update_alerts(&peer.user) {
-                    let posted = NotificationEvent::Posted(alert.notification());
+                    let posted = NotificationEvent::posted(alert.notification());
                     if !out.send(notification_to_wire(posted)) {
                         return false;
                     }
@@ -4940,6 +4963,33 @@ impl HostApiService {
             Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
         }
+    }
+
+    /// Shows `user`'s apps as their Android last listed them until it lists them again, and
+    /// keeps every list it gives from now on, so the apps can be shown and set up while it is
+    /// stopped, even after the host restarted. A service that keeps no settings keeps no list.
+    fn keep_apps(&self, user: &str, android: &dyn UserAndroid) {
+        let Some((store, _facts)) = &self.settings else {
+            return;
+        };
+        let reader = Arc::clone(store);
+        let reader_user = user.to_string();
+        let kept: crate::session::KeptApps =
+            Box::new(move || match reader.last_apps(&reader_user) {
+                Ok(apps) => apps.unwrap_or_default(),
+                Err(why) => {
+                    eprintln!("dsa: the kept list of apps is not used: {why}");
+                    Vec::new()
+                }
+            });
+        let writer = Arc::clone(store);
+        let writer_user = user.to_string();
+        let keeper: crate::session::InstalledKeeper = Arc::new(move |apps: &[AppInfo]| {
+            if let Err(why) = writer.set_last_apps(&writer_user, apps) {
+                eprintln!("dsa: the list of apps is not kept: {why}");
+            }
+        });
+        android.keep_installed(kept, keeper);
     }
 
     fn drag_out(&self, peer: &Peer, out: types::DragOut) -> response::Body {
@@ -5846,6 +5896,7 @@ impl HostApiService {
                     }
                     Some(Err(TaskRequestError::Failed(why))) => error(ErrorCode::Unavailable, why),
                     Some(Ok(())) | None => {
+                        self.keep_apps(&peer.user, android.as_ref());
                         let mut installed = installed_to_wire(
                             android
                                 .watch_tasks()
@@ -5861,6 +5912,7 @@ impl HostApiService {
                     types::AppSettingsPage::Details => AppSettingsPage::Details,
                     types::AppSettingsPage::AspectRatio => AppSettingsPage::AspectRatio,
                     types::AppSettingsPage::OpenByDefault => AppSettingsPage::OpenByDefault,
+                    types::AppSettingsPage::Notifications => AppSettingsPage::Notifications,
                 };
                 self.open_app_settings(peer, &open.package_name, page)
             }
@@ -7249,6 +7301,17 @@ impl ClientError {
             }
         )
     }
+
+    /// Whether the service answered that Android is not running.
+    pub fn is_not_running(&self) -> bool {
+        matches!(
+            self,
+            ClientError::Service {
+                code: ErrorCode::NotRunning,
+                ..
+            }
+        )
+    }
 }
 
 /// How long Android may take to start before opening an app gives up.
@@ -7806,6 +7869,7 @@ impl HostApiClient {
             AppSettingsPage::Details => types::AppSettingsPage::Details,
             AppSettingsPage::AspectRatio => types::AppSettingsPage::AspectRatio,
             AppSettingsPage::OpenByDefault => types::AppSettingsPage::OpenByDefault,
+            AppSettingsPage::Notifications => types::AppSettingsPage::Notifications,
         };
         self.done(request::Body::OpenAppSettings(types::OpenAppSettings {
             package_name: package.unwrap_or_default().to_string(),
@@ -9701,7 +9765,7 @@ impl NotificationStream {
         match decode(&frame) {
             Ok(Envelope {
                 body: Some(Body::Notification(n)),
-            }) => Ok(Some(NotificationEvent::Posted(Notification {
+            }) => Ok(Some(NotificationEvent::posted(Notification {
                 key: n.key,
                 package_name: n.package_name,
                 app_label: n.app_label,
@@ -9724,6 +9788,21 @@ impl NotificationStream {
                         semantic_action: b.semantic_action,
                     })
                     .collect(),
+                progress: crate::notifications::Progress::of(
+                    n.progress,
+                    n.progress_max,
+                    n.progress_indeterminate,
+                ),
+                app_icon_png: n.app_icon_png,
+                sub_text: n.sub_text,
+                alert_once: n.alert_once,
+                group: n.group,
+                group_title: n.group_title,
+                picture_jpeg: n.picture_jpeg,
+                icon_is_person: n.icon_is_person,
+                ongoing: n.ongoing,
+                silenced: n.silenced,
+                category: n.category,
             }))),
             Ok(Envelope {
                 body: Some(Body::NotificationRemoved(removed)),
@@ -10364,6 +10443,19 @@ fn notification_to_wire(event: NotificationEvent) -> Body {
                     semantic_action: b.semantic_action,
                 })
                 .collect(),
+            progress: n.progress.map_or(0, |p| p.value),
+            progress_max: n.progress.map_or(0, |p| p.max),
+            progress_indeterminate: n.progress.is_some_and(|p| p.indeterminate),
+            app_icon_png: n.app_icon_png,
+            sub_text: n.sub_text,
+            alert_once: n.alert_once,
+            group: n.group,
+            group_title: n.group_title,
+            picture_jpeg: n.picture_jpeg,
+            icon_is_person: n.icon_is_person,
+            ongoing: n.ongoing,
+            silenced: n.silenced,
+            category: n.category,
         }),
         NotificationEvent::Removed { key } => {
             Body::NotificationRemoved(types::NotificationRemoved { key })

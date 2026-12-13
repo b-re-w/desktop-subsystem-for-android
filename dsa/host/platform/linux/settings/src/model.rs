@@ -968,16 +968,36 @@ impl PlacedWidget {
     }
 }
 
+/// The apps installed in Android as `dsa apps list --if-running` reports them. While Android is
+/// stopped (`running` false) they are the apps it listed when it last ran, which the service
+/// keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppsList {
+    pub running: bool,
+    pub apps: Vec<App>,
+}
+
+impl AppsList {
+    pub fn read(json: &Value) -> AppsList {
+        AppsList {
+            running: flag(json, "running", true),
+            apps: items(json, "apps").iter().map(App::read).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Widgets {
+    pub running: bool,
     pub offers: Vec<WidgetOffer>,
     pub placed: Vec<PlacedWidget>,
 }
 
 impl Widgets {
     pub fn read(json: &Value) -> Widgets {
-        Widgets {
-            offers: items(json, "providers")
+        let running = flag(json, "running", true);
+        let offers = if running {
+            items(json, "providers")
                 .iter()
                 .map(|p| WidgetOffer {
                     provider: text(p, "provider"),
@@ -1000,7 +1020,13 @@ impl Widgets {
                     height_dp: signed(p, "default_height_dp"),
                     needs_configuration: flag(p, "needs_configuration", false),
                 })
-                .collect(),
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Widgets {
+            running,
+            offers,
             placed: items(json, "widgets")
                 .iter()
                 .map(PlacedWidget::read)
@@ -2650,10 +2676,14 @@ impl Client {
         }
     }
 
-    /// Every app installed in Android; Android is started first when it is not running.
-    pub fn apps(&self) -> Result<Vec<App>, Failure> {
-        let json = self.json(&["apps", "list"])?;
-        Ok(items(&json, "apps").iter().map(App::read).collect())
+    /// Every app installed in Android; does not start Android when it is stopped, and then lists
+    /// the apps as Android last listed them.
+    pub fn apps(&self) -> Result<AppsList, Failure> {
+        Ok(AppsList::read(&self.json(&[
+            "apps",
+            "list",
+            "--if-running",
+        ])?))
     }
 
     pub fn launch(&self, package: &str) -> Result<(), Failure> {
@@ -2847,9 +2877,14 @@ impl Client {
         }
     }
 
-    /// The widgets on offer and the ones placed, starting Android when it is not running.
+    /// The widgets on offer and the ones placed when Android is running; does not start
+    /// Android when it is stopped.
     pub fn widgets(&self) -> Result<Widgets, Failure> {
-        Ok(Widgets::read(&self.json(&["widgets", "list"])?))
+        Ok(Widgets::read(&self.json(&[
+            "widgets",
+            "list",
+            "--if-running",
+        ])?))
     }
 
     /// Places a widget; when its app asks for a setup, this waits for the user to finish it.
