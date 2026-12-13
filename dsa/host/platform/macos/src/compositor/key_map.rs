@@ -751,6 +751,9 @@ impl State {
             if let Err(why) = show_pixels(&cells.layer, &cells.view, &pixels, size, scale) {
                 eprintln!("dsa-app-window: key map: drawing the title bar's cells failed: {why}");
             }
+            if let Err(why) = cells_accessible(cells, size.1, crate::ui_language::current()) {
+                eprintln!("dsa-app-window: key map: the title bar's cells have no names: {why}");
+            }
         }
     }
 
@@ -905,6 +908,93 @@ unsafe extern "C-unwind" fn cells_mouse_up(this: &AnyObject, _: Sel, event: *mut
     if let Some((task_id, cell)) = clicked {
         call(|host, frame| host.caption_click(task_id, cell, frame, Instant::now()));
     }
+}
+
+/// Gives VoiceOver the title bar's key map cells `cells` (drawn `height` pixels high) as
+/// buttons, named in `language` as the title bar's other buttons are, that a press works as a
+/// click does. They are made again with every drawing, so they move and are renamed with it.
+unsafe fn cells_accessible(
+    cells: &TitleCells,
+    height: u32,
+    language: dsa_host_core::ui_language::UiLanguage,
+) -> Result<(), String> {
+    use dsa_host_core::compositor::caption::CaptionKind;
+    use dsa_host_core::ui_text::caption::caption_name;
+    let element_class = cell_element_class()?;
+    let array: Allocated<AnyObject> = msg_send![class(c"NSMutableArray")?, alloc];
+    let array: Option<Retained<AnyObject>> = msg_send![array, init];
+    let array = array.ok_or("no array for the cells")?;
+    for (cell, (x, y, width, cell_height)) in &cells.laid_out.cells {
+        let element: Option<Retained<AnyObject>> = msg_send![element_class, new];
+        let element = element.ok_or("no accessibility element for a cell")?;
+        let kind = CaptionKind::of_key_map(*cell);
+        let label = ns_string(caption_name(kind, false, language));
+        // The view's y grows upwards; the cells' downwards from its top.
+        let frame = CGRect {
+            origin: CGPoint {
+                x: f64::from(x - cells.offset) / cells.scale,
+                y: f64::from(height as i32 - y - *cell_height as i32) / cells.scale,
+            },
+            size: CGSize {
+                width: f64::from(*width) / cells.scale,
+                height: f64::from(*cell_height) / cells.scale,
+            },
+        };
+        let _: () = msg_send![&*element, setAccessibilityRole: &*ns_string("AXButton")];
+        let _: () = msg_send![&*element, setAccessibilityLabel: &*label];
+        let _: () = msg_send![
+            &*element,
+            setAccessibilityIdentifier: &*ns_string(&format!("KeyMap{}", cell.index()))
+        ];
+        let _: () = msg_send![&*element, setAccessibilityParent: &*cells.view];
+        let _: () = msg_send![&*element, setAccessibilityFrameInParentSpace: frame];
+        let _: () = msg_send![&*array, addObject: &*element];
+    }
+    let _: () = msg_send![&*cells.view, setAccessibilityChildren: &*array];
+    Ok(())
+}
+
+/// VoiceOver pressed a key map cell of the title bar: it acts as a click on it does.
+unsafe extern "C-unwind" fn cell_press(this: &AnyObject, _: Sel) -> Bool {
+    use dsa_host_core::key_map_hud::KeyMapCell;
+    let identifier: *mut AnyObject = msg_send![this, accessibilityIdentifier];
+    let parent: *mut AnyObject = msg_send![this, accessibilityParent];
+    let Some(cell) = crate::objc::string_of(identifier)
+        .strip_prefix("KeyMap")
+        .and_then(|index| index.parse().ok())
+        .and_then(KeyMapCell::from_index)
+    else {
+        return Bool::NO;
+    };
+    let task = with_state(|state| {
+        state.windows.iter().find_map(|(task_id, window)| {
+            let cells = window.cells.as_ref()?;
+            std::ptr::eq(Retained::as_ptr(&cells.view), parent).then_some(*task_id)
+        })
+    })
+    .flatten();
+    let Some(task_id) = task else {
+        return Bool::NO;
+    };
+    call(|host, frame| host.caption_click(task_id, cell, frame, Instant::now()));
+    Bool::YES
+}
+
+/// The accessibility element of one key map cell, which VoiceOver can press.
+fn cell_element_class() -> Result<&'static AnyClass, String> {
+    static CLASS: OnceLock<Result<&'static AnyClass, String>> = OnceLock::new();
+    CLASS
+        .get_or_init(|| unsafe {
+            let superclass = class(c"NSAccessibilityElement")?;
+            let mut builder = ClassBuilder::new(c"DSAKeyMapTitleCell", superclass)
+                .ok_or("the key map title cell's class is already defined")?;
+            builder.add_method(
+                sel!(accessibilityPerformPress),
+                cell_press as unsafe extern "C-unwind" fn(_, _) -> _,
+            );
+            Ok(builder.register())
+        })
+        .clone()
 }
 
 /// The view the title bar's key map cells are drawn in, which hears their clicks.

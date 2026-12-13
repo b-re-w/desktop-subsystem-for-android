@@ -127,7 +127,9 @@ use std::fmt::Write as _;
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowArranged;
 
-use super::accessibility::{AccessibilityWindow, ApiConnect, CaptionCells, WM_APP_ACCESSIBILITY};
+use super::accessibility::{
+    AccessibilityWindow, ApiConnect, CaptionCells, WM_APP_ACCESSIBILITY, WM_APP_KEY_MAP_CELL,
+};
 use super::caption::{task_frame, CaptionWindow};
 use super::drag_source::{self, DragStarter, WM_APP_DRAG_OUT};
 use super::drop_target::{self, DropHandler};
@@ -907,6 +909,8 @@ unsafe fn key_map_view_lock(hwnd: HWND, on: bool) {
 unsafe fn key_map_caption(hwnd: HWND) {
     if let Some(data) = window_data(hwnd) {
         data.caption.paint(hwnd, data.presenter.borrow().as_deref());
+        // The key map cells came, went or changed: UI Automation hears of it too.
+        sync_caption_buttons(hwnd, data);
     }
 }
 
@@ -1616,6 +1620,13 @@ unsafe extern "system" fn task_window_proc(
                 None => DefWindowProcW(hwnd, message, wparam, lparam),
             }
         }
+        WM_APP_KEY_MAP_CELL => {
+            // A screen reader pressed a key map cell of the title bar.
+            if let Some(cell) = dsa_host_core::key_map_hud::KeyMapCell::from_index(wparam) {
+                super::key_mapping::caption_click(hwnd as isize, cell);
+            }
+            0
+        }
         WM_APP_ACCESSIBILITY => {
             // Taken out of the tree first: UI Automation may call back into the window.
             let target =
@@ -2214,14 +2225,21 @@ fn titled(data: &WindowData) -> bool {
 /// are renamed with the title bar.
 unsafe fn sync_caption_buttons(hwnd: HWND, data: &WindowData) {
     let full_screen = !titled(data);
+    let layout = data.caption.layout(hwnd);
+    let key_map = super::key_mapping::caption_cell_rects(
+        hwnd as isize,
+        &layout,
+        GetDpiForWindow(hwnd).max(96),
+    );
     let cells = CaptionCells::of(
-        &data.caption.layout(hwnd),
+        &layout,
         data.caption.shows_back(),
         full_screen || IsZoomed(hwnd) != 0,
         // A window that fills its monitor can always leave it from its middle button.
         full_screen || data.resizable.get(),
         full_screen && !data.revealed.get(),
-    );
+    )
+    .with_key_map(&key_map);
     if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
         tree.set_caption(hwnd as isize, cells);
     }

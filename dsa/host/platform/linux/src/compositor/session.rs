@@ -1536,7 +1536,11 @@ impl Main {
             open
         });
         for (task_id, window) in windows {
-            let facts = window_facts(&window.model, &window.title_bar);
+            let profile = window
+                .key_map_caption
+                .as_ref()
+                .map(|(shown, _)| shown.profile.as_str());
+            let facts = window_facts(&window.model, &window.title_bar, profile);
             if self.accessible.get(task_id) != Some(&facts) {
                 accessibility.sync(*task_id, facts.clone());
                 self.accessible.insert(*task_id, facts);

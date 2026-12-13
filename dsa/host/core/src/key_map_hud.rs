@@ -1187,6 +1187,26 @@ pub enum KeyMapCell {
     Profile,
 }
 
+impl KeyMapCell {
+    /// Every cell, left to right.
+    pub const ALL: [KeyMapCell; 4] = [
+        KeyMapCell::Switch,
+        KeyMapCell::Hints,
+        KeyMapCell::Edit,
+        KeyMapCell::Profile,
+    ];
+
+    /// The cell's place in [`KeyMapCell::ALL`], which a window message can carry.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The cell at `index` of [`KeyMapCell::ALL`].
+    pub fn from_index(index: usize) -> Option<KeyMapCell> {
+        KeyMapCell::ALL.get(index).copied()
+    }
+}
+
 /// What the title bar's key map cells show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptionKeyMap {

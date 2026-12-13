@@ -528,6 +528,16 @@ impl State {
         action: crate::accessibility::objects::TitleAction,
     ) {
         use crate::accessibility::objects::TitleAction;
+        if let TitleAction::KeyMap(cell) = action {
+            // Only while the band shows the cells, as a click finds them.
+            let shown = self.windows.get(&task_id).is_some_and(|window| {
+                window.key_map_caption.is_some() && !window.title_bar.app_drawn
+            });
+            if shown {
+                self.key_map_caption_click(task_id, cell);
+            }
+            return;
+        }
         let Some(window) = self.windows.get(&task_id) else {
             return;
         };
@@ -542,6 +552,8 @@ impl State {
             TitleAction::Maximize => window.toplevel.set_maximized(),
             TitleAction::Restore => window.toplevel.unset_maximized(),
             TitleAction::Close => self.report(FromHost::Closed { task_id }),
+            // Pressed above, before the window was borrowed.
+            TitleAction::KeyMap(_) => {}
         }
     }
 

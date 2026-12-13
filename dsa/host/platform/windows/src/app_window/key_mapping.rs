@@ -292,6 +292,18 @@ pub fn caption_cell_at(
     .flatten()
 }
 
+/// Where the key map cells of `window`'s title bar, laid out as `layout` at `dpi`, are: none
+/// when the app has no map, the band has no room for them, or the map is being changed now
+/// (the window syncs again once the change has been drawn).
+pub fn caption_cell_rects(window: isize, layout: &CaptionLayout, dpi: u32) -> KeyMapCells {
+    read_state(|state| {
+        let shown = state.host.caption(window)?;
+        Some(KeyMapCells::of(layout, dpi, &shown.profile))
+    })
+    .flatten()
+    .unwrap_or_default()
+}
+
 /// The title bar's key map cell `cell` of `window` was clicked.
 pub fn caption_click(window: isize, cell: KeyMapCell) {
     with_state(|state| {
