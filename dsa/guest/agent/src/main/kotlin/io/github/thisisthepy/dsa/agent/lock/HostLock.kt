@@ -34,6 +34,14 @@ interface LockCalls {
      */
     fun attest(credential: ByteArray, operationId: Long): ByteArray?
 
+    /**
+     * Gives user 0 the guest fingerprint sensor's one finger, proven with [credential], where
+     * the sensor has none: the sensor's finger is the host's owner check, so an app's biometric
+     * prompt reaches the host. True when the user has the finger now, or the guest has no
+     * fingerprint sensor.
+     */
+    fun enrollFinger(credential: ByteArray): Boolean
+
     companion object {
         /** A framework the agent cannot reach: no lock, and nothing changes. */
         val NONE = object : LockCalls {
@@ -42,6 +50,7 @@ interface LockCalls {
             override fun clear(credential: ByteArray) = false
             override fun unlock(credential: ByteArray) = false
             override fun attest(credential: ByteArray, operationId: Long): ByteArray? = null
+            override fun enrollFinger(credential: ByteArray) = false
         }
 
         /** The password Android's lock is set with: the credential's bytes in hex. */
@@ -93,9 +102,11 @@ enum class LockOutcome {
  *   back, and the log says so.
  *
  * An app that asks Android to confirm the user ([confirm]) is answered by the host's owner
- * check. Once that passed, the agent checks the host's credential with Android, which gives
- * the Gatekeeper token Android's Keystore needs for keys bound to the user's authentication.
- * The credential is asked of the host each time and never kept by the agent.
+ * check. For the device credential, once that passed, the agent checks the host's credential
+ * with Android, which gives the Gatekeeper token Android's Keystore needs for keys bound to the
+ * user's authentication. For a biometric, the host tells the guest's fingerprint HAL as well,
+ * which answers the authentication BiometricService runs with a token of its own. The
+ * credential is asked of the host each time and never kept by the agent.
  */
 class HostLock(
     private val calls: HostCalls,
@@ -132,7 +143,7 @@ class HostLock(
             return LockOutcome.NO_CREDENTIAL
         }
         val outcome = try {
-            if (lock.hasLock()) {
+            val followed = if (lock.hasLock()) {
                 when {
                     !lock.unlock(credential) -> {
                         log.warn(
@@ -151,6 +162,12 @@ class HostLock(
             } else {
                 LockOutcome.NONE
             }
+            // A secured Android has the fingerprint sensor's finger too; removing the lock
+            // removes it with the rest of the user's biometrics.
+            if ((followed == LockOutcome.SET || followed == LockOutcome.UNLOCKED) && !lock.enrollFinger(credential)) {
+                log.warn("the guest's fingerprint sensor has no finger for the PC's sign-in; biometric prompts cannot reach the host")
+            }
+            followed
         } finally {
             credential.fill(0)
         }
@@ -173,6 +190,12 @@ class HostLock(
         /** The user confirmed: [token] is the Gatekeeper token for the app's operation. */
         class Yes(val token: ByteArray) : Confirmed()
 
+        /**
+         * The user confirmed a biometric: the host told the guest's fingerprint sensor, whose
+         * HAL answers BiometricService with its token.
+         */
+        object Touched : Confirmed()
+
         /** The user did not confirm, or it could not be checked; [reason] says why. */
         class No(val reason: String) : Confirmed()
     }
@@ -191,6 +214,7 @@ class HostLock(
             ?.takeIf { it.hasUserAuthResult() }?.userAuthResult
             ?: return Confirmed.No("this computer did not answer")
         if (!answer.approved) return Confirmed.No(answer.reason.ifEmpty { "the check was not passed" })
+        if (request.biometric) return Confirmed.Touched
         val state = ask() ?: return Confirmed.No("this computer did not give Android's lock credential")
         val credential = state.credential
         if (credential.isEmpty()) return Confirmed.No(state.message.ifEmpty { "this computer has no lock credential" })

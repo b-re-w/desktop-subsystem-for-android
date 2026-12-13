@@ -22,6 +22,7 @@ class HostLockTest {
     private class FakeLock(var password: String? = null) : LockCalls {
         var storageOpen = password == null
         val tokens = mutableListOf<Long>()
+        var finger = false
 
         override fun hasLock() = password != null
 
@@ -47,6 +48,12 @@ class HostLockTest {
             if (password != LockCalls.passwordOf(credential)) return null
             tokens += operationId
             return byteArrayOf(0x48, 0x41, 0x54)
+        }
+
+        override fun enrollFinger(credential: ByteArray): Boolean {
+            if (password != LockCalls.passwordOf(credential)) return false
+            finger = true
+            return true
         }
     }
 
@@ -148,5 +155,37 @@ class HostLockTest {
         assertTrue(no is HostLock.Confirmed.No)
         assertEquals("the check was dismissed", (no as HostLock.Confirmed.No).reason)
         assertEquals(listOf(77L), lock.tokens)
+    }
+
+    @Test
+    fun fr36_a_secured_android_has_the_fingerprint_sensors_finger() {
+        // Set, and at each boot after, the sensor's one finger is the host's sign-in.
+        val lock = FakeLock()
+        assertEquals(LockOutcome.SET, hostLock(lock).follow())
+        assertTrue(lock.finger)
+        lock.finger = false
+        assertEquals(LockOutcome.UNLOCKED, hostLock(lock).follow())
+        assertTrue(lock.finger)
+    }
+
+    @Test
+    fun fr36_a_biometric_prompt_is_answered_by_the_hosts_fingerprint_touch() {
+        val lock = FakeLock(password = LockCalls.passwordOf(hostCredential))
+        val host = hostLock(lock)
+        val request = HostLock.Confirmation(
+            packageName = "com.example.bank",
+            uid = 10_200,
+            title = "Sign in",
+            description = "",
+            operationId = 9L,
+            biometric = true,
+        )
+        // Approved, the host touches the guest's fingerprint sensor; the agent proves nothing
+        // with the credential, since the fingerprint HAL's own token answers BiometricService.
+        assertTrue(host.confirm(request) === HostLock.Confirmed.Touched)
+        assertEquals(UserAuthKind.USER_AUTH_KIND_BIOMETRIC, asked.single().kind)
+        assertTrue(lock.tokens.isEmpty())
+        approved = false
+        assertTrue(host.confirm(request) is HostLock.Confirmed.No)
     }
 }
