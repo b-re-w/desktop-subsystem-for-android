@@ -187,7 +187,7 @@ Android のログはメモリ上にとどまり、何かが読み取っている
 ## 機能
 
 <details>
-<summary><h3>ウィンドウと入力</h3></summary>
+<summary><b>ウィンドウと入力</b></summary>
 
 - Android のタスクごとにネイティブ ウィンドウが 1 つあり、アプリそのものとして描画されます。
   タスクバー、Alt+Tab、タスク マネージャーには、アプリ自身のプログラム名とアイコンが表示されます。
@@ -221,7 +221,7 @@ Android のログはメモリ上にとどまり、何かが読み取っている
 </details>
 
 <details>
-<summary><h3>シェルとの統合</h3></summary>
+<summary><b>シェルとの統合</b></summary>
 
 - すべての Android アプリにスタート メニューの項目があり、Android が停止している間も Windows 検索で見つかります。
   アプリは [設定] > [アプリ] > [インストールされているアプリ] に表示され、そこからアンインストールできます。
@@ -244,7 +244,7 @@ Android のログはメモリ上にとどまり、何かが読み取っている
 </details>
 
 <details>
-<summary><h3>メディアとデバイス</h3></summary>
+<summary><b>メディアとデバイス</b></summary>
 
 - 音声は Windows の既定の出力デバイスと入力デバイスを通り、音量ミキサーにはアプリごとの行があります。
 - 動画はホストの GPU で Media Foundation を通してデコードされます。
@@ -265,7 +265,7 @@ Android のログはメモリ上にとどまり、何かが読み取っている
 </details>
 
 <details>
-<summary><h3>システム</h3></summary>
+<summary><b>システム</b></summary>
 
 - Android の Doze がアイドル状態です。
   最後の Android ウィンドウを閉じるか最小化してから 30 秒たつと Android は Doze に入り、CPU が休んでいる間も通知は届き続けます。
@@ -285,7 +285,7 @@ Android のログはメモリ上にとどまり、何かが読み取っている
 </details>
 
 <details open>
-<summary><h3>選んで追加するアドオン</h3></summary>
+<summary><b>選んで追加するアドオン</b></summary>
 
 DSA は Google のソフトウェアを同梱していません。
 以下のアドオンは、求められたときにだけ、DSA が入手元と利用条件を示したうえで入手元からダウンロードし、Android とは別のアドオン用ディスクに置きます。
@@ -312,7 +312,7 @@ DSA は Google のソフトウェアを同梱していません。
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA は、各 Android アプリ ウィンドウ内のユーザー インターフェイスを、Windows アプリと同じインターフェイスである Windows の UI Automation (UIA) に公開します。
 スクリーン リーダー、テスト ツール、その他の UIA クライアントからは、Android アプリのボタン、リスト、テキスト フィールドが 1 枚の画像ではなく、ウィンドウの要素として見えます。
@@ -396,7 +396,7 @@ UIA クライアントを使わない人には、負担が一切かかりませ�
 <a id="アクセシビリティ"></a>
 
 <details>
-<summary><h3>アクセシビリティ</h3></summary>
+<summary><b>アクセシビリティ</b></summary>
 
 **スクリーン リーダー。** NVDA とナレーター (Narrator) は、上の UI Automation のツリーを通して Android アプリを読み上げます。
 コントロールには名前と役割があり、フォーカスはキーボードに従います。

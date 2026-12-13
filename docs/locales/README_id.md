@@ -212,7 +212,7 @@ menjelaskan proyek ini bagi pendatang baru.
 ## Fitur
 
 <details>
-<summary><h3>Jendela dan input</h3></summary>
+<summary><b>Jendela dan input</b></summary>
 
 - Satu jendela native untuk setiap tugas Android, ditampilkan sebagai aplikasi itu sendiri,
   dengan nama program dan ikon aplikasi di bilah tugas, Alt+Tab, dan Pengelola Tugas. Tidak
@@ -255,7 +255,7 @@ menjelaskan proyek ini bagi pendatang baru.
 </details>
 
 <details>
-<summary><h3>Integrasi shell</h3></summary>
+<summary><b>Integrasi shell</b></summary>
 
 - Entri menu Mulai dan pencarian Windows untuk setiap aplikasi Android, bahkan saat Android
   berhenti; aplikasi tercantum di Pengaturan > Aplikasi > Aplikasi yang diinstal, tempat
@@ -280,7 +280,7 @@ menjelaskan proyek ini bagi pendatang baru.
 </details>
 
 <details>
-<summary><h3>Media dan perangkat</h3></summary>
+<summary><b>Media dan perangkat</b></summary>
 
 - Audio melalui perangkat output dan input bawaan Windows, dengan satu baris untuk setiap
   aplikasi di mixer volume.
@@ -302,7 +302,7 @@ menjelaskan proyek ini bagi pendatang baru.
 </details>
 
 <details>
-<summary><h3>Sistem</h3></summary>
+<summary><b>Sistem</b></summary>
 
 - Doze Android sebagai keadaan diam: 30 detik setelah jendela Android terakhir ditutup atau
   diminimalkan, Android masuk Doze, pemberitahuan tetap masuk selagi CPU beristirahat, dan
@@ -324,7 +324,7 @@ menjelaskan proyek ini bagi pendatang baru.
 </details>
 
 <details open>
-<summary><h3>Add-on pilihan Anda</h3></summary>
+<summary><b>Add-on pilihan Anda</b></summary>
 
 DSA tidak menyertakan perangkat lunak Google. Masing-masing add-on berikut diunduh dari
 sumbernya hanya saat Anda memintanya, setelah DSA menunjukkan sumber dan ketentuannya, lalu
@@ -357,7 +357,7 @@ add-on dapat dihapus lagi dari DSA Settings atau baris perintah.
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA mengekspos antarmuka pengguna di dalam setiap jendela aplikasi Android ke Windows UI
 Automation (UIA), antarmuka yang sama yang digunakan aplikasi Windows. Pembaca layar, alat
@@ -464,7 +464,7 @@ titik adalah lama perpindahan itu berada di antara keduanya.
 <a id="aksesibilitas"></a>
 
 <details>
-<summary><h3>Aksesibilitas</h3></summary>
+<summary><b>Aksesibilitas</b></summary>
 
 **Pembaca layar.** NVDA dan Narator (Narrator) membaca aplikasi Android melalui pohon UI
 Automation di atas: kontrol memiliki nama dan peran, fokus mengikuti keyboard, dan tombol,

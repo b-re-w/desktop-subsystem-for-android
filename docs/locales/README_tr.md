@@ -209,7 +209,7 @@ yeni gelenlere anlatır.
 ## Özellikler
 
 <details>
-<summary><h3>Pencereler ve giriş</h3></summary>
+<summary><b>Pencereler ve giriş</b></summary>
 
 - Her Android görevi için uygulamanın kendisi olarak çizilen bir yerel pencere. Görev çubuğunda,
   Alt+Tab'da ve Görev Yöneticisi'nde uygulamanın kendi program adı ve simgesi görünür. Tüm ekranı
@@ -252,7 +252,7 @@ yeni gelenlere anlatır.
 </details>
 
 <details>
-<summary><h3>Kabuk tümleştirmesi</h3></summary>
+<summary><b>Kabuk tümleştirmesi</b></summary>
 
 - Android dursa bile her Android uygulaması için Başlat menüsü girdileri ve Windows araması.
   Uygulamalar Ayarlar > Uygulamalar > Yüklü uygulamalar altında listelenir ve oradan
@@ -278,7 +278,7 @@ yeni gelenlere anlatır.
 </details>
 
 <details>
-<summary><h3>Medya ve cihazlar</h3></summary>
+<summary><b>Medya ve cihazlar</b></summary>
 
 - Windows varsayılan çıkış ve giriş cihazları üzerinden ses, ses karıştırıcıda her uygulama için
   bir satır ile.
@@ -300,7 +300,7 @@ yeni gelenlere anlatır.
 </details>
 
 <details>
-<summary><h3>Sistem</h3></summary>
+<summary><b>Sistem</b></summary>
 
 - Boşta durumu olarak Android'in Doze'u: son Android penceresi kapatıldıktan veya simge durumuna
   küçültüldükten 30 saniye sonra Android Doze'a girer. İşlemci dinlenirken bildirimler gelmeye
@@ -320,7 +320,7 @@ yeni gelenlere anlatır.
 </details>
 
 <details open>
-<summary><h3>Seçtiğiniz eklentiler</h3></summary>
+<summary><b>Seçtiğiniz eklentiler</b></summary>
 
 DSA hiçbir Google yazılımı içermez. Aşağıdakilerin her biri yalnızca siz istediğinizde, DSA size
 kaynağı ve koşulları gösterdikten sonra kaynağından indirilir ve Android'in yanındaki bir eklenti
@@ -354,7 +354,7 @@ dosyalarının hiçbiri.
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA, her Android uygulama penceresinin içindeki kullanıcı arabirimini, Windows uygulamalarının da
 kullandığı arabirim olan Windows UI Automation'a (UIA) açar. Ekran okuyucular, test araçları ve
@@ -457,7 +457,7 @@ arasındaki fark, hareketin aralarında geçirdiği süredir.
 <a id="erişilebilirlik"></a>
 
 <details>
-<summary><h3>Erişilebilirlik</h3></summary>
+<summary><b>Erişilebilirlik</b></summary>
 
 **Ekran okuyucular.** NVDA ve Ekran Okuyucusu (Narrator), Android uygulamalarını yukarıdaki UI
 Automation ağacı üzerinden okur: denetimlerin adları ve rolleri vardır, odak klavyeyi izler ve

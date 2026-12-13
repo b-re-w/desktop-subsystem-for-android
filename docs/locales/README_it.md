@@ -225,7 +225,7 @@ la prima volta.
 ## Funzionalità
 
 <details>
-<summary><h3>Finestre e input</h3></summary>
+<summary><b>Finestre e input</b></summary>
 
 - Una finestra nativa per ogni attività Android, disegnata come l'app stessa, con il nome di
   programma e l'icona dell'app nella barra delle applicazioni, in Alt+Tab e in Gestione
@@ -270,7 +270,7 @@ la prima volta.
 </details>
 
 <details>
-<summary><h3>Integrazione con la shell</h3></summary>
+<summary><b>Integrazione con la shell</b></summary>
 
 - Voci nel menu Start e nella ricerca di Windows per ogni app Android, anche mentre Android è
   fermo; app elencate in Impostazioni > App > App installate, da dove si possono
@@ -297,7 +297,7 @@ la prima volta.
 </details>
 
 <details>
-<summary><h3>Multimedia e dispositivi</h3></summary>
+<summary><b>Multimedia e dispositivi</b></summary>
 
 - Audio tramite i dispositivi di uscita e di ingresso predefiniti di Windows, con una riga per
   ogni app nel mixer volume.
@@ -321,7 +321,7 @@ la prima volta.
 </details>
 
 <details>
-<summary><h3>Sistema</h3></summary>
+<summary><b>Sistema</b></summary>
 
 - Doze di Android come stato di inattività: 30 secondi dopo che l'ultima finestra Android
   viene chiusa o ridotta a icona, Android entra in Doze, le notifiche continuano ad arrivare
@@ -344,7 +344,7 @@ la prima volta.
 </details>
 
 <details open>
-<summary><h3>Componenti aggiuntivi a scelta</h3></summary>
+<summary><b>Componenti aggiuntivi a scelta</b></summary>
 
 DSA non include software Google. Ciascuno di questi componenti viene scaricato dalla sua fonte
 solo quando lo richiede, dopo che DSA Le ha mostrato la fonte e le condizioni, e viene messo su
@@ -377,7 +377,7 @@ loro licenze li rendono una scelta dell'utente), e nessuno dei binari WSA di Mic
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA espone l'interfaccia utente all'interno di ogni finestra di app Android a Windows UI
 Automation (UIA, l'interfaccia di automazione dell'interfaccia utente), la stessa interfaccia
@@ -488,7 +488,7 @@ tra di essi.
 <a id="accessibilità"></a>
 
 <details>
-<summary><h3>Accessibilità</h3></summary>
+<summary><b>Accessibilità</b></summary>
 
 **Utilità per la lettura dello schermo.** NVDA e Assistente vocale (Narrator) leggono le app
 Android tramite l'albero di UI Automation descritto sopra: i controlli hanno nomi e ruoli, lo

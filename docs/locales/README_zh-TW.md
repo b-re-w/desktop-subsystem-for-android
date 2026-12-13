@@ -178,7 +178,7 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 ## 功能
 
 <details>
-<summary><h3>視窗與輸入</h3></summary>
+<summary><b>視窗與輸入</b></summary>
 
 - 每個 Android 工作一個原生視窗，呈現的就是應用程式本身。
   工作列、Alt+Tab 與工作管理員中會顯示應用程式自己的程式名稱與圖示。
@@ -207,7 +207,7 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 </details>
 
 <details>
-<summary><h3>殼層整合</h3></summary>
+<summary><b>殼層整合</b></summary>
 
 - 每個 Android 應用程式都有開始功能表項目，也能用 Windows 搜尋找到，即使 Android 已停止也一樣；應用程式列在「設定 > 應用程式 > 已安裝的應用程式」中，可以在那裡解除安裝。
 - 桌面捷徑，以及應用程式自己的捷徑（例如通訊軟體的新聊天）會出現在工作列與開始功能表的跳躍清單中。
@@ -223,7 +223,7 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 </details>
 
 <details>
-<summary><h3>媒體與裝置</h3></summary>
+<summary><b>媒體與裝置</b></summary>
 
 - 音訊透過 Windows 預設的輸出與輸入裝置，音量混合程式中每個應用程式各有一列。
 - 影片透過 Media Foundation 在主機 GPU 上解碼：H.264、HEVC、VP9 與 AV1，最高 4096x2304。
@@ -240,7 +240,7 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 </details>
 
 <details>
-<summary><h3>系統</h3></summary>
+<summary><b>系統</b></summary>
 
 - 以 Android 的 Doze 作為閒置狀態：最後一個 Android 視窗關閉或最小化 30 秒後，Android 會進入 Doze，CPU 休息時通知仍持續送達，而閒置的記憶體會在 Android 執行期間歸還給 Windows。
   開啟應用程式會立即喚醒 Android，不必等待開機。
@@ -258,7 +258,7 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 </details>
 
 <details open>
-<summary><h3>由您選擇的附加元件</h3></summary>
+<summary><b>由您選擇的附加元件</b></summary>
 
 DSA 不隨附任何 Google 軟體。
 以下每一項都只在您要求時才從其來源下載，下載前 DSA 會先向您顯示來源與條款，並放在 Android 旁的附加元件磁碟上。
@@ -284,7 +284,7 @@ DSA 不隨附任何 Google 軟體。
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA 會將每個 Android 應用程式視窗內的使用者介面提供給 Windows UI Automation（UIA，使用者介面自動化），也就是 Windows 應用程式所使用的同一套介面。
 螢幕閱讀程式、測試工具與其他 UIA 用戶端看到的 Android 應用程式按鈕、清單與文字欄位，都是其視窗中的元素，而不是一張圖片。
@@ -363,7 +363,7 @@ DSA 會將每個 Android 應用程式視窗內的使用者介面提供給 Window
 <a id="無障礙功能"></a>
 
 <details>
-<summary><h3>無障礙功能</h3></summary>
+<summary><b>無障礙功能</b></summary>
 
 **螢幕閱讀程式。** NVDA 與朗讀程式（Narrator）會透過上述的 UI Automation 樹狀結構朗讀 Android 應用程式：控制項有名稱與角色，焦點跟隨鍵盤，而按鈕、開關、清單與文字欄位都能在不用滑鼠的情況下操作。
 JAWS 使用相同的樹狀結構；本專案尚未檢查，因此歡迎回報。

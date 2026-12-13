@@ -209,7 +209,7 @@ dự án cho người mới.
 ## Tính năng
 
 <details>
-<summary><h3>Cửa sổ và nhập liệu</h3></summary>
+<summary><b>Cửa sổ và nhập liệu</b></summary>
 
 - Mỗi tác vụ Android là một cửa sổ gốc, hiển thị như chính ứng dụng, với tên chương trình và
   biểu tượng của ứng dụng trên thanh tác vụ, trong Alt+Tab và Trình quản lý Tác vụ. Không có
@@ -250,7 +250,7 @@ dự án cho người mới.
 </details>
 
 <details>
-<summary><h3>Tích hợp với shell</h3></summary>
+<summary><b>Tích hợp với shell</b></summary>
 
 - Mục trong menu Bắt đầu và kết quả tìm kiếm Windows cho mọi ứng dụng Android, kể cả khi Android
   đang dừng. Ứng dụng có trong Cài đặt > Ứng dụng > Ứng dụng đã cài đặt, nơi bạn có thể gỡ cài
@@ -276,7 +276,7 @@ dự án cho người mới.
 </details>
 
 <details>
-<summary><h3>Đa phương tiện và thiết bị</h3></summary>
+<summary><b>Đa phương tiện và thiết bị</b></summary>
 
 - Âm thanh qua thiết bị đầu ra và đầu vào mặc định của Windows, với một dòng cho mỗi ứng dụng
   trong bộ trộn âm lượng.
@@ -298,7 +298,7 @@ dự án cho người mới.
 </details>
 
 <details>
-<summary><h3>Hệ thống</h3></summary>
+<summary><b>Hệ thống</b></summary>
 
 - Doze của Android là trạng thái nghỉ: 30 giây sau khi cửa sổ Android cuối cùng đóng hoặc thu
   nhỏ, Android chuyển sang Doze, thông báo vẫn tiếp tục đến trong khi CPU nghỉ, và bộ nhớ nhàn
@@ -318,7 +318,7 @@ dự án cho người mới.
 </details>
 
 <details open>
-<summary><h3>Tiện ích bổ sung do bạn chọn</h3></summary>
+<summary><b>Tiện ích bổ sung do bạn chọn</b></summary>
 
 DSA không đi kèm phần mềm nào của Google. Mỗi tiện ích dưới đây chỉ được tải từ nguồn của nó khi
 bạn yêu cầu, sau khi DSA cho bạn thấy nguồn và điều khoản, và được đặt trên một đĩa tiện ích bổ
@@ -352,7 +352,7 @@ nào của Microsoft.
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA cung cấp giao diện người dùng bên trong mỗi cửa sổ ứng dụng Android cho Windows UI Automation
 (UIA), chính giao diện mà các ứng dụng Windows dùng. Trình đọc màn hình, công cụ kiểm thử và các
@@ -449,7 +449,7 @@ chặng là thời gian lần di chuyển nằm giữa chúng.
 <a id="trợ-năng"></a>
 
 <details>
-<summary><h3>Trợ năng</h3></summary>
+<summary><b>Trợ năng</b></summary>
 
 **Trình đọc màn hình.** NVDA và Trình tường thuật (Narrator) đọc ứng dụng Android qua cây UI
 Automation ở trên: các điều khiển có tên và vai trò, tiêu điểm đi theo bàn phím, và nút, công

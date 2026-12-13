@@ -229,7 +229,7 @@ explica el proyecto a quienes llegan por primera vez.
 ## Funciones
 
 <details>
-<summary><h3>Ventanas y entrada</h3></summary>
+<summary><b>Ventanas y entrada</b></summary>
 
 - Una ventana nativa por cada tarea de Android, dibujada como la propia aplicación, con el
   nombre de programa y el icono de la aplicación en la barra de tareas, en Alt+Tab y en el
@@ -276,7 +276,7 @@ explica el proyecto a quienes llegan por primera vez.
 </details>
 
 <details>
-<summary><h3>Integración con el shell</h3></summary>
+<summary><b>Integración con el shell</b></summary>
 
 - Entradas en el menú Inicio y en la búsqueda de Windows para cada aplicación de Android,
   incluso mientras Android está detenido; las aplicaciones aparecen en Configuración >
@@ -307,7 +307,7 @@ explica el proyecto a quienes llegan por primera vez.
 </details>
 
 <details>
-<summary><h3>Multimedia y dispositivos</h3></summary>
+<summary><b>Multimedia y dispositivos</b></summary>
 
 - Audio a través de los dispositivos de salida y de entrada predeterminados de Windows, con
   una línea por aplicación en el mezclador de volumen.
@@ -331,7 +331,7 @@ explica el proyecto a quienes llegan por primera vez.
 </details>
 
 <details>
-<summary><h3>Sistema</h3></summary>
+<summary><b>Sistema</b></summary>
 
 - Doze de Android como estado inactivo: 30 segundos después de que se cierre o minimice la
   última ventana de Android, Android entra en Doze, las notificaciones siguen llegando
@@ -357,7 +357,7 @@ explica el proyecto a quienes llegan por primera vez.
 </details>
 
 <details open>
-<summary><h3>Complementos que usted elige</h3></summary>
+<summary><b>Complementos que usted elige</b></summary>
 
 DSA no incluye software de Google. Cada uno de estos complementos se descarga de su origen
 solo cuando usted lo solicita, después de que DSA le muestre el origen y las condiciones, y
@@ -393,7 +393,7 @@ binarios de WSA de Microsoft.
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA expone la interfaz de usuario de cada ventana de aplicación de Android a UI Automation
 (UIA, automatización de la interfaz de usuario) de Windows, la misma interfaz que usan las
@@ -506,7 +506,7 @@ diferencia entre dos saltos es el tiempo que el movimiento pasó entre ellos.
 <a id="accesibilidad"></a>
 
 <details>
-<summary><h3>Accesibilidad</h3></summary>
+<summary><b>Accesibilidad</b></summary>
 
 **Lectores de pantalla.** NVDA y Narrador (Narrator) leen las aplicaciones de Android a
 través del árbol de UI Automation descrito arriba: los controles tienen nombres y roles, el

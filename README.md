@@ -206,7 +206,7 @@ explains the project for newcomers.
 ## Features
 
 <details>
-<summary><h3>Windows and input</h3></summary>
+<summary><b>Windows and input</b></summary>
 
 - One native window per Android task, drawn as the app, with the app's own program name and
   icon in the taskbar, Alt+Tab and Task Manager. No emulator frame showing the whole screen.
@@ -245,7 +245,7 @@ explains the project for newcomers.
 </details>
 
 <details>
-<summary><h3>Shell integration</h3></summary>
+<summary><b>Shell integration</b></summary>
 
 - Start menu entries and Windows search for every Android app, even while Android is
   stopped; apps listed under Settings > Apps > Installed apps, where they can be uninstalled.
@@ -269,7 +269,7 @@ explains the project for newcomers.
 </details>
 
 <details>
-<summary><h3>Media and devices</h3></summary>
+<summary><b>Media and devices</b></summary>
 
 - Audio through the Windows default output and input devices, with a line for each app in
   the volume mixer.
@@ -291,7 +291,7 @@ explains the project for newcomers.
 </details>
 
 <details>
-<summary><h3>System</h3></summary>
+<summary><b>System</b></summary>
 
 - Android's Doze as the idle state: 30 seconds after the last Android window closes or is
   minimized, Android dozes, notifications keep arriving while the CPU rests, and idle memory
@@ -310,7 +310,7 @@ explains the project for newcomers.
 </details>
 
 <details open>
-<summary><h3>Add-ons you choose</h3></summary>
+<summary><b>Add-ons you choose</b></summary>
 
 DSA ships no Google software. Each of these is downloaded from its source only when you ask
 for it, after DSA shows you the source and the terms, and goes on a disk of add-ons beside
@@ -341,7 +341,7 @@ licences make them a user's choice), and any of Microsoft's WSA binaries.
 <a id="ui-automation"></a>
 
 <details>
-<summary><h3>UI Automation</h3></summary>
+<summary><b>UI Automation</b></summary>
 
 DSA exposes the user interface inside each Android app window to Windows UI Automation
 (UIA), the same interface Windows apps use. Screen readers, test tools and other UIA
@@ -442,7 +442,7 @@ difference between two hops is how long the move spent between them.
 <a id="accessibility"></a>
 
 <details>
-<summary><h3>Accessibility</h3></summary>
+<summary><b>Accessibility</b></summary>
 
 **Screen readers.** NVDA and Narrator read Android apps through the UI Automation tree
 above: controls have names and roles, focus follows the keyboard, and buttons, switches,
