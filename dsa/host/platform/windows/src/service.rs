@@ -62,11 +62,9 @@ use crate::host_config::{local_app_data, HostConfig};
 use crate::host_memory::WindowsHostMemory;
 use crate::https::{UrlFetch, WinHttpFetch};
 use crate::hvsocket::HvSocketListener;
-use crate::monitors::{
-    recorded_density_in, recorded_display_in, recorded_monitors_in, recorded_refresh_in,
-};
+use crate::monitors::{recorded_density, recorded_display};
 use crate::pipe::{NamedPipeListener, DEFAULT_PIPE_SDDL};
-use crate::render_gpu::previous_render_gpu_in;
+use crate::render_gpu::previous_render_gpu;
 use crate::setup::SetupInstaller;
 use crate::user_disk::{prepare_user_data_disk, prepare_user_disk_folder};
 use crate::vm::AndroidVmConfig;
@@ -110,13 +108,13 @@ fn trim_while_stopped(session: std::sync::Weak<Session>) {
 /// main monitor's density, which every app starts at. This process runs in session 0 and
 /// cannot see them itself. Without a record the display is the smallest square, so a window
 /// can still be taller than the image's default display, at the density of a 100% monitor.
-fn follow_monitors(vm: &mut AndroidVmConfig, sid: &str, config: &HostConfig) {
-    let root = config.user_root_for(sid).ok();
-    let display = root.as_ref().and_then(recorded_display_in);
+fn follow_monitors(vm: &mut AndroidVmConfig, sid: &str) {
+    let dir = local_app_data(sid).ok();
+    let display = dir.as_deref().and_then(recorded_display);
     let size = display.unwrap_or_else(|| display_or_smallest(None));
     vm.kernel_cmdline = with_display_size(&vm.kernel_cmdline, size);
-    let density = match root.as_ref() {
-        Some(root) => recorded_density_in(root),
+    let density = match dir.as_deref() {
+        Some(dir) => recorded_density(dir),
         None => dsa_host_core::guest_display::boot_density(None),
     };
     vm.kernel_cmdline = with_display_density(&vm.kernel_cmdline, density);
@@ -147,7 +145,9 @@ pub fn host_logs_of(config: &HostConfig, sid: &str) -> Vec<HostFile> {
             });
         }
     }
-    let user_root = config.user_root_for(sid).ok();
+    let user_root = local_app_data(sid)
+        .ok()
+        .map(|dir| crate::paths::UserRoot::in_local_app_data(&dir));
     // A log in the user's own folder is checked as the user (and never through a link or a
     // hard link), so the service does not open what the user pointed a link at.
     let plain_in_user_root = |path: &Path| -> bool {
@@ -231,42 +231,20 @@ fn user_network(sid: &str) -> crate::hcn::SharedNetwork {
 /// as such; the rest goes on.
 fn serve_host_services(
     session: &Session,
-    config: &HostConfig,
     sid: &str,
     build: &str,
     keymint: VmBoundListener,
     settings_dir: &Path,
 ) {
     use dsa_host_core::backup::{BackupService, BackupSwitch, FileSwitch, MemorySwitch};
-    use dsa_host_core::host_keys::{HostKeyStore, KeyError, NoKeyStore};
+    use dsa_host_core::host_keys::{HostKeyStore, NoKeyStore};
     use dsa_host_core::passkeys::PasskeyService;
-    use dsa_host_core::portable::{PassphraseProvider, PortableKeyMode};
 
-    let keys: Arc<dyn HostKeyStore> = match config.user_root_for(sid) {
-        Ok(root) => {
-            if config.portable_user_root.is_some()
-                || config.portable_key_mode == PortableKeyMode::Passphrase
-            {
-                let provider: PassphraseProvider = Arc::new(|| {
-                    std::env::var("DSA_PORTABLE_PASSPHRASE")
-                        .ok()
-                        .filter(|pw| !pw.is_empty())
-                        .ok_or_else(|| {
-                            KeyError::Unavailable(
-                                "portable passphrase is not set (DSA_PORTABLE_PASSPHRASE)".into(),
-                            )
-                        })
-                });
-                Arc::new(crate::credential_store::for_user_with_portable(
-                    sid,
-                    &root.keys(),
-                    config.portable_key_mode,
-                    provider,
-                ))
-            } else {
-                Arc::new(crate::credential_store::for_user(sid, &root.keys()))
-            }
-        }
+    let keys: Arc<dyn HostKeyStore> = match local_app_data(sid) {
+        Ok(local) => Arc::new(crate::credential_store::for_user(
+            sid,
+            &crate::paths::UserRoot::in_local_app_data(&local).keys(),
+        )),
         Err(why) => {
             eprintln!(
                 "{sid}: keys: the user's DSA folder cannot be found, so no key is kept: {why}"
@@ -379,7 +357,7 @@ pub fn create_user_android(
             }
         }
         crate::machine_user_folder::prepare(&config.machine_root(), sid)?;
-        move_disks_of(config, sid, build);
+        move_disks_of(&config.machine_root(), sid, build);
     }
     // Earlier releases wrote each boot's initrd to the service's temporary folder; one a
     // stopped start left there goes.
@@ -419,14 +397,13 @@ pub fn create_user_android(
     let launcher = match updates {
         None => {
             let base = user.config;
-            let cfg_for_monitors = config.clone();
             let (memory, max) = (memory_inputs(), memory_max.clone());
             AndroidVmLauncher::with_source(
                 &user.vm_name,
                 users_disk,
                 Box::new(move || {
                     let mut vm = base.clone();
-                    follow_monitors(&mut vm, &owner, &cfg_for_monitors);
+                    follow_monitors(&mut vm, &owner);
                     let plan = memory.plan();
                     *max.lock().unwrap_or_else(|e| e.into_inner()) = plan.max_mb;
                     vm.memory_mb = plan.start_mb;
@@ -440,7 +417,6 @@ pub fn create_user_android(
         }
         Some(updates) => {
             let base = user.config;
-            let cfg_for_monitors = config.clone();
             let config = config.clone();
             let root = user_root.clone();
             let max = memory_max.clone();
@@ -470,7 +446,7 @@ pub fn create_user_android(
                     vm.kernel_cmdline = files.kernel_cmdline;
                     vm.system_image = files.system_disk;
                     vm.image_version = Some(plan.cache_key().to_string());
-                    follow_monitors(&mut vm, &owner, &cfg_for_monitors);
+                    follow_monitors(&mut vm, &owner);
                     vm.memory_mb = plan.memory.start_mb;
                     traced.store(
                         guest_traces_input(&vm.full_kernel_cmdline()),
@@ -682,7 +658,6 @@ pub fn create_user_android(
     ));
     serve_host_services(
         &session,
-        config,
         sid,
         build,
         keymint_listener,
@@ -734,17 +709,16 @@ pub fn create_user_android(
     }
     // The guest's display refreshes as fast as the user's fastest monitor, which their session
     // records; energy saver, which comes with the power, caps it at 60 Hz.
-    let (watched, monitor_cfg, owner) = (Arc::downgrade(&session), config.clone(), sid.to_string());
+    let (watched, owner) = (Arc::downgrade(&session), sid.to_string());
     if let Err(error) = std::thread::Builder::new()
         .name("dsa-monitor-refresh".into())
         .spawn(move || {
             dsa_host_core::guest_refresh::follow_monitors(
                 watched,
-                move || {
-                    monitor_cfg
-                        .user_root_for(&owner)
+                || {
+                    local_app_data(&owner)
                         .ok()
-                        .and_then(|root| recorded_refresh_in(&root))
+                        .and_then(|dir| crate::monitors::recorded_refresh(&dir))
                 },
                 dsa_host_core::guest_refresh::MONITOR_POLL,
             )
@@ -754,12 +728,11 @@ pub fn create_user_android(
     }
     // Each time a task's window opens, the session reads the monitors the user's session
     // recorded, and the guest's display grows when they need more of it.
-    let (source_cfg, owner) = (config.clone(), sid.to_string());
+    let owner = sid.to_string();
     session.set_monitor_source(Arc::new(move || {
-        source_cfg
-            .user_root_for(&owner)
+        local_app_data(&owner)
             .ok()
-            .and_then(|root| recorded_monitors_in(&root))
+            .and_then(|dir| crate::monitors::recorded_monitors(&dir))
     }));
     // The guest's power HAL: its hints set how hard Windows runs the guest's processors.
     let hints = session.watch_power_hints();
@@ -873,8 +846,9 @@ fn move_user_disks(config: &HostConfig, build: &str) {
         .filter(|sid| crate::vm::is_sid(sid))
         .filter(|sid| config.user_vm(sid).is_ok_and(|user| user.disk_in_profile))
         .collect();
+    let machine = config.machine_root();
     for sid in &users {
-        move_disks_of(config, sid, build);
+        move_disks_of(&machine, sid, build);
     }
     let config = config.clone();
     let worker_build = build.to_string();
@@ -908,12 +882,12 @@ fn move_user_disks(config: &HostConfig, build: &str) {
 }
 
 /// Moves one user's add-on and pstore disks out of their folder, as [`move_user_disks`] does.
-fn move_disks_of(config: &HostConfig, sid: &str, build: &str) {
-    let Ok(root) = config.user_root_for(sid) else {
+fn move_disks_of(machine: &crate::paths::MachineRoot, sid: &str, build: &str) {
+    let Ok(local) = local_app_data(sid) else {
         return;
     };
-    let machine = config.machine_root();
-    for note in crate::machine_user_folder::migrate_disks(&machine, &root, sid) {
+    let root = crate::paths::UserRoot::in_local_app_data(&local);
+    for note in crate::machine_user_folder::migrate_disks(machine, &root, sid) {
         eprintln!("{build}: {sid}: {note}");
     }
 }
@@ -939,13 +913,11 @@ fn current_image_build(config: &HostConfig, images: Option<&ImageStore>) -> Opti
 
 /// The render GPU a user chose in their own `compositor.json` before they first saved
 /// settings, found by their SID.
-fn previous_gpu_of_sid(config: &HostConfig) -> dsa_host_core::settings::PreviousRenderGpu {
-    let config = config.clone();
-    Box::new(move |sid: &str| {
-        config
-            .user_root_for(sid)
+fn previous_gpu_of_sid() -> dsa_host_core::settings::PreviousRenderGpu {
+    Box::new(|sid: &str| {
+        crate::profile::local_app_data(sid)
             .ok()
-            .and_then(|root| previous_render_gpu_in(&root))
+            .and_then(|dir| previous_render_gpu(&dir))
     })
 }
 
@@ -957,7 +929,7 @@ fn settings_store(config: &HostConfig) -> Arc<dyn SettingsStore> {
     dsa_host_core::host_config::settings_store(
         config.settings_dir(),
         Some(config.installer_channel(crate::VERSION)),
-        Some(previous_gpu_of_sid(config)),
+        Some(previous_gpu_of_sid()),
     )
 }
 
@@ -967,7 +939,7 @@ fn service_settings_store(config: &HostConfig, build: &str) -> Arc<dyn SettingsS
     dsa_host_core::host_config::service_settings_store(
         config.settings_dir(),
         config.installer_channel(crate::VERSION),
-        Some(previous_gpu_of_sid(config)),
+        Some(previous_gpu_of_sid()),
         build,
     )
 }
