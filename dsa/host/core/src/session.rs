@@ -2251,6 +2251,8 @@ impl Session {
             next_diagnosis: Instant::now(),
             guest_is_idle: false,
             stall_doze: None,
+            retry_boot: false,
+            silent_retried: false,
             frozen_at: None,
             links_in_android: false,
             link_gate: LinkGate::default(),
@@ -5879,6 +5881,12 @@ struct Worker {
     /// Set when a stall interrupted Doze with the agent still there: how long the freeze timer
     /// had counted, if it was still counting. Time spent stalled does not count.
     stall_doze: Option<Option<Duration>>,
+    /// Set while a failed start is being stopped to boot the same image once more, without
+    /// publishing the stop.
+    retry_boot: bool,
+    /// Whether the start the user asked for has already had its one retry of a boot whose guest
+    /// never ran.
+    silent_retried: bool,
     /// When the guest was frozen, while it is. Nothing runs in it then, so that time does not
     /// count against it.
     frozen_at: Option<Instant>,
@@ -5947,7 +5955,10 @@ impl Worker {
                         return;
                     }
                     match self.next_command(None) {
-                        Ok(Command::Start(reason)) => self.start(&reason),
+                        Ok(Command::Start(reason)) => {
+                            self.silent_retried = false;
+                            self.start(&reason)
+                        }
                         Ok(Command::Stop) => {}
                         Ok(Command::Shutdown) | Err(_) => return,
                         Ok(command) => self.handle_not_running(command),
@@ -8404,6 +8415,13 @@ impl Worker {
                 match self.launcher.failure_side() {
                     crate::start_failure::FailureSide::Host => {
                         let why = never_ran(waited);
+                        // The first such boot is tried once more at once, with the same image
+                        // and no download: the VM's end is the event that starts the retry, and
+                        // nobody sees a stop between the two. The second is reported.
+                        self.retry_boot = !std::mem::replace(&mut self.silent_retried, true);
+                        if self.retry_boot {
+                            eprintln!("session: {why}; booting the same image once more");
+                        }
                         self.stop_failed_start(|diagnostics| StopReason::HostFailed {
                             why,
                             diagnostics,
@@ -9750,11 +9768,17 @@ impl Worker {
         match self.launcher.stop(self.config.stop_timeout) {
             Ok(()) => {
                 let reason = reason(self.launcher.as_mut());
-                self.shared.set(SessionState::Stopped, Some(reason))
+                if std::mem::take(&mut self.retry_boot) {
+                    self.start("a boot whose guest never ran, tried once more");
+                } else {
+                    self.shared.set(SessionState::Stopped, Some(reason))
+                }
             }
-            Err(why) => self
-                .shared
-                .set(SessionState::Stopping, Some(StopReason::StopFailed(why))),
+            Err(why) => {
+                self.retry_boot = false;
+                self.shared
+                    .set(SessionState::Stopping, Some(StopReason::StopFailed(why)))
+            }
         }
     }
 }

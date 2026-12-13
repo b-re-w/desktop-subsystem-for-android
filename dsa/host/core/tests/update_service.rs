@@ -304,7 +304,7 @@ fn updating_android_silent(
     broken: &[&str],
     host_refuses: bool,
 ) -> (UpdatingAndroid, Arc<AtomicBool>) {
-    updating_android_with(store, broken, host_refuses, true)
+    updating_android_with(store, broken, host_refuses, true, Default::default())
 }
 
 /// [`updating_android`] on a host that refuses to run the broken images when `host_refuses`.
@@ -313,7 +313,16 @@ fn updating_android_on(
     broken: &[&str],
     host_refuses: bool,
 ) -> (UpdatingAndroid, Arc<AtomicBool>) {
-    updating_android_with(store, broken, host_refuses, false)
+    updating_android_with(store, broken, host_refuses, false, Default::default())
+}
+
+/// [`updating_android_silent`] that records the images it boots, in order, in `boots`.
+fn updating_android_silent_counting(
+    store: &Arc<ImageStore>,
+    broken: &[&str],
+    boots: &Arc<Mutex<Vec<String>>>,
+) -> (UpdatingAndroid, Arc<AtomicBool>) {
+    updating_android_with(store, broken, true, true, Arc::clone(boots))
 }
 
 fn updating_android_with(
@@ -321,6 +330,7 @@ fn updating_android_with(
     broken: &[&str],
     host_refuses: bool,
     silent: bool,
+    boots: Arc<Mutex<Vec<String>>>,
 ) -> (UpdatingAndroid, Arc<AtomicBool>) {
     let (listener, connector) = memory::pair();
     let secret = Arc::new(Mutex::new(None));
@@ -332,7 +342,7 @@ fn updating_android_with(
             host_refuses,
             silent,
             secret: Arc::clone(&secret),
-            boots: Default::default(),
+            boots,
         },
         Box::new(listener),
         ControlHandshake::new("test host", WAIT),
@@ -624,7 +634,7 @@ fn fr14_a_trial_whose_guest_ended_by_itself_still_goes_back() {
 fn fr14_a_boot_whose_guest_never_ran_does_not_blame_the_image() {
     // The VM runs, but its kernel prints nothing and no agent connects until the time is up,
     // as on an ARM64 host whose firmware found no kernel to load: the host's doing. The image
-    // is kept and tried again by the next start, with no download.
+    // is kept, and the boot is tried once more at once, with no download.
     let store = fresh_store();
     check(
         &store,
@@ -650,17 +660,40 @@ fn fr14_a_boot_whose_guest_never_ran_does_not_blame_the_image() {
         host_problem_reason(&reason).unwrap_or_else(|| panic!("not a host problem: {reason}"));
     assert!(why.contains("printed nothing"), "{why}");
 
-    // The next start boots the same image again.
-    wait_on_changes("the trial did not end", WAIT, || {
-        !android.trial_running.load(Ordering::SeqCst)
-    });
+    done.store(true, Ordering::Relaxed);
+}
+
+#[test]
+fn fr14_a_boot_whose_guest_never_ran_is_retried_once_with_the_same_image() {
+    // The first boot's guest prints nothing: the same image is booted once more at once, with
+    // no download. The retry prints nothing either, so the host failure is reported, with its
+    // cause, and the image stays on trial.
+    let store = fresh_store();
+    check(
+        &store,
+        &server(&[16], &[("16.0.2", 16, 2)], &key()),
+        "mem://list.json",
+        &trusted(),
+    )
+    .unwrap();
+    let boots = Arc::new(Mutex::new(Vec::new()));
+    let (android, done) = updating_android_silent_counting(&store, &["16.0.2"], &boots);
     android.start();
-    wait_on_changes("no second start", WAIT, || {
-        android.session.state() != SessionState::Stopped
-    });
+    let notice = wait_for_notice(&android);
+    assert!(notice.contains("16.0.2 is kept on trial"), "{notice}");
+    assert_eq!(
+        *boots.lock().unwrap(),
+        ["16.0.2", "16.0.2"],
+        "the same image, twice, and no more"
+    );
     let state = store.state().unwrap();
     assert_eq!(state.current.version, "16.0.2");
-    assert!(state.failed.is_empty(), "still not marked as failed");
+    assert!(state.on_trial, "still on trial");
+    assert!(state.failed.is_empty(), "not marked as failed");
+    let reason = UserAndroid::last_reason(&android).unwrap();
+    let why =
+        host_problem_reason(&reason).unwrap_or_else(|| panic!("not a host problem: {reason}"));
+    assert!(why.contains("printed nothing"), "{why}");
     done.store(true, Ordering::Relaxed);
 }
 

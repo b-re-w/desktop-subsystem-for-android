@@ -924,6 +924,11 @@ fn fr14_an_agent_that_never_connects_to_a_guest_that_never_ran_is_a_host_failure
         0,
         "the half-started guest was stopped"
     );
+    assert_eq!(
+        launcher.0.lock().unwrap().starts,
+        2,
+        "tried once more, and no more"
+    );
 }
 
 #[test]
