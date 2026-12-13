@@ -212,6 +212,7 @@ B1과 B2는 커널 없이 시험할 수 있어서 트랙 A와 같이 간다. B3�
 | winget과 Microsoft Store 배포, 릴리스 코드 서명 | 소유자가 다시 시작할 때. 서명 공급자(Q7)부터 정한다 | SPEC FR-37, RESEARCH R74 |
 | Linux 패키지 저장소(apt, dnf) 공개 | 소유자가 다시 시작할 때. 서명 키 시크릿 `DSA_REPO_GPG_KEY`를 넣는 것부터 한다. GitHub Pages는 이미 https다. 그때까지 Linux 패키지는 저장소를 등록하지 않고, 새 버전은 릴리스에서 받는다 | INTENT D22, SPEC FR-15 |
 | 옮긴 디스크의 `/data` 줄이기 | 볼륨 크기로 커진 1.1.0 이전 디스크의 그룹 메모리(약 1 MiB)와 비트맵 캐시가 문제로 재어질 때. 오프라인 `resize2fs`와 undo 파일 | INTENT_legacy D31, SPEC_legacy NFR-9, RESEARCH R78 |
+| 놓인 위젯의 앱을 Doze에서 계속 허용하기 | 새 구조에서 Doze를 어떻게 다룰지 정해진 뒤. 지금은 `Session::add_widget`이 Doze를 건드리지 않아 위젯을 둔 앱의 네트워크가 막힌다(이슈 1263의 남는 원인) | SPEC FR-12 |
 | Linux와 macOS 호스트의 디스크 따라가기 | Windows의 대안 C가 PC에서 확인된 뒤. core의 볼륨 값과 bootconfig를 두 호스트가 넘기기만 하면 된다 | INTENT_legacy D31, D9, SPEC_legacy NFR-9 |
 
 ## 정해 주셔야 할 것
@@ -237,6 +238,7 @@ B1과 B2는 커널 없이 시험할 수 있어서 트랙 A와 같이 간다. B3�
 | Q24 | 새 구조에서 폰 VM 백엔드(INTENT_legacy D26, SPEC_legacy FR-33)를 어떻게 할지 | INTENT_legacy D26 |
 | Q25 | macOS의 TCC 동의(파일, 카메라, 마이크)가 어느 프로세스에 붙을지 | SPEC FR-26, FR-29 |
 | Q26 | x86 PC에서 arm64 앱의 네이티브 코드 번역은 이 구조에서도 따로 필요하다. | RESEARCH R87, SPEC FR-25 |
+| Q27 | 새 구조에서 Doze를 강제하지 않을지. 메모리를 돌려받는 이유는 사라지고, 창 없는 앱의 CPU와 네트워크를 묶는 이유만 남는다. 첫 측정은 차이가 잡음과 같은 크기라, 창 없이 30분 단위로 다시 잰 뒤 정한다. 강제하지 않기로 하면 INTENT D7과 SPEC FR-10을 고치고, FR-12의 놓인 위젯 문장은 저절로 충족된다 | RESEARCH R105, INTENT D7, SPEC FR-10, FR-12 |
 
 ## 지난 마일스톤
 
