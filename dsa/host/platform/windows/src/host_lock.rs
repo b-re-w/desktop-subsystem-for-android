@@ -3,11 +3,13 @@
 //! A domain account, a Microsoft Entra ID account and a local account linked to a Microsoft
 //! account always sign in with a check of the person (a password, a PIN, Windows Hello). A
 //! plain local account may have a blank password, and then Windows signs it in without any:
-//! that account has no lock. Windows tells a blank password apart without knowing the real
-//! one: a logon with an empty password succeeds, or is refused with
-//! `ERROR_ACCOUNT_RESTRICTION` (blank passwords may sign in only at the console), only for an
-//! account whose password is blank. Windows Hello cannot be set up without a password on a
-//! local account, so a blank password also means no Hello.
+//! that account has no lock. No logon is tried to find this out, because a failed logon
+//! counts toward the account's lockout. The answer is read from the account database
+//! instead: the service runs as LocalSystem, which may read the SAM, and an account's `V`
+//! value there gives the length of its stored NT hash. A password leaves a hash of 20 bytes
+//! (the RC4 layout) or 56 bytes (the AES layout); a blank password leaves only the 4 or 24
+//! byte header. Any other length, or a SAM that cannot be read, is taken as locked: the safe
+//! side, since a wrong "no lock" would open the user's Android data without a check.
 
 use dsa_host_core::host_lock::HostSignIn;
 
@@ -34,7 +36,7 @@ impl HostSignIn for WindowsSignIn {
         if linked_to_microsoft_account(&name)? {
             return Ok(true);
         }
-        Ok(!blank_password(&name))
+        Ok(!blank_password(&self.sid).unwrap_or(false))
     }
 }
 
@@ -121,32 +123,89 @@ fn linked_to_microsoft_account(name: &str) -> Result<bool, String> {
     Ok(linked)
 }
 
-/// Whether the local account `name` has a blank password: a logon with an empty password
-/// succeeds, or is refused only because blank passwords may not sign in from here.
-fn blank_password(name: &str) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCOUNT_RESTRICTION, HANDLE};
-    use windows_sys::Win32::Security::{
-        LogonUserW, LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT,
+/// Whether the local account with SID `sid` has a blank password, from the length of the
+/// NT hash the SAM keeps for it. `None` when the SAM cannot be read or the length is not one
+/// of the known layouts.
+fn blank_password(sid: &str) -> Option<bool> {
+    let rid: u32 = sid.rsplit('-').next()?.parse().ok()?;
+    let value = sam_user_value(rid)?;
+    blank_in(&value)
+}
+
+/// The blank-password answer for a SAM `V` value: the NT hash entry's offset sits at 0xA8 and
+/// its length at 0xAC, both counted from the end of the 0xCC byte header.
+fn blank_in(value: &[u8]) -> Option<bool> {
+    let field = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(value.get(at..at + 4)?.try_into().ok()?))
     };
-    let user = wide(name);
-    let domain = wide(".");
-    let empty = wide("");
-    let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: NUL-terminated strings; the token is closed below.
-    let logged_on = unsafe {
-        LogonUserW(
-            user.as_ptr(),
-            domain.as_ptr(),
-            empty.as_ptr(),
-            LOGON32_LOGON_NETWORK,
-            LOGON32_PROVIDER_DEFAULT,
-            &mut token,
-        )
-    } != 0;
-    if logged_on {
-        // SAFETY: the token LogonUserW gave, closed once.
-        unsafe { CloseHandle(token) };
-        return true;
+    match field(0xAC)? {
+        20 | 56 => Some(false),
+        4 | 24 => Some(true),
+        _ => None,
     }
-    std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCOUNT_RESTRICTION as i32)
+}
+
+/// The `V` value of the account with relative ID `rid` in the local SAM.
+fn sam_user_value(rid: u32) -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY,
+    };
+    let path = wide(&format!(r"SAM\SAM\Domains\Account\Users\{rid:08X}"));
+    let name = wide("V");
+    let mut size = 0u32;
+    // SAFETY: NUL-terminated strings; a size query with no buffer.
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if code != 0 || size == 0 {
+        return None;
+    }
+    let mut value = vec![0u8; size as usize];
+    // SAFETY: a buffer of the size given.
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            path.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            value.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if code != 0 {
+        return None;
+    }
+    value.truncate(size as usize);
+    Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blank_in;
+
+    fn value_with_hash_length(length: u32) -> Vec<u8> {
+        let mut value = vec![0u8; 0xCC];
+        value[0xAC..0xB0].copy_from_slice(&length.to_le_bytes());
+        value
+    }
+
+    #[test]
+    fn fr36_the_host_sign_in_decides_whether_android_is_secured_without_a_logon() {
+        assert_eq!(blank_in(&value_with_hash_length(56)), Some(false));
+        assert_eq!(blank_in(&value_with_hash_length(20)), Some(false));
+        assert_eq!(blank_in(&value_with_hash_length(24)), Some(true));
+        assert_eq!(blank_in(&value_with_hash_length(4)), Some(true));
+        // An unknown layout or a short value is not taken as "no lock".
+        assert_eq!(blank_in(&value_with_hash_length(40)), None);
+        assert_eq!(blank_in(&[0u8; 16]), None);
+    }
 }
