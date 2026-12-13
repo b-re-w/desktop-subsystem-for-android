@@ -1,7 +1,7 @@
 //! A system call's way to the kernel's side of a channel and back.
 #![cfg(windows)]
 
-use dsx_syscall::{Call, Channel};
+use dsx_syscall::{Call, Channel, Request};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ fn call(number: u64) -> Call {
 fn kernel(channel: Arc<Channel>) -> std::thread::JoinHandle<u64> {
     std::thread::spawn(move || {
         let mut served = 0;
-        while let Some(call) = channel.next() {
+        while let Some(Request::Syscall(call)) = channel.next() {
             channel.answer(call.number + call.arguments[0]);
             served += 1;
         }
@@ -68,7 +68,10 @@ fn fr48_closing_a_channel_releases_both_sides() {
     std::thread::sleep(Duration::from_millis(50));
     channel.close();
     assert_eq!(caller.join().unwrap(), None);
-    assert_eq!(stuck.join().unwrap(), (Some(call(1)), None));
+    assert_eq!(
+        stuck.join().unwrap(),
+        (Some(Request::Syscall(call(1))), None)
+    );
     assert_eq!(channel.call(call(2)), None);
 }
 

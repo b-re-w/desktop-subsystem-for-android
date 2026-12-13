@@ -2,8 +2,9 @@
 //!
 //! The kernel is another host process, so a call crosses a process boundary twice. A channel
 //! is one call's worth of memory that both processes map, and one channel serves one guest
-//! thread: the thread that left the compartment writes the call into it, the kernel's thread
-//! for that guest thread reads it and writes the answer.
+//! thread: the thread that left the compartment writes into it why it left (a [`Request`]),
+//! the kernel's thread for that guest thread reads it and writes what the guest thread does
+//! next (a [`Reply`]).
 //!
 //! Each side first waits for the other by reading the shared memory for a short, bounded time,
 //! and only then sleeps until the other side wakes it. While calls follow each other closely,
@@ -27,6 +28,67 @@ pub struct Call {
     pub arguments: [u64; ARGUMENTS],
 }
 
+/// How many registers a frame has room for: enough for every processor this runs on.
+pub const FRAME: usize = 40;
+
+/// A thread's registers, in the order its processor's module gives.
+pub type Frame = [u64; FRAME];
+
+/// Why a guest thread left its compartment, or what it has done since the kernel's last
+/// reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// The thread exists and has no registers yet.
+    Start,
+    /// The code made a system call.
+    Syscall(Call),
+    /// The code touched an address in a way nothing attached there allows.
+    Memory {
+        address: u64,
+        write: bool,
+        execute: bool,
+    },
+    /// The processor raised an exception.
+    Fault { vector: u8 },
+    /// The changes to the address space that the kernel asked to have applied are applied.
+    Applied,
+    /// The frame the kernel asked for.
+    Frame(Box<Frame>),
+}
+
+/// What a guest thread does next. Before it runs code again, it applies the changes the
+/// kernel queued for its process's address space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// Return from the system call with this result.
+    Return(u64),
+    /// Run on as the thread stands: after a fault the kernel mended.
+    Resume,
+    /// Apply the queued changes now and say [`Request::Applied`]: the kernel needs room in
+    /// the queue before it can go on with the same call.
+    Apply,
+    /// Send the thread's frame.
+    WantFrame,
+    /// Run on with exactly this frame.
+    SetFrame(Box<Frame>),
+    /// The thread ends, and with it the process if it is the last one, with this status.
+    Exit(i32),
+}
+
+const START: u32 = 1;
+const SYSCALL: u32 = 2;
+const MEMORY: u32 = 3;
+const FAULT: u32 = 4;
+const APPLIED: u32 = 5;
+const FRAME_SENT: u32 = 6;
+
+const RETURN: u32 = 1;
+const RESUME: u32 = 2;
+const APPLY: u32 = 3;
+const WANT_FRAME: u32 = 4;
+const SET_FRAME: u32 = 5;
+const EXIT: u32 = 6;
+
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
 const TAKEN: u32 = 2;
@@ -39,9 +101,9 @@ pub(crate) struct Slot {
     state: AtomicU32,
     kernel_asleep: AtomicU32,
     caller_asleep: AtomicU32,
-    number: AtomicU64,
-    arguments: [AtomicU64; ARGUMENTS],
-    result: AtomicU64,
+    // Which request, then which reply, and the words that belong to it.
+    kind: AtomicU32,
+    words: [AtomicU64; FRAME],
 }
 
 /// Which of the two sleepers a wake is for.
@@ -52,7 +114,7 @@ pub(crate) enum Side {
 }
 
 /// One end of a channel. The same type serves both ends: the guest thread's side uses
-/// [`Channel::call`], the kernel's side [`Channel::next`] and [`Channel::answer`].
+/// [`Channel::request`], the kernel's side [`Channel::next`] and [`Channel::reply`].
 pub struct Channel {
     shared: host::Shared,
     spin: Duration,
@@ -95,13 +157,42 @@ impl Channel {
         self.shared.slot()
     }
 
-    /// Sends a call to the kernel's side and waits for its answer. `None` when the channel is
-    /// closed, before or during the call.
-    pub fn call(&self, call: Call) -> Option<u64> {
+    fn put(&self, kind: u32, words: &[u64]) {
         let slot = self.slot();
-        slot.number.store(call.number, Ordering::Relaxed);
-        for (to, from) in slot.arguments.iter().zip(call.arguments) {
+        for (to, &from) in slot.words.iter().zip(words) {
             to.store(from, Ordering::Relaxed);
+        }
+        slot.kind.store(kind, Ordering::Relaxed);
+    }
+
+    fn word(&self, index: usize) -> u64 {
+        self.slot().words[index].load(Ordering::Relaxed)
+    }
+
+    fn frame(&self) -> Box<Frame> {
+        Box::new(std::array::from_fn(|index| self.word(index)))
+    }
+
+    /// Tells the kernel's side why the thread left its compartment and waits for what it does
+    /// next. `None` when the channel is closed, before or during the wait.
+    pub fn request(&self, request: Request) -> Option<Reply> {
+        let slot = self.slot();
+        match &request {
+            Request::Start => self.put(START, &[]),
+            Request::Syscall(call) => {
+                self.put(SYSCALL, &[call.number]);
+                for (to, from) in slot.words[1..].iter().zip(call.arguments) {
+                    to.store(from, Ordering::Relaxed);
+                }
+            }
+            Request::Memory {
+                address,
+                write,
+                execute,
+            } => self.put(MEMORY, &[*address, *write as u64, *execute as u64]),
+            Request::Fault { vector } => self.put(FAULT, &[*vector as u64]),
+            Request::Applied => self.put(APPLIED, &[]),
+            Request::Frame(frame) => self.put(FRAME_SENT, &frame[..]),
         }
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
@@ -110,40 +201,86 @@ impl Channel {
         if self.wait(Side::Caller, |state| state == ANSWERED || state == CLOSED) == CLOSED {
             return None;
         }
-        let result = slot.result.load(Ordering::Relaxed);
+        let reply = match slot.kind.load(Ordering::Relaxed) {
+            RETURN => Reply::Return(self.word(0)),
+            RESUME => Reply::Resume,
+            APPLY => Reply::Apply,
+            WANT_FRAME => Reply::WantFrame,
+            SET_FRAME => Reply::SetFrame(self.frame()),
+            EXIT => Reply::Exit(self.word(0) as i32),
+            // The kernel's side writes nothing else; if it did, the thread cannot go on.
+            _ => return None,
+        };
         slot.state
             .compare_exchange(ANSWERED, IDLE, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
-        Some(result)
+        Some(reply)
     }
 
-    /// Waits for the next call. `None` when the channel is closed.
-    pub fn next(&self) -> Option<Call> {
+    /// Waits for the guest thread's next request. `None` when the channel is closed.
+    pub fn next(&self) -> Option<Request> {
         let slot = self.slot();
         if self.wait(Side::Kernel, |state| state == CALLED || state == CLOSED) == CLOSED {
             return None;
         }
-        // A call is taken once: until it is answered, the next wait is for the call after it.
+        // A request is taken once: until it is answered, the next wait is for the one after.
         slot.state
             .compare_exchange(CALLED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
-        Some(Call {
-            number: slot.number.load(Ordering::Relaxed),
-            arguments: std::array::from_fn(|i| slot.arguments[i].load(Ordering::Relaxed)),
+        Some(match slot.kind.load(Ordering::Relaxed) {
+            START => Request::Start,
+            SYSCALL => Request::Syscall(Call {
+                number: self.word(0),
+                arguments: std::array::from_fn(|index| self.word(index + 1)),
+            }),
+            MEMORY => Request::Memory {
+                address: self.word(0),
+                write: self.word(1) != 0,
+                execute: self.word(2) != 0,
+            },
+            APPLIED => Request::Applied,
+            FRAME_SENT => Request::Frame(self.frame()),
+            // A guest process writes what it likes into its own channel: what is no request
+            // is treated as the fault it is.
+            FAULT => Request::Fault {
+                vector: self.word(0) as u8,
+            },
+            _ => Request::Fault { vector: u8::MAX },
         })
     }
 
-    /// Answers the call [`Channel::next`] returned.
-    pub fn answer(&self, result: u64) {
-        let slot = self.slot();
-        slot.result.store(result, Ordering::Relaxed);
-        if slot
+    /// Answers the request [`Channel::next`] returned.
+    pub fn reply(&self, reply: Reply) {
+        match &reply {
+            Reply::Return(result) => self.put(RETURN, &[*result]),
+            Reply::Resume => self.put(RESUME, &[]),
+            Reply::Apply => self.put(APPLY, &[]),
+            Reply::WantFrame => self.put(WANT_FRAME, &[]),
+            Reply::SetFrame(frame) => self.put(SET_FRAME, &frame[..]),
+            Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
+        }
+        if self
+            .slot()
             .state
             .compare_exchange(TAKEN, ANSWERED, Ordering::SeqCst, Ordering::SeqCst)
             .is_ok()
         {
             self.wake(Side::Caller);
         }
+    }
+
+    /// Sends a system call and waits for its result: [`Channel::request`] for a kernel's side
+    /// that answers a call with [`Reply::Return`] alone. `None` for any other reply.
+    pub fn call(&self, call: Call) -> Option<u64> {
+        match self.request(Request::Syscall(call))? {
+            Reply::Return(result) => Some(result),
+            _ => None,
+        }
+    }
+
+    /// Answers a system call with its result.
+    pub fn answer(&self, result: u64) {
+        self.reply(Reply::Return(result));
     }
 
     /// Closes the channel for both ends: a side that waits returns, and no call is taken any

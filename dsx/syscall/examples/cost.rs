@@ -21,7 +21,7 @@ fn main() {
 #[cfg(windows)]
 mod windows {
     use dsx_syscall::x86_64::{Reg, Value};
-    use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, SyscallTrap};
+    use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, Request, SyscallTrap};
     use std::time::Duration;
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -56,6 +56,9 @@ mod windows {
                 exits(trap, true)
             );
         }
+        let (page, split) = attach();
+        println!("attach one page and detach it:        {page:>7.0} ns");
+        println!("a private copy inside 1024 pages:     {split:>7.0} ns");
         println!(
             "hand-off to another process and back: {:>7.0} ns",
             hand_off()
@@ -103,9 +106,49 @@ mod windows {
         // process alone.
         let channel = unsafe { Channel::open(handles, Duration::from_micros(number(3))) }
             .expect("the channel");
-        while let Some(call) = channel.next() {
+        while let Some(Request::Syscall(call)) = channel.next() {
             channel.answer(call.number);
         }
+    }
+
+    /// Nanoseconds to attach one page and detach it again, and for the call that gives one
+    /// page in the middle of 1024 shared pages a private copy (a fork's write fault).
+    fn attach() -> (f64, f64) {
+        use dsx_memory::{AddressSpace, Change, Pool, PAGE};
+        const ROUNDS: u32 = 20_000;
+        let pool = std::sync::Arc::new(Pool::create(2048 * PAGE).expect("a pool"));
+        pool.commit(0, 2048 * PAGE).expect("committed");
+        let compartment = Compartment::new(SyscallTrap::Target).expect("a compartment");
+        let mut space = AddressSpace::new(pool);
+        let map = |guest: u64, pages: u64, at: u64, access: Access| Change::Map {
+            guest,
+            pages,
+            at: at * PAGE,
+            access,
+        };
+        let one = [
+            map(CODE_AT, 1, 0, Access::READ_WRITE),
+            Change::Unmap {
+                guest: CODE_AT,
+                pages: 1,
+            },
+        ];
+        let start = Instant::now();
+        for _ in 0..ROUNDS {
+            space.apply(&compartment, &one).expect("applied");
+        }
+        let page = start.elapsed().as_nanos() as f64 / ROUNDS as f64;
+
+        let shared = [map(CODE_AT, 1024, 0, Access::READ)];
+        let copy = [map(CODE_AT + 512 * PAGE, 1, 1500, Access::READ_WRITE)];
+        let mut split = std::time::Duration::ZERO;
+        for _ in 0..ROUNDS / 10 {
+            space.apply(&compartment, &shared).expect("applied");
+            let start = Instant::now();
+            space.apply(&compartment, &copy).expect("applied");
+            split += start.elapsed();
+        }
+        (page, split.as_nanos() as f64 / (ROUNDS / 10) as f64)
     }
 
     /// Nanoseconds for one `syscall` to leave the compartment and the thread to be back in it.
