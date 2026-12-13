@@ -307,6 +307,16 @@ impl State {
         } else {
             WindowHit::Caption(CaptionHit::Client)
         };
+        // The title bar's key map cells act on the left button's release, and neither move the
+        // window nor reach the app.
+        if code == evdev_button::LEFT && !in_app {
+            if let Some(cell) = window.key_map_cell_at(x, y) {
+                if !down {
+                    self.key_map_caption_click(task_id, cell);
+                }
+                return;
+            }
+        }
         // A button the app's key map works touches the game instead of reaching it, pressed in
         // the app; its release is the map's wherever it comes.
         if (hit == WindowHit::Caption(CaptionHit::Client) || !down)
@@ -1115,9 +1125,18 @@ impl Dispatch<WlPointer, ()> for State {
                 if state.widget_wheel(notches) {
                     return;
                 }
+                // The editor over a window gives the wheel to the selected control.
+                if let Some((task_id, _)) = state.key_maps_pointer_on() {
+                    state.key_map_wheel(task_id, notches.1);
+                    return;
+                }
                 let Some(task_id) = state.seat_state.pointer_focus else {
                     return;
                 };
+                // A control bound to the wheel takes it from the app.
+                if state.key_map_wheel(task_id, notches.1) {
+                    return;
+                }
                 let Some(window) = state.windows.get(&task_id) else {
                     return;
                 };
