@@ -15,6 +15,8 @@
 //! - [`camera`]: the host's cameras, used by the apps in the guest.
 //! - `capability_access` (Windows): the user's privacy switches for the camera, the location
 //!   and the microphone, followed as Windows changes them.
+//! - [`display_refresh`]: how fast the user's monitors refresh, which the guest's display
+//!   follows.
 //! - [`dns`]: the guest's DNS, answered by the host's resolver.
 //! - [`gamepads`]: the host's game controllers, which the guest shows its apps as gamepads.
 //! - [`geocode`]: address lookups of the guest's apps, answered from the administrative
@@ -46,6 +48,7 @@ pub mod camera;
 #[cfg(windows)]
 #[path = "capability_access.mingw.rs"]
 pub mod capability_access;
+pub mod display_refresh;
 pub mod dns;
 pub mod gamepads;
 pub mod geocode;

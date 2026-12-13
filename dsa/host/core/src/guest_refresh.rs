@@ -20,10 +20,14 @@
 //! 59.94 Hz monitor, which Windows reports as 59 Hz, is 60 and an 85 Hz one is 75.
 
 use std::collections::HashMap;
-use std::sync::Weak;
 use std::time::{Duration, Instant};
 
 use crate::session::Session;
+
+/// Which monitor counts and how often it is read are the shared device layer's; each running
+/// Android's [`Session`] takes the rate ([`MonitorRefresh`]) and turns it into its display's by
+/// the rule below.
+pub use dsx_hal::display_refresh::{fastest, follow_monitors, MonitorRefresh, MONITOR_POLL};
 
 /// The refresh rates the guest's display offers, slowest first. The hwcomposer offers the
 /// same list.
@@ -128,12 +132,6 @@ impl LiveResizes {
     }
 }
 
-/// The fastest of `rates`, in hertz, ignoring the zeros a platform gives for a rate it does
-/// not know. `None` when none is known.
-pub fn fastest(rates: impl IntoIterator<Item = u32>) -> Option<u32> {
-    rates.into_iter().filter(|hz| *hz > 0).max()
-}
-
 /// The most a recorded rate can be; anything above is not a monitor's.
 const MAX_RECORDED_HZ: u32 = 1000;
 
@@ -150,43 +148,10 @@ pub fn parse_record(text: &str) -> Option<u32> {
     (1..=MAX_RECORDED_HZ).contains(&hz).then_some(hz)
 }
 
-/// How often [`follow_monitors`] reads the monitors. A monitor's rate changes only when the
-/// user changes it or plugs in another, so a few seconds late is soon enough; the battery
-/// saver, which needs to be quick, comes with the host's power instead.
-pub const MONITOR_POLL: Duration = Duration::from_secs(2);
-
-/// A guest's session as the follow sees it: what it hands the session.
-pub trait MonitorRefresh: Send + Sync {
-    /// The refresh rate of the user's fastest monitor, in hertz. The session tells the guest
-    /// only what changed.
-    fn set_monitor_refresh(&self, hz: u32);
-}
-
 /// The follow hands each running Android's session its user's fastest monitor.
 impl MonitorRefresh for Session {
     fn set_monitor_refresh(&self, hz: u32) {
         Session::set_monitor_refresh(self, hz);
-    }
-}
-
-/// Reads the user's fastest monitor with `read` every `every`, and hands each rate to the
-/// session, which tells the guest only what changed. A read that knows no monitor leaves the
-/// last rate. Returns once the session is gone; run it on a thread of its own.
-pub fn follow_monitors<S: MonitorRefresh + ?Sized>(
-    session: Weak<S>,
-    mut read: impl FnMut() -> Option<u32>,
-    every: Duration,
-) {
-    loop {
-        let rate = read();
-        let Some(session) = session.upgrade() else {
-            return;
-        };
-        if let Some(hz) = rate {
-            session.set_monitor_refresh(hz);
-        }
-        drop(session);
-        std::thread::sleep(every);
     }
 }
 
@@ -220,13 +185,6 @@ mod tests {
         for rate in GUEST_RATES_HZ {
             assert_eq!(guest_rate_for(rate), rate);
         }
-    }
-
-    #[test]
-    fn fr10_the_fastest_known_monitor_counts() {
-        assert_eq!(fastest([60, 144, 0]), Some(144));
-        assert_eq!(fastest([0, 0]), None);
-        assert_eq!(fastest([]), None);
     }
 
     #[test]
