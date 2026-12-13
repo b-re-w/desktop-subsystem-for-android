@@ -475,6 +475,7 @@ fn start_with(
     // The touch gestures follow the user's setting, which the service keeps.
     let service = if touch_gestures.is_some() {
         let service = HostApiService::new(androids.clone(), "test service")
+            .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
             .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
         RunningService::start_service(Box::new(api_listener), service)
     } else {

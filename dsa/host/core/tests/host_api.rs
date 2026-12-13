@@ -53,6 +53,7 @@ fn settings_service(
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
     let store = Arc::new(dsa_host_core::settings::MemorySettings::default());
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
         .with_settings(store.clone(), ServiceFacts::default());
     (
         RunningService::start_service(Box::new(listener), service),
@@ -151,6 +152,7 @@ fn fr28_advanced_networking_is_the_users_and_the_network_is_reported_with_the_se
         })
     });
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
         .with_settings(store.clone(), ServiceFacts::default())
         .with_network(network);
     let _service = RunningService::start_service(Box::new(listener), service);
@@ -201,6 +203,7 @@ fn fr28_the_network_says_whether_the_hosts_resolver_answers_androids_names() {
     });
     let androids = Arc::new(FakeAndroids::default());
     let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
         .with_settings(
             Arc::new(dsa_host_core::settings::MemorySettings::default()),
             ServiceFacts::default(),
@@ -769,6 +772,7 @@ fn fr31_a_data_reset_stops_android_and_gives_it_a_fresh_disk_keeping_the_image_a
         .unwrap();
     let (listener, connector) = local::pair();
     let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
         .with_settings(store.clone(), ServiceFacts::default())
         .with_widget_placements(placements.clone())
         .with_data_reset(Arc::new(template_reset(paths, template.clone(), None)));
@@ -821,6 +825,7 @@ fn fr31_a_reset_that_cannot_make_a_new_disk_keeps_the_old_one() {
     std::fs::write(user_root.join("android.image-version"), "1").unwrap();
     let (listener, connector) = local::pair();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
         .with_data_reset(Arc::new(template_reset(
             paths,
             dir.join("no-template"),
@@ -908,6 +913,9 @@ impl RootRecorder {
 }
 
 impl UserAndroid for RootRecorder {
+    fn guest_part(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
     fn state(&self) -> SessionState {
         SessionState::Active
     }
@@ -936,6 +944,9 @@ impl UserAndroid for RootRecorder {
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
+}
+
+impl dsa_host_core::android_api::AndroidUser for RootRecorder {
     fn set_root_elevation_config(
         &self,
         on: bool,
@@ -989,6 +1000,7 @@ fn fr35_a_user_who_is_not_an_administrator_has_one_approve_remember_in_their_ses
         }))
     };
     let service = HostApiService::new(androids, "test service")
+        .with_android_part::<RootRecorder>()
         .with_settings(store.clone(), ServiceFacts::default());
     let _service = RunningService::start_service(Box::new(listener), service);
     let android_of = |user: &str| made.lock().unwrap().get(user).cloned().unwrap();
@@ -1056,6 +1068,7 @@ fn fr35_the_running_android_is_given_each_change_to_root_elevation() {
         }))
     };
     let service = HostApiService::new(androids, "test service")
+        .with_android_part::<RootRecorder>()
         .with_settings(store.clone(), ServiceFacts::default());
     let _service = RunningService::start_service(Box::new(listener), service);
     let android_of = |user: &str| made.lock().unwrap().get(user).cloned().unwrap();

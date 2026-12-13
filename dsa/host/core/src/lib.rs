@@ -118,6 +118,7 @@ pub mod adb_discovery;
 pub mod adb_keys;
 pub mod addon_disk;
 pub mod alt_stores;
+pub mod android_api;
 pub mod android_policy;
 pub mod android_presence;
 pub mod android_settings;

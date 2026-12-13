@@ -36,10 +36,12 @@ impl Connector for As {
 fn service() -> (RunningService, Arc<FakeAndroids>, MemoryLocalConnector) {
     let (listener, connector) = local::pair();
     let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service").with_settings(
-        Arc::new(dsa_host_core::settings::MemorySettings::default()),
-        ServiceFacts::default(),
-    );
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_settings(
+            Arc::new(dsa_host_core::settings::MemorySettings::default()),
+            ServiceFacts::default(),
+        );
     (
         RunningService::start_service(Box::new(listener), service),
         androids,
@@ -164,6 +166,7 @@ fn fr45_a_change_of_the_organization_policy_is_told_on_the_watch() {
         Arc::clone(&policy),
     ));
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
         .with_settings(store, ServiceFacts::default())
         .with_organization_policy(Arc::clone(&policy));
     let _service = RunningService::start_service(Box::new(listener), service);

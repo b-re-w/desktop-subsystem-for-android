@@ -254,6 +254,7 @@ fn fr14_the_version_is_reported_and_only_an_administrator_chooses_it() {
     });
     let (listener, connector) = local::pair();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
         .with_android_versions(versions as Arc<dyn AndroidVersions>);
     let _service = RunningService::start_service(Box::new(listener), service);
 

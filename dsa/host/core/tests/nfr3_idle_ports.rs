@@ -90,10 +90,10 @@ fn nfr3_an_idle_local_api_waits_without_waking() {
     let wakeups = listener.wakeups();
     let stop = Stop::new();
     let served = stop.clone();
-    let service = Arc::new(HostApiService::new(
-        Arc::new(FakeAndroids::default()),
-        "dsa-host test",
-    ));
+    let service = Arc::new(
+        HostApiService::new(Arc::new(FakeAndroids::default()), "dsa-host test")
+            .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>(),
+    );
     idle_then_stopped(wakeups, &stop, move || {
         service
             .serve(Box::new(listener), served)

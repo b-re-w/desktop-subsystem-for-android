@@ -194,8 +194,8 @@ impl UpdateAlert {
     }
 
     /// The notification that shows it. Its title is in English and its text is the detail; a
-    /// host shows it through [`in_user_language`](crate::native_abi::in_user_language), which
-    /// writes both in the user's language.
+    /// host writes both in the user's language before it shows it, by its key, as it does the
+    /// host's other notifications that come from the service in English.
     pub fn notification(&self) -> Notification {
         let (title, _) = self.text(UiLanguage::English);
         Notification {

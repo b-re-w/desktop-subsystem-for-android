@@ -547,6 +547,7 @@ fn setup() -> Setup {
         Ok(Arc::clone(&for_service) as Arc<dyn UserAndroid>)
     }));
     let service = HostApiService::new(androids, "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
         .with_host_memory(Arc::clone(&host) as Arc<dyn HostMemory>)
         .with_memory_wait(WAIT);
     let service = RunningService::start_service(Box::new(api_listener), service);

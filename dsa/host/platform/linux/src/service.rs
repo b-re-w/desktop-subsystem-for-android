@@ -777,20 +777,26 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
                             s.shared_folders.clone()
                         }),
                 );
-                android.adb_auto_connect(settings.as_ref().is_none_or(|s| s.adb_auto_connect));
+                dsa_host_core::android_api::session_part(android.as_ref())
+                    .adb_auto_connect(settings.as_ref().is_none_or(|s| s.adb_auto_connect));
                 if let Some(settings) = settings.as_ref().filter(|s| s.developer_mode) {
-                    if let Err(why) = android.developer_mode(true, settings.adb_port) {
+                    if let Err(why) = dsa_host_core::android_api::session_part(android.as_ref())
+                        .developer_mode(true, settings.adb_port)
+                    {
                         eprintln!("{user}: developer mode: {why}");
                     }
                 }
                 // Root elevation: the computer's switch, and the level of each of their apps.
                 dsa_host_core::root_elevation::apply(
-                    android.as_ref(),
+                    dsa_host_core::android_api::session_part(android.as_ref()),
                     factory_store.as_ref(),
                     user,
                 );
                 // The install policy the guest's verifier is answered by.
-                dsa_host_core::install_policy::apply(android.as_ref(), factory_store.as_ref());
+                dsa_host_core::install_policy::apply(
+                    dsa_host_core::android_api::session_part(android.as_ref()),
+                    factory_store.as_ref(),
+                );
             }
             Err(why) => eprintln!("{user}: no Android: {why}"),
         }

@@ -24,6 +24,7 @@ use crate::accessibility::{
 };
 use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk, Format};
+use crate::android_api::{AddonImagePart, AndroidUser, InstallError};
 use crate::apk::{self, InstallOutcome, InstallPart, InstallStatus, InstalledPackage};
 use crate::app_audio::{AppAudioHub, AppAudioWatch, AppStream, VolumeChange};
 use crate::arm_translation::{GuestArmTranslation, Package};
@@ -34,9 +35,8 @@ use crate::background::{
 use crate::files::{FileAction, FileTransfer, MAX_FILE_BYTES};
 use crate::gapps::{self, GuestGapps};
 use crate::host_api::{
-    running_of, stop_every, AddonDiskSource, AddonImagePart, ClientError, HostApiClient,
-    HostApiService, InstallError, ProgramUpdate, ServiceFacts, UpdateProgram, UserAndroid,
-    UserAndroids,
+    running_of, stop_every, AddonDiskSource, ClientError, HostApiClient, HostApiService,
+    ProgramUpdate, ServiceFacts, UpdateProgram, UserAndroid, UserAndroids,
 };
 use crate::ime::{ImeCursor, ImeEvent};
 use crate::input::{
@@ -643,6 +643,9 @@ impl Drop for Closed<'_> {
 }
 
 impl UserAndroid for FakeAndroid {
+    fn guest_part(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
     fn state(&self) -> SessionState {
         *self.state_looks.lock().unwrap() += 1;
         *self.state.lock().unwrap()
@@ -696,19 +699,6 @@ impl UserAndroid for FakeAndroid {
             self.restarted_into.lock().unwrap().push(version.clone());
         }
         Ok(waiting)
-    }
-    fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
-        if let Some(why) = self.refuse_developer_mode.lock().unwrap().clone() {
-            return Err(why);
-        }
-        self.developer_mode.lock().unwrap().push((on, port));
-        Ok(())
-    }
-    fn adb_auto_connect(&self, on: bool) {
-        self.adb_auto_connect.lock().unwrap().push(on);
-    }
-    fn adb_auto_connect_state(&self) -> AutoConnectState {
-        *self.adb_auto_connect_state.lock().unwrap()
     }
     fn dns_answered_by_host(&self) -> Option<bool> {
         *self.dns_answered_by_host.lock().unwrap()
@@ -1074,6 +1064,171 @@ impl UserAndroid for FakeAndroid {
         self.told();
         Ok(())
     }
+    fn refresh_apps(&self) -> Result<(), TaskRequestError> {
+        self.running_or().map_err(TaskRequestError::NotRunning)?;
+        *self.app_refreshes.lock().unwrap() += 1;
+        let current = self.tasks.lock().unwrap().0.installed();
+        self.publish(TaskEvent::Installed(
+            current.unwrap_or_else(sample_installed_apps),
+        ));
+        Ok(())
+    }
+    fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
+        self.running_or().map_err(TaskRequestError::NotRunning)?;
+        self.app_settings
+            .lock()
+            .unwrap()
+            .push(package.map(str::to_string));
+        Ok(())
+    }
+    fn uninstall_app(
+        &self,
+        package: &str,
+    ) -> Result<crate::apps::UninstallOutcome, TaskRequestError> {
+        use crate::apps::{UninstallOutcome, UninstallStatus};
+        self.running_or().map_err(TaskRequestError::NotRunning)?;
+        let apps = self
+            .tasks
+            .lock()
+            .unwrap()
+            .0
+            .installed()
+            .unwrap_or_else(sample_installed_apps);
+        let status = match apps.iter().find(|app| app.package_name == package) {
+            None => UninstallStatus::NotInstalled,
+            Some(app) if app.system_app => UninstallStatus::SystemApp,
+            Some(_) => {
+                let left = apps
+                    .iter()
+                    .filter(|app| app.package_name != package)
+                    .cloned()
+                    .collect();
+                self.publish(TaskEvent::Installed(left));
+                UninstallStatus::Uninstalled
+            }
+        };
+        Ok(UninstallOutcome {
+            package_name: package.to_string(),
+            status,
+            message: if status == UninstallStatus::Uninstalled {
+                "Success".into()
+            } else {
+                "DELETE_FAILED_INTERNAL_ERROR".into()
+            },
+        })
+    }
+    fn freeze(&self) -> Result<(), TaskRequestError> {
+        let mut state = self.state.lock().unwrap();
+        match *state {
+            SessionState::Active | SessionState::Dozing | SessionState::Frozen => {
+                *state = SessionState::Frozen;
+                Ok(())
+            }
+            other => Err(TaskRequestError::NotRunning(format!(
+                "Android is {other}, not running"
+            ))),
+        }
+    }
+    fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
+        if let TaskRequest::WindowsShown { shown } = request {
+            self.shown.lock().unwrap().push(shown);
+            self.told();
+            return Ok(());
+        }
+        if let TaskRequest::TasksShown { task_ids } = &request {
+            self.tasks_shown.lock().unwrap().push(task_ids.clone());
+            self.told();
+            return Ok(());
+        }
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.requests.lock().unwrap().push(request);
+        self.told();
+        Ok(())
+    }
+    fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            *self.pointers_refused.lock().unwrap() += 1;
+            self.told();
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.pointers.lock().unwrap().push(*event);
+        self.told();
+        Ok(())
+    }
+    fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.keys.lock().unwrap().push(*event);
+        self.told();
+        Ok(())
+    }
+    fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.text.lock().unwrap().push(event.clone());
+        self.told();
+        Ok(())
+    }
+    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
+        if self.state() != SessionState::Active {
+            return Err(TaskRequestError::NotRunning(format!(
+                "Android is {}, not running",
+                self.state()
+            )));
+        }
+        self.captured.lock().unwrap().push(*event);
+        self.told();
+        Ok(())
+    }
+    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
+        // As a session does: through the watches of the tasks, in any state.
+        self.window_keys
+            .lock()
+            .unwrap()
+            .push((keys.clone(), Instant::now()));
+        self.told();
+        let event = TaskEvent::WindowKeys(keys.clone());
+        let mut tasks = self.tasks.lock().unwrap();
+        if !tasks.0.apply(&event) {
+            return Ok(false);
+        }
+        tasks
+            .1
+            .retain(|watcher| watcher.send(event.clone()).is_ok());
+        Ok(true)
+    }
+}
+
+impl AndroidUser for FakeAndroid {
+    fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
+        if let Some(why) = self.refuse_developer_mode.lock().unwrap().clone() {
+            return Err(why);
+        }
+        self.developer_mode.lock().unwrap().push((on, port));
+        Ok(())
+    }
+    fn adb_auto_connect(&self, on: bool) {
+        self.adb_auto_connect.lock().unwrap().push(on);
+    }
+    fn adb_auto_connect_state(&self) -> AutoConnectState {
+        *self.adb_auto_connect_state.lock().unwrap()
+    }
     fn read_addon_image(
         &self,
         addon: Addon,
@@ -1275,155 +1430,6 @@ impl UserAndroid for FakeAndroid {
             signer_sha256: vec![sha2::Sha256::digest(INSTALLED_SIGNER).to_vec()],
         }))
     }
-    fn refresh_apps(&self) -> Result<(), TaskRequestError> {
-        self.running_or().map_err(TaskRequestError::NotRunning)?;
-        *self.app_refreshes.lock().unwrap() += 1;
-        let current = self.tasks.lock().unwrap().0.installed();
-        self.publish(TaskEvent::Installed(
-            current.unwrap_or_else(sample_installed_apps),
-        ));
-        Ok(())
-    }
-    fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
-        self.running_or().map_err(TaskRequestError::NotRunning)?;
-        self.app_settings
-            .lock()
-            .unwrap()
-            .push(package.map(str::to_string));
-        Ok(())
-    }
-    fn uninstall_app(
-        &self,
-        package: &str,
-    ) -> Result<crate::apps::UninstallOutcome, TaskRequestError> {
-        use crate::apps::{UninstallOutcome, UninstallStatus};
-        self.running_or().map_err(TaskRequestError::NotRunning)?;
-        let apps = self
-            .tasks
-            .lock()
-            .unwrap()
-            .0
-            .installed()
-            .unwrap_or_else(sample_installed_apps);
-        let status = match apps.iter().find(|app| app.package_name == package) {
-            None => UninstallStatus::NotInstalled,
-            Some(app) if app.system_app => UninstallStatus::SystemApp,
-            Some(_) => {
-                let left = apps
-                    .iter()
-                    .filter(|app| app.package_name != package)
-                    .cloned()
-                    .collect();
-                self.publish(TaskEvent::Installed(left));
-                UninstallStatus::Uninstalled
-            }
-        };
-        Ok(UninstallOutcome {
-            package_name: package.to_string(),
-            status,
-            message: if status == UninstallStatus::Uninstalled {
-                "Success".into()
-            } else {
-                "DELETE_FAILED_INTERNAL_ERROR".into()
-            },
-        })
-    }
-    fn freeze(&self) -> Result<(), TaskRequestError> {
-        let mut state = self.state.lock().unwrap();
-        match *state {
-            SessionState::Active | SessionState::Dozing | SessionState::Frozen => {
-                *state = SessionState::Frozen;
-                Ok(())
-            }
-            other => Err(TaskRequestError::NotRunning(format!(
-                "Android is {other}, not running"
-            ))),
-        }
-    }
-    fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
-        if let TaskRequest::WindowsShown { shown } = request {
-            self.shown.lock().unwrap().push(shown);
-            self.told();
-            return Ok(());
-        }
-        if let TaskRequest::TasksShown { task_ids } = &request {
-            self.tasks_shown.lock().unwrap().push(task_ids.clone());
-            self.told();
-            return Ok(());
-        }
-        if self.state() != SessionState::Active {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.requests.lock().unwrap().push(request);
-        self.told();
-        Ok(())
-    }
-    fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError> {
-        if self.state() != SessionState::Active {
-            *self.pointers_refused.lock().unwrap() += 1;
-            self.told();
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.pointers.lock().unwrap().push(*event);
-        self.told();
-        Ok(())
-    }
-    fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError> {
-        if self.state() != SessionState::Active {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.keys.lock().unwrap().push(*event);
-        self.told();
-        Ok(())
-    }
-    fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError> {
-        if self.state() != SessionState::Active {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.text.lock().unwrap().push(event.clone());
-        self.told();
-        Ok(())
-    }
-    fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError> {
-        if self.state() != SessionState::Active {
-            return Err(TaskRequestError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.captured.lock().unwrap().push(*event);
-        self.told();
-        Ok(())
-    }
-    fn window_keys(&self, keys: &WindowKeys) -> Result<bool, TaskRequestError> {
-        // As a session does: through the watches of the tasks, in any state.
-        self.window_keys
-            .lock()
-            .unwrap()
-            .push((keys.clone(), Instant::now()));
-        self.told();
-        let event = TaskEvent::WindowKeys(keys.clone());
-        let mut tasks = self.tasks.lock().unwrap();
-        if !tasks.0.apply(&event) {
-            return Ok(false);
-        }
-        tasks
-            .1
-            .retain(|watcher| watcher.send(event.clone()).is_ok());
-        Ok(true)
-    }
 }
 
 /// One [`FakeAndroid`] per user, except for the users it refuses.
@@ -1538,7 +1544,10 @@ pub struct RunningService {
 
 impl RunningService {
     pub fn start(listener: Box<dyn LocalListener>, androids: Arc<dyn UserAndroids>) -> Self {
-        Self::start_service(listener, HostApiService::new(androids, "test service"))
+        Self::start_service(
+            listener,
+            HostApiService::new(androids, "test service").with_android_part::<FakeAndroid>(),
+        )
     }
 
     /// A service that answers `dsa update` with `program`.
@@ -1547,7 +1556,9 @@ impl RunningService {
         androids: Arc<dyn UserAndroids>,
         program: Arc<dyn UpdateProgram>,
     ) -> Self {
-        let service = HostApiService::new(androids, "test service").with_program_updates(program);
+        let service = HostApiService::new(androids, "test service")
+            .with_android_part::<FakeAndroid>()
+            .with_program_updates(program);
         Self::start_service(listener, service)
     }
 
@@ -3947,6 +3958,7 @@ pub fn device_identity_is_the_callers_own(make: MakeLocal<'_>) {
         arch: "x86_64".into(),
     };
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_device_identities(store.clone(), Arc::new(move |_: &str| Some(build.clone())));
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
@@ -4003,6 +4015,7 @@ pub fn device_identity_defaults_are_the_computers(make: MakeLocal<'_>) {
         arch: "x86_64".into(),
     };
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_device_identities(
             Arc::new(MemoryDeviceIdentities::default()),
             Arc::new(move |_: &str| Some(build.clone())),
@@ -4062,8 +4075,9 @@ pub fn clipboard_setting_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
-    let service =
-        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     assert!(
@@ -4368,8 +4382,9 @@ pub fn developer_mode_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
-    let service =
-        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let fresh = client.settings().unwrap().settings;
@@ -4402,8 +4417,9 @@ pub fn touch_gestures_report_reaches_the_settings(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
-    let service =
-        HostApiService::new(androids, "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids, "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let fresh = client.settings().unwrap();
@@ -4445,8 +4461,9 @@ pub fn graphics_report_reaches_the_settings_and_gates_the_start(make: MakeLocal<
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
-    let service =
-        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let fresh = client.settings().unwrap();
@@ -4506,8 +4523,9 @@ pub fn adb_auto_connect_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
-    let service =
-        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let fresh = client.settings().unwrap();
@@ -4587,6 +4605,7 @@ pub fn arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
     let androids = Arc::new(FakeAndroids::default());
     let disks = addon_disks(addon_dir("arm"));
     let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(store.clone(), facts())
         .with_addon_disks(disks.clone());
     let _service = RunningService::start_service(listener, service);
@@ -4653,6 +4672,7 @@ pub fn widevine_reaches_the_caller(make: MakeLocal<'_>) {
     let androids = Arc::new(FakeAndroids::default());
     let disks = addon_disks(addon_dir("widevine"));
     let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(store.clone(), facts())
         .with_addon_disks(disks.clone());
     let _service = RunningService::start_service(listener, service);
@@ -4711,6 +4731,7 @@ pub fn unusable_widevine_is_refused(make: MakeLocal<'_>) {
     let androids = Arc::new(FakeAndroids::default());
     let disks = addon_disks(addon_dir("widevine-refused"));
     let service = HostApiService::new(androids, "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(store.clone(), facts())
         .with_addon_disks(disks.clone());
     let _service = RunningService::start_service(listener, service);
@@ -4779,6 +4800,7 @@ pub fn default_arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
     let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(store.clone(), facts())
         .with_default_arm_translation(Arc::new(|_: &str| Some(default_arm_package())))
         .with_addon_disks(addon_disks(addon_dir("default-arm")));
@@ -4840,6 +4862,7 @@ pub fn default_arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
     // An image without a default package (every arm64 image) offers none.
     let (listener, mut connector, _) = make();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), facts())
         .with_default_arm_translation(Arc::new(|_: &str| None));
     let _arm64 = RunningService::start_service(listener, service);
@@ -5039,6 +5062,7 @@ fn gapps_service(
     ));
     let source = gapps::Source::new(Arc::new(lite), work).with_project(FAKE_PROJECT);
     HostApiService::new(androids, "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(store, facts())
         .with_gapps(source)
         .with_addon_disks(disks)
@@ -5209,6 +5233,7 @@ pub fn old_gapps_images_are_never_laid_over(make: MakeLocal<'_>, scratch: &std::
     let _ = std::fs::remove_dir_all(&work);
     let disks = gapps_disks("old", scratch);
     let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(store.clone(), facts())
         .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
         .with_gapps_retry(Duration::from_millis(200))
@@ -5503,6 +5528,7 @@ pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &st
     disk.install(Addon::Gapps, old.len() as u64, None, &mut old.as_slice())
         .unwrap();
     let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(store.clone(), facts())
         .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
         .with_gapps_retry(Duration::from_millis(200))
@@ -5608,6 +5634,7 @@ pub fn android16_mending_holds_up_no_other_change(make: MakeLocal<'_>, scratch: 
     disk.install(Addon::Gapps, old.len() as u64, None, &mut old.as_slice())
         .unwrap();
     let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(store.clone(), facts())
         .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
         .with_addon_disks(disks.clone());
@@ -5717,6 +5744,7 @@ pub fn unusable_arm_translation_is_refused(make: MakeLocal<'_>) {
     let androids = Arc::new(FakeAndroids::default());
     let disks = addon_disks(addon_dir("unusable-arm"));
     let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(store.clone(), facts())
         .with_addon_disks(disks.clone());
     let _service = RunningService::start_service(listener, service);
@@ -5764,8 +5792,9 @@ pub fn developer_mode_port_refusal_is_reported(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
-    let service =
-        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     // The caller's Android is made by the first request that needs it.
@@ -5793,8 +5822,9 @@ pub fn link_setting_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
-    let service =
-        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     assert!(
@@ -5820,8 +5850,9 @@ pub fn file_sharing_setting_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
-    let service =
-        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let read = client.settings().unwrap().settings;
@@ -6845,6 +6876,7 @@ pub fn android_version_follows_the_image(make: MakeLocal<'_>) {
     let next = Arc::new(Mutex::new(Some("16.0.0-15581820-7".to_string())));
     let source = Arc::clone(&next);
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), facts())
         .with_android_version(Arc::new(move || source.lock().unwrap().clone()));
     let _service = RunningService::start_service(listener, service);
@@ -6867,8 +6899,9 @@ pub fn settings_round_trip(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
     let androids = Arc::new(FakeAndroids::default());
-    let service =
-        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let report = client.settings().expect("the settings");
@@ -6903,6 +6936,7 @@ pub fn settings_round_trip(make: MakeLocal<'_>) {
 pub fn invalid_setting_is_refused(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_android_part::<FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
@@ -7478,7 +7512,9 @@ pub fn widget_stack_is_read_whole(make: MakeLocal<'_>) {
     });
     let _service = RunningService::start_service(
         listener,
-        HostApiService::new(androids.clone(), "test service").with_widget_placements(store.clone()),
+        HostApiService::new(androids.clone(), "test service")
+            .with_android_part::<FakeAndroid>()
+            .with_widget_placements(store.clone()),
     );
     let mut client = connect(&mut *connector);
     client.start().unwrap();

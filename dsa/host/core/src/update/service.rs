@@ -23,10 +23,8 @@ use super::versions::{
 };
 use super::UpdateError;
 use crate::accessibility::{AccessibilityWatch, ActionRequest};
-use crate::apk::{InstallOutcome, InstallPart, InstalledPackage};
 use crate::apps::UninstallOutcome;
 use crate::background::{BackgroundApp, BackgroundWatch, MediaSession};
-use crate::host_api::InstallError;
 use crate::host_api::UserAndroid;
 use crate::host_config::UpdateSettings;
 use crate::ime::ImeEvent;
@@ -1259,6 +1257,11 @@ impl UserAndroid for UpdatingAndroid {
     fn vm_id(&self) -> Option<String> {
         UserAndroid::vm_id(&*self.session)
     }
+    /// The session's own part, as it is: what it holds is the guest's business, not the image
+    /// updates'.
+    fn guest_part(&self) -> Option<&dyn std::any::Any> {
+        UserAndroid::guest_part(&*self.session)
+    }
     /// What `state` and `last_reason` read besides the session: a rollback, which shows as a
     /// start, and the images (an image put in place raises an alert, and so does the boot
     /// that tried it, which also records it with the restart).
@@ -1321,37 +1324,6 @@ impl UserAndroid for UpdatingAndroid {
     fn links_in_android(&self, on: bool) {
         UserAndroid::links_in_android(&*self.session, on)
     }
-    fn read_addon_image(
-        &self,
-        addon: crate::addon_disk::Addon,
-        offset: u64,
-        length: u32,
-    ) -> Result<crate::host_api::AddonImagePart, crate::host_api::InstallError> {
-        UserAndroid::read_addon_image(&*self.session, addon, offset, length)
-    }
-    fn remove_arm_translation(
-        &self,
-    ) -> Result<crate::arm_translation::GuestArmTranslation, crate::host_api::InstallError> {
-        UserAndroid::remove_arm_translation(&*self.session)
-    }
-    fn arm_translation(&self) -> Option<crate::arm_translation::GuestArmTranslation> {
-        UserAndroid::arm_translation(&*self.session)
-    }
-    fn remove_gapps(&self) -> Result<crate::gapps::GuestGapps, crate::host_api::InstallError> {
-        UserAndroid::remove_gapps(&*self.session)
-    }
-    fn gapps(&self) -> Option<crate::gapps::GuestGapps> {
-        UserAndroid::gapps(&*self.session)
-    }
-    fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
-        UserAndroid::developer_mode(&*self.session, on, port)
-    }
-    fn adb_auto_connect(&self, on: bool) {
-        UserAndroid::adb_auto_connect(&*self.session, on)
-    }
-    fn adb_auto_connect_state(&self) -> crate::adb_discovery::AutoConnectState {
-        UserAndroid::adb_auto_connect_state(&*self.session)
-    }
     fn dns_answered_by_host(&self) -> Option<bool> {
         UserAndroid::dns_answered_by_host(&*self.session)
     }
@@ -1369,25 +1341,6 @@ impl UserAndroid for UpdatingAndroid {
     }
     fn host_certificates(&self) -> Vec<crate::host_certificates::ImportedCertificate> {
         UserAndroid::host_certificates(&*self.session)
-    }
-    fn set_root_elevation_config(&self, on: bool, apps: Vec<crate::root_elevation::AppLevel>) {
-        UserAndroid::set_root_elevation_config(&*self.session, on, apps)
-    }
-    fn approve_keep_root(&self, package: &str) -> Result<(), String> {
-        UserAndroid::approve_keep_root(&*self.session, package)
-    }
-    fn approve_owner_mode(&self) -> Result<String, String> {
-        UserAndroid::approve_owner_mode(&*self.session)
-    }
-    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
-        UserAndroid::approve_install_policy(&*self.session, what)
-    }
-    fn set_install_policy(
-        &self,
-        policy: crate::install_policy::InstallPolicy,
-        locks: crate::install_policy::Locks,
-    ) {
-        UserAndroid::set_install_policy(&*self.session, policy, locks)
     }
     fn android_files(&self) -> Result<String, String> {
         UserAndroid::android_files(&*self.session)
@@ -1756,43 +1709,6 @@ impl UserAndroid for UpdatingAndroid {
         pointer: dsa_protocol::control::WidgetPointer,
     ) -> Result<(), TaskRequestError> {
         UserAndroid::widget_pointer(&*self.session, pointer)
-    }
-    fn install_apk(
-        &self,
-        name: &str,
-        size: u64,
-        content: &mut dyn std::io::Read,
-    ) -> Result<InstallOutcome, InstallError> {
-        UserAndroid::install_apk(&*self.session, name, size, content)
-    }
-    fn install_apk_for(
-        &self,
-        name: &str,
-        size: u64,
-        abi: Option<&str>,
-        content: &mut dyn std::io::Read,
-    ) -> Result<InstallOutcome, InstallError> {
-        UserAndroid::install_apk_for(&*self.session, name, size, abi, content)
-    }
-    fn install_parts(
-        &self,
-        name: &str,
-        parts: &[InstallPart],
-        abi: Option<&str>,
-        content: &mut dyn std::io::Read,
-    ) -> Result<InstallOutcome, InstallError> {
-        UserAndroid::install_parts(&*self.session, name, parts, abi, content)
-    }
-    fn set_run_as_arm(
-        &self,
-        package: &str,
-        on: bool,
-        erase_data: bool,
-    ) -> Result<crate::native_abi::RunAsArmOutcome, TaskRequestError> {
-        UserAndroid::set_run_as_arm(&*self.session, package, on, erase_data)
-    }
-    fn package_state(&self, package: &str) -> Result<Option<InstalledPackage>, TaskRequestError> {
-        UserAndroid::package_state(&*self.session, package)
     }
     fn refresh_apps(&self) -> Result<(), TaskRequestError> {
         UserAndroid::refresh_apps(&*self.session)
@@ -2209,7 +2125,8 @@ mod trial_blame_tests {
                 diagnostics: diagnostics.clone(),
             },
             StopReason::GuestFromOtherRelease("another schema".into()),
-            StopReason::GuestFailedToStart(crate::verified_boot::not_verified("x")),
+            // Any reason the guest gives for not starting, such as an image that did not verify.
+            StopReason::GuestFailedToStart("the guest's image did not verify".into()),
         ] {
             assert!(guest_failed(&reason), "{reason}");
         }
