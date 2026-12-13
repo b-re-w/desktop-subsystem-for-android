@@ -23,6 +23,11 @@
 
 ## Apa itu DSA
 
+<p align="center">
+  <img src="../../.github/assets/dsa-concept.png" alt="Gambar konsep DSA: aplikasi Android di jendelanya sendiri di desktop Windows" width="860"><br>
+  <sub>Gambar konsep DSA</sub>
+</p>
+
 DSA menjalankan aplikasi Android di desktop dan menampilkan setiap tugas Android di jendela
 desktop native. Setiap aplikasi memiliki tombol bilah tugas, entri menu
 Mulai, pemberitahuan, dan entri di daftar aplikasi terinstal sendiri, seperti pada Windows
@@ -41,6 +46,8 @@ pra-rilis; mulai 1.0, rilis hadir dalam kanal stabil dan kanal pra-rilis (lihat
 manual di perangkat keras sungguhan terus dilakukan pada setiap rilis, jadi silakan laporkan
 apa yang Anda temukan. Host lain sedang dikerjakan dan belum dirilis (lihat
 [Platform yang didukung](#platform-yang-didukung)).
+
+**DSA 1.0 telah hadir.** Rilis stabil pertama membawa aplikasi Android kembali ke desktop Windows. [Tonton film peluncurannya](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Platform yang didukung
 
@@ -183,16 +190,15 @@ Hal-hal berikut berlaku saat ini, di 1.2.x yang sudah dirilis:
   browser web direncanakan untuk 1.3.0.
 - Android berjalan di VM khusus, sehingga Pengelola Tugas menampilkan VM (`vmmem`), bukan
   setiap proses Android. Struktur tanpa VM adalah 1.3.0, yang sedang dikembangkan.
-- DSA Settings hanya tampil dalam bahasa Inggris dan Korea.
 - Hanya aplikasi 64-bit yang berjalan: `arm64-v8a` dan, di x64, `x86_64`. Aplikasi 32-bit
   tidak berjalan.
 - Widevine adalah L3, sehingga streaming yang dilindungi diputar paling tinggi dalam definisi
   standar.
 - Google Play tidak tersertifikasi Google di DSA; Google mungkin meminta Anda mendaftarkan
   perangkat.
-- Papan klip hanya membagikan teks.
+- Clipboard membagikan teks dan gambar. Gambar yang lebih besar dari 12 MiB sebagai PNG tidak
+  dibagikan, dan jenis konten lain, seperti file yang disalin, tetap di sisi tempat ia disalin.
 - Pilihan penskalaan **System (forced)** belum tersedia dan bekerja seperti **System**.
-- Ekspor UI Automation memiliki kekurangan yang tercantum di [UI Automation](#ui-automation).
 - Pencarian alamat tanpa Google Play memberikan wilayah (dari negara hingga kota, atau distrik
   di Korea), bukan alamat jalan.
 
@@ -262,8 +268,8 @@ menjelaskan proyek ini bagi pendatang baru.
 - Aplikasi yang berjalan di latar belakang tampil sebagai ikon di area pemberitahuan, dengan
   tombol media dan kontrol media Windows untuk aplikasi yang memutar media.
 - Widget Android yang ditempatkan di desktop, masing-masing di jendelanya sendiri.
-- Papan klip teks dibagikan ke dua arah, tautan web dibuka di browser Windows, file Windows
-  dibuka di dan dibagikan ke aplikasi Android, dan folder Windows Anda dibagikan dengan
+- Clipboard teks dan gambar dibagikan dua arah, tautan web dibuka di browser Windows, file
+  Windows dibuka di dan dibagikan ke aplikasi Android, dan folder Windows Anda dibagikan dengan
   Android.
 - File Android di File Explorer, di bawah **Android** pada panel navigasi.
 - Instalasi APK dengan klik ganda, dari menu konteks, dengan menjatuhkan file ke jendela, atau
@@ -358,13 +364,15 @@ Automation (UIA), antarmuka yang sama yang digunakan aplikasi Windows. Pembaca l
 pengujian, dan klien UIA lainnya melihat tombol, daftar, dan kolom teks aplikasi Android
 sebagai elemen jendelanya, bukan sebagai satu gambar.
 
-**Cara kerjanya.** Saat klien UIA pertama kali meminta pohon dari jendela aplikasi DSA,
-jendela tersebut meminta agen DSA di Android untuk memantau tugas itu. Agen membaca node
-aksesibilitas Android hanya untuk tugas tersebut dan mengirimnya ke host: pertama seluruh
-pohon, lalu perubahannya. Host menyimpan pohon di proses jendela, sehingga setiap pembacaan
-properti dan setiap panggilan navigasi dijawab secara lokal, tanpa bolak-balik ke VM. Jika
-tidak ada klien UIA yang mendengarkan selama 30 detik, pemantauan berhenti, dan Android
-berhenti membaca node. Pengguna yang tidak memakai klien UIA tidak menanggung biaya apa pun.
+**Cara kerjanya.** Selama pembaca layar aktif, atau klien UIA mendengarkan perubahan fokus,
+jendela meminta agen DSA di Android untuk mengawasi task-nya. Agen membaca node aksesibilitas
+Android hanya untuk task itu dan mengirimkannya ke host: pertama seluruh pohon, lalu
+perubahannya, dengan perubahan fokus dikirim seketika. Host menyimpan pohon di proses jendela,
+sehingga setiap pembacaan properti dan setiap panggilan navigasi dijawab secara lokal, tanpa
+bolak-balik ke VM. Klien UIA lain mendapatkan pohon yang dibaca sekali saat ia meminta, paling
+sering setiap 5 detik, karena pengawasan terus-menerus membuat aplikasi tersendat. Saat tidak ada
+klien yang tersisa, pengawasan berhenti, dan Android berhenti membaca node. Pengguna yang tidak
+memakai klien UIA tidak menanggung biaya apa pun.
 
 **Isi setiap elemen.**
 
@@ -391,9 +399,15 @@ berhenti membaca node. Pengguna yang tidak memakai klien UIA tidak menanggung bi
 | Invoke | `ACTION_CLICK` |
 | Value (`SetValue`) | `ACTION_SET_TEXT`, yang mengganti seluruh teks kolom |
 | Toggle | `ACTION_CLICK` |
-| SelectionItem (`Select`) | `ACTION_SELECT`, atau `ACTION_CLICK` jika node tidak memiliki aksi pilih |
-| Scroll | `ACTION_SCROLL_FORWARD` dan `ACTION_SCROLL_BACKWARD`, per halaman; tanpa persentase gulir |
-| `SetFocus` | `ACTION_FOCUS`, atau `ACTION_ACCESSIBILITY_FOCUS` jika node tidak dapat menerima fokus input |
+| SelectionItem (`Select`) | `ACTION_SELECT`, atau `ACTION_CLICK` bila node tidak punya aksi pilih |
+| Scroll | `ACTION_SCROLL_FORWARD` dan `ACTION_SCROLL_BACKWARD`, per halaman, dengan persentase gulir |
+| `SetFocus` | `ACTION_FOCUS`, atau `ACTION_ACCESSIBILITY_FOCUS` bila node tidak dapat menerima fokus input |
+| Text (kolom edit) | rentang per karakter, kata, dan baris; `Select` memindahkan kursor |
+| RangeValue (slider) | `ACTION_SET_PROGRESS` |
+| ExpandCollapse | `ACTION_EXPAND` dan `ACTION_COLLAPSE` |
+| Grid, Table, GridItem, TableItem | daftar dan grid beserta itemnya |
+| ScrollItem | `ACTION_SHOW_ON_SCREEN`, atau `ACTION_SCROLL_TO_POSITION` untuk item di luar layar |
+| Menu konteks, LegacyIAccessible | `ACTION_LONG_CLICK` untuk menu konteks |
 
 Aksi-aksi ini langsung ditujukan ke node. Aksi tersebut tidak menggerakkan mouse atau
 menyuntikkan sentuhan.
@@ -417,11 +431,33 @@ namanya, lalu elemennya dari AutomationId, nama, atau control type. Untuk skrip 
 menekan sebuah titik alih-alih sebuah elemen, `dsa tap <package> <x> <y>` menekan di dalam
 tugas aplikasi.
 
-**Belum tersedia.** Belum ada pola Text, pola RangeValue atau ExpandCollapse, tekan lama
-melalui UIA, tingkat heading, maupun peristiwa notification atau live region. Fokus
-aksesibilitas Android tidak diekspor; hanya fokus input yang diekspor. Perbaikan dilacak di
-issue [#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744)
-(terbuka).
+Judul membawa tingkat judulnya, dialog dan pop-up adalah jendela yang memunculkan peristiwa
+jendela dibuka, dan wilayah langsung (live region) serta pengumuman dan toast aplikasi dimunculkan
+sebagai notifikasi. Fokus yang dilihat klien adalah yang terakhir bergerak di antara fokus input
+dan fokus aksesibilitas Android.
+
+**Menelusuri perpindahan fokus.** Setiap perpindahan fokus mencatat satu baris di masing-masing
+dari tiga titik, sehingga fokus yang lambat atau hilang dapat ditentukan di titik tempat ia
+berhenti. Setiap baris dimulai dengan
+`accessibility focus trace: task <task>: focus <id>, accessibility focus <id>`, lalu menyebut
+titiknya dan waktu ia melewatinya, dalam milidetik sejak 1970 menurut jam mesin yang mencatatnya:
+
+1. Agen di Android, saat mengirim perpindahan (`the agent sent it at <ms> ms`, lalu berapa lama
+   setelah peristiwa Android). Baris ini masuk ke log Android (tag `DsaAgent`) dan disimpan di
+   memori untuk arsip diagnostik, karena log Android dipakai bersama dan tertimpa dalam hitungan
+   menit.
+2. Layanan host, saat meneruskan perpindahan (`the host service sent it on at <ms> ms`). Baris
+   ini masuk ke log layanan, `dsa-hostd.log` di folder data DSA milik mesin, setelah ID pengguna
+   yang Android-nya menjadi asalnya. Hanya administrator yang dapat membaca folder itu.
+3. Jendela, saat memunculkan peristiwa fokus UI Automation
+   (`the window raised UI Automation's focus event at <ms> ms`). Baris ini masuk ke `dsa-wm.log`
+   di `%LOCALAPPDATA%\DSA\logs`.
+
+Untuk membaca ketiganya bersama, jalankan `dsa logs collect -o diag.zip`. Arsip itu berisi baris
+agen di `android/focus-trace.txt`, baris layanan di `host/dsa-hostd.log` (hanya baris tentang
+pengguna Anda) dan baris jendela di `host/dsa-wm.log`. Cari di masing-masing
+`accessibility focus trace: task <task>: focus <id>` dan jajarkan waktunya: selisih antara dua
+titik adalah lama perpindahan itu berada di antara keduanya.
 
 </details>
 
@@ -435,19 +471,17 @@ Automation di atas: kontrol memiliki nama dan peran, fokus mengikuti keyboard, d
 switch, daftar, serta kolom teks dapat digunakan tanpa mouse. JAWS menggunakan pohon yang sama;
 proyek ini belum memeriksanya, jadi laporan sangat diterima.
 
-**Yang sedang diperbaiki.** Hal-hal ini berasal dari laporan seorang pengguna pembaca layar,
-issue [#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744).
-Masing-masing masih terbuka dan dilacak di sana:
+**Apa yang berubah setelah laporan seorang pengguna pembaca layar.** Issue
+[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) menemukan tiga
+kekurangan. Kode untuk masing-masing sudah masuk, dan issue tetap terbuka sampai pengguna pembaca
+layar mengonfirmasinya:
 
-- **Fokus yang lebih cepat.** Saat ini perubahan fokus menunggu di Android sebelum sampai ke
-  Windows, sekitar 250 hingga 450 ms setelah tombol ditekan, dan menahan tombol panah bergerak
-  sekitar empat langkah per detik. Rencananya adalah mengirim perubahan fokus seketika, hanya
-  membaca tugas asal suatu peristiwa, dan memakai jeda singkat hanya saat ada klien UIA yang
-  mendengarkan.
-- **Fokus aksesibilitas.** Saat ini hanya fokus input yang diekspor, sehingga perpindahan
-  fokus aksesibilitas Android tidak memunculkan peristiwa fokus.
-- **Pola Text.** Kolom edit belum memiliki pola Text, yang digunakan NVDA untuk membaca dan
-  meninjau teks per karakter, kata, dan baris. Nilainya dapat dibaca dan diatur.
+- **Fokus lebih cepat.** Selama pembaca layar mendengarkan, perubahan fokus langsung dikirim ke
+  Windows alih-alih menunggu 250 sampai 450 ms di Android, dan Android hanya membaca node yang
+  berubah.
+- **Fokus aksesibilitas.** Perpindahan fokus aksesibilitas Android memunculkan peristiwa fokus.
+- **Pola Text.** Kolom edit memiliki pola Text, yang dipakai NVDA untuk membaca dan meninjau teks
+  per karakter, kata, dan baris.
 
 **Jendela milik DSA sendiri.**
 
@@ -544,6 +578,9 @@ di penginstal.
 Android adalah merek dagang Google LLC. Windows adalah merek dagang grup perusahaan Microsoft.
 DSA tidak berafiliasi dengan, tidak didukung oleh, dan tidak disponsori oleh Microsoft maupun
 Google.
+
+Robot Android direproduksi atau dimodifikasi dari karya yang dibuat dan dibagikan oleh Google dan
+digunakan sesuai ketentuan yang dijelaskan dalam Creative Commons 3.0 Attribution License.
 
 ## Riwayat bintang
 

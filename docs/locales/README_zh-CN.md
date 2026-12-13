@@ -24,6 +24,11 @@
 
 ## 这是什么
 
+<p align="center">
+  <img src="../../.github/assets/dsa-concept.png" alt="DSA 概念图：Android 应用在 Windows 桌面上各自的窗口中打开" width="860"><br>
+  <sub>DSA 概念图</sub>
+</p>
+
 DSA 在桌面上运行 Android 应用，
 并把每个 Android 任务显示在一个原生桌面窗口中。
 每个应用都有自己的任务栏按钮、开始菜单项、通知，
@@ -47,6 +52,9 @@ DSA 1.3.0 正在 `develop` 上开发，尚未发布，它没有虚拟机：
 所以请把您发现的问题告诉我们。
 其他主机正在开发中，尚未发布
 （参见[支持的平台](#支持的平台)）。
+
+**DSA 1.0 来了。** 第一个稳定版本让 Android 应用重新回到 Windows 桌面。
+[观看发布影片](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
 
 ## 支持的平台
 
@@ -184,16 +192,13 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 在已发布的 1.2.x 中，以下是目前的情况：
 
 - 只发布了 Windows 版本。Linux 和 macOS 正在开发中，Android 和网页浏览器主机计划在 1.3.0 中提供。
-- Android 在专用虚拟机中运行，因此任务管理器显示的是虚拟机（`vmmem`），而不是每个 Android 进程。没有虚拟机的结构是开发中的 1.3.0。
-- DSA Settings 只有英语和韩语界面。
+- Android 在专用虚拟机中运行，因此任务管理器显示的是虚拟机（`vmmem`），而不是每个 Android 进程。没有虚拟机的结构是正在开发中的 1.3.0。
 - 只能运行 64 位应用：`arm64-v8a`，以及在 x64 上的 `x86_64`。32 位应用无法运行。
 - Widevine 为 L3 级别，因此受保护的视频流最多以标清播放。
 - Google Play 在 DSA 上未经 Google 认证；Google 可能会要求您注册设备。
-- 剪贴板只共享文本。
+- 剪贴板共享文本和图片。转换为 PNG 后大于 12 MiB 的图片不会共享，其他类型的内容（例如复制的文件）会留在复制它的那一侧。
 - 缩放选项 **System (forced)** 尚不可用，其效果与 **System** 相同。
-- UI Automation 导出存在 [UI Automation](#ui-automation) 一节中列出的不足。
-- 没有 Google Play 时，地址查询给出的是区域
-  （从国家到城市，在韩国则到区），而不是街道地址。
+- 没有 Google Play 时，地址查询给出的是区域（从国家到城市，在韩国到区），而不是街道地址。
 
 ## 用户指南
 
@@ -221,10 +226,9 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
   **Open by default**（默认打开）和 **App info**（应用信息）。
 - 实时调整窗口大小而无需重新创建应用，最大化时填满显示器的工作区。
 - 应用的全屏请求（例如视频播放器的全屏按钮）会填满屏幕；
-  指针碰到屏幕顶部边缘时会显示标题栏。
-  只隐藏自身栏的应用（例如短视频信息流）则留在窗口中。
-  这两种行为都可以在 DSA Settings 中为所有应用或单个应用设置，
-  F11 始终可以切换全屏。
+  按 Alt 会显示标题栏，如果您打开相应选项，把指针移到屏幕顶部边缘也会显示（默认关闭，以免遮住游戏）。
+  只是隐藏自身栏的应用（例如短视频信息流）会留在窗口中。
+  这两种行为都可以在 DSA Settings 中为所有应用或单个应用选择，F11 始终可以切换全屏。
 - 在每台显示器上都输出清晰的画面。
   当您把应用移到缩放比例不同的显示器上时，
   窗口一到达那里，应用就会以新的比例重新绘制，
@@ -264,9 +268,8 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 - 在后台运行的应用显示为通知区域图标；
   播放媒体的应用支持媒体键和 Windows 媒体控件。
 - Android 小部件可以放在桌面上，每个小部件都有自己的窗口。
-- 文本剪贴板双向共享，网页链接在 Windows 浏览器中打开，
-  Windows 文件可以在 Android 应用中打开或分享给 Android 应用，
-  您的 Windows 文件夹也可以与 Android 共享。
+- 文本和图片剪贴板双向共享，网页链接在 Windows 浏览器中打开，
+  Windows 文件可以在 Android 应用中打开或分享到 Android 应用，您的 Windows 文件夹也可以与 Android 共享。
 - Android 的文件显示在文件资源管理器导航窗格的 **Android** 下。
 - 安装 APK 的方式包括：双击、使用上下文菜单、把文件拖到窗口上，
   或使用 `dsa install`。
@@ -354,7 +357,7 @@ DSA 不附带任何 Google 软件。
   在 L3 安全级别下，流媒体服务最多只提供标清画质，
   因此请在 Windows 浏览器或应用中观看高清内容。
 - **ARM 转译。** 在 x64 电脑上，仅为 ARM 构建的应用通过转译器运行。
-  开源转译器 Digitalis 随 x64 映像提供，从第一次启动起就会使用。
+  开源转译器 [Digitalis](https://digitalisx64.github.io/) 随 x64 映像提供，从第一次启动起就会使用。
   您可以把它换成 Google 的转译器（`dsa arm-translation fetch google`）
   或您自己的软件包。
   只有 64 位 ARM 应用（`arm64-v8a`）可以运行。
@@ -377,29 +380,23 @@ DSA 把每个 Android 应用窗口中的用户界面
 会把 Android 应用的按钮、列表和文本框看作其窗口中的元素，
 而不是一张图片。
 
-**工作原理。** 当某个 UIA 客户端第一次向 DSA 应用窗口请求其树时，
-窗口会请 Android 中的 DSA 代理开始监视该任务。
-代理只读取该任务的 Android 无障碍节点，并发送给主机：
-先发送整棵树，之后只发送变化部分。
-主机把这棵树保存在窗口进程中，
-因此每次读取属性和每次导航调用都在本地回答，无需往返虚拟机。
-如果 30 秒内没有 UIA 客户端监听，监视就会停止，Android 也会停止读取节点。
-不使用任何 UIA 客户端的用户不会为此付出任何开销。
+**工作原理。** 当屏幕阅读器开启，或者有 UIA 客户端监听焦点变化时，窗口会请求 Android 中的 DSA 代理监视它的任务。
+代理只读取该任务的 Android 无障碍节点并发送给主机：先发送整棵树，之后发送变化，焦点变化会立即发送。
+主机把树保存在窗口进程中，因此每次读取属性和每次导航调用都在本地应答，无需与虚拟机往返。
+其他 UIA 客户端在请求时会得到一次读取的树，间隔至少 5 秒，因为持续监视会让应用卡顿。
+没有客户端时，监视就会停止，Android 也不再读取节点。
+不使用 UIA 客户端的用户不会为此付出任何代价。
 
 **每个元素携带的信息。**
 
 - **Control type**（控件类型），根据 Android 视图类及其状态确定：
-  按钮、复选框、单选按钮、编辑框、滑块、进度条、组合框、列表、列表项、
-  选项卡、菜单、图像、文本、文档（用于 `WebView`）、工具栏和组。
-  Android 的开关是带有 Toggle 模式的按钮，标题是文本。
-- **Name**（名称）：内容描述；没有时使用文本；
-  再没有时使用空编辑框的提示文字。
-  没有自己名称的可点击元素会采用其子元素的名称。
+  按钮、复选框、单选按钮、编辑框、滑块、进度条、组合框、列表、列表项、选项卡、菜单、图像、文本、文档（`WebView`）、工具栏和组。
+  Android 的开关是带 Toggle 模式的按钮，标题是文本。
+- **Name**（名称）：内容描述；没有时使用文本；再没有时使用空编辑框的提示。
+  没有自己名称的可点击元素会使用其子元素的名称。
 - **AutomationId**：Android 视图的资源 ID，例如 `com.example:id/send`。
 - **ClassName**：Android 视图类。**FrameworkId** 为 `Android`。
-- **HelpText**（提示文字）、**ItemStatus**（Android 的状态描述）、
-  **IsEnabled**、**IsKeyboardFocusable**、**HasKeyboardFocus**、
-  **IsPassword**，以及屏幕坐标下的 **BoundingRectangle**。
+- **HelpText**（提示文字）、**ItemStatus**（Android 的状态描述）、**IsEnabled**、**IsKeyboardFocusable**、**HasKeyboardFocus**、**IsPassword**，以及以屏幕坐标表示的 **BoundingRectangle**。
 - Android 报告为对用户不可见的元素不会出现在树中。
 - 密码框的内容绝不会以文本形式离开 Android：每个字符都以圆点表示。
 
@@ -408,43 +405,50 @@ DSA 把每个 Android 应用窗口中的用户界面
 | UIA 模式 | Android 操作 |
 |---|---|
 | Invoke | `ACTION_CLICK` |
-| Value (`SetValue`) | `ACTION_SET_TEXT`，替换字段的全部文本 |
+| Value（`SetValue`） | `ACTION_SET_TEXT`，替换字段的全部文本 |
 | Toggle | `ACTION_CLICK` |
-| SelectionItem (`Select`) | `ACTION_SELECT`；节点没有选择操作时使用 `ACTION_CLICK` |
-| Scroll | `ACTION_SCROLL_FORWARD` 和 `ACTION_SCROLL_BACKWARD`，按页滚动；不支持滚动百分比 |
-| `SetFocus` | `ACTION_FOCUS`；节点无法获得输入焦点时使用 `ACTION_ACCESSIBILITY_FOCUS` |
+| SelectionItem（`Select`） | `ACTION_SELECT`，节点没有选择操作时为 `ACTION_CLICK` |
+| Scroll | `ACTION_SCROLL_FORWARD` 和 `ACTION_SCROLL_BACKWARD`，按页滚动，并提供滚动百分比 |
+| `SetFocus` | `ACTION_FOCUS`，节点无法获得输入焦点时为 `ACTION_ACCESSIBILITY_FOCUS` |
+| Text（编辑框） | 按字符、单词和行的范围；`Select` 移动光标 |
+| RangeValue（滑块） | `ACTION_SET_PROGRESS` |
+| ExpandCollapse | `ACTION_EXPAND` 和 `ACTION_COLLAPSE` |
+| Grid、Table、GridItem、TableItem | 列表和网格及其项目 |
+| ScrollItem | `ACTION_SHOW_ON_SCREEN`，屏幕外的项目为 `ACTION_SCROLL_TO_POSITION` |
+| 上下文菜单、LegacyIAccessible | 上下文菜单为 `ACTION_LONG_CLICK` |
 
-这些操作直接作用于节点。它们不会移动鼠标，也不会注入触摸。
+这些操作直接发送给节点，不会移动鼠标，也不会注入触摸。
 
-**事件。** 窗口会引发以下事件：
-焦点变化（窗口位于前台时）；
-子元素出现或消失时的结构变化；
-名称、值、切换状态、选择、启用状态和边界矩形的属性变化。
+**事件。** 窗口会引发焦点变化（窗口在前台时）、子元素出现或消失时的结构变化，以及名称、值、切换状态、选择、启用状态和边界矩形的属性变化。
 只有在有客户端监听时才会引发事件。
 
 **文本输入。** `SetValue` 一步设置字段的文本。
-打字、组字和输入法则像人在键盘前操作一样，
-通过 TSF 和应用的 `InputConnection` 进行。
+打字、输入法组字和输入法则和坐在键盘前的人一样，通过 TSF 和应用的 `InputConnection` 进行。
 
 **窗口本身。** 窗口的名称就是应用的名称。
-标题栏按钮（最小化、最大化或还原、关闭）和标题栏上的返回箭头
-都是树中带名称的按钮。
+标题栏按钮（最小化、最大化或还原、关闭）和标题栏的返回箭头是树中带名称的按钮。
 
-**在其他工具中使用。** 任何 UIA 客户端都可以使用，
-例如 Inspect 和 Accessibility Insights for Windows，
-或 FlaUI 等库。
-先按名称找到应用的窗口，
-再按 AutomationId、名称或控件类型找到其中的元素。
-对于需要按下某个坐标点而不是某个元素的脚本，
-`dsa tap <package> <x> <y>` 会在应用的任务内按下该点。
+**在其他工具中使用。** 任何 UIA 客户端都可以使用，例如 Inspect 和 Accessibility Insights for Windows，或 FlaUI 等库。
+按名称找到应用的窗口，再按 AutomationId、名称或控件类型找到其中的元素。
+对于需要按某个位置而不是某个元素的脚本，`dsa tap <package> <x> <y>` 可以在应用的任务内按下。
 
-**尚未支持。** 目前没有 Text 模式，没有 RangeValue 或 ExpandCollapse 模式，
-不能通过 UIA 长按，没有标题级别，
-也没有通知或实时区域事件。
-Android 的无障碍焦点不会导出，只导出输入焦点。
-改进工作在议题
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744)
-（未关闭）中跟踪。
+标题带有标题级别，对话框和弹出窗口是会引发窗口打开事件的窗口，实时区域以及应用的播报和 Toast 以通知形式引发。
+客户端看到的焦点是 Android 的输入焦点和无障碍焦点中最后移动的那一个。
+
+**追踪一次焦点移动。** 每次焦点移动会在三个环节各记录一行，因此可以找出变慢或丢失的焦点停在了哪个环节。
+每一行都以 `accessibility focus trace: task <task>: focus <id>, accessibility focus <id>` 开头，然后写出它的环节和经过的时间，时间是记录该行的机器的时钟自 1970 年起的毫秒数：
+
+1. Android 中的代理发送移动时（`the agent sent it at <ms> ms`，然后是距 Android 事件多久）。
+   这一行写入 Android 的日志（标签 `DsaAgent`），并保存在内存中供诊断包使用，因为 Android 的日志是共享的，几分钟内就会被覆盖。
+2. 主机服务转发移动时（`the host service sent it on at <ms> ms`）。
+   这一行写入服务的日志，即机器 DSA 数据文件夹中的 `dsa-hostd.log`，写在该 Android 所属用户的 ID 之后。
+   只有管理员可以读取该文件夹。
+3. 窗口引发 UI Automation 焦点事件时（`the window raised UI Automation's focus event at <ms> ms`）。
+   这一行写入 `%LOCALAPPDATA%\DSA\logs` 中的 `dsa-wm.log`。
+
+要把三者放在一起阅读，请运行 `dsa logs collect -o diag.zip`。
+诊断包中，代理的行在 `android/focus-trace.txt`，服务的行在 `host/dsa-hostd.log`（只有与您的用户相关的行），窗口的行在 `host/dsa-wm.log`。
+在每个文件中搜索 `accessibility focus trace: task <task>: focus <id>` 并对齐时间：两个环节之间的差值就是移动在它们之间花费的时间。
 
 </details>
 
@@ -459,20 +463,13 @@ Android 的无障碍焦点不会导出，只导出输入焦点。
 按钮、开关、列表和文本框都可以不用鼠标操作。
 JAWS 使用同一棵树；项目尚未对其进行检查，欢迎反馈。
 
-**正在改进的内容。** 以下各项来自一位屏幕阅读器用户的报告，即议题
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744)。
-每一项都尚未完成，并在该议题中跟踪：
+**一位屏幕阅读器用户报告后的改变。** 议题
+[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) 发现了三处不足。
+每一项的代码都已加入，议题会保持打开，直到屏幕阅读器用户确认：
 
-- **更快的焦点。** 目前焦点变化会先在 Android 中等待，然后才到达 Windows，
-  按键后大约需要 250 到 450 毫秒；
-  按住方向键时，每秒大约移动四步。
-  计划是立即发送焦点变化，只读取事件来源的任务，
-  并且只在有 UIA 客户端监听时使用较短的时间间隔。
-- **无障碍焦点。** 目前只导出输入焦点，
-  因此 Android 无障碍焦点的移动不会引发焦点事件。
-- **Text 模式。** 编辑框还没有 Text 模式，
-  NVDA 需要用它按字符、单词和行来朗读和查看文本。
-  编辑框的值可以读取和设置。
+- **更快的焦点。** 屏幕阅读器监听时，焦点变化会立即发送到 Windows，而不是在 Android 中等待 250 到 450 毫秒，Android 也只读取发生变化的节点。
+- **无障碍焦点。** Android 无障碍焦点的移动会引发焦点事件。
+- **Text 模式。** 编辑框具有 Text 模式，NVDA 用它按字符、单词和行来朗读和查看文本。
 
 **DSA 自己的窗口。**
 

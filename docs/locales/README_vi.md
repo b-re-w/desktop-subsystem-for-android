@@ -23,6 +23,11 @@
 
 ## DSA là gì
 
+<p align="center">
+  <img src="../../.github/assets/dsa-concept.png" alt="Hình ảnh ý tưởng của DSA: các ứng dụng Android trong cửa sổ riêng trên desktop Windows" width="860"><br>
+  <sub>Hình ảnh ý tưởng của DSA</sub>
+</p>
+
 DSA chạy ứng dụng Android trên desktop và hiển thị mỗi tác vụ (task) Android trong một cửa sổ
 desktop gốc. Mỗi ứng dụng có nút riêng trên thanh tác vụ, mục riêng trong menu Bắt
 đầu, thông báo riêng và mục riêng trong danh sách ứng dụng đã cài đặt, giống như với Windows
@@ -41,6 +46,9 @@ trước (xem [Cập nhật và kênh phát hành](#cập-nhật-và-kênh-phát
 thử trong CI, và việc kiểm tra thủ công trên phần cứng thật vẫn tiếp tục với mỗi bản phát hành,
 vì vậy hãy báo cho chúng tôi những gì bạn phát hiện. Các máy chủ khác đang được phát triển và
 chưa phát hành (xem [Nền tảng được hỗ trợ](#nền-tảng-được-hỗ-trợ)).
+
+**DSA 1.0 đã ra mắt.** Bản phát hành ổn định đầu tiên đưa ứng dụng Android trở lại desktop Windows.
+[Xem video ra mắt](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Nền tảng được hỗ trợ
 
@@ -182,15 +190,14 @@ Những điều sau đúng ở thời điểm hiện tại, trong bản 1.2.x đ
   duyệt web được dự kiến cho 1.3.0.
 - Android chạy trong một VM riêng, nên Task Manager hiện VM (`vmmem`) thay vì từng tiến trình
   Android. Cấu trúc không có VM là 1.3.0, đang được phát triển.
-- DSA Settings chỉ hiển thị bằng tiếng Anh và tiếng Hàn.
 - Chỉ ứng dụng 64-bit chạy được: `arm64-v8a` và, trên x64, `x86_64`. Ứng dụng 32-bit không chạy.
 - Widevine ở mức L3, nên luồng được bảo vệ phát tối đa ở độ nét tiêu chuẩn.
 - Google Play trên DSA không được Google chứng nhận. Google có thể yêu cầu bạn đăng ký thiết bị.
-- Bộ nhớ tạm chỉ chia sẻ văn bản.
+- Bộ nhớ tạm chia sẻ văn bản và hình ảnh. Hình ảnh lớn hơn 12 MiB ở dạng PNG không được chia sẻ,
+  và các loại nội dung khác, chẳng hạn tệp đã sao chép, ở lại bên đã sao chép.
 - Lựa chọn co giãn **System (forced)** chưa có và hoạt động như **System**.
-- Phần xuất UI Automation còn những thiếu sót liệt kê trong [UI Automation](#ui-automation).
-- Tra cứu địa chỉ khi không có Google Play cho biết khu vực (từ quốc gia đến thành phố, hoặc quận
-  ở Hàn Quốc), không phải địa chỉ đường phố.
+- Tra cứu địa chỉ khi không có Google Play cho biết khu vực (từ quốc gia đến thành phố, hoặc quận ở
+  Hàn Quốc), không phải địa chỉ đường phố.
 
 ## Hướng dẫn sử dụng
 
@@ -216,11 +223,11 @@ dự án cho người mới.
   **Open by default** (mở theo mặc định) và **App info** (thông tin ứng dụng).
 - Thay đổi kích thước trực tiếp mà không tạo lại ứng dụng, và phóng to lấp đầy vùng làm việc của
   màn hình.
-- Khi ứng dụng yêu cầu toàn màn hình, chẳng hạn nút toàn màn hình của trình phát video, ứng dụng
-  sẽ lấp đầy màn hình. Thanh tiêu đề xuất hiện khi con trỏ chạm mép trên. Các ứng dụng chỉ ẩn
-  thanh của mình, chẳng hạn một luồng video ngắn, vẫn ở trong cửa sổ. Cả hai đều là lựa chọn
-  trong DSA Settings, cho tất cả ứng dụng hoặc cho từng ứng dụng, và F11 luôn bật hoặc tắt toàn
-  màn hình.
+- Khi ứng dụng yêu cầu toàn màn hình, chẳng hạn nút toàn màn hình của trình phát video, nó lấp đầy
+  màn hình; phím Alt hiện thanh tiêu đề, và con trỏ ở mép trên cũng vậy nếu bạn bật tùy chọn đó (mặc
+  định tắt để nó không bao giờ che trò chơi). Ứng dụng chỉ ẩn các thanh của mình, chẳng hạn một
+  nguồn video ngắn, vẫn ở trong cửa sổ. Cả hai là lựa chọn trong DSA Settings, cho mọi ứng dụng hoặc
+  cho từng ứng dụng, và F11 luôn chuyển đổi toàn màn hình.
 - Hình ảnh sắc nét trên mọi màn hình. Khi bạn chuyển ứng dụng sang màn hình có tỷ lệ khác,
   ứng dụng vẽ lại ở tỷ lệ mới ngay khi cửa sổ của nó đến đó, hoặc DSA co giãn cửa sổ thay cho
   ứng dụng, tùy bạn chọn cho từng ứng dụng. Theo mặc định, ứng dụng tự nhận là xử lý được thay
@@ -257,9 +264,9 @@ dự án cho người mới.
 - Ứng dụng chạy nền hiện thành biểu tượng trong vùng thông báo, với phím đa phương tiện và điều
   khiển đa phương tiện của Windows cho ứng dụng phát nội dung.
 - Widget Android đặt trên desktop, mỗi widget trong một cửa sổ riêng.
-- Bộ nhớ tạm văn bản dùng chung hai chiều, liên kết web mở trong trình duyệt Windows, tệp Windows
-  mở bằng và chia sẻ vào ứng dụng Android, và các thư mục Windows của bạn được chia sẻ với
-  Android.
+- Bộ nhớ tạm văn bản và hình ảnh dùng chung hai chiều, liên kết web mở trong trình duyệt Windows,
+  tệp Windows mở được trong ứng dụng Android và chia sẻ được vào đó, và các thư mục Windows của bạn
+  được chia sẻ với Android.
 - Tệp của Android trong File Explorer, dưới mục **Android** ở ngăn điều hướng.
 - Cài APK bằng nhấp đúp, từ menu ngữ cảnh, bằng cách thả tệp lên một cửa sổ hoặc bằng
   `dsa install`, với một cửa sổ cho biết APK là gì trước khi Android khởi động.
@@ -331,7 +338,7 @@ lại từ DSA Settings hoặc dòng lệnh.
   tuyến gửi tối đa độ nét tiêu chuẩn, vì vậy hãy xem ở độ nét cao trong trình duyệt hoặc ứng dụng
   Windows.
 - **Dịch ARM.** Trên PC x64, các ứng dụng chỉ được xây dựng cho ARM chạy qua một trình dịch.
-  Trình dịch mã nguồn mở Digitalis đi kèm ảnh x64 và được dùng ngay từ lần khởi động đầu tiên.
+  Trình dịch mã nguồn mở [Digitalis](https://digitalisx64.github.io/) đi kèm ảnh x64 và được dùng ngay từ lần khởi động đầu tiên.
   Bạn có thể thay nó bằng trình dịch của Google (`dsa arm-translation fetch google`) hoặc một gói
   của riêng bạn. Chỉ ứng dụng ARM 64-bit (`arm64-v8a`) chạy được. Trên PC ARM64, Android tự chạy
   ứng dụng ARM.
@@ -352,64 +359,90 @@ DSA cung cấp giao diện người dùng bên trong mỗi cửa sổ ứng dụ
 máy khách UIA khác thấy nút, danh sách và ô văn bản của ứng dụng Android như các phần tử của cửa
 sổ, thay vì một bức ảnh.
 
-**Cách hoạt động.** Khi một máy khách UIA lần đầu hỏi cửa sổ ứng dụng DSA về cây của nó, cửa sổ
-yêu cầu agent của DSA trong Android theo dõi tác vụ đó. Agent chỉ đọc các nút trợ năng của
-Android cho tác vụ đó và gửi chúng đến máy chủ: trước tiên là toàn bộ cây, sau đó là các thay
-đổi. Máy chủ giữ cây trong tiến trình cửa sổ, nên mọi lần đọc thuộc tính và mọi lệnh điều hướng
-đều được trả lời tại chỗ, không phải đi vòng qua VM. Khi không có máy khách UIA nào lắng nghe
-trong 30 giây, việc theo dõi dừng lại và Android ngừng đọc các nút. Người dùng không dùng máy
-khách UIA nào thì không tốn gì cho việc này.
+**Cách hoạt động.** Khi trình đọc màn hình đang bật, hoặc một máy khách UIA lắng nghe thay đổi tiêu
+điểm, cửa sổ nhờ agent của DSA trong Android theo dõi tác vụ của nó. Agent chỉ đọc các nút trợ năng
+Android của tác vụ đó và gửi chúng đến máy chủ: trước tiên là cả cây, sau đó là các thay đổi, còn
+thay đổi tiêu điểm được gửi ngay. Máy chủ giữ cây trong tiến trình của cửa sổ, nên mọi lần đọc thuộc
+tính và mọi lệnh điều hướng đều được trả lời tại chỗ, không cần đi về VM. Các máy khách UIA khác nhận
+cây được đọc một lần khi chúng hỏi, cách nhau ít nhất 5 giây, vì theo dõi liên tục làm ứng dụng giật.
+Khi không còn máy khách nào, việc theo dõi dừng lại và Android thôi đọc các nút. Người không dùng máy
+khách UIA nào không phải trả gì cho tính năng này.
 
 **Mỗi phần tử mang những gì.**
 
-- **Control type** (loại điều khiển), từ lớp view của Android và trạng thái của nó: nút, hộp
-  kiểm, nút chọn một, ô nhập, thanh trượt, thanh tiến trình, hộp tổ hợp, danh sách, mục danh
-  sách, thẻ, menu, hình ảnh, văn bản, tài liệu (cho `WebView`), thanh công cụ và nhóm. Công tắc
-  Android là một nút có mẫu Toggle, và tiêu đề là văn bản.
+- **Control type** (loại điều khiển), từ lớp view của Android và trạng thái của nó: nút, hộp kiểm,
+  nút radio, ô nhập, thanh trượt, thanh tiến trình, hộp tổ hợp, danh sách, mục danh sách, thẻ, menu,
+  hình ảnh, văn bản, tài liệu (cho `WebView`), thanh công cụ và nhóm. Công tắc Android là một nút có
+  mẫu Toggle, còn tiêu đề là văn bản.
 - **Name** (tên): mô tả nội dung, nếu không có thì văn bản, nếu không có nữa thì gợi ý của ô nhập
-  trống. Một phần tử có thể nhấp mà không có tên riêng sẽ lấy tên của các phần tử con.
+  trống. Phần tử bấm được mà không có tên riêng sẽ lấy tên của các phần tử con.
 - **AutomationId**: ID tài nguyên của view Android, chẳng hạn `com.example:id/send`.
 - **ClassName**: lớp view của Android. **FrameworkId** là `Android`.
 - **HelpText** (gợi ý), **ItemStatus** (mô tả trạng thái của Android), **IsEnabled**,
-  **IsKeyboardFocusable**, **HasKeyboardFocus**, **IsPassword** và **BoundingRectangle** theo tọa
-  độ màn hình.
+  **IsKeyboardFocusable**, **HasKeyboardFocus**, **IsPassword** và **BoundingRectangle** theo tọa độ
+  màn hình.
 - Những phần tử mà Android báo là người dùng không nhìn thấy sẽ bị loại khỏi cây.
-- Ô mật khẩu không bao giờ rời Android dưới dạng văn bản: mỗi ký tự đến dưới dạng một dấu chấm
-  tròn.
+- Ô mật khẩu không bao giờ rời Android dưới dạng văn bản: mỗi ký tự đến dưới dạng một dấu chấm tròn.
 
 **Các mẫu (pattern) và tác dụng của chúng trong Android.**
 
-| Mẫu UIA | Hành động Android |
+| Mẫu UIA | Hành động trong Android |
 |---|---|
 | Invoke | `ACTION_CLICK` |
-| Value (`SetValue`) | `ACTION_SET_TEXT`, thay thế toàn bộ văn bản của ô |
+| Value (`SetValue`) | `ACTION_SET_TEXT`, thay toàn bộ văn bản của ô |
 | Toggle | `ACTION_CLICK` |
 | SelectionItem (`Select`) | `ACTION_SELECT`, hoặc `ACTION_CLICK` khi nút không có hành động chọn |
-| Scroll | `ACTION_SCROLL_FORWARD` và `ACTION_SCROLL_BACKWARD`, theo trang; không có phần trăm cuộn |
+| Scroll | `ACTION_SCROLL_FORWARD` và `ACTION_SCROLL_BACKWARD`, theo trang, kèm phần trăm cuộn |
 | `SetFocus` | `ACTION_FOCUS`, hoặc `ACTION_ACCESSIBILITY_FOCUS` khi nút không nhận được tiêu điểm nhập |
+| Text (ô nhập) | các khoảng theo ký tự, từ và dòng; `Select` di chuyển con trỏ |
+| RangeValue (thanh trượt) | `ACTION_SET_PROGRESS` |
+| ExpandCollapse | `ACTION_EXPAND` và `ACTION_COLLAPSE` |
+| Grid, Table, GridItem, TableItem | danh sách, lưới và các mục của chúng |
+| ScrollItem | `ACTION_SHOW_ON_SCREEN`, hoặc `ACTION_SCROLL_TO_POSITION` cho mục nằm ngoài màn hình |
+| Menu ngữ cảnh, LegacyIAccessible | `ACTION_LONG_CLICK` cho menu ngữ cảnh |
 
-Các hành động này đi thẳng đến nút. Chúng không di chuyển chuột hay giả lập thao tác chạm.
+Các hành động này đi thẳng đến nút. Chúng không di chuyển chuột hay giả lập chạm.
 
 **Sự kiện.** Cửa sổ phát sự kiện thay đổi tiêu điểm (khi nó ở phía trước), thay đổi cấu trúc khi
-phần tử con xuất hiện hoặc biến mất, và thay đổi thuộc tính cho tên, giá trị, trạng thái bật
-tắt, lựa chọn, trạng thái bật và hình chữ nhật bao. Sự kiện chỉ được phát khi có máy khách lắng
-nghe.
+phần tử con xuất hiện hay biến mất, và thay đổi thuộc tính cho tên, giá trị, trạng thái bật tắt, lựa
+chọn, trạng thái bật và hình chữ nhật bao. Sự kiện chỉ được phát khi có máy khách lắng nghe.
 
-**Nhập văn bản.** `SetValue` đặt văn bản của ô trong một bước. Còn gõ phím, soạn chữ và bộ gõ thì
-đi qua TSF và `InputConnection` của ứng dụng, như với một người ngồi trước bàn phím.
+**Nhập văn bản.** `SetValue` đặt văn bản của ô trong một bước. Còn gõ phím, soạn chữ và bộ gõ thì đi
+qua TSF và `InputConnection` của ứng dụng, như với một người ngồi trước bàn phím.
 
-**Bản thân cửa sổ.** Tên cửa sổ là tên ứng dụng. Các nút tiêu đề (thu nhỏ, phóng to hoặc khôi
-phục, đóng) và mũi tên quay lại trên thanh tiêu đề là các nút có tên trong cây.
+**Bản thân cửa sổ.** Tên cửa sổ là tên ứng dụng. Các nút tiêu đề (thu nhỏ, phóng to hoặc khôi phục,
+đóng) và mũi tên quay lại trên thanh tiêu đề là các nút có tên trong cây.
 
 **Dùng từ các công cụ khác.** Mọi máy khách UIA đều dùng được, chẳng hạn Inspect và Accessibility
-Insights for Windows, hoặc các thư viện như FlaUI. Tìm cửa sổ ứng dụng theo tên, rồi tìm các phần
-tử của nó theo AutomationId, tên hoặc loại điều khiển. Với các script cần nhấn vào một điểm thay
-vì một phần tử, `dsa tap <package> <x> <y>` nhấn bên trong tác vụ của ứng dụng.
+Insights for Windows, hoặc các thư viện như FlaUI. Tìm cửa sổ của ứng dụng theo tên, rồi tìm các phần
+tử theo AutomationId, tên hoặc loại điều khiển. Với script cần nhấn vào một điểm thay vì một phần tử,
+`dsa tap <package> <x> <y>` nhấn bên trong tác vụ của ứng dụng.
 
-**Chưa có.** Chưa có mẫu Text, mẫu RangeValue hay ExpandCollapse, chưa có nhấn giữ qua UIA, chưa
-có cấp tiêu đề, và chưa có sự kiện thông báo hay live region. Tiêu điểm trợ năng của Android chưa
-được xuất ra, chỉ có tiêu điểm nhập. Các cải tiến được theo dõi trong issue
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) (đang mở).
+Tiêu đề mang cấp tiêu đề của nó, hộp thoại và cửa sổ bật lên là các cửa sổ phát sự kiện mở cửa sổ,
+còn vùng trực tiếp (live region), thông báo và toast của ứng dụng được phát dưới dạng thông báo. Tiêu
+điểm mà máy khách thấy là tiêu điểm nào di chuyển sau cùng, giữa tiêu điểm nhập và tiêu điểm trợ năng
+của Android.
+
+**Lần theo một lần di chuyển tiêu điểm.** Mỗi lần tiêu điểm di chuyển ghi một dòng ở mỗi chặng trong
+ba chặng, nên có thể xác định tiêu điểm chậm hay bị mất đã dừng ở chặng nào. Mọi dòng bắt đầu bằng
+`accessibility focus trace: task <task>: focus <id>, accessibility focus <id>`, rồi nêu chặng của nó
+và thời điểm đi qua, tính bằng mili giây kể từ 1970 theo đồng hồ của máy ghi dòng đó:
+
+1. Agent trong Android, khi nó gửi lần di chuyển (`the agent sent it at <ms> ms`, rồi bao lâu sau sự
+   kiện của Android). Dòng này vào log của Android (thẻ `DsaAgent`) và được giữ trong bộ nhớ cho gói
+   chẩn đoán, vì log của Android dùng chung và bị ghi đè trong vài phút.
+2. Dịch vụ máy chủ, khi nó chuyển tiếp lần di chuyển (`the host service sent it on at <ms> ms`). Dòng
+   này vào log của dịch vụ, `dsa-hostd.log` trong thư mục dữ liệu DSA của máy, sau ID của người dùng
+   sở hữu Android đó. Chỉ quản trị viên đọc được thư mục ấy.
+3. Cửa sổ, khi nó phát sự kiện tiêu điểm của UI Automation
+   (`the window raised UI Automation's focus event at <ms> ms`). Dòng này vào `dsa-wm.log` trong
+   `%LOCALAPPDATA%\DSA\logs`.
+
+Để đọc cả ba cùng lúc, hãy chạy `dsa logs collect -o diag.zip`. Gói này chứa các dòng của agent
+trong `android/focus-trace.txt`, của dịch vụ trong `host/dsa-hostd.log` (chỉ những dòng về người dùng
+của bạn) và của cửa sổ trong `host/dsa-wm.log`. Tìm trong từng tệp
+`accessibility focus trace: task <task>: focus <id>` rồi xếp các thời điểm cạnh nhau: hiệu giữa hai
+chặng là thời gian lần di chuyển nằm giữa chúng.
 
 </details>
 
@@ -423,18 +456,14 @@ Automation ở trên: các điều khiển có tên và vai trò, tiêu điểm 
 tắc, danh sách và ô văn bản có thể dùng mà không cần chuột. JAWS dùng cùng cây đó. Dự án chưa
 kiểm tra JAWS, vì vậy rất hoan nghênh các báo cáo.
 
-**Những gì đang được cải thiện.** Các mục này đến từ báo cáo của một người dùng trình đọc màn
-hình, issue [#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744). Mỗi
-mục đều đang mở và được theo dõi ở đó:
+**Những gì đã thay đổi sau báo cáo của một người dùng trình đọc màn hình.** Issue
+[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) tìm ra ba thiếu sót.
+Mã cho từng mục đã có, và issue vẫn mở cho đến khi người dùng trình đọc màn hình xác nhận:
 
-- **Tiêu điểm nhanh hơn.** Hiện nay một thay đổi tiêu điểm phải chờ trong Android trước khi đến
-  Windows, khoảng 250 đến 450 ms sau khi nhấn phím, và giữ phím mũi tên chỉ di chuyển khoảng bốn
-  bước mỗi giây. Kế hoạch là gửi thay đổi tiêu điểm ngay lập tức, chỉ đọc tác vụ nơi sự kiện phát
-  ra, và chỉ dùng các khoảng thời gian ngắn khi có máy khách UIA lắng nghe.
-- **Tiêu điểm trợ năng.** Hiện nay chỉ tiêu điểm nhập được xuất ra, nên việc di chuyển tiêu điểm
-  trợ năng của Android không phát sự kiện tiêu điểm nào.
-- **Mẫu Text.** Ô nhập chưa có mẫu Text, thứ NVDA dùng để đọc và xem lại văn bản theo ký tự, từ và
-  dòng. Giá trị của chúng có thể đọc và đặt được.
+- **Tiêu điểm nhanh hơn.** Khi trình đọc màn hình lắng nghe, thay đổi tiêu điểm đến Windows ngay
+  thay vì chờ 250 đến 450 ms trong Android, và Android chỉ đọc nút đã thay đổi.
+- **Tiêu điểm trợ năng.** Việc di chuyển tiêu điểm trợ năng của Android phát sự kiện tiêu điểm.
+- **Mẫu Text.** Ô nhập có mẫu Text, thứ NVDA dùng để đọc và xem lại văn bản theo ký tự, từ và dòng.
 
 **Các cửa sổ của chính DSA.**
 

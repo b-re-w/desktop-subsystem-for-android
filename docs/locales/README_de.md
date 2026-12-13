@@ -23,6 +23,11 @@
 
 ## Was DSA ist
 
+<p align="center">
+  <img src="../../.github/assets/dsa-concept.png" alt="DSA-Konzeptbild: Android-Apps in eigenen Fenstern auf dem Windows-Desktop" width="860"><br>
+  <sub>DSA-Konzeptbild</sub>
+</p>
+
 DSA führt Android-Apps auf dem Desktop aus und zeigt jeden Android-Task in einem nativen
 Desktop-Fenster. Jede App hat eine eigene Schaltfläche in der Taskleiste, einen Eintrag
 im Startmenü, eigene Benachrichtigungen und einen Eintrag in der Liste der installierten Apps,
@@ -41,6 +46,8 @@ Vorabversionen. Ab 1.0 gibt es Releases in einem stabilen und einem Vorabversion
 getestet, und mit jedem Release werden sie weiter von Hand auf echter Hardware geprüft. Bitte
 melden Sie daher, was Ihnen auffällt. Weitere Hosts sind in Arbeit und noch nicht
 veröffentlicht (siehe [Unterstützte Plattformen](#unterstützte-plattformen)).
+
+**DSA 1.0 ist da.** Das erste stabile Release bringt Android-Apps zurück auf den Windows-Desktop. [Den Launch-Film ansehen](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Unterstützte Plattformen
 
@@ -190,15 +197,15 @@ Derzeit gilt im veröffentlichten 1.2.x:
   Webbrowser sind für 1.3.0 geplant.
 - Android läuft in einer eigenen VM, daher zeigt der Task-Manager die VM (`vmmem`) statt jedes
   einzelnen Android-Prozesses. Die Struktur ohne VM ist 1.3.0, das in Entwicklung ist.
-- DSA Settings gibt es nur auf Englisch und Koreanisch.
 - Nur 64-Bit-Apps laufen: `arm64-v8a` und auf x64 `x86_64`. 32-Bit-Apps laufen nicht.
 - Widevine ist L3, daher laufen geschützte Streams höchstens in Standardauflösung.
 - Google Play ist auf DSA nicht von Google zertifiziert. Google fordert Sie unter Umständen auf,
   das Gerät zu registrieren.
-- Die Zwischenablage teilt nur Text.
+- Die Zwischenablage teilt Text und Bilder. Ein Bild, das als PNG größer als 12 MiB ist, wird
+  nicht geteilt, und andere Inhalte, etwa kopierte Dateien, bleiben auf der Seite, auf der sie
+  kopiert wurden.
 - Die Skalierungsoption **System (forced)** ist noch nicht verfügbar und verhält sich wie
   **System**.
-- Der UI-Automation-Export hat die unter [UI Automation](#ui-automation) aufgeführten Lücken.
 - Adressabfragen ohne Google Play liefern das Gebiet (vom Land bis zur Stadt, in Korea bis zum
   Bezirk), keine Straßenadressen.
 
@@ -271,7 +278,7 @@ erklärt das Projekt für Neueinsteiger.
 - Apps, die im Hintergrund laufen, erscheinen als Symbole im Infobereich, mit Medientasten und
   den Windows-Mediensteuerelementen für Apps, die Medien abspielen.
 - Android-Widgets auf dem Desktop, jedes in einem eigenen Fenster.
-- Die Zwischenablage für Text wird in beide Richtungen geteilt, Weblinks öffnen sich im
+- Die Zwischenablage für Text und Bilder wird in beide Richtungen geteilt, Weblinks öffnen sich im
   Windows-Browser, Windows-Dateien lassen sich in Android-Apps öffnen und mit ihnen teilen, und
   Ihre Windows-Ordner werden mit Android geteilt.
 - Die Dateien von Android im Explorer, unter **Android** im Navigationsbereich.
@@ -369,13 +376,15 @@ Benutzeroberflächenautomatisierung) bereit, dieselbe Schnittstelle, die Windows
 Bildschirmleseprogramme, Testwerkzeuge und andere UIA-Clients sehen die Schaltflächen, Listen und
 Textfelder einer Android-App als Elemente ihres Fensters statt als ein einziges Bild.
 
-**So funktioniert es.** Fragt ein UIA-Client ein DSA-App-Fenster zum ersten Mal nach seinem
-Baum, bittet das Fenster den DSA-Agenten in Android, diesen Task zu beobachten. Der Agent liest
-die Barrierefreiheitsknoten von Android nur für diesen Task und sendet sie an den Host: zuerst
-den ganzen Baum, dann die Änderungen. Der Host hält den Baum im Fensterprozess, sodass jedes
-Lesen einer Eigenschaft und jeder Navigationsaufruf lokal beantwortet wird, ohne Umweg über die
-VM. Hat 30 Sekunden lang kein UIA-Client zugehört, endet die Beobachtung, und Android liest
-keine Knoten mehr. Wer keinen UIA-Client verwendet, zahlt dafür nichts.
+**So funktioniert es.** Solange ein Bildschirmleseprogramm läuft oder ein UIA-Client auf
+Fokusänderungen hört, bittet das Fenster den DSA-Agenten in Android, seinen Task zu beobachten.
+Der Agent liest die Barrierefreiheitsknoten von Android nur für diesen Task und sendet sie an den
+Host: zuerst den ganzen Baum, dann die Änderungen, wobei Fokusänderungen sofort gesendet werden.
+Der Host hält den Baum im Fensterprozess, sodass jedes Lesen einer Eigenschaft und jeder
+Navigationsaufruf lokal beantwortet wird, ohne Umweg über die VM. Jeder andere UIA-Client bekommt
+den Baum einmal gelesen, wenn er danach fragt, höchstens alle 5 Sekunden, weil eine ständige
+Beobachtung Apps ruckeln lässt. Bleibt kein Client übrig, endet die Beobachtung, und Android
+liest keine Knoten mehr. Wer keinen UIA-Client verwendet, zahlt dafür nichts.
 
 **Was jedes Element enthält.**
 
@@ -403,8 +412,14 @@ keine Knoten mehr. Wer keinen UIA-Client verwendet, zahlt dafür nichts.
 | Value (`SetValue`) | `ACTION_SET_TEXT`, das den ganzen Text des Felds ersetzt |
 | Toggle | `ACTION_CLICK` |
 | SelectionItem (`Select`) | `ACTION_SELECT`, oder `ACTION_CLICK`, wenn der Knoten keine Auswahlaktion hat |
-| Scroll | `ACTION_SCROLL_FORWARD` und `ACTION_SCROLL_BACKWARD`, seitenweise; kein Bildlaufprozentsatz |
+| Scroll | `ACTION_SCROLL_FORWARD` und `ACTION_SCROLL_BACKWARD`, seitenweise, mit dem Bildlaufprozentsatz |
 | `SetFocus` | `ACTION_FOCUS`, oder `ACTION_ACCESSIBILITY_FOCUS`, wenn der Knoten keinen Eingabefokus annehmen kann |
+| Text (Bearbeitungsfelder) | Bereiche nach Zeichen, Wort und Zeile; `Select` bewegt den Cursor |
+| RangeValue (Schieberegler) | `ACTION_SET_PROGRESS` |
+| ExpandCollapse | `ACTION_EXPAND` und `ACTION_COLLAPSE` |
+| Grid, Table, GridItem, TableItem | Listen und Raster und ihre Elemente |
+| ScrollItem | `ACTION_SHOW_ON_SCREEN`, oder `ACTION_SCROLL_TO_POSITION` für ein Element außerhalb des Bildschirms |
+| Kontextmenü, LegacyIAccessible | `ACTION_LONG_CLICK` für das Kontextmenü |
 
 Diese Aktionen gehen direkt an den Knoten. Sie bewegen weder die Maus noch erzeugen sie
 Toucheingaben.
@@ -428,12 +443,36 @@ Accessibility Insights for Windows, oder Bibliotheken wie FlaUI. Suchen Sie das 
 Skripte, die auf einen Punkt statt auf ein Element drücken müssen, drückt
 `dsa tap <package> <x> <y>` innerhalb des Tasks der App.
 
-**Noch nicht vorhanden.** Es gibt kein Text-Muster, kein RangeValue- oder
-ExpandCollapse-Muster, kein langes Drücken über UIA, keine Überschriftenebene und keine
-Benachrichtigungs- oder Live-Region-Ereignisse. Der Barrierefreiheitsfokus von Android wird
-nicht exportiert, nur der Eingabefokus. Verbesserungen werden in Issue
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) verfolgt
-(offen).
+Überschriften tragen ihre Überschriftenebene, Dialoge und Pop-ups sind Fenster, die ein
+Ereignis für ein geöffnetes Fenster auslösen, und Live-Regionen sowie die Ansagen und Toasts der
+App werden als Benachrichtigungen ausgelöst. Der Fokus, den ein Client sieht, ist derjenige von
+Eingabefokus und Barrierefreiheitsfokus von Android, der sich zuletzt bewegt hat.
+
+**Eine Fokusbewegung verfolgen.** Jede Fokusbewegung protokolliert an jeder von drei Stationen
+eine Zeile, sodass sich ein langsamer oder verlorener Fokus der Station zuordnen lässt, an der er
+hängen blieb. Jede Zeile beginnt mit
+`accessibility focus trace: task <task>: focus <id>, accessibility focus <id>`, nennt dann ihre
+Station und den Zeitpunkt, an dem sie passiert wurde, in Millisekunden seit 1970 nach der Uhr der
+Maschine, die die Zeile schrieb:
+
+1. Der Agent in Android, als er die Bewegung sandte (`the agent sent it at <ms> ms`, dann wie
+   lange nach dem Ereignis von Android). Die Zeile geht in das Android-Log (Tag `DsaAgent`) und
+   wird für das Diagnosearchiv im Speicher gehalten, da das Android-Log geteilt ist und binnen
+   Minuten überschrieben wird.
+2. Der Host-Dienst, als er die Bewegung weitergab (`the host service sent it on at <ms> ms`).
+   Die Zeile geht in das Log des Dienstes, `dsa-hostd.log` im DSA-Datenordner der Maschine, nach
+   der ID des Benutzers, von dessen Android sie kam. Nur Administratoren können diesen Ordner
+   lesen.
+3. Das Fenster, als es das Fokusereignis von UI Automation auslöste
+   (`the window raised UI Automation's focus event at <ms> ms`). Die Zeile geht in `dsa-wm.log` in
+   `%LOCALAPPDATA%\DSA\logs`.
+
+Um alle drei zusammen zu lesen, führen Sie `dsa logs collect -o diag.zip` aus. Das Archiv enthält
+die Zeilen des Agenten in `android/focus-trace.txt`, die des Dienstes in `host/dsa-hostd.log` (nur
+die Zeilen zu Ihrem Benutzer) und die des Fensters in `host/dsa-wm.log`. Suchen Sie in jeder
+Datei nach `accessibility focus trace: task <task>: focus <id>` und legen Sie die Zeiten
+nebeneinander: Die Differenz zwischen zwei Stationen ist die Zeit, die die Bewegung zwischen ihnen
+verbrachte.
 
 </details>
 
@@ -448,20 +487,18 @@ der Tastatur, und Schaltflächen, Schalter, Listen und Textfelder lassen sich oh
 JAWS nutzt denselben Baum. Das Projekt hat es noch nicht geprüft, daher sind Berichte
 willkommen.
 
-**Woran gearbeitet wird.** Diese Punkte stammen aus dem Bericht eines Benutzers von
-Bildschirmleseprogrammen, Issue
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744). Jeder ist offen
-und wird dort verfolgt:
+**Was sich nach dem Bericht eines Benutzers von Bildschirmleseprogrammen geändert hat.** Issue
+[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) fand drei Lücken.
+Der Code für jede ist eingebaut, und das Issue bleibt offen, bis Benutzer von
+Bildschirmleseprogrammen es bestätigen:
 
-- **Schnellerer Fokus.** Derzeit wartet eine Fokusänderung in Android, bevor sie Windows
-  erreicht, etwa 250 bis 450 ms nach einem Tastendruck, und eine gehaltene Pfeiltaste bewegt
-  sich mit etwa vier Schritten pro Sekunde. Geplant ist, Fokusänderungen sofort zu senden, nur
-  den Task zu lesen, aus dem ein Ereignis kam, und die kurzen Zeiten auf Phasen zu beschränken,
-  in denen ein UIA-Client zuhört.
-- **Barrierefreiheitsfokus.** Derzeit wird nur der Eingabefokus exportiert, daher lösen
-  Bewegungen des Barrierefreiheitsfokus von Android kein Fokusereignis aus.
-- **Text-Muster.** Bearbeitungsfelder haben noch kein Text-Muster, mit dem NVDA Text nach
-  Zeichen, Wort und Zeile liest und prüft. Ihr Wert lässt sich lesen und setzen.
+- **Schnellerer Fokus.** Solange ein Bildschirmleseprogramm zuhört, geht eine Fokusänderung
+  sofort an Windows, statt in Android 250 bis 450 ms zu warten, und Android liest nur den Knoten,
+  der sich geändert hat.
+- **Barrierefreiheitsfokus.** Bewegungen des Barrierefreiheitsfokus von Android lösen ein
+  Fokusereignis aus.
+- **Text-Muster.** Bearbeitungsfelder haben das Text-Muster, mit dem NVDA Text nach Zeichen, Wort
+  und Zeile liest und prüft.
 
 **Die eigenen Fenster von DSA.**
 
@@ -558,6 +595,9 @@ Installationsprogramm aufgeführt ist.
 Android ist eine Marke von Google LLC. Windows ist eine Marke der Microsoft-Unternehmensgruppe.
 DSA steht in keiner Verbindung zu Microsoft oder Google und wird von ihnen weder unterstützt noch
 gesponsert.
+
+Der Android-Roboter wird nach einem von Google erstellten und geteilten Werk wiedergegeben oder
+verändert und gemäß den Bedingungen der Creative Commons 3.0 Attribution License verwendet.
 
 ## Star-Verlauf
 

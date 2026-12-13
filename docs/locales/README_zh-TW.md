@@ -24,6 +24,11 @@
 
 ## 簡介
 
+<p align="center">
+  <img src="../../.github/assets/dsa-concept.png" alt="DSA 概念圖：Android 應用程式在 Windows 桌面上各自的視窗中開啟" width="860"><br>
+  <sub>DSA 概念圖</sub>
+</p>
+
 DSA 在桌面上執行 Android 應用程式，並將每個 Android 工作顯示在一個原生的桌面視窗中。
 每個應用程式都有自己的工作列按鈕、開始功能表項目、通知，以及已安裝應用程式清單中的項目。
 這與 Microsoft 已於 2025 年 3 月 5 日終止的 Windows Subsystem for Android（WSA）相同。
@@ -38,6 +43,9 @@ DSA 1.3.0 正在 `develop` 上開發，尚未發行，它沒有 VM：真正的 L
 從 1.0 起，版本分為穩定通道與預先發行通道（請參閱[更新與發行通道](#更新與發行通道)）。
 各項功能都在 CI 中測試，而每次發行時也持續在實際硬體上手動檢查，因此歡迎回報您發現的問題。
 其他主機仍在開發中，尚未發行（請參閱[支援平台](#支援平台)）。
+
+**DSA 1.0 來了。** 第一個穩定版本讓 Android 應用程式重新回到 Windows 桌面。
+[觀看發表影片](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
 
 ## 支援平台
 
@@ -153,16 +161,14 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 
 在已發行的 1.2.x 中，以下是目前的情況：
 
-- 只有 Windows 版已發行。Linux 與 macOS 仍在開發中，Android 與網頁瀏覽器主機預計在 1.3.0 中提供。
-- Android 在專屬 VM 中執行，因此工作管理員顯示的是 VM（`vmmem`），而不是每個 Android 處理程序。沒有 VM 的結構是開發中的 1.3.0。
-- DSA Settings 只提供英文與韓文介面。
+- 只發行了 Windows 版本。Linux 與 macOS 正在開發中，Android 與網頁瀏覽器主機預計在 1.3.0 中提供。
+- Android 在專用虛擬機器中執行，因此工作管理員顯示的是虛擬機器（`vmmem`），而不是每個 Android 處理程序。沒有虛擬機器的結構是開發中的 1.3.0。
 - 只能執行 64 位元應用程式：`arm64-v8a`，以及在 x64 上的 `x86_64`。32 位元應用程式無法執行。
-- Widevine 為 L3，因此受保護的串流最多只能以標準畫質播放。
+- Widevine 為 L3 等級，因此受保護的串流最多以標準畫質播放。
 - Google Play 在 DSA 上未經 Google 認證；Google 可能會要求您註冊裝置。
-- 剪貼簿只共用文字。
+- 剪貼簿共用文字與圖片。轉成 PNG 後大於 12 MiB 的圖片不會共用，其他類型的內容（例如複製的檔案）會留在複製它的那一端。
 - **System (forced)** 縮放選項尚未提供，目前的運作方式與 **System** 相同。
-- UI Automation 匯出有 [UI Automation](#ui-automation) 一節所列的不足之處。
-- 沒有 Google Play 時的地址查詢只會提供地區（從國家到城市，在韓國則到區），不提供街道地址。
+- 沒有 Google Play 時的地址查詢只會提供地區（從國家到城市，在韓國則到區），不會提供街道地址。
 
 ## 使用指南
 
@@ -182,9 +188,9 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
   貼齊版面配置、拖曳、按兩下最大化，以及視窗功能表（Alt+Space）都與一般 Windows 應用程式相同。
 - 視窗功能表另外提供 **Full screen**（全螢幕）、**New window**（新視窗，適用於允許開啟多個視窗的應用程式）、**Screenshot**（螢幕擷取畫面）、**Aspect ratio**（長寬比）、**Open by default**（預設開啟）與 **App info**（應用程式資訊）。
 - 即時調整大小，不必重新建立應用程式；最大化時會填滿螢幕的工作區域。
-- 應用程式的全螢幕要求（例如影片播放器的全螢幕按鈕）會填滿整個螢幕；指標碰觸頂端邊緣時會顯示標題列。
-  只隱藏自身列的應用程式（例如短影片動態）則留在自己的視窗中。
-  這兩者都可以在 DSA Settings 中為所有應用程式或個別應用程式選擇，而 F11 隨時都能切換全螢幕。
+- 應用程式的全螢幕要求（例如影片播放器的全螢幕按鈕）會填滿整個螢幕；按 Alt 會顯示標題列，若您開啟對應選項，將指標移到螢幕頂端邊緣也會顯示（預設為關閉，以免遮住遊戲）。
+  只隱藏自身列的應用程式（例如短影片動態）會留在視窗中。
+  這兩種行為都可在 DSA Settings 中為所有應用程式或個別應用程式選擇，F11 一律可以切換全螢幕。
 - 每台螢幕上的輸出都很清晰。
   移到縮放比例不同的螢幕時，視窗一到達那裡，應用程式就會以新的縮放比例重新繪製，或改由 DSA 縮放其視窗，您可以為每個應用程式選擇。
   預設情況下，聲稱能自行處理縮放比例變更的應用程式會重新繪製，其他應用程式則由 DSA 縮放。
@@ -209,7 +215,7 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 - Android 通知會以各應用程式的名稱與圖示顯示為 Windows 通知；選取通知會開啟應用程式，關閉通知也會在 Android 中將其關閉。
 - 在背景執行的應用程式會顯示為通知區域圖示；播放媒體的應用程式也支援媒體鍵與 Windows 媒體控制項。
 - 可將 Android 小工具放在桌面上，每個小工具都有自己的視窗。
-- 文字剪貼簿雙向共用，網頁連結在 Windows 瀏覽器中開啟，Windows 檔案可在 Android 應用程式中開啟或分享給它，您的 Windows 資料夾也會與 Android 共用。
+- 文字與圖片剪貼簿雙向共用，網頁連結在 Windows 瀏覽器中開啟，Windows 檔案可在 Android 應用程式中開啟或分享到 Android 應用程式，您的 Windows 資料夾也能與 Android 共用。
 - Android 的檔案顯示在檔案總管瀏覽窗格的 **Android** 下。
 - 可按兩下 APK、從右鍵功能表、將檔案拖放到視窗上，或使用 `dsa install` 來安裝 APK，並在 Android 啟動前用一個視窗顯示該 APK 的內容。
 - Android 分享表單中的「Share on PC」：文字、連結與檔案會送到 Windows 的分享視窗，也包括鄰近分享。
@@ -266,7 +272,7 @@ DSA 不隨附任何 Google 軟體。
   之後串流應用程式就能播放受保護的影片。
   在安全性等級 L3 下，串流服務最多只提供標準畫質，因此若要觀看高畫質內容，請使用 Windows 的瀏覽器或應用程式。
 - **ARM 轉譯。** 在 x64 電腦上，僅為 ARM 建置的應用程式會透過轉譯器執行。
-  開放原始碼轉譯器 Digitalis 隨附於 x64 映像中，從第一次啟動就會使用。
+  開放原始碼轉譯器 [Digitalis](https://digitalisx64.github.io/) 隨附於 x64 映像中，從第一次啟動就會使用。
   您可以改用 Google 的轉譯器（`dsa arm-translation fetch google`）或您自己的套件。
   只能執行 64 位元 ARM 應用程式（`arm64-v8a`）。
   在 ARM64 電腦上，Android 會自行執行 ARM 應用程式。
@@ -283,18 +289,19 @@ DSA 不隨附任何 Google 軟體。
 DSA 會將每個 Android 應用程式視窗內的使用者介面提供給 Windows UI Automation（UIA，使用者介面自動化），也就是 Windows 應用程式所使用的同一套介面。
 螢幕閱讀程式、測試工具與其他 UIA 用戶端看到的 Android 應用程式按鈕、清單與文字欄位，都是其視窗中的元素，而不是一張圖片。
 
-**運作方式。** 當 UIA 用戶端第一次向 DSA 應用程式視窗要求其樹狀結構時，視窗會請 Android 中的 DSA 代理程式監看該工作。
-代理程式只讀取該工作的 Android 協助工具節點，並傳送給主機：先傳送整個樹狀結構，之後再傳送變更。
-主機將樹狀結構保存在視窗處理程序中，因此每次讀取屬性與每次巡覽呼叫都在本機回應，不需往返 VM。
-當 30 秒內沒有任何 UIA 用戶端在接聽時，監看就會停止，Android 也會停止讀取節點。
-不使用任何 UIA 用戶端的使用者不需為此付出任何代價。
+**運作方式。** 當螢幕閱讀程式開啟，或有 UIA 用戶端在監聽焦點變更時，視窗會請 Android 中的 DSA 代理程式監看它的工作。
+代理程式只讀取該工作的 Android 協助工具節點並傳給主機：先傳整個樹狀結構，之後傳變更，焦點變更則立即傳送。
+主機將樹狀結構保存在視窗處理程序中，因此每次讀取屬性和每次巡覽呼叫都在本機回應，不必與虛擬機器往返。
+其他 UIA 用戶端在要求時會取得讀取一次的樹狀結構，間隔至少 5 秒，因為持續監看會讓應用程式卡頓。
+沒有用戶端時，監看就會停止，Android 也不再讀取節點。
+不使用 UIA 用戶端的使用者不必為此付出任何代價。
 
 **每個元素包含的內容。**
 
-- **控制項類型**，依 Android 檢視類別及其狀態決定：按鈕、核取方塊、選項按鈕、編輯、滑桿、進度列、下拉式方塊、清單、清單項目、索引標籤、功能表、影像、文字、文件（適用於 `WebView`）、工具列與群組。
+- **控制項類型**，依 Android 檢視類別及其狀態決定：按鈕、核取方塊、選項按鈕、編輯、滑桿、進度列、下拉式方塊、清單、清單項目、索引標籤、功能表、影像、文字、文件（`WebView`）、工具列與群組。
   Android 的開關是具有 Toggle 模式的按鈕，標題則是文字。
 - **Name**：內容說明，若無則為文字，再無則為空白編輯欄位的提示。
-  沒有自身名稱的可點選元素會採用其子元素的名稱。
+  沒有自己名稱的可點選元素會採用其子元素的名稱。
 - **AutomationId**：Android 檢視的資源 ID，例如 `com.example:id/send`。
 - **ClassName**：Android 檢視類別。**FrameworkId** 為 `Android`。
 - **HelpText**（提示）、**ItemStatus**（Android 的狀態說明）、**IsEnabled**、**IsKeyboardFocusable**、**HasKeyboardFocus**、**IsPassword**，以及以螢幕座標表示的 **BoundingRectangle**。
@@ -306,31 +313,50 @@ DSA 會將每個 Android 應用程式視窗內的使用者介面提供給 Window
 | UIA 模式 | Android 動作 |
 |---|---|
 | Invoke | `ACTION_CLICK` |
-| Value（`SetValue`） | `ACTION_SET_TEXT`，會取代欄位的全部文字 |
+| Value（`SetValue`） | `ACTION_SET_TEXT`，取代欄位的全部文字 |
 | Toggle | `ACTION_CLICK` |
-| SelectionItem（`Select`） | `ACTION_SELECT`；節點沒有選取動作時為 `ACTION_CLICK` |
-| Scroll | `ACTION_SCROLL_FORWARD` 與 `ACTION_SCROLL_BACKWARD`，以頁為單位；沒有捲動百分比 |
-| `SetFocus` | `ACTION_FOCUS`；節點無法取得輸入焦點時為 `ACTION_ACCESSIBILITY_FOCUS` |
+| SelectionItem（`Select`） | `ACTION_SELECT`，節點沒有選取動作時為 `ACTION_CLICK` |
+| Scroll | `ACTION_SCROLL_FORWARD` 與 `ACTION_SCROLL_BACKWARD`，以頁為單位，並提供捲動百分比 |
+| `SetFocus` | `ACTION_FOCUS`，節點無法取得輸入焦點時為 `ACTION_ACCESSIBILITY_FOCUS` |
+| Text（編輯欄位） | 以字元、字詞與行為單位的範圍；`Select` 會移動游標 |
+| RangeValue（滑桿） | `ACTION_SET_PROGRESS` |
+| ExpandCollapse | `ACTION_EXPAND` 與 `ACTION_COLLAPSE` |
+| Grid、Table、GridItem、TableItem | 清單與格線及其項目 |
+| ScrollItem | `ACTION_SHOW_ON_SCREEN`，螢幕外的項目為 `ACTION_SCROLL_TO_POSITION` |
+| 內容功能表、LegacyIAccessible | 內容功能表為 `ACTION_LONG_CLICK` |
 
-這些動作會直接傳給節點。
-它們不會移動滑鼠，也不會注入觸控。
+這些動作會直接送到節點，不會移動滑鼠，也不會注入觸控。
 
 **事件。** 視窗會引發焦點變更（位於前景時）、子元素出現或消失時的結構變更，以及名稱、值、切換狀態、選取、啟用狀態與周框矩形的屬性變更。
-只有在用戶端接聽時才會引發事件。
+只有在有用戶端監聽時才會引發事件。
 
 **文字輸入。** `SetValue` 一次設定欄位的文字。
-打字、組字與輸入法則與坐在鍵盤前的人一樣，透過 TSF 與應用程式的 `InputConnection` 進行。
+打字、組字與輸入法則和坐在鍵盤前的人一樣，透過 TSF 與應用程式的 `InputConnection` 進行。
 
 **視窗本身。** 視窗的名稱就是應用程式的名稱。
-標題列按鈕（最小化、最大化或還原、關閉）與標題列的返回箭頭，在樹狀結構中都是具名的按鈕。
+標題列按鈕（最小化、最大化或還原、關閉）與標題列的返回箭頭，在樹狀結構中都是具名按鈕。
 
 **從其他工具使用。** 任何 UIA 用戶端都能使用，例如 Inspect 與 Accessibility Insights for Windows，或 FlaUI 等程式庫。
-先依名稱找到應用程式的視窗，再依 AutomationId、名稱或控制項類型找到其元素。
-若指令碼需要按下某個位置而不是某個元素，`dsa tap <package> <x> <y>` 會在應用程式的工作內按下。
+依名稱找到應用程式的視窗，再依 AutomationId、名稱或控制項類型找到其中的元素。
+需要按某個位置而非某個元素的指令碼，可用 `dsa tap <package> <x> <y>` 在應用程式的工作內按下。
 
-**尚未支援。** 沒有 Text 模式，沒有 RangeValue 或 ExpandCollapse 模式，無法透過 UIA 長按，沒有標題層級，也沒有通知或即時區域事件。
-Android 的協助工具焦點不會匯出，只匯出輸入焦點。
-改善項目在 issue [#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744)（開啟中）中追蹤。
+標題帶有標題層級，對話方塊與快顯視窗是會引發視窗開啟事件的視窗，即時區域以及應用程式的播報和 Toast 會以通知形式引發。
+用戶端看到的焦點，是 Android 的輸入焦點與協助工具焦點中最後移動的那一個。
+
+**追蹤一次焦點移動。** 每次焦點移動會在三個環節各記錄一行，因此能找出變慢或遺失的焦點停在哪個環節。
+每一行都以 `accessibility focus trace: task <task>: focus <id>, accessibility focus <id>` 開頭，接著寫出它的環節與經過的時間，時間是記錄該行的機器時鐘自 1970 年起的毫秒數：
+
+1. Android 中的代理程式送出移動時（`the agent sent it at <ms> ms`，接著是距 Android 事件多久）。
+   這一行寫入 Android 的記錄（標籤 `DsaAgent`），並保存在記憶體中供診斷封存使用，因為 Android 的記錄是共用的，幾分鐘內就會被覆寫。
+2. 主機服務轉送移動時（`the host service sent it on at <ms> ms`）。
+   這一行寫入服務的記錄，也就是機器 DSA 資料資料夾中的 `dsa-hostd.log`，寫在該 Android 所屬使用者的 ID 之後。
+   只有系統管理員能讀取該資料夾。
+3. 視窗引發 UI Automation 焦點事件時（`the window raised UI Automation's focus event at <ms> ms`）。
+   這一行寫入 `%LOCALAPPDATA%\DSA\logs` 中的 `dsa-wm.log`。
+
+若要一起閱讀這三者，請執行 `dsa logs collect -o diag.zip`。
+封存中，代理程式的行在 `android/focus-trace.txt`，服務的行在 `host/dsa-hostd.log`（只有與您的使用者相關的行），視窗的行在 `host/dsa-wm.log`。
+在每個檔案中搜尋 `accessibility focus trace: task <task>: focus <id>` 並對齊時間：兩個環節之間的差就是移動在其間花費的時間。
 
 </details>
 
@@ -342,14 +368,12 @@ Android 的協助工具焦點不會匯出，只匯出輸入焦點。
 **螢幕閱讀程式。** NVDA 與朗讀程式（Narrator）會透過上述的 UI Automation 樹狀結構朗讀 Android 應用程式：控制項有名稱與角色，焦點跟隨鍵盤，而按鈕、開關、清單與文字欄位都能在不用滑鼠的情況下操作。
 JAWS 使用相同的樹狀結構；本專案尚未檢查，因此歡迎回報。
 
-**正在改善的項目。** 以下來自一位螢幕閱讀程式使用者的回報，即 issue [#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744)。
-每一項都仍在開啟中，並在該處追蹤：
+**一位螢幕閱讀程式使用者回報後的改變。** Issue [#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) 找出了三個不足之處。
+每一項的程式碼都已加入，issue 會保持開啟，直到螢幕閱讀程式使用者確認：
 
-- **更快的焦點。** 目前焦點變更會先在 Android 中等待，才傳到 Windows，大約是按鍵後 250 到 450 毫秒，而按住方向鍵時每秒約移動四步。
-  計畫是立即傳送焦點變更、只讀取事件來源的那個工作，並只在 UIA 用戶端接聽時才使用較短的時間間隔。
-- **協助工具焦點。** 目前只匯出輸入焦點，因此 Android 協助工具焦點的移動不會引發焦點事件。
-- **Text 模式。** 編輯欄位尚未提供 Text 模式，NVDA 用它來逐字元、逐詞與逐行閱讀和檢視文字。
-  欄位的值可以讀取與設定。
+- **更快的焦點。** 螢幕閱讀程式監聽時，焦點變更會立即傳到 Windows，不再於 Android 中等待 250 到 450 毫秒，Android 也只讀取有變更的節點。
+- **協助工具焦點。** Android 協助工具焦點的移動會引發焦點事件。
+- **Text 模式。** 編輯欄位具有 Text 模式，NVDA 用它逐字元、逐字詞與逐行閱讀和檢閱文字。
 
 **DSA 自己的視窗。**
 

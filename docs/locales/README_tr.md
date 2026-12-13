@@ -23,6 +23,11 @@
 
 ## Nedir
 
+<p align="center">
+  <img src="../../.github/assets/dsa-concept.png" alt="DSA konsept görseli: Windows masaüstünde kendi pencerelerinde Android uygulamaları" width="860"><br>
+  <sub>DSA konsept görseli</sub>
+</p>
+
 DSA, Android uygulamalarını masaüstünde çalıştırır ve her Android görevini yerel bir
 masaüstü penceresinde gösterir. Her uygulamanın kendi görev çubuğu düğmesi, Başlat menüsü girdisi,
 bildirimleri ve yüklü uygulamalar listesinde bir girdisi vardır. Bu, Microsoft'un 5 Mart 2025'te
@@ -41,6 +46,8 @@ sürümdür. 1.0'dan itibaren sürümler bir kararlı ve bir ön sürüm kanalı
 edilir ve gerçek donanımda elle denetlenmeleri her sürümle sürer. Bu yüzden lütfen bulduğunuz
 sorunları bildirin. Diğer ana bilgisayarlar üzerinde çalışılıyor ve henüz yayımlanmadı (bkz.
 [Desteklenen platformlar](#desteklenen-platformlar)).
+
+**DSA 1.0 çıktı.** İlk kararlı sürüm, Android uygulamalarını Windows masaüstüne geri getiriyor. [Tanıtım filmini izleyin](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Desteklenen platformlar
 
@@ -182,14 +189,13 @@ Yayımlanmış 1.2.x'te bugün geçerli olanlar:
   ana bilgisayarları 1.3.0 için planlandı.
 - Android ayrı bir sanal makinede çalışır, bu yüzden Görev Yöneticisi her Android sürecini değil
   sanal makineyi (`vmmem`) gösterir. Sanal makinesiz yapı, geliştirilmekte olan 1.3.0'dır.
-- DSA Settings yalnızca İngilizce ve Korece görünür.
 - Yalnızca 64 bit uygulamalar çalışır: `arm64-v8a` ve x64'te `x86_64`. 32 bit uygulamalar
   çalışmaz.
 - Widevine L3'tür, bu yüzden korumalı yayınlar en fazla standart çözünürlükte oynatılır.
 - Google Play, DSA'da Google sertifikalı değildir; Google cihazı kaydetmenizi isteyebilir.
-- Pano yalnızca metin paylaşır.
+- Pano metin ve görüntüleri paylaşır. PNG olarak 12 MiB'den büyük bir görüntü paylaşılmaz,
+  kopyalanan dosyalar gibi diğer içerik türleri de kopyalandıkları tarafta kalır.
 - **System (forced)** ölçekleme seçeneği henüz kullanılamaz ve **System** gibi çalışır.
-- UI Automation aktarımında [UI Automation](#ui-automation) altında listelenen eksikler vardır.
 - Google Play olmadan adres sorguları sokak adreslerini değil, bölgeyi (ülkeden şehre kadar veya
   Kore'de ilçe) verir.
 
@@ -260,9 +266,9 @@ yeni gelenlere anlatır.
 - Arka planda çalışan uygulamalar bildirim alanında simge olarak görünür. Medya oynatan
   uygulamalar medya tuşları ve Windows medya denetimleriyle çalışır.
 - Masaüstüne yerleştirilen Android pencere öğeleri (widget), her biri kendi penceresinde.
-- İki yönde paylaşılan metin panosu, Windows tarayıcısında açılan web bağlantıları, Android
-  uygulamalarında açılan ve onlarla paylaşılan Windows dosyaları ve Android ile paylaşılan Windows
-  klasörleriniz.
+- Metin ve görüntü panosu iki yönde paylaşılır, web bağlantıları Windows tarayıcısında açılır,
+  Windows dosyaları Android uygulamalarında açılır ve onlarla paylaşılır, Windows klasörleriniz de
+  Android ile paylaşılır.
 - Android dosyaları Dosya Gezgini'nde, gezinti bölmesindeki **Android** altında.
 - Çift tıklayarak, bağlam menüsünden, dosyayı bir pencereye bırakarak veya `dsa install` ile APK
   yükleme. Bir pencere, Android başlamadan önce APK'nin ne olduğunu gösterir.
@@ -355,13 +361,15 @@ kullandığı arabirim olan Windows UI Automation'a (UIA) açar. Ekran okuyucula
 diğer UIA istemcileri, bir Android uygulamasının düğmelerini, listelerini ve metin alanlarını tek
 bir resim olarak değil, penceresinin öğeleri olarak görür.
 
-**Nasıl çalışır.** Bir UIA istemcisi bir DSA uygulama penceresinden ağacını ilk kez istediğinde,
-pencere Android'deki DSA aracısından o görevi izlemesini ister. Aracı yalnızca o görevin Android
-erişilebilirlik düğümlerini okur ve ana bilgisayara gönderir: önce ağacın tamamını, sonra
-değişiklikleri. Ana bilgisayar ağacı pencere işleminde tutar, böylece her özellik okuması ve her
-gezinti çağrısı sanal makineye gidip gelmeden yerel olarak yanıtlanır. 30 saniye boyunca hiçbir
-UIA istemcisi dinlemediğinde izleme durur ve Android düğüm okumayı bırakır. Hiçbir UIA istemcisi
-kullanmayan kullanıcılar bunun için hiçbir bedel ödemez.
+**Nasıl çalışır.** Bir ekran okuyucu açıkken ya da bir UIA istemcisi odak değişikliklerini
+dinlerken pencere, Android'deki DSA ajanından görevini izlemesini ister. Ajan, Android'in
+erişilebilirlik düğümlerini yalnızca o görev için okur ve ana makineye gönderir: önce ağacın
+tamamını, sonra değişiklikleri; odak değişiklikleri hemen gönderilir. Ana makine ağacı pencere
+sürecinde tutar; böylece her özellik okuması ve her gezinme çağrısı VM'ye gidip gelmeden yerel
+olarak yanıtlanır. Diğer UIA istemcileri ağacı istediklerinde bir kez okunmuş olarak alır, en sık
+5 saniyede bir, çünkü sürekli izleme uygulamaları takılttırır. Hiç istemci kalmadığında izleme
+durur ve Android düğüm okumayı bırakır. UIA istemcisi kullanmayanlar bunun için hiçbir bedel
+ödemez.
 
 **Her öğe neler taşır.**
 
@@ -388,8 +396,14 @@ kullanmayan kullanıcılar bunun için hiçbir bedel ödemez.
 | Value (`SetValue`) | Alanın tüm metnini değiştiren `ACTION_SET_TEXT` |
 | Toggle | `ACTION_CLICK` |
 | SelectionItem (`Select`) | `ACTION_SELECT`, düğümün seçme eylemi yoksa `ACTION_CLICK` |
-| Scroll | Sayfa sayfa `ACTION_SCROLL_FORWARD` ve `ACTION_SCROLL_BACKWARD`; kaydırma yüzdesi yok |
+| Scroll | `ACTION_SCROLL_FORWARD` ve `ACTION_SCROLL_BACKWARD`, sayfa sayfa, kaydırma yüzdesiyle |
 | `SetFocus` | `ACTION_FOCUS`, düğüm giriş odağı alamıyorsa `ACTION_ACCESSIBILITY_FOCUS` |
+| Text (düzenleme alanları) | karakter, sözcük ve satır aralıkları; `Select` imleci taşır |
+| RangeValue (kaydırıcılar) | `ACTION_SET_PROGRESS` |
+| ExpandCollapse | `ACTION_EXPAND` ve `ACTION_COLLAPSE` |
+| Grid, Table, GridItem, TableItem | listeler, ızgaralar ve öğeleri |
+| ScrollItem | `ACTION_SHOW_ON_SCREEN`, ekran dışındaki bir öğe için `ACTION_SCROLL_TO_POSITION` |
+| Bağlam menüsü, LegacyIAccessible | bağlam menüsü için `ACTION_LONG_CLICK` |
 
 Bu eylemler doğrudan düğüme gider. Fareyi hareket ettirmez veya dokunma enjekte etmezler.
 
@@ -410,11 +424,33 @@ istemcisi veya FlaUI gibi kitaplıklar çalışır. Uygulamanın penceresini ad�
 AutomationId, ad veya denetim türüyle bulun. Bir öğe yerine bir noktaya basması gereken betikler
 için `dsa tap <package> <x> <y>` uygulamanın görevinin içine basar.
 
-**Henüz olmayanlar.** Text deseni, RangeValue veya ExpandCollapse deseni, UIA üzerinden uzun basma,
-başlık düzeyi ve bildirim veya canlı bölge olayları yoktur. Android'in erişilebilirlik odağı
-aktarılmaz; yalnızca giriş odağı aktarılır. İyileştirmeler
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) numaralı sorunda
-(açık) izlenir.
+Başlıklar başlık düzeylerini taşır, iletişim kutuları ve açılır pencereler pencere açıldı olayı
+tetikleyen pencerelerdir, canlı bölgeler ile uygulamanın duyuruları ve toast'ları bildirim olarak
+tetiklenir. Bir istemcinin gördüğü odak, Android'in giriş odağı ile erişilebilirlik odağından en
+son hareket edenidir.
+
+**Bir odak hareketini izlemek.** Her odak hareketi üç duraktan her birinde bir satır günlüğe
+yazar; böylece yavaş ya da kaybolan bir odağın hangi durakta kaldığı bulunabilir. Her satır
+`accessibility focus trace: task <task>: focus <id>, accessibility focus <id>` ile başlar, sonra
+durağını ve oradan geçtiği zamanı, satırı yazan makinenin saatine göre 1970'ten beri milisaniye
+olarak verir:
+
+1. Android'deki ajan, hareketi gönderdiğinde (`the agent sent it at <ms> ms`, ardından Android'in
+   olayından ne kadar sonra olduğu). Satır Android günlüğüne (etiket `DsaAgent`) gider ve tanılama
+   arşivi için bellekte tutulur, çünkü Android günlüğü ortaktır ve dakikalar içinde üzerine
+   yazılır.
+2. Ana makine hizmeti, hareketi ilettiğinde (`the host service sent it on at <ms> ms`). Satır,
+   hizmetin günlüğüne, makinenin DSA veri klasöründeki `dsa-hostd.log` dosyasına, Android'i
+   kaynağı olan kullanıcının kimliğinden sonra gider. Bu klasörü yalnızca yöneticiler okuyabilir.
+3. Pencere, UI Automation'ın odak olayını tetiklediğinde
+   (`the window raised UI Automation's focus event at <ms> ms`). Satır
+   `%LOCALAPPDATA%\DSA\logs` içindeki `dsa-wm.log` dosyasına gider.
+
+Üçünü birlikte okumak için `dsa logs collect -o diag.zip` komutunu çalıştırın. Arşiv, ajanın
+satırlarını `android/focus-trace.txt`, hizmetinkileri `host/dsa-hostd.log` (yalnızca sizin
+kullanıcınızla ilgili satırlar) ve pencereninkileri `host/dsa-wm.log` içinde tutar. Her birinde
+`accessibility focus trace: task <task>: focus <id>` arayın ve zamanları yan yana koyun: iki durak
+arasındaki fark, hareketin aralarında geçirdiği süredir.
 
 </details>
 
@@ -428,20 +464,16 @@ Automation ağacı üzerinden okur: denetimlerin adları ve rolleri vardır, oda
 düğmeler, anahtarlar, listeler ve metin alanları fare olmadan kullanılabilir. JAWS aynı ağacı
 kullanır; proje bunu henüz denetlemedi, bu yüzden geri bildirimler memnuniyetle karşılanır.
 
-**Neler iyileştiriliyor.** Bunlar bir ekran okuyucu kullanıcısının raporundan gelir:
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) numaralı sorun.
-Her biri açıktır ve orada izlenir:
+**Bir ekran okuyucu kullanıcısının bildiriminden sonra ne değişti.** Issue
+[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) üç eksik buldu.
+Her birinin kodu eklendi ve issue, ekran okuyucu kullanıcıları doğrulayana kadar açık kalır:
 
-- **Daha hızlı odak.** Bugün bir odak değişikliği Windows'a ulaşmadan önce Android'de bekler; bu,
-  bir tuşa basıldıktan sonra yaklaşık 250 ile 450 ms arasıdır ve basılı tutulan bir ok tuşu
-  saniyede yaklaşık dört adım ilerler. Plan, odak değişikliklerini hemen göndermek, yalnızca
-  olayın geldiği görevi okumak ve kısa zamanlamaları bir UIA istemcisinin dinlediği zamanlarla
-  sınırlamaktır.
-- **Erişilebilirlik odağı.** Bugün yalnızca giriş odağı aktarılır, bu yüzden Android'in
-  erişilebilirlik odağının hareketleri hiçbir odak olayı oluşturmaz.
-- **Text deseni.** Düzenleme alanlarında henüz Text deseni yoktur; NVDA bunu metni karakter,
-  sözcük ve satır olarak okumak ve gözden geçirmek için kullanır. Değerleri okunabilir ve
-  ayarlanabilir.
+- **Daha hızlı odak.** Bir ekran okuyucu dinlerken odak değişikliği Android'de 250 ile 450 ms
+  beklemek yerine hemen Windows'a gider ve Android yalnızca değişen düğümü okur.
+- **Erişilebilirlik odağı.** Android'in erişilebilirlik odağının hareketleri bir odak olayı
+  tetikler.
+- **Text deseni.** Düzenleme alanlarında, NVDA'nın metni karakter, sözcük ve satır bazında okumak
+  ve incelemek için kullandığı Text deseni vardır.
 
 **DSA'nın kendi pencereleri.**
 
@@ -537,6 +569,10 @@ Birlikte gelen her üçüncü taraf bileşeni kendi lisansını korur; lisanslar
 Android, Google LLC'nin ticari markasıdır. Windows, Microsoft şirketler grubunun ticari markasıdır.
 DSA, Microsoft veya Google ile bağlantılı değildir, onlar tarafından onaylanmamış ve
 desteklenmemektedir.
+
+Android robotu, Google tarafından oluşturulup paylaşılan çalışmadan çoğaltılmış veya
+değiştirilmiştir ve Creative Commons 3.0 Attribution License'ta açıklanan koşullara göre
+kullanılmaktadır.
 
 ## Yıldız geçmişi
 

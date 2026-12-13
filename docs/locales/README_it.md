@@ -23,6 +23,11 @@
 
 ## Che cos'è
 
+<p align="center">
+  <img src="../../.github/assets/dsa-concept.png" alt="Immagine concettuale di DSA: app Android nelle proprie finestre sul desktop di Windows" width="860"><br>
+  <sub>Immagine concettuale di DSA</sub>
+</p>
+
 DSA esegue le app Android sul desktop e mostra ogni attività Android in
 una finestra nativa del desktop. Ogni app ha il proprio pulsante sulla barra delle
 applicazioni, la propria voce nel menu Start, le proprie notifiche e la propria voce
@@ -43,6 +48,9 @@ pre-release (vedere [Aggiornamenti e canali di rilascio](#aggiornamenti-e-canali
 Le funzionalità sono testate nella CI e la verifica manuale su hardware reale prosegue a ogni
 versione, quindi La invitiamo a segnalare ciò che trova. Gli altri host sono in sviluppo e
 non ancora rilasciati (vedere [Piattaforme supportate](#piattaforme-supportate)).
+
+**DSA 1.0 è arrivato.** La prima versione stabile riporta le app Android sul desktop di
+Windows. [Guardi il filmato di lancio](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
 ## Piattaforme supportate
 
@@ -192,17 +200,17 @@ Oggi valgono questi limiti, nella versione rilasciata 1.2.x:
 - Android gira in una macchina virtuale dedicata, quindi Gestione attività mostra la
   macchina virtuale (`vmmem`) invece di ogni processo Android. La struttura senza macchina
   virtuale è 1.3.0, in sviluppo.
-- DSA Settings è disponibile solo in inglese e in coreano.
 - Funzionano solo le app a 64 bit: `arm64-v8a` e, su x64, `x86_64`. Le app a 32 bit non
   funzionano.
 - Widevine è L3, quindi i flussi protetti vengono riprodotti al massimo in definizione
   standard.
 - Google Play non è certificato da Google su DSA; Google potrebbe chiederLe di registrare il
   dispositivo.
-- Gli appunti condividono solo testo.
+- Gli appunti condividono testo e immagini. Un'immagine più grande di 12 MiB in PNG non viene
+  condivisa, e gli altri tipi di contenuto, come i file copiati, restano dal lato in cui sono
+  stati copiati.
 - La scelta di ridimensionamento **System (forced)** non è ancora disponibile e funziona come
   **System**.
-- L'esportazione di UI Automation ha le lacune elencate in [UI Automation](#ui-automation).
 - Le ricerche di indirizzi senza Google Play restituiscono la zona (dal paese fino alla città,
   o al distretto in Corea), non gli indirizzi stradali.
 
@@ -233,10 +241,11 @@ la prima volta.
 - Ridimensionamento in tempo reale senza ricreare l'app, e ingrandimento che riempie l'area di
   lavoro del monitor.
 - La richiesta di schermo intero di un'app, come il pulsante schermo intero di un lettore
-  video, riempie lo schermo; la barra del titolo compare quando il puntatore tocca il bordo
-  superiore. Le app che nascondono soltanto le proprie barre, come un feed di video brevi,
-  restano nella loro finestra. Entrambi i comportamenti si scelgono in DSA Settings, per tutte
-  le app o per ciascuna, e F11 attiva o disattiva sempre lo schermo intero.
+  video, riempie lo schermo; Alt mostra la barra del titolo, e può farlo anche il puntatore
+  sul bordo superiore se lo attiva (è disattivato perché non copra mai un gioco). Le app che
+  nascondono soltanto le proprie barre, come un feed di video brevi, restano nella loro
+  finestra. Entrambi i comportamenti si scelgono in DSA Settings, per tutte le app o per
+  ciascuna, e F11 attiva o disattiva sempre lo schermo intero.
 - Immagine nitida su ogni monitor. Quando sposta un'app su un monitor con un'altra scala, si
   ridisegna con la nuova scala appena la sua finestra vi arriva, oppure DSA scala la finestra
   al suo posto, a scelta per ogni app. Per impostazione predefinita, un'app che dichiara di
@@ -275,9 +284,9 @@ la prima volta.
 - App in esecuzione in background come icone nell'area di notifica, con i tasti multimediali
   e i controlli multimediali di Windows per le app che riproducono contenuti.
 - Widget Android posizionati sul desktop, ognuno in una propria finestra.
-- Appunti di testo condivisi in entrambe le direzioni, link web aperti nel browser di Windows,
-  file di Windows aperti nelle app Android e condivisi con esse, e cartelle di Windows
-  condivise con Android.
+- Appunti di testo e immagini condivisi in entrambe le direzioni, link web aperti nel browser
+  di Windows, file di Windows aperti nelle app Android e condivisi con esse, e cartelle di
+  Windows condivise con Android.
 - I file di Android in Esplora file, sotto **Android** nel riquadro di spostamento.
 - Installazione di APK con un doppio clic, dal menu contestuale, trascinando il file su una
   finestra o con `dsa install`, con una finestra che mostra di che APK si tratta prima
@@ -355,7 +364,7 @@ modificata, e ciascuno si può rimuovere di nuovo da DSA Settings o dalla riga d
   sicurezza L3, i servizi di streaming inviano al massimo la definizione standard, quindi per
   l'alta definizione usi un browser o un'app di Windows.
 - **Traduzione ARM.** Sui PC x64, le app create solo per ARM funzionano tramite un traduttore.
-  Il traduttore open source Digitalis è incluso nell'immagine x64 e viene usato dal primo
+  Il traduttore open source [Digitalis](https://digitalisx64.github.io/) è incluso nell'immagine x64 e viene usato dal primo
   avvio. Può sostituirlo con il traduttore di Google (`dsa arm-translation fetch google`) o con
   un pacchetto proprio. Funzionano solo le app ARM a 64 bit (`arm64-v8a`). Sui PC ARM64,
   Android esegue le app ARM direttamente.
@@ -376,14 +385,16 @@ usata dalle app Windows. Le utilità per la lettura dello schermo, gli strumenti
 altri client UIA vedono i pulsanti, gli elenchi e i campi di testo di un'app Android come
 elementi della sua finestra, invece che come un'unica immagine.
 
-**Come funziona.** Quando un client UIA chiede per la prima volta l'albero a una finestra di
-app DSA, la finestra chiede all'agente di DSA in Android di osservare quell'attività. L'agente
-legge i nodi di accessibilità di Android solo per quell'attività e li invia all'host: prima
-l'intero albero, poi le modifiche. L'host conserva l'albero nel processo della finestra, così
-ogni lettura di proprietà e ogni chiamata di navigazione riceve risposta in locale, senza un
-viaggio di andata e ritorno verso la VM. Quando nessun client UIA è in ascolto da 30 secondi,
-l'osservazione si ferma e Android smette di leggere i nodi. Chi non usa alcun client UIA non
-paga nulla per questa funzione.
+**Come funziona.** Mentre un'utilità per la lettura dello schermo è attiva, o un client UIA
+ascolta i cambi dello stato attivo, la finestra chiede all'agente di DSA in Android di
+osservare la sua attività. L'agente legge i nodi di accessibilità di Android solo di
+quell'attività e li invia all'host: prima l'albero completo, poi le modifiche, e i cambi
+dello stato attivo vengono inviati subito. L'host tiene l'albero nel processo della
+finestra, così ogni lettura di proprietà e ogni chiamata di navigazione ha risposta in
+locale, senza un viaggio di andata e ritorno verso la macchina virtuale. Ogni altro client
+UIA riceve l'albero letto una volta quando lo chiede, al massimo ogni 5 secondi, perché
+un'osservazione continua fa scattare le app. Quando non resta alcun client, l'osservazione
+si ferma e Android smette di leggere i nodi. Chi non usa alcun client UIA non paga nulla.
 
 **Che cosa contiene ogni elemento.**
 
@@ -411,8 +422,14 @@ paga nulla per questa funzione.
 | Value (`SetValue`) | `ACTION_SET_TEXT`, che sostituisce l'intero testo del campo |
 | Toggle | `ACTION_CLICK` |
 | SelectionItem (`Select`) | `ACTION_SELECT`, oppure `ACTION_CLICK` quando il nodo non ha un'azione di selezione |
-| Scroll | `ACTION_SCROLL_FORWARD` e `ACTION_SCROLL_BACKWARD`, per pagina; nessuna percentuale di scorrimento |
+| Scroll | `ACTION_SCROLL_FORWARD` e `ACTION_SCROLL_BACKWARD`, per pagina, con la percentuale di scorrimento |
 | `SetFocus` | `ACTION_FOCUS`, oppure `ACTION_ACCESSIBILITY_FOCUS` quando il nodo non può ricevere lo stato attivo per l'input |
+| Text (campi di modifica) | intervalli per carattere, parola e riga; `Select` sposta il cursore |
+| RangeValue (dispositivi di scorrimento) | `ACTION_SET_PROGRESS` |
+| ExpandCollapse | `ACTION_EXPAND` e `ACTION_COLLAPSE` |
+| Grid, Table, GridItem, TableItem | elenchi e griglie, e i loro elementi |
+| ScrollItem | `ACTION_SHOW_ON_SCREEN`, oppure `ACTION_SCROLL_TO_POSITION` per un elemento fuori dallo schermo |
+| Menu di scelta rapida, LegacyIAccessible | `ACTION_LONG_CLICK` per il menu di scelta rapida |
 
 Queste azioni vanno direttamente al nodo. Non spostano il mouse e non iniettano tocchi.
 
@@ -435,12 +452,36 @@ suoi elementi per AutomationId, nome o tipo di controllo. Per gli script che dev
 punto invece di un elemento, `dsa tap <package> <x> <y>` preme all'interno dell'attività
 dell'app.
 
-**Non ancora disponibile.** Non ci sono il pattern Text, i pattern RangeValue ed
-ExpandCollapse, la pressione prolungata tramite UIA, il livello delle intestazioni, né gli
-eventi di notifica o di area live. Lo stato attivo di accessibilità di Android non viene
-esportato; viene esportato solo lo stato attivo per l'input. I miglioramenti sono seguiti
-nella issue [#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744)
-(aperta).
+Le intestazioni riportano il loro livello, finestre di dialogo e popup sono finestre che
+generano un evento di finestra aperta, e le aree live e gli annunci e i toast dell'app
+vengono generati come notifiche. Lo stato attivo che un client vede è quello, tra lo stato
+attivo di input e lo stato attivo di accessibilità di Android, che si è spostato per ultimo.
+
+**Tracciare uno spostamento dello stato attivo.** Ogni spostamento dello stato attivo scrive
+una riga a ciascuno di tre passaggi, così uno stato attivo lento o perso si può collocare
+nel passaggio in cui si è fermato. Ogni riga inizia con
+`accessibility focus trace: task <task>: focus <id>, accessibility focus <id>`, poi indica
+il suo passaggio e il momento in cui lo ha superato, in millisecondi dal 1970 secondo
+l'orologio della macchina che l'ha scritta:
+
+1. L'agente in Android, quando ha inviato lo spostamento (`the agent sent it at <ms> ms`,
+   poi quanto tempo dopo l'evento di Android). Va nel log di Android (tag `DsaAgent`) e viene
+   tenuta in memoria per l'archivio di diagnostica, perché il log di Android è condiviso e
+   viene sovrascritto in pochi minuti.
+2. Il servizio host, quando ha passato oltre lo spostamento
+   (`the host service sent it on at <ms> ms`). Va nel log del servizio, `dsa-hostd.log`
+   nella cartella dei dati di DSA della macchina, dopo l'ID dell'utente da cui Android è
+   arrivato. Solo gli amministratori possono leggere quella cartella.
+3. La finestra, quando ha generato l'evento di stato attivo di UI Automation
+   (`the window raised UI Automation's focus event at <ms> ms`). Va in `dsa-wm.log` in
+   `%LOCALAPPDATA%\DSA\logs`.
+
+Per leggerle tutte e tre insieme, esegua `dsa logs collect -o diag.zip`. L'archivio contiene
+le righe dell'agente in `android/focus-trace.txt`, quelle del servizio in
+`host/dsa-hostd.log` (solo le righe che riguardano il suo utente) e quelle della finestra in
+`host/dsa-wm.log`. Cerchi in ciascuno `accessibility focus trace: task <task>: focus <id>` e
+allinei i momenti: la differenza tra due passaggi è il tempo che lo spostamento ha passato
+tra di essi.
 
 </details>
 
@@ -455,22 +496,19 @@ stato attivo segue la tastiera, e pulsanti, interruttori, elenchi e campi di tes
 usare senza mouse. JAWS usa lo stesso albero; il progetto non lo ha ancora verificato, quindi
 le segnalazioni sono benvenute.
 
-**Che cosa si sta migliorando.** Questi punti vengono dalla segnalazione di un utente di
-un'utilità per la lettura dello schermo, la issue
-[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744). Ciascuno è
-aperto e seguito lì:
+**Che cosa è cambiato dopo la segnalazione di un utente di un'utilità per la lettura dello
+schermo.** La issue
+[#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) ha trovato
+tre lacune. Il codice per ciascuna è già incluso, e la issue resta aperta finché gli utenti
+delle utilità per la lettura dello schermo non lo confermano:
 
-- **Stato attivo più rapido.** Oggi un cambio dello stato attivo attende in Android prima di
-  raggiungere Windows, circa 250-450 ms dopo la pressione di un tasto, e tenendo premuto un
-  tasto freccia ci si sposta di circa quattro passi al secondo. Il piano è inviare subito i
-  cambi dello stato attivo, leggere solo l'attività da cui proviene un evento, e riservare i
-  tempi brevi ai momenti in cui un client UIA è in ascolto.
-- **Stato attivo di accessibilità.** Oggi viene esportato solo lo stato attivo per l'input,
-  quindi gli spostamenti dello stato attivo di accessibilità di Android non generano alcun
-  evento di stato attivo.
-- **Pattern Text.** I campi di modifica non hanno ancora il pattern Text, che NVDA usa per
-  leggere e rivedere il testo per carattere, parola e riga. Il loro valore si può leggere e
-  impostare.
+- **Stato attivo più rapido.** Mentre un'utilità per la lettura dello schermo ascolta, un
+  cambio dello stato attivo va subito a Windows invece di attendere da 250 a 450 ms in
+  Android, e Android legge solo il nodo che è cambiato.
+- **Stato attivo di accessibilità.** Gli spostamenti dello stato attivo di accessibilità di
+  Android generano un evento di stato attivo.
+- **Pattern Text.** I campi di modifica hanno il pattern Text, che NVDA usa per leggere e
+  rivedere il testo per carattere, parola e riga.
 
 **Le finestre di DSA.**
 
