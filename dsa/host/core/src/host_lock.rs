@@ -154,11 +154,11 @@ pub fn user_auth_answers(
     result: control::UserAuthResult,
 ) -> Vec<control::envelope::Body> {
     use control::envelope::Body;
-    let touch = (result.approved && kind == control::UserAuthKind::Biometric).then(|| {
+    let touch = (result.approved && kind == control::UserAuthKind::Biometric).then_some(
         Body::FingerprintTouch(control::FingerprintTouch {
             request_id: result.request_id,
-        })
-    });
+        }),
+    );
     // The HAL is told first, so the authentication it runs has its token before the agent
     // hears the answer and closes the prompt.
     touch
