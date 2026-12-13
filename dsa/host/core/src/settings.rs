@@ -1945,7 +1945,7 @@ mod tests {
     #[test]
     fn fr2_start_at_sign_in_is_on_by_default_and_kept_per_user() {
         let dir = scratch("start-at-sign-in");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(store.get("uid:1000").unwrap().start_at_sign_in);
         let saved = store
             .set(
@@ -1957,7 +1957,7 @@ mod tests {
             )
             .unwrap();
         assert!(!saved.start_at_sign_in);
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &GuestLayout::NONE);
         assert!(!again.get("uid:1000").unwrap().start_at_sign_in);
         assert!(
             again.get("uid:1001").unwrap().start_at_sign_in,
