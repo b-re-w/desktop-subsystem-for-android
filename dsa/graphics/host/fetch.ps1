@@ -133,6 +133,9 @@ git -C $GfxstreamDir clean -fdx
 # copied between them, where the render thread could read and answer the guest itself.
 # Without 0054 the guest cannot tell which grants of the shared graphics memory are coherent, and
 # sends every flush and invalidate of them to wait for an answer that does nothing.
+# Without 0055 a driver that imports host memory into fewer types than it has (Qualcomm's Adreno)
+# keeps every buffer of a guest that maps the shared graphics memory to those types, and ANGLE
+# finds no type it can allocate a buffer from.
 # A patch that does not apply stops the fetch.
 $PatchDir = Join-Path $RepoRoot "dsa/graphics/patches"
 $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
@@ -185,7 +188,8 @@ $Patches = @(Get-ChildItem -Path $PatchDir -Filter "0001-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0051-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0052-*.patch") +
     @(Get-ChildItem -Path $PatchDir -Filter "0053-*.patch") +
-    @(Get-ChildItem -Path $PatchDir -Filter "0054-*.patch")
+    @(Get-ChildItem -Path $PatchDir -Filter "0054-*.patch") +
+    @(Get-ChildItem -Path $PatchDir -Filter "0055-*.patch")
 foreach ($Patch in $Patches) {
     Write-Host "Applying patch: $($Patch.Name)"
     git -C $GfxstreamDir apply --recount $Patch.FullName
