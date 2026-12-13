@@ -1,0 +1,17 @@
+//! Files: where the host keeps its own, safe access to a folder a user can change, and the
+//! user's folders shared with the guest.
+//!
+//! - [`paths`]: where the host keeps its files, a port each host fills in.
+//! - [`file_write`]: writing a file so that a reader never sees half of it.
+//! - [`file_share`]: the user's host folders in the guest's shared storage, served over 9P,
+//!   and each host's way of finding those folders and acting as their user.
+//! - `safe_fs` (Windows): file operations a service running as SYSTEM makes in a folder its
+//!   user can change, and [`safe_paths`], the path comparisons they check with.
+
+pub mod file_share;
+pub mod file_write;
+pub mod paths;
+#[cfg(windows)]
+#[path = "safe_fs.mingw.rs"]
+pub mod safe_fs;
+pub mod safe_paths;

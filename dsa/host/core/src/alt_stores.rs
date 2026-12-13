@@ -563,11 +563,11 @@ impl Block {
     pub fn reason(self) -> String {
         match self {
             Block::OrganizationStores => crate::org_policy::managed_refusal(
-                crate::org_policy::settings_names::ALTERNATIVE_STORES,
+                crate::android_policy::settings_names::ALTERNATIVE_STORES,
                 "not allowed",
             ),
             Block::OrganizationGooglePlay => crate::org_policy::managed_refusal(
-                crate::org_policy::settings_names::GOOGLE_PLAY,
+                crate::android_policy::settings_names::GOOGLE_PLAY,
                 "not allowed",
             ),
             Block::Exclusion(exclusion) => exclusion.reason().to_string(),

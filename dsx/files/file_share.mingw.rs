@@ -11,7 +11,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::file_share::ShareHost;
+use crate::file_share::ShareHost;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
@@ -22,10 +22,10 @@ use windows_sys::Win32::UI::Shell::{
     FOLDERID_Videos, SHGetKnownFolderPath,
 };
 
-use crate::pipe::{current_user_sid, OwnedHandle};
+use dsx_base::user::{current_user_sid, OwnedHandle};
 
 /// The folder in Android's shared storage the user's folders go under.
-pub const LOCATION: &str = dsa_host_core::file_share::LOCATION;
+pub const LOCATION: &str = crate::file_share::LOCATION;
 
 /// The known folder each shared folder name stands for.
 fn known_folder(name: &str) -> Option<GUID> {
@@ -58,7 +58,7 @@ impl UserFolders {
         if current_user_sid().is_ok_and(|me| me == self.sid) {
             return Ok(None);
         }
-        crate::window_manager::user_token(&self.sid).map(Some)
+        dsx_base::user::user_token(&self.sid).map(Some)
     }
 }
 

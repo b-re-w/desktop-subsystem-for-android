@@ -67,60 +67,9 @@ pub fn read() -> Option<PowerState> {
     ))
 }
 
-/// What this computer says about itself, as Windows reports it.
-pub struct ComputerFacts;
-
-impl dsa_host_core::host_facts::HostFacts for ComputerFacts {
-    fn physical_memory_kb(&self) -> Option<u64> {
-        #[cfg(windows)]
-        {
-            read_memory().map(|(total_kb, _)| total_kb)
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
-    }
-
-    fn installed_memory_kb(&self) -> Option<u64> {
-        #[cfg(windows)]
-        {
-            read_installed_memory_kb()
-        }
-        #[cfg(not(windows))]
-        {
-            None
-        }
-    }
-}
-
-/// The computer's physical memory, total and available, in KiB, or `None` when Windows
-/// cannot say.
+// What this computer says about itself, which the shared core keeps beside the HostFacts port.
 #[cfg(windows)]
-pub fn read_memory() -> Option<(u64, u64)> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: a plain structure Windows fills in.
-    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-    // SAFETY: a valid pointer to that structure, its length set as Windows requires.
-    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 {
-        return None;
-    }
-    Some((status.ullTotalPhys / 1024, status.ullAvailPhys / 1024))
-}
-
-/// The memory the computer is installed with, in KiB, as its firmware reports the modules
-/// (`GetPhysicallyInstalledSystemMemory`): 32 GiB on a "32 GB" PC, where [`read_memory`] says
-/// less, as the firmware and the graphics hardware keep some. `None` when Windows cannot say
-/// (some virtual machines).
-#[cfg(windows)]
-pub fn read_installed_memory_kb() -> Option<u64> {
-    use windows_sys::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
-    let mut kb: u64 = 0;
-    // SAFETY: a valid pointer to the 64-bit figure Windows fills in.
-    let read = unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) };
-    (read != 0 && kb > 0).then_some(kb)
-}
+pub use dsx_memory::host_facts::host::{read_installed_memory_kb, read_memory, ComputerFacts};
 
 /// The time limit of [`WindowsMemory`]'s wait: none. Windows has no notification for the
 /// available share of memory crossing a line of the caller's choosing, so the memory is read
@@ -659,21 +608,9 @@ pub fn on_sleep_event(hub: &dsa_host_core::power::PowerHub, event: SleepEvent) {
     hub.on_sleep_event(event);
 }
 
+// The clock that stands still while the computer sleeps, which the shared core keeps with `awake`.
 #[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    fn QueryUnbiasedInterruptTime(time: *mut u64) -> i32;
-}
-
-/// How long the computer has been awake since it booted. The clock `Instant` reads runs on
-/// while it sleeps.
-#[cfg(windows)]
-pub fn awake_time() -> std::time::Duration {
-    let mut hundreds_of_ns = 0u64;
-    // SAFETY: the call fills in the one value it is given, and fails only without one.
-    unsafe { QueryUnbiasedInterruptTime(&mut hundreds_of_ns) };
-    std::time::Duration::from_nanos(hundreds_of_ns.saturating_mul(100))
-}
+pub use dsx_process::awake::host::awake_time;
 
 /// `DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS`.
 #[cfg(windows)]

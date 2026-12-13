@@ -97,9 +97,21 @@
 
 // These moved to the shared core and keep their old paths here until their users name it.
 pub use dsa_protocol::queue;
+pub use dsa_transport::accept_wait;
 pub use dsx_base::{color, hex, percent};
+pub use dsx_files::paths as host_paths;
+pub use dsx_files::{file_share, file_write};
+pub use dsx_memory::host_facts;
+pub use dsx_process::awake;
 
-pub mod accept_wait;
+/// What the programs that follow the user's Android for a host share: the shared core's
+/// followers, and the watch of the status through the local API.
+pub mod follower {
+    pub use crate::follow_status::follow_status;
+    pub use dsx_process::follower::*;
+}
+mod follow_status;
+
 pub mod accessibility;
 pub mod adb_bridge;
 pub mod adb_discovery;
@@ -107,7 +119,9 @@ pub mod adb_keys;
 pub mod addon_disk;
 pub mod alt_stores;
 pub mod android_api;
+pub mod android_policy;
 pub mod android_presence;
+pub mod android_settings;
 pub mod apk;
 pub mod apk_bundle;
 pub mod apk_info;
@@ -116,7 +130,6 @@ pub mod app_windows;
 pub mod apps;
 pub mod arm_translation;
 pub mod audio;
-pub mod awake;
 pub mod background;
 pub mod backup;
 pub mod bluetooth;
@@ -141,12 +154,9 @@ pub mod disk;
 pub mod dns;
 pub mod drag;
 pub mod erofs;
-pub mod file_share;
-pub mod file_write;
 pub mod files;
 pub mod files_door;
 pub mod flyout;
-pub mod follower;
 pub mod gamepads;
 pub mod games;
 pub mod gapps;
@@ -164,10 +174,8 @@ pub mod host_api;
 pub mod host_api_conformance;
 pub mod host_certificates;
 pub mod host_config;
-pub mod host_facts;
 pub mod host_keys;
 pub mod host_memory;
-pub mod host_paths;
 pub mod host_virtualization;
 pub mod idle_vm_trim;
 pub mod image_files;

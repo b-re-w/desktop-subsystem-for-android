@@ -19,13 +19,24 @@
 
 pub mod ninep;
 
+// Each host's `ShareHost`: how it finds the user's folders and acts as the user.
+#[cfg(windows)]
+#[path = "file_share.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "file_share.linux.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "file_share.macos.rs"]
+pub mod host;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_protocol::auth::BootSecret;
-use dsa_transport::{Connection, Listener, Stop, TransportError};
+use dsx_protocol::auth::BootSecret;
+use dsx_transport::{Connection, Listener, Stop, TransportError};
 
 /// The vsock port of the host's file server.
 pub const SHARE_PORT: u32 = 5590;
@@ -165,7 +176,7 @@ pub type SharingNow = Arc<Mutex<Sharing>>;
 /// comes from the guest's daemon (with the boot's secret that `secret` gives) gets a 9P server
 /// of its own, on a thread of its own, run with the user's rights. A connection that fails or
 /// breaks the rules is closed; the others and the session go on. A listener that fails sleeps
-/// until it can accept again ([`crate::accept_wait::accept_until_stopped`]): for the guest's
+/// until it can accept again ([`dsx_transport::accept_wait::accept_until_stopped`]): for the guest's
 /// VM, until the VM changes; otherwise until one of its connections ends.
 pub fn serve_shares(
     mut listener: Box<dyn Listener>,
@@ -176,7 +187,7 @@ pub fn serve_shares(
 ) {
     // A failure is said once, until a connection comes again.
     let reported = std::cell::Cell::new(false);
-    let ended = crate::accept_wait::accept_until_stopped(
+    let ended = dsx_transport::accept_wait::accept_until_stopped(
         &mut *listener,
         &stop,
         |error| {
@@ -230,7 +241,7 @@ pub fn serve_connection(
     secret: &BootSecret,
     stop: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    let nonce = dsa_protocol::auth::nonce()?;
+    let nonce = dsx_protocol::auth::nonce()?;
     connection
         .send(&nonce)
         .map_err(|e| format!("sending the nonce: {e}"))?;

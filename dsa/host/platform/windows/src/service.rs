@@ -1112,9 +1112,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     prepare_machine_tmp(&config, build);
     let store = service_settings_store(&config, build);
     // Group Policy wins over what users choose, and is followed without a restart.
-    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
-        crate::org_policy::GroupPolicy,
-    ));
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(
+        &dsa_host_core::android_policy::ENTRIES,
+        Arc::new(crate::org_policy::GroupPolicy),
+    );
     let store: Arc<dyn SettingsStore> = Arc::new(dsa_host_core::org_policy::ManagedSettings::new(
         store,
         Arc::clone(&org_policy),

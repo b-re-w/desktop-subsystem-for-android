@@ -29,7 +29,6 @@ use dsa_host_core::direct_mapped_disk::{DirectMappedImages, Store};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{NetworkStatus, PerUser, ServiceFacts, UserAndroid, UserAndroids};
 use dsa_host_core::host_config::{service_file_settings, updates_config, HostConfigFile};
-use dsa_host_core::host_facts::HostFacts;
 use dsa_host_core::host_paths::HostPaths;
 use dsa_host_core::input_trace::guest_traces_input;
 use dsa_host_core::memory::GrowthCeiling;
@@ -54,16 +53,7 @@ use crate::image::{ImageFiles, UserDisks};
 use crate::launcher::{BootPlan, LauncherSetup, LinuxVmLauncher, SharedNetworkStatus};
 use crate::users::{uid_of, Account};
 use crate::vsock::{connect_stream, VsockHub};
-
-/// What this computer says about itself, from `/proc`.
-pub struct ProcFacts;
-
-impl HostFacts for ProcFacts {
-    fn physical_memory_kb(&self) -> Option<u64> {
-        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-        crate::devices::power::parse_meminfo(&text).map(|(total_kb, _)| total_kb)
-    }
-}
+pub use dsx_memory::host_facts::host::ProcFacts;
 
 /// The host's monotonic clock, for the clock lines.
 struct MonotonicClock;
@@ -656,9 +646,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     let store = service_settings_store(&config, build);
     // The organization's policy files win over what users choose, and are followed without
     // a restart.
-    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
-        crate::org_policy::PolicyFiles,
-    ));
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(
+        &dsa_host_core::android_policy::ENTRIES,
+        Arc::new(crate::org_policy::PolicyFiles),
+    );
     let store: Arc<dyn SettingsStore> = Arc::new(dsa_host_core::org_policy::ManagedSettings::new(
         store,
         Arc::clone(&org_policy),
@@ -1014,6 +1005,7 @@ mod tests {
 
     #[test]
     fn fr35_the_test_approver_uses_real_settings_and_clears_grace_on_a_new_boot() {
+        use dsa_host_core::android_settings::AndroidSettings;
         use dsa_host_core::root_approval::{
             ApprovalPrompt, FolderApprover, RootApproval, ANSWER_FILE, REQUESTS_FILE,
         };

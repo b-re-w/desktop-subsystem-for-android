@@ -20,6 +20,7 @@ use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 use super::{
     carry_stream, error, ClientError, GamepadStream, HostApiClient, HostApiService, UserAndroid,
 };
+use crate::android_settings::AndroidSettings;
 use crate::gamepads::{FromService, GamepadReport, GamepadRumble, HubCommand, MAX_TEST_RUMBLE_MS};
 use crate::games::GameSettings;
 use crate::key_map::{self, KeyMap};

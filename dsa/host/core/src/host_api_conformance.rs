@@ -5,6 +5,7 @@
 //! a fresh listener, a connector that reaches it, and the user the transport will report
 //! for this process. The in-memory transport runs the same suite.
 
+use crate::android_settings::AndroidSettings;
 use crate::queue::Sender;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

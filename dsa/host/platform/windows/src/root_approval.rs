@@ -85,7 +85,7 @@ use dsa_host_core::tasks::AppInfo;
 use dsa_host_core::ui_language::UiLanguage;
 use dsa_transport::local::LocalListener;
 
-use dsa_host_core::ui_text::root_approval::AskedWords;
+use dsa_host_core::root_approval::ui_text::AskedWords;
 use dsa_transport::{Closer, TransportError};
 
 /// The argument the service starts an app's window program with to ask for approval. The
@@ -659,7 +659,7 @@ mod os {
     };
     use crate::pipe::{token_user_sid, wide, NamedPipeConnector, NamedPipeListener, OwnedHandle};
     use crate::stop_event::CloseOnSignal;
-    use dsa_host_core::ui_text::root_approval::owner_check_text_for;
+    use dsa_host_core::root_approval::ui_text::owner_check_text_for;
 
     /// How long the elevated copy tries to reach the service.
     const DELIVER_WAIT: Duration = Duration::from_secs(5);

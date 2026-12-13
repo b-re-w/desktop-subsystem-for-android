@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::root_approval::ApprovalRequest;
+use super::ApprovalRequest;
 use crate::ui_language::UiLanguage;
 use crate::ui_text::fill;
 

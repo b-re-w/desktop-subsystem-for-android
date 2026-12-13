@@ -20,6 +20,7 @@ use dsa_transport::{Connection, Stop};
 use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk};
 use crate::alt_stores::{self, PlayPackages};
+use crate::android_settings::AndroidSettings;
 use crate::apk::{self, InstallPart, InstalledPackage};
 use crate::arm_translation::{self, GuestArmTranslation, Package};
 use crate::gapps::{self, GappsPackage, GuestGapps};
@@ -576,7 +577,8 @@ impl AndroidApi {
                 ),
             );
         }
-        if let Some(why) = crate::org_policy::root_approval_refusal(&service.org_policy_now(), mode)
+        if let Some(why) =
+            crate::android_policy::root_approval_refusal(&service.org_policy_now(), mode)
         {
             return error(ErrorCode::NotAllowed, why);
         }
@@ -653,7 +655,7 @@ impl AndroidApi {
             (Err(why), _) | (_, Err(why)) => return error(ErrorCode::InvalidSetting, why),
         };
         if let Some(why) =
-            crate::org_policy::install_policy_refusal(&service.org_policy_now(), &wanted)
+            crate::android_policy::install_policy_refusal(&service.org_policy_now(), &wanted)
         {
             return error(ErrorCode::NotAllowed, why);
         }

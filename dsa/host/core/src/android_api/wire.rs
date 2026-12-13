@@ -301,7 +301,7 @@ pub struct SettingsReport {
     pub root_approval: String,
     /// Whether the computer's authorization service, at its default settings, keeps no record
     /// of which administrator approved a root request, so a client says so and how to turn the
-    /// record on (`ui_text::root_approval::approver_unrecorded_notice`). Only a Linux service
+    /// record on (`root_approval::ui_text::approver_unrecorded_notice`). Only a Linux service
     /// sets it.
     pub root_approver_unrecorded: bool,
     /// The root certificates added to the computer that the caller's Android is given while

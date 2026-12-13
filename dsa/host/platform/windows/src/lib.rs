@@ -114,7 +114,7 @@ pub mod disk_return;
 #[cfg(windows)]
 pub mod dns_resolver;
 #[cfg(windows)]
-pub mod file_share;
+pub use dsx_files::file_share::host as file_share;
 #[cfg(windows)]
 pub mod graphics_device;
 pub mod graphics_region;
@@ -161,8 +161,8 @@ pub mod render_gpu;
 pub mod renderer;
 pub mod root_approval;
 #[cfg(windows)]
-pub mod safe_fs;
-pub mod safe_paths;
+pub use dsx_files::safe_fs;
+pub use dsx_files::safe_paths;
 #[cfg(windows)]
 pub mod scheduling;
 #[cfg(windows)]
