@@ -97,9 +97,9 @@
 
 // These moved to the shared core and keep their old paths here until their users name it.
 pub use dsa_protocol::queue;
+pub use dsa_transport::accept_wait;
 pub use dsx_base::{color, hex, percent};
 
-pub mod accept_wait;
 pub mod accessibility;
 pub mod adb_bridge;
 pub mod adb_discovery;
