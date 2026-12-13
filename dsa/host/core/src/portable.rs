@@ -70,6 +70,10 @@ pub struct PortableFile {
     pub setup: String,
     /// The DSA version the setup program installs.
     pub setup_version: String,
+    /// Where a newer DSA is downloaded from when the folder was last used with a newer one
+    /// than its setup program installs.
+    #[serde(default)]
+    pub update: Option<UpdateSource>,
 }
 
 fn default_apps() -> String {
@@ -227,9 +231,13 @@ pub enum Step {
     /// so an older DSA never opens data a newer one changed.
     Update { installed: String, needed: String },
     /// The installed DSA is older than the one that last ran from the folder, and the folder's
-    /// setup program is older still: DSA is not opened, since an older DSA must not open data a
-    /// newer one changed. Updating DSA on this computer, or a newer dsa-portable, fixes it.
-    TooOld { installed: String, needed: String },
+    /// setup program is older still: a setup program of at least `needed` is downloaded from
+    /// the signed program list ([`download_setup`]) and installed, since an older DSA must not
+    /// open data a newer one changed.
+    Download {
+        installed: Option<String>,
+        needed: String,
+    },
     /// The installed DSA points elsewhere (another folder, or none, or this folder under
     /// another drive letter): point it at this folder.
     Repoint,
@@ -238,6 +246,12 @@ pub enum Step {
 /// The steps for `file` at `root` on a computer with `installed`, in order.
 pub fn plan(file: &PortableFile, root: &Path, installed: Option<&Installed>) -> Vec<Step> {
     let Some(installed) = installed else {
+        if is_older(&file.setup_version, &file.last_dsa_version) {
+            return vec![Step::Download {
+                installed: None,
+                needed: file.last_dsa_version.clone(),
+            }];
+        }
         return vec![Step::Install];
     };
     let mut steps = Vec::new();
@@ -245,7 +259,10 @@ pub fn plan(file: &PortableFile, root: &Path, installed: Option<&Installed>) -> 
         let installed = installed.version.clone();
         let needed = file.last_dsa_version.clone();
         if is_older(&file.setup_version, &needed) {
-            return vec![Step::TooOld { installed, needed }];
+            return vec![Step::Download {
+                installed: Some(installed),
+                needed,
+            }];
         }
         steps.push(Step::Update { installed, needed });
     }
@@ -283,6 +300,133 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     text(a) == text(b)
 }
 
+/// Where the folder finds a newer DSA than the setup program it carries: the signed program
+/// lists the service updates DSA from, and the keys that may sign them. The release writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateSource {
+    /// The stable channel's program list; its signature is at the same address plus `.sig`.
+    #[serde(default)]
+    pub program_list: String,
+    /// The pre-release channel's program list.
+    #[serde(default)]
+    pub prerelease_program_list: String,
+    /// The channel the folder's DSA follows: `stable` or `prerelease`.
+    #[serde(default)]
+    pub channel: String,
+    /// Ed25519 public keys, 32 bytes in hexadecimal, any of which may sign the lists.
+    pub trusted_keys: Vec<String>,
+}
+
+/// Reads one document at an address into `out`.
+pub type Fetch<'a> = &'a dyn Fn(&str, &mut Vec<u8>) -> Result<(), String>;
+
+/// Finds a DSA of at least version `needed` in the signed program lists of `source`, checked
+/// as the service checks its own updates (the list's signature against the trusted keys, then
+/// the setup file's size and SHA-256), and writes its setup file into `dir`. Returns the file's
+/// name in `dir` and its version.
+pub fn download_setup(
+    source: &UpdateSource,
+    needed: &str,
+    dir: &Path,
+    fetch: Fetch<'_>,
+) -> Result<(String, String), String> {
+    use crate::update::program::{self, ReleaseChannel};
+    use sha2::{Digest, Sha256};
+
+    let keys = source
+        .trusted_keys
+        .iter()
+        .map(|key| crate::update::manifest::parse_key(key).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let channel = ReleaseChannel::parse(&source.channel).unwrap_or(ReleaseChannel::Stable);
+    let read = |url: &str| -> Option<Result<program::ProgramManifest, String>> {
+        if url.is_empty() {
+            return None;
+        }
+        let list = (|| {
+            let mut bytes = Vec::new();
+            fetch(url, &mut bytes).map_err(|e| format!("the program list {url}: {e}"))?;
+            let mut signature = Vec::new();
+            fetch(&format!("{url}.sig"), &mut signature)
+                .map_err(|e| format!("the signature of {url}: {e}"))?;
+            program::verify(&bytes, &String::from_utf8_lossy(&signature), &keys)
+                .map_err(|e| e.to_string())
+        })();
+        Some(list)
+    };
+    let stable = read(&source.program_list);
+    let prerelease = if channel.takes_prereleases() {
+        read(&source.prerelease_program_list)
+    } else {
+        None
+    };
+    let mut problems = Vec::new();
+    let mut take = |list: Option<Result<program::ProgramManifest, String>>| match list {
+        Some(Ok(list)) => Some(list),
+        Some(Err(why)) => {
+            problems.push(why);
+            None
+        }
+        None => None,
+    };
+    let (stable, prerelease) = (take(stable), take(prerelease));
+    let Some((_, list)) = program::choose(channel, stable.as_ref(), prerelease.as_ref()) else {
+        return Err(if problems.is_empty() {
+            "the folder names no program list to download DSA from".into()
+        } else {
+            problems.join("; ")
+        });
+    };
+    if is_older(&list.version, needed) {
+        return Err(format!(
+            "the newest DSA published is {}, older than the {needed} this folder was last used with",
+            list.version
+        ));
+    }
+    let name = list
+        .setup
+        .url
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let plain = !name.is_empty()
+        && Path::new(&name)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        && Path::new(&name).components().count() == 1;
+    if !plain {
+        return Err(format!(
+            "the setup file's address {:?} does not end in a plain file name",
+            list.setup.url
+        ));
+    }
+    let mut setup = Vec::new();
+    fetch(&list.setup.url, &mut setup)
+        .map_err(|e| format!("downloading DSA {}: {e}", list.version))?;
+    if setup.len() as u64 != list.setup.size {
+        return Err(format!(
+            "the downloaded setup file of DSA {} has {} bytes, not the {} the list gives",
+            list.version,
+            setup.len(),
+            list.setup.size
+        ));
+    }
+    let hash = crate::update::to_hex(&Sha256::digest(&setup));
+    if !hash.eq_ignore_ascii_case(&list.setup.sha256) {
+        return Err(format!(
+            "the downloaded setup file of DSA {} does not have the SHA-256 the list gives",
+            list.version
+        ));
+    }
+    let part = dir.join(format!("{name}.part"));
+    std::fs::write(&part, &setup).map_err(|e| format!("writing {}: {e}", part.display()))?;
+    std::fs::rename(&part, dir.join(&name))
+        .map_err(|e| format!("writing {}: {e}", dir.join(&name).display()))?;
+    Ok((name, list.version.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +442,72 @@ mod tests {
             }"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn fr46_portable_a_newer_dsa_is_downloaded_from_the_signed_program_list() {
+        use ed25519_dalek::{Signer, SigningKey};
+        use sha2::{Digest, Sha256};
+        use std::collections::HashMap;
+
+        let signer = SigningKey::from_bytes(&[3; 32]);
+        let setup = b"the setup program of 1.4.0".to_vec();
+        let list = format!(
+            r#"{{"format": 1, "version": "1.4.0", "setup": {{"url": "https://example/DSA-v1.4.0-win-x64-setup.exe", "size": {}, "sha256": "{}"}}}}"#,
+            setup.len(),
+            crate::update::to_hex(&Sha256::digest(&setup))
+        );
+        let signature = crate::update::to_hex(&signer.sign(list.as_bytes()).to_bytes());
+        let served: HashMap<String, Vec<u8>> = [
+            (
+                "https://example/program.json".to_string(),
+                list.into_bytes(),
+            ),
+            (
+                "https://example/program.json.sig".to_string(),
+                signature.into_bytes(),
+            ),
+            (
+                "https://example/DSA-v1.4.0-win-x64-setup.exe".to_string(),
+                setup.clone(),
+            ),
+        ]
+        .into();
+        let fetch = |url: &str, out: &mut Vec<u8>| -> Result<(), String> {
+            out.extend(served.get(url).ok_or("not found")?);
+            Ok(())
+        };
+        let source = UpdateSource {
+            program_list: "https://example/program.json".into(),
+            prerelease_program_list: String::new(),
+            channel: "stable".into(),
+            trusted_keys: vec![crate::update::to_hex(signer.verifying_key().as_bytes())],
+        };
+        let dir = std::env::temp_dir().join(format!("dsa-portable-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (name, version) = download_setup(&source, "1.4.0", &dir, &fetch).unwrap();
+        assert_eq!(name, "DSA-v1.4.0-win-x64-setup.exe");
+        assert_eq!(version, "1.4.0");
+        assert_eq!(std::fs::read(dir.join(&name)).unwrap(), setup);
+
+        // Newer than anything published, signed by another key, or with another hash: nothing.
+        assert!(download_setup(&source, "1.5.0", &dir, &fetch).is_err());
+        let mut stranger = source.clone();
+        stranger.trusted_keys = vec![crate::update::to_hex(
+            SigningKey::from_bytes(&[4; 32]).verifying_key().as_bytes(),
+        )];
+        assert!(download_setup(&stranger, "1.4.0", &dir, &fetch).is_err());
+        let tampered = |url: &str, out: &mut Vec<u8>| -> Result<(), String> {
+            fetch(url, out)?;
+            if url.ends_with(".exe") {
+                out[0] ^= 1;
+            }
+            Ok(())
+        };
+        assert!(download_setup(&source, "1.4.0", &dir, &tampered).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -385,8 +595,8 @@ mod tests {
         newer.last_dsa_version = "1.4.0".into();
         assert_eq!(
             plan(&newer, root, Some(&normal)),
-            vec![Step::TooOld {
-                installed: "1.3.0".into(),
+            vec![Step::Download {
+                installed: Some("1.3.0".into()),
                 needed: "1.4.0".into()
             }]
         );

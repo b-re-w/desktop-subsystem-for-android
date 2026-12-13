@@ -1744,6 +1744,7 @@ jobs:
       - name: Publish the installer
         env:
           PRESET_MAJORS: ${{ needs.list.outputs.preset_majors || needs.published.outputs.preset_majors }}
+          PROGRAM_KEY: ${{ needs.list.outputs.public_key || needs.published.outputs.public_key }}
         run: |
           $version = '${{ inputs.installer_version }}'
           # The asset says what it is, its version, and what it runs on. "win" names the
@@ -1776,7 +1777,8 @@ jobs:
             New-Item -ItemType Directory -Force (Join-Path $portable $folder) | Out-Null
             Set-Content -NoNewline -Encoding ascii (Join-Path $portable "$folder\.keep") ''
           }
-          $portableJson = [ordered]@{ apps = 'apps'; configs = 'configs'; datas = 'datas'; images = 'images'; users = @(); lastDsaVersion = ''; setup = $asset; setupVersion = $version } | ConvertTo-Json
+          $portableJson = [ordered]@{ apps = 'apps'; configs = 'configs'; datas = 'datas'; images = 'images'; users = @(); lastDsaVersion = ''; setup = $asset; setupVersion = $version
+            update = [ordered]@{ programList = "https://github.com/$env:OFFICIAL_REPOSITORY/releases/download/images/program-stable.json"; prereleaseProgramList = "https://github.com/$env:OFFICIAL_REPOSITORY/releases/download/images/program-prerelease.json"; channel = $env:CHANNEL; trustedKeys = @($env:PROGRAM_KEY) } } | ConvertTo-Json -Depth 4
           Set-Content -Encoding utf8NoBOM (Join-Path $portable portable.json) $portableJson
           Compress-Archive -Path $portable -DestinationPath (Join-Path $out $portableAsset) -Force
           $portableHash = (Get-FileHash (Join-Path $out $portableAsset) -Algorithm SHA256).Hash.ToLowerInvariant()

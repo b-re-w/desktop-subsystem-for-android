@@ -4,7 +4,9 @@
 //! Each run, once, with nothing left watching:
 //!
 //! 1. refuses a folder that is not on NTFS;
-//! 2. installs DSA from the folder's setup program, or updates an older one first;
+//! 2. installs DSA from the folder's setup program, or updates an older one first; when the
+//!    folder was last used with a newer DSA than its setup program installs, downloads that
+//!    one from the signed program list first;
 //! 3. finds the account in `portable.json` by SID, else by name (a SID belongs to one
 //!    computer), else asks whose data to continue;
 //! 4. as an administrator: renames the account's folder to its SID here, sets the folders'
@@ -14,7 +16,7 @@
 //!    key backup, or does not open DSA and says why;
 //! 7. records the run in `portable.json`, opens DSA's settings, and refreshes the key backup.
 //!
-//! `--prepare <folder> <old SID or -> <SID>` is step 4, in the elevated copy.
+//! `--prepare <old SID or -> <SID>` is step 4, in the elevated copy, on its own folder.
 
 #[cfg(windows)]
 fn main() {
@@ -57,20 +59,29 @@ mod windows {
             .ok_or_else(|| "this program has no folder".into())
     }
 
-    /// The elevated copy's step. The reason it fails is left in a file for the user's process.
+    /// The elevated copy's step, on the folder of this program. Whatever fails, reading
+    /// `portable.json` included, its reason is left in a file there for the user's process,
+    /// which shows it.
     fn prepare(arguments: &[String]) -> i32 {
-        let [root, old_sid, sid] = arguments else {
-            return 2;
-        };
-        let root = PathBuf::from(root);
-        let result = host::read_file(&root)
-            .and_then(|file| file.layout(&root))
-            .and_then(|layout| {
+        let result = folder().and_then(|root| {
+            let done = (|| {
+                let [old_sid, sid] = arguments else {
+                    return Err(format!(
+                        "the administrator's part was given {} arguments, not 2",
+                        arguments.len()
+                    ));
+                };
+                let layout = host::read_file(&root)?.layout(&root)?;
                 let old_sid = (old_sid != "-").then_some(old_sid.as_str());
-                host::prepare(&layout, old_sid, sid).inspect_err(|why| {
-                    let _ = std::fs::write(host::prepare_error_file(&layout), why);
-                })
-            });
+                host::prepare(&layout, old_sid, sid)
+            })();
+            if let Err(why) = &done {
+                std::fs::write(host::prepare_error_file(&root), why).map_err(|e| {
+                    format!("{why} (and the reason could not be written down: {e})")
+                })?;
+            }
+            done
+        });
         i32::from(result.is_err())
     }
 
@@ -95,15 +106,12 @@ mod windows {
         let mut repoint = false;
         for step in &steps {
             match step {
-                Step::TooOld { installed, needed } => {
-                    eprintln!(
-                        "{}",
-                        host::say(
-                            words.too_old,
-                            &[("installed", installed), ("needed", needed)]
-                        )
-                    );
-                    return Ok(1);
+                Step::Download { needed, .. } => {
+                    println!("{}", host::say(words.downloading, &[("needed", needed)]));
+                    host::download_setup(&mut file, &root, needed)?;
+                    let layout = file.layout(&root)?;
+                    host::run_setup(&layout)?;
+                    repoint = true;
                 }
                 Step::Install | Step::Update { .. } => {
                     println!("{}", words.installing);
@@ -140,19 +148,24 @@ mod windows {
             .unwrap_or(false);
 
         if repoint || old_sid.is_some() || moved_computer || index.is_none() {
-            let error_file = host::prepare_error_file(&layout);
+            let error_file = host::prepare_error_file(&root);
             let _ = std::fs::remove_file(&error_file);
-            let arguments = format!(
-                "--prepare \"{}\" {} {}",
-                root.display(),
-                old_sid.as_deref().unwrap_or("-"),
-                sid
-            );
-            if host::run_elevated(&arguments)? != 0 {
-                let why = std::fs::read_to_string(&error_file)
-                    .unwrap_or_else(|_| "the administrator's part failed".into());
-                let _ = std::fs::remove_file(&error_file);
-                return Err(why);
+            let arguments = format!("--prepare {} {sid}", old_sid.as_deref().unwrap_or("-"));
+            match host::run_elevated(&arguments)? {
+                host::Elevated::Refused => {
+                    eprintln!("{}", words.admin_refused);
+                    return Ok(1);
+                }
+                host::Elevated::Ended(0) => {}
+                host::Elevated::Ended(code) => {
+                    let why = std::fs::read_to_string(&error_file).unwrap_or_else(|e| {
+                        format!(
+                            "the administrator's part ended with {code} and left no reason ({e})"
+                        )
+                    });
+                    let _ = std::fs::remove_file(&error_file);
+                    return Err(why);
+                }
             }
         }
 
