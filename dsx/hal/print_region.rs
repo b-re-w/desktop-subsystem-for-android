@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 use crate::video_slots::SharedRegion;
 
-/// The name the region goes by in [`GuestSharedMemory`](dsa_protocol::control::GuestSharedMemory).
+/// The name the region goes by in [`GuestSharedMemory`](dsx_protocol::control::GuestSharedMemory).
 pub const REGION_NAME: &str = "print_documents";
 
 /// The first eight bytes of the region's header.

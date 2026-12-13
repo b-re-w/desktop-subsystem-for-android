@@ -1,8 +1,8 @@
 //! Where a decoded picture lies in a hardware decoder's padded surface: the chroma plane's
 //! start, the visible size, and the sizes VP9 and AV1 headers carry.
 
-use dsa_host_core::video::Codec;
-use dsa_host_core::video_layout::{
+use dsx_hal::video::Codec;
+use dsx_hal::video_layout::{
     av1_frame_size, chroma_start_row, mapped_chroma_row, picture_from_surface,
     picture_from_surface_area, rows_from_length, staging_rows, stream_frame_size, visible_area,
     visible_size, vp9_frame_size, Area, StreamSizes, SurfaceFormat,

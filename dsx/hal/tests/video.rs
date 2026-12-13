@@ -5,27 +5,27 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::video::{
+use dsx_hal::video::{
     serve_connection, Codec, CodecSupport, DecoderReport, Packet, Picture, StreamStats,
     VideoDecoder, VideoDecoders, VideoEnd, PICTURES_IN_FLIGHT, STATS_INTERVAL,
 };
-use dsa_host_core::video_layout::nv12_holds_no_picture;
-use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{
+use dsx_hal::video_layout::nv12_holds_no_picture;
+use dsx_protocol::control::envelope::Body;
+use dsx_protocol::control::{
     Envelope, Hello, Role, VideoCodec, VideoDecoderOpen, VideoFlush, VideoFrame, VideoPacket,
 };
-use dsa_protocol::handshake::local_hello;
-use dsa_protocol::{decode, encode};
-use dsa_transport::memory;
-use dsa_transport::{Connection, Connector, Listener};
+use dsx_protocol::handshake::local_hello;
+use dsx_protocol::{decode, encode};
+use dsx_transport::memory;
+use dsx_transport::{Connection, Connector, Listener};
 
 const WAIT: Duration = Duration::from_secs(5);
 
 /// Rung after the fake decoders record an event. Shared by the tests of this file, which only
 /// makes a wait look once more than it needs to.
-fn changed() -> &'static dsa_host_core::queue::Bell {
-    static CHANGED: std::sync::OnceLock<dsa_host_core::queue::Bell> = std::sync::OnceLock::new();
-    CHANGED.get_or_init(dsa_host_core::queue::Bell::new)
+fn changed() -> &'static dsx_protocol::queue::Bell {
+    static CHANGED: std::sync::OnceLock<dsx_protocol::queue::Bell> = std::sync::OnceLock::new();
+    CHANGED.get_or_init(dsx_protocol::queue::Bell::new)
 }
 /// A decoder that turns each packet into a 2x2 picture holding the packet's first byte, and
 /// holds back one picture to show that output can lag input, as a real decoder's does.
@@ -436,7 +436,7 @@ fn wait_for(events: &Mutex<Vec<String>>, count: usize) -> Vec<String> {
 
 #[test]
 fn nfr2_the_platform_hears_once_the_last_decoder_closed_so_it_lets_its_device_go() {
-    use dsa_transport::Stop;
+    use dsx_transport::Stop;
     let (listener, connector) = memory::pair();
     let events = Arc::new(Mutex::new(Vec::new()));
     let decoders: Arc<dyn VideoDecoders> = Arc::new(ReleasedDecoders {
@@ -446,7 +446,7 @@ fn nfr2_the_platform_hears_once_the_last_decoder_closed_so_it_lets_its_device_go
     let host = {
         let stop = stop.clone();
         thread::spawn(move || {
-            dsa_host_core::video::serve(
+            dsx_hal::video::serve(
                 Box::new(listener),
                 decoders,
                 "dsa-host test".into(),
@@ -561,7 +561,7 @@ fn connect_freeing(idle_after: Duration) -> Freeing {
         let lines = Arc::clone(&lines);
         thread::spawn(move || {
             let connection = listener.accept(Some(WAIT)).expect("accepts");
-            dsa_host_core::video::serve_connection_idle(
+            dsx_hal::video::serve_connection_idle(
                 connection,
                 &decoders,
                 "dsa-host test",
@@ -663,7 +663,7 @@ fn nfr1_an_idle_stream_gives_back_its_buffers_once_and_plays_on_after() {
 
 #[test]
 fn nfr1_a_stream_end_line_says_what_its_pictures_in_flight_held() {
-    let line = dsa_host_core::video::stream_end_line(
+    let line = dsx_hal::video::stream_end_line(
         Codec::Av1,
         Some((3840, 1920)),
         900,

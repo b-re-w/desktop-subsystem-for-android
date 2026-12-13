@@ -14,12 +14,23 @@
 //! - [`host_certificates`]: the root certificates a user or an administrator added to the host,
 //!   which the guest trusts beside its own.
 //! - [`power_hints`]: the guest's power hints, and how hard the host runs its processors.
+//! - [`print`]: the documents apps in the guest print, which the host prints, and
+//!   [`print_region`], the memory the host shares with the guest for them.
 //! - [`sensors`]: the host's motion, light and environment sensors, read by the guest's sensors
 //!   HAL.
+//! - [`video`]: the guest's video, decoded on the host's hardware decoder, with
+//!   [`video_keyframe`], [`video_layout`], [`video_restore`] and [`video_slots`].
 
 pub mod audio;
 pub mod camera;
 pub mod dns;
 pub mod host_certificates;
 pub mod power_hints;
+pub mod print;
+pub mod print_region;
 pub mod sensors;
+pub mod video;
+pub mod video_keyframe;
+pub mod video_layout;
+pub mod video_restore;
+pub mod video_slots;

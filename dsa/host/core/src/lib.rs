@@ -101,7 +101,10 @@ pub use dsa_transport::accept_wait;
 pub use dsx_base::{color, hex, percent};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
-pub use dsx_hal::{audio, camera, dns, host_certificates, power_hints, sensors};
+pub use dsx_hal::{
+    audio, camera, dns, host_certificates, power_hints, print, print_region, sensors, video,
+    video_keyframe, video_layout, video_restore, video_slots,
+};
 pub use dsx_memory::host_facts;
 pub use dsx_process::awake;
 
@@ -204,9 +207,7 @@ pub mod pin_questions;
 pub mod png;
 pub mod pointer_lock;
 pub mod power;
-pub mod print;
 pub mod print_follower;
-pub mod print_region;
 pub mod render_gpu;
 pub mod renderer;
 pub mod resize_trace;
@@ -230,11 +231,6 @@ pub mod ui_text;
 pub mod update;
 pub mod verified_boot;
 pub mod vhdx;
-pub mod video;
-pub mod video_keyframe;
-pub mod video_layout;
-pub mod video_restore;
-pub mod video_slots;
 pub mod virtualization_fix;
 pub mod vsock_ports;
 pub mod widevine;

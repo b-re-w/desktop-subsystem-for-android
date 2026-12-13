@@ -26,7 +26,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use dsa_protocol::control;
+use dsx_protocol::control;
 
 use crate::print_region::{DocumentSlots, RegionPdf};
 use crate::video_slots::SharedRegion;

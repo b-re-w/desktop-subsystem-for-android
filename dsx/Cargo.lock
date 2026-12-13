@@ -104,6 +104,7 @@ dependencies = [
  "dsx-base",
  "dsx-protocol",
  "dsx-transport",
+ "getrandom",
  "libc",
  "sha2",
  "windows",
