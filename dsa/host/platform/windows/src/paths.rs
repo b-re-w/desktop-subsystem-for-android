@@ -236,13 +236,34 @@ impl UserRoot {
         UserRoot::in_local_app_data(&default_local_app_data(profile))
     }
 
-    /// The user root of the user this process runs as: `%LOCALAPPDATA%\DSA`, or
-    /// `%USERPROFILE%\AppData\Local\DSA` when that is not set. `None` with neither.
+    /// The user root of the user this process runs as, at the location the installer recorded
+    /// ([`UserDataLocation`]): by default `%LOCALAPPDATA%\DSA`, or
+    /// `%USERPROFILE%\AppData\Local\DSA` when that is not set. `None` when it cannot be found.
     pub fn current() -> Option<UserRoot> {
+        match UserDataLocation::recorded() {
+            Ok(location) if location != UserDataLocation::default() => {
+                return UserRoot::current_at(&location).ok();
+            }
+            _ => {}
+        }
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             return Some(UserRoot::in_local_app_data(Path::new(&local)));
         }
         std::env::var_os("USERPROFILE").map(|profile| UserRoot::in_profile(Path::new(&profile)))
+    }
+
+    /// The user root of the user this process runs as at `location`, from this process's own
+    /// environment and SID.
+    pub fn current_at(location: &UserDataLocation) -> Result<UserRoot, String> {
+        let sid = match location {
+            UserDataLocation::Shared(_) | UserDataLocation::PerSid(_) => current_sid()?,
+            UserDataLocation::PerUser { .. } => String::new(),
+        };
+        location.root_with(&sid, &|variable| {
+            std::env::var_os(variable)
+                .map(PathBuf::from)
+                .ok_or_else(|| format!("%{variable}% is not set"))
+        })
     }
 
     pub fn dir(&self) -> &Path {
@@ -345,6 +366,329 @@ impl UserRoot {
     }
 }
 
+/// The registry value (in `HKLM\SOFTWARE\thisisthepy\DSA`) where the installer records where
+/// each user's DSA folder is.
+pub const USER_DATA_FOLDER_VALUE: &str = "UserDataFolder";
+
+/// Where each user's DSA folder is when the installer recorded nothing.
+pub const DEFAULT_USER_DATA_FOLDER: &str = r"%LOCALAPPDATA%\DSA";
+
+/// The variables a per-user location may start with. Each names a folder of the user's own.
+pub const USER_FOLDER_VARIABLES: [&str; 3] = ["LOCALAPPDATA", "APPDATA", "USERPROFILE"];
+
+/// Where each user's DSA folder is, as the installer recorded it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserDataLocation {
+    /// A folder below one of the user's own folders: the variable (one of
+    /// [`USER_FOLDER_VARIABLES`], in upper case) and the rest of the path after it, which may
+    /// be empty. Each user's is that variable's value for them, with the rest added.
+    PerUser { variable: String, rest: String },
+    /// A folder all users share. Each user's folder is `users\<SID>` in it.
+    Shared(PathBuf),
+    /// A folder whose folders are the users' own, one named after each user's SID: recorded as
+    /// the folder followed by `\%USERSID%`. Portable mode keeps each account's folder so.
+    PerSid(PathBuf),
+}
+
+impl Default for UserDataLocation {
+    fn default() -> Self {
+        UserDataLocation::parse(DEFAULT_USER_DATA_FOLDER).expect("the default location parses")
+    }
+}
+
+impl UserDataLocation {
+    /// Reads a recorded location. Empty text is the default. A location that starts with
+    /// `%` must name one of [`USER_FOLDER_VARIABLES`]; any other must be a full path (a drive
+    /// and a folder, or a network share), and no other `%` may appear.
+    pub fn parse(text: &str) -> Result<UserDataLocation, String> {
+        let text = text.trim().trim_matches('"').trim();
+        let text = text.trim_end_matches(['\\', '/']);
+        if text.is_empty() {
+            return Ok(UserDataLocation::default());
+        }
+        if let Some(after) = text.strip_prefix('%') {
+            let end = after
+                .find('%')
+                .ok_or_else(|| format!("{text:?} opens a variable it does not close"))?;
+            let variable = after[..end].to_ascii_uppercase();
+            if !USER_FOLDER_VARIABLES.contains(&variable.as_str()) {
+                return Err(format!(
+                    "{text:?} starts with %{variable}%, which is not one of the user's own folders \
+                     (%LOCALAPPDATA%, %APPDATA%, %USERPROFILE%)"
+                ));
+            }
+            let rest = after[end + 1..].trim_start_matches(['\\', '/']).to_string();
+            if rest.contains('%') {
+                return Err(format!("{text:?} names a second variable"));
+            }
+            return Ok(UserDataLocation::PerUser { variable, rest });
+        }
+        if let Some(base) = strip_suffix_ignore_case(text, SID_FOLDER_SUFFIX) {
+            let base = base.trim_end_matches(['\\', '/']);
+            if base.contains('%') {
+                return Err(format!("{text:?} names a second variable"));
+            }
+            check_full_path(base)?;
+            return Ok(UserDataLocation::PerSid(PathBuf::from(base)));
+        }
+        if text.contains('%') {
+            return Err(format!("{text:?} names a variable after its start"));
+        }
+        check_full_path(text)?;
+        Ok(UserDataLocation::Shared(PathBuf::from(text)))
+    }
+
+    /// The location as it is recorded.
+    pub fn text(&self) -> String {
+        match self {
+            UserDataLocation::PerUser { variable, rest } if rest.is_empty() => {
+                format!("%{variable}%")
+            }
+            UserDataLocation::PerUser { variable, rest } => format!("%{variable}%\\{rest}"),
+            UserDataLocation::Shared(dir) => dir.to_string_lossy().into_owned(),
+            UserDataLocation::PerSid(dir) => {
+                format!("{}{SID_FOLDER_SUFFIX}", dir.to_string_lossy())
+            }
+        }
+    }
+
+    /// The text to record for the folder `picked`, chosen by the user who installs, whose own
+    /// folders are `own` (variable and value). A folder inside one of them is recorded as that
+    /// variable followed by the rest, the most specific folder first, so every user gets their
+    /// own; any other folder as it is.
+    pub fn for_picked_folder(picked: &str, own: &[(&str, &Path)]) -> String {
+        let picked = picked.trim().trim_end_matches(['\\', '/']);
+        let lower = picked.to_lowercase();
+        let mut best: Option<(usize, String)> = None;
+        for (variable, value) in own {
+            let value = value.to_string_lossy();
+            let value = value.trim_end_matches(['\\', '/']);
+            if value.is_empty() {
+                continue;
+            }
+            let prefix = value.to_lowercase();
+            let inside = lower == prefix
+                || (lower.starts_with(&prefix)
+                    && matches!(lower.as_bytes().get(prefix.len()), Some(b'\\' | b'/')));
+            if inside && best.as_ref().is_none_or(|(len, _)| prefix.len() > *len) {
+                let rest = picked[value.len()..].trim_start_matches(['\\', '/']);
+                let text = if rest.is_empty() {
+                    format!("%{}%", variable.to_ascii_uppercase())
+                } else {
+                    format!("%{}%\\{rest}", variable.to_ascii_uppercase())
+                };
+                best = Some((prefix.len(), text));
+            }
+        }
+        best.map(|(_, text)| text)
+            .unwrap_or_else(|| picked.to_string())
+    }
+
+    /// The folder that holds every user's folder (`users`) of a shared location.
+    pub fn users_dir(&self) -> Option<PathBuf> {
+        match self {
+            UserDataLocation::Shared(dir) => Some(join(dir, &["users"])),
+            UserDataLocation::PerSid(dir) => Some(dir.clone()),
+            UserDataLocation::PerUser { .. } => None,
+        }
+    }
+
+    /// The root of the user with SID `sid`, finding the value of each of their own folders'
+    /// variables with `variable`.
+    pub fn root_with(
+        &self,
+        sid: &str,
+        variable: &dyn Fn(&str) -> Result<PathBuf, String>,
+    ) -> Result<UserRoot, String> {
+        match self {
+            UserDataLocation::PerUser {
+                variable: name,
+                rest,
+            } => {
+                let base = variable(name)?;
+                if rest.is_empty() {
+                    Ok(UserRoot(base))
+                } else {
+                    let parts: Vec<&str> =
+                        rest.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
+                    Ok(UserRoot(join(&base, &parts)))
+                }
+            }
+            UserDataLocation::Shared(dir) => {
+                if !is_sid_text(sid) {
+                    return Err(format!("{sid:?} is not a Windows SID, so it has no folder"));
+                }
+                Ok(UserRoot(join(dir, &["users", sid])))
+            }
+            UserDataLocation::PerSid(dir) => {
+                if !is_sid_text(sid) {
+                    return Err(format!("{sid:?} is not a Windows SID, so it has no folder"));
+                }
+                Ok(UserRoot(join(dir, &[sid])))
+            }
+        }
+    }
+
+    /// The location the installer recorded in the registry, or the default when it recorded
+    /// none. A recorded value that cannot be read is reported and the default used.
+    #[cfg(windows)]
+    pub fn recorded() -> Result<UserDataLocation, String> {
+        match read_dsa_value(USER_DATA_FOLDER_VALUE) {
+            Some(text) => UserDataLocation::parse(&text),
+            None => Ok(UserDataLocation::default()),
+        }
+    }
+
+    /// The location the installer recorded: on other platforms, the default.
+    #[cfg(not(windows))]
+    pub fn recorded() -> Result<UserDataLocation, String> {
+        Ok(UserDataLocation::default())
+    }
+}
+
+/// The SID of the user this process runs as.
+#[cfg(windows)]
+pub fn current_sid() -> Result<String, String> {
+    crate::pipe::current_user_sid().map_err(|e| format!("reading this user's SID: {e}"))
+}
+
+#[cfg(not(windows))]
+pub fn current_sid() -> Result<String, String> {
+    Err("a user's SID can only be read on Windows".into())
+}
+
+/// The registry value (beside [`USER_DATA_FOLDER_VALUE`]) naming the folder the apps'
+/// shortcuts go in instead of the Start menu. Only a portable installation records it.
+pub const APP_SHORTCUTS_FOLDER_VALUE: &str = "AppShortcutsFolder";
+/// The registry value naming the Android image store when it is not the data folder's
+/// `images`. Only a portable installation records it.
+pub const IMAGES_FOLDER_VALUE: &str = "ImagesFolder";
+/// The registry value naming the portable folder this installation points into.
+pub const PORTABLE_FOLDER_VALUE: &str = "PortableFolder";
+
+/// A folder the installer recorded under `name`, as a full path, or `None`.
+#[cfg(windows)]
+fn recorded_folder(name: &str) -> Option<PathBuf> {
+    let text = read_dsa_value(name)?;
+    let text = text.trim().trim_end_matches(['\\', '/']);
+    check_full_path(text).ok()?;
+    Some(PathBuf::from(text))
+}
+
+#[cfg(not(windows))]
+fn recorded_folder(_name: &str) -> Option<PathBuf> {
+    None
+}
+
+/// Where the apps' shortcuts go in portable mode, in place of the Start menu, the desktop and
+/// Windows' list of installed apps; `None` for every other installation.
+pub fn app_shortcuts_folder() -> Option<PathBuf> {
+    recorded_folder(APP_SHORTCUTS_FOLDER_VALUE)
+}
+
+/// The Android image store the installer recorded, when it is not the data folder's `images`.
+pub fn images_folder() -> Option<PathBuf> {
+    recorded_folder(IMAGES_FOLDER_VALUE)
+}
+
+/// The portable folder this installation points into, if any.
+pub fn portable_folder() -> Option<PathBuf> {
+    recorded_folder(PORTABLE_FOLDER_VALUE)
+}
+
+/// What ends a location whose folders are named after the users' SIDs.
+pub const SID_FOLDER_SUFFIX: &str = r"\%USERSID%";
+
+fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let at = text.len().checked_sub(suffix.len())?;
+    (text.is_char_boundary(at) && text[at..].eq_ignore_ascii_case(suffix)).then(|| &text[..at])
+}
+
+/// Refuses what is not a full path to a folder: a drive and a folder, or a network share.
+fn check_full_path(text: &str) -> Result<(), String> {
+    let bytes = text.as_bytes();
+    let drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    let share = text.starts_with(r"\\") && text.len() > 2;
+    if !drive && !share {
+        return Err(format!("{text:?} is not a full path"));
+    }
+    if drive && bytes.len() == 3 {
+        return Err(format!("{text:?} is a drive, not a folder"));
+    }
+    Ok(())
+}
+
+/// Whether `text` reads as a SID (`S-1-` and then numbers separated by `-`), so it can be a
+/// folder name without leaving the folder it is in.
+fn is_sid_text(text: &str) -> bool {
+    text.strip_prefix("S-1-").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .split('-')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// A string value of `HKLM\SOFTWARE\thisisthepy\DSA`, unexpanded, or `None`.
+#[cfg(windows)]
+pub fn read_dsa_value(name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
+    let wide = |text: &str| text.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide(r"SOFTWARE\thisisthepy\DSA");
+    let value = wide(name);
+    let mut buffer = vec![0u16; 1024];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: NUL-terminated names and a buffer of the size given.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+    let text = String::from_utf16_lossy(&buffer[..end]);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The root of the user with SID `sid`, as the service finds it: the recorded location, with
+/// the user's own folders read from their profile.
+#[cfg(windows)]
+pub fn user_root_of(sid: &str) -> Result<UserRoot, String> {
+    UserDataLocation::recorded()?.root_with(sid, &|variable| user_folder_of(sid, variable))
+}
+
+/// The value of one of [`USER_FOLDER_VARIABLES`] for the user with SID `sid`.
+#[cfg(windows)]
+pub fn user_folder_of(sid: &str, variable: &str) -> Result<PathBuf, String> {
+    match variable {
+        "LOCALAPPDATA" => crate::profile::local_app_data(sid),
+        "APPDATA" => crate::profile::roaming_app_data(sid),
+        "USERPROFILE" => crate::profile::profile_folder(sid),
+        other => Err(format!("%{other}% is not one of the user's own folders")),
+    }
+}
+
+/// The root of the user with SID `sid`: on other platforms, there are no profiles to read.
+#[cfg(not(windows))]
+pub fn user_root_of(sid: &str) -> Result<UserRoot, String> {
+    Err(format!(
+        "{sid}'s profile can only be found on Windows; set data_dir or data_disk"
+    ))
+}
+
 /// The pstore disk of the VM whose Android disk is `android_disk`: `pstore.vhd` in the same
 /// folder. A VM whose disk is in a folder only the service writes (a configured `data_dir`)
 /// keeps its pstore disk beside it; one whose disk is in the user's profile keeps it in the
@@ -396,6 +740,9 @@ pub fn start_menu_programs() -> Option<PathBuf> {
 /// and `ImplicitAppShortcuts` beside it. Nothing is made there; a copy of an app's shortcut is
 /// only pointed at the app's program when it runs one of the app's older names.
 pub fn taskbar_pins() -> Vec<PathBuf> {
+    if app_shortcuts_folder().is_some() {
+        return Vec::new();
+    }
     let Some(dir) = std::env::var_os("APPDATA") else {
         return Vec::new();
     };
@@ -606,13 +953,7 @@ impl WindowsHostPaths {
     /// The paths below `machine`, finding each user's root from their profile in the
     /// registry.
     pub fn with_profiles(machine: MachineRoot) -> WindowsHostPaths {
-        WindowsHostPaths::new(
-            machine,
-            Box::new(|sid| {
-                crate::host_config::local_app_data(sid)
-                    .map(|local| UserRoot::in_local_app_data(&local))
-            }),
-        )
+        WindowsHostPaths::new(machine, Box::new(user_root_of))
     }
 
     pub fn machine(&self) -> &MachineRoot {
@@ -630,7 +971,7 @@ impl HostPaths for WindowsHostPaths {
         self.machine.dir().to_path_buf()
     }
     fn images(&self) -> PathBuf {
-        self.machine.images()
+        images_folder().unwrap_or_else(|| self.machine.images())
     }
     fn updates(&self) -> PathBuf {
         self.machine.updates()
