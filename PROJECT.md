@@ -23,6 +23,9 @@ DSA의 로드맵이다. 앞으로 할 일과 아직 정하지 않은 것만 적�
 | 대기 CPU | 남은 주기 타이머를 이벤트로 바꾼다. 창 관리자의 500 ms 최소 간격은 PC 확인 뒤 | NFR-3 |
 | YouTube | 1.0 뒤로 미룬 8개 문제. 6은 소유자 지시를 기다린다 | RESEARCH R58 |
 | 플랫폼 정책을 core로 | 플랫폼마다 따로 있는 정책을 core로 옮기는 20단계, 단계마다 PR 하나 | ARCHITECTURE |
+| 1.2.0 | 지금 코드로 `preview`에서 준비한다. 버그 수정은 `preview`로 보낸다 | INTENT D12 |
+| 중립 코드를 `dsx/`로 | 합성기, 창 규칙, 전원, 메모리, 디스크, 업데이트를 떼어 `dsx/`의 층 폴더로 옮긴다. Core sync가 DSX로 가져간다. `session.rs`가 안드로이드 프로토콜에 묶여 있는 것이 걸림돌이다 | INTENT D35 |
+| 1.3.0 새 구조 | 커널 프로세스와 격리 칸(`develop`). fork 비용과 COW 정확성, WHP exit 왕복과 앱을 쓸 때의 초당 시스템 콜 수, 시그널과 `futex`와 `ptrace`, 호스트 캐시 위 파일 일관성, 커널 프로세스의 실제 메모리를 먼저 잰다. 앱이 없을 때 실제 RAM 100 MiB 미만이 목표다 | INTENT D34 |
 
 ## VM 경계 목표
 
@@ -47,7 +50,8 @@ INTENT D33이 허물기로 한 경계를 하나씩 줄인다. 순서는 소유�
 | Linux 호스트 | 개발 중, 출시 전. macOS 다음이다 | INTENT D9, CHANGELOG 1.1.0 |
 | macOS와 Linux 패키징과 업데이트 | 명세는 있고 출시 전 | SPEC FR-15 |
 | macOS에서 빠진 기능 | 별도 PR로 채운다 | ARCHITECTURE V7 |
-| Android, iOS, WebAssembly 호스트 | 조사 중(2026-12-07 소유자 요청). 플랫폼마다 INTENT D33의 지킬 경계(하이퍼바이저, 진짜 커널)를 어디까지 지킬 수 있는지부터 본다 | INTENT D9, D33 |
+| Android, WebAssembly 호스트 | 호스트로 정했다(2026-12-13). Android 호스트는 게스트 커널과 통과, WebAssembly는 wasm으로 빌드한 커널이다. 구현 전 | INTENT D34, D37 |
+| iOS 호스트 | 조사 중(2026-12-07 소유자 요청). Q17 | RESEARCH R76 |
 
 ## 나중으로 미룬 일
 
