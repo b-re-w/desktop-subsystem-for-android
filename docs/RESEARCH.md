@@ -115,7 +115,7 @@
 
 ## R3. 두 디스크(읽기 전용 시스템 디스크와 사용자 데이터 디스크) 구조와 AOSP init 부팅 장치 인식
 
-질문: INTENT_legacy D1과 D18는 시스템 이미지를 읽기 전용 공유 디스크로 두고 업데이트 때 통째로 바꾸며, 사용자 데이터는 별도의 데이터 디스크에 분리하도록 규정한다. 그러나 단일 디스크에서 두 디스크로 분리했을 때 AOSP init이 보조 디스크 파티션(/dev/block/by-name/userdata, /dev/block/by-name/metadata)을 찾지 못하고 멈추는 원인은 무엇이며, 이를 어떻게 해결할 수 있는가.
+질문: INTENT_legacy D1과 D14는 시스템 이미지를 읽기 전용 공유 디스크로 두고 업데이트 때 통째로 바꾸며, 사용자 데이터는 별도의 데이터 디스크에 분리하도록 규정한다. 그러나 단일 디스크에서 두 디스크로 분리했을 때 AOSP init이 보조 디스크 파티션(/dev/block/by-name/userdata, /dev/block/by-name/metadata)을 찾지 못하고 멈추는 원인은 무엇이며, 이를 어떻게 해결할 수 있는가.
 
 답(2026-10-24, 상태: 가설, 실기기 부팅 확인 전): **AOSP first-stage init은 부팅 디바이스(boot_devices) 아래의 블록 장치에만 `/dev/block/by-name/` 심볼릭 링크를 생성한다.** Hyper-V의 가상 SCSI 컨트롤러(storvsc)는 VMBus 버스 위에 존재하는데, 리눅스 커널의 VMBus 드라이버는 루트 디바이스(`vmbus_root_device`)를 ACPI 디바이스(`/sys/bus/acpi`)로 등록한다. AOSP init의 `DeviceHandler::FindPlatformDevice`는 디바이스 경로의 부모를 거슬러 올라가며 `/sys/bus/platform` 또는 `/sys/bus/amba`에 속하는지 확인하므로, VMBus 하위 디바이스는 플랫폼 디바이스로 인식되지 못한다. `androidboot.boot_part_uuid`를 넘기면 해당 파티션 UUID를 가진 단일 디스크만 부팅 디바이스로 예외 취급되어 두 번째 디스크가 완전히 무시된다.
 
@@ -4789,7 +4789,7 @@ Android를 다른 OS 위에서 돌리는 방법은 무엇을 다시 만드느냐
 
 ### DSA에 대해
 
-- DSA는 VM 자리를 골랐다(INTENT_legacy D1 전용 VM, D2 커널 동봉). 호환성은 가장 높지만 부팅이 있다. DSA는 Doze를 쉬는 상태로 두어(D7) 앱이 부팅을 기다리지 않게 하므로, 부팅 시간은 첫 시작과 업데이트 뒤에만 보인다.
+- DSA는 VM 자리를 골랐다(INTENT_legacy D1 전용 VM, D2 커널 동봉). 호환성은 가장 높지만 부팅이 있다. DSA는 Doze를 쉬는 상태로 두어(INTENT_legacy D7) 앱이 부팅을 기다리지 않게 하므로, 부팅 시간은 첫 시작과 업데이트 뒤에만 보인다.
 - Windows 호스트에서 가운데 자리를 쓰려면 리눅스 시스템 콜을 NT 위에 구현해야 한다. WSL1이 그 일을 했고, Microsoft는 mmap과 파일 시스템 의미 같은 호환성 문제로 WSL2(VM)로 옮겼다. Twoyi가 Android 호스트에서 특히 쉬운 것은 호스트가 원래 리눅스라 대부분의 시스템 콜을 그대로 넘길 수 있기 때문으로 보인다(추론). macOS와 Linux 호스트에서는 사정이 다르다. Linux 호스트는 Twoyi의 Android 호스트와 같은 조건이다.
 - 이 절은 결정을 바꾸지 않는다. 가운데 자리가 있다는 것, 그리고 그것이 "커널 경계만 정확히 맞추면 위는 진짜가 맡는다"는 원리라는 것을 기록해 둔다. 부팅 시간이나 호스트별 백엔드를 다시 따질 때 비교할 자리다.
 
@@ -4797,7 +4797,7 @@ Android를 다른 OS 위에서 돌리는 방법은 무엇을 다시 만드느냐
 
 없다. 소유자가 2026-12-07에 이 중간 자리를 알고 있는 것이 중요하다며 정리를 요청했다. INTENT와 SPEC은 바꾸지 않았다.
 
-## R76. 모바일과 웹 호스트: Android, iOS와 iPadOS, 브라우저의 WebAssembly (INTENT_legacy D1, D2, D4, D5, D6, D13, INTENT_legacy D26, D7)
+## R76. 모바일과 웹 호스트: Android, iOS와 iPadOS, 브라우저의 WebAssembly (INTENT_legacy D1, D2, D4, D5, D6, D9, D26, D33)
 
 **기준.** 2026-12-07. 소유자가 같은 날 세 호스트를 더하는 길을 물었다(PROJECT "호스트 확장"). 기기에서 실행해 보지 않았고 코드도 쓰지 않았다. 항목마다 근거의 종류를 R21처럼 표시한다: **[소스]**(코드나 정책 파일), **[문서]**(공식 문서와 스펙), **[보도]**(언론, 커뮤니티, 저장소 README와 이슈), **[R21]**(R21이 이미 소스로 확인한 것), **[추론]**(읽은 것에서 이끌어 낸 것).
 
@@ -4805,7 +4805,7 @@ Android를 다른 OS 위에서 돌리는 방법은 무엇을 다시 만드느냐
 
 ### 질문
 
-INTENT D7은 VM 경계를 지킬 것(하이퍼바이저 격리, 진짜 리눅스 커널, 키와 신원)과 허물 것(메모리, 전원과 시간, 장치, 네트워크, 파일, 보이는 모습)으로 나눈다. 세 호스트마다 묻는다.
+INTENT_legacy D33은 VM 경계를 지킬 것(하이퍼바이저 격리, 진짜 리눅스 커널, 키와 신원)과 허물 것(메모리, 전원과 시간, 장치, 네트워크, 파일, 보이는 모습)으로 나눈다. 세 호스트마다 묻는다.
 
 1. 그 플랫폼이 지킬 경계를 어디까지 허락하는가.
 2. 허락하지 않는 경계는 무엇으로 대신하는가.
@@ -4855,31 +4855,31 @@ INTENT_legacy D26은 폰을 PC의 VM 백엔드로 쓴다. 이 절은 폰이나 �
 #### 1.2 게스트, 메모리, CPU
 
 - **게스트 이미지.** [R21] INTENT_legacy D26과 같은 변형이 필요하다: crosvm arm64용 커널 구성(장치 트리, virtio-pci, virtio-blk, virtio-vsock, 페이지 보고 balloon, 8250 콘솔), virtio-blk와 파티션 GUID로 찾는 fstab. binder 내장, memfd, cgroup 패치는 그대로다.
-- **vsock 방향.** [R21] 앱 쪽은 vsock을 `listen`할 수 없고 `IVirtualMachine.connectVsock(port)`로 게스트에 걸기만 한다. DSA 게스트의 모든 연결은 게스트가 `VMADDR_CID_HOST`로 거는 방향이라, INTENT_legacy D26의 "게스트 쪽 연결 중개"가 여기서도 필요하다. 같은 부품이다.
-- **메모리 반환.** [R21] 빈 페이지 보고는 설정에 `balloon`을 요청하고 기기가 `hypervisor.memory_reclaim.supported`를 참으로 둘 때만 켜진다. 기기마다 다르다. [추론] VM 메모리는 crosvm 프로세스의 익명 메모리라 폰 커널이 zram으로 내보낼 수 있다. 게스트 zram과 폰 zram의 이중 압축은 D7의 "이중 압축"과 같은 문제다.
-- **살아 있게 두기.** [R21] 화면이 꺼져 기기가 잠들면 vCPU가 멈춘다. Terminal은 사용자가 고른 시간 동안 `PARTIAL_WAKE_LOCK`을 잡는다. 앱 UID의 부분 웨이크 락은 Doze가 끄지만, 포그라운드 서비스 상태에서는 끄지 않는다. [추론] 포그라운드 서비스가 늘 VM을 붙잡으면 폰은 깊은 절전에 못 들어가 배터리가 빨리 준다. D7의 "전원과 시간" 경계를 폰에서 허무는 방법은 게스트의 `RTC_WAKEUP` 알람과 푸시 대기를 호스트 안드로이드의 `AlarmManager`와 네트워크 깨움에 맡기고, 그 사이 VM은 crosvm `suspend`로 멈추는 것이다. 이것은 설계 제안이고 확인한 것이 아니다.
+- **vsock 방향.** [R21] 앱 쪽은 vsock을 `listen`할 수 없고 `IVirtualMachine.connectVsock(port)`로 게스트에 걸기만 한다. DSA 게스트의 모든 연결은 게스트가 `VMADDR_CID_HOST`로 거는 방향이라, D26의 "게스트 쪽 연결 중개"가 여기서도 필요하다. 같은 부품이다.
+- **메모리 반환.** [R21] 빈 페이지 보고는 설정에 `balloon`을 요청하고 기기가 `hypervisor.memory_reclaim.supported`를 참으로 둘 때만 켜진다. 기기마다 다르다. [추론] VM 메모리는 crosvm 프로세스의 익명 메모리라 폰 커널이 zram으로 내보낼 수 있다. 게스트 zram과 폰 zram의 이중 압축은 INTENT_legacy D33의 "이중 압축"과 같은 문제다.
+- **살아 있게 두기.** [R21] 화면이 꺼져 기기가 잠들면 vCPU가 멈춘다. Terminal은 사용자가 고른 시간 동안 `PARTIAL_WAKE_LOCK`을 잡는다. 앱 UID의 부분 웨이크 락은 Doze가 끄지만, 포그라운드 서비스 상태에서는 끄지 않는다. [추론] 포그라운드 서비스가 늘 VM을 붙잡으면 폰은 깊은 절전에 못 들어가 배터리가 빨리 준다. INTENT_legacy D33의 "전원과 시간" 경계를 폰에서 허무는 방법은 게스트의 `RTC_WAKEUP` 알람과 푸시 대기를 호스트 안드로이드의 `AlarmManager`와 네트워크 깨움에 맡기고, 그 사이 VM은 crosvm `suspend`로 멈추는 것이다. 이것은 설계 제안이고 확인한 것이 아니다.
 
 #### 1.3 그래픽
 
 - [보도] Pixel 10은 Android 16 QPR2에서 기기 오버레이로 Terminal의 gfxstream을 켰다. 한 보도는 Pixel 10의 Vulkan 확장 142개 중 47개만 VM에 닿는다고 적었다. 2026년 Canary 2603 보도는 다른 Pixel에서 VirGL로 그래픽 앱(GIMP, LibreOffice, Chromium, XFCE)을 돌린다고 적는다. 두 보도가 어느 기기에 어느 렌더러를 쓰는지 서로 어긋나서 판정하지 않는다.
 - [R21] AVF의 `GpuConfig`와 `DisplayConfig`는 `paravirtualized_devices` 빌드 플래그가 없으면 무시된다. 즉 AVF가 주는 GPU 경로는 기기 빌드에 달렸다.
-- [추론] DSA는 virtio-gpu에 기대지 않는다. 게스트의 gfxstream 스트림을 vsock으로 받아 호스트의 gfxstream 렌더러가 호스트 Vulkan으로 그린다(D4, 패치 0008과 0003). Android 호스트에서는 그 렌더러를 DSA 앱의 프로세스(D29의 렌더러 프로세스에 해당하는 분리된 서비스 프로세스)에 넣고 폰의 Vulkan 드라이버로 그리면 된다. AVF의 GPU 플래그가 필요 없으므로 기기 범위가 GPU 쪽에서는 좁아지지 않는다. gfxstream 렌더러가 Android 위에서 도는 것은 Terminal과 Android 에뮬레이터의 Android 빌드가 이미 보였다. 그 렌더러가 DSA 패치를 얹고 Android NDK로 빌드되는지는 확인하지 않았다.
+- [추론] DSA는 virtio-gpu에 기대지 않는다. 게스트의 gfxstream 스트림을 vsock으로 받아 호스트의 gfxstream 렌더러가 호스트 Vulkan으로 그린다(INTENT_legacy D4, 패치 0008과 0003). Android 호스트에서는 그 렌더러를 DSA 앱의 프로세스(INTENT_legacy D25의 렌더러 프로세스에 해당하는 분리된 서비스 프로세스)에 넣고 폰의 Vulkan 드라이버로 그리면 된다. AVF의 GPU 플래그가 필요 없으므로 기기 범위가 GPU 쪽에서는 좁아지지 않는다. gfxstream 렌더러가 Android 위에서 도는 것은 Terminal과 Android 에뮬레이터의 Android 빌드가 이미 보였다. 그 렌더러가 DSA 패치를 얹고 Android NDK로 빌드되는지는 확인하지 않았다.
 - [추론] 호스트 창에 결과를 넘기는 길은 렌더러가 `AHardwareBuffer`로 그린 이미지를 태스크 창의 `SurfaceControl`에 붙이는 것이다. Windows의 공유 D3D11 텍스처와 DirectComposition 자리에 해당한다. AVF 자신의 디스플레이 백엔드(`crosvm_android_display_client.cpp`)는 `ANativeWindow`의 lock과 post로 crosvm 버퍼를 복사한다([소스], 발췌). 그 길은 화면 하나이고 복사가 있으므로 DSA의 태스크 창 경로로 쓰지 않는다.
 
 #### 1.4 창: 태스크 하나에 호스트 태스크 하나
 
 - [문서] Android 16에서 데스크톱 창(desktop windowing)이 안정판이 되었다. Android 17부터는 디스플레이마다 데스크톱 모드를 켤 수 있고, 데스크톱 우선 디스플레이에서는 태스크가 기본으로 자유 창으로 열린다. 키보드와 터치패드나 마우스가 함께 연결되면 디스플레이가 데스크톱 우선으로 바뀌고, 외부 디스플레이는 미러링이 아니면 보통 데스크톱 우선이다. 동시에 열 수 있는 데스크톱 태스크 수는 `config_maxDesktopWindowingActiveTasks`로 정하고 문서의 예는 4다.
 - [문서] 한 앱이 `FLAG_ACTIVITY_NEW_DOCUMENT`와 `FLAG_ACTIVITY_MULTIPLE_TASK`로 액티비티를 열면 그때마다 새 태스크가 생기고 최근 화면에 따로 보인다.
-- [추론] 그래서 C2를 Android 호스트에서 지키는 모양은 이렇다. 게스트 태스크 하나마다 DSA 앱이 문서형 태스크 하나를 열고, 그 태스크의 액티비티가 태스크 이름과 아이콘(`ActivityManager.TaskDescription`)을 게스트 앱의 것으로 두고 `SurfaceView` 하나에 렌더러의 버퍼를 받는다. 데스크톱 우선 디스플레이에서는 이것이 자유 창이 되어 크기 조절, 최대화, 작업 표시줄이 호스트의 것으로 동작한다. 폰 화면에서는 전체 화면과 분할 화면, 최근 화면의 항목이 가장 가까운 것이다. 앱 실행은 `ShortcutManager`의 고정 바로가기로 홈 화면에 둔다(D6의 시작 메뉴 자리). D25의 "앱마다 작은 실행 파일"에 해당하는 것은 바로가기와 문서형 태스크다.
+- [추론] 그래서 C2를 Android 호스트에서 지키는 모양은 이렇다. 게스트 태스크 하나마다 DSA 앱이 문서형 태스크 하나를 열고, 그 태스크의 액티비티가 태스크 이름과 아이콘(`ActivityManager.TaskDescription`)을 게스트 앱의 것으로 두고 `SurfaceView` 하나에 렌더러의 버퍼를 받는다. 데스크톱 우선 디스플레이에서는 이것이 자유 창이 되어 크기 조절, 최대화, 작업 표시줄이 호스트의 것으로 동작한다. 폰 화면에서는 전체 화면과 분할 화면, 최근 화면의 항목이 가장 가까운 것이다. 앱 실행은 `ShortcutManager`의 고정 바로가기로 홈 화면에 둔다(INTENT_legacy D6의 시작 메뉴 자리). INTENT_legacy D21의 "앱마다 작은 실행 파일"에 해당하는 것은 바로가기와 문서형 태스크다.
 - [추론] 데스크톱 태스크 수 상한이 기기 설정(예 4)이라, 그보다 많은 안드로이드 창은 호스트가 최소화한다. Windows에서처럼 모든 창이 동시에 보이지 않을 수 있다.
-- [추론] IME는 호스트 안드로이드의 키보드다. DSA 액티비티가 `onCreateInputConnection`으로 받은 조합을 지금 Windows의 TSF 경로와 같은 메시지로 게스트의 `InputConnection`에 넣는다(D6). 게스트에 키보드 앱을 두지 않는 원칙은 그대로다.
+- [추론] IME는 호스트 안드로이드의 키보드다. DSA 액티비티가 `onCreateInputConnection`으로 받은 조합을 지금 Windows의 TSF 경로와 같은 메시지로 게스트의 `InputConnection`에 넣는다(INTENT_legacy D6). 게스트에 키보드 앱을 두지 않는 원칙은 그대로다.
 
 #### 1.5 AVF가 없는 기기
 
 | 길 | 무엇 | 지킬 경계 | 판단 [추론] |
 |---|---|---|---|
 | root 위의 컨테이너 | Waydroid처럼 LXC와 binderfs. [보도] Waydroid는 binder, binderfs, memfd, PSI가 있는 커널(5.7 이상)을 요구하고 이미지는 LineageOS 기반 Android 13이다. 옛 Twoyi는 root 없는 컨테이너였고 ROM을 공개하지 않았다 | 하이퍼바이저 잃음, 커널은 폰의 것(binder 설정을 DSA가 정하지 못함), 키 약함 | root를 요구하므로 INTENT_legacy D26이 같은 이유로 거절한 길이다(INTENT_legacy D26 "검토한 대안"). 하지 않는다 |
-| 커널 인터페이스 런타임(R75) | Twoyi 방식. 호스트가 원래 리눅스라 시스템 콜 대부분을 그대로 넘길 수 있다(R75 추론) | 하이퍼바이저 잃음. 진짜 커널은 폰의 커널이지 DSA의 커널이 아니다. binder 등은 사용자 공간에서 다시 만든다 | 실행은 빠르지만 D7의 지킬 경계 둘을 잃는다. Twoyi의 소스는 닫혀 있어 다시 만들어야 한다. 연구로만 남긴다 |
+| 커널 인터페이스 런타임(R75) | Twoyi 방식. 호스트가 원래 리눅스라 시스템 콜 대부분을 그대로 넘길 수 있다(R75 추론) | 하이퍼바이저 잃음. 진짜 커널은 폰의 커널이지 DSA의 커널이 아니다. binder 등은 사용자 공간에서 다시 만든다 | 실행은 빠르지만 INTENT_legacy D33의 지킬 경계 둘을 잃는다. Twoyi의 소스는 닫혀 있어 다시 만들어야 한다. 연구로만 남긴다 |
 | 지원하지 않음 | AVF 비보호 VM이 있는 기기만 | 모두 지킨다 | 첫 판의 권고 |
 
 #### 1.6 INTENT_legacy D26과의 관계
@@ -4890,7 +4890,7 @@ INTENT_legacy D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게
 
 - 다시 쓰는 것: 게스트 이미지 전체(arm64 변형), 프로토콜과 코덱(Kotlin 생성 코드는 이미 게스트 에이전트가 쓴다), `dsa/host/core`의 정책(창 크기 페이싱, 메모리 정책, 세션 수명주기, 앱 목록)을 Rust로 Android 앱에 링크, gfxstream 렌더러와 DSA 패치, HAL 클라이언트(게스트 쪽은 그대로, 호스트 쪽 구현은 Android API로 새로).
 - 새로 만드는 것: `dsa/host/platform/android/`(VM 실행, `SurfaceControl` 창, IME, 알림, 바로가기, 카메라와 오디오 등 장치를 Android API로), 게스트 쪽 연결 중개(INTENT_legacy D26과 공유), 권한 부여 안내(`pm grant`), Android용 렌더러 빌드.
-- D7 경계: 하이퍼바이저 지킴(pKVM 비보호 VM), 진짜 커널 지킴(DSA 커널), 키와 신원은 게스트 KeyMint가 그대로다. [추론] 루트 키를 폰의 Android Keystore(가능하면 StrongBox)로 감싸면 Windows보다 강해질 수 있다. 메모리 반환은 기기 설정에 달렸고, 전원과 시간은 폰 배터리와 정면으로 부딪힌다.
+- INTENT_legacy D33 경계: 하이퍼바이저 지킴(pKVM 비보호 VM), 진짜 커널 지킴(DSA 커널), 키와 신원은 게스트 KeyMint가 그대로다. [추론] 루트 키를 폰의 Android Keystore(가능하면 StrongBox)로 감싸면 Windows보다 강해질 수 있다. 메모리 반환은 기기 설정에 달렸고, 전원과 시간은 폰 배터리와 정면으로 부딪힌다.
 - 위험: 일반 앱은 `pm grant` 한 번이 필요하다. 숨은 API와 안정되지 않은 AIDL은 APEX 갱신으로 바뀐다. 기기 범위가 좁고 Snapdragon이 빠진다. 데스크톱 태스크 수 상한. 폰 배터리와 발열. 폰의 lmkd가 crosvm을 죽일 수 있다(R21 확인하지 못한 것).
 - **첫 실험.** 지원 폰 하나(Pixel 8 이후나 Exynos 2600)에서 `pm grant`한 시험 앱이 DSA arm64 커널과 이미지로 비보호 VM을 부팅하고, 게스트의 gfxstream 스트림을 앱 프로세스의 렌더러가 받아 `SurfaceView` 하나에 설정 앱 한 화면을 그린다. 증명하는 것: 일반 앱 권한으로 VM 부팅이 되는지, AVF GPU 플래그 없이 폰 GPU로 DSA 그래픽 경로가 서는지, 그리고 그때의 부팅 시간, 프레임 시간, 쉬는 상태의 메모리 반환(`memory_reclaim`)이다.
 
@@ -4923,21 +4923,21 @@ INTENT_legacy D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게
 | B. 커널 인터페이스 런타임 | Twoyi 방식. 시스템 코드를 빌드 때 ARM64로 미리 번역(같은 ARM64라 번역이 거의 없다), 앱이 설치 뒤 만드는 코드는 인터프리터 | 하이퍼바이저와 진짜 커널을 모두 잃는다. iOS에는 fork, 다른 프로세스의 mmap, binder가 없어 한 프로세스 안에서 다시 만들어야 한다 | 소스가 닫혀 있어 처음부터 만든다. App Store 배포는 Twoyi도 막혔다 |
 | C. 원격 게스트의 창 호스트 | 게스트는 Mac, PC, 지원 Android 폰의 DSA VM에서 돌고, iPad는 창, 입력, IME, 렌더러만 맡는다(INTENT_legacy D26을 뒤집은 모양) | 게스트 쪽에서 셋 다 지킨다 | 게스트가 늘 켜져 있는 다른 기기가 필요하다. gfxstream 동기 호출이 네트워크 왕복을 탄다(R21의 USB 추정과 같은 계열, Wi-Fi는 더 크고 흔들린다) |
 
-- [추론] B는 ARM64 iPad가 ARM64 안드로이드를 돌린다는 점에서 A보다 수십 배 빠를 수 있지만, D7이 지키기로 한 두 경계를 버린다. 그리고 앱이 실행 중 만드는 코드(ART의 JIT, JavaScript 엔진, 게임 엔진)는 인터프리트된다. ART는 설치 때 AOT 컴파일을 하므로, 그 AOT 결과를 다시 인터프리트하느냐 미리 번역하느냐가 성능을 가른다. 설치 뒤 기기에서 번역한 코드를 실행하는 것도 JIT와 같은 제약(서명되지 않은 실행 페이지)을 받는다.
+- [추론] B는 ARM64 iPad가 ARM64 안드로이드를 돌린다는 점에서 A보다 수십 배 빠를 수 있지만, D33이 지키기로 한 두 경계를 버린다. 그리고 앱이 실행 중 만드는 코드(ART의 JIT, JavaScript 엔진, 게임 엔진)는 인터프리트된다. ART는 설치 때 AOT 컴파일을 하므로, 그 AOT 결과를 다시 인터프리트하느냐 미리 번역하느냐가 성능을 가른다. 설치 뒤 기기에서 번역한 코드를 실행하는 것도 JIT와 같은 제약(서명되지 않은 실행 페이지)을 받는다.
 - [추론] C는 원격 데스크톱 앱과 같은 자리라 App Store의 다운로드 코드 규칙에 걸리지 않을 가능성이 높다. 원격 클라이언트 앱에 대한 가이드라인 문구는 이번에 다시 읽지 않았다.
 
 #### 2.5 창과 수명
 
 - [문서] iPadOS는 한 앱의 여러 창을 장면(`UIWindowScene`)으로 연다. 새 창은 `UIApplication.requestSceneSessionActivation`으로 요청한다. iOS 26에서 UIScene 수명주기가 곧 필수가 된다는 경고가 나온다(TN3187).
 - [보도] iPadOS 26의 창 앱(Windowed Apps)이나 Stage Manager에서는 장면 하나가 창 하나다. 닫은 창 일부가 `openSessions`에 남는다는 보고, iPadOS 26 베타에서 `openWindow()`의 배치가 바뀌었다는 보고가 있다.
-- [추론] 그래서 C2에 가장 가까운 것은 게스트 태스크마다 장면 하나다. iPhone은 한 번에 한 장면만 보이므로 최근 화면의 앱 하나 안에서 태스크를 고르는 모양이 된다. 앱마다 홈 화면 아이콘은 iOS가 허락하지 않는다(D25의 실행 파일 자리). 단축어나 홈 화면 웹 클립이 대안이고 확인하지 않았다.
-- [추론] iOS는 화면에 없는 앱을 곧 멈춘다. 백그라운드 실행은 `BGTaskScheduler` 같은 짧은 작업과 오디오, 위치처럼 정해진 종류만 허락한다(Apple의 백그라운드 실행 문서, 이번에 다시 읽지 않음). 그래서 A와 B에서는 D7의 목표인 "항상 켜져 있는 안드로이드"가 서지 않는다. 앱이 화면에서 사라지면 안드로이드의 알람, 동기화, 푸시가 멈춘다. C에서만 게스트가 다른 기기에서 계속 돈다.
+- [추론] 그래서 C2에 가장 가까운 것은 게스트 태스크마다 장면 하나다. iPhone은 한 번에 한 장면만 보이므로 최근 화면의 앱 하나 안에서 태스크를 고르는 모양이 된다. 앱마다 홈 화면 아이콘은 iOS가 허락하지 않는다(INTENT_legacy D21의 실행 파일 자리). 단축어나 홈 화면 웹 클립이 대안이고 확인하지 않았다.
+- [추론] iOS는 화면에 없는 앱을 곧 멈춘다. 백그라운드 실행은 `BGTaskScheduler` 같은 짧은 작업과 오디오, 위치처럼 정해진 종류만 허락한다(Apple의 백그라운드 실행 문서, 이번에 다시 읽지 않음). 그래서 A와 B에서는 INTENT_legacy D33의 목표인 "항상 켜져 있는 안드로이드"가 서지 않는다. 앱이 화면에서 사라지면 안드로이드의 알람, 동기화, 푸시가 멈춘다. C에서만 게스트가 다른 기기에서 계속 돈다.
 
 #### 2.6 정리
 
 - 다시 쓰는 것: A와 B는 게스트 이미지(arm64, B는 커널 없이), 프로토콜. C는 그에 더해 macOS 호스트의 렌더러 경로(MoltenVK는 iOS도 지원한다, [추론]), `dsa/host/core`, 프로토콜, 게스트 전체.
 - 새로 만드는 것: `dsa/host/platform/ios/`(UIKit 장면, Metal 레이어, UIKit 텍스트 입력, 알림). A는 TCTI 위의 시스템 에뮬레이터 통합. B는 런타임 전체. C는 네트워크 전송 계층(INTENT_legacy D26의 USB 전송과 같은 추상화 뒤), 게스트 기기 찾기와 짝짓기, 암호화된 연결.
-- D7 경계: A는 진짜 커널만 지키고 하이퍼바이저는 에뮬레이터 경계로 대신한다. B는 둘 다 잃는다. C는 모두 지킨다. 키와 신원은 셋 다 게스트 KeyMint다. [추론] A와 B에서는 루트 키를 Secure Enclave로 감쌀 수 있다.
+- INTENT_legacy D33 경계: A는 진짜 커널만 지키고 하이퍼바이저는 에뮬레이터 경계로 대신한다. B는 둘 다 잃는다. C는 모두 지킨다. 키와 신원은 셋 다 게스트 KeyMint다. [추론] A와 B에서는 루트 키를 Secure Enclave로 감쌀 수 있다.
 - 위험: A는 느려서 쓸 수 없을 수 있다. B는 App Store가 막은 선례(Twoyi)와 거대한 구현량. C는 네트워크 왕복과 "iOS 호스트"라 부를 수 있는지의 문제(안드로이드는 iPad에서 돌지 않는다).
 - **첫 실험.** C를 먼저 본다. DSA의 macOS 호스트 렌더러(gfxstream과 MoltenVK)와 창 하나를 iPadOS용으로 빌드하고, 같은 LAN의 Mac에서 도는 DSA 게스트에 Wi-Fi로 붙어 설정 앱 한 화면과 앱 시작을 그린다. 증명하는 것: macOS 호스트 코드가 iPadOS로 얼마나 옮겨지는지, 그리고 R21이 USB에서 추정한 동기 호출 왕복이 Wi-Fi에서 앱 시작과 프레임 시간에 얼마를 더하는지다. A의 비용은 따로, UTM SE에서 DSA arm64 커널이 init까지 가는 시간을 한 번 재면 안다.
 
@@ -4949,7 +4949,7 @@ INTENT_legacy D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게
 - **측정.** [보도] README는 Node에서 2026-11-14에 잰 fork+exit+wait가 약 57~60 µs로 네이티브(약 70~73 µs)보다 빠르고 qemu-system(1.1 ms 넘음)보다 훨씬 빠르다고 적는다. `getppid`는 약 172 ns다. 순수 계산은 더 느리다고 적되 배수는 발췌에 없었다. fork 수치는 지금의 aarch64가 아니라 예전 riscv64 사용자 공간에서 잰 것이다. 미러끼리 수치(57과 60, 70과 73)와 페이지 표 형식(Sv48과 Sv39)이 어긋난다. 판정하지 않는다.
 - **브라우저 조건.** [보도] 웹 어셈블리에는 스택 전환이 없어서 작업 전환에 JSPI(`WebAssembly.Suspending`)를 쓴다. README의 브라우저는 Chrome과 Edge 137 이후, Firefox 153 이후, Safari 27 이후다. unkernel.dev는 `Cross-Origin-Opener-Policy: same-origin`과 `Cross-Origin-Embedder-Policy: require-corp`로 `SharedArrayBuffer`를 얻는다. [문서] Chrome은 JSPI를 137(2025-05-27)에 냈다. Mozilla의 출시 의향(2026-06-10)은 Firefox 153부터 기본으로 켠다고 적는다. Safari의 출시는 2차 자료(27 베타)뿐이다.
 - **linux-wasm.** [보도] Joel Severin이 2025-11-01 LKML에 약 2년 걸린 이식을 올렸다. Phoronix는 Chrome에서 쉽게 죽는 안정성 문제를 보도했다. 성능 수치는 찾지 못했다(LKML 발췌, LWN, Phoronix, Habr 요약을 보았다).
-- **v86.** [보도] x86을 실행 중 WebAssembly로 번역한다. 에뮬레이트하는 CPU는 Pentium 4 수준이고 64비트 확장과 멀티코어가 없다. Android-x86은 4.4-r2까지 시험했다. [추론] DSA는 64비트만 돌리므로(D32) 대상이 아니다.
+- **v86.** [보도] x86을 실행 중 WebAssembly로 번역한다. 에뮬레이트하는 CPU는 Pentium 4 수준이고 64비트 확장과 멀티코어가 없다. Android-x86은 4.4-r2까지 시험했다. [추론] DSA는 64비트만 돌리므로(INTENT_legacy D29) 대상이 아니다.
 - **Twoyi Web.** [보도] run.twoyi.app은 Android 13을 탭 안에서 돌린다. 런타임을 WebAssembly로 컴파일하고 안드로이드의 ARM64 코드를 돌리며 그래픽은 WebGL2다. WebAssembly 스레드(`SharedArrayBuffer`)와 WebGL2가 필요하고 Chrome과 Edge를 적는다. 네트워크가 없고 새로고침하면 데이터가 없어진다. 처음 받은 시스템은 캐시된다. 만든 이는 처음 30초 걸리던 부팅을 1초로 줄였다고 적었다. R75대로 커널 인터페이스 런타임이며 리눅스 커널이 없다.
 - **BrowserLinux 이슈 #6.** [보도] unkernel 위에 안드로이드 게스트(AOSP나 Cuttlefish 이미지)를 올려 달라는 요청이다. Android Common Kernel 빌드에 binder와 memfd가 필요하고, 브라우저가 줄 수 없는 저메모리 처리, wakelock, suspend를 다뤄야 하며, 지금 기본인 512 MiB와 vCPU 하나 대신 2~4 GiB와 여러 vCPU가 필요하고, 화면 보기에 멀티터치가 필요하다고 적는다. 상태와 댓글은 확인하지 못했다.
 
@@ -4966,8 +4966,8 @@ INTENT_legacy D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게
 
 #### 3.3 그래픽, 저장소, 네트워크
 
-- **그래픽.** [문서] WebGPU는 Chrome과 Edge(목록은 144), Firefox 141(Windows), Safari 26(macOS, iOS, iPadOS, visionOS)에 있고, Android의 Chrome은 121부터 Android 12 이상의 Qualcomm과 ARM GPU에서 된다. Linux와 Firefox Android는 2026년 진행 중이다. [추론] 브라우저에는 Vulkan이 없다. DSA의 그래픽 경로(게스트 Vulkan을 gfxstream으로 원격)를 지키려면 호스트 쪽에서 Vulkan 호출을 WebGPU 위에서 실행하는 구현이 필요하다. D4는 wgpu를 "Vulkan을 받는 구현이 아니라 그 위의 API"라는 이유로 거절했고, 같은 문제가 WebGPU에도 있다. 완성된 오픈 소스 Vulkan-on-WebGPU 구현은 찾지 못했다. Twoyi Web은 WebGL2로 그리므로 OpenGL ES 쪽을 잇는 것으로 보인다. 이 호스트에서는 D4의 "그래픽 경로는 하나"가 가장 크게 시험받는다.
-- **저장소.** [문서] OPFS는 IndexedDB와 같은 쿼터를 따르고 `navigator.storage.estimate()`로 본다. 동기 접근 핸들은 Worker에서 쓴다. 최선 노력 저장소는 브라우저가 지울 수 있고 `navigator.storage.persist()`가 허락되면 사용자가 지울 때만 지운다. 허락 여부는 브라우저가 상호작용과 PWA 설치 여부로 정한다. 예전 Safari는 오리진에 처음 1 GiB를 주고 넘으면 묻는다. Safari의 동기 핸들 버그 보고(0바이트로 읽힘)는 날짜가 없다. [추론] `/data`를 OPFS 위의 블록 장치로 두면 D11의 "쓰는 만큼만"은 자연스럽지만, 지워질 수 있는 저장소에 사용자 데이터를 두는 위험이 있다.
+- **그래픽.** [문서] WebGPU는 Chrome과 Edge(목록은 144), Firefox 141(Windows), Safari 26(macOS, iOS, iPadOS, visionOS)에 있고, Android의 Chrome은 121부터 Android 12 이상의 Qualcomm과 ARM GPU에서 된다. Linux와 Firefox Android는 2026년 진행 중이다. [추론] 브라우저에는 Vulkan이 없다. DSA의 그래픽 경로(게스트 Vulkan을 gfxstream으로 원격)를 지키려면 호스트 쪽에서 Vulkan 호출을 WebGPU 위에서 실행하는 구현이 필요하다. INTENT_legacy D4는 wgpu를 "Vulkan을 받는 구현이 아니라 그 위의 API"라는 이유로 거절했고, 같은 문제가 WebGPU에도 있다. 완성된 오픈 소스 Vulkan-on-WebGPU 구현은 찾지 못했다. Twoyi Web은 WebGL2로 그리므로 OpenGL ES 쪽을 잇는 것으로 보인다. 이 호스트에서는 INTENT_legacy D4의 "그래픽 경로는 하나"가 가장 크게 시험받는다.
+- **저장소.** [문서] OPFS는 IndexedDB와 같은 쿼터를 따르고 `navigator.storage.estimate()`로 본다. 동기 접근 핸들은 Worker에서 쓴다. 최선 노력 저장소는 브라우저가 지울 수 있고 `navigator.storage.persist()`가 허락되면 사용자가 지울 때만 지운다. 허락 여부는 브라우저가 상호작용과 PWA 설치 여부로 정한다. 예전 Safari는 오리진에 처음 1 GiB를 주고 넘으면 묻는다. Safari의 동기 핸들 버그 보고(0바이트로 읽힘)는 날짜가 없다. [추론] `/data`를 OPFS 위의 블록 장치로 두면 INTENT_legacy D31의 "쓰는 만큼만"은 자연스럽지만, 지워질 수 있는 저장소에 사용자 데이터를 두는 위험이 있다.
 - **네트워크.** [문서] 보통 웹 페이지는 HTTP, WebSocket, WebRTC만 쓴다. TCP와 UDP 소켓은 Chrome의 Direct Sockets이고, Isolated Web App에서만 되며 `direct-sockets`와 `cross-origin-isolated` 권한 정책이 필요하다. 서버 소켓과 멀티캐스트 UDP(mDNS)도 있다. [추론] 일반 웹 페이지에서는 중계 서버가 있어야 안드로이드가 인터넷에 닿는다. 중계 서버는 비용이고 사용자의 모든 트래픽이 지나가는 곳이라 개인 정보 문제다. Isolated Web App이면 중계 없이 되지만 Chrome 계열에서만 된다. Twoyi Web이 네트워크를 빼 둔 것도 이 때문으로 보인다.
 
 #### 3.4 창
@@ -4978,7 +4978,7 @@ INTENT_legacy D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게
 
 - 다시 쓰는 것: 게스트 이미지(arm64), DSA 커널 설정 조각(binder, binderfs, memfd)을 `arch/wasm` 커널에, 프로토콜 코덱(Rust 생성 코드는 wasm32로 빌드될 것으로 본다, `dsa-transport`의 인메모리 전송이 탭 안의 연결 자리), `dsa/host/core`의 정책 일부(운영체제 API를 부르지 않는 부분. 지금 의존성 `ed25519-dalek`, `chacha20poly1305`, `getrandom`(wasm에서는 `js` 기능 필요), `serde`, `png`는 wasm32를 지원한다고 알려져 있으나 빌드로 확인하지 않았다).
 - 새로 만드는 것: `dsa/host/platform/web/`(팝업 창, 캔버스, 입력, IME는 브라우저의 `<input>`이나 EditContext로), 게스트 장치를 브라우저 API로 잇는 HAL 호스트 쪽(오디오는 Web Audio, 카메라는 getUserMedia, 위치는 Geolocation), Vulkan 원격의 실행기(WebGPU 위), 저장소 블록 장치(OPFS), 네트워크 중계나 Direct Sockets.
-- D7 경계: 하이퍼바이저는 브라우저 샌드박스와 WebAssembly의 메모리 안전성이 대신한다. [추론] 남의 앱 코드가 사용자 계정에 닿지 않게 하는 벽이라는 목적은 브라우저 샌드박스가 오히려 강하게 지킨다. 진짜 커널은 unkernel이면 지킨다(Twoyi Web은 잃는다). 키와 신원은 하드웨어 키 저장소가 없어 약하다(OPFS에 둔 키). 전원과 시간: 탭을 닫으면 안드로이드가 꺼지고, 뒤에 있는 탭은 브라우저가 늦춘다. D7의 "항상 켜져 있는 안드로이드"는 서지 않는다.
+- INTENT_legacy D33 경계: 하이퍼바이저는 브라우저 샌드박스와 WebAssembly의 메모리 안전성이 대신한다. [추론] 남의 앱 코드가 사용자 계정에 닿지 않게 하는 벽이라는 목적은 브라우저 샌드박스가 오히려 강하게 지킨다. 진짜 커널은 unkernel이면 지킨다(Twoyi Web은 잃는다). 키와 신원은 하드웨어 키 저장소가 없어 약하다(OPFS에 둔 키). 전원과 시간: 탭을 닫으면 안드로이드가 꺼지고, 뒤에 있는 탭은 브라우저가 늦춘다. INTENT_legacy D33의 "항상 켜져 있는 안드로이드"는 서지 않는다.
 - 위험: 4 GiB 메모리 상한과 Safari의 Memory64 부재, 사용자 공간 해석의 속도, Vulkan 경로가 없음, 네트워크 중계, 지워질 수 있는 저장소, unkernel이 아주 새로운 프로젝트(npm 0.3.0)라는 점.
 - **첫 실험.** DSA 커널 설정 조각을 unkernel의 `arch/wasm` 커널에 넣어 빌드하고, Chrome에서 그 커널 위에 DSA arm64 이미지의 `servicemanager`와 binder 시험 프로그램(aarch64)을 돌려 binder 트랜잭션 왕복 시간과 단순 계산의 네이티브 대비 배수를 잰다. 증명하는 것: 진짜 리눅스 커널을 지키는 브라우저 호스트가 binder 수준에서 서는지, 그리고 안드로이드 앱 속도의 하한이다. 그래픽과 네트워크는 이것이 선 뒤에 본다.
 
@@ -5011,8 +5011,8 @@ INTENT_legacy D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게
 
 1. Android 호스트에서 사용자가 한 번 `pm grant`(USB나 무선 디버깅)를 하는 설치를 받아들이는가. 받아들이지 않으면 OEM 협조나 사용자 정의 ROM만 남는다.
 2. iOS에서 "원격 게스트의 창 호스트"(길 C)를 iOS 호스트로 인정하는가. 안드로이드는 iPad가 아니라 Mac, PC, 지원 Android 폰에서 돈다.
-3. WebAssembly 호스트가 D7의 "항상 켜져 있는 안드로이드"를 지킬 수 없다는 것을 받아들이는가. 받아들이면 그 호스트의 목표(체험판, 데모, 가벼운 사용)를 따로 정해야 한다.
-4. WebAssembly 호스트에서 Vulkan을 WebGPU 위에서 실행하는 구현을 만드는 것이 D4("그래픽 경로는 하나")에 맞는가, 아니면 그 호스트에 한해 다른 경로를 허락하는가.
+3. WebAssembly 호스트가 INTENT_legacy D33의 "항상 켜져 있는 안드로이드"를 지킬 수 없다는 것을 받아들이는가. 받아들이면 그 호스트의 목표(체험판, 데모, 가벼운 사용)를 따로 정해야 한다.
+4. WebAssembly 호스트에서 Vulkan을 WebGPU 위에서 실행하는 구현을 만드는 것이 INTENT_legacy D4("그래픽 경로는 하나")에 맞는가, 아니면 그 호스트에 한해 다른 경로를 허락하는가.
 5. 세 호스트와 INTENT_legacy D26의 순서.
 
 ### 결정
@@ -5057,7 +5057,7 @@ INTENT_legacy D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게
 - 실기 확인: 전원 HAL의 거부는 `avc: denied { call } ... scontext=u:r:servicemanager:s0 tcontext=u:r:hal_power_default:s0 tclass=binder`로, 데몬이 등록될 때 한 번만 남는다(위 7). Development build 83(Android 17)에서 `dsa-power`가 부팅부터 "the control channel daemon is not there"만 남겼고 logcat에서 그 줄은 찾지 못했다. 한 번뿐인 줄이 logcat 버퍼에서 밀려났는지, 다른 까닭인지는 확인하지 않았다.
 - 실기 확인: 설치한 빌드에서 `logcat -s dsa-hwcomposer`가 `waiting for the service manager to report ...` 뒤 `subscribed to the control channel`을 남기고, `dsa-channeld`를 죽였을 때 1초를 기다리지 않고 다시 구독하며, `avc: denied`에 `servicemanager`가 주체인 `call`이 없는지 본다.
 
-## R78. `/data`의 크기: 볼륨 크기 ext4, 패스스루, 쓰는 만큼 키우는 ext4 (NFR-9, D11)
+## R78. `/data`의 크기: 볼륨 크기 ext4, 패스스루, 쓰는 만큼 키우는 ext4 (SPEC_legacy NFR-9, INTENT_legacy D31)
 
 - 확인한 판: 게스트 커널 `linux-msft-wsl-6.18.64.1`의 `fs/ext4`, AOSP `main`과 `android16-release`의 fs_mgr, vold, `mke2fs.conf`, 프레임워크의 저장소 서비스. 2026-12-10.
 - 방법: 원문을 읽고 온디스크 형식에서 셈했다. PC 측정은 아래 "잴 것"에 남았다.
@@ -5066,7 +5066,7 @@ INTENT_legacy D26의 부품 가운데 이 호스트가 그대로 쓰는 것: 게
 - 쓰는 만큼 키우는 ext4: 모든 블록 할당이 `ext4_has_free_clusters`를 지나고, 실패한 할당은 모두 `ext4_should_retry_alloc`에서 다시 시도하며, 그 호출자는 저널 핸들을 닫은 뒤 부른다(예외 둘: `ea_inode`와 쿼터 파일). `ext4_resize_fs`는 inode 잠금과 `sb_start_write`를 잡지 않는다. 그래서 재시도 자리에서 커널이 키우면 요청 크기와 쓰기 속도에 상관없이 보인 공간을 쓸 수 있다. `fallocate`는 I/O 없이 공간을 잡으므로 쓰기 속도로 여유를 정하는 방법은 성립하지 않는다.
 - 크기를 보이는 길: 설정의 전체 크기는 512 GB 이하면 `statfs`, 넘으면 vold가 읽는 userdata 블록 장치의 크기다. 남은 공간, 할당 판단, 저장 공간 부족 처리는 모두 `f_bavail`이다.
 - 구현(2026-12-10): 커널 패치는 `dsa/kernel/patches/ext4-host-space.patch`(보이는 값과 할당 상한)와 `ext4-on-demand-grow.patch`(키움)다. 패치는 이름 순서로 겹쳐 적용되므로 키움 패치가 상한 패치 뒤에 오도록 설계의 `ext4-grow-on-demand`를 `ext4-on-demand-grow`로 이름 지었다. 확장 중에는 상류 `ext4_update_super`가 예약 블록을 비율로 늘리지 않게 막아 128 MiB를 지킨다.
-- 결정: 대안 C(INTENT D11). 잴 것: 걸음 하나의 확장 시간과 쓰기 대기, 새 설치와 옮긴 디스크의 slab과 버퍼, 첫 부팅 시간, 예약 파일 지우기 시간, 체크포인트 중의 확장, `df`와 설정 화면과 호스트 남은 공간의 차이.
+- 결정: 대안 C(INTENT_legacy D31). 잴 것: 걸음 하나의 확장 시간과 쓰기 대기, 새 설치와 옮긴 디스크의 slab과 버퍼, 첫 부팅 시간, 예약 파일 지우기 시간, 체크포인트 중의 확장, `df`와 설정 화면과 호스트 남은 공간의 차이.
 
 ## R79. 자주 쓰는 앱을 `speed`로 컴파일하면 메모리가 주는가 (NFR-1)
 
