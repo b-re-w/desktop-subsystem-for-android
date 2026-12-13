@@ -318,6 +318,11 @@ class Agent(
         ownPackage,
         apps,
         givenDensity = { window -> overlayDensity.given(window) },
+        // A system dialog about an app goes over the app's task the user last worked in.
+        taskOf = { packageName ->
+            reporter.focusedTask()?.takeIf { reporter.reportedPackage(it) == packageName }
+                ?: reporter.reported.firstOrNull { reporter.reportedPackage(it) == packageName }
+        },
     ) { frame ->
         channel.send(frame)
     }
