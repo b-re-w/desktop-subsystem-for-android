@@ -1,0 +1,169 @@
+//! One guest process's address space, as its compartment holds it.
+//!
+//! The guest's kernel keeps the process's page tables, as on real hardware. They never reach a
+//! processor: each entry the kernel writes becomes a [`Change`], and the guest process applies
+//! the changes to its compartment before its code runs again.
+//!
+//! Attaching a page where another is attached replaces it, so a page that gets a private copy
+//! or another access costs one call and its neighbours are not touched. Detaching is the
+//! expensive call (it grows with the range), so an [`AddressSpace`] remembers what is attached
+//! and detaches only that.
+
+use crate::{Access, Pool, PAGE};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// What a compartment does for an address space.
+pub trait Attach {
+    type Error;
+
+    /// Attaches `len` bytes of host memory at `guest`, for the code to use as `access` says.
+    /// Whatever was attached there before is replaced.
+    ///
+    /// # Safety
+    ///
+    /// `memory` is page aligned and stays valid until it is detached.
+    unsafe fn attach(
+        &self,
+        guest: u64,
+        memory: *mut u8,
+        len: usize,
+        access: Access,
+    ) -> Result<(), Self::Error>;
+
+    /// Detaches the `len` bytes at `guest`, all of which are attached. They may be part of
+    /// what one call attached.
+    fn detach(&self, guest: u64, len: usize) -> Result<(), Self::Error>;
+}
+
+/// One change the kernel makes to a process's address space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    /// `pages` pages of the pool from `at` appear at `guest`, replacing what was there. The
+    /// same change with another `access` is how a page becomes read-only or writable again.
+    Map {
+        guest: u64,
+        pages: u64,
+        at: u64,
+        access: Access,
+    },
+    /// Nothing is at `guest` for `pages` pages any more.
+    Unmap { guest: u64, pages: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Run {
+    pages: u64,
+    at: u64,
+    access: Access,
+}
+
+/// What is attached to one compartment, and from where.
+pub struct AddressSpace {
+    pool: Arc<Pool>,
+    // By guest address, the ranges that are attached now.
+    runs: BTreeMap<u64, Run>,
+}
+
+impl AddressSpace {
+    /// An empty address space over `pool`.
+    pub fn new(pool: Arc<Pool>) -> Self {
+        Self {
+            pool,
+            runs: BTreeMap::new(),
+        }
+    }
+
+    /// The pool page and the access at `guest`, if a page is there.
+    pub fn lookup(&self, guest: u64) -> Option<(u64, Access)> {
+        let page = guest - guest % PAGE;
+        let (&start, run) = self.runs.range(..=page).next_back()?;
+        (page < start + run.pages * PAGE).then(|| (run.at + (page - start), run.access))
+    }
+
+    /// How many pages are attached.
+    pub fn pages(&self) -> u64 {
+        self.runs.values().map(|run| run.pages).sum()
+    }
+
+    /// Applies the kernel's changes, in order, to the compartment `to`.
+    ///
+    /// # Panics
+    ///
+    /// When a change is not in whole pages or names pages outside the pool: the kernel's
+    /// process sends neither, so it is a fault in this program, not in the guest.
+    pub fn apply<T: Attach>(&mut self, to: &T, changes: &[Change]) -> Result<(), T::Error> {
+        for &change in changes {
+            match change {
+                Change::Map {
+                    guest,
+                    pages,
+                    at,
+                    access,
+                } => {
+                    assert!(guest % PAGE == 0 && at % PAGE == 0 && pages > 0);
+                    assert!(at + pages * PAGE <= self.pool.len());
+                    // SAFETY: the pages are inside the pool, which this address space keeps
+                    // alive, and the pool's view does not move.
+                    unsafe {
+                        to.attach(
+                            guest,
+                            self.pool.address(at),
+                            (pages * PAGE) as usize,
+                            access,
+                        )?;
+                    }
+                    self.forget(guest, pages);
+                    self.runs.insert(guest, Run { pages, at, access });
+                }
+                Change::Unmap { guest, pages } => {
+                    assert!(guest % PAGE == 0 && pages > 0);
+                    for (start, pages) in self.forget(guest, pages) {
+                        to.detach(start, (pages * PAGE) as usize)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Forgets what is attached in `pages` pages from `guest`, and returns the pieces that
+    /// were: each a start and a number of pages.
+    fn forget(&mut self, guest: u64, pages: u64) -> Vec<(u64, u64)> {
+        let end = guest + pages * PAGE;
+        let first = self
+            .runs
+            .range(..guest)
+            .next_back()
+            .filter(|(&start, run)| start + run.pages * PAGE > guest)
+            .map_or(guest, |(&start, _)| start);
+        let touched: Vec<(u64, Run)> = self
+            .runs
+            .range(first..end)
+            .map(|(&start, &run)| (start, run))
+            .collect();
+        let mut pieces = Vec::with_capacity(touched.len());
+        for (start, run) in touched {
+            self.runs.remove(&start);
+            let run_end = start + run.pages * PAGE;
+            if start < guest {
+                let left = Run {
+                    pages: (guest - start) / PAGE,
+                    ..run
+                };
+                self.runs.insert(start, left);
+            }
+            if run_end > end {
+                let right = Run {
+                    pages: (run_end - end) / PAGE,
+                    at: run.at + (end - start),
+                    access: run.access,
+                };
+                self.runs.insert(end, right);
+            }
+            let (from, to) = (start.max(guest), run_end.min(end));
+            pieces.push((from, (to - from) / PAGE));
+        }
+        pieces
+    }
+}

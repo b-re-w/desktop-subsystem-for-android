@@ -7,9 +7,17 @@ name = "dsx-base"
 version = "0.1.0"
 
 [[package]]
+name = "dsx-memory"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "dsx-syscall"
 version = "0.1.0"
 dependencies = [
+ "dsx-memory",
  "windows-sys",
 ]
 

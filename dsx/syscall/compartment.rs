@@ -8,36 +8,11 @@
 //! leaves the compartment and [`Thread::run`] returns what happened.
 
 use crate::x86_64::{self, Reg, Value};
+pub use dsx_memory::Access;
 
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
 mod host;
-
-/// What code in a compartment may do with a range of attached memory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Access {
-    pub read: bool,
-    pub write: bool,
-    pub execute: bool,
-}
-
-impl Access {
-    pub const READ: Access = Access {
-        read: true,
-        write: false,
-        execute: false,
-    };
-    pub const READ_WRITE: Access = Access {
-        read: true,
-        write: true,
-        execute: false,
-    };
-    pub const READ_EXECUTE: Access = Access {
-        read: true,
-        write: false,
-        execute: true,
-    };
-}
 
 /// How a `syscall` instruction leaves the compartment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,3 +276,23 @@ impl Drop for Pages {
 
 // SAFETY: the memory is owned and has no thread affinity.
 unsafe impl Send for Pages {}
+
+#[cfg(windows)]
+impl dsx_memory::Attach for Compartment {
+    type Error = Error;
+
+    unsafe fn attach(
+        &self,
+        guest: u64,
+        memory: *mut u8,
+        len: usize,
+        access: Access,
+    ) -> Result<(), Error> {
+        // SAFETY: the caller's contract is this method's own.
+        unsafe { Compartment::attach(self, guest, memory, len, access) }
+    }
+
+    fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
+        Compartment::detach(self, guest, len)
+    }
+}
