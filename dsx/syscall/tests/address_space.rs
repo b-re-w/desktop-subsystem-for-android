@@ -114,6 +114,35 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
         pool.read(COPY, &mut copy).unwrap();
         pool.read(SHARED, &mut shared).unwrap();
         let second = Attach::detach(&compartment, DATA_AT, PAGE as usize).is_ok();
+        let cases = [
+            (
+                "writable, touched, another thread",
+                after_unmap(Access::READ_WRITE, true, false, false),
+            ),
+            (
+                "writable, touched, the same thread",
+                after_unmap(Access::READ_WRITE, true, false, true),
+            ),
+            (
+                "writable, never touched",
+                after_unmap(Access::READ_WRITE, false, false, false),
+            ),
+            (
+                "read-only, read",
+                after_unmap(Access::READ, true, false, false),
+            ),
+            (
+                "read-only, read, then a copy",
+                after_unmap(Access::READ, true, true, false),
+            ),
+            (
+                "writable, touched, then a copy",
+                after_unmap(Access::READ_WRITE, true, true, false),
+            ),
+        ]
+        .map(|(case, exit)| format!("{case}: {exit}"))
+        .join("; ");
+        eprintln!("what code reaches after an unmapping, case by case: {cases}");
         panic!(
             "the page is still there after it was unmapped: the code left with {exit:?}, not \
              {gone:?}; the copy holds {} (42 before), the shared page {} (41 before), and \
@@ -122,5 +151,64 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
             shared[0],
             if second { "succeeded" } else { "failed" }
         );
+    }
+}
+
+/// What the code leaves with when it reads the data page after the page was unmapped, in a
+/// compartment of its own: the page first mapped with `first`, `touched` by the code or not,
+/// replaced by a writable copy or not, and read again by the same thread's processor or by
+/// another one.
+fn after_unmap(first: Access, touched: bool, copied: bool, same_thread: bool) -> String {
+    let code = [
+        0x8A, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xFE, 0xC0, 0x88, 0x04, 0x25, 0x00, 0x00, 0x60,
+        0x00, 0x0F, 0x05,
+    ];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(CODE, &code).unwrap();
+    let compartment = Compartment::new(SyscallTrap::Target).unwrap();
+    let mut space = AddressSpace::new(pool.clone());
+    let map = |guest, at, access| Change::Map {
+        guest,
+        pages: 1,
+        at,
+        access,
+    };
+    space
+        .apply(
+            &compartment,
+            &[
+                map(CODE_AT, CODE, Access::READ_EXECUTE),
+                map(DATA_AT, SHARED, first),
+            ],
+        )
+        .unwrap();
+    let mut thread = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
+    if touched {
+        thread.run().unwrap();
+    }
+    if copied {
+        pool.copy(SHARED, COPY, PAGE).unwrap();
+        space
+            .apply(&compartment, &[map(DATA_AT, COPY, Access::READ_WRITE)])
+            .unwrap();
+        thread.run().unwrap();
+    }
+    space
+        .apply(
+            &compartment,
+            &[Change::Unmap {
+                guest: DATA_AT,
+                pages: 1,
+            }],
+        )
+        .unwrap();
+    if same_thread {
+        drop(thread);
+        let mut again = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
+        format!("{:?}", again.run().unwrap())
+    } else {
+        let mut again = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
+        format!("{:?}", again.run().unwrap())
     }
 }
