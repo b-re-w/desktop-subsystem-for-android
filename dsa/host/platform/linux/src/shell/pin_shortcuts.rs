@@ -41,6 +41,7 @@ pub fn question(request: &PinShortcutRequest, language: UiLanguage) -> Notify {
         resident: true,
         reply_placeholder: String::new(),
         progress: None,
+        quiet: false,
     }
 }
 

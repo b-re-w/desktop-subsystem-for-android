@@ -47,9 +47,19 @@
 //!   service sends a notification again whenever the app changes it, which replaces the
 //!   toast with one the running window manager keeps, so that is the rare case.
 //!
-//! A toast looks as WSA's did. Its header is the app's name and icon: the AppUserModelID's
-//! registration names both (`DisplayName`, `IconUri`), the icon drawn from the app's adaptive
-//! icon in the guest, so an app with no Start menu shortcut gets its own icon too. Under the
+//! A toast looks as WSA's did. Its header is the app's name and icon. Windows takes them for
+//! an unpackaged program's AppUserModelID from one of two places. When a Start menu shortcut
+//! carries the AppUserModelID, the header shows the shortcut's name and the icon it points at
+//! (the app's window program, whose icon is the app's launcher icon, plate and all). Only an
+//! AppUserModelID no shortcut carries is named by its registration under
+//! `HKCU\Software\Classes\AppUserModelId\<id>` (`DisplayName`, and `IconUri`, the path of a
+//! PNG file; a registration takes no scale-qualified files, so one PNG serves every scale).
+//! Both are written with the same icon, drawn in the guest from the app's adaptive icon with
+//! its background and mask at 96 pixels, sharp up to the 32 pixels a header has at 200 %, so
+//! the header shows the app's own icon whichever Windows reads. Windows keeps an icon it read
+//! by its path, so the registration's file is named after a hash of the image
+//! ([`app_icon_path`]): an app whose icon changes gets a new path, Windows reads the new file,
+//! and the old one is removed. Under the
 //! title and the text comes the line that names DSA ([`ATTRIBUTION`] with Android's sub
 //! text), and the notification's own large icon, round for a person's picture, sits beside
 //! them; a big picture is the toast's hero image. Work in progress (a download, an install)
@@ -80,8 +90,8 @@ use dsa_host_core::host_api::{HostApiClient, UNTIL_CLOSED};
 use dsa_host_core::native_abi::in_user_language;
 pub use dsa_host_core::notifications::ATTRIBUTION;
 use dsa_host_core::notifications::{
-    alerts, attribution, iso_time, manage_label, offers_settings, only_progress_moved,
-    progress_status, progress_text, Notification, NotificationAction, NotificationEvent,
+    alerts, attribution, iso_time, manage_label, moves_in_place, offers_settings, progress_status,
+    progress_text, Notification, NotificationAction, NotificationEvent,
 };
 use dsa_host_core::queue::{self, Bell, Bells, Receiver, Sender};
 use dsa_host_core::ui_language::UiLanguage;
@@ -330,6 +340,9 @@ pub fn user_language() -> UiLanguage {
 pub const PROGRESS_VALUE: &str = "progressValue";
 pub const PROGRESS_TEXT: &str = "progressValueString";
 pub const PROGRESS_STATUS: &str = "progressStatus";
+/// The title of a toast with a bar, bound too, so work that changes its title ("Downloading",
+/// then "Installing") stays the same toast.
+pub const PROGRESS_TITLE: &str = "progressTitle";
 
 /// The values of the toast's progress bar: the part done (0.0 to 1.0, or `indeterminate`),
 /// the percent beside it, and the text under it. Empty for a notification with no progress.
@@ -342,6 +355,10 @@ pub fn progress_data(notification: &Notification) -> Vec<(String, String)> {
         .map(|fraction| format!("{fraction:.4}"))
         .unwrap_or_else(|| "indeterminate".to_string());
     vec![
+        (
+            PROGRESS_TITLE.to_string(),
+            dsa_host_core::notifications::shown_title(notification).to_string(),
+        ),
         (PROGRESS_VALUE.to_string(), value),
         (PROGRESS_TEXT.to_string(), progress_text(progress)),
         (
@@ -378,10 +395,14 @@ pub fn toast_xml(notification: &Notification, icon: Option<&Path>) -> String {
 pub fn toast_xml_with(notification: &Notification, images: Images, language: UiLanguage) -> String {
     let mut lines = String::new();
     let ours = dsa_thread(&notification.key).is_some();
-    lines.push_str(&format!(
-        "<text>{}</text>",
-        xml(dsa_host_core::notifications::shown_title(notification))
-    ));
+    if notification.progress.is_some() {
+        lines.push_str(&format!("<text>{{{PROGRESS_TITLE}}}</text>"));
+    } else {
+        lines.push_str(&format!(
+            "<text>{}</text>",
+            xml(dsa_host_core::notifications::shown_title(notification))
+        ));
+    }
     // Work in progress shows its text under the bar, as Android does; the bar's values are
     // bound, so a new version moves the bar in place.
     if notification.progress.is_none() && !notification.text.trim().is_empty() {
@@ -867,10 +888,11 @@ fn apply(
                     notification.icon_png.as_slice(),
                 ),
             };
-            // Only the progress moved: the bar moves in the toast that is there.
+            // Only the bound values moved (the bar, its words, the title): they move in the
+            // toast that is there.
             let moved = shown
                 .get(&notification.key)
-                .filter(|previous| only_progress_moved(&previous.notification, &notification))
+                .filter(|previous| moves_in_place(&previous.notification, &notification))
                 .map(|previous| (previous.app_id.clone(), previous.tag.clone()));
             if let Some((shown_id, shown_tag)) = moved {
                 match toasts.update(&shown_id, &shown_tag, &progress_data(&notification)) {
@@ -1010,18 +1032,44 @@ fn write_picture(dir: &Path, tag: &str, jpeg: &[u8]) -> Option<PathBuf> {
     Some(path)
 }
 
+/// Where the app's icon `png` is kept for the registration of `app_id`, in the icons folder
+/// `dir`: `apps\<tag of the id>-<hash of the image>.png`. Windows keeps an icon it read by its
+/// path, so an icon that changes gets a path of its own and is read again.
+pub fn app_icon_path(dir: &Path, app_id: &str, png: &[u8]) -> PathBuf {
+    let hash: String = Sha256::digest(png)
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    dir.join("apps")
+        .join(format!("{}-{hash}.png", tag_of(app_id)))
+}
+
 /// Writes the app's own icon, which the AppUserModelID's registration names for the header
-/// of the app's toasts, under `apps\`, where it outlives the toasts of one run. Rewritten only
-/// when the app's icon changed. `None` without one or when it cannot be written.
+/// of the app's toasts, under `apps\`, where it outlives the toasts of one run, unless it is
+/// there already ([`app_icon_path`]). The app's earlier icons are removed. `None` without one
+/// or when it cannot be written.
 fn write_app_icon(dir: &Path, app_id: &str, png: &[u8]) -> Option<PathBuf> {
     if png.is_empty() || !png.starts_with(b"\x89PNG") {
         return None;
     }
-    let dir = dir.join("apps");
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(format!("{}.png", tag_of(app_id)));
-    if std::fs::read(&path).ok().as_deref() != Some(png) {
+    let path = app_icon_path(dir, app_id, png);
+    let folder = path.parent()?;
+    std::fs::create_dir_all(folder).ok()?;
+    if !path.exists() {
         std::fs::write(&path, png).ok()?;
+        let tag = tag_of(app_id);
+        let ours =
+            |name: &str| name == format!("{tag}.png") || name.starts_with(&format!("{tag}-"));
+        if let Ok(entries) = std::fs::read_dir(folder) {
+            for entry in entries.flatten() {
+                let old = entry.path();
+                let name = entry.file_name();
+                if old != path && ours(&name.to_string_lossy()) {
+                    let _ = std::fs::remove_file(old);
+                }
+            }
+        }
     }
     Some(path)
 }
@@ -1603,6 +1651,7 @@ mod tests {
         assert_eq!(
             progress_data(&install(28, "36 seconds left")),
             vec![
+                (PROGRESS_TITLE.to_string(), "Game".to_string()),
                 (PROGRESS_VALUE.to_string(), "0.2800".to_string()),
                 (PROGRESS_TEXT.to_string(), "28%".to_string()),
                 (PROGRESS_STATUS.to_string(), "36 seconds left".to_string()),
@@ -1612,8 +1661,11 @@ mod tests {
             progress: dsa_host_core::notifications::Progress::of(0, 0, true),
             ..install(0, "Waiting")
         };
-        assert_eq!(progress_data(&spinning)[0].1, "indeterminate");
-        assert_eq!(progress_data(&spinning)[1].1, "");
+        assert_eq!(progress_data(&spinning)[1].1, "indeterminate");
+        assert_eq!(progress_data(&spinning)[2].1, "");
+        // The title is bound with the bar.
+        assert!(xml.contains("<text>{progressTitle}</text>"), "{xml}");
+        assert!(!xml.contains("<text>Game</text>"), "{xml}");
     }
 
     #[test]
@@ -1639,7 +1691,39 @@ mod tests {
         // One toast; the later versions only moved its bar.
         assert_eq!(toasts.shown.len(), 1);
         assert_eq!(toasts.updated.len(), 2);
-        assert_eq!(toasts.updated[1].1[1].1, "90%");
+        assert_eq!(toasts.updated[1].1[2].1, "90%");
+        // Ongoing work that changes its title stays the same toast.
+        let installing = Notification {
+            title: "Installing".into(),
+            ..install(95, "")
+        };
+        apply(
+            NotificationEvent::Posted(installing),
+            &mut toasts,
+            &mut shown,
+            Some(&dir),
+            &tx,
+            None,
+        );
+        assert_eq!(toasts.shown.len(), 1);
+        assert_eq!(toasts.updated[2].1[0].1, "Installing");
+        // A change that cannot be bound (its buttons) shows it again under its tag, quietly:
+        // it is the same work moving on.
+        let no_cancel = Notification {
+            buttons: Vec::new(),
+            ..install(97, "")
+        };
+        apply(
+            NotificationEvent::Posted(no_cancel),
+            &mut toasts,
+            &mut shown,
+            Some(&dir),
+            &tx,
+            None,
+        );
+        assert_eq!(toasts.shown.len(), 2);
+        assert_eq!(toasts.shown[1].1, toasts.shown[0].1);
+        assert!(toasts.shown[1].2, "ongoing work never pops up again");
         // A change beyond the progress shows the toast again, without popping it up.
         let done = Notification {
             title: "Game installed".into(),
@@ -1655,15 +1739,39 @@ mod tests {
             &tx,
             None,
         );
-        assert_eq!(toasts.shown.len(), 2);
+        assert_eq!(toasts.shown.len(), 3);
         // The app's icon is written for the toast's header.
-        assert!(dir
-            .join("apps")
-            .join(format!(
-                "{}.png",
-                tag_of(&app_user_model_id("com.android.vending"))
-            ))
-            .exists());
+        assert!(app_icon_path(
+            &dir,
+            &app_user_model_id("com.android.vending"),
+            b"\x89PNG app"
+        )
+        .exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fr8_a_changed_app_icon_gets_a_new_header_icon() {
+        let dir = std::env::temp_dir().join(format!("dsa-toasts-app-icon-{}", std::process::id()));
+        let id = app_user_model_id("com.android.vending");
+        let first = write_app_icon(&dir, &id, b"\x89PNG old").expect("written");
+        // The same image keeps its path, so the registration is not written again.
+        assert_eq!(
+            write_app_icon(&dir, &id, b"\x89PNG old"),
+            Some(first.clone())
+        );
+        // A new image gets a new path, which Windows reads afresh, and the old file goes.
+        let second = write_app_icon(&dir, &id, b"\x89PNG new").expect("written");
+        assert_ne!(first, second);
+        assert!(second.exists());
+        assert!(!first.exists());
+        // Another app's icon is not touched.
+        let other =
+            write_app_icon(&dir, &app_user_model_id("com.example"), b"\x89PNG x").expect("written");
+        write_app_icon(&dir, &id, b"\x89PNG newer");
+        assert!(other.exists());
+        // Not a PNG: nothing is written, and Windows keeps what it has.
+        assert_eq!(write_app_icon(&dir, &id, b"GIF89a"), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

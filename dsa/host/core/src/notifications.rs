@@ -369,26 +369,40 @@ pub fn alerts(shown: Option<&Notification>, next: &Notification) -> bool {
     if next.alert_once {
         return false;
     }
+    // Ongoing work (a download, an install) is one notification that alerts once, when it
+    // starts: every later version, whatever changed, is the same work moving on.
+    if is_ongoing_work(shown) && is_ongoing_work(next) {
+        return false;
+    }
     let calm = |n: &Notification| Notification {
         group_title: String::new(),
         ..n.clone()
     };
     let (before, after) = (calm(shown), calm(next));
-    if only_progress_moved(&before, &after) {
+    if moves_in_place(&before, &after) {
         return false;
     }
     // Only the group's title came: nothing else the person sees changed.
     !(before == after && shown.group_title != next.group_title)
 }
 
-/// Whether `next` differs from `shown` only in its progress and the words beside it, so the
-/// host may move the bar of the notification it shows instead of showing a new one.
-pub fn only_progress_moved(shown: &Notification, next: &Notification) -> bool {
+/// Whether `notification` is ongoing work with a bar (a download, an install, an upload),
+/// which the host shows as one notification moved in place, as WSA showed the Play Store's
+/// install, until the work is cancelled or done.
+pub fn is_ongoing_work(notification: &Notification) -> bool {
+    notification.ongoing && notification.progress.is_some()
+}
+
+/// Whether `next` differs from `shown` only in its progress, its title and the words beside
+/// the bar, so the host may change those in the notification it shows instead of showing a
+/// new one.
+pub fn moves_in_place(shown: &Notification, next: &Notification) -> bool {
     if shown.progress.is_none() || next.progress.is_none() {
         return false;
     }
     let same = |n: &Notification| Notification {
         progress: None,
+        title: String::new(),
         text: String::new(),
         when_millis: 0,
         ..n.clone()
@@ -634,13 +648,19 @@ mod tests {
         let first = download(10, "1 minute left");
         let next = download(28, "36 seconds left");
         assert!(alerts(None, &first));
-        assert!(only_progress_moved(&first, &next));
+        assert!(moves_in_place(&first, &next));
         assert!(!alerts(Some(&first), &next));
         let renamed = Notification {
             title: "Other".into(),
             ..next.clone()
         };
-        assert!(!only_progress_moved(&first, &renamed));
+        // A new title moves in place too: it is bound like the bar.
+        assert!(moves_in_place(&first, &renamed));
+        let renamed = Notification {
+            buttons: Vec::new(),
+            ..renamed
+        };
+        assert!(!moves_in_place(&first, &renamed));
         assert!(alerts(Some(&first), &renamed));
         let once = Notification {
             alert_once: true,
@@ -665,6 +685,51 @@ mod tests {
         };
         assert!(alerts(Some(&message), &message));
         assert_eq!(body_with_progress(&next), "36 seconds left \u{00B7} 28%");
+    }
+
+    #[test]
+    fn fr8_ongoing_work_is_one_toast_that_never_alerts_again() {
+        let work = |value: i32, title: &str, buttons: &[&str]| Notification {
+            ongoing: true,
+            title: title.into(),
+            buttons: buttons
+                .iter()
+                .map(|title| NotificationButton {
+                    title: (*title).into(),
+                    ..NotificationButton::default()
+                })
+                .collect(),
+            ..download(value, "")
+        };
+        let started = work(0, "Downloading Game", &["Cancel"]);
+        assert!(is_ongoing_work(&started));
+        // It alerts once, when it starts.
+        assert!(alerts(None, &started));
+        // Whatever changes after, it never alerts again: the title, the buttons, a bar that
+        // stops knowing its end.
+        let installing = work(60, "Installing Game", &[]);
+        assert!(!alerts(Some(&started), &installing));
+        let waiting = Notification {
+            progress: Progress::of(0, 0, true),
+            ..installing.clone()
+        };
+        assert!(is_ongoing_work(&waiting));
+        assert!(!alerts(Some(&installing), &waiting));
+        // A notification that is not ongoing, or has no bar, is not such work.
+        assert!(!is_ongoing_work(&download(10, "")));
+        let music = Notification {
+            progress: None,
+            ..started.clone()
+        };
+        assert!(!is_ongoing_work(&music));
+        // Work that ended and is posted again as news ("Game installed") alerts.
+        let done = Notification {
+            ongoing: false,
+            progress: None,
+            title: "Game installed".into(),
+            ..started.clone()
+        };
+        assert!(alerts(Some(&installing), &done));
     }
 
     #[test]
