@@ -17,6 +17,12 @@
 # the change of the whole range is carried as one commit instead, which lists the commits it
 # stands for and carries a trailer for each. When that does not apply either, nothing is
 # carried, the commits are listed on stderr, and the exit status is 2.
+#
+# Last, it checks the result: once DEST has everything, its core must be the same as the one
+# at AFTER. A change that only a merge commit made (a branch that changed the core at an old
+# path, moved by the merge) is in no commit the replay sees. When the two cores differ and
+# DEST has no core commit of its own still to send, the files that differ are listed on
+# stderr and the exit status is 3, after the branch is printed.
 set -euo pipefail
 
 before="$1" after="$2" peer="$3" self="$4"  # peer: DEST_DIR, self: FROM_NAME
@@ -30,6 +36,29 @@ fi
 # that merged its base brings the base's commits into the range of its own first commit.
 carried="$(git -C "$peer" log --format=%B | sed -n "s/^Core-Sync-From: ${self}@\\([0-9a-f]\\{40\\}\\)$/\\1/p")"
 
+# Fails with status 3 when DEST's core, as the branch leaves it, is not the core at AFTER,
+# unless DEST has core commits of its own that this repository has not taken yet.
+same_core() {
+  local other mine theirs c
+  [[ "$self" == dsa ]] && other=dsx || other=dsa
+  mine="$(git log --format=%B "$after" | sed -n "s/^Core-Sync-From: ${other}@\\([0-9a-f]\\{40\\}\\)$/\\1/p")"
+  while read -r c; do
+    [[ -z "$c" ]] && continue
+    git cat-file -e "$c^{commit}" 2>/dev/null && continue
+    git -C "$peer" log -1 --format=%B "$c" | grep -q '^Core-Sync-From: ' && continue
+    grep -qx "$c" <<<"$mine" && continue
+    return 0
+  done < <(git -C "$peer" log --no-merges --format=%H -- "${paths[@]}")
+  mine="$(git ls-tree -r "$after" -- "${paths[@]}")"
+  theirs="$(git -C "$peer" ls-tree -r HEAD -- "${paths[@]}")"
+  [[ "$mine" == "$theirs" ]] && return 0
+  {
+    echo "the two cores differ after the sync; a merge commit changed these, carry them by hand:"
+    diff <(echo "$mine") <(echo "$theirs") | sed -n 's/^[<>] .*\t/  /p' | sort -u || true
+  } >&2
+  return 3
+}
+
 commits=()
 while read -r c; do
   [[ -z "$c" ]] && continue
@@ -38,7 +67,7 @@ while read -r c; do
   commits+=("$c")
 done < <(git log --reverse --no-merges --format=%H "$before..$after" -- "${paths[@]}")
 
-(( ${#commits[@]} )) || exit 0
+(( ${#commits[@]} )) || { same_core; exit; }
 
 branch="core-sync/from-$self"
 git -C "$peer" switch -q -C "$branch"
@@ -68,7 +97,7 @@ if (( ${#failed[@]} )); then
   if git diff --binary "$before" "$after" -- "${paths[@]}" \
       | git -C "$peer" apply --3way --index --whitespace=nowarn >&2; then
     if git -C "$peer" diff --cached --quiet; then
-      exit 0
+      same_core; exit
     fi
     {
       echo "Chore: Carry ${#commits[@]} core commits from ${self^^} as one"
@@ -86,7 +115,7 @@ if (( ${#failed[@]} )); then
       done
     } | git -C "$peer" commit -q -F -
     echo "$branch"
-    exit 0
+    same_core; exit
   fi
   git -C "$peer" reset -q --hard "$start"
   printf 'did not apply on the peer, resolve by hand: %s\n' "${failed[@]}" >&2
@@ -95,3 +124,4 @@ fi
 if [[ "$(git -C "$peer" rev-parse HEAD)" != "$start" ]]; then
   echo "$branch"
 fi
+same_core

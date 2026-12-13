@@ -79,7 +79,7 @@ jobs:
           echo "branch=$branch" >> "$GITHUB_OUTPUT"
           echo "status=$status" >> "$GITHUB_OUTPUT"
           cat "$RUNNER_TEMP/failed.txt"
-          if (( status != 0 && status != 2 )); then exit "$status"; fi
+          if (( status != 0 && status != 2 && status != 3 )); then exit "$status"; fi
 
       - name: Open or update the pull request
         if: steps.replay.outputs.branch != ''
@@ -100,5 +100,12 @@ jobs:
         if: steps.replay.outputs.status == '2'
         run: |
           echo "::error::Some core commits from the other repository did not apply here."
+          cat "$RUNNER_TEMP/failed.txt"
+          exit 1
+
+      - name: Report a core that still differs
+        if: steps.replay.outputs.status == '3'
+        run: |
+          echo "::error::The two cores differ after the sync: a merge commit changed files that no commit carries."
           cat "$RUNNER_TEMP/failed.txt"
           exit 1

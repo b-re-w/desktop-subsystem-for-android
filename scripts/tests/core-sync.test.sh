@@ -12,14 +12,17 @@ git clone -q "$work/self" "$work/peer"; git -C "$work/peer" config user.name bot
 base="$(git rev-parse HEAD)"
 mkdir dsx; echo core > dsx/a.rs; echo y > other.txt; git add -A
 git -c user.name=Author -c user.email=a@a commit -q -m "Change the core"
-echo b > AGENTS.md; git add -A; git "${cfg[@]}" commit -q -m "Echo" -m "Core-Sync-From: dsx@1234"
+# A change the peer made, which this repository took with the trailer: it is not sent back.
+(cd "$work/peer"; echo b > AGENTS.md; git add -A; git commit -q -m "The peer's own change")
+theirs="$(git -C "$work/peer" rev-parse HEAD)"
+echo b > AGENTS.md; git add -A; git "${cfg[@]}" commit -q -m "Echo" -m "Core-Sync-From: dsx@$theirs"
 
 branch="$("$script" "$base" HEAD "$work/peer" dsa)"
 [[ "$branch" == core-sync/from-dsa ]] || { echo "fail: no branch"; exit 1; }
 cd "$work/peer"
 [[ "$(cat dsx/a.rs)" == core ]] || { echo "fail: core not carried"; exit 1; }
 [[ "$(cat other.txt)" == x ]] || { echo "fail: a path outside the core was carried"; exit 1; }
-[[ "$(cat AGENTS.md)" == a ]] || { echo "fail: a synced commit echoed back"; exit 1; }
+[[ "$(git rev-list --count develop..core-sync/from-dsa)" == 1 ]] || { echo "fail: a synced commit echoed back"; exit 1; }
 [[ "$(git log -1 --format=%an)" == Author ]] || { echo "fail: author lost"; exit 1; }
 git log -1 --format=%B | grep -q "^Core-Sync-From: dsa@" || { echo "fail: no trailer"; exit 1; }
 
@@ -47,7 +50,11 @@ git switch -q develop; git merge -q --ff-only core-sync/from-dsa
 cd "$work/self"
 last="$(git rev-parse HEAD)"
 printf 'one\r\ntwo\r\n' > dsx/c.rs; git -c core.autocrlf=false add -A; git "${cfg[@]}" commit -q -m "Store CRLF"
-"$script" "$last" HEAD "$work/peer" dsa >/dev/null 2>&1
+# The peer gets the file without its carriage returns, so the two cores differ, and the
+# sync says so (status 3).
+status=0
+"$script" "$last" HEAD "$work/peer" dsa >/dev/null 2>&1 || status=$?
+[[ "$status" == 3 ]] || { echo "fail: a file that arrived with other bytes went unnoticed (status $status)"; exit 1; }
 git -C "$work/peer" switch -q develop; git -C "$work/peer" merge -q --ff-only core-sync/from-dsa
 last="$(git rev-parse HEAD)"
 printf 'one\ntwo\n' > dsx/c.rs; git -c core.autocrlf=false add -A; git "${cfg[@]}" commit -q -m "Store LF again"
@@ -89,4 +96,23 @@ git log -1 --format=%B | grep -q "Change it on a branch (Author)" || { echo "fai
 git switch -q develop; git merge -q --ff-only core-sync/from-dsa
 cd "$work/self"
 [[ -z "$("$script" "$on_base" HEAD "$work/peer" dsa 2>/dev/null)" ]] || { echo "fail: a commit carried in one was carried again"; exit 1; }
+
+# A change that only a merge commit made is in no commit the replay sees: a branch changed
+# the core at an old path, and the merge moved it under dsx/. The sync says so and fails
+# instead of ending as if the two cores were the same.
+cd "$work/self"
+last="$(git rev-parse HEAD)"
+git switch -q -c old-path
+mkdir -p old; echo moved > old/m.rs; git add -A; git "${cfg[@]}" commit -q -m "Add a file at the old path"
+git switch -q develop
+git "${cfg[@]}" merge -q --no-ff --no-commit old-path >/dev/null 2>&1 || true
+git mv old/m.rs dsx/m.rs; git "${cfg[@]}" commit -q -m "Merge old-path"
+status=0
+"$script" "$last" HEAD "$work/peer" dsa >/dev/null 2>"$work/err" || status=$?
+[[ "$status" == 3 ]] || { echo "fail: a change only a merge commit made went unnoticed (status $status)"; exit 1; }
+grep -q "dsx/m.rs" "$work/err" || { echo "fail: the file that differs is not named"; exit 1; }
+# While the peer has a core change of its own still to send, the cores differ for that
+# reason, and the check stays quiet.
+(cd "$work/peer"; git switch -q develop; echo own > dsx/own.rs; git add -A; git commit -q -m "The peer's next change")
+"$script" "$last" HEAD "$work/peer" dsa >/dev/null 2>&1 || { echo "fail: the peer's own pending change was reported as a miss"; exit 1; }
 echo "ok    core sync carries the core, keeps the author and does not echo"
