@@ -14,10 +14,6 @@ use crate::host_api::{ClientError, GamepadSender, HostApiClient};
 
 pub use dsx_hal::gamepads::*;
 
-/// How often [`hear`] reads a connected controller where the platform cannot tell when one
-/// sends input: a little faster than a game's frames.
-pub const POLL: Duration = Duration::from_millis(8);
-
 /// How long [`follow_events`] waits for the service to answer.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -107,7 +103,7 @@ impl Link {
             .map(|(info, state, details)| GamepadReport {
                 info: info.clone(),
                 details: details.clone(),
-                android: !self.not_in_android.contains(&details.key),
+                guest: !self.not_in_android.contains(&details.key),
                 state: *state,
             })
             .collect();
@@ -123,7 +119,7 @@ impl Link {
         } else {
             self.report_waiting = last.is_some_and(|last| last != inventory.as_slice());
         }
-        let now = given_to_android(&self.read, &self.not_in_android);
+        let now = given_to_guest(&self.read, &self.not_in_android);
         for event in changes(&self.table.connected(), &now, active) {
             match &event {
                 GamepadEvent::Connected(info) => log(&format!("gamepads: {} connected", info.name)),
@@ -233,25 +229,13 @@ impl Link {
     }
 }
 
-/// What `source` reads now, each controller with what the Games page shows of it.
-fn source_read(source: &mut dyn GamepadSource) -> Vec<(GamepadInfo, GamepadState, GamepadDetails)> {
-    source
-        .read()
-        .into_iter()
-        .map(|(info, state)| {
-            let details = source.details(&info);
-            (info, state, details)
-        })
-        .collect()
-}
-
 /// What a platform that hears its controllers tells [`follow_events`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PadSignal {
     /// The controllers connected now, each with its state and what the Games page shows of it,
     /// after any of them came, went or changed.
     Pads(Vec<(GamepadInfo, GamepadState, GamepadDetails)>),
-    /// Whether the controllers reach Android ([`controllers_reach_android`]) changed.
+    /// Whether the controllers reach Android ([`controllers_reach_guest`]) changed.
     Active(bool),
 }
 
@@ -276,6 +260,12 @@ pub struct PadSignals {
 /// What hears the controllers connected after each change, on the thread that heard it.
 pub type PadListener =
     std::sync::Arc<dyn Fn(&[(GamepadInfo, GamepadState, GamepadDetails)]) + Send + Sync>;
+
+impl PadsRead for PadSignals {
+    fn pads(&self, pads: Vec<(GamepadInfo, GamepadState, GamepadDetails)>) {
+        PadSignals::pads(self, pads)
+    }
+}
 
 impl PadSignals {
     /// The controllers connected now, after one came, went or changed.
@@ -545,137 +535,6 @@ fn take_signals(
         }
     }
     true
-}
-
-/// What a platform that reads its controllers hears about them.
-enum Heard {
-    Arrived,
-    Input,
-    Battery,
-    Stopped,
-}
-
-/// Where a platform whose controllers are read ([`GamepadSource`]) tells [`hear`] what it hears
-/// about them, from any thread; made by [`pad_ear`].
-#[derive(Clone)]
-pub struct PadEar {
-    sender: Sender<Heard>,
-}
-
-impl PadEar {
-    /// A controller came or went, or the platform has just begun to listen: the controllers
-    /// are read, looking for every one.
-    pub fn arrived(&self) {
-        let _ = self.sender.send(Heard::Arrived);
-    }
-
-    /// A controller sent input that differs from what it sent before: the controllers are read.
-    pub fn input(&self) {
-        let _ = self.sender.send(Heard::Input);
-    }
-
-    /// A controller's battery may have changed, or the user looks at the controllers: they
-    /// are read with every battery read again ([`GamepadSource::battery`]).
-    pub fn battery(&self) {
-        let _ = self.sender.send(Heard::Battery);
-    }
-}
-
-/// What [`hear`] waits on.
-pub struct PadEarWaits {
-    receiver: Receiver<Heard>,
-    sender: Sender<Heard>,
-}
-
-/// A way for a platform to tell [`hear`] what it hears, and what it waits on.
-pub fn pad_ear() -> (PadEar, PadEarWaits) {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    (
-        PadEar {
-            sender: sender.clone(),
-        },
-        PadEarWaits { receiver, sender },
-    )
-}
-
-/// Reads `source` only when the platform hears something of its controllers, until `stop`,
-/// and tells `signals` (for [`follow_events`]) each time what it read changed.
-///
-/// A controller that comes or goes is read when the platform says so ([`PadEar::arrived`]).
-/// Where the platform hears each change of a controller's input (`input_heard`), it is read
-/// on that word ([`PadEar::input`]), or with every battery read again on the word that a
-/// battery may have changed or the user looks ([`PadEar::battery`]) while one is connected,
-/// and on nothing else: with no controller connected, or one connected and left alone,
-/// nothing is read. Where it cannot, a connected controller is
-/// read every [`POLL`] while one is connected (by what was read, or by the platform's own
-/// word, [`GamepadSource::connected`]), and nothing is read while none is. Words that come
-/// while a read runs make one read after it.
-pub fn hear(
-    source: &mut dyn GamepadSource,
-    waits: PadEarWaits,
-    input_heard: bool,
-    signals: &PadSignals,
-    stop: &Stop,
-) {
-    // A stop wakes the wait at once.
-    let _stopping = {
-        let wake = waits.sender.clone();
-        stop.close_on_stop(Closer::new(move || {
-            let _ = wake.send(Heard::Stopped);
-        }))
-    };
-    let mut told: Option<Vec<(GamepadInfo, GamepadState, GamepadDetails)>> = None;
-    let mut polling = false;
-    loop {
-        let first = if polling {
-            match waits.receiver.recv_timeout(POLL) {
-                Ok(heard) => Some(heard),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-        } else {
-            match waits.receiver.recv() {
-                Ok(heard) => Some(heard),
-                Err(_) => return,
-            }
-        };
-        // A wait that ran out is a poll's turn: a controller is connected.
-        let polled = first.is_none();
-        let (mut arrived, mut input, mut battery) = (false, false, false);
-        for heard in first.into_iter().chain(waits.receiver.try_iter()) {
-            match heard {
-                Heard::Arrived => arrived = true,
-                Heard::Input => input = true,
-                Heard::Battery => battery = true,
-                Heard::Stopped => return,
-            }
-        }
-        if stop.is_stopped() {
-            return;
-        }
-        if arrived {
-            source.arrived();
-        }
-        if battery {
-            source.battery();
-        }
-        // A word about batteries alone reads nothing while no controller is connected (none
-        // read yet, or none in the last read, and the platform does not say one is): there is
-        // no battery to read. The carrier passes such a word on each time it connects to the
-        // service, before the platform may even have begun to listen.
-        if !(polled || arrived || input)
-            && !(told.as_ref().is_some_and(|told| !told.is_empty())
-                || source.connected() == Some(true))
-        {
-            continue;
-        }
-        let read = source_read(source);
-        polling = !input_heard && (!read.is_empty() || source.connected() == Some(true));
-        if told.as_ref() != Some(&read) {
-            signals.pads(read.clone());
-            told = Some(read);
-        }
-    }
 }
 
 #[cfg(test)]

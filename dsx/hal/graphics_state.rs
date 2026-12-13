@@ -1,10 +1,10 @@
 //! What a user's graphics renderer runs on, as their window manager reports it.
 //!
 //! The renderer runs the guest's Vulkan calls on the host. Where the host has no Vulkan the
-//! renderer can use, Android would boot and then show nothing, with nothing in its windows
+//! renderer can use, the guest would boot and then show nothing, with nothing in its windows
 //! that says why. So the window manager tells the service what its renderer found each time
 //! it starts, and the service keeps that per user: it reports it with the settings, and while
-//! the renderer has nothing to draw on it does not start that user's Android, and answers the
+//! the renderer has nothing to draw on it does not start that user's guest, and answers the
 //! start with what to install instead.
 
 /// What the user's window manager says its graphics renderer runs on.
@@ -47,7 +47,7 @@ impl GraphicsState {
     }
 
     /// The state a name and a detail on the wire stand for. A name this build does not know
-    /// reads as unknown, so it never stops an Android from starting.
+    /// reads as unknown, so it never stops a guest from starting.
     pub fn from_wire(state: &str, detail: &str) -> GraphicsState {
         let detail = detail.to_string();
         match state {
@@ -63,11 +63,12 @@ impl GraphicsState {
         }
     }
 
-    /// Why the user's Android must not start now, if it must not.
-    pub fn refuses_start(&self) -> Option<String> {
+    /// Why the user's guest must not start now, if it must not, in a sentence that calls the
+    /// guest `guest`.
+    pub fn refuses_start(&self, guest: &str) -> Option<String> {
         match self {
             GraphicsState::Unavailable(detail) => Some(format!(
-                "Android is not started because it would have nothing to draw on: {detail}"
+                "{guest} is not started because it would have nothing to draw on: {detail}"
             )),
             _ => None,
         }
@@ -102,20 +103,21 @@ mod tests {
     }
 
     #[test]
-    fn pr3_only_a_renderer_without_vulkan_keeps_android_from_starting() {
-        assert!(GraphicsState::Unknown.refuses_start().is_none());
+    fn pr3_only_a_renderer_without_vulkan_keeps_the_guest_from_starting() {
+        assert!(GraphicsState::Unknown.refuses_start("Guest").is_none());
         assert!(GraphicsState::Native(String::new())
-            .refuses_start()
+            .refuses_start("Guest")
             .is_none());
         assert!(GraphicsState::Layered(String::new())
-            .refuses_start()
+            .refuses_start("Guest")
             .is_none());
         assert!(GraphicsState::LayeredOnCpu(String::new())
-            .refuses_start()
+            .refuses_start("Guest")
             .is_none());
         let refused = GraphicsState::Unavailable("install the pack".into())
-            .refuses_start()
+            .refuses_start("Guest")
             .unwrap();
         assert!(refused.contains("install the pack"), "{refused}");
+        assert!(refused.starts_with("Guest is not started"), "{refused}");
     }
 }

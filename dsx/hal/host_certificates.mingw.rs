@@ -1,4 +1,4 @@
-//! The root certificates a user or an administrator added to Windows, for the user's Android
+//! The root certificates a user or an administrator added to Windows, for the user's guest
 //! to trust beside its own.
 //!
 //! Windows keeps each trusted root store in the registry, one key per physical store, with the

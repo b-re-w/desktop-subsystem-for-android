@@ -3793,7 +3793,7 @@ fn nfr2_a_window_opening_reads_memory_and_can_report_short() {
             moments.lock().unwrap().push(moment);
             if let Some(hub) = watched.upgrade() {
                 let now = *available.lock().unwrap();
-                follow.woke(&hub, MemoryWake::Moment, std::time::Instant::now(), || {
+                follow.woke(&*hub, MemoryWake::Moment, std::time::Instant::now(), || {
                     Some((1000, now))
                 });
             }

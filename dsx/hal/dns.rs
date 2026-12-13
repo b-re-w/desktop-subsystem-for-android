@@ -5,7 +5,7 @@
 //! its operating system's resolver ([`HostResolver`]: `DnsQueryRaw` or `DnsQueryEx` on
 //! Windows, the system's `getaddrinfo` and `res_query` on Linux and macOS), so the host's
 //! hosts file, its name resolution policy (the NRPT on Windows), a VPN's split DNS and a DNS
-//! filter apply to Android's apps as they do to the host's own programs. The guest never asks
+//! filter apply to the guest's apps as they do to the host's own programs. The guest never asks
 //! the NAT gateway or a public DNS server itself while the host answers.
 //!
 //! [`DnsService`] turns one query into its answer:
@@ -57,7 +57,7 @@ use wire::{Message, Question, Rcode, Record};
 /// The vsock port the guest's control daemon hands DNS queries to the host on.
 pub const DNS_PORT: u32 = 5605;
 
-/// How long a question may wait for the host's resolver. Android's resolver waits five
+/// How long a question may wait for the host's resolver. The guest's resolver waits five
 /// seconds for a server before it tries the next, so the answer comes before that.
 pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(4);
 
@@ -203,7 +203,7 @@ impl DnsService {
         );
         let (question, query) = (question.clone(), query.to_vec());
         let spawned = thread::Builder::new()
-            .name("dsa-dns-resolve".into())
+            .name("dns-resolve".into())
             .spawn(move || {
                 let resolved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     resolver.resolve(&question, &query)
@@ -317,18 +317,17 @@ pub fn serve_connection(
         match &sender {
             Some(sender) => {
                 let (service, sender) = (Arc::clone(service), Arc::clone(sender));
-                let spawned =
-                    thread::Builder::new()
-                        .name("dsa-dns-query".into())
-                        .spawn(move || {
-                            if let Some(frame) = answer_frame(&service, &query) {
-                                // A lost connection shows up on the reading side.
-                                let _ = sender
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .send(&frame);
-                            }
-                        });
+                let spawned = thread::Builder::new()
+                    .name("dns-query".into())
+                    .spawn(move || {
+                        if let Some(frame) = answer_frame(&service, &query) {
+                            // A lost connection shows up on the reading side.
+                            let _ = sender
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .send(&frame);
+                        }
+                    });
                 if let Err(why) = spawned {
                     eprintln!("dns: a query is left unanswered, no thread could take it: {why}");
                 }

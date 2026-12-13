@@ -5738,7 +5738,7 @@ impl HostApiService {
 
     /// Gives the caller's Android the volume the user set for one of its apps on the host.
     fn set_app_volume(&self, peer: &Peer, set: types::SetAppVolume) -> response::Body {
-        let change = match VolumeChange::from_host_api(set) {
+        let change = match VolumeChange::from_host_api(set, crate::background::valid_package) {
             Ok(change) => change,
             Err(why) => return error(ErrorCode::UnknownRequest, why),
         };
@@ -6148,11 +6148,14 @@ impl HostApiService {
             // An Android with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
-                if self.graphics_of(&peer.user).refuses_start().is_some() =>
+                if self
+                    .graphics_of(&peer.user)
+                    .refuses_start(crate::IDENTITY.guest)
+                    .is_some() =>
             {
                 let why = self
                     .graphics_of(&peer.user)
-                    .refuses_start()
+                    .refuses_start(crate::IDENTITY.guest)
                     .unwrap_or_default();
                 eprintln!(
                     "local API: not starting the Android of {}: {why}",
@@ -8847,7 +8850,7 @@ impl HostApiClient {
             self.timeout,
         )? {
             response::Body::AppAudio(list) => Ok(AppAudioStream {
-                streams: app_audio::streams_from_host_api(list),
+                streams: app_audio::streams_from_host_api(list, crate::background::valid_package),
                 connection: self.connection,
             }),
             _ => Err(ClientError::Malformed(

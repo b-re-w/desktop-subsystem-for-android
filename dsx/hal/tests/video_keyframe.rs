@@ -1,6 +1,6 @@
 //! The key frame gate: after the decoder opens, after a flush and after a size change, no
 //! picture decoded from a packet that refers to pictures the decoder does not hold reaches
-//! the guest. A fake decoder stands in for the host's hardware decoder and conceals as one
+//! The guest. A fake decoder stands in for the host's hardware decoder and conceals as one
 //! does: a picture it cannot predict comes out all zeros, which shows as green.
 
 use std::sync::{Arc, Mutex};
@@ -329,12 +329,12 @@ fn opened(codec: VideoCodec) -> Opened {
     };
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
-        serve_connection(connection, &decoders, "dsa-host test")
+        serve_connection(connection, &decoders, "host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestVideo, "dsa-codec2 test")),
+        Body::Hello(local_hello(Role::GuestVideo, "guest video test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     assert!(matches!(next(guest.as_mut()), Body::VideoCapabilities(_)));

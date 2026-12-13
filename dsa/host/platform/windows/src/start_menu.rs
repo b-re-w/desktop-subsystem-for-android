@@ -839,26 +839,4 @@ pub fn keep(
 }
 
 /// COM, initialised on this thread for as long as it lives, as the shell's objects need.
-pub struct ComApartment {
-    initialised: bool,
-}
-
-impl ComApartment {
-    pub fn enter() -> ComApartment {
-        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-        // SAFETY: initialises COM for this thread; undone on drop when it succeeded.
-        let result = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        ComApartment {
-            initialised: result.is_ok(),
-        }
-    }
-}
-
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        if self.initialised {
-            // SAFETY: balances the successful CoInitializeEx of this thread.
-            unsafe { windows::Win32::System::Com::CoUninitialize() };
-        }
-    }
-}
+pub use dsx_base::com_apartment::ComApartment;

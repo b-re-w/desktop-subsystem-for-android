@@ -11,11 +11,27 @@ publish.workspace = true
 path = "lib.rs"
 
 [target.'cfg(windows)'.dependencies]
-# The users of a Windows host: their SIDs, tokens and sessions, and timed waits.
+# The users of a Windows host: their SIDs, tokens and sessions, and timed waits. Helper
+# programs started in the background with pipes for their output, the libraries loaded in
+# this process, and its COM apartment.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The session bus and the system bus, for the desktop portals and the device services.
+# Pure Rust, so the host links no D-Bus C library.
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Objective-C messages and blocks, for Foundation and AVFoundation.
+objc2 = "0.6"
+block2 = "0.6"

@@ -7,6 +7,7 @@
 //! device it serves. When two hosts reach a device with the same kind of call, the plain file
 //! keeps all but the call itself, as a function that takes the call from the host.
 //!
+//! - [`app_audio`]: each app's sound under its own name and volume in the host's mixer.
 //! - [`audio`]: the guest's sound on the host's output device, and the host's microphone in the
 //!   guest.
 //! - [`bluetooth`]: the host's Bluetooth, lent to the apps in the guest through the guest's
@@ -22,16 +23,20 @@
 //!   which it grows and shrinks; [`graphics_state`]: what the user's renderer runs on.
 //! - [`host_certificates`]: the root certificates a user or an administrator added to the host,
 //!   which the guest trusts beside its own.
+//! - [`iio_scan`]: how a Linux IIO sensor's buffer lays out its samples, which the Linux
+//!   sensors read.
 //! - [`location`]: the host's location, which the guest's GNSS HAL gives its apps.
-//! - [`power_hints`]: the guest's power hints, and how hard the host runs its processors.
+//! - [`power`]: the host's power, sleep and memory pressure, which every guest follows.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], the memory the host shares with the guest for them.
+//!   [`print_job`] is one job's line between the host's print dialog and the guest.
 //! - [`render_gpu`]: which GPU the user wants the host renderer on, and the request for it.
 //! - [`sensors`]: the host's motion, light and environment sensors, read by the guest's sensors
 //!   HAL.
 //! - [`video`]: the guest's video, decoded on the host's hardware decoder, with
-//!   [`video_keyframe`], [`video_layout`], [`video_restore`] and [`video_slots`].
+//!   [`video_keyframe`], [`video_layout`], [`video_nal`], [`video_restore`] and [`video_slots`].
 
+pub mod app_audio;
 pub mod audio;
 pub mod bluetooth;
 pub mod boundaries;
@@ -46,14 +51,17 @@ pub mod geocode;
 pub mod graphics_memory;
 pub mod graphics_state;
 pub mod host_certificates;
+pub mod iio_scan;
 pub mod location;
-pub mod power_hints;
+pub mod power;
 pub mod print;
+pub mod print_job;
 pub mod print_region;
 pub mod render_gpu;
 pub mod sensors;
 pub mod video;
 pub mod video_keyframe;
 pub mod video_layout;
+pub mod video_nal;
 pub mod video_restore;
 pub mod video_slots;

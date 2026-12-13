@@ -1,23 +1,23 @@
 //! The host's motion, light and environment sensors, read by the guest's sensors HAL.
 //!
-//! The guest's sensors HAL (`android.hardware.sensors`) opens one connection to the sensor
-//! port. The host answers its Hello (a Hello of [`Role::GuestSensors`], which needs no
-//! secret) with the sensors this computer has ([`SensorList`]): its accelerometer,
-//! gyroscope, orientation, light, magnetic field, pressure, proximity and hinge angle
-//! sensors, each only when it is there and the user lets DSA read it. A sensor runs only
-//! while the HAL has it on (`SensorActivate`), which is while an app in the guest listens to
-//! it, and every sensor stops when the connection ends. Readings go out as they arrive, so
-//! nothing runs or wakes for a sensor that is off or that gives nothing.
+//! The guest's sensors HAL opens one connection to the sensor port. The host answers its
+//! Hello (a Hello of [`Role::GuestSensors`], which needs no secret) with the sensors this
+//! computer has ([`SensorList`]): its accelerometer, gyroscope, orientation, light, magnetic
+//! field, pressure, proximity and hinge angle sensors, each only when it is there and the
+//! user lets the subsystem read it. A sensor runs only while the HAL has it on
+//! (`SensorActivate`), which is while an app in the guest listens to it, and every sensor
+//! stops when the connection ends. Readings go out as they arrive, so nothing runs or wakes
+//! for a sensor that is off or that gives nothing.
 //!
-//! Readings are converted here to Android's units and axes, so the guest passes them on as
-//! they come: gravity in g becomes m/s^2 and its sign turns (a host reports which way gravity
-//! pulls, Android the acceleration that holds the device up), degrees per second become
-//! radians per second, and the orientation is a unit quaternion whose real part is never
-//! negative. The magnetic field stays in microtesla and carries the sensor's calibration,
-//! pressure stays in hectopascals, a proximity sensor's near or far becomes centimetres
-//! ([`proximity_cm`]) and the hinge angle stays in degrees.
+//! Readings are converted here to the sensor port's units and axes, as [`SensorKind`] gives
+//! them, so the guest passes them on as they come: gravity in g becomes m/s^2 and its sign
+//! turns (a host reports which way gravity pulls, the guest the acceleration that holds the
+//! device up), degrees per second become radians per second, and the orientation is a unit
+//! quaternion whose real part is never negative. The magnetic field stays in microtesla and
+//! carries the sensor's calibration, pressure stays in hectopascals, a proximity sensor's
+//! near or far becomes centimetres ([`proximity_cm`]) and the hinge angle stays in degrees.
 //!
-//! With a magnetometer, Android's own sensor service fuses it with the accelerometer into
+//! With a magnetometer, the guest's own sensor service fuses it with the accelerometer into
 //! the geomagnetic rotation vector, and with the gyroscope too into the rotation vector when
 //! the host lends none of its own, so the orientation apps read points north. A host's own
 //! orientation sensor fuses the host's magnetometer on the host, so it points north as well.
@@ -41,6 +41,9 @@
 // Each host's `HostSensors`: its own sensors, as the guest's HAL asks for them.
 #[cfg(windows)]
 #[path = "sensors.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "sensors.linux.rs"]
 pub mod host;
 #[cfg(target_os = "macos")]
 #[path = "sensors.macos.rs"]
@@ -71,7 +74,7 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// moment a restarted HAL connects before the old connection is seen to close.
 pub const MAX_CONNECTIONS: usize = 2;
 
-/// The shortest time between readings the host asks a sensor for. Android asks for 200 Hz at
+/// The shortest time between readings the host asks a sensor for. The guest asks for 200 Hz at
 /// most.
 pub const MIN_INTERVAL: Duration = Duration::from_millis(5);
 
@@ -93,7 +96,7 @@ pub enum SensorKind {
     Gyroscope,
     RotationVector,
     Light,
-    /// The magnetometer, which lets Android's orientation know where north is.
+    /// The magnetometer, which lets the guest's orientation know where north is.
     MagneticField,
     /// The barometer.
     Pressure,
@@ -158,9 +161,9 @@ impl SensorKind {
         }
     }
 
-    /// The largest value the guest is told to expect, in Android's units, when the platform
+    /// The largest value the guest is told to expect, in the sensor port's units, when the platform
     /// does not say its sensor's range: 4 g, 2000 degrees per second, a unit quaternion, full
-    /// sunlight, 2000 microtesla (more than twice what Android asks a magnetometer to cover),
+    /// sunlight, 2000 microtesla (more than twice what the guest asks a magnetometer to cover),
     /// 1100 hectopascals (above the highest sea-level pressure recorded), 5 centimetres (the
     /// far reading of a proximity sensor that only knows near or far) and a full turn of a
     /// hinge. These cover the sensors PCs carry.
@@ -177,7 +180,7 @@ impl SensorKind {
         }
     }
 
-    /// The smallest step the guest is told to expect, in Android's units.
+    /// The smallest step the guest is told to expect, in the sensor port's units.
     pub fn resolution(self) -> f32 {
         match self {
             SensorKind::Accelerometer => (0.001 * STANDARD_GRAVITY) as f32,
@@ -195,9 +198,9 @@ impl SensorKind {
 /// The far reading, in centimetres, of a proximity sensor that does not say how far it sees.
 pub const PROXIMITY_FAR_CM: f32 = 5.0;
 
-/// The distance a proximity sensor reports to Android, in centimetres, from what a host says:
+/// The distance a proximity sensor reports to the guest, in centimetres, from what a host says:
 /// whether something is near and, when the sensor measures it, how far in millimetres.
-/// Android reads a distance below the sensor's range as near and its range as far, so nothing
+/// The guest reads a distance below the sensor's range as near and its range as far, so nothing
 /// near reads `max_range_cm`, and something near reads its distance, or 0 when the sensor does
 /// not measure one or measures one at or past its own range.
 pub fn proximity_cm(detected: bool, distance_mm: Option<u32>, max_range_cm: f32) -> f64 {
@@ -211,8 +214,8 @@ pub fn proximity_cm(detected: bool, distance_mm: Option<u32>, max_range_cm: f32)
     }
 }
 
-/// How well a magnetometer is calibrated, as Android's sensor status names it. Android's
-/// compass apps ask the user to calibrate when it is low or unreliable.
+/// How well a magnetometer is calibrated, as the sensor port's magnetic field reading says
+/// it. The guest's compass apps ask the user to calibrate when it is low or unreliable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MagneticAccuracy {
     Unreliable,
@@ -222,8 +225,8 @@ pub enum MagneticAccuracy {
 }
 
 impl MagneticAccuracy {
-    /// Android's number for it (`SensorManager.SENSOR_STATUS_ACCURACY_*`).
-    pub fn to_android(self) -> f32 {
+    /// The sensor port's number for it: 0 unreliable, 1 low, 2 medium, 3 high.
+    pub fn to_guest(self) -> f32 {
         match self {
             MagneticAccuracy::Unreliable => 0.0,
             MagneticAccuracy::Low => 1.0,
@@ -242,7 +245,7 @@ pub struct HostSensorInfo {
     pub vendor: String,
     /// The shortest time between readings the sensor gives.
     pub min_interval: Duration,
-    /// The largest value the sensor gives, in Android's units, when the platform knows it;
+    /// The largest value the sensor gives, in the sensor port's units, when the platform knows it;
     /// otherwise the kind's ([`SensorKind::max_range`]). A proximity sensor's far reading is
     /// this.
     pub max_range: Option<f32>,
@@ -301,12 +304,12 @@ impl HostReading {
         }
     }
 
-    /// The reading in Android's units and on its axes, in the order Android's sensor event
+    /// The reading in the sensor port's units and on its axes, in the order [`SensorKind`]
     /// gives them. Nothing for a reading that is not a number, which a sensor sometimes
     /// gives as it starts.
-    pub fn to_android(self) -> Option<Vec<f32>> {
+    pub fn to_guest(self) -> Option<Vec<f32>> {
         let values = match self {
-            // Android reports the acceleration that holds the device up: +9.81 on z when it
+            // The guest reports the acceleration that holds the device up: +9.81 on z when it
             // lies face up, where the host reports gravity's pull, -1 g.
             HostReading::Acceleration { x, y, z } => vec![
                 (-x * STANDARD_GRAVITY) as f32,
@@ -323,7 +326,7 @@ impl HostReading {
                 if !(norm.is_finite() && norm > 0.0) {
                     return None;
                 }
-                // q and -q are the same rotation; Android's has cos(angle / 2) >= 0.
+                // q and -q are the same rotation; the guest's has cos(angle / 2) >= 0.
                 let sign = if w < 0.0 { -1.0 } else { 1.0 };
                 let scale = sign / norm;
                 vec![
@@ -334,9 +337,9 @@ impl HostReading {
                 ]
             }
             HostReading::Illuminance { lux } => vec![lux.max(0.0) as f32],
-            // Microtesla on the device's axes, as Android's; then the calibration.
+            // Microtesla on the device's axes, as the guest's; then the calibration.
             HostReading::MagneticField { x, y, z, accuracy } => {
-                vec![x as f32, y as f32, z as f32, accuracy.to_android()]
+                vec![x as f32, y as f32, z as f32, accuracy.to_guest()]
             }
             HostReading::Pressure { hpa } => vec![hpa.max(0.0) as f32],
             HostReading::Proximity { cm } => vec![cm.max(0.0) as f32],
@@ -502,7 +505,7 @@ pub trait RunningSensor: Send {
 
 /// The host's sensors.
 pub trait HostSensors: Send + Sync {
-    /// The sensors this computer has and its user lets DSA read. Asked once for each
+    /// The sensors this computer has and its user lets the subsystem read. Asked once for each
     /// connection.
     fn available(&self) -> Vec<HostSensorInfo>;
     /// Starts the sensor of `kind`, with a reading about every `interval`.
@@ -628,13 +631,13 @@ fn send_readings(rx: Receiver<Queued>, mut sender: Box<dyn FrameSender>, active:
     }
 }
 
-/// `taken`, already on the screen's axes, in Android's units, without the readings that are
+/// `taken`, already on the screen's axes, in the sensor port's units, without the readings that are
 /// not numbers.
 fn for_guest(taken: Vec<Taken>) -> Vec<SensorReading> {
     taken
         .into_iter()
         .filter_map(|(reading, timestamp_us)| {
-            let values = reading.to_android()?;
+            let values = reading.to_guest()?;
             Some(SensorReading {
                 kind: reading.kind().to_control() as i32,
                 timestamp_us,
@@ -699,7 +702,7 @@ pub fn serve_connection(
     let sending = {
         let active = active.clone();
         thread::Builder::new()
-            .name("dsa-sensors-send".into())
+            .name("sensors-send".into())
             .spawn(move || send_readings(rx, sender, active))
     };
     let sending = match sending {
@@ -810,7 +813,7 @@ pub fn serve(
                 Arc::clone(&log),
             );
             let spawned = thread::Builder::new()
-                .name("dsa-sensors".into())
+                .name("sensors".into())
                 .spawn(move || {
                     let _hold = hold;
                     let report = |line: &str| log(line);

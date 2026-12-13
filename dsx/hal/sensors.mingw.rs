@@ -7,13 +7,13 @@
 //! has one), its light sensor, its magnetometer, its barometer and its hinge angle sensor
 //! (`HingeAngleSensor.GetDefaultAsync`). A proximity sensor has no default in Windows, so the
 //! first one its device selector finds is used. A kind the computer does not have, or that
-//! Windows does not let DSA read, has no sensor and is left out of the guest's list.
+//! Windows does not let the subsystem read, has no sensor and is left out of the guest's list.
 //!
 //! A sensor runs only while its reading handler is attached: it is attached when the guest
 //! turns the sensor on and removed when it turns it off, so Windows can power the sensor down
 //! the rest of the time. Every reading comes from the sensor's `ReadingChanged` event; nothing
 //! asks a sensor on a timer. The proximity and hinge sensors report only on change, so their
-//! value is also read once as they start, because Android expects such a sensor to report its
+//! value is also read once as they start, because the guest expects such a sensor to report its
 //! value when it is turned on. The readings go to the core ([`crate::sensors`]) as
 //! Windows gives them, in g, degrees per second, a quaternion, lux, microtesla, hectopascals,
 //! near or far with millimetres, and degrees; the core converts them.
@@ -45,7 +45,7 @@ use crate::sensors::{MagneticAccuracy, ScreenOrientation, PROXIMITY_FAR_CM};
 /// How well a magnetometer is calibrated, from what Windows says (`MagnetometerAccuracy`: 0
 /// unknown, 1 unreliable, 2 approximate, 3 high). Unknown, which a driver that does not report
 /// its calibration gives for every reading, counts as high, as every other sensor here does:
-/// read as low, it would have Android's compass apps ask the user to calibrate a sensor that
+/// read as low, it would have the guest's compass apps ask the user to calibrate a sensor that
 /// never says it is done.
 pub fn magnetic_accuracy(windows: i32) -> MagneticAccuracy {
     match windows {
@@ -217,7 +217,7 @@ mod system {
         }
     }
 
-    /// What DSA needs of each kind of Windows sensor.
+    /// What the subsystem needs of each kind of Windows sensor.
     trait WindowsSensor: Sized + 'static {
         fn open() -> WinResult<Self>;
         fn minimum_ms(&self) -> WinResult<u32>;
@@ -225,12 +225,12 @@ mod system {
         fn attach(&self, shared: Shared) -> WinResult<i64>;
         fn detach(&self, token: i64) -> WinResult<()>;
 
-        /// The largest value the sensor gives, in Android's units, when Windows says.
+        /// The largest value the sensor gives, in the sensor port's units, when Windows says.
         fn max_range(&self) -> Option<f32> {
             None
         }
 
-        /// Gives the sensor's reading now, once, as it starts. Android expects a sensor that
+        /// Gives the sensor's reading now, once, as it starts. The guest expects a sensor that
         /// reports on change to report its value when it is turned on, and Windows raises
         /// `ReadingChanged` only on the next change. A sensor that reports continuously gives
         /// its next reading at once anyway, and does nothing here.
@@ -585,13 +585,13 @@ mod system {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     }
 
-    fn describe<S: WindowsSensor>(kind: SensorKind) -> Option<HostSensorInfo> {
+    fn describe<S: WindowsSensor>(kind: SensorKind, vendor: &str) -> Option<HostSensorInfo> {
         let sensor = S::open().ok()?;
         let minimum_ms = sensor.minimum_ms().unwrap_or(16);
         Some(HostSensorInfo {
             kind,
             name: format!("Host {}", kind.name()),
-            vendor: "DSA".into(),
+            vendor: vendor.into(),
             min_interval: Duration::from_millis(u64::from(minimum_ms)),
             max_range: sensor.max_range(),
         })
@@ -670,13 +670,14 @@ mod system {
     #[derive(Debug, Default, Clone)]
     pub struct WindowsSensors {
         screen: ScreenWatch,
+        vendor: &'static str,
     }
 
     impl WindowsSensors {
         /// The sensors, following the screen through `screen`, which the window that hears of
-        /// display changes also holds.
-        pub fn new(screen: ScreenWatch) -> WindowsSensors {
-            WindowsSensors { screen }
+        /// display changes also holds. The guest is told `vendor` made each of them.
+        pub fn new(screen: ScreenWatch, vendor: &'static str) -> WindowsSensors {
+            WindowsSensors { screen, vendor }
         }
     }
 
@@ -686,14 +687,14 @@ mod system {
             SensorKind::ALL
                 .into_iter()
                 .filter_map(|kind| match kind {
-                    SensorKind::Accelerometer => describe::<Accelerometer>(kind),
-                    SensorKind::Gyroscope => describe::<Gyrometer>(kind),
-                    SensorKind::RotationVector => describe::<OrientationSensor>(kind),
-                    SensorKind::Light => describe::<LightSensor>(kind),
-                    SensorKind::MagneticField => describe::<Magnetometer>(kind),
-                    SensorKind::Pressure => describe::<Barometer>(kind),
-                    SensorKind::Proximity => describe::<ProximitySensor>(kind),
-                    SensorKind::HingeAngle => describe::<HingeAngleSensor>(kind),
+                    SensorKind::Accelerometer => describe::<Accelerometer>(kind, self.vendor),
+                    SensorKind::Gyroscope => describe::<Gyrometer>(kind, self.vendor),
+                    SensorKind::RotationVector => describe::<OrientationSensor>(kind, self.vendor),
+                    SensorKind::Light => describe::<LightSensor>(kind, self.vendor),
+                    SensorKind::MagneticField => describe::<Magnetometer>(kind, self.vendor),
+                    SensorKind::Pressure => describe::<Barometer>(kind, self.vendor),
+                    SensorKind::Proximity => describe::<ProximitySensor>(kind, self.vendor),
+                    SensorKind::HingeAngle => describe::<HingeAngleSensor>(kind, self.vendor),
                 })
                 .collect()
         }
@@ -788,7 +789,7 @@ mod tests {
         // A change announced before the port follows reads nothing and fails nothing.
         watch.display_changed();
         let screen = ScreenOrientationCell::default();
-        WindowsSensors::new(watch.clone()).follow_screen(screen.clone());
+        WindowsSensors::new(watch.clone(), "Host").follow_screen(screen.clone());
         let started = screen.get();
         watch.display_changed();
         // Nothing turned between the two reads.
@@ -827,14 +828,14 @@ mod tests {
     }
 
     #[test]
-    fn fr26_the_magnetometers_calibration_is_androids_sensor_status() {
+    fn fr26_the_magnetometers_calibration_is_the_ports_sensor_status() {
         // MagnetometerAccuracy: Unknown, Unreliable, Approximate, High.
         assert_eq!(magnetic_accuracy(0), MagneticAccuracy::High);
         assert_eq!(magnetic_accuracy(1), MagneticAccuracy::Unreliable);
         assert_eq!(magnetic_accuracy(2), MagneticAccuracy::Medium);
         assert_eq!(magnetic_accuracy(3), MagneticAccuracy::High);
-        assert_eq!(MagneticAccuracy::Unreliable.to_android(), 0.0);
-        assert_eq!(MagneticAccuracy::High.to_android(), 3.0);
+        assert_eq!(MagneticAccuracy::Unreliable.to_guest(), 0.0);
+        assert_eq!(MagneticAccuracy::High.to_guest(), 3.0);
     }
 
     #[test]

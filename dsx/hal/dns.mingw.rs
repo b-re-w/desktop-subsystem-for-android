@@ -3,7 +3,7 @@
 //!
 //! Windows' DNS client answers them, as it does every program on the PC, so the hosts file,
 //! the name resolution policy table (the NRPT, where a company or a VPN routes its own
-//! domains), a VPN's split DNS, encrypted DNS and a DNS filter apply to Android's apps too.
+//! domains), a VPN's split DNS, encrypted DNS and a DNS filter apply to the guest's apps too.
 //!
 //! - `DnsQueryRaw` (Windows 11 22H2 and later) takes the program's own query and gives back the
 //!   whole response, as WSL's DNS tunneling uses it: TTLs, `NXDOMAIN`, `CNAME` chains and

@@ -1,10 +1,10 @@
 //! The host computer's cameras, used by the apps in the guest.
 //!
-//! The guest's camera provider HAL shows each camera of the host to Android as a camera of
+//! The guest's camera provider HAL shows each camera of the host to the guest as a camera of
 //! its own. It keeps one connection to the camera port open to follow the cameras, and opens
 //! one for each camera an app opens. On the first the host sends a new list each time its
 //! cameras change, from the platform's notifications ([`Cameras::watch`], [`CameraNews`]), so
-//! the guest never asks again. On the others the host starts the camera at the size the
+//! The guest never asks again. On the others the host starts the camera at the size the
 //! app's streams need and sends each picture as 8-bit 4:2:0 (NV12); the HAL fills the app's
 //! buffers from it. A still picture (JPEG) is encoded on the host from the newest picture.
 //!
@@ -21,6 +21,17 @@
 //!
 //! Nothing here names a host operating system API. The platform supplies the cameras through
 //! [`Cameras`].
+
+// Each host's `Cameras`: its own camera stack.
+#[cfg(windows)]
+#[path = "camera.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "camera.linux.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "camera.macos.rs"]
+pub mod host;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
@@ -98,7 +109,7 @@ pub fn facing_of(panel: Option<Panel>) -> Facing {
     }
 }
 
-/// The sensor orientation Android takes (0, 90, 180 or 270) for a camera mounted turned
+/// The sensor orientation the guest takes (0, 90, 180 or 270) for a camera mounted turned
 /// `degrees` clockwise in its enclosure, rounded to the nearest quarter turn.
 pub fn sensor_orientation(degrees: i64) -> u32 {
     let quarter = ((degrees.rem_euclid(360) + 45) / 90) % 4;
@@ -121,7 +132,7 @@ pub struct Camera {
     pub id: String,
     pub name: String,
     pub facing: Facing,
-    /// Android's sensor orientation; see [`sensor_orientation`].
+    /// The guest's sensor orientation; see [`sensor_orientation`].
     pub sensor_orientation: u32,
     /// Every mode it delivers, as the platform lists them.
     pub modes: Vec<Mode>,
@@ -414,6 +425,95 @@ pub fn scale_nv12(frame: &Frame, width: u32, height: u32) -> Option<Frame> {
     })
 }
 
+/// The stride a frame of `width` gets: the width, rounded up to an even number of bytes so
+/// the chroma pairs line up.
+pub fn stride(width: u32) -> u32 {
+    width + (width & 1)
+}
+
+/// One plane of a picture in a host's buffer: its bytes and the length of each row in them.
+#[derive(Debug, Clone, Copy)]
+pub struct Plane<'a> {
+    pub bytes: &'a [u8],
+    pub bytes_per_row: usize,
+}
+
+/// A frame from the two planes of a bi-planar 4:2:0 buffer of `width` by `height`. `None`
+/// when a plane is shorter than its size says.
+pub fn pack_nv12(
+    width: u32,
+    height: u32,
+    luma: Plane<'_>,
+    chroma: Plane<'_>,
+    timestamp_ns: u64,
+) -> Option<Frame> {
+    let stride = stride(width);
+    let len = Frame::nv12_len(width, height, stride)?;
+    let mut nv12 = vec![0u8; len];
+    let (w, h, s) = (width as usize, height as usize, stride as usize);
+    let chroma_rows = h.div_ceil(2);
+    if luma.bytes_per_row < w || chroma.bytes_per_row < stride as usize {
+        return None;
+    }
+    if luma.bytes.len() < luma.bytes_per_row * (h - 1) + w
+        || chroma.bytes.len() < chroma.bytes_per_row * (chroma_rows - 1) + s
+    {
+        return None;
+    }
+    for row in 0..h {
+        let from = &luma.bytes[row * luma.bytes_per_row..][..w];
+        nv12[row * s..][..w].copy_from_slice(from);
+    }
+    let base = s * h;
+    for row in 0..chroma_rows {
+        let from = &chroma.bytes[row * chroma.bytes_per_row..][..s];
+        nv12[base + row * s..][..s].copy_from_slice(from);
+    }
+    Some(Frame {
+        width,
+        height,
+        stride,
+        nv12,
+        timestamp_ns,
+    })
+}
+
+/// `frame` as 8-bit RGB, three bytes a pixel, from BT.601 video range.
+pub fn nv12_to_rgb(frame: &Frame) -> Vec<u8> {
+    let (w, h, s) = (
+        frame.width as usize,
+        frame.height as usize,
+        frame.stride as usize,
+    );
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    let chroma = &frame.nv12[s * h..];
+    for y in 0..h {
+        for x in 0..w {
+            let luma = f32::from(frame.nv12[y * s + x]) - 16.0;
+            let at = (y / 2) * s + (x / 2) * 2;
+            let u = f32::from(chroma[at]) - 128.0;
+            let v = f32::from(chroma[at + 1]) - 128.0;
+            let c = 1.164 * luma;
+            let clamp = |value: f32| value.round().clamp(0.0, 255.0) as u8;
+            rgb.push(clamp(c + 1.596 * v));
+            rgb.push(clamp(c - 0.392 * u - 0.813 * v));
+            rgb.push(clamp(c + 2.017 * u));
+        }
+    }
+    rgb
+}
+
+/// Whether a frame taken `since_last_ns` after the last one passed on is due at `fps`. A
+/// camera runs at the rates its mode offers, and frames above what the guest asked for are
+/// dropped here; a little early still counts, so 30 a second from a camera at 30 all pass.
+pub fn frame_due(since_last_ns: u64, fps: u32) -> bool {
+    if fps == 0 {
+        return true;
+    }
+    let period = 1_000_000_000 / u64::from(fps);
+    since_last_ns >= period - period / 5
+}
+
 /// `frame` as 24-bit pixels, blue, green and red in each, rows `3 * width` bytes long, with
 /// the limited range BT.601 colours a camera's YUV carries. What a JPEG encoder takes.
 pub fn nv12_to_bgr(frame: &Frame) -> Option<Vec<u8>> {
@@ -441,6 +541,153 @@ pub fn nv12_to_bgr(frame: &Frame) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// An empty NV12 picture of `width` by `height`.
+fn blank(width: u32, height: u32) -> Result<Frame, String> {
+    let stride = width + (width & 1);
+    let len = Frame::nv12_len(width, height, stride)
+        .ok_or_else(|| format!("a picture of {width}x{height} cannot be made"))?;
+    Ok(Frame {
+        width,
+        height,
+        stride,
+        nv12: vec![0; len],
+        timestamp_ns: 0,
+    })
+}
+
+fn short(what: &str) -> String {
+    format!("the camera sent a {what} picture shorter than its size")
+}
+
+/// NV12 from an NV12 picture whose rows are `line` bytes apart, as a camera driver pads them.
+pub fn nv12_from_nv12(width: u32, height: u32, line: u32, bytes: &[u8]) -> Result<Frame, String> {
+    // Rows are never shorter than the picture is wide.
+    let line = line.max(width);
+    let mut frame = blank(width, height)?;
+    let (w, h, line, stride) = (
+        width as usize,
+        height as usize,
+        line as usize,
+        frame.stride as usize,
+    );
+    let chroma_rows = h.div_ceil(2);
+    if bytes.len() < line * (h + chroma_rows) - (line - w) {
+        return Err(short("NV12"));
+    }
+    for row in 0..h + chroma_rows {
+        let from = row * line;
+        frame.nv12[row * stride..row * stride + w].copy_from_slice(&bytes[from..from + w]);
+    }
+    Ok(frame)
+}
+
+/// NV12 from a YUYV (4:2:2, packed) picture whose rows are `line` bytes apart.
+pub fn nv12_from_yuyv(width: u32, height: u32, line: u32, bytes: &[u8]) -> Result<Frame, String> {
+    // Rows are never shorter than the picture is wide.
+    let line = line.max(width * 2);
+    let mut frame = blank(width, height)?;
+    let (w, h, line, stride) = (
+        width as usize,
+        height as usize,
+        line as usize,
+        frame.stride as usize,
+    );
+    if bytes.len() < line * (h - 1) + w * 2 {
+        return Err(short("YUYV"));
+    }
+    let chroma = stride * h;
+    for y in 0..h {
+        let row = &bytes[y * line..y * line + w * 2];
+        for x in 0..w {
+            frame.nv12[y * stride + x] = row[x * 2];
+        }
+        if y % 2 == 0 {
+            // Each chroma sample is the mean of the two rows it stands for.
+            let below = if y + 1 < h {
+                &bytes[(y + 1) * line..(y + 1) * line + w * 2]
+            } else {
+                row
+            };
+            for pair in 0..w / 2 {
+                let at = pair * 4;
+                let u = (u16::from(row[at + 1]) + u16::from(below[at + 1])) / 2;
+                let v = (u16::from(row[at + 3]) + u16::from(below[at + 3])) / 2;
+                let to = chroma + (y / 2) * stride + pair * 2;
+                frame.nv12[to] = u as u8;
+                frame.nv12[to + 1] = v as u8;
+            }
+        }
+    }
+    Ok(frame)
+}
+
+/// NV12 from an I420 (4:2:0, three planes) picture whose luma rows are `line` bytes apart.
+pub fn nv12_from_i420(width: u32, height: u32, line: u32, bytes: &[u8]) -> Result<Frame, String> {
+    // Rows are never shorter than the picture is wide.
+    let line = line.max(width);
+    let mut frame = blank(width, height)?;
+    let (w, h, line, stride) = (
+        width as usize,
+        height as usize,
+        line as usize,
+        frame.stride as usize,
+    );
+    let (cw, ch, cline) = (w.div_ceil(2), h.div_ceil(2), line.div_ceil(2));
+    let u_at = line * h;
+    let v_at = u_at + cline * ch;
+    if bytes.len() < v_at + cline * ch {
+        return Err(short("I420"));
+    }
+    for y in 0..h {
+        frame.nv12[y * stride..y * stride + w].copy_from_slice(&bytes[y * line..y * line + w]);
+    }
+    let chroma = stride * h;
+    for y in 0..ch {
+        for x in 0..cw {
+            let to = chroma + y * stride + x * 2;
+            frame.nv12[to] = bytes[u_at + y * cline + x];
+            frame.nv12[to + 1] = bytes[v_at + y * cline + x];
+        }
+    }
+    Ok(frame)
+}
+
+/// The BT.601 limited-range Y, U and V of an RGB pixel.
+fn yuv(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+    let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+    let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+    let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+    (
+        y.clamp(0, 255) as u8,
+        u.clamp(0, 255) as u8,
+        v.clamp(0, 255) as u8,
+    )
+}
+
+/// NV12 from tightly packed RGB pixels.
+pub fn nv12_from_rgb(width: u32, height: u32, rgb: &[u8]) -> Result<Frame, String> {
+    let mut frame = blank(width, height)?;
+    let (w, h, stride) = (width as usize, height as usize, frame.stride as usize);
+    if rgb.len() < w * h * 3 {
+        return Err(short("RGB"));
+    }
+    let chroma = stride * h;
+    for y in 0..h {
+        for x in 0..w {
+            let at = (y * w + x) * 3;
+            let (luma, u, v) = yuv(rgb[at], rgb[at + 1], rgb[at + 2]);
+            frame.nv12[y * stride + x] = luma;
+            if y % 2 == 0 && x % 2 == 0 {
+                let to = chroma + (y / 2) * stride + x;
+                frame.nv12[to] = u;
+                frame.nv12[to + 1] = v;
+            }
+        }
+    }
+    Ok(frame)
 }
 
 /// Why a connection ended.
@@ -554,7 +801,7 @@ fn start_capture(
         Arc::clone(sequence),
     );
     thread::Builder::new()
-        .name("dsa-camera-capture".into())
+        .name("camera-capture".into())
         .spawn(move || {
             capture(
                 stream,
@@ -889,15 +1136,17 @@ fn still_of(
 /// The platform's watch ([`Cameras::watch`]) runs as long as this does. Each change it
 /// reports wakes one thread of the camera port's, which lists the cameras once and tells the
 /// connections that follow them ([`CameraNews`]); with no change, nothing lists the cameras.
+/// `guest` is the guest's name, for the lines in `log` that speak of it.
 pub fn serve(
     mut listener: Box<dyn Listener>,
     cameras: Arc<dyn Cameras>,
     build: String,
+    guest: &str,
     stop: Stop,
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let news = Arc::new(CameraNews::new());
-    let _watch = follow_changes(&cameras, &news, &log);
+    let _watch = follow_changes(&cameras, &news, guest, &log);
     let running = Arc::new(AtomicUsize::new(0));
     let ended = dsx_transport::accept_wait::accept_until_stopped(
         &mut *listener,
@@ -923,16 +1172,14 @@ pub fn serve(
                 Arc::clone(&running),
                 Arc::clone(&log),
             );
-            let spawned = thread::Builder::new()
-                .name("dsa-camera".into())
-                .spawn(move || {
-                    let _hold = hold;
-                    let end = serve_connection(connection, cameras.as_ref(), &news, &build);
-                    if let CameraEnd::Failed(why) = end {
-                        log(&format!("camera: a connection ended: {why}"));
-                    }
-                    counter.fetch_sub(1, Ordering::SeqCst);
-                });
+            let spawned = thread::Builder::new().name("camera".into()).spawn(move || {
+                let _hold = hold;
+                let end = serve_connection(connection, cameras.as_ref(), &news, &build);
+                if let CameraEnd::Failed(why) = end {
+                    log(&format!("camera: a connection ended: {why}"));
+                }
+                counter.fetch_sub(1, Ordering::SeqCst);
+            });
             if spawned.is_err() {
                 running.fetch_sub(1, Ordering::SeqCst);
             }
@@ -949,10 +1196,12 @@ pub fn serve(
 /// Starts the platform's watch of `cameras`, and a thread that waits for its reports and
 /// tells `news` of each. Reports that come while one is handled are taken as one. The thread
 /// ends when the watch ends, which dropping what this returns does. `None`, with a line in
-/// `log`, when the platform cannot watch or the thread cannot start.
+/// `log`, when the platform cannot watch or the thread cannot start; that line calls the guest
+/// `guest`.
 pub fn follow_changes(
     cameras: &Arc<dyn Cameras>,
     news: &Arc<CameraNews>,
+    guest: &str,
     log: &Arc<dyn Fn(&str) + Send + Sync>,
 ) -> Option<CameraWatch> {
     let (tx, rx) = mpsc::channel::<()>();
@@ -965,14 +1214,14 @@ pub fn follow_changes(
         Err(why) => {
             log(&format!(
                 "camera: the cameras cannot be followed, so a camera plugged in later is not \
-                 offered until Android's camera service starts again: {why}"
+                 offered until {guest}'s camera service starts again: {why}"
             ));
             return None;
         }
     };
     let (cameras, news) = (Arc::clone(cameras), Arc::clone(news));
     let spawned = thread::Builder::new()
-        .name("dsa-camera-news".into())
+        .name("camera-news".into())
         .spawn(move || {
             // Ends once the watch drops its callback, which holds the only sender.
             while rx.recv().is_ok() {
@@ -988,5 +1237,93 @@ pub fn follow_changes(
             ));
             None
         }
+    }
+}
+
+/// A frame rate given as a fraction, rounded to whole frames a second; 0 when it is not one.
+pub fn frame_rate(numerator: u32, denominator: u32) -> u32 {
+    if denominator == 0 {
+        return 0;
+    }
+    ((u64::from(numerator) + u64::from(denominator) / 2) / u64::from(denominator)) as u32
+}
+
+/// The argument that makes the host program list the computer's cameras and print them
+/// ([`list_text`]), then end. The host program runs itself with it, so the camera stack and
+/// the camera drivers load in a process that ends, and into the host program only once an app
+/// opens a camera. The links that follow it are cameras whose modes the host program already
+/// knows, which the child does not open again.
+pub const LIST_ARGUMENT: &str = "--list-cameras";
+
+/// The links given after [`LIST_ARGUMENT`] in `args`; empty when it is not there.
+pub fn known_links(args: &[String]) -> Vec<String> {
+    args.iter()
+        .skip_while(|arg| arg.as_str() != LIST_ARGUMENT)
+        .skip(1)
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr26_both_planes_are_copied_into_one_nv12_picture() {
+        // 3x2 with padded rows: luma rows of 8 bytes, one chroma row of 8.
+        let luma: Vec<u8> = (0..16).collect();
+        let chroma: Vec<u8> = (100..108).collect();
+        let frame = pack_nv12(
+            3,
+            2,
+            Plane {
+                bytes: &luma,
+                bytes_per_row: 8,
+            },
+            Plane {
+                bytes: &chroma,
+                bytes_per_row: 8,
+            },
+            42,
+        )
+        .unwrap();
+        assert_eq!(frame.stride, 4);
+        assert_eq!(frame.nv12.len(), 4 * 3);
+        assert_eq!(&frame.nv12[..3], &[0, 1, 2]);
+        assert_eq!(&frame.nv12[4..7], &[8, 9, 10]);
+        assert_eq!(&frame.nv12[8..12], &[100, 101, 102, 103]);
+        assert_eq!(frame.timestamp_ns, 42);
+    }
+
+    #[test]
+    fn fr26_a_plane_shorter_than_its_size_is_refused() {
+        let short = [0u8; 4];
+        let plane = Plane {
+            bytes: &short,
+            bytes_per_row: 4,
+        };
+        assert!(pack_nv12(4, 4, plane, plane, 0).is_none());
+    }
+
+    #[test]
+    fn fr26_grey_stays_grey_in_rgb() {
+        let frame = Frame {
+            width: 2,
+            height: 2,
+            stride: 2,
+            nv12: vec![126, 126, 126, 126, 128, 128],
+            timestamp_ns: 0,
+        };
+        let rgb = nv12_to_rgb(&frame);
+        assert_eq!(rgb.len(), 12);
+        assert!(rgb.iter().all(|v| *v == 128));
+    }
+
+    #[test]
+    fn fr26_frames_beyond_the_rate_asked_for_are_dropped() {
+        assert!(frame_due(33_333_333, 30));
+        assert!(frame_due(30_000_000, 30));
+        assert!(!frame_due(16_666_666, 30));
+        assert!(frame_due(1, 0));
     }
 }

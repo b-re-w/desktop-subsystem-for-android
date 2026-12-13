@@ -1,4 +1,4 @@
-//! The root certificates a user or an administrator added to the Mac, for the user's Android to
+//! The root certificates a user or an administrator added to the Mac, for the user's guest to
 //! trust beside its own.
 //!
 //! macOS keeps whom it trusts in three trust settings domains: the system's (the roots Apple

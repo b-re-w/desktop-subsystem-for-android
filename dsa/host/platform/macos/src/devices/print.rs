@@ -18,8 +18,8 @@ use objc2::rc::{autoreleasepool, Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::{msg_send, sel};
 
-use super::print_jobs::layout_for_paper;
 use crate::objc::{class, ns_data, ns_string, on_main, CGPoint, CGRect, CGSize, NSRange};
+use dsa_host_core::print::layout_for_paper;
 
 #[link(name = "PDFKit", kind = "framework")]
 extern "C" {}
@@ -339,7 +339,7 @@ unsafe fn print_on_main(link: Arc<PrintJobLink>) -> PrintOutcome {
         if operation.is_null() {
             return Err("the document could not be prepared for printing".into());
         }
-        let _: () = msg_send![operation, setJobTitle: &*ns_string(&link.request().title())];
+        let _: () = msg_send![operation, setJobTitle: &*ns_string(&link.request().title_for(dsa_host_core::IDENTITY.guest))];
         let _: () = msg_send![operation, setShowsPrintPanel: true];
         let _: () = msg_send![operation, setShowsProgressPanel: true];
         let print_panel: *mut AnyObject = msg_send![operation, printPanel];

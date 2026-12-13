@@ -428,9 +428,9 @@ mod tests {
             wide(value).iter().flat_map(|c| c.to_le_bytes()).collect()
         }
 
-        let root = format!(r"Software\DSA tests\consent-{}", std::process::id());
+        let root = format!(r"Software\DSX tests\consent-{}", std::process::id());
         let base = format!(r"{root}\webcam");
-        let used = format!(r"{base}\NonPackaged\C:#Program Files#DSA#dsa-wm.exe");
+        let used = format!(r"{base}\NonPackaged\C:#Program Files#Subsystem#window-manager.exe");
         set(&base, "Value", &text("Allow"), REG_SZ);
         set(
             &format!(r"{base}\NonPackaged"),

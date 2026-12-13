@@ -90,13 +90,19 @@ pub mod android_vm;
 pub mod app_exe;
 #[cfg(windows)]
 pub mod app_window;
-pub mod background_process;
-pub mod camera_capture;
+pub use dsx_base::background_process;
+/// The computer's cameras, through Media Foundation: the shared device layer's, under the paths
+/// DSA has always used.
+pub mod camera_capture {
+    #[cfg(windows)]
+    pub use dsx_hal::camera::host::*;
+    pub use dsx_hal::camera::{frame_rate, known_links, LIST_ARGUMENT};
+}
+pub use dsx_base::child_probe;
+#[cfg(windows)]
+pub use dsx_base::com_apartment;
 #[cfg(windows)]
 pub use dsx_hal::capability_access;
-pub mod child_probe;
-#[cfg(windows)]
-pub mod com_apartment;
 pub mod com_security;
 #[cfg(windows)]
 pub mod compositor;

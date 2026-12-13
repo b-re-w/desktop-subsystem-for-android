@@ -118,7 +118,6 @@ pub fn main_display_dpi() -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::guest_refresh::refresh_rate;
 
     #[test]
     fn fr10_a_display_mode_rate_is_whole_hertz_and_zero_is_unknown() {
@@ -144,9 +143,12 @@ mod tests {
         );
     }
 
+    // The Mac's power sources are read in the shared device layer, which only macOS builds.
+    #[cfg(target_os = "macos")]
     #[test]
     fn fr10_battery_saver_caps_the_guest_refresh_rate_in_low_power_mode() {
         use crate::power::from_power_sources;
+        use dsa_host_core::guest_refresh::refresh_rate;
         let promotion = hz_from_mode_rate(120.0);
         let low_power = from_power_sources(None, &[], true).power_saver;
         assert_eq!(refresh_rate(promotion, low_power), 60);

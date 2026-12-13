@@ -38,6 +38,14 @@
 //! Nothing here names a host operating system API. The platform supplies the decoder through
 //! [`VideoDecoders`].
 
+// Each host's `VideoDecoders`: its hardware decoders.
+#[cfg(windows)]
+#[path = "video.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "video.macos.rs"]
+pub mod host;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
@@ -743,7 +751,7 @@ impl Outgoing {
         };
         let (queue, waiting) = sync_channel::<(Vec<u8>, bool)>(PICTURES_IN_FLIGHT);
         let spawned = thread::Builder::new()
-            .name("dsa-video-send".into())
+            .name("video-send".into())
             .spawn(move || Outgoing::run(sender, waiting, failed, stats));
         if let Ok(thread) = spawned {
             outgoing.queue = Some(queue);
@@ -1557,24 +1565,22 @@ pub fn serve(
                 Arc::clone(&running),
                 Arc::clone(&log),
             );
-            let spawned = thread::Builder::new()
-                .name("dsa-video".into())
-                .spawn(move || {
-                    let _hold = hold;
-                    let end = serve_connection_logged(
-                        connection,
-                        decoders.as_ref(),
-                        &build,
-                        &|line: &str| log(line),
-                    );
-                    if let VideoEnd::Failed(why) = end {
-                        log(&format!("video: a decoder ended: {why}"));
-                    }
-                    // The connection's decoder was dropped when serve_connection returned.
-                    if counter.fetch_sub(1, Ordering::SeqCst) == 1 {
-                        decoders.all_closed();
-                    }
-                });
+            let spawned = thread::Builder::new().name("video".into()).spawn(move || {
+                let _hold = hold;
+                let end = serve_connection_logged(
+                    connection,
+                    decoders.as_ref(),
+                    &build,
+                    &|line: &str| log(line),
+                );
+                if let VideoEnd::Failed(why) = end {
+                    log(&format!("video: a decoder ended: {why}"));
+                }
+                // The connection's decoder was dropped when serve_connection returned.
+                if counter.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    decoders.all_closed();
+                }
+            });
             if spawned.is_err() {
                 running.fetch_sub(1, Ordering::SeqCst);
             }
@@ -1586,4 +1592,33 @@ pub fn serve(
              could give back what it lacks ({error})"
         ));
     }
+}
+
+/// The argument that makes the host program find the formats this computer decodes on its
+/// GPU and print them, one line each (see [`probe_line`]), then end. The host program runs
+/// itself with it, so the decoders, their devices and the GPU's video driver are loaded in a
+/// process that ends, not in the host program, until the guest opens a codec.
+pub const PROBE_ARGUMENT: &str = "--probe-video";
+
+/// Every format a probe asks the host's decoders about.
+pub const ALL_CODECS: [Codec; 4] = [Codec::H264, Codec::Hevc, Codec::Vp9, Codec::Av1];
+
+/// The probe's line for `codec`: `gpu <name>` when it decodes on the GPU, else
+/// `no <name>: <why>`.
+pub fn probe_line(codec: Codec, result: &Result<(), String>) -> String {
+    match result {
+        Ok(()) => format!("gpu {}", codec.name()),
+        Err(why) => format!("no {}: {}", codec.name(), why.replace(['\r', '\n'], " ")),
+    }
+}
+
+/// The formats a probe's output says decode on the GPU, in the order printed. Lines it does
+/// not know are skipped.
+pub fn parse_probe(text: &str) -> Vec<Codec> {
+    text.lines()
+        .filter_map(|line| {
+            let name = line.trim().strip_prefix("gpu ")?;
+            ALL_CODECS.into_iter().find(|codec| codec.name() == name)
+        })
+        .collect()
 }

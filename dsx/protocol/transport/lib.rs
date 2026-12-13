@@ -23,6 +23,10 @@ use std::io;
 use std::time::Duration;
 
 pub mod accept_wait;
+// The wait a listener on Linux or Android sleeps in, ended by an eventfd.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[path = "listen_wake.linux.rs"]
+pub mod listen_wake;
 pub mod local;
 pub mod memory;
 pub mod stop;

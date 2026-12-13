@@ -8,7 +8,7 @@
 //! every program when another app comes to the front (`NSWorkspace`'s
 //! `didActivateApplicationNotification`); nothing asks on a timer.
 
-use dsa_host_core::gamepads::controllers_reach_android;
+use dsa_host_core::gamepads::controllers_reach_guest;
 
 use crate::shell::app_stubs::{bundle_identifier, BUNDLE_PREFIX};
 
@@ -34,7 +34,7 @@ pub fn reach(front: &str, last: Option<&str>, keeps_focus: &[String]) -> bool {
             .iter()
             .any(|package| bundle_identifier(package) == bundle)
     });
-    controllers_reach_android(in_front, kept)
+    controllers_reach_guest(in_front, kept)
 }
 
 #[cfg(target_os = "macos")]
@@ -42,127 +42,31 @@ pub use watch::{follow, KeepsFocus};
 
 #[cfg(target_os = "macos")]
 mod watch {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
-    use block2::RcBlock;
     use dsa_host_core::gamepads::PadSignals;
-    use objc2::msg_send;
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
+    use dsx_hal::gamepads::host::{follow_front, FrontApps};
 
     use super::{is_android_window_host, reach};
-    use crate::objc::{class, ns_string, on_main, string_of};
 
     /// The packages that keep their focus, asked of the service when an Android app leaves
     /// the front.
     pub type KeepsFocus = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
-    struct Front {
-        /// The last Android window host in front.
-        last: Option<String>,
-        reach: bool,
-        /// The observer, kept for as long as the program runs.
-        observer: Option<Retained<AnyObject>>,
-    }
-
-    // Touched on the main thread only.
-    unsafe impl Send for Front {}
-
-    unsafe fn front_bundle(app: *mut AnyObject) -> String {
-        if app.is_null() {
-            String::new()
-        } else {
-            string_of(msg_send![app, bundleIdentifier])
-        }
-    }
-
     /// Follows the app in front and tells `signals` whether the controllers reach Android
     /// each time that changes.
     pub fn follow(signals: PadSignals, keeps_focus: KeepsFocus) {
-        let front = Arc::new(Mutex::new(Front {
-            last: None,
-            reach: false,
-            observer: None,
-        }));
-        on_main(move || unsafe {
-            let Ok(workspace_class) = class(c"NSWorkspace") else {
-                return;
-            };
-            let workspace: *mut AnyObject = msg_send![workspace_class, sharedWorkspace];
-            if workspace.is_null() {
-                return;
-            }
-            let decide = {
-                let (front, signals) = (Arc::clone(&front), signals.clone());
-                move |bundle: String| {
-                    let mut state = front.lock().unwrap_or_else(|e| e.into_inner());
-                    if is_android_window_host(&bundle) {
-                        state.last = Some(bundle.clone());
-                        if !state.reach {
-                            state.reach = true;
-                            signals.active(true);
-                        }
-                        return;
-                    }
-                    let Some(last) = state.last.clone() else {
-                        if state.reach {
-                            state.reach = false;
-                            signals.active(false);
-                        }
-                        return;
-                    };
-                    drop(state);
-                    // Asking the service waits on a socket, so it is not done on the main
-                    // thread; the thread ends with the answer.
-                    let (front, asked_signals, keeps_focus) = (
-                        Arc::clone(&front),
-                        signals.clone(),
-                        Arc::clone(&keeps_focus),
-                    );
-                    let asked = std::thread::Builder::new()
-                        .name("dsa-front-focus".into())
-                        .spawn(move || {
-                            let reaches = reach(&bundle, Some(&last), &keeps_focus());
-                            let mut state = front.lock().unwrap_or_else(|e| e.into_inner());
-                            if state.reach != reaches {
-                                state.reach = reaches;
-                                asked_signals.active(reaches);
-                            }
-                        });
-                    if asked.is_err() {
-                        signals.active(false);
-                    }
-                }
-            };
-            let current: *mut AnyObject = msg_send![workspace, frontmostApplication];
-            decide(front_bundle(current));
-            let center: *mut AnyObject = msg_send![workspace, notificationCenter];
-            let Ok(queue_class) = class(c"NSOperationQueue") else {
-                return;
-            };
-            let main_queue: *mut AnyObject = msg_send![queue_class, mainQueue];
-            let activated = RcBlock::new(move |note: *mut AnyObject| {
-                if note.is_null() {
-                    return;
-                }
-                let info: *mut AnyObject = msg_send![note, userInfo];
-                if info.is_null() {
-                    return;
-                }
-                let app: *mut AnyObject =
-                    msg_send![info, objectForKey: &*ns_string("NSWorkspaceApplicationKey")];
-                decide(front_bundle(app));
-            });
-            let none: *mut AnyObject = std::ptr::null_mut();
-            let observer: Option<Retained<AnyObject>> = msg_send![
-                center,
-                addObserverForName: &*ns_string("NSWorkspaceDidActivateApplicationNotification"),
-                object: none,
-                queue: main_queue,
-                usingBlock: &*activated
-            ];
-            front.lock().unwrap_or_else(|e| e.into_inner()).observer = observer;
-        });
+        let apps = FrontApps {
+            shows_guest: is_android_window_host,
+            reach_after: Arc::new(move |front: &str, last: &str| {
+                reach(front, Some(last), &keeps_focus())
+            }),
+        };
+        follow_front(
+            apps,
+            Arc::new(move |active| signals.active(active)),
+            crate::objc::ON_MAIN,
+        );
     }
 }
 

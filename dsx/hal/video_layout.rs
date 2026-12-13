@@ -510,7 +510,7 @@ fn leb128(data: &[u8], at: usize) -> Option<(usize, usize)> {
 }
 
 /// The largest frame size an AV1 packet's sequence header gives. The packet is a temporal
-/// unit of OBUs with their sizes, or the codec configuration record (`av1C`) Android passes
+/// unit of OBUs with their sizes, or the codec configuration record (`av1C`) the guest passes
 /// as codec configuration, whose OBUs follow its first four bytes.
 pub fn av1_frame_size(data: &[u8]) -> Option<Size> {
     let mut at = if data.first() == Some(&0x81) && data.len() > 4 {
@@ -592,4 +592,26 @@ fn av1_sequence_size(header: &[u8]) -> Option<Size> {
     let width = bits.bits(width_bits)? + 1;
     let height = bits.bits(height_bits)? + 1;
     Some((width, height))
+}
+
+/// Copies the visible `width` by `height` of an NV12 picture whose rows are `pitch` bytes
+/// apart and whose chroma plane starts `plane_rows` rows after the luma plane (the decoder
+/// pads its surfaces to a multiple of 16 or more). Returns `None` when `data` is too short.
+pub fn picture_from_planes(
+    id: u64,
+    data: &[u8],
+    pitch: usize,
+    plane_rows: usize,
+    width: u32,
+    height: u32,
+) -> Option<Picture> {
+    picture_from_surface(
+        id,
+        data,
+        SurfaceFormat::Nv12,
+        pitch,
+        plane_rows,
+        width,
+        height,
+    )
 }

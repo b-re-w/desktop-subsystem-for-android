@@ -19,10 +19,21 @@ use windows::Foundation::{IReference, TypedEventHandler};
 /// Windows' clock counts 100 ns ticks from 1601; this many of them lie before 1970.
 const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
 
-/// The Windows location service, while it runs for Android.
-#[derive(Default)]
+/// The Windows location service, while it runs for the guest.
 pub struct WindowsGeolocator {
+    subsystem: &'static str,
     running: Option<Running>,
+}
+
+impl WindowsGeolocator {
+    /// The service, for the subsystem Windows' privacy settings list as `subsystem`, which
+    /// the logs name when Windows does not say whether it may use the location.
+    pub fn new(subsystem: &'static str) -> WindowsGeolocator {
+        WindowsGeolocator {
+            subsystem,
+            running: None,
+        }
+    }
 }
 
 struct Running {
@@ -38,7 +49,7 @@ impl LocationProvider for WindowsGeolocator {
         events: Sender<LocationEvent>,
     ) -> Result<(), (Access, String)> {
         self.stop();
-        self.running = Some(open(interval, events)?);
+        self.running = Some(open(interval, events, self.subsystem)?);
         Ok(())
     }
 
@@ -72,7 +83,11 @@ fn unavailable(what: &str, error: windows::core::Error) -> (Access, String) {
 }
 
 /// Asks Windows for the location, and starts the Geolocator with its handlers.
-fn open(interval: Duration, events: Sender<LocationEvent>) -> Result<Running, (Access, String)> {
+fn open(
+    interval: Duration,
+    events: Sender<LocationEvent>,
+    subsystem: &str,
+) -> Result<Running, (Access, String)> {
     let access = Geolocator::RequestAccessAsync()
         .and_then(|asked| asked.join())
         .map_err(|e| unavailable("asking Windows for the location", e))?;
@@ -81,8 +96,8 @@ fn open(interval: Duration, events: Sender<LocationEvent>) -> Result<Running, (A
         return Err((Access::Denied, why.to_string()));
     }
     if access != GeolocationAccessStatus::Allowed {
-        let why = "Windows did not say whether DSA may use the location";
-        return Err((Access::Unavailable, why.to_string()));
+        let why = format!("Windows did not say whether {subsystem} may use the location");
+        return Err((Access::Unavailable, why));
     }
     let geolocator =
         Geolocator::new().map_err(|e| unavailable("opening the location service", e))?;
@@ -127,7 +142,7 @@ fn open(interval: Duration, events: Sender<LocationEvent>) -> Result<Running, (A
     })
 }
 
-/// What a change of the location service's state tells Android, if anything.
+/// What a change of the location service's state tells the guest, if anything.
 pub fn status_event(status: PositionStatus) -> Option<LocationEvent> {
     let (access, detail) = match status {
         PositionStatus::Ready => (Access::Allowed, ""),

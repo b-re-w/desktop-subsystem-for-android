@@ -54,6 +54,7 @@ pub mod input;
 pub mod keychain;
 pub mod launchd;
 pub mod org_policy;
+#[cfg(target_os = "macos")]
 pub mod power;
 pub mod print_region;
 pub mod root_approval;

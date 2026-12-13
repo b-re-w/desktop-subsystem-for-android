@@ -28,7 +28,7 @@
 //!   with `IOHIDDeviceGetReport` 30 times a second. Apple's page for that call says it
 //!   blocks until the device answers and is meant for feature reports; a change arrives only
 //!   as an input report (`IOHIDDeviceRegisterInputReportCallback`), and none is documented or
-//!   known for this device. Android reports a hinge only when its angle changes, so a reader
+//!   known for this device. The guest reports a hinge only when its angle changes, so a reader
 //!   that asks over and over would wake the Mac for an angle that rarely moves; it is not
 //!   done (<https://developer.apple.com/documentation/iokit/1588659-iohiddevicegetreport>);
 //! - light: the ambient light sensor has no public interface.

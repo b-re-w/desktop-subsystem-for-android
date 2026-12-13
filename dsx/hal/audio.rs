@@ -13,13 +13,24 @@
 //! open, and sends what it records to the guest as it comes ([`serve_stream`]). When the host
 //! lets no program record, the guest is told why and the stream does not open.
 //!
-//! The guest sends every output at full scale, whatever Android's media volume is; the host's
+//! The guest sends every output at full scale, whatever the guest's media volume is; the host's
 //! volume is the only one applied (each host plays an app's output at that app's volume).
 //! Nothing here changes a sample's level, and [`BufferStats::peak`] records how loud the
 //! guest's sound arrived.
 //!
 //! Nothing here names a host operating system API. The platform supplies the devices through
 //! [`AudioDevice`].
+
+// Each host's `AudioDevice`: its default output and capture devices.
+#[cfg(windows)]
+#[path = "audio.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "audio.linux.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "audio.macos.rs"]
+pub mod host;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -79,7 +90,7 @@ pub struct BufferStats {
     /// Frames the guest sent.
     pub received_frames: u64,
     /// The largest magnitude of any sample the guest sent, out of 32768. The guest sends at
-    /// full scale whatever Android's media volume is, so this is how loud the app itself
+    /// full scale whatever the guest's media volume is, so this is how loud the app itself
     /// played: the host's own volume is the only one applied after it.
     pub peak: u16,
 }
@@ -771,7 +782,7 @@ pub fn serve_port(
             let stream_active = Arc::clone(&active);
             let build = build.to_string();
             let spawned = thread::Builder::new()
-                .name("dsa-audio-stream".into())
+                .name("audio-stream".into())
                 .spawn(move || {
                     // Dropped after the connection, which gives back what it held first.
                     let _hold = hold;

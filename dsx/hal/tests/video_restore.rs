@@ -184,7 +184,7 @@ fn stream_refusing(hold: bool, refused: u32) -> Stream {
             serve_connection_idle(
                 connection,
                 &decoders,
-                "dsa-host test",
+                "host test",
                 &|line: &str| lines.lock().unwrap().push(line.to_string()),
                 IDLE,
             )
@@ -193,7 +193,7 @@ fn stream_refusing(hold: bool, refused: u32) -> Stream {
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestVideo, "dsa-codec2 test")),
+        Body::Hello(local_hello(Role::GuestVideo, "guest video test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     assert!(matches!(next(guest.as_mut()), Body::VideoCapabilities(_)));
@@ -245,7 +245,7 @@ fn packet(frame_index: u64, data: Vec<u8>, codec_config: bool) -> Body {
     })
 }
 
-/// The stream's parameter sets (an SPS), as Android sends them before the first picture.
+/// The stream's parameter sets (an SPS), as the guest sends them before the first picture.
 fn config(frame_index: u64) -> Body {
     packet(frame_index, vec![0, 0, 0, 1, 0x67, 0x42], true)
 }

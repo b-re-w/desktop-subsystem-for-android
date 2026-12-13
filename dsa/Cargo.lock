@@ -563,12 +563,12 @@ dependencies = [
  "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-host-unix",
+ "dsx-base",
  "dsx-files",
  "dsx-hal",
  "dsx-memory",
  "dsx-protocol",
  "dsx-transport",
- "image",
  "libc",
  "libloading",
  "serde",
@@ -578,8 +578,6 @@ dependencies = [
  "wayland-protocols-wlr",
  "x11rb",
  "zbus",
- "zune-core 0.4.12",
- "zune-jpeg 0.4.21",
 ]
 
 [[package]]
@@ -657,7 +655,10 @@ dependencies = [
 name = "dsx-base"
 version = "0.1.0"
 dependencies = [
+ "block2",
+ "objc2",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]
@@ -675,15 +676,25 @@ dependencies = [
 name = "dsx-hal"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "dsx-base",
+ "dsx-memory",
  "dsx-protocol",
  "dsx-transport",
  "getrandom 0.2.17",
+ "image",
  "libc",
+ "objc2",
  "serde",
  "sha2 0.11.1",
  "windows",
+ "windows-collections",
+ "windows-core",
+ "windows-future",
  "windows-sys 0.61.2",
+ "zbus",
+ "zune-core 0.4.12",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]
@@ -733,6 +744,9 @@ dependencies = [
 [[package]]
 name = "dsx-transport"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "ed25519"

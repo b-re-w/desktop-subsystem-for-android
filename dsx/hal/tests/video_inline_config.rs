@@ -185,7 +185,7 @@ fn stream() -> Stream {
             serve_connection_idle(
                 connection,
                 &decoders,
-                "dsa-host test",
+                "host test",
                 &|line: &str| lines.lock().unwrap().push(line.to_string()),
                 IDLE,
             )
@@ -194,7 +194,7 @@ fn stream() -> Stream {
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestVideo, "dsa-codec2 test")),
+        Body::Hello(local_hello(Role::GuestVideo, "guest video test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     assert!(matches!(next(guest.as_mut()), Body::VideoCapabilities(_)));

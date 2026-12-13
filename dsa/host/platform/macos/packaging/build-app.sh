@@ -202,9 +202,11 @@ geodata="${DSA_GEODATA_DIR:-}"
 if [[ -z "$geodata" ]]; then
     geodata="$out/geodata"
     if command -v uv >/dev/null; then
-        uv run "$root/dsx/hal/geodata/build-geodata.py" --out "$geodata/address-boundaries.bin"
+        uv run "$root/dsx/hal/geodata/build-geodata.py" --out "$geodata/address-boundaries.bin" \
+            --product "Desktop Subsystem for Android" --short-name DSA
     else
-        python3 "$root/dsx/hal/geodata/build-geodata.py" --out "$geodata/address-boundaries.bin"
+        python3 "$root/dsx/hal/geodata/build-geodata.py" --out "$geodata/address-boundaries.bin" \
+            --product "Desktop Subsystem for Android" --short-name DSA
     fi
 fi
 mkdir -p "$app/Contents/Resources/geodata"

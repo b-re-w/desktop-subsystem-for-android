@@ -1,6 +1,6 @@
-//! Printing from a user's Android on the host's printers, as a desktop app prints.
+//! Printing from a user's guest on the host's printers, as a desktop app prints.
 //!
-//! When an app in the guest starts printing, the agent takes the job before Android's own print
+//! When an app in the guest starts printing, the agent takes the job before the guest's own print
 //! screen shows and tells the host ([`Assembler::start`]). The host opens its print dialog at
 //! once, in the user's session, where the user picks the printer, copies, pages and paper and
 //! sees the preview. Each time the user's choices change what the app lays out (the paper, its
@@ -22,6 +22,14 @@
 //! each layout names a slot of it, the agent reads the app's PDF straight into the slot, and the
 //! document reaches the window manager as its place in that memory ([`PrintPdf::InRegion`]),
 //! which reads it there. Otherwise, or for a document larger than its slot, it comes in pieces.
+
+// Each host's print dialog, and the printer the user picks there.
+#[cfg(windows)]
+#[path = "print.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "print.linux.rs"]
+pub mod host;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -165,13 +173,14 @@ pub struct PrintRequest {
 }
 
 impl PrintRequest {
-    /// The name to show for the job: the document's, else the app's, else a plain one.
-    pub fn title(&self) -> String {
+    /// The name to show for the job: the document's, else the app's, else a plain one that
+    /// calls the guest `guest`.
+    pub fn title_for(&self, guest: &str) -> String {
         [&self.document_name, &self.app_label, &self.package_name]
             .into_iter()
             .find(|name| !name.trim().is_empty())
             .cloned()
-            .unwrap_or_else(|| "Android document".into())
+            .unwrap_or_else(|| format!("{guest} document"))
     }
 }
 
@@ -282,7 +291,7 @@ impl PrintDocument {
     /// The pages of the PDF to print, numbered from 0, for the pages of the whole document the
     /// user wants (`wanted`, empty for every page), when the PDF has `pdf_pages` pages.
     ///
-    /// An app may write more pages than it was asked for, as Android allows; only the wanted
+    /// An app may write more pages than it was asked for, as the guest allows; only the wanted
     /// ones print. A PDF that says nothing of its pages (`written` empty) holds the whole
     /// document from its first page.
     pub fn pdf_pages(&self, wanted: &[PageRange], pdf_pages: u32) -> Vec<u32> {
@@ -444,8 +453,8 @@ impl Assembler {
     /// forgotten: that guest writes nothing any more, and a document a window manager still
     /// reads lies in its own view, which keeps the memory. The same
     /// region again (the control daemon connected again within a boot) keeps its slots, since
-    /// the window manager may still read some.
-    pub fn set_region(&mut self, region: Option<Arc<dyn SharedRegion>>) {
+    /// the window manager may still read some. `guest` is the guest's name, for the log.
+    pub fn set_region(&mut self, region: Option<Arc<dyn SharedRegion>>, guest: &str) {
         if let (Some(slots), Some(region)) = (&self.slots, &region) {
             if crate::print_region::region_id(region.as_ref()).ok() == Some(slots.id()) {
                 return;
@@ -454,7 +463,7 @@ impl Assembler {
         self.slots = match region.map(DocumentSlots::open) {
             Some(Ok(slots)) => {
                 eprintln!(
-                    "print: documents go through {} MiB of memory shared with Android",
+                    "print: documents go through {} MiB of memory shared with {guest}",
                     slots.capacity() >> 20
                 );
                 Some(slots)
@@ -769,9 +778,44 @@ impl Assembler {
     }
 }
 
+/// Points in an inch, the unit a print panel's paper sizes are in.
+const POINTS_PER_INCH: f64 = 72.0;
+
+/// The layout the app is asked for when the panel's paper is `width` by `height` points, turned
+/// on its side when `landscape`. The panel prints the pages the user picked from the app's
+/// whole document, so every page is asked for; it is for the preview and the printer alike.
+pub fn layout_for_paper(width: f64, height: f64, landscape: bool) -> PrintLayout {
+    let mils = |points: f64| ((points.max(0.0) / POINTS_PER_INCH) * 1000.0).round() as u32;
+    PrintLayout {
+        media_width_mils: mils(width.min(height)),
+        media_height_mils: mils(width.max(height)),
+        landscape,
+        color: true,
+        duplex: Duplex::None,
+        dpi: 0,
+        preview: false,
+        pages: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr26_the_panels_paper_reaches_the_apps_layout_upright_with_its_orientation() {
+        // A4 turned on its side, as the panel's print info gives it.
+        let a4 = layout_for_paper(842.0, 595.0, true);
+        assert_eq!((a4.media_width_mils, a4.media_height_mils), (8264, 11694));
+        assert!(a4.landscape);
+        // US Letter upright.
+        let letter = layout_for_paper(612.0, 792.0, false);
+        assert_eq!(
+            (letter.media_width_mils, letter.media_height_mils),
+            (8500, 11000)
+        );
+        assert!(!letter.landscape && letter.pages.is_empty());
+    }
 
     fn job(guest_id: u32) -> control::PrintJob {
         control::PrintJob {
@@ -826,7 +870,7 @@ mod tests {
         let Step::Open(request) = assembler.start(job(7)) else {
             panic!("the dialog opens before any document is written");
         };
-        assert_eq!(request.title(), "Report");
+        assert_eq!(request.title_for("Guest"), "Report");
         assert_eq!(assembler.answered(request.job_id), Some(7));
         assert_eq!(assembler.answered(request.job_id), None, "answered once");
     }

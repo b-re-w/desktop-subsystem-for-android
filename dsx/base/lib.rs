@@ -4,16 +4,44 @@
 //! core. The plain files are the same on every host; a file with a host's suffix is that
 //! host's own.
 //!
+//! - [`background_process`]: starting a helper program without the busy pointer (the starting
+//!   part on Windows only).
+//! - [`child_probe`]: running this program again, briefly, to ask something of a driver stack
+//!   (the running part on Windows only).
 //! - [`color`]: colors as the hosts draw them.
+//! - `com_apartment` (Windows): COM for as long as the process runs.
+//! - `dbus` (Linux): D-Bus proxies, the desktop portal's requests, and what a failed call means.
 //! - [`hex`]: bytes as lower-case hexadecimal text.
+//! - [`identity`]: the names a subsystem goes by, which the core shows for it.
+//! - [`loaded_modules`]: which libraries a process loaded at each stage, for its log (the
+//!   listing on Windows only).
+//! - `objc` (macOS): the part of the Objective-C runtime, Foundation and libdispatch the
+//!   host calls.
 //! - [`percent`]: percent-encoded text.
+//! - `permissions` (macOS): the user's permission for the camera and the microphone.
 //! - `security` (macOS): the part of CoreFoundation and Security.framework the host calls.
 //! - `user` (Windows): the host's users, their tokens and the sessions they are signed in to.
 //! - `wait` (Windows): timed waits on kernel objects that never end before their deadline.
 
+pub mod background_process;
+pub mod child_probe;
 pub mod color;
+#[cfg(windows)]
+#[path = "com_apartment.mingw.rs"]
+pub mod com_apartment;
+#[cfg(target_os = "linux")]
+#[path = "dbus.linux.rs"]
+pub mod dbus;
 pub mod hex;
+pub mod identity;
+pub mod loaded_modules;
+#[cfg(target_os = "macos")]
+#[path = "objc.macos.rs"]
+pub mod objc;
 pub mod percent;
+#[cfg(target_os = "macos")]
+#[path = "permissions.macos.rs"]
+pub mod permissions;
 #[cfg(target_os = "macos")]
 #[path = "security.macos.rs"]
 pub mod security;

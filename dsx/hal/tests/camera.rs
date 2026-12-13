@@ -7,9 +7,10 @@ use std::thread;
 use std::time::Duration;
 
 use dsx_hal::camera::{
-    center_crop, choose_mode, facing_of, list_text, nv12_to_bgr, offered_modes, parse_list_text,
-    scale_nv12, sensor_orientation, serve, serve_connection, Camera, CameraEnd, CameraNews,
-    CameraStream, CameraWatch, Cameras, Facing, Frame, Mode, Panel,
+    center_crop, choose_mode, facing_of, list_text, nv12_from_i420, nv12_from_nv12, nv12_from_yuyv,
+    nv12_to_bgr, offered_modes, parse_list_text, scale_nv12, sensor_orientation, serve,
+    serve_connection, Camera, CameraEnd, CameraNews, CameraStream, CameraWatch, Cameras, Facing,
+    Frame, Mode, Panel,
 };
 use dsx_protocol::control::envelope::Body;
 use dsx_protocol::control::{
@@ -299,12 +300,12 @@ fn connect_to(cameras: FakeCameras) -> Connected {
     let record = Arc::clone(&cameras.record);
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
-        serve_connection(connection, &cameras, &CameraNews::new(), "dsa-host test")
+        serve_connection(connection, &cameras, &CameraNews::new(), "host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestCamera, "dsa-camera test")),
+        Body::Hello(local_hello(Role::GuestCamera, "guest camera test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     let list = match next(guest.as_mut()) {
@@ -633,12 +634,12 @@ fn fr26_the_control_role_is_refused_on_the_camera_port() {
     let cameras = FakeCameras::new(None);
     let host = thread::spawn(move || {
         let connection = listener.accept(Some(WAIT)).expect("accepts");
-        serve_connection(connection, &cameras, &CameraNews::new(), "dsa-host test")
+        serve_connection(connection, &cameras, &CameraNews::new(), "host test")
     });
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::Guest, "dsa-channeld test")),
+        Body::Hello(local_hello(Role::Guest, "guest daemon test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloRejected(_)));
     assert!(matches!(host.join().unwrap(), CameraEnd::Failed(_)));
@@ -791,7 +792,7 @@ fn follow_on(connector: &mut dyn Connector) -> (Box<dyn Connection>, CameraList)
     let mut guest = connector.connect(WAIT).expect("connects");
     send(
         guest.as_mut(),
-        Body::Hello(local_hello(Role::GuestCamera, "dsa-camera test")),
+        Body::Hello(local_hello(Role::GuestCamera, "guest camera test")),
     );
     assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
     match next(guest.as_mut()) {
@@ -812,7 +813,8 @@ fn fr26_the_camera_list_follows_the_platforms_changes_and_is_never_polled() {
             serve(
                 Box::new(listener),
                 Arc::new(cameras),
-                "dsa-host test".into(),
+                "host test".into(),
+                "Guest",
                 stop,
                 Arc::new(|_: &str| {}),
             )
@@ -871,7 +873,7 @@ fn fr26_a_connection_running_a_camera_is_not_sent_the_list() {
         let (news, cameras) = (Arc::clone(&news), Arc::clone(&cameras));
         thread::spawn(move || {
             let connection = listener.accept(Some(WAIT)).expect("accepts");
-            serve_connection(connection, cameras.as_ref(), &news, "dsa-host test")
+            serve_connection(connection, cameras.as_ref(), &news, "host test")
         })
     };
     let (mut guest, _) = follow_on(&mut connector);
@@ -885,4 +887,26 @@ fn fr26_a_connection_running_a_camera_is_not_sent_the_list() {
     send(guest.as_mut(), Body::CameraStop(CameraStop {}));
     drop(guest);
     host.join().unwrap();
+}
+
+#[test]
+fn fr26_yuyv_pictures_become_nv12() {
+    // 2x2: luma 10, 20 / 30, 40; chroma U 100 and 120, V 200 and 220 over the two rows.
+    let yuyv = [10, 100, 20, 200, 30, 120, 40, 220];
+    let frame = nv12_from_yuyv(2, 2, 4, &yuyv).unwrap();
+    assert_eq!(frame.nv12, vec![10, 20, 30, 40, 110, 210]);
+}
+
+#[test]
+fn fr26_i420_pictures_become_nv12() {
+    let i420 = [1, 2, 3, 4, 50, 60];
+    let frame = nv12_from_i420(2, 2, 2, &i420).unwrap();
+    assert_eq!(frame.nv12, vec![1, 2, 3, 4, 50, 60]);
+}
+
+#[test]
+fn fr26_nv12_pictures_drop_the_drivers_padding() {
+    let padded = [1, 2, 0, 0, 3, 4, 0, 0, 7, 8];
+    let frame = nv12_from_nv12(2, 2, 4, &padded).unwrap();
+    assert_eq!(frame.nv12, vec![1, 2, 3, 4, 7, 8]);
 }

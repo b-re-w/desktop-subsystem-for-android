@@ -1,13 +1,13 @@
-//! Address lookups (geocoding) for the apps of the user's Android, answered by the host.
+//! Address lookups (geocoding) for the apps of the user's guest, answered by the host.
 //!
-//! An app calls Android's `Geocoder`. Without Google Play the agent is the guest's geocode
-//! provider, and sends each lookup to the host as a `GeocodeRequest`: a place's name to
-//! positions (forward), or a position to addresses (reverse). The session checks it
+//! An app asks the guest's geocoder. Where the guest has no geocoder of its own, its agent
+//! answers in its place and sends each lookup to the host as a `GeocodeRequest`: a place's
+//! name to positions (forward), or a position to addresses (reverse). The session checks it
 //! ([`GeocodeQuery::from_control`]) and hands it to one watcher in the user's session (the
 //! subsystem's), which looks it up through a [`Geocoder`] and reports what it found. The
-//! answer goes back to the guest as a `GeocodeResult`, which the agent turns into Android
-//! `Address`es, or into the error Android's geocoder reports. The guest holds no geocoding
-//! engine or data. With Google Play, Google's own geocoder answers and the agent is not asked.
+//! answer goes back to the guest as a `GeocodeResult`, which the agent turns into
+//! addresses, or into the error the guest's geocoder reports. The guest holds no geocoding
+//! engine or data.
 //!
 //! Every host answers from the administrative boundaries it keeps ([`BoundaryGeocoder`], over
 //! [`crate::boundaries`]): a position becomes its country, province, city, district and
