@@ -59,10 +59,10 @@ def svg(releases, rows):
         "<title id=\"t\">Android versions DSA supports, by date</title>",
         "<style>",
         ":root{--fg:#0b2e40;--muted:#5b7380;--grid:#d5e3e8;--band:#2fbf71;"
-        "--band-x:#a8e8c4;--line:#1a5873;--bg:#ffffff}",
+        "--band-x:#a8e8c4;--line:#1a5873;--today:#e5484d;--bg:#ffffff}",
         "@media (prefers-color-scheme: dark){:root{--fg:#e6f4ee;--muted:#8fa7b2;"
         "--grid:#24404d;--band:#45d483;--band-x:#1f5a3d;--line:#7fb3c8;"
-        "--bg:#0d1117}}",
+        "--today:#ff6b6e;--bg:#0d1117}}",
         "text{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;fill:var(--fg)}",
         ".m{fill:var(--muted);font-size:12px}.v{font-size:14px;font-weight:600}",
         "</style>",
@@ -110,9 +110,9 @@ def svg(releases, rows):
         anchor = "end" if i % 2 == 0 and i + 1 < len(releases) else "start"
         shift = -4 if anchor == "end" else 4
         out.append(f'<line x1="{mx:.1f}" y1="{TOP - 14}" x2="{mx:.1f}" y2="{bottom + 6}" '
-                   f'stroke="var(--line)" stroke-width="2"/>')
+                   f'stroke="var(--today)" stroke-width="1"/>')
         out.append(f'<text x="{mx + shift:.1f}" y="{bottom + 20}" text-anchor="{anchor}" '
-                   f'class="m">DSA {m["version"]} {m["date"]:%Y-%m-%d}</text>')
+                   f'class="m" style="fill:var(--today)">DSA {m["version"]} {m["date"]:%Y-%m-%d}</text>')
     ly = height - 12
     out += [
         f'<circle cx="{LEFT + 6}" cy="{ly - 4}" r="5" fill="none" stroke="var(--line)" stroke-width="2"/>',
