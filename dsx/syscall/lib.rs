@@ -7,6 +7,8 @@
 //! the code makes a system call, the processor leaves the compartment and the call goes to the
 //! guest's kernel, which runs as a host process of its own.
 //!
+//! - [`channel`]: the way a call takes from the guest process to the kernel's process and
+//!   back.
 //! - [`compartment`]: a compartment, the memory attached to it, and the threads that run in
 //!   it.
 //! - [`x86_64`]: what an x86-64 processor needs before it runs 64-bit user code with no
@@ -15,8 +17,12 @@
 // A compartment exists on the hosts whose hypervisor this package drives so far. A Linux host
 // needs none: there the guest's kernel checks each call and passes it to the host's kernel.
 #[cfg(windows)]
+pub mod channel;
+#[cfg(windows)]
 pub mod compartment;
 pub mod x86_64;
 
+#[cfg(windows)]
+pub use channel::{Call, Channel};
 #[cfg(windows)]
 pub use compartment::{Access, Compartment, Error, Exit, Pages, SyscallTrap, Thread};
