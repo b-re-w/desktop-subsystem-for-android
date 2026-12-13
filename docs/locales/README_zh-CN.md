@@ -454,7 +454,7 @@ Linux 版本尚未发布。macOS 主机目前还不导出应用树。
 
 | 路径 | 内容 |
 |---|---|
-| `dsa/protocol/` | 客户机与主机之间的控制协议及其代码生成器 |
+| `dsx/protocol/` | 客户机与主机之间的控制协议及其代码生成器 |
 | `dsa/host/core/` | 与平台无关的主机 |
 | `dsa/host/cli/` | `dsa` 命令 |
 | `dsa/host/platform/windows/` | Windows 主机、窗口管理器、安装程序和 DSA Settings |

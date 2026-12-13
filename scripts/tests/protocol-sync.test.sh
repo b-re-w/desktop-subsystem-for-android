@@ -31,9 +31,9 @@ make_origin() {
     git -C "$dir/seed" config user.email test@example.invalid
     git -C "$dir/seed" config user.name "Sync Test"
     git -C "$dir/seed" checkout -q -b develop
-    mkdir -p "$dir/seed/dsa/protocol"
-    printf 'message A {}\n\n\n\n\n\n\n\nmessage Z {}\n' > "$dir/seed/dsa/protocol/control.proto"
-    hash_of "$dir/seed/dsa/protocol/control.proto" > "$dir/seed/dsa/protocol/control.sha256"
+    mkdir -p "$dir/seed/dsx/protocol"
+    printf 'message A {}\n\n\n\n\n\n\n\nmessage Z {}\n' > "$dir/seed/dsx/protocol/control.proto"
+    hash_of "$dir/seed/dsx/protocol/control.proto" > "$dir/seed/dsx/protocol/control.sha256"
     git -C "$dir/seed" add -A
     git -C "$dir/seed" commit -q -m "Initial commit"
     git -C "$dir/seed" push -q origin develop
@@ -49,9 +49,9 @@ change() {
     else
         git -C "$dir/seed" checkout -q -B "$branch" origin/develop
     fi
-    printf '%b' "$proto" > "$dir/seed/dsa/protocol/control.proto"
+    printf '%b' "$proto" > "$dir/seed/dsx/protocol/control.proto"
     if [[ "$regenerate_hash" == yes ]]; then
-        hash_of "$dir/seed/dsa/protocol/control.proto" > "$dir/seed/dsa/protocol/control.sha256"
+        hash_of "$dir/seed/dsx/protocol/control.proto" > "$dir/seed/dsx/protocol/control.sha256"
     fi
     git -C "$dir/seed" commit -qam "Change $branch"
     git -C "$dir/seed" push -q origin "$branch"
@@ -67,7 +67,7 @@ run() {
 }
 
 head_of() { git -C "$1/origin.git" rev-parse "$2"; }
-file_on() { git -C "$1/origin.git" show "$2:dsa/protocol/$3"; }
+file_on() { git -C "$1/origin.git" show "$2:dsx/protocol/$3"; }
 subject_on() { git -C "$1/origin.git" log -1 --format=%s "$2"; }
 
 # --- a branch whose generated code is up to date is left alone -----------------

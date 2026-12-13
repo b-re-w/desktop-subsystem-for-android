@@ -880,7 +880,7 @@ the classes are the guest's own.
 The channel's binder classes are generated at build time from `dsa/guest/aidl/` as a stable
 (VINTF) interface. The generated stubs call `Binder.markVintfStability()`, which the SDK
 lacks; the build points that call at `VintfStability.mark()`, which reaches the same method.
-The protocol messages come from the generated Java codec in `dsa/protocol/java/`.
+The protocol messages come from the generated Java codec in `dsx/protocol/java/`.
 
 ## Permissions
 

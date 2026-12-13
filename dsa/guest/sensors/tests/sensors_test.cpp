@@ -573,7 +573,7 @@ TEST(fr26_a_wait_on_the_wake_lock_queue_ends_at_its_deadline) {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <dsa/protocol>\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dsx/protocol>\n", argv[0]);
         return 2;
     }
     gProtocolDir = argv[1];

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The control channel messages the power and health HALs read and write, through the codec
-// generated from dsa/protocol/control.proto. Each frame is one encoded Envelope.
+// generated from dsx/protocol/control.proto. Each frame is one encoded Envelope.
 
 #pragma once
 

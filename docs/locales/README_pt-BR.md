@@ -471,7 +471,7 @@ diagnóstico gerado por `dsa logs collect -o diag.zip` ajuda. O
 
 | Caminho | O que contém |
 |---|---|
-| `dsa/protocol/` | O protocolo de controle entre convidado e host e seus geradores de código |
+| `dsx/protocol/` | O protocolo de controle entre convidado e host e seus geradores de código |
 | `dsa/host/core/` | O host neutro em relação à plataforma |
 | `dsa/host/cli/` | O comando `dsa` |
 | `dsa/host/platform/windows/` | O host do Windows, o gerenciador de janelas, o instalador e as DSA Settings |

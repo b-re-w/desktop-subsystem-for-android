@@ -456,7 +456,7 @@ beklediğinizle birlikte bir
 
 | Yol | İçerdiği |
 |---|---|
-| `dsa/protocol/` | Konuk ile ana bilgisayar arasındaki denetim protokolü ve kod üreticileri |
+| `dsx/protocol/` | Konuk ile ana bilgisayar arasındaki denetim protokolü ve kod üreticileri |
 | `dsa/host/core/` | Platformdan bağımsız ana bilgisayar |
 | `dsa/host/cli/` | `dsa` komutu |
 | `dsa/host/platform/windows/` | Windows ana bilgisayarı, pencere yöneticisi, yükleyici ve DSA Settings |

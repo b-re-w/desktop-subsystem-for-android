@@ -23,7 +23,7 @@ get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 set(GFXSTREAM_GUEST "${SCRATCH_DIR}/gfxstream/guest")
 set(MESA_GUEST "${SCRATCH_DIR}/mesa3d/src/gfxstream/guest")
 set(BINDER_NDK "${SCRATCH_DIR}/binder_ndk/libs/binder/ndk")
-set(PROTOCOL_CPP "${REPO_DIR}/dsa/protocol/cpp/generated")
+set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
 # How the guest's HALs reach dsa-channeld, shared with the Bluetooth, GNSS, power and health HALs.
 set(CHANNEL_LINK_SOURCES
     ${REPO_DIR}/dsa/guest/channel_link/channel_client.cpp

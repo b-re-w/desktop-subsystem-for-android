@@ -402,7 +402,7 @@ macOS のホストは、まだアプリのツリーを公開していません�
 
 | パス | 内容 |
 |---|---|
-| `dsa/protocol/` | ゲストとホストの間の制御プロトコルと、そのコード生成ツール |
+| `dsx/protocol/` | ゲストとホストの間の制御プロトコルと、そのコード生成ツール |
 | `dsa/host/core/` | プラットフォームに依存しないホスト |
 | `dsa/host/cli/` | `dsa` コマンド |
 | `dsa/host/platform/windows/` | Windows のホスト、ウィンドウ マネージャー、インストーラー、DSA Settings |

@@ -460,7 +460,7 @@ yang Anda harapkan. Paket diagnostik dari `dsa logs collect -o diag.zip` akan me
 
 | Path | Isinya |
 |---|---|
-| `dsa/protocol/` | Protokol kontrol guest-host dan pembuat kodenya |
+| `dsx/protocol/` | Protokol kontrol guest-host dan pembuat kodenya |
 | `dsa/host/core/` | Host yang netral terhadap platform |
 | `dsa/host/cli/` | Perintah `dsa` |
 | `dsa/host/platform/windows/` | Host Windows, pengelola jendela, penginstal, dan DSA Settings |

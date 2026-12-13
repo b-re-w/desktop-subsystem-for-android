@@ -15,7 +15,7 @@ on:
   #     - "dsa/host/platform/macos/**"
   #     - "dsa/host/platform/unix/**"
   #     - "dsa/host/core/src/renderer.rs"
-  #     - "dsa/protocol/renderer.proto"
+  #     - "dsx/protocol/renderer.proto"
   #     - ".github/workflows/test-graphics.yml"
   #     - "scripts/tests/graphics-workflow.test.sh"
   workflow_dispatch:

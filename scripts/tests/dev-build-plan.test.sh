@@ -26,7 +26,7 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 [[ "$(needs installer dsa/host/platform/windows/settings/DsaSettings/App.xaml.cs)" == true ]] \
     || fail "a settings app change does not make the installer"
 for part in image installer; do
-    [[ "$(needs "$part" dsa/protocol/control.proto)" == true ]] || fail "a protocol change does not make the $part"
+    [[ "$(needs "$part" dsx/protocol/control.proto)" == true ]] || fail "a protocol change does not make the $part"
     [[ "$(needs "$part" .github/workflows/release-image.yml)" == true ]] || fail "a release workflow change does not make the $part"
     [[ "$(needs "$part" dsa/Cargo.lock)" == true ]] || fail "a Cargo.lock change does not make the $part"
     # Documents and tests change nothing that is built.

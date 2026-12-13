@@ -425,7 +425,7 @@ Linux에서는 호스트가 같은 트리를 AT-SPI로 내보내며, Orca를 위
 
 | 경로 | 내용 |
 |---|---|
-| `dsa/protocol/` | 게스트와 호스트의 제어 프로토콜과 코드 생성기 |
+| `dsx/protocol/` | 게스트와 호스트의 제어 프로토콜과 코드 생성기 |
 | `dsa/host/core/` | 플랫폼 중립 호스트 |
 | `dsa/host/cli/` | `dsa` 명령 |
 | `dsa/host/platform/windows/` | Windows 호스트, 창 관리자, 설치 프로그램, DSA 설정 |

@@ -7,4 +7,4 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
 uv run scripts/tests/proto_numbers_test.py
-uv run scripts/tests/proto_numbers.py dsa/protocol/*.proto
+uv run scripts/tests/proto_numbers.py dsx/protocol/*.proto

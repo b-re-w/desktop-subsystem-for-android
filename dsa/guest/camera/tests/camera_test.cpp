@@ -722,7 +722,7 @@ TEST(fr26_a_follower_waiting_for_the_host_stops_at_once) {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <dsa/protocol>\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dsx/protocol>\n", argv[0]);
         return 2;
     }
     gProtocolDir = argv[1];

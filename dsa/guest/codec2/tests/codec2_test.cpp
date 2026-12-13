@@ -1176,7 +1176,7 @@ TEST(fr26_a_store_that_stops_ends_its_wait_for_the_host_at_once) {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <dsa/protocol>\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dsx/protocol>\n", argv[0]);
         return 2;
     }
     gProtocolDir = argv[1];

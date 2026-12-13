@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The sensor port's messages, through the codec generated from dsa/protocol/control.proto.
+// The sensor port's messages, through the codec generated from dsx/protocol/control.proto.
 // Each frame is one encoded Envelope, sent with a 4-byte little-endian length before it.
 
 #pragma once

@@ -8,13 +8,13 @@
 #   dsa/guest/audio/test.sh
 #
 # Needs a C++17 compiler on Linux and the protobuf-lite headers and library of the same
-# version as the protoc that generated dsa/protocol/cpp/generated (Debian: libprotobuf-dev).
+# version as the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev).
 # PROTOBUF_PREFIX points at another installation root (with include/ and lib/). Output goes
 # to the ignored build/ folder beside this script.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../protocol" && pwd)"
+protocol="$(cd "$here/../../../dsx/protocol" && pwd)"
 runner="$(cd "$here/../hwcomposer/tests" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"

@@ -6,13 +6,13 @@
 #   dsa/guest/gnss/test.sh
 #
 # Needs a C++17 compiler and the protobuf-lite headers and library of the same version as
-# the protoc that generated dsa/protocol/cpp/generated (Debian: libprotobuf-dev).
+# the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev).
 # PROTOBUF_PREFIX points at another installation root (with include/ and lib/). Output goes
 # to the ignored build/ folder beside this script.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../protocol" && pwd)"
+protocol="$(cd "$here/../../../dsx/protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
 flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src")

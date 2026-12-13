@@ -446,7 +446,7 @@ A diagnostic bundle from `dsa logs collect -o diag.zip` helps. The
 
 | Path | What it holds |
 |---|---|
-| `dsa/protocol/` | The guest-host control protocol and its code generators |
+| `dsx/protocol/` | The guest-host control protocol and its code generators |
 | `dsa/host/core/` | The platform-neutral host |
 | `dsa/host/cli/` | The `dsa` command |
 | `dsa/host/platform/windows/` | The Windows host, window manager, installer and DSA Settings |

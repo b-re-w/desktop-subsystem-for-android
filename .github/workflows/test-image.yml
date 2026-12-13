@@ -41,7 +41,7 @@ on:
   #     - "dsa/guest/transport/**"
   #     - "dsa/guest/agent/**"
   #     - "dsa/guest/aidl/**"
-  #     - "dsa/protocol/**"
+  #     - "dsx/protocol/**"
   #     - "dsa/guest/media-probe/**"
   #     - "dsa/guest/widget-probe/**"
   #     - "dsa/guest/arm-probe/**"

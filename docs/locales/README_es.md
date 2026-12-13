@@ -497,7 +497,7 @@ Un paquete de diagnóstico de `dsa logs collect -o diag.zip` ayuda. El
 
 | Ruta | Qué contiene |
 |---|---|
-| `dsa/protocol/` | El protocolo de control entre invitado y host, y sus generadores de código |
+| `dsx/protocol/` | El protocolo de control entre invitado y host, y sus generadores de código |
 | `dsa/host/core/` | El host independiente de la plataforma |
 | `dsa/host/cli/` | El comando `dsa` |
 | `dsa/host/platform/windows/` | El host de Windows, el gestor de ventanas, el instalador y DSA Settings |

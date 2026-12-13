@@ -368,7 +368,7 @@ macOS 主機目前還不會匯出應用程式樹狀結構。
 
 | 路徑 | 內容 |
 |---|---|
-| `dsa/protocol/` | 客體與主機之間的控制通訊協定及其程式碼產生器 |
+| `dsx/protocol/` | 客體與主機之間的控制通訊協定及其程式碼產生器 |
 | `dsa/host/core/` | 與平台無關的主機 |
 | `dsa/host/cli/` | `dsa` 指令 |
 | `dsa/host/platform/windows/` | Windows 主機、視窗管理員、安裝程式與 DSA Settings |
