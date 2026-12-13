@@ -15,6 +15,7 @@ conformance = []
 test-images = []
 
 [dependencies]
+dsx-base.workspace = true
 # The layout of the guest's ext4, for the user's disk file after Android stops.
 dsa-ext4.workspace = true
 dsa-transport.workspace = true

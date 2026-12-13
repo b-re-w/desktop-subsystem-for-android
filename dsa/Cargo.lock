@@ -551,6 +551,7 @@ dependencies = [
  "dsa-host-core",
  "dsa-protocol",
  "dsa-transport",
+ "dsx-base",
  "ed25519-dalek",
  "getrandom 0.2.17",
  "png",
@@ -675,6 +676,10 @@ version = "0.1.0"
 dependencies = [
  "dsa-transport",
 ]
+
+[[package]]
+name = "dsx-base"
+version = "0.1.0"
 
 [[package]]
 name = "ed25519"
