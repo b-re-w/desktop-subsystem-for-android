@@ -983,6 +983,17 @@ USB로 연결한 안드로이드 폰 안의 VM에서 DSA 안드로이드를 돌�
 - 키 보호: 게스트 KeyMint의 루트 키를 호스트 TPM으로 봉인한다. TPM이 없거나 쓸 수 없는 호스트에서만 자격 증명 저장소로 봉인하고, 그 사실을 설정 앱에 알린다. 게스트 디스크를 복사하는 것만으로는 키를 꺼낼 수 없게 하기 위해서다.
 - 키 증명: 앱이 증명을 붙여 키를 만들면(`setAttestationChallenge`) 게스트 KeyMint 자신의 배치 키로 증명한 키를 돌려준다. Android 16과 17 이미지 모두 `remote_provisioning.tee.rkp_only=0`으로 둔다. 원격 키 프로비저닝(RKP) 서버는 공장에서 등록한 기기에만 키를 주므로 DSA는 받을 수 없고, RKP 전용이면 증명을 요청한 모든 앱의 키 생성이 예외로 끝나기 때문이다. 증명 내용(소프트웨어 증명 루트와 아래 검증 부팅의 결과)은 사실대로 둔다. 이것으로 Play Integrity 판정이 생기지는 않는다(RESEARCH R66).
 - 검증 부팅: 게스트에는 부트로더가 없으므로 호스트가 그 역할을 한다. 부팅 전에 호스트가 가진 DSA AVB 공개 키로 vbmeta 서명과 boot, init_boot, vendor_boot의 해시를 검증하고, direct-mapped 모드에서는 시스템 디스크의 SHA-256도 서명된 이미지 정보의 값과 맞춘다. 맞으면 `androidboot.verifiedbootstate=green`, `androidboot.vbmeta.device_state=locked`와 vbmeta 다이제스트를 넘기고, 맞지 않으면 부팅하지 않고 이유를 알린다. DSA 키는 사용자가 바꿀 수 없는 제품 키이므로 `yellow`가 아니라 `green`이다. 개발자 모드의 adb는 호스트가 자기 adb 공개 키를 게스트에 넣어 승인 창 없이 인증한다. user 빌드의 adbd는 잠긴 부팅에서 `ro.adb.secure=0`을 따르지 않기 때문이다. 2026-12-04 소유자가 정했다.
+- 화면 잠금: 안드로이드의 잠금 화면은 호스트의 잠금 화면으로 대신한다. 게스트에는 SystemUI가 없어(INTENT D6) 안드로이드가 잠금을 풀 화면을 띄울 수 없고, 호스트의 로그인이 이미 그 사람을 확인했기 때문이다. 2026-12-14 소유자가 정했다.
+  - 호스트 계정에 잠금이 없으면 안드로이드도 잠금이 없는 기기로 둔다. Windows에서는 도메인 계정, Microsoft Entra ID 계정, Microsoft 계정에 연결된 계정은 늘 잠금이 있다. 로컬 계정은 Windows Hello나 PIN이 등록되어 있으면 잠금이 있고, 없으면 잠금이 없다. 이 판단은 공개 API(`KeyCredentialManager`)로만 하며, 로그온을 시도하거나 계정 데이터베이스(SAM)를 읽지 않는다. 실패한 로그온은 계정 잠금 횟수에 들어가고, SAM은 공개 API가 아니기 때문이다. 판단할 수 없으면 잠금이 있는 것으로 본다. 잠금이 있으면 안드로이드는 잠금이 설정된 기기(`KeyguardManager.isDeviceSecure()`가 참)이고, 화면 잠금을 요구하는 앱은 잠긴 기기로 본다. 호스트 잠금이 생기거나 없어지면 다음 안드로이드 시작에 따른다.
+  - 잠금의 자격 증명은 DSA 에이전트만 아는 무작위 값이다. 호스트는 그 값을 자격 증명 저장소(Windows DPAPI, macOS 키체인, Linux Secret Service)에 두고 부팅마다 에이전트에게 준다. 에이전트는 그 값으로 부팅 때 사용자 0의 CE 저장소를 게스트 화면 없이 연다. 앱 목록, 위젯, 직접 부팅을 모르는 앱이 잠금이 없는 기기와 같이 바로 보인다.
+  - 잠금을 바꾸는 길은 DSA 에이전트뿐이다. 설정 앱의 화면 잠금 항목은 그대로 있고 "PC 로그인 사용"을 보이며, 눌러도 바꿀 수 없다. 다른 앱, 설정 앱, `adb shell locksettings`가 잠금을 바꾸려 하면 PC의 로그인이 이 기기의 잠금이라는 이유로 거절된다.
+  - 이 결정 전에 사용자가 안드로이드 안에서 직접 잠금을 설정한 게스트는 옮기지 않는다. 그 게스트는 CE 저장소가 열리지 않으므로, 데이터 초기화(FR-31)나 다시 설치가 복구 방법이며 문서에 그렇게 적는다.
+- 본인 확인: 안드로이드의 지문, 얼굴, PIN 확인(`BiometricPrompt`, 기기 자격 증명, `KeyguardManager`의 자격 증명 확인)은 모두 호스트의 인증 수단으로 답한다. Windows는 Windows Hello, macOS는 Touch ID나 로그인 암호, Linux는 polkit(지문은 fprintd를 거친 polkit)이다. 확인 창은 FR-35의 주인 확인과 같은 경로(Windows Hello의 계정별 키와 챌린지 서명, macOS Secure Enclave 키, Linux polkit `auth_self`)로 띄우고, 서비스가 그 증거를 직접 검증한다. 창에는 요청한 앱의 이름과 아이콘, 앱이 준 제목이 나온다. 통과하면 에이전트가 안드로이드의 잠금 자격 증명을 검증해 Gatekeeper 인증 토큰을 만들고, 사용자 인증에 묶인 Android Keystore 키가 그대로 쓰인다. 거부, 취소, 시간 초과는 앱에 사용자가 취소한 것으로 돌아간다. 2026-12-14 소유자가 정했다.
+- 수용 기준: 가짜 호스트에서 로그인 잠금이 있는 계정은 잠금이 설정된 기기로, 없는 계정은 잠금이 없는 기기로 답을 받고, 자격 증명은 자격 증명 저장소에서 같은 값으로 나온다. 저장소를 쓸 수 없으면 자격 증명 없이 이유가 온다. (`fr36_the_host_sign_in_decides_whether_android_is_secured`)
+- 수용 기준: 에이전트는 호스트가 잠금이 있다고 하면 잠금이 없는 게스트에 DSA 자격 증명을 설정하고, 잠금이 있는 게스트는 그 자격 증명으로 CE 저장소를 연다. 호스트에 잠금이 없으면 DSA가 설정한 잠금을 지운다. 사용자가 직접 설정한 잠금은 건드리지 않고 복구 방법을 로그에 남긴다. (`fr36_ce_storage_unlocks_at_boot_with_the_hosts_credential`)
+- 수용 기준: 앱의 기기 자격 증명 요청이 호스트의 주인 확인으로 가고, 서비스가 검증한 증거가 있을 때만 통과한다. 통과하면 BiometricService가 자격 증명 확인으로 끝나고, 거부하면 사용자 취소로 끝난다. 창의 글은 14개 언어로 나온다. (`fr36_device_credential_prompts_are_answered_by_the_host_owner_check`, `fr36_the_auth_dialog_reaches_the_host_and_answers_biometric_service`)
+- 수용 기준: Android 16과 17의 프레임워크에서 DSA 에이전트가 아닌 호출자의 `setLockCredential`이 거절되고, 설정 앱의 화면 잠금 항목이 "PC 로그인 사용"을 보이고 바꿀 수 없다. (`fr36_only_the_agent_changes_the_lock`, `fr36_settings_says_the_pc_sign_in_is_the_screen_lock`)
+- 수용 기준: 실제 PC에서 Windows Hello가 설정된 계정으로 안드로이드를 다시 시작하면 모든 앱이 바로 보이고, 기기 자격 증명을 요구하는 앱(Mercado Pago 등)이 Hello 창을 띄워 통과한 뒤 이어서 동작한다. (수동 확인)
 - 호스트에 그 기능이 없거나 사용자가 호스트 개인 정보 설정에서 껐으면, 서비스는 사용할 수 없다고 알리고 앱은 안드로이드의 정상 실패 경로를 탄다. 호스트 프로세스는 죽지 않는다.
 - 수용 기준: 가짜 호스트 위치가 `network` 제공자의 위치로 나오고, Google Play가 없을 때 알려진 좌표가 `Geocoder`의 `Address`로 그 행정 구역(시, 구, 동)으로 나오고, Google Play가 있으면 DSA는 주소 변환 제공자로 나서지 않는다. (`fr36_network_location_and_geocoder_come_from_the_host`)
 - 수용 기준: 가짜 호스트 음성의 목록이 TTS 엔진의 음성으로 보이고, 합성 요청이 호스트에 같은 글과 음성으로 가며 돌아온 소리가 `SynthesisCallback`으로 나온다. (`fr36_tts_speaks_through_the_host`)
@@ -1125,6 +1136,14 @@ DSA 설정에 "게임" 페이지를 둔다. 페이지는 게임 컨트롤러, �
 - CLI 키 입력: `dsa key <패키지> <키>... [--hold <ms>]`는 그 앱의 창이 키보드에서 받는 것과 같은 키 입력을 넣는다. 그 창으로 데스크톱 포커스를 옮기지 않는다. 키 매핑이 켜져 있으면 매핑을 거쳐 터치가 되고, 꺼져 있으면 안드로이드 키 이벤트로 간다. 키는 이름으로 적는다(`W`, `Space`, `Up`, `Ctrl+C`). `--hold`는 누르고 있는 시간이고, 없으면 바로 뗀다. 여러 키를 적으면 함께 누른다.
 - 데스크톱을 건드리지 않고 키 입력과 키 매핑을 시험하기 위해서다. 같은 이유로 CI에서도 시험할 수 있다. 명령이 이름을 댄 앱에만 가므로, "포커스가 다른 창에 있는 동안 게임 창에는 키 입력이 가지 않는다"는 규칙의 예외는 이 명령 하나뿐이다.
 - 앱 창이 열려 있지 않으면 거절하고 이유를 말한다.
+- 키 매핑 HUD(2026-12-14 소유자 결정): 키 표시, 편집 화면, 제목 표시줄의 키 매핑 단추는 승인된 전술 HUD 모양을 따른다. 1px 선, 고정폭 글꼴의 표시, 모서리 꺾쇠, 바탕 `#0b0e15` 위의 `#7ea6ff`와 `#a9c2ff`다. 모양은 core가 한 번 정한다. core가 HUD를 그리기 기본 요소(선, 사각형, 원, 부채꼴, 글자)의 목록으로 만들고, Windows(Direct2D)와 Linux와 macOS(CPU 그리기)는 그 목록을 그리기만 한다. 플랫폼마다 모양을 따로 두면 어긋나기 때문이다.
+  - 단축키는 지금과 같다. Ctrl+Shift+K 매핑 켜고 끄기, Ctrl+Shift+E 편집, Ctrl+Shift+H 키 표시, Ctrl+Shift+M 마우스 시점이다(macOS는 Ctrl 대신 Command).
+  - 제목 표시줄: 키 매핑이 있는 앱 창의 제목 표시줄에 매핑 스위치, 키 표시 토글, 편집 단추, 지금 프로필 칩을 둔다. 자리와 누른 곳의 판정은 core의 제목 표시줄 배치(`CaptionLayout`)가 정한다. 프로필 칩을 누르면 다음 프로필로 바뀐다.
+  - 편집 화면: 컨트롤 종류 팔레트, 고른 컨트롤의 속성 패널, 키 받기(키보드 키, 모든 마우스 단추, 휠 위와 아래)를 둔다. 컨트롤 하나에 키를 여러 개 정할 수 있다. 같은 키가 두 컨트롤에 있으면 두 컨트롤 모두에 충돌 표시를 하고, 저장하기 전에 경고한다. 경고 뒤에도 저장하면 앞의 컨트롤이 그 키를 받는다. 되돌리기와 다시 하기는 편집 화면을 닫을 때까지 된다.
+  - 게임패드 탭: 컨트롤러의 단추와 스틱을 같은 컨트롤에 정한다. 단추는 탭, 누르고 있기, 스와이프, 반복, 매크로에, 스틱은 조이스틱과 마우스 시점에 정한다. 창 관리자는 컨트롤러 상태가 바뀔 때마다 그 상태를 포커스가 있는 앱 창의 호스트에 이벤트로 보낸다. 주기로 읽지 않는다. 컨트롤러 입력은 지금처럼 안드로이드에도 간다.
+  - 프로필: 앱마다 이름 붙인 매핑을 여러 개 두고, 그중 하나가 지금 프로필이다. 프리셋(슈팅, MOBA, 액션 RPG, 빈 매핑)으로 새 프로필을 만든다. 프로필마다 JSON으로 내보내고 가져온다. 가져오기는 지금 형식(버전 1)의 파일도 읽는다. 설정 앱은 CLI의 JSON으로 프로필, 프리셋, 내보내기와 가져오기를 다룬다.
+  - 매크로: 키 하나가 키 입력과 터치의 순서를 단계마다 정한 ms 지연으로 재생한다. 지연은 단계마다 최대 10초, 단계는 최대 64개다. 키 단계는 앱에 키 이벤트로, 터치 단계는 그 점의 탭으로 간다. 지연은 타이머로 기다리며 스레드를 막지 않는다.
+  - 플레이 중 표시: 누른 컨트롤이 밝아진다. 조이스틱은 링 안에 W, A, S, D(정한 키의 글자)를 보이고, 방향을 누르면 그쪽의 화살표, 글자, 링 부채꼴이 밝아지며 손잡이가 그쪽으로 움직인다. 두 키를 함께 누르면 대각선으로 움직인다. 누름과 뗌마다 그 창만 다시 그린다.
 - 수용 기준: 설치 직후 게임 포커스 유지와 키 매핑은 모든 앱에서 꺼져 있다.
 - 수용 기준: 왼쪽 단추에 정한 컨트롤은 마우스 시점이 켜져 있을 때만 그 자리를 누르고, 꺼져 있으면 왼쪽 단추가 앱에 마우스 클릭으로 간다. (`fr44_the_left_button_triggers_its_control_only_while_the_mouse_view_is_on`)
 - 수용 기준: 게임 포커스 유지를 켠 게임을 띄운 채 다른 안드로이드 앱 창을 누르면 게임이 멈추지 않는다. 끈 상태에서는 지금처럼 멈춘다. (수동 확인)
@@ -1140,6 +1159,17 @@ DSA 설정에 "게임" 페이지를 둔다. 페이지는 게임 컨트롤러, �
 - 수용 기준: 글자 입력란에 포커스가 있으면 매핑된 키도 글자로 들어간다.
 - 수용 기준: 모든 설정은 DSA를 다시 시작해도 유지되고, 내보낸 매핑을 가져오면 같은 매핑이 된다.
 - 수용 기준: 실제 PC에서 게임 하나를 키 매핑으로 할 수 있다. (수동 확인)
+- 수용 기준: core가 만든 HUD 목록에 모서리 꺾쇠, 1px 선, 정한 색이 들어 있고, Windows와 CPU 그리기가 같은 목록을 그린다. (`fr44_the_hud_is_one_list_of_primitives_every_host_draws`, `fr44_the_hud_uses_the_approved_colors_and_corner_brackets`)
+- 수용 기준: 키 매핑이 있는 앱 창의 제목 표시줄에 매핑 스위치, 키 표시 토글, 편집 단추, 프로필 칩이 버튼 왼쪽에 놓이고, 누른 곳이 그 단추로 판정되며, 좁은 창에서는 이 단추들이 빠지고 창 단추는 그대로 남는다. (`fr44_the_title_bar_has_the_key_map_cells_left_of_the_buttons`, `fr44_a_narrow_title_bar_drops_the_key_map_cells`)
+- 수용 기준: 컨트롤 하나에 키를 여러 개 정할 수 있고 그중 어느 키로도 동작한다. 마우스의 모든 단추와 휠 위와 아래를 받는다. (`fr44_a_control_takes_several_keys`, `fr44_the_wheel_taps_its_control`)
+- 수용 기준: 같은 키가 두 컨트롤에 있으면 두 컨트롤 모두 충돌로 표시되고, 저장 전에 경고가 한 번 나온다. (`fr44_a_conflict_marks_both_controls`, `fr44_saving_with_a_conflict_warns_first`)
+- 수용 기준: 되돌리기와 다시 하기가 편집 화면을 닫을 때까지 모든 변경에 된다. (`fr44_undo_and_redo_go_back_and_forth_until_the_editor_closes`)
+- 수용 기준: 게임패드 단추와 스틱을 정한 컨트롤은 컨트롤러 상태 이벤트로 동작한다. (`fr44_a_pad_button_works_its_control`, `fr44_a_pad_stick_moves_the_joystick`)
+- 수용 기준: 프로필을 여러 개 두고 바꿀 수 있고, 프리셋 넷이 있으며, 프로필을 내보내 가져오면 같은 프로필이 되고, 버전 1 파일도 읽힌다. (`fr44_an_app_keeps_several_profiles_and_one_is_current`, `fr44_each_preset_makes_a_working_profile`, `fr44_a_profile_exports_and_imports_unchanged`, `fr44_a_version_1_file_still_imports`)
+- 수용 기준: 매크로는 단계를 정한 지연대로 차례로 재생하고, 64단계나 10초를 넘는 매크로는 거절된다. (`fr44_a_macro_plays_its_steps_with_their_delays`, `fr44_a_macro_over_its_limits_is_refused`)
+- 수용 기준: 누른 컨트롤이 밝아지고, 조이스틱은 누른 방향의 화살표, 글자, 부채꼴을 밝히고 손잡이를 그쪽으로, 두 키면 대각선으로 옮긴다. (`fr44_a_pressed_control_lights`, `fr44_the_joystick_lights_the_pressed_side_and_moves_its_knob`)
+- 수용 기준: 새 문구가 모든 표시 언어에 있다. (`fr44_the_hud_words_are_there_in_every_language`)
+- 수용 기준: 실제 PC에서 제목 표시줄의 단추로 매핑을 켜고, 편집 화면에서 프로필을 만들고, 게임패드로 컨트롤을 누를 수 있다. (수동 확인)
 
 ### FR-45 조직 관리 정책과 앱 설치 제한 (`Agreed`, 2026-12-06 소유자 요청)
 회사, 학교, 공공기관의 PC에서 정보 시스템 관리자가 안드로이드에 무엇이 설치되고 무엇이 열리는지를 정한다. UAC와 스마트카드 승인을 남긴 것(INTENT D28)과 같은 까닭이다. 관리되는 PC에서 DSA가 관리자의 통제 밖에 있는 길이 되면 안 되기 때문이다.

@@ -757,7 +757,7 @@ pub fn sync(
             // none.
             for notification in news.take() {
                 apply(
-                    NotificationEvent::Posted(notification),
+                    NotificationEvent::posted(notification),
                     toasts,
                     &mut shown,
                     icon_dir.as_deref(),
@@ -878,7 +878,7 @@ fn apply(
 ) {
     match event {
         NotificationEvent::Posted(notification) => {
-            let notification = in_user_language(notification, user_language());
+            let notification = in_user_language(*notification, user_language());
             let ours = dsa_thread(&notification.key);
             let (app_id, tag, icon_png) = match &ours {
                 Some(thread) => (DSA_APP_ID.to_string(), tag_of(thread), DSA_LOGO_PNG),
@@ -1679,7 +1679,7 @@ mod tests {
             (90, "3 seconds left"),
         ] {
             apply(
-                NotificationEvent::Posted(install(value, text)),
+                NotificationEvent::posted(install(value, text)),
                 &mut toasts,
                 &mut shown,
                 Some(&dir),
@@ -1697,7 +1697,7 @@ mod tests {
             ..install(95, "")
         };
         apply(
-            NotificationEvent::Posted(installing),
+            NotificationEvent::posted(installing),
             &mut toasts,
             &mut shown,
             Some(&dir),
@@ -1713,7 +1713,7 @@ mod tests {
             ..install(97, "")
         };
         apply(
-            NotificationEvent::Posted(no_cancel),
+            NotificationEvent::posted(no_cancel),
             &mut toasts,
             &mut shown,
             Some(&dir),
@@ -1731,7 +1731,7 @@ mod tests {
             ..install(100, "")
         };
         apply(
-            NotificationEvent::Posted(done),
+            NotificationEvent::posted(done),
             &mut toasts,
             &mut shown,
             Some(&dir),
@@ -1969,7 +1969,7 @@ mod tests {
         let mut notice = chat(&Notice::Needs64Bit.key("com.example.chat"));
         notice.title = "Chat cannot run in DSA".into();
         apply(
-            NotificationEvent::Posted(notice),
+            NotificationEvent::posted(notice),
             &mut toasts,
             &mut shown,
             None,
@@ -1981,7 +1981,7 @@ mod tests {
         assert_eq!(toasts.shown.len(), 1);
         // An app's own notification is only replaced.
         apply(
-            NotificationEvent::Posted(chat(KEY)),
+            NotificationEvent::posted(chat(KEY)),
             &mut toasts,
             &mut shown,
             None,
@@ -1999,7 +1999,7 @@ mod tests {
         let mut shown = HashMap::new();
         let (tx, _rx) = queue::channel();
         apply(
-            NotificationEvent::Posted(chat(KEY)),
+            NotificationEvent::posted(chat(KEY)),
             &mut toasts,
             &mut shown,
             Some(&dir),
@@ -2007,7 +2007,7 @@ mod tests {
             None,
         );
         apply(
-            NotificationEvent::Posted(chat(KEY)),
+            NotificationEvent::posted(chat(KEY)),
             &mut toasts,
             &mut shown,
             Some(&dir),
@@ -2053,7 +2053,7 @@ mod tests {
         let applied = UpdateAlert::new(Subject::Program, AlertKind::Applied, "0.1.10");
         for alert in [&ready, &applied] {
             apply(
-                NotificationEvent::Posted(alert.notification()),
+                NotificationEvent::posted(alert.notification()),
                 &mut toasts,
                 &mut shown,
                 Some(&dir),
@@ -2085,7 +2085,7 @@ mod tests {
         let (tx, _rx) = queue::channel();
         let notice = Notice::Restarting.notification(UiLanguage::English);
         apply(
-            NotificationEvent::Posted(notice.clone()),
+            NotificationEvent::posted(notice.clone()),
             &mut toasts,
             &mut shown,
             Some(&dir),

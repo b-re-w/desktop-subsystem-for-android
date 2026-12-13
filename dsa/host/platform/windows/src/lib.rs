@@ -129,6 +129,8 @@ pub mod hcs;
 #[cfg(windows)]
 pub mod host_certificates;
 pub mod host_config;
+#[cfg(windows)]
+pub mod host_lock;
 pub mod host_memory;
 pub mod host_virtualization;
 #[cfg(windows)]
@@ -173,6 +175,8 @@ pub mod sensors;
 #[cfg(windows)]
 pub mod service;
 pub mod setup;
+#[cfg(windows)]
+pub mod stack_tray;
 #[cfg(windows)]
 pub mod start_menu;
 #[cfg(windows)]
