@@ -113,6 +113,11 @@ This file is shared by both repositories and kept identical in them (rule 5).
      repository. The commits keep their author and message, and get a
      `Core-Sync-From: <dsa|dsx>@<commit>` trailer. Commits that carry that trailer are not
      sent back, so a change never echoes.
+   - **A sync pull request is merged as soon as it appears.** It is never left open. The
+     session that merged a core change runs "Core sync" in the other repository right away
+     and merges the pull request it opens, in the same turn; a session that finds one open
+     merges it before other work. The reason: while it waits, the two cores differ, and
+     every further core change on either side makes the conflict larger.
    - A sync pull request is the bot's, not a contributor's. It is reviewed and merged in the
      repository it lands in. When both repositories changed the same lines, the conflict is
      resolved in that pull request, with DSX's core as the reference.
