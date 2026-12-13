@@ -127,7 +127,9 @@ use std::fmt::Write as _;
 use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowArranged;
 
-use super::accessibility::{AccessibilityWindow, ApiConnect, CaptionCells, WM_APP_ACCESSIBILITY};
+use super::accessibility::{
+    AccessibilityWindow, ApiConnect, CaptionCells, WM_APP_ACCESSIBILITY, WM_APP_KEY_MAP_CELL,
+};
 use super::caption::{task_frame, CaptionWindow};
 use super::drag_source::{self, DragStarter, WM_APP_DRAG_OUT};
 use super::drop_target::{self, DropHandler};
@@ -137,7 +139,9 @@ use super::pointer::PointerWindow;
 use super::system_menu::{self, SystemMenuItem};
 use super::tsf;
 use super::window_menu::{self, MenuMessage};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SendMessageW, SC_CLOSE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, SendMessageW, SetForegroundWindow, SC_CLOSE,
+};
 
 /// A task window that is open, as tests and logs see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -731,6 +735,7 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
             setup.input.clone(),
             key_map_frame,
             key_map_view_lock,
+            key_map_caption,
             message_window as isize,
             setup.logger.clone(),
         );
@@ -898,6 +903,28 @@ unsafe fn key_map_view_lock(hwnd: HWND, on: bool) {
     }
 }
 
+/// The registered message the window manager sends the task window in front before it opens
+/// a focused window in another window host.
+fn pass_foreground_message() -> u32 {
+    thread_local! {
+        static MESSAGE: u32 = crate::foreground::pass_to_window_manager_message();
+    }
+    MESSAGE.with(|message| *message)
+}
+
+/// Draws a task window's title bar again for its key map cells.
+///
+/// # Safety
+///
+/// `hwnd` is a live task window of the calling thread.
+unsafe fn key_map_caption(hwnd: HWND) {
+    if let Some(data) = window_data(hwnd) {
+        data.caption.paint(hwnd, data.presenter.borrow().as_deref());
+        // The key map cells came, went or changed: UI Automation hears of it too.
+        sync_caption_buttons(hwnd, data);
+    }
+}
+
 /// The registered message dsa tap sends before a press it injects through the local API.
 fn trace_press_message() -> u32 {
     thread_local! {
@@ -1049,6 +1076,12 @@ unsafe extern "system" fn task_window_proc(
     }
     if message == trace_press_message() {
         return trace_press(hwnd, wparam, lparam);
+    }
+    if message == pass_foreground_message() {
+        // The window manager is about to open, in another window host, a window that input
+        // here asked for (an app this one opened). This window, in front, passes its right to
+        // take the foreground to the window manager, which passes it to that window host.
+        return crate::foreground::pass_to_window_manager() as LRESULT;
     }
     if message == WM_APP_DRAG_OUT {
         // An app's drag out of this window: the host's drag runs here until it is dropped.
@@ -1604,6 +1637,13 @@ unsafe extern "system" fn task_window_proc(
                 None => DefWindowProcW(hwnd, message, wparam, lparam),
             }
         }
+        WM_APP_KEY_MAP_CELL => {
+            // A screen reader pressed a key map cell of the title bar.
+            if let Some(cell) = dsa_host_core::key_map_hud::KeyMapCell::from_index(wparam) {
+                super::key_mapping::caption_click(hwnd as isize, cell);
+            }
+            0
+        }
         WM_APP_ACCESSIBILITY => {
             // Taken out of the tree first: UI Automation may call back into the window.
             let target =
@@ -1667,7 +1707,6 @@ unsafe fn open_window_menu(hwnd: HWND, data: &WindowData, opening: window_menu::
 /// The user chose `item` in `hwnd`'s system menu. The screenshot is taken here; the window
 /// manager carries out the rest.
 unsafe fn menu_chosen(hwnd: HWND, data: &WindowData, item: SystemMenuItem) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
     if item == SystemMenuItem::FullScreen {
         toggle_full_screen(hwnd, data);
         return;
@@ -1689,9 +1728,10 @@ unsafe fn menu_chosen(hwnd: HWND, data: &WindowData, item: SystemMenuItem) {
     }
     if let Some(action) = system_menu::action(item) {
         // Each of these opens a window in another program (the app's new task, Android's
-        // settings, DSA's settings). The user asked for it here, so that window may come to
-        // the front rather than only flash on the taskbar.
-        AllowSetForegroundWindow(ASFW_ANY);
+        // settings, DSA's settings), which the window manager opens or starts. The user asked
+        // for it here, so this window passes its right to take the foreground to the window
+        // manager, which passes it to the program that opens the window.
+        crate::foreground::pass_to_window_manager();
         (data.report)(FromHost::MenuChosen {
             task_id: data.task_id,
             action,
@@ -2202,14 +2242,21 @@ fn titled(data: &WindowData) -> bool {
 /// are renamed with the title bar.
 unsafe fn sync_caption_buttons(hwnd: HWND, data: &WindowData) {
     let full_screen = !titled(data);
+    let layout = data.caption.layout(hwnd);
+    let key_map = super::key_mapping::caption_cell_rects(
+        hwnd as isize,
+        &layout,
+        GetDpiForWindow(hwnd).max(96),
+    );
     let cells = CaptionCells::of(
-        &data.caption.layout(hwnd),
+        &layout,
         data.caption.shows_back(),
         full_screen || IsZoomed(hwnd) != 0,
         // A window that fills its monitor can always leave it from its middle button.
         full_screen || data.resizable.get(),
         full_screen && !data.revealed.get(),
-    );
+    )
+    .with_key_map(&key_map);
     if let Ok(mut tree) = data.accessibility.try_borrow_mut() {
         tree.set_caption(hwnd as isize, cells);
     }
@@ -2788,9 +2835,8 @@ impl Ui {
             // An app overlay window is a window of another kind (`super::overlay`): no title
             // bar, no close button, above the others, placed where its app has it.
             if command.task_id().is_some_and(super::overlay::is_overlay) {
-                let beside = self.open.values().next().copied();
                 // SAFETY: on the windows' thread.
-                unsafe { super::overlay::command(&self.setup, beside, command) };
+                unsafe { super::overlay::command(&self.setup, &self.open, command) };
                 continue;
             }
             // SAFETY: plain Win32 calls on this thread's own windows.
@@ -3018,6 +3064,24 @@ impl Ui {
                     // Only an overlay's window is placed by its app, and those are taken
                     // above.
                     ToHost::Overlay { .. } => {}
+                    // A game controller changed while the window has the keyboard focus: its
+                    // key map works the controls bound to it.
+                    ToHost::Pad {
+                        task_id,
+                        pad_id,
+                        connected,
+                        buttons,
+                        left,
+                        right,
+                    } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            super::key_mapping::pad(
+                                *hwnd as isize,
+                                dsa_host_core::key_map::PadInput::of(pad_id, buttons, left, right),
+                                connected,
+                            );
+                        }
+                    }
                     ToHost::AppMenu { new_window } => {
                         // Every window of the app has the same menu, and the next ones too.
                         self.new_window = new_window;
@@ -3350,6 +3414,9 @@ impl Ui {
                     SW_SHOWNOACTIVATE
                 },
             );
+        }
+        if focused {
+            SetForegroundWindow(hwnd);
         }
         self.open.insert(task_id, hwnd);
     }

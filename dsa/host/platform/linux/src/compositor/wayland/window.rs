@@ -91,9 +91,18 @@ pub struct Window {
     pub(crate) armed: Option<crate::compositor::window_menu::MoveSize>,
     /// Where the task is shown while in picture-in-picture, instead of its toplevel.
     pub(crate) pip: Option<super::pip::Pip>,
+    /// For the window of a dialog of the system about one task (an app not responding): that
+    /// task, whose toplevel is this one's parent ([`State::own_dialog`]).
+    pub(crate) dialog_owner: Option<i32>,
     /// Whether the app draws its own title bar, and whether the icon's cell shows the back
     /// arrow.
     pub title_bar: TitleBar,
+    /// What the title bar shows of the app's key map, and the words it shows it in: its cells
+    /// stand left of the buttons while the app has a map.
+    pub(crate) key_map_caption: Option<(
+        dsa_host_core::key_map_hud::CaptionKeyMap,
+        dsa_host_core::ui_text::key_map::HudText,
+    )>,
     /// The app's title bar icon: its adaptive icon's foreground, else its whole icon.
     pub(crate) icon: CaptionIcon,
     /// Whether the app supports several windows, so the window menu offers New window.
@@ -117,6 +126,8 @@ struct BandKey {
     fill: Option<u32>,
     /// How the icon is drawn: as it is, or on a plate over a band it would vanish into.
     icon: Option<IconLook>,
+    /// What the key map cells show.
+    key_map: Option<dsa_host_core::key_map_hud::CaptionKeyMap>,
 }
 
 /// What a window shows of its app besides its frames.
@@ -126,6 +137,9 @@ pub struct AppLook {
     pub caption_icon_png: Vec<u8>,
     /// Whether it is an adaptive icon's foreground alone, with no plate behind it.
     pub caption_icon_logo: bool,
+    /// For an adaptive icon, the whole icon, drawn where its foreground alone would vanish
+    /// into the band; empty otherwise.
+    pub caption_whole_png: Vec<u8>,
     pub multiple_windows: bool,
 }
 
@@ -138,6 +152,11 @@ impl AppLook {
                 .map(|icon| icon.caption_png().to_vec())
                 .unwrap_or_default(),
             caption_icon_logo: icon.as_ref().is_some_and(|icon| icon.is_logo()),
+            caption_whole_png: icon
+                .as_ref()
+                .and_then(|icon| icon.whole_png())
+                .map(<[u8]>::to_vec)
+                .unwrap_or_default(),
             multiple_windows: app.multiple_windows,
         }
     }
@@ -145,7 +164,7 @@ impl AppLook {
     /// The title bar icon this look draws.
     fn caption_icon(&self) -> CaptionIcon {
         if self.caption_icon_logo {
-            CaptionIcon::logo(&self.caption_icon_png)
+            CaptionIcon::logo(&self.caption_icon_png, &self.caption_whole_png)
         } else {
             CaptionIcon::new(&self.caption_icon_png)
         }
@@ -211,7 +230,9 @@ impl State {
                 band_probed: None,
                 armed: None,
                 pip: None,
+                dialog_owner: None,
                 title_bar: TitleBar::default(),
+                key_map_caption: None,
                 icon: look.caption_icon(),
                 multiple_windows: look.multiple_windows,
                 title_text: None,
@@ -228,6 +249,7 @@ impl State {
         if self.app_looks.get(&app.package_name).is_some_and(|known| {
             known.caption_icon_png == look.caption_icon_png
                 && known.caption_icon_logo == look.caption_icon_logo
+                && known.caption_whole_png == look.caption_whole_png
                 && known.multiple_windows == look.multiple_windows
         }) {
             return;
@@ -378,8 +400,18 @@ impl State {
                 left,
                 top,
                 display,
+                owner_task_id,
                 ..
-            } => self.place_overlay(*task_id, *left, *top, *display),
+            } => {
+                // A dialog of the system about one of the app's tasks goes over that task's
+                // window; any other overlay where its app has it.
+                if *owner_task_id != 0 && self.windows.contains_key(owner_task_id) {
+                    self.own_dialog(*task_id, *owner_task_id);
+                } else {
+                    self.place_overlay(*task_id, *left, *top, *display);
+                }
+                self.block_owners();
+            }
             WindowChange::CaptionMode {
                 task_id,
                 app_drawn,
@@ -497,6 +529,8 @@ impl State {
             window.xdg_surface.destroy();
             window.surface.destroy();
         }
+        // A dialog of the system that went gives its owner's input back.
+        self.block_owners();
         if self.seat_state.keyboard_focus == Some(task_id) {
             self.seat_state.keyboard_focus = None;
         }
@@ -680,6 +714,11 @@ impl Window {
             title: self.model.title.clone(),
             fill,
             icon: icon_look,
+            key_map: self
+                .key_map_caption
+                .as_ref()
+                .filter(|_| !self.title_bar.app_drawn)
+                .map(|(shown, _)| shown.clone()),
         };
         if self.band.as_ref().map(|(drawn, _)| drawn) != Some(&key) {
             self.update_title_text(&layout, dpi, text);
@@ -688,13 +727,16 @@ impl Window {
                 .as_ref()
                 .map(|(_, _, coverage)| coverage.as_slice());
             let icon = icon_look.and_then(|look| self.icon.drawn(look));
-            let pixels = self.title_bar.paint(
+            let mut pixels = self.title_bar.paint(
                 &layout,
                 dpi,
                 tone,
                 &key.state,
                 BandArt { icon, title, fill },
             );
+            if let (Some(shown), Some((_, words))) = (&key.key_map, &self.key_map_caption) {
+                key_map_cells(&mut pixels, &layout, dpi, shown, words, text);
+            }
             self.band = Some((key, pixels));
         }
         let pixels = self
@@ -702,6 +744,21 @@ impl Window {
             .as_ref()
             .map_or(&[][..], |(_, pixels)| pixels.as_slice());
         (layout, pixels)
+    }
+
+    /// The title bar's key map cell at the client pixel (`x`, `y`), while the band shows them.
+    pub(crate) fn key_map_cell_at(
+        &self,
+        x: f64,
+        y: f64,
+    ) -> Option<dsa_host_core::key_map_hud::KeyMapCell> {
+        let (shown, _) = self.key_map_caption.as_ref()?;
+        if self.title_bar.app_drawn || !self.model.has_caption() {
+            return None;
+        }
+        let layout = self.model.caption_layout();
+        dsa_host_core::key_map_hud::KeyMapCells::of(&layout, self.model.dpi(), &shown.profile)
+            .at(x, y)
     }
 
     /// Lays the app's name out again when it or the room for it changed. An app that draws
@@ -987,4 +1044,36 @@ impl Dispatch<XdgToplevel, i32> for State {
             _ => {}
         }
     }
+}
+
+/// Draws the app's key map cells onto the band's `pixels` (premultiplied BGRA, the layout's
+/// width by its height), left of the buttons, in the monospace face.
+fn key_map_cells(
+    pixels: &mut [u8],
+    layout: &CaptionLayout,
+    dpi: u32,
+    shown: &dsa_host_core::key_map_hud::CaptionKeyMap,
+    words: &dsa_host_core::ui_text::key_map::HudText,
+    text: Option<&Text>,
+) {
+    use dsa_host_core::key_map_hud::{cells_onto_band, shifted, KeyMapCells};
+    let cells = KeyMapCells::of(layout, dpi, &shown.profile);
+    let Some(cover) = cells.cover(dpi) else {
+        return;
+    };
+    let prims = shifted(
+        cells.prims(shown, words, dpi as f32 / 96.0),
+        (-cover.0 as f32, 0.0),
+    );
+    let size = ((cover.1 - cover.0).max(1) as u32, layout.height.max(1));
+    let drawn =
+        dsa_host_core::key_map_overlay::paint_prims(&prims, size, &mut |words, px, bold, width| {
+            let coverage = text?.mono_paragraph(words, f64::from(px), width, bold)?;
+            Some(dsa_host_core::key_map_overlay::TextImage {
+                width: coverage.width,
+                height: coverage.height,
+                alpha: coverage.alpha,
+            })
+        });
+    cells_onto_band(pixels, layout.width, 0, layout.height, cover, &drawn);
 }

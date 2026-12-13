@@ -92,6 +92,9 @@ struct ViewState {
     over_band: bool,
     /// Whether the pointer is locked, and for what: a pointer capture of the task's app.
     lock: PointerLock,
+    /// Whether a dialog of the system about the task is open over the window, which takes
+    /// none of the user's input meanwhile ([`set_blocked`]).
+    blocked: bool,
 }
 
 thread_local! {
@@ -133,6 +136,11 @@ fn with_state<R>(view: &AnyObject, f: impl FnOnce(&mut ViewState) -> R) -> Optio
 }
 
 fn send(state: &mut ViewState, event: impl Into<InputEvent>) {
+    // The window of a task a dialog of the system is about is modal to that dialog: none of
+    // its input reaches the app until the dialog goes.
+    if state.blocked {
+        return;
+    }
     state.sink.input(event.into());
 }
 
@@ -184,6 +192,10 @@ fn editing(view: &AnyObject) -> Option<i32> {
 /// key (one it maps, one of its shortcuts, or any key while its editor is open), which then
 /// reaches neither the input method nor the app.
 fn mapped_key(view: &AnyObject, key_code: u32, down: bool, flags: u64) -> bool {
+    // A window blocked by a dialog of the system takes the key itself, for no one.
+    if is_blocked(view) {
+        return true;
+    }
     task_of(view).is_some_and(|task_id| key_map::key(task_id, key_code, down, flags))
 }
 
@@ -616,7 +628,9 @@ unsafe extern "C-unwind" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut An
     with_state(this, |state| {
         if let Some(inside) = state.leave.moved(position, geometry.client) {
             let (x, y) = geometry.to_guest(inside);
-            state.sink.drag_left(x, y);
+            if !state.blocked {
+                state.sink.drag_left(x, y);
+            }
         }
     });
 }
@@ -630,15 +644,23 @@ unsafe extern "C-unwind" fn mouse_exited(this: &AnyObject, _: Sel, _event: *mut 
 }
 
 unsafe extern "C-unwind" fn scroll_wheel(this: &AnyObject, _: Sel, event: *mut AnyObject) {
-    // The editor over the game has the pointer; the game hears nothing of it.
-    if editing(this).is_some() {
-        return;
-    }
     let position = event_position(this, event);
     let dx: f64 = msg_send![event, scrollingDeltaX];
     let dy: f64 = msg_send![event, scrollingDeltaY];
     let precise: bool = msg_send![event, hasPreciseScrollingDeltas];
     let notches = scroll_notches((dx, dy), precise);
+    // The editor over the game has the pointer, and gives the wheel to the selected control;
+    // the game hears nothing of it.
+    if let Some(task_id) = editing(this) {
+        key_map::wheel(task_id, notches.1);
+        return;
+    }
+    // A control bound to the wheel takes it from the app.
+    if let Some(task_id) = task_of(this) {
+        if key_map::wheel(task_id, notches.1) {
+            return;
+        }
+    }
     if notches != (0.0, 0.0) {
         if locked(this) {
             raw(
@@ -1001,8 +1023,13 @@ unsafe extern "C-unwind" fn perform_drag(this: &AnyObject, _: Sel, info: *mut An
     if paths.is_empty() {
         return Bool::NO;
     }
-    with_state(this, |state| state.sink.files_dropped(paths));
-    Bool::YES
+    let taken = with_state(this, |state| {
+        if !state.blocked {
+            state.sink.files_dropped(paths);
+        }
+        !state.blocked
+    });
+    Bool::new(taken.unwrap_or(false))
 }
 
 fn view_class() -> Result<&'static AnyClass, String> {
@@ -1180,6 +1207,7 @@ pub fn make(
             over_band: false,
             // The window says when it becomes the key window.
             lock: PointerLock::new(task_id, false),
+            blocked: false,
         };
         VIEWS.with(|views| {
             views.borrow_mut().insert(
@@ -1222,6 +1250,19 @@ pub fn set_band_height(view: &AnyObject, height: u32) {
 /// Where the app's controls are in the band, in client pixels; they take the pointer there.
 pub fn set_controls(view: &AnyObject, controls: Vec<Bounds>) {
     with_state(view, |state| state.controls = controls);
+}
+
+/// A dialog of the system about the view's task opened over its window (`blocked`), or the
+/// last one went: while one is open the view takes none of the user's input, as the core's
+/// rule says ([`dsa_host_core::compositor::overlay_windows::owner_takes_input`]). The dialog's
+/// own window and every other task's window keep theirs.
+pub fn set_blocked(view: &AnyObject, blocked: bool) {
+    with_state(view, |state| state.blocked = blocked);
+}
+
+/// Whether a dialog of the system blocks the view's input now ([`set_blocked`]).
+pub fn is_blocked(view: &AnyObject) -> bool {
+    state_of(view).is_some_and(|state| state.try_borrow().is_ok_and(|state| state.blocked))
 }
 
 /// Drops the view's state, when its window goes.
