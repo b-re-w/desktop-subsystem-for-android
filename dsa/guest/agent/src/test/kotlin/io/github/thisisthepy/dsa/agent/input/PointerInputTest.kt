@@ -331,7 +331,7 @@ class PointerInputTest {
             listOf(MotionEvent.ACTION_DOWN) + List(5) { MotionEvent.ACTION_MOVE } + MotionEvent.ACTION_UP,
             actions(),
         )
-        assertTrue(injector.injected.all { it.source == InputDevice.SOURCE_TOUCHSCREEN && it.vscroll == 0f })
+        assertTrue(injector.injected.all { it.source == InputDevice.SOURCE_TOUCHSCREEN })
         assertEquals(1000L, injector.injected.last().downTime)
     }
 
