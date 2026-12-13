@@ -238,6 +238,7 @@ B1과 B2는 커널 없이 시험할 수 있어서 트랙 A와 같이 간다. B3�
 | Q24 | 새 구조에서 폰 VM 백엔드(INTENT_legacy D26, SPEC_legacy FR-33)를 어떻게 할지 | INTENT_legacy D26 |
 | Q25 | macOS의 TCC 동의(파일, 카메라, 마이크)가 어느 프로세스에 붙을지 | SPEC FR-26, FR-29 |
 | Q26 | x86 PC에서 arm64 앱의 네이티브 코드 번역은 이 구조에서도 따로 필요하다. | RESEARCH R87, SPEC FR-25 |
+| Q27 | 새 구조에서 Doze를 강제하지 않을지. 메모리를 돌려받는 이유는 사라지고, 창 없는 앱의 CPU와 네트워크를 묶는 이유만 남는다. 첫 측정은 차이가 잡음과 같은 크기라, 창 없이 30분 단위로 다시 잰 뒤 정한다. 강제하지 않기로 하면 INTENT D7과 SPEC FR-10을 고치고, FR-12의 놓인 위젯 문장은 저절로 충족된다 | RESEARCH R105, INTENT D7, SPEC FR-10, FR-12 |
 
 ## 지난 마일스톤
 
