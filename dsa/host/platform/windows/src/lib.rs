@@ -172,6 +172,8 @@ pub mod sensors;
 pub mod service;
 pub mod setup;
 #[cfg(windows)]
+pub mod stack_tray;
+#[cfg(windows)]
 pub mod start_menu;
 #[cfg(windows)]
 pub(crate) mod stop_event;
