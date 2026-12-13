@@ -4,11 +4,15 @@
 //! compartment until it needs the kernel, tell the kernel's process why it stopped, do what
 //! the kernel answers, and run again. Nothing here decides anything about the guest; the
 //! kernel does.
+//!
+//! One more host thread sleeps on the process's line of stops. The kernel cannot reach a
+//! thread whose code runs, and only this process can take a thread out of its compartment,
+//! so something here has to wait for the kernel's word while every guest thread is busy.
 
 use crate::Start;
 use dsx_memory::{AddressSpace, Changes, Pool};
 use dsx_syscall::x86_64::{self, Reg, Value};
-use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, SyscallTrap};
+use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
 use std::sync::{Arc, Mutex};
 use std::thread::Scope;
@@ -20,6 +24,9 @@ pub const FAILED: i32 = 125;
 /// A host thread runs a guest thread's code in the compartment and waits; what it needs of
 /// its own stack is small and does not grow with the guest's.
 const HOST_STACK: usize = 256 << 10;
+
+/// The thread that sleeps on the line of stops calls the host and nothing else.
+const STOPS_STACK: usize = 64 << 10;
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -56,17 +63,32 @@ struct Process {
 fn run(start: Start) -> Result<i32, Failure> {
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
-    let (pool, channel) = unsafe {
+    let (pool, channel, stops) = unsafe {
         (
             Arc::new(Pool::open(start.pool, start.pool_len)?),
             Channel::open(start.channel, Channel::SPIN)?,
+            Stops::open(start.stops)?,
         )
     };
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
-    let process = Process {
+    let process = Arc::new(Process {
         compartment: Compartment::new(SyscallTrap::Target)?,
         memory: Mutex::new((AddressSpace::new(pool), changes)),
-    };
+    });
+    // The thread lives as long as the process: it has no end of its own to wait for.
+    let asked = process.clone();
+    std::thread::Builder::new()
+        .name("stops".into())
+        .stack_size(STOPS_STACK)
+        .spawn(move || loop {
+            for place in stops.next() {
+                if let Err(error) = asked.compartment.stop(place) {
+                    // The kernel waits to hear from a thread that this process cannot stop.
+                    eprintln!("the guest process cannot run: {error}");
+                    std::process::exit(FAILED)
+                }
+            }
+        })?;
     // The process ends when the kernel says so, on whichever thread it says it. Until then
     // the first thread is a thread like the others, and may end before them.
     std::thread::scope(|scope| end_with(thread(scope, &process, channel)));
@@ -98,7 +120,9 @@ fn thread<'scope>(
     let compartment = &process.compartment;
     let mut thread = compartment.thread(x86_64::USER_START, x86_64::USER_START)?;
 
-    let mut request = Request::Start;
+    let mut request = Request::Start {
+        place: thread.place() as u32,
+    };
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
         let Some(reply) = channel.request(request) else {
@@ -147,35 +171,29 @@ fn thread<'scope>(
             Reply::End => return Ok(None),
             Reply::Exit(status) => return Ok(Some(status)),
         }
-        request = loop {
-            match thread.run()? {
-                Exit::Syscall => {
-                    let registers = thread.get(&x86_64::SYSCALL)?;
-                    break Request::Syscall(Call {
-                        number: registers[0],
-                        arguments: std::array::from_fn(|index| registers[index + 1]),
-                    });
-                }
-                Exit::Memory {
-                    address,
-                    write,
-                    execute,
-                } => {
-                    break Request::Memory {
-                        address,
-                        write,
-                        execute,
-                    }
-                }
-                Exit::Fault { vector } => break Request::Fault { vector },
-                // Nothing here stops a thread yet, so the host did it for its own reasons:
-                // the code runs on.
-                Exit::Stopped => {}
-                Exit::Broken { reason } => {
-                    return Err(
-                        format!("the hypervisor cannot run the thread (reason {reason})").into(),
-                    )
-                }
+        request = match thread.run()? {
+            Exit::Syscall => {
+                let registers = thread.get(&x86_64::SYSCALL)?;
+                Request::Syscall(Call {
+                    number: registers[0],
+                    arguments: std::array::from_fn(|index| registers[index + 1]),
+                })
+            }
+            Exit::Memory {
+                address,
+                write,
+                execute,
+            } => Request::Memory {
+                address,
+                write,
+                execute,
+            },
+            Exit::Fault { vector } => Request::Fault { vector },
+            Exit::Stopped => Request::Stopped,
+            Exit::Broken { reason } => {
+                return Err(
+                    format!("the hypervisor cannot run the thread (reason {reason})").into(),
+                )
             }
         };
     }

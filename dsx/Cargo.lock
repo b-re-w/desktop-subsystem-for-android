@@ -113,6 +113,7 @@ dependencies = [
  "dsx-protocol",
  "dsx-syscall",
  "dsx-transport",
+ "windows-sys",
 ]
 
 [[package]]

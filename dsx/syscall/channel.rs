@@ -38,8 +38,10 @@ pub type Frame = [u64; FRAME];
 /// reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// The thread exists and has no registers yet.
-    Start,
+    /// The thread exists and has no registers yet. `place` is where in the process's
+    /// compartment it runs: what the kernel marks on the process's line of stops
+    /// ([`crate::Stops::stop`]) to stop this thread.
+    Start { place: u32 },
     /// The code made a system call.
     Syscall(Call),
     /// The code touched an address in a way nothing attached there allows.
@@ -56,6 +58,13 @@ pub enum Request {
     Frame(Box<Frame>),
     /// The thread the kernel asked for runs, and waits on its own channel.
     Spawned,
+    /// The kernel asked the thread to stop, and it left its code between two instructions.
+    ///
+    /// A stop that meets a thread on its way to the kernel for another reason is not lost:
+    /// that request comes first, and this one follows it, at the latest when the thread's
+    /// code would run on. So after a stop the kernel always hears from the thread, and may
+    /// hear this once more than it still cares for; [`Reply::Resume`] is the answer then.
+    Stopped,
 }
 
 /// What a guest thread does next. Before it runs code again, it applies the changes the
@@ -90,6 +99,7 @@ const FAULT: u32 = 4;
 const APPLIED: u32 = 5;
 const FRAME_SENT: u32 = 6;
 const SPAWNED: u32 = 7;
+const STOPPED: u32 = 8;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -189,7 +199,7 @@ impl Channel {
     pub fn request(&self, request: Request) -> Option<Reply> {
         let slot = self.slot();
         match &request {
-            Request::Start => self.put(START, &[]),
+            Request::Start { place } => self.put(START, &[*place as u64]),
             Request::Syscall(call) => {
                 self.put(SYSCALL, &[call.number]);
                 for (to, from) in slot.words[1..].iter().zip(call.arguments) {
@@ -205,6 +215,7 @@ impl Channel {
             Request::Applied => self.put(APPLIED, &[]),
             Request::Frame(frame) => self.put(FRAME_SENT, &frame[..]),
             Request::Spawned => self.put(SPAWNED, &[]),
+            Request::Stopped => self.put(STOPPED, &[]),
         }
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
@@ -242,7 +253,9 @@ impl Channel {
             .compare_exchange(CALLED, TAKEN, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
         Some(match slot.kind.load(Ordering::Relaxed) {
-            START => Request::Start,
+            START => Request::Start {
+                place: self.word(0) as u32,
+            },
             SYSCALL => Request::Syscall(Call {
                 number: self.word(0),
                 arguments: std::array::from_fn(|index| self.word(index + 1)),
@@ -255,6 +268,7 @@ impl Channel {
             APPLIED => Request::Applied,
             FRAME_SENT => Request::Frame(self.frame()),
             SPAWNED => Request::Spawned,
+            STOPPED => Request::Stopped,
             // A guest process writes what it likes into its own channel: what is no request
             // is treated as the fault it is.
             FAULT => Request::Fault {

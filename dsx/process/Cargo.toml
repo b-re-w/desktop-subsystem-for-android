@@ -21,3 +21,11 @@ dsx-memory.workspace = true
 dsx-syscall.workspace = true
 dsx-protocol.workspace = true
 dsx-transport.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The job that ends a guest process with the kernel's process.
+windows-sys = { version = "0.61", features = [
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }

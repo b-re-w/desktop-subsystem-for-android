@@ -41,7 +41,7 @@ pub enum Exit {
     /// a breakpoint. The compartment has no handlers of its own, so every exception leaves it
     /// and the guest's kernel decides what the process gets for it.
     Fault { vector: u8 },
-    /// The host asked the thread to stop running.
+    /// The host asked the thread to stop running, with [`Compartment::stop`].
     Stopped,
     /// The compartment cannot run any further, for a reason the host's hypervisor gives as its
     /// own code: the processor's state is not one it can run, or the code did something a
@@ -136,6 +136,18 @@ impl Compartment {
         self.host.detach(guest, len)
     }
 
+    /// Asks the thread in `place` (its [`Thread::place`]) to leave the compartment, from any
+    /// host thread. If its code runs, [`Thread::run`] returns [`Exit::Stopped`] with the
+    /// thread between two instructions, as it would stand before the next one. If the thread
+    /// is outside the compartment, its next run returns that at once, so a stop is never
+    /// lost; several asked before the thread is told count as one.
+    ///
+    /// A stop is for the thread that holds the place when it is asked. One asked of a thread
+    /// that has ended is forgotten, and so is one for a place no thread ever held.
+    pub fn stop(&self, place: usize) -> Result<(), Error> {
+        self.host.stop(place)
+    }
+
     /// The most threads a compartment runs at a time: the host's limit. A guest process with
     /// more threads than this cannot give each of them a place of its own.
     pub const MAX_THREADS: usize = host::MAX_THREADS as usize;
@@ -149,6 +161,7 @@ impl Compartment {
             host,
             trap: self.trap,
             in_target: false,
+            stop_owed: false,
         };
         let start = x86_64::user_start(entry, stack, self.trap == SyscallTrap::Target);
         let cleared: Vec<(Reg, Value)> = x86_64::FRAME
@@ -169,14 +182,34 @@ pub struct Thread<'a> {
     // The thread stands inside the system call target, in ring 0, with the caller's
     // instruction pointer in rcx and its flags in r11, as `syscall` left them.
     in_target: bool,
+    // A stop took the thread out before the target's `hlt` did. The call was told first, and
+    // the stop is told when the thread is run next.
+    stop_owed: bool,
 }
 
 impl Thread<'_> {
+    /// Where in its compartment the thread runs: a number below
+    /// [`Compartment::MAX_THREADS`] that no other thread of the compartment has while this
+    /// one exists. It is what [`Compartment::stop`] takes.
+    pub fn place(&self) -> usize {
+        self.host.place()
+    }
+
     /// Runs the thread until it leaves the compartment, and says why it left.
     ///
     /// After [`Exit::Syscall`] the thread stands just behind the call: running it again
     /// continues the code, with whatever [`Thread::set`] put in its registers as the result.
+    ///
+    /// A stop can take the thread out inside the system call target, where it stands in
+    /// ring 0 for two instructions. The thread is then where the call put it: behind the
+    /// call, for [`Thread::frame`] and for the next run alike. If the target's first
+    /// instruction had not run yet, the call itself is not told yet, so it is told first
+    /// ([`Exit::Syscall`]) and the stop on the next run, before any more code runs.
     pub fn run(&mut self) -> Result<Exit, Error> {
+        if self.stop_owed {
+            self.stop_owed = false;
+            return Ok(Exit::Stopped);
+        }
         self.in_target = false;
         match self.host.run()? {
             host::Left::Halted { at }
@@ -227,7 +260,22 @@ impl Thread<'_> {
                 write,
                 execute,
             }),
-            host::Left::Stopped => Ok(Exit::Stopped),
+            host::Left::Stopped { at }
+                if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
+            {
+                self.in_target = true;
+                Ok(Exit::Stopped)
+            }
+            host::Left::Stopped { at }
+                if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_ENTRY =>
+            {
+                // What the `hlt` would have done: the thread stands behind it.
+                self.set(&[(Reg::Rip, Value::Word(x86_64::SYSCALL_RETURN))])?;
+                self.in_target = true;
+                self.stop_owed = true;
+                Ok(Exit::Syscall)
+            }
+            host::Left::Stopped { .. } => Ok(Exit::Stopped),
             host::Left::Broken { reason } => Ok(Exit::Broken { reason }),
         }
     }
