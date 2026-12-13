@@ -1,7 +1,10 @@
-//! Verifies that clicking inside one app window host process lets a newly opened window in
-//! another app window host process come to the Windows foreground.
+//! Verifies that a window one app window host opens comes to the Windows foreground when a
+//! click in another app window host's window asked for it: the window manager (this test)
+//! asks the window in front to pass its right to take the foreground to the window manager
+//! alone, and passes it to the one window host that opens the window.
 //!
-//! Marked `#[ignore]` because it moves the desktop's real foreground window and pointer.
+//! Marked `#[ignore]` because it moves the desktop's real foreground window and pointer. It
+//! plays the window manager, so no DSA window manager may run in the session meanwhile.
 #![cfg(windows)]
 
 use std::process::{Child, Command};
@@ -13,6 +16,7 @@ use dsa_host_core::compositor::window_hosts::{
 };
 use dsa_host_windows::app_window::{PACKAGE_ARGUMENT, PIPE_ARGUMENT, STARTED_BY_WINDOW_MANAGER};
 use dsa_host_windows::compositor::window_marks;
+use dsa_host_windows::foreground;
 use dsa_host_windows::pipe::NamedPipeListener;
 use dsa_protocol::window_host::types::{envelope::Body, SurfaceAnswer};
 use dsa_protocol::window_host::{decode, encode_body};
@@ -107,6 +111,45 @@ fn wait_for_visible_task_hwnd(task_id: i32, timeout: Duration) -> HWND {
     }
 }
 
+/// A hidden top-level window of the window manager's class in this process, by which the app
+/// window hosts find this test as their window manager.
+fn window_manager_window() -> HWND {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, RegisterClassExW, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+        WS_OVERLAPPED,
+    };
+    let class: Vec<u16> = foreground::WINDOW_MANAGER_CLASS
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: a class whose procedure is the default one and a name that lives through the
+    // calls.
+    unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let mut description: WNDCLASSEXW = std::mem::zeroed();
+        description.cbSize = std::mem::size_of::<WNDCLASSEXW>() as u32;
+        description.lpfnWndProc = Some(DefWindowProcW);
+        description.hInstance = instance;
+        description.lpszClassName = class.as_ptr();
+        RegisterClassExW(&description);
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            class.as_ptr(),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            std::ptr::null(),
+        )
+    }
+}
+
 fn pid_of(hwnd: HWND) -> u32 {
     let mut pid = 0u32;
     // SAFETY: valid HWND and writable local u32.
@@ -181,7 +224,17 @@ fn click_window_center(hwnd: HWND) {
 
 #[test]
 #[ignore = "moves the desktop's real foreground window and pointer"]
-fn fr3_clicking_inside_an_app_window_lets_a_newly_opened_app_window_take_foreground() {
+fn fr3_a_window_opened_after_a_click_in_another_app_window_takes_the_foreground() {
+    let manager = window_manager_window();
+    assert!(
+        !manager.is_null(),
+        "could not make the window manager's window"
+    );
+    assert_eq!(
+        foreground::window_manager_process_id(),
+        Some(std::process::id()),
+        "another DSA window manager runs in this session"
+    );
     let pipe = fresh_pipe();
     let mut listener = NamedPipeListener::bind(&pipe, TEST_SDDL).expect("bind test pipe");
 
@@ -205,8 +258,8 @@ fn fr3_clicking_inside_an_app_window_lets_a_newly_opened_app_window_take_foregro
     let hwnd1 = wait_for_visible_task_hwnd(9101, WAIT);
     let pid1 = pid_of(hwnd1);
 
-    // 2. Click inside the first app's client area with real OS mouse input: this both makes
-    // hwnd1 the real foreground window and runs pointer.rs -> allow_foreground() inside pid1.
+    // 2. Click inside the first app's client area with real OS mouse input, which makes hwnd1
+    // the real foreground window. The click itself passes no right to any process.
     click_window_center(hwnd1);
     let deadline = Instant::now() + Duration::from_secs(3);
     while unsafe { GetForegroundWindow() } != hwnd1 {
@@ -224,6 +277,19 @@ fn fr3_clicking_inside_an_app_window_lets_a_newly_opened_app_window_take_foregro
     let attach2 = accept_window_host(&mut *second_conn, "test-wm", WAIT).expect("attach second");
     assert_eq!(attach2.package_name, "com.example.second");
     answer_attached(&mut *second_conn, None).expect("answer attached second");
+
+    // As the window manager does before it opens a focused window: the window in front, of
+    // another window host, passes its right to the window manager, which passes it to the
+    // second window host alone.
+    let pid2 = attach2.process_id;
+    assert!(
+        foreground::take_from_foreground_task_window(pid2, |process| process == pid1),
+        "the first app's window did not answer the window manager"
+    );
+    assert!(
+        foreground::pass_to(pid2),
+        "the window manager got no right to take the foreground from the first app's window"
+    );
     second_conn
         .send(&encode_body(to_wire(&ToHost::Show {
             task_id: 9102,
@@ -236,7 +302,11 @@ fn fr3_clicking_inside_an_app_window_lets_a_newly_opened_app_window_take_foregro
     serve_surface_calls(second_conn);
 
     let hwnd2 = wait_for_visible_task_hwnd(9102, WAIT);
-    let pid2 = pid_of(hwnd2);
+    assert_eq!(
+        pid_of(hwnd2),
+        pid2,
+        "the window is not the second window host's"
+    );
     assert_ne!(
         pid1, pid2,
         "windows must belong to two separate OS processes"

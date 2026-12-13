@@ -900,6 +900,15 @@ unsafe fn key_map_view_lock(hwnd: HWND, on: bool) {
     }
 }
 
+/// The registered message the window manager sends the task window in front before it opens
+/// a focused window in another window host.
+fn pass_foreground_message() -> u32 {
+    thread_local! {
+        static MESSAGE: u32 = crate::foreground::pass_to_window_manager_message();
+    }
+    MESSAGE.with(|message| *message)
+}
+
 /// The registered message dsa tap sends before a press it injects through the local API.
 fn trace_press_message() -> u32 {
     thread_local! {
@@ -1051,6 +1060,12 @@ unsafe extern "system" fn task_window_proc(
     }
     if message == trace_press_message() {
         return trace_press(hwnd, wparam, lparam);
+    }
+    if message == pass_foreground_message() {
+        // The window manager is about to open, in another window host, a window that input
+        // here asked for (an app this one opened). This window, in front, passes its right to
+        // take the foreground to the window manager, which passes it to that window host.
+        return crate::foreground::pass_to_window_manager() as LRESULT;
     }
     if message == WM_APP_DRAG_OUT {
         // An app's drag out of this window: the host's drag runs here until it is dropped.
@@ -1690,9 +1705,10 @@ unsafe fn menu_chosen(hwnd: HWND, data: &WindowData, item: SystemMenuItem) {
     }
     if let Some(action) = system_menu::action(item) {
         // Each of these opens a window in another program (the app's new task, Android's
-        // settings, DSA's settings). The user asked for it here, so that window may come to
-        // the front rather than only flash on the taskbar.
-        super::allow_foreground();
+        // settings, DSA's settings), which the window manager opens or starts. The user asked
+        // for it here, so this window passes its right to take the foreground to the window
+        // manager, which passes it to the program that opens the window.
+        crate::foreground::pass_to_window_manager();
         (data.report)(FromHost::MenuChosen {
             task_id: data.task_id,
             action,

@@ -7059,11 +7059,12 @@ pub fn first_frame_json(package: &str, frame: &FirstFrame) -> Value {
 #[cfg(windows)]
 const SHOWN_WAIT: Duration = Duration::from_secs(2);
 
-/// Lets another process bring an opened app window to the foreground on Windows, passing on
-/// the foreground right this command inherited from the user's launch or terminal.
+/// On Windows, passes the right to take the foreground that this command has from the user's
+/// terminal or launch to the window manager alone, which passes it to the window host that
+/// opens the window this command asks for.
 fn allow_foreground() {
     #[cfg(windows)]
-    dsa_host_windows::app_window::allow_foreground();
+    dsa_host_windows::foreground::pass_to_window_manager();
 }
 
 /// Launches `package` and waits until a window of it opened after this started has presented

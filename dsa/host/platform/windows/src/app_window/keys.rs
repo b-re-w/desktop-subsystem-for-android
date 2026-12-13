@@ -271,11 +271,6 @@ impl KeyWindow {
                     Err(_) => return Some(0),
                 };
                 if let Some(event) = event {
-                    if matches!(message, WM_KEYDOWN | WM_KEYUP)
-                        && matches!(vk, VK_RETURN | VK_SPACE)
-                    {
-                        super::allow_foreground();
-                    }
                     // The sender ends only when the window host stops; input then has
                     // nowhere to go.
                     let _ = self.events.send(InputEvent::Key(event));

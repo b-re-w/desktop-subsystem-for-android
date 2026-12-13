@@ -103,14 +103,6 @@ pub fn package_of(program: &std::path::Path, args: &[String]) -> Option<String> 
         .map(str::to_string)
 }
 
-/// Lets another process bring its window to the foreground, passing on the right the user's
-/// interaction gave this one.
-pub fn allow_foreground() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
-    // SAFETY: no pointers; it fails harmlessly when this process may not give the right.
-    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
-}
-
 /// Gives this process the app's own AppUserModelID, the one its Start menu shortcut carries,
 /// so the taskbar groups the app's windows on one button with the app's icon, apart from
 /// every other app, and pinning the button pins the shortcut.
