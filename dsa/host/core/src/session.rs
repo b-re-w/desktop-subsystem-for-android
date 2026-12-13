@@ -8999,6 +8999,7 @@ impl Worker {
                         focusable: overlay.focusable,
                         touchable: overlay.touchable,
                         density_dpi: overlay.density_dpi,
+                        owner_task_id: overlay.owner_task_id,
                     }),
                     below_title_bar: update.below_title_bar,
                     title_bar_contract_forced: update.title_bar_contract_forced,
