@@ -23,6 +23,11 @@
 //! document reaches the window manager as its place in that memory ([`PrintPdf::InRegion`]),
 //! which reads it there. Otherwise, or for a document larger than its slot, it comes in pieces.
 
+// Each host's printer: its print dialog, which prints a job the guest's app lays out.
+#[cfg(target_os = "linux")]
+#[path = "print.linux.rs"]
+pub mod host;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

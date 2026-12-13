@@ -255,7 +255,7 @@ pub fn start_followers(
         let (connector, starts, stop, log) =
             (connect(), starts(&socket), stop.clone(), Arc::clone(log));
         threads.extend(spawn("dsa-print", &Arc::clone(&log), move || {
-            let printer: Arc<dyn print::Printer> = Arc::new(print::DesktopPrinter);
+            let printer: Arc<dyn print::Printer> = Arc::new(print::desktop_printer());
             print::serve(connector, starts, printer, stop, log)
         }));
     }
