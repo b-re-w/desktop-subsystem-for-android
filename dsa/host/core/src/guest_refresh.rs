@@ -155,11 +155,25 @@ pub fn parse_record(text: &str) -> Option<u32> {
 /// saver, which needs to be quick, comes with the host's power instead.
 pub const MONITOR_POLL: Duration = Duration::from_secs(2);
 
+/// A guest's session as the follow sees it: what it hands the session.
+pub trait MonitorRefresh: Send + Sync {
+    /// The refresh rate of the user's fastest monitor, in hertz. The session tells the guest
+    /// only what changed.
+    fn set_monitor_refresh(&self, hz: u32);
+}
+
+/// The follow hands each running Android's session its user's fastest monitor.
+impl MonitorRefresh for Session {
+    fn set_monitor_refresh(&self, hz: u32) {
+        Session::set_monitor_refresh(self, hz);
+    }
+}
+
 /// Reads the user's fastest monitor with `read` every `every`, and hands each rate to the
 /// session, which tells the guest only what changed. A read that knows no monitor leaves the
 /// last rate. Returns once the session is gone; run it on a thread of its own.
-pub fn follow_monitors(
-    session: Weak<Session>,
+pub fn follow_monitors<S: MonitorRefresh + ?Sized>(
+    session: Weak<S>,
     mut read: impl FnMut() -> Option<u32>,
     every: Duration,
 ) {
