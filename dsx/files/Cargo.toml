@@ -26,6 +26,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
 ] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
-# The user's account and their file system identity, for serving their folders.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# Linux: the user's account and their file system identity, for serving their folders.
+# macOS: the space left on a shared folder's volume.
 libc = "0.2"

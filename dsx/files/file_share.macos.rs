@@ -48,7 +48,6 @@ impl ShareHost for MacFolders {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn volume_space(path: &Path) -> Option<(u64, u64)> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -62,11 +61,6 @@ fn volume_space(path: &Path) -> Option<(u64, u64)> {
         (stat.f_blocks as u64).saturating_mul(block),
         (stat.f_bavail as u64).saturating_mul(block),
     ))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn volume_space(_path: &Path) -> Option<(u64, u64)> {
-    None
 }
 
 #[cfg(test)]
