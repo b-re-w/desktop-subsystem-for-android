@@ -102,6 +102,15 @@ pub use dsx_base::{color, hex, percent};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
 pub use dsx_memory::host_facts;
+pub use dsx_process::awake;
+
+/// What the programs that follow the user's Android for a host share: the shared core's
+/// followers, and the watch of the status through the local API.
+pub mod follower {
+    pub use crate::follow_status::follow_status;
+    pub use dsx_process::follower::*;
+}
+mod follow_status;
 
 pub mod accessibility;
 pub mod adb_bridge;
@@ -118,7 +127,6 @@ pub mod app_windows;
 pub mod apps;
 pub mod arm_translation;
 pub mod audio;
-pub mod awake;
 pub mod background;
 pub mod backup;
 pub mod bluetooth;
@@ -146,7 +154,6 @@ pub mod erofs;
 pub mod files;
 pub mod files_door;
 pub mod flyout;
-pub mod follower;
 pub mod gamepads;
 pub mod games;
 pub mod gapps;

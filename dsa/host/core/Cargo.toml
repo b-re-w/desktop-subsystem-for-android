@@ -18,6 +18,7 @@ test-images = []
 dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-memory.workspace = true
+dsx-process.workspace = true
 # The layout of the guest's ext4, for the user's disk file after Android stops.
 dsa-ext4.workspace = true
 dsa-transport.workspace = true

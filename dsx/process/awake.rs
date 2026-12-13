@@ -4,6 +4,11 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+// Each host's clock that stands still while the computer sleeps, where `Instant` does not.
+#[cfg(windows)]
+#[path = "awake.mingw.rs"]
+pub mod host;
+
 static CLOCK: OnceLock<fn() -> Duration> = OnceLock::new();
 
 /// Has [`now`] read `clock`, on a platform where [`Instant`] runs on while the computer sleeps.

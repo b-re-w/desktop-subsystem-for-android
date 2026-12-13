@@ -608,21 +608,9 @@ pub fn on_sleep_event(hub: &dsa_host_core::power::PowerHub, event: SleepEvent) {
     hub.on_sleep_event(event);
 }
 
+// The clock that stands still while the computer sleeps, which the shared core keeps with `awake`.
 #[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    fn QueryUnbiasedInterruptTime(time: *mut u64) -> i32;
-}
-
-/// How long the computer has been awake since it booted. The clock `Instant` reads runs on
-/// while it sleeps.
-#[cfg(windows)]
-pub fn awake_time() -> std::time::Duration {
-    let mut hundreds_of_ns = 0u64;
-    // SAFETY: the call fills in the one value it is given, and fails only without one.
-    unsafe { QueryUnbiasedInterruptTime(&mut hundreds_of_ns) };
-    std::time::Duration::from_nanos(hundreds_of_ns.saturating_mul(100))
-}
+pub use dsx_process::awake::host::awake_time;
 
 /// `DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS`.
 #[cfg(windows)]

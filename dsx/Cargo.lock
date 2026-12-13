@@ -110,7 +110,9 @@ name = "dsx-process"
 version = "0.1.0"
 dependencies = [
  "dsx-memory",
+ "dsx-protocol",
  "dsx-syscall",
+ "dsx-transport",
 ]
 
 [[package]]
