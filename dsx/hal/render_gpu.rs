@@ -3,7 +3,10 @@
 //! The setting is `display` (the GPU that drives the primary monitor), `integrated`,
 //! `discrete`, or part of a GPU's name (`"RTX"`, `"Arc"`), matched ignoring case. What each
 //! host asks its renderer for is its own: only a host that knows its displays can tell which
-//! GPU drives the primary monitor.
+//! GPU drives the primary monitor. [`request`] is that request by adapter, for a host that names
+//! its adapters by their locally unique ID (Windows).
+
+pub mod request;
 
 use std::fmt;
 

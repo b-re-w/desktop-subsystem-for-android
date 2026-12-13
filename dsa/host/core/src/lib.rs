@@ -102,8 +102,9 @@ pub use dsx_base::{color, hex, percent};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
 pub use dsx_hal::{
-    audio, boundaries, camera, dns, host_certificates, power_hints, print, print_region, sensors,
-    video, video_keyframe, video_layout, video_restore, video_slots,
+    audio, boundaries, camera, dns, graphics_memory, graphics_state, host_certificates,
+    power_hints, print, print_region, render_gpu, sensors, video, video_keyframe, video_layout,
+    video_restore, video_slots,
 };
 pub use dsx_memory::host_facts;
 pub use dsx_process::awake;
@@ -161,8 +162,6 @@ pub mod gamepads;
 pub mod games;
 pub mod gapps;
 pub mod geocode;
-pub mod graphics_memory;
-pub mod graphics_state;
 pub mod guest_crash;
 pub mod guest_display;
 pub mod guest_log;
@@ -207,7 +206,6 @@ pub mod png;
 pub mod pointer_lock;
 pub mod power;
 pub mod print_follower;
-pub mod render_gpu;
 pub mod renderer;
 pub mod resize_trace;
 pub mod root_approval;
