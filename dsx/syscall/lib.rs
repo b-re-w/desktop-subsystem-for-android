@@ -11,6 +11,7 @@
 //!   back.
 //! - [`compartment`]: a compartment, the memory attached to it, and the threads that run in
 //!   it.
+//! - [`stop`]: the way the kernel's process asks a guest process to stop some of its threads.
 //! - [`x86_64`]: what an x86-64 processor needs before it runs 64-bit user code with no
 //!   kernel beside it, the same under every hypervisor.
 
@@ -20,9 +21,13 @@
 pub mod channel;
 #[cfg(windows)]
 pub mod compartment;
+#[cfg(windows)]
+pub mod stop;
 pub mod x86_64;
 
 #[cfg(windows)]
 pub use channel::{Call, Channel, Frame, Reply, Request};
 #[cfg(windows)]
 pub use compartment::{Access, Compartment, Error, Exit, Pages, SyscallTrap, Thread};
+#[cfg(windows)]
+pub use stop::Stops;

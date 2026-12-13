@@ -1,0 +1,122 @@
+//! The way the kernel's process asks a guest process to stop some of its threads.
+//!
+//! A thread whose code runs is not waiting on its channel, so the kernel cannot reach it
+//! there, and only the process that holds a compartment can make a thread leave it
+//! ([`crate::Compartment::stop`]). Each guest process therefore has one line of this kind:
+//! memory that both processes map, with a mark for every place a thread can run in, and one
+//! wake-up. The kernel's side marks a place and wakes the process; one thread of the process
+//! sleeps on the line and stops the threads in the marked places. The stopped thread then
+//! says so on its own channel, where the kernel tells it what to do.
+//!
+//! Until a stop is asked, nothing runs on either side: the process's thread sleeps, and the
+//! kernel's side holds no thread for the line at all.
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+
+#[cfg(windows)]
+#[path = "stop.mingw.rs"]
+mod host;
+
+/// How many places a line has marks for. No compartment has more places than this.
+pub const PLACES: usize = 256;
+const WORDS: usize = PLACES / 64;
+const _: () = assert!(crate::Compartment::MAX_THREADS <= PLACES);
+
+/// What both processes map. A fresh mapping is all zeroes: nothing asked, nobody asleep.
+#[repr(C, align(64))]
+pub(crate) struct Marks {
+    asked: [AtomicU64; WORDS],
+    asleep: AtomicU32,
+}
+
+/// One end of a guest process's line of stops. The same type serves both ends: the kernel's
+/// side uses [`Stops::stop`], the process's side [`Stops::next`].
+pub struct Stops {
+    shared: host::Shared,
+}
+
+impl Stops {
+    /// Makes a line.
+    pub fn create() -> std::io::Result<Self> {
+        Ok(Self {
+            shared: host::Shared::create()?,
+        })
+    }
+
+    /// This process's handles of the line. Another process opens the line's other end from
+    /// handles of its own to the same two things, which whoever started it gives it.
+    pub fn handles(&self) -> [usize; 2] {
+        self.shared.handles()
+    }
+
+    /// Opens a line from the handles its maker gave.
+    ///
+    /// # Safety
+    ///
+    /// `handles` are this process's own handles of a line, from [`Stops::handles`] of the
+    /// process that made it, and nothing else uses or closes them.
+    pub unsafe fn open(handles: [usize; 2]) -> std::io::Result<Self> {
+        Ok(Self {
+            // SAFETY: the caller's contract.
+            shared: unsafe { host::Shared::open(handles)? },
+        })
+    }
+
+    /// Asks that the thread in `place` stop. It costs a call into the host only when the
+    /// process's side sleeps. A place the line has no mark for is nobody's.
+    pub fn stop(&self, place: usize) {
+        let marks = self.shared.marks();
+        let Some(word) = marks.asked.get(place / 64) else {
+            return;
+        };
+        word.fetch_or(1 << (place % 64), Ordering::SeqCst);
+        if marks.asleep.swap(0, Ordering::SeqCst) == 1 {
+            self.shared.wake();
+        }
+    }
+
+    /// Waits until a stop is asked and returns the places asked for since the last time,
+    /// each once.
+    pub fn next(&self) -> Places {
+        let marks = self.shared.marks();
+        loop {
+            let asked = Places(std::array::from_fn(|word| {
+                marks.asked[word].swap(0, Ordering::SeqCst)
+            }));
+            if asked.0.iter().any(|&word| word != 0) {
+                return asked;
+            }
+            // The kernel's side sets a mark and then reads this flag; this side sets the flag
+            // and then reads the marks. One of the two always sees the other.
+            marks.asleep.store(1, Ordering::SeqCst);
+            if marks
+                .asked
+                .iter()
+                .any(|word| word.load(Ordering::SeqCst) != 0)
+            {
+                marks.asleep.store(0, Ordering::SeqCst);
+                continue;
+            }
+            self.shared.sleep();
+        }
+    }
+}
+
+/// The places a stop was asked for, from the lowest up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Places([u64; WORDS]);
+
+impl Iterator for Places {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let (index, word) = self
+            .0
+            .iter_mut()
+            .enumerate()
+            .find(|(_, word)| **word != 0)?;
+        let bit = word.trailing_zeros() as usize;
+        *word &= *word - 1;
+        Some(index * 64 + bit)
+    }
+}

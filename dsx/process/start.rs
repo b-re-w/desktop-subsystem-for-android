@@ -1,6 +1,6 @@
 /// What the kernel's process hands a guest process when it starts it: the new process's own
-/// handles of the pool and of its first thread's channel, and where in the pool its queue of
-/// address space changes is.
+/// handles of the pool, of its first thread's channel and of its line of stops, and where in
+/// the pool its queue of address space changes is.
 ///
 /// The handles exist only once the process does, so this cannot come as arguments: it is the
 /// one line the new process reads from its input.
@@ -9,6 +9,7 @@ pub struct Start {
     pub pool: usize,
     pub pool_len: u64,
     pub channel: [usize; 3],
+    pub stops: [usize; 2],
     pub changes_at: u64,
     pub changes_pages: u64,
 }
@@ -22,6 +23,8 @@ impl Start {
             self.channel[0] as u64,
             self.channel[1] as u64,
             self.channel[2] as u64,
+            self.stops[0] as u64,
+            self.stops[1] as u64,
             self.changes_at,
             self.changes_pages,
         ];
@@ -36,13 +39,16 @@ impl Start {
             .split_ascii_whitespace()
             .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
-        let [pool, pool_len, call, kernel, caller, changes_at, changes_pages] = values[..] else {
+        let [pool, pool_len, call, kernel, caller, marks, asked, changes_at, changes_pages] =
+            values[..]
+        else {
             return None;
         };
         Some(Self {
             pool: pool as usize,
             pool_len,
             channel: [call as usize, kernel as usize, caller as usize],
+            stops: [marks as usize, asked as usize],
             changes_at,
             changes_pages,
         })
@@ -59,12 +65,14 @@ mod tests {
             pool: 0x1F4,
             pool_len: 1 << 40,
             channel: [0x200, 0x204, 0x208],
+            stops: [0x20C, 0x210],
             changes_at: 0x3000,
             changes_pages: 2,
         };
         assert_eq!(Start::from_line(&start.to_line()), Some(start));
         assert_eq!(Start::from_line("1\n"), None);
-        assert_eq!(Start::from_line("x x x x x x x\n"), None);
+        assert_eq!(Start::from_line("1 2 3 4 5 6 7\n"), None);
+        assert_eq!(Start::from_line("x x x x x x x x x\n"), None);
         assert_eq!(Start::from_line(""), None);
     }
 }

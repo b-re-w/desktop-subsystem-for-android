@@ -7,6 +7,7 @@
 use super::{Access, Error, SyscallTrap};
 use crate::x86_64::{Reg, Value};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use windows_sys::Win32::System::Hypervisor::*;
 
@@ -36,6 +37,14 @@ pub fn available() -> bool {
 pub struct Compartment {
     partition: WHV_PARTITION_HANDLE,
     places: Mutex<Places>,
+    /// For each place, whether its thread was asked to stop and has not been told yet.
+    ///
+    /// The hypervisor keeps a cancel for a processor that is not running until it runs next,
+    /// and has no call that takes one back. So a cancel alone cannot say whom it was for: one
+    /// asked of a thread that ended would stop the thread that takes its place. The mark is
+    /// cleared when a thread takes a place, and a cancel that arrives without its mark is one
+    /// nobody waits for.
+    asked: [AtomicBool; MAX_THREADS as usize],
 }
 
 /// The virtual processors of a partition. Making one takes about 3 ms and deleting one 0.7 ms
@@ -72,6 +81,7 @@ impl Compartment {
                     made: 0,
                     free: Vec::new(),
                 }),
+                asked: [const { AtomicBool::new(false) }; MAX_THREADS as usize],
             };
             compartment.property(WHvPartitionPropertyCodeProcessorCount, &MAX_THREADS)?;
             // Every exception leaves the compartment: there is no handler inside it. Bit 2 of
@@ -158,6 +168,8 @@ impl Compartment {
         let mut places = self.places.lock().unwrap_or_else(|held| held.into_inner());
         if let Some(index) = places.free.pop() {
             drop(places);
+            // What was asked of the thread before is not asked of this one.
+            self.asked[index as usize].store(false, Ordering::SeqCst);
             let thread = Thread {
                 compartment: self,
                 index,
@@ -180,6 +192,25 @@ impl Compartment {
         Ok(Thread {
             compartment: self,
             index,
+        })
+    }
+}
+
+impl Compartment {
+    pub fn stop(&self, place: usize) -> Result<(), Error> {
+        let made = self
+            .places
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .made;
+        if place >= made as usize {
+            return Ok(());
+        }
+        // The mark first: a thread that the cancel takes out must find it.
+        self.asked[place].store(true, Ordering::SeqCst);
+        // SAFETY: the call takes plain values, and the processor exists.
+        check("WHvCancelRunVirtualProcessor", unsafe {
+            WHvCancelRunVirtualProcessor(self.partition, place as u32, 0)
         })
     }
 }
@@ -218,7 +249,9 @@ pub enum Left {
         write: bool,
         execute: bool,
     },
-    Stopped,
+    Stopped {
+        at: u64,
+    },
     Broken {
         reason: i32,
     },
@@ -283,17 +316,30 @@ impl Values {
 }
 
 impl Thread<'_> {
+    pub fn place(&self) -> usize {
+        self.index as usize
+    }
+
     pub fn run(&mut self) -> Result<Left, Error> {
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
-        // SAFETY: the buffer is the exit context the call fills, of the size given.
-        check("WHvRunVirtualProcessor", unsafe {
-            WHvRunVirtualProcessor(
-                self.compartment.partition,
-                self.index,
-                (&mut context as *mut WHV_RUN_VP_EXIT_CONTEXT).cast(),
-                size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
-            )
-        })?;
+        loop {
+            // SAFETY: the buffer is the exit context the call fills, of the size given.
+            check("WHvRunVirtualProcessor", unsafe {
+                WHvRunVirtualProcessor(
+                    self.compartment.partition,
+                    self.index,
+                    (&mut context as *mut WHV_RUN_VP_EXIT_CONTEXT).cast(),
+                    size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
+                )
+            })?;
+            // A cancel without its mark was for a thread that held this place before, or is
+            // the second of two that one stop already answered: the code runs on.
+            if context.ExitReason != WHvRunVpExitReasonCanceled
+                || self.compartment.asked[self.index as usize].swap(false, Ordering::SeqCst)
+            {
+                break;
+            }
+        }
         let at = context.VpContext.Rip;
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
@@ -319,7 +365,7 @@ impl Thread<'_> {
                         execute: kind == 2,
                     }
                 }
-                WHvRunVpExitReasonCanceled => Left::Stopped,
+                WHvRunVpExitReasonCanceled => Left::Stopped { at },
                 reason => Left::Broken { reason },
             }
         })
