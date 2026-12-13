@@ -217,6 +217,24 @@ mod linux {
         Ok(locked.then_some(file))
     }
 
+    /// Opens DSA's settings app, installed beside this program.
+    fn open_settings() {
+        let opened = std::env::current_exe()
+            .map(|this| this.with_file_name("dsa-settings"))
+            .and_then(|program| {
+                std::process::Command::new(program)
+                    .stdin(std::process::Stdio::null())
+                    .spawn()
+                    // Reaped when it ends, so no zombie is left.
+                    .map(|mut child| {
+                        std::thread::spawn(move || child.wait());
+                    })
+            });
+        if let Err(why) = opened {
+            eprintln!("dsa-tray: the settings app could not be opened: {why}");
+        }
+    }
+
     pub fn run() -> Result<(), String> {
         let Some(_lock) = single_instance()? else {
             return Ok(());
@@ -286,6 +304,7 @@ mod linux {
                     );
                     item.changed();
                 }
+                ItemEvent::Chosen(stack_tray::OPEN_SETTINGS) => open_settings(),
                 ItemEvent::Chosen(_) => {}
             }
         }

@@ -219,6 +219,16 @@ mod mac {
         answered.recv().unwrap_or(false)
     }
 
+    /// Opens DSA.app, the settings app, or brings it forward when it is open.
+    fn open_settings() {
+        let opened = std::process::Command::new("/usr/bin/open")
+            .args(["-b", dsa_host_macos::launchd::APP_BUNDLE_ID])
+            .status();
+        if !opened.is_ok_and(|status| status.success()) {
+            eprintln!("dsa-tray: the settings app could not be opened");
+        }
+    }
+
     unsafe extern "C-unwind" fn choose(_this: &AnyObject, _: Sel, sender: *mut AnyObject) {
         if sender.is_null() {
             return;
@@ -228,6 +238,10 @@ mod mac {
             return;
         };
         let id = tag as u32;
+        if id == stack_tray::OPEN_SETTINGS {
+            open_settings();
+            return;
+        }
         if id != stack_tray::STOP_ALL && id != stack_tray::START {
             return;
         }
@@ -296,8 +310,10 @@ mod mac {
         let _: () = msg_send![&*menu, setAutoenablesItems: false];
         let _: () = msg_send![&*menu, setDelegate: &*target];
         for (id, label) in [
+            (stack_tray::STATE, words.unreachable),
             (stack_tray::STOP_ALL, words.stop_all),
             (stack_tray::START, words.start),
+            (stack_tray::OPEN_SETTINGS, words.open_settings),
         ] {
             let entry: Retained<AnyObject> = msg_send![class(c"NSMenuItem")?, new];
             let _: () = msg_send![&*entry, setTitle: &*ns_string(label)];

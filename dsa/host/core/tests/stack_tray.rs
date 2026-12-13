@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use dsa_host_core::session::SessionState;
 use dsa_host_core::stack_tray::{
-    menu, question, start, stop_all, tooltip, MenuFacts, Stack, StatusBoard, StopAll, START,
-    STOP_ALL,
+    menu, question, start, stop_all, tooltip, MenuFacts, Stack, StatusBoard, StopAll,
+    OPEN_SETTINGS, START, STATE, STOP_ALL,
 };
 use dsa_host_core::ui_language::{placeholders, UiLanguage};
 use dsa_host_core::ui_text::stack_tray::stack_tray_words;
@@ -63,9 +63,12 @@ impl Stack for FakeStack {
 
 fn enabled(facts: MenuFacts) -> (bool, bool) {
     let items = menu(facts, &stack_tray_words(UiLanguage::English));
-    assert_eq!(items[0].id, STOP_ALL);
-    assert_eq!(items[1].id, START);
-    (items[0].enabled, items[1].enabled)
+    assert_eq!(items[1].id, STOP_ALL);
+    assert_eq!(items[2].id, START);
+    // The state line can never be chosen; [Open settings] always can.
+    assert_eq!((items[0].id, items[0].enabled), (STATE, false));
+    assert_eq!((items[3].id, items[3].enabled), (OPEN_SETTINGS, true));
+    (items[1].enabled, items[2].enabled)
 }
 
 #[test]
@@ -209,6 +212,7 @@ fn fr2_tray_words_read_in_every_language() {
         for text in [
             words.stop_all,
             words.start,
+            words.open_settings,
             words.stopped,
             words.starting,
             words.active,
@@ -237,4 +241,29 @@ fn fr2_waiting_for_the_stop_is_bounded_by_the_service_stop_time() {
     let board = StatusBoard::new();
     board.set(Some(SessionState::Active));
     assert!(!board.wait_until_stopped_within(std::time::Duration::from_millis(20)));
+}
+
+#[test]
+fn fr2_tray_menu_says_the_state_and_opens_the_settings() {
+    let words = stack_tray_words(UiLanguage::Korean);
+    let items = menu(
+        MenuFacts {
+            state: Some(SessionState::Active),
+            window_manager_runs: true,
+            busy: false,
+        },
+        &words,
+    );
+    assert_eq!(items[0].label, "실행 중");
+    assert_eq!(items[3].label, "DSA 설정 열기…");
+    let unreachable = menu(
+        MenuFacts {
+            state: None,
+            window_manager_runs: false,
+            busy: true,
+        },
+        &words,
+    );
+    assert_eq!(unreachable[0].label, words.unreachable);
+    assert!(unreachable[3].enabled);
 }

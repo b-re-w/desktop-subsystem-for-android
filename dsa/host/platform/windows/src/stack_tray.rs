@@ -540,7 +540,18 @@ fn show_menu(hwnd: HWND, x: i32, y: i32, keyboard: bool) {
     match picked {
         Some(stack_tray::STOP_ALL) => run_in_worker(true),
         Some(stack_tray::START) => run_in_worker(false),
+        Some(stack_tray::OPEN_SETTINGS) => open_settings(),
         _ => {}
+    }
+}
+
+/// Opens the settings app installed with this program.
+fn open_settings() {
+    let opened = crate::start_menu::default_uninstaller()
+        .ok_or_else(|| "the settings app's place is not known".to_string())
+        .and_then(|program| crate::app_window::launch::run_in_background(&program, ""));
+    if let Err(why) = opened {
+        log(&format!("the settings app could not be opened: {why}"));
     }
 }
 

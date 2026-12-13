@@ -1,6 +1,7 @@
-//! The words of DSA's own icon in the notification area: its tooltip, which names the state
-//! Android is in, its menu ([Stop all] and [Start]) and the question asked before [Stop all]
-//! closes open app windows, in each of the languages the interface is shown in.
+//! The words of DSA's own icon in the notification area: its tooltip and the menu's first
+//! line, which name the state Android is in, its menu items ([Stop all], [Start] and [Open
+//! settings]) and the question asked before [Stop all] closes open app windows, in each of the
+//! languages the interface is shown in.
 
 use crate::ui_language::UiLanguage;
 
@@ -15,6 +16,8 @@ pub struct StackTrayWords {
     pub stop_all: &'static str,
     /// The menu item that brings them back.
     pub start: &'static str,
+    /// The menu item that opens the settings app.
+    pub open_settings: &'static str,
     pub stopped: &'static str,
     pub starting: &'static str,
     pub active: &'static str,
@@ -44,6 +47,7 @@ pub fn stack_tray_words(language: UiLanguage) -> StackTrayWords {
          cancel| StackTrayWords {
             stop_all,
             start,
+            open_settings: "",
             stopped,
             starting,
             active,
@@ -56,7 +60,7 @@ pub fn stack_tray_words(language: UiLanguage) -> StackTrayWords {
             ask_body,
             cancel,
         };
-    match language {
+    let chosen = match language {
         UiLanguage::English => words(
             "Stop all",
             "Start",
@@ -295,5 +299,29 @@ pub fn stack_tray_words(language: UiLanguage) -> StackTrayWords {
             "Açık uygulama pencerelerinin tümü ({count}) kapanacak ve Android kapatılacak.",
             "İptal",
         ),
+    };
+    StackTrayWords {
+        open_settings: open_settings(language),
+        ..chosen
+    }
+}
+
+/// The menu item that opens DSA's settings app, as the settings app's own words have it.
+fn open_settings(language: UiLanguage) -> &'static str {
+    match language {
+        UiLanguage::English => "Open DSA Settings…",
+        UiLanguage::Korean => "DSA 설정 열기…",
+        UiLanguage::Japanese => "DSA Settings を開く…",
+        UiLanguage::ChineseSimplified => "打开 DSA Settings…",
+        UiLanguage::ChineseTraditional => "打開 DSA 設定…",
+        UiLanguage::Spanish => "Abrir Ajustes de DSA…",
+        UiLanguage::French => "Ouvrir DSA Settings…",
+        UiLanguage::German => "DSA Settings öffnen …",
+        UiLanguage::PortugueseBrazil => "Abrir Ajustes do DSA…",
+        UiLanguage::Russian => "Открыть Настройки DSA…",
+        UiLanguage::Italian => "Apri Impostazioni DSA…",
+        UiLanguage::Vietnamese => "Mở Cài đặt DSA…",
+        UiLanguage::Indonesian => "Buka Pengaturan DSA…",
+        UiLanguage::Turkish => "DSA Ayarları'nı aç…",
     }
 }

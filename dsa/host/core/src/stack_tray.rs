@@ -30,11 +30,15 @@ pub const STOP_WAIT: Duration = crate::session::DEFAULT_STOP_TIMEOUT;
 pub const STOP_ALL: u32 = 1;
 /// The menu item that brings them back.
 pub const START: u32 = 2;
+/// The menu's first line, which says the state Android is in. It cannot be chosen.
+pub const STATE: u32 = 3;
+/// The menu item that opens DSA's settings app. It can always be chosen.
+pub const OPEN_SETTINGS: u32 = 4;
 
 /// One item of the icon's menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuItem {
-    /// [`STOP_ALL`] or [`START`].
+    /// [`STATE`], [`STOP_ALL`], [`START`] or [`OPEN_SETTINGS`].
     pub id: u32,
     pub label: &'static str,
     /// False for an item that cannot apply in the current state.
@@ -52,13 +56,14 @@ pub struct MenuFacts {
     pub busy: bool,
 }
 
-/// The icon's menu: [Stop all], then [Start], each enabled only when it can apply.
+/// The icon's menu: the state Android is in (a line that cannot be chosen), [Stop all] and
+/// [Start], each enabled only when it can apply, and [Open settings], always enabled.
 ///
 /// [Stop all] applies while Android runs in any state but `Stopping`, and while it is stopped
 /// but the window manager still runs (it started at sign-in), since there is still something
 /// to end. [Start] applies once Android is stopped. While the service cannot be reached,
 /// while Android is stopping, and while an earlier choice is under way, neither applies.
-pub fn menu(facts: MenuFacts, words: &StackTrayWords) -> [TrayMenuItem; 2] {
+pub fn menu(facts: MenuFacts, words: &StackTrayWords) -> [TrayMenuItem; 4] {
     let (stop_all, start) = if facts.busy {
         (false, false)
     } else {
@@ -76,6 +81,11 @@ pub fn menu(facts: MenuFacts, words: &StackTrayWords) -> [TrayMenuItem; 2] {
     };
     [
         TrayMenuItem {
+            id: STATE,
+            label: state_words(facts.state, words),
+            enabled: false,
+        },
+        TrayMenuItem {
             id: STOP_ALL,
             label: words.stop_all,
             enabled: stop_all,
@@ -84,6 +94,11 @@ pub fn menu(facts: MenuFacts, words: &StackTrayWords) -> [TrayMenuItem; 2] {
             id: START,
             label: words.start,
             enabled: start,
+        },
+        TrayMenuItem {
+            id: OPEN_SETTINGS,
+            label: words.open_settings,
+            enabled: true,
         },
     ]
 }

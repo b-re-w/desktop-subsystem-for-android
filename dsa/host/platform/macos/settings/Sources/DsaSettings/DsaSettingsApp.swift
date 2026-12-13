@@ -96,9 +96,9 @@ struct DsaSettingsApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// DSA's menu bar item is dsa-tray's, which runs all session long, so the menu bar shows
-    /// one DSA item and this app ends with its window.
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    /// The app keeps running after its window closes, as it did when it had the menu bar item
+    /// (now dsa-tray's), so the item's [Open settings] finds it running.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 /// Opens the settings window, or brings it to the front.
