@@ -140,6 +140,60 @@ fn fr48_a_thread_reads_its_own_data_through_the_bases_the_kernel_gave_it() {
 }
 
 #[test]
+fn fr48_a_compartment_is_full_at_the_hosts_limit_and_has_room_again_when_a_thread_ends() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, TWO_CALLS, Access::READ_WRITE);
+    let mut threads: Vec<_> = (0..Compartment::MAX_THREADS)
+        .map(|_| {
+            compartment
+                .thread(CODE_AT, DATA_AT + 0x1000)
+                .expect("a thread within the limit")
+        })
+        .collect();
+    assert!(compartment.thread(CODE_AT, DATA_AT + 0x1000).is_err());
+
+    threads.pop();
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("room again");
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+}
+
+#[test]
+fn fr48_a_new_thread_starts_clean_where_an_ended_thread_ran() {
+    let Some(_turn) = hypervisor() else { return };
+    // mov r15, 0x1122334455667788; syscall
+    const MARKS_R15: &[u8] = &[
+        0x49, 0xBF, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x0F, 0x05,
+    ];
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, MARKS_R15, Access::READ_WRITE);
+    let mut first = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    let mut frame = first.frame().unwrap();
+    frame[x86_64::FRAME_FS_BASE] = DATA_AT;
+    first.set_frame(&frame).unwrap();
+    assert_eq!(first.run().unwrap(), Exit::Syscall);
+    assert_eq!(first.get(&[Reg::R15]).unwrap(), [0x1122_3344_5566_7788]);
+    drop(first);
+
+    // The next thread runs where the first one did, and sees nothing of it.
+    let second = compartment
+        .thread(CODE_AT, DATA_AT + 0x800)
+        .expect("a thread");
+    let frame = second.frame().unwrap();
+    for (register, value) in x86_64::FRAME.iter().zip(frame) {
+        let expected = match register {
+            Reg::Rip => CODE_AT,
+            Reg::Rsp => DATA_AT + 0x800,
+            Reg::Rflags => 0x2,
+            _ => 0,
+        };
+        assert_eq!(value, expected, "{register:?}");
+    }
+}
+
+#[test]
 fn fr52_code_reads_no_memory_that_is_not_attached() {
     let Some(_turn) = hypervisor() else { return };
     // mov rax, [0x40000000]
