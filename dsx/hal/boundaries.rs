@@ -265,7 +265,7 @@ impl Boundaries {
     /// Reads and indexes a file's bytes.
     pub fn from_bytes(data: &[u8]) -> Result<Boundaries, String> {
         if !data.starts_with(MAGIC) {
-            return Err("this is not a DSA boundary file, or one of another format".into());
+            return Err("this is not a boundary file, or one of another format".into());
         }
         let mut r = Reader {
             data,
