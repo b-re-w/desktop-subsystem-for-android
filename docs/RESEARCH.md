@@ -5838,3 +5838,163 @@ Doze를 강제하지 않으면 FR-12의 "놓인 위젯은 `Dozing` 상태에서�
 - 격리 칸을 만드는 것은 게스트 프로세스다. 게스트 프로세스가 권한 없는 AppContainer 안에 있으면 격리 칸을 만들지 못한다.
 - 커널 프로세스를 AppContainer에 넣고 게스트 프로세스를 그 자식으로 띄우면 자식도 같은 AppContainer에 들어간다. 그러면 위와 같은 이유로 격리 칸을 만들지 못한다.
 - 따라서 지금 아는 것으로 되는 길은 둘이다. 게스트 프로세스를 서비스(`dsa-hostd`)가 낮은 무결성 수준과 특권 없는 토큰으로 띄우고 커널 프로세스와 잇는 길, 또는 파티션을 만들 수 있는 AppContainer 권한을 찾는 길이다. 둘째는 있는지부터 조사해야 한다.
+
+## R107. 커널 `arch/`를 Windows 사용자 모드 프로그램으로 빌드하는 방법과 그 `arch/`가 해야 할 일 (2026-12-14)
+
+PROJECT의 B3("커널 `arch/`")는 빌드 방법을 먼저 조사해 적고 시작한다고 한다. 이 절이 그 조사다. 코드는 짓지도 돌리지도 않았다. 모든 내용은 소스를 읽은 것이고, 읽은 것과 추론한 것을 나눠 적는다.
+
+### 질문
+
+1. 안드로이드 공통 커널(ACK)을 새 `arch/`로 `dsa-kernel.exe` 안에서 도는 Windows 사용자 모드 프로그램으로 어떻게 빌드하는가.
+2. 그 `arch/`는 정확히 무엇을 제공해야 하는가. 각 부분에 이미 있는 `dsx` 호출은 무엇이고 빠진 것은 무엇인가.
+
+### 답 (요약)
+
+- **빌드 방법은 (가) ELF 적재를 권한다.** 커널은 보통의 Linux 도구(clang/LLVM, Kbuild, `vmlinux.lds`)로 x86-64 ELF를 만들고, `dsa-kernel.exe`가 그 ELF를 자기 프로세스에 올려 부른다. 호스트 쪽(UML의 `os-Linux/`에 해당)은 Rust로 쓴 네이티브 Windows 코드이고, 커널은 좁은 함수 표 하나로만 그것을 부른다. 경계의 호출 규약은 표의 함수형에 `__attribute__((ms_abi))`를 달거나, Rust 쪽을 `extern "sysv64"`로 써서 맞춘다.
+- **(나) PE/COFF 직접 빌드는 권하지 않는다.** 커널 공통 코드의 인라인 어셈블리와 헤더가 ELF 섹션 문법(`.pushsection ...,"a"`, `@progbits`, `.type`)과 링커 스크립트의 시작·끝 심볼에 기대므로, `arch/` 밖의 공통 파일을 고쳐야 한다. LKL조차 64비트 Windows에서는 Cygwin GCC와 패치한 binutils로 빌드한다(아래 근거).
+- **`arch/`의 모양은 UML을 따른다.** 커널 CPU마다 호스트 스레드 하나, 태스크 전환은 스택 바꾸기, 인터럽트는 "CPU마다 걸린 표시 + 깨우기", 물리 메모리는 풀(`dsx_memory::Pool`), 페이지 표의 변경은 `dsx_memory::Change` 큐, 시스템 콜과 폴트는 채널(`dsx_syscall::Channel`)의 `Request`. UML의 seccomp 모드(6.16부터)는 우리 채널과 거의 같은 구조(공유 페이지에 레지스터, futex로 깨우기)라서 가장 가까운 본보기다.
+- **SMP는 mainline UML에 6.19에서 처음 들어갔고, 커널 쪽만이다.** 고정할 후보인 android17-6.18에는 없다. 우리는 `arch/`를 새로 쓰므로 방식만 참고한다.
+- **라이선스:** UML과 LKL의 코드를 우리 `arch/` 파일에 옮겨 오면 그 파일은 GPL-2.0-only가 되어 "GPL-2.0-only OR Apache-2.0"을 쓸 수 없다. 방식만 읽고 코드는 새로 쓴다. 또 `dsa-kernel.exe`에 같이 링크되는 Rust 크레이트는 GPL-2.0과 섞일 수 있는 라이선스(MIT, BSD 등)로 받아야 한다. Apache-2.0만 주는 크레이트는 GPL-2.0-only와 한 실행 파일로 묶을 수 없다(추론, 아래 "모르는 것" 9).
+
+### 조사한 것
+
+#### 0. 커널 판
+
+- **확인:** 저장소의 `dsa/kernel/wsl-kernel.tag`는 `linux-msft-wsl-6.18.64.1`이다. 이것은 `preview`의 VM 커널이고, 새 구조의 ACK 판은 아직 어디에도 고정되어 있지 않다. `dsx/kernel/`도 아직 없다.
+- **확인:** ACK의 현재 분기는 android16-6.12(지원 종료 2029-07-01)와 android17-6.18(분기 2025-11-30, 지원 종료 2030-07-01)이다. android17-6.18의 2026-06 릴리스 빌드는 6.18.21이다(source.android.com).
+- **권고:** android17-6.18. 가장 새 LTS이고, 지금 VM 커널도 6.18이라 설정 지식을 그대로 옮긴다. 아래 UML 인용은 6.12(구조 설명), 6.18(seccomp 모드), 6.19(SMP)를 읽었다.
+
+#### 1. UML이 하는 일과 우리의 대응
+
+UML의 진입은 `arch/um/os-Linux/main.c`의 `main()`이 `linux_main()`(`arch/um/kernel/um_arch.c`)을 부르고, 그것이 `start_uml()`(`arch/um/kernel/skas/process.c`)로 `start_idle_thread()`(`arch/um/os-Linux/skas/process.c`)에 들어가, 그 스택에서 `start_kernel_proc()`가 `start_kernel()`을 부르는 순서다(6.12에서 함수 이름 확인). 아래 표의 "있는 것"은 이 저장소의 `dsx/`에 지금 있는 이름이다.
+
+| UML의 부분 (파일, 함수) | 하는 일 | 우리의 대응: 있는 것 | 빠진 것 |
+| --- | --- | --- | --- |
+| 시작: `os-Linux/main.c` `main()`, `kernel/um_arch.c` `linux_main()`, `setup_arch()`, `skas/process.c` `start_uml()` | 호스트 프로그램의 `main`에서 명령 줄과 메모리 크기를 읽고 `start_kernel()`로 들어간다 | 없음 | `dsa-kernel.exe`의 ELF 적재기, 진입 함수 `arch_entry(host_table, cmdline)`, `setup_arch()` |
+| 물리 메모리: `os-Linux/mem.c` `create_mem_file()`, `make_tempfile()`, `kernel/physmem.c` `setup_physmem()`, `map_memory()`, `phys_mapping()` | 물리 메모리를 호스트 임시 파일 하나로 만들고 커널 주소 공간에 통째로 매핑한다. 사용자 프로세스에는 같은 파일의 조각을 매핑한다 | `Pool::create`, `Pool::commit`, `Pool::address`, `Pool::handle`. 풀은 섹션 하나(`SEC_RESERVE`)이고 모든 게스트 프로세스가 같은 것을 연다. UML의 메모리 파일과 같은 자리다 | 쓰지 않게 된 페이지를 호스트에 돌려주는 호출. `pool.mingw.rs`에는 `MEM_COMMIT`만 있고, `SEC_RESERVE` 섹션의 뷰는 `VirtualFree(MEM_DECOMMIT)`로 되돌릴 수 없다(추론). 버디 할당기가 페이지를 놓을 때 부를 길이 필요하다("모르는 것" 3) |
+| 페이지 표 동기화: `kernel/tlb.c` `um_tlb_sync()`, `update_pte_range()`..`update_p4d_range()`, `kern_map()`, `kern_unmap()`, `kern_mprotect()`, `flush_tlb_mm()` | 커널이 쓴 진짜 Linux 페이지 표를 훑어, 바뀐 항목만 호스트의 `mmap`/`munmap`/`mprotect`로 사용자 프로세스에 반영한다. 6.12부터는 바뀐 항목에 표시를 하고 사용자 코드로 돌아가기 직전에 모아 처리한다 | `Change::Map`, `Change::Unmap`, `Changes::push`, `Changes::take`, `AddressSpace::apply`, `Attach::attach`/`detach`, `Reply::Apply`. 게스트 프로세스가 코드를 돌리기 전에 큐를 적용하는 것까지 있다(`dsx/process/guest.rs`) | `arch/`의 `set_pte_at`, `pte_clear`, `flush_tlb_*`, `update_mmu_cache`를 `Change`로 바꾸는 C 코드. PTE의 "물리 주소"는 풀 안의 오프셋으로 둔다 |
+| 호스트 호출 묶음: `os-Linux/skas/mem.c` `syscall_stub_alloc()`, `do_syscall_stub()`, `syscall_stub_flush()`, `map()`, `unmap()`, `protect()` | 사용자 프로세스 쪽 stub에게 시킬 `mmap`들을 공유 페이지에 쌓았다가 한 번에 실행시킨다 | `Changes` 큐가 정확히 이 자리다. 큐가 차면 `Reply::Apply`로 비운다 | 없음(형식만 C 쪽에 맞추면 된다) |
+| A/D 비트 흉내: `tlb.c`의 `update_pte_range()`는 young이 아니면 읽기도 쓰기도 막고, dirty가 아니면 쓰기를 막아 매핑한다(6.12에서 읽음) | 하드웨어가 접근·더러움 비트를 세우지 않으므로 첫 접근과 첫 쓰기를 폴트로 잡아 비트를 세운다 | `Request::Memory { address, write, execute }`가 폴트를 준다 | `arch/`의 폴트 처리(`handle_page_fault` 쪽)에서 young/dirty를 세우는 코드. WHP의 더러운 페이지 비트맵(`WHvQueryGpaRangeDirtyBitmap`)은 나중의 최적화 후보(미확인) |
+| 주소 공간 하나 = 호스트 프로세스 하나: `kernel/skas/mmu.c` `init_new_context()`, `destroy_context()`, `os-Linux/skas/process.c` `start_userspace()`, `__switch_mm()` | `mm`마다 stub 프로세스를 하나 띄운다. 전환 때는 어느 stub에 말할지만 바꾼다 | `Guest::start`(호스트 프로세스, 풀 핸들, 첫 채널, 멈춤 선, 변경 큐), `Guest::wait`, `Tie` | `init_new_context()`에서 `Guest::start`를 부르는 길. `exec`가 새 `mm`을 만들 때 같은 호스트 프로세스에서 격리 칸을 버리고 새로 만들 수 있는지(R103: 한 프로세스에 파티션 둘은 실패) 모른다("모르는 것" 5) |
+| 사용자 실행 고리: `os-Linux/skas/process.c` `userspace()`, `wait_stub_done()`, `wait_stub_done_seccomp()`, `get_skas_faultinfo()`, `handle_trap()`, `kernel/skas/syscall.c` `handle_syscall()`, `kernel/trap.c` `segv()` | CPU 스레드가 stub을 돌리고 멈출 때까지 기다린 뒤, 멈춘 이유(시스템 콜, SIGSEGV, 그 밖의 시그널)에 따라 커널 코드를 부르고 다시 돌린다. ptrace 모드는 `PTRACE_SYSEMU`, seccomp 모드(6.16)는 stub 안의 SIGSYS 처리기가 레지스터를 공유 페이지에 쓰고 futex로 커널을 깨운다 | `Channel::next`(커널 쪽이 `Request` 받기), `Channel::reply`, `Request::Syscall(Call)`, `Request::Memory`, `Request::Fault { vector }`, `Reply::Return`, `Reply::Resume`, `Reply::WantFrame`/`SetFrame`, `Request::Frame`. 채널은 20 µs 돌며 기다린 뒤 이벤트로 잠든다(R103: 깨어 있을 때 0.28 µs) | 기다리는 동안 그 CPU의 인터럽트에도 깨어나는 대기. 지금 채널은 이벤트 하나만 기다린다(`channel.mingw.rs`의 `WaitForSingleObject`). CPU의 인터럽트 이벤트와 같이 기다리는 `next_or(cpu_event)`가 필요하다 |
+| 스레드와 전환: `kernel/process.c` `__switch_to()`, `new_thread_handler()`, `fork_handler()`, `copy_thread()`, `os-Linux/skas/process.c` `new_thread()`, `switch_threads()` (setjmp/longjmp, `arch/x86/um/setjmp_64.S`) | 커널 태스크마다 커널 스택을 두고, CPU 스레드 하나 위에서 스택을 바꿔 가며 돈다 | 커널 쪽에는 없음. 게스트 쪽은 `Reply::Spawn`, `Request::Spawned`, `Request::Start { place }`로 새 사용자 스레드를 만든다 | `__switch_to`의 스택 바꾸기(어셈블리 몇 줄), `copy_thread()`에서 사용자 스레드면 `Reply::Spawn`, 새 프로세스면 `Guest::start`와 COW 매핑. Windows에서 스택을 바꿀 때의 문제는 3절 |
+| IRQ = 시그널: `os-Linux/signal.c` `sig_handler()`, `hard_handler()`, `block_signals()`, `unblock_signals()`, `um_set_signals()`, `mark_sigio_pending()`, `kernel/irq.c` `do_IRQ()`, `sigio_handler()`, `init_IRQ()` | `local_irq_disable`은 호스트 시그널을 막는 것이 아니라 "막힘" 표시만 하고, 그동안 온 시그널은 걸어 두었다가 `unblock_signals()`에서 다시 처리한다. 입출력은 SIGIO, 타이머는 SIGALRM | 없음 | CPU마다 "걸린 인터럽트" 비트와 깨우기 이벤트. `arch_local_irq_restore`와 사용자 코드로 돌아가는 길에서 비트를 처리한다. 돌고 있는 커널 코드를 비동기로 끊는 방법은 Windows에 시그널이 없어 따로 정해야 한다("모르는 것" 1) |
+| 타이머와 시계: `kernel/time.c` `timer_handler()`, `itimer_one_shot()`, `itimer_next_event()`(clockevent), `os-Linux/time.c` `os_timer_create()`, `os_timer_one_shot()`, `os_nsecs()`, `os_idle_sleep()` | 호스트 POSIX 타이머로 clockevent를, `clock_gettime`으로 clocksource를 만든다 | 없음 | 호스트 표의 `timer_oneshot(cpu, ns)`(고해상도 대기 타이머, `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`), `now_ns()`(QPC 또는 불변 TSC). 확인하지 않은 Windows API 이름은 추론이다 |
+| 쉬기: `kernel/process.c` `arch_cpu_idle()`, `um_idle_sleep()` | 할 일이 없으면 다음 타이머까지 호스트에서 잔다 | 없음 | CPU 이벤트와 타이머를 같이 기다리는 `idle_wait(cpu)`. Doze 측정(R105)의 쉴 때 CPU는 여기의 깨어남 수로 정해진다 |
+| 시그널 전달: `arch/x86/um/signal.c` `setup_signal_stack_si()`, `copy_sc_to_user()`, `copy_ucontext_to_user()`, `arch/um/kernel/signal.c` `do_signal()`, `handle_signal()` | 사용자 스택에 rt 시그널 프레임(레지스터와 FPU 상태)을 만들고 레지스터를 처리기로 바꾼다. `rt_sigreturn`에서 되돌린다 | `Reply::WantFrame` + `Request::Frame`(레지스터 20개, `x86_64::FRAME`), `Reply::SetFrame`, `Thread::extended`/`set_extended`(표준형 XSAVE), `Guest::stop`(돌고 있는 스레드에 시그널을 넘길 때) | 확장 상태를 채널로 커널 쪽에 넘기는 일(PROJECT B행의 "남은 것"에 이미 있다). 사용자 메모리에 프레임을 쓰는 것은 아래 uaccess로 된다 |
+| 사용자 메모리 읽고 쓰기: `kernel/skas/uaccess.c` `virt_to_pte()`, `maybe_map()`, `do_op_one_page()`, `raw_copy_from_user()`, `raw_copy_to_user()`, `strncpy_from_user()`, `arch_futex_atomic_op_inuser()` | 커널이 자기 페이지 표를 훑어 물리 페이지를 찾고, 물리 메모리 매핑을 통해 직접 읽고 쓴다. 없는 페이지면 폴트 처리를 커널 안에서 불러 채운다. 호스트 폴트에 기대지 않는다 | `Pool::address`, `AddressSpace::lookup`(게스트 쪽) | 같은 방식의 C 코드. 이 방식이면 `copy_from_user`가 호스트 예외를 쓰지 않으므로, Windows의 예외 처리는 커널 버그(`BUG()`, 잘못된 포인터)에만 쓰인다. `futex`의 원자 연산도 풀 매핑 위에서 그대로 된다 |
+| fork: `copy_thread()`, 일반 코드의 `copy_page_range()` | 커널 공통 코드가 COW를 정하고 PTE를 읽기 전용으로 바꾼다. UML은 그 결과를 `um_tlb_sync()`로 반영할 뿐이다 | B2의 COW 시험, `Pool::copy`, `Change::Map`의 access 바꾸기 | 없음(공통 코드가 한다). 비용은 B2에서 잰다 |
+| stub 페이지: `kernel/skas/stub.c` `stub_syscall_handler()`, `kernel/skas/stub_exe.c`, `stub_exe_embed.S`(6.13 이후), `arch/x86/um/shared/sysdep/stub_64.h` | 사용자 주소 공간 위쪽에 stub 코드와 데이터 페이지를 두고, 그 코드가 호스트 시스템 콜을 대신 낸다. seccomp 모드는 stub을 별도 실행 파일로 띄운다 | 게스트 호스트 프로세스 자체(`dsx/process/guest.rs`)와 격리 칸의 고정 페이지(`x86_64::fixed_pages`, 처음 2 MiB, 시스템 콜 목적지 `hlt; sysretq`). 우리의 stub은 격리 칸 밖에 있어서 사용자 주소를 차지하지 않는다 | 없음. UML보다 낫다: 사용자 주소 공간에 stub 페이지가 없다 |
+| 시스템 콜 표: `arch/x86/um/sys_call_table_64.c`, `arch/x86/entry/syscalls/syscall_64.tbl` | x86-64 사용자 ABI를 그대로 쓴다 | `Call { number, arguments }` | 같은 방식의 표. UML처럼 x86 uapi 헤더(시스템 콜 번호, `sigcontext`, `ptrace` 레지스터)를 우리 `arch/` 안의 x86 하위 폴더에서 끌어 쓴다 |
+| vDSO | 6.19에서 정리됨(머지 커밋에 "vDSO cleanups") | B1의 "vDSO의 시간은 안에서 끝낸다" | vvar 페이지를 풀에 두고 모든 격리 칸에 읽기로 붙이기 |
+
+UML의 seccomp 모드(`os-Linux/skas/process.c`의 `wait_stub_done_seccomp()`, `using_seccomp`, `FUTEX_IN_CHILD`; 6.18에서 읽음)는 stub이 SIGSYS 처리기에서 레지스터를 공유 페이지에 쓰고 `FUTEX_WAKE`로 커널을 깨우고 `FUTEX_WAIT`로 답을 기다린다. 우리 `Channel`의 `Slot`(상태, 양쪽 잠듦 표시, 레지스터 40워드)과 같은 생각이다. 다른 점은 둘이다. 우리는 커널이 다른 프로세스에 직접 `mmap`을 시킬 수 없어 변경 큐를 게스트 쪽이 적용하고, 사용자 코드는 호스트 프로세스가 아니라 그 안의 WHP 격리 칸에서 돈다.
+
+#### 2. SMP
+
+- **확인:** mainline UML은 오랫동안 단일 CPU였다(2002년 SMP 패치가 있었으나 사라졌고 2007년 메일링 리스트에서 "지원하지 않음"). Tiwei Bie의 "um: Add SMP support" 연재(v2 2025-08, v4 2025-10)가 6.19 병합 창에 들어갔다. Linus가 2025-12-06 `uml-for-linux-6.19-rc1`을 병합했고, 머지 메시지는 "initial SMP support (only kernel)"이다. 6.19는 2026-02-08에 나왔다. 6.19 트리에 `arch/um/os-Linux/smp.c`와 `arch/um/kernel/smp.c`가 있고 6.18에는 없다(GitHub에서 폴더 목록 비교).
+- **확인(커버 레터):** 가상 CPU마다 호스트 스레드 하나. IPI는 실시간 시그널. 타이머는 CPU마다(`time.c`, `time-internal.h`). 쉬기는 일반 idle 스레드와 `need_resched` 기반. 스핀락은 하위 아키텍처(`arch/x86/um/asm/spinlock.h`). 제약: 한 프로세스의 사용자 스레드들은 여전히 단일 스레드 stub 하나에서 돌아, 같은 프로세스의 스레드끼리는 동시에 돌지 않는다. Kconfig 기본값은 꺼짐.
+- **우리 쪽에서 필요한 것(추론):**
+  - **CPU = 호스트 스레드.** 커널 CPU 수는 호스트 논리 프로세서 수로 둔다. 사용자 모드인 태스크도 CPU 하나를 차지한다(UML과 같고, 진짜 하드웨어와 같다). CPU 스레드는 그동안 그 태스크의 채널에서 기다린다. 그래서 동시에 도는 게스트 스레드는 커널 CPU 수를 넘지 않고, 리눅스 스케줄러의 회계가 맞다. 우리 격리 칸은 스레드마다 가상 프로세서가 있어서 UML의 "같은 프로세스 스레드는 동시에 못 돈다" 제약이 없다.
+  - **선점:** 타이머 인터럽트에서 `need_resched`이면 `Guest::stop(place)`로 사용자 스레드를 격리 칸에서 꺼내고, `Request::Stopped`(또는 먼저 온 다른 요청)를 받은 뒤 `schedule()`한다. `Guest::stop`과 `Request::Stopped`는 이미 있다. 그 왕복 시간은 재지 않았다.
+  - **per-CPU:** x86 커널은 `%gs`로 per-CPU에 닿지만 Windows x64에서 `GS`는 TEB이므로 건드릴 수 없다. `asm-generic/percpu.h`(`__per_cpu_offset[]`)를 쓰고, CPU 번호와 `current`는 `thread_info`나 호스트 스레드의 TLS 칸에서 읽는다. ELF 코드에서 Windows TLS를 쓰려면 TEB의 `TlsSlots`를 직접 읽는 방법이 있다(오프셋은 추론, "모르는 것" 7).
+  - **IPI:** 대상 CPU의 "걸린 인터럽트" 비트를 원자적으로 세우고 그 CPU의 이벤트를 깨운다. 대상이 채널이나 idle에서 자고 있으면 바로 깨고, 커널 코드를 돌고 있으면 다음 인터럽트 허용 지점에서 본다.
+  - **쉬기:** `NO_HZ_IDLE`로 쉬는 CPU에는 틱이 없다. 사용자 모드에서 오래 도는 태스크를 위한 `NO_HZ_FULL`은 나중 일이다.
+  - **선점 모델:** 돌고 있는 커널 코드를 비동기로 끊는 길이 확인되기 전에는 `PREEMPT_NONE` 또는 `PREEMPT_VOLUNTARY`로 시작하고, 인터럽트는 허용 지점에서 처리한다. GKI 기본은 `PREEMPT=y`다. 비동기로 끊는 후보는 3절 (가)의 4번째 항목.
+
+#### 3. Windows에서 빌드하는 방법
+
+공통 사실(확인): Kbuild는 POSIX 호스트(make, bash, 호스트 C 컴파일러로 `scripts/`의 도구를 짓는다)가 있어야 돈다. 어느 방법이든 커널 빌드는 Linux(CI의 Ubuntu 실행기나 WSL)에서 한다. 이 PC의 git bash PATH에는 `clang`, `ld.lld`, `lld-link`가 없다. Visual Studio나 WSL 안에 있는지는 확인할 것.
+
+**(가) ELF로 빌드하고 `dsa-kernel.exe`가 올린다 (권고)**
+
+- 빌드: 우리 `arch/`(이름 예: `arch/dsx`)로 `make ARCH=dsx LLVM=1`. 결과는 `-ffreestanding -mno-red-zone -mcmodel=` 등 커널 기본 플래그로 지은 x86-64 ELF다. libc를 링크하지 않는다(UML은 glibc를 링크하지만 우리 호스트 층은 ELF 밖에 있다). 형식은 재배치 정보가 `R_X86_64_RELATIVE`뿐인 static PIE나, LKL처럼 `ld -r`한 재배치 가능 객체 하나가 후보다. Windows의 ASLR과 겹치지 않도록 적재기가 주소를 고르고 재배치를 적용한다.
+- 공통 코드는 바꾸지 않는다. 섹션, initcall, `__ksymtab`, 모듈, static key, alternatives, per-CPU 섹션이 모두 평소의 ELF 링커 스크립트로 된다. 커널 모듈은 Android가 쓰는 GKI 모듈을 우리가 싣지 않으므로 `MODULES=n`으로 시작할 수 있다.
+- 경계의 ABI 문제와 처리:
+  1. **호출 규약:** 커널은 SysV, Windows는 Microsoft x64(인자 레지스터, 32바이트 shadow space, XMM6~15 보존)다. 표의 함수형에 `__attribute__((ms_abi))`를 달면 clang이 경계에서 바꾼다. 반대 방향(호스트가 커널의 진입점, 스레드 시작점을 부를 때)은 Rust의 `extern "sysv64"`로 부른다. 커널 코드는 `-mgeneral-regs-only`라 XMM 보존 문제는 경계에서만 생긴다.
+  2. **스택:** 커널 태스크 스택(기본 16 KiB)은 커널이 할당한 메모리다. 그 스택에서 Win32 API나 Rust 코드를 부르면 (i) TEB의 `StackBase`/`StackLimit`과 맞지 않아 `RtlUnwindEx`가 실패하고, (ii) Win32 API가 16 KiB 안에 들지 않을 수 있다. LKL PR #630이 "스레드 스택 사이를 뛸 때 `RtlUnwindEx()`가 실패해 MinGW의 SEH 없는 setjmp를 쓴다"고 적었다(확인). 그래서 모든 호스트 호출은 표의 작은 트램펄린이 CPU 스레드 자신의 스택(Windows가 만든 스택)으로 옮겨 부른다. 커널 코드는 호스트 스택을 쓰지 않고, 호스트 코드는 커널 스택을 쓰지 않는다.
+  3. **red zone:** 커널은 원래 `-mno-red-zone`이다. Windows x64 ABI에는 red zone이 없다. 문제없다.
+  4. **인터럽트와 비동기 끊기:** Windows에는 스레드로 가는 시그널이 없다. 후보는 셋이다. (a) 허용 지점에서만 처리(UML의 `unblock_signals()`가 걸린 시그널을 다시 처리하는 방식과 같다). (b) `QueueUserAPC2`의 special user APC(Windows 11에서 문서화, 경고 가능 대기 없이 끼어든다. 이 조사에서 문서를 다시 읽지 않았다). (c) `SuspendThread` + `GetThreadContext`/`SetThreadContext`로 RIP를 처리기로 돌리기. (b)와 (c)는 CPU 스레드가 호스트 코드 안(힙 잠금 등)에 있을 때 끼어들면 위험하므로, CPU마다 "지금 커널 코드에 있다" 표시를 두고 그때만 쓴다. (a)로 시작하고 지연을 잰다.
+  5. **예외와 폴트:** uaccess가 호스트 폴트를 쓰지 않으므로(1절), 커널 ELF 안의 예외는 버그(`ud2`의 `BUG()`, 잘못된 포인터)뿐이다. `AddVectoredExceptionHandler`로 받아 `__bug_table`/oops로 넘긴다. VEH는 프레임 기반 처리기보다 먼저 불린다(문서 기억, 미확인). `KiUserExceptionDispatcher`가 `CONTEXT`(약 1.2 KiB)와 예외 레코드를 지금 스택에 쌓으므로 커널 스택에 그만큼 여유가 있어야 한다. ELF 코드에는 `.pdata`가 없어서 디버거가 커널 프레임을 풀지 못한다. `RtlAddFunctionTable`로 등록할지는 나중 일이다.
+  6. **guard page:** 커널 스택은 Windows 스택이 아니므로 guard page가 없다. 커널의 `VMAP_STACK`과 같은 효과를 내려면 스택 아래 한 페이지를 `PAGE_NOACCESS`로 두고 VEH에서 스택 넘침으로 보고한다.
+  7. **CET 그림자 스택:** `dsa-kernel.exe`가 CET 호환(`/CETCOMPAT`)으로 표시되면 스택 바꾸기(`__switch_to`)가 그림자 스택과 맞지 않아 끝난다(추론). 이 exe는 CET 호환 표시를 하지 않거나, 전환을 Windows fiber로 한다. 둘 중 무엇인지는 실험으로 정한다.
+  8. **실행 메모리:** 적재기는 ELF의 텍스트를 `PAGE_EXECUTE_READ`로 둔다. 프로세스에 ACG(동적 코드 금지)를 걸면 안 된다. 낮은 권한 토큰(R106, Q28)에서도 되는지는 재야 한다.
+- 장점: 공통 커널 코드를 하나도 고치지 않는다. 같은 ELF 형식과 적재기를 macOS 호스트에서도 쓴다(Mach-O로 바꿀 필요가 없다). 커널의 도구(`objtool`, `kallsyms`, `scripts/`)가 그대로 돈다.
+- 단점: 적재기와 트램펄린을 우리가 쓴다(작다). Windows 디버거와 프로파일러가 커널 심볼을 모른다.
+
+**(나) clang `--target=x86_64-windows-gnu`/`-msvc`로 PE/COFF를 바로 만든다**
+
+깨지는 것(공통 코드 기준, 추론과 확인을 섞음):
+
+- **링커 스크립트:** `include/asm-generic/vmlinux.lds.h`와 `arch/*/kernel/vmlinux.lds.S`가 initcall 단계, `__ksymtab`, `__param`, `.data..percpu`, `__ex_table`, `__jump_table`, `.altinstructions`, `__bug_table`의 시작·끝 심볼을 만든다. `lld-link`는 링커 스크립트를 받지 않는다(LLD COFF 기억, 이 조사에서 문서를 다시 읽지 않았다). 남는 길은 MinGW의 GNU ld(PE 에뮬레이션에서 링커 스크립트를 받는다)이거나, MSVC CRT처럼 `$` 섹션 정렬(`.CRT$XCA`..`$XCZ`)로 시작·끝을 흉내 내는 것인데, 후자는 `include/linux/init.h`, `export.h`, `percpu-defs.h` 같은 공통 헤더를 고쳐야 한다. "`arch/`만 새로" 원칙과 어긋난다.
+- **인라인 어셈블리:** 공통 헤더와 x86 헤더가 `.pushsection __jump_table, "aw"`, `@progbits`, `.type sym, @function`, `.size`를 쓴다. COFF 어셈블러는 `.def`/`.scl`/`.endef`와 다른 섹션 플래그 문법을 쓴다. static key, alternatives, `BUG()`, extable이 걸린다.
+- **modpost:** ELF만 읽는다. LKL의 2015년 Windows 패치는 ELF가 아닐 때 `scripts/mod`를 짓지 않고 `scripts/link-vmlinux.sh`에서 modpost와 섹션 불일치 검사를 건너뛰게 했다(확인). 그 패치는 `pe-i386`(32비트)이었고, 기호 앞의 `_`(`HAVE_UNDERSCORE_SYMBOL_PREFIX`), `gnu_printf`, `stdarg.h` 우회를 더했으며, MinGW binutils에 weak 기호 패치가 있어야 했다(확인).
+- **LLP64:** Windows 대상의 `long`은 32비트다. 커널은 `long`이 포인터 크기라는 가정을 곳곳에 한다. LKL은 64비트 Windows에서 이 문제 때문에 커널을 `x86_64-pc-cygwin-gcc`(PE/COFF를 내지만 LP64)로 짓고, 사용자 쪽만 MinGW로 지으며, NT weak external 패치 셋을 얹은 binutils 2.47을 직접 빌드한다(PR #630, 2026-12-03 병합, 확인). clang의 `-windows-gnu`/`-msvc`는 LLP64라 그대로는 안 된다(추론).
+- **결론:** (나)는 공통 코드 수정, 별도 GCC 대상, 패치한 binutils를 요구한다. ACK을 따라갈 때마다 이 수정을 다시 맞춰야 한다.
+
+**(다) 앞선 사례**
+
+| 사례 | 무엇인가 | 가져올 방법 | 맞지 않는 것 | 라이선스 |
+| --- | --- | --- | --- | --- |
+| LKL (`github.com/lkl/linux`, `arch/lkl`) | 커널을 라이브러리로. Windows 호스트 지원(32비트는 2015년, 64비트는 PR #630, 2026-12-03 병합) | 호스트 연산 표 `struct lkl_host_operations`(`arch/lkl/include/uapi/asm/host_ops.h`: `print`, `panic`, `sem_*`, `mutex_*`, `thread_create`, `tls_*`, `mem_alloc`, `time`, `timer_set_oneshot`, `jmp_buf_set`, `jmp_buf_longjmp`, `mmap`/`munmap` 등)라는 좁은 경계의 모양. Windows에서 스택 사이를 뛸 때의 함정 | 커널 스레드마다 호스트 스레드를 두고 `__switch_to`가 세마포어로 넘긴다(`arch/lkl/kernel/threads.c`: `sem_up(next)`, `sem_down(prev)`). 전환마다 호스트 문맥 전환 두 번이다(R103의 이벤트 왕복 4.5 µs 수준으로 추론). Kconfig가 `!SMP`, `!SECCOMP`, `!COREDUMP`에 묶여 있다. 사용자 프로세스가 없다. 지금은 `CONFIG_MMU`("LKL MMU implementation") 선택이 있다. INTENT D1의 "MMU 없음"은 이제 정확하지 않지만 사용자 프로세스가 없다는 판단은 그대로다 | GPL-2.0 (커널 트리) |
+| UML (`arch/um`, `arch/x86/um`) | 커널을 Linux 호스트의 프로세스로. 1절 | 구조 전체 | Linux 호스트 전용(ptrace, seccomp, `mmap` 파일, 시그널) | GPL-2.0 |
+| UML의 옛 Windows/Cygwin 포트 | 있었다는 기록을 찾지 못했다. 확인하지 못함 | | | |
+| coLinux | Windows 커널 드라이버로 Linux 커널을 ring 0에서 협력적으로 돌린다(32비트, 2011년 무렵 멈춤, 기억) | 없음 | 커널 드라이버를 요구한다. 사용자 모드가 아니다 | GPL-2.0 |
+| WSL1 (`lxcore.sys`) | NT 커널 안에서 Linux 시스템 콜을 다시 구현 | fork를 NT 메모리 관리자의 COW로 한 생각(INTENT D1에 기록) | 진짜 커널이 아니다 | 비공개 |
+| gVisor | Go로 다시 쓴 커널 | 시스템 콜을 가로채 다른 곳에서 처리하는 구조 | 진짜 커널이 아니다 | Apache-2.0 |
+| Drawbridge, Graphene/Gramine | 라이브러리 OS와 좁은 PAL(호스트 추상 층, 수십 개 호출) | 호스트 쪽 표를 작게, 의미가 분명하게 정의하는 방법. 우리의 호스트 표는 이 생각을 따른다 | 커널이 아니라 라이브러리 OS | Drawbridge 비공개 연구, Gramine LGPL-3.0 |
+
+**라이선스 표시(확인된 사실 + 결과):** UML과 LKL은 커널 트리의 GPL-2.0-only 파일이다. 그 코드를 우리 `arch/` 파일로 옮기거나 고쳐 쓰면 그 파일은 원저작자의 허락 없이 "OR Apache-2.0"을 붙일 수 없다. 그래서 (1) 우리 `arch/` 파일은 UML과 LKL의 방식을 읽고 처음부터 쓴다, (2) UML의 헤더나 `arch/x86`의 파일을 고치지 않고 `#include`로만 쓰는 것은 우리 파일의 라이선스를 바꾸지 않는다(결합물 전체는 GPL-2.0이다), (3) 브리프에 "UML, LKL 코드 복사 금지, 참고만"을 적는다. 또 (가)에서는 커널 ELF와 호스트 Rust 코드가 한 프로세스에서 서로 부르므로 INTENT D2가 말한 "커널 exe에 들어가는 우리 코드"에 호스트 표의 Rust 코드도 들어간다. 그 Rust 코드가 쓰는 크레이트는 MIT 등 GPL-2.0과 섞일 수 있는 쪽 라이선스로 받는다.
+
+#### 4. arm64 호스트(Windows on ARM, macOS)에서 달라지는 것
+
+이 절의 x86-64 전용 내용:
+
+- 커널 ELF 자체(다시 지어야 한다. 같은 `arch/`의 하위 아키텍처로 arm64를 더한다).
+- 호출 규약 바꾸기. Windows ARM64와 AAPCS64는 대부분 같지만 **x18**이 다르다: Windows ARM64에서 x18은 TEB를 가리키고, macOS에서는 플랫폼 예약이다. Linux arm64 커널은 shadow call stack에 x18을 쓴다. 우리 arm64 빌드는 `-ffixed-x18`로 x18을 건드리지 않고 SCS를 끈다(추론).
+- `%gs`와 TEB, `TlsSlots` 오프셋, `ms_abi`(arm64에는 없다), `sysv64`.
+- red zone(macOS arm64 ABI에는 128바이트 red zone이 있다. 커널 코드는 쓰지 않으니 경계에서만 본다).
+- CET 대신 arm64는 PAC/BTI. macOS의 실행 메모리는 `MAP_JIT`와 hardened runtime 권한(`com.apple.security.cs.allow-jit` 또는 `allow-unsigned-executable-memory`)이 있어야 ELF 텍스트를 올릴 수 있다(추론).
+- `dsx_syscall::x86_64`의 고정 페이지 표와 `hlt; sysretq` 목적지, XSAVE 형식(`extended.rs`).
+- UML 쪽 사실(시그널, ptrace)은 호스트 OS 차이이지 CPU 차이가 아니다.
+
+### 근거 링크와 버전
+
+- UML 함수 이름: `https://raw.githubusercontent.com/torvalds/linux/v6.12/arch/um/...`(`kernel/tlb.c`, `os-Linux/skas/process.c`, `os-Linux/skas/mem.c`, `kernel/skas/mmu.c`, `kernel/process.c`, `kernel/skas/process.c`, `kernel/um_arch.c`, `kernel/physmem.c`, `os-Linux/mem.c`, `kernel/time.c`, `os-Linux/time.c`, `kernel/irq.c`, `os-Linux/signal.c`, `kernel/skas/syscall.c`, `kernel/skas/uaccess.c`), `arch/x86/um/signal.c`. 2026-12-14에 읽음.
+- UML seccomp 모드: v6.18의 `arch/um/os-Linux/skas/process.c`(`wait_stub_done_seccomp`, `using_seccomp`), `arch/um/kernel/skas/stub_exe.c`. 6.16-rc1 병합(`https://lists.infradead.org/pipermail/linux-um/2024-October/008229.html`의 RFC, 6.13에는 넣지 않는다고 적음).
+- UML SMP: `https://lwn.net/Articles/1043532/`(v4 커버 레터, 2025-10), `https://lkml.iu.edu/hypermail/linux/kernel/2512.0/05970.html`(`[GIT PULL] uml 6.19-rc1`), `https://kernelnewbies.org/Linux_6.19`(2026-02-08 릴리스), 6.18과 6.19의 `arch/um/os-Linux/` 목록 비교(GitHub API).
+- LKL: `https://github.com/lkl/linux`(master, `arch/lkl/kernel/threads.c`, `arch/lkl/include/uapi/asm/host_ops.h`, `arch/lkl/Kconfig`), 2015년 Windows 패치 `https://lkml.iu.edu/hypermail/linux/kernel/1511.0/01878.html`, Win64 `https://github.com/lkl/linux/pull/630`(2026-12-03 병합).
+- ACK: `https://source.android.com/docs/core/architecture/kernel/android-common`, `https://source.android.com/docs/core/architecture/kernel/gki-android17-6_18-release-builds`.
+- 이 저장소: `dsx/syscall/{compartment,channel,stop,extended,x86_64}.rs`, `dsx/memory/{pool,space,changes,peer}.rs`, `dsx/memory/pool.mingw.rs`, `dsx/syscall/channel.mingw.rs`, `dsx/process/{guest,kernel}.rs`, RESEARCH R103, R106, PROJECT B행.
+
+### 권고
+
+**빌드 방법:** (가). ACK android17-6.18을 고정하고, `dsx/kernel/linux/`에 `arch/<이름>/`(C와 어셈블리, 첫 줄 `SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0`)과 받아 오기·빌드 스크립트를 둔다. 커널은 CI의 Linux에서 `LLVM=1`로 ELF를 짓고, `dsa-kernel.exe`(Rust)가 그것을 올린다. 호스트 표는 한 헤더(`arch/<이름>/include/asm/host.h`)에 `ms_abi` 함수 포인터로 정의하고, Rust 쪽의 같은 표는 `dsx/kernel/`의 플랫폼 파일(`host.mingw.rs`)이 채운다.
+
+**B3 안의 첫 이정표(이 순서):**
+
+1. **K0 뼈대 빌드:** 빈 `arch/`(Kconfig, Makefile, `vmlinux.lds.S`, 최소 `asm/` 헤더, 나머지는 `asm-generic`)로 `tinyconfig`에 가까운 설정이 링크된다. 통과: CI에서 ELF가 나오고, `readelf`로 진입점과 재배치 종류를 확인한다.
+2. **K1 적재와 첫 출력:** `dsa-kernel.exe`가 ELF를 올리고 호스트 표를 넘겨 진입점을 부른다. `start_kernel()` 전에 `host->print`로 한 줄을 낸다. VEH가 `ud2`를 받아 보고한다.
+3. **K2 `start_kernel()` 끝까지(단일 CPU):** 풀을 물리 메모리로(`setup_physmem` 자리), 스택 바꾸기 `__switch_to`, 커널 스레드, clockevent와 clocksource, idle, 걸린 인터럽트 처리. 통과: "No working init found"로 panic한다.
+4. **K3 `/init` 실행(단일 CPU):** initramfs(`CONFIG_INITRAMFS_SOURCE`)에 정적 x86-64 `/init` 하나. `kernel_execve` → `start_thread` → `init_new_context`에서 `Guest::start`, 페이지 표 변경을 `Change`로, 사용자 실행 고리(`Channel::next`/`reply`), 폴트(A/D 흉내), `write(1)`이 호스트 로그에 닿는다. 이것으로 PROJECT의 통과 조건("`dsa-kernel.exe`가 VM 없이 커널을 시작해 `/init`을 실행한다")에 닿는다.
+5. **K4 SMP:** CPU 수를 호스트 논리 프로세서 수로. CPU마다 호스트 스레드, IPI, CPU마다 타이머, `Guest::stop`으로 사용자 모드 선점. 통과: `/init`이 CPU 수만큼 스레드를 돌려 모두 동시에 돈다. B3의 "SMP"를 여기서 채운다.
+6. **K5 메모리 돌려주기:** 버디 할당기가 놓은 페이지를 호스트에 돌려준다(아래 3번 실험의 결과로).
+
+K0~K1은 B1, B2와 상관없이 바로 할 수 있다. K3부터 B1(격리 칸)과 B2(주소 공간)를 쓴다.
+
+**검증한 것과 추론한 것:** UML·LKL의 파일과 함수 이름, UML SMP와 seccomp 모드의 병합 판, LKL Windows 빌드의 도구와 제약, ACK 분기는 소스로 확인했다. 호출 규약 처리, 스택 트램펄린, VEH, CET, TLS, 인터럽트 끊기 방법, PE 빌드에서 깨지는 공통 헤더 목록, Windows API 이름은 기억과 추론이고 아래 실험으로 확인한다.
+
+### 모르는 것 (위험 순서, 각각 가장 작은 실험)
+
+1. **돌고 있는 커널 코드에 인터럽트를 넣는 방법과 그 지연.** 허용 지점에서만 처리하면 타이머가 얼마나 늦는지, special user APC나 `SetThreadContext`가 안전하게 끼어드는지. 실험: 작은 Rust exe가 자기가 할당한 스택에서 빈 루프를 돌리는 스레드에 (a) 플래그, (b) `QueueUserAPC2` special APC, (c) `SuspendThread`+`SetThreadContext`로 끼어들고 지연 분포를 잰다. 스레드가 `HeapAlloc` 안에 있을 때 끼어들어도 교착이 없는지 본다. 기계: 이 PC(Windows 11 빌드 26300), 실행은 디스패치하는 세션이 한다.
+2. **Windows 프로세스 안에서 ELF 코드를 남의 스택으로 돌리기.** `ms_abi` 표, 스택 트램펄린, VEH가 커널 스택 위의 `ud2`를 받는지, `CONTEXT`를 쌓을 여유, CET가 켜진 exe에서 스택 바꾸기가 끝나는지. 실험: clang으로 지은 200줄짜리 freestanding static-PIE ELF(두 스택 사이를 오가는 `switch_to`, 호스트 표 호출, `ud2`)와 그것을 올리는 Rust 적재기. 기계: ELF는 CI 또는 WSL, 실행은 이 PC. 이 PC에 clang이 있는지는 확인할 것.
+3. **풀의 페이지를 호스트에 돌려주기.** `SEC_RESERVE` 섹션의 뷰에서 `DiscardVirtualMemory`, `VirtualAlloc(MEM_RESET)`, `OfferVirtualMemory`가 실제 RAM과 commit을 줄이는지, 다른 프로세스와 WHP 파티션의 매핑에 무엇이 보이는지. 실험: `dsx_memory::Pool`에 256 MiB를 commit하고 쓴 뒤 각 호출로 놓고 작업 집합과 commit 양을 잰다. 기계: 이 PC. 메모리 목표(INTENT D1의 100 MiB)에 바로 걸린다.
+4. **사용자 모드 선점의 비용.** `Guest::stop` → `Request::Stopped` 왕복 시간과, 틱마다 선점할 때의 부하. 실험: 기존 `dsx/process` 시험 틀에 시간 재기를 더한다. 기계: 이 PC.
+5. **`exec`에서 같은 호스트 프로세스가 격리 칸을 새로 만들 수 있는지.** R103은 동시에 둘이 안 된다는 것만 쟀다. 실험: 파티션을 만들고 `WHvDeletePartition`한 뒤 다시 만들어 매핑과 실행이 되는지. 기계: 이 PC. 안 되면 `exec`마다 호스트 프로세스를 새로 띄운다(D25의 앱별 실행 파일과도 엮인다).
+6. **ACK 설정을 새 아키텍처로 맞추기.** GKI의 `gki_defconfig`는 x86_64와 arm64 전용이다. Android가 요구하는 설정(binder, binderfs, SELinux, cgroup, `android-base.config`)이 우리 `arch/`에서 모두 켜지는지, 어떤 x86 전용 선택(예: `X86_*`, KVM, 특정 드라이버)을 빼야 하는지. 실험: K0 뒤 `olddefconfig` 결과와 Android 요구 목록을 비교하는 스크립트. 기계: CI.
+7. **`current`와 CPU 번호를 어디서 읽을지.** TEB `TlsSlots`를 ELF 코드에서 직접 읽는 방법의 오프셋과 비용, 또는 `thread_info`를 스택 맨 아래에 두는 옛 방식. 실험: 2번 실험에 함께 넣는다.
+8. **CPU 스레드가 채널과 인터럽트를 같이 기다리는 비용.** 지금 채널은 이벤트 하나를 기다린다. `WaitForMultipleObjects`로 바꿀 때 R103의 0.28 µs(깨어 있을 때)와 잠들 때 값이 얼마나 바뀌는지. 실험: `dsx/syscall/examples/cost.rs`에 두 번째 이벤트를 더해 잰다. 기계: 이 PC.
+9. **`dsa-kernel.exe`에 들어가는 크레이트의 라이선스.** Apache-2.0만 주는 크레이트가 하나라도 있으면 GPL-2.0-only 커널과 한 실행 파일로 묶을 수 없다는 판단이 맞는지, 그리고 지금 `dsx` 크레이트들의 의존 목록. 실험: `cargo metadata`의 라이선스 필드를 훑는 스크립트(빌드 없음). 법적 판단은 소유자 몫이다.
+10. **android17-6.18 커널이 Android 16 사용자 영역을 돌리는지.** 커널과 플랫폼의 호환 표를 다시 확인할 것. 기계: 문서.
+11. **낮은 권한 토큰에서 실행 메모리 올리기.** R106의 낮은 무결성 수준 토큰으로 띄운 `dsa-kernel.exe`가 ELF 텍스트를 `PAGE_EXECUTE_READ`로 둘 수 있는지. 실험: R106의 프로그램에 `VirtualProtect` 한 줄을 더한다. 기계: 이 PC.
+12. **UML의 옛 Windows 포트와 UML의 nommu 작업**은 이번 조사에서 확인하지 못했다. 결정에는 영향이 없다고 본다.
