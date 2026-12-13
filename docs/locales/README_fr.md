@@ -23,25 +23,210 @@
 
 ## Présentation
 
-DSA exécute Android dans sa propre machine virtuelle légère et affiche chaque tâche Android
+DSA exécute les applications Android sur le bureau et affiche chaque tâche Android
 dans une fenêtre de bureau native. Chaque application a son propre bouton dans la barre des
 tâches, son entrée dans le menu Démarrer, ses notifications et son entrée dans la liste des
 applications installées, comme avec le Windows Subsystem for Android (WSA), auquel Microsoft a
 mis fin le 5 mars 2025. Toutes les parties de DSA sont open source, donc chacun peut le
 poursuivre.
 
+**Deux structures.** La version actuelle, 1.2.x, exécute Android dans sa propre machine
+virtuelle légère. DSA 1.3.0, en développement sur `develop` et non publié, n'a pas de
+machine virtuelle : le vrai noyau Linux s'exécute comme un seul programme de l'hôte
+(`dsa-kernel.exe` sous Windows), et chaque processus Android est un processus de l'hôte
+(voir [Architecture](#architecture)). Tout ce qui suit et n'est pas marqué 1.3.0 décrit la
+version publiée 1.2.x.
+
 **État.** DSA fonctionne sous Windows 11, sur les PC x64 et ARM64. Les versions antérieures à
 1.0 sont des préversions ; à partir de 1.0, les versions sont publiées sur un canal stable et
 sur un canal de préversion (voir
 [Mises à jour et canaux de publication](#mises-à-jour-et-canaux-de-publication)). Les
 fonctionnalités sont testées en CI, et leur vérification à la main sur du vrai matériel se
-poursuit à chaque version : signalez-nous ce que vous constatez. Linux et macOS sont en cours
-de développement et ne sont pas publiés (voir
+poursuit à chaque version : signalez-nous ce que vous constatez. Les autres hôtes sont en
+cours de développement et ne sont pas publiés (voir
 [Plateformes prises en charge](#plateformes-prises-en-charge)).
+
+## Plateformes prises en charge
+
+| Hôte | État |
+|---|---|
+| Windows 11, x64 | Publié sous le nom `DSA-v<version>-win-x64-setup.exe` (1.2.x, machine virtuelle dédiée). Dans 1.3.0, en développement, le noyau s'exécute comme `dsa-kernel.exe` et chaque processus Android reçoit un compartiment WHP |
+| Windows 11, ARM64 | Publié sous le nom `DSA-v<version>-win-arm64-setup.exe`. Android est lui aussi en ARM64, donc les applications ARM fonctionnent sans traduction |
+| Linux (x64, ARM64) | En cours, non publié. L'hôte KVM de la structure à machine virtuelle, le compositeur Wayland et les paquets `.deb` et `.rpm` sont compilés et exécutés en CI. Dans 1.3.0, le noyau invité vérifie chaque appel et transmet la plupart au noyau de l'hôte |
+| macOS (Apple silicon) | En cours, non publié. L'hôte basé sur le framework Virtualization d'Apple et son bundle d'application sont compilés en CI. Dans 1.3.0, chaque processus Android reçoit un compartiment Hypervisor.framework |
+| Android | Prévu pour 1.3.0, non publié. Comme sous Linux, le noyau invité vérifie chaque appel et transmet la plupart au noyau de l'hôte |
+| Navigateur web (WASM) | Prévu pour 1.3.0, non publié. Le noyau est compilé en WebAssembly |
+
+### Versions d'Android
+
+DSA prend en charge les deux versions majeures d'Android les plus récentes : aujourd'hui
+Android 16 et Android 17. Une version n'est plus prise en charge quand la deuxième version
+majeure plus récente sort ; Android 16 est donc pris en charge jusqu'à la sortie d'Android 18.
+Le programme de mise à jour de l'image fait passer chaque utilisateur à une version prise en
+charge et ne descend jamais de lui-même vers une version majeure inférieure. Vous pouvez
+choisir l'une ou l'autre des versions prises en charge dans DSA Settings ou avec
+`dsa android use` ; passer à la plus ancienne efface les données Android, car Android ne peut
+pas lire les données écrites par une version plus récente.
+
+<p align="center">
+  <img src="../../.github/assets/android-support.svg" alt="Chronologie des versions d'Android prises en charge par DSA : Android 16 et 17 depuis DSA 0.1.0 en octobre 2026, Android 18 et 19 attendus en 2027 et 2028" width="860">
+</p>
+
+Les dates postérieures à aujourd'hui sont des dates prévues, pas des versions publiées.
+
+## Architecture
+
+<p align="center">
+  <img src="../../.github/assets/dsa-architecture.svg" alt="Architecture de DSA : processus Android dans des compartiments d'isolation, le vrai noyau Linux comme un processus de l'hôte, périphériques utilisés par les API propres de l'hôte derrière la HAL, une fenêtre de l'hôte par tâche Android" width="860">
+</p>
+
+Voici la structure de DSA 1.3.0, en développement sur `develop`. La version actuelle, 1.2.x,
+exécute Android dans une machine virtuelle légère dédiée.
+
+## Ce qui le distingue
+
+- **Pas de machine virtuelle.** Le vrai noyau Linux, avec binder, s'exécute comme un seul
+  programme de l'hôte : `dsa-kernel.exe` sous Windows. Seul l'`arch/` du noyau est nouveau ;
+  le VFS, le réseau, l'ordonnanceur, la gestion de la mémoire et SELinux sont ceux du vrai
+  noyau. Il n'y a ni machine virtuelle, ni mémoire fixe de machine virtuelle, ni disque
+  virtuel, ni carte réseau virtuelle, ni démarrage de l'invité.
+- **Chaque processus Android est un processus de l'hôte avec un compartiment d'isolation.**
+  Sous Windows, le compartiment utilise WHP ; sous macOS, Hypervisor.framework. Il ne
+  contient ni Android ni noyau : il exécute le code de l'application sans modification et
+  envoie chaque `syscall` au processus du noyau. bionic, ART, le framework et les services
+  système sont les vrais. Windows a toujours besoin de la fonctionnalité Plateforme de
+  machine virtuelle pour les compartiments.
+- **La mémoire est celle des processus de l'hôte.** Il n'y a ni mémoire fixe de machine
+  virtuelle, ni limite de mémoire, ni réservation au démarrage, ni zram dans l'invité, ni
+  ajout à chaud ; l'hôte compresse et pagine. L'objectif est moins de 100 Mio de RAM réelle
+  sans application ouverte ; ouvrir une application n'ajoute que ce qu'elle utilise, et la
+  fermer rend cette part aussitôt.
+- **Un seul cache de fichiers.** Le système de fichiers du noyau fonctionne sur des
+  fichiers de l'hôte et utilise le cache de fichiers de l'hôte, donc un même fichier n'est
+  jamais dans deux caches. Le disque n'occupe que ce qui est utilisé, et ce qui est
+  supprimé revient aussitôt à l'hôte.
+- **Les périphériques s'utilisent comme pour tout programme de l'hôte.** Le processus du
+  noyau fait le travail de périphérique des services HAL d'Android par les API propres de
+  l'hôte. Il n'y a ni matériel virtuel, ni étape qui cède un périphérique, ni consentement
+  par périphérique. Un périphérique s'ouvre quand une application l'ouvre et se libère
+  quand elle le ferme ; la règle du système de l'hôte décide si deux programmes peuvent le
+  partager.
+- **Chaque processus Android apparaît dans le Gestionnaire des tâches.** Pas une machine
+  virtuelle (`vmmem`), mais les services et les applications d'Android, chacun avec sa
+  mémoire et son processeur. Y mettre fin au processus d'une application revient, pour
+  Android, à la mort de ce processus.
+- **Le bac à sable a trois couches.** Le noyau invité (SELinux, un uid par application,
+  seccomp) entre les applications et le système, le compartiment entre les applications et
+  l'hôte, et un jeton à faibles privilèges comme AppContainer entre le processus du noyau
+  et l'hôte.
+- **Une fenêtre de l'hôte par tâche Android.** Le hwcomposer transmet les couches de chaque
+  tâche au compositeur de l'hôte, et le canal de contrôle est une connexion à l'intérieur du
+  processus du noyau, pas un socket de machine virtuelle.
+- **Doze est l'état de repos.** Android ne s'arrête jamais, et aucun instantané n'est
+  utilisé.
+
+## Installation
+
+**Il vous faut** Windows 11 sur un PC x64 ou ARM64, avec la fonctionnalité Windows
+**Plateforme de machine virtuelle** activée. Le programme d'installation la vérifie et
+s'arrête avec des instructions si elle est désactivée.
+
+1. Activez la **Plateforme de machine virtuelle** : Paramètres > Système > Fonctionnalités
+   facultatives > Plus de fonctionnalités Windows, ou
+   `dism /online /enable-feature /featurename:VirtualMachinePlatform /all` dans un terminal
+   administrateur. Redémarrez.
+2. Téléchargez `DSA-v<version>-win-x64-setup.exe`, ou `DSA-v<version>-win-arm64-setup.exe` sur
+   un PC ARM64, depuis la [dernière version](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)
+   et vérifiez-le avec `SHA256SUMS.txt`.
+3. Exécutez-le. Le programme d'installation installe le service `DsaHost`, la commande `dsa`,
+   DSA Settings, l'APK Installer et la première image Android (téléchargée si le programme
+   d'installation n'en contient pas). Android démarre à l'ouverture de votre session, donc la
+   première application que vous ouvrez n'attend pas de démarrage.
+
+Aucun noyau à compiler et aucune modification de votre configuration WSL : DSA fournit son
+propre noyau et sa propre VM. La désinstallation supprime tout ce que DSA a écrit, sauf le
+disque Android de chaque utilisateur.
+
+## Mises à jour et canaux de publication
+
+DSA se met à jour lui-même, ainsi que l'image Android. Les deux sont signés, et rien n'est
+appliqué si la signature, la taille ou le hachage ne correspond pas.
+
+- **DSA lui-même.** Le service consulte une liste signée de versions et installe une version
+  plus récente quand l'Android d'aucun utilisateur ne tourne ; sinon il attend, et
+  `dsa update` installe immédiatement. Vous êtes prévenu avant et après. Une mise à jour ne
+  fait jamais passer DSA à une version inférieure.
+- **Canaux.** À partir de 1.0, il y en a deux : **stable**, et **préversion** pour les versions
+  encore en cours de finition. Le canal de préversion prend la plus récente des deux. Votre
+  canal dépend du programme d'installation utilisé, et les mises à niveau le conservent.
+  Changez-le avec **Get pre-release versions** (obtenir les préversions) sur la page
+  **Updates** (mises à jour) de DSA Settings, ou avec
+  `dsa settings set prerelease-updates on|off` (administrateurs). Quitter les préversions ne
+  fait jamais revenir DSA en arrière : il attend une version stable plus récente. Toutes les
+  versions antérieures à 1.0 sont des préversions.
+- **Image Android.** Les mises à jour de l'image ne dépendent pas du canal. Une image qui ne
+  parvient pas à démarrer est remplacée par la dernière image valide, et `dsa status` le
+  signale. Avec **Restart Android into updates by itself** (redémarrer Android de lui-même
+  pour appliquer les mises à jour), Android redémarre sur une mise à jour téléchargée quand
+  aucune fenêtre d'application n'est ouverte.
+- **Désactiver les mises à jour.** Les administrateurs peuvent désactiver **Update DSA
+  automatically** et **Update the Android image automatically** sur la page **Updates**.
+
+Les versions stables sont produites uniquement depuis `release`, après relecture. Les builds de
+`preview`, où se prépare la prochaine version, sont des préversions ou des builds de test pour
+les contributeurs.
+
+## Démarrage rapide
+
+Ouvrez une application Android depuis le menu Démarrer, ou utilisez la commande `dsa` :
+
+```
+dsa status                          # l'état d'Android et toute mise à jour en attente
+dsa install app.apk                 # installe un APK, ou un paquet d'APK divisés (.xapk, .apks, .apkm)
+dsa apps list                       # les applications installées
+dsa launch com.android.settings     # ouvre une application dans sa propre fenêtre
+dsa settings set clipboard off      # modifie un réglage (DSA Settings a les mêmes interrupteurs)
+dsa logcat -d -b all *:W            # le journal d'Android, avertissements et plus graves
+dsa logs collect -o diag.zip        # tout ce qu'un signalement de problème demande, en un seul zip
+```
+
+`dsa` sans argument liste toutes les commandes. Le journal d'Android reste en mémoire et ne
+parvient à l'hôte que tant que quelque chose le lit. Joignez `diag.zip` à un signalement de
+problème.
+
+## Limites
+
+Voici ce qui est vrai aujourd'hui, dans la version publiée 1.2.x :
+
+- Seul Windows est publié. Linux et macOS sont en cours, et les hôtes Android et navigateur
+  web sont prévus pour 1.3.0.
+- Android s'exécute dans une machine virtuelle dédiée, donc le Gestionnaire des tâches
+  affiche la machine virtuelle (`vmmem`) plutôt que chaque processus Android. La structure
+  sans machine virtuelle est 1.3.0, en développement.
+- DSA Settings s'affiche uniquement en anglais et en coréen.
+- Seules les applications 64 bits fonctionnent : `arm64-v8a` et, sur x64, `x86_64`. Les
+  applications 32 bits ne fonctionnent pas.
+- Widevine est en L3, donc les flux protégés sont lus au mieux en définition standard.
+- Google Play n'est pas certifié par Google sur DSA ; Google peut vous demander d'enregistrer
+  l'appareil.
+- Le presse-papiers ne partage que du texte.
+- Le choix de mise à l'échelle **System (forced)** n'est pas encore disponible et fonctionne
+  comme **System**.
+- L'export UI Automation présente les lacunes listées sous [UI Automation](#ui-automation).
+- Sans Google Play, les recherches d'adresses donnent la zone (du pays jusqu'à la ville, ou
+  jusqu'à l'arrondissement en Corée), pas l'adresse postale.
+
+## Guides de l'utilisateur
+
+Des guides pas à pas couvrent l'installation, les applications et les fenêtres, les APK, les
+fichiers, les versions d'Android, les réglages, la mémoire, le mode développeur, le dépannage
+et la désinstallation : [docs/guides](../guides/fr/README.md). La
+[page de présentation](../guides/intro/index.html) explique le projet aux nouveaux venus.
 
 ## Fonctionnalités
 
-**Fenêtres et saisie**
+<details>
+<summary><h3>Fenêtres et saisie</h3></summary>
 
 - Une fenêtre native par tâche Android, affichée comme l'application elle-même, avec le nom
   de programme et l'icône de l'application dans la barre des tâches, Alt+Tab et le
@@ -86,7 +271,10 @@ de développement et ne sont pas publiés (voir
   lecteurs d'écran et les outils d'automatisation (voir [UI Automation](#ui-automation) et
   [Accessibilité](#accessibilité)).
 
-**Intégration au shell**
+</details>
+
+<details>
+<summary><h3>Intégration au shell</h3></summary>
 
 - Des entrées dans le menu Démarrer et dans la recherche Windows pour chaque application
   Android, même quand Android est arrêté ; les applications figurent dans Paramètres >
@@ -113,7 +301,10 @@ de développement et ne sont pas publiés (voir
 - « Share on PC » dans la feuille de partage d'Android : le texte, les liens et les fichiers
   vont vers la fenêtre de partage de Windows, Partage de proximité compris.
 
-**Multimédia et périphériques**
+</details>
+
+<details>
+<summary><h3>Multimédia et périphériques</h3></summary>
 
 - Le son passe par les périphériques de sortie et d'entrée par défaut de Windows, avec une
   ligne par application dans le mélangeur de volume.
@@ -133,7 +324,10 @@ de développement et ne sont pas publiés (voir
   conversion d'une adresse en position, ne sont pas proposées. Avec Google Play, c'est le
   géocodeur de Google qui répond.
 
-**Système**
+</details>
+
+<details>
+<summary><h3>Système</h3></summary>
 
 - Le mode Doze d'Android comme état de repos : 30 secondes après la fermeture ou la réduction
   de la dernière fenêtre Android, Android passe en Doze, les notifications continuent
@@ -156,7 +350,10 @@ de développement et ne sont pas publiés (voir
   direct d'Android et les diagnostics. Tout ce qu'il contient existe aussi sous forme de
   commande `dsa`.
 
-**Modules complémentaires à votre choix**
+</details>
+
+<details open>
+<summary><h3>Modules complémentaires à votre choix</h3></summary>
 
 DSA ne fournit aucun logiciel Google. Chacun des éléments ci-dessous est téléchargé depuis sa
 source uniquement quand vous le demandez, après que DSA vous a montré la source et les
@@ -188,7 +385,12 @@ commande.
 Google (leurs licences en font un choix de l'utilisateur), ni aucun des binaires WSA de
 Microsoft.
 
-## UI Automation
+</details>
+
+<a id="ui-automation"></a>
+
+<details>
+<summary><h3>UI Automation</h3></summary>
 
 DSA expose l'interface utilisateur de chaque fenêtre d'application Android à Windows UI
 Automation (UIA), la même interface que celle des applications Windows. Les lecteurs d'écran,
@@ -264,7 +466,12 @@ notification ni de région dynamique. Le focus d'accessibilité d'Android n'est 
 seul le focus de saisie l'est. Les améliorations sont suivies dans le ticket
 [#744](https://github.com/thisisthepy/desktop-subsystem-for-android/issues/744) (ouvert).
 
-## Accessibilité
+</details>
+
+<a id="accessibilité"></a>
+
+<details>
+<summary><h3>Accessibilité</h3></summary>
 
 **Lecteurs d'écran.** NVDA et le Narrateur (Narrator) lisent les applications Android grâce à
 l'arbre UI Automation décrit ci-dessus : les contrôles ont des noms et des rôles, le focus
@@ -313,165 +520,7 @@ entendu et ce que vous attendiez. Un paquet de diagnostic obtenu avec
 `dsa logs collect -o diag.zip` aide. Le [Discord de DSA](https://discord.gg/MtpQnR4eQQ) est
 aussi ouvert aux questions.
 
-## Plateformes prises en charge
-
-| Hôte | État |
-|---|---|
-| Windows 11, x64 | Publié sous le nom `DSA-v<version>-win-x64-setup.exe` |
-| Windows 11, ARM64 | Publié sous le nom `DSA-v<version>-win-arm64-setup.exe`. Android est lui aussi en ARM64, donc les applications ARM fonctionnent sans traduction |
-| Linux (x64, ARM64) | En cours, non publié. L'hôte KVM, le compositeur Wayland et les paquets `.deb` et `.rpm` sont compilés et exécutés en CI |
-| macOS (Apple silicon) | En cours, non publié. L'hôte basé sur le framework Virtualization d'Apple et son bundle d'application sont compilés en CI |
-
-### Versions d'Android
-
-DSA prend en charge les deux versions majeures d'Android les plus récentes : aujourd'hui
-Android 16 et Android 17. Une version n'est plus prise en charge quand la deuxième version
-majeure plus récente sort ; Android 16 est donc pris en charge jusqu'à la sortie d'Android 18.
-Le programme de mise à jour de l'image fait passer chaque utilisateur à une version prise en
-charge et ne descend jamais de lui-même vers une version majeure inférieure. Vous pouvez
-choisir l'une ou l'autre des versions prises en charge dans DSA Settings ou avec
-`dsa android use` ; passer à la plus ancienne efface les données Android, car Android ne peut
-pas lire les données écrites par une version plus récente.
-
-<p align="center">
-  <img src="../../.github/assets/android-support.svg" alt="Chronologie des versions d'Android prises en charge par DSA : Android 16 et 17 depuis DSA 0.1.0 en octobre 2026, Android 18 et 19 attendus en 2027 et 2028" width="860">
-</p>
-
-Les dates postérieures à aujourd'hui sont des dates prévues, pas des versions publiées.
-
-## Installation
-
-**Il vous faut** Windows 11 sur un PC x64 ou ARM64, avec la fonctionnalité Windows
-**Plateforme de machine virtuelle** activée. Le programme d'installation la vérifie et
-s'arrête avec des instructions si elle est désactivée.
-
-1. Activez la **Plateforme de machine virtuelle** : Paramètres > Système > Fonctionnalités
-   facultatives > Plus de fonctionnalités Windows, ou
-   `dism /online /enable-feature /featurename:VirtualMachinePlatform /all` dans un terminal
-   administrateur. Redémarrez.
-2. Téléchargez `DSA-v<version>-win-x64-setup.exe`, ou `DSA-v<version>-win-arm64-setup.exe` sur
-   un PC ARM64, depuis la [dernière version](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)
-   et vérifiez-le avec `SHA256SUMS.txt`.
-3. Exécutez-le. Le programme d'installation installe le service `DsaHost`, la commande `dsa`,
-   DSA Settings, l'APK Installer et la première image Android (téléchargée si le programme
-   d'installation n'en contient pas). Android démarre à l'ouverture de votre session, donc la
-   première application que vous ouvrez n'attend pas de démarrage.
-
-Aucun noyau à compiler et aucune modification de votre configuration WSL : DSA fournit son
-propre noyau et sa propre VM. La désinstallation supprime tout ce que DSA a écrit, sauf le
-disque Android de chaque utilisateur.
-
-## Mises à jour et canaux de publication
-
-DSA se met à jour lui-même, ainsi que l'image Android. Les deux sont signés, et rien n'est
-appliqué si la signature, la taille ou le hachage ne correspond pas.
-
-- **DSA lui-même.** Le service consulte une liste signée de versions et installe une version
-  plus récente quand l'Android d'aucun utilisateur ne tourne ; sinon il attend, et
-  `dsa update` installe immédiatement. Vous êtes prévenu avant et après. Une mise à jour ne
-  fait jamais passer DSA à une version inférieure.
-- **Canaux.** À partir de 1.0, il y en a deux : **stable**, et **préversion** pour les versions
-  encore en cours de finition. Le canal de préversion prend la plus récente des deux. Votre
-  canal dépend du programme d'installation utilisé, et les mises à niveau le conservent.
-  Changez-le avec **Get pre-release versions** (obtenir les préversions) sur la page
-  **Updates** (mises à jour) de DSA Settings, ou avec
-  `dsa settings set prerelease-updates on|off` (administrateurs). Quitter les préversions ne
-  fait jamais revenir DSA en arrière : il attend une version stable plus récente. Toutes les
-  versions antérieures à 1.0 sont des préversions.
-- **Image Android.** Les mises à jour de l'image ne dépendent pas du canal. Une image qui ne
-  parvient pas à démarrer est remplacée par la dernière image valide, et `dsa status` le
-  signale. Avec **Restart Android into updates by itself** (redémarrer Android de lui-même
-  pour appliquer les mises à jour), Android redémarre sur une mise à jour téléchargée quand
-  aucune fenêtre d'application n'est ouverte.
-- **Désactiver les mises à jour.** Les administrateurs peuvent désactiver **Update DSA
-  automatically** et **Update the Android image automatically** sur la page **Updates**.
-
-Les versions stables sont produites uniquement depuis `release`, après relecture. Les builds de
-`preview`, où se prépare la prochaine version, sont des préversions ou des builds de test pour
-les contributeurs.
-
-## Démarrage rapide
-
-Ouvrez une application Android depuis le menu Démarrer, ou utilisez la commande `dsa` :
-
-```
-dsa status                          # l'état d'Android et toute mise à jour en attente
-dsa install app.apk                 # installe un APK, ou un paquet d'APK divisés (.xapk, .apks, .apkm)
-dsa apps list                       # les applications installées
-dsa launch com.android.settings     # ouvre une application dans sa propre fenêtre
-dsa settings set clipboard off      # modifie un réglage (DSA Settings a les mêmes interrupteurs)
-dsa logcat -d -b all *:W            # le journal d'Android, avertissements et plus graves
-dsa logs collect -o diag.zip        # tout ce qu'un signalement de problème demande, en un seul zip
-```
-
-`dsa` sans argument liste toutes les commandes. Le journal d'Android reste en mémoire et ne
-parvient à l'hôte que tant que quelque chose le lit. Joignez `diag.zip` à un signalement de
-problème.
-
-## Limites
-
-Voici ce qui est vrai aujourd'hui :
-
-- Seul Windows est publié. Linux et macOS sont en cours.
-- DSA Settings s'affiche uniquement en anglais et en coréen.
-- Seules les applications 64 bits fonctionnent : `arm64-v8a` et, sur x64, `x86_64`. Les
-  applications 32 bits ne fonctionnent pas.
-- Widevine est en L3, donc les flux protégés sont lus au mieux en définition standard.
-- Google Play n'est pas certifié par Google sur DSA ; Google peut vous demander d'enregistrer
-  l'appareil.
-- Le presse-papiers ne partage que du texte.
-- Le choix de mise à l'échelle **System (forced)** n'est pas encore disponible et fonctionne
-  comme **System**.
-- L'export UI Automation présente les lacunes listées sous [UI Automation](#ui-automation).
-- Sans Google Play, les recherches d'adresses donnent la zone (du pays jusqu'à la ville, ou
-  jusqu'à l'arrondissement en Corée), pas l'adresse postale.
-
-## Guides de l'utilisateur
-
-Des guides pas à pas couvrent l'installation, les applications et les fenêtres, les APK, les
-fichiers, les versions d'Android, les réglages, la mémoire, le mode développeur, le dépannage
-et la désinstallation : [docs/guides](../guides/fr/README.md). La
-[page de présentation](../guides/intro/index.html) explique le projet aux nouveaux venus.
-
-## Architecture
-
-```mermaid
-flowchart LR
-  subgraph guest["Android VM (guest)"]
-    apps["Android apps"] --> sf["SurfaceFlinger"]
-    sf --> hwc["hwcomposer"]
-    apps --> angle["ANGLE"] --> vk["Vulkan (gfxstream guest)"]
-    agent["DSA agent"]
-    hal["HAL clients"]
-    hwc & agent --> channeld["channeld"]
-  end
-  subgraph host["Host"]
-    service["dsa-hostd service"]
-    wm["dsa-wm window manager"]
-    win["one window per task"]
-    renderer["host Vulkan renderer"]
-    devices["host devices"]
-    cli["dsa / DSA Settings"]
-  end
-  channeld <-- "control protocol over vsock" --> service
-  vk -- "Vulkan remoting" --> renderer --> wm --> win
-  hal -- "RPC Binder" --> devices
-  service <-- "local API" --> wm & cli
-```
-
-- **Invité.** Un agent signé avec la clé de la plateforme passe l'affichage en mode fenêtres
-  libres (freeform) et signale les tâches, les applications, les notifications et les arbres
-  d'accessibilité. Le hwcomposer transmet les couches de chaque tâche à l'hôte comme un
-  écran à part. Les clients HAL atteignent les périphériques de l'hôte via RPC Binder. Il n'y
-  a ni lanceur, ni barre d'état, ni application de clavier : l'hôte fait office de shell.
-- **Protocole.** Une seule définition, `dsa/protocol/control.proto`, avec des codecs générés
-  pour Rust, Java et C++. Chaque connexion vérifie la version du protocole, le hachage du
-  schéma et un secret propre à chaque démarrage.
-- **Hôte.** `dsa/host/core/` est indépendant de la plateforme : les sessions, le registre des
-  applications et la politique de cycle de vie. Chaque système d'exploitation ajoute la VM, le
-  transport et le système de fenêtres sous `dsa/host/platform/<os>/`. Sous Windows, la VM est
-  créée via le Host Compute System, et les images vont du GPU à chaque fenêtre via Direct3D 11
-  et DirectComposition, sans jamais passer par le processeur.
+</details>
 
 ## Compilation depuis les sources
 
