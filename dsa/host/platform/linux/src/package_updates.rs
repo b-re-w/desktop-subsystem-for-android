@@ -21,6 +21,7 @@ use std::sync::Arc;
 use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::host_api::{ProgramUpdate, UpdateProgram};
 use dsa_host_core::settings::{Decided, MachineSettings, Section, Settings, SettingsStore, Stored};
+use dsa_host_core::tasks::AppInfo;
 use dsa_host_core::update::program::ReleaseChannel;
 
 /// What `dsa update` and the settings say about updating DSA on Linux.
@@ -255,10 +256,10 @@ impl SettingsStore for ChannelFollowingSettings {
     fn set_app_windows(&self, user: &str, apps: &[AppWindowSettings]) -> Result<(), String> {
         self.inner.set_app_windows(user, apps)
     }
-    fn last_apps(&self, user: &str) -> Result<Option<Vec<dsa_host_core::tasks::AppInfo>>, String> {
+    fn last_apps(&self, user: &str) -> Result<Option<Vec<AppInfo>>, String> {
         self.inner.last_apps(user)
     }
-    fn set_last_apps(&self, user: &str, apps: &[dsa_host_core::tasks::AppInfo]) -> Result<(), String> {
+    fn set_last_apps(&self, user: &str, apps: &[AppInfo]) -> Result<(), String> {
         self.inner.set_last_apps(user, apps)
     }
     fn section(&self, section: Section<'_>) -> Result<Option<Stored>, String> {
@@ -394,7 +395,6 @@ mod tests {
     #[test]
     fn fr23_linux_the_last_list_of_apps_is_kept_through_the_channel() {
         use dsa_host_core::settings::MemorySettings;
-        use dsa_host_core::tasks::AppInfo;
         let root = scratch("apps-kept-through");
         let inner: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
         let store =
