@@ -4267,6 +4267,16 @@ message UserAuthResult {
   string reason = 3;
 }
 
+// Host to guest, to the fingerprint HAL (every listener hears it, only the HAL acts on it): the
+// account's owner confirmed it is them for a UserAuthRequest of kind BIOMETRIC, so the guest's
+// fingerprint sensor reports its one enrolled finger as touched. The HAL answers the
+// authentication it is running, signing the token with KeyMint's shared HMAC key; with none
+// running it does nothing. Only the host sends it: the daemon never passes a guest's copy on.
+message FingerprintTouch {
+  // The UserAuthRequest it answers.
+  uint64 request_id = 1;
+}
+
 // Guest to host, on the DNS port, from the control daemon after the handshake: one DNS query
 // that a program in the guest made, as a whole DNS message (RFC 1035) with one question. The
 // host answers it with its operating system's resolver, so the host's hosts file, its name
@@ -4763,5 +4773,6 @@ message Envelope {
     HostLock host_lock = 901;
     UserAuthRequest user_auth_request = 902;
     UserAuthResult user_auth_result = 903;
+    FingerprintTouch fingerprint_touch = 904;
   }
 }

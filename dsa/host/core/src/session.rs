@@ -6912,11 +6912,14 @@ impl Worker {
         };
         let shared = Arc::clone(&self.shared);
         let request_id = request.request_id;
+        let kind = request.kind();
         let spawned = thread::Builder::new()
             .name("dsa-user-check".into())
             .spawn(move || {
                 let result = crate::host_lock::confirm_user(Some(&approval), asked);
-                send_quietly(&shared, &commands, Body::UserAuthResult(result));
+                for body in crate::host_lock::user_auth_answers(kind, result) {
+                    send_quietly(&shared, &commands, body);
+                }
             });
         if let Err(error) = spawned {
             eprintln!("user check: refused request {request_id}: no thread to ask on: {error}");
@@ -9668,6 +9671,7 @@ impl Worker {
             | Some(Body::PasskeyResponse(_))
             | Some(Body::HostLock(_))
             | Some(Body::UserAuthResult(_))
+            | Some(Body::FingerprintTouch(_))
             | Some(Body::KeymintRootKey(_))
             | Some(Body::BackupSetting(_))
             | Some(Body::HostCertificates(_))
