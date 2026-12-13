@@ -76,6 +76,8 @@ def svg(releases, rows):
             mid = x(dt.date(year, 7, 1))
             out.append(f'<text x="{mid:.1f}" y="{TOP - 20}" text-anchor="middle" '
                        f'class="m">{year}</text>')
+    # Release markers go under the bands, so they are inserted here later.
+    under = len(out)
     for i, r in enumerate(rows):
         cy = TOP + ROW * i + ROW / 2
         rx = x(r["released"])
@@ -109,7 +111,7 @@ def svg(releases, rows):
         # Neighbouring releases can be days apart, so their labels alternate sides.
         anchor = "end" if i % 2 == 0 and i + 1 < len(releases) else "start"
         shift = -4 if anchor == "end" else 4
-        out.append(f'<line x1="{mx:.1f}" y1="{TOP - 14}" x2="{mx:.1f}" y2="{bottom + 6}" '
+        out.insert(under + i, f'<line x1="{mx:.1f}" y1="{TOP - 14}" x2="{mx:.1f}" y2="{bottom + 6}" '
                    f'stroke="var(--today)" stroke-width="1"/>')
         out.append(f'<text x="{mx + shift:.1f}" y="{bottom + 20}" text-anchor="{anchor}" '
                    f'class="m" style="fill:var(--today)">DSA {m["version"]} {m["date"]:%Y-%m-%d}</text>')
