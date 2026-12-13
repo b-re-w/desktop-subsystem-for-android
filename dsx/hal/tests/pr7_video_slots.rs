@@ -7,22 +7,22 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::video::{
+use dsx_hal::video::{
     serve_connection, serve_connection_logged, Codec, CodecSupport, Packet, Picture, VideoDecoder,
     VideoDecoders, VideoEnd, SLOT_WAIT,
 };
-use dsa_host_core::video_slots::{
+use dsx_hal::video_slots::{
     read_header, write_header, MemoryRegion, PictureSlots, SharedRegion, StreamSlots, MAGIC,
     SLOTS_PER_STREAM, SLOTS_START, SLOT_ALIGNMENT,
 };
-use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{
+use dsx_protocol::control::envelope::Body;
+use dsx_protocol::control::{
     Envelope, Role, VideoCodec, VideoDecoderOpen, VideoFrame, VideoPacket, VideoSlotReturned,
 };
-use dsa_protocol::handshake::local_hello;
-use dsa_protocol::{decode, encode};
-use dsa_transport::memory;
-use dsa_transport::{Connection, Connector, Listener};
+use dsx_protocol::handshake::local_hello;
+use dsx_protocol::{decode, encode};
+use dsx_transport::memory;
+use dsx_transport::{Connection, Connector, Listener};
 
 const WAIT: Duration = Duration::from_secs(5);
 const REGION_ID: u64 = 0x5eed_1234_abcd_0001;
@@ -508,7 +508,7 @@ fn pr7_a_slot_is_written_only_by_its_stream_and_only_before_it_is_lent() {
 
 #[test]
 fn pr7_a_picture_read_straight_into_a_slot_is_the_picture_read_into_memory() {
-    use dsa_host_core::video_layout::{
+    use dsx_hal::video_layout::{
         picture_from_surface_area, picture_into, picture_stride, Area, SurfaceFormat,
     };
     // A 6x4 surface of NV12 (pitch 8) and of P010 (pitch 16), the picture 3x2 at 2,2.

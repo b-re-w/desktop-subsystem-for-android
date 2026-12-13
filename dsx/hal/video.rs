@@ -45,20 +45,20 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{
+use dsx_protocol::control::envelope::Body;
+use dsx_protocol::control::{
     Envelope, Role, VideoCapabilities, VideoCodec, VideoCodecSupport, VideoDecoderOpened,
     VideoError, VideoFlushed, VideoFrame,
 };
-use dsa_protocol::handshake::{host_accept_open, local_hello};
-use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
+use dsx_protocol::handshake::{host_accept_open, local_hello};
+use dsx_protocol::{decode, encode};
+use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
-use crate::accept_wait;
 use crate::video_keyframe::{inline_parameter_sets, Admit, KeyframeGate, MAX_SKIPPED};
 use crate::video_layout::nv12_holds_no_picture;
 use crate::video_restore::Restore;
 use crate::video_slots::{PictureSlots, Slot, StreamSlots, SLOTS_PER_STREAM};
+use dsx_transport::accept_wait;
 
 /// The vsock port the guest's codec HAL connects to.
 pub const VIDEO_PORT: u32 = 5569;

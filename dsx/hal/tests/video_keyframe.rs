@@ -7,19 +7,19 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::video::{
+use dsx_hal::video::{
     serve_connection, Codec, CodecSupport, Packet, Picture, StreamStats, VideoDecoder,
     VideoDecoders, VideoEnd, STATS_INTERVAL,
 };
-use dsa_host_core::video_keyframe::{access, Access, Admit, KeyframeGate, MAX_SKIPPED};
-use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{
+use dsx_hal::video_keyframe::{access, Access, Admit, KeyframeGate, MAX_SKIPPED};
+use dsx_protocol::control::envelope::Body;
+use dsx_protocol::control::{
     Envelope, Role, VideoCodec, VideoDecoderOpen, VideoFlush, VideoFrame, VideoPacket,
 };
-use dsa_protocol::handshake::local_hello;
-use dsa_protocol::{decode, encode};
-use dsa_transport::memory;
-use dsa_transport::{Connection, Connector, Listener};
+use dsx_protocol::handshake::local_hello;
+use dsx_protocol::{decode, encode};
+use dsx_transport::memory;
+use dsx_transport::{Connection, Connector, Listener};
 
 const WAIT: Duration = Duration::from_secs(5);
 

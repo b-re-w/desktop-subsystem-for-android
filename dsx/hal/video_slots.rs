@@ -39,15 +39,15 @@
 //!
 //! Nothing here names a host operating system API. The platform supplies the region.
 //!
-//! [`VideoFrame`]: dsa_protocol::control::VideoFrame
-//! [`VideoFrame::slot`]: dsa_protocol::control::VideoFrame::slot
-//! [`VideoFrame::slot_offset`]: dsa_protocol::control::VideoFrame::slot_offset
-//! [`VideoSlotReturned`]: dsa_protocol::control::VideoSlotReturned
+//! [`VideoFrame`]: dsx_protocol::control::VideoFrame
+//! [`VideoFrame::slot`]: dsx_protocol::control::VideoFrame::slot
+//! [`VideoFrame::slot_offset`]: dsx_protocol::control::VideoFrame::slot_offset
+//! [`VideoSlotReturned`]: dsx_protocol::control::VideoSlotReturned
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-/// The name the region goes by in [`GuestSharedMemory`](dsa_protocol::control::GuestSharedMemory).
+/// The name the region goes by in [`GuestSharedMemory`](dsx_protocol::control::GuestSharedMemory).
 pub const REGION_NAME: &str = "video_pictures";
 
 /// The first eight bytes of the region's header.

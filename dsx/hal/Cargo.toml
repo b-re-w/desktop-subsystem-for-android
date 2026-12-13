@@ -14,6 +14,8 @@ path = "lib.rs"
 dsx-base.workspace = true
 dsx-protocol.workspace = true
 dsx-transport.workspace = true
+# A shared region's id is new for each region.
+getrandom = "0.2"
 # A root certificate is named by its SHA-256.
 sha2 = "0.11"
 
