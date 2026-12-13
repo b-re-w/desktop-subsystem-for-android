@@ -1212,22 +1212,26 @@ DSA 설정에 "게임" 페이지를 둔다. 페이지는 게임 컨트롤러, �
 
 ### FR-46 휴대용 모드 (`dsa-portable.exe`) (`Agreed`)
 이미지, 설정, 로그, 계정마다의 안드로이드 디스크를 한 폴더에 두고, 그 폴더째 다른 드라이브나 PC로 옮겨 쓴다(#1337). Windows만 지원한다. 프로그램과 서비스는 각 PC의 Program Files에 설치한다. SYSTEM으로 도는 서비스를 사용자가 쓸 수 있는 폴더나 권한이 없는 FAT/exFAT 드라이브에서 돌리면 권한 상승이 되고, 새 PC는 어차피 서비스를 등록하려면 관리자 권한이 필요하기 때문이다.
-- 배포물은 `dsa-portable-<version>.zip`이고 `dsa-portable.exe`와 `portable.json`을 담는다. 릴리스 워크플로가 설치 파일 옆에 만든다.
+- 배포물은 `dsa-portable-<version>.zip`이고 `dsa-portable.exe`, 같은 버전의 설치 파일, `portable.json`, 빈 폴더들을 담는다. 릴리스 워크플로가 설치 파일 옆에 만든다.
 - 휴대용 폴더의 구성은 다음과 같다. `apps\`(현재 계정의 앱 바로 가기), `configs\`(기계 데이터 폴더: 설정, 로그), `datas\<SID>\`(계정마다의 사용자 루트), `images\`(안드로이드 이미지), `dsa-portable.exe`, `portable.json`. `bin\`은 없다.
-- `portable.json`은 자기 폴더에 대한 상대 경로(`configs`, `datas`, `images`, `apps`), 계정 목록(이름, SID, `lastUsed`), 마지막으로 이 폴더에서 돈 DSA와 이미지의 버전(`lastDsaVersion`, `lastImageVersion`)을 담는다. 드라이브 문자는 PC마다 바뀌므로 절대 경로를 담지 않는다.
+- `portable.json`은 자기 폴더에 대한 상대 경로(`configs`, `datas`, `images`, `apps`), 폴더 안의 설치 파일과 그 버전(`setup`, `setupVersion`), 계정 목록(이름, SID, `lastUsed`, 마지막으로 실행한 PC `lastComputer`, 키 백업이 있는지 `keysBackedUp`), 마지막으로 이 폴더에서 돈 DSA의 버전(`lastDsaVersion`)을 담는다. 드라이브 문자는 PC마다 바뀌므로 절대 경로를 담지 않는다.
 - DSA는 `portable.json`을 찾거나 읽지 않는다. 폴더 위치는 설치 프로그램이 기록한 값(FR-19)이 유일한 출처다.
 - `dsa-portable.exe`를 두 번 누르면 차례로 다음을 한다.
   - 휴대용 폴더가 NTFS가 아니면 멈추고 이유를 알린다. 안드로이드 디스크와 접근 목록이 NTFS를 요구하기 때문이다.
-  - 이 PC에 DSA가 없으면 설치 파일을 받아 조용히 설치한다. 기계 데이터 폴더는 `configs\`, 이미지 폴더는 `images\`, 사용자 루트는 `datas\<SID>\`로 정한다.
-  - 설치된 DSA가 `lastDsaVersion`보다 오래되었으면 먼저 업데이트한다. 새 DSA가 이미 바꾼 데이터를 오래된 DSA가 열지 않게 하기 위해서다.
-  - 설치된 DSA의 폴더가 이 휴대용 폴더가 아니면 같은 값으로 다시 설치해 가리키게 한다.
-  - 현재 계정을 목록에 넣거나 `lastUsed`를 고친다.
+  - 이 PC에 DSA가 없으면 폴더의 설치 파일로 조용히 설치한다. 기계 데이터 폴더는 `configs\`, 이미지 폴더는 `images\`, 사용자 루트는 `datas\<SID>\`로 정한다.
+  - 설치된 DSA가 `lastDsaVersion`보다 오래되었으면 먼저 업데이트한다. 새 DSA가 이미 바꾼 데이터를 오래된 DSA가 열지 않게 하기 위해서다. 폴더의 설치 파일도 그보다 오래되었으면 DSA를 열지 않고 이유를 알린다.
+  - 설치된 DSA의 폴더가 이 휴대용 폴더가 아니면(드라이브 문자가 바뀐 경우 포함) 설치가 기록한 폴더 값과 서비스의 명령줄을 이 폴더로 고치고, 서비스가 돌고 있었으면 다시 시작한다.
+  - SID는 PC마다 다르다. 현재 계정을 목록에서 SID로, 없으면 이름으로 찾는다. 이름으로 찾으면 설치에 쓰는 관리자 권한으로 `datas\<옛 SID>\`를 `datas\<새 SID>\`로 바꾸고, 그 폴더에 접근 목록(그 계정, SYSTEM, Administrators, 디스크를 읽는 Hyper-V VM `S-1-5-83-0`의 읽기)을 다시 적용하며, 목록의 SID를 고친다. 이름도 맞지 않으면 목록의 어느 계정 데이터를 이어 쓸지(또는 새로 시작할지) 한 번 묻는다. 관리자 권한이 필요한 일은 권한을 올린 두 번째 `dsa-portable.exe`(`--prepare`)가 하고, 계정은 그 전에 사용자의 프로세스에서 읽는다. 다른 관리자로 권한을 올려도 다른 계정으로 착각하지 않기 위해서다.
+  - `configs\`와 `images\`는 내용을 그대로 두고(`dsa-hostd.json`은 덮어쓰지 않는다) 보호된 접근 목록을 다시 적용한다. `images\`가 설치 파일이 담은 것보다 새 이미지를 가지고 있으면 그 이미지를 쓴다(이미지 저장소가 `images\`이기 때문이다).
+  - 현재 계정을 목록에 넣거나 `lastUsed`와 `lastComputer`를 고친다.
   - `apps\`를 현재 계정의 앱으로, 현재 경로로 다시 쓴다(아래).
   - DSA 설정을 연다.
 - 휴대용 모드에서는 시작 메뉴, 바탕 화면, 탐색기 항목을 만들지 않는다. 대신 앱이 설치되면 창 관리자가 그 앱의 창 프로그램(`datas\<SID>\apps\<package>\`)을 가리키는 `.lnk`를 `apps\`에 쓰고, 앱이 제거되면 지운다. `apps\`는 `dsa-portable.exe`를 마지막으로 실행한 계정의 앱만 보여 준다. `dsa-portable.exe`는 시작할 때 한 번 `apps\`를 그 계정의 앱과 현재 경로로 다시 쓴다(드라이브 문자가 바뀌었을 수 있다). 폴더를 지켜보지는 않는다.
-- 다른 PC로 암호화 키를 옮기는 일은 `dsa-portable.exe`의 백업(`--backup-keys`)과 복원(`--restore-keys`)이 한다. DSA에 암호문 모드를 두지 않고, 키를 환경 변수로 넘기지 않는다.
+- 키: TPM으로 봉인한 KeyMint 루트 키는 다른 PC에서 열리지 않는다. `dsa-portable.exe`는 DSA를 연 뒤 매번 계정 폴더에 키 백업(`keys-backup.dsakeys`, 루트 키를 백업 키로 암호화한 것)을 다시 쓰고(`dsa backup key export`), 처음 만들 때 복구 키를 한 번 보여 준다. `lastComputer`와 다른 PC에서는 안드로이드를 시작하기 전에 복구 키를 물어 키 백업을 복원한다(`dsa backup key restore`). 키 백업이 없으면 DSA를 열지 않고 이유를 알린다. DSA에 암호문 모드를 두지 않고, 키를 환경 변수로 넘기지 않는다.
+- NTFS 검사가 FAT/exFAT 드라이브를 막는다.
 - 수용 기준: `portable.json`의 읽기와 쓰기, 상대 경로 해석, 계정 추가, 설치/업데이트/다시 가리키기 판단을 확인하는 테스트(`fr46_portable_*`)가 있고, 통과한다.
 - 수용 기준: `apps\`를 다시 쓰면 현재 계정의 앱 바로 가기만 현재 경로로 남고, 휴대용 모드의 창 관리자가 앱 설치와 제거 때 `apps\`의 바로 가기를 쓰고 지우는 테스트(`fr46_portable_apps_*`)가 있고, 통과한다.
+- 수용 기준: 다른 PC에서 이름으로 찾은 계정의 폴더와 SID가 바뀌고, `datas\<SID>\`, `configs\`, `images\`, `apps\`의 접근 목록이 위와 같으며, 키 백업이 복구 키로만 열리고 그 키로 루트 키가 복원되는 테스트(`fr46_portable_account_is_found_by_sid_then_by_name`, `fr46_portable_access_lists_name_the_account_and_let_vms_read_its_disk`, `fr46_portable_key_backup_opens_only_with_its_recovery_key`)가 있고, 통과한다. 키 백업이 없는 계정이 다른 PC에서 실행되면 안드로이드가 시작되지 않고 이유가 보인다. (수동 확인)
 - 수용 기준: 릴리스가 `dsa-portable-<version>.zip`을 설치 파일 옆에 올린다. (릴리스 확인)
 - 수용 기준: DSA가 없는 PC의 NTFS USB 드라이브에서 `dsa-portable.exe`를 실행하면 DSA가 설치되고, 안드로이드 디스크가 `datas\<SID>\android.vhdx`에 생기며, 시작 메뉴에 앱 바로 가기가 생기지 않고 `apps\`에 생긴다. 그 드라이브를 다른 PC로 옮겨 실행하면 같은 앱과 데이터가 열린다(키 복원 뒤). (수동 확인)
 
