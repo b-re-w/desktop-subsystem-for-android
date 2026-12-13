@@ -184,20 +184,9 @@ chủ khi có thứ gì đó đọc nó. Hãy đính kèm `diag.zip` vào báo c
 
 ## Giới hạn
 
-Những điều sau đúng ở thời điểm hiện tại, trong bản 1.2.x đã phát hành:
-
-- Chỉ Windows được phát hành. Linux và macOS đang được phát triển, còn máy chủ Android và trình
-  duyệt web được dự kiến cho 1.3.0.
-- Android chạy trong một VM riêng, nên Task Manager hiện VM (`vmmem`) thay vì từng tiến trình
-  Android. Cấu trúc không có VM là 1.3.0, đang được phát triển.
 - Chỉ ứng dụng 64-bit chạy được: `arm64-v8a` và, trên x64, `x86_64`. Ứng dụng 32-bit không chạy.
-- Widevine ở mức L3, nên luồng được bảo vệ phát tối đa ở độ nét tiêu chuẩn.
-- Google Play trên DSA không được Google chứng nhận. Google có thể yêu cầu bạn đăng ký thiết bị.
-- Bộ nhớ tạm chia sẻ văn bản và hình ảnh. Hình ảnh lớn hơn 12 MiB ở dạng PNG không được chia sẻ,
-  và các loại nội dung khác, chẳng hạn tệp đã sao chép, ở lại bên đã sao chép.
-- Lựa chọn co giãn **System (forced)** chưa có và hoạt động như **System**.
-- Tra cứu địa chỉ khi không có Google Play cho biết khu vực (từ quốc gia đến thành phố, hoặc quận ở
-  Hàn Quốc), không phải địa chỉ đường phố.
+- Widevine ở mức L3, nên luồng được bảo vệ phát tối đa ở độ nét tiêu chuẩn. Google Play trên DSA không được Google chứng nhận.
+- Tra cứu địa chỉ khi không có Google Play cho biết khu vực (từ quốc gia đến thành phố, hoặc quận ở Hàn Quốc), không phải địa chỉ đường phố.
 
 ## Hướng dẫn sử dụng
 

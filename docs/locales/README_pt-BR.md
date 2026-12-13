@@ -186,22 +186,9 @@ host enquanto algo o lê. Anexe `diag.zip` a um relato de problema.
 
 ## Limitações
 
-Isto vale hoje, na versão lançada 1.2.x:
-
-- Só o Windows foi lançado. Linux e macOS estão em andamento, e os hosts Android e navegador
-  web estão planejados para a 1.3.0.
-- O Android roda em uma VM dedicada, então o Gerenciador de Tarefas mostra a VM (`vmmem`) em
-  vez de cada processo do Android. A estrutura sem VM é a 1.3.0, em desenvolvimento.
 - Só apps de 64 bits rodam: `arm64-v8a` e, em x64, `x86_64`. Apps de 32 bits não rodam.
-- O Widevine é L3, então os streams protegidos são reproduzidos no máximo em definição padrão.
-- O Google Play não é certificado pelo Google no DSA; o Google pode pedir que você registre o
-  dispositivo.
-- A área de transferência compartilha texto e imagens. Uma imagem maior que 12 MiB em PNG
-  não é compartilhada, e outros tipos de conteúdo, como arquivos copiados, ficam no lado em
-  que foram copiados.
-- A opção de escala **System (forced)** ainda não está disponível e funciona como **System**.
-- As consultas de endereço sem o Google Play dão a região (do país até a cidade, ou o distrito
-  na Coreia), não endereços com rua.
+- O Widevine é L3, então os streams protegidos são reproduzidos no máximo em definição padrão. O Google Play não é certificado pelo Google no DSA.
+- As consultas de endereço sem o Google Play dão a região (do país até a cidade, ou o distrito na Coreia), não endereços com rua.
 
 ## Guias do usuário
 

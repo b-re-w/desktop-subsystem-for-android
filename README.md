@@ -181,18 +181,9 @@ host only while something reads it. Attach `diag.zip` to a problem report.
 
 ## Limits
 
-These are true today, in the released 1.2.x:
-
-- Only Windows is released. Linux and macOS are in progress, and the Android and web
-  browser hosts are planned for 1.3.0.
-- Android runs in a dedicated VM, so Task Manager shows the VM (`vmmem`) rather than each
-  Android process. The structure without a VM is 1.3.0, in development.
 - Only 64-bit apps run: `arm64-v8a` and, on x64, `x86_64`. 32-bit apps do not run.
-- Widevine is L3, so protected streams play in standard definition at most.
-- Google Play is not Google-certified on DSA; Google may ask you to register the device.
-- The clipboard shares text and images. An image larger than 12 MiB as PNG is not shared,
-  and other kinds of content, such as copied files, stay on the side they were copied on.
-- The **System (forced)** scaling choice is not available yet and works like **System**.
+- Widevine is L3, so protected streams play in standard definition at most and Google
+  Play is not Google-certified on DSA.
 - Address lookups without Google Play give the area (country down to city, or district in
   Korea), not street addresses.
 
