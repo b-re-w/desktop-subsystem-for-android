@@ -220,8 +220,19 @@ fn name(register: Reg) -> WHV_REGISTER_NAME {
         Reg::Sfmask => WHvX64RegisterSfmask,
         Reg::Cs => WHvX64RegisterCs,
         Reg::Ss => WHvX64RegisterSs,
+        // The hypervisor keeps a base inside its segment register.
+        Reg::FsBase => WHvX64RegisterFs,
+        Reg::GsBase => WHvX64RegisterGs,
     }
 }
+
+fn is_base(register: Reg) -> bool {
+    matches!(register, Reg::FsBase | Reg::GsBase)
+}
+
+/// What FS and GS hold beside their base: no selector, and a data segment's attributes, as
+/// 64-bit user code has them. Only the base means anything to 64-bit code.
+const BASE_ATTRIBUTES: u16 = 0xC0F3;
 
 /// The most registers one call reads or writes.
 const MOST: usize = 32;
@@ -286,10 +297,18 @@ impl Thread<'_> {
                 values.as_mut_ptr(),
             )
         })?;
-        // SAFETY: the general, control and model specific registers are 64-bit values.
+        // SAFETY: a base is read from the segment register it is part of; the general, control
+        // and model specific registers are 64-bit values.
         Ok(values[..registers.len()]
             .iter()
-            .map(|value| unsafe { value.Reg64 })
+            .zip(registers)
+            .map(|(value, register)| unsafe {
+                if is_base(*register) {
+                    value.Segment.Base
+                } else {
+                    value.Reg64
+                }
+            })
             .collect())
     }
 
@@ -300,6 +319,16 @@ impl Thread<'_> {
         for (at, (register, value)) in registers.iter().enumerate() {
             names[at] = name(*register);
             match value {
+                Value::Word(base) if is_base(*register) => {
+                    let mut held = WHV_X64_SEGMENT_REGISTER {
+                        Base: *base,
+                        Limit: 0xFFFF_FFFF,
+                        Selector: 0,
+                        ..Default::default()
+                    };
+                    held.Anonymous.Attributes = BASE_ATTRIBUTES;
+                    values[at].Segment = held;
+                }
                 Value::Word(word) => values[at].Reg64 = *word,
                 Value::Segment(segment) => {
                     let mut held = WHV_X64_SEGMENT_REGISTER {
