@@ -58,7 +58,7 @@ on:
   #     - "dsa/host/platform/linux/tests/disk.rs"
   #     - "dsx/hal/dns.rs"
   #     - "dsx/hal/dns/**"
-  #     - "dsx/hal/dns.unix.rs"
+  #     - "dsx/hal/dns.linux.rs"
   #     - "dsa/host/platform/linux/tests/boot_check/**"
   #     - "dsa/host/platform/linux/tests/idle_reclaim/**"
   #     - "dsa/host/platform/linux/tests/memory_check/**"

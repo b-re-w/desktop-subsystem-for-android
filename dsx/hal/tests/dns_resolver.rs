@@ -1,11 +1,11 @@
 //! The system's resolver answering the guest's DNS queries, through the host's DNS service.
-#![cfg(unix)]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::sync::Arc;
 
-use dsa_host_core::dns::wire::{self, Name, Rcode, Rdata, TYPE_A, TYPE_AAAA};
-use dsa_host_core::dns::DnsService;
-use dsa_host_unix::dns_resolver::SystemResolver;
+use dsx_hal::dns::host::SystemResolver;
+use dsx_hal::dns::wire::{self, Name, Rcode, Rdata, TYPE_A, TYPE_AAAA};
+use dsx_hal::dns::DnsService;
 
 fn ask(service: &DnsService, name: &str, qtype: u16) -> wire::Message {
     let query = wire::encode(&wire::query(

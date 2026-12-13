@@ -28,14 +28,18 @@
 //! answered on a thread of its own, so a slow name holds back no other.
 
 pub mod cache;
+pub mod system;
 pub mod wire;
 
 // Each host's `HostResolver`: the operating system's own resolver.
 #[cfg(windows)]
 #[path = "dns.mingw.rs"]
 pub mod host;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[path = "dns.unix.rs"]
+#[cfg(target_os = "linux")]
+#[path = "dns.linux.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "dns.macos.rs"]
 pub mod host;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
