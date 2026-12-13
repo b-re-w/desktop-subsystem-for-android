@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::host_api::{ClientError, HostApiClient, HostApiService};
 use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
 use dsa_host_core::update::manifest::{self, FileEntry, ImageEntry, Manifest};

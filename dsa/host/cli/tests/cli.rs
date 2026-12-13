@@ -1,5 +1,6 @@
 //! `dsa` against a running service, over the platform's real local transport.
 
+use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -1318,7 +1319,7 @@ fn settings_service(listener: Box<dyn dsa_transport::local::LocalListener>) -> R
 /// Each user's add-on disk, a raw disk in a folder of its own for every service a test starts,
 /// as the installed service keeps one in each user's data folder. The service puts the Google
 /// apps and ARM translation packages there, not on Android's own disk.
-fn addon_disks() -> dsa_host_core::host_api::AddonDiskSource {
+fn addon_disks() -> dsa_host_core::android_api::AddonDiskSource {
     use dsa_host_core::addon_disk::{AddonDisk, Format};
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -1372,8 +1373,8 @@ fn pr3_dsa_settings_set_vulkan_driver_takes_auto_native_or_dozen() {
 
 #[test]
 fn pr3_the_settings_show_the_vulkan_driver_and_what_the_renderer_runs_on() {
+    use dsa_host_core::android_api::SettingsReport;
     use dsa_host_core::graphics_state::GraphicsState;
-    use dsa_host_core::host_api::SettingsReport;
     let report = SettingsReport {
         install: Default::default(),
         settings: dsa_host_core::settings::Settings {
@@ -1567,7 +1568,7 @@ fn fr28_host_certificates_are_on_by_default_and_dsa_turns_them_off() {
 
 #[test]
 fn fr28_the_settings_list_the_root_certificates_found_and_where() {
-    use dsa_host_core::host_api::SettingsReport;
+    use dsa_host_core::android_api::SettingsReport;
     use dsa_host_core::host_certificates::ImportedCertificate;
     let report = SettingsReport {
         install: Default::default(),
@@ -1608,7 +1609,7 @@ fn fr28_the_settings_list_the_root_certificates_found_and_where() {
 
 #[test]
 fn fr5_the_touch_gestures_line_says_why_it_cannot_be_used_and_is_hidden_without_gestures() {
-    use dsa_host_core::host_api::SettingsReport;
+    use dsa_host_core::android_api::SettingsReport;
     use dsa_host_core::touch_gestures::TouchGesturesState;
     let report = |state: TouchGesturesState| SettingsReport {
         install: Default::default(),
@@ -4798,7 +4799,8 @@ fn fr29_android_files_open_as_a_dav_location_on_linux() {
 
 #[test]
 fn fr15_settings_say_where_program_updates_come_from() {
-    use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
+    use dsa_host_core::android_api::SettingsReport;
+    use dsa_host_core::host_api::ServiceFacts;
     let report = SettingsReport {
         install: Default::default(),
         settings: dsa_host_core::settings::Settings::default(),
@@ -5282,7 +5284,7 @@ fn fr43_microg_and_google_play_exclude_each_other() {
         "{text}"
     );
     // microG installed: Google Play's status says why it cannot be installed.
-    let status = dsa_host_core::host_api::GappsStatus {
+    let status = dsa_host_core::android_api::GappsStatus {
         package: None,
         guest: None,
         restart_needed: false,
@@ -5322,7 +5324,7 @@ fn fr45_the_organization_lock_is_shown_before_the_microg_exclusion() {
     let text = dsa_cli::describe_stores(&rows);
     assert!(!text.contains("Google Play is installed"), "{text}");
     // Google Play locked while microG is installed: the organization is named.
-    let status = dsa_host_core::host_api::GappsStatus {
+    let status = dsa_host_core::android_api::GappsStatus {
         package: None,
         guest: None,
         restart_needed: false,
@@ -5524,7 +5526,8 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
     )
     .is_err());
 
-    use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
+    use dsa_host_core::android_api::SettingsReport;
+    use dsa_host_core::host_api::ServiceFacts;
     let report = |prereleases: bool, available: bool| SettingsReport {
         install: Default::default(),
         settings: dsa_host_core::settings::Settings {
@@ -5566,7 +5569,8 @@ fn fr15_dsa_settings_chooses_whether_to_take_prereleases() {
 
 #[test]
 fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
-    use dsa_host_core::host_api::{ServiceFacts, SettingsReport};
+    use dsa_host_core::android_api::SettingsReport;
+    use dsa_host_core::host_api::ServiceFacts;
     let report = SettingsReport {
         install: Default::default(),
         settings: dsa_host_core::settings::Settings {
@@ -5610,7 +5614,7 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
 
 #[test]
 fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
-    use dsa_host_core::host_api::SettingsReport;
+    use dsa_host_core::android_api::SettingsReport;
     use dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND;
     let report = |unrecorded: bool| SettingsReport {
         install: Default::default(),
@@ -5650,7 +5654,7 @@ fn fr35_dsa_settings_says_when_polkit_does_not_record_the_approver() {
 
 #[test]
 fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
-    use dsa_host_core::host_api::SettingsReport;
+    use dsa_host_core::android_api::SettingsReport;
     for mode in ["admin", "owner"] {
         let report = SettingsReport {
             install: Default::default(),

@@ -53,7 +53,7 @@ mod os {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    use dsa_host_core::host_api::ApproverRecordSource;
+    use dsa_host_core::android_api::ApproverRecordSource;
 
     use super::{records_approver_by_default, version_of, PKACTION};
 

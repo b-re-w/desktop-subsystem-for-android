@@ -29,12 +29,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::guest_display::{display_or_smallest, with_display_density, with_display_size};
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api::{HostApiService, PerUser, ServiceFacts, UserAndroid, UserAndroids};
+use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid, UserAndroids};
 use dsa_host_core::host_config::{updates_config, HostConfigFile};
 use dsa_host_core::input_trace::guest_traces_input;
 use dsa_host_core::memory::GrowthCeiling;
@@ -1351,7 +1352,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     take_old_trace_markers(&config, &*store, build);
     move_user_disks(&config, build);
     let host_memory: Arc<dyn HostMemory> = Arc::new(WindowsHostMemory);
-    let mut service = HostApiService::new(androids.clone(), build)
+    let mut service = dsa_host_core::android_api::service(androids.clone(), build)
         .with_data_reset(Arc::new(crate::data_reset::windows_data_reset(
             config.clone(),
             reset_images,

@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use boot_check::{lock, Process as Service, Watchdog};
 
 use dsa_host_core::accessibility::{ActionRequest, GuestAccessibility, NodeAction, Tree};
+use dsa_host_core::android_api::AndroidClient;
 use dsa_host_core::apk_info::inflate::inflate;
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::{HostApiClient, UNTIL_CLOSED};

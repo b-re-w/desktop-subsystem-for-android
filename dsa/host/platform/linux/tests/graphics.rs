@@ -49,6 +49,7 @@ use std::time::{Duration, Instant};
 use boot_check::adb::{empty_picture, Adb};
 use boot_check::{lock, run_bounded, Process as Service, Watchdog};
 
+use dsa_host_core::android_api::AndroidClient;
 use dsa_host_core::apk::ApkFile;
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::{HostApiClient, TaskStream};

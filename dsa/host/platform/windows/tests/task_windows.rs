@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::compositor::window_sizing::{density_for_dpi, min_client_size, rescale};
 use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::host_api::{HostApiService, ServiceFacts, UserAndroid, UserAndroids};

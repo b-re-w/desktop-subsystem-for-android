@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::boot::{BootPlanner, MemoryInputs};
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
@@ -27,7 +28,7 @@ use dsa_host_core::guest_display::{
     boot_density, display_or_smallest, with_display_density, with_display_size,
 };
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api::{HostApiService, PerUser, ServiceFacts, UserAndroid};
+use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid};
 use dsa_host_core::host_config::{service_settings_store, HostConfigFile};
 use dsa_host_core::host_facts::HostFacts;
 use dsa_host_core::image_files::ImageFiles;
@@ -861,7 +862,7 @@ pub fn serve(
     let host_memory: Arc<dyn HostMemory> = Arc::new(MacHostMemory { vm: process });
     let logs_user = user.clone();
     let identity_shared = Arc::clone(&shared);
-    let mut service = HostApiService::new(androids.clone(), build)
+    let mut service = dsa_host_core::android_api::service(androids.clone(), build)
         .with_data_reset(Arc::new(reset))
         .with_settings(Arc::clone(&settings), facts)
         .with_organization_policy(Arc::clone(&org_policy))
