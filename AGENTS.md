@@ -558,8 +558,7 @@ Never introduce anything that violates these. If a task seems to require it, sto
   the host, and a host compositor that owns one native window per task. Control messages go
   over the control channel, never over adb.
 - **Graphics (D4).** Every app's OpenGL ES driver is ANGLE. Vulkan runs on the host through
-  remoting. The dxg path is research, recorded in `docs/RESEARCH.md`, until the owner
-  decides otherwise.
+  remoting. The dxg path is not used: it belongs to a VM, and the new structure has none.
 - **The boundary is the HAL (D5).** The kernel, ART and the framework stay in the guest.
   Devices move to the host behind guest HAL services. On `preview` they send generated
   protocol messages over vsock (hvsocket on Windows); on `develop` the kernel process calls
