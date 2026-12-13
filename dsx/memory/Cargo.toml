@@ -1,0 +1,18 @@
+[package]
+name = "dsx-memory"
+version = "0.1.0"
+description = "A guest's memory: the pool its kernel hands out pages from, and each process's address space"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[target.'cfg(windows)'.dependencies]
+# A section of the paging file that the kernel's process and each guest process map.
+windows-sys = { version = "0.61", features = [
+    "Win32_Security",
+    "Win32_System_Memory",
+] }

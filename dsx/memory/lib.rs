@@ -1,0 +1,28 @@
+//! A guest's memory: the pool its kernel hands out pages from, and each process's address
+//! space.
+//!
+//! The guest's kernel decides everything about memory, as it does on real hardware: which page
+//! a process gets, when two processes share one, when a write makes a private copy. What it
+//! calls physical memory is a [`Pool`], host memory that the kernel's process and every guest
+//! process map. Where the kernel would write a page table entry, it sends a [`Change`]
+//! instead, and the guest process's [`AddressSpace`] attaches that page of the pool to its
+//! compartment at the address the kernel chose.
+//!
+//! - [`pool`]: the pool, and a process's view of it.
+//! - [`space`]: an address space, the changes the kernel sends for it, and what a compartment
+//!   must be able to do to take them.
+
+mod access;
+#[cfg(windows)]
+pub mod pool;
+#[cfg(windows)]
+pub mod space;
+
+pub use access::Access;
+#[cfg(windows)]
+pub use pool::Pool;
+#[cfg(windows)]
+pub use space::{AddressSpace, Attach, Change};
+
+/// The size of a page of guest memory, in bytes.
+pub const PAGE: u64 = 4096;

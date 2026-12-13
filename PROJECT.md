@@ -74,7 +74,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | 트랙 | 지금 하는 작업 | 다음 |
 |---|---|---|
 | A (옮기기) | A1. A0은 끝났다: `dsx/Cargo.toml`과 `dsx-base`(`color`, `hex`, `percent`)가 있고 CI가 `dsx/`를 시험한다. `queue`는 전송에 기대므로 A1에서, `png`는 `apk_info`를 부르므로 A2 뒤에 옮긴다 | A2 |
-| B (새 구조) | B2. B1에서 한 것: 격리 칸(`compartment`), 커널 프로세스로 넘기는 채널(`channel`, 넘기고 받기 0.28 µs, RESEARCH R103). B1의 남은 것: `gettid`와 `getuid` 같은 호출을 격리 칸 안에서 끝내기, 돌고 있는 스레드 멈추기(시그널 전달에 필요) | B3 |
+| B (새 구조) | B3 앞의 준비. 한 것: 격리 칸(`dsx/syscall/compartment`), 커널 프로세스로 넘기는 채널(`channel`, 0.28 µs), 풀과 주소 공간(`dsx/memory/`, 사본 한 쪽 20 µs, RESEARCH R103). 남은 것: 두 프로세스가 같은 풀을 붙이는 시험, `gettid`와 `getuid` 같은 호출을 격리 칸 안에서 끝내기, 돌고 있는 스레드 멈추기, 게스트 프로세스 하나를 띄우는 틀(`dsx/process/`) | B3 |
 
 작업 하나가 병합될 때마다 그 PR이 이 표를 고친다.
 

@@ -10,6 +10,9 @@ publish.workspace = true
 [lib]
 path = "lib.rs"
 
+[dependencies]
+dsx-memory.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 # The Windows Hypervisor Platform, which runs a compartment's code, and the shared memory and
 # events of a channel to the kernel's process.
