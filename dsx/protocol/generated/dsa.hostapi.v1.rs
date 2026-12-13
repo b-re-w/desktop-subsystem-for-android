@@ -2802,6 +2802,12 @@ pub struct Settings {
     /// next time the user starts Android.
     #[prost(bool, tag = "39")]
     pub image_auto_restart: bool,
+    /// Whether the caller's window manager starts Android when the caller signs in, so the first
+    /// app opens without waiting for a boot. On unless the user turned it off; a client sends back
+    /// the value it read. Off, the window manager and the notification area icon still start at
+    /// sign-in, and Android starts when an app opens, from \[Start\] or from `dsa start`.
+    #[prost(bool, tag = "95")]
+    pub start_at_sign_in: bool,
     /// Whether the caller's Android trusts, as system certificates, the root certificates a user
     /// or an administrator added to this computer (imported_certificates). On unless the user
     /// turned it off; a client sends back the value it read. It applies at once, without
@@ -2957,6 +2963,27 @@ pub struct BackupRecoveryKey {
     /// Groups of letters and digits with a check at the end, such as `ABCD-EFGH-...`.
     #[prost(string, tag = "1")]
     pub key: ::prost::alloc::string::String,
+}
+/// Asks for the caller's KeyMint root key, encrypted under their backup key, to carry to another
+/// computer: the root key is sealed by this computer's hardware, and only the recovery key
+/// opens the backup. Answered with KeyBackup.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ExportKeys {}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct KeyBackup {
+    /// `DSAKEYS1`, a 24-byte nonce, and the root key sealed by XChaCha20-Poly1305.
+    #[prost(bytes = "vec", tag = "1")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+}
+/// Takes the caller's KeyMint root key from `data`, a KeyBackup made on another computer, opened
+/// with `recovery_key`, which also becomes the backup key here. Android must be stopped. A backup
+/// that does not open with the key is ERROR_CODE_INVALID_SETTING. Answered with Done.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ImportKeys {
+    #[prost(string, tag = "1")]
+    pub recovery_key: ::prost::alloc::string::String,
+    #[prost(bytes = "vec", tag = "2")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
 }
 /// Keeps `key`, a recovery key GetBackupRecoveryKey gave, as the caller's backup key, so a
 /// backup folder made on another computer or under another user can be read here. Text that
@@ -4337,7 +4364,7 @@ pub struct Request {
     pub id: u64,
     #[prost(
         oneof = "request::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 800, 810, 820, 821, 840, 841, 842, 843, 844"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 49, 14, 15, 16, 17, 20, 47, 21, 25, 26, 22, 23, 24, 27, 29, 30, 31, 46, 32, 33, 34, 28, 35, 36, 39, 38, 45, 48, 822, 824, 716, 70, 71, 37, 120, 121, 122, 123, 200, 72, 73, 74, 80, 81, 41, 42, 43, 44, 300, 301, 302, 303, 90, 310, 320, 321, 322, 330, 331, 332, 400, 401, 402, 340, 341, 342, 343, 350, 351, 620, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 649, 650, 648, 660, 661, 680, 681, 700, 701, 702, 710, 715, 717, 740, 741, 760, 761, 762, 763, 764, 765, 766, 767, 768, 800, 810, 820, 821, 840, 841, 842, 843, 844"
     )]
     pub body: ::core::option::Option<request::Body>,
 }
@@ -4533,6 +4560,10 @@ pub mod request {
         ReportPasskeyCeremony(super::ReportPasskeyCeremony),
         #[prost(message, tag = "647")]
         SetBackup(super::SetBackup),
+        #[prost(message, tag = "649")]
+        ExportKeys(super::ExportKeys),
+        #[prost(message, tag = "650")]
+        ImportKeys(super::ImportKeys),
         #[prost(message, tag = "648")]
         GetKeyProtection(super::GetKeyProtection),
         #[prost(message, tag = "660")]
@@ -4603,7 +4634,7 @@ pub struct Response {
     pub id: u64,
     #[prost(
         oneof = "response::Body",
-        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 660, 700, 740, 760, 763, 767, 840, 841"
+        tags = "2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 80, 17, 18, 300, 90, 320, 321, 330, 332, 400, 401, 340, 341, 620, 621, 622, 623, 660, 700, 740, 760, 763, 767, 840, 841"
     )]
     pub body: ::core::option::Option<response::Body>,
 }
@@ -4673,6 +4704,8 @@ pub mod response {
         BackupRecoveryKey(super::BackupRecoveryKey),
         #[prost(message, tag = "622")]
         KeyProtection(super::KeyProtection),
+        #[prost(message, tag = "623")]
+        KeyBackup(super::KeyBackup),
         #[prost(message, tag = "660")]
         AppAudio(super::AppAudio),
         #[prost(message, tag = "700")]

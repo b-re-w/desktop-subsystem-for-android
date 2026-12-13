@@ -31,6 +31,7 @@
 //!                              "advanced_networking": false,
 //!                              "touch_gestures_off": true,
 //!                              "image_auto_restart": true,
+//!                              "start_at_sign_in": true,
 //!                              "host_certificates": true,
 //!                              "app_full_screen": {"fullscreen": "screen",
 //!                                                    "immersive": "window",
@@ -119,6 +120,9 @@ pub struct Settings {
     /// at once while no app window is open, else after asking, or once every window is
     /// closed. On by default; off, a downloaded image waits for the next start.
     pub image_auto_restart: bool,
+    /// Whether the user's window manager starts the guest when the user signs in. On by
+    /// default; off, the guest starts when an app opens, from Start or from the start command.
+    pub start_at_sign_in: bool,
     /// Whether the user's guest trusts, as system certificates, the root certificates a user
     /// or an administrator added to the computer. On by default; it applies at once.
     pub host_certificates: bool,
@@ -153,6 +157,7 @@ impl Default for Settings {
             shared_folders: file_share::all_folders(),
             touch_gestures_off: true,
             image_auto_restart: true,
+            start_at_sign_in: true,
             host_certificates: true,
             app_full_screen: FullScreenDefaults::default(),
             guest: GuestSettings::default(),
@@ -361,6 +366,7 @@ pub struct UserSettings {
     pub advanced_networking: bool,
     pub touch_gestures_off: bool,
     pub image_auto_restart: bool,
+    pub start_at_sign_in: bool,
     pub host_certificates: bool,
     pub app_full_screen: FullScreenDefaults,
     pub vulkan_driver: String,
@@ -382,6 +388,7 @@ impl Default for UserSettings {
             advanced_networking: false,
             touch_gestures_off: true,
             image_auto_restart: true,
+            start_at_sign_in: true,
             host_certificates: true,
             app_full_screen: FullScreenDefaults::default(),
             guest: GuestValues::default(),
@@ -408,6 +415,7 @@ impl UserSettings {
             advanced_networking: settings.advanced_networking,
             touch_gestures_off: settings.touch_gestures_off,
             image_auto_restart: settings.image_auto_restart,
+            start_at_sign_in: settings.start_at_sign_in,
             host_certificates: settings.host_certificates,
             app_full_screen: settings.app_full_screen.resolved(),
             // Checked by the caller; a value that does not check is kept as the default.
@@ -601,6 +609,7 @@ impl SharedFields for UserSettings {
         "advanced_networking",
         "touch_gestures_off",
         "image_auto_restart",
+        "start_at_sign_in",
         "host_certificates",
         "app_full_screen",
         "vulkan_driver",
@@ -622,6 +631,7 @@ impl SharedFields for UserSettings {
             "advanced_networking" => out.serialize_field(key, &self.advanced_networking),
             "touch_gestures_off" => out.serialize_field(key, &self.touch_gestures_off),
             "image_auto_restart" => out.serialize_field(key, &self.image_auto_restart),
+            "start_at_sign_in" => out.serialize_field(key, &self.start_at_sign_in),
             "host_certificates" => out.serialize_field(key, &self.host_certificates),
             "app_full_screen" => out.serialize_field(key, &self.app_full_screen),
             "vulkan_driver" => out.serialize_field(key, &self.vulkan_driver),
@@ -645,6 +655,7 @@ impl SharedFields for UserSettings {
             "advanced_networking" => self.advanced_networking = Deserialize::deserialize(value)?,
             "touch_gestures_off" => self.touch_gestures_off = Deserialize::deserialize(value)?,
             "image_auto_restart" => self.image_auto_restart = Deserialize::deserialize(value)?,
+            "start_at_sign_in" => self.start_at_sign_in = Deserialize::deserialize(value)?,
             "host_certificates" => self.host_certificates = Deserialize::deserialize(value)?,
             "app_full_screen" => self.app_full_screen = Deserialize::deserialize(value)?,
             "vulkan_driver" => self.vulkan_driver = Deserialize::deserialize(value)?,
@@ -1185,6 +1196,7 @@ fn combine(mine: UserSettings, machine: MachineSettings) -> Settings {
             .unwrap_or_else(|_| file_share::known_folders(&mine.shared_folders)),
         touch_gestures_off: mine.touch_gestures_off,
         image_auto_restart: mine.image_auto_restart,
+        start_at_sign_in: mine.start_at_sign_in,
         host_certificates: mine.host_certificates,
         app_full_screen: mine.app_full_screen.resolved(),
         // A value a later release no longer knows reads as the default.
@@ -1598,6 +1610,7 @@ mod tests {
                     shared_folders: vec!["Pictures".into()],
                     touch_gestures_off: false,
                     image_auto_restart: true,
+                    start_at_sign_in: true,
                     host_certificates: true,
                     app_full_screen: crate::app_windows::FullScreenDefaults::default(),
                     vulkan_driver: " Dozen ".into(),
@@ -1924,6 +1937,30 @@ mod tests {
         assert!(!again.get("uid:1000").unwrap().image_auto_restart);
         assert!(
             again.get("uid:1001").unwrap().image_auto_restart,
+            "the user's own"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr2_start_at_sign_in_is_on_by_default_and_kept_per_user() {
+        let dir = scratch("start-at-sign-in");
+        let store = FileSettings::new(&dir);
+        assert!(store.get("uid:1000").unwrap().start_at_sign_in);
+        let saved = store
+            .set(
+                "uid:1000",
+                &Settings {
+                    start_at_sign_in: false,
+                    ..Settings::default()
+                },
+            )
+            .unwrap();
+        assert!(!saved.start_at_sign_in);
+        let again = FileSettings::new(&dir);
+        assert!(!again.get("uid:1000").unwrap().start_at_sign_in);
+        assert!(
+            again.get("uid:1001").unwrap().start_at_sign_in,
             "the user's own"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2343,6 +2380,7 @@ mod tests {
   "advanced_networking": false,
   "touch_gestures_off": true,
   "image_auto_restart": true,
+  "start_at_sign_in": true,
   "host_certificates": true,
   "app_full_screen": {
     "fullscreen": "screen",
