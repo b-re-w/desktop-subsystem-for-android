@@ -731,6 +731,7 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
             setup.input.clone(),
             key_map_frame,
             key_map_view_lock,
+            key_map_caption,
             message_window as isize,
             setup.logger.clone(),
         );
@@ -895,6 +896,17 @@ unsafe fn key_map_frame(hwnd: HWND) -> Option<super::key_mapping::TaskFrame> {
 unsafe fn key_map_view_lock(hwnd: HWND, on: bool) {
     if let Some(data) = window_data(hwnd) {
         data.pointer.mouse_view(hwnd, on);
+    }
+}
+
+/// Draws a task window's title bar again for its key map cells.
+///
+/// # Safety
+///
+/// `hwnd` is a live task window of the calling thread.
+unsafe fn key_map_caption(hwnd: HWND) {
+    if let Some(data) = window_data(hwnd) {
+        data.caption.paint(hwnd, data.presenter.borrow().as_deref());
     }
 }
 
@@ -3018,6 +3030,24 @@ impl Ui {
                     // Only an overlay's window is placed by its app, and those are taken
                     // above.
                     ToHost::Overlay { .. } => {}
+                    // A game controller changed while the window has the keyboard focus: its
+                    // key map works the controls bound to it.
+                    ToHost::Pad {
+                        task_id,
+                        pad_id,
+                        connected,
+                        buttons,
+                        left,
+                        right,
+                    } => {
+                        if let Some(hwnd) = self.open.get(&task_id) {
+                            super::key_mapping::pad(
+                                *hwnd as isize,
+                                dsa_host_core::key_map::PadInput::of(pad_id, buttons, left, right),
+                                connected,
+                            );
+                        }
+                    }
                     ToHost::AppMenu { new_window } => {
                         // Every window of the app has the same menu, and the next ones too.
                         self.new_window = new_window;
