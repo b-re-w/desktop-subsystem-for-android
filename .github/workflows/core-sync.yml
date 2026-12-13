@@ -91,10 +91,7 @@ jobs:
         run: |
           git push -q --force origin "$BRANCH"
           if [[ -z "$(gh pr list --head "$BRANCH" --state open --json number -q '.[].number')" ]]; then
-            body="Commits that changed the shared core or AGENTS.md in ${PEER}. Each keeps its author and carries a Core-Sync-From trailer, so it is not sent back."
-            if [[ -s "$RUNNER_TEMP/failed.txt" ]]; then
-              body="$body"$'\n\n'"These did not apply and need to be carried by hand:"$'\n'"$(cat "$RUNNER_TEMP/failed.txt")"
-            fi
+            body="Commits that changed the shared core or AGENTS.md in ${PEER}. Each keeps its author and carries a Core-Sync-From trailer, so it is not sent back; commits that did not apply one by one are carried as one commit that lists them."
             gh pr create --base develop --head "$BRANCH" \
               --title "Chore: Sync the shared core from ${NAME^^}" --body "$body"
           fi

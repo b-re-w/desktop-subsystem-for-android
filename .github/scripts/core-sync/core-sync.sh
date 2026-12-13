@@ -12,9 +12,11 @@
 # Usage: core-sync.sh BEFORE AFTER DEST_DIR FROM_NAME
 #   DEST_DIR   the repository the commits go to, with its base branch checked out
 #   FROM_NAME  dsa or dsx, the repository the commits come from, written into the trailer
-# It prints the branch it made, or nothing when there is nothing to carry. A commit that
-# does not apply stops the replay; the commits that did apply stay on the branch and the
-# rest are listed on stderr, with exit status 2.
+# It prints the branch it made, or nothing when there is nothing to carry. When a commit
+# does not apply by itself (a merge commit settled it, and merge commits are not replayed),
+# the change of the whole range is carried as one commit instead, which lists the commits it
+# stands for and carries a trailer for each. When that does not apply either, nothing is
+# carried, the commits are listed on stderr, and the exit status is 2.
 set -euo pipefail
 
 before="$1" after="$2" peer="$3" self="$4"  # peer: DEST_DIR, self: FROM_NAME
@@ -58,10 +60,38 @@ for c in "${commits[@]}"; do
   fi
 done
 
-if [[ "$(git -C "$peer" rev-parse HEAD)" != "$start" ]]; then
-  echo "$branch"
-fi
 if (( ${#failed[@]} )); then
+  # Commits that a merge commit settled do not apply one by one, and merge commits are not
+  # replayed. The change of the whole range does apply, so it goes as one commit that names
+  # every commit it stands for.
+  git -C "$peer" reset -q --hard "$start"
+  if git diff --binary "$before" "$after" -- "${paths[@]}" \
+      | git -C "$peer" apply --3way --index --whitespace=nowarn >&2; then
+    if git -C "$peer" diff --cached --quiet; then
+      exit 0
+    fi
+    {
+      echo "Chore: Carry ${#commits[@]} core commits from ${self^^} as one"
+      echo
+      echo "They did not apply one by one: a merge commit settled them, and merge commits"
+      echo "are not replayed. This is the change of the whole range."
+      echo
+      for c in "${commits[@]}"; do
+        git log -1 --format='- %h %s (%an)' "$c"
+      done
+      echo
+      # The newest first: the next run starts after the first trailer it reads.
+      for (( i = ${#commits[@]} - 1; i >= 0; i-- )); do
+        echo "Core-Sync-From: $self@${commits[i]}"
+      done
+    } | git -C "$peer" commit -q -F -
+    echo "$branch"
+    exit 0
+  fi
+  git -C "$peer" reset -q --hard "$start"
   printf 'did not apply on the peer, resolve by hand: %s\n' "${failed[@]}" >&2
   exit 2
+fi
+if [[ "$(git -C "$peer" rev-parse HEAD)" != "$start" ]]; then
+  echo "$branch"
 fi
