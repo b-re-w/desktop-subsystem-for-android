@@ -16,6 +16,7 @@ gfxstream = ["dsa-gfx-sys/link"]
 [dependencies]
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
+dsx-files.workspace = true
 dsa-protocol.workspace = true
 dsa-host-unix = { path = "../unix" }
 # The renderer's entry points; only dsa-gfx and the renderer's tests link the renderer.

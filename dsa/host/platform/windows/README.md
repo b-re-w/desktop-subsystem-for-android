@@ -682,7 +682,7 @@ while file sharing is off (`dsa settings set file-sharing on|off`,
 The service serves each folder to the guest with a 9P2000.L file server on a Hyper-V socket
 (vsock port 5590); the guest mounts it with the kernel's `9p` file system. Each connection
 starts with a proof of the boot's secret, so no app in the guest reaches the server, and every
-request is served impersonating the signed-in user (`src/file_share.rs`), so Windows applies the
+request is served impersonating the signed-in user (`dsx/files/file_share.mingw.rs`), so Windows applies the
 user's own rights. Names that leave a folder (`..`, separators, device names) and links that
 point outside it are refused.
 

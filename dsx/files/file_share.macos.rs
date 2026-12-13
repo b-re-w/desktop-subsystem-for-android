@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::file_share::ShareHost;
+use crate::file_share::ShareHost;
 
 /// The folder in Android's shared storage the Mac's folders appear under.
-pub const LOCATION: &str = dsa_host_core::file_share::LOCATION;
+pub const LOCATION: &str = crate::file_share::LOCATION;
 
 /// The Mac folder, under the home folder, shared under the guest's name `name`. Videos are
 /// `Movies` on a Mac.
@@ -72,7 +72,7 @@ fn volume_space(_path: &Path) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::file_share::FOLDERS;
+    use crate::file_share::FOLDERS;
 
     #[test]
     fn fr29_every_folder_the_guest_names_has_its_mac_folder() {
