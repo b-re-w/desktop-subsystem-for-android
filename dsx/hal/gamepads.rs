@@ -22,6 +22,11 @@ pub mod evdev;
 #[path = "gamepads.mingw.rs"]
 pub mod host;
 
+// Each host's controllers: how it hears them, runs their motors and follows the app in front.
+#[cfg(target_os = "macos")]
+#[path = "gamepads.macos.rs"]
+pub mod host;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -749,9 +754,163 @@ pub fn hear(
     }
 }
 
+/// A stick axis as a host's controller framework reads it (-1 to 1, up positive) as the
+/// guest's (-32768 to 32767, down positive when `vertical`).
+pub fn stick(value: f32, vertical: bool) -> i16 {
+    let value = if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let value = if vertical { -value } else { value };
+    if value >= 0.0 {
+        (value * 32767.0).round() as i16
+    } else {
+        (value * 32768.0).round() as i16
+    }
+}
+
+/// A trigger as a host's controller framework reads it (0 to 1) as the guest's (0 to 255).
+pub fn trigger(value: f32) -> u8 {
+    let value = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (value * 255.0).round() as u8
+}
+
+/// What a controller of the extended layout (two sticks, two triggers, a direction pad and
+/// the face, shoulder, stick and menu buttons) says at one moment, as the host reads it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ExtendedGamepad {
+    pub a: bool,
+    pub b: bool,
+    pub x: bool,
+    pub y: bool,
+    pub left_shoulder: bool,
+    pub right_shoulder: bool,
+    /// The options (view, share, minus) button.
+    pub options: bool,
+    /// The menu (start, plus) button.
+    pub menu: bool,
+    pub home: bool,
+    pub left_thumb: bool,
+    pub right_thumb: bool,
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    pub left_stick: (f32, f32),
+    pub right_stick: (f32, f32),
+    pub left_trigger: f32,
+    pub right_trigger: f32,
+}
+
+/// The guest's state for controller `pad_id` reading `pad`.
+pub fn state(pad_id: u32, pad: &ExtendedGamepad) -> GamepadState {
+    let mut bits = 0;
+    for (held, bit) in [
+        (pad.a, buttons::A),
+        (pad.b, buttons::B),
+        (pad.x, buttons::X),
+        (pad.y, buttons::Y),
+        (pad.left_shoulder, buttons::LEFT_SHOULDER),
+        (pad.right_shoulder, buttons::RIGHT_SHOULDER),
+        (pad.options, buttons::BACK),
+        (pad.menu, buttons::START),
+        (pad.home, buttons::GUIDE),
+        (pad.left_thumb, buttons::LEFT_THUMB),
+        (pad.right_thumb, buttons::RIGHT_THUMB),
+        (pad.up, buttons::DPAD_UP),
+        (pad.down, buttons::DPAD_DOWN),
+        (pad.left, buttons::DPAD_LEFT),
+        (pad.right, buttons::DPAD_RIGHT),
+    ] {
+        if held {
+            bits |= bit;
+        }
+    }
+    GamepadState {
+        pad_id,
+        buttons: bits,
+        left_x: stick(pad.left_stick.0, false),
+        left_y: stick(pad.left_stick.1, true),
+        right_x: stick(pad.right_stick.0, false),
+        right_y: stick(pad.right_stick.1, true),
+        left_trigger: trigger(pad.left_trigger),
+        right_trigger: trigger(pad.right_trigger),
+    }
+}
+
+/// A motor strength from the guest (0 to 65535) as a haptic intensity (0 to 1).
+pub fn intensity(strong: u16, weak: u16) -> f32 {
+    f32::from(strong.max(weak)) / 65535.0
+}
+
+/// A battery's charge in percent from a level from 0 to 1, when there is one.
+pub fn battery_percent(level: f32) -> Option<u8> {
+    (level.is_finite() && level >= 0.0).then(|| (level.min(1.0) * 100.0).round() as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr30_sticks_reach_the_guest_with_down_positive() {
+        assert_eq!(stick(1.0, false), 32767);
+        assert_eq!(stick(-1.0, false), -32768);
+        assert_eq!(stick(1.0, true), -32768);
+        assert_eq!(stick(-1.0, true), 32767);
+        assert_eq!(stick(0.0, true), 0);
+        assert_eq!(stick(f32::NAN, false), 0);
+        assert_eq!(stick(3.0, false), 32767);
+    }
+
+    #[test]
+    fn fr30_triggers_reach_the_guest_from_0_to_255() {
+        assert_eq!(trigger(0.0), 0);
+        assert_eq!(trigger(1.0), 255);
+        assert_eq!(trigger(0.5), 128);
+        assert_eq!(trigger(-1.0), 0);
+    }
+
+    #[test]
+    fn fr30_every_button_of_an_extended_gamepad_has_its_bit() {
+        let all = ExtendedGamepad {
+            a: true,
+            b: true,
+            x: true,
+            y: true,
+            left_shoulder: true,
+            right_shoulder: true,
+            options: true,
+            menu: true,
+            home: true,
+            left_thumb: true,
+            right_thumb: true,
+            up: true,
+            down: true,
+            left: true,
+            right: true,
+            ..ExtendedGamepad::default()
+        };
+        assert_eq!(state(3, &all).buttons, buttons::ALL);
+        let menu = ExtendedGamepad {
+            menu: true,
+            ..ExtendedGamepad::default()
+        };
+        assert_eq!(state(3, &menu).buttons, buttons::START);
+        assert_eq!(state(3, &menu).pad_id, 3);
+    }
+
+    #[test]
+    fn fr30_the_stronger_motor_sets_the_rumble() {
+        assert_eq!(intensity(0, 0), 0.0);
+        assert_eq!(intensity(65535, 0), 1.0);
+        assert!((intensity(0, 32768) - 0.5).abs() < 0.001);
+    }
 
     fn pad(pad_id: u32) -> GamepadInfo {
         GamepadInfo {

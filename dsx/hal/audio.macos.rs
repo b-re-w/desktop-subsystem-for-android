@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 
-use dsa_host_core::audio::{
+use crate::audio::{
     AudioDevice, CaptureSink, DeviceFormat, Playback, Recording, Renderer, SampleType, SharedBuffer,
 };
 
@@ -198,9 +198,18 @@ unsafe fn prime(
     Ok(())
 }
 
-/// The Mac's default sound devices.
-#[derive(Debug, Default)]
-pub struct CoreAudio;
+/// The Mac's default sound devices, lent by the subsystem `subsystem` (its short name, which
+/// macOS lists the program by and the user is told to allow).
+#[derive(Debug)]
+pub struct CoreAudio {
+    subsystem: &'static str,
+}
+
+impl CoreAudio {
+    pub fn new(subsystem: &'static str) -> CoreAudio {
+        CoreAudio { subsystem }
+    }
+}
 
 impl AudioDevice for CoreAudio {
     fn play(&self, _name: &str, source: SharedBuffer) -> Result<Box<dyn Playback>, String> {
@@ -240,10 +249,7 @@ impl AudioDevice for CoreAudio {
 
     fn record(&self, _name: &str, sink: CaptureSink) -> Result<Box<dyn Recording>, String> {
         // The first recording asks the user, and waits for the answer.
-        crate::devices::permissions::ask(
-            crate::devices::permissions::Device::Microphone,
-            dsa_host_core::IDENTITY.short,
-        )?;
+        dsx_base::permissions::ask(dsx_base::permissions::Device::Microphone, self.subsystem)?;
         let format = DeviceFormat {
             sample_rate: 48_000,
             channels: 2,
@@ -264,9 +270,10 @@ impl AudioDevice for CoreAudio {
             if status != 0 {
                 drop(Box::from_raw(user));
                 return Err(format!(
-                    "the Mac's microphone could not be opened: the user may not have allowed DSA \
+                    "the Mac's microphone could not be opened: the user may not have allowed {} \
                      to use it, in System Settings, Privacy & Security, Microphone (Core Audio \
-                     status {status})"
+                     status {status})",
+                    self.subsystem
                 ));
             }
             let recording = Queue { queue, user };

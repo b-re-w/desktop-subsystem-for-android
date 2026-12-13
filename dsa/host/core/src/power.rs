@@ -27,7 +27,7 @@ use crate::queue::Bell;
 use crate::session::Session;
 
 pub use dsx_hal::power::{
-    HostMemorySource, MemorySignal, MemoryWake, PowerState, SleepEvent, SLEEP_WAIT,
+    HostMemorySource, MemorySignal, MemoryWake, PowerReports, PowerState, SleepEvent, SLEEP_WAIT,
 };
 
 /// Says from the host's physical memory whether the host is short of it, with a margin so a
@@ -461,6 +461,21 @@ fn ask(moments: &Moments, moment: MemoryMoment) {
         .clone();
     if let Some(hook) = hook {
         hook(moment);
+    }
+}
+
+/// The platform's power adapter in the shared device layer hands its readings to the hub.
+impl PowerReports for PowerHub {
+    fn update(&self, state: PowerState) {
+        PowerHub::update(self, state);
+    }
+
+    fn update_memory(&self, low: bool) {
+        PowerHub::update_memory(self, low);
+    }
+
+    fn on_sleep_event(&self, event: SleepEvent) -> bool {
+        PowerHub::on_sleep_event(self, event)
     }
 }
 

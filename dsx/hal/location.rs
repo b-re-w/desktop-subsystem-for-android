@@ -20,6 +20,9 @@ pub mod host;
 #[cfg(target_os = "linux")]
 #[path = "location.linux.rs"]
 pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "location.macos.rs"]
+pub mod host;
 
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
@@ -477,5 +480,91 @@ impl LocationHub {
         }
         self.wanted = wanted;
         self.watchers.retain(|watcher| watcher.send(wanted).is_ok());
+    }
+}
+
+/// A position as a host's location service reports it, before it is turned into the guest's
+/// terms.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RawLocation {
+    pub latitude: f64,
+    pub longitude: f64,
+    /// Negative when unknown, as every accuracy, speed and course such a service reports.
+    pub horizontal_accuracy: f64,
+    pub altitude: f64,
+    pub vertical_accuracy: f64,
+    pub speed: f64,
+    pub course: f64,
+    /// Seconds since the Unix epoch.
+    pub timestamp: f64,
+}
+
+/// The fix for `raw`, or `None` for one with no valid position.
+pub fn fix(raw: &RawLocation) -> Option<Fix> {
+    let valid = |v: f64| v.is_finite() && v >= 0.0;
+    if !raw.latitude.is_finite()
+        || !raw.longitude.is_finite()
+        || raw.latitude.abs() > 90.0
+        || raw.longitude.abs() > 180.0
+        || !valid(raw.horizontal_accuracy)
+    {
+        return None;
+    }
+    let has_altitude = valid(raw.vertical_accuracy) && raw.altitude.is_finite();
+    Some(Fix {
+        latitude_degrees: raw.latitude,
+        longitude_degrees: raw.longitude,
+        horizontal_accuracy_meters: Some(raw.horizontal_accuracy as f32),
+        altitude_meters: has_altitude.then_some(raw.altitude),
+        vertical_accuracy_meters: has_altitude.then_some(raw.vertical_accuracy as f32),
+        speed_meters_per_second: valid(raw.speed).then_some(raw.speed as f32),
+        bearing_degrees: valid(raw.course).then_some((raw.course % 360.0) as f32),
+        unix_time_ms: if raw.timestamp.is_finite() && raw.timestamp > 0.0 {
+            (raw.timestamp * 1000.0) as u64
+        } else {
+            0
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seoul() -> RawLocation {
+        RawLocation {
+            latitude: 37.5665,
+            longitude: 126.978,
+            horizontal_accuracy: 35.0,
+            altitude: 38.0,
+            vertical_accuracy: 10.0,
+            speed: -1.0,
+            course: -1.0,
+            timestamp: 1_700_000_000.5,
+        }
+    }
+
+    #[test]
+    fn fr26_a_fix_keeps_its_position_and_drops_what_is_unknown() {
+        let fix = fix(&seoul()).unwrap();
+        assert_eq!(fix.latitude_degrees, 37.5665);
+        assert_eq!(fix.horizontal_accuracy_meters, Some(35.0));
+        assert_eq!(fix.altitude_meters, Some(38.0));
+        assert_eq!(fix.speed_meters_per_second, None);
+        assert_eq!(fix.bearing_degrees, None);
+        assert_eq!(fix.unix_time_ms, 1_700_000_000_500);
+    }
+
+    #[test]
+    fn fr26_a_location_without_a_valid_position_is_not_a_fix() {
+        let mut raw = seoul();
+        raw.horizontal_accuracy = -1.0;
+        assert_eq!(fix(&raw), None);
+        let mut raw = seoul();
+        raw.latitude = 91.0;
+        assert_eq!(fix(&raw), None);
+        let mut raw = seoul();
+        raw.vertical_accuracy = -1.0;
+        assert_eq!(fix(&raw).unwrap().altitude_meters, None);
     }
 }

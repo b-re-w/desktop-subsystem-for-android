@@ -26,6 +26,7 @@
 //! - [`iio_scan`]: how a Linux IIO sensor's buffer lays out its samples, which the Linux
 //!   sensors read.
 //! - [`location`]: the host's location, which the guest's GNSS HAL gives its apps.
+//! - [`power`]: the host's power, sleep and memory pressure, which every guest follows.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], the memory the host shares with the guest for them.
 //!   [`print_job`] is one job's line between the host's print dialog and the guest.
@@ -33,7 +34,7 @@
 //! - [`sensors`]: the host's motion, light and environment sensors, read by the guest's sensors
 //!   HAL.
 //! - [`video`]: the guest's video, decoded on the host's hardware decoder, with
-//!   [`video_keyframe`], [`video_layout`], [`video_restore`] and [`video_slots`].
+//!   [`video_keyframe`], [`video_layout`], [`video_nal`], [`video_restore`] and [`video_slots`].
 
 pub mod app_audio;
 pub mod audio;
@@ -61,5 +62,6 @@ pub mod sensors;
 pub mod video;
 pub mod video_keyframe;
 pub mod video_layout;
+pub mod video_nal;
 pub mod video_restore;
 pub mod video_slots;

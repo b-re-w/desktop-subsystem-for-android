@@ -778,9 +778,44 @@ impl Assembler {
     }
 }
 
+/// Points in an inch, the unit a print panel's paper sizes are in.
+const POINTS_PER_INCH: f64 = 72.0;
+
+/// The layout the app is asked for when the panel's paper is `width` by `height` points, turned
+/// on its side when `landscape`. The panel prints the pages the user picked from the app's
+/// whole document, so every page is asked for; it is for the preview and the printer alike.
+pub fn layout_for_paper(width: f64, height: f64, landscape: bool) -> PrintLayout {
+    let mils = |points: f64| ((points.max(0.0) / POINTS_PER_INCH) * 1000.0).round() as u32;
+    PrintLayout {
+        media_width_mils: mils(width.min(height)),
+        media_height_mils: mils(width.max(height)),
+        landscape,
+        color: true,
+        duplex: Duplex::None,
+        dpi: 0,
+        preview: false,
+        pages: Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr26_the_panels_paper_reaches_the_apps_layout_upright_with_its_orientation() {
+        // A4 turned on its side, as the panel's print info gives it.
+        let a4 = layout_for_paper(842.0, 595.0, true);
+        assert_eq!((a4.media_width_mils, a4.media_height_mils), (8264, 11694));
+        assert!(a4.landscape);
+        // US Letter upright.
+        let letter = layout_for_paper(612.0, 792.0, false);
+        assert_eq!(
+            (letter.media_width_mils, letter.media_height_mils),
+            (8500, 11000)
+        );
+        assert!(!letter.landscape && letter.pages.is_empty());
+    }
 
     fn job(guest_id: u32) -> control::PrintJob {
         control::PrintJob {

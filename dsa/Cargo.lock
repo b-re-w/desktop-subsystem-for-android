@@ -676,6 +676,7 @@ dependencies = [
 name = "dsx-hal"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "dsx-base",
  "dsx-memory",
  "dsx-protocol",
@@ -683,6 +684,7 @@ dependencies = [
  "getrandom 0.2.17",
  "image",
  "libc",
+ "objc2",
  "serde",
  "sha2 0.11.1",
  "windows",

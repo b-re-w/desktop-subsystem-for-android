@@ -42,6 +42,13 @@ pub fn on_main(work: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// [`on_main`] as the shared core takes it ([`OnMain`]).
+pub const ON_MAIN: OnMain = on_main_boxed;
+
+fn on_main_boxed(work: Box<dyn FnOnce() + Send>) {
+    on_main(work);
+}
+
 /// Brings this background program's panel (share, print, passkeys) to the front while it
 /// stays an accessory app: no Dock icon and no menu bar. `app` is `NSApplication.shared`.
 /// The policy is set again around the activation, so nothing that ran in between (a privacy

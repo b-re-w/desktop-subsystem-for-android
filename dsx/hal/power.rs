@@ -1,15 +1,21 @@
-//! The host computer's power and memory, as each host reads them for the guests.
+//! The host computer's power, as the guests see it: AC or battery, the charge, battery saver,
+//! the host's sleep and wake, and the host running short of memory.
 //!
-//! A guest has no battery of its own: the host reads its power ([`PowerState`]) and hands it to
-//! the guest. The host's sleep ([`SleepEvent`]) and its memory ([`HostMemorySource`]) travel
-//! the same way. What the subsystem does with them is its own; this holds what every host
-//! reads.
+//! A guest has no battery of its own. The host reads its own power through the platform and
+//! hands each reading to the subsystem's [`PowerReports`], which passes it on to every running
+//! guest: there it is the device's battery, its battery saver, its sleep and its memory
+//! pressure.
 //!
-//! Nothing here names a host operating system API.
+//! Nothing here names a host operating system API. Each host reads its power in its own
+//! adapter (`host`).
 
-// Each host's power, sleep and memory signals, as Windows reports them.
+// Each host's power: how it reads its battery, its sleep and its memory, and hears them
+// change.
 #[cfg(windows)]
 #[path = "power.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "power.macos.rs"]
 pub mod host;
 
 use std::time::Duration;
@@ -99,3 +105,16 @@ pub enum SleepEvent {
 /// notification gives its programs only a short time, and a sleep that a person asked for
 /// must not wait on a guest that does not answer.
 pub const SLEEP_WAIT: Duration = Duration::from_secs(2);
+
+/// Where a host's adapter hands what it reads of the host's power: the subsystem's hub, which
+/// passes it on to every running guest.
+pub trait PowerReports: Send + Sync {
+    /// The host's power now. Only a change goes further.
+    fn update(&self, state: PowerState);
+    /// Whether the host is short of memory now. Only a change goes further.
+    fn update_memory(&self, low: bool);
+    /// The host is about to sleep, or woke. Before a sleep, returns once every guest has put its
+    /// data on disk or the subsystem stopped waiting; true when every guest answered (always on
+    /// waking).
+    fn on_sleep_event(&self, event: SleepEvent) -> bool;
+}
