@@ -11,9 +11,11 @@ publish.workspace = true
 path = "lib.rs"
 
 [target.'cfg(windows)'.dependencies]
-# The Windows Hypervisor Platform, which runs a compartment's code.
-windows-sys = { version = "0.61", features = ["Win32_System_Hypervisor"] }
-
-[target.'cfg(windows)'.dev-dependencies]
-# Events for measuring what a hand-off to another process costs (`examples/cost.rs`).
-windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Threading"] }
+# The Windows Hypervisor Platform, which runs a compartment's code, and the shared memory and
+# events of a channel to the kernel's process.
+windows-sys = { version = "0.61", features = [
+    "Win32_Security",
+    "Win32_System_Hypervisor",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }

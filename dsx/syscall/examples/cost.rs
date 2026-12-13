@@ -5,7 +5,8 @@
 //!
 //! It prints the time of one round trip for each way a `syscall` can leave the compartment,
 //! with and without reading the call's registers, and the time of one hand-off to another
-//! process and back, which is what it costs when the guest's kernel is another process.
+//! process and back, which is what it costs when the guest's kernel is another process: once
+//! with two events, and once through a channel, whose sides stay awake between close calls.
 
 #[cfg(not(windows))]
 fn main() {
@@ -20,7 +21,8 @@ fn main() {
 #[cfg(windows)]
 mod windows {
     use dsx_syscall::x86_64::{Reg, Value};
-    use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};
+    use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, SyscallTrap};
+    use std::time::Duration;
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::Threading::{
@@ -33,8 +35,11 @@ mod windows {
     const LOOP: &[u8] = &[0x0F, 0x05, 0xEB, 0xFC];
 
     pub fn main() {
-        if let Some(name) = std::env::args().nth(1) {
-            return answer(&name);
+        let arguments: Vec<String> = std::env::args().skip(1).collect();
+        match arguments.as_slice() {
+            [] => {}
+            [name] => return answer(name),
+            handles => return serve(handles),
         }
         if !Compartment::available() {
             eprintln!("this computer's hypervisor is off");
@@ -55,6 +60,52 @@ mod windows {
             "hand-off to another process and back: {:>7.0} ns",
             hand_off()
         );
+        println!(
+            "the same through a channel:           {:>7.0} ns",
+            channel(Channel::SPIN)
+        );
+        println!(
+            "a channel whose sides sleep at once:  {:>7.0} ns",
+            channel(Duration::ZERO)
+        );
+    }
+
+    /// Nanoseconds for one call through a channel to another process and back.
+    fn channel(spin: Duration) -> f64 {
+        let channel = Channel::create(spin).expect("a channel");
+        let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(channel.handles().map(|handle| handle.to_string()))
+            .arg(spin.as_micros().to_string())
+            .spawn()
+            .expect("the other process");
+        let call = Call {
+            number: 39,
+            arguments: [0; 6],
+        };
+        for _ in 0..1000 {
+            channel.call(call).expect("an answer");
+        }
+        let start = Instant::now();
+        for _ in 0..ROUNDS {
+            channel.call(call).expect("an answer");
+        }
+        let elapsed = start.elapsed();
+        channel.close();
+        let _ = other.wait();
+        elapsed.as_nanos() as f64 / ROUNDS as f64
+    }
+
+    /// The other process of [`channel`]: answers each call until the channel closes.
+    fn serve(arguments: &[String]) {
+        let number = |index: usize| arguments[index].parse::<u64>().expect("a number");
+        let handles = [number(0), number(1), number(2)].map(|handle| handle as usize);
+        // SAFETY: the handles were inherited from the process that made the channel, for this
+        // process alone.
+        let channel = unsafe { Channel::open(handles, Duration::from_micros(number(3))) }
+            .expect("the channel");
+        while let Some(call) = channel.next() {
+            channel.answer(call.number);
+        }
     }
 
     /// Nanoseconds for one `syscall` to leave the compartment and the thread to be back in it.
