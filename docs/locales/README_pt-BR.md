@@ -34,18 +34,8 @@ menu Iniciar, suas notificações e sua entrada na lista de aplicativos instalad
 com o Windows Subsystem for Android (WSA), que a Microsoft encerrou em 5 de março de 2025. Todas
 as partes do DSA são de código aberto, então qualquer pessoa pode dar continuidade a ele.
 
-**Duas estruturas.** A versão atual, 1.2.x, executa o Android em uma VM leve própria. O DSA
-1.3.0, em desenvolvimento na `develop` e ainda não lançado, não tem VM: o kernel Linux real
-roda como um único programa do host (`dsa-kernel.exe` no Windows), e cada processo do
-Android é um processo do host (veja [Arquitetura](#arquitetura)). Tudo o que vem a seguir e
-não está marcado como 1.3.0 descreve a versão lançada 1.2.x.
-
-**Status.** O DSA funciona no Windows 11, em PCs x64 e ARM64. As versões abaixo da 1.0 são
-pré-lançamentos; a partir da 1.0, as versões saem em um canal estável e em um canal de
-pré-lançamento (veja [Atualizações e canais de versão](#atualizações-e-canais-de-versão)). Os
-recursos são testados na CI, e a verificação manual em hardware real continua a cada versão,
-então informe o que você encontrar. Os outros hosts estão em andamento e não foram lançados
-(veja [Plataformas compatíveis](#plataformas-compatíveis)).
+**Status.** O DSA funciona no Windows 11, em PCs x64 e ARM64. Outros hosts estão em
+andamento (veja [Plataformas compatíveis](#plataformas-compatíveis)).
 
 **O DSA 1.0 chegou.** A primeira versão estável traz os apps Android de volta à área de
 trabalho do Windows. [Assista ao filme de lançamento](https://www.youtube.com/watch?v=4VgRY6QKiwM).
@@ -54,12 +44,12 @@ trabalho do Windows. [Assista ao filme de lançamento](https://www.youtube.com/w
 
 | Host | Status |
 |---|---|
-| Windows 11, x64 | Lançado como `DSA-v<version>-win-x64-setup.exe` (1.2.x, VM dedicada). Na 1.3.0, em desenvolvimento, o kernel roda como `dsa-kernel.exe` e cada processo do Android recebe um compartimento WHP |
-| Windows 11, ARM64 | Lançado como `DSA-v<version>-win-arm64-setup.exe`. O Android também é ARM64, então os apps ARM rodam sem tradução |
-| Linux (x64, ARM64) | Em andamento, não lançado. O host KVM da estrutura com VM, o compositor Wayland e os pacotes `.deb` e `.rpm` são compilados e executados na CI. Na 1.3.0, o kernel convidado verifica cada chamada e repassa a maioria ao kernel do host |
-| macOS (Apple silicon) | Em andamento, não lançado. O host sobre o Virtualization framework da Apple e o pacote do app são compilados na CI. Na 1.3.0, cada processo do Android recebe um compartimento do Hypervisor.framework |
-| Android | Planejado para a 1.3.0, não lançado. Como no Linux, o kernel convidado verifica cada chamada e repassa a maioria ao kernel do host |
-| Navegador web (WASM) | Planejado para a 1.3.0, não lançado. O kernel é compilado como WebAssembly |
+| Windows 11, x64 | `DSA-v<version>-win-x64-setup.exe`. O kernel roda como `dsa-kernel.exe` e cada processo do Android recebe um compartimento WHP |
+| Windows 11, ARM64 | `DSA-v<version>-win-arm64-setup.exe`. O Android também é ARM64, então os apps ARM rodam sem tradução |
+| Linux (x64, ARM64) | Em andamento, não lançado. O kernel convidado verifica cada chamada e repassa a maioria ao kernel do host |
+| macOS (Apple silicon) | Em andamento, não lançado. Cada processo do Android recebe um compartimento do Hypervisor.framework |
+| Android | Planejado, não lançado. Como no Linux, o kernel convidado verifica cada chamada e repassa a maioria ao kernel do host |
+| Navegador web (WASM) | Planejado, não lançado. O kernel é compilado como WebAssembly |
 
 ### Versões do Android
 
@@ -83,89 +73,67 @@ As datas posteriores a hoje são previsões, não lançamentos.
   <img src="../../.github/assets/dsa-architecture.svg" alt="Arquitetura do DSA: processos do Android em compartimentos de isolamento, o kernel Linux real como um processo do host, dispositivos usados pelas APIs do próprio host por trás da HAL, uma janela do host por tarefa do Android" width="860">
 </p>
 
-Esta é a estrutura do DSA 1.3.0, em desenvolvimento na `develop`. A versão atual, 1.2.x,
-executa o Android em uma VM leve dedicada.
-
 ## O que o torna diferente
 
 - **Sem VM.** O kernel Linux real, com binder, roda como um único programa do host:
-  `dsa-kernel.exe` no Windows. Só o `arch/` do kernel é novo; o VFS, a rede, o escalonador,
-  o gerenciamento de memória e o SELinux são os do kernel real. Não há VM, memória fixa de
-  VM, disco virtual, NIC virtual nem inicialização do convidado.
-- **Cada processo do Android é um processo do host com um compartimento de isolamento.** No
-  Windows o compartimento usa o WHP; no macOS, o Hypervisor.framework. Ele não contém nem o
-  Android nem um kernel: executa o código do app sem modificação e envia cada `syscall` ao
-  processo do kernel. bionic, ART, o framework e os serviços do sistema são os reais. O
-  Windows ainda precisa do recurso Plataforma de Máquina Virtual para os compartimentos.
-- **A memória é memória de processos do host.** Não há memória fixa de VM, limite de
-  memória, reserva de inicialização, zram no convidado nem hot-add; o host comprime e
-  pagina. A meta é menos de 100 MiB de RAM real sem nenhum app aberto; abrir um app
-  acrescenta só o que esse app usa, e fechá-lo devolve essa parte na hora.
-- **Um só cache de arquivos.** O sistema de arquivos do kernel roda sobre arquivos do host e
-  usa o cache de arquivos do host, então o mesmo arquivo nunca fica em dois caches. O disco
-  ocupa só o que é usado, e o que é apagado volta ao host na hora.
-- **Os dispositivos são usados como qualquer programa do host os usa.** O processo do
-  kernel faz o trabalho de dispositivo dos serviços HAL do Android pelas APIs do próprio
-  host. Não há hardware virtual, etapa que entregue um dispositivo nem consentimento por
-  dispositivo. Um dispositivo abre quando um app o abre e é liberado quando o app o fecha;
-  se dois programas podem compartilhá-lo é a regra do próprio sistema do host.
-- **Cada processo do Android aparece no Gerenciador de Tarefas.** Não uma VM (`vmmem`), mas
-  os serviços e apps do Android, cada um com sua memória e CPU. Encerrar ali o processo de
-  um app é, para o Android, como se esse processo tivesse morrido.
-- **O sandbox tem três camadas.** O kernel convidado (SELinux, um uid por app, seccomp)
-  entre os apps e o sistema, o compartimento entre os apps e o host, e um token de baixo
-  privilégio, como o AppContainer, entre o processo do kernel e o host.
-- **Uma janela do host por tarefa do Android.** O hwcomposer entrega as camadas de cada
-  tarefa ao compositor do host, e o canal de controle é uma conexão dentro do processo do
-  kernel, não um socket de VM.
-- **Doze é o estado ocioso.** O Android nunca para, e nenhum snapshot é usado.
+  `dsa-kernel.exe` no Windows.
+- **Cada processo do Android é um processo do host** com seu próprio compartimento de
+  isolamento (WHP no Windows, Hypervisor.framework no macOS), e aparece no Gerenciador de
+  Tarefas com sua própria memória e CPU.
+- **A memória é memória do host.** Não há memória fixa nem limite, e fechar um app devolve a
+  memória dele na hora.
+- **Um único cache de arquivos.** Os arquivos do Android são arquivos do host, no próprio
+  cache do host.
+- **Os dispositivos são usados pelas APIs do próprio host**, sem hardware virtual.
+- **Uma janela do host por tarefa do Android**, e **o Doze é o estado ocioso**.
 
 ## Instalação
 
 **Você precisa de** Windows 11 em um PC x64 ou ARM64, com o recurso do Windows **Plataforma de
-Máquina Virtual** ativado. A instalação verifica isso e para com instruções se ele estiver
-desativado.
+Máquina Virtual** ativado. A instalação verifica isso.
 
-1. Ative a **Plataforma de Máquina Virtual**: Configurações > Sistema > Recursos opcionais > Mais
-   recursos do Windows, ou `dism /online /enable-feature /featurename:VirtualMachinePlatform /all`
-   em um terminal de administrador. Reinicie.
-2. Baixe `DSA-v<version>-win-x64-setup.exe`, ou `DSA-v<version>-win-arm64-setup.exe` em um PC
-   ARM64, da [versão mais recente](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)
-   e confira-o com `SHA256SUMS.txt`.
-3. Execute-o. A instalação instala o serviço `DsaHost`, o comando `dsa`, as DSA Settings, o APK
-   Installer e a primeira imagem do Android (baixada quando o instalador não traz uma). O
-   Android inicia quando você entra na sua conta, então o primeiro app que você abrir não espera
-   por uma inicialização.
+1. Baixe `DSA-v<version>-win-x64-setup.exe`, ou `DSA-v<version>-win-arm64-setup.exe` em um PC
+   ARM64, da [versão mais recente](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest).
+2. Execute-o. A instalação instala o serviço `DsaHost`, o comando `dsa`, as DSA Settings e o
+   APK Installer.
 
-Não há kernel para compilar nem alteração na sua configuração do WSL: o DSA traz o próprio
-kernel e a própria VM. A desinstalação remove tudo o que o DSA gravou, exceto o disco do Android
-de cada usuário.
+A desinstalação remove tudo o que o DSA gravou, exceto os dados do Android de cada usuário.
+
+<details>
+<summary><b>Compilar a partir do código-fonte</b></summary>
+
+Os crates Rust formam um único workspace em `dsa/`:
+
+```
+cd dsa
+cargo test --workspace
+cargo build -p dsa-host-windows --release
+```
+
+As outras partes têm o próprio build, descrito junto delas:
+
+- o instalador: `dsa/host/platform/windows/installer/README.md`
+- o host do Windows: `dsa/host/platform/windows/README.md`
+- o kernel do convidado: `dsa/kernel/`
+- a imagem do Android e os componentes do convidado: `dsa/guest/`
+- o caminho gráfico: `dsa/graphics/`
+
+Os projetos upstream (AOSP, gfxstream, o kernel) não são incorporados ao repositório: scripts
+baixam uma revisão fixada e aplicam os patches mantidos aqui. As ferramentas Python rodam com
+`uv run`.
+
+</details>
 
 ## Atualizações e canais de versão
 
-O DSA atualiza a si mesmo e a imagem do Android. Os dois são assinados, e nada é aplicado se a
-assinatura, o tamanho ou o hash não conferir.
+O DSA atualiza a si mesmo e a imagem do Android. Ambos são assinados e verificados antes de
+serem aplicados, e uma atualização nunca leva o DSA a uma versão inferior.
 
-- **O próprio DSA.** O serviço verifica uma lista assinada de versões e instala uma versão mais
-  nova quando o Android de nenhum usuário está rodando; caso contrário, ele espera, e
-  `dsa update` instala na hora. Você é avisado antes e depois. Uma atualização nunca leva o DSA
-  para uma versão mais antiga.
-- **Canais.** A partir da 1.0 há dois: **stable** (estável) e **pre-release** (pré-lançamento),
-  para versões que ainda estão sendo finalizadas. O canal de pré-lançamento recebe a mais nova
-  entre as duas. O seu canal começa pelo instalador que você usou, e as atualizações o mantêm.
-  Altere-o com **Get pre-release versions** na página **Updates** das DSA Settings, ou com
-  `dsa settings set prerelease-updates on|off` (administradores). Sair do pré-lançamento nunca
-  faz o DSA voltar: ele espera por uma versão estável mais nova. Todas as versões anteriores à
-  1.0 são pré-lançamentos.
-- **Imagem do Android.** As atualizações de imagem não dependem do canal. Uma imagem que não
-  consegue inicializar é substituída pela última que funcionou, e `dsa status` informa isso. Com
-  **Restart Android into updates by itself**, o Android reinicia em uma atualização baixada
-  quando não há nenhuma janela de app aberta.
-- **Desativar as atualizações.** Os administradores podem desativar **Update DSA
-  automatically** e **Update the Android image automatically** na página **Updates**.
-
-As versões estáveis são feitas só a partir de `release`, após revisão. Os builds de `preview`,
-onde a próxima versão é preparada, são pré-lançamentos ou builds de teste para colaboradores.
+- **Canais.** **estável**, e **pré-lançamento** para versões ainda em finalização. Escolha
+  com **Receber versões de pré-lançamento** na página **Atualizações** das DSA Settings.
+- **Imagem do Android.** Uma imagem que não consegue iniciar é substituída pela última que
+  funcionou.
+- Administradores podem desligar as atualizações automáticas na página **Atualizações**.
 
 ## Início rápido
 
@@ -190,14 +158,12 @@ host enquanto algo o lê. Anexe `diag.zip` a um relato de problema.
 - O Widevine é L3, então os streams protegidos são reproduzidos no máximo em definição padrão. O Google Play não é certificado pelo Google no DSA.
 - As consultas de endereço sem o Google Play dão a região (do país até a cidade, ou o distrito na Coreia), não endereços com rua.
 
-## Guias do usuário
+## Recursos
 
 Guias passo a passo cobrem a instalação, apps e janelas, APKs, arquivos, versões do Android,
 configurações, memória, modo de desenvolvedor, solução de problemas e desinstalação:
 [docs/guides](../guides/pt-BR/README.md). A [página de introdução](../guides/intro/index.html)
 explica o projeto para quem está chegando agora.
-
-## Recursos
 
 <details>
 <summary><b>Janelas e entrada</b></summary>
@@ -276,8 +242,7 @@ explica o projeto para quem está chegando agora.
 - Áudio pelos dispositivos padrão de saída e entrada do Windows, com uma linha para cada app no
   mixer de volume.
 - Vídeo decodificado na GPU do host pelo Media Foundation: H.264, HEVC, VP9 e AV1, até
-  4096x2304. As imagens decodificadas chegam ao Android por uma região de memória que o host e a
-  VM compartilham, em vez de serem copiadas pelo canal de vídeo. Os formatos que a GPU não
+  4096x2304. Os formatos que a GPU não
   decodifica são decodificados no Android, em software.
 - Renderização na GPU do host: Vulkan remoto via gfxstream e OpenGL ES via ANGLE sobre ele.
 - Câmera, microfone, localização, sensores (acelerômetro, giroscópio, orientação, luz) e
@@ -315,7 +280,7 @@ explica o projeto para quem está chegando agora.
 
 </details>
 
-<details open>
+<details>
 <summary><b>Complementos que você escolhe</b></summary>
 
 O DSA não inclui nenhum software do Google. Cada um destes itens é baixado da sua origem apenas
@@ -362,7 +327,7 @@ mudanças de foco, a janela pede ao agente do DSA no Android que observe a taref
 agente lê os nós de acessibilidade do Android só dessa tarefa e os envia ao host: primeiro a
 árvore inteira, depois as mudanças, e as mudanças de foco são enviadas na hora. O host
 mantém a árvore no processo da janela, então cada leitura de propriedade e cada chamada de
-navegação é respondida localmente, sem ida e volta até a VM. Qualquer outro cliente de UIA
+navegação é respondida localmente, sem ida e volta até o Android. Qualquer outro cliente de UIA
 recebe a árvore lida uma vez quando pede, no máximo a cada 5 segundos, porque uma observação
 contínua faz os apps travarem. Quando não resta nenhum cliente, a observação para e o
 Android deixa de ler nós. Quem não usa nenhum cliente de UIA não paga nada por isso.
@@ -501,28 +466,6 @@ diagnóstico gerado por `dsa logs collect -o diag.zip` ajuda. O
 [Discord do DSA](https://discord.gg/MtpQnR4eQQ) também está aberto para perguntas.
 
 </details>
-
-## Compilar a partir do código-fonte
-
-Os crates Rust formam um único workspace em `dsa/`:
-
-```
-cd dsa
-cargo test --workspace
-cargo build -p dsa-host-windows --release
-```
-
-As outras partes têm o próprio build, descrito junto delas:
-
-- o instalador: `dsa/host/platform/windows/installer/README.md`
-- o host do Windows: `dsa/host/platform/windows/README.md`
-- o kernel do convidado: `dsa/kernel/`
-- a imagem do Android e os componentes do convidado: `dsa/guest/`
-- o caminho gráfico: `dsa/graphics/`
-
-Os projetos upstream (AOSP, gfxstream, o kernel) não são incorporados ao repositório: scripts
-baixam uma revisão fixada e aplicam os patches mantidos aqui. As ferramentas Python rodam com
-`uv run`.
 
 ## Estrutura do repositório
 

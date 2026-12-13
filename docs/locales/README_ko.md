@@ -32,17 +32,8 @@ DSA는 Android 앱을 데스크톱에서 실행하고, Android 태스크마다 �
 따로 있습니다. Microsoft가 2025년 3월 5일에 지원을 끝낸 Windows Subsystem for Android(WSA)와
 같습니다. DSA는 모든 부분이 오픈 소스이므로 누구나 이어 갈 수 있습니다.
 
-**두 구조.** 지금 릴리스인 1.2.x는 Android를 전용 경량 VM에서 실행합니다. `develop`에서
-개발 중이며 아직 배포하지 않은 DSA 1.3.0에는 VM이 없습니다. 진짜 Linux 커널이 호스트
-프로그램 하나(Windows에서는 `dsa-kernel.exe`)로 돌고, Android 프로세스마다 호스트 프로세스가
-하나씩 있습니다([아키텍처](#아키텍처) 참고). 아래에서 1.3.0이라고 적지 않은 내용은 모두
-배포된 1.2.x의 것입니다.
-
-**상태.** DSA는 Windows 11의 x64 PC와 ARM64 PC에서 동작합니다. 1.0 전의 릴리스는
-프리릴리스입니다. 1.0부터는 릴리스가 정식 채널과 프리릴리스 채널로 나뉩니다
-([업데이트와 릴리스 채널](#업데이트와-릴리스-채널) 참고). 기능은 CI에서 테스트하고, 실제
-하드웨어에서 손으로 하는 확인은 릴리스마다 이어집니다. 발견한 것이 있으면 알려 주세요.
-다른 호스트는 진행 중이며 아직 배포하지 않았습니다([지원 플랫폼](#지원-플랫폼) 참고).
+**상태.** DSA는 Windows 11의 x64 PC와 ARM64 PC에서 동작합니다. 다른 호스트는 진행 중입니다
+([지원 플랫폼](#지원-플랫폼) 참고).
 
 **DSA 1.0이 나왔습니다.** 첫 정식 릴리스로, Android 앱이 다시 Windows 데스크톱에서
 열립니다. [출시 영상 보기](https://www.youtube.com/watch?v=4VgRY6QKiwM).
@@ -51,12 +42,12 @@ DSA는 Android 앱을 데스크톱에서 실행하고, Android 태스크마다 �
 
 | 호스트 | 상태 |
 |---|---|
-| Windows 11, x64 | `DSA-v<version>-win-x64-setup.exe`로 배포합니다(1.2.x, 전용 VM). 개발 중인 1.3.0에서는 커널이 `dsa-kernel.exe`로 돌고, Android 프로세스마다 WHP 격리 칸이 붙습니다 |
-| Windows 11, ARM64 | `DSA-v<version>-win-arm64-setup.exe`로 배포합니다. Android도 ARM64이므로 ARM 앱이 번역 없이 실행됩니다 |
-| Linux (x64, ARM64) | 진행 중이며 아직 배포하지 않았습니다. VM 구조의 KVM 호스트, Wayland 합성기, `.deb`와 `.rpm` 패키지를 CI에서 빌드하고 실행합니다. 1.3.0에서는 게스트 커널이 호출마다 검사하고 대부분을 호스트 커널로 통과시킵니다 |
-| macOS (Apple silicon) | 진행 중이며 아직 배포하지 않았습니다. Apple Virtualization 프레임워크 기반 호스트와 그 앱 번들을 CI에서 빌드합니다. 1.3.0에서는 Android 프로세스마다 Hypervisor.framework 격리 칸이 붙습니다 |
-| Android | 1.3.0에 계획되어 있으며 아직 배포하지 않았습니다. Linux처럼 게스트 커널이 호출마다 검사하고 대부분을 호스트 커널로 통과시킵니다 |
-| 웹 브라우저(WASM) | 1.3.0에 계획되어 있으며 아직 배포하지 않았습니다. 커널을 WebAssembly로 빌드합니다 |
+| Windows 11, x64 | `DSA-v<version>-win-x64-setup.exe`. 커널이 `dsa-kernel.exe`로 돌고, Android 프로세스마다 WHP 격리 칸이 붙습니다 |
+| Windows 11, ARM64 | `DSA-v<version>-win-arm64-setup.exe`. Android도 ARM64이므로 ARM 앱이 번역 없이 실행됩니다 |
+| Linux (x64, ARM64) | 진행 중이며 아직 배포하지 않았습니다. 게스트 커널이 호출마다 검사하고 대부분을 호스트 커널로 통과시킵니다 |
+| macOS (Apple silicon) | 진행 중이며 아직 배포하지 않았습니다. Android 프로세스마다 Hypervisor.framework 격리 칸이 붙습니다 |
+| Android | 계획되어 있으며 아직 배포하지 않았습니다. Linux처럼 게스트 커널이 호출마다 검사하고 대부분을 호스트 커널로 통과시킵니다 |
+| 웹 브라우저(WASM) | 계획되어 있으며 아직 배포하지 않았습니다. 커널을 WebAssembly로 빌드합니다 |
 
 ### Android 버전
 
@@ -79,81 +70,64 @@ Android가 더 새 버전이 쓴 데이터를 읽지 못하기 때문입니다.
   <img src="../../.github/assets/dsa-architecture.svg" alt="DSA 아키텍처: 격리 칸 안의 Android 프로세스, 호스트 프로세스 하나로 도는 진짜 Linux 커널, HAL 뒤에서 호스트 자체 API로 쓰는 장치, Android 태스크마다 호스트 창 하나" width="860">
 </p>
 
-`develop`에서 개발 중인 DSA 1.3.0의 구조입니다. 지금 릴리스인 1.2.x는 Android를 전용 경량
-VM에서 실행합니다.
-
 ## 무엇이 다른가
 
-- **VM이 없습니다.** binder를 포함한 진짜 Linux 커널이 호스트 프로그램 하나로 돕니다.
-  Windows에서는 `dsa-kernel.exe`입니다. 커널에서 새로 만드는 것은 `arch/`뿐이고, VFS,
-  네트워크, 스케줄러, 메모리 관리, SELinux는 진짜 커널의 것입니다. VM, VM의 고정 메모리,
-  가상 디스크, 가상 NIC, 게스트 부팅이 없습니다.
-- **Android 프로세스마다 격리 칸이 붙은 호스트 프로세스가 하나씩 있습니다.** 격리 칸은
-  Windows에서는 WHP, macOS에서는 Hypervisor.framework를 씁니다. 격리 칸은 Android도 커널도
-  품지 않습니다. 앱 코드를 고치지 않고 돌리면서 `syscall`을 빠짐없이 커널 프로세스로 보냅니다.
-  bionic, ART, 프레임워크, 시스템 서비스는 진짜입니다. 격리 칸 때문에 Windows에서는 "가상
-  머신 플랫폼" 기능이 여전히 켜져 있어야 합니다.
-- **메모리는 호스트 프로세스의 메모리입니다.** VM의 고정 메모리, 메모리 상한, 부팅 예약,
-  게스트 zram, 핫애드가 없습니다. 압축과 페이지 파일은 호스트가 합니다. 목표는 앱이 없을 때
-  실제 RAM 100 MiB 미만입니다. 앱을 열면 그 앱이 쓰는 만큼만 늘고, 앱을 닫으면 그 몫이 바로
-  돌아갑니다.
-- **파일 캐시는 하나입니다.** 커널의 파일 시스템이 호스트 파일 위에서 돌고 호스트의 파일
-  캐시를 쓰므로, 같은 파일이 두 캐시에 있지 않습니다. 디스크는 쓰는 만큼만 차지하고, 지운
-  만큼 바로 호스트에 돌아갑니다.
-- **장치는 호스트 프로그램이 쓰듯 씁니다.** Android HAL 서비스의 장치 일을 커널 프로세스가
-  호스트 자체 API로 합니다. 가상 하드웨어, 장치를 넘기는 단계, 장치마다 묻는 설정이 없습니다.
-  장치는 앱이 열 때 열고 닫을 때 놓습니다. 두 프로그램이 함께 쓸 수 있는지는 호스트 운영체제의
-  규칙이 정합니다.
-- **작업 관리자에 Android 프로세스가 하나하나 보입니다.** VM 하나(`vmmem`)가 아니라 Android의
-  서비스와 앱이 각자의 메모리, CPU와 함께 보입니다. 거기서 앱 프로세스를 끝내면 Android에는
-  그 프로세스가 죽은 것으로 보입니다.
-- **샌드박스는 세 겹입니다.** 앱과 시스템 사이에는 게스트 커널(SELinux, 앱별 uid, seccomp),
-  앱과 호스트 사이에는 격리 칸, 커널 프로세스와 호스트 사이에는 AppContainer 같은 낮은 권한이
-  있습니다.
-- **Android 태스크마다 호스트 창이 하나입니다.** hwcomposer가 태스크마다 레이어를 호스트
-  합성기에 넘기고, 제어 채널은 VM 소켓이 아니라 커널 프로세스 안의 연결입니다.
-- **쉬는 상태는 Doze입니다.** Android는 멈추지 않고, 스냅숏을 쓰지 않습니다.
+- **VM이 없습니다.** binder를 넣은 진짜 Linux 커널이 호스트 프로그램 하나로 돕니다.
+  Windows에서는 `dsa-kernel.exe`입니다.
+- **Android 프로세스마다 호스트 프로세스입니다.** 저마다 격리 칸(Windows는 WHP, macOS는
+  Hypervisor.framework)이 있고, 작업 관리자에 자기 메모리와 CPU로 보입니다.
+- **메모리는 호스트 메모리입니다.** 고정 메모리도 한도도 없고, 앱을 닫으면 그 메모리를 바로
+  돌려줍니다.
+- **파일 캐시는 하나입니다.** Android의 파일은 호스트 파일이고, 호스트 자체 캐시에 있습니다.
+- **장치는 호스트 자체 API로 씁니다.** 가상 하드웨어는 없습니다.
+- **Android 태스크마다 호스트 창 하나**이고, **유휴 상태는 Doze입니다.**
 
 ## 설치
 
 **필요한 것:** x64 또는 ARM64 PC의 Windows 11, 그리고 Windows 기능 **가상 머신 플랫폼**이
-켜져 있어야 합니다. 설치 프로그램이 이를 확인하고, 꺼져 있으면 안내와 함께 멈춥니다.
+켜져 있어야 합니다. 설치 프로그램이 이를 확인합니다.
 
-1. **가상 머신 플랫폼**을 켭니다. 설정 > 시스템 > 선택적 기능 > 기타 Windows 기능에서
-   켜거나, 관리자 터미널에서 `dism /online /enable-feature /featurename:VirtualMachinePlatform /all`을
-   실행합니다. 그다음 다시 시작합니다.
-2. [최신 릴리스](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)에서
-   `DSA-v<version>-win-x64-setup.exe`(ARM64 PC에서는 `DSA-v<version>-win-arm64-setup.exe`)를
-   내려받고 `SHA256SUMS.txt`와 대조합니다.
-3. 실행합니다. 설치 프로그램이 `DsaHost` 서비스, `dsa` 명령, DSA 설정, APK 설치 관리자, 첫
-   Android 이미지(설치 파일에 없으면 내려받습니다)를 설치합니다. Android는 로그인할 때
-   시작하므로, 처음 여는 앱이 부팅을 기다리지 않습니다.
+1. [최신 릴리스](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)에서
+   `DSA-v<version>-win-x64-setup.exe`를, ARM64 PC라면 `DSA-v<version>-win-arm64-setup.exe`를
+   내려받습니다.
+2. 실행합니다. 설치 프로그램이 `DsaHost` 서비스, `dsa` 명령, DSA 설정, APK 설치 관리자를
+   설치합니다.
 
-커널을 빌드할 필요도, WSL 설정을 바꿀 필요도 없습니다. DSA는 자체 커널과 자체 VM을 씁니다.
-제거하면 각 사용자의 Android 디스크를 빼고 DSA가 쓴 모든 것이 지워집니다.
+제거하면 각 사용자의 Android 데이터를 빼고 DSA가 쓴 것을 모두 지웁니다.
+
+<details>
+<summary><b>소스에서 빌드</b></summary>
+
+Rust 크레이트는 `dsa/`의 워크스페이스 하나입니다.
+
+```
+cd dsa
+cargo test --workspace
+cargo build -p dsa-host-windows --release
+```
+
+다른 부분은 각자 옆에 설명된 빌드가 있습니다.
+
+- 설치 프로그램: `dsa/host/platform/windows/installer/README.md`
+- Windows 호스트: `dsa/host/platform/windows/README.md`
+- 게스트 커널: `dsa/kernel/`
+- Android 이미지와 게스트 구성 요소: `dsa/guest/`
+- 그래픽 경로: `dsa/graphics/`
+
+상위 프로젝트(AOSP, gfxstream, 커널)는 저장소에 넣지 않습니다. 스크립트가 고정된 리비전을
+받아 이 저장소의 패치를 적용합니다. Python 도구는 `uv run`으로 실행합니다.
+
+</details>
 
 ## 업데이트와 릴리스 채널
 
-DSA는 자기 자신과 Android 이미지를 업데이트합니다. 둘 다 서명되어 있으며, 서명, 크기, 해시가
-맞지 않으면 아무것도 적용하지 않습니다.
+DSA는 자신과 Android 이미지를 업데이트합니다. 둘 다 서명되어 있고 적용하기 전에 확인하며,
+업데이트는 DSA를 낮은 버전으로 옮기지 않습니다.
 
-- **DSA 자체.** 서비스가 서명된 릴리스 목록을 확인하고, 실행 중인 사용자의 Android가 없을 때
-  새 버전을 설치합니다. 실행 중이면 기다리며, `dsa update`는 바로 설치합니다. 설치 전후에
-  알려 줍니다. 업데이트가 DSA를 더 낮은 버전으로 옮기는 일은 없습니다.
-- **채널.** 1.0부터 두 가지가 있습니다. **정식**(stable), 그리고 아직 다듬는 중인 버전을 위한
-  **프리릴리스**(pre-release)입니다. 프리릴리스 채널은 둘 중 더 새 버전을 받습니다. 채널은
-  처음 쓴 설치 파일에 따라 정해지고, 업그레이드해도 유지됩니다. DSA 설정 **업데이트** 페이지의
-  **프리릴리스 버전 받기**나 `dsa settings set prerelease-updates on|off`(관리자)로 바꿉니다.
-  프리릴리스를 그만 받아도 DSA는 이전 버전으로 돌아가지 않고, 더 새 정식 릴리스를 기다립니다.
-  1.0 전의 모든 릴리스는 프리릴리스입니다.
-- **Android 이미지.** 이미지 업데이트는 채널과 상관없습니다. 부팅에 실패한 이미지는 마지막으로
-  정상이던 이미지로 바뀌고, `dsa status`가 이를 알려 줍니다. **업데이트 시 Android 자동으로 다시
-  시작**을 켜 두면, 열린 앱 창이 없을 때 내려받은 업데이트로 Android가 다시 시작합니다.
-- **업데이트 끄기.** 관리자는 **업데이트** 페이지에서 **DSA 자동 업데이트**와 **Android 이미지
-  자동 업데이트**를 끌 수 있습니다.
-
-정식 릴리스는 검토를 거쳐 `release`에서만 만듭니다. 다음 릴리스를 준비하는 `preview`의 빌드는
-프리릴리스이거나 기여자를 위한 테스트 빌드입니다.
+- **채널.** **stable**과, 아직 마무리 중인 버전을 위한 **pre-release**가 있습니다. DSA 설정의
+  **업데이트** 페이지에서 **Get pre-release versions**로 고릅니다.
+- **Android 이미지.** 시작하지 못하는 이미지는 마지막으로 잘 되던 이미지로 바뀝니다.
+- 관리자는 **업데이트** 페이지에서 자동 업데이트를 끌 수 있습니다.
 
 ## 빠른 시작
 
@@ -178,13 +152,11 @@ dsa logs collect -o diag.zip        # 문제 보고에 필요한 모든 것을 z
 - Widevine은 L3이므로 보호된 스트림은 표준 화질까지만 재생됩니다. DSA의 Google Play는 Google 인증을 받지 않았습니다.
 - Google Play 없이 하는 주소 변환은 번지 단위 주소가 아니라 지역(나라에서 시까지, 한국에서는 구까지)을 알려 줍니다.
 
-## 사용 안내서
+## 기능
 
 설치, 앱과 창, APK, 파일, Android 버전, 설정, 메모리, 개발자 모드, 문제 해결, 제거를 차례대로
 설명하는 안내서가 [docs/guides/ko](../guides/ko/README.md)에 있습니다.
 [소개 페이지](../guides/intro/index.html#ko)는 처음 접하는 분께 프로젝트를 설명합니다.
-
-## 기능
 
 <details>
 <summary><b>창과 입력</b></summary>
@@ -251,8 +223,7 @@ dsa logs collect -o diag.zip        # 문제 보고에 필요한 모든 것을 z
 
 - Windows 기본 출력 장치와 입력 장치로 오가는 오디오. 볼륨 믹서에 앱마다 줄이 있습니다.
 - Media Foundation으로 호스트 GPU에서 디코딩하는 동영상: H.264, HEVC, VP9, AV1, 최대
-  4096x2304. 디코딩한 화면은 동영상 채널로 복사하지 않고, 호스트와 VM이 함께 쓰는 메모리
-  영역으로 Android에 닿습니다. GPU가 디코딩하지 않는 형식은 Android 안에서 소프트웨어로
+  4096x2304. GPU가 디코딩하지 않는 형식은 Android 안에서 소프트웨어로
   디코딩합니다.
 - 호스트에서 하는 GPU 렌더링: gfxstream을 통한 Vulkan 원격, 그 위에서 ANGLE을 통한 OpenGL ES.
 - 카메라, 마이크, 위치, 센서(가속도계, 자이로스코프, 방향, 조도), 전원. 모두 Windows 개인
@@ -284,7 +255,7 @@ dsa logs collect -o diag.zip        # 문제 보고에 필요한 모든 것을 z
 
 </details>
 
-<details open>
+<details>
 <summary><b>직접 고르는 추가 구성 요소</b></summary>
 
 DSA에는 Google 소프트웨어가 들어 있지 않습니다. 아래 구성 요소는 요청할 때만, DSA가 출처와
@@ -324,7 +295,7 @@ UIA 클라이언트는 Android 앱의 단추, 목록, 텍스트 필드를 그림
 창은 Android 안의 DSA 에이전트에게 그 태스크를 지켜보라고 요청합니다. 에이전트는 그 태스크의
 Android 접근성 노드만 읽어 호스트로 보냅니다. 처음에는 트리 전체를, 그다음에는 바뀐 부분을
 보내고, 포커스 변경은 바로 보냅니다. 호스트는 트리를 창 프로세스에 두므로, 속성을 읽거나
-탐색하는 호출은 모두 VM을 오가지 않고 그 자리에서 답합니다. 다른 UIA 클라이언트에게는 요청할
+탐색하는 호출은 모두 Android를 오가지 않고 그 자리에서 답합니다. 다른 UIA 클라이언트에게는 요청할
 때 트리를 한 번 읽어 주되 많아야 5초에 한 번입니다. 계속 지켜보면 앱이 끊기기 때문입니다.
 클라이언트가 남지 않으면 지켜보기가 멈추고, Android도 노드 읽기를 멈춥니다. UIA 클라이언트를
 쓰지 않는 사용자에게는 아무 부담이 없습니다.
@@ -449,27 +420,6 @@ Linux에서는 호스트가 같은 트리를 AT-SPI로 내보내며, Orca를 위
 [DSA Discord](https://discord.gg/MtpQnR4eQQ)에서도 받습니다.
 
 </details>
-
-## 소스에서 빌드
-
-Rust 크레이트는 `dsa/`의 워크스페이스 하나입니다.
-
-```
-cd dsa
-cargo test --workspace
-cargo build -p dsa-host-windows --release
-```
-
-다른 부분은 각자 옆에 설명된 빌드가 있습니다.
-
-- 설치 프로그램: `dsa/host/platform/windows/installer/README.md`
-- Windows 호스트: `dsa/host/platform/windows/README.md`
-- 게스트 커널: `dsa/kernel/`
-- Android 이미지와 게스트 구성 요소: `dsa/guest/`
-- 그래픽 경로: `dsa/graphics/`
-
-상위 프로젝트(AOSP, gfxstream, 커널)는 저장소에 넣지 않습니다. 스크립트가 고정된 리비전을
-받아 이 저장소의 패치를 적용합니다. Python 도구는 `uv run`으로 실행합니다.
 
 ## 저장소 구성
 

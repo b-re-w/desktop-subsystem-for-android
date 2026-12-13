@@ -34,18 +34,8 @@ bildirimleri ve yüklü uygulamalar listesinde bir girdisi vardır. Bu, Microsof
 sonlandırdığı Windows Subsystem for Android (WSA) ile aynıdır. DSA'nın her parçası açık
 kaynaklıdır, bu nedenle herkes onu sürdürebilir.
 
-**İki yapı.** Güncel sürüm 1.2.x, Android'i kendine ait hafif bir sanal makinede çalıştırır.
-`develop` üzerinde geliştirilen ve henüz yayımlanmayan DSA 1.3.0'da sanal makine yoktur: gerçek
-Linux çekirdeği tek bir ana bilgisayar programı olarak çalışır (Windows'ta `dsa-kernel.exe`) ve
-her Android süreci bir ana bilgisayar sürecidir (bkz. [Mimari](#mimari)). Aşağıda 1.3.0 diye
-işaretlenmeyen her şey yayımlanmış 1.2.x'i anlatır.
-
-**Durum.** DSA, Windows 11'de x64 ve ARM64 bilgisayarlarda çalışır. 1.0'dan önceki sürümler ön
-sürümdür. 1.0'dan itibaren sürümler bir kararlı ve bir ön sürüm kanalında yayımlanır (bkz.
-[Güncellemeler ve sürüm kanalları](#güncellemeler-ve-sürüm-kanalları)). Özellikler CI'da test
-edilir ve gerçek donanımda elle denetlenmeleri her sürümle sürer. Bu yüzden lütfen bulduğunuz
-sorunları bildirin. Diğer ana bilgisayarlar üzerinde çalışılıyor ve henüz yayımlanmadı (bkz.
-[Desteklenen platformlar](#desteklenen-platformlar)).
+**Durum.** DSA, Windows 11'de x64 ve ARM64 bilgisayarlarda çalışır. Diğer ana bilgisayarlar
+üzerinde çalışılıyor (bkz. [Desteklenen platformlar](#desteklenen-platformlar)).
 
 **DSA 1.0 çıktı.** İlk kararlı sürüm, Android uygulamalarını Windows masaüstüne geri getiriyor. [Tanıtım filmini izleyin](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
@@ -53,12 +43,12 @@ sorunları bildirin. Diğer ana bilgisayarlar üzerinde çalışılıyor ve hen�
 
 | Ana bilgisayar | Durum |
 |---|---|
-| Windows 11, x64 | `DSA-v<version>-win-x64-setup.exe` olarak yayımlandı (1.2.x, ayrı sanal makine). Geliştirilmekte olan 1.3.0'da çekirdek `dsa-kernel.exe` olarak çalışır ve her Android süreci bir WHP bölmesi alır |
-| Windows 11, ARM64 | `DSA-v<version>-win-arm64-setup.exe` olarak yayımlandı. Android de ARM64 olduğundan ARM uygulamaları çeviri olmadan çalışır |
-| Linux (x64, ARM64) | Üzerinde çalışılıyor, yayımlanmadı. Sanal makine yapısının KVM ana bilgisayarı, Wayland birleştiricisi ve `.deb` ile `.rpm` paketleri CI'da derlenir ve çalışır. 1.3.0'da konuk çekirdek her çağrıyı denetler ve çoğunu ana bilgisayar çekirdeğine geçirir |
-| macOS (Apple silicon) | Üzerinde çalışılıyor, yayımlanmadı. Apple'ın Virtualization framework'ü üzerindeki ana bilgisayar ve uygulama paketi CI'da derlenir. 1.3.0'da her Android süreci bir Hypervisor.framework bölmesi alır |
-| Android | 1.3.0 için planlandı, yayımlanmadı. Linux'ta olduğu gibi konuk çekirdek her çağrıyı denetler ve çoğunu ana bilgisayar çekirdeğine geçirir |
-| Web tarayıcısı (WASM) | 1.3.0 için planlandı, yayımlanmadı. Çekirdek WebAssembly olarak derlenir |
+| Windows 11, x64 | `DSA-v<version>-win-x64-setup.exe`. Çekirdek `dsa-kernel.exe` olarak çalışır ve her Android süreci bir WHP bölmesi alır |
+| Windows 11, ARM64 | `DSA-v<version>-win-arm64-setup.exe`. Android de ARM64 olduğundan ARM uygulamaları çeviri olmadan çalışır |
+| Linux (x64, ARM64) | Üzerinde çalışılıyor, yayımlanmadı. Konuk çekirdek her çağrıyı denetler ve çoğunu ana bilgisayar çekirdeğine geçirir |
+| macOS (Apple silicon) | Üzerinde çalışılıyor, yayımlanmadı. Her Android süreci bir Hypervisor.framework bölmesi alır |
+| Android | Planlandı, yayımlanmadı. Linux'ta olduğu gibi konuk çekirdek her çağrıyı denetler ve çoğunu ana bilgisayar çekirdeğine geçirir |
+| Web tarayıcısı (WASM) | Planlandı, yayımlanmadı. Çekirdek WebAssembly olarak derlenir |
 
 ### Android sürümleri
 
@@ -81,88 +71,66 @@ Bugünden sonraki tarihler sürüm değil, beklenen tarihlerdir.
   <img src="../../.github/assets/dsa-architecture.svg" alt="DSA mimarisi: yalıtım bölmelerindeki Android süreçleri, tek bir ana bilgisayar süreci olarak gerçek Linux çekirdeği, HAL arkasında ana bilgisayarın kendi API'leriyle kullanılan cihazlar, her Android görevi için bir ana bilgisayar penceresi" width="860">
 </p>
 
-Bu, `develop` üzerinde geliştirilen DSA 1.3.0'ın yapısıdır. Güncel sürüm 1.2.x, Android'i ayrı
-ve hafif bir sanal makinede çalıştırır.
-
 ## Onu farklı kılan ne
 
 - **Sanal makine yok.** binder içeren gerçek Linux çekirdeği tek bir ana bilgisayar programı
-  olarak çalışır: Windows'ta `dsa-kernel.exe`. Çekirdekte yalnızca `arch/` yenidir; VFS, ağ,
-  zamanlayıcı, bellek yönetimi ve SELinux gerçek çekirdeğindir. Sanal makine, sabit sanal makine
-  belleği, sanal disk, sanal ağ kartı ve konuk açılışı yoktur.
-- **Her Android süreci, yalıtım bölmesi olan bir ana bilgisayar sürecidir.** Windows'ta bölme
-  WHP'yi, macOS'te Hypervisor.framework'ü kullanır. Bölme ne Android'i ne de bir çekirdeği
-  barındırır: uygulamanın kodunu değiştirmeden çalıştırır ve her `syscall`'u çekirdek sürecine
-  gönderir. bionic, ART, çatı ve sistem hizmetleri gerçektir. Windows, bölmeler için Sanal
-  Makine Platformu özelliğine yine de ihtiyaç duyar.
-- **Bellek, ana bilgisayar süreçlerinin belleğidir.** Sabit sanal makine belleği, bellek sınırı,
-  açılış ayırması, konuk zram ve sıcak ekleme yoktur; sıkıştırmayı ve sayfalamayı ana bilgisayar
-  yapar. Hedef, açık uygulama yokken 100 MiB'tan az gerçek RAM'dir; bir uygulamayı açmak yalnızca
-  o uygulamanın kullandığını ekler, kapatmak da o payı hemen geri verir.
-- **Tek dosya önbelleği.** Çekirdeğin dosya sistemi ana bilgisayar dosyaları üzerinde çalışır ve
-  ana bilgisayarın dosya önbelleğini kullanır, bu yüzden aynı dosya hiçbir zaman iki önbellekte
-  bulunmaz. Disk yalnızca kullanılan kadar yer kaplar ve silinen hemen ana bilgisayara döner.
-- **Cihazlar, herhangi bir ana bilgisayar programının kullandığı gibi kullanılır.** Android HAL
-  hizmetlerinin cihaz işini çekirdek süreci ana bilgisayarın kendi API'leriyle yapar. Sanal
-  donanım, cihazı devreden bir adım ve cihaz başına onay yoktur. Bir cihaz, uygulama açtığında
-  açılır ve uygulama kapattığında bırakılır; iki programın onu paylaşıp paylaşamayacağına ana
-  bilgisayar işletim sisteminin kendi kuralı karar verir.
-- **Her Android süreci Görev Yöneticisi'nde görünür.** Tek bir sanal makine (`vmmem`) değil,
-  Android'in hizmetleri ve uygulamaları, her biri kendi belleği ve CPU'suyla görünür. Orada bir
-  uygulamanın sürecini sonlandırmak, Android'e o süreç ölmüş gibi görünür.
-- **Korumalı alan üç katmanlıdır.** Uygulamalarla sistem arasında konuk çekirdek (SELinux,
-  uygulama başına bir uid, seccomp), uygulamalarla ana bilgisayar arasında bölme, çekirdek
-  süreciyle ana bilgisayar arasında AppContainer gibi düşük yetkili bir belirteç bulunur.
-- **Her Android görevi için bir ana bilgisayar penceresi.** hwcomposer her görevin katmanlarını
-  ana bilgisayarın birleştiricisine verir ve denetim kanalı bir sanal makine soketi değil,
-  çekirdek süreci içindeki bir bağlantıdır.
-- **Boştaki durum Doze'dur.** Android hiç durmaz ve anlık görüntü kullanılmaz.
+  olarak çalışır: Windows'ta `dsa-kernel.exe`.
+- **Her Android süreci bir ana bilgisayar sürecidir**, kendi yalıtım bölmesiyle (Windows'ta
+  WHP, macOS'ta Hypervisor.framework) ve Görev Yöneticisi'nde kendi belleği ve CPU'suyla
+  görünür.
+- **Bellek ana bilgisayarın belleğidir.** Sabit bellek ya da sınır yoktur; bir uygulamayı
+  kapatmak onun belleğini hemen geri verir.
+- **Tek dosya önbelleği.** Android'in dosyaları, ana bilgisayarın kendi önbelleğindeki ana
+  bilgisayar dosyalarıdır.
+- **Aygıtlar ana bilgisayarın kendi API'leriyle kullanılır**, sanal donanım yoktur.
+- **Her Android görevi için bir ana bilgisayar penceresi** ve **boşta durum Doze'dur**.
 
 ## Yükleme
 
 **Gerekenler:** x64 veya ARM64 bir bilgisayarda Windows 11 ve açık olan **Sanal Makine
-Platformu** (Virtual Machine Platform) Windows özelliği. Kurulum bunu denetler ve kapalıysa
-talimatlarla durur.
+Platformu** Windows özelliği. Kurulum bunu denetler.
 
-1. **Sanal Makine Platformu**'nu açın: Ayarlar > Sistem > İsteğe bağlı özellikler > Diğer Windows
-   özellikleri veya yönetici terminalinde
-   `dism /online /enable-feature /featurename:VirtualMachinePlatform /all`. Yeniden başlatın.
-2. [En son sürümden](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)
-   `DSA-v<version>-win-x64-setup.exe` dosyasını (ARM64 bilgisayarda
-   `DSA-v<version>-win-arm64-setup.exe`) indirin ve `SHA256SUMS.txt` ile karşılaştırın.
-3. Çalıştırın. Kurulum; `DsaHost` hizmetini, `dsa` komutunu, DSA Settings'i, APK Installer'ı ve
-   ilk Android görüntüsünü (kurulum bir tane içermiyorsa indirilir) yükler. Android oturum
-   açtığınızda başlar, böylece açtığınız ilk uygulama bir önyüklemeyi beklemez.
+1. [En son sürümden](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)
+   `DSA-v<version>-win-x64-setup.exe` dosyasını, ARM64 bilgisayarda ise
+   `DSA-v<version>-win-arm64-setup.exe` dosyasını indirin.
+2. Çalıştırın. Kurulum `DsaHost` hizmetini, `dsa` komutunu, DSA Settings'i ve APK
+   Installer'ı yükler.
 
-Derlenecek bir çekirdek yoktur ve WSL kurulumunuzda hiçbir değişiklik yapılmaz: DSA kendi
-çekirdeğini ve kendi sanal makinesini getirir. Kaldırma, her kullanıcının Android diski dışında
-DSA'nın yazdığı her şeyi siler.
+Kaldırma, her kullanıcının Android verileri dışında DSA'nın yazdığı her şeyi siler.
+
+<details>
+<summary><b>Kaynaktan derleme</b></summary>
+
+Rust paketleri `dsa/` içinde tek bir çalışma alanı oluşturur:
+
+```
+cd dsa
+cargo test --workspace
+cargo build -p dsa-host-windows --release
+```
+
+Diğer parçaların, yanlarında açıklanan kendi derlemeleri vardır:
+
+- yükleyici: `dsa/host/platform/windows/installer/README.md`
+- Windows ana bilgisayarı: `dsa/host/platform/windows/README.md`
+- konuk çekirdeği: `dsa/kernel/`
+- Android görüntüsü ve konuk bileşenleri: `dsa/guest/`
+- grafik yolu: `dsa/graphics/`
+
+Yukarı akış projeleri (AOSP, gfxstream, çekirdek) depoya dahil edilmez: betikler sabitlenmiş bir
+revizyonu getirir ve burada tutulan yamaları uygular. Python araçları `uv run` ile çalışır.
+
+</details>
 
 ## Güncellemeler ve sürüm kanalları
 
-DSA kendisini ve Android görüntüsünü günceller. İkisi de imzalıdır ve imzası, boyutu veya özeti
-eşleşmeyen hiçbir şey uygulanmaz.
+DSA kendini ve Android görüntüsünü günceller. İkisi de imzalıdır ve uygulanmadan önce
+denetlenir; bir güncelleme DSA'yı hiçbir zaman daha düşük bir sürüme taşımaz.
 
-- **DSA'nın kendisi.** Hizmet, imzalı bir sürüm listesini denetler ve hiçbir kullanıcının Android'i
-  çalışmıyorken daha yeni bir sürümü yükler. Aksi halde bekler; `dsa update` hemen yükler. Öncesinde
-  ve sonrasında size bilgi verilir. Bir güncelleme DSA'yı hiçbir zaman daha düşük bir sürüme
-  geçirmez.
-- **Kanallar.** 1.0'dan itibaren iki kanal vardır: **stable** (kararlı) ve hâlâ tamamlanmakta olan
-  sürümler için **pre-release** (ön sürüm). Ön sürüm kanalı, ikisinden hangisi daha yeniyse onu
-  alır. Kanalınız kullandığınız yükleyiciyle başlar ve yükseltmeler onu korur. Bunu DSA Settings'in
-  **Updates** (güncellemeler) sayfasındaki **Get pre-release versions** ile veya
-  `dsa settings set prerelease-updates on|off` ile (yöneticiler) değiştirin. Ön sürümlerden
-  ayrılmak DSA'yı hiçbir zaman geri götürmez: daha yeni bir kararlı sürümü bekler. 1.0'dan önceki
-  her sürüm bir ön sürümdür.
-- **Android görüntüsü.** Görüntü güncellemeleri kanala bağlı değildir. Önyükleme yapamayan bir
-  görüntü son sağlam görüntüyle değiştirilir ve `dsa status` bunu bildirir. **Restart Android
-  into updates by itself** açıkken, hiçbir uygulama penceresi açık değilse Android indirilmiş bir
-  güncellemeyle yeniden başlar.
-- **Güncellemeleri kapatma.** Yöneticiler **Updates** sayfasında **Update DSA automatically** ve
-  **Update the Android image automatically** ayarlarını kapatabilir.
-
-Kararlı sürümler yalnızca `release`'ten, inceleme sonrasında yapılır. Sonraki sürümün
-hazırlandığı `preview` derlemeleri, katkıda bulunanlar için ön sürümler veya test derlemeleridir.
+- **Kanallar.** **stable** ve hâlâ tamamlanan sürümler için **pre-release**. DSA Settings'in
+  **Updates** sayfasındaki **Get pre-release versions** ile seçin.
+- **Android görüntüsü.** Başlatılamayan bir görüntü, son sağlam görüntüyle değiştirilir.
+- Yöneticiler otomatik güncellemeleri **Updates** sayfasında kapatabilir.
 
 ## Hızlı başlangıç
 
@@ -187,14 +155,12 @@ bir şey onu okurken ana bilgisayara akar. `diag.zip` dosyasını bir sorun rapo
 - Widevine L3'tür, bu yüzden korumalı yayınlar en fazla standart çözünürlükte oynatılır. Google Play, DSA'da Google sertifikalı değildir.
 - Google Play olmadan adres sorguları sokak adreslerini değil, bölgeyi (ülkeden şehre kadar veya Kore'de ilçe) verir.
 
-## Kullanıcı kılavuzları
+## Özellikler
 
 Adım adım kılavuzlar yüklemeyi, uygulamaları ve pencereleri, APK'leri, dosyaları, Android
 sürümlerini, ayarları, belleği, geliştirici modunu, sorun gidermeyi ve kaldırmayı kapsar:
 [docs/guides](../guides/tr/README.md). [Tanıtım sayfası](../guides/intro/index.html), projeyi
 yeni gelenlere anlatır.
-
-## Özellikler
 
 <details>
 <summary><b>Pencereler ve giriş</b></summary>
@@ -271,9 +237,7 @@ yeni gelenlere anlatır.
 - Windows varsayılan çıkış ve giriş cihazları üzerinden ses, ses karıştırıcıda her uygulama için
   bir satır ile.
 - Media Foundation aracılığıyla ana bilgisayar GPU'sunda video kod çözme: H.264, HEVC, VP9 ve
-  AV1, 4096x2304'e kadar. Çözülen görüntüler video kanalı üzerinden kopyalanmak yerine, ana
-  bilgisayarla sanal makinenin paylaştığı bir bellek bölgesi üzerinden Android'e ulaşır. GPU'nun
-  çözmediği biçimler Android'de yazılımla çözülür.
+  AV1, 4096x2304'e kadar. GPU'nun çözmediği biçimler Android'de yazılımla çözülür.
 - Ana bilgisayarda GPU ile görüntü oluşturma: gfxstream üzerinden Vulkan uzaktan çalıştırma ve
   bunun üzerinde ANGLE aracılığıyla OpenGL ES.
 - Kamera, mikrofon, konum, sensörler (ivmeölçer, jiroskop, yönlendirme, ışık) ve güç, her biri
@@ -307,7 +271,7 @@ yeni gelenlere anlatır.
 
 </details>
 
-<details open>
+<details>
 <summary><b>Seçtiğiniz eklentiler</b></summary>
 
 DSA hiçbir Google yazılımı içermez. Aşağıdakilerin her biri yalnızca siz istediğinizde, DSA size
@@ -353,7 +317,7 @@ bir resim olarak değil, penceresinin öğeleri olarak görür.
 dinlerken pencere, Android'deki DSA ajanından görevini izlemesini ister. Ajan, Android'in
 erişilebilirlik düğümlerini yalnızca o görev için okur ve ana makineye gönderir: önce ağacın
 tamamını, sonra değişiklikleri; odak değişiklikleri hemen gönderilir. Ana makine ağacı pencere
-sürecinde tutar; böylece her özellik okuması ve her gezinme çağrısı VM'ye gidip gelmeden yerel
+sürecinde tutar; böylece her özellik okuması ve her gezinme çağrısı Android'e gidip gelmeden yerel
 olarak yanıtlanır. Diğer UIA istemcileri ağacı istediklerinde bir kez okunmuş olarak alır, en sık
 5 saniyede bir, çünkü sürekli izleme uygulamaları takılttırır. Hiç istemci kalmadığında izleme
 durur ve Android düğüm okumayı bırakır. UIA istemcisi kullanmayanlar bunun için hiçbir bedel
@@ -487,27 +451,6 @@ beklediğinizle birlikte bir
 [DSA Discord](https://discord.gg/MtpQnR4eQQ) da sorulara açıktır.
 
 </details>
-
-## Kaynaktan derleme
-
-Rust paketleri `dsa/` içinde tek bir çalışma alanı oluşturur:
-
-```
-cd dsa
-cargo test --workspace
-cargo build -p dsa-host-windows --release
-```
-
-Diğer parçaların, yanlarında açıklanan kendi derlemeleri vardır:
-
-- yükleyici: `dsa/host/platform/windows/installer/README.md`
-- Windows ana bilgisayarı: `dsa/host/platform/windows/README.md`
-- konuk çekirdeği: `dsa/kernel/`
-- Android görüntüsü ve konuk bileşenleri: `dsa/guest/`
-- grafik yolu: `dsa/graphics/`
-
-Yukarı akış projeleri (AOSP, gfxstream, çekirdek) depoya dahil edilmez: betikler sabitlenmiş bir
-revizyonu getirir ve burada tutulan yamaları uygular. Python araçları `uv run` ile çalışır.
 
 ## Depo yapısı
 
