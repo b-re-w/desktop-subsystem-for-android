@@ -1,0 +1,16 @@
+# The shared core's Rust workspace. `dsx/` is the same in the Desktop Subsystem for Android
+# repository and the Desktop Subsystem for Everything repository, so this manifest names only
+# what is under `dsx/`. A subsystem keeps its own workspace and depends on these packages by
+# path.
+[workspace]
+resolver = "2"
+members = ["base"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+dsx-base = { path = "base" }

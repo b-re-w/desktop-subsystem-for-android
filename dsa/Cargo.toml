@@ -28,6 +28,8 @@ rust-version = "1.85"
 publish = false
 
 [workspace.dependencies]
+# The shared core, which is not part of this workspace: it has its own in `dsx/`.
+dsx-base = { path = "../dsx/base" }
 dsa-transport = { path = "protocol/transport" }
 dsa-protocol-schema = { path = "protocol/schema" }
 dsa-protocol = { path = "protocol/rust" }

@@ -1,0 +1,11 @@
+[package]
+name = "dsx-base"
+version = "0.1.0"
+description = "Small tools every layer of the shared core uses and that belong to none of them"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"

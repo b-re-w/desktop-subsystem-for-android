@@ -138,12 +138,12 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsa/(Cargo\.(toml|lock)|deny\.toml|protocol/|host/|guest/(transport|channeld|ext4)/)' rust
-          part 'dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux|cli)/)' unix
-          part 'dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
-          part 'dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux)/)' linux
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|deny\.toml|protocol/|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux|cli)/)' unix
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux)/)' linux
           part 'dsa/(guest/agent|protocol)/|\.github/scripts/gradle/' agent
-          part 'dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|cli)/)|\.github/scripts/apk/' apk
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|cli)/)|\.github/scripts/apk/' apk
           part 'dsa/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
           # comparison found: it takes a minute, and stale code breaks every host build.
@@ -235,7 +235,9 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: |
+            dsa -> target
+            dsx -> target
           key: rust-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -253,6 +255,20 @@ jobs:
 
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # The shared core has its own workspace, so the workspace commands above do not reach
+      # it: its packages are path dependencies of this one, not members.
+      - name: Check the shared core's formatting
+        working-directory: dsx
+        run: cargo fmt --all --check
+
+      - name: Lint the shared core
+        working-directory: dsx
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test the shared core
+        working-directory: dsx
+        run: cargo test --no-fail-fast --workspace
 
       - name: Check license policy with cargo-deny
         if: runner.os == 'Linux'

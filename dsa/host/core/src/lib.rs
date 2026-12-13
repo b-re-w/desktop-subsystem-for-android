@@ -95,6 +95,9 @@
 //!   the listener knows ends the failure (another VM), or one of the connections it handed out
 //!   ending, never a timer.
 
+// These moved to the shared core and keep their old paths here until their users name it.
+pub use dsx_base::{color, hex, percent};
+
 pub mod accept_wait;
 pub mod accessibility;
 pub mod adb_bridge;
@@ -123,7 +126,6 @@ pub mod boundaries;
 pub mod camera;
 pub mod clipboard;
 pub mod clock_trace;
-pub mod color;
 pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
@@ -155,7 +157,6 @@ pub mod guest_log;
 pub mod guest_log_api;
 pub mod guest_refresh;
 pub mod handshake;
-pub mod hex;
 pub mod host_api;
 #[cfg(feature = "conformance")]
 pub mod host_api_conformance;
@@ -190,7 +191,6 @@ pub mod notifications;
 pub mod org_policy;
 pub mod owner_proof;
 pub mod passkeys;
-pub mod percent;
 pub mod pin_questions;
 pub mod png;
 pub mod pointer_lock;
