@@ -31,6 +31,8 @@ use crate::session::{Session, SessionError};
 use crate::tasks::TaskRequestError;
 
 mod client;
+#[cfg(feature = "conformance")]
+pub mod conformance;
 mod service;
 mod wire;
 

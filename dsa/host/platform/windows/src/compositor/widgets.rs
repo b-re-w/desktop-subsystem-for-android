@@ -3778,7 +3778,7 @@ mod tests {
 
         // Choosing it: the window's report goes through the window manager's watch to the
         // service, which opens the widget's setup in Android for the same widget.
-        use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
+        use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
         let wait = Duration::from_secs(10);
         let (listener, connector) = dsa_transport::local::pair();
         let androids = Arc::new(FakeAndroids::default());
@@ -4555,7 +4555,7 @@ mod tests {
     /// which draws the widget at it. At 200% for the 5 by 2 music widget.
     #[test]
     fn fr12_an_edge_resize_reaches_android_as_the_widgets_new_size() {
-        use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
+        use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
         use dsa_host_core::widgets::WidgetSize;
         let dpi = 192;
         let provider = music();

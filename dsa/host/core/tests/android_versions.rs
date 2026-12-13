@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::host_api::{ClientError, HostApiClient, HostApiService};
-use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
 use dsa_host_core::update::manifest::{self, FileEntry, ImageEntry, Manifest};
 use dsa_host_core::update::policy::{decide_for, Decision, InstalledImage};
 use dsa_host_core::update::service::{check, CheckNow, StoreVersions, UpdateNotices};
@@ -255,7 +255,7 @@ fn fr14_the_version_is_reported_and_only_an_administrator_chooses_it() {
     });
     let (listener, connector) = local::pair();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_android_versions(versions as Arc<dyn AndroidVersions>);
     let _service = RunningService::start_service(Box::new(listener), service);
 

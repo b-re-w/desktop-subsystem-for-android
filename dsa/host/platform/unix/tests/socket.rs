@@ -50,7 +50,7 @@ fn unix_pair() -> (Box<dyn Listener>, Box<dyn Connector>) {
 
 dsa_transport::transport_conformance!(unix_pair());
 
-fn unix_local_pair() -> dsa_host_core::host_api_conformance::LocalPair {
+fn unix_local_pair() -> dsa_host_core::android_api::conformance::LocalPair {
     let path = socket_path();
     let listener = UnixLocalListener::bind(&path, 0o600).expect("binding the socket");
     (
@@ -64,6 +64,7 @@ fn unix_local_pair() -> dsa_host_core::host_api_conformance::LocalPair {
 mod host_api {
     use super::*;
     dsa_host_core::host_api_conformance!(unix_local_pair());
+    dsa_host_core::android_api_conformance!(unix_local_pair());
 }
 
 #[test]

@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids, RunningService};
 use dsa_host_core::host_api::HostApiClient;
-use dsa_host_core::host_api_conformance::{FakeAndroid, FakeAndroids, RunningService};
 use dsa_host_core::widget_windows::desk::{Button, Desk, Effect, Key};
 use dsa_host_core::widget_windows::paint::Image;
 use dsa_host_core::widget_windows::{

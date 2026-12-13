@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_cli::{parse, Command as Cmd};
-use dsa_host_core::host_api::{ProgramUpdate, UserAndroid};
-use dsa_host_core::host_api_conformance::{
+use dsa_host_core::android_api::conformance::{
     FakeAndroids, FakeProgramUpdates, LocalPair, RunningService,
 };
+use dsa_host_core::host_api::{ProgramUpdate, UserAndroid};
 use dsa_host_core::session::SessionState;
 
 fn args(line: &str) -> Vec<String> {
@@ -1083,7 +1083,7 @@ fn fr5_dsa_tap_names_the_app_and_the_point() {
 
 #[test]
 fn fr5_dsa_tap_presses_and_releases_in_the_apps_task_through_the_local_api() {
-    use dsa_host_core::host_api_conformance::sample_task;
+    use dsa_host_core::android_api::conformance::sample_task;
     use dsa_host_core::input::{buttons, PointerAction};
     use dsa_host_core::tasks::TaskEvent;
     let ((listener, _, user), endpoint) = local_pair();
@@ -1159,7 +1159,7 @@ fn fr44_dsa_key_names_the_app_the_keys_and_the_hold() {
 
 #[test]
 fn fr44_dsa_key_presses_in_the_apps_window_and_is_refused_without_one() {
-    use dsa_host_core::host_api_conformance::{fake_window_manager, sample_task};
+    use dsa_host_core::android_api::conformance::{fake_window_manager, sample_task};
     use dsa_host_core::keys::{keycode, KeysOutcome, PressedKeys};
     use dsa_host_core::tasks::TaskEvent;
     let ((listener, mut connector, user), endpoint) = local_pair();
@@ -1269,7 +1269,7 @@ fn fr3_dsa_launch_says_when_android_is_not_running() {
 
 #[test]
 fn fr3_dsa_tasks_lists_the_tasks_android_shows_as_windows() {
-    use dsa_host_core::host_api_conformance::sample_task;
+    use dsa_host_core::android_api::conformance::sample_task;
     use dsa_host_core::tasks::TaskEvent;
     let ((listener, _, user), endpoint) = local_pair();
     let androids = Arc::new(FakeAndroids::default());
@@ -1301,7 +1301,7 @@ fn settings_service(listener: Box<dyn dsa_transport::local::LocalListener>) -> R
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
     use dsa_host_core::settings::MemorySettings;
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(
             Arc::new(MemorySettings::default()),
             ServiceFacts {
@@ -1811,7 +1811,7 @@ fn fr25_dsa_uses_the_images_default_translator_until_a_package_replaces_it() {
     };
     let ((listener, _, _), endpoint) = local_pair();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default())
         .with_default_arm_translation(Arc::new(move |_: &str| Some(digitalis.clone())))
         .with_addon_disks(addon_disks());
@@ -2551,7 +2551,7 @@ fn fr11_dsa_install_is_parsed() {
 
 #[test]
 fn fr11_dsa_install_starts_android_and_installs_the_apk() {
-    use dsa_host_core::host_api_conformance::INSTALLED_PACKAGE;
+    use dsa_host_core::android_api::conformance::INSTALLED_PACKAGE;
     let ((listener, _, user), endpoint) = local_pair();
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(listener, androids.clone());
@@ -2608,8 +2608,8 @@ fn fr11_dsa_apk_info_and_install_progress_are_parsed() {
 
 #[test]
 fn fr11_dsa_apk_info_reads_the_apk_and_says_it_updates_the_installed_app() {
+    use dsa_host_core::android_api::conformance::INSTALLED_VERSION;
     use dsa_host_core::apk_info::fixture::notes_apk;
-    use dsa_host_core::host_api_conformance::INSTALLED_VERSION;
     let ((listener, _, _), endpoint) = local_pair();
     let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
     let path = apk_file("notes.apk", &notes_apk());
@@ -2658,7 +2658,7 @@ fn fr25_dsa_apk_info_says_whether_android_runs_arm64_code() {
     };
     let ((listener, _, _), endpoint) = local_pair();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default())
         .with_default_arm_translation(Arc::new(move |_: &str| Some(digitalis.clone())));
     let _service = RunningService::start_service(listener, service);
@@ -2724,7 +2724,7 @@ fn fr11_dsa_install_progress_says_each_step() {
 
 #[test]
 fn fr11_dsa_install_says_why_android_refused_the_apk_and_fails() {
-    use dsa_host_core::host_api_conformance::BAD_APK;
+    use dsa_host_core::android_api::conformance::BAD_APK;
     let ((listener, _, _), endpoint) = local_pair();
     let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
     let path = apk_file("broken.apk", BAD_APK);
@@ -2746,7 +2746,7 @@ fn fr25_dsa_install_refuses_an_arm64_only_app_with_its_reason_while_translation_
     let ((listener, _, user), endpoint) = local_pair();
     let androids = Arc::new(FakeAndroids::default());
     let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default());
     let _service = RunningService::start_service(listener, service);
     let content = archive(
@@ -3083,7 +3083,7 @@ fn fr28_dsa_turns_advanced_networking_on_and_dsa_network_shows_the_address_and_d
         }
     });
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default())
         .with_network(network);
     let _service = RunningService::start_service(listener, service);
@@ -3274,7 +3274,7 @@ fn fr12_widgets_watch_prints_one_json_line_per_change_with_the_app_name() {
     use dsa_host_core::widgets::{Placement, Widget, WidgetEvent};
     let widget = Widget {
         widget_id: 3,
-        provider: dsa_host_core::host_api_conformance::sample_widget_provider(),
+        provider: dsa_host_core::android_api::conformance::sample_widget_provider(),
         placement: Placement {
             x: 64,
             y: 64,
@@ -3331,7 +3331,7 @@ fn offer_clock(androids: &FakeAndroids, user: &str) {
         .widget_offer
         .lock()
         .unwrap()
-        .push(dsa_host_core::host_api_conformance::sample_widget_provider());
+        .push(dsa_host_core::android_api::conformance::sample_widget_provider());
 }
 
 #[test]
@@ -3496,7 +3496,7 @@ fn identity_service_on(
         arch: "x86_64".into(),
     };
     let mut service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_device_identities(
             Arc::new(MemoryDeviceIdentities::default()),
             Arc::new(move |_: &str| Some(build.clone())),
@@ -3677,7 +3677,7 @@ fn fr23_dsa_apps_is_parsed() {
 
 #[test]
 fn fr23_dsa_apps_list_and_info_show_each_app_with_its_details() {
-    use dsa_host_core::host_api_conformance::{KNOWN_PACKAGE, SYSTEM_PACKAGE};
+    use dsa_host_core::android_api::conformance::{KNOWN_PACKAGE, SYSTEM_PACKAGE};
     let ((listener, _, user), endpoint) = local_pair();
     let androids = Arc::new(FakeAndroids::default());
     let _service = RunningService::start(listener, androids.clone());
@@ -4758,7 +4758,7 @@ fn fr31_dsa_reset_data_says_what_is_lost_and_resets_only_with_yes() {
         )
     };
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_data_reset(Arc::new(reset));
     let _service = RunningService::start_service(listener, service);
 
@@ -4882,7 +4882,7 @@ fn fr14_dsa_android_shows_the_version_and_moves_down_only_with_erase_data() {
     use dsa_host_core::update::versions::Channel;
     let ((listener, _, _), endpoint) = local_pair();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_android_versions(Arc::new(FakeVersions::default()));
     let _service = RunningService::start_service(listener, service);
 
@@ -4951,7 +4951,7 @@ fn fr14_dsa_android_version_with_no_image_says_none_is_installed() {
     use dsa_host_core::host_api::HostApiService;
     let ((listener, _, _), endpoint) = local_pair();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_android_versions(Arc::new(NoImageVersions));
     let _service = RunningService::start_service(listener, service);
 
@@ -5001,7 +5001,7 @@ fn fr14_a_downloaded_image_is_applied_without_the_user_restarting() {
     let ((listener, _, user), endpoint) = local_pair();
     let androids = Arc::new(FakeAndroids::default());
     let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_android_versions(Arc::new(FakeVersions::default()))
         .with_settings(
             Arc::new(MemorySettings::default()),
@@ -5380,7 +5380,7 @@ fn gapps_service(listener: Box<dyn dsa_transport::local::LocalListener>) -> Runn
     let host = FakeLiteGapps(served);
     let work = std::env::temp_dir().join(format!("dsa-cli-gapps-{}", std::process::id()));
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(Arc::new(MemorySettings::default()), ServiceFacts::default())
         .with_gapps(Source::new(Arc::new(host), work).with_project(project))
         .with_addon_disks(addon_disks());
@@ -5471,7 +5471,7 @@ fn fr32_dsa_gapps_remove_works_while_android_is_stopped_and_starts_nothing() {
     let androids = Arc::new(FakeAndroids::default());
     let work = std::env::temp_dir().join(format!("dsa-cli-gapps-stopped-{}", std::process::id()));
     let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(store.clone(), ServiceFacts::default())
         .with_gapps(dsa_host_core::gapps::Source::new(
             Arc::new(FakeLiteGapps(Default::default())),
@@ -5710,7 +5710,7 @@ fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_m
     ));
     let ((listener, _, _), endpoint) = local_pair();
     let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(store, ServiceFacts::default())
         .with_organization_policy(policy);
     let _service = RunningService::start_service(listener, service);

@@ -5,8 +5,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig};
 use dsa_host_core::video_slots::{DEFAULT_REGION_BYTES, REGION_NAME};
 use dsa_protocol::auth::BootSecret;

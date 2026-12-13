@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::compositor::FakeRenderer;
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{PerUser, UserAndroid};
-use dsa_host_core::host_api_conformance::RunningService;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_windows::compositor::hosts::HostLauncher;

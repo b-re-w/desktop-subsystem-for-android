@@ -461,7 +461,7 @@ fn fr28_the_dns_port_answers_each_query_with_its_id() {
 /// A guest that only records the secret each boot was given.
 #[derive(Clone, Default)]
 struct SecretLauncher(
-    Arc<dsa_host_core::host_api_conformance::Waited<Option<dsa_protocol::auth::BootSecret>>>,
+    Arc<dsa_host_core::android_api::conformance::Waited<Option<dsa_protocol::auth::BootSecret>>>,
 );
 
 impl SecretLauncher {

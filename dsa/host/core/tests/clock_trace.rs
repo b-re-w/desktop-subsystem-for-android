@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{self, envelope::Body, Envelope, Role};

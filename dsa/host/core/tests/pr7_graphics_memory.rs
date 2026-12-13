@@ -709,9 +709,9 @@ impl dsa_host_core::session::GuestLauncher for DeviceRefusedLauncher {
 
 #[test]
 fn pr7_a_refused_device_still_runs_android_with_the_copy_path_and_records_no_failed_start() {
+    use dsa_host_core::android_api::conformance::RunningService;
     use dsa_host_core::handshake::ControlHandshake;
     use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
-    use dsa_host_core::host_api_conformance::RunningService;
     use dsa_host_core::session::{Session, SessionConfig, SessionState};
     use std::time::{Duration, Instant};
     const WAIT: Duration = Duration::from_secs(10);
@@ -810,9 +810,9 @@ impl dsa_host_core::session::GuestLauncher for FixedRegionsLauncher {
 /// What the renderer lists for a VM whose graphics memory goes through fixed regions made for
 /// `window`, once the VM runs.
 fn listed_with_fixed_regions(window: DataWindow) -> dsa_host_core::host_api::GraphicsMemoryList {
+    use dsa_host_core::android_api::conformance::RunningService;
     use dsa_host_core::handshake::ControlHandshake;
     use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid};
-    use dsa_host_core::host_api_conformance::RunningService;
     use dsa_host_core::session::{Session, SessionConfig};
     use std::time::{Duration, Instant};
     const WAIT: Duration = Duration::from_secs(10);

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::session::{
     GuestExit, GuestLauncher, PrerequisiteChange, Session, SessionConfig, SessionState, StopReason,
 };

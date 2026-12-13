@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use dsa_host_core::android_api::conformance::{sample_app_stream, FakeAndroids, RunningService};
 use dsa_host_core::app_audio::{self, AppStream, AppVolumes, VolumeChange};
 use dsa_host_core::audio::{
     serve_port, serve_stream, AudioDevice, CaptureSink, DeviceFormat, JitterBuffer, Playback,
@@ -13,7 +14,6 @@ use dsa_host_core::audio::{
     MAX_STREAMS, TARGET_BUFFER_FRAMES,
 };
 use dsa_host_core::host_api::HostApiClient;
-use dsa_host_core::host_api_conformance::{sample_app_stream, FakeAndroids, RunningService};
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
     AudioInputOpen, AudioInputOpened, AudioOutputCommand, AudioOutputControl, AudioOutputOpen,

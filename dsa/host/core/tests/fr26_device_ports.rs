@@ -6,9 +6,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::conformance::Waited;
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api_conformance::Waited;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Role};
@@ -178,8 +178,8 @@ impl dsa_host_core::host_api::UserAndroid for Listening {
 
 #[test]
 fn fr26_the_window_manager_or_device_lender_tells_the_users_android_of_each_port_it_binds() {
+    use dsa_host_core::android_api::conformance::RunningService;
     use dsa_host_core::host_api::{HostApiService, PerUser, ServiceFacts, UserAndroid};
-    use dsa_host_core::host_api_conformance::RunningService;
     use dsa_transport::local;
 
     let android = Arc::new(Listening::default());
@@ -189,7 +189,7 @@ fn fr26_the_window_manager_or_device_lender_tells_the_users_android_of_each_port
         Ok(Arc::clone(&shared) as Arc<dyn UserAndroid>)
     }));
     let service = HostApiService::new(androids, "test service")
-        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_android_part::<dsa_host_core::android_api::conformance::FakeAndroid>()
         .with_settings(
             Arc::new(dsa_host_core::settings::MemorySettings::default()),
             ServiceFacts::default(),

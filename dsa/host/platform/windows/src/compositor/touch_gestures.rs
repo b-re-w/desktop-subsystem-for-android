@@ -477,14 +477,14 @@ impl GestureSetting for SystemGestures {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dsa_host_core::android_api::conformance::FakeAndroid;
     use dsa_host_core::android_api::AndroidService;
-    use dsa_host_core::host_api_conformance::FakeAndroid;
     use std::sync::mpsc;
     use std::sync::Mutex;
     use std::thread;
 
+    use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
     use dsa_host_core::host_api::HostApiService;
-    use dsa_host_core::host_api_conformance::{FakeAndroids, RunningService};
     use dsa_host_core::settings::{MemorySettings, Settings, SettingsStore};
     use dsa_transport::local;
 

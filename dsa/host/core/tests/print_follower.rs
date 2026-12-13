@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::host_api_conformance::{
+use dsa_host_core::android_api::conformance::{
     sample_print_request, FakeAndroid, FakeAndroids, RunningService,
 };
 use dsa_host_core::print::{PrintEvent, PrintOutcome};

@@ -44,7 +44,7 @@ const WAIT: Duration = Duration::from_secs(10);
 
 /// A guest that only records the secret each boot was given.
 #[derive(Clone, Default)]
-struct FakeLauncher(Arc<dsa_host_core::host_api_conformance::Waited<Option<BootSecret>>>);
+struct FakeLauncher(Arc<dsa_host_core::android_api::conformance::Waited<Option<BootSecret>>>);
 
 impl FakeLauncher {
     /// The secret of the boot, once the session has started the guest.

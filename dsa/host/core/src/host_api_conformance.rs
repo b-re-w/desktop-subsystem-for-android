@@ -4,17 +4,20 @@
 //! [`host_api_conformance!`](crate::host_api_conformance), passing an expression that makes
 //! a fresh listener, a connector that reaches it, and the user the transport will report
 //! for this process. The in-memory transport runs the same suite.
+//!
+//! The suite checks what every guest has, against [`PlainGuest`]: a fake guest with no part of
+//! its own, served by a service with no guest's part. A kind of guest checks its own requests
+//! in a suite of its own, beside this one, with its part plugged into [`FakeGuest`] and into
+//! the service.
 
-use crate::android_settings::AndroidSettings;
 use crate::queue::Sender;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use dsa_protocol::host_api::types::{self, envelope, ErrorCode, Role};
-use dsa_protocol::host_api::{client_connect, decode, local_hello, send, HandshakeError};
+use dsa_protocol::host_api::types::{self, ErrorCode, Role};
+use dsa_protocol::host_api::{client_connect, local_hello, HandshakeError};
 use dsa_transport::local::LocalListener;
 use dsa_transport::{Connector, Stop};
 
@@ -22,20 +25,12 @@ use crate::accessibility::{
     AccessibilityWatch, ActionRequest, ActionResult, GuestAccessibility, Node, NodeAction,
     TreeUpdate,
 };
-use crate::adb_discovery::AutoConnectState;
-use crate::addon_disk::{Addon, AddonDisk, Format};
-use crate::android_api::{
-    AddonDiskSource, AddonImagePart, AndroidClient, AndroidService, AndroidUser, InstallError,
-};
-use crate::apk::{self, InstallOutcome, InstallPart, InstallStatus, InstalledPackage};
 use crate::app_audio::{AppAudioHub, AppAudioWatch, AppStream, VolumeChange};
-use crate::arm_translation::{GuestArmTranslation, Package};
 use crate::background::{
     BackgroundApp, BackgroundCommand, BackgroundEvent, BackgroundHub, BackgroundWatch,
     MediaCommand, MediaSession, Playback,
 };
 use crate::files::{FileAction, FileTransfer, MAX_FILE_BYTES};
-use crate::gapps::{self, GuestGapps};
 use crate::host_api::{
     running_of, stop_every, ClientError, HostApiClient, HostApiService, ProgramUpdate,
     ServiceFacts, UpdateProgram, UserAndroid, UserAndroids,
@@ -68,20 +63,22 @@ pub type LocalPair = (Box<dyn LocalListener>, Box<dyn Connector>, String);
 /// Makes a [`LocalPair`].
 pub type MakeLocal<'a> = &'a mut dyn FnMut() -> LocalPair;
 
-const WAIT: Duration = Duration::from_secs(10);
+pub(crate) const WAIT: Duration = Duration::from_secs(10);
 
-/// The widgets placed in a [`FakeAndroid`], by ID, and who watches them.
+/// The widgets placed in a [`FakeGuest`], by ID, and who watches them.
 type FakeWidgets = (
     std::collections::BTreeMap<i32, WidgetProvider>,
     Vec<Sender<WidgetEvent>>,
 );
 
-/// An Android that only remembers what it was asked.
-pub struct FakeAndroid {
+/// A guest that only remembers what it was asked. `P` is what only one kind of guest has: its
+/// own fields, which the fake reaches through `Deref`, and its own calls, which that kind of
+/// guest implements for `FakeGuest<P>`. [`PlainGuest`] has none.
+pub struct FakeGuest<P> {
     state: Mutex<SessionState>,
     /// Rung at each change of `state`.
     state_bells: crate::queue::Bells,
-    /// Rung after it takes something a test waits for ([`FakeAndroid::ring_when_told`]).
+    /// Rung after it takes something a test waits for ([`FakeGuest::ring_when_told`]).
     /// Shared with the ends of its accessibility watches, which ring it from the service's
     /// thread.
     told_bells: Arc<crate::queue::Bells>,
@@ -116,14 +113,6 @@ pub struct FakeAndroid {
     pub links_in_android: Mutex<Vec<bool>>,
     /// Each word that a window manager began (`true`) or stopped watching the tasks, in order.
     pub window_manager_watching: Waited<Vec<bool>>,
-    /// Each word on developer mode (on, and the adb port), in order.
-    pub developer_mode: Mutex<Vec<(bool, u16)>>,
-    /// Set to refuse developer mode, as when the port is taken.
-    pub refuse_developer_mode: Mutex<Option<String>>,
-    /// Each word on adb auto-connect, in order.
-    pub adb_auto_connect: Mutex<Vec<bool>>,
-    /// Where it says auto-connect stands.
-    pub adb_auto_connect_state: Mutex<AutoConnectState>,
     /// Whether it says the host's resolver answers its DNS queries.
     pub dns_answered_by_host: Mutex<Option<bool>>,
     /// Each word on file sharing (on, and the folders), in order.
@@ -133,9 +122,6 @@ pub struct FakeAndroid {
     link_watchers: Mutex<Vec<Sender<String>>>,
     /// The files it was given, in order.
     pub files: Mutex<Vec<FileTransfer>>,
-    /// Packages it reports as installed beside [`KNOWN_PACKAGE`], with their versions and
-    /// signers: Play services as microG or Google sign them.
-    pub other_packages: Mutex<Vec<(String, InstalledPackage)>>,
     /// Each word on whether the clipboard is shared, in order.
     pub clipboard_shared: Mutex<Vec<bool>>,
     /// The text copied on the host it was given, in order.
@@ -163,16 +149,6 @@ pub struct FakeAndroid {
     app_audio: Mutex<AppAudioHub>,
     /// The app volumes the host set, in order.
     pub app_volumes: Mutex<Vec<VolumeChange>>,
-    /// The APKs it installed or refused, by name, with their whole content, in order.
-    pub installs: Mutex<Vec<(String, Vec<u8>)>>,
-    /// The installs of several files it took, in order: the bundle's name, the parts, the ABI
-    /// it was told, and the parts' bytes one after another.
-    pub part_installs: Mutex<Vec<PartInstall>>,
-    /// When each install began and ended, by name, in order: `+name` and `-name`.
-    pub install_steps: Mutex<Vec<String>>,
-    /// How long each install takes once its content is in.
-    pub install_time: Mutex<Duration>,
-    install_turn: Mutex<()>,
     /// The widgets its apps offer.
     pub widget_offer: Mutex<Vec<WidgetProvider>>,
     /// The previews its widgets draw, by provider.
@@ -198,27 +174,22 @@ pub struct FakeAndroid {
     pub accessibility_listening: Arc<Mutex<Vec<(i32, bool)>>>,
     /// The accessibility actions it was asked for, in order.
     pub accessibility_actions: Mutex<Vec<(i32, ActionRequest)>>,
-    /// The ARM translation image a DSA from before the add-on disk left on its disk, if any.
-    pub arm_image: Mutex<Option<Vec<u8>>>,
-    /// The Google apps' image a DSA from before the add-on disk left on its disk, if any.
-    pub gapps_image: Mutex<Option<Vec<u8>>>,
     /// Each app whose settings it was asked to open, in order; `None` for the list of apps.
     pub app_settings: Mutex<Vec<Option<String>>>,
     /// How many times it was asked to read its apps again.
     pub app_refreshes: Mutex<u32>,
-    /// Whether it runs with an ARM translator, so its ABI list holds arm64-v8a.
-    pub translating: Mutex<bool>,
-    /// The ABI each install was given, in order; `None` for one left to Android.
-    pub install_abis: Mutex<Vec<Option<String>>>,
-    /// Each "Run as ARM" change it was asked for: the package, on, and whether its data may go.
-    pub run_as_arm: Mutex<Vec<(String, bool, bool)>>,
     /// Each word on whether it restarts by itself into a downloaded image, in order.
     pub image_auto_restart: Mutex<Vec<bool>>,
     /// The downloaded image it waits to restart into, if any.
     pub restart_pending: Mutex<Option<String>>,
     /// The images it was asked to restart into now, in order.
     pub restarted_into: Mutex<Vec<String>>,
+    /// The part only one kind of guest has.
+    part: P,
 }
+
+/// A fake guest with no part of its own.
+pub type PlainGuest = FakeGuest<()>;
 
 /// The system app the fake Android lists, which it refuses to uninstall.
 pub const SYSTEM_PACKAGE: &str = "com.android.settings";
@@ -255,32 +226,12 @@ pub fn sample_installed_apps() -> Vec<crate::tasks::AppInfo> {
     ]
 }
 
-/// One install of several files the fake Android took.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartInstall {
-    pub name: String,
-    pub parts: Vec<InstallPart>,
-    pub abi: Option<String>,
-    pub content: Vec<u8>,
-}
-
-/// What the fake Android says of an APK: one whose content starts with [`BAD_APK`] is not an APK
-/// it can read; any other is installed as [`INSTALLED_PACKAGE`].
-pub const BAD_APK: &[u8] = b"not a zip";
-
-/// The package the fake Android has installed already, at [`INSTALLED_VERSION`], signed by
-/// the certificate whose SHA-256 digest is [`INSTALLED_SIGNER`].
+/// The package the fake guest has installed already, at [`INSTALLED_VERSION`].
 pub const KNOWN_PACKAGE: &str = "com.example.notes";
 /// The version of [`KNOWN_PACKAGE`] the fake Android has installed.
 pub const INSTALLED_VERSION: i64 = 41;
-/// The certificate [`KNOWN_PACKAGE`] is signed with in the fake Android: the one the APK
-/// of `apk_info::fixture::notes_apk` is signed with.
-pub const INSTALLED_SIGNER: &[u8] = b"\x30\x03\x02\x01\x07";
 
-/// The package every APK the fake Android installs turns out to be.
-pub const INSTALLED_PACKAGE: &str = "com.example.installed";
-
-impl FakeAndroid {
+impl<P: Send + Sync + 'static> FakeGuest<P> {
     /// Sends what an agent says about a task's accessibility to the task's watchers.
     pub fn publish_accessibility(&self, task_id: i32, message: GuestAccessibility) {
         self.accessibility_watchers
@@ -315,12 +266,12 @@ impl FakeAndroid {
     }
 
     /// Waits until `check` finds what it looks for, looking again each time it has taken
-    /// something ([`FakeAndroid::ring_when_told`]), for at most `limit`. None when `limit`
+    /// something ([`FakeGuest::ring_when_told`]), for at most `limit`. None when `limit`
     /// passed first.
     pub fn wait_until<T>(
         &self,
         limit: Duration,
-        mut check: impl FnMut(&FakeAndroid) -> Option<T>,
+        mut check: impl FnMut(&Self) -> Option<T>,
     ) -> Option<T> {
         let bell = crate::queue::Bell::new();
         self.ring_when_told(&bell);
@@ -341,84 +292,9 @@ impl FakeAndroid {
         }
     }
 
-    /// Rings the bells of [`FakeAndroid::ring_when_told`].
-    fn told(&self) {
+    /// Rings the bells of [`FakeGuest::ring_when_told`].
+    pub(crate) fn told(&self) {
         self.told_bells.ring();
-    }
-
-    pub fn new() -> FakeAndroid {
-        FakeAndroid {
-            state: Mutex::new(SessionState::Stopped),
-            state_bells: crate::queue::Bells::default(),
-            told_bells: Arc::default(),
-            state_looks: Mutex::new(0),
-            tasks: Mutex::new((TaskTable::new(), Vec::new())),
-            update_alert_looks: Mutex::new(0),
-            requests: Mutex::new(Vec::new()),
-            pointers: Mutex::new(Vec::new()),
-            pointers_refused: Mutex::new(0),
-            keys: Mutex::new(Vec::new()),
-            text: Mutex::new(Vec::new()),
-            captured: Mutex::new(Vec::new()),
-            window_keys: Mutex::new(Vec::new()),
-            shown: Mutex::new(Vec::new()),
-            tasks_shown: Mutex::new(Vec::new()),
-            freeze_when_idle: Mutex::new(Vec::new()),
-            links_in_android: Mutex::new(Vec::new()),
-            window_manager_watching: Waited::default(),
-            developer_mode: Mutex::new(Vec::new()),
-            refuse_developer_mode: Mutex::new(None),
-            adb_auto_connect: Mutex::new(Vec::new()),
-            adb_auto_connect_state: Mutex::new(AutoConnectState::Off),
-            dns_answered_by_host: Mutex::new(None),
-            shared_folders: Mutex::new(Vec::new()),
-            ended_drags: Mutex::new(Vec::new()),
-            link_watchers: Mutex::new(Vec::new()),
-            files: Mutex::new(Vec::new()),
-            other_packages: Mutex::new(Vec::new()),
-            clipboard_shared: Mutex::new(Vec::new()),
-            host_clipboard: Mutex::new(Vec::new()),
-            clipboard_watchers: Mutex::new(Vec::new()),
-            host_clipboard_images: Mutex::new(Vec::new()),
-            clip_watchers: Mutex::new(Vec::new()),
-            notification_actions: Mutex::new(Vec::new()),
-            notification_watchers: Mutex::new(Vec::new()),
-            print_results: Mutex::new(Vec::new()),
-            print_watchers: Mutex::new(Vec::new()),
-            print_layouts: Mutex::new(Vec::new()),
-            print_releases: Mutex::new(Vec::new()),
-            background: Mutex::new(BackgroundHub::default()),
-            background_requests: Mutex::new(Vec::new()),
-            app_audio: Mutex::new(AppAudioHub::default()),
-            app_volumes: Mutex::new(Vec::new()),
-            installs: Mutex::new(Vec::new()),
-            part_installs: Mutex::new(Vec::new()),
-            install_steps: Mutex::new(Vec::new()),
-            install_time: Mutex::new(Duration::ZERO),
-            install_turn: Mutex::new(()),
-            widget_offer: Mutex::new(Vec::new()),
-            widget_previews: Mutex::new(Vec::new()),
-            widget_preview_requests: Mutex::new(Vec::new()),
-            widgets: Mutex::new((std::collections::BTreeMap::new(), Vec::new())),
-            widget_sizes: Mutex::new(Vec::new()),
-            widget_pointers: Mutex::new(Vec::new()),
-            widget_reconfigures: Mutex::new(Vec::new()),
-            widget_reconfigure_answer: Mutex::new(None),
-            accessibility_watches: Arc::new(Mutex::new(Vec::new())),
-            accessibility_watchers: Mutex::new(Vec::new()),
-            accessibility_listening: Arc::new(Mutex::new(Vec::new())),
-            accessibility_actions: Mutex::new(Vec::new()),
-            arm_image: Mutex::new(None),
-            gapps_image: Mutex::new(None),
-            app_settings: Mutex::new(Vec::new()),
-            app_refreshes: Mutex::new(0),
-            translating: Mutex::new(false),
-            install_abis: Mutex::new(Vec::new()),
-            run_as_arm: Mutex::new(Vec::new()),
-            image_auto_restart: Mutex::new(Vec::new()),
-            restart_pending: Mutex::new(None),
-            restarted_into: Mutex::new(Vec::new()),
-        }
     }
 
     /// Changes its widgets as its agent would, and tells the watchers.
@@ -438,7 +314,7 @@ impl FakeAndroid {
             .retain(|watcher| watcher.send(event.clone()).is_ok());
     }
 
-    fn running_or(&self) -> Result<(), String> {
+    pub(crate) fn running_or(&self) -> Result<(), String> {
         if matches!(
             self.state(),
             SessionState::Active | SessionState::Dozing | SessionState::Frozen
@@ -517,13 +393,13 @@ impl FakeAndroid {
     }
 
     /// How many watches of what is copied in this Android were taken
-    /// ([`FakeAndroid::ring_when_told`] rings for each).
+    /// ([`FakeGuest::ring_when_told`] rings for each).
     pub fn clip_watches(&self) -> usize {
         self.clip_watchers.lock().unwrap().len()
     }
 
     /// How many watches of the links opened in this Android were taken
-    /// ([`FakeAndroid::ring_when_told`] rings for each).
+    /// ([`FakeGuest::ring_when_told`] rings for each).
     pub fn link_watches(&self) -> usize {
         self.link_watchers.lock().unwrap().len()
     }
@@ -569,9 +445,80 @@ impl FakeAndroid {
     }
 }
 
-impl Default for FakeAndroid {
+impl<P: Default> FakeGuest<P> {
+    pub fn new() -> Self {
+        FakeGuest {
+            state: Mutex::new(SessionState::Stopped),
+            state_bells: crate::queue::Bells::default(),
+            told_bells: Arc::default(),
+            state_looks: Mutex::new(0),
+            tasks: Mutex::new((TaskTable::new(), Vec::new())),
+            update_alert_looks: Mutex::new(0),
+            requests: Mutex::new(Vec::new()),
+            pointers: Mutex::new(Vec::new()),
+            pointers_refused: Mutex::new(0),
+            keys: Mutex::new(Vec::new()),
+            text: Mutex::new(Vec::new()),
+            captured: Mutex::new(Vec::new()),
+            window_keys: Mutex::new(Vec::new()),
+            shown: Mutex::new(Vec::new()),
+            tasks_shown: Mutex::new(Vec::new()),
+            freeze_when_idle: Mutex::new(Vec::new()),
+            links_in_android: Mutex::new(Vec::new()),
+            window_manager_watching: Waited::default(),
+            dns_answered_by_host: Mutex::new(None),
+            shared_folders: Mutex::new(Vec::new()),
+            ended_drags: Mutex::new(Vec::new()),
+            link_watchers: Mutex::new(Vec::new()),
+            files: Mutex::new(Vec::new()),
+            clipboard_shared: Mutex::new(Vec::new()),
+            host_clipboard: Mutex::new(Vec::new()),
+            clipboard_watchers: Mutex::new(Vec::new()),
+            host_clipboard_images: Mutex::new(Vec::new()),
+            clip_watchers: Mutex::new(Vec::new()),
+            notification_actions: Mutex::new(Vec::new()),
+            notification_watchers: Mutex::new(Vec::new()),
+            print_results: Mutex::new(Vec::new()),
+            print_watchers: Mutex::new(Vec::new()),
+            print_layouts: Mutex::new(Vec::new()),
+            print_releases: Mutex::new(Vec::new()),
+            background: Mutex::new(BackgroundHub::default()),
+            background_requests: Mutex::new(Vec::new()),
+            app_audio: Mutex::new(AppAudioHub::default()),
+            app_volumes: Mutex::new(Vec::new()),
+            widget_offer: Mutex::new(Vec::new()),
+            widget_previews: Mutex::new(Vec::new()),
+            widget_preview_requests: Mutex::new(Vec::new()),
+            widgets: Mutex::new((std::collections::BTreeMap::new(), Vec::new())),
+            widget_sizes: Mutex::new(Vec::new()),
+            widget_pointers: Mutex::new(Vec::new()),
+            widget_reconfigures: Mutex::new(Vec::new()),
+            widget_reconfigure_answer: Mutex::new(None),
+            accessibility_watches: Arc::new(Mutex::new(Vec::new())),
+            accessibility_watchers: Mutex::new(Vec::new()),
+            accessibility_listening: Arc::new(Mutex::new(Vec::new())),
+            accessibility_actions: Mutex::new(Vec::new()),
+            app_settings: Mutex::new(Vec::new()),
+            app_refreshes: Mutex::new(0),
+            image_auto_restart: Mutex::new(Vec::new()),
+            restart_pending: Mutex::new(None),
+            restarted_into: Mutex::new(Vec::new()),
+            part: P::default(),
+        }
+    }
+}
+
+impl<P: Default> Default for FakeGuest<P> {
     fn default() -> Self {
-        FakeAndroid::new()
+        Self::new()
+    }
+}
+
+impl<P> std::ops::Deref for FakeGuest<P> {
+    type Target = P;
+
+    fn deref(&self) -> &P {
+        &self.part
     }
 }
 
@@ -644,7 +591,7 @@ impl Drop for Closed<'_> {
     }
 }
 
-impl UserAndroid for FakeAndroid {
+impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
     fn guest_part(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
@@ -1217,242 +1164,28 @@ impl UserAndroid for FakeAndroid {
     }
 }
 
-impl AndroidUser for FakeAndroid {
-    fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
-        if let Some(why) = self.refuse_developer_mode.lock().unwrap().clone() {
-            return Err(why);
-        }
-        self.developer_mode.lock().unwrap().push((on, port));
-        Ok(())
-    }
-    fn adb_auto_connect(&self, on: bool) {
-        self.adb_auto_connect.lock().unwrap().push(on);
-    }
-    fn adb_auto_connect_state(&self) -> AutoConnectState {
-        *self.adb_auto_connect_state.lock().unwrap()
-    }
-    fn read_addon_image(
-        &self,
-        addon: Addon,
-        offset: u64,
-        length: u32,
-    ) -> Result<AddonImagePart, InstallError> {
-        if self.state() != SessionState::Active {
-            return Err(InstallError::NotRunning("Android is not running".into()));
-        }
-        let slot = match addon {
-            Addon::Gapps => &self.gapps_image,
-            Addon::ArmTranslation => &self.arm_image,
-            Addon::Widevine => {
-                return Err(InstallError::Refused(
-                    "no DSA kept the Widevine module on Android's disk".into(),
-                ))
-            }
-        };
-        let image = slot.lock().unwrap();
-        let Some(image) = image.as_ref() else {
-            return Err(InstallError::Refused(format!(
-                "{} is not here",
-                addon.what()
-            )));
-        };
-        let start = (offset as usize).min(image.len());
-        let end = (start + length as usize).min(image.len());
-        Ok(AddonImagePart {
-            data: image[start..end].to_vec(),
-            size: image.len() as u64,
-        })
-    }
-    fn remove_arm_translation(&self) -> Result<GuestArmTranslation, InstallError> {
-        *self.arm_image.lock().unwrap() = None;
-        self.told();
-        Ok(self.arm_translation().unwrap_or_default())
-    }
-    fn remove_gapps(&self) -> Result<GuestGapps, InstallError> {
-        *self.gapps_image.lock().unwrap() = None;
-        self.told();
-        Ok(self.gapps().unwrap_or_default())
-    }
-    fn gapps(&self) -> Option<GuestGapps> {
-        (self.state() == SessionState::Active).then(|| GuestGapps {
-            installed: false,
-            left_on_data: self.gapps_image.lock().unwrap().is_some(),
-            active: false,
-            sdk: 36,
-            abi: "x86_64".into(),
-            abilist: "x86_64,arm64-v8a".into(),
-            device_id: String::new(),
-        })
-    }
-    fn arm_translation(&self) -> Option<GuestArmTranslation> {
-        let translating = *self.translating.lock().unwrap();
-        (self.state() == SessionState::Active).then(|| GuestArmTranslation {
-            installed: false,
-            left_on_data: self.arm_image.lock().unwrap().is_some(),
-            active: translating,
-            abilist: if translating {
-                "x86_64,arm64-v8a".into()
-            } else {
-                "x86_64".into()
-            },
-        })
-    }
-    fn install_parts(
-        &self,
-        name: &str,
-        parts: &[InstallPart],
-        abi: Option<&str>,
-        content: &mut dyn std::io::Read,
-    ) -> Result<InstallOutcome, InstallError> {
-        let _turn = self.install_turn.lock().unwrap();
-        if !matches!(
-            self.state(),
-            SessionState::Active | SessionState::Dozing | SessionState::Frozen
-        ) {
-            return Err(InstallError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        let size: u64 = parts.iter().map(|part| part.size).sum();
-        let mut bytes = vec![0u8; size as usize];
-        content
-            .read_exact(&mut bytes)
-            .map_err(|e| InstallError::Refused(format!("the files did not arrive whole: {e}")))?;
-        self.part_installs.lock().unwrap().push(PartInstall {
-            name: name.to_string(),
-            parts: parts.to_vec(),
-            abi: abi.map(str::to_string),
-            content: bytes,
-        });
-        Ok(InstallOutcome {
-            status: InstallStatus::Installed,
-            package_name: Some(INSTALLED_PACKAGE.into()),
-            message: String::new(),
-        })
-    }
-    fn install_apk_for(
-        &self,
-        name: &str,
-        size: u64,
-        abi: Option<&str>,
-        content: &mut dyn std::io::Read,
-    ) -> Result<InstallOutcome, InstallError> {
-        self.install_abis
-            .lock()
-            .unwrap()
-            .push(abi.map(str::to_string));
-        self.install_apk(name, size, content)
-    }
-    fn set_run_as_arm(
-        &self,
-        package: &str,
-        on: bool,
-        erase_data: bool,
-    ) -> Result<crate::native_abi::RunAsArmOutcome, TaskRequestError> {
-        use crate::native_abi::{RunAsArmOutcome, RunAsArmStatus};
-        self.running_or().map_err(TaskRequestError::NotRunning)?;
-        self.run_as_arm
-            .lock()
-            .unwrap()
-            .push((package.to_string(), on, erase_data));
-        let status = if package != KNOWN_PACKAGE {
-            RunAsArmStatus::NotInstalled
-        } else if on && !*self.translating.lock().unwrap() {
-            RunAsArmStatus::TranslationOff
-        } else if on && !erase_data {
-            // The fake keeps no data across an ABI change, so it asks first.
-            RunAsArmStatus::DataWouldBeErased
-        } else {
-            RunAsArmStatus::Done
-        };
-        Ok(RunAsArmOutcome {
-            package_name: package.to_string(),
-            on: on && status == RunAsArmStatus::Done,
-            status,
-            message: String::new(),
-        })
-    }
-    fn install_apk(
-        &self,
-        name: &str,
-        size: u64,
-        content: &mut dyn std::io::Read,
-    ) -> Result<InstallOutcome, InstallError> {
-        // One at a time, as a session installs.
-        let _turn = self.install_turn.lock().unwrap();
-        if !matches!(
-            self.state(),
-            SessionState::Active | SessionState::Dozing | SessionState::Frozen
-        ) {
-            return Err(InstallError::NotRunning(format!(
-                "Android is {}, not running",
-                self.state()
-            )));
-        }
-        self.install_steps.lock().unwrap().push(format!("+{name}"));
-        let mut apk = vec![0u8; size as usize];
-        let read = content.read_exact(&mut apk);
-        thread::sleep(*self.install_time.lock().unwrap());
-        self.install_steps.lock().unwrap().push(format!("-{name}"));
-        read.map_err(|e| InstallError::Refused(format!("the APK did not arrive whole: {e}")))?;
-        self.installs
-            .lock()
-            .unwrap()
-            .push((name.to_string(), apk.clone()));
-        Ok(if apk.starts_with(BAD_APK) {
-            InstallOutcome {
-                status: InstallStatus::InvalidApk,
-                package_name: None,
-                message: "INSTALL_PARSE_FAILED_NOT_APK: not a zip".into(),
-            }
-        } else {
-            InstallOutcome {
-                status: InstallStatus::Installed,
-                package_name: Some(INSTALLED_PACKAGE.into()),
-                message: String::new(),
-            }
-        })
-    }
-    fn package_state(&self, package: &str) -> Result<Option<InstalledPackage>, TaskRequestError> {
-        self.running_or().map_err(TaskRequestError::NotRunning)?;
-        if let Some((_, other)) = self
-            .other_packages
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(name, _)| name == package)
-        {
-            return Ok(Some(other.clone()));
-        }
-        use sha2::Digest;
-        Ok((package == KNOWN_PACKAGE).then(|| InstalledPackage {
-            version_code: INSTALLED_VERSION,
-            version_name: "4.1".into(),
-            signer_sha256: vec![sha2::Sha256::digest(INSTALLED_SIGNER).to_vec()],
-        }))
-    }
-}
-
-/// One [`FakeAndroid`] per user, except for the users it refuses.
+/// One [`FakeGuest`] per user, except for the users it refuses.
 #[derive(Default)]
-pub struct FakeAndroids {
-    pub androids: Mutex<HashMap<String, Arc<FakeAndroid>>>,
+pub struct FakeGuests<P> {
+    pub androids: Mutex<HashMap<String, Arc<FakeGuest<P>>>>,
     pub refused: Vec<String>,
-    /// Rung after a user's Android is made ([`FakeAndroids::ring_when_made`]). Public, so
-    /// another crate can still write `FakeAndroids { refused, ..FakeAndroids::default() }`,
+    /// Rung after a user's Android is made ([`FakeGuests::ring_when_made`]). Public, so
+    /// another crate can still write `PlainGuests { refused, ..PlainGuests::default() }`,
     /// which a private field refuses.
     pub made: crate::queue::Bells,
 }
 
-impl FakeAndroids {
+/// One [`PlainGuest`] per user.
+pub type PlainGuests = FakeGuests<()>;
+
+impl<P: Default + Send + Sync + 'static> FakeGuests<P> {
     /// The Android of `user`, if that user has asked for it.
-    pub fn of(&self, user: &str) -> Option<Arc<FakeAndroid>> {
+    pub fn of(&self, user: &str) -> Option<Arc<FakeGuest<P>>> {
         self.androids.lock().unwrap().get(user).cloned()
     }
 
     /// Rings `bell` each time a user's Android is made, once it is in
-    /// [`FakeAndroids::androids`]: the service makes it when that user's first client asks for
+    /// [`FakeGuests::androids`]: the service makes it when that user's first client asks for
     /// it.
     pub fn ring_when_made(&self, bell: &crate::queue::Bell) {
         self.made.add(bell.clone());
@@ -1463,7 +1196,7 @@ impl FakeAndroids {
     pub fn wait_until<T>(
         &self,
         limit: Duration,
-        mut check: impl FnMut(&HashMap<String, Arc<FakeAndroid>>) -> Option<T>,
+        mut check: impl FnMut(&HashMap<String, Arc<FakeGuest<P>>>) -> Option<T>,
     ) -> Option<T> {
         let bell = crate::queue::Bell::new();
         self.ring_when_made(&bell);
@@ -1482,14 +1215,14 @@ impl FakeAndroids {
     }
 }
 
-impl UserAndroids for FakeAndroids {
+impl<P: Default + Send + Sync + 'static> UserAndroids for FakeGuests<P> {
     fn android(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
         if self.refused.iter().any(|refused| refused == user) {
             return Err(format!("{user} may not run Android on this machine"));
         }
         let mut androids = self.androids.lock().unwrap();
         let made = !androids.contains_key(user);
-        let android: Arc<FakeAndroid> = Arc::clone(androids.entry(user.to_string()).or_default());
+        let android: Arc<FakeGuest<P>> = Arc::clone(androids.entry(user.to_string()).or_default());
         drop(androids);
         if made {
             self.made.ring();
@@ -1505,7 +1238,7 @@ impl UserAndroids for FakeAndroids {
     }
 }
 
-impl FakeAndroids {
+impl<P: Default + Send + Sync + 'static> FakeGuests<P> {
     fn all(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
         self.androids
             .lock()
@@ -1546,10 +1279,7 @@ pub struct RunningService {
 
 impl RunningService {
     pub fn start(listener: Box<dyn LocalListener>, androids: Arc<dyn UserAndroids>) -> Self {
-        Self::start_service(
-            listener,
-            HostApiService::new(androids, "test service").with_android_part::<FakeAndroid>(),
-        )
+        Self::start_service(listener, HostApiService::new(androids, "test service"))
     }
 
     /// A service that answers `dsa update` with `program`.
@@ -1558,9 +1288,7 @@ impl RunningService {
         androids: Arc<dyn UserAndroids>,
         program: Arc<dyn UpdateProgram>,
     ) -> Self {
-        let service = HostApiService::new(androids, "test service")
-            .with_android_part::<FakeAndroid>()
-            .with_program_updates(program);
+        let service = HostApiService::new(androids, "test service").with_program_updates(program);
         Self::start_service(listener, service)
     }
 
@@ -1798,58 +1526,6 @@ macro_rules! host_api_conformance {
             );
         }
         #[test]
-        fn fr11_an_apk_a_client_sends_is_installed_in_the_callers_android() {
-            $crate::host_api_conformance::apk_is_installed(&mut || $make);
-        }
-        #[test]
-        fn fr11_the_files_of_a_split_app_reach_the_callers_android_as_one_install() {
-            $crate::host_api_conformance::split_app_is_installed(&mut || $make);
-        }
-        #[test]
-        fn fr11_parts_that_do_not_add_up_or_that_android_cannot_take_are_refused() {
-            $crate::host_api_conformance::wrong_parts_are_refused_before_they_are_sent(&mut || {
-                $make
-            });
-        }
-        #[test]
-        fn fr11_an_apk_android_refuses_is_answered_with_the_reason() {
-            $crate::host_api_conformance::refused_apk_has_its_reason(&mut || $make);
-        }
-        #[test]
-        fn fr11_a_file_that_is_no_apk_or_too_large_is_refused_before_it_is_sent() {
-            $crate::host_api_conformance::wrong_file_is_refused_before_it_is_sent(&mut || $make);
-        }
-        #[test]
-        fn fr11_an_apk_over_2_gib_is_not_refused_for_its_size() {
-            $crate::host_api_conformance::an_apk_over_2_gib_is_not_refused_for_its_size(&mut || {
-                $make
-            });
-        }
-        #[test]
-        fn fr11_an_install_to_an_android_that_is_not_running_says_so() {
-            $crate::host_api_conformance::install_needs_a_running_android(&mut || $make);
-        }
-        #[test]
-        fn fr11_a_second_install_waits_for_the_first() {
-            $crate::host_api_conformance::installs_run_one_at_a_time(&mut || $make);
-        }
-        #[test]
-        fn fr25_an_apk_with_partial_x86_64_code_is_installed_as_arm64_only_while_translating() {
-            $crate::host_api_conformance::install_abi_follows_the_libraries(&mut || $make);
-        }
-        #[test]
-        fn fr25_an_apk_with_arm64_code_only_is_refused_with_its_reason_without_translation() {
-            $crate::host_api_conformance::arm64_only_install_needs_translation(&mut || $make);
-        }
-        #[test]
-        fn fr25_run_as_arm_reaches_the_callers_android_and_asks_before_erasing_data() {
-            $crate::host_api_conformance::run_as_arm_reaches_the_caller(&mut || $make);
-        }
-        #[test]
-        fn nfr5_a_client_that_sends_something_else_during_an_install_is_refused() {
-            $crate::host_api_conformance::malformed_install_is_refused(&mut || $make);
-        }
-        #[test]
         fn fr9_a_link_opened_in_the_callers_android_reaches_the_client() {
             $crate::host_api_conformance::link_reaches_the_client(&mut || $make);
         }
@@ -1870,94 +1546,6 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::link_setting_reaches_the_caller(&mut || $make);
         }
         #[test]
-        fn fr20_developer_mode_is_off_by_default_and_reaches_the_callers_android() {
-            $crate::host_api_conformance::developer_mode_reaches_the_caller(&mut || $make);
-        }
-        #[test]
-        fn fr25_an_arm_translation_package_is_installed_reported_and_removed() {
-            $crate::host_api_conformance::arm_translation_reaches_the_caller(&mut || $make);
-        }
-        #[test]
-        fn fr25_an_unusable_arm_translation_package_is_refused() {
-            $crate::host_api_conformance::unusable_arm_translation_is_refused(&mut || $make);
-        }
-        #[test]
-        fn fr25_the_images_default_translator_is_used_until_a_package_replaces_it() {
-            $crate::host_api_conformance::default_arm_translation_reaches_the_caller(&mut || $make);
-        }
-        #[test]
-        fn fr37_widevine_is_installed_reported_and_removed() {
-            $crate::host_api_conformance::widevine_reaches_the_caller(&mut || $make);
-        }
-        #[test]
-        fn fr37_a_module_that_is_not_widevines_or_not_for_this_android_is_refused() {
-            $crate::host_api_conformance::unusable_widevine_is_refused(&mut || $make);
-        }
-        #[test]
-        fn fr32_google_play_is_installed_reported_and_removed() {
-            $crate::host_api_conformance::gapps_reach_the_caller(
-                &mut || $make,
-                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            );
-        }
-        #[test]
-        fn fr32_an_image_made_by_an_older_host_is_made_again_or_installed_again() {
-            $crate::host_api_conformance::old_gapps_images_are_never_laid_over(
-                &mut || $make,
-                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            );
-        }
-        #[test]
-        fn fr32_addons_left_on_android_move_to_the_addon_disk() {
-            $crate::host_api_conformance::addon_images_left_on_android_move_to_the_addon_disk(
-                &mut || $make,
-                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            );
-        }
-        #[test]
-        fn fr32_google_play_is_removed_while_android_is_stopped() {
-            $crate::host_api_conformance::gapps_are_removed_while_android_cannot_start(
-                &mut || $make,
-                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            );
-        }
-        #[test]
-        fn fr32_a_build_that_is_refused_leaves_the_settings_as_they_were() {
-            $crate::host_api_conformance::refused_gapps_leave_nothing(
-                &mut || $make,
-                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            );
-        }
-        #[test]
-        fn fr43_microg_and_google_play_exclude_each_other() {
-            $crate::host_api_conformance::gapps_are_refused_beside_microg(
-                &mut || $make,
-                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            );
-        }
-        #[test]
-        fn fr32_android16_play_services_signed_by_someone_else_leave_the_settings_as_they_were() {
-            $crate::host_api_conformance::foreign_play_services_leave_nothing(
-                &mut || $make,
-                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            );
-        }
-        #[test]
-        fn fr32_an_android16_install_from_before_gets_play_services_from_android17_at_the_next_start(
-        ) {
-            $crate::host_api_conformance::android16_install_from_before_is_mended(
-                &mut || $make,
-                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            );
-        }
-        #[test]
-        fn fr32_making_an_android16_image_again_holds_up_no_other_change() {
-            $crate::host_api_conformance::android16_mending_holds_up_no_other_change(
-                &mut || $make,
-                ::std::path::Path::new(env!("CARGO_TARGET_TMPDIR")),
-            );
-        }
-        #[test]
         fn fr5_touch_gestures_off_is_on_by_default_and_reports_what_the_window_manager_said() {
             $crate::host_api_conformance::touch_gestures_report_reaches_the_settings(&mut || $make);
         }
@@ -1966,15 +1554,6 @@ macro_rules! host_api_conformance {
             $crate::host_api_conformance::graphics_report_reaches_the_settings_and_gates_the_start(
                 &mut || $make,
             );
-        }
-        #[test]
-        fn fr20_adb_auto_connect_is_on_by_default_reaches_the_callers_android_and_reports_its_state(
-        ) {
-            $crate::host_api_conformance::adb_auto_connect_reaches_the_caller(&mut || $make);
-        }
-        #[test]
-        fn fr20_a_developer_mode_port_that_cannot_open_is_reported() {
-            $crate::host_api_conformance::developer_mode_port_refusal_is_reported(&mut || $make);
         }
         #[test]
         fn nfr5_a_link_client_that_sends_a_frame_is_disconnected() {
@@ -2161,13 +1740,13 @@ macro_rules! host_api_conformance {
     };
 }
 
-fn connect(connector: &mut dyn Connector) -> HostApiClient {
+pub(crate) fn connect(connector: &mut dyn Connector) -> HostApiClient {
     HostApiClient::connect(connector, "test client", WAIT).expect("connecting to the service")
 }
 
 pub fn reads_its_users_state(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     let status = client.status().expect("status");
@@ -2183,7 +1762,7 @@ pub fn reads_its_users_state(make: MakeLocal<'_>) {
 
 pub fn reads_its_users_vm_id(make: MakeLocal<'_>) {
     let (listener, mut connector, _user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids);
     let mut client = connect(&mut *connector);
     assert_eq!(client.vm_id().unwrap(), None);
@@ -2197,7 +1776,7 @@ pub fn reads_its_users_vm_id(make: MakeLocal<'_>) {
 
 pub fn start_and_stop_reach_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     assert_eq!(client.start().unwrap().state, SessionState::Active);
@@ -2208,7 +1787,7 @@ pub fn start_and_stop_reach_the_caller(make: MakeLocal<'_>) {
 
 pub fn different_definition_is_refused(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut connection = connector.connect(WAIT).unwrap();
     let mut hello = local_hello(Role::Client, "old client");
     hello.schema_hash[0] ^= 0xff;
@@ -2221,7 +1800,7 @@ pub fn different_definition_is_refused(make: MakeLocal<'_>) {
 
 pub fn broken_client_does_not_stop_the_service(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     // One client sends garbage before the handshake, another after it.
     let mut garbage = connector.connect(WAIT).unwrap();
     garbage.send(&[0xff; 7]).unwrap();
@@ -2238,9 +1817,9 @@ pub fn broken_client_does_not_stop_the_service(make: MakeLocal<'_>) {
 
 pub fn user_without_an_android_is_told_why(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids {
+    let androids = Arc::new(PlainGuests {
         refused: vec![user.clone()],
-        ..FakeAndroids::default()
+        ..PlainGuests::default()
     });
     let _service = RunningService::start(listener, androids);
     let mut client = connect(&mut *connector);
@@ -2259,11 +1838,8 @@ pub fn update_request_reaches_the_updater(make: MakeLocal<'_>) {
         installing: Some("0.1.1".into()),
         detail: "installing DSA 0.1.1".into(),
     })));
-    let _service = RunningService::start_updating(
-        listener,
-        Arc::new(FakeAndroids::default()),
-        program.clone(),
-    );
+    let _service =
+        RunningService::start_updating(listener, Arc::new(PlainGuests::default()), program.clone());
     let mut client = connect(&mut *connector);
     let update = client.update_program(WAIT).expect("the update request");
     assert_eq!(update.installing.as_deref(), Some("0.1.1"));
@@ -2279,7 +1855,7 @@ pub fn update_failure_is_reported(make: MakeLocal<'_>) {
         "the program list is not signed by the project".into(),
     )));
     let _service =
-        RunningService::start_updating(listener, Arc::new(FakeAndroids::default()), program);
+        RunningService::start_updating(listener, Arc::new(PlainGuests::default()), program);
     let mut client = connect(&mut *connector);
     match client.update_program(WAIT) {
         Err(ClientError::Service { code, detail }) => {
@@ -2290,7 +1866,7 @@ pub fn update_failure_is_reported(make: MakeLocal<'_>) {
     }
     // A service that does not update itself says so.
     let (listener, mut connector, _) = make();
-    let _plain = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _plain = RunningService::start(listener, Arc::new(PlainGuests::default()));
     match connect(&mut *connector).update_program(WAIT) {
         Err(ClientError::Service { code, detail }) => {
             assert_eq!(code, ErrorCode::UpdateFailed);
@@ -2333,7 +1909,7 @@ fn next_event(stream: &mut crate::host_api::TaskStream) -> TaskEvent {
 
 pub fn watcher_receives_task_changes(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut stream = connect(&mut *connector).watch_tasks().expect("watching");
     assert!(stream.current().tasks.is_empty());
@@ -2390,7 +1966,7 @@ fn idle(stream: &mut crate::host_api::TaskStream) {
 
 pub fn watch_made_while_stopped_receives_tasks_after_start(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut stream = connect(&mut *connector).watch_tasks().expect("watching");
     let android = androids.of(&user).unwrap();
@@ -2410,7 +1986,7 @@ pub fn watch_made_while_stopped_receives_tasks_after_start(make: MakeLocal<'_>) 
 
 pub fn waiting_for_a_change_returns_in_time(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut stream = connect(&mut *connector).watch_tasks().expect("watching");
     for timeout in [1, 50, 200, 500].map(Duration::from_millis) {
         let started = Instant::now();
@@ -2425,7 +2001,7 @@ pub fn waiting_for_a_change_returns_in_time(make: MakeLocal<'_>) {
 
 pub fn late_watcher_starts_from_current_tasks(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.status().unwrap();
@@ -2450,7 +2026,7 @@ pub fn late_watcher_starts_from_current_tasks(make: MakeLocal<'_>) {
 
 pub fn close_and_launch_reach_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -2474,7 +2050,7 @@ pub fn close_and_launch_reach_the_caller(make: MakeLocal<'_>) {
 
 pub fn resize_and_density_reach_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -2536,7 +2112,7 @@ pub fn resize_and_density_reach_the_caller(make: MakeLocal<'_>) {
 
 pub fn windows_shown_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     // Taken while the Android is stopped, for its next start.
@@ -2554,7 +2130,7 @@ pub fn windows_shown_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn tasks_shown_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     // Taken while the Android is stopped, for its next start.
@@ -2575,7 +2151,7 @@ pub fn tasks_shown_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn freeze_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids);
     let mut client = connect(&mut *connector);
     match client.freeze() {
@@ -2588,7 +2164,7 @@ pub fn freeze_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn request_to_stopped_android_says_so(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut client = connect(&mut *connector);
     match client.launch_app("com.example.clock") {
         Err(ClientError::Service { code, detail }) => {
@@ -2603,7 +2179,7 @@ pub fn request_to_stopped_android_says_so(make: MakeLocal<'_>) {
 
 pub fn watcher_that_sends_is_disconnected(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut connection = connector.connect(WAIT).unwrap();
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
     let watch = dsa_protocol::host_api::types::Request {
@@ -2647,7 +2223,7 @@ fn pointer(task_id: i32, action: PointerAction, x: f32) -> PointerEvent {
 
 /// Waits until `android` has been given `count` pointer events, on its word as it takes each,
 /// and returns them.
-fn pointers_given(android: &FakeAndroid, count: usize) -> Vec<PointerEvent> {
+fn pointers_given(android: &PlainGuest, count: usize) -> Vec<PointerEvent> {
     android
         .wait_until(WAIT, |android| {
             let given = android.pointers.lock().unwrap().clone();
@@ -2658,7 +2234,7 @@ fn pointers_given(android: &FakeAndroid, count: usize) -> Vec<PointerEvent> {
 
 pub fn pointer_input_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut input = connect(&mut *connector)
@@ -2683,7 +2259,7 @@ pub fn pointer_input_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn pointer_input_to_stopped_android_is_dropped(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut input = connect(&mut *connector)
         .stream_input()
@@ -2717,7 +2293,7 @@ pub fn pointer_input_to_stopped_android_is_dropped(make: MakeLocal<'_>) {
 
 pub fn pointers_left_down_are_dropped_when_the_stream_ends(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut input = connect(&mut *connector)
@@ -2767,7 +2343,7 @@ fn key(task_id: i32, action: KeyAction, key_code: u32, meta_state: u32) -> KeyEv
 
 /// Waits until `android` has been given `count` key events, on its word as it takes each, and
 /// returns them.
-fn keys_given(android: &FakeAndroid, count: usize) -> Vec<KeyEvent> {
+fn keys_given(android: &PlainGuest, count: usize) -> Vec<KeyEvent> {
     android
         .wait_until(WAIT, |android| {
             let given = android.keys.lock().unwrap().clone();
@@ -2778,7 +2354,7 @@ fn keys_given(android: &FakeAndroid, count: usize) -> Vec<KeyEvent> {
 
 pub fn key_input_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut input = connect(&mut *connector)
@@ -2812,7 +2388,7 @@ pub fn key_input_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn bad_key_event_is_dropped(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut input = connect(&mut *connector)
@@ -2829,7 +2405,7 @@ pub fn bad_key_event_is_dropped(make: MakeLocal<'_>) {
 
 /// Waits until `android` has been given `count` pieces of text input, on its word as it takes
 /// each, and returns them.
-fn text_given(android: &FakeAndroid, count: usize) -> Vec<ImeEvent> {
+fn text_given(android: &PlainGuest, count: usize) -> Vec<ImeEvent> {
     android
         .wait_until(WAIT, |android| {
             let given = android.text.lock().unwrap().clone();
@@ -2840,7 +2416,7 @@ fn text_given(android: &FakeAndroid, count: usize) -> Vec<ImeEvent> {
 
 pub fn text_input_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut input = connect(&mut *connector)
@@ -2887,7 +2463,7 @@ pub fn text_input_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn bad_text_input_is_dropped(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut input = connect(&mut *connector)
@@ -2918,7 +2494,7 @@ pub fn bad_text_input_is_dropped(make: MakeLocal<'_>) {
 
 pub fn watcher_receives_editor(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut stream = connect(&mut *connector).watch_tasks().expect("watching");
     let android = androids.of(&user).unwrap();
@@ -2943,7 +2519,7 @@ pub fn watcher_receives_editor(make: MakeLocal<'_>) {
 
 pub fn watcher_receives_pointer_capture(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     // The service makes the caller's Android when a request first asks for it: a first watch
     // does, and ends before the capture.
@@ -3013,7 +2589,7 @@ pub fn silent_window_manager(connector: &mut dyn Connector) -> crate::host_api::
 
 pub fn window_manager_comings_and_goings_reach_the_android_once_each(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let android = androids.of(&user).unwrap();
@@ -3044,7 +2620,7 @@ pub fn window_manager_comings_and_goings_reach_the_android_once_each(make: MakeL
 
 pub fn press_keys_stop_waiting_when_the_caller_goes(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let android = androids.of(&user).unwrap();
@@ -3090,7 +2666,7 @@ fn press_refusal(outcome: Result<PressedKeys, ClientError>) -> (ErrorCode, Strin
 
 pub fn press_keys_needs_an_open_window(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let w = keycode::letter('w').unwrap();
     // Android is not running: the app has no window, and the reason says why.
@@ -3147,7 +2723,7 @@ pub fn press_keys_needs_an_open_window(make: MakeLocal<'_>) {
 
 pub fn press_keys_refused_while_the_editor_is_open(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let android = androids.of(&user).unwrap();
@@ -3166,7 +2742,7 @@ pub fn press_keys_refused_while_the_editor_is_open(make: MakeLocal<'_>) {
 
 pub fn press_keys_refused_when_the_window_manager_goes(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let android = androids.of(&user).unwrap();
@@ -3181,7 +2757,7 @@ pub fn press_keys_refused_when_the_window_manager_goes(make: MakeLocal<'_>) {
 
 pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let android = androids.of(&user).unwrap();
@@ -3233,7 +2809,7 @@ pub fn press_keys_reach_the_apps_window(make: MakeLocal<'_>) {
 
 /// Waits until `android` has been given `count` pieces of pointer capture input, and returns
 /// them.
-fn captured_given(android: &FakeAndroid, count: usize) -> Vec<CaptureInput> {
+fn captured_given(android: &PlainGuest, count: usize) -> Vec<CaptureInput> {
     android
         .wait_until(WAIT, |android| {
             let given = android.captured.lock().unwrap().clone();
@@ -3244,7 +2820,7 @@ fn captured_given(android: &FakeAndroid, count: usize) -> Vec<CaptureInput> {
 
 pub fn captured_mouse_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut input = connect(&mut *connector)
@@ -3284,7 +2860,7 @@ pub fn captured_mouse_reaches_the_caller(make: MakeLocal<'_>) {
 pub fn app_shortcuts_reach_the_caller(make: MakeLocal<'_>) {
     use crate::tasks::{AppInfo, AppShortcut, PinShortcutRequest};
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -3340,7 +2916,7 @@ pub fn app_shortcuts_reach_the_caller(make: MakeLocal<'_>) {
 
 pub fn selection_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut input = connect(&mut *connector)
@@ -3373,7 +2949,7 @@ pub fn selection_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn watcher_receives_cursor(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut stream = connect(&mut *connector).watch_tasks().expect("watching");
     let android = androids.of(&user).unwrap();
@@ -3398,7 +2974,7 @@ pub fn watcher_receives_cursor(make: MakeLocal<'_>) {
 pub fn input_stream_that_sends_a_request_is_disconnected(make: MakeLocal<'_>) {
     use dsa_protocol::host_api::types::{envelope::Body, request, Request, StreamInput};
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut connection = connector.connect(WAIT).unwrap();
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
     let stream = Request {
@@ -3421,7 +2997,7 @@ pub fn input_stream_that_sends_a_request_is_disconnected(make: MakeLocal<'_>) {
 }
 
 /// Waits until `android` has been given `count` texts copied on the host.
-fn host_texts(android: &FakeAndroid, count: usize) -> Vec<String> {
+fn host_texts(android: &PlainGuest, count: usize) -> Vec<String> {
     android
         .wait_until(WAIT, |android| {
             let texts = android.host_clipboard.lock().unwrap().clone();
@@ -3430,434 +3006,9 @@ fn host_texts(android: &FakeAndroid, count: usize) -> Vec<String> {
         .unwrap_or_else(|| android.host_clipboard.lock().unwrap().clone())
 }
 
-/// An APK of a few local API pieces, so it crosses in more than one.
-fn sample_apk() -> Vec<u8> {
-    (0..apk::LOCAL_CHUNK_BYTES * 2 + 12_345)
-        .map(|i| (i % 251) as u8)
-        .collect()
-}
-
-pub fn apk_is_installed(make: MakeLocal<'_>) {
-    let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids.clone());
-    connect(&mut *connector).start().unwrap();
-    let content = sample_apk();
-    let outcome = connect(&mut *connector)
-        .install_apk("notes.apk", content.len() as u64, &mut &content[..])
-        .expect("installing");
-    assert_eq!(outcome.status, InstallStatus::Installed);
-    assert_eq!(outcome.package_name.as_deref(), Some(INSTALLED_PACKAGE));
-    let android = androids.of(&user).unwrap();
-    let installs = android.installs.lock().unwrap();
-    assert_eq!(installs.len(), 1);
-    assert_eq!(installs[0].0, "notes.apk");
-    assert!(installs[0].1 == content, "the APK arrived changed");
-}
-
-pub fn install_abi_follows_the_libraries(make: MakeLocal<'_>) {
-    use crate::native_abi::NativeLibraries;
-    let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids.clone());
-    connect(&mut *connector).start().unwrap();
-    let content = sample_apk();
-    let mut partial = NativeLibraries::new();
-    partial.add("x86_64", "libmain.so");
-    partial.add("arm64-v8a", "libmain.so");
-    partial.add("arm64-v8a", "libunity.so");
-    let mut whole = NativeLibraries::new();
-    whole.add("x86_64", "libmain.so");
-    whole.add("arm64-v8a", "libmain.so");
-    let install = |connector: &mut dyn Connector, libraries: &NativeLibraries| {
-        let outcome = connect(connector)
-            .install_apk_with_libraries(
-                "game.apk",
-                content.len() as u64,
-                libraries,
-                &mut &content[..],
-            )
-            .expect("installing");
-        assert_eq!(outcome.status, InstallStatus::Installed);
-    };
-    // Without a translator the partial x86_64 code is all there is.
-    install(&mut *connector, &partial);
-    let android = androids.of(&user).unwrap();
-    *android.translating.lock().unwrap() = true;
-    install(&mut *connector, &partial);
-    install(&mut *connector, &whole);
-    install(&mut *connector, &NativeLibraries::new());
-    assert_eq!(
-        *android.install_abis.lock().unwrap(),
-        vec![
-            Some("x86_64".to_string()),
-            Some("arm64-v8a".to_string()),
-            Some("x86_64".to_string()),
-            None,
-        ]
-    );
-}
-
-pub fn arm64_only_install_needs_translation(make: MakeLocal<'_>) {
-    use crate::native_abi::NativeLibraries;
-    let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids.clone());
-    connect(&mut *connector).start().unwrap();
-    let content = sample_apk();
-    let mut arm = NativeLibraries::new();
-    arm.add("arm64-v8a", "libmain.so");
-    // Without a translator it is refused with the reason, before anything is sent: the reader
-    // fails the test if it is read.
-    let mut never = Unread;
-    match connect(&mut *connector).install_apk_with_libraries(
-        "game.apk",
-        content.len() as u64,
-        &arm,
-        &mut never,
-    ) {
-        Err(ClientError::Service { code, detail }) => {
-            assert_eq!(code, ErrorCode::InstallRefused, "{detail}");
-            assert!(detail.contains("ARM translation is not on"), "{detail}");
-            assert!(detail.contains("Turn it on under ARM apps"), "{detail}");
-        }
-        other => panic!("expected an arm64-only APK to be refused, got {other:?}"),
-    }
-    let android = androids.of(&user).unwrap();
-    assert!(android.install_abis.lock().unwrap().is_empty());
-    assert!(android.installs.lock().unwrap().is_empty());
-    // With one it is installed as arm64-v8a.
-    *android.translating.lock().unwrap() = true;
-    let outcome = connect(&mut *connector)
-        .install_apk_with_libraries("game.apk", content.len() as u64, &arm, &mut &content[..])
-        .expect("installing");
-    assert_eq!(outcome.status, InstallStatus::Installed);
-    assert_eq!(
-        *android.install_abis.lock().unwrap(),
-        vec![Some("arm64-v8a".to_string())]
-    );
-}
-
-pub fn run_as_arm_reaches_the_caller(make: MakeLocal<'_>) {
-    use crate::native_abi::RunAsArmStatus;
-    let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids.clone());
-    connect(&mut *connector).start().unwrap();
-    let android = androids.of(&user).unwrap();
-    let off = connect(&mut *connector)
-        .set_run_as_arm(KNOWN_PACKAGE, true, false)
-        .expect("an answer");
-    assert_eq!(off.status, RunAsArmStatus::TranslationOff);
-    *android.translating.lock().unwrap() = true;
-    let asks = connect(&mut *connector)
-        .set_run_as_arm(KNOWN_PACKAGE, true, false)
-        .expect("an answer");
-    assert_eq!(asks.status, RunAsArmStatus::DataWouldBeErased);
-    assert!(!asks.on);
-    let done = connect(&mut *connector)
-        .set_run_as_arm(KNOWN_PACKAGE, true, true)
-        .expect("an answer");
-    assert_eq!(done.status, RunAsArmStatus::Done);
-    assert!(done.on);
-    let missing = connect(&mut *connector)
-        .set_run_as_arm("com.example.missing", true, true)
-        .expect("an answer");
-    assert_eq!(missing.status, RunAsArmStatus::NotInstalled);
-    assert_eq!(
-        android.run_as_arm.lock().unwrap().last(),
-        Some(&("com.example.missing".to_string(), true, true))
-    );
-    // A name that is no package never reaches Android.
-    let before = android.run_as_arm.lock().unwrap().len();
-    assert!(connect(&mut *connector)
-        .set_run_as_arm("not a package", true, false)
-        .is_err());
-    assert_eq!(android.run_as_arm.lock().unwrap().len(), before);
-}
-
-pub fn split_app_is_installed(make: MakeLocal<'_>) {
-    use crate::native_abi::NativeLibraries;
-    let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids.clone());
-    connect(&mut *connector).start().unwrap();
-    let base = sample_apk();
-    let parts = vec![
-        InstallPart {
-            name: "base.apk".into(),
-            size: base.len() as u64,
-            obb: false,
-        },
-        InstallPart {
-            name: "split_config.x86_64.apk".into(),
-            size: 3,
-            obb: false,
-        },
-        InstallPart {
-            name: "main.42.com.example.notes.obb".into(),
-            size: 5,
-            obb: true,
-        },
-    ];
-    let content = [&base[..], b"abi", b"games"].concat();
-    let mut libraries = NativeLibraries::new();
-    libraries.add("x86_64", "libnotes.so");
-    let outcome = connect(&mut *connector)
-        .install_parts("notes.xapk", &parts, &libraries, &mut &content[..])
-        .expect("installing");
-    assert!(outcome.installed(), "{outcome:?}");
-    let android = androids.of(&user).unwrap();
-    let installs = android.part_installs.lock().unwrap();
-    assert_eq!(installs.len(), 1);
-    assert_eq!(installs[0].name, "notes.xapk");
-    assert_eq!(installs[0].parts, parts);
-    assert_eq!(installs[0].abi.as_deref(), Some("x86_64"));
-    assert!(installs[0].content == content, "the files arrived changed");
-    assert!(android.installs.lock().unwrap().is_empty());
-}
-
-pub fn wrong_parts_are_refused_before_they_are_sent(make: MakeLocal<'_>) {
-    use crate::native_abi::NativeLibraries;
-    let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids.clone());
-    connect(&mut *connector).start().unwrap();
-    let part = |name: &str, size: u64, obb: bool| InstallPart {
-        name: name.into(),
-        size,
-        obb,
-    };
-    for parts in [
-        vec![part("main.1.com.example.notes.obb", 3, true)],
-        vec![part("base.apk", 3, false), part("base.apk", 3, false)],
-        vec![part("base.txt", 3, false)],
-    ] {
-        let mut never = Unread;
-        let none = NativeLibraries::new();
-        match connect(&mut *connector).install_parts("notes.xapk", &parts, &none, &mut never) {
-            Err(ClientError::Service { code, detail }) => {
-                assert_eq!(code, ErrorCode::InstallRefused, "{detail}");
-            }
-            other => panic!("expected {parts:?} to be refused, got {other:?}"),
-        }
-    }
-    // A client whose parts add up to another size than it announces is refused as well.
-    let mut connection = connector.connect(WAIT).unwrap();
-    client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
-    let request = types::Request {
-        id: 8,
-        body: Some(types::request::Body::InstallApk(types::InstallApk {
-            name: "notes.xapk".into(),
-            size: 10,
-            native_libraries: Vec::new(),
-            parts: vec![part("base.apk", 3, false).to_wire()],
-        })),
-    };
-    send(&mut *connection, envelope::Body::Request(request)).unwrap();
-    let response = match decode(&connection.recv(Some(WAIT)).expect("an answer")) {
-        Ok(types::Envelope {
-            body: Some(envelope::Body::Response(response)),
-        }) => response,
-        other => panic!("expected an answer, got {other:?}"),
-    };
-    assert_eq!(response.id, 8);
-    match response.body {
-        Some(types::response::Body::Error(error)) => {
-            let detail = &error.detail;
-            assert!(detail.contains("add up to 3 bytes"), "{detail}");
-        }
-        other => panic!("expected the install to be refused, got {other:?}"),
-    }
-    let android = androids.of(&user).unwrap();
-    assert!(android.part_installs.lock().unwrap().is_empty());
-}
-
-pub fn refused_apk_has_its_reason(make: MakeLocal<'_>) {
-    let (listener, mut connector, _) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids);
-    connect(&mut *connector).start().unwrap();
-    let mut content = BAD_APK.to_vec();
-    content.extend_from_slice(&[0; 100]);
-    let outcome = connect(&mut *connector)
-        .install_apk("broken.apk", content.len() as u64, &mut &content[..])
-        .expect("a refusal is an outcome");
-    assert_eq!(outcome.status, InstallStatus::InvalidApk);
-    assert!(
-        outcome.message.contains("INSTALL_PARSE_FAILED_NOT_APK"),
-        "{outcome:?}"
-    );
-    // The service goes on.
-    assert_eq!(
-        connect(&mut *connector).status().unwrap().state,
-        SessionState::Active
-    );
-}
-
-pub fn wrong_file_is_refused_before_it_is_sent(make: MakeLocal<'_>) {
-    let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids.clone());
-    connect(&mut *connector).start().unwrap();
-    for (name, size) in [
-        ("notes.zip", 10),
-        ("notes.apk", apk::MAX_APK_BYTES + 1),
-        ("notes.apk", 0),
-    ] {
-        // Nothing may be read: the reader fails the test if it is.
-        let mut never = Unread;
-        match connect(&mut *connector).install_apk(name, size, &mut never) {
-            Err(ClientError::Service { code, detail }) => {
-                assert_eq!(code, ErrorCode::InstallRefused, "{detail}");
-            }
-            other => panic!("expected {name} of {size} bytes to be refused, got {other:?}"),
-        }
-    }
-    assert!(androids
-        .of(&user)
-        .unwrap()
-        .installs
-        .lock()
-        .unwrap()
-        .is_empty());
-}
-
-/// An APK over 2 GiB, which `adb install` takes, passes the service's size check: it is not
-/// refused for its size, so a stopped Android is what the install is answered with. Nothing is
-/// read, so no 2 GiB of data is made.
-pub fn an_apk_over_2_gib_is_not_refused_for_its_size(make: MakeLocal<'_>) {
-    let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
-    let size = 2546 * 1024 * 1024;
-    let mut never = Unread;
-    match connect(&mut *connector).install_apk("game.apk", size, &mut never) {
-        Err(ClientError::Service { code, detail }) => {
-            assert_eq!(code, ErrorCode::NotRunning, "{detail}");
-        }
-        other => panic!("expected the size to pass and Android to be stopped, got {other:?}"),
-    }
-}
-
-/// A reader that must never be read.
-struct Unread;
-
-impl std::io::Read for Unread {
-    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-        panic!("the APK was read although the service refused it");
-    }
-}
-
-pub fn install_needs_a_running_android(make: MakeLocal<'_>) {
-    let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
-    let content = sample_apk();
-    match connect(&mut *connector).install_apk("notes.apk", content.len() as u64, &mut &content[..])
-    {
-        Err(ClientError::Service { code, .. }) => assert_eq!(code, ErrorCode::NotRunning),
-        other => panic!("expected the install to need a running Android, got {other:?}"),
-    }
-}
-
-pub fn installs_run_one_at_a_time(make: MakeLocal<'_>) {
-    let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids.clone());
-    connect(&mut *connector).start().unwrap();
-    let android = androids.of(&user).unwrap();
-    *android.install_time.lock().unwrap() = Duration::from_millis(300);
-    let first = connect(&mut *connector);
-    let second = connect(&mut *connector);
-    let one = thread::spawn(move || first.install_apk("one.apk", 3, &mut &b"one"[..]));
-    let two = thread::spawn(move || second.install_apk("two.apk", 3, &mut &b"two"[..]));
-    for install in [one, two] {
-        let outcome = install.join().unwrap().expect("both are installed");
-        assert_eq!(outcome.status, InstallStatus::Installed);
-    }
-    let steps = android.install_steps.lock().unwrap().clone();
-    assert_eq!(steps.len(), 4, "{steps:?}");
-    // Each install ends before the next begins, whichever came first.
-    assert_eq!(steps[0][1..], steps[1][1..], "{steps:?}");
-    assert!(
-        steps[0].starts_with('+') && steps[1].starts_with('-'),
-        "{steps:?}"
-    );
-    assert_eq!(steps[2][1..], steps[3][1..], "{steps:?}");
-}
-
-pub fn malformed_install_is_refused(make: MakeLocal<'_>) {
-    let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
-    let _service = RunningService::start(listener, androids.clone());
-    connect(&mut *connector).start().unwrap();
-    let mut connection = connector.connect(WAIT).unwrap();
-    client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
-    let request = types::Request {
-        id: 7,
-        body: Some(types::request::Body::InstallApk(types::InstallApk {
-            name: "notes.apk".into(),
-            size: 1000,
-            native_libraries: Vec::new(),
-            parts: Vec::new(),
-        })),
-    };
-    send(&mut *connection, envelope::Body::Request(request)).unwrap();
-    let answer = |connection: &mut dyn dsa_transport::Connection| match decode(
-        &connection.recv(Some(WAIT)).expect("an answer"),
-    ) {
-        Ok(types::Envelope {
-            body: Some(envelope::Body::Response(response)),
-        }) => response,
-        other => panic!("expected an answer, got {other:?}"),
-    };
-    assert!(matches!(
-        answer(&mut *connection).body,
-        Some(types::response::Body::Done(_))
-    ));
-    // Half the APK, then something that is not a piece of it.
-    send(
-        &mut *connection,
-        envelope::Body::ApkChunk(types::ApkChunk { data: vec![1; 500] }),
-    )
-    .unwrap();
-    send(
-        &mut *connection,
-        envelope::Body::ClipboardText(types::ClipboardText {
-            text: "not an APK".into(),
-        }),
-    )
-    .unwrap();
-    let response = answer(&mut *connection);
-    assert_eq!(response.id, 7);
-    match response.body {
-        Some(types::response::Body::Error(error)) => {
-            assert_eq!(
-                error.code,
-                ErrorCode::InstallRefused as i32,
-                "{}",
-                error.detail
-            );
-        }
-        other => panic!("expected the install to be refused, got {other:?}"),
-    }
-    assert!(androids
-        .of(&user)
-        .unwrap()
-        .installs
-        .lock()
-        .unwrap()
-        .is_empty());
-    // The service and the next install go on.
-    let content = sample_apk();
-    let outcome = connect(&mut *connector)
-        .install_apk("notes.apk", content.len() as u64, &mut &content[..])
-        .unwrap();
-    assert!(outcome.installed());
-}
-
 pub fn host_clipboard_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut clipboard = connect(&mut *connector)
         .watch_clipboard()
@@ -3876,7 +3027,7 @@ pub fn host_clipboard_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn guest_clipboard_reaches_the_client(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut clipboard = connect(&mut *connector)
         .watch_clipboard()
@@ -3906,7 +3057,7 @@ fn sample_png() -> Vec<u8> {
 
 pub fn host_clipboard_image_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut clipboard = connect(&mut *connector)
         .watch_clipboard()
@@ -3923,7 +3074,7 @@ pub fn host_clipboard_image_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn guest_clipboard_image_reaches_the_client(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut clipboard = connect(&mut *connector)
         .watch_clipboard()
@@ -3959,8 +3110,7 @@ pub fn device_identity_is_the_callers_own(make: MakeLocal<'_>) {
         tags: "release-keys".into(),
         arch: "x86_64".into(),
     };
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<FakeAndroid>()
+    let service = HostApiService::new(Arc::new(PlainGuests::default()), "test service")
         .with_device_identities(store.clone(), Arc::new(move |_: &str| Some(build.clone())));
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
@@ -4016,8 +3166,7 @@ pub fn device_identity_defaults_are_the_computers(make: MakeLocal<'_>) {
         tags: "release-keys".into(),
         arch: "x86_64".into(),
     };
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<FakeAndroid>()
+    let service = HostApiService::new(Arc::new(PlainGuests::default()), "test service")
         .with_device_identities(
             Arc::new(MemoryDeviceIdentities::default()),
             Arc::new(move |_: &str| Some(build.clone())),
@@ -4076,10 +3225,9 @@ pub fn device_identity_defaults_are_the_computers(make: MakeLocal<'_>) {
 pub fn clipboard_setting_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts());
+    let androids = Arc::new(PlainGuests::default());
+    let service =
+        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     assert!(
@@ -4103,7 +3251,7 @@ pub fn clipboard_setting_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn clipboard_client_that_sends_a_request_is_disconnected(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut connection = connector.connect(WAIT).unwrap();
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
     let watch = dsa_protocol::host_api::types::Request {
@@ -4167,7 +3315,7 @@ fn small_tree(epoch: u32) -> TreeUpdate {
 }
 
 /// Waits until `watches` holds `expected`, which the service records from its own thread.
-fn wait_for_watches(android: &FakeAndroid, expected: &[(i32, bool)]) {
+fn wait_for_watches(android: &PlainGuest, expected: &[(i32, bool)]) {
     let held = android.wait_until(WAIT, |android| {
         (*android.accessibility_watches.lock().unwrap() == expected).then_some(())
     });
@@ -4180,7 +3328,7 @@ fn wait_for_watches(android: &FakeAndroid, expected: &[(i32, bool)]) {
 
 pub fn accessibility_reaches_the_client(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut stream = connect(&mut *connector)
         .watch_accessibility(7)
@@ -4222,7 +3370,7 @@ pub fn accessibility_reaches_the_client(make: MakeLocal<'_>) {
 /// one slow wake-up of a busy machine does not decide it.
 pub fn accessibility_trees_reach_the_client_at_once(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut stream = connect(&mut *connector)
         .watch_accessibility(7)
@@ -4251,7 +3399,7 @@ pub fn accessibility_trees_reach_the_client_at_once(make: MakeLocal<'_>) {
 
 pub fn accessibility_listening_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut stream = connect(&mut *connector)
         .watch_accessibility(7)
@@ -4278,7 +3426,7 @@ pub fn accessibility_listening_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn accessibility_actions_reach_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -4330,7 +3478,7 @@ pub fn accessibility_actions_reach_the_caller(make: MakeLocal<'_>) {
 pub fn accessibility_client_that_sends_a_request_is_disconnected(make: MakeLocal<'_>) {
     use dsa_protocol::host_api::types as wire;
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut connection = connector.connect(WAIT).unwrap();
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
@@ -4366,7 +3514,7 @@ pub fn accessibility_client_that_sends_a_request_is_disconnected(make: MakeLocal
 
 pub fn link_reaches_the_client(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut links = connect(&mut *connector)
         .watch_links()
@@ -4380,48 +3528,13 @@ pub fn link_reaches_the_client(make: MakeLocal<'_>) {
     );
 }
 
-pub fn developer_mode_reaches_the_caller(make: MakeLocal<'_>) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts());
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-    let fresh = client.settings().unwrap().settings;
-    assert!(!fresh.developer_mode, "off by default");
-    assert_eq!(fresh.adb_port, 58526);
-    let on = client
-        .set_settings(&Settings {
-            developer_mode: true,
-            ..Settings::default()
-        })
-        .expect("turning developer mode on");
-    assert!(on.settings.developer_mode);
-    assert!(store.get(&user).unwrap().developer_mode);
-    client
-        .set_settings(&Settings {
-            developer_mode: true,
-            adb_port: 5037,
-            ..Settings::default()
-        })
-        .unwrap();
-    client.set_settings(&Settings::default()).unwrap();
-    assert_eq!(
-        *androids.of(&user).unwrap().developer_mode.lock().unwrap(),
-        vec![(true, 58526), (true, 5037), (false, 58526)]
-    );
-}
-
 pub fn touch_gestures_report_reaches_the_settings(make: MakeLocal<'_>) {
     use crate::touch_gestures::TouchGesturesState;
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids, "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts());
+    let androids = Arc::new(PlainGuests::default());
+    let service =
+        HostApiService::new(androids, "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let fresh = client.settings().unwrap();
@@ -4462,10 +3575,9 @@ pub fn graphics_report_reaches_the_settings_and_gates_the_start(make: MakeLocal<
     use crate::graphics_state::GraphicsState;
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts());
+    let androids = Arc::new(PlainGuests::default());
+    let service =
+        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let fresh = client.settings().unwrap();
@@ -4521,1312 +3633,12 @@ pub fn graphics_report_reaches_the_settings_and_gates_the_start(make: MakeLocal<
     assert_eq!(client.start().unwrap().state, SessionState::Active);
 }
 
-pub fn adb_auto_connect_reaches_the_caller(make: MakeLocal<'_>) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts());
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-    let fresh = client.android_settings().unwrap();
-    assert!(fresh.settings.adb_auto_connect, "on by default");
-    assert_eq!(fresh.adb_auto_connect_state, AutoConnectState::Off);
-    *androids
-        .of(&user)
-        .unwrap()
-        .adb_auto_connect_state
-        .lock()
-        .unwrap() = AutoConnectState::Attached;
-    assert_eq!(
-        client.android_settings().unwrap().adb_auto_connect_state,
-        AutoConnectState::Attached
-    );
-    let off = client
-        .set_android_settings(&Settings {
-            developer_mode: true,
-            adb_auto_connect: false,
-            ..Settings::default()
-        })
-        .expect("turning auto-connect off");
-    assert!(!off.settings.adb_auto_connect);
-    assert_eq!(off.adb_auto_connect_state, AutoConnectState::Attached);
-    assert!(!store.get(&user).unwrap().adb_auto_connect);
-    assert_eq!(
-        *androids.of(&user).unwrap().adb_auto_connect.lock().unwrap(),
-        vec![false]
-    );
-}
-
-fn arm_package() -> Package {
-    Package {
-        name: "Translator".into(),
-        version: "1.0".into(),
-        library: "libtranslator.so".into(),
-        abis: vec!["arm64-v8a".into()],
-        license: "Apache-2.0".into(),
-    }
-}
-
-/// Each user's add-on disk, a raw disk in `dir`, which is emptied first.
-fn addon_disks(dir: std::path::PathBuf) -> AddonDiskSource {
-    let _ = std::fs::remove_dir_all(&dir);
-    Arc::new(move |user: &str| {
-        let stem = crate::settings::user_file_stem(user)?;
-        Ok(AddonDisk::new(
-            dir.join(format!("{stem}-addons.img")),
-            Format::Raw,
-        ))
-    })
-}
-
-/// A folder for the add-on disks of the test `name`, in the system's temporary folder.
-fn addon_dir(name: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "dsa-conformance-addons-{name}-{}",
-        std::process::id()
-    ))
-}
-
-/// An erofs image of about `size` bytes, as an add-on's image is.
-fn erofs_image(size: usize) -> Vec<u8> {
-    let mut tree = crate::erofs::Builder::new();
-    let data: Vec<u8> = (0..size as u32).map(|i| (i % 251) as u8).collect();
-    tree.file("system/lib64/libtranslator.so", 0o644, data)
-        .unwrap();
-    let mut image = Vec::new();
-    tree.write(&mut image).unwrap();
-    image
-}
-
-pub fn arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
-    use sha2::Digest;
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let disks = addon_disks(addon_dir("arm"));
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts())
-        .with_addon_disks(disks.clone());
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-    let none = client
-        .arm_translation()
-        .expect("asking where translation stands");
-    assert_eq!(none.package, None);
-    assert!(none.enabled, "on by default");
-    assert!(!none.restart_needed);
-
-    client.start().unwrap();
-    let image = erofs_image(300_000);
-    let installed = connect(&mut *connector)
-        .install_arm_translation(
-            &arm_package(),
-            image.len() as u64,
-            &sha2::Sha256::digest(&image),
-            &mut image.as_slice(),
-        )
-        .expect("installing the package");
-    assert_eq!(installed.package, Some(arm_package()));
-    let guest = installed
-        .guest
-        .clone()
-        .expect("the running Android answered");
-    assert!(guest.installed, "on the add-on disk");
-    assert!(!guest.active, "a package is used from the next start");
-    assert!(installed.restart_needed);
-    // The image is on the caller's add-on disk, and nothing goes to Android's own disk.
-    let disk = disks(&user).unwrap();
-    assert_eq!(disk.image(Addon::ArmTranslation), Some(image.clone()));
-    let android = androids.of(&user).unwrap();
-    assert!(android.arm_image.lock().unwrap().is_none());
-    assert_eq!(store.arm_translation(&user).unwrap(), Some(arm_package()));
-
-    let removed = client
-        .remove_arm_translation()
-        .expect("removing the package");
-    assert_eq!(removed.package, None);
-    assert!(!removed.restart_needed);
-    assert!(!disk.holds(Addon::ArmTranslation));
-    assert_eq!(store.arm_translation(&user).unwrap(), None);
-}
-
-fn widevine_package(apex: &[u8]) -> crate::widevine::WidevinePackage {
-    crate::widevine::WidevinePackage {
-        apex: format!("{}.apex", crate::widevine::MODULE),
-        version: "BE2A.250530.026.F3 (API 36, r7)".into(),
-        android_major: 16,
-        abi: crate::widevine::guest_abi().into(),
-        source: "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-36_r07.zip"
-            .into(),
-        size: apex.len() as u64,
-        sha256: crate::widevine::sha256_hex(apex),
-        license: "android-sdk-license".into(),
-    }
-}
-
-pub fn widevine_reaches_the_caller(make: MakeLocal<'_>) {
-    use crate::widevine::fixture::apex;
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let disks = addon_disks(addon_dir("widevine"));
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts())
-        .with_addon_disks(disks.clone());
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-    let none = client.widevine().expect("asking where Widevine stands");
-    assert_eq!(none.package, None);
-    assert!(!none.on_disk && !none.restart_needed);
-
-    // Android need not run.
-    let module = apex(crate::widevine::MODULE, crate::widevine::guest_abi());
-    let package = widevine_package(&module);
-    let installed = connect(&mut *connector)
-        .install_widevine(&package, &mut module.as_slice())
-        .expect("installing Widevine");
-    assert_eq!(installed.package, Some(package.clone()));
-    assert!(installed.on_disk);
-    assert!(!installed.running && !installed.restart_needed);
-    // The APEX is on the caller's add-on disk, unchanged, as the one file of its image.
-    let disk = disks(&user).unwrap();
-    let image = disk
-        .image(Addon::Widevine)
-        .expect("the image is on the disk");
-    let files = crate::erofs::read::files(&image);
-    assert_eq!(files.len(), 1);
-    assert_eq!(files[&package.apex], module);
-    assert_eq!(store.widevine(&user).unwrap(), Some(package.clone()));
-    let next = disk.prepare_for_boot();
-    assert!(next.contains(&Addon::Widevine));
-    assert!(crate::widevine::bootconfig_for(&*store, &user, &next)
-        .starts_with(crate::widevine::BOOTCONFIG_ON));
-
-    client.start().unwrap();
-    let running = client.widevine().expect("asking again");
-    assert!(running.running && running.active && !running.restart_needed);
-
-    let removed = client.remove_widevine().expect("removing Widevine");
-    assert_eq!(removed.package, None);
-    assert!(!removed.on_disk);
-    assert!(
-        removed.active,
-        "the running Android keeps what it started with"
-    );
-    assert!(removed.restart_needed);
-    assert!(!disk.holds(Addon::Widevine));
-    assert_eq!(store.widevine(&user).unwrap(), None);
-    assert_eq!(
-        crate::widevine::bootconfig_for(&*store, &user, &[]),
-        crate::widevine::BOOTCONFIG_OFF
-    );
-}
-
-pub fn unusable_widevine_is_refused(make: MakeLocal<'_>) {
-    use crate::widevine::fixture::apex;
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let disks = addon_disks(addon_dir("widevine-refused"));
-    let service = HostApiService::new(androids, "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts())
-        .with_addon_disks(disks.clone());
-    let _service = RunningService::start_service(listener, service);
-    let abi = crate::widevine::guest_abi();
-    let other_abi = if abi == "x86_64" {
-        "arm64-v8a"
-    } else {
-        "x86_64"
-    };
-    let other_module = apex("com.android.other", abi);
-    let foreign = apex(crate::widevine::MODULE, other_abi);
-    let good = apex(crate::widevine::MODULE, abi);
-    let cases: Vec<(crate::widevine::WidevinePackage, Vec<u8>)> = vec![
-        // Described for another processor: refused before anything is sent.
-        (
-            crate::widevine::WidevinePackage {
-                abi: other_abi.into(),
-                ..widevine_package(&foreign)
-            },
-            foreign.clone(),
-        ),
-        // Described for this one, but built for another.
-        (widevine_package(&foreign), foreign),
-        // Another module.
-        (widevine_package(&other_module), other_module),
-        // Not what was described.
-        (
-            crate::widevine::WidevinePackage {
-                sha256: "1".repeat(64),
-                ..widevine_package(&good)
-            },
-            good,
-        ),
-    ];
-    for (package, data) in cases {
-        let refused = connect(&mut *connector).install_widevine(&package, &mut data.as_slice());
-        assert!(
-            matches!(
-                refused,
-                Err(ClientError::Service {
-                    code: ErrorCode::InstallRefused,
-                    ..
-                })
-            ),
-            "{package:?}: {refused:?}"
-        );
-        assert_eq!(store.widevine(&user).unwrap(), None);
-        assert!(!disks(&user).unwrap().holds(Addon::Widevine));
-    }
-}
-
-fn default_arm_package() -> Package {
-    Package {
-        name: "Digitalis".into(),
-        version: "17-abefbe2b1600".into(),
-        library: "libberberis_arm64.so".into(),
-        abis: vec!["arm64-v8a".into()],
-        license: "Apache-2.0".into(),
-    }
-}
-
-pub fn default_arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
-    use crate::arm_translation::Source;
-    use sha2::Digest;
-    let (listener, mut connector, _) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts())
-        .with_default_arm_translation(Arc::new(|_: &str| Some(default_arm_package())))
-        .with_addon_disks(addon_disks(addon_dir("default-arm")));
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-    let first = client
-        .arm_translation()
-        .expect("asking where translation stands");
-    assert_eq!(first.package, None);
-    assert_eq!(first.default, Some(default_arm_package()));
-    let translator = first.translator.clone().expect("the default translates");
-    assert_eq!(translator.source, Source::Default);
-    assert_eq!(translator.package, default_arm_package());
-    assert!(!first.restart_needed, "Android is not running");
-
-    client.start().unwrap();
-    let image = erofs_image(4096);
-    let installed = connect(&mut *connector)
-        .install_arm_translation(
-            &arm_package(),
-            image.len() as u64,
-            &sha2::Sha256::digest(&image),
-            &mut image.as_slice(),
-        )
-        .expect("installing the package");
-    let translator = installed
-        .translator
-        .clone()
-        .expect("the package translates");
-    assert_eq!(translator.source, Source::User);
-    assert_eq!(translator.package, arm_package());
-    assert_eq!(
-        installed.default,
-        Some(default_arm_package()),
-        "still offered"
-    );
-    assert!(installed.restart_needed);
-
-    // Removing the package brings the default back.
-    let removed = client
-        .remove_arm_translation()
-        .expect("removing the package");
-    assert_eq!(removed.package, None);
-    assert_eq!(
-        removed.translator.map(|translator| translator.source),
-        Some(Source::Default)
-    );
-    let off = client
-        .set_settings(&Settings {
-            arm_translation: false,
-            ..Settings::default()
-        })
-        .unwrap();
-    assert!(!off.settings.arm_translation);
-    let off = client.arm_translation().unwrap();
-    assert_eq!(off.translator, None, "turned off");
-    assert_eq!(off.default, Some(default_arm_package()));
-
-    // An image without a default package (every arm64 image) offers none.
-    let (listener, mut connector, _) = make();
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(Arc::new(MemorySettings::default()), facts())
-        .with_default_arm_translation(Arc::new(|_: &str| None));
-    let _arm64 = RunningService::start_service(listener, service);
-    let none = connect(&mut *connector).arm_translation().unwrap();
-    assert_eq!((none.default, none.translator), (None, None));
-}
-
-/// Serves LiteGapps' file host from memory: the feed of x86_64 builds for API level 36, and
-/// `zip` as its one build. While the fourth field is set it answers nothing, as a computer with
-/// no connection. The fifth rings after each URL asked for is recorded, and once a download
-/// reaches the held one.
-struct FakeLiteGapps(
-    HashMap<String, Vec<u8>>,
-    Arc<Mutex<Vec<String>>>,
-    Arc<HeldDownload>,
-    Arc<AtomicBool>,
-    Arc<crate::queue::Bells>,
-);
-
-/// Holds downloads of the Android 17 build back while it is closed, as a slow connection does.
-#[derive(Default)]
-struct HeldDownload {
-    /// Whether it is closed, and whether a download has reached it.
-    state: Mutex<(bool, bool)>,
-    changed: std::sync::Condvar,
-}
-
-impl HeldDownload {
-    fn close(&self) {
-        self.state.lock().unwrap().0 = true;
-    }
-
-    fn open(&self) {
-        self.state.lock().unwrap().0 = false;
-        self.changed.notify_all();
-    }
-
-    /// Whether a download is held back, or was.
-    fn reached(&self) -> bool {
-        self.state.lock().unwrap().1
-    }
-
-    /// Lets a download through once it is open, after saying on `reached` that one came.
-    fn pass(&self, reached: &crate::queue::Bells) {
-        let mut state = self.state.lock().unwrap();
-        state.1 = true;
-        reached.ring();
-        while state.0 {
-            state = self.changed.wait(state).unwrap();
-        }
-    }
-}
-
-const FAKE_PROJECT: &str = "https://litegapps.test/projects/litegapps";
-
-impl FakeLiteGapps {
-    /// The Android 16 build `zip`, listed with `md5`, and the sample Android 17 build, which
-    /// Google Play services for Android 16 come from.
-    fn new(zip: &[u8], md5: &str) -> FakeLiteGapps {
-        let services = gapps::package::fixture::sample_for("x86_64", 37);
-        FakeLiteGapps::with_services(zip, md5, &services)
-    }
-
-    /// The Android 16 build `zip`, listed with `md5`, and the Android 17 build `services`.
-    fn with_services(zip: &[u8], md5: &str, services: &[u8]) -> FakeLiteGapps {
-        let mut served = HashMap::new();
-        for (sdk, android, data, digest) in [
-            (36, "16.0", zip, md5.to_string()),
-            (37, "17.0", services, md5_of(services)),
-        ] {
-            let path = format!(
-                "/litegapps/x86_64/{sdk}/core/2026-10-01/\
-                 LiteGapps-core-x86_64-{android}-20261001-official.zip"
-            );
-            let feed = gapps::listing::fixture::feed(&[gapps::listing::fixture::item(
-                &path,
-                data.len() as u64,
-                &digest,
-            )]);
-            served.insert(
-                format!("{FAKE_PROJECT}/rss?path=/litegapps/x86_64/{sdk}/core"),
-                feed.into_bytes(),
-            );
-            served.insert(
-                format!("{FAKE_PROJECT}/files{path}/download"),
-                data.to_vec(),
-            );
-        }
-        FakeLiteGapps(
-            served,
-            Arc::default(),
-            Arc::default(),
-            Arc::default(),
-            Arc::default(),
-        )
-    }
-
-    /// Rings `bell` after each URL asked for is recorded in [`FakeLiteGapps::asked`], and once
-    /// a download reaches the held one; this stays usable once the fake is handed over.
-    fn ring_when_asked(&self, bell: &crate::queue::Bell) {
-        self.4.add(bell.clone());
-    }
-
-    /// What holds downloads of the Android 17 build back while it is closed.
-    fn services_download(&self) -> Arc<HeldDownload> {
-        Arc::clone(&self.2)
-    }
-
-    /// What cuts the fake off while set, which stays usable once the fake is handed over.
-    fn offline(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.3)
-    }
-
-    /// The URLs asked for so far, in order, which stays readable once the fake is handed over.
-    fn asked(&self) -> Arc<Mutex<Vec<String>>> {
-        Arc::clone(&self.1)
-    }
-}
-
-/// Where the fake file host serves LiteGapps' Android 17 build, which Google Play services for
-/// Android 16 come from.
-const FAKE_SERVICES_DOWNLOAD: &str = "https://litegapps.test/projects/litegapps/files/litegapps/\
-     x86_64/37/core/2026-10-01/LiteGapps-core-x86_64-17.0-20261001-official.zip/download";
-
-/// How many times the Android 17 build was downloaded, of the URLs in `asked`.
-fn services_downloads(asked: &Mutex<Vec<String>>) -> usize {
-    asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|url| url.as_str() == FAKE_SERVICES_DOWNLOAD)
-        .count()
-}
-
-/// Every file under `dir`, as paths from it, sorted.
-fn files_under(dir: &std::path::Path) -> Vec<String> {
-    fn walk(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<String>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(root, &path, found);
-            } else {
-                let parts: Vec<_> = path
-                    .strip_prefix(root)
-                    .unwrap()
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
-                    .collect();
-                found.push(parts.join("/"));
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(dir, dir, &mut found);
-    found.sort();
-    found
-}
-
-impl crate::update::store::Fetch for FakeLiteGapps {
-    fn fetch(&self, url: &str, out: &mut dyn std::io::Write) -> Result<u64, String> {
-        self.1.lock().unwrap().push(url.to_string());
-        self.4.ring();
-        if self.3.load(Ordering::SeqCst) {
-            return Err(format!("{url} cannot be reached: no connection"));
-        }
-        if url == FAKE_SERVICES_DOWNLOAD {
-            self.2.pass(&self.4);
-        }
-        let body = self.0.get(url).ok_or_else(|| format!("404 for {url}"))?;
-        out.write_all(body).map_err(|e| e.to_string())?;
-        Ok(body.len() as u64)
-    }
-}
-
-fn md5_of(data: &[u8]) -> String {
-    let mut md5 = gapps::md5::Md5::new();
-    md5.update(data);
-    gapps::md5::hex(&md5.finish())
-}
-
-/// A service with settings in memory and Google Play served from `lite`, downloading into a
-/// folder of its own in `scratch`, with each user's add-on disk in `disks`.
-fn gapps_service(
-    androids: Arc<FakeAndroids>,
-    store: Arc<MemorySettings>,
-    lite: FakeLiteGapps,
-    name: &str,
-    scratch: &std::path::Path,
-    disks: AddonDiskSource,
-) -> HostApiService {
-    let work = scratch.join(format!(
-        "dsa-conformance-gapps-{name}-{}",
-        std::process::id()
-    ));
-    let source = gapps::Source::new(Arc::new(lite), work).with_project(FAKE_PROJECT);
-    HostApiService::new(androids, "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store, facts())
-        .with_gapps(source)
-        .with_addon_disks(disks)
-}
-
-/// The add-on disks of the Google Play test `name`, in `scratch`.
-fn gapps_disks(name: &str, scratch: &std::path::Path) -> AddonDiskSource {
-    addon_disks(scratch.join(format!(
-        "dsa-conformance-addons-{name}-{}",
-        std::process::id()
-    )))
-}
-
-pub fn gapps_reach_the_caller(make: MakeLocal<'_>, scratch: &std::path::Path) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let zip = gapps::package::fixture::sample();
-    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
-    let asked = lite.asked();
-    let work = scratch.join(format!(
-        "dsa-conformance-gapps-reach-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&work);
-    let disks = gapps_disks("reach", scratch);
-    let service = gapps_service(
-        androids.clone(),
-        store.clone(),
-        lite,
-        "reach",
-        scratch,
-        disks.clone(),
-    );
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-    let none = client.gapps().expect("asking where Google Play stands");
-    assert_eq!(none.package, None);
-    assert!(none.guest.is_none(), "Android is not running");
-    assert!(!none.restart_needed);
-
-    client.start().unwrap();
-    let mut stages = Vec::new();
-    let installed = connect(&mut *connector)
-        .install_gapps(&mut |news| stages.push(news.stage))
-        .expect("installing Google Play");
-    for stage in [
-        gapps::Stage::Listing,
-        gapps::Stage::Downloading,
-        gapps::Stage::DownloadingServices,
-        gapps::Stage::Building,
-    ] {
-        assert!(stages.contains(&stage), "{stage:?} in {stages:?}");
-    }
-    let package = installed.package.clone().expect("the build is recorded");
-    assert_eq!(package.version, "20261001");
-    assert_eq!(package.android_version, "16.0");
-    assert_eq!((package.arch.as_str(), package.sdk), ("x86_64", 36));
-    assert_eq!(package.md5, md5_of(&zip));
-    // On Android 16 Google Play services come from the Android 17 build, and both are told.
-    let services = package.services.clone().expect("both sources are recorded");
-    assert_eq!(
-        (services.sdk, services.android_version.as_str()),
-        (37, "17.0")
-    );
-    assert_eq!(
-        services.md5,
-        md5_of(&gapps::package::fixture::sample_for("x86_64", 37))
-    );
-    assert_eq!(services.services_version, "26.26.34");
-    assert!(!installed.services_update_needed);
-    // Both builds were downloaded once and deleted once the image was made: nothing of them is
-    // kept.
-    assert_eq!(services_downloads(&asked), 1);
-    assert_eq!(files_under(&work), Vec::<String>::new());
-    let guest = installed
-        .guest
-        .clone()
-        .expect("the running Android answered");
-    assert!(guest.installed, "on the add-on disk");
-    assert!(
-        !guest.active,
-        "the Google apps are used from the next start"
-    );
-    assert!(installed.restart_needed);
-    assert_eq!(store.gapps(&user).unwrap(), Some(package));
-    // The image is on the caller's add-on disk, and nothing goes to Android's own disk.
-    let android = androids.of(&user).unwrap();
-    assert!(android.gapps_image.lock().unwrap().is_none());
-    let disk = disks(&user).unwrap();
-    let image = disk.image(Addon::Gapps).expect("on the add-on disk");
-    let files = crate::erofs::read::files(&image);
-    assert!(files.contains_key("product/priv-app/GmsCore/GmsCore.apk"));
-    assert_eq!(
-        files["product/priv-app/GmsCore/lib/x86_64/libgmscore.so"],
-        b"gmscore for 37"
-    );
-    assert!(files
-        .keys()
-        .all(|path| path.starts_with("product/") || path.starts_with("system_ext/")));
-
-    let status = client.gapps().unwrap();
-    assert!(status.package.is_some());
-    assert!(status.restart_needed);
-
-    let removed = client.remove_gapps().expect("removing Google Play");
-    assert_eq!(removed.package, None);
-    assert!(!removed.restart_needed, "this boot never had them");
-    assert!(!disk.holds(Addon::Gapps));
-    assert_eq!(store.gapps(&user).unwrap(), None);
-}
-
-/// Waits up to ten seconds for `done`, looking again each time `changed` rings: the service's
-/// word on making a Google apps image again ([`HostApiService::ring_on_gapps_rebuild`]), the
-/// fake file host's on what it was asked, or the fake Android's on what it was told.
-fn eventually(changed: &crate::queue::Bell, mut done: impl FnMut() -> bool) -> bool {
-    let until = Instant::now() + Duration::from_secs(10);
-    // A ring counted after the look makes the wait return at once, so nothing is missed.
-    let mut seen = 0;
-    while !done() {
-        if Instant::now() >= until {
-            return false;
-        }
-        changed.wait_until(&mut seen, Some(until));
-    }
-    true
-}
-
-/// Lets the held download go when the test ends, however it ends, so the thread making the
-/// image is not left waiting.
-struct OpenAtEnd(Arc<HeldDownload>);
-
-impl Drop for OpenAtEnd {
-    fn drop(&mut self) {
-        self.0.open();
-    }
-}
-
-/// What 0.2.0 recorded for the sample build: no image format, since its image had none.
-fn old_gapps_record(zip: &[u8]) -> gapps::GappsPackage {
-    gapps::GappsPackage {
-        variant: "core".into(),
-        version: "20261001".into(),
-        android_version: "16.0".into(),
-        sdk: 36,
-        arch: "x86_64".into(),
-        file: "LiteGapps-core-x86_64-16.0-20261001-official.zip".into(),
-        source: format!("{FAKE_PROJECT}/files/LiteGapps-core-x86_64-16.0-20261001-official.zip"),
-        md5: md5_of(zip),
-        image_format: 0,
-        services: None,
-    }
-}
-
-pub fn old_gapps_images_are_never_laid_over(make: MakeLocal<'_>, scratch: &std::path::Path) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let zip = gapps::package::fixture::sample();
-    let old = old_gapps_record(&zip);
-    store.set_gapps(&user, Some(&old)).unwrap();
-    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
-    let offline = lite.offline();
-    let asked = lite.asked();
-    let changed = crate::queue::Bell::new();
-    lite.ring_when_asked(&changed);
-    let work = scratch.join(format!("dsa-conformance-gapps-old-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    let disks = gapps_disks("old", scratch);
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts())
-        .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
-        .with_gapps_retry(Duration::from_millis(200))
-        .with_addon_disks(disks.clone());
-    service.ring_on_gapps_rebuild(&changed);
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-
-    // No boot lays the old image over. Nothing is kept to make it again from: the next boot
-    // that reaches the desktop downloads the builds again, so nothing asks the user yet.
-    let status = client.gapps().unwrap();
-    assert_eq!(status.package.as_ref().map(|p| p.image_format), Some(0));
-    assert!(!status.reinstall_needed);
-    assert!(!status.restart_needed);
-    assert_eq!(gapps::bootconfig_for(&*store, &user, &[]), "");
-
-    // With no connection the builds cannot be downloaded: the status says so, the record stays,
-    // and nothing is left in the work folder.
-    offline.store(true, Ordering::SeqCst);
-    client.start().unwrap();
-    assert!(
-        eventually(&changed, || client.gapps().unwrap().reinstall_needed),
-        "the status did not say the image could not be made again"
-    );
-    let disk = disks(&user).unwrap();
-    assert!(!disk.holds(Addon::Gapps));
-    assert_eq!(store.gapps(&user).unwrap(), Some(old.clone()));
-    assert_eq!(files_under(&work), Vec::<String>::new());
-
-    // Once the connection is back, a later try downloads the builds again, makes the image and
-    // puts it on the add-on disk, without the user doing anything, and the next boot lays it
-    // over.
-    let tried = asked.lock().unwrap().len();
-    offline.store(false, Ordering::SeqCst);
-    assert!(
-        eventually(&changed, || disk.holds(Addon::Gapps)),
-        "the image was not made again"
-    );
-    assert!(asked.lock().unwrap().len() > tried, "it was tried again");
-    assert!(eventually(&changed, || store
-        .gapps(&user)
-        .unwrap()
-        .is_some_and(|p| p.image_format == gapps::IMAGE_FORMAT)));
-    // The record names the builds just downloaded.
-    let recorded = store.gapps(&user).unwrap().unwrap();
-    assert_eq!(recorded.md5, md5_of(&zip));
-    assert!(
-        recorded.source.starts_with(FAKE_PROJECT),
-        "{}",
-        recorded.source
-    );
-    assert_ne!(recorded.source, old.source);
-    assert_eq!(recorded.services.as_ref().map(|s| s.sdk), Some(37));
-    let image = disk.image(Addon::Gapps).unwrap();
-    let files = crate::erofs::read::files(&image);
-    for partition in ["product", "system_ext"] {
-        let allowlist = format!("{partition}/etc/permissions/{}", gapps::privapp::FILE_NAME);
-        assert!(files.contains_key(&allowlist), "{allowlist}");
-    }
-    assert!(
-        eventually(&changed, || !client.gapps().unwrap().reinstall_needed),
-        "the status still says the image could not be made"
-    );
-    let status = client.gapps().unwrap();
-    assert!(status.restart_needed, "it is laid over from the next start");
-    assert!(
-        gapps::bootconfig_for(&*store, &user, &[Addon::Gapps]).starts_with(gapps::BOOTCONFIG_ON)
-    );
-    // Nothing of either build is kept once the image is made.
-    assert!(
-        eventually(&changed, || files_under(&work).is_empty()),
-        "{:?}",
-        files_under(&work)
-    );
-    let _ = std::fs::remove_dir_all(&work);
-}
-
-pub fn gapps_are_removed_while_android_cannot_start(
-    make: MakeLocal<'_>,
-    scratch: &std::path::Path,
-) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let zip = gapps::package::fixture::sample();
-    let installed = gapps::GappsPackage {
-        image_format: gapps::IMAGE_FORMAT,
-        ..old_gapps_record(&zip)
-    };
-    store.set_gapps(&user, Some(&installed)).unwrap();
-    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
-    let disks = gapps_disks("stopped", scratch);
-    let service = gapps_service(
-        androids.clone(),
-        store.clone(),
-        lite,
-        "stopped",
-        scratch,
-        disks.clone(),
-    );
-    let _service = RunningService::start_service(listener, service);
-    // The image is on the add-on disk, and an older DSA's copy on the stopped Android's disk.
-    let android = {
-        let _ = androids.android(&user).unwrap();
-        androids.of(&user).unwrap()
-    };
-    *android.gapps_image.lock().unwrap() = Some(b"an image".to_vec());
-    let disk = disks(&user).unwrap();
-    let image = erofs_image(4096);
-    disk.install(
-        Addon::Gapps,
-        image.len() as u64,
-        None,
-        &mut image.as_slice(),
-    )
-    .unwrap();
-
-    let mut client = connect(&mut *connector);
-    let removed = client
-        .remove_gapps()
-        .expect("removing Google Play while Android is stopped");
-    assert_eq!(removed.package, None);
-    assert!(removed.guest.is_none(), "Android was not started for it");
-    assert_eq!(android.state(), SessionState::Stopped);
-    assert_eq!(store.gapps(&user).unwrap(), None);
-    assert!(!disk.holds(Addon::Gapps));
-    assert_eq!(
-        gapps::bootconfig_for(&*store, &user, &[]),
-        "",
-        "the next start goes without Google's apps"
-    );
-
-    // The next boot that reaches the desktop takes the older DSA's copy off Android's disk.
-    let changed = crate::queue::Bell::new();
-    android.ring_when_told(&changed);
-    client.start().unwrap();
-    assert!(
-        eventually(&changed, || android.gapps_image.lock().unwrap().is_none()),
-        "the image stayed on the disk"
-    );
-}
-
-pub fn refused_gapps_leave_nothing(make: MakeLocal<'_>, scratch: &std::path::Path) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let zip = gapps::package::fixture::sample();
-    // The file host publishes another digest than the download has.
-    let lite = FakeLiteGapps::new(&zip, "00000000000000000000000000000000");
-    let disks = gapps_disks("refused", scratch);
-    let service = gapps_service(
-        androids.clone(),
-        store.clone(),
-        lite,
-        "refused",
-        scratch,
-        disks.clone(),
-    );
-    let _service = RunningService::start_service(listener, service);
-    connect(&mut *connector).start().unwrap();
-    match connect(&mut *connector).install_gapps(&mut |_| {}) {
-        Err(ClientError::Service { code, detail }) => {
-            assert_eq!(code, ErrorCode::InstallRefused);
-            assert!(detail.contains("MD5"), "{detail}");
-        }
-        other => panic!("expected the build to be refused, got {other:?}"),
-    }
-    assert_eq!(store.gapps(&user).unwrap(), None);
-    assert!(disks(&user).unwrap().contents().is_empty());
-}
-
-/// Google Play is refused while microG is installed, with the reason, before anything is
-/// downloaded: microG takes the package names of Play services and the Play Store.
-pub fn gapps_are_refused_beside_microg(make: MakeLocal<'_>, scratch: &std::path::Path) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let zip = gapps::package::fixture::sample();
-    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
-    let asked = lite.asked();
-    let disks = gapps_disks("microg", scratch);
-    let service = gapps_service(
-        androids.clone(),
-        store.clone(),
-        lite,
-        "microg",
-        scratch,
-        disks.clone(),
-    );
-    let _service = RunningService::start_service(listener, service);
-    connect(&mut *connector).start().unwrap();
-    let microg = InstalledPackage {
-        version_code: 252432036,
-        version_name: "0.3.18.252432".into(),
-        signer_sha256: vec![(0..32)
-            .map(|i| {
-                u8::from_str_radix(
-                    &crate::alt_stores::MICROG_CERTIFICATE_SHA256[i * 2..i * 2 + 2],
-                    16,
-                )
-                .unwrap()
-            })
-            .collect()],
-    };
-    androids
-        .of(&user)
-        .unwrap()
-        .other_packages
-        .lock()
-        .unwrap()
-        .push((crate::alt_stores::PLAY_SERVICES_PACKAGE.into(), microg));
-    match connect(&mut *connector).install_gapps(&mut |_| {}) {
-        Err(ClientError::Service { code, detail }) => {
-            assert_eq!(code, ErrorCode::InstallRefused);
-            assert!(detail.contains("microG is installed"), "{detail}");
-        }
-        other => panic!("expected Google Play to be refused beside microG, got {other:?}"),
-    }
-    assert!(asked.lock().unwrap().is_empty(), "nothing was downloaded");
-    assert_eq!(store.gapps(&user).unwrap(), None);
-    assert!(disks(&user).unwrap().contents().is_empty());
-}
-
-pub fn foreign_play_services_leave_nothing(make: MakeLocal<'_>, scratch: &std::path::Path) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let zip = gapps::package::fixture::sample();
-    // The Android 17 build's Google Play services are signed with another certificate.
-    let foreign = gapps::package::fixture::sample_signed(
-        "x86_64",
-        37,
-        gapps::package::fixture::OTHER_CERTIFICATE,
-        35,
-    );
-    let lite = FakeLiteGapps::with_services(&zip, &md5_of(&zip), &foreign);
-    let disks = gapps_disks("foreign", scratch);
-    let service = gapps_service(
-        androids.clone(),
-        store.clone(),
-        lite,
-        "foreign",
-        scratch,
-        disks.clone(),
-    );
-    let _service = RunningService::start_service(listener, service);
-    connect(&mut *connector).start().unwrap();
-    match connect(&mut *connector).install_gapps(&mut |_| {}) {
-        Err(ClientError::Service { code, detail }) => {
-            assert_eq!(code, ErrorCode::InstallRefused);
-            assert!(
-                detail.contains("not signed with the same certificate"),
-                "{detail}"
-            );
-        }
-        other => panic!("expected the build to be refused, got {other:?}"),
-    }
-    assert_eq!(store.gapps(&user).unwrap(), None);
-    assert!(disks(&user).unwrap().contents().is_empty());
-}
-
-pub fn android16_install_from_before_is_mended(make: MakeLocal<'_>, scratch: &std::path::Path) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let zip = gapps::package::fixture::sample();
-    // What the service recorded for an Android 16 install before Google Play services came
-    // from the Android 17 build: the build's own Play services are in its image.
-    let before = gapps::GappsPackage {
-        image_format: gapps::IMAGE_FORMAT,
-        ..old_gapps_record(&zip)
-    };
-    store.set_gapps(&user, Some(&before)).unwrap();
-    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
-    let asked = lite.asked();
-    let offline = lite.offline();
-    let changed = crate::queue::Bell::new();
-    lite.ring_when_asked(&changed);
-    let work = scratch.join(format!("dsa-conformance-gapps-mend-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    // What an earlier DSA kept once the image was made (the Android 16 build, and in a
-    // development build the Android 17 one too), and half a download a stopped run left.
-    let stem = crate::settings::user_file_stem(&user).unwrap();
-    let left = work.join(&stem);
-    std::fs::create_dir_all(&left).unwrap();
-    std::fs::write(left.join("gapps-package.zip"), &zip).unwrap();
-    std::fs::write(left.join("gapps-services.zip"), b"kept before").unwrap();
-    std::fs::write(left.join("gapps-services-rebuild.zip"), b"half a download").unwrap();
-    let disks = gapps_disks("mend", scratch);
-    let disk = disks(&user).unwrap();
-    let old = erofs_image(4096);
-    disk.install(Addon::Gapps, old.len() as u64, None, &mut old.as_slice())
-        .unwrap();
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts())
-        .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
-        .with_gapps_retry(Duration::from_millis(200))
-        .with_addon_disks(disks.clone());
-    service.ring_on_gapps_rebuild(&changed);
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-
-    // The status says so, and the image is still laid over meanwhile.
-    let status = client.gapps().unwrap();
-    assert!(status.services_update_needed);
-    assert!(!status.reinstall_needed);
-    assert!(
-        gapps::bootconfig_for(&*store, &user, &[Addon::Gapps]).starts_with(gapps::BOOTCONFIG_ON)
-    );
-    // The service removed what was kept and left as it started: nothing stays.
-    assert_eq!(files_under(&work), Vec::<String>::new());
-
-    // With no connection, the first boot that reaches the desktop cannot download the builds:
-    // the image the user has stays in use, and nothing is left.
-    offline.store(true, Ordering::SeqCst);
-    client.start().unwrap();
-    assert!(
-        eventually(&changed, || asked.lock().unwrap().len() >= 2),
-        "the boot did not try to make the image again"
-    );
-    assert_eq!(disk.image(Addon::Gapps), Some(old.clone()));
-    assert_eq!(store.gapps(&user).unwrap(), Some(before.clone()));
-    let status = client.gapps().unwrap();
-    assert!(status.services_update_needed);
-    assert!(!status.reinstall_needed, "the image still works");
-    assert!(
-        gapps::bootconfig_for(&*store, &user, &[Addon::Gapps]).starts_with(gapps::BOOTCONFIG_ON)
-    );
-    assert_eq!(files_under(&work), Vec::<String>::new());
-
-    // Once the connection is back, a later try makes the image again, with Google Play
-    // services from the Android 17 build, without the user removing anything.
-    offline.store(false, Ordering::SeqCst);
-    assert!(
-        eventually(&changed, || store
-            .gapps(&user)
-            .unwrap()
-            .is_some_and(|package| package.services.is_some())),
-        "Google Play services were not taken from the Android 17 build"
-    );
-    let image = disk.image(Addon::Gapps).expect("on the add-on disk");
-    let files = crate::erofs::read::files(&image);
-    assert_eq!(
-        files["product/priv-app/GmsCore/lib/x86_64/libgmscore.so"],
-        b"gmscore for 37"
-    );
-    assert_eq!(
-        files["product/priv-app/Phonesky/Phonesky.apk"], b"vending",
-        "everything else from the Android 16 build"
-    );
-    // The record names both builds just downloaded.
-    let recorded = store.gapps(&user).unwrap().unwrap();
-    assert_eq!(recorded.md5, md5_of(&zip));
-    assert_ne!(recorded.source, before.source);
-    assert_eq!(recorded.services.as_ref().map(|s| s.sdk), Some(37));
-    let status = client.gapps().unwrap();
-    assert!(!status.services_update_needed);
-    assert!(!status.reinstall_needed);
-    // Both builds were downloaded for it, since none was kept, and are deleted once the image
-    // is made: nothing stays.
-    assert_eq!(services_downloads(&asked), 1);
-    assert!(
-        eventually(&changed, || files_under(&work).is_empty()),
-        "{:?}",
-        files_under(&work)
-    );
-    let _ = std::fs::remove_dir_all(&work);
-}
-
-/// Making an Android 16 install from before again downloads both builds away from every lock:
-/// while the download of the Android 17 build is slow, the user can still remove Google Play at
-/// once, and the image made from the old record is then not put back, nor anything of either
-/// build kept.
-pub fn android16_mending_holds_up_no_other_change(make: MakeLocal<'_>, scratch: &std::path::Path) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let zip = gapps::package::fixture::sample();
-    let before = gapps::GappsPackage {
-        image_format: gapps::IMAGE_FORMAT,
-        ..old_gapps_record(&zip)
-    };
-    store.set_gapps(&user, Some(&before)).unwrap();
-    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
-    let asked = lite.asked();
-    let changed = crate::queue::Bell::new();
-    lite.ring_when_asked(&changed);
-    let held = lite.services_download();
-    held.close();
-    // However the test ends, the download is let go in the end.
-    let _release = OpenAtEnd(Arc::clone(&held));
-    let work = scratch.join(format!("dsa-conformance-gapps-held-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    let disks = gapps_disks("held", scratch);
-    let disk = disks(&user).unwrap();
-    let old = erofs_image(4096);
-    disk.install(Addon::Gapps, old.len() as u64, None, &mut old.as_slice())
-        .unwrap();
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts())
-        .with_gapps(gapps::Source::new(Arc::new(lite), &work).with_project(FAKE_PROJECT))
-        .with_addon_disks(disks.clone());
-    service.ring_on_gapps_rebuild(&changed);
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-    client.start().unwrap();
-    assert!(
-        eventually(&changed, || held.reached()),
-        "the boot did not start making the image again"
-    );
-
-    // The download is still under way, and the removal does not wait for it.
-    let asked_at = Instant::now();
-    let removed = client.remove_gapps().expect("removing Google Play");
-    assert!(
-        asked_at.elapsed() < Duration::from_secs(10),
-        "the removal waited {:?} for the download",
-        asked_at.elapsed()
-    );
-    assert_eq!(removed.package, None);
-    assert!(!disk.holds(Addon::Gapps));
-
-    // Once the download ends, the image is not made from the old record, and nothing of
-    // either build stays.
-    held.open();
-    assert!(
-        eventually(&changed, || files_under(&work).is_empty()),
-        "{:?}",
-        files_under(&work)
-    );
-    assert_eq!(services_downloads(&asked), 1);
-    assert_eq!(store.gapps(&user).unwrap(), None);
-    assert!(!disk.holds(Addon::Gapps));
-    let _ = std::fs::remove_dir_all(&work);
-}
-
-/// The images a DSA from before the add-on disk left on a user's Android disk move onto their
-/// add-on disk at the first boot that reaches the desktop, and their copies on Android's disk
-/// go, so nothing of them stays in `/data`.
-pub fn addon_images_left_on_android_move_to_the_addon_disk(
-    make: MakeLocal<'_>,
-    scratch: &std::path::Path,
-) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let zip = gapps::package::fixture::sample();
-    let recorded = gapps::GappsPackage {
-        image_format: gapps::IMAGE_FORMAT,
-        ..old_gapps_record(&zip)
-    };
-    store.set_gapps(&user, Some(&recorded)).unwrap();
-    store
-        .set_arm_translation(&user, Some(&arm_package()))
-        .unwrap();
-    let lite = FakeLiteGapps::new(&zip, &md5_of(&zip));
-    let disks = gapps_disks("move", scratch);
-    let service = gapps_service(
-        androids.clone(),
-        store.clone(),
-        lite,
-        "move",
-        scratch,
-        disks.clone(),
-    );
-    let _service = RunningService::start_service(listener, service);
-    let android = {
-        let _ = androids.android(&user).unwrap();
-        androids.of(&user).unwrap()
-    };
-    let (google, translator) = (erofs_image(3 << 20), erofs_image(10_000));
-    *android.gapps_image.lock().unwrap() = Some(google.clone());
-    *android.arm_image.lock().unwrap() = Some(translator.clone());
-    let disk = disks(&user).unwrap();
-    // Until they are moved, a boot mounts them where the older DSA kept them.
-    assert!(gapps::bootconfig_for(&*store, &user, &[])
-        .ends_with("androidboot.dsa.gapps_image = \"data\"\n"));
-
-    let changed = crate::queue::Bell::new();
-    android.ring_when_told(&changed);
-    connect(&mut *connector).start().unwrap();
-    assert!(
-        eventually(&changed, || android.gapps_image.lock().unwrap().is_none()
-            && android.arm_image.lock().unwrap().is_none()),
-        "the images stayed on Android's disk"
-    );
-    assert_eq!(disk.image(Addon::Gapps), Some(google));
-    assert_eq!(disk.image(Addon::ArmTranslation), Some(translator));
-    assert_eq!(store.gapps(&user).unwrap(), Some(recorded));
-    assert_eq!(store.arm_translation(&user).unwrap(), Some(arm_package()));
-    // The next start attaches the disk and mounts both from it.
-    let attached = disk.prepare_for_boot();
-    assert_eq!(attached, [Addon::Gapps, Addon::ArmTranslation]);
-    assert!(gapps::bootconfig_for(&*store, &user, &attached)
-        .ends_with("androidboot.dsa.gapps_image = \"disk\"\n"));
-    let status = connect(&mut *connector).gapps().unwrap();
-    assert!(status
-        .guest
-        .is_some_and(|guest| guest.installed && !guest.left_on_data));
-    assert!(!status.reinstall_needed);
-}
-
-pub fn unusable_arm_translation_is_refused(make: MakeLocal<'_>) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let disks = addon_disks(addon_dir("unusable-arm"));
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts())
-        .with_addon_disks(disks.clone());
-    let _service = RunningService::start_service(listener, service);
-    connect(&mut *connector).start().unwrap();
-    let image = erofs_image(64);
-    let thirty_two = [0u8; 32];
-    for package in [
-        Package {
-            abis: vec!["armeabi-v7a".into()],
-            ..arm_package()
-        },
-        Package {
-            library: "../libtranslator.so".into(),
-            ..arm_package()
-        },
-    ] {
-        match connect(&mut *connector).install_arm_translation(
-            &package,
-            image.len() as u64,
-            &thirty_two,
-            &mut image.as_slice(),
-        ) {
-            Err(ClientError::Service { code, .. }) => assert_eq!(code, ErrorCode::InstallRefused),
-            other => panic!("expected the package to be refused, got {other:?}"),
-        }
-    }
-    // A transfer that does not arrive intact leaves nothing recorded.
-    match connect(&mut *connector).install_arm_translation(
-        &arm_package(),
-        image.len() as u64,
-        &thirty_two,
-        &mut image.as_slice(),
-    ) {
-        Err(ClientError::Service { code, detail }) => {
-            assert_eq!(code, ErrorCode::InstallRefused);
-            assert!(detail.contains("SHA-256"), "{detail}");
-        }
-        other => panic!("expected the image to be refused, got {other:?}"),
-    }
-    assert_eq!(store.arm_translation(&user).unwrap(), None);
-    assert!(disks(&user).unwrap().contents().is_empty());
-}
-
-pub fn developer_mode_port_refusal_is_reported(make: MakeLocal<'_>) {
-    let (listener, mut connector, user) = make();
-    let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts());
-    let _service = RunningService::start_service(listener, service);
-    let mut client = connect(&mut *connector);
-    // The caller's Android is made by the first request that needs it.
-    client.settings().unwrap();
-    client.set_settings(&Settings::default()).unwrap();
-    *androids
-        .of(&user)
-        .unwrap()
-        .refuse_developer_mode
-        .lock()
-        .unwrap() = Some("cannot listen for adb on 127.0.0.1:58526".into());
-    match client.set_settings(&Settings {
-        developer_mode: true,
-        ..Settings::default()
-    }) {
-        Err(ClientError::Service { code, detail }) => {
-            assert_eq!(code, ErrorCode::InvalidSetting);
-            assert!(detail.contains("127.0.0.1:58526"), "{detail}");
-        }
-        other => panic!("expected the service to report the port, got {other:?}"),
-    }
-}
-
 pub fn link_setting_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts());
+    let androids = Arc::new(PlainGuests::default());
+    let service =
+        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     assert!(
@@ -5851,10 +3663,9 @@ pub fn link_setting_reaches_the_caller(make: MakeLocal<'_>) {
 pub fn file_sharing_setting_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts());
+    let androids = Arc::new(PlainGuests::default());
+    let service =
+        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let read = client.settings().unwrap().settings;
@@ -5889,17 +3700,17 @@ pub fn file_sharing_setting_reaches_the_caller(make: MakeLocal<'_>) {
     );
 }
 
-/// The task [`FakeAndroid`] has an app dragging out of.
+/// The task [`PlainGuest`] has an app dragging out of.
 const DRAGGING_TASK: i32 = 7;
-/// The ID of [`FakeAndroid`]'s drag.
+/// The ID of [`PlainGuest`]'s drag.
 const DRAG_ID: u32 = 3;
-/// The content of the file [`FakeAndroid`]'s drag carries.
+/// The content of the file [`PlainGuest`]'s drag carries.
 const DRAGGED_FILE: &[u8] = b"the notes an app dragged out of its window";
 
 pub fn dragged_file_reaches_the_caller(make: MakeLocal<'_>) {
     use std::io::Read;
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -5937,7 +3748,7 @@ pub fn dragged_file_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn android_files_reach_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let location = connect(&mut *connector).android_files().unwrap();
     assert_eq!(location, "http://127.0.0.1:50000/token/");
@@ -5951,7 +3762,7 @@ pub fn android_files_reach_the_caller(make: MakeLocal<'_>) {
 pub fn link_client_that_sends_is_disconnected(make: MakeLocal<'_>) {
     use dsa_protocol::host_api::types as wire;
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut connection = connector.connect(WAIT).unwrap();
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
     let watch = wire::Request {
@@ -5980,7 +3791,7 @@ pub fn link_client_that_sends_is_disconnected(make: MakeLocal<'_>) {
 
 pub fn file_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     // Larger than one piece on the local API, and not a whole number of them.
@@ -6059,7 +3870,7 @@ fn refusal(response: &dsa_protocol::host_api::types::Response) -> Option<(i32, S
 pub fn oversized_file_is_refused(make: MakeLocal<'_>) {
     use dsa_protocol::host_api::types as wire;
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let (_connection, answer) = raw_open_file(
@@ -6093,7 +3904,7 @@ pub fn oversized_file_is_refused(make: MakeLocal<'_>) {
 
 pub fn file_for_stopped_android_is_refused(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let file = FileTransfer {
         name: "a.txt".into(),
         content: b"abc".to_vec(),
@@ -6112,7 +3923,7 @@ pub fn file_for_stopped_android_is_refused(make: MakeLocal<'_>) {
 pub fn malformed_file_is_refused(make: MakeLocal<'_>) {
     use dsa_protocol::host_api::types as wire;
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let open = wire::OpenFile {
@@ -6188,7 +3999,7 @@ fn sample_media() -> MediaSession {
 
 pub fn background_apps_reach_a_watcher(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let android = androids.of(&user).expect("the caller's Android");
@@ -6250,7 +4061,7 @@ pub fn sample_app_stream(stream: &str, package: &str, volume: f32) -> AppStream 
 
 pub fn app_audio_reaches_a_watcher(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let android = androids.of(&user).expect("the caller's Android");
@@ -6291,7 +4102,7 @@ pub fn app_audio_reaches_a_watcher(make: MakeLocal<'_>) {
 
 pub fn malformed_app_volume_is_refused(make: MakeLocal<'_>) {
     let (listener, mut connector, _user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -6310,7 +4121,7 @@ pub fn malformed_app_volume_is_refused(make: MakeLocal<'_>) {
 
 pub fn background_actions_reach_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -6345,7 +4156,7 @@ pub fn background_actions_reach_the_caller(make: MakeLocal<'_>) {
 
 pub fn background_action_needs_a_running_android(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut client = connect(&mut *connector);
     match client.act_on_background("com.example.music", BackgroundCommand::Stop) {
         Err(ClientError::Service { code, .. }) => assert_eq!(code, ErrorCode::NotRunning),
@@ -6355,7 +4166,7 @@ pub fn background_action_needs_a_running_android(make: MakeLocal<'_>) {
 
 pub fn malformed_background_action_is_refused(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -6406,7 +4217,7 @@ fn sample_notification(key: &str, title: &str) -> Notification {
 
 pub fn notification_buttons_reach_a_watcher(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut watch = connect(&mut *connector)
         .watch_notifications()
@@ -6439,7 +4250,7 @@ pub fn notification_buttons_reach_a_watcher(make: MakeLocal<'_>) {
 
 pub fn notification_button_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -6470,7 +4281,7 @@ pub fn notification_button_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn notifications_reach_a_watcher(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut watch = connect(&mut *connector)
         .watch_notifications()
@@ -6537,7 +4348,7 @@ pub fn sample_print_layout() -> PrintLayout {
 
 pub fn print_layout_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let layout = sample_print_layout();
     connect(&mut *connector)
@@ -6551,7 +4362,7 @@ pub fn print_layout_reaches_the_caller(make: MakeLocal<'_>) {
 
 pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut first = connect(&mut *connector)
         .watch_print_jobs()
@@ -6596,7 +4407,7 @@ pub fn print_job_reaches_one_watcher(make: MakeLocal<'_>) {
 pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_>) {
     use crate::print::PrintPdf;
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut watch = connect(&mut *connector)
         .watch_print_jobs()
@@ -6641,7 +4452,7 @@ pub fn print_document_in_shared_memory_crosses_without_pieces(make: MakeLocal<'_
 
 pub fn print_outcome_reaches_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -6669,7 +4480,7 @@ pub fn malformed_print_outcome_is_refused(make: MakeLocal<'_>) {
         envelope::Body, request, response, Envelope, ReportPrintJob, Request,
     };
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut connection = connector.connect(WAIT).unwrap();
@@ -6712,7 +4523,7 @@ pub fn malformed_print_outcome_is_refused(make: MakeLocal<'_>) {
 
 pub fn notification_actions_reach_the_caller(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -6737,7 +4548,7 @@ pub fn notification_actions_reach_the_caller(make: MakeLocal<'_>) {
 
 pub fn notification_action_needs_a_running_android(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut client = connect(&mut *connector);
     match client.act_on_notification(&NotificationAction::Open { key: "k".into() }) {
         Err(ClientError::Service { code, .. }) => assert_eq!(code, ErrorCode::NotRunning),
@@ -6750,7 +4561,7 @@ pub fn malformed_notification_action_is_refused(make: MakeLocal<'_>) {
         envelope::Body, request, response, ActOnNotification, Envelope, Request,
     };
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     connect(&mut *connector).start().unwrap();
     let mut connection = connector.connect(WAIT).unwrap();
@@ -6826,7 +4637,7 @@ pub fn malformed_notification_action_is_refused(make: MakeLocal<'_>) {
 
 pub fn notification_watcher_that_sends_is_disconnected(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let _service = RunningService::start(listener, Arc::new(FakeAndroids::default()));
+    let _service = RunningService::start(listener, Arc::new(PlainGuests::default()));
     let mut connection = connector.connect(WAIT).unwrap();
     client_connect(&mut *connection, &local_hello(Role::Client, "client"), WAIT).unwrap();
     let watch = dsa_protocol::host_api::types::Request {
@@ -6862,7 +4673,7 @@ pub fn notification_watcher_that_sends_is_disconnected(make: MakeLocal<'_>) {
     );
 }
 
-fn facts() -> ServiceFacts {
+pub(crate) fn facts() -> ServiceFacts {
     ServiceFacts {
         version: "0.0.9".into(),
         log_dir: Some("C:\\ProgramData\\DSA\\logs".into()),
@@ -6877,8 +4688,7 @@ pub fn android_version_follows_the_image(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
     let next = Arc::new(Mutex::new(Some("16.0.0-15581820-7".to_string())));
     let source = Arc::clone(&next);
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<FakeAndroid>()
+    let service = HostApiService::new(Arc::new(PlainGuests::default()), "test service")
         .with_settings(Arc::new(MemorySettings::default()), facts())
         .with_android_version(Arc::new(move || source.lock().unwrap().clone()));
     let _service = RunningService::start_service(listener, service);
@@ -6900,10 +4710,9 @@ pub fn android_version_follows_the_image(make: MakeLocal<'_>) {
 pub fn settings_round_trip(make: MakeLocal<'_>) {
     let (listener, mut connector, user) = make();
     let store = Arc::new(MemorySettings::default());
-    let androids = Arc::new(FakeAndroids::default());
-    let service = HostApiService::new(androids.clone(), "test service")
-        .with_android_part::<FakeAndroid>()
-        .with_settings(store.clone(), facts());
+    let androids = Arc::new(PlainGuests::default());
+    let service =
+        HostApiService::new(androids.clone(), "test service").with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let report = client.settings().expect("the settings");
@@ -6937,8 +4746,7 @@ pub fn settings_round_trip(make: MakeLocal<'_>) {
 
 pub fn invalid_setting_is_refused(make: MakeLocal<'_>) {
     let (listener, mut connector, _) = make();
-    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
-        .with_android_part::<FakeAndroid>()
+    let service = HostApiService::new(Arc::new(PlainGuests::default()), "test service")
         .with_settings(Arc::new(MemorySettings::default()), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
@@ -7040,13 +4848,13 @@ fn widget_android(
     make: MakeLocal<'_>,
 ) -> (
     RunningService,
-    Arc<FakeAndroids>,
+    Arc<PlainGuests>,
     Box<dyn Connector>,
     String,
     HostApiClient,
 ) {
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let service = RunningService::start(listener, androids.clone());
     let mut client = connect(&mut *connector);
     client.start().unwrap();
@@ -7507,16 +5315,14 @@ impl crate::widgets::WidgetPlacements for HoldsAtStacking {
 pub fn widget_stack_is_read_whole(make: MakeLocal<'_>) {
     use crate::widget_stacks::is_drawn;
     let (listener, mut connector, user) = make();
-    let androids = Arc::new(FakeAndroids::default());
+    let androids = Arc::new(PlainGuests::default());
     let store = Arc::new(HoldsAtStacking {
         kept: crate::widgets::MemoryWidgetPlacements::default(),
         meanwhile: Mutex::new(None),
     });
     let _service = RunningService::start_service(
         listener,
-        HostApiService::new(androids.clone(), "test service")
-            .with_android_part::<FakeAndroid>()
-            .with_widget_placements(store.clone()),
+        HostApiService::new(androids.clone(), "test service").with_widget_placements(store.clone()),
     );
     let mut client = connect(&mut *connector);
     client.start().unwrap();
