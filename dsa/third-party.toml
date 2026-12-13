@@ -477,7 +477,7 @@ distribution = "linked"
 source = "https://commons.apache.org/proper/commons-compress/"
 
 # The address data (geodata/address-boundaries.bin), which the host turns positions into
-# addresses with. dsa/host/core/geodata/build-geodata.py makes it from these, simplified.
+# addresses with. dsx/hal/geodata/build-geodata.py makes it from these, simplified.
 
 [[component]]
 name = "Korean administrative dong boundaries (admdongkor, from Statistics Korea SGIS)"

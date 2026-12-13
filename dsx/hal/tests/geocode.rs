@@ -1,7 +1,7 @@
 //! Address lookups through the host: the checks on a guest's lookup, the boundary file and
 //! the addresses it gives, the geocoder over it, and the wire forms of what it finds.
 //!
-//! tests/data/address-boundaries-fixture.bin is written by dsa/host/core/geodata/
+//! tests/data/address-boundaries-fixture.bin is written by dsx/hal/geodata/
 //! test_build_geodata.py, so these tests also hold the reader to the format the build script
 //! writes: two dongs (Seoul's Myeong-dong and Suwon's Jowon 2-dong), the province around them,
 //! Tokyo's prefecture with a hole in its middle, and the cities of Seoul, Tokyo and Hachioji.
@@ -9,13 +9,13 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::boundaries::{
+use dsx_hal::boundaries::{
     self, language_choices, Boundaries, BoundaryData, Name, PlaceData, RegionData,
 };
-use dsa_host_core::geocode::{
+use dsx_hal::geocode::{
     self, Address, BoundaryGeocoder, Bounds, GeocodeErrorKind, GeocodeQuery, Geocoder, Lookup,
 };
-use dsa_protocol::control;
+use dsx_protocol::control;
 
 fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

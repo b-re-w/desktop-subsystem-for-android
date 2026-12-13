@@ -10,9 +10,14 @@
 //! - [`audio`]: the guest's sound on the host's output device, and the host's microphone in the
 //!   guest.
 //! - [`camera`]: the host's cameras, used by the apps in the guest.
+//! - `capability_access` (Windows): the user's privacy switches for the camera, the location
+//!   and the microphone, followed as Windows changes them.
 //! - [`dns`]: the guest's DNS, answered by the host's resolver.
+//! - [`geocode`]: address lookups of the guest's apps, answered from the administrative
+//!   boundaries the host keeps ([`boundaries`]).
 //! - [`host_certificates`]: the root certificates a user or an administrator added to the host,
 //!   which the guest trusts beside its own.
+//! - [`location`]: the host's location, which the guest's GNSS HAL gives its apps.
 //! - [`power_hints`]: the guest's power hints, and how hard the host runs its processors.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], the memory the host shares with the guest for them.
@@ -22,9 +27,16 @@
 //!   [`video_keyframe`], [`video_layout`], [`video_restore`] and [`video_slots`].
 
 pub mod audio;
+pub mod boundaries;
 pub mod camera;
+// The user's privacy switches for a device, which Windows keeps in the registry.
+#[cfg(windows)]
+#[path = "capability_access.mingw.rs"]
+pub mod capability_access;
 pub mod dns;
+pub mod geocode;
 pub mod host_certificates;
+pub mod location;
 pub mod power_hints;
 pub mod print;
 pub mod print_region;

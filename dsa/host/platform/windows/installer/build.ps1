@@ -49,7 +49,7 @@
 # -ReleaseTag names the GitHub release this build is published as (v<version>); the licence
 # bundle points at the kernel source asset of that release.
 #
-# -GeodataDir names a folder that dsa/host/core/geodata/build-geodata.py filled (its
+# -GeodataDir names a folder that dsx/hal/geodata/build-geodata.py filled (its
 # address-boundaries.bin and NOTICE.txt): the boundaries the window manager turns positions
 # into addresses with. Without it this script runs build-geodata.py, which downloads its pinned
 # sources once into .scratch\geodata in the repository.

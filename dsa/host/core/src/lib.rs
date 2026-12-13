@@ -102,8 +102,8 @@ pub use dsx_base::{color, hex, percent};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
 pub use dsx_hal::{
-    audio, camera, dns, host_certificates, power_hints, print, print_region, sensors, video,
-    video_keyframe, video_layout, video_restore, video_slots,
+    audio, boundaries, camera, dns, host_certificates, power_hints, print, print_region, sensors,
+    video, video_keyframe, video_layout, video_restore, video_slots,
 };
 pub use dsx_memory::host_facts;
 pub use dsx_process::awake;
@@ -140,7 +140,6 @@ pub mod boot;
 pub mod boot_files;
 pub mod boot_signs;
 pub mod bootconfig;
-pub mod boundaries;
 pub mod clipboard;
 pub mod clock_trace;
 pub mod compositor;

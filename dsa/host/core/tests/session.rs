@@ -8947,8 +8947,8 @@ fn fr36_the_guests_speech_requests_reach_the_host_session_and_its_answers_the_gu
     }
 }
 
-/// The host's geocoder over the boundary fixture (tests/data, written by
-/// dsa/host/core/geodata/test_build_geodata.py), recording the lookups it is given.
+/// The host's geocoder over the boundary fixture (dsx/hal/tests/data, written by
+/// dsx/hal/geodata/test_build_geodata.py), recording the lookups it is given.
 struct RecordingGeocoder {
     seen: Arc<Mutex<Vec<dsa_host_core::geocode::GeocodeQuery>>>,
     inner: dsa_host_core::geocode::BoundaryGeocoder,
@@ -8966,8 +8966,7 @@ impl dsa_host_core::geocode::Geocoder for RecordingGeocoder {
 
 fn boundary_fixture() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("data")
+        .join("../../../dsx/hal/tests/data")
         .join("address-boundaries-fixture.bin")
 }
 

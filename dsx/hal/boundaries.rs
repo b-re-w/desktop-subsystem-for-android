@@ -1,7 +1,7 @@
 //! Positions to addresses from administrative boundaries kept on the host.
 //!
 //! The host answers Android's reverse geocoding (a position to an address) from one file,
-//! `address-boundaries.bin`, which `dsa/host/core/geodata/build-geodata.py` makes from pinned
+//! `address-boundaries.bin`, which `dsx/hal/geodata/build-geodata.py` makes from pinned
 //! open data and the packages install beside the host programs. Nothing is asked of a server,
 //! so no key is needed and the position stays on the computer. The file holds:
 //!
