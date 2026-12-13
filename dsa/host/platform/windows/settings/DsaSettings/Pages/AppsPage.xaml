@@ -42,6 +42,9 @@
                             IsOpen="{Binding HasError, Mode=OneWay}" Message="{Binding Error, Mode=OneWay}" />
                 <ui:InfoBar Title="{l:Text AppsDoneBar.Title}" Severity="Success" IsClosable="False"
                             IsOpen="{Binding HasMessage, Mode=OneWay}" Message="{Binding Message, Mode=OneWay}" />
+                <ui:InfoBar Title="{l:Text AppsNotRunningBar.Title}" Message="{l:Text AppsNotRunningBar.Message}"
+                            Severity="Informational" IsClosable="False"
+                            IsOpen="{Binding AndroidNotRunning, Mode=OneWay}" />
 
                 <!-- Android's own list of apps, as WSA's "Manage apps" opened it. -->
                 <ui:CardAction Icon="{ui:SymbolIcon AppsList24}" Click="OnManage"
@@ -86,10 +89,20 @@
                     <TextBlock Grid.Column="1" Text="{Binding Count, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                HorizontalAlignment="Right" VerticalAlignment="Center" />
                 </Grid>
-                <TextBlock Text="{l:Text AppsNone.Text}" Style="{StaticResource Note}"
-                           Visibility="{Binding HasNoApps, Converter={StaticResource Visible}}" />
-                <TextBlock Text="{l:Text AppsNoMatch.Text}" Style="{StaticResource Note}"
-                           Visibility="{Binding HasNoMatches, Converter={StaticResource Visible}}" />
+                <!-- An empty-list message is a row of the list, like the cards it stands in for. -->
+                <ui:CardControl AutomationProperties.Name="{l:Text AppsNone.Text}"
+                                Visibility="{Binding HasNoApps, Converter={StaticResource Visible}}">
+                    <ui:CardControl.Header>
+                        <TextBlock Text="{l:Text AppsNone.Text}" Style="{StaticResource CardDescription}" />
+                    </ui:CardControl.Header>
+                </ui:CardControl>
+                <!-- An empty-list message is a row of the list, like the cards it stands in for. -->
+                <ui:CardControl AutomationProperties.Name="{l:Text AppsNoMatch.Text}"
+                                Visibility="{Binding HasNoMatches, Converter={StaticResource Visible}}">
+                    <ui:CardControl.Header>
+                        <TextBlock Text="{l:Text AppsNoMatch.Text}" Style="{StaticResource CardDescription}" />
+                    </ui:CardControl.Header>
+                </ui:CardControl>
                 <l:RowList x:Name="AppList" ItemsSource="{Binding Rows, Mode=OneWay}">
                     <l:RowList.ItemTemplate>
                         <DataTemplate>
@@ -137,10 +150,10 @@
                                                 <!-- Every card repeats these controls, so each one's name
                                                      says whose it is: "Open, Notes", not "Open". -->
                                                 <ui:Button Content="{l:Text AppsOpenButton.Content}" Tag="{Binding Package}" Click="OnOpen"
-                                                           Icon="{ui:SymbolIcon Open24}" Margin="8,4,0,0"
+                                                           Icon="{ui:SymbolIcon Open24}" IsEnabled="{Binding CanUseAndroid}" Margin="8,4,0,0"
                                                            AutomationProperties.Name="{l:ItemName AppsOpenButton.Content}" />
                                                 <ui:Button Content="{l:Text AppsInfoButton.Content}" Tag="{Binding Package}" Click="OnInfo"
-                                                           Icon="{ui:SymbolIcon Info24}" Margin="8,4,0,0"
+                                                           Icon="{ui:SymbolIcon Info24}" IsEnabled="{Binding CanUseAndroid}" Margin="8,4,0,0"
                                                            AutomationProperties.Name="{l:ItemName AppsInfoButton.Content}" />
                                                 <ui:Button Content="{l:Text AppsDesktopShortcutButton.Content}" Tag="{Binding Package}" Click="OnDesktopShortcut"
                                                            Icon="{ui:SymbolIcon Desktop24}" Margin="8,4,0,0"
