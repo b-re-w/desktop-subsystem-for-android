@@ -46,7 +46,7 @@ pub mod location;
 pub use dsx_hal::camera::host::portal as portal_camera;
 pub mod power;
 pub mod print;
-pub mod pulse_stream;
+pub use dsx_hal::audio::host::pulse_stream;
 pub mod relay;
 pub mod sensors;
 pub mod settings;
@@ -147,7 +147,7 @@ pub fn start_guest_ports(
         }
         let (stop, log) = (stop.clone(), Arc::clone(log));
         let device: Arc<dyn dsa_host_core::audio::AudioDevice> =
-            Arc::new(audio::PulseAudio::new(volumes));
+            Arc::new(audio::PulseAudio::new(volumes, audio::mixer_names()));
         threads.extend(spawn("dsa-audio", &Arc::clone(&log), move || {
             dsa_host_core::audio::serve_port(&mut *listener, device, &build("audio"), &stop, log)
         }));

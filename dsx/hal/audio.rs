@@ -21,6 +21,11 @@
 //! Nothing here names a host operating system API. The platform supplies the devices through
 //! [`AudioDevice`].
 
+// Each host's `AudioDevice`: its sound server, with each output as its app in the mixer.
+#[cfg(target_os = "linux")]
+#[path = "audio.linux.rs"]
+pub mod host;
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};

@@ -1,14 +1,14 @@
 //! The guest's output streams through PulseAudio's asynchronous API, which the simple API
 //! cannot do: each stream plays as its app, with the app's name and icon in the desktop's
-//! sound mixer (`application.name`, `application.icon_name`), at the volume Android gives the
+//! sound mixer (`application.name`, `application.icon_name`), at the volume the guest gives the
 //! app, and hears the user's own changes of its volume and mute there.
 //!
 //! The guest sends every output at full scale, so the stream's volume in the mixer is the
-//! only volume its sound has. A new volume from Android goes to the stream
+//! only volume its sound has. A new volume from the guest goes to the stream
 //! (`pa_context_set_sink_input_volume`); a change the user makes in the mixer arrives as a
-//! change of the stream's sink input, whose volume and mute go back to Android through
+//! change of the stream's sink input, whose volume and mute go back to the guest through
 //! [`AppVolumes::host_changed`]. The stream's own change comes back the same way, as the value
-//! Android already has, and goes no further.
+//! the guest already has, and goes no further.
 //!
 //! Each stream has its own threaded main loop, which runs the callbacks, and the stream's own
 //! thread renders and writes the sound under the loop's lock. The thread sleeps in the loop's
@@ -17,7 +17,7 @@
 //! ([`AppVolumes::listen`]), or the stream stops; nothing wakes it on a timer. When the server
 //! goes away, the stream connects again with `PA_CONTEXT_NOFAIL`, and the library waits for
 //! the server to come back. The library is loaded when the first stream opens
-//! (`libpulse.so.0`), so a computer without it still runs DSA, without sound.
+//! (`libpulse.so.0`), so a computer without it still runs the subsystem, without sound.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
@@ -26,10 +26,13 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use dsa_host_core::app_audio::{AppStream, AppVolumes};
-use dsa_host_core::audio::{Playback, Renderer};
+use crate::app_audio::{AppStream, AppVolumes};
+use crate::audio::{Playback, Renderer};
 
-use super::audio::{BufferAttr, SampleSpec, CHANNELS, CHUNK_FRAMES, FRAME_BYTES, RATE};
+use super::{
+    BufferAttr, MixerNames, SampleSpec, CHANNELS, CHUNK_FRAMES, FRAME_BYTES, PA_SAMPLE_S16LE, RATE,
+    TARGET_BYTES,
+};
 
 /// `PA_VOLUME_NORM`: a stream's full volume, 100% in the mixer.
 const VOLUME_NORM: u32 = 0x10000;
@@ -186,12 +189,12 @@ struct Async {
 /// # Safety
 ///
 /// `T` must be the function pointer type of the symbol.
-unsafe fn symbol<T: Copy>(handle: *mut c_void, name: &CStr) -> Result<T, String> {
+unsafe fn symbol<T: Copy>(handle: *mut c_void, name: &CStr, subsystem: &str) -> Result<T, String> {
     // SAFETY: a library handle dlopen returned and a NUL-terminated name.
     let address = unsafe { libc::dlsym(handle, name.as_ptr()) };
     if address.is_null() {
         return Err(format!(
-            "libpulse.so.0 lacks {}, which DSA uses",
+            "libpulse.so.0 lacks {}, which {subsystem} uses",
             name.to_string_lossy()
         ));
     }
@@ -199,9 +202,12 @@ unsafe fn symbol<T: Copy>(handle: *mut c_void, name: &CStr) -> Result<T, String>
     Ok(unsafe { std::mem::transmute_copy::<*mut c_void, T>(&address) })
 }
 
-/// The asynchronous API, loaded once.
-fn api() -> Result<&'static Async, String> {
-    static API: OnceLock<Result<Async, String>> = OnceLock::new();
+/// The asynchronous API, or why it cannot be loaded, once the first stream tried.
+static API: OnceLock<Result<Async, String>> = OnceLock::new();
+
+/// The asynchronous API, loaded once; `subsystem` is the name an error gives when the library
+/// lacks a function.
+fn api(subsystem: &str) -> Result<&'static Async, String> {
     API.get_or_init(|| {
         // SAFETY: a NUL-terminated library name. The library stays loaded for the process.
         let lib =
@@ -216,48 +222,61 @@ fn api() -> Result<&'static Async, String> {
         // SAFETY: each symbol is looked up with the type the API declares for it.
         unsafe {
             Ok(Async {
-                mainloop_new: symbol(lib, c"pa_threaded_mainloop_new")?,
-                mainloop_start: symbol(lib, c"pa_threaded_mainloop_start")?,
-                mainloop_stop: symbol(lib, c"pa_threaded_mainloop_stop")?,
-                mainloop_free: symbol(lib, c"pa_threaded_mainloop_free")?,
-                mainloop_lock: symbol(lib, c"pa_threaded_mainloop_lock")?,
-                mainloop_unlock: symbol(lib, c"pa_threaded_mainloop_unlock")?,
-                mainloop_wait: symbol(lib, c"pa_threaded_mainloop_wait")?,
-                mainloop_signal: symbol(lib, c"pa_threaded_mainloop_signal")?,
-                mainloop_api: symbol(lib, c"pa_threaded_mainloop_get_api")?,
-                proplist_new: symbol(lib, c"pa_proplist_new")?,
-                proplist_sets: symbol(lib, c"pa_proplist_sets")?,
-                proplist_free: symbol(lib, c"pa_proplist_free")?,
-                context_new: symbol(lib, c"pa_context_new_with_proplist")?,
-                context_connect: symbol(lib, c"pa_context_connect")?,
-                context_state: symbol(lib, c"pa_context_get_state")?,
-                context_set_state_callback: symbol(lib, c"pa_context_set_state_callback")?,
-                context_errno: symbol(lib, c"pa_context_errno")?,
-                context_disconnect: symbol(lib, c"pa_context_disconnect")?,
-                context_unref: symbol(lib, c"pa_context_unref")?,
-                set_subscribe_callback: symbol(lib, c"pa_context_set_subscribe_callback")?,
-                subscribe: symbol(lib, c"pa_context_subscribe")?,
-                sink_input_info: symbol(lib, c"pa_context_get_sink_input_info")?,
-                set_sink_input_volume: symbol(lib, c"pa_context_set_sink_input_volume")?,
-                set_sink_input_mute: symbol(lib, c"pa_context_set_sink_input_mute")?,
-                operation_unref: symbol(lib, c"pa_operation_unref")?,
-                stream_new: symbol(lib, c"pa_stream_new_with_proplist")?,
-                stream_connect_playback: symbol(lib, c"pa_stream_connect_playback")?,
-                stream_state: symbol(lib, c"pa_stream_get_state")?,
-                stream_set_state_callback: symbol(lib, c"pa_stream_set_state_callback")?,
-                stream_set_write_callback: symbol(lib, c"pa_stream_set_write_callback")?,
-                stream_writable_size: symbol(lib, c"pa_stream_writable_size")?,
-                stream_write: symbol(lib, c"pa_stream_write")?,
-                stream_index: symbol(lib, c"pa_stream_get_index")?,
-                stream_latency: symbol(lib, c"pa_stream_get_latency")?,
-                stream_disconnect: symbol(lib, c"pa_stream_disconnect")?,
-                stream_unref: symbol(lib, c"pa_stream_unref")?,
-                strerror: symbol(lib, c"pa_strerror")?,
+                mainloop_new: symbol(lib, c"pa_threaded_mainloop_new", subsystem)?,
+                mainloop_start: symbol(lib, c"pa_threaded_mainloop_start", subsystem)?,
+                mainloop_stop: symbol(lib, c"pa_threaded_mainloop_stop", subsystem)?,
+                mainloop_free: symbol(lib, c"pa_threaded_mainloop_free", subsystem)?,
+                mainloop_lock: symbol(lib, c"pa_threaded_mainloop_lock", subsystem)?,
+                mainloop_unlock: symbol(lib, c"pa_threaded_mainloop_unlock", subsystem)?,
+                mainloop_wait: symbol(lib, c"pa_threaded_mainloop_wait", subsystem)?,
+                mainloop_signal: symbol(lib, c"pa_threaded_mainloop_signal", subsystem)?,
+                mainloop_api: symbol(lib, c"pa_threaded_mainloop_get_api", subsystem)?,
+                proplist_new: symbol(lib, c"pa_proplist_new", subsystem)?,
+                proplist_sets: symbol(lib, c"pa_proplist_sets", subsystem)?,
+                proplist_free: symbol(lib, c"pa_proplist_free", subsystem)?,
+                context_new: symbol(lib, c"pa_context_new_with_proplist", subsystem)?,
+                context_connect: symbol(lib, c"pa_context_connect", subsystem)?,
+                context_state: symbol(lib, c"pa_context_get_state", subsystem)?,
+                context_set_state_callback: symbol(
+                    lib,
+                    c"pa_context_set_state_callback",
+                    subsystem,
+                )?,
+                context_errno: symbol(lib, c"pa_context_errno", subsystem)?,
+                context_disconnect: symbol(lib, c"pa_context_disconnect", subsystem)?,
+                context_unref: symbol(lib, c"pa_context_unref", subsystem)?,
+                set_subscribe_callback: symbol(
+                    lib,
+                    c"pa_context_set_subscribe_callback",
+                    subsystem,
+                )?,
+                subscribe: symbol(lib, c"pa_context_subscribe", subsystem)?,
+                sink_input_info: symbol(lib, c"pa_context_get_sink_input_info", subsystem)?,
+                set_sink_input_volume: symbol(lib, c"pa_context_set_sink_input_volume", subsystem)?,
+                set_sink_input_mute: symbol(lib, c"pa_context_set_sink_input_mute", subsystem)?,
+                operation_unref: symbol(lib, c"pa_operation_unref", subsystem)?,
+                stream_new: symbol(lib, c"pa_stream_new_with_proplist", subsystem)?,
+                stream_connect_playback: symbol(lib, c"pa_stream_connect_playback", subsystem)?,
+                stream_state: symbol(lib, c"pa_stream_get_state", subsystem)?,
+                stream_set_state_callback: symbol(lib, c"pa_stream_set_state_callback", subsystem)?,
+                stream_set_write_callback: symbol(lib, c"pa_stream_set_write_callback", subsystem)?,
+                stream_writable_size: symbol(lib, c"pa_stream_writable_size", subsystem)?,
+                stream_write: symbol(lib, c"pa_stream_write", subsystem)?,
+                stream_index: symbol(lib, c"pa_stream_get_index", subsystem)?,
+                stream_latency: symbol(lib, c"pa_stream_get_latency", subsystem)?,
+                stream_disconnect: symbol(lib, c"pa_stream_disconnect", subsystem)?,
+                stream_unref: symbol(lib, c"pa_stream_unref", subsystem)?,
+                strerror: symbol(lib, c"pa_strerror", subsystem)?,
             })
         }
     })
     .as_ref()
     .map_err(Clone::clone)
+}
+
+/// The asynchronous API, if a stream has loaded it.
+fn loaded() -> Option<&'static Async> {
+    API.get().and_then(|api| api.as_ref().ok())
 }
 
 impl Async {
@@ -307,33 +326,28 @@ pub(super) fn fraction(volume: &CVolume) -> f32 {
     (sum as f64 / channels as f64 / f64::from(VOLUME_NORM)) as f32
 }
 
-/// The properties the mixer shows a stream of `app` by.
+/// The properties the mixer shows a stream of `app` by, with the names `names` gives.
 pub(super) fn properties(
     app: &AppStream,
     icon_theme: Option<&std::path::Path>,
+    names: &MixerNames,
 ) -> Vec<(&'static str, String)> {
     let (id, icon) = if app.is_shared() {
-        (
-            crate::root_approval::ICON_NAME.to_string(),
-            crate::root_approval::ICON_NAME.to_string(),
-        )
+        (names.shared_id.to_string(), names.shared_icon.to_string())
     } else {
         (
-            crate::shell::desktop_entry::icon_name(&app.package_name),
-            crate::root_approval::icon_name_for(&app.package_name, icon_theme),
+            (names.app_id)(&app.package_name),
+            (names.app_icon)(&app.package_name, icon_theme),
         )
     };
     vec![
         (
             "application.name",
-            app.name_shown(dsa_host_core::IDENTITY.product).to_string(),
+            app.name_shown(names.shared_label).to_string(),
         ),
         ("application.id", id),
         ("application.icon_name", icon),
-        (
-            "media.name",
-            app.name_shown(dsa_host_core::IDENTITY.product).to_string(),
-        ),
+        ("media.name", app.name_shown(names.shared_label).to_string()),
     ]
 }
 
@@ -488,16 +502,18 @@ impl Connection {
 
     /// Opens a stream of `app` on the user's default device at the app's volume. With
     /// `wait_for_server`, a server that is not there is waited for until it comes or `stop`.
+    #[allow(clippy::too_many_arguments)]
     fn open(
         name: &str,
         app: &AppStream,
         volumes: &Arc<AppVolumes>,
         icon_theme: Option<&std::path::Path>,
+        names: &MixerNames,
         wait_for_server: bool,
         wake: &Arc<StreamWake>,
         stop: &Arc<AtomicBool>,
     ) -> Result<Connection, String> {
-        let api = api()?;
+        let api = api(names.subsystem)?;
         // SAFETY: a new main loop, freed by the connection.
         let mainloop = unsafe { (api.mainloop_new)() };
         if mainloop.is_null() {
@@ -525,13 +541,13 @@ impl Connection {
         if proplist.is_null() {
             return Err("the stream's properties could not be made".into());
         }
-        let properties = properties(app, icon_theme);
+        let properties = properties(app, icon_theme, names);
         for (key, value) in &properties {
             let (key, value) = (c_string(key), c_string(value));
             // SAFETY: a property list and NUL-terminated strings, which it copies.
             unsafe { (api.proplist_sets)(proplist, key.as_ptr(), value.as_ptr()) };
         }
-        let opened = connection.connect(app, proplist, user, wait_for_server);
+        let opened = connection.connect(app, names, proplist, user, wait_for_server);
         // SAFETY: the property list made above; the context and the stream keep copies.
         unsafe { (api.proplist_free)(proplist) };
         opened.map(|()| connection)
@@ -540,12 +556,13 @@ impl Connection {
     fn connect(
         &mut self,
         app: &AppStream,
+        names: &MixerNames,
         proplist: *mut c_void,
         user: *mut c_void,
         wait_for_server: bool,
     ) -> Result<(), String> {
         let api = self.api;
-        let display = c_string(app.name_shown(dsa_host_core::IDENTITY.product));
+        let display = c_string(app.name_shown(names.shared_label));
         // SAFETY: the main loop's API, a NUL-terminated name and the property list.
         self.context = unsafe {
             (api.context_new)(
@@ -586,13 +603,13 @@ impl Connection {
             }
         })?;
         let spec = SampleSpec {
-            format: super::audio::PA_SAMPLE_S16LE,
+            format: PA_SAMPLE_S16LE,
             rate: RATE,
             channels: CHANNELS,
         };
         let attr = BufferAttr {
             maxlength: u32::MAX,
-            tlength: super::audio::TARGET_BYTES,
+            tlength: TARGET_BYTES,
             prebuf: u32::MAX,
             minreq: u32::MAX,
             fragsize: u32::MAX,
@@ -689,7 +706,7 @@ impl Connection {
         }
     }
 
-    /// Gives the stream the volume and mute Android gives its app.
+    /// Gives the stream the volume and mute the guest gives its app.
     fn set_volume(&self, app: &AppStream) {
         let index = self.callbacks.index.load(Ordering::Relaxed);
         if index == NO_INDEX {
@@ -796,7 +813,7 @@ impl Playback for PulsePlayback {
 impl Drop for PulsePlayback {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Ok(api) = api() {
+        if let Some(api) = loaded() {
             self.wake.ring(api);
         }
         if let Some(thread) = self.thread.take() {
@@ -805,12 +822,14 @@ impl Drop for PulsePlayback {
     }
 }
 
-/// Plays `renderer`'s sound as the app the output `name` plays, from `volumes`.
+/// Plays `renderer`'s sound as the app the output `name` plays, from `volumes`, listed in the
+/// mixer as `names` says.
 pub(super) fn play(
     name: &str,
     mut renderer: Renderer,
     volumes: Arc<AppVolumes>,
     icon_theme: Option<PathBuf>,
+    names: MixerNames,
 ) -> Result<PulsePlayback, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let delay = Arc::new(AtomicU32::new(0));
@@ -824,7 +843,7 @@ pub(super) fn play(
             name.to_string(),
         );
         thread::Builder::new()
-            .name(format!("dsa-audio-{name}"))
+            .name(format!("audio-{name}"))
             .spawn(move || {
                 // What the output plays, or its volume, changed.
                 let replayed = Arc::new(AtomicBool::new(false));
@@ -832,7 +851,7 @@ pub(super) fn play(
                     let (replayed, wake) = (Arc::clone(&replayed), Arc::clone(&wake));
                     volumes.listen(move || {
                         replayed.store(true, Ordering::SeqCst);
-                        if let Ok(api) = api() {
+                        if let Some(api) = loaded() {
                             wake.ring(api);
                         }
                     })
@@ -848,6 +867,7 @@ pub(super) fn play(
                         &app,
                         &volumes,
                         icon_theme.as_deref(),
+                        &names,
                         again,
                         &wake,
                         &stop,
@@ -871,7 +891,7 @@ pub(super) fn play(
                     }
                     eprintln!(
                         "sound: stream {name} plays as {}",
-                        app.name_shown(dsa_host_core::IDENTITY.product)
+                        app.name_shown(names.shared_label)
                     );
                     let least = CHUNK_FRAMES * FRAME_BYTES;
                     while !stop.load(Ordering::Relaxed) {
@@ -888,7 +908,7 @@ pub(super) fn play(
                                 if !now.same_app(&app) {
                                     eprintln!(
                                         "sound: stream {name} now plays {}",
-                                        now.name_shown(dsa_host_core::IDENTITY.product)
+                                        now.name_shown(names.shared_label)
                                     );
                                     break;
                                 }
@@ -962,16 +982,33 @@ mod tests {
             volume: 1.0,
             muted: false,
         };
-        let properties = properties(&music, None);
+        let properties = properties(&music, None, &NAMES);
         assert!(properties.contains(&("application.name", "Music".to_string())));
+        assert!(properties.contains(&("application.id", "app.com.example.music".to_string())));
+        assert!(properties.contains(&(
+            "application.icon_name",
+            "icon.com.example.music".to_string()
+        )));
         let shared = properties_of_shared();
+        assert!(shared.contains(&("application.name", "Example Subsystem".to_string())));
+        assert!(shared.contains(&("application.id", "org.example.Subsystem".to_string())));
         assert!(shared.contains(&(
-            "application.name",
-            dsa_host_core::IDENTITY.product.to_string()
+            "application.icon_name",
+            "org.example.Subsystem.icon".to_string()
         )));
     }
 
+    /// The names a subsystem gives the mixer, as a test stands them in.
+    const NAMES: MixerNames = MixerNames {
+        subsystem: "EXS",
+        shared_label: "Example Subsystem",
+        shared_id: "org.example.Subsystem",
+        shared_icon: "org.example.Subsystem.icon",
+        app_id: |package| format!("app.{package}"),
+        app_icon: |package, _| format!("icon.{package}"),
+    };
+
     fn properties_of_shared() -> Vec<(&'static str, String)> {
-        properties(&AppStream::unknown("primary"), None)
+        properties(&AppStream::unknown("primary"), None, &NAMES)
     }
 }
