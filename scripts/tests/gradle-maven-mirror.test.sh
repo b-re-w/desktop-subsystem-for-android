@@ -234,7 +234,7 @@ status=$(run_cli "unused" 0 "")
 expect "a machine without the mirror" 3 "$status" "unset do assembleRelease"
 
 # A change to the mirror runs the guest agent's job, the only Gradle job a test run filters.
-grep -Fq "part 'dsa/(guest/agent|protocol)/|\\.github/scripts/gradle/' agent" .github/workflows/test.yml
+grep -Fq "part 'dsx/protocol/|dsa/guest/agent/|\\.github/scripts/gradle/' agent" .github/workflows/test.yml
 
 if [[ "$failed" -ne 0 ]]; then
   exit 1
