@@ -310,9 +310,9 @@ pub fn fixed_regions(window: &DataWindow) -> FixedRegions {
     }
 }
 
-/// The value `vendor.dsa.graphics_memory` and the kernel's parameter take once both regions of
-/// a host that names fixed regions are known: `0x<grants address>,<grants length>,0x<data
-/// address>,<data length>`, the addresses as the host reported them. The release slots are
+/// The value the guest's graphics memory property and its kernel's parameter take once both
+/// regions of a host that names fixed regions are known: `0x<grants address>,<grants
+/// length>,0x<data address>,<data length>`, the addresses as the host reported them. The release slots are
 /// then the data region's first bytes, as many as the header's ack bytes say.
 pub fn kernel_parameter(grants: (u64, u64), data: (u64, u64)) -> Option<String> {
     if grants.0 == 0 || grants.1 == 0 || data.0 == 0 || data.1 == 0 {

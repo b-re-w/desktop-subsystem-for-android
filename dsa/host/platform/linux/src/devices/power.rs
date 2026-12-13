@@ -11,10 +11,14 @@ use dsa_host_core::power::PowerHub;
 
 pub use dsx_hal::power::host::*;
 
+/// The kernel's memory pressure trigger: wake when some task waits for memory for 70 ms (in
+/// microseconds) within a window of a second, as lmkd, Android's low memory killer, does.
+pub const PSI_TRIGGER: &str = "some 70000 1000000";
+
 /// Follows the computer's power and memory, handing both to `hub`, until `stop` is set
 /// ([`dsx_hal::power::host::follow`]).
 pub fn follow(hub: Arc<PowerHub>, stop: Arc<AtomicBool>) {
-    dsx_hal::power::host::follow(hub, dsa_host_core::IDENTITY.guest, stop);
+    dsx_hal::power::host::follow(hub, dsa_host_core::IDENTITY.guest, PSI_TRIGGER, stop);
 }
 
 /// Hands logind's sleep and wake to `hub`, holding the sleep delay in DSA's name
@@ -28,6 +32,18 @@ mod tests {
     use super::*;
     use dsa_host_core::power::SleepEvent;
     use std::time::Duration;
+
+    #[test]
+    fn nfr3_the_memory_wakes_on_the_kernels_pressure_trigger_not_a_timer() {
+        // A stall of 70 ms within a second, as psi.rst's trigger format has it.
+        assert_eq!(PSI_TRIGGER, "some 70000 1000000");
+        let fields: Vec<&str> = PSI_TRIGGER.split(' ').collect();
+        assert_eq!(fields[0], "some");
+        let (stall, window): (u64, u64) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
+        assert!(stall < window);
+        // The kernel takes windows from 500 ms to 10 s.
+        assert!((500_000..=10_000_000).contains(&window));
+    }
 
     #[test]
     fn fr10_battery_saver_caps_the_guest_refresh_rate_with_the_power_saver_profile() {

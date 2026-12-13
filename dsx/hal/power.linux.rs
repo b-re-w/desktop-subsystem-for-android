@@ -15,11 +15,11 @@
 //! (short below 10 percent available, no longer short from 20 percent) is read when the kernel
 //! says memory got tight or came back:
 //!
-//! - its pressure stall trigger ([`PSI_TRIGGER`], `Documentation/accounting/psi.rst`), which
-//!   wakes the follower when tasks wait for memory for 70 ms within a second, the line
-//!   lmkd, the low memory killer of an Android guest, starts at. Memory gets tight that way:
-//!   the kernel reclaims and tasks stall. So the host turns short when tasks stall and less than 10 percent is
-//!   available, which is later than the 10 percent line alone when the line is crossed
+//! - its pressure stall trigger (`Documentation/accounting/psi.rst`), which wakes the
+//!   follower when tasks wait for memory as long as the subsystem's trigger says (the line
+//!   its guest's own low memory handling starts at). Memory gets tight that way: the kernel
+//!   reclaims and tasks stall. So the host turns short when tasks stall and less than 10
+//!   percent is available, which is later than the 10 percent line alone when the line is crossed
 //!   without any stall, and never earlier;
 //! - while the host is short, each process that exits (the kernel's process connector),
 //!   since that is when memory comes back. So it turns no longer short at the first process
@@ -50,11 +50,6 @@ use dsx_base::identity::Identity;
 use zbus::blocking::Connection;
 
 use crate::power::{MemoryPressure, PowerReports, PowerState, SleepEvent};
-
-/// The kernel's memory pressure trigger: wake when some task waits for memory for 70 ms (in
-/// microseconds) within a window of a second, as lmkd, the low memory killer of an Android
-/// guest, does.
-pub const PSI_TRIGGER: &str = "some 70000 1000000";
 
 /// Where the kernel takes the trigger and raises it.
 pub const PSI_MEMORY: &str = "/proc/pressure/memory";
@@ -330,8 +325,14 @@ pub fn is_power_supply_uevent(message: &[u8]) -> bool {
 /// Follows the computer's power from its change events, on a thread of its own, and its memory
 /// from the kernel's pressure and process events on this one, handing both to `reports`, which
 /// passes on only what changed. The thread waits for those events for as long as the service
-/// runs; `stop` ends it at the next one. `guest` is what the guest is called, in the log.
-pub fn follow(reports: Arc<dyn PowerReports>, guest: &'static str, stop: Arc<AtomicBool>) {
+/// runs; `stop` ends it at the next one. `guest` is what the guest is called, in the log, and
+/// `psi_trigger` the kernel's memory pressure trigger ([`MemoryWatch::choose`]).
+pub fn follow(
+    reports: Arc<dyn PowerReports>,
+    guest: &'static str,
+    psi_trigger: &str,
+    stop: Arc<AtomicBool>,
+) {
     let system = Connection::system()
         .ok()
         .filter(|system| read_upower(system).is_some());
@@ -374,7 +375,7 @@ pub fn follow(reports: Arc<dyn PowerReports>, guest: &'static str, stop: Arc<Ato
             eprintln!("power: the power's changes are not followed: {why}");
         }
     }
-    let followed = match MemoryWatch::choose(Path::new(PSI_MEMORY)) {
+    let followed = match MemoryWatch::choose(Path::new(PSI_MEMORY), psi_trigger) {
         MemoryWatch::Trigger(trigger) => follow_memory(trigger, &*reports, &stop),
         MemoryWatch::Poll { why } => {
             eprintln!(
@@ -402,9 +403,10 @@ pub enum MemoryWatch {
 }
 
 impl MemoryWatch {
-    /// Sets [`PSI_TRIGGER`] on `psi` (`/proc/pressure/memory`). Where that file does not exist
-    /// or the kernel refuses the trigger, the memory is read on a timer instead.
-    pub fn choose(psi: &Path) -> MemoryWatch {
+    /// Sets `trigger_line` (psi.rst's format, such as `some 70000 1000000`) on `psi`
+    /// (`/proc/pressure/memory`). Where that file does not exist or the kernel refuses the
+    /// trigger, the memory is read on a timer instead.
+    pub fn choose(psi: &Path, trigger_line: &str) -> MemoryWatch {
         use std::io::Write;
         let mut trigger = match fs::OpenOptions::new().read(true).write(true).open(psi) {
             Ok(trigger) => trigger,
@@ -415,7 +417,7 @@ impl MemoryWatch {
             }
         };
         // The kernel reads the trigger up to its NUL (psi.rst's example writes it with the NUL).
-        match trigger.write_all(format!("{PSI_TRIGGER}\0").as_bytes()) {
+        match trigger.write_all(format!("{trigger_line}\0").as_bytes()) {
             Ok(()) => MemoryWatch::Trigger(trigger),
             Err(e) => MemoryWatch::Poll {
                 why: format!("the kernel took no memory pressure trigger: {e}"),
@@ -777,28 +779,16 @@ mod tests {
     }
 
     #[test]
-    fn nfr3_the_memory_wakes_on_the_kernels_pressure_trigger_not_a_timer() {
-        // A stall of 70 ms within a second, as psi.rst's trigger format has it.
-        assert_eq!(PSI_TRIGGER, "some 70000 1000000");
-        let fields: Vec<&str> = PSI_TRIGGER.split(' ').collect();
-        assert_eq!(fields[0], "some");
-        let (stall, window): (u64, u64) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
-        assert!(stall < window);
-        // The kernel takes windows from 500 ms to 10 s.
-        assert!((500_000..=10_000_000).contains(&window));
-    }
-
-    #[test]
     fn nfr3_a_kernel_with_the_pressure_file_is_followed_by_its_trigger_not_a_timer() {
         // A file that takes the trigger stands for /proc/pressure/memory on a kernel with
         // pressure stall information.
         let psi = std::env::temp_dir().join(format!("memory-pressure-{}", std::process::id()));
         fs::write(&psi, b"").unwrap();
-        let watch = MemoryWatch::choose(&psi);
+        let watch = MemoryWatch::choose(&psi, "some 70000 1000000");
         let written = fs::read(&psi).unwrap();
         let _ = fs::remove_file(&psi);
         assert!(matches!(watch, MemoryWatch::Trigger(_)), "{watch:?}");
-        assert_eq!(written, format!("{PSI_TRIGGER}\0").into_bytes());
+        assert_eq!(written, b"some 70000 1000000\0".to_vec());
     }
 
     #[test]
