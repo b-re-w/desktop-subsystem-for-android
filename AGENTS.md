@@ -153,20 +153,22 @@ This file is shared by both repositories and kept identical in them (rule 5).
 
 ## Branches
 
-`develop` is where work happens. `release` and `main` are produced from it by
-`.github/scripts/release/sync-release.sh`, which strips `PROJECT.md`, `AGENTS.md`,
-`CLAUDE.md` if present, and everything directly under `docs/`. A file on `main` must
-therefore never depend on those documents; a comment may name them only as being on
-`develop`.
+`develop` is where work happens. `preview` is where the next release is prepared: it is
+made from `develop`, and its changes are merged back into `develop`. `release` and `main`
+are produced from `preview` by `.github/scripts/release/sync-release.sh`, which strips
+`PROJECT.md`, `AGENTS.md`, `CLAUDE.md` if present, and everything directly under `docs/`.
+A file on `main` must therefore never depend on those documents; a comment may name them
+only as being on `develop`.
 
-1. **Publishing is one way: develop to release to main.** A push to `develop` runs "Release
+1. **Publishing is one way: preview to release to main.** A push to `preview` runs "Release
    sync", which rebuilds `release` and opens a pull request from `release` into `main`. A
-   person merges it. Never merge `release` or `main` back into `develop`: their history
-   contains the deletion of the planning documents, and merging it replays that deletion as
-   if someone intended it.
-   Releases follow the same line. A release run from `main` is the reviewed release; one
-   from `develop` is a development build. Below 1.0 both are pre-releases; from 1.0 only
-   `main` may publish to the stable channel. The release workflow refuses any other branch.
+   person merges it. `main` only shows the published code. Never merge `release` or `main`
+   back into `develop` or `preview`: their history contains the deletion of the planning
+   documents, and merging it replays that deletion as if someone intended it.
+   Releases are published by hand, never on a push. A release run from `release` is the
+   reviewed release; one from `preview` is a pre-release or a Development build. Below 1.0
+   both are pre-releases; from 1.0 only `release` may publish to the stable channel. The
+   release workflow refuses any other branch, `main` and `develop` included.
 2. **Start every branch and worktree from `develop`.** A worktree created from the default
    branch starts on `main`, which has neither the planning documents nor the recent work.
    Check with `git log --oneline -1` before touching anything. Merging `develop` in
@@ -195,11 +197,11 @@ therefore never depend on those documents; a comment may name them only as being
       handles paths longer than 260 characters). Reporting "the folder is left" does not
       finish the cleanup: a folder still there at the end of the turn is listed in the
       report, and the next session removes it first (see "Where files go" 6).
-9. **Only `main`, `develop` and `release` stay on the remote.** A branch merged into
+9. **Only `main`, `develop`, `preview` and `release` stay on the remote.** A branch merged into
    `develop` is deleted; its commits are in `develop`, so nothing is kept for it.
 10. **Integrate on `develop` without waiting for CI.** Feature branches go into `develop` as soon as
     they are pushed; nobody waits for a pull request's checks. CI runs only on `develop`, and only
-    when started by hand (only Release sync starts on a push to `develop`), where the dispatching session builds and tests the integrated whole once and fixes what
+    when started by hand (nothing starts on a push to `develop`; Release sync starts on a push to `preview`), where the dispatching session builds and tests the integrated whole once and fixes what
     breaks there. Waiting for every branch's own run cost days of queues and conflicts.
 
 ## CI naming
@@ -212,8 +214,8 @@ Workflow files and names, in `.github/workflows/`:
   nothing. Development tests run only when started by hand, never on a push.
 - `checks.yml`, "Checks": every development test in one run, each as a job calling its
   workflow; its inputs choose which. Prefer it to starting several runs.
-- `release-sync.yml`, "Release sync": develop to main sync; its script is
-  `.github/scripts/release/sync-release.sh`.
+- `release-sync.yml`, "Release sync": preview to main sync, through `release`; its script
+  is `.github/scripts/release/sync-release.sh`.
 - `test-<target>.yml`, "<Target> test": a special check for one target, such as
   `test-kernel.yml` for the guest kernel.
 
