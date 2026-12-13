@@ -24,7 +24,8 @@ pub use mac::ManagedPreferences;
 mod mac {
     use std::ffi::{c_char, c_void, CString};
 
-    use dsa_host_core::org_policy::{names, PolicySource, PolicyValue};
+    use dsa_host_core::android_policy::names;
+    use dsa_host_core::org_policy::{PolicySource, PolicyValue};
 
     use super::{DOMAIN, PROFILES_CHANGED};
     use crate::objc::dispatch_get_global_queue;

@@ -74,7 +74,8 @@ pub use system::GroupPolicy;
 mod system {
     use std::sync::{Arc, Mutex, PoisonError};
 
-    use dsa_host_core::org_policy::{names, PolicySource, PolicyValue};
+    use dsa_host_core::android_policy::names;
+    use dsa_host_core::org_policy::{PolicySource, PolicyValue};
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, HKEY, HKEY_LOCAL_MACHINE,
         KEY_QUERY_VALUE, KEY_READ, KEY_WOW64_64KEY, REG_NOTIFY_CHANGE_LAST_SET,

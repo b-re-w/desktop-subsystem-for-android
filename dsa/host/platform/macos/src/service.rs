@@ -714,9 +714,10 @@ pub fn serve(
     );
     // The organization's configuration profile wins over what the user chooses, and is
     // followed without a restart.
-    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
-        crate::org_policy::ManagedPreferences,
-    ));
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(
+        &dsa_host_core::android_policy::ENTRIES,
+        Arc::new(crate::org_policy::ManagedPreferences),
+    );
     let settings: Arc<dyn SettingsStore> = Arc::new(
         dsa_host_core::org_policy::ManagedSettings::new(settings, Arc::clone(&org_policy)),
     );

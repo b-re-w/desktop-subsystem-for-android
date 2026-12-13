@@ -269,7 +269,10 @@ mod tests {
             ],
             &mut problems,
         );
-        let policy = OrgPolicy::from_values(&values);
+        let policy = dsa_host_core::android_policy::AndroidPolicy::of(&OrgPolicy::from_values(
+            &dsa_host_core::android_policy::ENTRIES,
+            &values,
+        ));
         assert_eq!(
             policy.install_policy,
             Some(dsa_host_core::install_policy::Mode::Allowlist)

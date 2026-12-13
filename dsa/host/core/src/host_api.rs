@@ -5901,7 +5901,9 @@ impl HostApiService {
                 ),
             );
         }
-        if let Some(why) = crate::org_policy::root_approval_refusal(&self.org_policy_now(), mode) {
+        if let Some(why) =
+            crate::android_policy::root_approval_refusal(&self.org_policy_now(), mode)
+        {
             return error(ErrorCode::NotAllowed, why);
         }
         let current = store.root_approval(&account).unwrap_or_default();
@@ -5972,7 +5974,7 @@ impl HostApiService {
             (Err(why), _) | (_, Err(why)) => return error(ErrorCode::InvalidSetting, why),
         };
         if let Some(why) =
-            crate::org_policy::install_policy_refusal(&self.org_policy_now(), &wanted)
+            crate::android_policy::install_policy_refusal(&self.org_policy_now(), &wanted)
         {
             return error(ErrorCode::NotAllowed, why);
         }

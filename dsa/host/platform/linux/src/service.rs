@@ -647,9 +647,10 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     let store = service_settings_store(&config, build);
     // The organization's policy files win over what users choose, and are followed without
     // a restart.
-    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(Arc::new(
-        crate::org_policy::PolicyFiles,
-    ));
+    let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(
+        &dsa_host_core::android_policy::ENTRIES,
+        Arc::new(crate::org_policy::PolicyFiles),
+    );
     let store: Arc<dyn SettingsStore> = Arc::new(dsa_host_core::org_policy::ManagedSettings::new(
         store,
         Arc::clone(&org_policy),
