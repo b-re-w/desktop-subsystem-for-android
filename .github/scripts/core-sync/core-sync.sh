@@ -46,7 +46,10 @@ for c in "${commits[@]}"; do
   if (( ${#failed[@]} )); then failed+=("$c"); continue; fi
   head="$(git -C "$peer" rev-parse HEAD)"
   if git format-patch -1 --stdout "$c" -- "${paths[@]}" | git -C "$peer" am -3 --empty=drop -q >&2; then
-    if [[ "$(git -C "$peer" rev-parse HEAD)" != "$head" ]]; then
+    if [[ "$(git -C "$peer" rev-parse 'HEAD^{tree}')" == "$(git -C "$peer" rev-parse "$head^{tree}")" ]]; then
+      # DEST already has the change (a three-way merge found nothing left of it): no commit.
+      git -C "$peer" reset -q --hard "$head"
+    else
       git -C "$peer" commit -q --amend --no-edit --trailer "Core-Sync-From: $self@$c"
     fi
   else
