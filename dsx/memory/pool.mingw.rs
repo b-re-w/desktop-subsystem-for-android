@@ -4,8 +4,8 @@
 use std::io::{Error, Result};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, VirtualAlloc, FILE_MAP_ALL_ACCESS,
-    MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, PAGE_READWRITE, SEC_RESERVE,
+    CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile, UnmapViewOfFile, VirtualAlloc,
+    FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, PAGE_READWRITE, SEC_RESERVE,
 };
 
 pub(crate) struct Section {
@@ -81,6 +81,21 @@ impl Section {
         };
         if committed.is_null() {
             return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Section {
+    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
+        // A view of a section cannot be decommitted, and resetting or offering it leaves both
+        // its contents and its memory where they are. Discarding is what gives the memory back.
+        // SAFETY: the range is inside the view and committed, as `Pool` and its caller answer
+        // for; the call drops the pages' contents and nothing else.
+        let error =
+            unsafe { DiscardVirtualMemory(self.view.add(at as usize).cast(), len as usize) };
+        if error != 0 {
+            return Err(Error::from_raw_os_error(error as i32));
         }
         Ok(())
     }
