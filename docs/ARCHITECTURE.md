@@ -14,6 +14,35 @@ AGENTS.md의 "Repositories"와 "Architecture rules"다.
   라이브러리는 OS API로 보지 않는다.
 - 어댑터는 다른 호스트도 필요한 규칙, 상태 기계, 큐, 공식, 지역화 문자열의 사본을 갖지 않는다.
 
+## 구조 개요
+
+네 제품의 층을 같은 표 모양으로 적는다. 표에 없는 층은 아직 정하지 않은 것이다. 아래의 커널, fork, 샌드박스, 메모리 절은 DSA의 Windows 호스트를 기준으로 자세히 적는다.
+
+#### 설치와 계정 (DSA, DSX 모두)
+
+- 설치는 운영체제의 시스템 경로(Windows는 `Program Files`)에 한다. 사용자 경로에는 설치하지 않는다.
+- 호스트의 모든 사용자가 설치된 한 벌을 함께 쓴다.
+- 데이터는 사용자마다 따로 가진다.
+
+### DSA (Android 게스트)
+
+호스트: Windows, macOS, Linux, Android, WASM.
+
+| 층 | 구조 |
+| --- | --- |
+| 커널 | 진짜 Linux 커널(binder 포함), DSA 전용. Windows와 macOS에서는 커널 프로세스 하나(Windows는 `dsa-kernel.exe`). 커널 소스의 `arch/`만 새로 작성한다. Linux와 Android 호스트에서는 게스트 커널을 두고 대부분을 호스트 커널로 통과시킨다(검사는 게스트 커널, 실행은 호스트). WASM에서는 커널을 wasm으로 빌드한다 |
+| 사용자 영역 | bionic, ART, 프레임워크, 시스템 서비스를 진짜 그대로 쓴다. Android 프로세스마다 호스트 프로세스 하나 |
+| 시스템 콜 전달 | Windows: 프로세스마다 붙는 WHP 격리 칸. macOS: Hypervisor.framework 격리 칸. `syscall` 명령이 그대로 걸려 커널 프로세스로 가므로 앱 코드를 고치지 않는다. Linux와 Android: 통과 |
+| 앱 메모리 | 그 호스트 프로세스의 일반 메모리를 격리 칸에 연결한다. 호스트가 직접 관리한다 |
+| 파일 | 커널의 파일 시스템이 호스트 파일 위에서 호스트의 캐시를 쓴다. 캐시는 하나 |
+| HAL (소리, 카메라, 위치, 그래픽) | 호스트. 그래픽은 Vulkan API 원격, OpenGL ES는 그 위의 ANGLE. Linux와 Android 호스트는 GPU 장치를 통과시킨다 |
+| 창 | 앱마다 호스트 창 하나. 제목 표시줄은 호스트 창의 것으로 바꾼다. 앱 런처는 없다 |
+| Play 서비스 | 프로젝트가 싣지 않는다. 사용자 선택 |
+
+격리 칸은 Android도 커널도 품지 않는다. 하는 일은 앱 코드를 고치지 않고 돌리면서 시스템 콜을 빠짐없이 잡는 것뿐이다. x86에서 `syscall` 명령(2바이트)을 점프로 바꿔 쓰기 어려운 문제도 이것으로 피한다.
+
+DSL, DSG, DSW의 구조는 https://github.com/thisisthepy/desktop-subsystem-for-everything 에 있다.
+
 ## 1. 목표 배치
 
 ### 1.1 `dsx/`: 층마다 폴더 하나
