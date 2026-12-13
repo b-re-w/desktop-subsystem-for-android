@@ -250,8 +250,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev erofs-utils
 
+      # Without `--all`: this workspace has no root package, so every member is checked, and
+      # the shared core's packages, which are path dependencies, are left to their own step
+      # below. With `--all` they are added to one command line, which Windows refuses as too
+      # long (os error 206) since the protocol moved into the core.
       - name: Check formatting
-        run: cargo fmt --all --check
+        run: cargo fmt --check
 
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
