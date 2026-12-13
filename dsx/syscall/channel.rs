@@ -54,6 +54,8 @@ pub enum Request {
     Applied,
     /// The frame the kernel asked for.
     Frame(Box<Frame>),
+    /// The thread the kernel asked for runs, and waits on its own channel.
+    Spawned,
 }
 
 /// What a guest thread does next. Before it runs code again, it applies the changes the
@@ -71,7 +73,13 @@ pub enum Reply {
     WantFrame,
     /// Run on with exactly this frame.
     SetFrame(Box<Frame>),
-    /// The thread ends, and with it the process if it is the last one, with this status.
+    /// Start another thread of the process on the channel these handles open (the process's
+    /// own, from [`Channel::handles`] as the kernel's side gave them to it), and say
+    /// [`Request::Spawned`]. The new thread asks for its registers with [`Request::Start`].
+    Spawn([usize; 3]),
+    /// The thread ends. The process and its other threads go on.
+    End,
+    /// The process ends with this status, whatever its other threads are doing.
     Exit(i32),
 }
 
@@ -81,6 +89,7 @@ const MEMORY: u32 = 3;
 const FAULT: u32 = 4;
 const APPLIED: u32 = 5;
 const FRAME_SENT: u32 = 6;
+const SPAWNED: u32 = 7;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -88,6 +97,8 @@ const APPLY: u32 = 3;
 const WANT_FRAME: u32 = 4;
 const SET_FRAME: u32 = 5;
 const EXIT: u32 = 6;
+const SPAWN: u32 = 7;
+const END: u32 = 8;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -133,8 +144,8 @@ impl Channel {
         })
     }
 
-    /// What another process needs to open this channel's other end: values of handles that a
-    /// process started by this one inherits.
+    /// This process's handles of the channel. Another process opens the channel's other end
+    /// from handles of its own to the same three things, which whoever started it gives it.
     pub fn handles(&self) -> [usize; 3] {
         self.shared.handles()
     }
@@ -193,6 +204,7 @@ impl Channel {
             Request::Fault { vector } => self.put(FAULT, &[*vector as u64]),
             Request::Applied => self.put(APPLIED, &[]),
             Request::Frame(frame) => self.put(FRAME_SENT, &frame[..]),
+            Request::Spawned => self.put(SPAWNED, &[]),
         }
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
@@ -208,6 +220,8 @@ impl Channel {
             WANT_FRAME => Reply::WantFrame,
             SET_FRAME => Reply::SetFrame(self.frame()),
             EXIT => Reply::Exit(self.word(0) as i32),
+            SPAWN => Reply::Spawn(std::array::from_fn(|index| self.word(index) as usize)),
+            END => Reply::End,
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
         };
@@ -240,6 +254,7 @@ impl Channel {
             },
             APPLIED => Request::Applied,
             FRAME_SENT => Request::Frame(self.frame()),
+            SPAWNED => Request::Spawned,
             // A guest process writes what it likes into its own channel: what is no request
             // is treated as the fault it is.
             FAULT => Request::Fault {
@@ -258,6 +273,8 @@ impl Channel {
             Reply::WantFrame => self.put(WANT_FRAME, &[]),
             Reply::SetFrame(frame) => self.put(SET_FRAME, &frame[..]),
             Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
+            Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
+            Reply::End => self.put(END, &[]),
         }
         if self
             .slot()

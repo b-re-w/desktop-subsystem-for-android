@@ -33,8 +33,8 @@ impl Pool {
         })
     }
 
-    /// What another process needs to open this pool: the value of a handle that a process
-    /// started by this one inherits.
+    /// This process's handle of the pool. Another process opens the pool from a handle of its
+    /// own to the same thing, which whoever started it gives it ([`crate::Peer::give`]).
     pub fn handle(&self) -> usize {
         self.host.handle()
     }

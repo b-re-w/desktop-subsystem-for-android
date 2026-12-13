@@ -43,12 +43,16 @@ pub enum Reg {
     Sfmask,
     Cs,
     Ss,
+    /// The base address of FS: where a thread's own data is (its thread pointer).
+    FsBase,
+    /// The base address of GS.
+    GsBase,
 }
 
 /// The registers a thread's code can see and change: what the kernel saves and restores when
 /// it delivers a signal or switches what a thread runs. A frame holds their values in this
 /// order.
-pub const FRAME: [Reg; 18] = [
+pub const FRAME: [Reg; 20] = [
     Reg::Rax,
     Reg::Rcx,
     Reg::Rdx,
@@ -67,10 +71,16 @@ pub const FRAME: [Reg; 18] = [
     Reg::R15,
     Reg::Rip,
     Reg::Rflags,
+    Reg::FsBase,
+    Reg::GsBase,
 ];
 /// Where the instruction pointer and the flags are in a frame.
 pub const FRAME_RIP: usize = 16;
 pub const FRAME_RFLAGS: usize = 17;
+/// Where the bases of FS and GS are in a frame. Each thread has its own: the kernel sets them
+/// when the thread asks (`arch_prctl`) or is made with its thread pointer given (`clone`).
+pub const FRAME_FS_BASE: usize = 18;
+pub const FRAME_GS_BASE: usize = 19;
 
 /// The registers a system call's number and six arguments are in, in that order.
 pub const SYSCALL: [Reg; 7] = [
