@@ -176,6 +176,7 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 /// Moves one plain file: renamed on the same volume, otherwise copied under a partial name,
 /// renamed into place, and only then removed through the handle it was checked by.
 fn move_file(old: &Path, new: &Path) -> Result<(), String> {
+    crate::scm::report_start_progress();
     if std::fs::symlink_metadata(new).is_ok() {
         return Err(format!(
             "{} stays: {} already exists",
@@ -203,7 +204,7 @@ fn move_file(old: &Path, new: &Path) -> Result<(), String> {
     let partial = PathBuf::from(partial);
     let copied = (|| -> std::io::Result<()> {
         let mut out = std::fs::File::create(&partial)?;
-        std::io::copy(&mut file, &mut out)?;
+        copy_reporting(&mut file, &mut out)?;
         out.sync_all()?;
         drop(out);
         std::fs::rename(&partial, new)
@@ -218,6 +219,25 @@ fn move_file(old: &Path, new: &Path) -> Result<(), String> {
     }
     crate::safe_fs::delete_open(&file)
         .map_err(|why| format!("{} is copied, and the old copy stays: {why}", old.display()))
+}
+
+/// Copies `from` to `to`, telling the service manager the start goes on after every 64 MiB,
+/// so a disk of many gigabytes copied to another drive never runs past its wait hint.
+fn copy_reporting(
+    from: &mut impl std::io::Read,
+    to: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    const PART: u64 = 64 << 20;
+    loop {
+        let copied = std::io::copy(
+            &mut std::io::Read::take(&mut *from as &mut dyn std::io::Read, PART),
+            to,
+        )?;
+        crate::scm::report_start_progress();
+        if copied < PART {
+            return Ok(());
+        }
+    }
 }
 
 #[cfg(test)]
