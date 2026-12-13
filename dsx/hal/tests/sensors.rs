@@ -8,21 +8,21 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::queue::Bell;
-use dsa_host_core::sensors::{
+use dsx_hal::sensors::{
     interval_for, proximity_cm, serve, serve_connection, to_screen, HostReading, HostSensorInfo,
     HostSensors, MagneticAccuracy, ReadingSink, RunningSensor, ScreenOrientation,
     ScreenOrientationCell, SensorEnd, SensorKind, MAX_INTERVAL, MIN_INTERVAL, PROXIMITY_FAR_CM,
     STANDARD_GRAVITY,
 };
-use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{
+use dsx_protocol::control::envelope::Body;
+use dsx_protocol::control::{
     Envelope, Role, SensorActivate, SensorDescription, SensorKind as ControlKind, SensorReading,
 };
-use dsa_protocol::handshake::local_hello;
-use dsa_protocol::{decode, encode};
-use dsa_transport::memory;
-use dsa_transport::{Connection, Connector, Listener, Stop};
+use dsx_protocol::handshake::local_hello;
+use dsx_protocol::queue::Bell;
+use dsx_protocol::{decode, encode};
+use dsx_transport::memory;
+use dsx_transport::{Connection, Connector, Listener, Stop};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -821,7 +821,7 @@ fn fr26_readings_go_out_as_they_arrive_and_nothing_goes_out_without_one() {
     let sink = sink_of(&connected.sinks, SensorKind::Light);
     // A sensor that is on but gives nothing sends nothing: no empty message on a timer.
     match guest.recv(Some(Duration::from_millis(100))) {
-        Err(dsa_transport::TransportError::Timeout) => {}
+        Err(dsx_transport::TransportError::Timeout) => {}
         other => panic!("the host sent without a reading: {other:?}"),
     }
     sink(HostReading::Illuminance { lux: 42.0 });
@@ -832,7 +832,7 @@ fn fr26_readings_go_out_as_they_arrive_and_nothing_goes_out_without_one() {
     wait_for(&connected.log, "stop light sensor");
     sink(HostReading::Illuminance { lux: 7.0 });
     match guest.recv(Some(Duration::from_millis(100))) {
-        Err(dsa_transport::TransportError::Timeout) => {}
+        Err(dsx_transport::TransportError::Timeout) => {}
         other => panic!("a stopped sensor's reading went out: {other:?}"),
     }
     assert_eq!(close(connected).0, SensorEnd::Closed);

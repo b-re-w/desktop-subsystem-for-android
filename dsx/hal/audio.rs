@@ -14,8 +14,9 @@
 //! lets no program record, the guest is told why and the stream does not open.
 //!
 //! The guest sends every output at full scale, whatever Android's media volume is; the host's
-//! volume is the only one applied (see [`crate::app_audio`]). Nothing here changes a sample's
-//! level, and [`BufferStats::peak`] records how loud the guest's sound arrived.
+//! volume is the only one applied (each host plays an app's output at that app's volume).
+//! Nothing here changes a sample's level, and [`BufferStats::peak`] records how loud the
+//! guest's sound arrived.
 //!
 //! Nothing here names a host operating system API. The platform supplies the devices through
 //! [`AudioDevice`].
@@ -26,14 +27,14 @@ use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
-use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{
+use dsx_protocol::control::envelope::Body;
+use dsx_protocol::control::{
     AudioInputOpen, AudioInputOpened, AudioOutputCommand, AudioOutputOpen, AudioOutputReady,
     AudioPcm, AudioSampleFormat, Envelope, Role,
 };
-use dsa_protocol::handshake::{host_accept_open, local_hello};
-use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, Listener, Stop, TransportError};
+use dsx_protocol::handshake::{host_accept_open, local_hello};
+use dsx_protocol::{decode, encode};
+use dsx_transport::{Connection, Listener, Stop, TransportError};
 
 /// The vsock port the guest's audio HAL connects to.
 pub const AUDIO_PORT: u32 = 5568;
@@ -742,7 +743,7 @@ pub const MAX_STREAMS: usize = 16;
 /// Serves the audio port until `stop` is set: each connection is a stream, served on a
 /// thread of its own by [`serve_stream`], so the platform's mixer sums them. A connection
 /// past [`MAX_STREAMS`] is closed at once, and the streams already playing go on. A listener
-/// that fails sleeps until it can accept again ([`accept_wait::accept_until_stopped`]): for the
+/// that fails sleeps until it can accept again ([`dsx_transport::accept_wait::accept_until_stopped`]): for the
 /// guest's VM, until the VM changes; otherwise until one of its streams ends.
 pub fn serve_port(
     listener: &mut dyn Listener,
@@ -752,7 +753,7 @@ pub fn serve_port(
     log: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
     let active = Arc::new(AtomicUsize::new(0));
-    let ended = crate::accept_wait::accept_until_stopped(
+    let ended = dsx_transport::accept_wait::accept_until_stopped(
         listener,
         stop,
         |e| log(&format!("audio port: {e}")),

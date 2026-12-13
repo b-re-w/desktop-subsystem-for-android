@@ -38,6 +38,14 @@
 //! Nothing here names a host operating system API. The platform reads its sensors through
 //! [`HostSensors`].
 
+// Each host's `HostSensors`: its own sensors, as the guest's HAL asks for them.
+#[cfg(windows)]
+#[path = "sensors.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "sensors.macos.rs"]
+pub mod host;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -45,13 +53,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_protocol::control::envelope::Body;
-use dsa_protocol::control::{
+use dsx_protocol::control::envelope::Body;
+use dsx_protocol::control::{
     Envelope, Role, SensorDescription, SensorList, SensorReading, SensorReadings,
 };
-use dsa_protocol::handshake::{host_accept_open, local_hello};
-use dsa_protocol::{decode, encode};
-use dsa_transport::{Connection, FrameSender, Listener, Stop, TransportError};
+use dsx_protocol::handshake::{host_accept_open, local_hello};
+use dsx_protocol::{decode, encode};
+use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
 
 /// The vsock port the guest's sensors HAL connects to.
 pub const SENSOR_PORT: u32 = 5580;
@@ -109,7 +117,7 @@ impl SensorKind {
 
     /// The kind a control message names, if it is one.
     pub fn from_control(kind: i32) -> Option<SensorKind> {
-        use dsa_protocol::control::SensorKind as Control;
+        use dsx_protocol::control::SensorKind as Control;
         match Control::try_from(kind) {
             Ok(Control::Accelerometer) => Some(SensorKind::Accelerometer),
             Ok(Control::Gyroscope) => Some(SensorKind::Gyroscope),
@@ -123,8 +131,8 @@ impl SensorKind {
         }
     }
 
-    pub fn to_control(self) -> dsa_protocol::control::SensorKind {
-        use dsa_protocol::control::SensorKind as Control;
+    pub fn to_control(self) -> dsx_protocol::control::SensorKind {
+        use dsx_protocol::control::SensorKind as Control;
         match self {
             SensorKind::Accelerometer => Control::Accelerometer,
             SensorKind::Gyroscope => Control::Gyroscope,
@@ -765,7 +773,7 @@ pub fn serve_connection(
 /// own, at most [`MAX_CONNECTIONS`] at once. The platform is asked once, first, to follow the
 /// screen's orientation ([`HostSensors::follow_screen`]); every connection shares what it
 /// says. `log` takes a line for each connection that ends on an error. A listener that fails
-/// sleeps until it can accept again ([`crate::accept_wait::accept_until_stopped`]): for the
+/// sleeps until it can accept again ([`dsx_transport::accept_wait::accept_until_stopped`]): for the
 /// guest's VM, until the VM changes; otherwise until one of its connections ends.
 pub fn serve(
     mut listener: Box<dyn Listener>,
@@ -777,7 +785,7 @@ pub fn serve(
     let screen = ScreenOrientationCell::default();
     sensors.follow_screen(screen.clone());
     let running = Arc::new(AtomicUsize::new(0));
-    let ended = crate::accept_wait::accept_until_stopped(
+    let ended = dsx_transport::accept_wait::accept_until_stopped(
         &mut *listener,
         &stop,
         |error| {
