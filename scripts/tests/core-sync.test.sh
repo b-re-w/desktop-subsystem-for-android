@@ -38,4 +38,22 @@ branch="$("$script" "$base" HEAD "$work/peer" dsa 2>/dev/null)" || { echo "fail:
 cd "$work/peer"
 [[ "$(cat dsx/b.rs)" == more && "$(cat dsx/a.rs)" == newer ]] || { echo "fail: the new commit was not carried"; exit 1; }
 [[ "$(git rev-list --count develop..core-sync/from-dsa)" == 1 ]] || { echo "fail: more than the new commit was carried"; exit 1; }
+
+# A commit that leaves nothing to change here leaves no commit behind, and what comes after
+# it is still carried. A patch loses its carriage returns on the way, so a commit that only
+# turns CRLF into LF is such a commit (commit 667010f68 stored CRLF, and its repair came
+# through the sync).
+git switch -q develop; git merge -q --ff-only core-sync/from-dsa
+cd "$work/self"
+last="$(git rev-parse HEAD)"
+printf 'one\r\ntwo\r\n' > dsx/c.rs; git -c core.autocrlf=false add -A; git "${cfg[@]}" commit -q -m "Store CRLF"
+"$script" "$last" HEAD "$work/peer" dsa >/dev/null 2>&1
+git -C "$work/peer" switch -q develop; git -C "$work/peer" merge -q --ff-only core-sync/from-dsa
+last="$(git rev-parse HEAD)"
+printf 'one\ntwo\n' > dsx/c.rs; git -c core.autocrlf=false add -A; git "${cfg[@]}" commit -q -m "Store LF again"
+echo after > dsx/d.rs; git add -A; git "${cfg[@]}" commit -q -m "And one after it"
+branch="$("$script" "$last" HEAD "$work/peer" dsa 2>/dev/null)" || { echo "fail: a commit with nothing left to change stopped the sync"; exit 1; }
+cd "$work/peer"
+[[ "$(cat dsx/d.rs)" == after ]] || { echo "fail: the commit after it was not carried"; exit 1; }
+[[ "$(git rev-list --count develop..core-sync/from-dsa)" == 1 ]] || { echo "fail: an empty commit was left"; exit 1; }
 echo "ok    core sync carries the core, keeps the author and does not echo"
