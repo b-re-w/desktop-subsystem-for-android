@@ -6,6 +6,18 @@
 //! guest: there it is the device's battery, its battery saver, its sleep and its memory
 //! pressure.
 //!
+//! The subsystem's [`PowerHub`] is that [`PowerReports`]: it hands the latest state to each
+//! guest's session as it starts following, and every change to all of them. The host's sleep
+//! travels the same way: before the host sleeps every running guest is told and puts its data
+//! on disk, and when it wakes each one has its clock set and returns to the state it had
+//! ([`PowerHub::host_sleeping`], [`PowerHub::host_woke`]).
+//!
+//! Nothing reads the host's memory on a timer. It is read when the platform's own low and high
+//! memory signals change ([`MemorySignal`]), and at each moment the subsystem itself changes
+//! how much memory it uses ([`MemoryMoment`]): sessions and the hub name those moments, and the
+//! platform, which alone can read the memory, is asked for a reading then
+//! ([`PowerHub::on_memory_moment`], [`follow_memory`]).
+//!
 //! Nothing here names a host operating system API. Each host reads its power in its own
 //! adapter (`host`).
 
@@ -21,10 +33,13 @@ pub mod host;
 #[path = "power.macos.rs"]
 pub mod host;
 
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime};
 
+use dsx_process::session::SessionState;
 use dsx_protocol::control;
+use dsx_protocol::queue::Bell;
 
 /// The host's power at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,6 +326,310 @@ pub fn follow_memory(
     }
 }
 
+/// A moment when the subsystem itself changes how much of the host's memory it uses. The
+/// host's memory is read at each one, so a change the subsystem makes is weighed at once rather
+/// than at a later turn of a timer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryMoment {
+    /// An app's window opened: its app is starting or came back.
+    WindowOpened,
+    /// An app's window closed: its app ends and its memory goes back.
+    WindowClosed,
+    /// The guest was given more memory.
+    GuestGrew,
+    /// The guest gave memory back.
+    GuestShrank,
+    /// The guest reported how much memory it has.
+    GuestMemoryReport,
+    /// The guest went into Doze.
+    DozeEntered,
+    /// The guest left Doze.
+    DozeLeft,
+    /// A guest is starting.
+    VmStarted,
+    /// A guest stopped, and its memory went back.
+    VmStopped,
+    /// The host woke from sleep, after which every program's memory may be elsewhere.
+    HostWoke,
+}
+
+impl MemoryMoment {
+    /// The moment a session's change from `from` to `to` is, if it is one.
+    pub fn for_state_change(from: SessionState, to: SessionState) -> Option<MemoryMoment> {
+        if from == to {
+            return None;
+        }
+        match (from, to) {
+            (_, SessionState::Dozing) => Some(MemoryMoment::DozeEntered),
+            (SessionState::Dozing, _) => Some(MemoryMoment::DozeLeft),
+            (_, SessionState::Starting) => Some(MemoryMoment::VmStarted),
+            (_, SessionState::Stopped) => Some(MemoryMoment::VmStopped),
+            _ => None,
+        }
+    }
+}
+
+/// What the platform does at a [`MemoryMoment`]: asks for a reading of the host's memory. It
+/// must not wait for the reading, as it runs on the session's thread.
+pub type MemoryMomentHook = Arc<dyn Fn(MemoryMoment) + Send + Sync>;
+
+/// A guest's session as the hub sees it: what it hands each one. The subsystem's session
+/// implements it, and turns each call into what its guest understands.
+pub trait PowerFollower: Send + Sync {
+    /// The host's power changed, or the session has just started following.
+    fn set_power(&self, state: PowerState);
+    /// Whether the host is short of memory changed, or it is and the session has just started
+    /// following.
+    fn host_memory_low(&self, low: bool);
+    /// The host is about to sleep. The receiver gets a message once the guest has put its data
+    /// on disk, or at once when no guest runs to say it; it is closed instead if the guest goes
+    /// away or the host wakes first.
+    fn host_sleeping(&self) -> mpsc::Receiver<()>;
+    /// The host woke, its wall clock reading `wall_clock`.
+    fn host_woke(&self, wall_clock: SystemTime);
+    /// What to do each time the session changes how much of the host's memory it uses: the hub
+    /// asks the platform for a reading of the host's memory then.
+    fn on_memory_moment(&self, hook: MemoryMomentHook);
+}
+
+/// Hands the host's power, and whether the host is short of memory, to every guest the
+/// subsystem runs: the latest state to each new one, and every change to all of them.
+pub struct PowerHub {
+    /// The guest's name, for the log.
+    guest: &'static str,
+    inner: Mutex<HubState>,
+    /// What the platform does at a [`MemoryMoment`], once it has said, and the bells that ring
+    /// at some of them. Shared with every attached session, which looks them up at each moment,
+    /// so a session attached before the platform has said still reaches them.
+    moments: Arc<Moments>,
+}
+
+/// What happens at each [`MemoryMoment`]: the platform's hook ([`PowerHub::on_memory_moment`])
+/// and the bells that follow some of the moments ([`PowerHub::ring_on_memory_moments`]).
+#[derive(Default)]
+struct Moments {
+    hook: Mutex<Option<MemoryMomentHook>>,
+    bells: Mutex<Vec<(Vec<MemoryMoment>, Bell)>>,
+}
+
+#[derive(Default)]
+struct HubState {
+    latest: Option<PowerState>,
+    memory_low: bool,
+    sessions: Vec<Weak<dyn PowerFollower>>,
+}
+
+impl PowerHub {
+    /// A hub with no session yet, whose log names the guest `guest`.
+    pub fn new(guest: &'static str) -> PowerHub {
+        PowerHub {
+            guest,
+            inner: Mutex::default(),
+            moments: Arc::default(),
+        }
+    }
+
+    /// Follows `session` from now on, and hands it the latest state at once. The hub keeps no
+    /// session alive: one that is dropped is forgotten.
+    pub fn attach<S: PowerFollower + 'static>(&self, session: &Arc<S>) {
+        let moments = Arc::clone(&self.moments);
+        session.on_memory_moment(Arc::new(move |moment| ask(&moments, moment)));
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let weak: Weak<S> = Arc::downgrade(session);
+        inner.sessions.push(weak as Weak<dyn PowerFollower>);
+        if let Some(state) = inner.latest {
+            session.set_power(state);
+        }
+        if inner.memory_low {
+            session.host_memory_low(true);
+        }
+    }
+
+    /// Records the host's power and hands it to every session, unless it did not change.
+    pub fn update(&self, state: PowerState) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.latest == Some(state) {
+            return;
+        }
+        inner.latest = Some(state);
+        inner.sessions.retain(|session| match session.upgrade() {
+            Some(session) => {
+                session.set_power(state);
+                true
+            }
+            None => false,
+        });
+    }
+
+    /// Records whether the host is short of memory and tells every session, unless it did not
+    /// change.
+    pub fn update_memory(&self, low: bool) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.memory_low == low {
+            return;
+        }
+        inner.memory_low = low;
+        inner.sessions.retain(|session| match session.upgrade() {
+            Some(session) => {
+                session.host_memory_low(low);
+                true
+            }
+            None => false,
+        });
+    }
+
+    /// Says that the host is about to sleep, to every session, and waits until each guest has
+    /// put its data on disk, for at most `wait` in all. Returns whether every guest answered in
+    /// time. The host's platform calls this from its suspend notification, which every host
+    /// gives only a short time.
+    pub fn host_sleeping(&self, wait: Duration) -> bool {
+        let answers: Vec<_> = self
+            .live_sessions()
+            .iter()
+            .map(|session| session.host_sleeping())
+            .collect();
+        let deadline = Instant::now() + wait;
+        let mut all = true;
+        for answer in answers {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match answer.recv_timeout(left) {
+                Ok(()) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => all = false,
+            }
+        }
+        all
+    }
+
+    /// Hands one of the host's sleep notifications to every session, as every host does: before
+    /// the host sleeps each guest puts its data on disk, waited for at most [`SLEEP_WAIT`] in
+    /// all; when it wakes each guest has its clock set to the host's. Returns whether the
+    /// sleep's wait ended with every guest's answer (always true on waking).
+    pub fn on_sleep_event(&self, event: SleepEvent) -> bool {
+        match event {
+            SleepEvent::Sleeping => {
+                eprintln!("power: the computer is going to sleep");
+                let answered = self.host_sleeping(SLEEP_WAIT);
+                if !answered {
+                    eprintln!(
+                        "power: an {} did not say its data was written within {} s; the \
+                         computer sleeps anyway",
+                        self.guest,
+                        SLEEP_WAIT.as_secs()
+                    );
+                }
+                answered
+            }
+            SleepEvent::Woke => {
+                eprintln!("power: the computer woke");
+                self.host_woke(SystemTime::now());
+                true
+            }
+        }
+    }
+
+    /// Says that the host woke, its wall clock reading `wall_clock`, to every session, and asks
+    /// for a reading of the host's memory.
+    pub fn host_woke(&self, wall_clock: SystemTime) {
+        for session in self.live_sessions() {
+            session.host_woke(wall_clock);
+        }
+        self.memory_moment(MemoryMoment::HostWoke);
+    }
+
+    /// What the platform does at each [`MemoryMoment`] from now on: ask for a reading of the
+    /// host's memory, without waiting for it.
+    pub fn on_memory_moment(&self, hook: impl Fn(MemoryMoment) + Send + Sync + 'static) {
+        *self.moments.hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(hook));
+    }
+
+    /// Rings `bell` at each of `moments` from now on, for a thread that acts on them besides
+    /// the platform's hook (the service's memory log). A closed bell is let go at the next
+    /// moment.
+    pub fn ring_on_memory_moments(&self, moments: &[MemoryMoment], bell: Bell) {
+        self.moments
+            .bells
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((moments.to_vec(), bell));
+    }
+
+    /// Says that the subsystem changed how much memory it uses, so the platform reads the
+    /// host's memory.
+    pub fn memory_moment(&self, moment: MemoryMoment) {
+        ask(&self.moments, moment);
+    }
+
+    /// The sessions still alive, forgetting those that are not.
+    fn live_sessions(&self) -> Vec<Arc<dyn PowerFollower>> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = Vec::new();
+        inner.sessions.retain(|session| match session.upgrade() {
+            Some(session) => {
+                live.push(session);
+                true
+            }
+            None => false,
+        });
+        live
+    }
+
+    /// Whether the host was last said to be short of memory.
+    pub fn memory_low(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .memory_low
+    }
+
+    /// The latest state recorded.
+    pub fn latest(&self) -> Option<PowerState> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).latest
+    }
+}
+
+/// Hands `moment` to the platform's hook, if it has given one, and rings the bells that follow
+/// it. The hook runs outside the lock, so it may take its time without holding up another
+/// moment.
+fn ask(moments: &Moments, moment: MemoryMoment) {
+    {
+        let mut bells = moments.bells.lock().unwrap_or_else(|e| e.into_inner());
+        bells.retain(|(_, bell)| !bell.is_closed());
+        for (followed, bell) in bells.iter() {
+            if followed.contains(&moment) {
+                bell.ring();
+            }
+        }
+    }
+    let hook = moments
+        .hook
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(hook) = hook {
+        hook(moment);
+    }
+}
+
+/// The platform's power adapter hands its readings to the hub.
+impl PowerReports for PowerHub {
+    fn update(&self, state: PowerState) {
+        PowerHub::update(self, state);
+    }
+
+    fn update_memory(&self, low: bool) {
+        PowerHub::update_memory(self, low);
+    }
+
+    fn on_sleep_event(&self, event: SleepEvent) -> bool {
+        PowerHub::on_sleep_event(self, event)
+    }
+
+    fn on_memory_moment(&self, hook: Box<dyn Fn() + Send + Sync>) {
+        PowerHub::on_memory_moment(self, move |_| hook());
+    }
+}
+
 /// A [`PowerReports`] for tests: it records what it was told.
 #[cfg(test)]
 #[derive(Default)]
@@ -503,5 +822,112 @@ mod tests {
             MemoryPressure::change_line(2048, 1024, false),
             "host memory: 1 MiB of 2 MiB available, no longer short"
         );
+    }
+
+    #[test]
+    fn nfr2_doze_and_the_vms_start_and_stop_are_memory_moments() {
+        use SessionState::*;
+        let moment = MemoryMoment::for_state_change;
+        assert_eq!(moment(Active, Dozing), Some(MemoryMoment::DozeEntered));
+        assert_eq!(moment(Dozing, Active), Some(MemoryMoment::DozeLeft));
+        assert_eq!(moment(Dozing, Frozen), Some(MemoryMoment::DozeLeft));
+        assert_eq!(moment(Stopped, Starting), Some(MemoryMoment::VmStarted));
+        assert_eq!(moment(Stopping, Stopped), Some(MemoryMoment::VmStopped));
+        assert_eq!(moment(Starting, Active), None);
+        assert_eq!(moment(Active, Active), None);
+    }
+
+    #[test]
+    fn nfr2_the_hosts_waking_asks_for_a_reading() {
+        let hub = PowerHub::new("the guest");
+        let moments = Arc::new(Mutex::new(Vec::new()));
+        {
+            let moments = Arc::clone(&moments);
+            hub.on_memory_moment(move |moment| moments.lock().unwrap().push(moment));
+        }
+        hub.host_woke(SystemTime::now());
+        hub.memory_moment(MemoryMoment::WindowOpened);
+        assert_eq!(
+            *moments.lock().unwrap(),
+            [MemoryMoment::HostWoke, MemoryMoment::WindowOpened]
+        );
+    }
+
+    /// A session that records what the hub hands it, and answers the host's sleep at once.
+    #[derive(Default)]
+    struct Follower {
+        power: Mutex<Vec<PowerState>>,
+        memory_low: Mutex<Vec<bool>>,
+        woke: Mutex<usize>,
+        hook: Mutex<Option<MemoryMomentHook>>,
+    }
+
+    impl PowerFollower for Follower {
+        fn set_power(&self, state: PowerState) {
+            self.power.lock().unwrap().push(state);
+        }
+
+        fn host_memory_low(&self, low: bool) {
+            self.memory_low.lock().unwrap().push(low);
+        }
+
+        fn host_sleeping(&self) -> mpsc::Receiver<()> {
+            let (reply, done) = mpsc::channel();
+            reply.send(()).unwrap();
+            done
+        }
+
+        fn host_woke(&self, _wall_clock: SystemTime) {
+            *self.woke.lock().unwrap() += 1;
+        }
+
+        fn on_memory_moment(&self, hook: MemoryMomentHook) {
+            *self.hook.lock().unwrap() = Some(hook);
+        }
+    }
+
+    #[test]
+    fn fr10_the_power_hub_tells_every_session_the_latest_state_and_each_change() {
+        let hub = PowerHub::new("the guest");
+        hub.update(PowerState::MAINS_ONLY);
+        hub.update_memory(true);
+        let first = Arc::new(Follower::default());
+        hub.attach(&first);
+        assert_eq!(*first.power.lock().unwrap(), [PowerState::MAINS_ONLY]);
+        assert_eq!(*first.memory_low.lock().unwrap(), [true]);
+        let on_battery = PowerState {
+            ac_online: false,
+            battery_present: true,
+            battery_percent: 50,
+            charging: false,
+            power_saver: true,
+        };
+        let second = Arc::new(Follower::default());
+        hub.attach(&second);
+        hub.update(on_battery);
+        // The same state again changes nothing.
+        hub.update(on_battery);
+        hub.update_memory(false);
+        for session in [&first, &second] {
+            assert_eq!(session.power.lock().unwrap().last(), Some(&on_battery));
+            assert_eq!(session.memory_low.lock().unwrap().last(), Some(&false));
+        }
+        assert_eq!(first.power.lock().unwrap().len(), 2);
+        // A session the hub follows reaches the platform's hook through the hub, even one
+        // attached before the platform gave it.
+        let moments = Arc::new(Mutex::new(Vec::new()));
+        {
+            let moments = Arc::clone(&moments);
+            hub.on_memory_moment(move |moment| moments.lock().unwrap().push(moment));
+        }
+        let hook = first.hook.lock().unwrap().clone().unwrap();
+        hook(MemoryMoment::DozeEntered);
+        assert_eq!(*moments.lock().unwrap(), [MemoryMoment::DozeEntered]);
+        // The hub keeps no session alive.
+        drop(second);
+        assert!(hub.host_sleeping(Duration::from_secs(1)));
+        hub.host_woke(SystemTime::now());
+        assert_eq!(*first.woke.lock().unwrap(), 1);
+        assert_eq!(hub.live_sessions().len(), 1);
     }
 }

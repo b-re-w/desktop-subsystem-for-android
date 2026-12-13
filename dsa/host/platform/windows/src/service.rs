@@ -1250,7 +1250,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         });
     let program_status = Arc::new(ProgramStatus::default());
     // Every user's Android follows the computer's power.
-    let power = Arc::new(PowerHub::new());
+    let power = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
     // The memory log writes a line for each report of a guest's memory, and none while
     // nothing is reported.
     let memory_reports = dsa_host_core::queue::Bell::new();

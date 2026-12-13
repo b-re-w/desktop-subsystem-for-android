@@ -3549,7 +3549,7 @@ fn fr10_a_host_without_a_battery_is_a_full_battery_on_ac_power() {
 
 #[test]
 fn fr10_the_power_hub_tells_every_session_and_each_new_one() {
-    let hub = PowerHub::new();
+    let hub = PowerHub::new(dsa_host_core::IDENTITY.guest);
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     let session = Arc::new(session);
@@ -3599,7 +3599,7 @@ fn assert_clock_near(body: Body, expected: std::time::SystemTime) {
 
 #[test]
 fn fr10_an_active_guest_writes_its_data_before_the_host_sleeps_and_is_active_again_on_waking() {
-    let hub = Arc::new(PowerHub::new());
+    let hub = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     let session = Arc::new(session);
@@ -3633,7 +3633,7 @@ fn fr10_an_active_guest_writes_its_data_before_the_host_sleeps_and_is_active_aga
 
 #[test]
 fn fr10_the_wait_before_the_host_sleeps_ends_in_time_without_an_answer() {
-    let hub = Arc::new(PowerHub::new());
+    let hub = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     let session = Arc::new(session);
@@ -3652,7 +3652,7 @@ fn fr10_the_wait_before_the_host_sleeps_ends_in_time_without_an_answer() {
 fn fr10_every_hosts_sleep_notification_waits_at_most_two_seconds_for_the_guest() {
     use dsa_host_core::power::{SleepEvent, SLEEP_WAIT};
     assert_eq!(SLEEP_WAIT, Duration::from_secs(2));
-    let hub = Arc::new(PowerHub::new());
+    let hub = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     let session = Arc::new(session);
@@ -3753,7 +3753,7 @@ fn host_memory(low: bool) -> Body {
 
 #[test]
 fn nfr2_a_host_short_of_memory_tells_the_guest_when_it_changes_and_when_the_agent_connects() {
-    let hub = PowerHub::new();
+    let hub = PowerHub::new(dsa_host_core::IDENTITY.guest);
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     let session = Arc::new(session);
@@ -3777,7 +3777,7 @@ fn nfr2_a_host_short_of_memory_tells_the_guest_when_it_changes_and_when_the_agen
 #[test]
 fn nfr2_a_window_opening_reads_memory_and_can_report_short() {
     use dsa_host_core::power::{MemoryFollow, MemoryMoment, MemoryWake};
-    let hub = Arc::new(PowerHub::new());
+    let hub = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
     // The host's available memory, in percent of 1000 KiB, as the platform would read it.
     let available = Arc::new(Mutex::new(500u64));
     let moments = Arc::new(Mutex::new(Vec::new()));
@@ -3836,7 +3836,7 @@ fn nfr2_a_window_opening_reads_memory_and_can_report_short() {
 #[test]
 fn nfr2_a_guest_memory_report_and_the_vms_stop_are_memory_moments() {
     use dsa_host_core::power::MemoryMoment;
-    let hub = PowerHub::new();
+    let hub = PowerHub::new(dsa_host_core::IDENTITY.guest);
     let moments = Arc::new(Mutex::new(Vec::new()));
     {
         let moments = Arc::clone(&moments);
@@ -3890,7 +3890,7 @@ fn host_memory_words(agent: &mut Box<dyn Connection>, within: Duration) -> Vec<B
 #[test]
 fn nfr2_a_host_short_of_memory_asks_nothing_while_the_agent_is_gone_and_tells_it_when_it_comes_back(
 ) {
-    let hub = PowerHub::new();
+    let hub = PowerHub::new(dsa_host_core::IDENTITY.guest);
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     let session = Arc::new(session);
