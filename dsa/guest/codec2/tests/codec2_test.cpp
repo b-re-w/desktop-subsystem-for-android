@@ -40,6 +40,9 @@
 #include "test_main.h"
 #include "video_messages.h"
 
+// The platform sources' logging, as the HAL builds them (shim/android-base).
+#include "android-base/logging.h"
+
 using namespace dsa::codec2;
 
 namespace {
@@ -259,6 +262,45 @@ TEST(fr26_a_session_whose_surface_gives_no_buffer_back_is_reported_once_to_recov
     }
     EXPECT_EQ(reported, 1);
     EXPECT_TRUE(watch.noBuffer(start + std::chrono::seconds(11)));
+}
+
+TEST(fr26_the_platforms_verbose_lines_are_not_written_unless_their_tag_asks) {
+    gLoggablePriority = ANDROID_LOG_INFO;
+    const int before = gLogLinesWritten;
+    int formatted = 0;
+    const auto counted = [&formatted] {
+        ++formatted;
+        return "Range(0..1)";
+    };
+    for (int i = 0; i < 1000; ++i) {
+        LOG(VERBOSE) << "NA.limitTo(" << counted() << ")";
+        LOG(DEBUG) << counted();
+    }
+    EXPECT_EQ(gLogLinesWritten, before);
+    EXPECT_EQ(formatted, 0);  // not even formatted
+    LOG(WARNING) << "kept";
+    LOG(ERROR) << "kept";
+    EXPECT_EQ(gLogLinesWritten, before + 2);
+    // A tag set to verbose (setprop log.tag.<tag> V) gets them again.
+    gLoggablePriority = ANDROID_LOG_VERBOSE;
+    LOG(VERBOSE) << counted();
+    EXPECT_EQ(gLogLinesWritten, before + 3);
+    gLoggablePriority = ANDROID_LOG_INFO;
+}
+
+// A minigbm handle's words after its native_handle header, as cros_gralloc_handle packs them.
+std::vector<int> crosHandleWords(uint32_t id, int fd, uint32_t firstOffset, uint64_t total, uint64_t reserved) {
+    std::vector<int> words(36, 0);
+    for (int i = 0; i < 5; ++i) {
+        words[i] = -1;
+    }
+    words[0] = fd;
+    words[9] = static_cast<int>(firstOffset);
+    words[17] = static_cast<int>(id);
+    words[26] = static_cast<int>(0xABCDDCBAu);
+    std::memcpy(&words[32], &reserved, sizeof(reserved));
+    std::memcpy(&words[34], &total, sizeof(total));
+    return words;
 }
 
 TEST(fr26_a_failure_on_every_picture_is_logged_once_in_a_while) {
