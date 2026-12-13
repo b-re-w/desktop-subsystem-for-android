@@ -36,7 +36,7 @@ class PointerCaptureTest {
     private val daemon = FakeMouseChannel()
     private val windows = FakeWindows()
     private val log = RecordingLog()
-    private val mouse = GuestMouse(daemon, { 300f to 200f }, { 1200 to 800 }, { emptyList() }, log)
+    private val mouse = GuestMouse(daemon, { 300f to 200f }, { 1200 to 800 }, log)
     private var focused: Int? = 7
     private val packages = mutableMapOf(7 to "com.example.game", 8 to "com.example.notes")
     private val sent = mutableListOf<Pair<Int, Boolean>>()

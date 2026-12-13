@@ -1,7 +1,7 @@
 package io.github.thisisthepy.dsa.agent.input
 
 import io.github.thisisthepy.dsa.agent.Log
-import io.github.thisisthepy.dsa.agent.tasks.TaskBounds
+import io.github.thisisthepy.dsa.agent.windowing.TaskArea
 
 /** The control daemon's `mouse` call, which reports on the guest's mouse device. */
 fun interface MouseChannel {
@@ -46,8 +46,8 @@ fun interface CursorPosition {
  * changes may move the pointer too, so [displayChanged] gives the daemon the place again.
  *
  * The host draws its own cursor, and the guest's is hidden. When the host's pointer leaves the
- * guest's windows, [park] moves the guest's pointer to a corner of the display that no task
- * covers, so no window keeps a hover the user no longer sees.
+ * guest's windows, [park] moves the guest's pointer to the display's bottom right pixel, in the
+ * strip no task may cover ([TaskArea]), so no window keeps a hover the user no longer sees.
  *
  * Not thread safe: the agent calls it from its input thread.
  */
@@ -56,8 +56,6 @@ class GuestMouse(
     private val cursor: CursorPosition,
     /** The default display's size in pixels; null while it is not known. */
     private val displaySize: () -> Pair<Int, Int>?,
-    /** Where every task and overlay window is on the display. */
-    private val windows: () -> Collection<TaskBounds>,
     private val log: Log,
 ) {
     /** The buttons down, as last given to the daemon. */
@@ -111,18 +109,13 @@ class GuestMouse(
     }
 
     /**
-     * Releases every button down and moves the pointer to a corner of the display that no
-     * window covers, so it hovers over none. A display whose every corner a window covers keeps
-     * the pointer where it is, buttons released. False when the daemon did not take it.
+     * Releases every button down and moves the pointer to the parking spot ([parkingSpot]),
+     * where it hovers over no task. False when the daemon did not take it.
      */
     fun park(): Boolean {
         val (width, height) = displaySize() ?: return false
-        val corner = freeCorner(width, height, windows())
-        if (corner == null) {
-            // No motion, the buttons up.
-            return buttons == 0 || captured(0f, 0f, 0)
-        }
-        return moveTo(corner.first.toFloat(), corner.second.toFloat(), 0)
+        val (x, y) = parkingSpot(width, height)
+        return moveTo(x.toFloat(), y.toFloat(), 0)
     }
 
     /** The display changed, and the framework may have moved its pointer: its place is read again. */
@@ -197,15 +190,10 @@ class GuestMouse(
             if (notches.isFinite()) Math.round(notches * NOTCH).coerceIn(-1_000_000, 1_000_000) else 0
 
         /**
-         * The first corner of a [width] by [height] display, top left, top right, bottom left
-         * then bottom right, in pixels, that none of [windows] covers; null when they cover all.
+         * Where the pointer parks on a [width] by [height] display: its bottom right pixel, in
+         * the strip no task may cover ([TaskArea]).
          */
-        fun freeCorner(width: Int, height: Int, windows: Collection<TaskBounds>): Pair<Int, Int>? {
-            if (width <= 0 || height <= 0) return null
-            val corners = listOf(0 to 0, width - 1 to 0, 0 to height - 1, width - 1 to height - 1)
-            return corners.firstOrNull { (x, y) ->
-                windows.none { it.left <= x && x < it.right && it.top <= y && y < it.bottom }
-            }
-        }
+        fun parkingSpot(width: Int, height: Int): Pair<Int, Int> = (width - 1).coerceAtLeast(0) to
+            (height - 1).coerceAtLeast(0)
     }
 }

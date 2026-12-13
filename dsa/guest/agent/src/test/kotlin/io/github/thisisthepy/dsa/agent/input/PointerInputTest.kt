@@ -22,7 +22,7 @@ class PointerInputTest {
 
     /** Where the framework says its pointer is. */
     private var cursor: Pair<Float, Float>? = 300f to 200f
-    private val mouse = GuestMouse(daemon, { cursor }, { 1200 to 800 }, { bounds.values }, log)
+    private val mouse = GuestMouse(daemon, { cursor }, { 1200 to 800 }, log)
     private val input = PointerInput(injector, { bounds[it] }, log, mouse) { taskId, keyCode, down ->
         navigation += Triple(taskId, keyCode, down)
     }
@@ -178,15 +178,10 @@ class PointerInputTest {
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_EXIT, 6f, 5f, taskId = 7))
         assertEquals(620f to 80f, daemon.moves().last().let { it.first to it.second })
 
-        // Leaving the second window parks the pointer in the first corner no window covers.
+        // Leaving the second window parks the pointer at the display's bottom right pixel, in
+        // the strip no task may cover.
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_EXIT, 20f, 30f, taskId = 8))
-        assertEquals(Triple(0f, 0f, 0), daemon.moves().last())
-
-        // A window over that corner sends it to the next free one.
-        bounds[9] = TaskBounds(0, 0, 50, 50)
-        input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 20f, 30f, taskId = 8))
-        input.handle(event(PointerAction.POINTER_ACTION_HOVER_EXIT, 20f, 30f, taskId = 8))
-        assertEquals(Triple(1199f, 0f, 0), daemon.moves().last())
+        assertEquals(Triple(1199f, 799f, 0), daemon.moves().last())
     }
 
     @Test
@@ -232,7 +227,7 @@ class PointerInputTest {
         daemon.connected = false
         input.handle(event(PointerAction.POINTER_ACTION_HOVER_MOVE, 5f, 5f))
         assertTrue(daemon.calls.isEmpty())
-        val refusing = GuestMouse({ _, _, _, _, _, _ -> throw IllegalArgumentException("no mouse") }, { cursor }, { 1200 to 800 }, { emptyList() }, log)
+        val refusing = GuestMouse({ _, _, _, _, _, _ -> throw IllegalArgumentException("no mouse") }, { cursor }, { 1200 to 800 }, log)
         refusing.moveTo(1f, 1f, 0)
         refusing.moveTo(2f, 1f, 0)
         assertEquals(1, log.lines.count { "refused the host's mouse" in it })

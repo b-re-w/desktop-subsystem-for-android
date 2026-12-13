@@ -365,7 +365,6 @@ class Agent(
         { kind, x, y, buttons, wheel, hwheel -> channel.mouse(kind, x, y, buttons, wheel, hwheel) },
         cursorPosition,
         ::displaySizeForInput,
-        { taskBounds.values },
         log,
     )
     private val pointer = PointerInput(
@@ -627,7 +626,13 @@ class Agent(
     }
     private val playServices =DesktopPlayServices(componentStates, scheduler, log, clock)
     private val freeform = FreeformSetup(windowing, scheduler, log)
-    private val arranger = TaskArranger(actions, windowing::displaySize, log)
+    // Tasks stay out of the strip the guest's mouse pointer parks in; the area is also what the
+    // host is told is the largest a task can be.
+    private val arranger = TaskArranger(
+        actions,
+        { io.github.thisisthepy.dsa.agent.windowing.TaskArea.of(windowing.displaySize()) },
+        log,
+    )
     private val captions = CaptionInsets(actions, log)
     private val belowTitleBar = BelowTitleBar()
     private val titleBarContract = TitleBarContract()

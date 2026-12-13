@@ -534,8 +534,11 @@ dropped.
   the display changes. The host draws its own cursor: the guest's displays hide theirs and do
   not scale the mouse's motion (framework patch 0024).
 - The host's cancel releases the buttons. When the pointer leaves the window it is in, the
-  agent parks it in a corner of the display that no window covers, so no app keeps a hover the
-  user no longer sees. When the host or the agent goes away, the daemon releases every button
+  agent parks it at the display's bottom right pixel, so no app keeps a hover the user no longer
+  sees. Tasks never cover that pixel: they stay out of a one pixel strip on the right and at the
+  bottom of the display, which the host adds to the display's size, and a task the framework
+  opens over the whole display is made to fit. The largest size the host hears for a task is
+  the display less that strip. When the host or the agent goes away, the daemon releases every button
   still down.
 - The framework's `ScrollView`, `HorizontalScrollView`, `ListView` and `GridView` stretch their
   edge under the wheel and spring back, as under a finger (framework patch 0023).
