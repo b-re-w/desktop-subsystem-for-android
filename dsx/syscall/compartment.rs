@@ -142,6 +142,7 @@ impl Compartment {
         let thread = Thread {
             host,
             trap: self.trap,
+            in_target: false,
         };
         thread.set(&x86_64::user_start(
             entry,
@@ -156,6 +157,9 @@ impl Compartment {
 pub struct Thread<'a> {
     host: host::Thread<'a>,
     trap: SyscallTrap,
+    // The thread stands inside the system call target, in ring 0, with the caller's
+    // instruction pointer in rcx and its flags in r11, as `syscall` left them.
+    in_target: bool,
 }
 
 impl Thread<'_> {
@@ -164,10 +168,12 @@ impl Thread<'_> {
     /// After [`Exit::Syscall`] the thread stands just behind the call: running it again
     /// continues the code, with whatever [`Thread::set`] put in its registers as the result.
     pub fn run(&mut self) -> Result<Exit, Error> {
+        self.in_target = false;
         match self.host.run()? {
             host::Left::Halted { at }
                 if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
             {
+                self.in_target = true;
                 Ok(Exit::Syscall)
             }
             host::Left::Halted { .. } => Ok(Exit::Fault { vector: 13 }),
@@ -225,6 +231,40 @@ impl Thread<'_> {
     /// Sets each register to its value.
     pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
         self.host.set(registers)
+    }
+
+    /// The thread's frame: the registers its code sees, in the order of [`x86_64::FRAME`], as
+    /// they are for the code at the point it left the compartment.
+    pub fn frame(&self) -> Result<[u64; x86_64::FRAME.len()], Error> {
+        let mut frame = [0; x86_64::FRAME.len()];
+        frame.copy_from_slice(&self.get(&x86_64::FRAME)?);
+        if self.in_target {
+            // `syscall` moved the caller's instruction pointer to rcx and its flags to r11.
+            frame[x86_64::FRAME_RIP] = frame[1];
+            frame[x86_64::FRAME_RFLAGS] = frame[11];
+        }
+        Ok(frame)
+    }
+
+    /// Makes the thread continue in user code with exactly this frame, wherever it stands.
+    /// This is how the kernel starts a thread, returns from a signal handler, or resumes a
+    /// thread with registers that a plain return from a system call cannot give (`sysretq`
+    /// always overwrites rcx and r11).
+    pub fn set_frame(&mut self, frame: &[u64; x86_64::FRAME.len()]) -> Result<(), Error> {
+        let mut registers: Vec<(Reg, Value)> = x86_64::FRAME
+            .iter()
+            .zip(frame)
+            .map(|(&register, &value)| (register, Value::Word(value)))
+            .collect();
+        // The thread may stand in the target, in ring 0: the user selectors take it out.
+        registers.extend(
+            x86_64::user_start(0, 0, self.trap == SyscallTrap::Target)
+                .into_iter()
+                .filter(|(register, _)| matches!(register, Reg::Cs | Reg::Ss)),
+        );
+        self.set(&registers)?;
+        self.in_target = false;
+        Ok(())
     }
 }
 

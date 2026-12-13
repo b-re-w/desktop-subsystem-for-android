@@ -1,0 +1,62 @@
+//! The queue that carries the kernel's changes of an address space to its process.
+#![cfg(windows)]
+
+use dsx_memory::{Access, Change, Changes, Pool, PAGE};
+use std::sync::Arc;
+
+fn change(number: u64) -> Change {
+    if number % 3 == 0 {
+        Change::Unmap {
+            guest: number * PAGE,
+            pages: number + 1,
+        }
+    } else {
+        Change::Map {
+            guest: number * PAGE,
+            pages: number + 1,
+            at: (number % 8) * PAGE,
+            access: [Access::READ, Access::READ_WRITE, Access::READ_EXECUTE][number as usize % 3],
+        }
+    }
+}
+
+#[test]
+fn fr48_changes_arrive_in_order_and_once_through_another_view_of_the_pool() {
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(4 * PAGE, PAGE).unwrap();
+    // SAFETY: the handle is this process's own, and the second view is leaked, so only
+    // `pool` closes it.
+    let other = Arc::new(unsafe { Pool::open(pool.handle(), pool.len()).unwrap() });
+    let kernel = Changes::new(pool, 4 * PAGE, 1);
+    let process = Changes::new(other.clone(), 4 * PAGE, 1);
+    std::mem::forget(other);
+
+    assert!(process.take().is_empty());
+    // More rounds than the queue is long, so the records wrap.
+    let mut next = 0;
+    for round in 0..40 {
+        let count = round % 7 + 1;
+        for number in next..next + count {
+            assert!(kernel.push(change(number)));
+        }
+        let expected: Vec<Change> = (next..next + count).map(change).collect();
+        assert_eq!(process.take(), expected);
+        assert!(process.take().is_empty());
+        next += count;
+    }
+    assert!(next > kernel.capacity());
+}
+
+#[test]
+fn fr48_a_full_queue_takes_no_more_until_the_process_applies_it() {
+    let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+    pool.commit(0, PAGE).unwrap();
+    let queue = Changes::new(pool, 0, 1);
+    for number in 0..queue.capacity() {
+        assert!(queue.push(change(number)));
+    }
+    assert!(!queue.push(change(999)));
+    assert_eq!(queue.take().len() as u64, queue.capacity());
+    assert!(queue.push(change(999)));
+    assert_eq!(queue.take(), [change(999)]);
+}

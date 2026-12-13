@@ -1,0 +1,206 @@
+//! A guest process in a host process of its own, and the kernel's side in this one: the code's
+//! system calls and faults cross to the kernel's process, and what the kernel decides about
+//! memory is what the code sees.
+//!
+//! These need the computer's hypervisor. Where it is off, each test says so and passes without
+//! running.
+#![cfg(windows)]
+
+use dsx_memory::{Access, Change, Pool, PAGE};
+use dsx_process::kernel::Guest;
+use dsx_syscall::x86_64::{FRAME_RFLAGS, FRAME_RIP};
+use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
+use std::path::Path;
+use std::sync::Arc;
+
+const HOST: &str = env!("CARGO_BIN_EXE_dsx-process-host");
+const CODE_AT: u64 = 0x40_0000;
+const DATA_AT: u64 = 0x60_0000;
+const GETPID: u64 = 39;
+const EXIT: u64 = 60;
+
+fn hypervisor() -> bool {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+    }
+    Compartment::available()
+}
+
+fn map(guest: u64, at: u64, access: Access) -> Change {
+    Change::Map {
+        guest,
+        pages: 1,
+        at,
+        access,
+    }
+}
+
+/// The frame a thread starts with: at the code, with a stack pointer and clean flags.
+fn entry() -> Box<Frame> {
+    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
+    frame[FRAME_RIP] = CODE_AT;
+    frame[FRAME_RFLAGS] = 0x2;
+    Box::new(frame)
+}
+
+fn syscall(number: u64, first: u64) -> Request {
+    let mut arguments = [0; 6];
+    arguments[0] = first;
+    Request::Syscall(Call { number, arguments })
+}
+
+/// A system call's number and first argument, whatever the other registers hold.
+fn number_and_first(request: Option<Request>) -> (u64, u64) {
+    match request {
+        Some(Request::Syscall(call)) => (call.number, call.arguments[0]),
+        other => panic!("a system call was expected, not {other:?}"),
+    }
+}
+
+#[test]
+fn fr48_a_guest_process_runs_code_whose_calls_and_faults_reach_the_kernel_process() {
+    if !hypervisor() {
+        return;
+    }
+    // mov eax, 39; syscall; mov [DATA_AT], eax; mov edi, [DATA_AT]; mov eax, 60; syscall
+    let code = [
+        0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x89, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x8B,
+        0x3C, 0x25, 0x00, 0x00, 0x60, 0x00, 0xB8, 0x3C, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    ];
+    // Pool pages: the queue of changes, the code, and one page of data handed out later.
+    let (queue, text, data) = (0, 2 * PAGE, 3 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(text, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let (channel, changes) = (guest.channel.clone(), &guest.changes);
+
+    // The thread asks for its registers; the kernel maps the code and gives them.
+    assert_eq!(channel.next(), Some(Request::Start));
+    assert!(changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    channel.reply(Reply::SetFrame(entry()));
+
+    // The first system call. The kernel looks at the whole frame before it answers, and
+    // answers by setting the whole frame, as it does when a signal handler returns.
+    assert_eq!(number_and_first(channel.next()), (GETPID, 0));
+    channel.reply(Reply::WantFrame);
+    let Some(Request::Frame(mut frame)) = channel.next() else {
+        panic!("the frame was expected");
+    };
+    assert_eq!(frame[0], GETPID, "rax holds the call's number");
+    assert_eq!(
+        frame[FRAME_RIP],
+        CODE_AT + 7,
+        "the code stands behind its call"
+    );
+    frame[0] = 1234;
+    channel.reply(Reply::SetFrame(frame));
+
+    // The store goes to an address with nothing behind it. The kernel hands out a page.
+    assert_eq!(
+        channel.next(),
+        Some(Request::Memory {
+            address: DATA_AT,
+            write: true,
+            execute: false
+        })
+    );
+    pool.commit(data, PAGE).unwrap();
+    assert!(changes.push(map(DATA_AT, data, Access::READ_WRITE)));
+    channel.reply(Reply::Resume);
+
+    // The code read back what it stored and ends with it as its first argument.
+    assert_eq!(channel.next(), Some(syscall(EXIT, 1234)));
+    channel.reply(Reply::Exit(7));
+    assert_eq!(guest.wait().unwrap().code(), Some(7));
+    let mut stored = [0; 4];
+    pool.read(data, &mut stored).unwrap();
+    assert_eq!(u32::from_le_bytes(stored), 1234);
+}
+
+#[test]
+fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
+    if !hypervisor() {
+        return;
+    }
+    // mov eax, 39; syscall; add [DATA_AT], al; mov eax, 60; syscall
+    let code = [
+        0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x00, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xB8,
+        0x3C, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    ];
+    // Pool pages: a queue for each process, the code and one data page both share, and a
+    // private copy of the data for each.
+    let (text, shared) = (4 * PAGE, 5 * PAGE);
+    let copies = [6 * PAGE, 7 * PAGE];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 8 * PAGE).unwrap();
+    pool.write(text, &code).unwrap();
+    pool.write(shared, &[40]).unwrap();
+
+    // As after a fork: both processes have the same pages, the data read-only.
+    let guests: Vec<Guest> = [0, 2 * PAGE]
+        .into_iter()
+        .map(|queue| Guest::start(Path::new(HOST), &pool, queue, 2).unwrap())
+        .collect();
+    for guest in &guests {
+        assert_eq!(guest.channel.next(), Some(Request::Start));
+        assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+        assert!(guest.changes.push(map(DATA_AT, shared, Access::READ)));
+        guest.channel.reply(Reply::SetFrame(entry()));
+    }
+    // Each gets its own answer, and each then writes to the page both still share.
+    for (guest, answer) in guests.iter().zip([1, 2]) {
+        assert_eq!(number_and_first(guest.channel.next()), (GETPID, 0));
+        guest.channel.reply(Reply::Return(answer));
+        assert_eq!(
+            guest.channel.next(),
+            Some(Request::Memory {
+                address: DATA_AT,
+                write: true,
+                execute: false
+            })
+        );
+    }
+    // Both stand at their write, with the page attached to both compartments. The kernel
+    // gives each a copy of its own.
+    for (guest, copy) in guests.iter().zip(copies) {
+        pool.copy(shared, copy, PAGE).unwrap();
+        assert!(guest.changes.push(map(DATA_AT, copy, Access::READ_WRITE)));
+        guest.channel.reply(Reply::Resume);
+        assert_eq!(number_and_first(guest.channel.next()).0, EXIT);
+        guest.channel.reply(Reply::Exit(0));
+    }
+    for guest in guests {
+        assert_eq!(guest.wait().unwrap().code(), Some(0));
+    }
+    let byte = |at| {
+        let mut byte = [0];
+        pool.read(at, &mut byte).unwrap();
+        byte[0]
+    };
+    assert_eq!(byte(copies[0]), 41);
+    assert_eq!(byte(copies[1]), 42);
+    assert_eq!(byte(shared), 40, "the shared page is as it was");
+}
+
+#[test]
+fn fr48_the_kernel_side_stops_waiting_when_a_guest_process_ends() {
+    if !hypervisor() {
+        return;
+    }
+    let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+    pool.commit(0, 2 * PAGE).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2).unwrap();
+    let channel = guest.channel.clone();
+    assert_eq!(channel.next(), Some(Request::Start));
+    channel.reply(Reply::Exit(3));
+    // The process is gone, so no request comes, and the wait for one ends.
+    assert_eq!(channel.next(), None);
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+#[test]
+fn fr48_a_program_that_cannot_be_started_is_an_error_not_a_wait() {
+    let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+    assert!(Guest::start(Path::new("no-such-program.exe"), &pool, 0, 2).is_err());
+}

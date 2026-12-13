@@ -45,6 +45,44 @@ pub enum Reg {
     Ss,
 }
 
+/// The registers a thread's code can see and change: what the kernel saves and restores when
+/// it delivers a signal or switches what a thread runs. A frame holds their values in this
+/// order.
+pub const FRAME: [Reg; 18] = [
+    Reg::Rax,
+    Reg::Rcx,
+    Reg::Rdx,
+    Reg::Rbx,
+    Reg::Rsp,
+    Reg::Rbp,
+    Reg::Rsi,
+    Reg::Rdi,
+    Reg::R8,
+    Reg::R9,
+    Reg::R10,
+    Reg::R11,
+    Reg::R12,
+    Reg::R13,
+    Reg::R14,
+    Reg::R15,
+    Reg::Rip,
+    Reg::Rflags,
+];
+/// Where the instruction pointer and the flags are in a frame.
+pub const FRAME_RIP: usize = 16;
+pub const FRAME_RFLAGS: usize = 17;
+
+/// The registers a system call's number and six arguments are in, in that order.
+pub const SYSCALL: [Reg; 7] = [
+    Reg::Rax,
+    Reg::Rdi,
+    Reg::Rsi,
+    Reg::Rdx,
+    Reg::R10,
+    Reg::R8,
+    Reg::R9,
+];
+
 /// A segment register as the processor holds it once loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Segment {

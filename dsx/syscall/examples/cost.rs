@@ -21,7 +21,7 @@ fn main() {
 #[cfg(windows)]
 mod windows {
     use dsx_syscall::x86_64::{Reg, Value};
-    use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, SyscallTrap};
+    use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, Request, SyscallTrap};
     use std::time::Duration;
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -106,7 +106,7 @@ mod windows {
         // process alone.
         let channel = unsafe { Channel::open(handles, Duration::from_micros(number(3))) }
             .expect("the channel");
-        while let Some(call) = channel.next() {
+        while let Some(Request::Syscall(call)) = channel.next() {
             channel.answer(call.number);
         }
     }

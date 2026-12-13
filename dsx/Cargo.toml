@@ -4,7 +4,7 @@
 # path.
 [workspace]
 resolver = "2"
-members = ["base", "memory", "syscall"]
+members = ["base", "memory", "process", "syscall"]
 
 [workspace.package]
 edition = "2021"
@@ -15,4 +15,5 @@ publish = false
 [workspace.dependencies]
 dsx-base = { path = "base" }
 dsx-memory = { path = "memory" }
+dsx-process = { path = "process" }
 dsx-syscall = { path = "syscall" }
