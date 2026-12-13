@@ -82,6 +82,9 @@ dependencies = [
 [[package]]
 name = "dsx-base"
 version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
 
 [[package]]
 name = "dsx-memory"

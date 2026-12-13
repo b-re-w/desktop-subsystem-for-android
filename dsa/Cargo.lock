@@ -609,6 +609,7 @@ dependencies = [
  "dsa-exe-resources",
  "dsa-gfx-sys",
  "dsa-host-core",
+ "dsx-base",
  "dsx-protocol",
  "dsx-transport",
  "ed25519-dalek",
@@ -638,6 +639,9 @@ dependencies = [
 [[package]]
 name = "dsx-base"
 version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "dsx-protocol"

@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Shell::{
     FOLDERID_Videos, SHGetKnownFolderPath,
 };
 
-use crate::pipe::{current_user_sid, OwnedHandle};
+use dsx_base::user::{current_user_sid, OwnedHandle};
 
 /// The folder in Android's shared storage the user's folders go under.
 pub const LOCATION: &str = dsa_host_core::file_share::LOCATION;
@@ -58,7 +58,7 @@ impl UserFolders {
         if current_user_sid().is_ok_and(|me| me == self.sid) {
             return Ok(None);
         }
-        crate::window_manager::user_token(&self.sid).map(Some)
+        dsx_base::user::user_token(&self.sid).map(Some)
     }
 }
 

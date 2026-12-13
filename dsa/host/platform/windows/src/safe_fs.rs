@@ -337,9 +337,9 @@ pub fn remove_plain_file(path: &Path) -> Result<bool, String> {
 pub fn as_user<T>(sid: &str, work: impl FnOnce() -> T) -> Result<T, String> {
     let restore = Restore::capture()?;
     let already_user = if restore.0.is_null() {
-        crate::pipe::current_user_sid().is_ok_and(|me| me == sid)
+        dsx_base::user::current_user_sid().is_ok_and(|me| me == sid)
     } else {
-        crate::pipe::sid_of_token(restore.0).is_ok_and(|me| me == sid)
+        dsx_base::user::sid_of_token(restore.0).is_ok_and(|me| me == sid)
     };
     if already_user {
         return Ok(work());
@@ -350,7 +350,7 @@ pub fn as_user<T>(sid: &str, work: impl FnOnce() -> T) -> Result<T, String> {
         // SAFETY: ends the current thread's impersonation while `restore` holds the token.
         unsafe { SetThreadToken(std::ptr::null(), std::ptr::null_mut()) };
     }
-    let token = crate::window_manager::user_token(sid)
+    let token = dsx_base::user::user_token(sid)
         .map_err(|e| format!("{sid} is not signed in, so this is not done as them ({e})"))?;
     // SAFETY: the user's token; this thread acts as the user until `restore` is dropped.
     if unsafe { ImpersonateLoggedOnUser(token.0) } == 0 {
@@ -540,7 +540,7 @@ mod tests {
 
     #[test]
     fn nfr5_as_user_runs_for_this_user_and_refuses_an_unsigned_in_sid() {
-        let me = crate::pipe::current_user_sid().unwrap();
+        let me = dsx_base::user::current_user_sid().unwrap();
         let out = as_user(&me, || as_user(&me, || 42)).unwrap().unwrap();
         assert_eq!(out, 42);
         let why = as_user("S-1-5-21-1-2-3-999999", || ()).unwrap_err();
