@@ -6,6 +6,7 @@
 resolver = "2"
 members = [
     "base",
+    "files",
     "memory",
     "process",
     "protocol",
@@ -23,6 +24,7 @@ publish = false
 
 [workspace.dependencies]
 dsx-base = { path = "base" }
+dsx-files = { path = "files" }
 dsx-memory = { path = "memory" }
 dsx-process = { path = "process" }
 dsx-protocol = { path = "protocol" }

@@ -15,10 +15,10 @@ use std::ffi::{CStr, CString};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::file_share::ShareHost;
+use crate::file_share::ShareHost;
 
 /// The folder in Android's shared storage the user's folders go under.
-pub const LOCATION: &str = dsa_host_core::file_share::LOCATION;
+pub const LOCATION: &str = crate::file_share::LOCATION;
 
 /// The `user-dirs.dirs` key for each shared folder name.
 fn xdg_key(name: &str) -> Option<&'static str> {

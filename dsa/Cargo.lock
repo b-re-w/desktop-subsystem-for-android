@@ -541,6 +541,7 @@ dependencies = [
  "dsa-ext4",
  "dsa-host-core",
  "dsx-base",
+ "dsx-files",
  "dsx-protocol",
  "dsx-transport",
  "ed25519-dalek",
@@ -558,6 +559,7 @@ dependencies = [
  "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-host-unix",
+ "dsx-files",
  "dsx-protocol",
  "dsx-transport",
  "image",
@@ -583,6 +585,7 @@ dependencies = [
  "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-host-unix",
+ "dsx-files",
  "dsx-protocol",
  "dsx-transport",
  "libc",
@@ -609,6 +612,8 @@ dependencies = [
  "dsa-exe-resources",
  "dsa-gfx-sys",
  "dsa-host-core",
+ "dsx-base",
+ "dsx-files",
  "dsx-protocol",
  "dsx-transport",
  "ed25519-dalek",
@@ -638,6 +643,20 @@ dependencies = [
 [[package]]
 name = "dsx-base"
 version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-files"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-protocol",
+ "dsx-transport",
+ "libc",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "dsx-protocol"

@@ -82,6 +82,20 @@ dependencies = [
 [[package]]
 name = "dsx-base"
 version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
+name = "dsx-files"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-protocol",
+ "dsx-transport",
+ "libc",
+ "windows-sys",
+]
 
 [[package]]
 name = "dsx-memory"

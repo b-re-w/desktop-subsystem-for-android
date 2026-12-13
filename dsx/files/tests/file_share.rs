@@ -5,13 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dsa_host_core::file_share::ninep::{errno, Input, Output, Server};
-use dsa_host_core::file_share::{
-    serve_connection, share_proof, PlainShareHost, Sharing, SharingNow,
-};
-use dsa_protocol::auth::BootSecret;
-use dsa_transport::memory;
-use dsa_transport::{Connector, Listener};
+use dsx_files::file_share::ninep::{errno, Input, Output, Server};
+use dsx_files::file_share::{serve_connection, share_proof, PlainShareHost, Sharing, SharingNow};
+use dsx_protocol::auth::BootSecret;
+use dsx_transport::memory;
+use dsx_transport::{Connector, Listener};
 
 const RLERROR: u8 = 7;
 

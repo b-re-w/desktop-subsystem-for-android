@@ -576,6 +576,18 @@ jobs:
         working-directory: dsx
         run: cargo test --no-fail-fast -p dsx-transport
 
+      # The shared core's macOS files (`*.macos.rs`) build only on a Mac, so this is where they
+      # are linted and tested. The other hosts' files are in "Test the Rust code".
+      - name: Lint the shared core on macOS
+        if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
+        working-directory: dsx
+        run: cargo clippy -p dsx-files --all-targets -- -D warnings
+
+      - name: Test the shared core on macOS
+        if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
+        working-directory: dsx
+        run: cargo test --no-fail-fast -p dsx-files
+
       # "Test the Rust code" fails on formatting already; here it must not hide what the
       # build and the tests say.
       - name: Check formatting

@@ -29,7 +29,7 @@ die() {
 # the host programs, the settings app and setup, the protocol, and the files the host build
 # reads beside them. Both: the workflows and scripts that build them.
 image_paths='^(dsa/guest/|dsa/kernel/|dsa/graphics/|dsx/protocol/|dsa/android-versions\.json$|dsa/Cargo\.(toml|lock)$|\.github/actions/guest-kernel/)'
-installer_paths='^(dsa/host/|dsx/(base|protocol)/|dsa/brand/|dsa/android-versions\.json$|dsa/Cargo\.(toml|lock)$|dsa/about\.toml$|dsa/third-party\.toml$|dsa/guest/image/inputs\.json$|\.github/actions/windows-installer/)'
+installer_paths='^(dsa/host/|dsx/(base|files|protocol)/|dsa/brand/|dsa/android-versions\.json$|dsa/Cargo\.(toml|lock)$|dsa/about\.toml$|dsa/third-party\.toml$|dsa/guest/image/inputs\.json$|\.github/actions/windows-installer/)'
 both_paths='^(\.github/workflows/(release-image|dev-build)\.yml$|\.github/scripts/release/dev-build-plan\.sh$)'
 # Documents and tests: they change nothing that is built.
 ignored='(\.md$|/tests?/|/test_[^/]*$|_test\.[a-z]+$)'
