@@ -88,8 +88,9 @@ fi
 # A staging grant larger than 16 MiB (a capture of a whole display) goes back to the host once
 # the copy that needed it is done, rather than staying with the device for good.
 # Without a device that makes sync files the host signals (no virtio-gpu, no goldfish sync),
-# a fence exported as a sync file is waited for on the host and goes out already signalled,
-# rather than as -1, which ANGLE takes as a failed export.
+# a fence exported as a sync file comes from DSA's sync device (/dev/dsa_sync) at once, and one
+# thread per process signals it when the host has finished the fence, rather than -1, which
+# ANGLE takes as a failed export.
 for patch in "$patch_dir"/guest/mesa/*.patch; do
     git -C "$mesa_dir" apply --recount --check "$patch"
     git -C "$mesa_dir" apply --recount "$patch"
