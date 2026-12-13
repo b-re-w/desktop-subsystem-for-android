@@ -6,7 +6,8 @@
 # changes come from: it takes the commits in BEFORE..AFTER that touched those paths and
 # replays them, limited to those paths, on a new branch of DEST_DIR. Commits that came from
 # DEST in the first place carry a Core-Sync-From trailer and are skipped, so a change never
-# echoes back, and a commit whose change DEST already has is dropped as empty.
+# echoes back. A commit DEST already carries (its trailer names it) is skipped too, and a
+# commit whose change DEST already has is dropped as empty.
 #
 # Usage: core-sync.sh BEFORE AFTER DEST_DIR FROM_NAME
 #   DEST_DIR   the repository the commits go to, with its base branch checked out
@@ -23,10 +24,15 @@ if [[ -z "$before" || "$before" =~ ^0+$ ]] || ! git cat-file -e "$before^{commit
   before="$(git rev-parse "$after^")"
 fi
 
+# What DEST already carries, by its trailers. A range can hold such commits again: a branch
+# that merged its base brings the base's commits into the range of its own first commit.
+carried="$(git -C "$peer" log --format=%B | sed -n "s/^Core-Sync-From: ${self}@\\([0-9a-f]\\{40\\}\\)$/\\1/p")"
+
 commits=()
 while read -r c; do
   [[ -z "$c" ]] && continue
   if git log -1 --format=%B "$c" | grep -q '^Core-Sync-From: '; then continue; fi
+  if grep -qx "$c" <<<"$carried"; then continue; fi
   commits+=("$c")
 done < <(git log --reverse --no-merges --format=%H "$before..$after" -- "${paths[@]}")
 
