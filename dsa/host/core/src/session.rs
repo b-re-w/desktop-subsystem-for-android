@@ -273,8 +273,8 @@ pub enum StopReason {
     /// The launcher could not start the guest.
     GuestFailedToStart(String),
     /// The host did not run the guest: it refused to create or start it, or the guest's
-    /// process ended before the guest printed anything ([`GuestLauncher::failure_side`]). The
-    /// image is not to blame. `diagnostics` is what the launcher could tell about the boot.
+    /// process ended before the guest printed anything, or it printed nothing until its agent
+    /// was given up on ([`GuestLauncher::failure_side`]). The image is not to blame. `diagnostics` is what the launcher could tell about the boot.
     HostFailed {
         why: String,
         diagnostics: Option<String>,
@@ -317,6 +317,16 @@ pub enum StopReason {
     /// What the guest cannot run without was lost while it ran and did not come back. The
     /// guest was stopped so that it does not crash-loop; a new start waits for it.
     PrerequisiteLost(String),
+}
+
+/// The account of a boot whose agent did not connect within `waited` while its guest never
+/// ran.
+fn never_ran(waited: Duration) -> String {
+    format!(
+        "the agent did not connect to the control channel within {:.1} s, and the guest printed \
+         nothing in that time, so its kernel never started",
+        waited.as_secs_f64()
+    )
 }
 
 impl fmt::Display for StopReason {
@@ -588,9 +598,9 @@ pub trait GuestLauncher: Send + 'static {
     }
 
     /// Which side the start that just failed failed on: the host, when it never ran the
-    /// guest, or the guest. The session asks right after a start failed or the guest ended
-    /// during boot, before it stops the guest. Only a guest-side failure counts against the
-    /// image. The default, for a launcher that cannot tell, is the guest.
+    /// guest, or the guest. The session asks right after a start failed, the guest ended
+    /// during boot, or its agent did not connect in time, before it stops the guest. Only a
+    /// guest-side failure counts against the image. The default, for a launcher that cannot tell, is the guest.
     fn failure_side(&mut self) -> crate::start_failure::FailureSide {
         crate::start_failure::FailureSide::Guest
     }
@@ -8388,10 +8398,24 @@ impl Worker {
             let now = Instant::now();
             if now >= deadline {
                 let waited = now - started;
-                self.stop_failed_start(|diagnostics| StopReason::AgentDidNotConnect {
-                    waited,
-                    diagnostics,
-                });
+                // A guest that printed nothing in all that time never ran: its kernel was not
+                // started (on ARM64 Windows, a firmware that found no kernel to load), which
+                // says nothing about the image.
+                match self.launcher.failure_side() {
+                    crate::start_failure::FailureSide::Host => {
+                        let why = never_ran(waited);
+                        self.stop_failed_start(|diagnostics| StopReason::HostFailed {
+                            why,
+                            diagnostics,
+                        })
+                    }
+                    crate::start_failure::FailureSide::Guest => {
+                        self.stop_failed_start(|diagnostics| StopReason::AgentDidNotConnect {
+                            waited,
+                            diagnostics,
+                        })
+                    }
+                }
                 return;
             }
             let wake = if self.exit_notified {
