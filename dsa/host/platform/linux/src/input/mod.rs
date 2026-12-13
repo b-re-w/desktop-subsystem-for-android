@@ -7,7 +7,7 @@
 //! - [`xkb`]: the keyboard layout, loaded from libxkbcommon at run time (Linux only).
 //! - [`evdev`]: the game controllers under `/dev/input` (Linux only).
 
-pub mod gamepad;
+pub use dsx_hal::gamepads::evdev as gamepad;
 pub mod keymap;
 pub mod pointer;
 pub mod text_input;

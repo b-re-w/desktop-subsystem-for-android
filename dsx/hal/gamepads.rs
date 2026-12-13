@@ -7,7 +7,15 @@
 //! gamepad: its buttons, sticks and triggers, its connection and disconnection, and its rumble,
 //! which comes back the same way.
 //!
-//! Nothing here names a host operating system API.
+//! Nothing here names a host operating system API. [`evdev`] holds the Linux kernel's gamepad
+//! codes as plain rules.
+
+// Each host's controller reader.
+#[cfg(target_os = "linux")]
+#[path = "gamepads.linux.rs"]
+pub mod host;
+
+pub mod evdev;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
