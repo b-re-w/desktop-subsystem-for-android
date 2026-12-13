@@ -46,8 +46,8 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | 순서 | 단계 | 하는 일 | 넘어가는 조건 | 근거 |
 |---|---|---|---|---|
 | 0 | 기준선 재기 | 세 값은 Windows `arch/`를 만들기 전에 지금 DSA에서 먼저 잴 수 있다. 쉬는 Android가 건드리는 메모리, 초당 시스템 콜 수, CTS 기준 통과율이다. 여기에 WHP exit 왕복 시간을 더한다. 지금 VM 구조의 값(앱 없음 292~422 MiB, FLO 하나 1,220 MiB, 쉬는 동안 초당 시스템 콜 113번, binder 트랜잭션 초당 약 61번)은 RESEARCH R81, R100에 있다 | 네 값이 측정 환경과 함께 RESEARCH에 있다. FLO를 쓸 때의 초당 시스템 콜 수와 WHP exit 왕복 시간으로 시스템 콜 비용을 계산해 RESEARCH에 적는다 | INTENT D1, D8, SPEC NFR-1, FR-48 |
-| 1 | 정책을 core로 모으기 | 플랫폼마다 따로 있는 정책을 지금의 `dsa/host/core`로 모은다(ARCHITECTURE §4의 20단계, 단계마다 PR 하나). "VM 구조만" 단계(4, 9, 10, 11)는 `preview`의 1.2.x 일이다 | 단계마다 core 시험이 지금 Windows가 내는 값을 그대로 기대값으로 삼아 통과하고, macOS와 Linux의 사본이 없어진다 | INTENT D13, ARCHITECTURE §4 |
-| 2 | 코드를 `dsx/`와 `subsystems/dsa/`로 옮기기 | ARCHITECTURE §1.4의 순서: 프로토콜과 로컬 API 틀을 `dsx/` 바로 아래로, `dsx/window/`(합성기와 캡션), `dsx/process/`(세션 상태 기계와 전원 정책, `session.rs`에서 안드로이드 메시지 해석을 `subsystems/dsa/`로 먼저 뗀다), `dsx/memory/`와 `dsx/files/`, `dsx/hal/`. 남은 `dsa/` 코드(안드로이드 쪽, 커널, 이미지)를 `subsystems/dsa/`로 옮기고 `dsa/`를 없앤다. VM 구조에만 있는 코드는 옮기지 않는다 | 각 단계는 PR 하나이고, 옮긴 뒤 Windows의 동작이 같음을 시험이 보인다. 단계마다 Core sync가 DSX로 가져간다. `dsx/`의 공통 파일은 OS API를 부르지 않는다 | INTENT D34, SPEC NFR-12, ARCHITECTURE §1.4 |
+| 1 | 정책을 core로 모으기 | 끝났다(2026-12-14 확인). ARCHITECTURE §4의 20단계 가운데 19개가 끝났고, 남은 단계 4는 VM 구조만의 일이라 `preview`의 몫이다 | 끝남 | INTENT D13, ARCHITECTURE §4 |
+| 2 | 코드를 `dsx/`와 `subsystems/dsa/`로 옮기기 | 아래 "작업 계획"의 트랙 A(A0~A8) | `dsx/`가 DSA 없이 빌드되고, `dsa/`에 VM 구조의 코드만 남는다 | INTENT D34, SPEC NFR-12, ARCHITECTURE §1 |
 | 3 | 커널 `arch/` | 커널 소스에서 `arch/` 하나만 새로 만들고 나머지(VFS, binder, SELinux, 네트워크, 스케줄러, 메모리 관리)는 진짜를 그대로 쓴다. UML 방식을 따르고, 페이지 표 대신 WHP 격리 칸에 메모리를 붙이는 호출로 바꾼다. 커널은 SMP로 모든 CPU에서 동시에 돈다. | `dsa-kernel.exe`가 커널을 시작하고, 커널 프로세스가 둘 이상의 CPU에서 동시에 시스템 콜을 처리한다 | INTENT D1, D2, SPEC FR-48 |
 | 4 | 격리 칸과 시스템 콜 전달 | `dsx/syscall/`을 처음부터 여기에 만든다. Android 프로세스마다 호스트 프로세스 하나와 WHP 격리 칸 하나. `syscall` 명령이 그대로 걸려 커널 프로세스로 간다. vDSO의 시간은 격리 칸 안에서 끝낸다 | 고치지 않은 x86_64 바이너리의 `syscall`이 빠짐없이 커널 프로세스에 닿고, 격리 칸 밖 메모리와 Windows API에 닿지 못한다. WHP exit 왕복 시간을 이 구현으로 다시 잰다 | INTENT D1, D12, SPEC FR-48, FR-52 |
 | 5 | fork (위험 1) | 진짜 커널이 COW를 결정하고, `arch/`는 공유 메모리 구역을 두 격리 칸에 읽기 전용으로 붙였다가 쓰기가 일어난 페이지만 나눈다. zygote는 fork를 자주 하므로, 격리 칸에 메모리를 붙이고 떼는 비용이 충분히 빠른지가 핵심 질문이다 | COW 정확성 시험이 통과하고, fork 한 번의 시간과 나뉘는 페이지 수, 앱 시작 시간을 기록한다 | INTENT D1, SPEC FR-48 |
@@ -62,6 +62,98 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 단계를 막는 질문: 단계 7은 Q21, 단계 8은 Q22와 Q23, 단계 9의 번역 묶음(FR-25)은 Q26, 단계 12는 Q17~Q20과 Q25다. 질문은 아래 "정해 주셔야 할 것"에 있다.
 
 같은 단계 안에서도 시험 순서는 위험 1부터 5까지의 순서를 지킨다. AI 에이전트(FR-45), 터미널(FR-46), 서명할 수 있는 배포물(NFR-11)은 단계 8 이후 어느 때든 할 수 있고, NFR-11의 규칙은 단계 3부터 모든 코드가 지킨다.
+
+### 작업 계획: `dsx/` 코어로 나누기와 새 구조 쓰기 (2026-12-14 시작)
+
+소유자 지시(2026-12-14): 지금의 DSA 코드를 DSX 코어(`dsx/`)와 DSA(`subsystems/dsa/`)로 나누며 리팩토링하고, 그러면서 새 구조의 코드를 쓰기 시작한다. 목표는 DSA를 완성하는 것이지만 DSA만을 위한 코드로 쓰지 않는다. 모든 코드는 DSL, DSW, DSG가 그대로 쓸 DSX 코어로 쓴다. 작업은 주 세션이 직접 한다.
+
+세션이 압축된 뒤에는 이 절의 "지금 위치"부터 읽고 이어 간다.
+
+#### 지금 위치
+
+| 트랙 | 지금 하는 작업 | 다음 |
+|---|---|---|
+| A (옮기기) | A0 | A1 |
+| B (새 구조) | B0 | B1 |
+
+작업 하나가 병합될 때마다 그 PR이 이 표를 고친다.
+
+#### 2026-12-14에 확인한 출발점
+
+- 정책을 core로 모으는 20단계(ARCHITECTURE §4)는 19개가 끝났다. 남은 단계 4(메모리 증가 실패 정책)는 VM 구조에만 있는 일이라 `preview`의 몫이다. 위 표의 단계 1은 끝난 것으로 본다.
+- 크기: `dsa/host/core` 25만 줄, Windows 18만 줄, 게스트 17만 줄, 프로토콜 13만 줄, Linux 9만 줄, macOS 6만 줄, 그래픽 6만 줄. CI와 스크립트 80개 파일이 `dsa/` 경로를 쓴다.
+- core는 crate 하나이고 층 사이가 서로 물려 있다. 공용 모듈(`host_api`, `settings`, `update`, `org_policy`, `ui_text`)이 안드로이드 모듈을 149번, 창 모듈을 111번 부른다. `session.rs`(9,736줄)는 안드로이드 모듈 15개를 부른다. 층마다 crate로 나누려면 이 방향을 먼저 뒤집어야 한다.
+- 다른 층에 거의 기대지 않는 것은 files, process, memory다. 이것부터 뗀다.
+- Windows 어댑터 18만 줄 가운데 VM 구조에만 있는 것은 27개 파일 약 1만 5천 줄이다(HCS, hvsocket, VM 메모리, 디스크). 창과 합성기가 7만 줄로 가장 크다.
+- Cargo는 작업 공간 밖의 폴더를 멤버로 받지 않는다(실험으로 확인). 그래서 작업 공간을 둘로 한다. `dsx/Cargo.toml`은 코어의 작업 공간이고 두 저장소에 같다. DSA의 작업 공간은 옮기는 동안 `dsa/Cargo.toml`, 끝나면 `subsystems/dsa/Cargo.toml`이며 `dsx/<층>`을 경로로 의존한다. 루트에 `Cargo.toml`을 두지 않는다.
+- `window.mingw.rs` 같은 접미사 파일은 `#[cfg]`와 `#[path]`로 고를 수 있다(실험으로 확인).
+- DSX 저장소에는 아직 코드가 없다. `dsx/`의 첫 코드는 여기서 만들고 Core sync가 가져간다.
+
+#### 큰 그림: `dsx/`의 모양
+
+| 패키지 | 폴더 | 담는 것 | 기대는 것 |
+|---|---|---|---|
+| `dsx-base` | `dsx/base/` | 어느 층에도 속하지 않는 작은 도구(`hex`, `percent`, `png`, `queue`, `color`, 로그 파일, 추적) | 없음 |
+| `dsx-protocol` | `dsx/protocol/` | 프로토콜 정의, 생성기, 전송, 벡터 | base |
+| `dsx-files` | `dsx/files/` | 경로 규칙, 파일 공유, 볼륨 값, 호스트 파일 캐시 | base |
+| `dsx-memory` | `dsx/memory/` | 메모리 정책과 기록, 공유 메모리 규칙, 새 구조의 주소 공간(호스트 메모리를 격리 칸에 붙이기, COW) | base |
+| `dsx-syscall` | `dsx/syscall/` | 격리 칸(WHP, Hypervisor.framework)과 시스템 콜 전달. 새로 쓴다 | base, memory |
+| `dsx-process` | `dsx/process/` | 게스트 프로세스마다의 호스트 프로세스, 수명, 우선순위, 세션 상태 기계, 전원 정책 | base, memory, syscall |
+| `dsx-hal` | `dsx/hal/` | 장치 정책과 어댑터, GPU 고르기, Vulkan 원격의 호스트 쪽 | base, protocol, files, memory |
+| `dsx-window` | `dsx/window/` | 합성기, 캡션, 입력, IME, 접근성 | base, protocol, hal |
+| `dsx-api` | `dsx/api/` | 로컬 API 틀, 설정 저장소, 업데이트 | 위 전부 |
+
+- 화살표는 한 방향이다. 아래 줄의 패키지는 윗줄만 부른다. Cargo가 순환을 거절하므로 이 방향은 빌드가 지킨다.
+- 패키지 안에서 모든 호스트에 공통인 코드는 접미사 없는 파일, 한 호스트의 코드는 `.mingw.rs`, `.macos.rs`, `.linux.rs`다. 지금의 플랫폼 crate 셋은 이 접미사 파일이 되어 없어진다.
+- 게스트가 무엇인지(안드로이드, Linux 배포판, Windows, macOS)는 `dsx/`가 모른다. 게스트마다 다른 것은 trait이나 데이터로 받는다. 안드로이드의 것(APK, adb, Play, 번역, verified boot, 루트 승인, 이미지)은 `subsystems/dsa/`가 그 trait을 채운다. DSL, DSW, DSG도 같은 자리를 채운다.
+- VM 구조에만 있는 코드는 `dsx/`로 가지 않는다. `develop`이 PC에서 계속 돌아야 창과 장치를 확인할 수 있으므로, 커널 프로세스가 같은 일을 맡을 때(B6)까지 `dsa/`에 두고 그때 지운다. `dsa/` 폴더는 그때 없어진다.
+
+#### 트랙 A: 있는 코드를 옮기기
+
+모든 작업에 공통인 규칙이다.
+
+1. 옮기는 PR은 옮기기만 한다. 파일은 `git mv`로 옮겨 이력을 잇고, 동작을 고치는 줄을 섞지 않는다. 경계를 뒤집는 PR은 옮기지 않는다.
+2. 옮긴 코드의 시험이 같이 옮겨 가고, 옮기기 전과 같은 값으로 통과한다.
+3. PR마다 트리가 빌드된다. `dsx/`를 건드린 PR이 병합되면 Core sync를 돌려 DSX로 보낸다.
+
+| 작업 | 하는 일 | 끝난 조건 |
+|---|---|---|
+| A0 발판 | `dsx/Cargo.toml` 작업 공간과 `dsx-base`를 만든다. `hex`, `percent`, `png`, `queue`, `color`처럼 아무것도 부르지 않는 모듈을 옮긴다. `dsa/Cargo.toml`이 경로로 의존한다. CI(Test, Checks)와 `compile-check.ps1`이 `dsx/`를 안다. | 두 작업 공간이 빌드되고, Core sync가 DSX에 `dsx/`를 만든다 |
+| A1 프로토콜 | `dsa/protocol/`을 `dsx/protocol/`로. 생성기, 전송, 벡터, 생성된 C++과 Java 출력의 경로, Protocol sync 워크플로 | 스키마 해시가 그대로이고 세 언어의 벡터 시험이 통과한다 |
+| A2 방향 뒤집기 | 공용 모듈이 안드로이드 모듈을 부르는 곳을 trait과 데이터로 바꾼다. 모듈마다 PR 하나: `org_policy`, `ui_text`, `settings`, `update`, `host_api`, `host_api_conformance`. 옮기지는 않는다 | `host_api`, `settings`, `update`에 안드로이드 모듈 이름이 남지 않는다 |
+| A3 files, memory, process | 다른 층에 기대지 않는 모듈을 옮기고, 세 플랫폼의 어댑터를 접미사 파일로 붙인다(`paths`, `safe_fs`, `file_share`, `host_memory`, `follower`, `accept_wait` 등) | 세 패키지가 `dsx/`에서 따로 빌드되고 시험이 통과한다 |
+| A4 hal | 장치 정책(소리, 카메라, 센서, 위치, 블루투스, 게임패드, 인쇄, 전원, 동영상, DNS)과 그 어댑터. Windows `compositor/` 폴더에 섞여 있는 장치 어댑터를 여기서 갈라낸다. GPU 고르기와 렌더러 클라이언트, `dsa/graphics/`의 호스트 쪽 | `dsx-hal`이 창 코드 없이 빌드된다 |
+| A5 window | core의 `compositor/`(3만 3천 줄)와 창 모듈, Windows의 `app_window/`와 `compositor/`(7만 줄), macOS와 Linux의 창 코드. 창 동작 규칙(AGENTS "Window behaviour changes")대로 한 번에 하나씩, 옮긴 뒤 PC에서 1.0.0과 캡처를 견준다 | SPEC FR-3, FR-4의 수용 기준과 캡처 비교 |
+| A6 세션 나누기 | `session.rs`를 상태 기계(`dsx/process/`)와 안드로이드 메시지 해석(`subsystems/dsa/`)으로 나눈다. VM 시작과 부팅 감시는 VM 쪽에 남긴다 | 상태 기계의 시험이 안드로이드 메시지 없이 돈다 |
+| A7 api | `host_api`, `settings`, `update`를 `dsx/api/`로. 진입점(`dsa-hostd`, `dsa-wm`, `dsa-gfx`, 앱 창 exe)은 `subsystems/dsa/`가 조립한다 | `dsx/`가 DSA 없이 빌드되고 시험이 통과한다 |
+| A8 `subsystems/dsa/` | 남은 것: 안드로이드 모듈, 게스트(`dsa/guest/`), CLI, 설치 프로그램과 셸 통합, 설정 앱, 이미지 구성. 바깥 앱은 `apps/`, 커널과 gfxstream 패치는 `patches/<라이브러리>/`(업스트림 PR 문안이 든 `README.md`와 함께) | `dsa/`에 VM 구조의 코드만 남는다 |
+
+#### 트랙 B: 새 구조의 코드
+
+새 파일만 만들므로 트랙 A와 파일이 겹치지 않는다. 위 "단계" 표의 3~12를 작업으로 푼 것이다.
+
+| 작업 | 하는 일 | 끝난 조건 | 단계 |
+|---|---|---|---|
+| B0 재기 | WHP 격리 칸 하나에서 exit 한 번의 왕복 시간을 잰다. 이 재는 코드가 `dsx/syscall/`의 첫 코드다. CTS 기준 통과율과 쉬는 Android가 건드리는 메모리는 지금 VM 구조에서 잰다 | 수치가 RESEARCH에 있고, 시스템 콜 비용 예산이 숫자로 적힌다 | 0 |
+| B1 격리 칸 | `dsx/syscall/`: 격리 칸을 만들고, 메모리를 붙이고, 코드를 돌리고, 나온 이유를 받는 공통 틀(`compartment.rs`)과 WHP 구현(`compartment.mingw.rs`). 고치지 않은 x86_64 코드의 `syscall`이 그대로 걸려 나온다. vDSO의 시간은 안에서 끝낸다 | 작은 x86_64 프로그램의 시스템 콜이 빠짐없이 호스트의 처리기에 닿고, 격리 칸 밖 메모리를 읽지 못한다 | 4 |
+| B2 주소 공간과 fork | `dsx/memory/`: 호스트 메모리 구역을 격리 칸에 붙이고 떼기, 읽기 전용으로 둘에 붙였다가 쓰인 페이지만 나누기. 붙이고 떼는 비용을 잰다(위험 1) | COW 정확성 시험, fork 한 번의 시간과 나뉘는 페이지 수 | 5 |
+| B3 커널 `arch/` | 진짜 커널에 새 `arch/`를 만든다. UML 방식을 따르고 페이지 표 자리에 B2의 호출을 둔다. 빌드 방법(ELF로 빌드한 커널을 `dsa-kernel.exe`가 올리는지, PE로 바로 만드는지)은 조사해 RESEARCH에 적고 시작한다. SMP | `dsa-kernel.exe`가 VM 없이 커널을 시작해 `/init`을 실행한다 | 3 |
+| B4 커널 정확성 | binder의 메모리 매핑, 시그널, `futex`, `ptrace`(위험 2, 3). zygote가 뜨고 앱 프로세스가 fork된다 | 동작 시험 통과, binder 왕복 지연과 `mmap` 비용 기록 | 6 |
+| B5 파일 | 커널의 파일 시스템이 호스트 파일과 호스트 캐시를 쓴다(위험 4). 이미지와 `/data`의 모양은 Q21 | `/data` 일관성 시험, 큰 파일을 읽어도 익명 메모리가 늘지 않는다 | 7 |
+| B6 서비스, 장치, 창 | `dsa-hostd`가 커널 프로세스와 Android 프로세스를 잡 오브젝트 안에서 시작한다. HAL이 `dsx/hal/`을 직접 부르고, 합성기와 렌더러가 커널 프로세스와 직접 이어진다. 여기서 VM 구조의 코드를 지운다 | SPEC FR-3, FR-4, FR-26, FR-28, FR-29, PR-1, PR-3, PR-4의 수용 기준이 VM 없이 통과한다 | 8, 9, 10 |
+| B7 메모리 확인 | 앱이 없을 때와 FLO를 띄웠을 때의 실제 RAM(위험 5) | 앱이 없을 때 100 MiB 미만(NFR-1) | 11 |
+| B8 다른 호스트 | macOS(`compartment.macos.rs`, Hypervisor.framework), Linux와 Android(통과), WebAssembly | SPEC FR-49, FR-50 | 12 |
+
+B1과 B2는 커널 없이 시험할 수 있어서 트랙 A와 같이 간다. B3부터는 B1, B2가 있어야 한다. B6은 A4, A5, A6이 끝나 있어야 한다.
+
+#### 속도를 올리는 방법
+
+1. **두 트랙을 번갈아 한다.** A는 있는 파일을, B는 새 파일을 다루므로 겹치지 않는다. 한쪽이 CI나 PC 확인을 기다리는 동안 다른 쪽을 한다.
+2. **옮기기는 스크립트로 한다.** 옮길 파일과 바뀔 경로를 표 하나로 적고, 그 표를 읽는 스크립트가 `git mv`와 `use` 경로, `Cargo.toml`, CI 경로를 한 번에 바꾼다. 손으로 파일을 하나씩 옮기지 않는다.
+3. **컴파일 확인은 건드린 패키지만, 시험은 묶어서 한다.** PR마다 `scripts/compile-check.ps1`로 건드린 패키지만 확인하고 바로 병합한다("Branches" 10). 전체 시험은 PR 몇 개가 쌓였을 때 `develop`에서 Checks를 한 번 돌리고, 깨진 것을 그 자리에서 고친다.
+4. **패키지를 쪼개면 다시 빌드할 것이 줄어든다.** 25만 줄짜리 crate 하나는 한 줄을 고쳐도 통째로 다시 빌드한다. A0부터 패키지가 나뉘는 만큼 확인이 빨라진다.
+5. **서브에이전트는 읽기와 기계적인 일에만 쓴다.** 어디에 무엇이 있는지 찾는 조사, 경로를 바꾼 뒤 빠진 곳 찾기, 번역 같은 일이다. 설계와 코드는 주 세션이 쓴다.
+6. **위험한 것부터 한다.** B0, B1, B2가 구조의 성패를 가르므로 옮기기가 끝나기를 기다리지 않고 지금 시작한다.
 
 ### 먼저 잴 것과 남은 측정
 
@@ -145,6 +237,9 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | Q24 | 새 구조에서 폰 VM 백엔드(INTENT_legacy D26, SPEC_legacy FR-33)를 어떻게 할지 | INTENT_legacy D26 |
 | Q25 | macOS의 TCC 동의(파일, 카메라, 마이크)가 어느 프로세스에 붙을지 | SPEC FR-26, FR-29 |
 | Q26 | x86 PC에서 arm64 앱의 네이티브 코드 번역은 이 구조에서도 따로 필요하다. | RESEARCH R87, SPEC FR-25 |
+| Q27 | 커널 프로세스에 함께 링크되는 우리 코드의 라이선스. 커널은 GPL-2.0이고 Apache-2.0은 GPL-2.0과 한 바이너리로 묶을 수 없다. 제안: 커널 프로세스에 들어가는 코드(새 `arch/`와, 그것이 부르는 `dsx/syscall/`, `dsx/memory/`의 부분)만 "GPL-2.0-only OR Apache-2.0" 이중 라이선스로 한다. B3 전에 정한다 | INTENT D1, SPEC NFR-11 |
+| Q28 | 새 `arch/`의 소스를 어디에 둘지. DSA와 DSL이 같은 Linux 커널을 쓰므로 한 곳이어야 하는데, `dsx/`의 층에는 커널이 없고(AGENTS "Repositories" 3) `patches/`는 Core sync가 맞추지 않는다. 제안: `dsx/kernel/linux/`를 두고 Core sync에 맡긴다. B3 전에 정한다 | INTENT D34 |
+| Q29 | 커널의 바탕 판: 지금의 WSL 태그(`linux-msft-wsl-6.18.64.1`)를 이어 쓸지, 안드로이드 공통 커널로 갈지. B3 전에 정한다 | INTENT D2 |
 
 ## 지난 마일스톤
 
