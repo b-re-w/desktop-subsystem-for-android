@@ -9,10 +9,13 @@
 //!
 //! - [`audio`]: the guest's sound on the host's output device, and the host's microphone in the
 //!   guest.
+//! - [`bluetooth`]: the host's Bluetooth, lent to the apps in the guest through the guest's
+//!   Bluetooth HAL while they use it.
 //! - [`camera`]: the host's cameras, used by the apps in the guest.
 //! - `capability_access` (Windows): the user's privacy switches for the camera, the location
 //!   and the microphone, followed as Windows changes them.
 //! - [`dns`]: the guest's DNS, answered by the host's resolver.
+//! - [`gamepads`]: the host's game controllers, which the guest shows its apps as gamepads.
 //! - [`geocode`]: address lookups of the guest's apps, answered from the administrative
 //!   boundaries the host keeps ([`boundaries`]).
 //! - [`host_certificates`]: the root certificates a user or an administrator added to the host,
@@ -27,6 +30,7 @@
 //!   [`video_keyframe`], [`video_layout`], [`video_restore`] and [`video_slots`].
 
 pub mod audio;
+pub mod bluetooth;
 pub mod boundaries;
 pub mod camera;
 // The user's privacy switches for a device, which Windows keeps in the registry.
@@ -34,6 +38,7 @@ pub mod camera;
 #[path = "capability_access.mingw.rs"]
 pub mod capability_access;
 pub mod dns;
+pub mod gamepads;
 pub mod geocode;
 pub mod host_certificates;
 pub mod location;
