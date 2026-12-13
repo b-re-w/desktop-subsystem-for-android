@@ -7,11 +7,19 @@
 //! - [`color`]: colors as the hosts draw them.
 //! - [`hex`]: bytes as lower-case hexadecimal text.
 //! - [`percent`]: percent-encoded text.
+//! - `security` (macOS): the part of CoreFoundation and Security.framework the host calls.
 //! - `user` (Windows): the host's users, their tokens and the sessions they are signed in to.
+//! - `wait` (Windows): timed waits on kernel objects that never end before their deadline.
 
 pub mod color;
 pub mod hex;
 pub mod percent;
+#[cfg(target_os = "macos")]
+#[path = "security.macos.rs"]
+pub mod security;
 #[cfg(windows)]
 #[path = "user.mingw.rs"]
 pub mod user;
+#[cfg(windows)]
+#[path = "wait.mingw.rs"]
+pub mod wait;

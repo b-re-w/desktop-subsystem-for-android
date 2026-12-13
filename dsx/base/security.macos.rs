@@ -1,5 +1,5 @@
 //! The small part of CoreFoundation and Security.framework the macOS host calls directly: the
-//! keychain's item calls ([`crate::keychain`]) and the check of this program's own
+//! keychain's item calls, the trust store's certificates and the check of this program's own
 //! entitlements.
 //!
 //! Every CoreFoundation object made here is owned by a [`Cf`], which releases it once.

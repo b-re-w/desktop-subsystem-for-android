@@ -58,7 +58,8 @@ pub mod crosvm_control;
 #[cfg(target_os = "linux")]
 pub mod devices;
 pub mod fetch;
-pub mod host_certificates;
+#[cfg(target_os = "linux")]
+pub use dsx_hal::host_certificates::host as host_certificates;
 pub mod host_lock;
 #[cfg(target_os = "linux")]
 pub mod host_services;

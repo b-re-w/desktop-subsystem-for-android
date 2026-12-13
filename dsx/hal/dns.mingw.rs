@@ -1,5 +1,5 @@
 //! The host's resolver on Windows, which answers the guest's DNS queries
-//! ([`dsa_host_core::dns`]).
+//! ([`crate::dns`]).
 //!
 //! Windows' DNS client answers them, as it does every program on the PC, so the hosts file,
 //! the name resolution policy table (the NRPT, where a company or a VPN routes its own
@@ -19,11 +19,11 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use dsa_host_core::dns::wire::{
+use crate::dns::wire::{
     self, Name, Question, Rcode, Rdata, Record, CLASS_IN, TYPE_A, TYPE_AAAA, TYPE_CNAME,
     TYPE_DNAME, TYPE_MX, TYPE_NS, TYPE_PTR, TYPE_SOA, TYPE_SRV, TYPE_TXT,
 };
-use dsa_host_core::dns::{HostResolver, Resolution};
+use crate::dns::{HostResolver, Resolution};
 use windows_sys::Win32::NetworkManagement::Dns::{
     DnsFree, DnsFreeRecordList, DnsQueryEx, DNS_PROTOCOL_TCP, DNS_PROTOCOL_UDP, DNS_QUERY_CANCEL,
     DNS_QUERY_RAW_CANCEL, DNS_QUERY_RAW_REQUEST, DNS_QUERY_RAW_REQUEST_VERSION1,

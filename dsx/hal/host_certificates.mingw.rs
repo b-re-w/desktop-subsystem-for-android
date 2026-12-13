@@ -28,10 +28,10 @@
 //! A change to any of these keys wakes the watcher (`RegNotifyChangeKeyValue` on the key, or on
 //! its nearest existing parent while it does not exist yet).
 
-use dsa_host_core::hex::encode as hex;
+use dsx_base::hex::encode as hex;
 use std::time::Duration;
 
-use dsa_host_core::host_certificates::{self, source, FoundCertificate, HostRootStore};
+use crate::host_certificates::{self, source, FoundCertificate, HostRootStore};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_FAILED};
 use windows_sys::Win32::Security::Cryptography::{
     CertCloseStore, CertCreateCTLContext, CertEnumCertificatesInStore, CertFreeCTLContext,
@@ -470,8 +470,8 @@ fn wait_for_registry_change(stores: &[Store], timeout: Duration) {
         std::thread::sleep(timeout);
         return;
     }
-    let deadline = crate::stop_event::deadline_after(Some(timeout));
-    let result = crate::stop_event::wait_until_deadline(deadline, |millis| {
+    let deadline = dsx_base::wait::deadline_after(Some(timeout));
+    let result = dsx_base::wait::wait_until_deadline(deadline, |millis| {
         // SAFETY: events this function made; a change to any key signals its event.
         unsafe { WaitForMultipleObjects(events.len() as u32, events.as_ptr(), 0, millis) }
     });

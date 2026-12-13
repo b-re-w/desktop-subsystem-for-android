@@ -542,6 +542,7 @@ dependencies = [
  "dsa-host-core",
  "dsx-base",
  "dsx-files",
+ "dsx-hal",
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
@@ -563,6 +564,7 @@ dependencies = [
  "dsa-host-core",
  "dsa-host-unix",
  "dsx-files",
+ "dsx-hal",
  "dsx-memory",
  "dsx-protocol",
  "dsx-transport",
@@ -589,7 +591,9 @@ dependencies = [
  "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-host-unix",
+ "dsx-base",
  "dsx-files",
+ "dsx-hal",
  "dsx-memory",
  "dsx-protocol",
  "dsx-transport",
@@ -606,6 +610,7 @@ name = "dsa-host-unix"
 version = "0.1.0"
 dependencies = [
  "dsa-host-core",
+ "dsx-hal",
  "dsx-transport",
  "libc",
 ]
@@ -619,6 +624,7 @@ dependencies = [
  "dsa-host-core",
  "dsx-base",
  "dsx-files",
+ "dsx-hal",
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",
@@ -662,6 +668,18 @@ dependencies = [
  "dsx-protocol",
  "dsx-transport",
  "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-hal"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-protocol",
+ "dsx-transport",
+ "libc",
+ "sha2 0.11.1",
  "windows-sys 0.61.2",
 ]
 

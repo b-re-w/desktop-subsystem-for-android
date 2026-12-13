@@ -15,9 +15,9 @@
 use std::ffi::{c_char, c_void};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::host_certificates::{self, source, FoundCertificate, HostRootStore};
+use crate::host_certificates::{self, source, FoundCertificate, HostRootStore};
 
-use crate::security::{CFTypeRef, Cf};
+use dsx_base::security::{CFTypeRef, Cf};
 
 /// The trust settings domains (`SecTrustSettingsDomain`).
 const DOMAIN_USER: u32 = 0;
@@ -151,7 +151,7 @@ fn certificates_of(domain: u32) -> Result<Vec<(Vec<u8>, bool)>, String> {
     if status != 0 || array.is_null() {
         return Err(format!(
             "the trust settings cannot be read: {}",
-            crate::security::status_message(status)
+            dsx_base::security::status_message(status)
         ));
     }
     // SAFETY: a CFArray of SecCertificates, which it owns.

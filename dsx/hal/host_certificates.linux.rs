@@ -16,7 +16,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use dsa_host_core::host_certificates::{self, source, FoundCertificate, HostRootStore};
+use crate::host_certificates::{self, source, FoundCertificate, HostRootStore};
 
 /// The folders an administrator adds root certificates to, on each family of distributions.
 pub const ADDED_FOLDERS: &[&str] = &[
@@ -115,7 +115,6 @@ fn certificates_under(folder: &Path, depth: usize) -> Vec<(PathBuf, Vec<u8>)> {
 
 /// Waits until a file in `folders` (or below them) is added, changed, moved or removed, or
 /// `timeout` passes.
-#[cfg(target_os = "linux")]
 fn wait_for_folder_change(folders: &[PathBuf], timeout: Duration) {
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: a new inotify descriptor, closed below.
@@ -173,11 +172,6 @@ fn wait_for_folder_change(folders: &[PathBuf], timeout: Duration) {
     }
     // SAFETY: the descriptor opened above.
     unsafe { libc::close(fd) };
-}
-
-#[cfg(not(target_os = "linux"))]
-fn wait_for_folder_change(_folders: &[PathBuf], timeout: Duration) {
-    std::thread::sleep(timeout);
 }
 
 #[cfg(test)]

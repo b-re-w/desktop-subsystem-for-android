@@ -1,5 +1,5 @@
 //! The host's resolver on Linux and macOS, which answers the guest's DNS queries
-//! ([`dsa_host_core::dns`]).
+//! ([`crate::dns`]).
 //!
 //! An address question (`A`, `AAAA`) is answered by `getaddrinfo`, the call every program on
 //! the computer resolves names with: on Linux through the name service switch (the hosts file,
@@ -24,10 +24,10 @@ use std::ffi::{c_char, c_int, CStr, CString};
 use std::net::IpAddr;
 use std::sync::OnceLock;
 
-use dsa_host_core::dns::wire::{
+use crate::dns::wire::{
     self, Name, Question, Rcode, Record, CLASS_IN, TYPE_A, TYPE_AAAA, TYPE_CNAME,
 };
-use dsa_host_core::dns::{HostResolver, Resolution};
+use crate::dns::{HostResolver, Resolution};
 
 /// The TTL of records built from `getaddrinfo`, which gives none.
 pub const ADDRESS_TTL: u32 = 30;

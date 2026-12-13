@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use dsa_protocol::control::{self, PowerHintKind};
+use dsx_protocol::control::{self, PowerHintKind};
 
 /// android.hardware.power's Mode values the host acts on.
 pub mod mode {
