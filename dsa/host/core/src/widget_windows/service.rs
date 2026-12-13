@@ -237,8 +237,8 @@ pub fn sync(
             started_android = true;
             // A setting that cannot be read counts as on, the default.
             let wanted = requests
-                .settings()
-                .map_or(true, |report| report.settings.start_at_sign_in);
+                .settings_wire()
+                .map_or(true, |settings| settings.start_at_sign_in);
             match requests.status() {
                 Ok(status) if starts_android_at_sign_in(status.state, wanted) => {
                     log("starting Android at sign-in");

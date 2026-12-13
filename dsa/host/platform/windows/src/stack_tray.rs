@@ -169,7 +169,11 @@ impl Stack for WindowsStack {
     }
 
     fn set_start_at_sign_in(&mut self, on: bool) -> Result<bool, String> {
-        stack_tray::write_start_at_sign_in(&mut connect(&self.build)?, on)
+        stack_tray::write_start_at_sign_in(
+            &mut connect(&self.build)?,
+            &dsa_host_core::android_api::SETTINGS_WIRE,
+            on,
+        )
     }
 }
 

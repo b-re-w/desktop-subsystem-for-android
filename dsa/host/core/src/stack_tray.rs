@@ -296,22 +296,23 @@ pub fn toggle_start_at_sign_in(stack: &mut dyn Stack) -> Result<bool, String> {
 /// [`Stack::start_at_sign_in`] reads it this way.
 pub fn read_start_at_sign_in(client: &mut crate::host_api::HostApiClient) -> Result<bool, String> {
     client
-        .settings()
-        .map(|report| report.settings.start_at_sign_in)
+        .settings_wire()
+        .map(|settings| settings.start_at_sign_in)
         .map_err(|e| e.to_string())
 }
 
 /// Keeps `on` as the user's setting to start Android at sign-in through `client`, leaving every
-/// other setting as the service has it. Every host's [`Stack::set_start_at_sign_in`] writes it
-/// this way.
+/// other setting as the service has it, the guest's own as `guest` reads and writes them. Every
+/// host's [`Stack::set_start_at_sign_in`] writes it this way.
 pub fn write_start_at_sign_in(
     client: &mut crate::host_api::HostApiClient,
+    guest: &dyn crate::host_api::GuestSettingsWire,
     on: bool,
 ) -> Result<bool, String> {
-    let mut settings = client.settings().map_err(|e| e.to_string())?.settings;
+    let mut settings = client.settings(guest).map_err(|e| e.to_string())?.settings;
     settings.start_at_sign_in = on;
     client
-        .set_settings(&settings)
+        .set_settings(&settings, guest)
         .map(|report| report.settings.start_at_sign_in)
         .map_err(|e| e.to_string())
 }
