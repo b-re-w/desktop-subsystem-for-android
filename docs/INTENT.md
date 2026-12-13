@@ -623,7 +623,7 @@ Apple Silicon과 Windows on ARM에서는 대부분의 안드로이드 앱이 번
 | Linux | DSL | Windows, macOS, Linux, Android |
 | XNU (Darwin 커널 기반) | DSG (풀네임 없음, 내부 이름 Galápagos) | Windows, macOS, Linux |
 
-지원 판(2026-12-13 소유자): DSW는 26H2, DSL은 Ubuntu Server 24.04 LTS부터, DSG는 macOS 26을 지원한다.
+지원 판(2026-12-13 소유자): DSW는 26H2, DSL은 Ubuntu Server 24.04 LTS부터, DSG는 macOS 27을 지원한다.
 
 DSW와 DSG는 약칭만 쓰고 풀네임을 두지 않는다. "Windows"는 Microsoft 상표라 제품 이름에 넣을 수 없고, "Darwin"은 소프트웨어 분야에 다른 회사의 등록 상표가 많기 때문이다. 설명 문장에서는 "runs apps built for Microsoft Windows"처럼 호환을 밝히고 상표 각주를 단다. 로고는 제품마다 따로 만든다.
 
