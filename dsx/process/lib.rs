@@ -1,0 +1,19 @@
+//! A guest process as a host process.
+//!
+//! Every process of the guest is one host process. It holds the process's compartment and runs
+//! the guest's code there; whatever the code needs from the kernel leaves the compartment and
+//! goes to the kernel's process, which decides, and the guest process carries the decision
+//! out. The host sees an ordinary process: its memory, its processor time and its name are
+//! the guest process's own.
+//!
+//! - [`guest`]: what runs inside the host process of a guest process.
+//! - [`kernel`]: how the kernel's process starts such a process and reaches it.
+//! - [`Start`]: what the kernel's process hands a guest process when it starts it.
+
+#[cfg(windows)]
+pub mod guest;
+#[cfg(windows)]
+pub mod kernel;
+mod start;
+
+pub use start::Start;

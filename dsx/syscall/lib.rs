@@ -23,6 +23,6 @@ pub mod compartment;
 pub mod x86_64;
 
 #[cfg(windows)]
-pub use channel::{Call, Channel};
+pub use channel::{Call, Channel, Frame, Reply, Request};
 #[cfg(windows)]
 pub use compartment::{Access, Compartment, Error, Exit, Pages, SyscallTrap, Thread};

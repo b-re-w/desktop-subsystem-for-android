@@ -224,7 +224,7 @@ fn name(register: Reg) -> WHV_REGISTER_NAME {
 }
 
 /// The most registers one call reads or writes.
-const MOST: usize = 16;
+const MOST: usize = 32;
 
 impl Thread<'_> {
     pub fn run(&mut self) -> Result<Left, Error> {

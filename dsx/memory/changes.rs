@@ -1,0 +1,131 @@
+//! The queue of changes the kernel has made to one process's address space and the process
+//! has not applied yet.
+//!
+//! It lives in pages of the pool that the kernel sets aside for the process, so it needs no
+//! memory or handle of its own. One side writes (the kernel's process) and one side reads
+//! (the guest process, before its code runs again).
+
+use crate::{Access, Change, Pool, PAGE};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+// Two counters, then the records. Each counts changes since the queue was made.
+const HEADER: u64 = 2;
+const RECORD: u64 = 4;
+const WORD: u64 = 8;
+
+const READ: u64 = 1;
+const WRITE: u64 = 1 << 1;
+const EXECUTE: u64 = 1 << 2;
+const MAP: u64 = 1 << 8;
+
+/// One end of a process's queue of changes.
+pub struct Changes {
+    pool: Arc<Pool>,
+    at: u64,
+    capacity: u64,
+}
+
+impl Changes {
+    /// The queue in `pages` committed pages of `pool` from `at`. They are zeroed when the
+    /// kernel first hands them out, which is an empty queue.
+    pub fn new(pool: Arc<Pool>, at: u64, pages: u64) -> Self {
+        assert!(at % PAGE == 0 && pages > 0 && at + pages * PAGE <= pool.len());
+        Self {
+            pool,
+            at,
+            capacity: (pages * PAGE / WORD - HEADER) / RECORD,
+        }
+    }
+
+    /// How many changes the queue holds when nothing is read.
+    pub fn capacity(&self) -> u64 {
+        self.capacity
+    }
+
+    fn word(&self, index: u64) -> &AtomicU64 {
+        // SAFETY: the word is inside the queue's pages, which are committed and stay mapped
+        // while the pool lives; they are page aligned, so every word is aligned, and an
+        // atomic is valid for any bytes.
+        unsafe {
+            &*self
+                .pool
+                .address(self.at + index * WORD)
+                .cast::<AtomicU64>()
+        }
+    }
+
+    fn record(&self, number: u64, field: u64) -> &AtomicU64 {
+        self.word(HEADER + (number % self.capacity) * RECORD + field)
+    }
+
+    /// Adds a change. `false` when the queue is full: the process has to apply what is
+    /// queued first.
+    pub fn push(&self, change: Change) -> bool {
+        let (written, read) = (
+            self.word(0).load(Ordering::Relaxed),
+            self.word(1).load(Ordering::Acquire),
+        );
+        if written.wrapping_sub(read) >= self.capacity {
+            return false;
+        }
+        let (guest, pages, at, flags) = match change {
+            Change::Map {
+                guest,
+                pages,
+                at,
+                access,
+            } => (
+                guest,
+                pages,
+                at,
+                MAP | if access.read { READ } else { 0 }
+                    | if access.write { WRITE } else { 0 }
+                    | if access.execute { EXECUTE } else { 0 },
+            ),
+            Change::Unmap { guest, pages } => (guest, pages, 0, 0),
+        };
+        for (field, value) in [guest, pages, at, flags].into_iter().enumerate() {
+            self.record(written, field as u64)
+                .store(value, Ordering::Relaxed);
+        }
+        self.word(0)
+            .store(written.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    /// Takes every queued change, oldest first.
+    ///
+    /// The values come from memory another process writes. A record that is no change the
+    /// writer could have queued (not whole pages, or pages outside the pool) ends the
+    /// process's run through [`crate::AddressSpace::apply`], which refuses it.
+    pub fn take(&self) -> Vec<Change> {
+        let (written, mut read) = (
+            self.word(0).load(Ordering::Acquire),
+            self.word(1).load(Ordering::Relaxed),
+        );
+        let mut changes = Vec::new();
+        // No more than a full queue, whatever the counters say.
+        while read != written && (changes.len() as u64) < self.capacity {
+            let field = |field| self.record(read, field).load(Ordering::Relaxed);
+            let (guest, pages, at, flags) = (field(0), field(1), field(2), field(3));
+            changes.push(if flags & MAP != 0 {
+                Change::Map {
+                    guest,
+                    pages,
+                    at,
+                    access: Access {
+                        read: flags & READ != 0,
+                        write: flags & WRITE != 0,
+                        execute: flags & EXECUTE != 0,
+                    },
+                }
+            } else {
+                Change::Unmap { guest, pages }
+            });
+            read = read.wrapping_add(1);
+        }
+        self.word(1).store(written, Ordering::Release);
+        changes
+    }
+}

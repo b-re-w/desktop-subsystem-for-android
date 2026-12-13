@@ -1,0 +1,21 @@
+[package]
+name = "dsx-process"
+version = "0.1.0"
+description = "A guest process as a host process: its compartment, its threads, and its link to the guest's kernel"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+# The host process of one guest process, for this package's own tests. A subsystem ships its
+# own, under its own name, around the same `dsx_process::guest::main`.
+[[bin]]
+name = "dsx-process-host"
+path = "main.rs"
+
+[dependencies]
+dsx-memory.workspace = true
+dsx-syscall.workspace = true

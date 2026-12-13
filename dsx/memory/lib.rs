@@ -8,17 +8,22 @@
 //! instead, and the guest process's [`AddressSpace`] attaches that page of the pool to its
 //! compartment at the address the kernel chose.
 //!
+//! - [`changes`]: the queue that carries the kernel's changes to a process.
 //! - [`pool`]: the pool, and a process's view of it.
 //! - [`space`]: an address space, the changes the kernel sends for it, and what a compartment
 //!   must be able to do to take them.
 
 mod access;
 #[cfg(windows)]
+pub mod changes;
+#[cfg(windows)]
 pub mod pool;
 #[cfg(windows)]
 pub mod space;
 
 pub use access::Access;
+#[cfg(windows)]
+pub use changes::Changes;
 #[cfg(windows)]
 pub use pool::Pool;
 #[cfg(windows)]

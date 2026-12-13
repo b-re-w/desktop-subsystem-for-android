@@ -90,8 +90,9 @@ impl AddressSpace {
     ///
     /// # Panics
     ///
-    /// When a change is not in whole pages or names pages outside the pool: the kernel's
-    /// process sends neither, so it is a fault in this program, not in the guest.
+    /// When a change is not in whole pages or names pages outside the pool. The kernel's
+    /// process sends neither, so the queue it came from is broken and the process cannot go
+    /// on.
     pub fn apply<T: Attach>(&mut self, to: &T, changes: &[Change]) -> Result<(), T::Error> {
         for &change in changes {
             match change {
@@ -102,7 +103,9 @@ impl AddressSpace {
                     access,
                 } => {
                     assert!(guest % PAGE == 0 && at % PAGE == 0 && pages > 0);
-                    assert!(at + pages * PAGE <= self.pool.len());
+                    let end = pages.checked_mul(PAGE).and_then(|len| at.checked_add(len));
+                    assert!(end.is_some_and(|end| end <= self.pool.len()));
+                    assert!(guest.checked_add(pages * PAGE).is_some());
                     // SAFETY: the pages are inside the pool, which this address space keeps
                     // alive, and the pool's view does not move.
                     unsafe {
@@ -118,6 +121,10 @@ impl AddressSpace {
                 }
                 Change::Unmap { guest, pages } => {
                     assert!(guest % PAGE == 0 && pages > 0);
+                    assert!(pages
+                        .checked_mul(PAGE)
+                        .and_then(|len| guest.checked_add(len))
+                        .is_some());
                     for (start, pages) in self.forget(guest, pages) {
                         to.detach(start, (pages * PAGE) as usize)?;
                     }
