@@ -455,8 +455,12 @@ pub struct FrontApps {
     /// is in front, after `last`, the last app in front that showed the guest's windows. It may
     /// wait on the subsystem's service, so it is asked on a thread of its own, never on the
     /// main thread.
-    pub reach_after: Arc<dyn Fn(&str, &str) -> bool + Send + Sync>,
+    pub reach_after: ReachAfter,
 }
+
+/// What [`FrontApps::reach_after`] is: asked with the app in front and the last one that showed the
+/// guest's windows.
+pub type ReachAfter = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 
 struct Front {
     /// The last app in front that showed the guest's windows.
