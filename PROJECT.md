@@ -73,7 +73,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 
 | 트랙 | 지금 하는 작업 | 다음 |
 |---|---|---|
-| A (옮기기) | A2. A0과 A1은 끝났다: `dsx/`에 `dsx-base`(`color`, `hex`, `percent`)와 `dsx/protocol/`(정의, 생성기 `dsx-protocol-codegen`, `dsx-protocol`과 `queue`, `dsx-transport`, `dsx-protocol-schema`, 벡터, 생성된 Java와 C++)이 있다. DSA 작업 공간은 이것들을 옛 이름(`dsa-protocol`, `dsa-transport`, `dsa-protocol-schema`)으로 부르고, 부르는 코드가 옮겨 갈 때 새 이름으로 바꾼다. `png`는 `apk_info`를 부르므로 A2 뒤에 옮긴다 | A3 |
+| A (옮기기) | A2. A0, A1, A3은 끝났다: `dsx/`에 `dsx-base`(`color`, `hex`, `percent`, Windows 사용자 토큰 `user.mingw.rs`)와 `dsx/protocol/`(정의, 생성기 `dsx-protocol-codegen`, `dsx-protocol`과 `queue`, `dsx-transport`와 `accept_wait`, `dsx-protocol-schema`, 벡터, 생성된 Java와 C++)이 있다. A3으로 `dsx-files`(`paths`, `file_write`, `file_share`와 `ninep`, 호스트마다의 `file_share.{mingw,linux,macos}.rs`, `safe_fs.mingw.rs`, `safe_paths`), `dsx-memory`의 `host_facts`(호스트마다의 `host_facts.{mingw,linux,macos}.rs`), `dsx-process`의 `follower`와 `awake`(`awake.mingw.rs`)가 옮겨 갔다. `follower::follow_status`는 로컬 API 클라이언트라 A7까지 `dsa-host-core`에 남고, `HostPaths`의 호스트 구현은 DSA의 폴더 배치라 호스트에 남는다. DSA 작업 공간은 이것들을 옛 이름과 옛 경로(`dsa-protocol`, `dsa-transport`, `dsa-protocol-schema`, `dsa_host_core::host_paths` 등)로 부르고, 부르는 코드가 옮겨 갈 때 새 이름으로 바꾼다. `png`는 `apk_info`를 부르므로 A2 뒤에 옮긴다 | A4 |
 | B (새 구조) | B3 앞의 준비. 한 것: 격리 칸과 채널(`dsx/syscall/`), 풀, 주소 공간, 변경 큐(`dsx/memory/`), 게스트 프로세스를 호스트 프로세스로 띄우는 틀(`dsx/process/`: 커널 쪽과 게스트 쪽이 다른 프로세스로 돌고, 시스템 콜과 폴트가 커널 쪽에 닿고, 두 프로세스가 한 쪽을 공유하다 쓰면 나뉜다). 남은 것: 스레드를 여럿 두기, 돌고 있는 스레드 멈추기(시그널), FS와 GS 바탕 레지스터(TLS), 자식 프로세스에 필요한 핸들만 넘기기(지금은 상속 가능한 핸들이 모두 넘어간다. 낮은 권한 토큰으로 띄우는 일과 같이 한다), `gettid`와 `getuid`를 격리 칸 안에서 끝내기 | B3 |
 
 작업 하나가 병합될 때마다 그 PR이 이 표를 고친다.
