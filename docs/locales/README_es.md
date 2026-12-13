@@ -198,25 +198,9 @@ y solo pasa al host mientras algo lo lee. Adjunte `diag.zip` a un informe de pro
 
 ## Limitaciones
 
-Esto es así hoy, en la versión publicada 1.2.x:
-
-- Solo se ha publicado Windows. Linux y macOS están en desarrollo, y los hosts Android y
-  navegador web están previstos para 1.3.0.
-- Android se ejecuta en una máquina virtual dedicada, así que el Administrador de tareas
-  muestra la máquina virtual (`vmmem`) en lugar de cada proceso de Android. La estructura
-  sin máquina virtual es 1.3.0, en desarrollo.
-- Solo se ejecutan aplicaciones de 64 bits: `arm64-v8a` y, en x64, `x86_64`. Las aplicaciones
-  de 32 bits no se ejecutan.
-- Widevine es L3, así que los streams protegidos se reproducen como máximo en definición
-  estándar.
-- Google Play no está certificado por Google en DSA; Google puede pedirle que registre el
-  dispositivo.
-- El portapapeles comparte texto e imágenes. Una imagen de más de 12 MiB en PNG no se
-  comparte, y otros tipos de contenido, como los archivos copiados, se quedan en el lado
-  donde se copiaron.
-- La opción de escala **System (forced)** aún no está disponible y funciona como **System**.
-- Las búsquedas de direcciones sin Google Play dan la zona (del país a la ciudad, o al
-  distrito en Corea), no direcciones de calle.
+- Solo se ejecutan aplicaciones de 64 bits: `arm64-v8a` y, en x64, `x86_64`. Las aplicaciones de 32 bits no se ejecutan.
+- Widevine es L3, así que los streams protegidos se reproducen como máximo en definición estándar. Google Play no está certificado por Google en DSA.
+- Las búsquedas de direcciones sin Google Play dan la zona (del país a la ciudad, o al distrito en Corea), no direcciones de calle.
 
 ## Guías del usuario
 

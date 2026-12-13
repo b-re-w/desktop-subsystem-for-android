@@ -204,25 +204,9 @@ problème.
 
 ## Limites
 
-Voici ce qui est vrai aujourd'hui, dans la version publiée 1.2.x :
-
-- Seul Windows est publié. Linux et macOS sont en cours, et les hôtes Android et navigateur
-  web sont prévus pour 1.3.0.
-- Android s'exécute dans une machine virtuelle dédiée, donc le Gestionnaire des tâches
-  affiche la machine virtuelle (`vmmem`) plutôt que chaque processus Android. La structure
-  sans machine virtuelle est 1.3.0, en développement.
-- Seules les applications 64 bits fonctionnent : `arm64-v8a` et, sur x64, `x86_64`. Les
-  applications 32 bits ne fonctionnent pas.
-- Widevine est en L3, donc les flux protégés sont lus au mieux en définition standard.
-- Google Play n'est pas certifié par Google sur DSA ; Google peut vous demander d'enregistrer
-  l'appareil.
-- Le presse-papiers partage le texte et les images. Une image de plus de 12 Mio en PNG n'est
-  pas partagée, et les autres types de contenu, comme les fichiers copiés, restent du côté
-  où ils ont été copiés.
-- Le choix de mise à l'échelle **System (forced)** n'est pas encore disponible et fonctionne
-  comme **System**.
-- Sans Google Play, les recherches d'adresses donnent la zone (du pays jusqu'à la ville, ou
-  jusqu'à l'arrondissement en Corée), pas l'adresse postale.
+- Seules les applications 64 bits fonctionnent : `arm64-v8a` et, sur x64, `x86_64`. Les applications 32 bits ne fonctionnent pas.
+- Widevine est en L3, donc les flux protégés sont lus au mieux en définition standard. Google Play n'est pas certifié par Google sur DSA.
+- Sans Google Play, les recherches d'adresses donnent la zone (du pays jusqu'à la ville, ou jusqu'à l'arrondissement en Corée), pas l'adresse postale.
 
 ## Guides de l'utilisateur
 

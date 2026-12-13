@@ -193,26 +193,9 @@ all'host solo mentre qualcosa lo legge. Alleghi `diag.zip` a una segnalazione di
 
 ## Limiti
 
-Oggi valgono questi limiti, nella versione rilasciata 1.2.x:
-
-- È rilasciato solo Windows. Linux e macOS sono in sviluppo, e gli host Android e browser
-  web sono previsti per 1.3.0.
-- Android gira in una macchina virtuale dedicata, quindi Gestione attività mostra la
-  macchina virtuale (`vmmem`) invece di ogni processo Android. La struttura senza macchina
-  virtuale è 1.3.0, in sviluppo.
-- Funzionano solo le app a 64 bit: `arm64-v8a` e, su x64, `x86_64`. Le app a 32 bit non
-  funzionano.
-- Widevine è L3, quindi i flussi protetti vengono riprodotti al massimo in definizione
-  standard.
-- Google Play non è certificato da Google su DSA; Google potrebbe chiederLe di registrare il
-  dispositivo.
-- Gli appunti condividono testo e immagini. Un'immagine più grande di 12 MiB in PNG non viene
-  condivisa, e gli altri tipi di contenuto, come i file copiati, restano dal lato in cui sono
-  stati copiati.
-- La scelta di ridimensionamento **System (forced)** non è ancora disponibile e funziona come
-  **System**.
-- Le ricerche di indirizzi senza Google Play restituiscono la zona (dal paese fino alla città,
-  o al distretto in Corea), non gli indirizzi stradali.
+- Funzionano solo le app a 64 bit: `arm64-v8a` e, su x64, `x86_64`. Le app a 32 bit non funzionano.
+- Widevine è L3, quindi i flussi protetti vengono riprodotti al massimo in definizione standard. Google Play non è certificato da Google su DSA.
+- Le ricerche di indirizzi senza Google Play restituiscono la zona (dal paese fino alla città, o al distretto in Corea), non gli indirizzi stradali.
 
 ## Guide per l'utente
 

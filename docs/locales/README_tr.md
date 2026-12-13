@@ -183,21 +183,9 @@ bir şey onu okurken ana bilgisayara akar. `diag.zip` dosyasını bir sorun rapo
 
 ## Sınırlamalar
 
-Yayımlanmış 1.2.x'te bugün geçerli olanlar:
-
-- Yalnızca Windows yayımlandı. Linux ve macOS üzerinde çalışılıyor; Android ve web tarayıcısı
-  ana bilgisayarları 1.3.0 için planlandı.
-- Android ayrı bir sanal makinede çalışır, bu yüzden Görev Yöneticisi her Android sürecini değil
-  sanal makineyi (`vmmem`) gösterir. Sanal makinesiz yapı, geliştirilmekte olan 1.3.0'dır.
-- Yalnızca 64 bit uygulamalar çalışır: `arm64-v8a` ve x64'te `x86_64`. 32 bit uygulamalar
-  çalışmaz.
-- Widevine L3'tür, bu yüzden korumalı yayınlar en fazla standart çözünürlükte oynatılır.
-- Google Play, DSA'da Google sertifikalı değildir; Google cihazı kaydetmenizi isteyebilir.
-- Pano metin ve görüntüleri paylaşır. PNG olarak 12 MiB'den büyük bir görüntü paylaşılmaz,
-  kopyalanan dosyalar gibi diğer içerik türleri de kopyalandıkları tarafta kalır.
-- **System (forced)** ölçekleme seçeneği henüz kullanılamaz ve **System** gibi çalışır.
-- Google Play olmadan adres sorguları sokak adreslerini değil, bölgeyi (ülkeden şehre kadar veya
-  Kore'de ilçe) verir.
+- Yalnızca 64 bit uygulamalar çalışır: `arm64-v8a` ve x64'te `x86_64`. 32 bit uygulamalar çalışmaz.
+- Widevine L3'tür, bu yüzden korumalı yayınlar en fazla standart çözünürlükte oynatılır. Google Play, DSA'da Google sertifikalı değildir.
+- Google Play olmadan adres sorguları sokak adreslerini değil, bölgeyi (ülkeden şehre kadar veya Kore'de ilçe) verir.
 
 ## Kullanıcı kılavuzları
 

@@ -184,23 +184,9 @@ mengalir ke host selama ada yang membacanya. Lampirkan `diag.zip` pada laporan m
 
 ## Batasan
 
-Hal-hal berikut berlaku saat ini, di 1.2.x yang sudah dirilis:
-
-- Hanya Windows yang sudah dirilis. Linux dan macOS sedang dikerjakan, dan host Android serta
-  browser web direncanakan untuk 1.3.0.
-- Android berjalan di VM khusus, sehingga Pengelola Tugas menampilkan VM (`vmmem`), bukan
-  setiap proses Android. Struktur tanpa VM adalah 1.3.0, yang sedang dikembangkan.
-- Hanya aplikasi 64-bit yang berjalan: `arm64-v8a` dan, di x64, `x86_64`. Aplikasi 32-bit
-  tidak berjalan.
-- Widevine adalah L3, sehingga streaming yang dilindungi diputar paling tinggi dalam definisi
-  standar.
-- Google Play tidak tersertifikasi Google di DSA; Google mungkin meminta Anda mendaftarkan
-  perangkat.
-- Clipboard membagikan teks dan gambar. Gambar yang lebih besar dari 12 MiB sebagai PNG tidak
-  dibagikan, dan jenis konten lain, seperti file yang disalin, tetap di sisi tempat ia disalin.
-- Pilihan penskalaan **System (forced)** belum tersedia dan bekerja seperti **System**.
-- Pencarian alamat tanpa Google Play memberikan wilayah (dari negara hingga kota, atau distrik
-  di Korea), bukan alamat jalan.
+- Hanya aplikasi 64-bit yang berjalan: `arm64-v8a` dan, di x64, `x86_64`. Aplikasi 32-bit tidak berjalan.
+- Widevine adalah L3, sehingga streaming yang dilindungi diputar paling tinggi dalam definisi standar. Google Play tidak tersertifikasi Google di DSA.
+- Pencarian alamat tanpa Google Play memberikan wilayah (dari negara hingga kota, atau distrik di Korea), bukan alamat jalan.
 
 ## Panduan pengguna
 

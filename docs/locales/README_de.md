@@ -191,23 +191,9 @@ fließt nur zum Host, solange etwas es liest. Hängen Sie `diag.zip` an einen Pr
 
 ## Einschränkungen
 
-Derzeit gilt im veröffentlichten 1.2.x:
-
-- Nur Windows ist veröffentlicht. Linux und macOS sind in Arbeit, und die Hosts für Android und
-  Webbrowser sind für 1.3.0 geplant.
-- Android läuft in einer eigenen VM, daher zeigt der Task-Manager die VM (`vmmem`) statt jedes
-  einzelnen Android-Prozesses. Die Struktur ohne VM ist 1.3.0, das in Entwicklung ist.
 - Nur 64-Bit-Apps laufen: `arm64-v8a` und auf x64 `x86_64`. 32-Bit-Apps laufen nicht.
-- Widevine ist L3, daher laufen geschützte Streams höchstens in Standardauflösung.
-- Google Play ist auf DSA nicht von Google zertifiziert. Google fordert Sie unter Umständen auf,
-  das Gerät zu registrieren.
-- Die Zwischenablage teilt Text und Bilder. Ein Bild, das als PNG größer als 12 MiB ist, wird
-  nicht geteilt, und andere Inhalte, etwa kopierte Dateien, bleiben auf der Seite, auf der sie
-  kopiert wurden.
-- Die Skalierungsoption **System (forced)** ist noch nicht verfügbar und verhält sich wie
-  **System**.
-- Adressabfragen ohne Google Play liefern das Gebiet (vom Land bis zur Stadt, in Korea bis zum
-  Bezirk), keine Straßenadressen.
+- Widevine ist L3, daher laufen geschützte Streams höchstens in Standardauflösung. Google Play ist auf DSA nicht von Google zertifiziert.
+- Adressabfragen ohne Google Play liefern das Gebiet (vom Land bis zur Stadt, in Korea bis zum Bezirk), keine Straßenadressen.
 
 ## Benutzerhandbücher
 
