@@ -151,6 +151,12 @@ mkdir -p "$out"
     "$here/pipeline_failure_test.cpp" -o "$out/pipeline_failure_test"
 "$out/pipeline_failure_test"
 
+# The YCbCr conversions and samplers of a guest app, fitted to what the host GPU offers for both
+# tilings (the renderer's wrapper of every device's table).
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$here/../include" \
+    "$here/ycbcr_conversion_test.cpp" -o "$out/ycbcr_conversion_test"
+"$out/ycbcr_conversion_test"
+
 # The upstream headers are not ours to warn about.
 upstream=(
     -isystem "$scratch/gfxstream/guest/OpenglSystemCommon"
