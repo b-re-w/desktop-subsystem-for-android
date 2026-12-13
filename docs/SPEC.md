@@ -85,6 +85,12 @@ INTENT D1의 구조다. VM이 없다.
   - [시작]: 그 스택을 다시 띄운다.
   - 앱 창이 열려 있으면 [전체 종료] 전에 묻는다. 지금 상태에서 할 수 없는 항목은 비활성화한다.
 - 수용 기준: 실제 PC에서 트레이의 [전체 종료]를 누르면 앱 창이 모두 닫히고 상태가 `Stopped`가 되며, 안드로이드 프로세스, 커널 프로세스, 창 관리자, 렌더러가 남지 않는다. [시작]을 누르면 상태가 `Active`가 되고 앱을 열 수 있다. 앱 창이 열려 있을 때는 먼저 묻는다. (수동 확인)
+- 사용자 설정 "로그인할 때 안드로이드 시작"(`start_at_sign_in`, 기본값 켜짐, 2026-12-14 소유자 결정, INTENT D8)은 로그인 때 안드로이드를 시작할지 정한다. 사용자마다 그 사용자의 설정 파일(Windows는 FR-19의 `settings\users\<SID>.json`)에 저장한다. 끄면 창 관리자와 트레이(`dsa-tray`)는 로그인 때 그대로 시작하고, 안드로이드만 시작하지 않는다. 안드로이드는 앱을 열 때, 설정 앱이나 트레이의 [시작], `dsa start`로 시작한다. 업데이트 뒤 서비스가 로그인한 사용자마다 창 관리자를 다시 띄울 때(`start_for_signed_in_users`)도 그 사용자의 설정을 따른다. 트레이 메뉴에는 이 설정을 켜고 끄는 체크 항목이 있고, 설정 앱에는 같은 스위치와 "알림과 위젯은 안드로이드가 시작된 뒤에만 돈다"는 안내가 있다. `dsa settings set start-at-sign-in on|off`도 같은 설정을 바꾼다.
+- 수용 기준: 설정이 없으면 켜짐이고, 한 사용자가 끄면 그 사용자의 설정 파일에만 저장되며 다른 사용자는 켜짐으로 남는다. (`fr2_start_at_sign_in_is_on_by_default_and_kept_per_user`)
+- 수용 기준: 설정이 꺼져 있으면 창 관리자는 `Stopped`인 안드로이드를 로그인 때 시작하지 않고, 켜져 있으면 시작한다. 이미 시작 중이거나 실행 중인 안드로이드는 어느 쪽이든 그대로 둔다. (`fr2_sign_in_starts_android_only_when_the_user_wants_it`)
+- 수용 기준: 트레이 메뉴의 체크 항목은 지금 설정을 보여 주고, 누르면 로컬 API로 설정을 뒤집는다. (`fr2_tray_toggles_start_at_sign_in`)
+- 수용 기준: `dsa settings set start-at-sign-in off`가 설정을 끄고 `dsa settings --json`이 `start_at_sign_in: false`를 보인다. (`fr2_cli_sets_start_at_sign_in`)
+- 수용 기준: 실제 PC에서 설정을 끄고 로그아웃 뒤 다시 로그인하면 트레이 아이콘은 보이고 안드로이드 상태는 `Stopped`이며, 앱을 열면 안드로이드가 시작되어 앱이 열린다. 설정 앱의 스위치 아래에 안내가 보인다. (수동 확인)
 - 근거: INTENT D7, D10.
 
 ### FR-3 태스크마다 호스트 창 (`Done`)
@@ -500,7 +506,16 @@ DSA 자신의 창도 스크린 리더와 키보드만으로 쓸 수 있어야 �
 
 ### FR-19 저장 위치 (`Draft`)
 DSA가 실행 중에 만드는 파일은 정해진 두 루트 아래 정해진 자리에만 둔다. 기능마다 경로를 따로 정하면 파일이 흩어지고, 제거할 때 무엇을 지울지 알 수 없기 때문이다.
-- 프로그램은 시스템 경로(Windows `Program Files`)에 한 벌 설치한다(INTENT D20). 데이터 루트는 둘뿐이다. 기계 전체의 루트는 `%ProgramData%\DSA`이고(SYSTEM과 Administrators만 쓸 수 있다), 사용자별 루트는 그 사용자의 `%LOCALAPPDATA%\DSA`다.
+- 프로그램은 시스템 경로(Windows `Program Files`)에 한 벌 설치한다(INTENT D20). 데이터 루트는 둘뿐이다. 기계 전체의 루트는 `%ProgramData%\DSA`이고(SYSTEM과 Administrators만 쓸 수 있다), 사용자별 루트는 기본값으로 그 사용자의 `%LOCALAPPDATA%\DSA`다.
+- 사용자 루트의 위치는 설치할 때 고를 수 있다. setup.exe의 옵션 화면과 명령줄(`UserDataFolder=<폴더>`, MSI 속성 `USERDATAFOLDER`)이 정하고, 설치 프로그램은 그 값을 `HKLM\SOFTWARE\thisisthepy\DSA`의 `UserDataFolder`에 남겨 업그레이드 때도 유지한다. 아무것도 고르지 않으면 `%LOCALAPPDATA%\DSA`다.
+  - `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%` 아래의 위치는 변수를 펼치지 않은 채 저장하고, 사용자마다 그 사용자의 값으로 펼친다. 그래서 사용자마다 자기 폴더를 갖는다.
+  - 설치하는 사용자의 프로필 안에서 고른 폴더는 그 변수 꼴로 바꿔 저장한다. 다른 사용자가 설치한 사람의 폴더를 함께 쓰지 않게 하기 위해서다.
+  - 그 밖의 폴더(예: `D:\DSA-data`)는 사용자마다 `users\<SID>\`를 두고, 그 폴더가 사용자 루트다. `users\`는 SYSTEM과 Administrators만 쓰고 사용자는 지나가기만 할 수 있다. 각 `<SID>\`는 그 사용자, SYSTEM, Administrators만 읽고 쓴다. `<SID>\`는 서비스가 그 사용자를 처음 볼 때 만든다.
+  - 나중에 위치를 바꾸면 안드로이드를 멈추고, 각 사용자의 폴더를 새 위치로 옮긴 뒤 다시 시작한다. 새 위치에 이미 있는 파일은 덮어쓰지 않고, 옮기지 못한 파일은 예전 위치에 두고 로그에 남긴다.
+  - 수용 기준: 저장 값의 해석, 사용자마다 펼치기, 프로필 안 폴더를 변수 꼴로 바꾸기, 그 밖의 폴더의 `users\<SID>\` 경로를 확인하는 테스트(`fr19_user_data_folder_*`)가 있고, 통과한다.
+  - 수용 기준: `users\`와 `users\<SID>\`의 접근 목록을 확인하는 테스트(`fr19_shared_user_folder_acl_*`)가 있고, 통과한다.
+  - 수용 기준: 위치를 바꾸면 사용자의 파일이 새 위치로 옮겨지고 새 위치의 파일을 덮어쓰지 않는 테스트(`fr19_user_data_folder_change_moves_*`)가 있고, 통과한다.
+  - 수용 기준: setup.exe에서 `D:\DSA-data`를 고르고 설치한 뒤 두 사용자가 안드로이드를 시작하면 각자 `D:\DSA-data\users\<SID>\android.vhdx`를 쓰고, 서로의 폴더를 열 수 없다. (수동 확인)
 - 기계 루트에는 안드로이드 이미지 저장소(모든 사용자가 같은 이미지를 쓴다), 서비스 설정, 내려받은 프로그램 설치 파일을 둔다. 사용자 루트에는 그 사용자의 안드로이드 데이터, 설정, 창 관리자의 상태를 둔다.
 - 경로는 호스트의 경로 모듈 하나가 만들고, 서비스, 창 관리자, 앱 창, CLI, 설정 앱, 설치 프로그램이 모두 그것을 따른다.
 - 가상 디스크(`android.vhdx`, `pstore.vhd`)와 부팅마다 만드는 initrd가 없다. 안드로이드 시스템 이미지와 `/data`를 호스트에 어떤 모양으로 둘지(이미지 파일 하나 또는 호스트 폴더)는 PROJECT의 질문이다. 그 답이 나오면 이 항목에 자리와 이름을 적는다.
@@ -1285,6 +1300,31 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 - 수용 기준: `dsa-kernel.exe`가 AppContainer 같은 낮은 권한으로 돌아, 사용자 파일과 레지스트리에 허용된 곳 밖으로 쓰지 못한다. (시험)
 - 수용 기준: Android의 SELinux, 앱별 uid, seccomp 시험(CTS의 보안 시험)이 VM 구조와 같이 통과한다. (시험)
 
+### FR-53 휴대용 모드 (`dsa-portable.exe`) (`Agreed`)
+이미지, 설정, 로그, 계정마다의 안드로이드 디스크를 한 폴더에 두고, 그 폴더째 다른 드라이브나 PC로 옮겨 쓴다(#1337). Windows만 지원한다. 프로그램과 서비스는 각 PC의 Program Files에 설치한다. SYSTEM으로 도는 서비스를 사용자가 쓸 수 있는 폴더나 권한이 없는 FAT/exFAT 드라이브에서 돌리면 권한 상승이 되고, 새 PC는 어차피 서비스를 등록하려면 관리자 권한이 필요하기 때문이다.
+- 배포물은 `dsa-portable-<version>.zip`이고 `dsa-portable.exe`, 같은 버전의 설치 파일, `portable.json`, 빈 폴더들을 담는다. 릴리스 워크플로가 설치 파일 옆에 만든다.
+- 휴대용 폴더의 구성은 다음과 같다. `apps\`(현재 계정의 앱 바로 가기), `configs\`(기계 데이터 폴더: 설정, 로그), `datas\<SID>\`(계정마다의 사용자 루트), `images\`(안드로이드 이미지), `dsa-portable.exe`, `portable.json`. `bin\`은 없다.
+- `portable.json`은 자기 폴더에 대한 상대 경로(`configs`, `datas`, `images`, `apps`), 폴더 안의 설치 파일과 그 버전(`setup`, `setupVersion`), 계정 목록(이름, SID, `lastUsed`, 마지막으로 실행한 PC `lastComputer`, 키 백업이 있는지 `keysBackedUp`), 마지막으로 이 폴더에서 돈 DSA의 버전(`lastDsaVersion`), 새 DSA를 내려받을 프로그램 목록(`update`)을 담는다. 드라이브 문자는 PC마다 바뀌므로 절대 경로를 담지 않는다.
+- DSA는 `portable.json`을 찾거나 읽지 않는다. 폴더 위치는 설치 프로그램이 기록한 값(FR-19)이 유일한 출처다.
+- `dsa-portable.exe`를 두 번 누르면 차례로 다음을 한다.
+  - 휴대용 폴더가 NTFS가 아니면 멈추고 이유를 알린다. 안드로이드 디스크와 접근 목록이 NTFS를 요구하기 때문이다.
+  - 이 PC에 DSA가 없으면 폴더의 설치 파일로 조용히 설치한다. 기계 데이터 폴더는 `configs\`, 이미지 폴더는 `images\`, 사용자 루트는 `datas\<SID>\`로 정한다.
+  - 설치된 DSA가 `lastDsaVersion`보다 오래되었으면 먼저 업데이트한다. 새 DSA가 이미 바꾼 데이터를 오래된 DSA가 열지 않게 하기 위해서다. 폴더의 설치 파일도 그보다 오래되었으면 서비스가 쓰는 서명된 프로그램 목록(`update`: 목록 주소, 채널, 신뢰하는 키)에서 그 이상의 설치 파일을 내려받아 서비스와 같은 검사(목록의 서명, 파일의 크기와 SHA-256)를 거친 뒤 폴더에 두고 조용히 설치한다.
+  - 설치된 DSA의 폴더가 이 휴대용 폴더가 아니면(드라이브 문자가 바뀐 경우 포함) 설치가 기록한 폴더 값과 서비스의 명령줄을 이 폴더로 고치고, 서비스가 돌고 있었으면 다시 시작한다.
+  - SID는 PC마다 다르다. 현재 계정을 목록에서 SID로, 없으면 이름으로 찾는다. 이름으로 찾으면 설치에 쓰는 관리자 권한으로 `datas\<옛 SID>\`를 `datas\<새 SID>\`로 바꾸고, 그 폴더에 접근 목록(그 계정, SYSTEM, Administrators, 디스크를 읽는 Hyper-V VM `S-1-5-83-0`의 읽기)을 다시 적용하며, 목록의 SID를 고친다. 이름도 맞지 않으면 목록의 어느 계정 데이터를 이어 쓸지(또는 새로 시작할지) 한 번 묻는다. 관리자 권한이 필요한 일은 권한을 올린 두 번째 `dsa-portable.exe`(`--prepare`)가 하고, 계정은 그 전에 사용자의 프로세스에서 읽는다. 다른 관리자로 권한을 올려도 다른 계정으로 착각하지 않기 위해서다.
+  - `configs\`와 `images\`는 내용을 그대로 두고(`dsa-hostd.json`은 덮어쓰지 않는다) 보호된 접근 목록을 다시 적용한다. `images\`가 설치 파일이 담은 것보다 새 이미지를 가지고 있으면 그 이미지를 쓴다(이미지 저장소가 `images\`이기 때문이다).
+  - 현재 계정을 목록에 넣거나 `lastUsed`와 `lastComputer`를 고친다.
+  - `apps\`를 현재 계정의 앱으로, 현재 경로로 다시 쓴다(아래).
+  - DSA 설정을 연다.
+- 휴대용 모드에서는 시작 메뉴, 바탕 화면, 탐색기 항목을 만들지 않는다. 대신 앱이 설치되면 창 관리자가 그 앱의 창 프로그램(`datas\<SID>\apps\<package>\`)을 가리키는 `.lnk`를 `apps\`에 쓰고, 앱이 제거되면 지운다. `apps\`는 `dsa-portable.exe`를 마지막으로 실행한 계정의 앱만 보여 준다. `dsa-portable.exe`는 시작할 때 한 번 `apps\`를 그 계정의 앱과 현재 경로로 다시 쓴다(드라이브 문자가 바뀌었을 수 있다). 폴더를 지켜보지는 않는다.
+- 키: TPM으로 봉인한 KeyMint 루트 키는 다른 PC에서 열리지 않는다. `dsa-portable.exe`는 DSA를 연 뒤 매번 계정 폴더에 키 백업(`keys-backup.dsakeys`, 루트 키를 백업 키로 암호화한 것)을 다시 쓰고(`dsa backup key export`), 처음 만들 때 복구 키를 한 번 보여 준다. `lastComputer`와 다른 PC에서는 안드로이드를 시작하기 전에 복구 키를 물어 키 백업을 복원한다(`dsa backup key restore`). 키 백업이 없으면 DSA를 열지 않고 이유를 알린다. 휴대용 폴더를 가리키는 설치의 서비스도 이 PC에서 열리지 않는 루트 키가 있으면 어떤 경로(앱 바로 가기, 트레이, `dsa start`)로도 안드로이드를 시작하지 않고, 그 이유를 상태(설정, 트레이, CLI)에 보인다. 키 백업을 복원하거나 데이터를 초기화할 때까지 그렇다. 휴대용이 아닌 설치는 이전처럼 키 없이 시작하고 이유를 보인다(TPM 초기화 등). 관리자 권한 단계가 실패하면 `portable.json`을 읽지 못한 경우를 포함해 실제 이유를 사용자에게 보인다. DSA에 암호문 모드를 두지 않고, 키를 환경 변수로 넘기지 않는다.
+- NTFS 검사가 FAT/exFAT 드라이브를 막는다.
+- 수용 기준: `portable.json`의 읽기와 쓰기, 상대 경로 해석, 계정 추가, 설치/업데이트/다시 가리키기 판단을 확인하는 테스트(`fr46_portable_*`)가 있고, 통과한다.
+- 수용 기준: `apps\`를 다시 쓰면 현재 계정의 앱 바로 가기만 현재 경로로 남고, 휴대용 모드의 창 관리자가 앱 설치와 제거 때 `apps\`의 바로 가기를 쓰고 지우는 테스트(`fr46_portable_apps_*`)가 있고, 통과한다.
+- 수용 기준: 다른 PC에서 이름으로 찾은 계정의 폴더와 SID가 바뀌고, `datas\<SID>\`, `configs\`, `images\`, `apps\`의 접근 목록이 위와 같으며, 키 백업이 복구 키로만 열리고 그 키로 루트 키가 복원되는 테스트(`fr46_portable_account_is_found_by_sid_then_by_name`, `fr46_portable_access_lists_name_the_account_and_let_vms_read_its_disk`, `fr46_portable_key_backup_opens_only_with_its_recovery_key`, `fr46_portable_android_does_not_start_until_the_keys_are_restored`, `fr46_portable_a_newer_dsa_is_downloaded_from_the_signed_program_list`)가 있고, 통과한다. 키 백업이 없는 계정이 다른 PC에서 실행되면 안드로이드가 시작되지 않고 이유가 보인다. (수동 확인)
+- 수용 기준: 릴리스가 `dsa-portable-<version>.zip`을 설치 파일 옆에 올린다. (릴리스 확인)
+- 수용 기준: DSA가 없는 PC의 NTFS USB 드라이브에서 `dsa-portable.exe`를 실행하면 DSA가 설치되고, 안드로이드 디스크가 `datas\<SID>\android.vhdx`에 생기며, 시작 메뉴에 앱 바로 가기가 생기지 않고 `apps\`에 생긴다. 그 드라이브를 다른 PC로 옮겨 실행하면 같은 앱과 데이터가 열린다(키 복원 뒤). (수동 확인)
+
 ## 4. 비기능 요구사항
 
 ### NFR-1 대기 메모리 (`Draft`)
@@ -1518,6 +1558,7 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 | FR-38 (FR-28에 합침) | FR-28 | |
 | FR-39 | FR-37 | |
 | FR-40 ~ FR-45 | FR-38 ~ FR-43 | |
+| FR-46 휴대용 모드(`preview`에서 더함) | FR-53 | |
 | 없음 | FR-44 작업 관리자와 우선순위, FR-45 AI 에이전트, FR-46 터미널, FR-47 샌드박스 이름, FR-48 커널 프로세스와 격리 칸, FR-49 Linux 커널 호스트의 통과, FR-50 WebAssembly 호스트와 Android 안의 Android, FR-51 호스트 캐시 하나, FR-52 세 겹의 샌드박스, NFR-11 서명할 수 있는 배포물, NFR-12 `dsx/` core | `Draft` |
 | NFR-1 ~ NFR-10 | 같은 번호 | NFR-1, NFR-2, NFR-9, NFR-10은 `Draft`로 다시 적었다 |
 | PR-1 ~ PR-7 | 같은 번호 | PR-1, PR-6, PR-7은 `Draft`로 다시 적었다 |
@@ -1530,7 +1571,7 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 | ID | 제목 | 상태 | INTENT |
 |---|---|---|---|
 | FR-1 | 커널 빌드 없는 설치 | `Agreed` | D1, D2 |
-| FR-2 | 세션 시작과 종료 | `Agreed` | D7, D10 |
+| FR-2 | 세션 시작과 종료 | `Agreed` | D7, D8, D10 |
 | FR-3 | 태스크마다 호스트 창 | `Done` | C2, D3, D23, D25 |
 | FR-4 | 창 크기 변경과 DPI | `Agreed` | D3 |
 | FR-5 | 포인터 입력 | `Agreed` | D3 |
@@ -1581,6 +1622,7 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 | FR-50 | WebAssembly 호스트와 Android 안의 Android | `Draft` | D1, D12, D36 |
 | FR-51 | 파일은 호스트 캐시 하나를 쓴다 | `Draft` | D11 |
 | FR-52 | 세 겹의 샌드박스 | `Draft` | D12 |
+| FR-53 | 휴대용 모드 | `Agreed` | D20 |
 | NFR-1 | 대기 메모리 | `Draft` | C4, D1, D8 |
 | NFR-2 | 메모리 반환 | `Draft` | C4, D8, D9 |
 | NFR-3 | 대기 CPU | `Agreed` | D7 |
@@ -1618,7 +1660,7 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 | D5 | FR-26, FR-28, FR-36, FR-48, PR-4, PR-7 |
 | D6 | FR-6, FR-7, FR-8, FR-9, FR-11, FR-13, FR-16, FR-18, FR-23, FR-30, FR-38 |
 | D7 | FR-2, FR-10, FR-24, NFR-3 |
-| D8 | NFR-1, NFR-2 |
+| D8 | FR-2, NFR-1, NFR-2 |
 | D9 | FR-44, NFR-2, NFR-10 |
 | D10 | FR-2, FR-35, FR-44 |
 | D11 | FR-29, FR-31, FR-51, NFR-9 |
@@ -1630,7 +1672,7 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 | D17 | FR-12 |
 | D18 | FR-14 |
 | D19 | FR-11, FR-21, FR-35, PR-5, PR-6 |
-| D20 | FR-19, NFR-11 |
+| D20 | FR-19, FR-53, NFR-11 |
 | D21 | NFR-7 |
 | D22 | FR-15 |
 | D23 | FR-3, NFR-4 |

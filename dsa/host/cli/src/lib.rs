@@ -39,7 +39,8 @@
 //! dsa drm widevine [status | install [--yes] | remove]
 //! dsa reset-data --yes
 //! dsa backup [status | on | off [--delete-backups] | now | restore | key show |
-//!             key import <recovery key>]
+//!             key import <recovery key> | key export <file> |
+//!             key restore <file> <recovery key>]
 //! dsa virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all]
 //! ```
 //!
@@ -69,6 +70,10 @@
 //! Android when it is not running. The folder is encrypted with a key the computer's credential
 //! store keeps. `dsa backup key show` prints its recovery key, to write down; on another
 //! computer, or for another user, `dsa backup key import <recovery key>` lets that folder be
+//! read there. `dsa backup key export <file>` writes Android's KeyMint root key to a file,
+//! encrypted under the backup key, and `dsa backup key restore <file> <recovery key>` takes it on
+//! another computer, where the TPM that sealed it is not, while Android is stopped. Portable
+//! mode moves the keys with them.
 //! read there. With `--json` they print the report's fields (`recovery_key` for `key show`).
 //! `dsa backup status` also says how the root key of Android's KeyMint is sealed on this
 //! computer (the TPM, the Secure Enclave, or the credential store where there is none), as
@@ -378,6 +383,9 @@
 //! pointer reaches the top edge of the screen; off, the pointer never does, as a game keeps it
 //! there, and Alt pressed and released still shows the bar and Esc hides it. An app's own
 //! choice (`dsa app-window --top-edge-reveal`) wins over it.
+//! `start-at-sign-in` (on by default) starts the user's Android when they sign in, so the first
+//! app opens without waiting for a boot; off, the window manager and the notification area icon
+//! still start, and Android starts when an app opens, from Start or from `dsa start`.
 //! `image-auto-restart` (on by default) restarts the user's running Android by itself into an
 //! Android image the service downloaded: at once while no app window is open, and otherwise
 //! after the desktop asks ([Restart now] or [Later], which waits until every window is closed);
@@ -607,7 +615,8 @@ pub const USAGE: &str =
      stores [status | install onestore|aurora|fdroid|microg [--progress]] | \
      drm widevine [status | install [--yes] | remove] | reset-data --yes | \
      backup [status | on | off [--delete-backups] | now | restore | key show | \
-     key import <recovery key>] | \
+     key import <recovery key> | key export <file> | \
+     key restore <file> <recovery key>] | \
      android [version | use <major>|latest [--erase-data] | restart | install-image <folder>] | \
      virtualization [plan <cause>... [--lang <tag>] | fix <cause>...|all]> \
      [--wait] [--timeout <seconds>] [--json] [--pipe <name> | --socket <path>]";
@@ -723,6 +732,11 @@ pub enum Command {
     BackupKeyShow,
     /// Keep the recovery key [`Invocation::backup_key`] as the backup key.
     BackupKeyImport,
+    /// Write the KeyMint root key, encrypted under the backup key, to [`Invocation::key_file`].
+    BackupKeyExport,
+    /// Take the KeyMint root key from [`Invocation::key_file`] with the recovery key
+    /// [`Invocation::backup_key`].
+    BackupKeyRestore,
     /// Show the Android version that runs and the ones that can be chosen.
     AndroidVersion,
     /// Choose the Android version [`Invocation::android`] names.
@@ -940,6 +954,7 @@ pub enum Change {
     /// Whether every app's full screen title bar comes out at the top edge.
     AppTopEdgeReveal(bool),
     ImageAutoRestart(bool),
+    StartAtSignIn(bool),
     HostCertificates(bool),
     RootElevation(bool),
     /// How the account's root requests are approved: "admin" or "owner".
@@ -1023,6 +1038,7 @@ impl Change {
             "app-immersive" => parse_full_screen_place(name, value).map(Change::AppImmersive),
             "app-top-edge-reveal" => switch().map(Change::AppTopEdgeReveal),
             "image-auto-restart" => switch().map(Change::ImageAutoRestart),
+            "start-at-sign-in" => switch().map(Change::StartAtSignIn),
             "host-certificates" => switch().map(Change::HostCertificates),
             "adb-port" => match value.parse::<u16>() {
                 Ok(port) if port > 0 => Ok(Change::AdbPort(port)),
@@ -1038,7 +1054,8 @@ impl Change {
                  install-allowlist-remove, memory-limit, developer-mode, adb-port, adb-auto-connect, \
                  arm-translation, stop-without-asking, file-sharing, shared-folders, \
                  advanced-networking, touch-gestures-off, app-fullscreen, app-immersive, \
-                 app-top-edge-reveal, image-auto-restart, host-certificates, vulkan-driver and \
+                 app-top-edge-reveal, image-auto-restart, start-at-sign-in, host-certificates, \
+                 vulkan-driver and \
                  device.<field>"
             )),
         }
@@ -1266,6 +1283,8 @@ pub struct Invocation {
     pub watch: bool,
     /// `dsa backup key import <key>`: the recovery key to keep.
     pub backup_key: Option<String>,
+    /// `dsa backup key export|restore <file>`: the key backup file.
+    pub key_file: Option<String>,
     /// `dsa backup off --delete-backups`: remove the backups made so far and their key.
     pub delete_backups: bool,
     /// `dsa virtualization plan|fix <cause>...`: the causes of virtualization being off, by
@@ -1324,6 +1343,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut if_running = false;
     let mut watch = false;
     let mut backup_key = None;
+    let mut key_file = None;
     let mut delete_backups = false;
     let mut progress = false;
     let mut buffers: u32 = 0;
@@ -1742,6 +1762,32 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     Some("restore") => Command::BackupRestore,
                     Some("key") => match args.next().map(String::as_str) {
                         Some("show") => Command::BackupKeyShow,
+                        Some(verb @ ("export" | "restore")) => {
+                            let Some(file) = args.next().filter(|f| !f.starts_with("--")) else {
+                                return Err(format!(
+                                    "dsa backup key {verb} takes the key backup file\n{USAGE}"
+                                ));
+                            };
+                            key_file = Some(file.clone());
+                            if verb == "export" {
+                                Command::BackupKeyExport
+                            } else {
+                                let mut words = Vec::new();
+                                while let Some(word) = args.peek() {
+                                    if word.starts_with("--") {
+                                        break;
+                                    }
+                                    words.push(args.next().unwrap().clone());
+                                }
+                                if words.is_empty() {
+                                    return Err(format!(
+                                        "dsa backup key restore takes the recovery key\n{USAGE}"
+                                    ));
+                                }
+                                backup_key = Some(words.join(" "));
+                                Command::BackupKeyRestore
+                            }
+                        }
                         Some("import") => {
                             // A recovery key may be written with spaces, as several words.
                             let mut words = Vec::new();
@@ -1761,7 +1807,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         }
                         other => {
                             return Err(format!(
-                                "dsa backup key takes show or import, not {other:?}\n{USAGE}"
+                                "dsa backup key takes show, import, export or restore, not {other:?}\n{USAGE}"
                             ))
                         }
                     },
@@ -2257,6 +2303,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         if_running,
         watch,
         backup_key,
+        key_file,
         delete_backups,
         virtualization,
         lang,
@@ -3656,6 +3703,7 @@ pub fn settings_json(report: &SettingsReport) -> Value {
     settings["managed"] = Value::from(report.install.managed.clone());
     settings["alternative_stores_allowed"] = Value::from(report.install.alternative_stores_allowed);
     settings["google_play_allowed"] = Value::from(report.install.google_play_allowed);
+    settings["start_at_sign_in"] = Value::from(report.settings.start_at_sign_in);
     settings
 }
 
@@ -3871,6 +3919,30 @@ fn backup(
     connector: &mut dyn Connector,
 ) -> Result<String, String> {
     let report = match invocation.command {
+        Command::BackupKeyExport => {
+            let file = invocation.key_file.as_deref().unwrap_or_default();
+            let data = client.export_keys().map_err(|e| e.to_string())?;
+            std::fs::write(file, data).map_err(|e| format!("writing {file}: {e}"))?;
+            return Ok(if invocation.json {
+                json!({ "file": file }).to_string()
+            } else {
+                format!(
+                    "Wrote the key backup to {file}. Your recovery key (dsa backup key show) \
+                     opens it on another computer (dsa backup key restore)."
+                )
+            });
+        }
+        Command::BackupKeyRestore => {
+            let file = invocation.key_file.as_deref().unwrap_or_default();
+            let key = invocation.backup_key.as_deref().unwrap_or_default();
+            let data = std::fs::read(file).map_err(|e| format!("reading {file}: {e}"))?;
+            client.import_keys(key, &data).map_err(|e| e.to_string())?;
+            return Ok(if invocation.json {
+                json!({ "restored": true }).to_string()
+            } else {
+                "The keys are restored; Android opens its data with them at its next start".into()
+            });
+        }
         Command::BackupKeyShow => {
             let key = client.backup_recovery_key().map_err(|e| e.to_string())?;
             return Ok(if invocation.json {
@@ -4601,6 +4673,10 @@ pub fn describe_settings(report: &SettingsReport) -> String {
             on_off(settings.image_auto_restart)
         ),
         format!(
+            "Start Android when you sign in: {} (start-at-sign-in)",
+            on_off(settings.start_at_sign_in)
+        ),
+        format!(
             "An app's full screen: {} (app-fullscreen); bars hidden alone: {} (app-immersive)",
             describe_full_screen_place(settings.app_full_screen.fullscreen),
             describe_full_screen_place(settings.app_full_screen.immersive)
@@ -5063,6 +5139,7 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             Change::AppImmersive(place) => wanted.app_full_screen.immersive = *place,
             Change::AppTopEdgeReveal(on) => wanted.app_full_screen.top_edge_reveal = *on,
             Change::ImageAutoRestart(on) => wanted.image_auto_restart = *on,
+            Change::StartAtSignIn(on) => wanted.start_at_sign_in = *on,
             Change::HostCertificates(on) => wanted.host_certificates = *on,
             Change::RootElevation(on) => wanted.set_android(AndroidOptions {
                 root_elevation: *on,
@@ -7385,7 +7462,9 @@ pub fn run_with_starter(
         | Command::BackupNow
         | Command::BackupRestore
         | Command::BackupKeyShow
-        | Command::BackupKeyImport => return backup(invocation, &mut client, connector),
+        | Command::BackupKeyImport
+        | Command::BackupKeyExport
+        | Command::BackupKeyRestore => return backup(invocation, &mut client, connector),
         Command::AndroidVersion | Command::AndroidUse => {
             return android_version(invocation, &mut client)
         }

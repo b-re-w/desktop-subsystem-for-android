@@ -5808,3 +5808,33 @@ Doze를 강제하지 않으면 FR-12의 "놓인 위젯은 `Dozing` 상태에서�
   - 순서가 한 가지(강제, 해제, 강제, 해제)이고 되풀이가 두 번이다.
   - 지금의 VM 구조에서 잰 값이다. 새 구조에서는 시스템 콜마다 드는 비용(R103)이 더해지므로 절대값은 다를 것이다. 두 상태의 비는 프레임워크의 정책에서 나오므로 방향은 같을 것으로 본다(짐작이다).
   - 설치된 앱의 구성에 따라 달라진다. 이 PC에는 Google Play 서비스가 있고, 프로젝트가 배포하는 이미지에는 없다.
+
+## R106. 낮은 권한 토큰으로 띄운 프로세스가 격리 칸을 만들 수 있는가 (2026-12-14)
+
+질문: 새 구조에서 커널 프로세스는 AppContainer 같은 낮은 권한으로 돌고(INTENT D12), 게스트 프로세스는 저마다 격리 칸(WHP 파티션)을 만든다. 낮은 권한 토큰으로 띄운 프로세스가 WHP를 쓸 수 있는가.
+
+답: **무결성 수준을 낮추고 특권을 뺀 토큰은 된다. 제한 SID를 건 토큰과 권한(capability) 없는 AppContainer는 `WHvCreatePartition`에서 접근이 거부된다.** 어떤 토큰으로 띄울지는 PROJECT의 Q28에 있다.
+
+### 측정
+
+- **환경:** 소유자 PC(Intel Core Ultra 7 155H, Windows 11 Pro 빌드 26300), 관리자 권한으로 올리지 않은 사용자 세션.
+- **방법:** 작은 프로그램이 자기 자신을 토큰을 바꿔 가며 자식으로 띄운다. 자식은 `WHvCreatePartition`, `WHvSetPartitionProperty`(프로세서 수), `WHvSetupPartition`, `WHvCreateVirtualProcessor`, `WHvMapGpaRange`, `WHvRunVirtualProcessor`를 차례로 부르고 처음 실패한 호출과 그 값을 적는다. 그다음 사용자 프로필 폴더에 파일을 하나 써 본다. AppContainer는 `CreateAppContainerProfile`로 프로필을 만들어 재고 `DeleteAppContainerProfile`로 지웠다. 실행 파일이 있는 폴더에는 모든 앱 패키지(`S-1-15-2-1`)의 읽기와 실행을 주었다.
+
+| 토큰 | WHP | 사용자 프로필에 쓰기 |
+| --- | --- | --- |
+| 부모와 같은 토큰 | 여섯 호출 모두 성공 | 된다 |
+| 낮은 무결성 수준(`S-1-16-4096`) | 여섯 호출 모두 성공 | 거부(오류 5) |
+| 특권 제거(`DISABLE_MAX_PRIVILEGE`) + 낮은 무결성 수준 | 여섯 호출 모두 성공 | 거부(오류 5) |
+| 제한 SID(`S-1-5-12`, Everyone, Users) + 특권 제거 + 낮은 무결성 수준 | `WHvCreatePartition`이 `0x80070005` | 재지 못함 |
+| 제한 SID(`S-1-5-12`만) + 특권 제거 + 낮은 무결성 수준 | 프로세스가 시작하지 못함(`0xC0000135`, DLL을 읽지 못함) | 재지 못함 |
+| AppContainer, 권한 없음 | `WHvCreatePartition`이 `0x80070005` | 재지 못함 |
+
+- **프로필 없는 AppContainer:** `DeriveAppContainerSidFromAppContainerName`으로 만든 SID만으로 띄우면 `CreateProcessW`가 오류 2로 실패한다. 프로필을 만들면 시작한다.
+- **읽는 법:** 낮은 무결성 수준은 쓰기를 막지만 읽기는 막지 않는다. 그 토큰의 프로세스는 사용자 파일을 읽을 수 있다. 읽기까지 막는 두 방법(제한 SID, AppContainer)은 이 측정에서 파티션을 만들지 못했다.
+- **재지 않은 것:** 파티션을 만들게 해 주는 AppContainer 권한(capability)이 있는지. 하이퍼바이저 장치의 접근 목록을 읽어 보지 않았다. 부모가 AppContainer일 때 자식이 그 밖으로 나갈 수 없다는 것은 Windows의 규칙으로 알고 있을 뿐 이 측정으로 확인하지 않았다. 다른 Windows 빌드.
+
+### 설계에 주는 뜻
+
+- 격리 칸을 만드는 것은 게스트 프로세스다. 게스트 프로세스가 권한 없는 AppContainer 안에 있으면 격리 칸을 만들지 못한다.
+- 커널 프로세스를 AppContainer에 넣고 게스트 프로세스를 그 자식으로 띄우면 자식도 같은 AppContainer에 들어간다. 그러면 위와 같은 이유로 격리 칸을 만들지 못한다.
+- 따라서 지금 아는 것으로 되는 길은 둘이다. 게스트 프로세스를 서비스(`dsa-hostd`)가 낮은 무결성 수준과 특권 없는 토큰으로 띄우고 커널 프로세스와 잇는 길, 또는 파티션을 만들 수 있는 AppContainer 권한을 찾는 길이다. 둘째는 있는지부터 조사해야 한다.

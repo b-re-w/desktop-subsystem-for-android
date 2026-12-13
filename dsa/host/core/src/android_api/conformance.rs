@@ -895,6 +895,7 @@ pub fn whole_settings_answer_is_kept(make: MakeLocal<'_>) {
         shared_folders: vec!["Pictures".into()],
         touch_gestures_off: false,
         image_auto_restart: false,
+        start_at_sign_in: false,
         host_certificates: false,
         app_full_screen: FullScreenDefaults {
             fullscreen: FullScreenPlace::Window,
@@ -956,6 +957,7 @@ pub fn whole_settings_answer_is_kept(make: MakeLocal<'_>) {
         root_approval: "admin".into(),
         root_approver_unrecorded: false,
         image_auto_restart: false,
+        start_at_sign_in: false,
         host_certificates: false,
         imported_certificates: Vec::new(),
         app_fullscreen: types::FullScreenPlace::Window.into(),

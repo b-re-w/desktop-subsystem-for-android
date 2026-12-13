@@ -944,6 +944,7 @@ mod tests {
   "advanced_networking": true,
   "touch_gestures_off": false,
   "image_auto_restart": false,
+  "start_at_sign_in": false,
   "host_certificates": false,
   "app_full_screen": {
     "fullscreen": "screen",
@@ -989,6 +990,7 @@ mod tests {
             shared_folders: vec!["Pictures".into()],
             touch_gestures_off: false,
             image_auto_restart: false,
+            start_at_sign_in: false,
             host_certificates: false,
             app_full_screen: FullScreenDefaults {
                 top_edge_reveal: true,

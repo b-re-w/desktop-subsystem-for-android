@@ -164,6 +164,8 @@ pub mod picture_region;
 #[cfg(windows)]
 pub mod pipe;
 pub mod pmem_disk;
+#[cfg(windows)]
+pub mod portable;
 pub mod power;
 pub mod print_section;
 #[cfg(windows)]
@@ -192,6 +194,8 @@ pub(crate) mod stop_event;
 pub mod ui_automation;
 pub mod ui_language;
 pub mod uninstall;
+#[cfg(windows)]
+pub mod user_data_folder;
 #[cfg(windows)]
 pub mod user_disk;
 #[cfg(windows)]

@@ -156,6 +156,14 @@ mod windows_host {
                 .package_notes
                 .push(format!("reading {}: {error}", package_path.display())),
         }
+        // A portable installation keeps the images beside its data folder rather than in it,
+        // and the installer records where: the store is read there.
+        if let (Some(images), Some(_)) = (
+            dsa_host_windows::paths::images_folder(),
+            config.images_dir.as_ref(),
+        ) {
+            config.images_dir = Some(images);
+        }
         config.machine_root = Some(data);
         Ok(config)
     }
@@ -439,6 +447,12 @@ mod windows_host {
             let mut roots = vec![UserRoot::in_local_app_data(&local)];
             if local != default_local {
                 roots.push(UserRoot::in_profile(&profile));
+            }
+            // The folder at the location the installer recorded, when it is another.
+            if let Ok(root) = dsa_host_windows::paths::user_root_of(&sid) {
+                if !roots.contains(&root) {
+                    roots.push(root);
+                }
             }
             for root in &roots {
                 for why in remove_user_files(root, &programs) {
