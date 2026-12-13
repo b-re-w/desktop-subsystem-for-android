@@ -6621,8 +6621,14 @@ SETTINGS_OVERLAID = [
 # which ended Settings each time the page opened (see SETTINGS_CODE_WITHOUT_REMOVED_APPS).
 # Off, the entry's controller is unavailable: the page leaves the row out and asks nothing,
 # and search does not list the gesture's page.
+#
+# The PC's sign-in is the guest's screen lock: DSA's agent sets Android's lock with the host's
+# credential, and the framework refuses a lock set by anything else (framework patch 0032).
+# Settings' "Screen lock" entry (ScreenLockPreferenceDetailsUtils.isAvailable) would only lead to
+# that refusal, so it is not shown, nor listed by search.
 SETTINGS_OVERLAY_BOOLEANS = {
     "config_show_emergency_gesture_settings": False,
+    "config_show_unlock_set_or_change": False,
 }
 # SettingsLib's arrow (packages/SettingsLib/CollapsingToolbarBaseActivity, Android 16).
 SETTINGS_BACK_ARROW = (
