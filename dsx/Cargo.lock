@@ -305,6 +305,7 @@ dependencies = [
  "block2",
  "dsx-base",
  "dsx-memory",
+ "dsx-process",
  "dsx-protocol",
  "dsx-transport",
  "getrandom 0.2.17",

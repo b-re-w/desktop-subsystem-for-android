@@ -598,7 +598,7 @@ mod windows_host {
         // process sees then need more of it.
         session.set_monitor_source(Arc::new(|| Some(dsa_host_windows::monitors::current())));
         // The guest's battery follows the computer's power.
-        let power = Arc::new(PowerHub::new());
+        let power = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
         power.attach(&session);
         // The guest's display refreshes as fast as the fastest monitor, which this process sees
         // itself; energy saver, which comes with the power, caps it at 60 Hz.

@@ -3,7 +3,7 @@
 #[test]
 fn fr10_the_hosts_sleep_with_no_android_running_does_not_wait() {
     use dsa_host_windows::power::{on_sleep_event, SleepEvent};
-    let hub = dsa_host_core::power::PowerHub::new();
+    let hub = dsa_host_core::power::PowerHub::new(dsa_host_core::IDENTITY.guest);
     let started = std::time::Instant::now();
     on_sleep_event(&hub, SleepEvent::Sleeping);
     on_sleep_event(&hub, SleepEvent::Woke);

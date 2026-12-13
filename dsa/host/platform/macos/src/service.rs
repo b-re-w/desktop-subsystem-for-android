@@ -775,7 +775,7 @@ pub fn serve(
     check_raw_system_disk(&config, &user, updates.as_ref(), build);
     let process = VmProcess::default();
     // The Mac's battery, Low Power Mode and sleep, for every Android this agent runs.
-    let power = Arc::new(PowerHub::new());
+    let power = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
     if let Err(why) = crate::power::watch(Arc::clone(&power), Arc::clone(&stop)) {
         eprintln!("{build}: {why}");
     }

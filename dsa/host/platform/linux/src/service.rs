@@ -714,7 +714,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
                 as dsa_host_core::host_api::AndroidVersionSource
         });
     // Every user's Android follows the computer's power and sleep.
-    let power = Arc::new(PowerHub::new());
+    let power = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
     // The memory log writes a line for each report of a guest's memory, and none while
     // nothing is reported.
     let memory_reports = dsa_host_core::queue::Bell::new();

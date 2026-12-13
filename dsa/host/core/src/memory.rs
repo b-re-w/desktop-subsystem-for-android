@@ -2665,7 +2665,7 @@ mod tests {
     #[test]
     fn nfr3_the_hub_rings_the_memory_log_at_each_guest_report_and_no_other_moment() {
         use crate::power::{MemoryMoment, PowerHub};
-        let hub = PowerHub::new();
+        let hub = PowerHub::new(crate::IDENTITY.guest);
         let bell = crate::queue::Bell::new();
         hub.ring_on_memory_moments(LOG_MOMENTS, bell.clone());
         let mut seen = 0;

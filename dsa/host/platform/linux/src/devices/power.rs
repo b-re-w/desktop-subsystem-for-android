@@ -62,7 +62,7 @@ mod tests {
         assert!(SLEEP_WAIT <= Duration::from_secs(2), "{SLEEP_WAIT:?}");
         // The wait logind's PrepareForSleep starts is the shared one: with no Android running
         // it does not hold the sleep at all.
-        let hub = PowerHub::new();
+        let hub = PowerHub::new(dsa_host_core::IDENTITY.guest);
         let started = std::time::Instant::now();
         assert!(hub.on_sleep_event(SleepEvent::Sleeping));
         assert!(hub.on_sleep_event(SleepEvent::Woke));
