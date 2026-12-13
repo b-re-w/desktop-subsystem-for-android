@@ -21,7 +21,7 @@ endif()
 
 get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 set(BINDER_NDK "${SCRATCH_DIR}/binder_ndk/libs/binder/ndk")
-set(PROTOCOL_CPP "${REPO_DIR}/dsa/protocol/cpp/generated")
+set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
 # The platform calls a HAL service makes, which the NDK's libbinder_ndk.so leaves out; the
 # hwcomposer's stand-in lists them.
 set(PLATFORM_STUB "${REPO_DIR}/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")

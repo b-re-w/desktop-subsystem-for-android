@@ -473,7 +473,7 @@ Auch der [DSA-Discord](https://discord.gg/MtpQnR4eQQ) steht für Fragen offen.
 
 | Pfad | Inhalt |
 |---|---|
-| `dsa/protocol/` | Das Steuerprotokoll zwischen Gast und Host und seine Codegeneratoren |
+| `dsx/protocol/` | Das Steuerprotokoll zwischen Gast und Host und seine Codegeneratoren |
 | `dsa/host/core/` | Der plattformneutrale Host |
 | `dsa/host/cli/` | Der Befehl `dsa` |
 | `dsa/host/platform/windows/` | Der Windows-Host, Fenstermanager, Installationsprogramm und DSA Settings |

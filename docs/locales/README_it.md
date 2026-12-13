@@ -480,7 +480,7 @@ sentito e che cosa si aspettava. Un pacchetto di diagnostica creato con
 
 | Percorso | Contenuto |
 |---|---|
-| `dsa/protocol/` | Il protocollo di controllo guest-host e i suoi generatori di codice |
+| `dsx/protocol/` | Il protocollo di controllo guest-host e i suoi generatori di codice |
 | `dsa/host/core/` | L'host indipendente dalla piattaforma |
 | `dsa/host/cli/` | Il comando `dsa` |
 | `dsa/host/platform/windows/` | L'host Windows, il window manager, il programma di installazione e DSA Settings |

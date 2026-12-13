@@ -904,7 +904,7 @@ TEST(fr26_bluetooth_an_apps_connection_priority_reaches_the_host) {
 
 int main(int argc, char** argv) {
     if (argc != 3) {
-        std::fprintf(stderr, "usage: %s <dsa/protocol folder> <scratch folder>\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dsx/protocol folder> <scratch folder>\n", argv[0]);
         return 2;
     }
     gProtocolDir = argv[1];

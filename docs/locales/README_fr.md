@@ -501,7 +501,7 @@ aussi ouvert aux questions.
 
 | Chemin | Contenu |
 |---|---|
-| `dsa/protocol/` | Le protocole de contrôle invité-hôte et ses générateurs de code |
+| `dsx/protocol/` | Le protocole de contrôle invité-hôte et ses générateurs de code |
 | `dsa/host/core/` | L'hôte indépendant de la plateforme |
 | `dsa/host/cli/` | La commande `dsa` |
 | `dsa/host/platform/windows/` | L'hôte Windows, le gestionnaire de fenêtres, le programme d'installation et DSA Settings |

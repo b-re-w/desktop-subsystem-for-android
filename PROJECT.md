@@ -73,7 +73,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 
 | 트랙 | 지금 하는 작업 | 다음 |
 |---|---|---|
-| A (옮기기) | A1. A0은 끝났다: `dsx/Cargo.toml`과 `dsx-base`(`color`, `hex`, `percent`)가 있고 CI가 `dsx/`를 시험한다. `queue`는 전송에 기대므로 A1에서, `png`는 `apk_info`를 부르므로 A2 뒤에 옮긴다 | A2 |
+| A (옮기기) | A2. A0과 A1은 끝났다: `dsx/`에 `dsx-base`(`color`, `hex`, `percent`)와 `dsx/protocol/`(정의, 생성기 `dsx-protocol-codegen`, `dsx-protocol`과 `queue`, `dsx-transport`, `dsx-protocol-schema`, 벡터, 생성된 Java와 C++)이 있다. DSA 작업 공간은 이것들을 옛 이름(`dsa-protocol`, `dsa-transport`, `dsa-protocol-schema`)으로 부르고, 부르는 코드가 옮겨 갈 때 새 이름으로 바꾼다. `png`는 `apk_info`를 부르므로 A2 뒤에 옮긴다 | A3 |
 | B (새 구조) | B2. B1에서 한 것: 격리 칸(`compartment`), 커널 프로세스로 넘기는 채널(`channel`, 넘기고 받기 0.28 µs, RESEARCH R103). B1의 남은 것: `gettid`와 `getuid` 같은 호출을 격리 칸 안에서 끝내기, 돌고 있는 스레드 멈추기(시그널 전달에 필요) | B3 |
 
 작업 하나가 병합될 때마다 그 PR이 이 표를 고친다.

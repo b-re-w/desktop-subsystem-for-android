@@ -445,7 +445,7 @@ trên [Discord của DSA](https://discord.gg/MtpQnR4eQQ).
 
 | Đường dẫn | Nội dung |
 |---|---|
-| `dsa/protocol/` | Giao thức điều khiển giữa khách và máy chủ, và các trình sinh mã của nó |
+| `dsx/protocol/` | Giao thức điều khiển giữa khách và máy chủ, và các trình sinh mã của nó |
 | `dsa/host/core/` | Máy chủ không phụ thuộc nền tảng |
 | `dsa/host/cli/` | Lệnh `dsa` |
 | `dsa/host/platform/windows/` | Máy chủ Windows, trình quản lý cửa sổ, trình cài đặt và DSA Settings |

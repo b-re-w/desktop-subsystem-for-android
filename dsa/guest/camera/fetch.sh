@@ -7,7 +7,7 @@
 # - the platform's camera metadata code (system/media/camera), which builds and reads the
 #   metadata buffers the camera framework carries;
 # - libbinder_ndk's C++ headers, which the NDK does not ship;
-# - the protobuf-lite runtime matching the protoc that generated dsa/protocol/cpp/generated.
+# - the protobuf-lite runtime matching the protoc that generated dsx/protocol/cpp/generated.
 #
 #   dsa/guest/camera/fetch.sh [scratch dir]
 #
@@ -54,7 +54,7 @@ fetch https://android.googlesource.com/platform/frameworks/native "$scratch/came
     2827a4a16b0340ecd07c2d5a6c89991799b362bb \
     'libs/binder/ndk/include_cpp/' 'libs/binder/ndk/include_ndk/' 'libs/binder/ndk/include_platform/'
 
-# protobuf v21.12 (3.21.12), the runtime dsa/protocol/cpp/generated was generated for.
+# protobuf v21.12 (3.21.12), the runtime dsx/protocol/cpp/generated was generated for.
 protobuf_dir="$scratch/protobuf-21.12"
 protobuf_revision="f0dc78d7e6e331b8c6bb2d5283e06aa26883ca7c"
 if [[ ! -d "$protobuf_dir/.git" ]]; then

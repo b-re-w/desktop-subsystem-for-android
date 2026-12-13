@@ -4,7 +4,14 @@
 # path.
 [workspace]
 resolver = "2"
-members = ["base", "syscall"]
+members = [
+    "base",
+    "protocol",
+    "protocol/codegen",
+    "protocol/schema",
+    "protocol/transport",
+    "syscall",
+]
 
 [workspace.package]
 edition = "2021"
@@ -14,4 +21,8 @@ publish = false
 
 [workspace.dependencies]
 dsx-base = { path = "base" }
+dsx-protocol = { path = "protocol" }
+dsx-protocol-schema = { path = "protocol/schema" }
 dsx-syscall = { path = "syscall" }
+dsx-transport = { path = "protocol/transport" }
+prost = "0.14"

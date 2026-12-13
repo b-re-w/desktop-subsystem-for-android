@@ -4,7 +4,7 @@
 # - the frozen AIDL definition of the HAL it serves (android.hardware.gnss version 4, the
 #   newest the compatibility matrix of every supported image accepts);
 # - libbinder_ndk's C++ headers, which the NDK does not ship;
-# - the protobuf-lite runtime matching the protoc that generated dsa/protocol/cpp/generated.
+# - the protobuf-lite runtime matching the protoc that generated dsx/protocol/cpp/generated.
 #
 #   dsa/guest/gnss/fetch.sh [scratch dir]
 #
@@ -44,7 +44,7 @@ git -C "$binder_dir" fetch --depth=1 --no-tags origin "$binder_revision"
 git -C "$binder_dir" checkout --detach "$binder_revision"
 git -C "$binder_dir" reset --hard "$binder_revision"
 
-# protobuf v21.12 (3.21.12), the runtime dsa/protocol/cpp/generated was generated for.
+# protobuf v21.12 (3.21.12), the runtime dsx/protocol/cpp/generated was generated for.
 protobuf_dir="$scratch/protobuf-21.12"
 protobuf_revision="f0dc78d7e6e331b8c6bb2d5283e06aa26883ca7c"
 if [[ ! -d "$protobuf_dir/.git" ]]; then

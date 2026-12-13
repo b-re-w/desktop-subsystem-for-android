@@ -25,7 +25,7 @@ records reaches apps that record, through the same port.
    (`src/host_link.cpp`). It says `Hello` as the guest's audio HAL, opens the stream with
    `AudioOutputOpen`, named `primary` or `app 0` to `app 7`, and then sends `AudioPcm` and
    `AudioOutputControl`. The messages are
-   the ones `dsa/protocol/control.proto` defines, through the generated codec.
+   the ones `dsx/protocol/control.proto` defines, through the generated codec.
 5. On the host, the window manager plays each stream in the user's session (see
    `dsa/host/platform/windows/src/compositor/audio.rs`), after a 40 ms queue that absorbs
    late deliveries.

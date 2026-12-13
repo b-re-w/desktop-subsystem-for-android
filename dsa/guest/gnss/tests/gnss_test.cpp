@@ -173,7 +173,7 @@ TEST(fr26_no_position_reaches_the_framework_while_the_host_denies_location) {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <dsa/protocol folder>\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dsx/protocol folder>\n", argv[0]);
         return 2;
     }
     gProtocolDir = argv[1];

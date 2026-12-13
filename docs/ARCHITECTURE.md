@@ -59,7 +59,7 @@ DSL, DSG, DSW의 구조는 https://github.com/thisisthepy/desktop-subsystem-for-
 | `dsx/files/` | 파일과 호스트 파일 캐시, 볼륨 값 | `disk` 정책의 볼륨 따라가기, 경로 규칙(`HostPaths`) |
 | `dsx/hal/` | HAL 경계 뒤의 장치: 소리, 카메라, 위치, 그래픽, 네트워크, USB 등 | `devices` 정책(audio, camera, sensors, location …), 렌더 GPU 고르기, Vulkan 구현 고르기 |
 | `dsx/window/` | 게스트 창마다 호스트 창 하나와 그 제목 표시줄 | `compositor`(크기 요청 큐, 캡션 띠, 캡션 아이콘, 히트 테스트, 접근성 이름), 창 메뉴 문구 |
-| `dsx/` 바로 아래 | 모든 층이 쓰는 것 | 프로토콜 정의와 생성기(`dsa/protocol`), 로컬 API 틀(`host_api`), 설정 저장소, 업데이트 |
+| `dsx/` 바로 아래 | 모든 층이 쓰는 것 | 프로토콜 정의와 생성기(`dsx/protocol`), 로컬 API 틀(`host_api`), 설정 저장소, 업데이트 |
 
 ### 1.2 운영체제 차이는 파일로
 

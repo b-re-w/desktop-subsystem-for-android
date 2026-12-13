@@ -132,7 +132,7 @@ TEST(nfr5_a_frame_that_does_not_decode_is_dropped) {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <dsa/protocol folder>\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dsx/protocol folder>\n", argv[0]);
         return 2;
     }
     gProtocolDir = argv[1];

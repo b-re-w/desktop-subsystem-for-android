@@ -3,10 +3,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "protocol/transport",
-    "protocol/schema",
-    "protocol/codegen",
-    "protocol/rust",
     "graphics/host/sys",
     "host/core",
     "host/platform/windows",
@@ -30,9 +26,11 @@ publish = false
 [workspace.dependencies]
 # The shared core, which is not part of this workspace: it has its own in `dsx/`.
 dsx-base = { path = "../dsx/base" }
-dsa-transport = { path = "protocol/transport" }
-dsa-protocol-schema = { path = "protocol/schema" }
-dsa-protocol = { path = "protocol/rust" }
+# The protocol moved to the shared core. These keep their old names here, so the code that
+# names them does not change until it moves too.
+dsa-transport = { path = "../dsx/protocol/transport", package = "dsx-transport" }
+dsa-protocol-schema = { path = "../dsx/protocol/schema", package = "dsx-protocol-schema" }
+dsa-protocol = { path = "../dsx/protocol", package = "dsx-protocol" }
 dsa-ext4 = { path = "guest/ext4" }
 dsa-host-core = { path = "host/core" }
 dsa-gfx-sys = { path = "graphics/host/sys" }

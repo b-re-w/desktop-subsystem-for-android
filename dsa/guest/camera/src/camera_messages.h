@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The camera port's messages, through the codec generated from dsa/protocol/control.proto.
+// The camera port's messages, through the codec generated from dsx/protocol/control.proto.
 // Each frame is one encoded Envelope; on the socket each goes with its length in front.
 
 #pragma once

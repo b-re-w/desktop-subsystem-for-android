@@ -8,7 +8,7 @@
 #   dsa/guest/bluetooth/test.sh
 #
 # Needs a C++17 compiler, the protobuf-lite headers and library of the same version as
-# the protoc that generated dsa/protocol/cpp/generated (Debian: libprotobuf-dev), and OpenSSL's
+# the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev), and OpenSSL's
 # libcrypto (Debian: libssl-dev), which stands in for the device's BoringSSL: the HAL calls
 # only functions both declare alike. OpenSSL 3 marks some of them deprecated, which is not a
 # fault here, so their warnings are turned off.
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../protocol" && pwd)"
+protocol="$(cd "$here/../../../dsx/protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
 flags=(-std=c++17 -Wall -Wextra -Werror -DOPENSSL_SUPPRESS_DEPRECATED -I"$here/src")

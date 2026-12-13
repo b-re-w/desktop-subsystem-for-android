@@ -9,8 +9,8 @@ each Android task as a real desktop window. Windows comes first; the protocol an
 guest are platform neutral so Linux and macOS hosts can follow.
 
 - `dsa/`: all code. Nothing that builds lives outside it.
-  - `dsa/protocol/`: the single definition of the guest-host control messages, and the
-    generator for every language that speaks them.
+  - `dsx/protocol/` (in the shared core): the single definition of the guest-host control
+    messages, and the generator for every language that speaks them.
   - `dsa/host/core/`: the platform-neutral host (Rust): sessions, the app registry, the
     lifecycle policy.
   - `dsa/host/platform/windows/`: the Windows host: the Android VM (HCS), hvsocket, the
@@ -290,7 +290,7 @@ Job names are English sentence case and say briefly what the job does. Matrix jo
    Ignored local directories (`.claude/`, `.scratch/`, `target/`, `build/`, `out/`) are not
    part of the tree and are covered by "Where files go" above.
 3. A crate, library or tool that needs a home goes inside the folder it belongs to
-   (`dsa/host/core/`, `dsa/protocol/codegen/`), not beside it.
+   (`dsa/host/core/`, `dsx/protocol/codegen/`), not beside it.
 4. Scripts that only CI runs live in `.github/scripts/`. `scripts/tests/` is the one test
    folder outside `dsa/`.
 

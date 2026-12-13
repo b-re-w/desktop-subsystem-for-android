@@ -138,27 +138,27 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|deny\.toml|protocol/|host/|guest/(transport|channeld|ext4)/)' rust
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux|cli)/)' unix
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|protocol/|guest/ext4/|host/(core|platform/unix|platform/linux)/)' linux
-          part 'dsa/(guest/agent|protocol)/|\.github/scripts/gradle/' agent
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|platform/unix|platform/linux|cli)/)' unix
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|platform/unix|platform/linux)/)' linux
+          part 'dsx/protocol/|dsa/guest/agent/|\.github/scripts/gradle/' agent
           part 'dsx/|dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|cli)/)|\.github/scripts/apk/' apk
-          part 'dsa/protocol/' protocol
+          part 'dsx/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
           # comparison found: it takes a minute, and stale code breaks every host build.
           if [[ "${{ github.event_name }}" == "push" ]]; then
             echo "protocol=true" >> "$GITHUB_OUTPUT"
           fi
           part 'dsa/host/platform/windows/settings/' settings
-          part 'dsa/(guest/hwcomposer|protocol)/' hwcomposer
-          part 'dsa/(guest/(codec2|device_ports)|protocol)/' codec2
-          part 'dsa/(guest/power|protocol)/' power
-          part 'dsa/(guest/gnss|protocol)/' gnss
-          part 'dsa/(guest/bluetooth|protocol)/' bluetooth
+          part 'dsx/protocol/|dsa/guest/hwcomposer/' hwcomposer
+          part 'dsx/protocol/|dsa/guest/(codec2|device_ports)/' codec2
+          part 'dsx/protocol/|dsa/guest/power/' power
+          part 'dsx/protocol/|dsa/guest/gnss/' gnss
+          part 'dsx/protocol/|dsa/guest/bluetooth/' bluetooth
           part 'dsa/guest/(channel_link|bluetooth|gnss|power|hwcomposer)/' channel_link
-          part 'dsa/(guest/(sensors|device_ports)|protocol)/' sensors
-          part 'dsa/(guest/(camera|device_ports)|protocol)/' camera
+          part 'dsx/protocol/|dsa/guest/(sensors|device_ports)/' sensors
+          part 'dsx/protocol/|dsa/guest/(camera|device_ports)/' camera
 
   # The repository rules, and the icons, from the master SVGs in dsa/brand/: they render,
   # every shipped icon file is there, and each holds every size it must, both as committed
@@ -556,13 +556,21 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: |
+            dsa -> target
+            dsx -> target
           key: macos-host
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
       - name: Run the local API and dsa tests over Unix sockets
         if: needs.changes.outputs.unix == 'true'
-        run: cargo test --no-fail-fast -p dsa-transport -p dsa-host-unix -p dsa-cli -p dsa-host-linux
+        run: cargo test --no-fail-fast -p dsa-host-unix -p dsa-cli -p dsa-host-linux
+
+      # The transport is in the shared core, whose workspace is not this one.
+      - name: Run the transport tests
+        if: needs.changes.outputs.unix == 'true'
+        working-directory: dsx
+        run: cargo test --no-fail-fast -p dsx-transport
 
       # "Test the Rust code" fails on formatting already; here it must not hide what the
       # build and the tests say.
@@ -788,14 +796,14 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: dsx -> target
           key: protocol
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
       - name: Regenerate and compare with what is checked in
-        working-directory: dsa
+        working-directory: dsx
         run: |
-          PROTOC="$(command -v protoc)" cargo run -p dsa-protocol-codegen
+          PROTOC="$(command -v protoc)" cargo run -p dsx-protocol-codegen
           if [[ -n "$(git status --porcelain -- protocol)" ]]; then
             git status --short -- protocol
             git diff -- protocol | head -200
@@ -803,7 +811,7 @@ jobs:
             # sources are too long to read from the log.
             git add -N -- protocol
             git diff --binary -- protocol > "$RUNNER_TEMP/generated-protocol.patch"
-            echo "::error::the generated protocol code does not match control.proto, host_api.proto, window_host.proto or renderer.proto; run dsa-protocol-codegen and commit the result"
+            echo "::error::the generated protocol code does not match control.proto, host_api.proto, window_host.proto or renderer.proto; run dsx-protocol-codegen and commit the result"
             exit 1
           fi
 
@@ -816,10 +824,10 @@ jobs:
           if-no-files-found: ignore
 
       - name: Check the Java codec against the vectors
-        run: dsa/protocol/java/test.sh
+        run: dsx/protocol/java/test.sh
 
       - name: Check the C++ codec against the vectors
-        run: dsa/protocol/cpp/test.sh
+        run: dsx/protocol/cpp/test.sh
 
   settings-app:
     name: Test and build the settings app and APK Installer (${{ matrix.os }}, ${{ matrix.platform }})

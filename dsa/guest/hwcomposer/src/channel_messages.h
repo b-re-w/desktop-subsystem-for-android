@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The control channel messages the hwcomposer reads and writes, through the codec
-// generated from dsa/protocol/control.proto. Each frame is one encoded Envelope.
+// generated from dsx/protocol/control.proto. Each frame is one encoded Envelope.
 
 #pragma once
 

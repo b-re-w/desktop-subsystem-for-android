@@ -23,7 +23,7 @@ endif()
 get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
 set(BINDER_NDK "${SCRATCH_DIR}/camera_native/libs/binder/ndk")
 set(CAMERA_MEDIA "${SCRATCH_DIR}/camera_media")
-set(PROTOCOL_CPP "${REPO_DIR}/dsa/protocol/cpp/generated")
+set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
 set(PLATFORM_STUB "${REPO_DIR}/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
 set(NATIVEWINDOW_PLATFORM_STUB "${CMAKE_CURRENT_SOURCE_DIR}/nativewindow_platform_stub.c")
 

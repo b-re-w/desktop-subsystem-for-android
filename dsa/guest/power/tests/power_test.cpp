@@ -178,7 +178,7 @@ TEST(pr4_a_mode_set_again_changes_nothing) {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::fprintf(stderr, "usage: %s <dsa/protocol>\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dsx/protocol>\n", argv[0]);
         return 2;
     }
     gProtocolDir = argv[1];
