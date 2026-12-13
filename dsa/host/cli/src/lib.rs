@@ -4455,7 +4455,7 @@ pub fn describe_settings(report: &SettingsReport) -> String {
     if report.root_approver_unrecorded {
         let notice = format!(
             "  {}",
-            dsa_host_core::ui_text::root_approval::approver_unrecorded_notice(
+            dsa_host_core::root_approval::ui_text::approver_unrecorded_notice(
                 dsa_host_core::ui_language::UiLanguage::English
             )
         );

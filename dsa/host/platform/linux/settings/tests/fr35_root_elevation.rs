@@ -246,7 +246,7 @@ fn fr35_owner_mode_needs_one_admin_approval_and_is_the_accounts_own_choice() {
 
 #[test]
 fn fr35_the_root_item_says_when_polkit_does_not_record_the_approving_admin() {
-    use dsa_host_core::ui_text::root_approval::POLKIT_INFO_COMMAND;
+    use dsa_host_core::root_approval::ui_text::POLKIT_INFO_COMMAND;
     // The service read a polkit after 126: the root item says so, with the command.
     let unrecorded = Settings::read(&json!({ "root_approver_unrecorded": true }));
     assert!(unrecorded.root_approver_unrecorded);
