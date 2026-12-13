@@ -32,6 +32,89 @@ guest are platform neutral so Linux and macOS hosts can follow.
 The layout above is the agreed shape. Most of those folders do not exist yet; a folder is
 created by the first change that puts real code in it.
 
+## Repositories
+
+DSA is one of several Desktop Subsystems. The others (DSL for Linux, DSW for Windows, DSG
+for Apple systems) live in a second repository, and the code they all share is one core.
+This file is shared by both repositories and kept identical in them (rule 5).
+
+1. **Two repositories, two audiences.**
+   - `thisisthepy/desktop-subsystem-for-android` (DSA): Android only. Its users and
+     contributors are Android users.
+   - `thisisthepy/desktop-subsystem-for-everything` (DSX): the other subsystems and the
+     shared core. It started as a full copy of DSA on 2026-12-13.
+
+   A DSA issue or pull request is solved in the DSA repository, and a DSX one in DSX. Never
+   send a DSA contributor to DSX or mix the two in one pull request: the two user groups are
+   very different, and their discussions must not run into each other.
+2. **The target layout of each repository.** Besides the folders that already exist
+   (`.github/`, `docs/`, `scripts/`):
+
+   | Folder | DSA repository | DSX repository |
+   |---|---|---|
+   | `dsx/` | the shared core, synced (rule 5) | the shared core, the reference copy |
+   | `subsystems/` | `subsystems/dsa/`: what only DSA needs | `subsystems/dsl/`, `subsystems/dsw/`, `subsystems/dsg/` |
+   | `apps/` | apps taken from outside for the Android image, and DSA's settings for them | settings the subsystems share |
+   | `patches/` | patches to the libraries DSA depends on | patches to the libraries DSX depends on |
+
+   Until the code moves, DSA's code stays in `dsa/` as described under "Project". The move
+   is its own task, and each folder above appears with the change that moves real code
+   into it.
+3. **The core (`dsx/`) is made of layers, one folder each.** The layers are those of the
+   architecture shared by every subsystem, except the kernel and the user's store services:
+
+   | Folder | Layer |
+   |---|---|
+   | `dsx/process/` | the guest's user space as the host sees it: a host process for each guest process, and its lifecycle |
+   | `dsx/syscall/` | system call delivery from a guest process to its kernel |
+   | `dsx/memory/` | app memory and its return to the host |
+   | `dsx/files/` | files and the host's file cache |
+   | `dsx/hal/` | devices behind the HAL boundary: sound, camera, location, graphics, network, USB and the rest |
+   | `dsx/window/` | one host window per guest window, and its title bar |
+
+   The protocol and other code every layer uses sit beside the layers in `dsx/`. What a
+   subsystem must implement for itself depends on the core and stays in
+   `subsystems/<name>/`. A subsystem never keeps its own copy of something the core has.
+4. **Operating system differences are files, named the Kotlin Multiplatform way.** Inside a
+   layer, the code common to every host has the plain name, and the code for one host or
+   one family of hosts has the source set's name as a suffix, as Kotlin's coding conventions
+   ask of multiplatform files:
+
+   ```
+   window.rs            every host
+   window.linux.rs      every Linux host
+   window.linuxX64.rs   Linux on x86_64 only
+   window.mingw.rs      Windows
+   window.macos.rs      macOS
+   ```
+
+   The suffixes follow Kotlin Multiplatform's default source set names (`linux`,
+   `linuxX64`, `linuxArm64`, `mingw`, `mingwX64`, `apple`, `macos`, `macosArm64`, `ios`,
+   `android`, `native`, `jvm`, `wasmJs`), so the same name means the same hosts in Rust and
+   Kotlin. Kotlin files use the same rule with source sets; Rust picks the file with
+   `#[cfg]` and `#[path]` on the module. The common file never names an operating system
+   API; only the suffixed files do. A difference between guests is not a suffix: it goes in
+   that subsystem's folder under `subsystems/`.
+5. **The core and this file are synced both ways.** `dsx/` and `AGENTS.md` are the same in
+   both repositories.
+   - Each repository changes them through its own pull requests, as usual.
+   - When such a change reaches `develop`, the "Core sync" workflow takes the commits that
+     touched `dsx/` or `AGENTS.md` and opens a pull request with them in the other
+     repository. The commits keep their author and message, and get a
+     `Core-Sync-From: <dsa|dsx>@<commit>` trailer. Commits that carry that trailer are not
+     sent back, so a change never echoes.
+   - A sync pull request is the bot's, not a contributor's. It is reviewed and merged in the
+     repository it lands in. When both repositories changed the same lines, the conflict is
+     resolved in that pull request, with DSX's core as the reference.
+   - Do not edit `dsx/` or `AGENTS.md` in one repository to differ from the other on
+     purpose. Something only one repository needs belongs outside `dsx/`, or in `PROJECT.md`
+     and `docs/`, which are not synced.
+6. **Patches to libraries we depend on go under `patches/<library>/`.** Each library's
+   folder holds the patch files and a `README.md` that already contains the pull request
+   text for that library's upstream (title and body, in the upstream's own language and
+   conventions), so the patch can be offered upstream at any time. The README says which
+   upstream revision the patches apply to.
+
 ## Spec Driven Development
 
 1. **SPEC is the source of truth.** Before implementing a behaviour, find its SPEC ID. If
@@ -178,7 +261,9 @@ Job names are English sentence case and say briefly what the job does. Matrix jo
    Propose it first: what it is, why it is needed, and why no existing directory can hold
    it. Then wait for the answer.
 2. The approved root entries are:
-   - folders: `.github/`, `dsa/`, `docs/`, `scripts/`;
+   - folders: `.github/`, `dsa/`, `docs/`, `scripts/`, and the target layout of
+     "Repositories" 2: `dsx/`, `subsystems/`, `apps/`, `patches/` (approved by the owner on
+     2026-12-13; each is created by the change that moves real code into it);
    - files: `.gitignore`, `CHANGELOG.md`, `LICENSE`, `README.md`, `AGENTS.md`, `PROJECT.md`.
 
    A workspace manifest (`Cargo.toml`, `Cargo.lock`) is not approved yet. Rust crates keep
@@ -457,7 +542,9 @@ Never introduce anything that violates these. If a task seems to require it, sto
 - **Lifecycle (D7).** Doze is the idle state. Freeze is opt-in. Do not add a code path that
   freezes the guest by default.
 - **Platform neutral core (D9).** The protocol, the guest and `dsa/host/core/` never name a
-  host OS API. Everything platform specific is under `dsa/host/platform/<os>/`.
+  host OS API. Everything platform specific is under `dsa/host/platform/<os>/`. In the
+  shared core (`dsx/`), the same line runs between a layer's plain file and its suffixed
+  files ("Repositories" 4): the plain file is the core, the suffixed files are the adapters.
 - **Policy in core, adapters thin (D9).** A behaviour that does not depend on the OS lives
   once in `dsa/host/core/`, and every platform calls it. Examples are resize pacing, title bar
   rules and layout, memory sizing and growth, image selection, boot planning and session
