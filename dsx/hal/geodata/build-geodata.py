@@ -45,7 +45,7 @@ The format (little endian; "varint" is LEB128, "zigzag" a signed varint):
                               zigzag longitude (1e-5 degrees)
 
 A point is inside a region when it is inside an odd number of the region's rings, so holes
-and islands need nothing of their own. dsa_host_core::boundaries reads the file.
+and islands need nothing of their own. dsx_hal::boundaries reads the file.
 """
 
 import argparse

@@ -12,7 +12,7 @@
 //!
 //! The subkeys below those keys are not followed. Windows keeps one for each app that used
 //! the device, and writes in it each time an app starts or stops using it
-//! (`LastUsedTimeStart`, `LastUsedTimeStop`). DSA itself is such an app: listing the cameras
+//! (`LastUsedTimeStart`, `LastUsedTimeStop`). The host itself is such an app: listing the cameras
 //! opens each new one once to read its modes. Following those writes made each list look like
 //! a change of the switches, which listed the cameras again, in a child process each time.
 
@@ -42,12 +42,9 @@ pub fn switch_keys(base: &str) -> [(Root, String); 3] {
     ]
 }
 
-#[cfg(windows)]
 pub use system::ConsentWatch;
-#[cfg(windows)]
-pub(crate) use system::{follow_with, Followed};
+pub use system::{follow_with, Followed};
 
-#[cfg(windows)]
 mod system {
     use std::ffi::c_void;
     use std::sync::Arc;
@@ -105,7 +102,7 @@ mod system {
     }
 
     /// One key followed: its handles and the thread pool's wait on its event.
-    pub(crate) struct Followed {
+    pub struct Followed {
         wait: HANDLE,
         armed: *mut Armed,
     }
@@ -118,7 +115,7 @@ mod system {
         /// Whether the followed key has been deleted since it was opened: Windows then answers
         /// every use of its handle with `ERROR_KEY_DELETED`, and a key made again under the same
         /// name is another key, which this watch does not hear.
-        pub(crate) fn key_deleted(&self) -> bool {
+        pub fn key_deleted(&self) -> bool {
             const ERROR_KEY_DELETED: u32 = 1018;
             // SAFETY: boxed in `follow_with` and freed only in Drop, so it is alive here.
             let key = unsafe { &*self.armed }.key;
@@ -162,7 +159,11 @@ mod system {
     /// call `changed` after each change of the kinds `filter` names (`REG_NOTIFY_CHANGE_*`),
     /// in the key and, when `subtree` is set, its subkeys. `None` when the key is not there or
     /// cannot be followed.
-    pub(crate) fn follow_with(
+    // `root` is a registry root (`HKEY_LOCAL_MACHINE` and the like) or a key the caller holds
+    // open: a handle Windows checks itself, answering a bad one with an error, never memory
+    // read through here.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    pub fn follow_with(
         root: HKEY,
         path: &str,
         subtree: bool,
@@ -370,7 +371,6 @@ mod tests {
     /// `LastUsedTimeStop`), and listing the cameras is such a use. A watch that heard those
     /// writes took each list for a change of the switches and listed again, in a new child
     /// process each time. Run against a key of its own under the user's root.
-    #[cfg(windows)]
     #[test]
     fn fr26_a_use_of_the_camera_is_not_heard_as_a_change_of_its_switches() {
         use std::sync::mpsc;

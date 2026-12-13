@@ -67,7 +67,7 @@
 # --vm-programs is the folder dsa/host/platform/linux/crosvm/build.sh filled: crosvm, passt,
 # passt-source.tar.gz and crosvm-crates.txt. --licenses is a bundle generate-licenses.py made.
 #
-# --geodata-dir is a folder dsa/host/core/geodata/build-geodata.py filled
+# --geodata-dir is a folder dsx/hal/geodata/build-geodata.py filled
 # (address-boundaries.bin and NOTICE.txt). Without it this script runs build-geodata.py, which
 # downloads its pinned sources once into .scratch/geodata in the repository.
 #
@@ -384,7 +384,7 @@ fi
 # lookups from, with no server.
 if [[ -z "$geodata_dir" ]]; then
     geodata_dir="$out/geodata"
-    geodata_script="$repo_root/dsa/host/core/geodata/build-geodata.py"
+    geodata_script="$repo_root/dsx/hal/geodata/build-geodata.py"
     if command -v uv >/dev/null; then
         uv run "$geodata_script" --out "$geodata_dir/address-boundaries.bin"
     else

@@ -8,7 +8,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
 
 if command -v uv >/dev/null 2>&1; then
-    uv run dsa/host/core/geodata/test_build_geodata.py
+    uv run dsx/hal/geodata/test_build_geodata.py
 else
-    python3 dsa/host/core/geodata/test_build_geodata.py
+    python3 dsx/hal/geodata/test_build_geodata.py
 fi

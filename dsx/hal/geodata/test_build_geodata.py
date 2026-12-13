@@ -1,11 +1,11 @@
 """Tests for build-geodata.py: how Korea's dongs become address parts, how boundaries are
-simplified, and the file format, which dsa_host_core::boundaries reads.
+simplified, and the file format, which dsx_hal::boundaries reads.
 
-tests/data/address-boundaries-fixture.bin in the host core is written by `fixture()` below.
+tests/data/address-boundaries-fixture.bin in dsx-hal is written by `fixture()` below.
 The Rust tests read that file, and test_fr36_the_fixture_is_what_the_writer_makes keeps it the
 writer's, so the two sides cannot drift apart. After changing the format, write it again:
 
-    uv run dsa/host/core/geodata/test_build_geodata.py --write-fixture
+    uv run dsx/hal/geodata/test_build_geodata.py --write-fixture
 """
 
 import importlib.util

@@ -92,7 +92,8 @@ pub mod app_exe;
 pub mod app_window;
 pub mod background_process;
 pub mod camera_capture;
-pub mod capability_access;
+#[cfg(windows)]
+pub use dsx_hal::capability_access;
 pub mod child_probe;
 #[cfg(windows)]
 pub mod com_apartment;

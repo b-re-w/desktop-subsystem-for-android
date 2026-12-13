@@ -39,7 +39,7 @@
 #
 # The address data (the administrative boundaries the device lender turns Android's positions
 # into addresses with) goes into Contents/Resources/geodata: from DSA_GEODATA_DIR, a folder
-# dsa/host/core/geodata/build-geodata.py filled, or made here by that script, which downloads
+# dsx/hal/geodata/build-geodata.py filled, or made here by that script, which downloads
 # its pinned sources once into .scratch/geodata in the repository.
 set -euo pipefail
 
@@ -202,9 +202,9 @@ geodata="${DSA_GEODATA_DIR:-}"
 if [[ -z "$geodata" ]]; then
     geodata="$out/geodata"
     if command -v uv >/dev/null; then
-        uv run "$root/dsa/host/core/geodata/build-geodata.py" --out "$geodata/address-boundaries.bin"
+        uv run "$root/dsx/hal/geodata/build-geodata.py" --out "$geodata/address-boundaries.bin"
     else
-        python3 "$root/dsa/host/core/geodata/build-geodata.py" --out "$geodata/address-boundaries.bin"
+        python3 "$root/dsx/hal/geodata/build-geodata.py" --out "$geodata/address-boundaries.bin"
     fi
 fi
 mkdir -p "$app/Contents/Resources/geodata"
