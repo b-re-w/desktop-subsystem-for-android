@@ -8,7 +8,7 @@
 //! runs the Android checks over a transport, beside the shared suite. Everything the shared
 //! suite offers is here too, so a test of the Android host names one place.
 
-use crate::android_settings::AndroidSettings;
+use crate::android_settings::{AndroidOptionsOf, AndroidSettings};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,6 +24,7 @@ use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk, Format};
 use crate::android_api::{
     AddonDiskSource, AddonImagePart, AndroidClient, AndroidService, AndroidUser, InstallError,
+    SETTINGS_WIRE,
 };
 use crate::apk::{self, InstallOutcome, InstallPart, InstallStatus, InstalledPackage};
 use crate::arm_translation::{GuestArmTranslation, Package};
@@ -39,6 +40,8 @@ pub use crate::host_api_conformance::*;
 /// What only the fake Android has: the calls of Android's own part ([`AndroidUser`]) it
 /// remembers, and what it answers to them.
 pub struct FakeAndroidPart {
+    /// Each word on whether web links open in it, in order.
+    pub links_in_android: Mutex<Vec<bool>>,
     /// Each word on developer mode (on, and the adb port), in order.
     pub developer_mode: Mutex<Vec<(bool, u16)>>,
     /// Set to refuse developer mode, as when the port is taken.
@@ -75,6 +78,7 @@ pub struct FakeAndroidPart {
 impl Default for FakeAndroidPart {
     fn default() -> Self {
         FakeAndroidPart {
+            links_in_android: Mutex::new(Vec::new()),
             developer_mode: Mutex::new(Vec::new()),
             refuse_developer_mode: Mutex::new(None),
             adb_auto_connect: Mutex::new(Vec::new()),
@@ -121,6 +125,9 @@ pub const INSTALLED_SIGNER: &[u8] = b"\x30\x03\x02\x01\x07";
 pub const INSTALLED_PACKAGE: &str = "com.example.installed";
 
 impl AndroidUser for FakeAndroid {
+    fn links_in_android(&self, on: bool) {
+        self.links_in_android.lock().unwrap().push(on);
+    }
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
         if let Some(why) = self.refuse_developer_mode.lock().unwrap().clone() {
             return Err(why);
@@ -806,28 +813,176 @@ pub fn developer_mode_reaches_the_caller(make: MakeLocal<'_>) {
         .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
-    let fresh = client.settings().unwrap().settings;
+    let fresh = client.settings(&SETTINGS_WIRE).unwrap().settings.android();
     assert!(!fresh.developer_mode, "off by default");
     assert_eq!(fresh.adb_port, 58526);
     let on = client
-        .set_settings(&Settings {
-            developer_mode: true,
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings::default().with_android(|android| android.developer_mode = true),
+            &SETTINGS_WIRE,
+        )
         .expect("turning developer mode on");
-    assert!(on.settings.developer_mode);
-    assert!(store.get(&user).unwrap().developer_mode);
+    assert!(on.settings.android().developer_mode);
+    assert!(store.get(&user).unwrap().android().developer_mode);
     client
-        .set_settings(&Settings {
-            developer_mode: true,
-            adb_port: 5037,
-            ..Settings::default()
-        })
+        .set_settings(
+            &Settings::default().with_android(|android| {
+                android.developer_mode = true;
+                android.adb_port = 5037;
+            }),
+            &SETTINGS_WIRE,
+        )
         .unwrap();
-    client.set_settings(&Settings::default()).unwrap();
+    client
+        .set_settings(&Settings::default(), &SETTINGS_WIRE)
+        .unwrap();
     assert_eq!(
         *androids.of(&user).unwrap().developer_mode.lock().unwrap(),
         vec![(true, 58526), (true, 5037), (false, 58526)]
+    );
+}
+
+pub fn link_setting_reaches_the_caller(make: MakeLocal<'_>) {
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    let androids = Arc::new(FakeAndroids::default());
+    let service = HostApiService::new(androids.clone(), "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store.clone(), facts());
+    let _service = RunningService::start_service(listener, service);
+    let mut client = connect(&mut *connector);
+    assert!(
+        !client
+            .android_settings()
+            .unwrap()
+            .settings
+            .android()
+            .links_in_android,
+        "links open on the host by default"
+    );
+    let changed = client
+        .set_android_settings(
+            &Settings::default().with_android(|android| android.links_in_android = true),
+        )
+        .expect("letting links open in Android");
+    assert!(changed.settings.android().links_in_android);
+    assert!(store.get(&user).unwrap().android().links_in_android);
+    client.set_android_settings(&Settings::default()).unwrap();
+    assert_eq!(
+        *androids.of(&user).unwrap().links_in_android.lock().unwrap(),
+        vec![true, false]
+    );
+}
+
+pub fn whole_settings_answer_is_kept(make: MakeLocal<'_>) {
+    use crate::app_windows::{FullScreenDefaults, FullScreenPlace};
+    let (listener, mut connector, user) = make();
+    let store = Arc::new(MemorySettings::default());
+    // Every setting away from its default, Android's own among them.
+    let chosen = Settings {
+        render_gpu: "integrated".into(),
+        freeze: true,
+        memory_limit_mb: 6144,
+        clipboard: false,
+        stop_without_asking: true,
+        advanced_networking: true,
+        program_updates: false,
+        prerelease_updates: true,
+        image_updates: false,
+        input_trace: true,
+        resize_trace: true,
+        file_sharing: false,
+        shared_folders: vec!["Pictures".into()],
+        touch_gestures_off: false,
+        image_auto_restart: false,
+        host_certificates: false,
+        app_full_screen: FullScreenDefaults {
+            fullscreen: FullScreenPlace::Window,
+            immersive: FullScreenPlace::Screen,
+            top_edge_reveal: true,
+        },
+        vulkan_driver: "dozen".into(),
+        ..Settings::default()
+    }
+    .with_android(|android| {
+        android.links_in_android = true;
+        android.developer_mode = true;
+        android.adb_port = 5037;
+        android.adb_auto_connect = false;
+        android.arm_translation = false;
+        android.root_elevation = true;
+    });
+    store.set(&user, &chosen).unwrap();
+    let androids = Arc::new(FakeAndroids::default());
+    let service = HostApiService::new(androids, "test service")
+        .with_android_part::<FakeAndroid>()
+        .with_settings(store, facts());
+    let _service = RunningService::start_service(listener, service);
+    let mut client = connect(&mut *connector);
+    // The message as the service answered before Android's settings moved to Android's side,
+    // field by field.
+    let expected = types::Settings {
+        render_gpu: "integrated".into(),
+        freeze: true,
+        program_updates: false,
+        image_updates: false,
+        program_updates_available: true,
+        image_updates_available: false,
+        version: "0.0.9".into(),
+        log_dir: "C:\\ProgramData\\DSA\\logs".into(),
+        links_in_android: true,
+        clipboard: false,
+        android_version: "16.0.0-15581820-7".into(),
+        input_trace: true,
+        resize_trace: true,
+        memory_limit_mb: 6144,
+        developer_mode: true,
+        adb_port: 5037,
+        adb_auto_connect: false,
+        adb_auto_connect_state: "off".into(),
+        arm_translation: false,
+        stop_without_asking: true,
+        file_sharing: false,
+        shared_folders: vec!["Pictures".into()],
+        advanced_networking: true,
+        network: None,
+        prerelease_updates: true,
+        update_channel_available: true,
+        touch_gestures_off: false,
+        touch_gestures_state: String::new(),
+        touch_gestures_problem: String::new(),
+        root_elevation: true,
+        adb_shell_root: "ask".into(),
+        root_approval: "admin".into(),
+        root_approver_unrecorded: false,
+        image_auto_restart: false,
+        host_certificates: false,
+        imported_certificates: Vec::new(),
+        app_fullscreen: types::FullScreenPlace::Window.into(),
+        app_immersive: types::FullScreenPlace::Screen.into(),
+        vulkan_driver: "dozen".into(),
+        graphics_state: String::new(),
+        graphics_detail: String::new(),
+        app_top_edge_reveal: true,
+        install_policy: "open".into(),
+        install_allowlist: Vec::new(),
+        managed: Vec::new(),
+        alternative_stores_allowed: true,
+        google_play_allowed: true,
+    };
+    assert_eq!(client.settings_wire().unwrap(), expected);
+    // A client that changes a setting every guest has sends Android's back as it read them,
+    // and the answer is the same message with that one change.
+    let mut read = client.settings(&SETTINGS_WIRE).unwrap().settings;
+    assert_eq!(read, chosen);
+    read.freeze = false;
+    let changed = client.set_settings_wire(&read, &SETTINGS_WIRE).unwrap();
+    assert_eq!(
+        changed,
+        types::Settings {
+            freeze: false,
+            ..expected
+        }
     );
 }
 
@@ -841,7 +996,7 @@ pub fn adb_auto_connect_reaches_the_caller(make: MakeLocal<'_>) {
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     let fresh = client.android_settings().unwrap();
-    assert!(fresh.settings.adb_auto_connect, "on by default");
+    assert!(fresh.settings.android().adb_auto_connect, "on by default");
     assert_eq!(fresh.adb_auto_connect_state, AutoConnectState::Off);
     *androids
         .of(&user)
@@ -854,15 +1009,14 @@ pub fn adb_auto_connect_reaches_the_caller(make: MakeLocal<'_>) {
         AutoConnectState::Attached
     );
     let off = client
-        .set_android_settings(&Settings {
-            developer_mode: true,
-            adb_auto_connect: false,
-            ..Settings::default()
-        })
+        .set_android_settings(&Settings::default().with_android(|android| {
+            android.developer_mode = true;
+            android.adb_auto_connect = false;
+        }))
         .expect("turning auto-connect off");
-    assert!(!off.settings.adb_auto_connect);
+    assert!(!off.settings.android().adb_auto_connect);
     assert_eq!(off.adb_auto_connect_state, AutoConnectState::Attached);
-    assert!(!store.get(&user).unwrap().adb_auto_connect);
+    assert!(!store.get(&user).unwrap().android().adb_auto_connect);
     assert_eq!(
         *androids.of(&user).unwrap().adb_auto_connect.lock().unwrap(),
         vec![false]
@@ -1161,12 +1315,11 @@ pub fn default_arm_translation_reaches_the_caller(make: MakeLocal<'_>) {
         Some(Source::Default)
     );
     let off = client
-        .set_settings(&Settings {
-            arm_translation: false,
-            ..Settings::default()
-        })
+        .set_android_settings(
+            &Settings::default().with_android(|android| android.arm_translation = false),
+        )
         .unwrap();
-    assert!(!off.settings.arm_translation);
+    assert!(!off.settings.android().arm_translation);
     let off = client.arm_translation().unwrap();
     assert_eq!(off.translator, None, "turned off");
     assert_eq!(off.default, Some(default_arm_package()));
@@ -2110,18 +2263,17 @@ pub fn developer_mode_port_refusal_is_reported(make: MakeLocal<'_>) {
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     // The caller's Android is made by the first request that needs it.
-    client.settings().unwrap();
-    client.set_settings(&Settings::default()).unwrap();
+    client.android_settings().unwrap();
+    client.set_android_settings(&Settings::default()).unwrap();
     *androids
         .of(&user)
         .unwrap()
         .refuse_developer_mode
         .lock()
         .unwrap() = Some("cannot listen for adb on 127.0.0.1:58526".into());
-    match client.set_settings(&Settings {
-        developer_mode: true,
-        ..Settings::default()
-    }) {
+    match client.set_android_settings(
+        &Settings::default().with_android(|android| android.developer_mode = true),
+    ) {
         Err(ClientError::Service { code, detail }) => {
             assert_eq!(code, ErrorCode::InvalidSetting);
             assert!(detail.contains("127.0.0.1:58526"), "{detail}");
@@ -2191,6 +2343,14 @@ macro_rules! android_api_conformance {
         #[test]
         fn nfr5_a_client_that_sends_something_else_during_an_install_is_refused() {
             $crate::android_api::conformance::malformed_install_is_refused(&mut || $make);
+        }
+        #[test]
+        fn fr17_the_whole_settings_answer_keeps_every_field_with_android_s_own() {
+            $crate::android_api::conformance::whole_settings_answer_is_kept(&mut || $make);
+        }
+        #[test]
+        fn fr9_the_link_setting_reaches_the_callers_android() {
+            $crate::android_api::conformance::link_setting_reaches_the_caller(&mut || $make);
         }
         #[test]
         fn fr20_developer_mode_is_off_by_default_and_reaches_the_callers_android() {

@@ -38,6 +38,7 @@ use boot_check::adb::{
 };
 use boot_check::{lock, run_bounded, Process as Service, Watchdog};
 
+use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
 
@@ -945,14 +946,17 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     );
 
     // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings() {
+    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
         Ok(report) => report.settings,
         Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
     };
-    wanted.developer_mode = true;
-    wanted.adb_auto_connect = false;
-    let port = wanted.adb_port;
-    if let Err(why) = api.set_settings(&wanted) {
+    wanted.set_android(AndroidOptions {
+        developer_mode: true,
+        adb_auto_connect: false,
+        ..wanted.android()
+    });
+    let port = wanted.android().adb_port;
+    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
         fail(format!("turning developer mode on: {why}"), &service, &log);
     }
     let adb = Adb {

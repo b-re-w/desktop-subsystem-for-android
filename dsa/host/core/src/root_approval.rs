@@ -2767,8 +2767,9 @@ mod tests {
         let (enabled, apps) = source();
         assert!(!enabled);
         assert_eq!(apps.len(), 2);
+        use crate::android_settings::AndroidMachineOptions;
         let mut machine = store.machine();
-        machine.root_elevation = true;
+        machine.set_root_elevation(true);
         store.set_machine(machine).unwrap();
         let (enabled, apps) = source();
         assert!(enabled);

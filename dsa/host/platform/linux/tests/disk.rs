@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use boot_check::adb::Adb;
 use boot_check::{lock, Process as Service, Watchdog};
+use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
 use dsa_host_core::disk::gpt;
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
@@ -240,9 +241,16 @@ fn nfr9_set_root_elevation_as_admin() {
         return;
     };
     let mut api = client(Path::new(&socket), Duration::from_secs(10));
-    let mut settings = api.settings().unwrap().settings;
-    settings.root_elevation = true;
-    api.set_settings(&settings).unwrap();
+    let mut settings = api
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap()
+        .settings;
+    settings.set_android(AndroidOptions {
+        root_elevation: true,
+        ..settings.android()
+    });
+    api.set_settings(&settings, &dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap();
 }
 
 /// A booted guest: the programs the check started, the guest log, and adb.
@@ -369,14 +377,17 @@ fn boot(
         );
     }
     // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings() {
+    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
         Ok(report) => report.settings,
         Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
     };
-    wanted.developer_mode = true;
-    wanted.adb_auto_connect = false;
-    let port = wanted.adb_port;
-    if let Err(why) = api.set_settings(&wanted) {
+    wanted.set_android(AndroidOptions {
+        developer_mode: true,
+        adb_auto_connect: false,
+        ..wanted.android()
+    });
+    let port = wanted.android().adb_port;
+    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
         fail(format!("turning developer mode on: {why}"), &service, &log);
     }
     let adb = Adb {

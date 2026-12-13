@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::android_settings::AndroidSettings;
+use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
 use dsa_host_core::root_approval::ui_text::AskedWords;
 use dsa_host_core::root_approval::{Account, ApprovalRequest, Approver, PromptAnswer, Purpose};
 use dsa_host_core::tasks::AppInfo;
@@ -673,10 +673,7 @@ fn asked_after(answer: PromptAnswer) -> Vec<&'static str> {
     use dsa_host_core::settings::{MachineSettings, MemorySettings, SettingsStore};
     let store = Arc::new(MemorySettings::default());
     store
-        .set_machine(MachineSettings {
-            root_elevation: true,
-            ..Default::default()
-        })
+        .set_machine(MachineSettings::default().with_root_elevation(true))
         .unwrap();
     store
         .set_root_app(SESSION_USER, "com.example.backup", "ask")

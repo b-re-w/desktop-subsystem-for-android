@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use dsa_host_core::android_settings::AndroidSettings;
+use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
 use dsa_host_core::apk::{self, InstallPart, InstallStatus};
 use dsa_host_core::apps::UninstallStatus;
 use dsa_host_core::background::{BackgroundCommand, BackgroundEvent, MediaCommand, Playback};
@@ -8563,10 +8563,7 @@ fn fr35_a_su_request_from_the_guest_gets_the_hosts_decision_back() {
     let (session, mut daemon, _launcher) = lifecycle_session(None);
     let store = Arc::new(MemorySettings::default());
     store
-        .set_machine(MachineSettings {
-            root_elevation: true,
-            ..Default::default()
-        })
+        .set_machine(MachineSettings::default().with_root_elevation(true))
         .unwrap();
     store.set_root_app("user", "com.ask.app", "ask").unwrap();
     session.set_root_approval(Arc::new(RootApproval::new(
@@ -8771,10 +8768,7 @@ fn fr35_apps_sharing_a_user_id_are_approved_as_one_group() {
     let (session, mut connector) = session_with(launcher.clone(), WAIT);
     let store = Arc::new(MemorySettings::default());
     store
-        .set_machine(MachineSettings {
-            root_elevation: true,
-            ..Default::default()
-        })
+        .set_machine(MachineSettings::default().with_root_elevation(true))
         .unwrap();
     store.set_root_app("user", "com.shared.one", "ask").unwrap();
     dsa_host_core::root_elevation::apply(&session, &*store, "user");

@@ -174,7 +174,7 @@ fn main() {
             presence.observe(Some(status.state));
         }
         client
-            .settings()
+            .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
             .map(|report| {
                 // The trace switches too, before the first trace line.
                 dsa_host_windows::compositor::log::use_trace_settings(

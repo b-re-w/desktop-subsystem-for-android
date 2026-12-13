@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dsa_host_core::android_settings::AndroidSettings;
+use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
 use dsa_host_core::root_approval::{
     Account, AdminApproval, ApprovalMode, ApprovalPrompt, ApprovalRequest, Approver, LogLine,
     PromptAnswer, Purpose, RootApproval,
@@ -103,10 +103,7 @@ impl Fixture {
     fn new(admin: Vec<PromptAnswer>, owner: Vec<PromptAnswer>) -> Fixture {
         let store = Arc::new(MemorySettings::default());
         store
-            .set_machine(MachineSettings {
-                root_elevation: true,
-                ..Default::default()
-            })
+            .set_machine(MachineSettings::default().with_root_elevation(true))
             .unwrap();
         store.set_root_app(USER, ASK_APP, "ask").unwrap();
         Fixture {
@@ -332,10 +329,16 @@ fn fr35_owner_mode_needs_one_admin_approval() {
 fn fr35_owner_mode_is_kept_per_account_across_restarts() {
     let dir = std::env::temp_dir().join(format!("dsa-root-approval-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let store = dsa_host_core::settings::FileSettings::new(dir.clone());
+    let store = dsa_host_core::settings::FileSettings::new(
+        dir.clone(),
+        &dsa_host_core::android_settings::LAYOUT,
+    );
     assert_eq!(store.root_approval(USER).unwrap(), ApprovalMode::Admin);
     store.set_root_approval(USER, ApprovalMode::Owner).unwrap();
-    let again = dsa_host_core::settings::FileSettings::new(dir.clone());
+    let again = dsa_host_core::settings::FileSettings::new(
+        dir.clone(),
+        &dsa_host_core::android_settings::LAYOUT,
+    );
     assert_eq!(again.root_approval(USER).unwrap(), ApprovalMode::Owner);
     assert_eq!(again.root_approval(ADMIN).unwrap(), ApprovalMode::Admin);
     again.set_root_approval(USER, ApprovalMode::Admin).unwrap();
@@ -383,7 +386,7 @@ mod proof {
     //! Hello and the Secure Enclave, with HMAC standing in for their signatures, so a "key"
     //! here is the HMAC key and the "public key" the service keeps is the same bytes.
 
-    use dsa_host_core::android_settings::AndroidSettings;
+    use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -517,10 +520,7 @@ mod proof {
         fn new() -> Service {
             let store = Arc::new(MemorySettings::default());
             store
-                .set_machine(MachineSettings {
-                    root_elevation: true,
-                    ..Default::default()
-                })
+                .set_machine(MachineSettings::default().with_root_elevation(true))
                 .unwrap();
             store.set_root_app(USER, ASK_APP, "ask").unwrap();
             store.set_root_approval(USER, ApprovalMode::Owner).unwrap();

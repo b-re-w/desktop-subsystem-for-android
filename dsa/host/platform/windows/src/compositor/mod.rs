@@ -667,7 +667,7 @@ impl Compositor {
                     // The input trace follows its setting while the window manager runs, so
                     // turning it off lets go of the copy of each window's last frame it keeps
                     // without a restart.
-                    match client.settings() {
+                    match client.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
                         Ok(report) => crate::compositor::log::follow_input_trace_setting(
                             report.settings.input_trace,
                         ),
