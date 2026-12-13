@@ -540,6 +540,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::alt_stores;
+use dsa_host_core::android_api::{
+    AndroidClient, AppRootStatus, ArmTranslationStatus, GappsStatus, SettingsReport,
+};
 use dsa_host_core::apk::{InstallKind, InstallOutcome, InstalledPackage};
 use dsa_host_core::apk_bundle::{Bundle, Device, InstallFile, Refusal, Selection};
 use dsa_host_core::apk_info::{signing, ApkInfo, Icon, Layer, Vector};
@@ -554,8 +557,7 @@ use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
 use dsa_host_core::host_api::{
-    ArmTranslationStatus, ClientError, GappsStatus, HostApiClient, NetworkStatus, SettingsReport,
-    Status, StatusNews, StatusStream, TaskList,
+    ClientError, HostApiClient, NetworkStatus, Status, StatusNews, StatusStream, TaskList,
 };
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
@@ -2935,7 +2937,7 @@ fn apps(
             let result = client
                 .set_app_root(&package, &level)
                 .map_err(|e| e.to_string())?;
-            let ok = result.status() == dsa_host_core::host_api::AppRootStatus::Success;
+            let ok = result.status() == AppRootStatus::Success;
             if !ok {
                 return Err(format!(
                     "not changed: {package}: {}",
@@ -4811,7 +4813,7 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
                 .to_string(),
         );
     }
-    let mut report = client.settings().map_err(|e| e.to_string())?;
+    let mut report = client.android_settings().map_err(|e| e.to_string())?;
     // A setting the organization's policy decides is refused here, with why, before asking the
     // service, which refuses it too.
     if let Some(name) = invocation.change.as_ref().and_then(Change::managed_name) {
@@ -4855,7 +4857,7 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
         client
             .set_install_policy(&policy)
             .map_err(|e| e.to_string())?;
-        report = client.settings().map_err(|e| e.to_string())?;
+        report = client.android_settings().map_err(|e| e.to_string())?;
     } else if let Some(change) = &invocation.change {
         let mut wanted = report.settings.clone();
         match change {
@@ -4901,16 +4903,18 @@ fn settings(invocation: &Invocation, client: &mut HostApiClient) -> Result<Strin
             client
                 .set_root_approval(mode, account)
                 .map_err(|e| e.to_string())?;
-            report = client.settings().map_err(|e| e.to_string())?;
+            report = client.android_settings().map_err(|e| e.to_string())?;
         } else {
-            report = client.set_settings(&wanted).map_err(|e| e.to_string())?;
+            report = client
+                .set_android_settings(&wanted)
+                .map_err(|e| e.to_string())?;
             // Set in the same run, so the one administrator approval that turning the
             // feature on takes also gives the mode.
             if let Some(mode) = &invocation.root_approval {
                 client
                     .set_root_approval(mode, account)
                     .map_err(|e| e.to_string())?;
-                report = client.settings().map_err(|e| e.to_string())?;
+                report = client.android_settings().map_err(|e| e.to_string())?;
             }
         }
     }
@@ -5324,7 +5328,7 @@ fn install(
         .map_err(|refusal| describe_file_refusal(path, &refusal))?;
     // An app the computer's install policy refuses is not sent: the guest would refuse it too.
     let mut file = file;
-    if let Ok(report) = client.settings() {
+    if let Ok(report) = client.android_settings() {
         if let dsa_host_core::install_policy::Verdict::Refused(why) =
             dsa_host_core::install_policy::check_install_file(
                 &mut file,
@@ -5914,7 +5918,7 @@ fn gapps_blocked(
 /// allow them: it refuses what its policy forbids itself, and Android's verifier refuses the
 /// install whatever the command line was told.
 fn policy_allows(client: &mut HostApiClient) -> (bool, bool) {
-    client.settings().map_or((true, true), |report| {
+    client.android_settings().map_or((true, true), |report| {
         (
             report.install.alternative_stores_allowed,
             report.install.google_play_allowed,
@@ -6591,7 +6595,7 @@ fn apk_info(invocation: &Invocation, connector: &mut dyn Connector) -> Result<St
     // applies, so the install window shows the reason instead of starting.
     let mut refused_by_policy: Option<String> = None;
     if let Ok(mut client) = connect(connector, None, false, Duration::from_secs(5)) {
-        if let Ok(report) = client.settings() {
+        if let Ok(report) = client.android_settings() {
             let signers: Vec<Vec<u8>> = info.signer.iter().map(|s| s.sha256()).collect();
             if let dsa_host_core::install_policy::Verdict::Refused(why) =
                 dsa_host_core::install_policy::check_host_install(
@@ -7179,7 +7183,7 @@ pub fn run_with_starter(
         Command::Settings => return settings(invocation, &mut client),
         Command::Files | Command::FilesOpen => return android_files(invocation, &mut client),
         Command::Network => {
-            let report = client.settings().map_err(|e| e.to_string())?;
+            let report = client.android_settings().map_err(|e| e.to_string())?;
             return Ok(if invocation.json {
                 network_json(report.network.as_ref()).to_string()
             } else {

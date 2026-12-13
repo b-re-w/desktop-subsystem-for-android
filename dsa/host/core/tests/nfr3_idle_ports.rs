@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::camera::{self, Camera, CameraStream, CameraWatch, Cameras, Frame, Mode};
 use dsa_host_core::host_api::HostApiService;
 use dsa_host_core::host_api_conformance::FakeAndroids;

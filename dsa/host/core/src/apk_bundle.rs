@@ -36,11 +36,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
+use crate::android_api::ArmTranslationStatus;
 use crate::apk::{self, ApkFile, InstallPart};
 use crate::apk_info::zip::{Archive, Entry};
 use crate::apk_info::{attr, axml, signing, ApkInfo};
 use crate::arm_translation::google::inflate;
-use crate::host_api::ArmTranslationStatus;
 use crate::native_abi::{self, NativeCode, NativeLibraries, TranslationOff, WontRun};
 pub use crate::native_abi::{ARM64, X86_64};
 

@@ -7,6 +7,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::host_api::{
     HostApiClient, HostApiService, ServiceFacts, StatusNews, StatusNow, UserAndroid,

@@ -12,8 +12,6 @@
 //!                             the ARM translation package the user installed, if any
 //! <dir>/users/<user>.arm-translation-boot.json
 //!                             the translator the user's latest boot of Android was told to use
-//! <dir>/users/<user>.games.json
-//!                             what the user chose on the Games page for controllers and key maps
 //! <dir>/users/<user>.gapps.json
 //!                             the build of Google's apps the user installed, if any
 //! <dir>/users/<user>.widevine.json
@@ -32,7 +30,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::android_policy::{names, settings_names, AndroidPolicy, Locked};
 use crate::arm_translation::{Package, Translator};
-use crate::games::GameSettings;
 use crate::gapps::GappsPackage;
 use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
 use crate::org_policy::managed_refusal;
@@ -46,7 +43,6 @@ pub mod sections {
     pub const INSTALL_POLICY: &str = "install-policy";
     pub const ARM_TRANSLATION: &str = "arm-translation";
     pub const ARM_TRANSLATION_BOOT: &str = "arm-translation-boot";
-    pub const GAMES: &str = "games";
     pub const GAPPS: &str = "gapps";
     pub const WIDEVINE: &str = "widevine";
     pub const ROOT_APPS: &str = "root-apps";
@@ -214,18 +210,6 @@ pub trait AndroidSettings: SettingsStore {
             Section::User(user, sections::ARM_TRANSLATION_BOOT),
             translator,
         )
-    }
-
-    /// What `user` chose on the Games page for controllers and key maps; the defaults when
-    /// nothing was chosen.
-    fn games(&self, user: &str) -> Result<GameSettings, String> {
-        self.read_section(Section::User(user, sections::GAMES))
-            .map(Option::unwrap_or_default)
-    }
-
-    /// Replaces what `user` chose on the Games page for controllers and key maps.
-    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
-        self.write_section(Section::User(user, sections::GAMES), Some(games))
     }
 
     /// The build of Google's apps `user` has installed, if any. None while the organization's

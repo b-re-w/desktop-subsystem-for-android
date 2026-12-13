@@ -1,0 +1,2383 @@
+//! The Android part of the local API's service: the requests only Android answers (APK
+//! installs, ARM translation, Google Play, Widevine, root elevation and approval, the install
+//! policy, package queries), what it adds to the settings, and the upkeep of each boot's
+//! add-ons. The service hands it what it does not answer itself ([`GuestApi`]).
+
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use dsa_protocol::host_api::types::{
+    self, envelope::Body, request, response, Envelope, ErrorCode, Request, Response,
+};
+use dsa_protocol::host_api::{decode, send};
+use dsa_transport::local::Peer;
+use dsa_transport::{Connection, Stop};
+
+use crate::adb_discovery::AutoConnectState;
+use crate::addon_disk::{Addon, AddonDisk};
+use crate::alt_stores::{self, PlayPackages};
+use crate::android_settings::AndroidSettings;
+use crate::apk::{self, InstallPart, InstalledPackage};
+use crate::arm_translation::{self, GuestArmTranslation, Package};
+use crate::gapps::{self, GappsPackage, GuestGapps};
+use crate::host_api::{
+    error, installed_of, not_a_package, now_stamp, on_off, GuestApi, HostApiService,
+    PolicyFollower, UserAndroid,
+};
+use crate::native_abi::{self, NativeLibraries};
+use crate::session::SessionState;
+use crate::settings::{MachineSettings, Settings, SettingsStore};
+use crate::tasks::TaskRequestError;
+use crate::widevine::{self, WidevineStatus};
+
+use super::wire::{
+    gapps_progress_to_wire, package_from_wire, widevine_package_from_wire, widevine_to_wire,
+    ArmTranslationStatus, GappsStatus,
+};
+use super::{AndroidParts, AndroidUser, InstallError, LeftImage};
+
+/// The Android part of the local API's service, which the service hands the requests only
+/// Android answers ([`HostApiService::with_guest`]). The builders of [`AndroidService`] set it
+/// up.
+pub struct AndroidApi {
+    /// Finds the Android part of each user's guest.
+    android_parts: AndroidParts,
+    /// Says whether the computer's authorization service keeps no record of the approving
+    /// administrator at its default settings; reported with the settings.
+    root_approver_unrecorded: Option<ApproverRecordSource>,
+    /// Where Google Play is downloaded from, and where it is made ready.
+    gapps: Option<Arc<gapps::Source>>,
+    /// Where each user's add-on disk is.
+    addon_disks: Option<AddonDiskSource>,
+    /// Held while one change to a user's add-ons is made (an install, a removal, or what a boot
+    /// needs done for them), so a boot's upkeep never takes an image another change just put on
+    /// the add-on disk for one it must remove.
+    addon_change: Mutex<()>,
+    /// The VM of each user's Android that was running when their Google apps image was last
+    /// replaced (an install, or a boot's upkeep making it again), so the status says that VM must
+    /// start again before the new image applies, even when it has Google's apps laid over
+    /// already.
+    gapps_replaced: Mutex<HashMap<String, String>>,
+    /// The users whose Google apps image this service tried to make again at a boot
+    /// ([`gapps::Upkeep::Rebuild`], [`gapps::Upkeep::ReplaceServices`]) and could not, and how
+    /// that went: their status then says so, and a refused one is not tried again (downloading
+    /// the builds again at every boot) until the service starts again. An install or a removal
+    /// clears it.
+    gapps_rebuild_failed: Mutex<HashMap<String, GappsRebuildFailed>>,
+    /// How long a user's image waits before the builds are downloaded again when they could
+    /// not be ([`GAPPS_RETRY`]).
+    gapps_retry: Duration,
+    /// The users whose Google apps image is being made again on a thread of its own
+    /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)), so a later boot does not start a
+    /// second one.
+    gapps_rebuilding: Mutex<HashSet<String>>,
+    /// Rung once a try at making a user's Google apps image again is recorded (a download
+    /// that failed) and once the thread making it ends, for whoever asked
+    /// ([`AndroidService::ring_on_gapps_rebuild`]); nobody does in a real run.
+    gapps_rebuild_told: crate::queue::Bells,
+    /// The default ARM translation package of the image each user's Android starts from.
+    default_arm_translation: Option<DefaultArmTranslationSource>,
+}
+
+impl Default for AndroidApi {
+    fn default() -> AndroidApi {
+        AndroidApi {
+            android_parts: AndroidParts::default(),
+            root_approver_unrecorded: None,
+            gapps: None,
+            addon_disks: None,
+            addon_change: Mutex::new(()),
+            gapps_replaced: Mutex::new(HashMap::new()),
+            gapps_rebuild_failed: Mutex::new(HashMap::new()),
+            gapps_retry: GAPPS_RETRY,
+            gapps_rebuilding: Mutex::new(HashSet::new()),
+            gapps_rebuild_told: Default::default(),
+            default_arm_translation: None,
+        }
+    }
+}
+
+/// A local API service with Android's part plugged in: what each platform serves.
+pub fn service(androids: Arc<dyn crate::host_api::UserAndroids>, build: &str) -> HostApiService {
+    HostApiService::new(androids, build).with_guest(AndroidApi::default())
+}
+
+/// Sets up the Android part of a service while it is built. Each builder plugs the part in
+/// when the service has none yet.
+pub trait AndroidService {
+    /// Also finds the Android part of a guest whose [`UserAndroid::guest_part`] is a `T`, as a
+    /// test's fake Android is.
+    fn with_android_part<T: AndroidUser + 'static>(self) -> HostApiService;
+
+    /// Reports the default ARM translation package of the image each user's Android starts
+    /// from, as `source` gives it, which their Android uses while they have installed none.
+    fn with_default_arm_translation(self, source: DefaultArmTranslationSource) -> HostApiService;
+
+    /// Installs Google Play for users who ask, downloading it through `source`.
+    fn with_gapps(self, source: gapps::Source) -> HostApiService;
+
+    /// Waits `wait`, not [`GAPPS_RETRY`], before downloading again the builds a user's Google
+    /// apps image is made again from, when they could not be downloaded.
+    fn with_gapps_retry(self, wait: Duration) -> HostApiService;
+
+    /// Rings `bell` once a try at making a user's Google apps image again could not download
+    /// the builds and says so, and once the thread making it ends, with the image, the record
+    /// and the downloads as it left them. What waits for that sleeps until then.
+    fn ring_on_gapps_rebuild(&self, bell: &crate::queue::Bell);
+
+    /// Keeps each user's add-ons (the Google apps, an ARM translation package) on the add-on
+    /// disk `source` names, which the platform attaches to their VM read only.
+    fn with_addon_disks(self, source: AddonDiskSource) -> HostApiService;
+
+    /// Reports with the settings whether the computer's authorization service keeps no
+    /// record of the approving administrator, as `source` says.
+    fn with_approver_record(self, source: ApproverRecordSource) -> HostApiService;
+}
+
+/// `service` with its Android part set up by `set`, plugged in first when it has none.
+fn with_android(mut service: HostApiService, set: impl FnOnce(&mut AndroidApi)) -> HostApiService {
+    if service.guest::<AndroidApi>().is_none() {
+        service = service.with_guest(AndroidApi::default());
+    }
+    if let Some(android) = service.guest_mut::<AndroidApi>() {
+        set(android);
+    }
+    service
+}
+
+impl AndroidService for HostApiService {
+    fn with_android_part<T: AndroidUser + 'static>(self) -> HostApiService {
+        with_android(self, |android| {
+            android.android_parts = std::mem::take(&mut android.android_parts).with::<T>()
+        })
+    }
+
+    fn with_default_arm_translation(self, source: DefaultArmTranslationSource) -> HostApiService {
+        with_android(self, |android| {
+            android.default_arm_translation = Some(source)
+        })
+    }
+
+    fn with_gapps(self, source: gapps::Source) -> HostApiService {
+        with_android(self, |android| android.gapps = Some(Arc::new(source)))
+    }
+
+    fn with_gapps_retry(self, wait: Duration) -> HostApiService {
+        with_android(self, |android| android.gapps_retry = wait)
+    }
+
+    fn ring_on_gapps_rebuild(&self, bell: &crate::queue::Bell) {
+        if let Some(android) = self.guest::<AndroidApi>() {
+            android.gapps_rebuild_told.add(bell.clone());
+        }
+    }
+
+    fn with_addon_disks(self, source: AddonDiskSource) -> HostApiService {
+        with_android(self, |android| android.addon_disks = Some(source))
+    }
+
+    fn with_approver_record(self, source: ApproverRecordSource) -> HostApiService {
+        with_android(self, |android| {
+            android.root_approver_unrecorded = Some(source)
+        })
+    }
+}
+
+impl GuestApi for AndroidApi {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn serve(&self, service: &Arc<HostApiService>, stop: &Stop) {
+        // Nothing uses the Google Play folders yet: what a stopped run left there goes, and so do
+        // the packages a DSA from before kept.
+        if let Some(source) = &self.gapps {
+            source.remove_leftovers();
+        }
+        if (self.gapps.is_some() || self.addon_disks.is_some())
+            && service.settings_store().is_some()
+        {
+            let (service, stop) = (Arc::downgrade(service), stop.clone());
+            if let Err(error) = thread::Builder::new()
+                .name("dsa-addon-upkeep".into())
+                .spawn(move || addon_upkeep_loop(service, stop))
+            {
+                eprintln!("add-ons: cannot look after the add-ons of each boot: {error}");
+            }
+        }
+    }
+
+    fn serve_request(
+        &self,
+        service: &HostApiService,
+        connection: Box<dyn Connection>,
+        peer: &Peer,
+        request: Request,
+    ) -> Option<(Box<dyn Connection>, Response)> {
+        let id = request.id;
+        let body = match request.body {
+            Some(request::Body::InstallApk(install)) => {
+                self.install_apk(service, connection, peer, id, install);
+                return None;
+            }
+            Some(request::Body::InstallArmTranslation(install)) => {
+                self.install_arm_translation(service, connection, peer, id, install);
+                return None;
+            }
+            Some(request::Body::InstallGapps(_)) => {
+                self.install_gapps(service, connection, peer, id);
+                return None;
+            }
+            Some(request::Body::InstallWidevine(install)) => {
+                self.install_widevine(service, connection, peer, id, install);
+                return None;
+            }
+            Some(request::Body::SetRunAsArm(set)) => self.set_run_as_arm(service, peer, set),
+            Some(request::Body::SetAppRoot(set)) => self.set_app_root(service, peer, set),
+            Some(request::Body::SetRootApproval(set)) => self.set_root_approval(service, peer, set),
+            Some(request::Body::SetInstallPolicy(set)) => {
+                self.set_install_policy(service, peer, set)
+            }
+            Some(request::Body::GetArmTranslation(_)) => self.get_arm_translation(service, peer),
+            Some(request::Body::RemoveArmTranslation(_)) => {
+                self.remove_arm_translation(service, peer)
+            }
+            Some(request::Body::GetGapps(_)) => self.get_gapps(service, peer),
+            Some(request::Body::RemoveGapps(_)) => self.remove_gapps(service, peer),
+            Some(request::Body::GetWidevine(_)) => self.get_widevine(service, peer),
+            Some(request::Body::RemoveWidevine(_)) => self.remove_widevine(service, peer),
+            Some(request::Body::GetPackage(get)) => {
+                self.package_state(service, peer, &get.package_name)
+            }
+            _ => return Some((connection, crate::host_api::unknown_request(id))),
+        };
+        Some((
+            connection,
+            Response {
+                id,
+                body: Some(body),
+            },
+        ))
+    }
+
+    fn valid_app_name(&self, name: &str) -> bool {
+        apk::valid_package_name(name)
+    }
+
+    fn fill_apps(
+        &self,
+        service: &HostApiService,
+        user: &str,
+        installed: &mut types::InstalledApps,
+    ) {
+        self.fill_app_root(service, user, installed);
+    }
+
+    fn settings_into(
+        &self,
+        service: &HostApiService,
+        user: &str,
+        settings: &Settings,
+        store: &dyn SettingsStore,
+        wire: &mut types::Settings,
+    ) {
+        wire.adb_auto_connect_state = self.adb_auto_connect_now(service, user);
+        wire.adb_shell_root = self.adb_shell_root_now(service, user, settings);
+        wire.root_approval = store
+            .root_approval(user)
+            .unwrap_or_default()
+            .code()
+            .to_string();
+        wire.root_approver_unrecorded = self.approver_unrecorded_now();
+        self.install_policy_now(service, store, wire);
+    }
+
+    fn watched_settings(&self, service: &HostApiService, user: &str) -> String {
+        // Where adb auto-connect stands is part of the settings the caller reads.
+        self.adb_auto_connect_now(service, user)
+    }
+
+    fn apply_settings(
+        &self,
+        _service: &HostApiService,
+        user: &str,
+        android: &dyn UserAndroid,
+        store: &dyn SettingsStore,
+        settings: &Settings,
+    ) -> Result<(), String> {
+        let part = self.android_parts.of(android);
+        part.adb_auto_connect(settings.adb_auto_connect);
+        crate::root_elevation::apply(part, store, user);
+        if let Err(why) = part.developer_mode(settings.developer_mode, settings.adb_port) {
+            // Kept as chosen, so it applies when the port is free again (the next start of the
+            // service), but the caller learns why adb cannot connect now.
+            eprintln!("local API: developer mode for {user}: {why}");
+            return Err(why);
+        }
+        Ok(())
+    }
+
+    fn machine_settings_changed(
+        &self,
+        service: &HostApiService,
+        user: &str,
+        store: &dyn SettingsStore,
+        before: &MachineSettings,
+        settings: &Settings,
+    ) {
+        if settings.root_elevation != before.root_elevation {
+            // The switch is the computer's, so every user's Android follows it. The feature is
+            // set up at boot (the kernel hook and the guest relay), so turning it on applies
+            // from the next start of Android; turning it off hides su from every app of a
+            // running Android at once.
+            let mut users = service.androids().existing();
+            if !users.iter().any(|(each, _)| each == user) {
+                if let Ok(android) = service.androids().android(user) {
+                    users.push((user.to_string(), android));
+                }
+            }
+            for (each, android) in &users {
+                crate::root_elevation::apply(self.android_parts.of(android.as_ref()), store, each);
+            }
+            eprintln!(
+                "local API: {} turned root elevation {} ({})",
+                user,
+                on_off(settings.root_elevation),
+                if settings.root_elevation {
+                    "it applies from the next start of Android"
+                } else {
+                    "su is hidden from every app of a running Android now"
+                }
+            );
+        }
+    }
+
+    fn policy_follower(&self) -> Option<PolicyFollower> {
+        let parts = self.android_parts.clone();
+        Some(Box::new(move |user, android, store| {
+            apply_managed(parts.of(android), store, user)
+        }))
+    }
+}
+
+impl AndroidApi {
+    /// The install policy, the settings the organization manages and the locks, into `wire`.
+    fn install_policy_now(
+        &self,
+        service: &HostApiService,
+        store: &dyn SettingsStore,
+        wire: &mut types::Settings,
+    ) {
+        let policy = store.install_policy().unwrap_or_else(|why| {
+            eprintln!("local API: {why}");
+            Default::default()
+        });
+        wire.install_policy = policy.mode.code().to_string();
+        wire.install_allowlist = policy.allowlist_text();
+        wire.managed = service
+            .org_policy_now()
+            .managed()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let locks = store.locks();
+        wire.alternative_stores_allowed = locks.alternative_stores_allowed();
+        wire.google_play_allowed = locks.google_play_allowed();
+    }
+
+    /// Whether the approving administrator goes unrecorded, as the platform last found it.
+    fn approver_unrecorded_now(&self) -> bool {
+        self.root_approver_unrecorded
+            .as_ref()
+            .is_some_and(|source| source())
+    }
+
+    fn set_run_as_arm(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        set: types::SetRunAsArm,
+    ) -> response::Body {
+        if !apk::valid_package_name(&set.package_name) {
+            return not_a_package(&set.package_name);
+        }
+        let android = match service.androids().android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        match self.android_parts.of(&*android).set_run_as_arm(
+            &set.package_name,
+            set.on,
+            set.erase_data,
+        ) {
+            Ok(outcome) => response::Body::RunAsArmResult(outcome.to_wire()),
+            Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
+            Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// The packages that share `package`'s Android user ID in `user`'s Android, `package`
+    /// first, as the guest last listed its installed apps. Just `package` for an app with a
+    /// user ID of its own, or when the list is not known.
+    fn shared_user_group(
+        &self,
+        service: &HostApiService,
+        user: &str,
+        package: &str,
+    ) -> Vec<String> {
+        let installed = service
+            .androids()
+            .android(user)
+            .ok()
+            .and_then(|android| android.watch_tasks())
+            .and_then(|watch| installed_of(watch.current))
+            .unwrap_or_default();
+        crate::root_elevation::shared_user_group(&installed, package)
+    }
+
+    /// Sets how far one app may elevate to root. The feature must be on. Moving an app to
+    /// "remember" needs an administrator: a caller who is not one gets the administrator
+    /// prompt in their own session. A change clears that app's grace, and the running Android
+    /// is sent the new config at once. Apps that share an Android user ID are one group, so
+    /// the level is set for every app of the group.
+    fn set_app_root(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        set: types::SetAppRoot,
+    ) -> response::Body {
+        use crate::root_elevation::Level;
+        if !apk::valid_package_name(&set.package_name) {
+            return not_a_package(&set.package_name);
+        }
+        let Some((store, _facts)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        let app_root = |status: types::AppRootStatus, level: &str, message: &str| {
+            response::Body::AppRootResult(types::AppRootResult {
+                package_name: set.package_name.clone(),
+                status: status.into(),
+                level: level.to_string(),
+                message: message.to_string(),
+            })
+        };
+        let Some(level) = Level::from_code(&set.level) else {
+            return app_root(
+                types::AppRootStatus::InvalidLevel,
+                "off",
+                "the level must be off, ask or remember",
+            );
+        };
+        if !store.machine().root_elevation {
+            return app_root(
+                types::AppRootStatus::FeatureOff,
+                "off",
+                "root elevation is off for this computer; turn it on first",
+            );
+        }
+        let group = self.shared_user_group(service, &peer.user, &set.package_name);
+        let current = crate::root_elevation::group_level(
+            &store.root_apps(&peer.user).unwrap_or_default(),
+            &group,
+        )
+        .code()
+        .to_string();
+        if level.change_needs_admin() && !peer.administrator && current != level.code() {
+            // The caller is not an administrator, so one is asked in the caller's own session,
+            // through the prompt the app's su calls use. Running the command elevated would
+            // not do: it would connect as another account and set that account's level.
+            let approved = service.androids().android(&peer.user).and_then(|android| {
+                self.android_parts
+                    .of(&*android)
+                    .approve_keep_root(&set.package_name)
+            });
+            if let Err(why) = approved {
+                eprintln!(
+                    "local API: {} was not allowed to let {} keep root: {why}",
+                    peer.user, set.package_name
+                );
+                return app_root(
+                    types::AppRootStatus::NotPermitted,
+                    &current,
+                    &format!(
+                        "letting an app keep root without asking needs the approval of one \
+                         of the computer's administrators, and it was not given: {why}"
+                    ),
+                );
+            }
+        }
+        let stored = group
+            .iter()
+            .try_for_each(|member| store.set_root_app(&peer.user, member, level.code()));
+        match stored {
+            Ok(()) => {
+                // The running Android follows the new level at once: the guest's su guard
+                // shows su to the app, or hides it, from this message on.
+                if let Ok(android) = service.androids().android(&peer.user) {
+                    crate::root_elevation::apply(
+                        self.android_parts.of(android.as_ref()),
+                        store.as_ref(),
+                        &peer.user,
+                    );
+                }
+                eprintln!(
+                    "local API: {} set the root level of {} to {}",
+                    peer.user,
+                    group.join(", "),
+                    level.code()
+                );
+                app_root(types::AppRootStatus::Success, level.code(), "")
+            }
+            Err(why) => app_root(types::AppRootStatus::Other, "off", &why),
+        }
+    }
+
+    /// Sets how one account's root requests are approved. Switching to `owner` takes one
+    /// administrator approval: an administrator caller gives it by asking, and a caller that is
+    /// not one is asked for it in its own session. Switching to `admin` needs none. Only an
+    /// administrator may name another account. The switch is logged with the account, who
+    /// asked and who approved.
+    fn set_root_approval(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        set: types::SetRootApproval,
+    ) -> response::Body {
+        use crate::root_approval::ApprovalMode;
+        let Some((store, _facts)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        let Some(mode) = ApprovalMode::from_code(&set.mode) else {
+            return error(
+                ErrorCode::InvalidSetting,
+                format!(
+                    "the root approval mode is admin or owner, not {:?}",
+                    set.mode
+                ),
+            );
+        };
+        let account = match set.account.trim() {
+            "" => peer.user.clone(),
+            named => named.to_string(),
+        };
+        if account != peer.user && !peer.administrator {
+            return error(
+                ErrorCode::NotAllowed,
+                format!(
+                    "only an administrator may set the root approval of another account ({account}); \
+                     run the command as an administrator"
+                ),
+            );
+        }
+        if let Some(why) =
+            crate::android_policy::root_approval_refusal(&service.org_policy_now(), mode)
+        {
+            return error(ErrorCode::NotAllowed, why);
+        }
+        let current = store.root_approval(&account).unwrap_or_default();
+        let approved_by = match mode {
+            ApprovalMode::Owner if current != ApprovalMode::Owner => {
+                if peer.administrator {
+                    Some(format!("{}, an administrator, by asking", peer.user))
+                } else {
+                    let approved = service
+                        .androids()
+                        .android(&peer.user)
+                        .and_then(|android| self.android_parts.of(&*android).approve_owner_mode());
+                    match approved {
+                        Ok(approver) => Some(approver),
+                        Err(why) => {
+                            eprintln!(
+                                "root: {} {account}: switching to owner-only approval was not \
+                                 allowed: {why}",
+                                now_stamp()
+                            );
+                            return error(
+                                ErrorCode::NotAllowed,
+                                format!(
+                                    "switching to owner-only approval of root requests needs \
+                                     one approval of the computer's administrators, and it was \
+                                     not given: {why}"
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            _ => None,
+        };
+        if let Err(why) = store.set_root_approval(&account, mode) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        if current != mode {
+            service.settings_saved();
+            eprintln!(
+                "root: {} {account}: root approval switched from {} to {} by {}{}",
+                now_stamp(),
+                current.code(),
+                mode.code(),
+                peer.user,
+                match &approved_by {
+                    Some(approver) => format!(", approved by {approver}"),
+                    None => " (switching back needs no approval)".to_string(),
+                }
+            );
+        }
+        response::Body::Done(types::Done {})
+    }
+
+    /// Sets the computer's install policy. Tightening goes through at once; loosening (a freer
+    /// mode, or an allowlist entry it does not have) takes one approval of the computer's
+    /// administrators: an administrator caller gives it by asking, and a caller that is not
+    /// one is asked for it in its own session, through the prompt root elevation uses. A part
+    /// the organization's policy decides is refused. Every running Android follows the new
+    /// policy at once, and the change is logged with who asked and who approved.
+    fn set_install_policy(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        set: types::SetInstallPolicy,
+    ) -> response::Body {
+        use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
+        let Some((store, _facts)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        let wanted = match (Mode::parse(&set.mode), parse_allowlist(&set.allowlist)) {
+            (Ok(mode), Ok(allowlist)) => InstallPolicy { mode, allowlist },
+            (Err(why), _) | (_, Err(why)) => return error(ErrorCode::InvalidSetting, why),
+        };
+        if let Some(why) =
+            crate::android_policy::install_policy_refusal(&service.org_policy_now(), &wanted)
+        {
+            return error(ErrorCode::NotAllowed, why);
+        }
+        let current = match store.install_policy() {
+            Ok(current) => current,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        if current == wanted {
+            return response::Body::Done(types::Done {});
+        }
+        let loosened = current.loosened_by(&wanted);
+        let approved_by = if loosened.is_empty() {
+            None
+        } else if peer.administrator {
+            Some(format!("{}, an administrator, by asking", peer.user))
+        } else {
+            let what = loosened.join(", ");
+            let approved = service.androids().android(&peer.user).and_then(|android| {
+                self.android_parts
+                    .of(&*android)
+                    .approve_install_policy(&what)
+            });
+            match approved {
+                Ok(approver) => Some(approver),
+                Err(why) => {
+                    eprintln!(
+                        "install policy: {} {}: loosening ({what}) was not allowed: {why}",
+                        now_stamp(),
+                        peer.user
+                    );
+                    return error(
+                        ErrorCode::NotAllowed,
+                        format!(
+                            "loosening the app install policy needs one approval of the \
+                             computer's administrators, and it was not given: {why}"
+                        ),
+                    );
+                }
+            }
+        };
+        if let Err(why) = store.set_install_policy(&wanted) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        service.settings_saved();
+        let mut users = service.androids().existing();
+        if !users.iter().any(|(user, _)| *user == peer.user) {
+            if let Ok(android) = service.androids().android(&peer.user) {
+                users.push((peer.user.clone(), android));
+            }
+        }
+        for (_, android) in &users {
+            crate::install_policy::apply(self.android_parts.of(android.as_ref()), store.as_ref());
+        }
+        eprintln!(
+            "install policy: {} {}: changed from {} ({} allowlist entries) to {} ({} entries){}",
+            now_stamp(),
+            peer.user,
+            current.mode,
+            current.allowlist.len(),
+            wanted.mode,
+            wanted.allowlist.len(),
+            match &approved_by {
+                Some(approver) => format!(", loosening approved by {approver}"),
+                None => " (tightening needs no approval)".to_string(),
+            }
+        );
+        response::Body::Done(types::Done {})
+    }
+
+    /// The adb shell item's level for `user`, as the Settings message reports it: empty while
+    /// developer mode is off, "unavailable" while root elevation is off for the computer, and
+    /// otherwise its level (ask unless the user set another).
+    fn adb_shell_root_now(
+        &self,
+        service: &HostApiService,
+        user: &str,
+        settings: &Settings,
+    ) -> String {
+        let Some((store, _facts)) = service.settings_store() else {
+            return String::new();
+        };
+        if !settings.developer_mode {
+            return String::new();
+        }
+        if !store.machine().root_elevation {
+            return "unavailable".to_string();
+        }
+        let Ok(saved) = store.root_apps(user) else {
+            return String::new();
+        };
+        crate::root_elevation::adb_shell_level(&saved)
+            .code()
+            .to_string()
+    }
+
+    /// Fills each listed app's `root` with its level: "unavailable" when the feature is off
+    /// for the computer, otherwise the level ("off", "ask" or "remember") of the app, or of
+    /// its group when it shares an Android user ID with other apps.
+    fn fill_app_root(
+        &self,
+        service: &HostApiService,
+        user: &str,
+        installed: &mut types::InstalledApps,
+    ) {
+        let Some((store, _facts)) = service.settings_store() else {
+            return;
+        };
+        if !store.machine().root_elevation {
+            for app in &mut installed.apps {
+                app.root = "unavailable".to_string();
+            }
+            return;
+        }
+        let levels = store.root_apps(user).unwrap_or_default();
+        let groups: Vec<Vec<String>> = installed
+            .apps
+            .iter()
+            .map(|app| {
+                if app.shared_user_id.is_empty() {
+                    return vec![app.package_name.clone()];
+                }
+                installed
+                    .apps
+                    .iter()
+                    .filter(|other| other.shared_user_id == app.shared_user_id)
+                    .map(|other| other.package_name.clone())
+                    .collect()
+            })
+            .collect();
+        for (app, group) in installed.apps.iter_mut().zip(groups) {
+            app.root = crate::root_elevation::group_level(&levels, &group)
+                .code()
+                .to_string();
+        }
+    }
+
+    fn package_state(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        package: &str,
+    ) -> response::Body {
+        if !apk::valid_package_name(package) {
+            return error(
+                ErrorCode::UnknownRequest,
+                format!(
+                    "{:?} is not a package name, such as com.example.notes",
+                    package.chars().take(80).collect::<String>()
+                ),
+            );
+        }
+        let android = match service.androids().android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return error(ErrorCode::Unavailable, why),
+        };
+        match self.android_parts.of(&*android).package_state(package) {
+            Ok(installed) => {
+                response::Body::PackageState(InstalledPackage::to_wire(installed.as_ref()))
+            }
+            Err(TaskRequestError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
+            Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Answers an InstallApk request: refuses an APK that is too large or not named as one,
+    /// else streams the ApkChunk frames that follow to the caller's Android and answers again
+    /// with how the install ended. The connection ends with the install.
+    fn install_apk(
+        &self,
+        service: &HostApiService,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        install: types::InstallApk,
+    ) {
+        let answer = |connection: &mut dyn Connection, body: response::Body| {
+            let _ = send(
+                connection,
+                Body::Response(Response {
+                    id,
+                    body: Some(body),
+                }),
+            );
+        };
+        let parts: Vec<InstallPart> = install
+            .parts
+            .iter()
+            .cloned()
+            .map(InstallPart::from_wire)
+            .collect();
+        let checked = if parts.is_empty() {
+            apk::check_name(&install.name).and_then(|()| apk::check_size(install.size))
+        } else {
+            apk::check_parts(&install.name, &parts).and_then(|total| {
+                if total == install.size {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "the files of {:?} add up to {total} bytes, not the {} announced",
+                        install.name, install.size
+                    ))
+                }
+            })
+        };
+        let android = match (checked, service.androids().android(&peer.user)) {
+            (Err(why), _) => {
+                eprintln!("install: refused an APK from {}: {why}", peer.user);
+                answer(&mut *connection, error(ErrorCode::InstallRefused, why));
+                connection.close();
+                return;
+            }
+            (_, Err(why)) => {
+                answer(&mut *connection, error(ErrorCode::Unavailable, why));
+                connection.close();
+                return;
+            }
+            (Ok(()), Ok(android)) => android,
+        };
+        let state = android.state();
+        if !matches!(
+            state,
+            SessionState::Active | SessionState::Dozing | SessionState::Frozen
+        ) {
+            answer(
+                &mut *connection,
+                error(
+                    ErrorCode::NotRunning,
+                    format!("Android is {state}; start it and install the APK again"),
+                ),
+            );
+            connection.close();
+            return;
+        }
+        // x86_64 first: arm64-v8a only when the APK's x86_64 libraries leave out some of its
+        // arm64 ones and the running Android translates ARM code. Android is asked only then.
+        // An APK with arm64-v8a code only is refused while it does not, with that reason.
+        let libraries = NativeLibraries::from_wire(&install.native_libraries);
+        let abi = match native_abi::install_abi(&libraries, || {
+            self.android_parts
+                .of(&*android)
+                .arm_translation()
+                .filter(|guest| !guest.abilist.is_empty())
+                .map(|guest| native_abi::translates_arm64(&guest.abilist))
+        }) {
+            Ok(abi) => abi,
+            Err(why) => {
+                eprintln!(
+                    "install: refused {} from {}: {why}",
+                    install.name, peer.user
+                );
+                answer(
+                    &mut *connection,
+                    error(ErrorCode::InstallRefused, why.to_string()),
+                );
+                connection.close();
+                return;
+            }
+        };
+        answer(&mut *connection, response::Body::Done(types::Done {}));
+        eprintln!(
+            "install: {} asked to install {} ({} bytes){}",
+            peer.user,
+            install.name,
+            install.size,
+            abi.map(|abi| format!(" as {abi}")).unwrap_or_default()
+        );
+        let mut content = ApkChunks {
+            connection: &mut *connection,
+            user: &peer.user,
+            left: install.size,
+            piece: Vec::new(),
+            at: 0,
+        };
+        let installed = if parts.is_empty() {
+            self.android_parts.of(&*android).install_apk_for(
+                &install.name,
+                install.size,
+                abi,
+                &mut content,
+            )
+        } else {
+            self.android_parts
+                .of(&*android)
+                .install_parts(&install.name, &parts, abi, &mut content)
+        };
+        let body = match installed {
+            Ok(outcome) => response::Body::InstallResult(outcome.to_wire()),
+            Err(InstallError::NotRunning(why)) => error(ErrorCode::NotRunning, why),
+            Err(InstallError::Refused(why)) => error(ErrorCode::InstallRefused, why),
+        };
+        answer(&mut *connection, body);
+        connection.close();
+    }
+
+    /// The caller's add-on disk, or why there is none.
+    fn addon_disk(&self, user: &str) -> Result<AddonDisk, String> {
+        match &self.addon_disks {
+            Some(source) => source(user),
+            None => Err("this service keeps no add-on disk; update DSA".into()),
+        }
+    }
+
+    /// Whether `user`'s add-on disk holds `addon`'s image for Android's next start.
+    fn on_addon_disk(&self, user: &str, addon: Addon) -> bool {
+        self.addon_disk(user).is_ok_and(|disk| disk.holds(addon))
+    }
+
+    /// Where ARM translation stands for `peer`: the package they installed, the image's
+    /// default one, their setting, the translator those choose, and what their running Android
+    /// says, with whether their add-on disk holds the package.
+    fn arm_translation_status(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        store: &dyn SettingsStore,
+        guest: Option<GuestArmTranslation>,
+    ) -> Result<ArmTranslationStatus, String> {
+        let package = store.arm_translation(&peer.user)?;
+        let enabled = store.get(&peer.user)?.arm_translation;
+        let default = self
+            .default_arm_translation
+            .as_ref()
+            .and_then(|source| source(&peer.user));
+        let translator = arm_translation::choose(package.as_ref(), default.as_ref(), enabled);
+        let guest = guest
+            .or_else(|| {
+                service
+                    .androids()
+                    .android(&peer.user)
+                    .ok()
+                    .and_then(|android| self.android_parts.of(&*android).arm_translation())
+            })
+            .map(|guest| GuestArmTranslation {
+                installed: self.on_addon_disk(&peer.user, Addon::ArmTranslation),
+                ..guest
+            });
+        // A record that cannot be read only takes away telling one translator from another.
+        let booted = store
+            .arm_translation_boot(&peer.user)
+            .unwrap_or_else(|why| {
+                eprintln!("arm translation: {why}");
+                None
+            });
+        Ok(ArmTranslationStatus {
+            restart_needed: arm_translation::restart_needed(
+                translator.as_ref(),
+                booted.as_ref(),
+                guest.as_ref(),
+            ),
+            package,
+            default,
+            translator,
+            enabled,
+            guest,
+        })
+    }
+
+    fn get_arm_translation(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let Some((store, _)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        match self.arm_translation_status(service, peer, &**store, None) {
+            Ok(status) => response::Body::ArmTranslation(status.to_wire()),
+            Err(why) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Removes the caller's ARM translation package: from their add-on disk and their settings,
+    /// so no later boot uses it, and from their Android's disk when a DSA from before the
+    /// add-on disk left it there and Android runs.
+    fn remove_arm_translation(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let Some((store, _)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(disk) = self.addon_disk(&peer.user) {
+            if let Err(why) = disk.remove(Addon::ArmTranslation) {
+                return error(ErrorCode::Unavailable, why);
+            }
+        }
+        if let Err(why) = store.set_arm_translation(&peer.user, None) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        eprintln!("arm translation: {} removed their package", peer.user);
+        let guest = self.remove_left_image(service, &peer.user, Addon::ArmTranslation);
+        let guest = guest.and_then(|()| {
+            service
+                .androids()
+                .android(&peer.user)
+                .ok()
+                .and_then(|android| self.android_parts.of(&*android).arm_translation())
+        });
+        match self.arm_translation_status(service, peer, &**store, guest) {
+            Ok(status) => response::Body::ArmTranslation(status.to_wire()),
+            Err(why) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Has `user`'s running Android delete the image of `addon` that a DSA from before the
+    /// add-on disk left on its disk, if it has one. `None` when Android is not running or did
+    /// not answer; the image then goes at a later boot that reaches the desktop.
+    fn remove_left_image(&self, service: &HostApiService, user: &str, addon: Addon) -> Option<()> {
+        let android = service.androids().android(user).ok()?;
+        if !matches!(
+            android.state(),
+            SessionState::Active | SessionState::Dozing | SessionState::Frozen
+        ) {
+            return None;
+        }
+        let removed = match addon {
+            Addon::Gapps => self.android_parts.of(&*android).remove_gapps().map(|_| ()),
+            Addon::ArmTranslation => self
+                .android_parts
+                .of(&*android)
+                .remove_arm_translation()
+                .map(|_| ()),
+            // No DSA ever kept the Widevine module in /data.
+            Addon::Widevine => return None,
+        };
+        match removed {
+            Ok(()) => Some(()),
+            Err(InstallError::NotRunning(why) | InstallError::Refused(why)) => {
+                eprintln!(
+                    "add-ons: {user}'s Android did not delete {} from its disk now ({why}); it \
+                     goes at a later start",
+                    addon.what()
+                );
+                None
+            }
+        }
+    }
+
+    /// The Android major version the caller runs, or 0 when this service does not know it.
+    fn guest_android_major(&self, service: &HostApiService) -> u32 {
+        service
+            .versions()
+            .as_ref()
+            .and_then(|versions| versions.report().ok())
+            .map(|report| report.android_major)
+            .unwrap_or(0)
+    }
+
+    /// Where Widevine stands for `peer`: the module they installed, whether their add-on disk
+    /// holds it for the next start, and whether their running Android was started with it.
+    fn widevine_status(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        store: &dyn SettingsStore,
+    ) -> Result<WidevineStatus, String> {
+        let package = store.widevine(&peer.user)?;
+        let disk = self.addon_disk(&peer.user).ok();
+        let on_disk = disk
+            .as_ref()
+            .is_some_and(|disk| disk.holds(Addon::Widevine));
+        let running = service
+            .androids()
+            .android(&peer.user)
+            .ok()
+            .is_some_and(|android| {
+                matches!(
+                    android.state(),
+                    SessionState::Active | SessionState::Dozing | SessionState::Frozen
+                )
+            });
+        let attached = disk
+            .as_ref()
+            .is_some_and(|disk| disk.attached().contains(&Addon::Widevine));
+        Ok(WidevineStatus::new(package, on_disk, running, attached))
+    }
+
+    fn widevine_answer(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        store: &dyn SettingsStore,
+    ) -> response::Body {
+        match self.widevine_status(service, peer, store) {
+            Ok(status) => response::Body::Widevine(widevine_to_wire(&status)),
+            Err(why) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    fn get_widevine(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let Some((store, _)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        self.widevine_answer(service, peer, &**store)
+    }
+
+    /// Removes the caller's Widevine module: from their add-on disk and their settings, so
+    /// Android's next start goes without it and removes the device certificates it kept.
+    fn remove_widevine(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let Some((store, _)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(disk) = self.addon_disk(&peer.user) {
+            if let Err(why) = disk.remove(Addon::Widevine) {
+                return error(ErrorCode::Unavailable, why);
+            }
+        }
+        if let Err(why) = store.set_widevine(&peer.user, None) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        eprintln!("widevine: {} removed Widevine", peer.user);
+        self.widevine_answer(service, peer, &**store)
+    }
+
+    /// Answers an InstallWidevine request: refuses a module whose description does not fit the
+    /// caller's Android, else takes the APEX the client sends after Done, checks it is
+    /// Widevine's as described, and puts it, unchanged, on the caller's add-on disk. Once it is
+    /// there the module is recorded with the caller's settings, and the service answers again
+    /// with where Widevine stands. The connection ends with the install. Android need not run:
+    /// the module is used from its next start.
+    fn install_widevine(
+        &self,
+        service: &HostApiService,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        install: types::InstallWidevine,
+    ) {
+        let answer = |connection: &mut dyn Connection, body: response::Body| {
+            let _ = send(
+                connection,
+                Body::Response(Response {
+                    id,
+                    body: Some(body),
+                }),
+            );
+        };
+        let refuse = |mut connection: Box<dyn Connection>, body: response::Body| {
+            answer(&mut *connection, body);
+            connection.close();
+        };
+        let Some((store, _)) = service.settings_store() else {
+            return refuse(connection, HostApiService::no_settings());
+        };
+        let major = self.guest_android_major(service);
+        let package = install
+            .package
+            .map(widevine_package_from_wire)
+            .ok_or_else(|| "the request does not describe the module".to_string())
+            .and_then(|package| {
+                package
+                    .check(major, widevine::guest_abi())
+                    .map(|()| package)
+            });
+        let package = match package {
+            Ok(package) => package,
+            Err(why) => {
+                eprintln!("widevine: refused a module from {}: {why}", peer.user);
+                return refuse(connection, error(ErrorCode::InstallRefused, why));
+            }
+        };
+        let disk = match self.addon_disk(&peer.user) {
+            Ok(disk) => disk,
+            Err(why) => return refuse(connection, error(ErrorCode::Unavailable, why)),
+        };
+        answer(&mut *connection, response::Body::Done(types::Done {}));
+        eprintln!(
+            "widevine: {} is installing Widevine from {} ({} bytes)",
+            peer.user, package.version, package.size
+        );
+        let mut content = ApkChunks {
+            connection: &mut *connection,
+            user: &peer.user,
+            left: package.size,
+            piece: Vec::new(),
+            at: 0,
+        };
+        let mut apex = Vec::with_capacity(package.size as usize);
+        let received = content
+            .read_to_end(&mut apex)
+            .map_err(|e| format!("the module did not arrive whole: {e}"))
+            .and_then(|_| widevine::check_apex(&apex, &package))
+            .and_then(|()| widevine::image(apex, &package));
+        let image = match received {
+            Ok(image) => image,
+            Err(why) => {
+                eprintln!("widevine: refused the module from {}: {why}", peer.user);
+                answer(&mut *connection, error(ErrorCode::InstallRefused, why));
+                return connection.close();
+            }
+        };
+        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(&image);
+        let installed = disk.install(
+            Addon::Widevine,
+            image.len() as u64,
+            Some(digest.as_slice()),
+            &mut &image[..],
+        );
+        let body = match installed {
+            Ok(()) => match store.set_widevine(&peer.user, Some(&package)) {
+                Ok(()) => self.widevine_answer(service, peer, &**store),
+                Err(why) => error(ErrorCode::Unavailable, why),
+            },
+            Err(why) => error(ErrorCode::InstallRefused, why),
+        };
+        answer(&mut *connection, body);
+        connection.close();
+    }
+
+    /// Answers an InstallArmTranslation request: refuses a package whose description is not
+    /// usable, else puts the image the client sends after Done on the caller's add-on disk, and
+    /// once it is there records the package with the caller's settings and answers again with
+    /// where translation stands. The connection ends with the install. Android need not run:
+    /// the package is used from its next start.
+    fn install_arm_translation(
+        &self,
+        service: &HostApiService,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+        install: types::InstallArmTranslation,
+    ) {
+        let answer = |connection: &mut dyn Connection, body: response::Body| {
+            let _ = send(
+                connection,
+                Body::Response(Response {
+                    id,
+                    body: Some(body),
+                }),
+            );
+        };
+        let refuse = |mut connection: Box<dyn Connection>, body: response::Body| {
+            answer(&mut *connection, body);
+            connection.close();
+        };
+        let Some((store, _)) = service.settings_store() else {
+            return refuse(connection, HostApiService::no_settings());
+        };
+        let package = install
+            .package
+            .map(package_from_wire)
+            .ok_or_else(|| "the request does not describe the package".to_string())
+            .and_then(|package| package.check().map(|()| package))
+            .and_then(|package| {
+                if install.size == 0 || install.size > arm_translation::MAX_IMAGE_BYTES {
+                    Err(format!(
+                        "the package's image is {} bytes; it must have from 1 byte to {} MiB",
+                        install.size,
+                        arm_translation::MAX_IMAGE_BYTES >> 20
+                    ))
+                } else if install.sha256.len() != 32 {
+                    Err("the request does not carry the image's SHA-256".to_string())
+                } else {
+                    Ok(package)
+                }
+            });
+        let package = match package {
+            Ok(package) => package,
+            Err(why) => {
+                eprintln!(
+                    "arm translation: refused a package from {}: {why}",
+                    peer.user
+                );
+                return refuse(connection, error(ErrorCode::InstallRefused, why));
+            }
+        };
+        let disk = match self.addon_disk(&peer.user) {
+            Ok(disk) => disk,
+            Err(why) => return refuse(connection, error(ErrorCode::Unavailable, why)),
+        };
+        answer(&mut *connection, response::Body::Done(types::Done {}));
+        eprintln!(
+            "arm translation: {} is installing {} {} ({} bytes)",
+            peer.user, package.name, package.version, install.size
+        );
+        let mut content = ApkChunks {
+            connection: &mut *connection,
+            user: &peer.user,
+            left: install.size,
+            piece: Vec::new(),
+            at: 0,
+        };
+        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        let installed = disk.install(
+            Addon::ArmTranslation,
+            install.size,
+            Some(install.sha256.as_slice()),
+            &mut content,
+        );
+        let body = match installed {
+            Ok(()) => match store.set_arm_translation(&peer.user, Some(&package)) {
+                Ok(()) => {
+                    // A copy an older DSA left on the Android disk is of no more use.
+                    let _ = self.remove_left_image(service, &peer.user, Addon::ArmTranslation);
+                    match self.arm_translation_status(service, peer, &**store, None) {
+                        Ok(status) => response::Body::ArmTranslation(status.to_wire()),
+                        Err(why) => error(ErrorCode::Unavailable, why),
+                    }
+                }
+                Err(why) => error(ErrorCode::Unavailable, why),
+            },
+            Err(why) => error(ErrorCode::InstallRefused, why),
+        };
+        answer(&mut *connection, body);
+        connection.close();
+    }
+
+    /// Where Google Play stands for `peer`: the build they installed, and what their running
+    /// Android says, with whether their add-on disk holds the image.
+    fn gapps_status(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        store: &dyn SettingsStore,
+        guest: Option<GuestGapps>,
+    ) -> Result<GappsStatus, String> {
+        let package = store.gapps(&peer.user)?;
+        let on_disk = self.on_addon_disk(&peer.user, Addon::Gapps);
+        let guest = guest
+            .or_else(|| {
+                service
+                    .androids()
+                    .android(&peer.user)
+                    .ok()
+                    .and_then(|android| self.android_parts.of(&*android).gapps())
+            })
+            .map(|guest| GuestGapps {
+                installed: on_disk,
+                ..guest
+            });
+        // Whether the image cannot be made again now: this service cannot download, or tried
+        // and could not (it tries again later).
+        let not_made = self.gapps.is_none()
+            || self
+                .gapps_rebuild_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&peer.user);
+        // An image replaced while this VM runs applies only once it starts again, even when
+        // this boot has Google's apps laid over already.
+        let replaced = guest.is_some()
+            && self.gapps_replaced_in_this_boot(service, &peer.user)
+            && package.as_ref().is_some_and(|package| !package.outdated());
+        Ok(GappsStatus {
+            restart_needed: gapps::restart_needed(package.as_ref(), guest.as_ref()) || replaced,
+            reinstall_needed: gapps::reinstall_needed(
+                package.as_ref(),
+                on_disk,
+                guest.as_ref(),
+                not_made,
+            ),
+            services_update_needed: package
+                .as_ref()
+                .is_some_and(GappsPackage::services_update_needed),
+            package,
+            guest,
+        })
+    }
+
+    /// The VM `user`'s Android runs in now, if it runs and says.
+    fn running_vm(&self, service: &HostApiService, user: &str) -> Option<String> {
+        service
+            .androids()
+            .android(user)
+            .ok()
+            .and_then(|android| android.vm_id())
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Takes note that `user`'s Google apps image was just replaced, while the VM their Android
+    /// runs in now (if any) goes on with the one it started with.
+    fn note_gapps_replaced(&self, service: &HostApiService, user: &str) {
+        let mut replaced = self
+            .gapps_replaced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match self.running_vm(service, user) {
+            Some(vm) => {
+                replaced.insert(user.to_string(), vm);
+            }
+            None => {
+                replaced.remove(user);
+            }
+        }
+    }
+
+    /// Whether `user`'s Google apps image was replaced while the VM their Android runs in now
+    /// was running.
+    fn gapps_replaced_in_this_boot(&self, service: &HostApiService, user: &str) -> bool {
+        let replaced = self
+            .gapps_replaced
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        replaced
+            .get(user)
+            .is_some_and(|vm| self.running_vm(service, user).as_deref() == Some(vm.as_str()))
+    }
+
+    /// Does what `user`'s Android, which has just reached its desktop, needs done for its
+    /// add-ons: [`gapps_upkeep`](Self::gapps_upkeep) and
+    /// [`arm_translation_upkeep`](Self::arm_translation_upkeep). `false` when it is to be tried
+    /// again.
+    fn addon_upkeep(&self, service: &Arc<HostApiService>, user: &str) -> bool {
+        let gapps = self.gapps_upkeep(service, user);
+        let translation = self.arm_translation_upkeep(service, user);
+        gapps && translation
+    }
+
+    /// Does what `user`'s Android, which has just reached its desktop, needs done for the Google
+    /// apps ([`gapps::upkeep`]): moves an image a DSA from before the add-on disk left on the
+    /// Android disk onto the add-on disk, removes an image of no more use from the Android disk,
+    /// and starts making an image that is of an older format, lost, or holds Google Play services
+    /// that do not work again, from the newest builds downloaded again, on a thread of its own
+    /// ([`start_gapps_rebuild`](Self::start_gapps_rebuild)). `false` when it is to be tried
+    /// again: another change is being made, or the guest has not said yet where its Google apps
+    /// stand.
+    fn gapps_upkeep(&self, service: &Arc<HostApiService>, user: &str) -> bool {
+        let Some((store, _)) = service.settings_store() else {
+            return true;
+        };
+        let _change = match self.addon_change.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        let Ok(android) = service.androids().android(user) else {
+            return true;
+        };
+        if android.state() != SessionState::Active {
+            return false;
+        }
+        let Some(guest) = self.android_parts.of(&*android).gapps() else {
+            return false;
+        };
+        let installed = match store.gapps(user) {
+            Ok(installed) => installed,
+            Err(why) => {
+                eprintln!("gapps: {user}'s Google apps are not known ({why})");
+                return true;
+            }
+        };
+        let disk = self.addon_disk(user);
+        let on_disk = disk.as_ref().is_ok_and(|disk| disk.holds(Addon::Gapps));
+        // Nothing is kept once an image is made: making it again downloads the newest builds
+        // for the Android the guest runs.
+        let target = gapps::Target::for_guest(guest.sdk, &guest.abi);
+        let can_rebuild = self.gapps.is_some() && target.is_ok();
+        let remove_left = || {
+            if guest.left_on_data {
+                remove_gapps_left_on_data(user, self.android_parts.of(&*android));
+            }
+        };
+        let rebuild = || {
+            let refused = self
+                .gapps_rebuild_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(user)
+                == Some(&GappsRebuildFailed::Refused);
+            if refused {
+                eprintln!(
+                    "gapps: {user}'s Google apps image could not be made of the builds downloaded \
+                     at an earlier boot; the image they have stays as it is, and DSA downloads \
+                     them again once the service starts again, or at once when they install \
+                     Google Play again"
+                );
+            } else if let (Some(package), Ok(target), Ok(_)) = (&installed, &target, &disk) {
+                self.start_gapps_rebuild(service, user, package.clone(), *target);
+            }
+        };
+        match gapps::upkeep(installed.as_ref(), &guest, on_disk, can_rebuild) {
+            gapps::Upkeep::Nothing => {}
+            gapps::Upkeep::RemoveImage => remove_left(),
+            gapps::Upkeep::MoveImage => match &disk {
+                Ok(disk) => {
+                    if self.move_left_image(
+                        user,
+                        Addon::Gapps,
+                        disk,
+                        self.android_parts.of(&*android),
+                    ) {
+                        remove_left();
+                    }
+                }
+                Err(why) => eprintln!("gapps: {user}'s Google apps image stays in /data: {why}"),
+            },
+            gapps::Upkeep::Rebuild | gapps::Upkeep::ReplaceServices => rebuild(),
+            gapps::Upkeep::Reinstall => {
+                let why = match &target {
+                    Err(why) => why.clone(),
+                    Ok(_) => "this service cannot download Google Play".to_string(),
+                };
+                eprintln!(
+                    "gapps: {user}'s Google apps image is of an older format or lost and cannot \
+                     be made again ({why}); Android runs without Google's apps until they \
+                     install Google Play again"
+                );
+                remove_left();
+            }
+        }
+        true
+    }
+
+    /// Does what `user`'s Android, which has just reached its desktop, needs done for their
+    /// ARM translation package ([`arm_translation::upkeep`]): moves an image a DSA from before
+    /// the add-on disk left on the Android disk onto the add-on disk, removes an image of no
+    /// more use from the Android disk, and forgets a package whose image is gone, so Android
+    /// uses the default translator again. `false` when it is to be tried again.
+    fn arm_translation_upkeep(&self, service: &HostApiService, user: &str) -> bool {
+        let Some((store, _)) = service.settings_store() else {
+            return true;
+        };
+        let Ok(disk) = self.addon_disk(user) else {
+            return true;
+        };
+        let _change = match self.addon_change.try_lock() {
+            Ok(held) => held,
+            Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        let Ok(android) = service.androids().android(user) else {
+            return true;
+        };
+        if android.state() != SessionState::Active {
+            return false;
+        }
+        let Some(guest) = self.android_parts.of(&*android).arm_translation() else {
+            return false;
+        };
+        let installed = match store.arm_translation(user) {
+            Ok(installed) => installed,
+            Err(why) => {
+                eprintln!("arm translation: {user}'s package is not known ({why})");
+                return true;
+            }
+        };
+        let remove_left = || match self.android_parts.of(&*android).remove_arm_translation() {
+            Ok(_) => eprintln!(
+                "arm translation: deleted the package image an older DSA left on {user}'s \
+                 Android disk"
+            ),
+            Err(InstallError::NotRunning(why) | InstallError::Refused(why)) => eprintln!(
+                "arm translation: {user}'s Android did not delete the package image an older DSA \
+                 left on its disk ({why}); it goes at a later start"
+            ),
+        };
+        let on_disk = disk.holds(Addon::ArmTranslation);
+        match arm_translation::upkeep(installed.as_ref(), &guest, on_disk) {
+            arm_translation::Upkeep::Nothing => {}
+            arm_translation::Upkeep::RemoveImage => remove_left(),
+            arm_translation::Upkeep::MoveImage => {
+                if self.move_left_image(
+                    user,
+                    Addon::ArmTranslation,
+                    &disk,
+                    self.android_parts.of(&*android),
+                ) {
+                    remove_left();
+                }
+            }
+            arm_translation::Upkeep::Forget => {
+                eprintln!(
+                    "arm translation: {user}'s package is neither on their add-on disk nor on \
+                     their Android disk; Android uses the default translator from its next start \
+                     until they install the package again"
+                );
+                if let Err(why) = store.set_arm_translation(user, None) {
+                    eprintln!("arm translation: {user}'s package is still recorded: {why}");
+                }
+            }
+        }
+        true
+    }
+
+    /// Moves `addon`'s image that a DSA from before the add-on disk left on `user`'s Android
+    /// disk onto their add-on disk `disk`, for Android's next start. Says whether it is there.
+    fn move_left_image(
+        &self,
+        user: &str,
+        addon: Addon,
+        disk: &AddonDisk,
+        android: &dyn AndroidUser,
+    ) -> bool {
+        let moved = LeftImage::open(android, addon)
+            .and_then(|(mut image, size)| disk.install(addon, size, None, &mut image));
+        match moved {
+            Ok(()) => {
+                eprintln!(
+                    "add-ons: moved {} from {user}'s Android disk onto their add-on disk",
+                    addon.what()
+                );
+                true
+            }
+            Err(why) => {
+                eprintln!(
+                    "add-ons: {} stays on {user}'s Android disk, which starts with it from there \
+                     again: {why}",
+                    addon.what()
+                );
+                false
+            }
+        }
+    }
+
+    /// Starts making `user`'s Google apps image again for their installed `package` on a thread
+    /// of its own ([`rebuild_gapps_apart`]), from the newest builds for `target` downloaded
+    /// again. That takes minutes, so it never runs on the thread that looks after every user's
+    /// add-ons, and it holds no lock while it downloads: other users' upkeep, installs and
+    /// removals go on meanwhile. How it ends is noted for the status and later boots
+    /// ([`gapps_rebuild_failed`](Self::gapps_rebuild_failed)).
+    fn start_gapps_rebuild(
+        &self,
+        service: &Arc<HostApiService>,
+        user: &str,
+        package: GappsPackage,
+        target: gapps::Target,
+    ) {
+        let started = self
+            .gapps_rebuilding
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(user.to_string());
+        if !started {
+            eprintln!("gapps: {user}'s Google apps image is being made again already");
+            return;
+        }
+        let service = Arc::downgrade(service);
+        let who = user.to_string();
+        let spawned = thread::Builder::new()
+            .name("dsa-gapps-rebuild".into())
+            .spawn(move || {
+                let end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    rebuild_gapps_apart(&service, &who, &package, target)
+                }))
+                .unwrap_or_else(|_| {
+                    eprintln!("gapps: making {who}'s Google apps image again failed unexpectedly");
+                    GappsRebuildEnd::Refused
+                });
+                if let Some(service) = service.upgrade() {
+                    let Some(android) = service.guest::<AndroidApi>() else {
+                        return;
+                    };
+                    let mut failed = android
+                        .gapps_rebuild_failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    match end {
+                        GappsRebuildEnd::Made | GappsRebuildEnd::Left => {
+                            failed.remove(&who);
+                        }
+                        GappsRebuildEnd::Refused => {
+                            failed.insert(who.clone(), GappsRebuildFailed::Refused);
+                        }
+                    }
+                    drop(failed);
+                    android
+                        .gapps_rebuilding
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&who);
+                    android.gapps_rebuild_told.ring();
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("gapps: {user}'s Google apps image cannot be made again now: {error}");
+            self.gapps_rebuilding
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(user);
+        }
+    }
+
+    /// Makes `user`'s Google apps image again of `downloaded`, the newest builds downloaded
+    /// again, and puts it on their add-on disk, from which Android lays it over its system from
+    /// its next start; the record then names those builds. The builds are deleted once the image
+    /// is made or refused, so nothing of them is kept. On a failure the image the user has
+    /// stays as it is. Says whether the image is on the disk. Called with
+    /// [`addon_change`](Self::addon_change) held.
+    fn rebuild_gapps(
+        &self,
+        service: &HostApiService,
+        user: &str,
+        store: &dyn SettingsStore,
+        source: &gapps::Source,
+        disk: &AddonDisk,
+        downloaded: gapps::Downloaded,
+    ) -> bool {
+        let prepared = match source.rebuild_with(user, downloaded) {
+            Ok(prepared) => prepared,
+            Err(why) => {
+                eprintln!(
+                    "gapps: {user}'s Google apps image cannot be made of the builds downloaded \
+                     again ({why}); they are deleted, the image they have stays as it is, and \
+                     DSA tries again once the service starts again, or at once when they install \
+                     Google Play again"
+                );
+                return false;
+            }
+        };
+        let put = std::fs::File::open(&prepared.image)
+            .map_err(|e| format!("the Google apps image cannot be read: {e}"))
+            .and_then(|mut image| {
+                disk.install(
+                    Addon::Gapps,
+                    prepared.size,
+                    Some(prepared.sha256.as_slice()),
+                    &mut image,
+                )
+            });
+        match put.and_then(|()| store.set_gapps(user, Some(&prepared.package))) {
+            Ok(()) => {
+                self.note_gapps_replaced(service, user);
+                let package = &prepared.package;
+                let services = match &package.services {
+                    Some(services) => format!(
+                        ", Google Play services {} from LiteGapps {} {} for Android {}",
+                        services.services_version,
+                        package.variant,
+                        services.version,
+                        services.android_version
+                    ),
+                    None => String::new(),
+                };
+                eprintln!(
+                    "gapps: {user}'s Google apps image is made again from LiteGapps {} {} for \
+                     Android {}, downloaded again ({} privileged permissions allowlisted\
+                     {services}); the builds are deleted, and Android lays it over from its next \
+                     start",
+                    package.variant,
+                    package.version,
+                    package.android_version,
+                    prepared.built.allowlisted
+                );
+                true
+            }
+            Err(why) => {
+                eprintln!(
+                    "gapps: {user}'s Google apps image is not on their add-on disk ({why}); the \
+                     builds are deleted, and DSA tries again once the service starts again"
+                );
+                false
+            }
+        }
+    }
+
+    fn get_gapps(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let Some((store, _)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        match self.gapps_status(service, peer, &**store, None) {
+            Ok(status) => response::Body::Gapps(status.to_wire()),
+            Err(why) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Removes the caller's Google apps: from their settings and their add-on disk, so no later
+    /// boot lays them over the system, then, when a DSA from before the add-on disk left the
+    /// image on their Android's disk, from there too while Android runs and answers. An Android
+    /// that is stopped, still starting, or cannot finish starting (as one whose Google apps stop
+    /// it at every boot) loses that copy at its next boot that reaches the desktop
+    /// ([`gapps::Upkeep::RemoveImage`]).
+    fn remove_gapps(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let Some((store, _)) = service.settings_store() else {
+            return HostApiService::no_settings();
+        };
+        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(why) = store.set_gapps(&peer.user, None) {
+            return error(ErrorCode::Unavailable, why);
+        }
+        self.gapps_rebuild_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&peer.user);
+        if let Ok(disk) = self.addon_disk(&peer.user) {
+            if let Err(why) = disk.remove(Addon::Gapps) {
+                return error(ErrorCode::Unavailable, why);
+            }
+        }
+        eprintln!("gapps: {} removed Google Play", peer.user);
+        if let Ok(android) = service.androids().android(&peer.user) {
+            let state = android.state();
+            if !matches!(
+                state,
+                SessionState::Active
+                    | SessionState::Dozing
+                    | SessionState::Frozen
+                    | SessionState::Stopped
+            ) {
+                eprintln!(
+                    "gapps: {}'s Android is {state}; its next start goes without Google's apps",
+                    peer.user
+                );
+            }
+        }
+        let guest = self
+            .remove_left_image(service, &peer.user, Addon::Gapps)
+            .and_then(|()| {
+                service
+                    .androids()
+                    .android(&peer.user)
+                    .ok()
+                    .and_then(|android| self.android_parts.of(&*android).gapps())
+            });
+        match self.gapps_status(service, peer, &**store, guest) {
+            Ok(status) => response::Body::Gapps(status.to_wire()),
+            Err(why) => error(ErrorCode::Unavailable, why),
+        }
+    }
+
+    /// Answers an InstallGapps request: finds the build for the Android the caller runs,
+    /// downloads and checks it, makes its image and puts that on the caller's add-on disk,
+    /// answering with GappsProgress on the way. Once the disk has the image the build is
+    /// recorded with the caller's settings, and the last answer says where Google Play stands.
+    /// A build that is refused leaves the settings as they were. The connection ends with the
+    /// install.
+    fn install_gapps(
+        &self,
+        service: &HostApiService,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+    ) {
+        let answer = |connection: &mut dyn Connection, body: response::Body| {
+            let _ = send(
+                connection,
+                Body::Response(Response {
+                    id,
+                    body: Some(body),
+                }),
+            );
+        };
+        let refuse = |mut connection: Box<dyn Connection>, body: response::Body| {
+            answer(&mut *connection, body);
+            connection.close();
+        };
+        let Some((store, _)) = service.settings_store() else {
+            return refuse(connection, HostApiService::no_settings());
+        };
+        // The organization's policy is checked first, as every host orders it
+        // (`alt_stores::google_play_install_blocked`); microG is checked once Android runs.
+        if !store.locks().google_play_allowed() {
+            let why = alt_stores::Block::OrganizationGooglePlay.reason();
+            return refuse(connection, error(ErrorCode::NotAllowed, why));
+        }
+        let Some(source) = &self.gapps else {
+            let why = "this service cannot download Google Play; update DSA".to_string();
+            return refuse(connection, error(ErrorCode::Unavailable, why));
+        };
+        let disk = match self.addon_disk(&peer.user) {
+            Ok(disk) => disk,
+            Err(why) => return refuse(connection, error(ErrorCode::Unavailable, why)),
+        };
+        let android = match service.androids().android(&peer.user) {
+            Ok(android) => android,
+            Err(why) => return refuse(connection, error(ErrorCode::Unavailable, why)),
+        };
+        let state = android.state();
+        if !matches!(
+            state,
+            SessionState::Active | SessionState::Dozing | SessionState::Frozen
+        ) {
+            let why = format!("Android is {state}; start it and install Google Play again");
+            return refuse(connection, error(ErrorCode::NotRunning, why));
+        }
+        // microG takes Google Play's package names, so Google Play is not installed beside it.
+        // The agent sees each package's own signature, which tells microG from Google's apps.
+        let play = match play_packages(self.android_parts.of(&*android)) {
+            Ok(play) => play,
+            Err(TaskRequestError::NotRunning(why)) => {
+                return refuse(connection, error(ErrorCode::NotRunning, why))
+            }
+            Err(TaskRequestError::Failed(why)) => {
+                return refuse(connection, error(ErrorCode::Unavailable, why))
+            }
+        };
+        if let Some(block) = alt_stores::google_play_install_blocked(true, &play) {
+            let why = block.reason();
+            eprintln!("gapps: refused Google Play for {}: {why}", peer.user);
+            return refuse(connection, error(ErrorCode::InstallRefused, why));
+        }
+        let Some(guest) = self.android_parts.of(&*android).gapps() else {
+            let why = "Android did not say which version it runs; try again once it has \
+                       finished starting"
+                .to_string();
+            return refuse(connection, error(ErrorCode::NotRunning, why));
+        };
+        let target = match gapps::Target::for_guest(guest.sdk, &guest.abi) {
+            Ok(target) => target,
+            Err(why) => return refuse(connection, error(ErrorCode::InstallRefused, why)),
+        };
+        eprintln!(
+            "gapps: {} is installing Google Play for {} Android at API level {}",
+            peer.user, target.arch, target.sdk
+        );
+        let _change = self.addon_change.lock().unwrap_or_else(|e| e.into_inner());
+        let prepared = source.prepare(&peer.user, &target, &mut |progress| {
+            answer(
+                &mut *connection,
+                response::Body::GappsProgress(gapps_progress_to_wire(progress)),
+            )
+        });
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(why) => {
+                eprintln!("gapps: refused the build for {}: {why}", peer.user);
+                return refuse(connection, error(ErrorCode::InstallRefused, why));
+            }
+        };
+        let mut image = match std::fs::File::open(&prepared.image) {
+            Ok(image) => image,
+            Err(e) => {
+                let why = format!("the Google apps image cannot be read: {e}");
+                return refuse(connection, error(ErrorCode::Unavailable, why));
+            }
+        };
+        let size = prepared.size;
+        let mut report = |done: u64| {
+            let news = gapps::Progress {
+                stage: gapps::Stage::Sending,
+                done,
+                total: size,
+            };
+            answer(
+                &mut *connection,
+                response::Body::GappsProgress(gapps_progress_to_wire(news)),
+            )
+        };
+        let installed = disk.install(
+            Addon::Gapps,
+            size,
+            Some(prepared.sha256.as_slice()),
+            &mut gapps::Reporting::new(&mut image, &mut report),
+        );
+        let body = match installed {
+            Ok(()) => match store.set_gapps(&peer.user, Some(&prepared.package)) {
+                Ok(()) => {
+                    self.note_gapps_replaced(service, &peer.user);
+                    self.gapps_rebuild_failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&peer.user);
+                    let package = &prepared.package;
+                    let (files, allowlisted) = (prepared.built.files, prepared.built.allowlisted);
+                    let services = match &package.services {
+                        Some(services) => format!(
+                            ", with Google Play services {} from LiteGapps {} {} for Android {}",
+                            services.services_version,
+                            package.variant,
+                            services.version,
+                            services.android_version
+                        ),
+                        None => String::new(),
+                    };
+                    eprintln!(
+                        "gapps: {} installed LiteGapps {} {} for Android {}{services} ({files} \
+                         files, {allowlisted} privileged permissions allowlisted beside \
+                         LiteGapps' own lists); what was downloaded is deleted",
+                        peer.user, package.variant, package.version, package.android_version
+                    );
+                    // A copy an older DSA left on the Android disk is of no more use.
+                    if guest.left_on_data {
+                        let _ = self.remove_left_image(service, &peer.user, Addon::Gapps);
+                    }
+                    match self.gapps_status(service, peer, &**store, None) {
+                        Ok(status) => response::Body::Gapps(status.to_wire()),
+                        Err(why) => error(ErrorCode::Unavailable, why),
+                    }
+                }
+                Err(why) => error(ErrorCode::Unavailable, why),
+            },
+            Err(why) => error(ErrorCode::InstallRefused, why),
+        };
+        drop(prepared);
+        answer(&mut *connection, body);
+        connection.close();
+    }
+
+    /// Where adb auto-connect stands for the caller's Android, or off when it has none.
+    fn adb_auto_connect_now(&self, service: &HostApiService, user: &str) -> String {
+        service
+            .androids()
+            .android(user)
+            .map_or(AutoConnectState::Off, |android| {
+                self.android_parts.of(&*android).adb_auto_connect_state()
+            })
+            .as_str()
+            .to_string()
+    }
+}
+
+/// What `android` has of the packages Google Play and microG both take, with the certificates
+/// each is really signed with.
+fn play_packages(android: &dyn AndroidUser) -> Result<PlayPackages, TaskRequestError> {
+    Ok(PlayPackages {
+        services: android.package_state(alt_stores::PLAY_SERVICES_PACKAGE)?,
+        store: android.package_state(alt_stores::PLAY_STORE_PACKAGE)?,
+    })
+}
+
+/// How often the service looks for a user's Android that has just reached its desktop, for the
+/// add-ons' upkeep of that boot.
+const ADDON_UPKEEP_POLL: Duration = Duration::from_secs(2);
+
+/// How many times one boot's upkeep is tried while the guest has not said where its add-ons
+/// stand, before that boot goes without it.
+const ADDON_UPKEEP_TRIES: u32 = 30;
+
+/// Deletes the Google apps image a DSA from before the add-on disk left on `user`'s Android
+/// disk, `android`, which is of no more use.
+fn remove_gapps_left_on_data(user: &str, android: &dyn AndroidUser) {
+    match android.remove_gapps() {
+        Ok(_) => eprintln!(
+            "gapps: deleted the Google apps image an older DSA left on {user}'s Android disk"
+        ),
+        Err(InstallError::NotRunning(why) | InstallError::Refused(why)) => eprintln!(
+            "gapps: {user}'s Android did not delete the Google apps image an older DSA left on \
+             its disk ({why}); it goes at a later start"
+        ),
+    }
+}
+
+/// How long the service waits before it tries again to download the builds a user's Google apps
+/// image is made again from, when it could not (no connection, the file host failed).
+const GAPPS_RETRY: Duration = Duration::from_secs(15 * 60);
+
+/// How making a user's Google apps image again went, the last time it did not succeed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GappsRebuildFailed {
+    /// The builds could not be downloaded. The image the user has stays in use, and the thread
+    /// making it again tries again after [`GAPPS_RETRY`].
+    Retrying,
+    /// The builds were downloaded, but no image could be made of them or put on the add-on
+    /// disk. Since each try downloads the builds again, the service does not try again until it
+    /// starts again, or the user installs Google Play.
+    Refused,
+}
+
+/// How a thread making a user's Google apps image again ended.
+enum GappsRebuildEnd {
+    /// The image is on the add-on disk.
+    Made,
+    /// Nothing is left to do: the user installed or removed Google Play meanwhile, or the
+    /// service is gone.
+    Left,
+    /// See [`GappsRebuildFailed::Refused`].
+    Refused,
+}
+
+/// Makes `user`'s Google apps image again for their installed `package`, on a thread of its
+/// own ([`AndroidApi::start_gapps_rebuild`]). Nothing is kept once an image is made, so
+/// first, without holding the service or any lock, it downloads the newest builds for `target`
+/// (the guest's API level and architecture) again. Then, holding the lock on add-on changes, it
+/// makes the image of them, unless the user changed or removed Google Play meanwhile, and the
+/// builds are deleted. When the download fails, the image the user has stays in use, and it
+/// tries again after the service's retry wait, for as long as the record stays the same.
+fn rebuild_gapps_apart(
+    service: &std::sync::Weak<HostApiService>,
+    user: &str,
+    package: &GappsPackage,
+    target: gapps::Target,
+) -> GappsRebuildEnd {
+    if package.outdated() || !package.services_update_needed() {
+        eprintln!(
+            "gapps: {user}'s Google apps image (LiteGapps {} {}) is of an older format or lost; \
+             DSA keeps no build, so it downloads LiteGapps' newest builds for {} Android at API \
+             level {} again to make it again",
+            package.variant, package.version, target.arch, target.sdk
+        );
+    } else {
+        eprintln!(
+            "gapps: {user}'s Google apps image (LiteGapps {} {} for Android {}) holds Google Play \
+             services that do not work on that Android; DSA keeps no build, so it downloads \
+             LiteGapps' newest builds for {} Android at API level {} and the next Android \
+             version again, to make it again with Google Play services from the latter",
+            package.variant, package.version, package.android_version, target.arch, target.sdk
+        );
+    }
+    loop {
+        let Some((source, retry)) = service.upgrade().and_then(|service| {
+            let android = service.guest::<AndroidApi>()?;
+            Some((android.gapps.clone()?, android.gapps_retry))
+        }) else {
+            return GappsRebuildEnd::Left;
+        };
+        // This logs what it downloads, and that it is deleted once the image is made.
+        let downloaded = source.download_again(user, &target, &mut |_| {});
+        let Some(running) = service.upgrade() else {
+            return GappsRebuildEnd::Left;
+        };
+        let Some(android) = running.guest::<AndroidApi>() else {
+            return GappsRebuildEnd::Left;
+        };
+        let downloaded = match downloaded {
+            Ok(downloaded) => downloaded,
+            Err(why) => {
+                eprintln!(
+                    "gapps: the builds to make {user}'s Google apps image again could not be \
+                     downloaded ({why}); the image they have stays in use, and DSA tries again \
+                     in {} minutes",
+                    retry.as_secs().div_ceil(60)
+                );
+                android
+                    .gapps_rebuild_failed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(user.to_string(), GappsRebuildFailed::Retrying);
+                android.gapps_rebuild_told.ring();
+                drop(running);
+                if !wait_to_retry_gapps(service, user, package, retry) {
+                    return GappsRebuildEnd::Left;
+                }
+                continue;
+            }
+        };
+        let Some((store, _)) = running.settings_store() else {
+            return GappsRebuildEnd::Left;
+        };
+        let _change = android
+            .addon_change
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match store.gapps(user) {
+            Ok(now) if now.as_ref() == Some(package) => {}
+            Ok(_) => {
+                eprintln!(
+                    "gapps: {user} installed or removed Google Play while their image was being \
+                     made again; it is left as they made it"
+                );
+                return GappsRebuildEnd::Left;
+            }
+            Err(why) => {
+                eprintln!("gapps: {user}'s Google apps are not known ({why})");
+                return GappsRebuildEnd::Refused;
+            }
+        }
+        let disk = match android.addon_disk(user) {
+            Ok(disk) => disk,
+            Err(why) => {
+                eprintln!("gapps: {user}'s Google apps image cannot be made again now: {why}");
+                return GappsRebuildEnd::Refused;
+            }
+        };
+        if !android.rebuild_gapps(&running, user, &**store, &source, &disk, downloaded) {
+            return GappsRebuildEnd::Refused;
+        }
+        // A copy an older DSA left on the Android disk is of no more use.
+        if let Ok(guest) = running.androids().android(user) {
+            let part = android.android_parts.of(&*guest);
+            if part.gapps().is_some_and(|guest| guest.left_on_data) {
+                remove_gapps_left_on_data(user, part);
+            }
+        }
+        return GappsRebuildEnd::Made;
+    }
+}
+
+/// Waits `wait` before the next try at downloading the builds for `user`'s image, looking now and
+/// then whether there is still something to try for. `false` when there is not: the service is
+/// gone, or the user installed or removed Google Play meanwhile, so their record is no longer
+/// `package`.
+fn wait_to_retry_gapps(
+    service: &std::sync::Weak<HostApiService>,
+    user: &str,
+    package: &GappsPackage,
+    wait: Duration,
+) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        let Some(running) = service.upgrade() else {
+            return false;
+        };
+        let same = running.settings_store().is_some_and(|(store, _)| {
+            store
+                .gapps(user)
+                .is_ok_and(|now| now.as_ref() == Some(package))
+        });
+        drop(running);
+        if !same {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= until {
+            return true;
+        }
+        thread::sleep((until - now).min(Duration::from_secs(5)));
+    }
+}
+
+/// Runs each boot's upkeep of the add-ons ([`AndroidApi::addon_upkeep`]) once that boot
+/// reaches its desktop, until `stop` is set or the service is gone. A user's boot counts as new
+/// again once their Android leaves the running states.
+fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
+    let mut done: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut tries: HashMap<String, u32> = HashMap::new();
+    while !stop.is_stopped() {
+        let Some(running) = service.upgrade() else {
+            return;
+        };
+        let Some(android) = running.guest::<AndroidApi>() else {
+            return;
+        };
+        let users = running.androids().running();
+        let up = |user: &str| {
+            users.iter().any(|(u, state)| {
+                u == user
+                    && matches!(
+                        state,
+                        SessionState::Active | SessionState::Dozing | SessionState::Frozen
+                    )
+            })
+        };
+        done.retain(|user| up(user));
+        tries.retain(|user, _| up(user));
+        for (user, state) in &users {
+            if *state != SessionState::Active || done.contains(user) {
+                continue;
+            }
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                android.addon_upkeep(&running, user)
+            }));
+            let tried = tries.entry(user.clone()).or_insert(0);
+            *tried += 1;
+            if caught.unwrap_or(true) || *tried >= ADDON_UPKEEP_TRIES {
+                done.insert(user.clone());
+            }
+        }
+        drop(running);
+        if stop.wait_timeout(ADDON_UPKEEP_POLL) {
+            return;
+        }
+    }
+}
+
+/// Says where a user's add-on disk is, by user, or why they have none.
+pub type AddonDiskSource = Arc<dyn Fn(&str) -> Result<AddonDisk, String> + Send + Sync>;
+
+/// Says which default ARM translation package the image a user's Android starts from carries,
+/// by user: `None` for an image that has none, as every arm64 image.
+pub type DefaultArmTranslationSource = Arc<dyn Fn(&str) -> Option<Package> + Send + Sync>;
+
+/// Says whether the computer's authorization service, at its default settings, keeps no record
+/// of which administrator approved a root request (polkit after 126 on Linux). The platform
+/// keeps the answer up to date from the system's own events; this only reads it.
+pub type ApproverRecordSource = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Has `android` (the Android of `user`) follow what the organization's policy and the
+/// settings in `store` decide now: the install policy, root elevation, and developer mode with
+/// adb. Called for every running Android when the organization's policy changes.
+fn apply_managed(android: &dyn AndroidUser, store: &dyn SettingsStore, user: &str) {
+    crate::install_policy::apply(android, store);
+    crate::root_elevation::apply(android, store, user);
+    match store.get(user) {
+        Ok(settings) => {
+            if let Err(why) = android.developer_mode(settings.developer_mode, settings.adb_port) {
+                eprintln!("organization policy: developer mode for {user}: {why}");
+            }
+        }
+        Err(why) => eprintln!("organization policy: the settings of {user}: {why}"),
+    }
+}
+
+/// The content of an APK a client sends, read from its ApkChunk frames as the install needs it.
+/// Anything else the client sends, a frame that cannot be read, more bytes than announced, or a
+/// gap longer than [`APK_CHUNK_WAIT`] ends the content with an error, and the install with it.
+struct ApkChunks<'a> {
+    connection: &'a mut dyn Connection,
+    user: &'a str,
+    /// The bytes announced that have not arrived yet.
+    left: u64,
+    piece: Vec<u8>,
+    /// How much of `piece` has been read.
+    at: usize,
+}
+
+impl Read for ApkChunks<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while self.at == self.piece.len() {
+            if self.left == 0 {
+                return Ok(0);
+            }
+            let frame = self
+                .connection
+                .recv(Some(APK_CHUNK_WAIT))
+                .map_err(|error| {
+                    eprintln!(
+                        "install: the APK from {} did not arrive whole ({error})",
+                        self.user
+                    );
+                    io::Error::other(error.to_string())
+                })?;
+            match decode(&frame) {
+                Ok(Envelope {
+                    body: Some(Body::ApkChunk(chunk)),
+                }) if chunk.data.len() as u64 <= self.left => {
+                    self.left -= chunk.data.len() as u64;
+                    self.piece = chunk.data;
+                    self.at = 0;
+                }
+                Ok(Envelope {
+                    body: Some(Body::ApkChunk(_)),
+                }) => {
+                    eprintln!(
+                        "install: a client of {} sent more of its APK than it announced",
+                        self.user
+                    );
+                    return Err(io::Error::other("more bytes arrived than were announced"));
+                }
+                Ok(_) | Err(_) => {
+                    eprintln!(
+                        "install: a client of {} sent something other than a piece of its APK; \
+                         dropping the install",
+                        self.user
+                    );
+                    return Err(io::Error::other(
+                        "something other than a piece of the APK arrived",
+                    ));
+                }
+            }
+        }
+        let length = buf.len().min(self.piece.len() - self.at);
+        buf[..length].copy_from_slice(&self.piece[self.at..self.at + length]);
+        self.at += length;
+        Ok(length)
+    }
+}
+
+/// How long the service waits for the next piece of an APK a client sends. A client reads the
+/// file as it sends it, so a gap this long means it is stuck or gone.
+const APK_CHUNK_WAIT: Duration = Duration::from_secs(30);

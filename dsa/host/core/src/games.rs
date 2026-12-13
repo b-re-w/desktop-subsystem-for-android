@@ -11,13 +11,34 @@
 //!
 //! The page's other two parts, the game controllers and the keyboard to touch maps, keep what
 //! the user chose in [`GameSettings`], which the service stores beside the user's other
-//! settings.
+//! settings, in a section of its own ([`GameSettingsStore`]): `<dir>/users/<user>.games.json`.
 
 use serde::{Deserialize, Serialize};
 
 use crate::app_windows::AppWindowSettings;
 use crate::key_map::KeyMap;
+use crate::settings::{Section, Sections, SettingsStore};
 use crate::tasks::AppInfo;
+
+/// The name of the section that keeps a user's [`GameSettings`].
+pub const SECTION: &str = "games";
+
+/// A user's [`GameSettings`], on any store.
+pub trait GameSettingsStore: SettingsStore {
+    /// What `user` chose on the Games page for controllers and key maps; the defaults when
+    /// nothing was chosen.
+    fn games(&self, user: &str) -> Result<GameSettings, String> {
+        self.read_section(Section::User(user, SECTION))
+            .map(Option::unwrap_or_default)
+    }
+
+    /// Replaces what `user` chose on the Games page for controllers and key maps.
+    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
+        self.write_section(Section::User(user, SECTION), Some(games))
+    }
+}
+
+impl<S: SettingsStore + ?Sized> GameSettingsStore for S {}
 
 /// What a user chose on the Games page beyond the window settings: the controllers kept away
 /// from Android, and the key map of each app that has one. Everything is the default until the

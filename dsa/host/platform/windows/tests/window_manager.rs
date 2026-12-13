@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::compositor::{FakeRenderer, GraphicsRenderer, GraphicsStreamKind};
-use dsa_host_core::host_api::{HostApiService, PerUser, UserAndroid};
+use dsa_host_core::host_api::{PerUser, UserAndroid};
 use dsa_host_core::queue::Bell;
 use dsa_host_core::session::SessionState;
 use dsa_host_windows::compositor::adapter::{DisplayPresenter, DisplaySink, GfxstreamAdapter};
@@ -164,7 +164,7 @@ fn accepts_graphics_streams_while(state: SessionState) {
     let per_user = Arc::new(PerUser::new(move |_user: &str| {
         Ok(Arc::clone(&android_for_service) as Arc<dyn UserAndroid>)
     }));
-    let service = Arc::new(HostApiService::new(per_user, "test"));
+    let service = Arc::new(dsa_host_core::android_api::service(per_user, "test"));
     let stop_service = dsa_transport::Stop::new();
     let s_flag = stop_service.clone();
     thread::spawn(move || service.serve(Box::new(api_listener), s_flag));
@@ -267,7 +267,7 @@ fn fr3_compositor_reconnects_when_vm_restarts() {
     let per_user = Arc::new(PerUser::new(move |_user: &str| {
         Ok(Arc::clone(&android_for_service) as Arc<dyn UserAndroid>)
     }));
-    let service = Arc::new(HostApiService::new(per_user, "test"));
+    let service = Arc::new(dsa_host_core::android_api::service(per_user, "test"));
     let stop_service = dsa_transport::Stop::new();
     let s_flag = stop_service.clone();
     thread::spawn(move || service.serve(Box::new(api_listener), s_flag));

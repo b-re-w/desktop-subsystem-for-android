@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dsa_host_core::android_api::{AndroidClient, AndroidService};
 use dsa_host_core::android_settings::AndroidSettings;
 use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid, UserAndroids};
 use dsa_host_core::host_api_conformance::{FakeAndroid, FakeAndroids, RunningService};
@@ -1387,4 +1388,83 @@ fn nfr3_a_tree_watch_wakes_for_what_rings_it_and_for_nothing_else() {
     // The stop ends it at once, whatever it waits for.
     stop.stop();
     assert_eq!(following.join().unwrap().unwrap(), TreeTurn::End);
+}
+
+/// A guest's own part of the local API that is not Android's: it answers one request every
+/// service hands on, and notes who asked.
+struct DesktopPart {
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl dsa_host_core::host_api::GuestApi for DesktopPart {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn serve_request(
+        &self,
+        _: &dsa_host_core::host_api::HostApiService,
+        connection: Box<dyn Connection>,
+        peer: &Peer,
+        request: dsa_protocol::host_api::types::Request,
+    ) -> Option<(Box<dyn Connection>, dsa_protocol::host_api::types::Response)> {
+        use dsa_protocol::host_api::types::{self, response, Response};
+        self.asked.lock().unwrap().push(peer.user.clone());
+        Some((
+            connection,
+            Response {
+                id: request.id,
+                body: Some(response::Body::Done(types::Done {})),
+            },
+        ))
+    }
+}
+
+#[test]
+fn nfr12_the_service_hands_what_it_does_not_answer_to_any_guests_own_part() {
+    use dsa_host_core::host_api::HostApiService;
+    use dsa_protocol::host_api::types::{self, request, response};
+    let (listener, connector) = local::pair();
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+        .with_guest(DesktopPart {
+            asked: Arc::clone(&asked),
+        });
+    assert!(service.guest::<DesktopPart>().is_some());
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let mut client = HostApiClient::connect(&mut As(connector, "dave"), "test", WAIT).unwrap();
+    // A request the service has no answer of its own for reaches the guest's part, with the
+    // caller, and its answer comes back on the same connection.
+    let answer = client
+        .exchange(request::Body::GetGapps(types::GetGapps {}), WAIT)
+        .unwrap();
+    assert!(matches!(answer, response::Body::Done(_)));
+    assert_eq!(*asked.lock().unwrap(), ["dave"]);
+    // What every guest has is still the service's own.
+    assert!(client.status().is_ok());
+}
+
+#[test]
+fn nfr12_a_service_without_a_guests_own_part_answers_those_requests_as_unknown() {
+    use dsa_host_core::host_api::{ClientError, HostApiService};
+    use dsa_protocol::host_api::types::{self, request, ErrorCode};
+    let (listener, connector) = local::pair();
+    let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service");
+    let _service = RunningService::start_service(Box::new(listener), service);
+    let mut client = HostApiClient::connect(&mut As(connector, "dave"), "test", WAIT).unwrap();
+    let refused = client
+        .exchange(request::Body::GetGapps(types::GetGapps {}), WAIT)
+        .unwrap_err();
+    assert!(matches!(
+        refused,
+        ClientError::Service {
+            code: ErrorCode::UnknownRequest,
+            ..
+        }
+    ));
+    assert!(client.status().is_ok());
 }

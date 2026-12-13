@@ -8,6 +8,12 @@
 //! hands this part out through [`UserAndroid::guest_part`], and [`AndroidParts`] finds the
 //! [`AndroidUser`] in it. The wrappers around a session (image updates, the program's status)
 //! forward that part as it is, so they never name what is in it.
+//!
+//! The requests only Android answers are this side's too. [`AndroidApi`] is Android's part of
+//! the local API's service ([`crate::host_api::GuestApi`]): it answers those requests, adds
+//! Android's own settings to the service's, and looks after each boot's add-ons.
+//! [`AndroidService`] sets it up as the service is built, and [`AndroidClient`] is what a
+//! client asks of it.
 
 use std::any::Any;
 use std::io::{self, Read};
@@ -23,6 +29,20 @@ use crate::host_api::{request_error, UserAndroid, PACKAGE_QUERY_WAIT};
 use crate::native_abi::{self, RunAsArmOutcome};
 use crate::session::{Session, SessionError};
 use crate::tasks::TaskRequestError;
+
+mod client;
+mod service;
+mod wire;
+
+pub use client::AndroidClient;
+pub use service::{
+    service, AddonDiskSource, AndroidApi, AndroidService, ApproverRecordSource,
+    DefaultArmTranslationSource,
+};
+pub use wire::{ArmTranslationStatus, GappsStatus, InstallPolicyReport, SettingsReport};
+
+/// How setting an app's root level went, as [`AndroidClient::set_app_root`] reports it.
+pub use dsa_protocol::host_api::types::AppRootStatus;
 
 /// What the local API asks of one user's Android beyond [`UserAndroid`]. Each method has a
 /// default that says this Android cannot do it, which is what a guest without an Android part

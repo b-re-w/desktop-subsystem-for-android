@@ -5,7 +5,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::android_settings::AndroidSettings;
+use dsa_host_core::android_api::{AndroidClient, AndroidService};
 use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::gamepads::{buttons, GamepadEvent, GamepadInfo, GamepadRumble, GamepadState};
 use dsa_host_core::host_api::{
@@ -1077,7 +1077,7 @@ fn fr44_key_maps_are_kept_by_the_service_and_a_bad_one_is_refused() {
 
 #[test]
 fn fr44_a_control_without_a_key_is_refused_and_one_kept_before_is_left_out() {
-    use dsa_host_core::games::GameSettings;
+    use dsa_host_core::games::{GameSettings, GameSettingsStore};
     use dsa_host_core::key_map::{ControlKind, KeyControl, KeyMap};
     use dsa_host_core::settings::SettingsStore;
     let space = KeyControl {
@@ -1782,10 +1782,10 @@ fn fr35_the_settings_say_when_polkit_does_not_record_the_approving_admin() {
     let _service = RunningService::start_service(Box::new(listener), service);
     let mut client = HostApiClient::connect(&mut connector, "test", WAIT).unwrap();
     // A polkit after 126: the settings say the approver goes unrecorded.
-    assert!(client.settings().unwrap().root_approver_unrecorded);
+    assert!(client.android_settings().unwrap().root_approver_unrecorded);
     // polkit was upgraded or its version read again: the next read says what holds now.
     unrecorded.store(false, Ordering::Relaxed);
-    assert!(!client.settings().unwrap().root_approver_unrecorded);
+    assert!(!client.android_settings().unwrap().root_approver_unrecorded);
 
     // The notice says what is missing and how to turn the record on, in every language.
     let dash = char::from_u32(0x2014).unwrap();

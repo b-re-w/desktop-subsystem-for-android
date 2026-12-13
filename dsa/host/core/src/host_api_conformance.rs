@@ -24,7 +24,9 @@ use crate::accessibility::{
 };
 use crate::adb_discovery::AutoConnectState;
 use crate::addon_disk::{Addon, AddonDisk, Format};
-use crate::android_api::{AddonImagePart, AndroidUser, InstallError};
+use crate::android_api::{
+    AddonDiskSource, AddonImagePart, AndroidClient, AndroidService, AndroidUser, InstallError,
+};
 use crate::apk::{self, InstallOutcome, InstallPart, InstallStatus, InstalledPackage};
 use crate::app_audio::{AppAudioHub, AppAudioWatch, AppStream, VolumeChange};
 use crate::arm_translation::{GuestArmTranslation, Package};
@@ -35,8 +37,8 @@ use crate::background::{
 use crate::files::{FileAction, FileTransfer, MAX_FILE_BYTES};
 use crate::gapps::{self, GuestGapps};
 use crate::host_api::{
-    running_of, stop_every, AddonDiskSource, ClientError, HostApiClient, HostApiService,
-    ProgramUpdate, ServiceFacts, UpdateProgram, UserAndroid, UserAndroids,
+    running_of, stop_every, ClientError, HostApiClient, HostApiService, ProgramUpdate,
+    ServiceFacts, UpdateProgram, UserAndroid, UserAndroids,
 };
 use crate::ime::{ImeCursor, ImeEvent};
 use crate::input::{
@@ -4528,7 +4530,7 @@ pub fn adb_auto_connect_reaches_the_caller(make: MakeLocal<'_>) {
         .with_settings(store.clone(), facts());
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
-    let fresh = client.settings().unwrap();
+    let fresh = client.android_settings().unwrap();
     assert!(fresh.settings.adb_auto_connect, "on by default");
     assert_eq!(fresh.adb_auto_connect_state, AutoConnectState::Off);
     *androids
@@ -4538,11 +4540,11 @@ pub fn adb_auto_connect_reaches_the_caller(make: MakeLocal<'_>) {
         .lock()
         .unwrap() = AutoConnectState::Attached;
     assert_eq!(
-        client.settings().unwrap().adb_auto_connect_state,
+        client.android_settings().unwrap().adb_auto_connect_state,
         AutoConnectState::Attached
     );
     let off = client
-        .set_settings(&Settings {
+        .set_android_settings(&Settings {
             developer_mode: true,
             adb_auto_connect: false,
             ..Settings::default()

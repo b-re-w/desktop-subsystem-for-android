@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use dsa_host_core::compositor::{FakeRenderer, GraphicsRenderer};
-use dsa_host_core::host_api::{HostApiService, PerUser, UserAndroid};
+use dsa_host_core::host_api::{PerUser, UserAndroid};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -129,7 +129,7 @@ fn nfr3_a_graphics_listener_that_cannot_bind_sleeps_until_the_vm_changes() {
     let per_user = Arc::new(PerUser::new(move |_user: &str| {
         Ok(Arc::clone(&android_for_service) as Arc<dyn UserAndroid>)
     }));
-    let service = Arc::new(HostApiService::new(per_user, "test"));
+    let service = Arc::new(dsa_host_core::android_api::service(per_user, "test"));
     let stop_service = dsa_transport::Stop::new();
     let service_stop = stop_service.clone();
     thread::spawn(move || service.serve(Box::new(api_listener), service_stop));

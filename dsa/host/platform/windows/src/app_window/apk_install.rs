@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dsa_host_core::android_api::AndroidClient;
 use dsa_host_core::apk::InstallOutcome;
 use dsa_host_core::apk_bundle::{Device, InstallFile};
 use dsa_host_core::host_api::HostApiClient;
@@ -71,7 +72,7 @@ pub fn install(api: &mut dyn Connector, file: &mut InstallFile) -> Result<Instal
         .map_err(|refusal| refusal.to_string())?;
     // An app the computer's install policy refuses is not sent: the guest would refuse it too,
     // and the reason is shown instead.
-    if let Ok(report) = client.settings() {
+    if let Ok(report) = client.android_settings() {
         if let dsa_host_core::install_policy::Verdict::Refused(why) =
             dsa_host_core::install_policy::check_install_file(
                 file,

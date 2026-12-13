@@ -78,6 +78,13 @@ fn valid_library(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+/// The native libraries a local API message lists, as [`NativeLibraries::from_wire`] reads them.
+impl From<&[types::NativeLibraries]> for NativeLibraries {
+    fn from(libraries: &[types::NativeLibraries]) -> NativeLibraries {
+        NativeLibraries::from_wire(libraries)
+    }
+}
+
 impl NativeLibraries {
     pub fn new() -> NativeLibraries {
         NativeLibraries::default()
