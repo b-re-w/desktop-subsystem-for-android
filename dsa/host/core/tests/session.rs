@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use dsa_host_core::android_settings::AndroidSettings;
 use dsa_host_core::apk::{self, InstallPart, InstallStatus};
 use dsa_host_core::apps::UninstallStatus;
 use dsa_host_core::background::{BackgroundCommand, BackgroundEvent, MediaCommand, Playback};

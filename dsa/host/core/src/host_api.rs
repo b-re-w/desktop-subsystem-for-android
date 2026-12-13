@@ -47,6 +47,7 @@
 //! receives the tree and its changes, and sends actions on its nodes, on the same connection.
 //! The caller's Android reads the task's tree only while such a connection is open.
 
+use crate::android_settings::AndroidSettings;
 use crate::queue::{Bell, Receiver};
 use std::collections::HashMap;
 use std::fmt;

@@ -35,6 +35,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
+use crate::android_settings::AndroidSettings;
 use crate::apk_info::zip::Archive;
 use crate::arm_translation::google::{self, ext4, Progress, Scratch, SdkImage};
 use crate::direct_mapped_disk::erofs_read;

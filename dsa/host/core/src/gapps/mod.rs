@@ -57,6 +57,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
+use crate::android_settings::AndroidSettings;
 use crate::settings::{user_file_stem, SettingsStore};
 use crate::update::store::Fetch;
 

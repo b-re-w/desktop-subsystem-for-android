@@ -30,6 +30,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime};
 
+use crate::android_settings::AndroidSettings;
 use crate::root_approval::{ApprovalRequest, PromptAnswer};
 use crate::settings::SettingsStore;
 

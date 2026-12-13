@@ -16,6 +16,7 @@
 //! window asks [`decide`] too before it sends an APK, so an install that would be refused is
 //! not started. The rule lives here once for every host.
 
+use crate::android_settings::AndroidSettings;
 use crate::apk_info::signing::{certificate_hex_is, normalise_certificate_sha256};
 
 /// The install policy's words in each interface language. They are this module's own, built on

@@ -19,10 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dsa_host_core::app_windows::AppWindowSettings;
-use dsa_host_core::arm_translation::{Package, Translator};
-use dsa_host_core::gapps::GappsPackage;
 use dsa_host_core::host_api::{ProgramUpdate, UpdateProgram};
-use dsa_host_core::settings::{MachineSettings, RootApp, Settings, SettingsStore};
+use dsa_host_core::settings::{Decided, MachineSettings, Section, Settings, SettingsStore, Stored};
 use dsa_host_core::update::program::ReleaseChannel;
 
 /// What `dsa update` and the settings say about updating DSA on Linux.
@@ -251,71 +249,27 @@ impl SettingsStore for ChannelFollowingSettings {
             self.inner.set_machine(machine)
         })
     }
-    fn arm_translation(&self, user: &str) -> Result<Option<Package>, String> {
-        self.inner.arm_translation(user)
-    }
-    fn set_arm_translation(&self, user: &str, package: Option<&Package>) -> Result<(), String> {
-        self.inner.set_arm_translation(user, package)
-    }
-    fn arm_translation_boot(&self, user: &str) -> Result<Option<Translator>, String> {
-        self.inner.arm_translation_boot(user)
-    }
-    fn set_arm_translation_boot(
-        &self,
-        user: &str,
-        translator: Option<&Translator>,
-    ) -> Result<(), String> {
-        self.inner.set_arm_translation_boot(user, translator)
-    }
     fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
         self.inner.app_windows(user)
     }
     fn set_app_windows(&self, user: &str, apps: &[AppWindowSettings]) -> Result<(), String> {
         self.inner.set_app_windows(user, apps)
     }
-    fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
-        self.inner.gapps(user)
+    fn section(&self, section: Section<'_>) -> Result<Option<Stored>, String> {
+        self.inner.section(section)
     }
-    fn set_gapps(&self, user: &str, package: Option<&GappsPackage>) -> Result<(), String> {
-        self.inner.set_gapps(user, package)
+    fn put_section(&self, section: Section<'_>, text: Option<&str>) -> Result<(), String> {
+        self.inner.put_section(section, text)
     }
-    fn widevine(
+    fn change_section(
         &self,
-        user: &str,
-    ) -> Result<Option<dsa_host_core::widevine::WidevinePackage>, String> {
-        self.inner.widevine(user)
-    }
-    fn set_widevine(
-        &self,
-        user: &str,
-        package: Option<&dsa_host_core::widevine::WidevinePackage>,
+        section: Section<'_>,
+        change: &mut dyn FnMut(Option<Stored>) -> Result<Option<String>, String>,
     ) -> Result<(), String> {
-        self.inner.set_widevine(user, package)
+        self.inner.change_section(section, change)
     }
-    fn root_apps(&self, user: &str) -> Result<Vec<RootApp>, String> {
-        self.inner.root_apps(user)
-    }
-    fn set_root_app(&self, user: &str, package: &str, level: &str) -> Result<(), String> {
-        self.inner.set_root_app(user, package, level)
-    }
-    fn root_approval(
-        &self,
-        user: &str,
-    ) -> Result<dsa_host_core::root_approval::ApprovalMode, String> {
-        self.inner.root_approval(user)
-    }
-    fn set_root_approval(
-        &self,
-        user: &str,
-        mode: dsa_host_core::root_approval::ApprovalMode,
-    ) -> Result<(), String> {
-        self.inner.set_root_approval(user, mode)
-    }
-    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
-        self.inner.root_owner_key(user)
-    }
-    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
-        self.inner.set_root_owner_key(user, key)
+    fn decided(&self, name: &str) -> Option<Decided> {
+        self.inner.decided(name)
     }
 }
 
@@ -401,6 +355,33 @@ mod tests {
         store.set("uid:1000", &Settings::default()).unwrap();
         assert_eq!(std::fs::read_to_string(&entries.apt).unwrap(), APT_STABLE);
         assert_eq!(std::fs::read_to_string(&entries.dnf).unwrap(), DNF_STABLE);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fr44_fr45_linux_the_games_page_and_the_install_policy_are_kept_through_the_channel() {
+        use dsa_host_core::android_settings::AndroidSettings;
+        use dsa_host_core::games::GameSettings;
+        use dsa_host_core::install_policy::{InstallPolicy, Mode};
+        use dsa_host_core::settings::MemorySettings;
+        let root = scratch("kept-through");
+        let inner: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
+        let store =
+            ChannelFollowingSettings::new(Arc::clone(&inner), RepositoryEntries::in_root(&root));
+        let games = GameSettings {
+            controllers_not_in_android: vec!["usb:045e:028e".into()],
+            ..GameSettings::default()
+        };
+        store.set_games("uid:1000", &games).unwrap();
+        assert_eq!(store.games("uid:1000").unwrap(), games);
+        assert_eq!(inner.games("uid:1000").unwrap(), games);
+        let policy = InstallPolicy {
+            mode: Mode::NoSideload,
+            allowlist: Vec::new(),
+        };
+        store.set_install_policy(&policy).unwrap();
+        assert_eq!(store.install_policy().unwrap(), policy);
+        assert_eq!(inner.install_policy().unwrap(), policy);
         let _ = std::fs::remove_dir_all(&root);
     }
 

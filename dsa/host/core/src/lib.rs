@@ -120,6 +120,7 @@ pub mod addon_disk;
 pub mod alt_stores;
 pub mod android_policy;
 pub mod android_presence;
+pub mod android_settings;
 pub mod apk;
 pub mod apk_bundle;
 pub mod apk_info;

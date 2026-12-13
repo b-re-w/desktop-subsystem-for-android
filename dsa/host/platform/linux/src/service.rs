@@ -1000,6 +1000,7 @@ mod tests {
 
     #[test]
     fn fr35_the_test_approver_uses_real_settings_and_clears_grace_on_a_new_boot() {
+        use dsa_host_core::android_settings::AndroidSettings;
         use dsa_host_core::root_approval::{
             ApprovalPrompt, FolderApprover, RootApproval, ANSWER_FILE, REQUESTS_FILE,
         };
