@@ -1229,6 +1229,36 @@ impl SealerSource for FakeHost {
     }
 }
 
+/// Stops the session's Android if it runs, asks it to start, and returns why it stayed stopped:
+/// waits on the session's changes until it is stopped again with a reason.
+fn start_refused(session: &Session) -> String {
+    if session.state() != SessionState::Stopped {
+        session.stop();
+        assert!(session.wait_for(SessionState::Stopped, WAIT));
+    }
+    let bell = dsa_host_core::queue::Bell::new();
+    session.ring_on_change(&bell);
+    let mut seen = 0;
+    session.start();
+    let deadline = std::time::Instant::now() + WAIT;
+    let mut left_stopped = false;
+    loop {
+        match session.state() {
+            SessionState::Stopped if left_stopped => {
+                bell.close();
+                return format!("{:?}", session.last_reason());
+            }
+            SessionState::Stopped => {}
+            SessionState::Starting => left_stopped = true,
+            other => panic!("Android was not refused: {other:?}"),
+        }
+        assert!(
+            bell.wait_until(&mut seen, Some(deadline)),
+            "Android was not refused"
+        );
+    }
+}
+
 /// Stops the session's Android if it runs, starts it again, and asks for this boot's root key.
 fn boot_and_ask(
     session: &Session,
@@ -1408,10 +1438,9 @@ fn fr36_keymint_root_key_falls_back_without_a_tpm_and_moves_to_one() {
     assert!(session.keymint_key_state().unwrap().problem.is_empty());
 
     // Cleared: the TPM is another one now. The key is refused, with what to do, and never
-    // replaced by a new one.
+    // replaced by a new one; Android does not start without it.
     host.set_tpm(FakeTpm::Working("tpm-2"));
-    let why = boot_and_ask(&session, &mut connector, &mut key_connector, &launcher)
-        .expect_err("a cleared TPM opens nothing it sealed");
+    let why = start_refused(&session);
     assert!(why.contains("cannot be opened"), "{why}");
     let problem = session.keymint_key_state().unwrap().problem;
     assert!(problem.contains("dsa reset-data"), "{problem}");
@@ -1436,6 +1465,59 @@ fn fr36_keymint_root_key_falls_back_without_a_tpm_and_moves_to_one() {
         .expect("a new root key after the reset");
     assert_ne!(fresh, first);
     assert_eq!(sealer_of(&std::fs::read(&file).unwrap()), Some("test-tpm"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A data folder carried to another computer keeps its KeyMint root key sealed there: Android
+/// does not start on this one by any path until the key comes back from its key backup, opened
+/// with the recovery key, and then it gets the same key.
+#[test]
+fn fr46_portable_android_does_not_start_until_the_keys_are_restored() {
+    let dir = scratch("keymint-portable");
+    let first_pc: Arc<dyn HostKeyStore> = Arc::new(SealedKeys::new(
+        dir.join("PC-1"),
+        FakeHost::new("PC-1", "alice", FakeTpm::Working("tpm-1")),
+    ));
+    let root = load_or_create(first_pc.as_ref(), KeyPurpose::KeyMintRoot).unwrap();
+    let backup_key = Secret::generate().unwrap();
+    let backup = dsa_host_core::key_transfer::seal(&root, &backup_key).unwrap();
+
+    let there = dir.join("PC-2");
+    std::fs::create_dir_all(&there).unwrap();
+    std::fs::copy(
+        dir.join("PC-1").join("keymint-root-key.sealed"),
+        there.join("keymint-root-key.sealed"),
+    )
+    .unwrap();
+    let keys: Arc<dyn HostKeyStore> = Arc::new(SealedKeys::new(
+        &there,
+        FakeHost::new("PC-2", "alice", FakeTpm::Working("tpm-9")),
+    ));
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone());
+    let (key_listener, mut key_connector) = memory::pair();
+    session.set_keymint_keys(keys);
+    session.serve_keymint_port(Box::new(key_listener), "dsa-host keymint test");
+
+    let why = start_refused(&session);
+    assert!(why.contains("restore its keys"), "{why}");
+    assert!(session
+        .keymint_key_state()
+        .unwrap()
+        .problem
+        .contains("restore its keys"));
+
+    // Another recovery key opens nothing, and the start stays refused.
+    let stranger = recovery_key(&Secret::generate().unwrap());
+    assert!(session.import_keys(&stranger, &backup).is_err());
+    start_refused(&session);
+
+    session
+        .import_keys(&recovery_key(&backup_key), &backup)
+        .expect("the key backup opens with its recovery key");
+    let key = boot_and_ask(&session, &mut connector, &mut key_connector, &launcher)
+        .expect("the restored root key");
+    assert_eq!(key, root.bytes());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

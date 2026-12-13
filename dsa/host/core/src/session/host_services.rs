@@ -655,3 +655,25 @@ fn serve_keymint(mut connection: Box<dyn Connection>, shared: &Shared, hello: &c
     }
     connection.close();
 }
+
+/// Why Android must not start, when the user's KeyMint root key is kept but cannot be opened
+/// on this computer: it was sealed by another computer's hardware (a data folder carried over,
+/// as portable mode does), or by hardware that was cleared. Android started without it would
+/// find every key and its encrypted storage unreadable, so it does not start until the key is
+/// restored from a key backup, or Android's data is reset. `None` lets it start.
+pub(super) fn keymint_start_block(shared: &Shared) -> Option<String> {
+    let store = shared.services().keymint_keys.clone()?;
+    match store.load(KeyPurpose::KeyMintRoot) {
+        Err(error @ crate::host_keys::KeyError::Unreadable(_)) => {
+            let why = format!(
+                "Android was not started: {}. To use this data here, restore its keys from the \
+                 key backup first (dsa backup key restore <file> <recovery key>; dsa-portable.exe \
+                 does it when it runs)",
+                crate::keymint_root::root_key_problem(&error)
+            );
+            shared.services().keymint_problem = Some(why.clone());
+            Some(why)
+        }
+        _ => None,
+    }
+}
