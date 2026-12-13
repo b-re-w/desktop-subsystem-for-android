@@ -4,8 +4,9 @@ responding, an app that keeps stopping) from holding up or blocking the input of
 0030 (framework.jar) draws the system process's windows in software, so its first dialog never
 waits ten seconds for the process's GPU renderer on the thread that also takes the display's
 pointer events for the window manager. 0031 (services.jar) makes such a dialog take only the
-touches on itself and no key focus, so the other apps' tasks on the default display keep their
-input while it is up. Whether the patches apply to the pinned source, after 0029, is checked by
+touches on itself, and the key focus only while the agent says the user works in its desktop
+window, so the other apps' tasks on the default display keep their input while it is up and its
+buttons still work from the keyboard. Whether the patches apply to the pinned source, after 0029, is checked by
 .github/scripts/framework/check-patches.sh in the framework build; these tests check what they
 change, in both Android versions."""
 
@@ -20,6 +21,8 @@ COMMITS = {"android16": "45034f0663f960d9ee5fb0a101a4732b71f6e2f4",
            "android17": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d"}
 RENDERER = "core/java/android/view/ThreadedRenderer.java"
 POLICY = "services/core/java/com/android/server/wm/DisplayPolicy.java"
+STATE = "services/core/java/com/android/server/wm/WindowState.java"
+SHELL = "services/core/java/com/android/server/wm/WindowManagerShellCommand.java"
 
 
 def patch(android, number):
@@ -57,12 +60,14 @@ class SystemDialogPatches(unittest.TestCase):
     def test_fr41_a_system_dialog_does_not_block_input_to_other_tasks(self):
         for android in VERSIONS:
             text = patch(android, "0031")
-            self.assertEqual(changed_files(text), [POLICY], android)
+            self.assertEqual(sorted(changed_files(text)), sorted([POLICY, SHELL, STATE]), android)
             self.assertEqual(removed(text), [], android)
             body = added(text)
-            # Only the touches on the dialog, and no key focus taken from the tasks.
+            # Only the touches on the dialog, and no key focus taken from the tasks: the dialog
+            # is marked, and a marked dialog takes keys only while it is given them.
             self.assertIn("FLAG_NOT_TOUCH_MODAL", body, android)
-            self.assertIn("FLAG_NOT_FOCUSABLE", body, android)
+            self.assertIn("win.mDsaSystemDialog = true;", body, android)
+            self.assertIn("if (mDsaSystemDialog && !mDsaKeyFocus) {", body, android)
             self.assertIn("&= ~WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH", body, android)
             # The ANR and crash dialogs' types (BaseErrorDialog: TYPE_SYSTEM_ALERT, the ANR and
             # error dialogs: TYPE_SYSTEM_ERROR) and the other system dialog types.
@@ -71,6 +76,20 @@ class SystemDialogPatches(unittest.TestCase):
             # Only the system process's own windows: never an app's overlay.
             self.assertIn("win.mSession.mPid == android.os.Process.myPid()", body, android)
             self.assertIn(COMMITS[android], text, android)
+
+    def test_fr41_wait_and_close_work_by_keyboard(self):
+        for android in VERSIONS:
+            body = added(patch(android, "0031"))
+            # The dialog stays focusable: the patch never sets FLAG_NOT_FOCUSABLE, so Wait and
+            # Close app take the keys once the agent gives the dialog the focus.
+            self.assertNotIn("FLAG_NOT_FOCUSABLE", body, android)
+            self.assertIn('case "dsa-dialog-focus":', body, android)
+            self.assertIn('"none".equals(windowArg)', body, android)
+            self.assertIn("w.mDsaKeyFocus = focus;", body, android)
+            # The focus is computed again at once, input windows included.
+            self.assertIn("mInternal.updateFocusedWindowLocked(WindowManagerService.UPDATE_FOCUS_NORMAL,",
+                          body, android)
+            self.assertIn("MANAGE_ACTIVITY_TASKS", body, android)
 
     def test_fr41_the_patches_have_no_em_dash(self):
         for android in VERSIONS:

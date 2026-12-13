@@ -378,9 +378,19 @@ class Agent(
         }
         if (event.action == PointerAction.POINTER_ACTION_DOWN) {
             // The editor a press focuses is in this task's window; text input belongs to the
-            // scheduler's thread.
+            // scheduler's thread. A press in a task's window takes the keys back from a dialog
+            // of the system that had them, so the guest's focus follows the user's window.
             val taskId = event.taskId
-            scheduler.post { text.addressed(taskId) }
+            scheduler.post {
+                // A press in a dialog's own window gives it the keys, as its window becomes the
+                // active one on the host.
+                if (dialogFocus.isDialog(taskId)) {
+                    dialogFocus.focus(taskId)
+                } else if (reporter.isReported(taskId)) {
+                    dialogFocus.release()
+                }
+                text.addressed(taskId)
+            }
         }
         val frames = frameTrace
         if (frames != null && event.action == PointerAction.POINTER_ACTION_UP) {
@@ -388,13 +398,30 @@ class Agent(
             scheduler.post { frames.released(reporter.reportedPackage(event.taskId)) }
         }
     }
+    /**
+     * Which window takes the keys while a dialog of the system is up: the dialog while the user
+     * works in its desktop window, else the task the user works in.
+     */
+    private val dialogFocus = io.github.thisisthepy.dsa.agent.overlays.DialogFocus(
+        dialogWindow = { id -> overlays.dialogWindow(id) },
+        giveKeys = actions::setDialogFocus,
+        focusTask = actions::focusTask,
+    )
+
+    /**
+     * Whether a window has the keys. An app's overlay is never given the focus as a task is:
+     * the window manager gives a focusable overlay the focus itself, and a key for it goes
+     * where the focus is. A dialog of the system has them once it was given them, and a task
+     * while no dialog has them.
+     */
+    private fun hasKeys(id: Int): Boolean =
+        if (overlays.isReported(id) && !dialogFocus.isDialog(id)) true else dialogFocus.holds(id, reporter::reportedFocused)
+
     private val keys = KeyInput(
         injector,
         { id -> reporter.isReported(id) || overlays.isReported(id) },
-        // An overlay is never given the focus as a task is: the window manager gives a
-        // focusable overlay the focus itself, and a key for it goes where the focus is.
-        { id -> reporter.reportedFocused(id) || overlays.isReported(id) },
-        actions::focusTask,
+        ::hasKeys,
+        dialogFocus::focus,
         log,
         // A task the agent has not read yet counts as on its first screen, so a key never
         // takes it back past where it began.
@@ -429,8 +456,8 @@ class Agent(
         injector = injector,
         keys = textKeys,
         isReported = { id -> reporter.isReported(id) || overlays.isReported(id) },
-        isFocused = { id -> reporter.reportedFocused(id) || overlays.isReported(id) },
-        focus = actions::focusTask,
+        isFocused = ::hasKeys,
+        focus = dialogFocus::focus,
         bounds = { id -> reporter.reportedBounds(id) ?: overlays.bounds[id] },
         focusedTask = reporter::focusedTask,
         send = { frame -> channel.send(frame) },
@@ -841,6 +868,7 @@ class Agent(
         val before = overlays.reported
         try {
             overlays.update(lastWindows, arranger.display, overlayWindows.density())
+            dialogFocus.gone()
         } catch (e: Exception) {
             log.warn("reporting the app overlay windows failed", e)
             return
@@ -1735,6 +1763,7 @@ class Agent(
         // display's size once it is known.
         try {
             overlays.update(lastWindows, arranger.display, overlayWindows.density())
+            dialogFocus.gone()
         } catch (e: Exception) {
             log.warn("reporting the app overlay windows failed", e)
         }

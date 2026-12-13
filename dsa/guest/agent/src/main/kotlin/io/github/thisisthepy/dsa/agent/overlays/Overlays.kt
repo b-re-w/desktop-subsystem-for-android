@@ -235,6 +235,8 @@ class OverlayReporter(
     private var stale = false
     private var display: Size? = null
     private val names = HashMap<Int, String>()
+    /** The overlays that are dialogs of the system ([OverlayRules.isSystemDialog]). */
+    private val dialogs = HashSet<Int>()
     private val densities = HashMap<Int, WindowDensity>()
     private var listed = false
 
@@ -243,6 +245,13 @@ class OverlayReporter(
      * for an overlay that is not, or a window the list did not name.
      */
     fun windowName(overlayId: Int): String? = names[overlayId]?.takeIf { it.isNotEmpty() }
+
+    /**
+     * What the window manager names the window of the dialog of the system with this ID by,
+     * while it is on the screen; null for an app's overlay, a task, or a window the list did
+     * not name ([DialogFocus]).
+     */
+    fun dialogWindow(overlayId: Int): String? = windowName(overlayId)?.takeIf { overlayId in dialogs }
 
     /**
      * The framework was asked to draw the overlay's window alone at [densityDpi] (0: at its
@@ -291,6 +300,8 @@ class OverlayReporter(
         val living = ids.values.toSet()
         densities.keys.retainAll(living)
         names.keys.retainAll(current.keys)
+        dialogs.clear()
+        current.filterValues { OverlayRules.isSystemDialog(it, ownPackage) }.keys.forEach { dialogs.add(it) }
         // The windows of the first list were there before the agent: the framework may have
         // given one a density the agent no longer knows of.
         val before = !listed && windows.isNotEmpty()

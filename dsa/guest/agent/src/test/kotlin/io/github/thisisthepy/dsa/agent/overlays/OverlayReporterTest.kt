@@ -185,6 +185,8 @@ class OverlayReporterTest {
     fun fr41_an_overlay_is_reported_at_the_density_given_once_its_app_has_laid_it_out_again() {
         reporter.update(listOf(lyrics()), display, 262)
         assertEquals("faa9c03", reporter.windowName(OverlayRules.FIRST_ID))
+        // An app's overlay is no dialog of the system, which alone is given the keys this way.
+        assertEquals(null, reporter.dialogWindow(OverlayRules.FIRST_ID))
         assertEquals(0, updates().single().overlay.densityDpi)
         sent.clear()
         // The host gives the lyrics' window 262 dpi: until FLO lays it out again, it is still
@@ -247,8 +249,8 @@ class OverlayReporterTest {
         surface = TaskBounds(574, 1885, 3522, 2211),
         title = "Application Not Responding: $about",
         visible = true,
-        // The framework gives a system dialog FLAG_NOT_FOCUSABLE.
-        focusable = false,
+        // The framework keeps a system dialog focusable, and gives it the keys only when asked.
+        focusable = true,
         touchable = true,
         windowName = identity.toString(),
     )
@@ -274,8 +276,10 @@ class OverlayReporterTest {
         assertEquals(FIREFOX, update.packageName)
         assertEquals(42, update.overlay.ownerTaskId)
         assertEquals(2010, update.overlay.windowType)
-        assertFalse(update.overlay.focusable)
+        assertTrue(update.overlay.focusable)
         assertTrue(update.overlay.touchable)
+        // The window manager's name for it, which gives it the keys ([DialogFocus]).
+        assertEquals("965d7ce", reporter.dialogWindow(OverlayRules.FIRST_ID))
         assertEquals(
             listOf(574, 1885, 3522, 2211),
             listOf(update.bounds.left, update.bounds.top, update.bounds.right, update.bounds.bottom),
