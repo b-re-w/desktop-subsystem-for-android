@@ -136,7 +136,13 @@ impl Compartment {
         self.host.detach(guest, len)
     }
 
-    /// A thread that starts at `entry` with its stack at `stack`.
+    /// The most threads a compartment runs at a time: the host's limit. A guest process with
+    /// more threads than this cannot give each of them a place of its own.
+    pub const MAX_THREADS: usize = host::MAX_THREADS as usize;
+
+    /// A thread that starts at `entry` with its stack at `stack` and every other register its
+    /// code sees at zero, whatever ran in its place before. It fails when the compartment
+    /// already runs [`Compartment::MAX_THREADS`].
     pub fn thread(&self, entry: u64, stack: u64) -> Result<Thread<'_>, Error> {
         let host = self.host.thread()?;
         let thread = Thread {
@@ -144,11 +150,14 @@ impl Compartment {
             trap: self.trap,
             in_target: false,
         };
-        thread.set(&x86_64::user_start(
-            entry,
-            stack,
-            self.trap == SyscallTrap::Target,
-        ))?;
+        let start = x86_64::user_start(entry, stack, self.trap == SyscallTrap::Target);
+        let cleared: Vec<(Reg, Value)> = x86_64::FRAME
+            .iter()
+            .filter(|register| !start.iter().any(|(set, _)| set == *register))
+            .map(|&register| (register, Value::Word(0)))
+            .collect();
+        thread.set(&start)?;
+        thread.set(&cleared)?;
         Ok(thread)
     }
 }

@@ -5,7 +5,7 @@
 //! says so and passes without running.
 #![cfg(windows)]
 
-use dsx_syscall::x86_64::{Reg, Value};
+use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};
 
 const CODE_AT: u64 = 0x40_0000;
@@ -98,6 +98,98 @@ fn fr48_the_kernel_reads_the_return_address_and_flags_the_processor_saves() {
         let saved = thread.get(&[Reg::Rcx, Reg::R11]).unwrap();
         assert_eq!(saved[0], CODE_AT + 7, "{trap:?}");
         assert_eq!(saved[1] & 0x2, 0x2, "{trap:?}");
+    }
+}
+
+#[test]
+fn fr48_a_thread_reads_its_own_data_through_the_bases_the_kernel_gave_it() {
+    let Some(_turn) = hypervisor() else { return };
+    // mov rax, fs:[8]; mov rdi, rax; mov rax, gs:[16]; mov rsi, rax; syscall
+    const READS_BOTH: &[u8] = &[
+        0x64, 0x48, 0x8B, 0x04, 0x25, 8, 0, 0, 0, 0x48, 0x89, 0xC7, 0x65, 0x48, 0x8B, 0x04, 0x25,
+        16, 0, 0, 0, 0x48, 0x89, 0xC6, 0x0F, 0x05,
+    ];
+    for trap in [SyscallTrap::Target, SyscallTrap::Undefined] {
+        let (compartment, _text, mut page) = with_code(trap, READS_BOTH, Access::READ_WRITE);
+        page.bytes_mut()[8..16].copy_from_slice(&0x1111_2222_3333_4444u64.to_le_bytes());
+        page.bytes_mut()[0x100 + 16..0x100 + 24]
+            .copy_from_slice(&0x5555_6666_7777_8888u64.to_le_bytes());
+        let mut thread = compartment
+            .thread(CODE_AT, DATA_AT + 0x1000)
+            .expect("a thread");
+
+        // A thread starts with no base, and gets its own from the kernel with its frame.
+        let mut frame = thread.frame().unwrap();
+        assert_eq!(frame[x86_64::FRAME_FS_BASE], 0, "{trap:?}");
+        assert_eq!(frame[x86_64::FRAME_GS_BASE], 0, "{trap:?}");
+        frame[x86_64::FRAME_FS_BASE] = DATA_AT;
+        frame[x86_64::FRAME_GS_BASE] = DATA_AT + 0x100;
+        thread.set_frame(&frame).unwrap();
+
+        assert_eq!(thread.run().unwrap(), Exit::Syscall, "{trap:?}");
+        assert_eq!(
+            thread.get(&[Reg::Rdi, Reg::Rsi]).unwrap(),
+            [0x1111_2222_3333_4444, 0x5555_6666_7777_8888],
+            "{trap:?}"
+        );
+        // The bases stay with the thread across the call, and the kernel reads them back.
+        let frame = thread.frame().unwrap();
+        assert_eq!(frame[x86_64::FRAME_FS_BASE], DATA_AT, "{trap:?}");
+        assert_eq!(frame[x86_64::FRAME_GS_BASE], DATA_AT + 0x100, "{trap:?}");
+    }
+}
+
+#[test]
+fn fr48_a_compartment_is_full_at_the_hosts_limit_and_has_room_again_when_a_thread_ends() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, TWO_CALLS, Access::READ_WRITE);
+    let mut threads: Vec<_> = (0..Compartment::MAX_THREADS)
+        .map(|_| {
+            compartment
+                .thread(CODE_AT, DATA_AT + 0x1000)
+                .expect("a thread within the limit")
+        })
+        .collect();
+    assert!(compartment.thread(CODE_AT, DATA_AT + 0x1000).is_err());
+
+    threads.pop();
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("room again");
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+}
+
+#[test]
+fn fr48_a_new_thread_starts_clean_where_an_ended_thread_ran() {
+    let Some(_turn) = hypervisor() else { return };
+    // mov r15, 0x1122334455667788; syscall
+    const MARKS_R15: &[u8] = &[
+        0x49, 0xBF, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x0F, 0x05,
+    ];
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, MARKS_R15, Access::READ_WRITE);
+    let mut first = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    let mut frame = first.frame().unwrap();
+    frame[x86_64::FRAME_FS_BASE] = DATA_AT;
+    first.set_frame(&frame).unwrap();
+    assert_eq!(first.run().unwrap(), Exit::Syscall);
+    assert_eq!(first.get(&[Reg::R15]).unwrap(), [0x1122_3344_5566_7788]);
+    drop(first);
+
+    // The next thread runs where the first one did, and sees nothing of it.
+    let second = compartment
+        .thread(CODE_AT, DATA_AT + 0x800)
+        .expect("a thread");
+    let frame = second.frame().unwrap();
+    for (register, value) in x86_64::FRAME.iter().zip(frame) {
+        let expected = match register {
+            Reg::Rip => CODE_AT,
+            Reg::Rsp => DATA_AT + 0x800,
+            Reg::Rflags => 0x2,
+            _ => 0,
+        };
+        assert_eq!(value, expected, "{register:?}");
     }
 }
 
