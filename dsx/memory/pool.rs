@@ -82,6 +82,27 @@ impl Pool {
         self.host.commit(first, end - first)
     }
 
+    /// Gives the host back the memory of the whole pages from `at` for `len` bytes. What was
+    /// in them is lost: they read as zeros, stay committed, and take host memory again when
+    /// they are next touched. The kernel's process does this when it frees pages.
+    ///
+    /// The host keeps a page's memory for as long as any process still holds the page, through
+    /// its own view of the pool or attached to a compartment. So the pages are detached from
+    /// every address space first, which is the order a kernel frees memory in anyway.
+    pub fn discard(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        if at % PAGE != 0 || len % PAGE != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "pages are given back whole",
+            ));
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        self.host.discard(at, len)
+    }
+
     /// Where the page at `at` is in this process.
     ///
     /// The address stays valid for as long as the pool lives. Reading or writing through it

@@ -1,8 +1,89 @@
-//! Who gets to hold a pool.
+//! Who gets to hold a pool, and what the host keeps for it.
 #![cfg(windows)]
 
 use dsx_memory::{Pool, PAGE};
 use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+use windows_sys::Win32::System::ProcessStatus::{
+    QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+/// How many of the `pages` pages from `at` hold host memory in this process now.
+fn held(pool: &Pool, at: u64, pages: u64) -> usize {
+    let mut asked: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = (0..pages)
+        .map(|page| {
+            // SAFETY: the structure is plain data, and zero is a valid value of it.
+            let mut one: PSAPI_WORKING_SET_EX_INFORMATION = unsafe { std::mem::zeroed() };
+            one.VirtualAddress = pool.address(at + page * PAGE).cast();
+            one
+        })
+        .collect();
+    // SAFETY: the buffer is `asked`, of the length given, and the process is this one.
+    let read = unsafe {
+        QueryWorkingSetEx(
+            GetCurrentProcess(),
+            asked.as_mut_ptr().cast(),
+            std::mem::size_of_val(asked.as_slice()) as u32,
+        )
+    };
+    assert_ne!(read, 0);
+    asked
+        .iter()
+        // SAFETY: the call filled the attributes; bit 0 says the page is in the working set.
+        .filter(|one| unsafe { one.VirtualAttributes.Flags } & 1 != 0)
+        .count()
+}
+
+#[test]
+fn nfr1_the_memory_of_discarded_pages_goes_back_to_the_host() {
+    const PAGES: u64 = 256;
+    let pool = Pool::create(2 * PAGES * PAGE).unwrap();
+    pool.commit(0, PAGES * PAGE).unwrap();
+    for page in 0..PAGES {
+        pool.write(page * PAGE, &[7]).unwrap();
+    }
+    assert_eq!(held(&pool, 0, PAGES), PAGES as usize);
+
+    // The kernel frees all but the first eight pages.
+    pool.discard(8 * PAGE, (PAGES - 8) * PAGE).unwrap();
+    assert_eq!(
+        held(&pool, 8 * PAGE, PAGES - 8),
+        0,
+        "no freed page holds host memory"
+    );
+    assert_eq!(held(&pool, 0, 8), 8, "the pages in use are not touched");
+    let mut byte = [0];
+    pool.read(0, &mut byte).unwrap();
+    assert_eq!(byte, [7]);
+}
+
+#[test]
+fn nfr1_a_discarded_page_reads_zero_and_is_used_again_without_a_new_commit() {
+    let pool = Pool::create(4 * PAGE).unwrap();
+    pool.commit(0, 2 * PAGE).unwrap();
+    pool.write(PAGE, &[1, 2, 3]).unwrap();
+    pool.discard(PAGE, PAGE).unwrap();
+    let mut bytes = [9; 3];
+    pool.read(PAGE, &mut bytes).unwrap();
+    assert_eq!(
+        bytes,
+        [0, 0, 0],
+        "the next owner of the page sees none of the last one's data"
+    );
+    pool.write(PAGE, &[4]).unwrap();
+    pool.read(PAGE, &mut bytes[..1]).unwrap();
+    assert_eq!(bytes[0], 4);
+}
+
+#[test]
+fn nfr1_pages_are_given_back_whole_and_only_inside_the_pool() {
+    let pool = Pool::create(4 * PAGE).unwrap();
+    pool.commit(0, 4 * PAGE).unwrap();
+    assert!(pool.discard(1, PAGE).is_err());
+    assert!(pool.discard(0, PAGE + 1).is_err());
+    assert!(pool.discard(3 * PAGE, 2 * PAGE).is_err());
+    pool.discard(0, 0).unwrap();
+}
 
 #[test]
 fn fr52_a_process_the_owner_starts_does_not_inherit_the_pool() {
