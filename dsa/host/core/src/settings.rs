@@ -445,6 +445,17 @@ pub(crate) fn user_file_stem(user: &str) -> Result<String, String> {
     Ok(user.replace(':', "_"))
 }
 
+/// A value something above the store decides over what the users choose (an organization's
+/// policy, [`crate::org_policy`]), as the parts of the settings that follow it read it. The
+/// store does not know what decides it or which values there are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decided {
+    Flag(bool),
+    /// Text as the one who declared the value keeps it, such as `no-sideload`.
+    Text(String),
+    List(Vec<String>),
+}
+
 /// Where the service keeps the settings.
 pub trait SettingsStore: Send + Sync {
     /// The settings of `user`, an identity as the transport reports it.
@@ -569,8 +580,8 @@ pub trait SettingsStore: Send + Sync {
     /// What the organization's policy locks for every user of the computer (the alternative
     /// stores and microG, and Google Play). Nothing is locked unless an organization policy
     /// says so; see [`crate::org_policy::ManagedSettings`].
-    fn locks(&self) -> crate::org_policy::Locked {
-        crate::org_policy::Locked::default()
+    fn locks(&self) -> crate::android_policy::Locked {
+        crate::android_policy::Locked::default()
     }
 }
 

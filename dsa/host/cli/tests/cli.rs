@@ -5666,9 +5666,10 @@ fn fr35_dsa_settings_names_the_approval_mode_in_one_plain_sentence() {
 #[test]
 fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_manages() {
     use dsa_cli::Change;
+    use dsa_host_core::android_policy::AndroidPolicy;
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
     use dsa_host_core::install_policy::Mode;
-    use dsa_host_core::org_policy::{ManagedSettings, OrgPolicy, OrganizationPolicy};
+    use dsa_host_core::org_policy::{ManagedSettings, OrganizationPolicy};
     use dsa_host_core::settings::MemorySettings;
     assert_eq!(
         parse(&args("settings set install-policy no-sideload"))
@@ -5679,10 +5680,13 @@ fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_m
     assert!(parse(&args("settings set install-policy closed")).is_err());
     assert!(parse(&args("settings set install-allowlist-add nothex")).is_err());
 
-    let policy = OrganizationPolicy::fixed(OrgPolicy {
-        developer_mode: Some(false),
-        ..OrgPolicy::default()
-    });
+    let policy = OrganizationPolicy::fixed(
+        AndroidPolicy {
+            developer_mode: Some(false),
+            ..AndroidPolicy::default()
+        }
+        .to_policy(),
+    );
     let store = Arc::new(ManagedSettings::new(
         Arc::new(MemorySettings::default()),
         policy.clone(),

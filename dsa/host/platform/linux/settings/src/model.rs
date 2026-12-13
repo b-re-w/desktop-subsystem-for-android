@@ -342,7 +342,7 @@ pub struct Settings {
 }
 
 /// The settings names the organization's policy can decide, as [`Settings::managed`] lists them.
-pub use dsa_host_core::org_policy::settings_names as managed_names;
+pub use dsa_host_core::android_policy::settings_names as managed_names;
 
 /// A root certificate the service found added to this computer's trust stores.
 #[derive(Debug, Clone, PartialEq, Eq)]

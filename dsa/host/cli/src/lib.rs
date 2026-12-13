@@ -950,7 +950,7 @@ impl Change {
     /// The name of the setting the change is to, as the organization's policy names what it
     /// manages; `None` for a setting no policy decides.
     fn managed_name(&self) -> Option<&'static str> {
-        use dsa_host_core::org_policy::settings_names as names;
+        use dsa_host_core::android_policy::settings_names as names;
         Some(match self {
             Change::RootElevation(_) => names::ROOT_ELEVATION,
             Change::RootApproval(_) => names::ROOT_APPROVAL,

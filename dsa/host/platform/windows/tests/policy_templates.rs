@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use dsa_host_core::org_policy::names;
+use dsa_host_core::android_policy::names;
 use dsa_host_core::ui_language::UiLanguage;
 
 /// The ADML folder of each interface language, as Windows names its cultures.
