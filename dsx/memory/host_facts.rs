@@ -12,3 +12,14 @@ pub trait HostFacts: Send + Sync {
         self.physical_memory_kb()
     }
 }
+
+// Each host's `HostFacts`, as that host reads its memory.
+#[cfg(windows)]
+#[path = "host_facts.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "host_facts.linux.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "host_facts.macos.rs"]
+pub mod host;

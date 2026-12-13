@@ -101,6 +101,7 @@ pub use dsa_transport::accept_wait;
 pub use dsx_base::{color, hex, percent};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
+pub use dsx_memory::host_facts;
 
 pub mod accessibility;
 pub mod adb_bridge;
@@ -163,7 +164,6 @@ pub mod host_api;
 pub mod host_api_conformance;
 pub mod host_certificates;
 pub mod host_config;
-pub mod host_facts;
 pub mod host_keys;
 pub mod host_memory;
 pub mod host_virtualization;

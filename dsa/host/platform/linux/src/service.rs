@@ -30,7 +30,6 @@ use dsa_host_core::host_api::{
     HostApiService, NetworkStatus, PerUser, ServiceFacts, UserAndroid, UserAndroids,
 };
 use dsa_host_core::host_config::{service_file_settings, updates_config, HostConfigFile};
-use dsa_host_core::host_facts::HostFacts;
 use dsa_host_core::host_paths::HostPaths;
 use dsa_host_core::input_trace::guest_traces_input;
 use dsa_host_core::memory::GrowthCeiling;
@@ -55,16 +54,7 @@ use crate::image::{ImageFiles, UserDisks};
 use crate::launcher::{BootPlan, LauncherSetup, LinuxVmLauncher, SharedNetworkStatus};
 use crate::users::{uid_of, Account};
 use crate::vsock::{connect_stream, VsockHub};
-
-/// What this computer says about itself, from `/proc`.
-pub struct ProcFacts;
-
-impl HostFacts for ProcFacts {
-    fn physical_memory_kb(&self) -> Option<u64> {
-        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
-        crate::devices::power::parse_meminfo(&text).map(|(total_kb, _)| total_kb)
-    }
-}
+pub use dsx_memory::host_facts::host::ProcFacts;
 
 /// The host's monotonic clock, for the clock lines.
 struct MonotonicClock;
