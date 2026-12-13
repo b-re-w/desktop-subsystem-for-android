@@ -37,20 +37,7 @@ DSA 在桌面上运行 Android 应用，
 Microsoft 已于 2025 年 3 月 5 日终止了 WSA。
 DSA 的每个部分都是开源的，因此任何人都可以让它延续下去。
 
-**两种结构。** 当前版本 1.2.x 在自己的轻量级虚拟机中运行 Android。
-DSA 1.3.0 正在 `develop` 上开发，尚未发布，它没有虚拟机：
-真正的 Linux 内核作为一个主机程序运行（在 Windows 上是 `dsa-kernel.exe`），
-每个 Android 进程都是一个主机进程（参见[架构](#架构)）。
-下文中没有标明 1.3.0 的内容，描述的都是已发布的 1.2.x。
-
-**状态。** DSA 可在 Windows 11 上运行，支持 x64 和 ARM64 电脑。
-1.0 之前的版本都是预发布版本；
-从 1.0 起，版本分为稳定渠道和预发布渠道
-（参见[更新与发布渠道](#更新与发布渠道)）。
-各项功能都在 CI 中测试，
-在真实硬件上的手动检查会随每个版本持续进行，
-所以请把您发现的问题告诉我们。
-其他主机正在开发中，尚未发布
+**状态。** DSA 可在 Windows 11 上运行，支持 x64 和 ARM64 电脑。其他主机正在开发中
 （参见[支持的平台](#支持的平台)）。
 
 **DSA 1.0 来了。** 第一个稳定版本让 Android 应用重新回到 Windows 桌面。
@@ -60,12 +47,12 @@ DSA 1.3.0 正在 `develop` 上开发，尚未发布，它没有虚拟机：
 
 | 主机 | 状态 |
 |---|---|
-| Windows 11，x64 | 已发布，文件名为 `DSA-v<version>-win-x64-setup.exe`（1.2.x，专用虚拟机）。在开发中的 1.3.0 里，内核作为 `dsa-kernel.exe` 运行，每个 Android 进程都有一个 WHP 隔离区 |
-| Windows 11，ARM64 | 已发布，文件名为 `DSA-v<version>-win-arm64-setup.exe`。Android 同样是 ARM64，因此 ARM 应用无需转译即可运行 |
-| Linux（x64、ARM64） | 开发中，尚未发布。虚拟机结构的 KVM 主机、Wayland 合成器以及 `.deb` 和 `.rpm` 软件包已在 CI 中构建并运行。在 1.3.0 中，客户机内核检查每个调用，并把其中大部分直接交给主机内核 |
-| macOS（Apple 芯片） | 开发中，尚未发布。基于 Apple Virtualization 框架的主机及其应用包已在 CI 中构建。在 1.3.0 中，每个 Android 进程都有一个 Hypervisor.framework 隔离区 |
-| Android | 计划在 1.3.0 中提供，尚未发布。与 Linux 一样，客户机内核检查每个调用，并把其中大部分直接交给主机内核 |
-| 网页浏览器（WASM） | 计划在 1.3.0 中提供，尚未发布。内核被构建为 WebAssembly |
+| Windows 11，x64 | `DSA-v<version>-win-x64-setup.exe`。内核作为 `dsa-kernel.exe` 运行，每个 Android 进程都有一个 WHP 隔离区 |
+| Windows 11，ARM64 | `DSA-v<version>-win-arm64-setup.exe`。Android 同样是 ARM64，因此 ARM 应用无需转译即可运行 |
+| Linux（x64、ARM64） | 开发中，尚未发布。客户机内核检查每个调用，并把其中大部分直接交给主机内核 |
+| macOS（Apple 芯片） | 开发中，尚未发布。每个 Android 进程都有一个 Hypervisor.framework 隔离区 |
+| Android | 已计划，尚未发布。与 Linux 一样，客户机内核检查每个调用，并把其中大部分直接交给主机内核 |
+| 网页浏览器（WASM） | 已计划，尚未发布。内核被构建为 WebAssembly |
 
 ### Android 版本
 
@@ -91,83 +78,61 @@ DSA 支持最新的两个 Android 主版本：目前是 Android 16 和 Android 1
   <img src="../../.github/assets/dsa-architecture.svg" alt="DSA 架构：隔离区中的 Android 进程，作为一个主机进程运行的真正 Linux 内核，在 HAL 之后通过主机自身 API 使用的设备，每个 Android 任务一个主机窗口" width="860">
 </p>
 
-这是正在 `develop` 上开发的 DSA 1.3.0 的结构。
-当前版本 1.2.x 在专用的轻量级虚拟机中运行 Android。
-
 ## 有何不同
 
-- **没有虚拟机。** 包含 binder 的真正 Linux 内核作为一个主机程序运行：在 Windows 上是 `dsa-kernel.exe`。
-  内核中新写的只有 `arch/`；VFS、网络、调度器、内存管理和 SELinux 都是真正内核的。
-  没有虚拟机，没有虚拟机的固定内存，没有虚拟磁盘，没有虚拟网卡，也没有客户机启动。
-- **每个 Android 进程都是一个带隔离区的主机进程。** 隔离区在 Windows 上使用 WHP，在 macOS 上使用 Hypervisor.framework。
-  隔离区既不包含 Android，也不包含内核：它不加修改地运行应用代码，并把每一个 `syscall` 发给内核进程。
-  bionic、ART、框架和系统服务都是真正的。
-  由于隔离区，Windows 仍然需要开启“虚拟机平台”功能。
-- **内存就是主机进程的内存。** 没有虚拟机的固定内存、内存上限、启动预留、客户机 zram 或热添加；压缩和分页由主机负责。
-  目标是没有应用打开时实际内存低于 100 MiB；打开一个应用只增加该应用使用的部分，关闭后这部分立即归还。
-- **只有一个文件缓存。** 内核的文件系统运行在主机文件之上，使用主机的文件缓存，因此同一个文件不会同时在两个缓存里。
-  磁盘只占用实际使用的部分，删除的部分立即归还主机。
-- **设备的使用方式与任何主机程序相同。** Android HAL 服务的设备工作由内核进程通过主机自身的 API 完成。
-  没有虚拟硬件，没有移交设备的步骤，也没有逐个设备的授权。
-  应用打开设备时设备才打开，应用关闭时设备即释放；两个程序能否共享设备，由主机操作系统自己的规则决定。
-- **每个 Android 进程都显示在任务管理器中。** 显示的不是一个虚拟机（`vmmem`），而是 Android 的服务和应用，各自带有内存和 CPU 占用。
-  在那里结束一个应用的进程，在 Android 看来就是该进程已终止。
-- **沙箱有三层。** 应用与系统之间是客户机内核（SELinux、每个应用一个 uid、seccomp），应用与主机之间是隔离区，内核进程与主机之间是 AppContainer 这类低权限。
-- **每个 Android 任务一个主机窗口。** hwcomposer 把每个任务的图层交给主机合成器，控制通道是内核进程内部的连接，而不是虚拟机套接字。
-- **Doze 是空闲状态。** Android 从不停止，也不使用快照。
+- **没有虚拟机。** 带有 binder 的真正 Linux 内核作为一个主机程序运行：
+  在 Windows 上是 `dsa-kernel.exe`。
+- **每个 Android 进程都是一个主机进程**，各有自己的隔离区（Windows 上是 WHP，macOS 上是
+  Hypervisor.framework），并以自己的内存和 CPU 显示在任务管理器中。
+- **内存就是主机内存。** 没有固定内存，也没有上限；关闭应用会立即归还它的内存。
+- **只有一个文件缓存。** Android 的文件就是主机文件，位于主机自己的缓存中。
+- **设备通过主机自身的 API 使用**，没有虚拟硬件。
+- **每个 Android 任务一个主机窗口**，**Doze 是空闲状态**。
 
 ## 安装
 
-**您需要**一台运行 Windows 11 的 x64 或 ARM64 电脑，
-并开启 Windows 功能 **虚拟机平台**（Virtual Machine Platform）。
-安装程序会检查该功能，如果未开启，会停止并给出操作说明。
+**您需要**一台运行 Windows 11 的 x64 或 ARM64 电脑，并开启 Windows 功能**虚拟机平台**。
+安装程序会检查这一点。
 
-1. 开启**虚拟机平台**：
-   “设置 > 系统 > 可选功能 > 更多 Windows 功能”，
-   或在管理员终端中运行
-   `dism /online /enable-feature /featurename:VirtualMachinePlatform /all`。
-   然后重启电脑。
-2. 从[最新版本](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)
-   下载 `DSA-v<version>-win-x64-setup.exe`
-   （ARM64 电脑请下载 `DSA-v<version>-win-arm64-setup.exe`），
-   并用 `SHA256SUMS.txt` 进行校验。
-3. 运行它。安装程序会安装 `DsaHost` 服务、`dsa` 命令、DSA Settings、
-   APK Installer 和第一个 Android 映像
-   （如果安装程序未包含映像，则会下载）。
-   Android 会在您登录时启动，所以您打开的第一个应用无需等待启动。
+1. 从[最新版本](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)下载
+   `DSA-v<version>-win-x64-setup.exe`，ARM64 电脑则下载 `DSA-v<version>-win-arm64-setup.exe`。
+2. 运行它。安装程序会安装 `DsaHost` 服务、`dsa` 命令、DSA 设置和 APK 安装程序。
 
-无需自行编译内核，也不会更改您的 WSL 设置：
-DSA 自带内核和虚拟机。
-卸载会删除 DSA 写入的所有内容，只保留每个用户的 Android 磁盘。
+卸载会删除 DSA 写入的所有内容，但保留每个用户的 Android 数据。
+
+<details>
+<summary><b>从源代码构建</b></summary>
+
+Rust crate 在 `dsa/` 中组成一个工作区：
+
+```
+cd dsa
+cargo test --workspace
+cargo build -p dsa-host-windows --release
+```
+
+其他部分有各自的构建方式，说明放在它们旁边：
+
+- 安装程序：`dsa/host/platform/windows/installer/README.md`
+- Windows 主机：`dsa/host/platform/windows/README.md`
+- 客户机内核：`dsa/kernel/`
+- Android 映像和客户机组件：`dsa/guest/`
+- 图形路径：`dsa/graphics/`
+
+上游项目（AOSP、gfxstream、内核）不会被直接收录到本仓库中：
+脚本会获取固定的修订版本，并应用这里保存的补丁。
+Python 工具使用 `uv run` 运行。
+
+</details>
 
 ## 更新与发布渠道
 
-DSA 会更新自身和 Android 映像。
-两者都经过签名，签名、大小或哈希值不匹配的内容一律不会应用。
+DSA 会更新自身和 Android 镜像。两者都经过签名，并在应用前进行检查；更新绝不会让 DSA 降到更低的版本。
 
-- **DSA 本身。** 服务会检查一份签名的版本列表，
-  并在没有任何用户的 Android 运行时安装更新的版本；
-  否则会等待，而 `dsa update` 会立即安装。
-  更新前后都会通知您。更新绝不会把 DSA 降到更低的版本。
-- **渠道。** 从 1.0 起有两个渠道：
-  **stable**（稳定版），以及用于尚在完善中的版本的 **pre-release**（预发布版）。
-  预发布渠道会取两者中较新的那个版本。
-  您的渠道取决于您使用的安装程序，升级时保持不变。
-  可以在 DSA Settings 的 **Updates** 页面上用
-  **Get pre-release versions** 更改，
-  或使用 `dsa settings set prerelease-updates on|off`（需要管理员）。
-  退出预发布渠道绝不会让 DSA 回退：它会等待更新的稳定版本。
-  1.0 之前的每个版本都是预发布版本。
-- **Android 映像。** 映像更新与渠道无关。
-  无法启动的映像会被替换为上一个正常的映像，`dsa status` 会提示这一点。
-  开启 **Restart Android into updates by itself** 后，
-  当没有打开任何应用窗口时，Android 会重启并进入已下载的更新。
-- **关闭更新。** 管理员可以在 **Updates** 页面上关闭
-  **Update DSA automatically** 和
-  **Update the Android image automatically**。
-
-稳定版本只从 `release` 经过审查后发布。
-准备下一个版本的 `preview` 的构建是预发布版本或供贡献者使用的测试构建。
+- **渠道。** **stable**，以及面向仍在完善的版本的 **pre-release**。在 DSA 设置的**更新**页面中
+  用**Get pre-release versions**选择。
+- **Android 镜像。** 无法启动的镜像会被最后一个正常的镜像替换。
+- 管理员可以在**更新**页面关闭自动更新。
 
 ## 快速入门
 
@@ -193,14 +158,12 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 - Widevine 为 L3 级别，因此受保护的视频流最多以标清播放。Google Play 在 DSA 上未经 Google 认证。
 - 没有 Google Play 时，地址查询给出的是区域（从国家到城市，在韩国到区），而不是街道地址。
 
-## 用户指南
+## 功能
 
 分步指南涵盖安装、应用与窗口、APK、文件、Android 版本、
 设置、内存、开发者模式、故障排除和卸载：
 [docs/guides](../guides/zh-CN/README.md)。
 [介绍页面](../guides/intro/index.html)为初次接触的用户介绍本项目。
-
-## 功能
 
 <details>
 <summary><b>窗口与输入</b></summary>
@@ -279,8 +242,6 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
   每个应用在音量合成器中都有单独的一行。
 - 视频通过 Media Foundation 在主机 GPU 上解码：
   支持 H.264、HEVC、VP9 和 AV1，最高 4096x2304。
-  解码后的画面通过主机与虚拟机共享的一块内存区域到达 Android，
-  而不是通过视频通道复制。
   GPU 无法解码的格式由 Android 进行软件解码。
 - 在主机上进行 GPU 渲染：
   通过 gfxstream 进行 Vulkan 远程调用，
@@ -323,7 +284,7 @@ Android 的日志保存在内存中，只有在有程序读取时才会传到主
 
 </details>
 
-<details open>
+<details>
 <summary><b>由您选择的附加组件</b></summary>
 
 DSA 不附带任何 Google 软件。
@@ -375,7 +336,7 @@ DSA 把每个 Android 应用窗口中的用户界面
 
 **工作原理。** 当屏幕阅读器开启，或者有 UIA 客户端监听焦点变化时，窗口会请求 Android 中的 DSA 代理监视它的任务。
 代理只读取该任务的 Android 无障碍节点并发送给主机：先发送整棵树，之后发送变化，焦点变化会立即发送。
-主机把树保存在窗口进程中，因此每次读取属性和每次导航调用都在本地应答，无需与虚拟机往返。
+主机把树保存在窗口进程中，因此每次读取属性和每次导航调用都在本地应答，无需与 Android 往返。
 其他 UIA 客户端在请求时会得到一次读取的树，间隔至少 5 秒，因为持续监视会让应用卡顿。
 没有客户端时，监视就会停止，Android 也不再读取节点。
 不使用 UIA 客户端的用户不会为此付出任何代价。
@@ -488,28 +449,6 @@ Linux 版本尚未发布。macOS 主机目前还不导出应用树。
 也欢迎到 [DSA Discord](https://discord.gg/MtpQnR4eQQ) 提问。
 
 </details>
-
-## 从源代码构建
-
-Rust crate 在 `dsa/` 中组成一个工作区：
-
-```
-cd dsa
-cargo test --workspace
-cargo build -p dsa-host-windows --release
-```
-
-其他部分有各自的构建方式，说明放在它们旁边：
-
-- 安装程序：`dsa/host/platform/windows/installer/README.md`
-- Windows 主机：`dsa/host/platform/windows/README.md`
-- 客户机内核：`dsa/kernel/`
-- Android 映像和客户机组件：`dsa/guest/`
-- 图形路径：`dsa/graphics/`
-
-上游项目（AOSP、gfxstream、内核）不会被直接收录到本仓库中：
-脚本会获取固定的修订版本，并应用这里保存的补丁。
-Python 工具使用 `uv run` 运行。
 
 ## 仓库结构
 

@@ -34,18 +34,8 @@ Mulai, pemberitahuan, dan entri di daftar aplikasi terinstal sendiri, seperti pa
 Subsystem for Android (WSA), yang dihentikan Microsoft pada 5 Maret 2025. Setiap bagian DSA
 bersifat sumber terbuka, sehingga siapa pun dapat meneruskannya.
 
-**Dua struktur.** Rilis saat ini, 1.2.x, menjalankan Android di dalam VM ringan miliknya
-sendiri. DSA 1.3.0, yang sedang dikembangkan di `develop` dan belum dirilis, tidak memiliki VM:
-kernel Linux sungguhan berjalan sebagai satu program host (`dsa-kernel.exe` di Windows), dan
-setiap proses Android adalah proses host (lihat [Arsitektur](#arsitektur)). Semua hal di bawah
-yang tidak ditandai 1.3.0 menjelaskan 1.2.x yang sudah dirilis.
-
-**Status.** DSA berjalan di Windows 11, pada PC x64 dan ARM64. Rilis di bawah 1.0 adalah
-pra-rilis; mulai 1.0, rilis hadir dalam kanal stabil dan kanal pra-rilis (lihat
-[Pembaruan dan kanal rilis](#pembaruan-dan-kanal-rilis)). Fitur diuji di CI, dan pemeriksaan
-manual di perangkat keras sungguhan terus dilakukan pada setiap rilis, jadi silakan laporkan
-apa yang Anda temukan. Host lain sedang dikerjakan dan belum dirilis (lihat
-[Platform yang didukung](#platform-yang-didukung)).
+**Status.** DSA berjalan di Windows 11, pada PC x64 dan ARM64. Host lain sedang dikerjakan
+(lihat [Platform yang didukung](#platform-yang-didukung)).
 
 **DSA 1.0 telah hadir.** Rilis stabil pertama membawa aplikasi Android kembali ke desktop Windows. [Tonton film peluncurannya](https://www.youtube.com/watch?v=4VgRY6QKiwM).
 
@@ -53,12 +43,12 @@ apa yang Anda temukan. Host lain sedang dikerjakan dan belum dirilis (lihat
 
 | Host | Status |
 |---|---|
-| Windows 11, x64 | Dirilis sebagai `DSA-v<version>-win-x64-setup.exe` (1.2.x, VM khusus). Di 1.3.0, yang sedang dikembangkan, kernel berjalan sebagai `dsa-kernel.exe` dan setiap proses Android mendapat kompartemen WHP |
-| Windows 11, ARM64 | Dirilis sebagai `DSA-v<version>-win-arm64-setup.exe`. Android juga ARM64, sehingga aplikasi ARM berjalan tanpa terjemahan |
-| Linux (x64, ARM64) | Sedang dikerjakan, belum dirilis. Host KVM dari struktur VM, compositor Wayland, serta paket `.deb` dan `.rpm` dibangun dan berjalan di CI. Di 1.3.0 kernel tamu memeriksa setiap panggilan dan meneruskan sebagian besar ke kernel host |
-| macOS (Apple silicon) | Sedang dikerjakan, belum dirilis. Host di atas Virtualization framework milik Apple dan app bundle-nya dibangun di CI. Di 1.3.0 setiap proses Android mendapat kompartemen Hypervisor.framework |
-| Android | Direncanakan untuk 1.3.0, belum dirilis. Seperti di Linux, kernel tamu memeriksa setiap panggilan dan meneruskan sebagian besar ke kernel host |
-| Browser web (WASM) | Direncanakan untuk 1.3.0, belum dirilis. Kernel dibangun sebagai WebAssembly |
+| Windows 11, x64 | `DSA-v<version>-win-x64-setup.exe`. Kernel berjalan sebagai `dsa-kernel.exe` dan setiap proses Android mendapat kompartemen WHP |
+| Windows 11, ARM64 | `DSA-v<version>-win-arm64-setup.exe`. Android juga ARM64, sehingga aplikasi ARM berjalan tanpa terjemahan |
+| Linux (x64, ARM64) | Sedang dikerjakan, belum dirilis. Kernel tamu memeriksa setiap panggilan dan meneruskan sebagian besar ke kernel host |
+| macOS (Apple silicon) | Sedang dikerjakan, belum dirilis. Setiap proses Android mendapat kompartemen Hypervisor.framework |
+| Android | Direncanakan, belum dirilis. Seperti di Linux, kernel tamu memeriksa setiap panggilan dan meneruskan sebagian besar ke kernel host |
+| Browser web (WASM) | Direncanakan, belum dirilis. Kernel dibangun sebagai WebAssembly |
 
 ### Versi Android
 
@@ -82,88 +72,64 @@ Tanggal setelah hari ini adalah perkiraan, bukan rilis.
   <img src="../../.github/assets/dsa-architecture.svg" alt="Arsitektur DSA: proses Android di dalam kompartemen isolasi, kernel Linux sungguhan sebagai satu proses host, perangkat dipakai melalui API milik host di balik HAL, satu jendela host untuk setiap tugas Android" width="860">
 </p>
 
-Ini adalah struktur DSA 1.3.0, yang sedang dikembangkan di `develop`. Rilis saat ini, 1.2.x,
-menjalankan Android di VM ringan khusus.
-
 ## Apa yang membuatnya berbeda
 
 - **Tanpa VM.** Kernel Linux sungguhan, dengan binder, berjalan sebagai satu program host:
-  `dsa-kernel.exe` di Windows. Hanya `arch/` kernel yang baru; VFS, jaringan, penjadwal,
-  manajemen memori, dan SELinux adalah milik kernel sungguhan. Tidak ada VM, memori VM tetap,
-  disk virtual, NIC virtual, maupun boot tamu.
-- **Setiap proses Android adalah proses host dengan kompartemen isolasi.** Di Windows
-  kompartemen memakai WHP, di macOS Hypervisor.framework. Kompartemen tidak memuat Android
-  maupun kernel: ia menjalankan kode aplikasi tanpa diubah dan mengirim setiap `syscall` ke
-  proses kernel. bionic, ART, framework, dan layanan sistem adalah yang sungguhan. Windows tetap
-  membutuhkan fitur Virtual Machine Platform untuk kompartemen.
-- **Memori adalah memori proses host.** Tidak ada memori VM tetap, batas memori, reservasi saat
-  boot, zram tamu, atau hot-add; host yang mengompresi dan melakukan paging. Targetnya kurang
-  dari 100 MiB RAM nyata saat tidak ada aplikasi terbuka; membuka aplikasi hanya menambah yang
-  dipakai aplikasi itu, dan menutupnya langsung mengembalikan bagian itu.
-- **Satu cache file.** Sistem file kernel berjalan di atas file host dan memakai cache file
-  host, sehingga file yang sama tidak pernah ada di dua cache. Disk hanya memakai yang
-  digunakan, dan yang dihapus langsung kembali ke host.
-- **Perangkat dipakai seperti program host mana pun memakainya.** Proses kernel mengerjakan
-  urusan perangkat layanan HAL Android melalui API milik host. Tidak ada perangkat keras
-  virtual, tidak ada langkah menyerahkan perangkat, dan tidak ada persetujuan per perangkat.
-  Perangkat dibuka saat aplikasi membukanya dan dilepas saat aplikasi menutupnya; apakah dua
-  program dapat berbagi perangkat ditentukan oleh aturan OS host sendiri.
-- **Setiap proses Android tampil di Pengelola Tugas.** Bukan satu VM (`vmmem`), melainkan
-  layanan dan aplikasi Android, masing-masing dengan memori dan CPU-nya sendiri. Mengakhiri
-  proses aplikasi di sana terlihat oleh Android seperti proses itu mati.
-- **Sandbox memiliki tiga lapis.** Kernel tamu (SELinux, uid per aplikasi, seccomp) di antara
-  aplikasi dan sistem, kompartemen di antara aplikasi dan host, serta token berhak rendah seperti
-  AppContainer di antara proses kernel dan host.
-- **Satu jendela host untuk setiap tugas Android.** hwcomposer menyerahkan lapisan setiap tugas
-  ke compositor host, dan kanal kontrol adalah koneksi di dalam proses kernel, bukan soket VM.
-- **Doze adalah keadaan diam.** Android tidak pernah berhenti, dan snapshot tidak digunakan.
+  `dsa-kernel.exe` di Windows.
+- **Setiap proses Android adalah proses host** dengan kompartemen isolasinya sendiri (WHP di
+  Windows, Hypervisor.framework di macOS), dan tampil di Task Manager dengan memori dan CPU
+  sendiri.
+- **Memori adalah memori host.** Tidak ada memori tetap atau batas, dan menutup aplikasi
+  langsung mengembalikan memorinya.
+- **Satu cache file.** File Android adalah file host di cache milik host sendiri.
+- **Perangkat digunakan melalui API milik host sendiri**, tanpa perangkat keras virtual.
+- **Satu jendela host untuk setiap tugas Android**, dan **Doze adalah keadaan diam**.
 
 ## Instalasi
 
 **Anda memerlukan** Windows 11 di PC x64 atau ARM64, dengan fitur Windows **Platform Mesin
-Virtual** (Virtual Machine Platform) diaktifkan. Penyiapan memeriksanya dan berhenti dengan
-petunjuk jika fitur itu nonaktif.
+Virtual** (Virtual Machine Platform) aktif. Penyiapan memeriksanya.
 
-1. Aktifkan **Platform Mesin Virtual**: Pengaturan > Sistem > Fitur opsional > Fitur Windows
-   lainnya, atau `dism /online /enable-feature /featurename:VirtualMachinePlatform /all`
-   di terminal administrator. Mulai ulang.
-2. Unduh `DSA-v<version>-win-x64-setup.exe`, atau `DSA-v<version>-win-arm64-setup.exe` di PC
-   ARM64, dari [rilis terbaru](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)
-   dan periksa dengan `SHA256SUMS.txt`.
-3. Jalankan. Penyiapan menginstal layanan `DsaHost`, perintah `dsa`, DSA Settings, APK
-   Installer, dan image Android pertama (diunduh jika penyiapan tidak membawanya).
-   Android dimulai saat Anda masuk, sehingga aplikasi pertama yang Anda buka tidak menunggu
-   boot.
+1. Unduh `DSA-v<version>-win-x64-setup.exe`, atau `DSA-v<version>-win-arm64-setup.exe` di PC
+   ARM64, dari [rilis terbaru](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest).
+2. Jalankan. Penyiapan memasang layanan `DsaHost`, perintah `dsa`, DSA Settings, dan APK
+   Installer.
 
-Tidak ada kernel yang perlu dibangun dan tidak ada perubahan pada penyiapan WSL Anda: DSA
-menyertakan kernel dan VM-nya sendiri. Pencopotan menghapus semua yang ditulis DSA kecuali disk
-Android setiap pengguna.
+Mencopot pemasangan menghapus semua yang ditulis DSA kecuali data Android setiap pengguna.
+
+<details>
+<summary><b>Membangun dari kode sumber</b></summary>
+
+Crate Rust membentuk satu workspace di `dsa/`:
+
+```
+cd dsa
+cargo test --workspace
+cargo build -p dsa-host-windows --release
+```
+
+Bagian lain memiliki proses build sendiri, yang dijelaskan di sampingnya:
+
+- penginstal: `dsa/host/platform/windows/installer/README.md`
+- host Windows: `dsa/host/platform/windows/README.md`
+- kernel guest: `dsa/kernel/`
+- image Android dan komponen guest: `dsa/guest/`
+- jalur grafis: `dsa/graphics/`
+
+Proyek upstream (AOSP, gfxstream, kernel) tidak di-vendor: skrip mengambil revisi yang
+dipatok dan menerapkan patch yang disimpan di sini. Alat Python dijalankan dengan `uv run`.
+
+</details>
 
 ## Pembaruan dan kanal rilis
 
-DSA memperbarui dirinya sendiri dan image Android. Keduanya ditandatangani, dan tidak ada yang
-diterapkan jika tanda tangan, ukuran, atau hash-nya tidak cocok.
+DSA memperbarui dirinya sendiri dan image Android. Keduanya ditandatangani dan diperiksa
+sebelum diterapkan, dan pembaruan tidak pernah memindahkan DSA ke versi yang lebih rendah.
 
-- **DSA itu sendiri.** Layanan memeriksa daftar rilis yang ditandatangani dan menginstal versi
-  yang lebih baru saat Android milik pengguna mana pun tidak sedang berjalan; jika tidak, ia
-  menunggu, dan `dsa update` langsung menginstalnya. Anda diberi tahu sebelum dan sesudahnya.
-  Pembaruan tidak pernah memindahkan DSA ke versi yang lebih rendah.
-- **Kanal.** Mulai 1.0 ada dua kanal: **stable**, dan **pre-release** untuk versi yang masih
-  disempurnakan. Kanal pra-rilis mengambil yang lebih baru di antara keduanya. Kanal Anda
-  ditentukan oleh penginstal yang Anda gunakan, dan peningkatan versi mempertahankannya. Ubah
-  dengan **Get pre-release versions** (dapatkan versi pra-rilis) di halaman **Updates**
-  (pembaruan) DSA Settings, atau `dsa settings set prerelease-updates on|off`
-  (administrator). Keluar dari pra-rilis tidak pernah memundurkan DSA: DSA menunggu rilis
-  stabil yang lebih baru. Setiap rilis sebelum 1.0 adalah pra-rilis.
-- **Image Android.** Pembaruan image tidak bergantung pada kanal. Image yang gagal boot
-  diganti dengan image baik terakhir, dan `dsa status` memberitahukannya. Dengan **Restart
-  Android into updates by itself**, Android dimulai ulang ke pembaruan yang sudah diunduh saat
-  tidak ada jendela aplikasi yang terbuka.
-- **Mematikan pembaruan.** Administrator dapat mematikan **Update DSA automatically** dan
-  **Update the Android image automatically** di halaman **Updates**.
-
-Rilis stabil hanya dibuat dari `release`, setelah ditinjau. Build dari `preview`, tempat rilis
-berikutnya disiapkan, adalah pra-rilis atau build uji untuk kontributor.
+- **Kanal.** **stable**, dan **pre-release** untuk versi yang masih diselesaikan. Pilih
+  dengan **Get pre-release versions** di halaman **Updates** DSA Settings.
+- **Image Android.** Image yang gagal dimulai diganti dengan image baik terakhir.
+- Administrator dapat mematikan pembaruan otomatis di halaman **Updates**.
 
 ## Mulai cepat
 
@@ -188,14 +154,12 @@ mengalir ke host selama ada yang membacanya. Lampirkan `diag.zip` pada laporan m
 - Widevine adalah L3, sehingga streaming yang dilindungi diputar paling tinggi dalam definisi standar. Google Play tidak tersertifikasi Google di DSA.
 - Pencarian alamat tanpa Google Play memberikan wilayah (dari negara hingga kota, atau distrik di Korea), bukan alamat jalan.
 
-## Panduan pengguna
+## Fitur
 
 Panduan langkah demi langkah mencakup instalasi, aplikasi dan jendela, APK, file, versi
 Android, pengaturan, memori, mode pengembang, pemecahan masalah, dan pencopotan:
 [docs/guides](../guides/id/README.md). [Halaman pengantar](../guides/intro/index.html)
 menjelaskan proyek ini bagi pendatang baru.
-
-## Fitur
 
 <details>
 <summary><b>Jendela dan input</b></summary>
@@ -271,8 +235,7 @@ menjelaskan proyek ini bagi pendatang baru.
 - Audio melalui perangkat output dan input bawaan Windows, dengan satu baris untuk setiap
   aplikasi di mixer volume.
 - Video didekode di GPU host melalui Media Foundation: H.264, HEVC, VP9, dan AV1, hingga
-  4096x2304. Gambar hasil dekode sampai ke Android melalui wilayah memori yang dibagikan host
-  dan VM, alih-alih disalin melalui kanal video. Format yang tidak didekode GPU didekode di
+  4096x2304. Format yang tidak didekode GPU didekode di
   Android secara perangkat lunak.
 - Rendering GPU di host: Vulkan remoting melalui gfxstream, dan OpenGL ES melalui ANGLE di
   atasnya.
@@ -309,7 +272,7 @@ menjelaskan proyek ini bagi pendatang baru.
 
 </details>
 
-<details open>
+<details>
 <summary><b>Add-on pilihan Anda</b></summary>
 
 DSA tidak menyertakan perangkat lunak Google. Masing-masing add-on berikut diunduh dari
@@ -355,7 +318,7 @@ jendela meminta agen DSA di Android untuk mengawasi task-nya. Agen membaca node 
 Android hanya untuk task itu dan mengirimkannya ke host: pertama seluruh pohon, lalu
 perubahannya, dengan perubahan fokus dikirim seketika. Host menyimpan pohon di proses jendela,
 sehingga setiap pembacaan properti dan setiap panggilan navigasi dijawab secara lokal, tanpa
-bolak-balik ke VM. Klien UIA lain mendapatkan pohon yang dibaca sekali saat ia meminta, paling
+bolak-balik ke Android. Klien UIA lain mendapatkan pohon yang dibaca sekali saat ia meminta, paling
 sering setiap 5 detik, karena pengawasan terus-menerus membuat aplikasi tersendat. Saat tidak ada
 klien yang tersisa, pengawasan berhenti, dan Android berhenti membaca node. Pengguna yang tidak
 memakai klien UIA tidak menanggung biaya apa pun.
@@ -492,27 +455,6 @@ yang Anda harapkan. Paket diagnostik dari `dsa logs collect -o diag.zip` akan me
 [Discord DSA](https://discord.gg/MtpQnR4eQQ) juga terbuka untuk pertanyaan.
 
 </details>
-
-## Membangun dari kode sumber
-
-Crate Rust membentuk satu workspace di `dsa/`:
-
-```
-cd dsa
-cargo test --workspace
-cargo build -p dsa-host-windows --release
-```
-
-Bagian lain memiliki proses build sendiri, yang dijelaskan di sampingnya:
-
-- penginstal: `dsa/host/platform/windows/installer/README.md`
-- host Windows: `dsa/host/platform/windows/README.md`
-- kernel guest: `dsa/kernel/`
-- image Android dan komponen guest: `dsa/guest/`
-- jalur grafis: `dsa/graphics/`
-
-Proyek upstream (AOSP, gfxstream, kernel) tidak di-vendor: skrip mengambil revisi yang
-dipatok dan menerapkan patch yang disimpan di sini. Alat Python dijalankan dengan `uv run`.
 
 ## Struktur repositori
 

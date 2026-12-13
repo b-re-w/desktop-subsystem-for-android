@@ -34,18 +34,8 @@ desktop gốc. Mỗi ứng dụng có nút riêng trên thanh tác vụ, mục r
 Subsystem for Android (WSA), dịch vụ mà Microsoft đã ngừng vào ngày 5 tháng 3 năm 2025. Mọi
 thành phần của DSA đều là mã nguồn mở, nên bất kỳ ai cũng có thể tiếp tục phát triển nó.
 
-**Hai cấu trúc.** Bản phát hành hiện tại, 1.2.x, chạy Android trong một máy ảo (VM) nhẹ riêng.
-DSA 1.3.0, đang được phát triển trên `develop` và chưa phát hành, không có VM: nhân Linux thật
-chạy như một chương trình của máy chủ (`dsa-kernel.exe` trên Windows), và mỗi tiến trình Android
-là một tiến trình của máy chủ (xem [Kiến trúc](#kiến-trúc)). Mọi nội dung bên dưới không ghi
-1.3.0 đều mô tả bản 1.2.x đã phát hành.
-
-**Trạng thái.** DSA chạy trên Windows 11, trên PC x64 và ARM64. Các bản phát hành dưới 1.0 là
-bản phát hành trước (pre-release). Từ 1.0, các bản phát hành có hai kênh: ổn định và phát hành
-trước (xem [Cập nhật và kênh phát hành](#cập-nhật-và-kênh-phát-hành)). Các tính năng được kiểm
-thử trong CI, và việc kiểm tra thủ công trên phần cứng thật vẫn tiếp tục với mỗi bản phát hành,
-vì vậy hãy báo cho chúng tôi những gì bạn phát hiện. Các máy chủ khác đang được phát triển và
-chưa phát hành (xem [Nền tảng được hỗ trợ](#nền-tảng-được-hỗ-trợ)).
+**Trạng thái.** DSA chạy trên Windows 11, trên PC x64 và ARM64. Các máy chủ khác đang được
+phát triển (xem [Nền tảng được hỗ trợ](#nền-tảng-được-hỗ-trợ)).
 
 **DSA 1.0 đã ra mắt.** Bản phát hành ổn định đầu tiên đưa ứng dụng Android trở lại desktop Windows.
 [Xem video ra mắt](https://www.youtube.com/watch?v=4VgRY6QKiwM).
@@ -54,12 +44,12 @@ chưa phát hành (xem [Nền tảng được hỗ trợ](#nền-tảng-được
 
 | Máy chủ | Trạng thái |
 |---|---|
-| Windows 11, x64 | Đã phát hành dưới tên `DSA-v<version>-win-x64-setup.exe` (1.2.x, VM riêng). Trong 1.3.0 đang phát triển, nhân chạy dưới dạng `dsa-kernel.exe` và mỗi tiến trình Android có một ngăn cách ly WHP |
-| Windows 11, ARM64 | Đã phát hành dưới tên `DSA-v<version>-win-arm64-setup.exe`. Android cũng là ARM64, nên ứng dụng ARM chạy không cần dịch |
-| Linux (x64, ARM64) | Đang phát triển, chưa phát hành. Máy chủ KVM của cấu trúc VM, trình tổng hợp Wayland và các gói `.deb` và `.rpm` được xây dựng và chạy trong CI. Trong 1.3.0, nhân khách kiểm tra từng lời gọi và chuyển phần lớn chúng thẳng sang nhân của máy chủ |
-| macOS (Apple silicon) | Đang phát triển, chưa phát hành. Máy chủ trên Virtualization framework của Apple và gói ứng dụng của nó được xây dựng trong CI. Trong 1.3.0, mỗi tiến trình Android có một ngăn cách ly Hypervisor.framework |
-| Android | Dự kiến cho 1.3.0, chưa phát hành. Giống như trên Linux, nhân khách kiểm tra từng lời gọi và chuyển phần lớn chúng thẳng sang nhân của máy chủ |
-| Trình duyệt web (WASM) | Dự kiến cho 1.3.0, chưa phát hành. Nhân được xây dựng thành WebAssembly |
+| Windows 11, x64 | `DSA-v<version>-win-x64-setup.exe`. Nhân chạy dưới dạng `dsa-kernel.exe` và mỗi tiến trình Android có một ngăn cách ly WHP |
+| Windows 11, ARM64 | `DSA-v<version>-win-arm64-setup.exe`. Android cũng là ARM64, nên ứng dụng ARM chạy không cần dịch |
+| Linux (x64, ARM64) | Đang phát triển, chưa phát hành. Nhân khách kiểm tra từng lời gọi và chuyển phần lớn chúng thẳng sang nhân của máy chủ |
+| macOS (Apple silicon) | Đang phát triển, chưa phát hành. Mỗi tiến trình Android có một ngăn cách ly Hypervisor.framework |
+| Android | Dự kiến, chưa phát hành. Giống như trên Linux, nhân khách kiểm tra từng lời gọi và chuyển phần lớn chúng thẳng sang nhân của máy chủ |
+| Trình duyệt web (WASM) | Dự kiến, chưa phát hành. Nhân được xây dựng thành WebAssembly |
 
 ### Phiên bản Android
 
@@ -82,88 +72,64 @@ Các mốc sau hôm nay là ngày dự kiến, không phải bản phát hành.
   <img src="../../.github/assets/dsa-architecture.svg" alt="Kiến trúc DSA: các tiến trình Android trong ngăn cách ly, nhân Linux thật chạy như một tiến trình của máy chủ, thiết bị được dùng qua API riêng của máy chủ sau HAL, một cửa sổ máy chủ cho mỗi tác vụ Android" width="860">
 </p>
 
-Đây là cấu trúc của DSA 1.3.0, đang được phát triển trên `develop`. Bản phát hành hiện tại,
-1.2.x, chạy Android trong một VM nhẹ riêng.
-
 ## Điều gì khác biệt
 
 - **Không có VM.** Nhân Linux thật, có binder, chạy như một chương trình của máy chủ:
-  `dsa-kernel.exe` trên Windows. Chỉ `arch/` của nhân là mới; VFS, mạng, bộ lập lịch, quản lý
-  bộ nhớ và SELinux là của nhân thật. Không có VM, không có bộ nhớ cố định của VM, không có ổ
-  đĩa ảo, không có card mạng ảo và không có quá trình khởi động máy khách.
-- **Mỗi tiến trình Android là một tiến trình của máy chủ có ngăn cách ly.** Trên Windows ngăn
-  cách ly dùng WHP, trên macOS dùng Hypervisor.framework. Nó không chứa Android cũng không chứa
-  nhân: nó chạy mã của ứng dụng mà không sửa đổi và gửi mọi `syscall` đến tiến trình nhân.
-  bionic, ART, framework và các dịch vụ hệ thống là thật. Vì các ngăn cách ly, Windows vẫn cần
-  tính năng Virtual Machine Platform.
-- **Bộ nhớ là bộ nhớ của tiến trình máy chủ.** Không có bộ nhớ cố định của VM, giới hạn bộ nhớ,
-  phần dành sẵn khi khởi động, zram của máy khách hay hot-add; máy chủ lo việc nén và phân
-  trang. Mục tiêu là dưới 100 MiB RAM thực khi không mở ứng dụng nào; mở một ứng dụng chỉ thêm
-  phần ứng dụng đó dùng, và đóng nó thì phần đó được trả lại ngay.
-- **Một bộ đệm tệp duy nhất.** Hệ thống tệp của nhân chạy trên các tệp của máy chủ và dùng bộ
-  đệm tệp của máy chủ, nên cùng một tệp không bao giờ nằm trong hai bộ đệm. Ổ đĩa chỉ chiếm phần
-  được dùng, và phần bị xóa được trả lại máy chủ ngay.
-- **Thiết bị được dùng như bất kỳ chương trình nào của máy chủ.** Tiến trình nhân làm phần việc
-  thiết bị của các dịch vụ HAL của Android qua API riêng của máy chủ. Không có phần cứng ảo,
-  không có bước bàn giao thiết bị và không có sự đồng ý cho từng thiết bị. Thiết bị mở khi ứng
-  dụng mở nó và được giải phóng khi ứng dụng đóng nó; việc hai chương trình có dùng chung được
-  hay không là quy tắc riêng của hệ điều hành máy chủ.
-- **Mỗi tiến trình Android hiện trong Task Manager.** Không phải một VM (`vmmem`), mà là các
-  dịch vụ và ứng dụng của Android, mỗi cái với bộ nhớ và CPU của nó. Kết thúc tiến trình của một
-  ứng dụng ở đó thì với Android, tiến trình đó như đã chết.
-- **Sandbox có ba lớp.** Nhân khách (SELinux, một uid cho mỗi ứng dụng, seccomp) giữa các ứng
-  dụng và hệ thống, ngăn cách ly giữa ứng dụng và máy chủ, và một quyền thấp như AppContainer
-  giữa tiến trình nhân và máy chủ.
-- **Một cửa sổ máy chủ cho mỗi tác vụ Android.** hwcomposer chuyển các lớp của từng tác vụ cho
-  trình tổng hợp của máy chủ, và kênh điều khiển là một kết nối bên trong tiến trình nhân, không
-  phải socket của VM.
-- **Doze là trạng thái nghỉ.** Android không bao giờ dừng, và không dùng snapshot.
+  `dsa-kernel.exe` trên Windows.
+- **Mỗi tiến trình Android là một tiến trình của máy chủ** với ngăn cách ly riêng (WHP trên
+  Windows, Hypervisor.framework trên macOS), và hiện trong Task Manager với bộ nhớ và CPU
+  riêng.
+- **Bộ nhớ là bộ nhớ của máy chủ.** Không có bộ nhớ cố định hay giới hạn, và đóng một ứng
+  dụng thì bộ nhớ của nó được trả lại ngay.
+- **Một bộ đệm tệp.** Tệp của Android là tệp của máy chủ, trong bộ đệm của chính máy chủ.
+- **Thiết bị được dùng qua API của chính máy chủ**, không có phần cứng ảo.
+- **Mỗi tác vụ Android một cửa sổ của máy chủ**, và **Doze là trạng thái nghỉ**.
 
 ## Cài đặt
 
-**Bạn cần** Windows 11 trên PC x64 hoặc ARM64, với tính năng Windows **Nền tảng Máy ảo** (Virtual
-Machine Platform) đã bật. Trình cài đặt kiểm tra tính năng này và dừng lại kèm hướng dẫn nếu nó
-đang tắt.
+**Bạn cần** Windows 11 trên PC x64 hoặc ARM64, với tính năng Windows **Nền tảng Máy ảo**
+(Virtual Machine Platform) được bật. Trình cài đặt sẽ kiểm tra điều này.
 
-1. Bật **Nền tảng Máy ảo**: Cài đặt > Hệ thống > Tính năng tùy chọn > Các tính năng Windows khác,
-   hoặc `dism /online /enable-feature /featurename:VirtualMachinePlatform /all` trong một terminal
-   quản trị viên. Khởi động lại.
-2. Tải `DSA-v<version>-win-x64-setup.exe`, hoặc `DSA-v<version>-win-arm64-setup.exe` trên PC
-   ARM64, từ [bản phát hành mới nhất](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)
-   và kiểm tra nó với `SHA256SUMS.txt`.
-3. Chạy tệp đó. Trình cài đặt cài dịch vụ `DsaHost`, lệnh `dsa`, DSA Settings, APK Installer và
-   ảnh Android đầu tiên (được tải xuống nếu trình cài đặt không mang sẵn). Android khởi động khi
-   bạn đăng nhập, nên ứng dụng đầu tiên bạn mở không phải chờ khởi động.
+1. Tải `DSA-v<version>-win-x64-setup.exe`, hoặc `DSA-v<version>-win-arm64-setup.exe` trên
+   PC ARM64, từ [bản phát hành mới nhất](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest).
+2. Chạy tệp đó. Trình cài đặt cài dịch vụ `DsaHost`, lệnh `dsa`, DSA Settings và APK
+   Installer.
 
-Không phải xây dựng kernel và không thay đổi thiết lập WSL của bạn: DSA đi kèm kernel riêng và VM
-riêng. Gỡ cài đặt sẽ xóa mọi thứ DSA đã ghi, trừ đĩa Android của từng người dùng.
+Gỡ cài đặt xóa mọi thứ DSA đã ghi, trừ dữ liệu Android của từng người dùng.
+
+<details>
+<summary><b>Xây dựng từ mã nguồn</b></summary>
+
+Các crate Rust tạo thành một workspace trong `dsa/`:
+
+```
+cd dsa
+cargo test --workspace
+cargo build -p dsa-host-windows --release
+```
+
+Các phần khác có cách xây dựng riêng, được mô tả bên cạnh chúng:
+
+- trình cài đặt: `dsa/host/platform/windows/installer/README.md`
+- máy chủ Windows: `dsa/host/platform/windows/README.md`
+- kernel khách: `dsa/kernel/`
+- ảnh Android và các thành phần khách: `dsa/guest/`
+- đường đồ họa: `dsa/graphics/`
+
+Các dự án upstream (AOSP, gfxstream, kernel) không được đưa thẳng vào kho: các script tải về một
+bản sửa đổi được ghim và áp dụng các bản vá được giữ ở đây. Các công cụ Python chạy bằng `uv run`.
+
+</details>
 
 ## Cập nhật và kênh phát hành
 
-DSA tự cập nhật chính nó và ảnh Android. Cả hai đều được ký, và không có gì được áp dụng nếu chữ
-ký, kích thước hoặc mã băm không khớp.
+DSA tự cập nhật chính nó và ảnh Android. Cả hai đều được ký và kiểm tra trước khi áp dụng,
+và một bản cập nhật không bao giờ đưa DSA xuống phiên bản thấp hơn.
 
-- **Bản thân DSA.** Dịch vụ kiểm tra một danh sách bản phát hành có ký và cài phiên bản mới hơn
-  khi không có Android của người dùng nào đang chạy. Nếu không, nó chờ, và `dsa update` cài ngay
-  lập tức. Bạn được thông báo trước và sau. Bản cập nhật không bao giờ đưa DSA xuống phiên bản
-  thấp hơn.
-- **Kênh.** Từ 1.0 có hai kênh: **stable** (ổn định), và **pre-release** (phát hành trước) cho các
-  phiên bản vẫn đang được hoàn thiện. Kênh phát hành trước nhận bản nào mới hơn trong hai kênh.
-  Kênh của bạn bắt đầu theo trình cài đặt bạn đã dùng, và các lần nâng cấp giữ nguyên nó. Đổi kênh
-  bằng **Get pre-release versions** (nhận phiên bản phát hành trước) trên trang **Updates** (cập
-  nhật) của DSA Settings, hoặc `dsa settings set prerelease-updates on|off` (quản trị viên). Rời
-  kênh phát hành trước không bao giờ đưa DSA lùi lại: nó chờ một bản ổn định mới hơn. Mọi bản phát
-  hành trước 1.0 đều là bản phát hành trước.
-- **Ảnh Android.** Cập nhật ảnh không phụ thuộc vào kênh. Một ảnh không khởi động được sẽ được
-  thay bằng ảnh tốt gần nhất, và `dsa status` cho biết điều đó. Với **Restart Android into updates
-  by itself** (tự khởi động lại Android vào bản cập nhật), Android khởi động lại vào bản cập nhật
-  đã tải khi không có cửa sổ ứng dụng nào đang mở.
-- **Tắt cập nhật.** Quản trị viên có thể tắt **Update DSA automatically** (tự động cập nhật DSA)
-  và **Update the Android image automatically** (tự động cập nhật ảnh Android) trên trang
-  **Updates**.
-
-Các bản phát hành ổn định chỉ được tạo từ `release`, sau khi xem xét. Các bản dựng của `preview`,
-nơi chuẩn bị bản phát hành tiếp theo, là bản phát hành trước hoặc bản thử nghiệm cho người đóng góp.
+- **Kênh.** **stable**, và **pre-release** cho các phiên bản còn đang hoàn thiện. Chọn bằng
+  **Get pre-release versions** trên trang **Updates** của DSA Settings.
+- **Ảnh Android.** Ảnh không khởi động được sẽ được thay bằng ảnh tốt gần nhất.
+- Quản trị viên có thể tắt cập nhật tự động trên trang **Updates**.
 
 ## Bắt đầu nhanh
 
@@ -188,14 +154,12 @@ chủ khi có thứ gì đó đọc nó. Hãy đính kèm `diag.zip` vào báo c
 - Widevine ở mức L3, nên luồng được bảo vệ phát tối đa ở độ nét tiêu chuẩn. Google Play trên DSA không được Google chứng nhận.
 - Tra cứu địa chỉ khi không có Google Play cho biết khu vực (từ quốc gia đến thành phố, hoặc quận ở Hàn Quốc), không phải địa chỉ đường phố.
 
-## Hướng dẫn sử dụng
+## Tính năng
 
 Các hướng dẫn từng bước bao gồm cài đặt, ứng dụng và cửa sổ, APK, tệp, phiên bản Android, cài
 đặt, bộ nhớ, chế độ nhà phát triển, khắc phục sự cố và gỡ cài đặt:
 [docs/guides](../guides/vi/README.md). [Trang giới thiệu](../guides/intro/index.html) giải thích
 dự án cho người mới.
-
-## Tính năng
 
 <details>
 <summary><b>Cửa sổ và nhập liệu</b></summary>
@@ -270,8 +234,7 @@ dự án cho người mới.
 - Âm thanh qua thiết bị đầu ra và đầu vào mặc định của Windows, với một dòng cho mỗi ứng dụng
   trong bộ trộn âm lượng.
 - Video được giải mã trên GPU của máy chủ qua Media Foundation: H.264, HEVC, VP9 và AV1, đến
-  4096x2304. Khung hình đã giải mã đến Android qua một vùng bộ nhớ mà máy chủ và VM dùng chung,
-  thay vì được sao chép qua kênh video. Các định dạng GPU không giải mã được sẽ được giải mã bằng
+  4096x2304. Các định dạng GPU không giải mã được sẽ được giải mã bằng
   phần mềm trong Android.
 - Kết xuất bằng GPU trên máy chủ: Vulkan remoting qua gfxstream, và OpenGL ES qua ANGLE chạy trên
   đó.
@@ -306,7 +269,7 @@ dự án cho người mới.
 
 </details>
 
-<details open>
+<details>
 <summary><b>Tiện ích bổ sung do bạn chọn</b></summary>
 
 DSA không đi kèm phần mềm nào của Google. Mỗi tiện ích dưới đây chỉ được tải từ nguồn của nó khi
@@ -352,7 +315,7 @@ sổ, thay vì một bức ảnh.
 điểm, cửa sổ nhờ agent của DSA trong Android theo dõi tác vụ của nó. Agent chỉ đọc các nút trợ năng
 Android của tác vụ đó và gửi chúng đến máy chủ: trước tiên là cả cây, sau đó là các thay đổi, còn
 thay đổi tiêu điểm được gửi ngay. Máy chủ giữ cây trong tiến trình của cửa sổ, nên mọi lần đọc thuộc
-tính và mọi lệnh điều hướng đều được trả lời tại chỗ, không cần đi về VM. Các máy khách UIA khác nhận
+tính và mọi lệnh điều hướng đều được trả lời tại chỗ, không cần đi về Android. Các máy khách UIA khác nhận
 cây được đọc một lần khi chúng hỏi, cách nhau ít nhất 5 giây, vì theo dõi liên tục làm ứng dụng giật.
 Khi không còn máy khách nào, việc theo dõi dừng lại và Android thôi đọc các nút. Người không dùng máy
 khách UIA nào không phải trả gì cho tính năng này.
@@ -477,27 +440,6 @@ mong đợi. Gói chẩn đoán từ `dsa logs collect -o diag.zip` sẽ giúp �
 trên [Discord của DSA](https://discord.gg/MtpQnR4eQQ).
 
 </details>
-
-## Xây dựng từ mã nguồn
-
-Các crate Rust tạo thành một workspace trong `dsa/`:
-
-```
-cd dsa
-cargo test --workspace
-cargo build -p dsa-host-windows --release
-```
-
-Các phần khác có cách xây dựng riêng, được mô tả bên cạnh chúng:
-
-- trình cài đặt: `dsa/host/platform/windows/installer/README.md`
-- máy chủ Windows: `dsa/host/platform/windows/README.md`
-- kernel khách: `dsa/kernel/`
-- ảnh Android và các thành phần khách: `dsa/guest/`
-- đường đồ họa: `dsa/graphics/`
-
-Các dự án upstream (AOSP, gfxstream, kernel) không được đưa thẳng vào kho: các script tải về một
-bản sửa đổi được ghim và áp dụng các bản vá được giữ ở đây. Các công cụ Python chạy bằng `uv run`.
 
 ## Cấu trúc kho mã
 

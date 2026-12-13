@@ -34,15 +34,7 @@ DSA 在桌面上執行 Android 應用程式，並將每個 Android 工作顯示�
 這與 Microsoft 已於 2025 年 3 月 5 日終止的 Windows Subsystem for Android（WSA）相同。
 DSA 的每個部分都是開放原始碼，因此任何人都能延續它。
 
-**兩種結構。** 目前的版本 1.2.x 在自己專屬的輕量 VM 中執行 Android。
-DSA 1.3.0 正在 `develop` 上開發，尚未發行，它沒有 VM：真正的 Linux 核心以一個主機程式執行（在 Windows 上是 `dsa-kernel.exe`），每個 Android 處理程序都是一個主機處理程序（請參閱[架構](#架構)）。
-下文中沒有標明 1.3.0 的內容，說明的都是已發行的 1.2.x。
-
-**狀態。** DSA 可在 Windows 11 的 x64 與 ARM64 電腦上執行。
-1.0 之前的版本都是預先發行版。
-從 1.0 起，版本分為穩定通道與預先發行通道（請參閱[更新與發行通道](#更新與發行通道)）。
-各項功能都在 CI 中測試，而每次發行時也持續在實際硬體上手動檢查，因此歡迎回報您發現的問題。
-其他主機仍在開發中，尚未發行（請參閱[支援平台](#支援平台)）。
+**狀態。** DSA 可在 Windows 11 的 x64 與 ARM64 電腦上執行。其他主機仍在開發中（請參閱[支援平台](#支援平台)）。
 
 **DSA 1.0 來了。** 第一個穩定版本讓 Android 應用程式重新回到 Windows 桌面。
 [觀看發表影片](https://www.youtube.com/watch?v=4VgRY6QKiwM)。
@@ -51,12 +43,12 @@ DSA 1.3.0 正在 `develop` 上開發，尚未發行，它沒有 VM：真正的 L
 
 | 主機 | 狀態 |
 |---|---|
-| Windows 11，x64 | 以 `DSA-v<version>-win-x64-setup.exe` 發行（1.2.x，專屬 VM）。在開發中的 1.3.0 裡，核心以 `dsa-kernel.exe` 執行，每個 Android 處理程序都有一個 WHP 隔離區 |
-| Windows 11，ARM64 | 以 `DSA-v<version>-win-arm64-setup.exe` 發行。Android 也是 ARM64，因此 ARM 應用程式不需轉譯即可執行 |
-| Linux（x64、ARM64） | 開發中，尚未發行。VM 結構的 KVM 主機、Wayland 合成器，以及 `.deb` 與 `.rpm` 套件都能在 CI 中建置與執行。在 1.3.0 中，客體核心檢查每個呼叫，並將其中大部分直接交給主機核心 |
-| macOS（Apple 晶片） | 開發中，尚未發行。以 Apple Virtualization 架構為基礎的主機及其應用程式套件組合都能在 CI 中建置。在 1.3.0 中，每個 Android 處理程序都有一個 Hypervisor.framework 隔離區 |
-| Android | 預計在 1.3.0 中提供，尚未發行。與 Linux 相同，客體核心檢查每個呼叫，並將其中大部分直接交給主機核心 |
-| 網頁瀏覽器（WASM） | 預計在 1.3.0 中提供，尚未發行。核心建置為 WebAssembly |
+| Windows 11，x64 | `DSA-v<version>-win-x64-setup.exe`。核心以 `dsa-kernel.exe` 執行，每個 Android 處理程序都有一個 WHP 隔離區 |
+| Windows 11，ARM64 | `DSA-v<version>-win-arm64-setup.exe`。Android 也是 ARM64，因此 ARM 應用程式不需轉譯即可執行 |
+| Linux（x64、ARM64） | 開發中，尚未發行。客體核心檢查每個呼叫，並將其中大部分直接交給主機核心 |
+| macOS（Apple 晶片） | 開發中，尚未發行。每個 Android 處理程序都有一個 Hypervisor.framework 隔離區 |
+| Android | 已規劃，尚未發行。與 Linux 相同，客體核心檢查每個呼叫，並將其中大部分直接交給主機核心 |
+| 網頁瀏覽器（WASM） | 已規劃，尚未發行。核心建置為 WebAssembly |
 
 ### Android 版本
 
@@ -77,67 +69,55 @@ DSA 支援最新的兩個 Android 主要版本：目前是 Android 16 與 Androi
   <img src="../../.github/assets/dsa-architecture.svg" alt="DSA 架構：隔離區中的 Android 處理程序、以一個主機處理程序執行的真正 Linux 核心、在 HAL 之後透過主機本身 API 使用的裝置、每個 Android 工作一個主機視窗" width="860">
 </p>
 
-這是正在 `develop` 上開發的 DSA 1.3.0 的結構。
-目前的版本 1.2.x 在專屬的輕量 VM 中執行 Android。
-
 ## 有何不同
 
-- **沒有 VM。** 包含 binder 的真正 Linux 核心以一個主機程式執行：在 Windows 上是 `dsa-kernel.exe`。
-  核心中新寫的只有 `arch/`；VFS、網路、排程器、記憶體管理與 SELinux 都是真正核心的。
-  沒有 VM、沒有 VM 的固定記憶體、沒有虛擬磁碟、沒有虛擬網路卡，也沒有客體開機。
-- **每個 Android 處理程序都是一個帶有隔離區的主機處理程序。** 隔離區在 Windows 上使用 WHP，在 macOS 上使用 Hypervisor.framework。
-  隔離區既不包含 Android，也不包含核心：它不經修改地執行應用程式的程式碼，並將每一個 `syscall` 送往核心處理程序。
-  bionic、ART、架構與系統服務都是真正的。
-  因為隔離區，Windows 仍然需要開啟「虛擬機器平台」功能。
-- **記憶體就是主機處理程序的記憶體。** 沒有 VM 的固定記憶體、記憶體上限、開機保留、客體 zram 或熱新增；壓縮與分頁由主機負責。
-  目標是沒有開啟應用程式時實際記憶體低於 100 MiB；開啟應用程式只會增加該應用程式使用的部分，關閉後這部分立即歸還。
-- **只有一個檔案快取。** 核心的檔案系統在主機檔案之上執行，使用主機的檔案快取，因此同一個檔案不會同時在兩個快取中。
-  磁碟只佔用實際使用的部分，刪除的部分立即歸還主機。
-- **裝置的使用方式與任何主機程式相同。** Android HAL 服務的裝置工作由核心處理程序透過主機本身的 API 完成。
-  沒有虛擬硬體、沒有移交裝置的步驟，也沒有逐一裝置的同意。
-  應用程式開啟裝置時裝置才開啟，關閉時即釋放；兩個程式能否共用裝置，由主機作業系統本身的規則決定。
-- **每個 Android 處理程序都會顯示在工作管理員中。** 顯示的不是一個 VM（`vmmem`），而是 Android 的服務與應用程式，各自帶有記憶體與 CPU 用量。
-  在那裡結束一個應用程式的處理程序，在 Android 看來就是該處理程序已終止。
-- **沙箱有三層。** 應用程式與系統之間是客體核心（SELinux、每個應用程式一個 uid、seccomp），應用程式與主機之間是隔離區，核心處理程序與主機之間是 AppContainer 這類低權限。
-- **每個 Android 工作一個主機視窗。** hwcomposer 將每個工作的圖層交給主機合成器，控制通道是核心處理程序內部的連線，而不是 VM 通訊端。
-- **Doze 是閒置狀態。** Android 從不停止，也不使用快照。
+- **沒有 VM。** 內建 binder 的真正 Linux 核心以一個主機程式執行：在 Windows 上是 `dsa-kernel.exe`。
+- **每個 Android 處理程序都是一個主機處理程序**，各有自己的隔離區（Windows 上是 WHP，macOS 上是 Hypervisor.framework），並以自己的記憶體與 CPU 顯示在工作管理員中。
+- **記憶體就是主機記憶體。** 沒有固定記憶體，也沒有上限；關閉應用程式會立即歸還它的記憶體。
+- **只有一個檔案快取。** Android 的檔案就是主機檔案，位於主機本身的快取中。
+- **裝置透過主機本身的 API 使用**，沒有虛擬硬體。
+- **每個 Android 工作一個主機視窗**，**Doze 是閒置狀態**。
 
 ## 安裝
 
-**您需要** 一台搭載 Windows 11 的 x64 或 ARM64 電腦，並開啟 Windows 功能「虛擬機器平台」。
-安裝程式會檢查此功能，若未開啟就會停止並顯示說明。
+**您需要** 一台搭載 Windows 11 的 x64 或 ARM64 電腦，並開啟 Windows 功能「虛擬機器平台」。安裝程式會檢查這一點。
 
-1. 開啟「虛擬機器平台」：前往「設定 > 系統 > 選用功能 > 更多 Windows 功能」，或在系統管理員終端機中執行 `dism /online /enable-feature /featurename:VirtualMachinePlatform /all`。
-   然後重新啟動。
-2. 從[最新版本](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)下載 `DSA-v<version>-win-x64-setup.exe`（ARM64 電腦則下載 `DSA-v<version>-win-arm64-setup.exe`），並以 `SHA256SUMS.txt` 核對。
-3. 執行該檔案。
-   安裝程式會安裝 `DsaHost` 服務、`dsa` 指令、DSA Settings、APK Installer，以及第一個 Android 映像（安裝程式未內含映像時會另行下載）。
-   Android 會在您登入時啟動，因此您開啟的第一個應用程式不必等待開機。
+1. 從[最新版本](https://github.com/thisisthepy/desktop-subsystem-for-android/releases/latest)下載 `DSA-v<version>-win-x64-setup.exe`，ARM64 電腦則下載 `DSA-v<version>-win-arm64-setup.exe`。
+2. 執行它。安裝程式會安裝 `DsaHost` 服務、`dsa` 命令、DSA 設定與 APK 安裝程式。
 
-不必建置核心，也不會變更您的 WSL 設定：DSA 隨附自己的核心與自己的 VM。
-解除安裝會移除 DSA 寫入的所有內容，但保留每位使用者的 Android 磁碟。
+解除安裝會移除 DSA 寫入的所有內容，但保留每位使用者的 Android 資料。
+
+<details>
+<summary><b>從原始碼建置</b></summary>
+
+Rust crate 在 `dsa/` 中組成一個工作區：
+
+```
+cd dsa
+cargo test --workspace
+cargo build -p dsa-host-windows --release
+```
+
+其他部分有各自的建置方式，說明放在各部分旁邊：
+
+- 安裝程式：`dsa/host/platform/windows/installer/README.md`
+- Windows 主機：`dsa/host/platform/windows/README.md`
+- 客體核心：`dsa/kernel/`
+- Android 映像與客體元件：`dsa/guest/`
+- 圖形路徑：`dsa/graphics/`
+
+上游專案（AOSP、gfxstream、核心）不會收錄到本存放庫中：指令碼會擷取釘選的修訂版本，並套用這裡保存的修補程式。
+Python 工具以 `uv run` 執行。
+
+</details>
 
 ## 更新與發行通道
 
-DSA 會更新自身與 Android 映像。
-兩者都經過簽署，簽章、大小或雜湊值不符的內容一律不會套用。
+DSA 會更新自身與 Android 映像。兩者都經過簽署，並在套用前進行檢查；更新絕不會讓 DSA 降到較低的版本。
 
-- **DSA 本身。** 服務會檢查一份已簽署的版本清單，並在沒有任何使用者的 Android 正在執行時安裝較新的版本；否則會等待，而 `dsa update` 會立即安裝。
-  安裝前後都會通知您。
-  更新絕不會將 DSA 降到較低的版本。
-- **通道。** 從 1.0 起有兩個通道：**stable**（穩定），以及供仍在完成中的版本使用的 **pre-release**（預先發行）。
-  預先發行通道會取兩者中較新的版本。
-  您的通道取決於您使用的安裝程式，升級時會保留。
-  可在 DSA Settings 的 **Updates**（更新）頁面上以 **Get pre-release versions**（取得預先發行版本）變更，或執行 `dsa settings set prerelease-updates on|off`（系統管理員）。
-  離開預先發行通道絕不會讓 DSA 退回舊版：它會等待更新的穩定版本。
-  1.0 之前的每個版本都是預先發行版。
-- **Android 映像。** 映像更新與通道無關。
-  無法開機的映像會由上一個正常的映像取代，`dsa status` 也會說明這一點。
-  開啟 **Restart Android into updates by itself**（自動重新啟動 Android 以套用更新）時，Android 會在沒有任何應用程式視窗開啟時重新啟動，以套用已下載的更新。
-- **關閉更新。** 系統管理員可以在 **Updates** 頁面上關閉 **Update DSA automatically**（自動更新 DSA）與 **Update the Android image automatically**（自動更新 Android 映像）。
-
-穩定版本只從 `release` 經過審查後產生。
-準備下一個版本的 `preview` 的建置是預先發行版，或供貢獻者使用的測試建置。
+- **通道。** **stable**，以及給仍在完善中之版本的 **pre-release**。在 DSA 設定的**更新**頁面中以 **Get pre-release versions** 選擇。
+- **Android 映像。** 無法啟動的映像會由最後一個正常的映像取代。
+- 系統管理員可以在**更新**頁面關閉自動更新。
 
 ## 快速入門
 
@@ -163,12 +143,10 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 - Widevine 為 L3 等級，因此受保護的串流最多以標準畫質播放。Google Play 在 DSA 上未經 Google 認證。
 - 沒有 Google Play 時的地址查詢只會提供地區（從國家到城市，在韓國則到區），不會提供街道地址。
 
-## 使用指南
+## 功能
 
 逐步指南涵蓋安裝、應用程式與視窗、APK、檔案、Android 版本、設定、記憶體、開發人員模式、疑難排解與解除安裝：[docs/guides](../guides/zh-TW/README.md)。
 [簡介頁面](../guides/intro/index.html)為初次接觸的人說明本專案。
-
-## 功能
 
 <details>
 <summary><b>視窗與輸入</b></summary>
@@ -220,7 +198,6 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 
 - 音訊透過 Windows 預設的輸出與輸入裝置，音量混合程式中每個應用程式各有一列。
 - 影片透過 Media Foundation 在主機 GPU 上解碼：H.264、HEVC、VP9 與 AV1，最高 4096x2304。
-  解碼後的畫面透過主機與 VM 共用的記憶體區域傳給 Android，而不是經由視訊通道複製。
   GPU 不支援解碼的格式會在 Android 中以軟體解碼。
 - 在主機上進行 GPU 繪製：透過 gfxstream 進行 Vulkan 遠端處理，並在其上透過 ANGLE 提供 OpenGL ES。
 - 相機、麥克風、位置、感應器（加速度計、陀螺儀、方向、光線）與電源，每一項都同時受 Windows 隱私權設定與 Android 權限管控。
@@ -250,7 +227,7 @@ Android 的記錄保存在記憶體中，只在有程式讀取時才傳到主機
 
 </details>
 
-<details open>
+<details>
 <summary><b>由您選擇的附加元件</b></summary>
 
 DSA 不隨附任何 Google 軟體。
@@ -284,7 +261,7 @@ DSA 會將每個 Android 應用程式視窗內的使用者介面提供給 Window
 
 **運作方式。** 當螢幕閱讀程式開啟，或有 UIA 用戶端在監聽焦點變更時，視窗會請 Android 中的 DSA 代理程式監看它的工作。
 代理程式只讀取該工作的 Android 協助工具節點並傳給主機：先傳整個樹狀結構，之後傳變更，焦點變更則立即傳送。
-主機將樹狀結構保存在視窗處理程序中，因此每次讀取屬性和每次巡覽呼叫都在本機回應，不必與虛擬機器往返。
+主機將樹狀結構保存在視窗處理程序中，因此每次讀取屬性和每次巡覽呼叫都在本機回應，不必與 Android 往返。
 其他 UIA 用戶端在要求時會取得讀取一次的樹狀結構，間隔至少 5 秒，因為持續監看會讓應用程式卡頓。
 沒有用戶端時，監看就會停止，Android 也不再讀取節點。
 不使用 UIA 用戶端的使用者不必為此付出任何代價。
@@ -386,27 +363,6 @@ macOS 主機目前還不會匯出應用程式樹狀結構。
 [DSA Discord](https://discord.gg/MtpQnR4eQQ) 也歡迎您前來提問。
 
 </details>
-
-## 從原始碼建置
-
-Rust crate 在 `dsa/` 中組成一個工作區：
-
-```
-cd dsa
-cargo test --workspace
-cargo build -p dsa-host-windows --release
-```
-
-其他部分有各自的建置方式，說明放在各部分旁邊：
-
-- 安裝程式：`dsa/host/platform/windows/installer/README.md`
-- Windows 主機：`dsa/host/platform/windows/README.md`
-- 客體核心：`dsa/kernel/`
-- Android 映像與客體元件：`dsa/guest/`
-- 圖形路徑：`dsa/graphics/`
-
-上游專案（AOSP、gfxstream、核心）不會收錄到本存放庫中：指令碼會擷取釘選的修訂版本，並套用這裡保存的修補程式。
-Python 工具以 `uv run` 執行。
 
 ## 存放庫結構
 
