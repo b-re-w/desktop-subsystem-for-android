@@ -325,6 +325,8 @@ impl Drop for Pages {
 
 // SAFETY: the memory is owned and has no thread affinity.
 unsafe impl Send for Pages {}
+// SAFETY: a shared reference only reads the memory, as a shared slice does.
+unsafe impl Sync for Pages {}
 
 #[cfg(windows)]
 impl dsx_memory::Attach for Compartment {
