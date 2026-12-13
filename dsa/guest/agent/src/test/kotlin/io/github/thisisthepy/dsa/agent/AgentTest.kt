@@ -1111,21 +1111,16 @@ class AgentTest {
         daemon.deliver(pointerFrame(4, PointerAction.POINTER_ACTION_UP, 10.5f, 30f))
         scheduler.runDue()
 
+        // The guest's mouse moves to the place, presses the secondary button and lets it go;
+        // nothing is injected. appTask(4) sits at (40, 20) on the display.
+        assertTrue(injector.injected.isEmpty())
         assertEquals(
             listOf(
-                MotionEvent.ACTION_DOWN,
-                MotionEvent.ACTION_BUTTON_PRESS,
-                MotionEvent.ACTION_BUTTON_RELEASE,
-                MotionEvent.ACTION_UP,
+                listOf(0, 50.5f, 50f, MotionEvent.BUTTON_SECONDARY, 0, 0),
+                listOf(0, 50.5f, 50f, 0, 0, 0),
             ),
-            injector.injected.map { it.action },
+            daemon.mouseCalls,
         )
-        val down = injector.injected.first()
-        assertEquals(MotionEvent.BUTTON_SECONDARY, down.buttonState)
-        // appTask(4) sits at (40, 20) on the display.
-        assertEquals(50.5f, down.pointers.single().x)
-        assertEquals(50f, down.pointers.single().y)
-        assertEquals(MotionEvent.BUTTON_SECONDARY, injector.injected[1].actionButton)
         // Input is not a request: it reports nothing.
         assertEquals(sentBefore, daemon.sent.size)
     }

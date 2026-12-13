@@ -287,6 +287,9 @@ class Agent(
     /** The framework's pointer capture: which window holds it, and ending it for the host. */
     pointerCaptureWindows: io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows =
         io.github.thisisthepy.dsa.agent.input.PointerCaptureWindows.NONE,
+    /** Where the framework's mouse pointer is, which the guest's mouse starts from. */
+    cursorPosition: io.github.thisisthepy.dsa.agent.input.CursorPosition =
+        io.github.thisisthepy.dsa.agent.input.CursorPosition { null },
 ) {
     private val network = NetworkSetup(wifi, log, privateDns)
     private val channel = ChannelClient(
@@ -343,10 +346,33 @@ class Agent(
         display.width > 0 && display.height > 0 &&
             channel.touch(pointerId, action, x / display.width, y / display.height)
     }
+
+    /**
+     * The display's size for the input thread: read when first needed, and again after the
+     * display says it changed.
+     */
+    @Volatile
+    private var inputDisplaySize: Pair<Int, Int>? = null
+
+    private fun displaySizeForInput(): Pair<Int, Int>? = inputDisplaySize ?: try {
+        windowing.displaySize().takeIf { it.width > 0 && it.height > 0 }?.let { it.width to it.height }
+    } catch (e: Exception) {
+        null
+    }?.also { inputDisplaySize = it }
+
+    /** The control daemon's mouse, which the host's mouse moves, on the input thread. */
+    private val guestMouse = io.github.thisisthepy.dsa.agent.input.GuestMouse(
+        { kind, x, y, buttons, wheel, hwheel -> channel.mouse(kind, x, y, buttons, wheel, hwheel) },
+        cursorPosition,
+        ::displaySizeForInput,
+        { taskBounds.values },
+        log,
+    )
     private val pointer = PointerInput(
         injector,
         { taskId -> taskBounds[taskId] },
         log,
+        guestMouse,
         keyMapTouchscreen,
         inputFrames,
     ) { taskId, keyCode, down ->
@@ -402,7 +428,7 @@ class Agent(
      * and the host's captured mouse, injected on the input thread.
      */
     private val pointerCapture = io.github.thisisthepy.dsa.agent.input.PointerCapture(
-        injector,
+        guestMouse,
         pointerCaptureWindows,
         focusedTask = reporter::focusedTask,
         tasks = { reporter.reported },
@@ -798,6 +824,10 @@ class Agent(
     private fun listenToDisplay() {
         try {
             windowing.listenToDisplay {
+                // The mouse's display is read again, and the framework may have moved its
+                // pointer with the display: the daemon is told where it is now.
+                inputDisplaySize = null
+                inputScheduler.post { guestMouse.displayChanged() }
                 scheduler.post {
                     requestRefresh()
                     // After the refresh, which reads the display's new size.
