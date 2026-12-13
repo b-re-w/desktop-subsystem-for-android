@@ -9,6 +9,7 @@
 //! compartment at the address the kernel chose.
 //!
 //! - [`changes`]: the queue that carries the kernel's changes to a process.
+//! - [`host_facts`]: what the host computer says about its own memory, read by each host.
 //! - [`peer`]: a process the kernel's process started, to hand it what both share.
 //! - [`pool`]: the pool, and a process's view of it.
 //! - [`space`]: an address space, the changes the kernel sends for it, and what a compartment
@@ -17,6 +18,7 @@
 mod access;
 #[cfg(windows)]
 pub mod changes;
+pub mod host_facts;
 #[cfg(windows)]
 pub mod peer;
 #[cfg(windows)]

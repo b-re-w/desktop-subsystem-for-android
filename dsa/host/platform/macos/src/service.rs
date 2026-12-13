@@ -29,7 +29,6 @@ use dsa_host_core::guest_display::{
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{HostApiService, PerUser, ServiceFacts, UserAndroid};
 use dsa_host_core::host_config::{service_settings_store, HostConfigFile};
-use dsa_host_core::host_facts::HostFacts;
 use dsa_host_core::image_files::ImageFiles;
 use dsa_host_core::memory::GrowthCeiling;
 use dsa_host_core::memory::{log_memory, HostMemory};
@@ -65,27 +64,7 @@ pub fn local_user() -> String {
     format!("uid:{}", dsa_host_unix::socket::current_uid())
 }
 
-/// What this Mac says about itself.
-pub struct MacFacts;
-
-impl HostFacts for MacFacts {
-    fn physical_memory_kb(&self) -> Option<u64> {
-        let mut bytes: u64 = 0;
-        let mut len = std::mem::size_of::<u64>();
-        let name = c"hw.memsize";
-        // SAFETY: hw.memsize is a 64-bit integer, and the buffer holds one.
-        let result = unsafe {
-            libc::sysctlbyname(
-                name.as_ptr(),
-                (&mut bytes as *mut u64).cast(),
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        (result == 0).then_some(bytes / 1024)
-    }
-}
+pub use dsx_memory::host_facts::host::MacFacts;
 
 /// Keeps the window manager running. Installed, it has a launchd agent of its own, which is
 /// asked to start it (`launchctl kickstart`), so it runs with its Mach service; run by hand,

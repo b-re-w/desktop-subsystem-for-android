@@ -210,16 +210,7 @@ pub fn read_power_supply(root: &Path) -> PowerState {
     }
 }
 
-/// The memory the computer has and the memory available, in KiB, from `/proc/meminfo`'s
-/// text.
-pub fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
-    let field = |name: &str| {
-        text.lines()
-            .find_map(|line| line.strip_prefix(name))
-            .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse().ok())
-    };
-    Some((field("MemTotal:")?, field("MemAvailable:")?))
-}
+pub use dsx_memory::host_facts::host::parse_meminfo;
 
 /// The computer's power now: UPower's, else the kernel's power supplies.
 fn read_power(system: Option<&Connection>) -> PowerState {
@@ -883,12 +874,5 @@ mod tests {
         assert!(!is_process_exit(&event(1)));
         assert!(!is_process_exit(&event(2)));
         assert!(!is_process_exit(&[0u8; 8]));
-    }
-
-    #[test]
-    fn nfr2_meminfo_gives_the_total_and_the_available_memory() {
-        let text = "MemTotal:       16314280 kB\nMemFree:  1 kB\nMemAvailable:    8123456 kB\n";
-        assert_eq!(parse_meminfo(text), Some((16_314_280, 8_123_456)));
-        assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), None);
     }
 }

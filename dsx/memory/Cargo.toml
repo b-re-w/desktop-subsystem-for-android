@@ -12,8 +12,14 @@ path = "lib.rs"
 
 [target.'cfg(windows)'.dependencies]
 # A section of the paging file that the kernel's process and each guest process map.
+# The computer's physical and installed memory, for `host_facts`.
 windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_System_Memory",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The Mac's memory, from sysctl, for `host_facts`.
+libc = "0.2"
