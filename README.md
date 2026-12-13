@@ -442,6 +442,23 @@ A diagnostic bundle from `dsa logs collect -o diag.zip` helps. The
 
 </details>
 
+## Sibling project: Desktop Subsystem for Everything
+
+[Desktop Subsystem for Everything (DSX)](https://github.com/thisisthepy/desktop-subsystem-for-everything)
+does for other operating systems what DSA does for Android: each app in its own host
+window, with that system's real kernel and real libraries underneath, and no virtual
+machine. DSX is in design, and nothing is released yet.
+
+| Subsystem | Guest | Hosts |
+| --- | --- | --- |
+| DSL, Desktop Subsystem for Linux | Linux distributions, Ubuntu Server by default | Windows, macOS, Linux, Android |
+| DSW, Windmill | apps built for Microsoft Windows | Windows, macOS, Linux |
+| DSG, Galápagos | apps built for macOS and iOS | Windows, macOS, Linux |
+
+DSA and DSX share one core, the `dsx/` folder, which the two repositories keep identical.
+Android questions, issues and pull requests belong here; those about the other guests
+belong in the DSX repository.
+
 ## Repository layout
 
 | Path | What it holds |
@@ -487,8 +504,12 @@ Each shipped third-party component keeps its own licence, listed in the installe
 
 ## Trademarks
 
-Android is a trademark of Google LLC. Windows is a trademark of the Microsoft group of
-companies. DSA is not affiliated with, endorsed by or sponsored by Microsoft or Google.
+Android is a trademark of Google LLC. Microsoft and Windows are trademarks of the Microsoft
+group of companies. Linux is the registered trademark of Linus Torvalds in the U.S. and
+other countries. Apple, macOS and iOS are trademarks of Apple Inc., registered in the U.S.
+and other countries. iOS is a trademark or registered trademark of Cisco in the U.S. and
+other countries and is used under license. Ubuntu is a registered trademark of Canonical
+Ltd. DSA is not affiliated with, endorsed by or sponsored by any of them.
 
 The Android robot is reproduced or modified from work created and shared by Google and used
 according to terms described in the Creative Commons 3.0 Attribution License.
