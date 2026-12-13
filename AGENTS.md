@@ -526,9 +526,26 @@ Never introduce anything that violates these. If a task seems to require it, sto
 
 ## Architecture rules
 
-- **A dedicated VM, not the user's WSL (D1).** Android runs in its own lightweight VM, created
-  through HCS with WSL's memory return settings. Never change the user's `.wslconfig`, WSL
-  kernel or WSL distributions. A WSL container is only a later, second backend.
+- **Two structures, one per branch.** `preview` (1.2.0) keeps today's structure: the
+  dedicated VM below. `develop` (1.3.0) builds the new one: the guest's real kernel as one
+  host process, and every guest process as a host process with its own isolation
+  compartment (D34). A bug fix for the VM goes to `preview`; work on the new structure goes
+  to `develop` and never back into `preview`.
+- **The new structure (D34), on `develop`.** No VM. The real kernel runs as a host program
+  (`dsa-kernel.exe` on Windows); only its `arch/` is new, and everything above it (VFS,
+  network, scheduler, memory management, SELinux) stays the real kernel's. Each Android
+  process is one host process, and its compartment (WHP on Windows, Hypervisor.framework on
+  macOS) runs the app's code unmodified and sends every `syscall` to the kernel process.
+  App memory is the host process's ordinary memory: no reserved memory, no memory limit, no
+  guest zram. Files use the host's cache, so there is one cache. Devices are reached by host
+  calls behind the HAL: host sockets for the network, host files for sharing, only the USB
+  device the user picked. The sandbox has three layers: the guest kernel between apps and
+  the system, the compartment between apps and the host, and a low-privilege token (such as
+  AppContainer) between the kernel process and the host. Never add a VM, a compatibility
+  layer or a snapshot to it.
+- **A dedicated VM, not the user's WSL (D1), on `preview`.** Android runs in its own
+  lightweight VM, created through HCS with WSL's memory return settings. Never change the
+  user's `.wslconfig`, WSL kernel or WSL distributions.
 - **The project ships the kernel (D2).** The guest kernel has binder built in and ships with
   DSA. Never require a user to build or replace a kernel. Do not look up unexported kernel
   symbols at run time. Do not depend on ashmem; use memfd.
@@ -539,8 +556,11 @@ Never introduce anything that violates these. If a task seems to require it, sto
   remoting. The dxg path is research, recorded in `docs/RESEARCH.md`, until the owner
   decides otherwise.
 - **The boundary is the HAL (D5).** The kernel, ART and the framework stay in the guest.
-  Devices move to the host behind guest HAL services that send generated protocol
-  messages over vsock (hvsocket on Windows). Never forward system calls.
+  Devices move to the host behind guest HAL services. On `preview` they send generated
+  protocol messages over vsock (hvsocket on Windows); on `develop` the kernel process calls
+  the host directly. Never hand a guest system call to the host kernel in place of the
+  guest kernel; on a Linux host, only calls the guest kernel has already checked pass
+  through (D34).
 - **The host is the shell (D6).** No launcher, no SystemUI, no keyboard app in the guest
   image. Text input goes through the host IME and the agent's `InputConnection`; never
   round-trip composition through a guest keyboard.
