@@ -8,7 +8,7 @@
 
 use dsx_memory::{Access, Change, Pool, PAGE};
 use dsx_process::kernel::Guest;
-use dsx_syscall::x86_64::{FRAME_RFLAGS, FRAME_RIP};
+use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 use dsx_syscall::{Call, Compartment, Frame, Reply, Request};
 use std::path::Path;
 use std::sync::Arc;
@@ -18,6 +18,59 @@ const CODE_AT: u64 = 0x40_0000;
 const DATA_AT: u64 = 0x60_0000;
 const GETPID: u64 = 39;
 const EXIT: u64 = 60;
+const CLONE: u64 = 56;
+const GETTID: u64 = 186;
+const EXIT_GROUP: u64 = 231;
+const SECOND_AT: u64 = CODE_AT + 0x40;
+const MARK: u64 = 0x0BAD_CAFE_F00D_D00D;
+
+/// A process of two threads, both waiting in the kernel: the first made the second with
+/// `clone`, went on with the new thread's number (77) and asked `getpid` with it; the second
+/// read the mark through its thread pointer and asked `gettid` with it. Returns the process,
+/// the second thread's channel and the pool.
+fn two_threads() -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
+    // mov eax, 56; syscall; mov edi, eax; mov eax, 39; syscall; mov eax, 231; syscall
+    let first = [
+        0xB8, 0x38, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x89, 0xC7, 0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F,
+        0x05, 0xB8, 0xE7, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    ];
+    // mov rdi, fs:[0]; mov eax, 186; syscall; mov eax, 60; syscall
+    let second = [
+        0x64, 0x48, 0x8B, 0x3C, 0x25, 0x00, 0x00, 0x00, 0x00, 0xB8, 0xBA, 0x00, 0x00, 0x00, 0x0F,
+        0x05, 0xB8, 0x3C, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    ];
+    let (queue, text, data) = (0, 2 * PAGE, 3 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 4 * PAGE).unwrap();
+    pool.write(text, &first).unwrap();
+    pool.write(text + (SECOND_AT - CODE_AT), &second).unwrap();
+    pool.write(data, &MARK.to_le_bytes()).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let channel = guest.channel.clone();
+
+    assert_eq!(channel.next(), Some(Request::Start));
+    assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    assert!(guest.changes.push(map(DATA_AT, data, Access::READ)));
+    channel.reply(Reply::SetFrame(entry()));
+
+    // The first thread asks for a second one. The kernel makes its channel, the process
+    // starts the thread, and the thread asks for its registers on its own channel.
+    assert_eq!(number_and_first(channel.next()).0, CLONE);
+    let (second, spawn) = guest.thread().unwrap();
+    channel.reply(spawn);
+    assert_eq!(channel.next(), Some(Request::Spawned));
+    assert_eq!(second.next(), Some(Request::Start));
+    let mut frame = entry();
+    frame[FRAME_RIP] = SECOND_AT;
+    frame[FRAME_FS_BASE] = DATA_AT;
+    second.reply(Reply::SetFrame(frame));
+    channel.reply(Reply::Return(77));
+
+    // Both run at once, each to its next call.
+    assert_eq!(number_and_first(second.next()), (GETTID, MARK));
+    assert_eq!(number_and_first(channel.next()), (GETPID, 77));
+    (guest, second, pool)
+}
 
 fn hypervisor() -> bool {
     if !Compartment::available() {
@@ -181,6 +234,35 @@ fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
     assert_eq!(byte(copies[0]), 41);
     assert_eq!(byte(copies[1]), 42);
     assert_eq!(byte(shared), 40, "the shared page is as it was");
+}
+
+#[test]
+fn fr48_a_guest_process_runs_a_second_thread_and_outlives_it() {
+    if !hypervisor() {
+        return;
+    }
+    let (guest, second, _pool) = two_threads();
+    // The second thread ends. The process does not: the first thread runs on.
+    second.reply(Reply::Return(0));
+    assert_eq!(number_and_first(second.next()).0, EXIT);
+    second.reply(Reply::End);
+    guest.channel.reply(Reply::Return(0));
+    assert_eq!(number_and_first(guest.channel.next()).0, EXIT_GROUP);
+    guest.channel.reply(Reply::Exit(9));
+    assert_eq!(guest.wait().unwrap().code(), Some(9));
+}
+
+#[test]
+fn fr48_a_guest_process_ends_when_one_thread_is_told_so_whatever_the_others_do() {
+    if !hypervisor() {
+        return;
+    }
+    let (guest, second, _pool) = two_threads();
+    // The first thread still waits for its answer when the second ends the process.
+    second.reply(Reply::Exit(3));
+    assert_eq!(guest.channel.next(), None);
+    assert_eq!(second.next(), None);
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
 }
 
 #[test]

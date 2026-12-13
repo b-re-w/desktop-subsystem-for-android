@@ -90,3 +90,20 @@ fn fr48_another_end_opened_from_the_handles_shares_the_channel() {
     channel.close();
     assert_eq!(kernel.join().unwrap(), 1);
 }
+
+#[test]
+fn fr52_a_process_the_owner_starts_does_not_inherit_a_channel() {
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+    let channel = Channel::create(Duration::ZERO).unwrap();
+    for handle in channel.handles() {
+        let mut flags = 0;
+        // SAFETY: the handle is the channel's own and open; the call writes its flags.
+        let read = unsafe { GetHandleInformation(handle as HANDLE, &mut flags) };
+        assert_ne!(read, 0);
+        assert_eq!(
+            flags & HANDLE_FLAG_INHERIT,
+            0,
+            "a process is given its channels, they do not come with being started"
+        );
+    }
+}
