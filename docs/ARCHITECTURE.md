@@ -52,6 +52,7 @@ DSL, DSG, DSW의 구조는 https://github.com/thisisthepy/desktop-subsystem-for-
 
 | 폴더 | 층 | 지금 코드에서 오는 것 |
 |---|---|---|
+| `dsx/kernel/` | 호스트 프로세스로 도는 게스트의 진짜 커널: 새 `arch/`와 커널 빌드. 커널마다 폴더 하나(`dsx/kernel/linux/`) | 새로 만든다(INTENT D1, D2). 빌드 설정은 `dsa/kernel/`에서 온다 |
 | `dsx/process/` | 호스트가 보는 게스트의 사용자 영역: 게스트 프로세스마다의 호스트 프로세스와 그 수명, 우선순위(SPEC FR-44) | `dsa/host/core`의 세션 수명주기(`session`), 상태 보고, 전원과 Doze 정책 |
 | `dsx/syscall/` | 게스트 프로세스의 시스템 콜을 커널로 보내기(격리 칸, WHP와 Hypervisor.framework) | 새로 만든다(INTENT D1) |
 | `dsx/memory/` | 앱 메모리와 호스트로의 반환 | `memory` 정책, 메모리 로그, 공유 메모리 슬롯 규칙(SPEC PR-7) |

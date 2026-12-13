@@ -63,16 +63,21 @@ This file is shared by both repositories and kept identical in them (rule 5).
    is its own task, and each folder above appears with the change that moves real code
    into it.
 3. **The core (`dsx/`) is made of layers, one folder each.** The layers are those of the
-   architecture shared by every subsystem, except the kernel and the user's store services:
+   architecture shared by every subsystem, except the user's store services:
 
    | Folder | Layer |
    |---|---|
+   | `dsx/kernel/` | the guest's real kernel as a host process: the new `arch/` and what builds the kernel, one folder per kernel (`dsx/kernel/linux/`) |
    | `dsx/process/` | the guest's user space as the host sees it: a host process for each guest process, and its lifecycle |
    | `dsx/syscall/` | system call delivery from a guest process to its kernel |
    | `dsx/memory/` | app memory and its return to the host |
    | `dsx/files/` | files and the host's file cache |
    | `dsx/hal/` | devices behind the HAL boundary: sound, camera, location, graphics, network, USB and the rest |
    | `dsx/window/` | one host window per guest window, and its title bar |
+
+   A kernel's own source is not vendored ("Where files go" 3): a script fetches the pinned
+   revision, and `dsx/kernel/` holds what the project writes for it. That is not a patch to
+   a library, so it never goes under `patches/` (6).
 
    The protocol and other code every layer uses sit beside the layers in `dsx/`. What a
    subsystem must implement for itself depends on the core and stays in
@@ -114,7 +119,8 @@ This file is shared by both repositories and kept identical in them (rule 5).
    - Do not edit `dsx/` or `AGENTS.md` in one repository to differ from the other on
      purpose. Something only one repository needs belongs outside `dsx/`, or in `PROJECT.md`
      and `docs/`, which are not synced.
-6. **Patches to libraries we depend on go under `patches/<library>/`.** Each library's
+6. **Patches to libraries we depend on go under `patches/<library>/`.** A guest's kernel is
+   a layer of the core, not such a library: its code is in `dsx/kernel/` (3). Each library's
    folder holds the patch files and a `README.md` that already contains the pull request
    text for that library's upstream (title and body, in the upstream's own language and
    conventions), so the patch can be offered upstream at any time. The README says which

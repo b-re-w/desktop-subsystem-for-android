@@ -137,7 +137,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 | B0 재기 | WHP 격리 칸 하나에서 exit 한 번의 왕복 시간을 잰다. 이 재는 코드가 `dsx/syscall/`의 첫 코드다. CTS 기준 통과율과 쉬는 Android가 건드리는 메모리는 지금 VM 구조에서 잰다 | 수치가 RESEARCH에 있고, 시스템 콜 비용 예산이 숫자로 적힌다 | 0 |
 | B1 격리 칸 | `dsx/syscall/`: 격리 칸을 만들고, 메모리를 붙이고, 코드를 돌리고, 나온 이유를 받는 공통 틀(`compartment.rs`)과 WHP 구현(`compartment.mingw.rs`). 고치지 않은 x86_64 코드의 `syscall`이 그대로 걸려 나온다. vDSO의 시간은 안에서 끝낸다 | 작은 x86_64 프로그램의 시스템 콜이 빠짐없이 호스트의 처리기에 닿고, 격리 칸 밖 메모리를 읽지 못한다 | 4 |
 | B2 주소 공간과 fork | `dsx/memory/`: 호스트 메모리 구역을 격리 칸에 붙이고 떼기, 읽기 전용으로 둘에 붙였다가 쓰인 페이지만 나누기. 붙이고 떼는 비용을 잰다(위험 1) | COW 정확성 시험, fork 한 번의 시간과 나뉘는 페이지 수 | 5 |
-| B3 커널 `arch/` | 진짜 커널에 새 `arch/`를 만든다. UML 방식을 따르고 페이지 표 자리에 B2의 호출을 둔다. 빌드 방법(ELF로 빌드한 커널을 `dsa-kernel.exe`가 올리는지, PE로 바로 만드는지)은 조사해 RESEARCH에 적고 시작한다. SMP | `dsa-kernel.exe`가 VM 없이 커널을 시작해 `/init`을 실행한다 | 3 |
+| B3 커널 `arch/` | 진짜 커널(안드로이드 공통 커널)에 새 `arch/`를 `dsx/kernel/linux/`에 만든다. 커널 exe에 들어가는 파일은 "GPL-2.0-only OR Apache-2.0"이다(INTENT D2). UML 방식을 따르고 페이지 표 자리에 B2의 호출을 둔다. 빌드 방법(ELF로 빌드한 커널을 `dsa-kernel.exe`가 올리는지, PE로 바로 만드는지)은 조사해 RESEARCH에 적고 시작한다. SMP | `dsa-kernel.exe`가 VM 없이 커널을 시작해 `/init`을 실행한다 | 3 |
 | B4 커널 정확성 | binder의 메모리 매핑, 시그널, `futex`, `ptrace`(위험 2, 3). zygote가 뜨고 앱 프로세스가 fork된다 | 동작 시험 통과, binder 왕복 지연과 `mmap` 비용 기록 | 6 |
 | B5 파일 | 커널의 파일 시스템이 호스트 파일과 호스트 캐시를 쓴다(위험 4). 이미지와 `/data`의 모양은 Q21 | `/data` 일관성 시험, 큰 파일을 읽어도 익명 메모리가 늘지 않는다 | 7 |
 | B6 서비스, 장치, 창 | `dsa-hostd`가 커널 프로세스와 Android 프로세스를 잡 오브젝트 안에서 시작한다. HAL이 `dsx/hal/`을 직접 부르고, 합성기와 렌더러가 커널 프로세스와 직접 이어진다. 여기서 VM 구조의 코드를 지운다 | SPEC FR-3, FR-4, FR-26, FR-28, FR-29, PR-1, PR-3, PR-4의 수용 기준이 VM 없이 통과한다 | 8, 9, 10 |
@@ -237,9 +237,6 @@ B1과 B2는 커널 없이 시험할 수 있어서 트랙 A와 같이 간다. B3�
 | Q24 | 새 구조에서 폰 VM 백엔드(INTENT_legacy D26, SPEC_legacy FR-33)를 어떻게 할지 | INTENT_legacy D26 |
 | Q25 | macOS의 TCC 동의(파일, 카메라, 마이크)가 어느 프로세스에 붙을지 | SPEC FR-26, FR-29 |
 | Q26 | x86 PC에서 arm64 앱의 네이티브 코드 번역은 이 구조에서도 따로 필요하다. | RESEARCH R87, SPEC FR-25 |
-| Q27 | 커널 프로세스에 함께 링크되는 우리 코드의 라이선스. 커널은 GPL-2.0이고 Apache-2.0은 GPL-2.0과 한 바이너리로 묶을 수 없다. 제안: 커널 프로세스에 들어가는 코드(새 `arch/`와, 그것이 부르는 `dsx/syscall/`, `dsx/memory/`의 부분)만 "GPL-2.0-only OR Apache-2.0" 이중 라이선스로 한다. B3 전에 정한다 | INTENT D1, SPEC NFR-11 |
-| Q28 | 새 `arch/`의 소스를 어디에 둘지. DSA와 DSL이 같은 Linux 커널을 쓰므로 한 곳이어야 하는데, `dsx/`의 층에는 커널이 없고(AGENTS "Repositories" 3) `patches/`는 Core sync가 맞추지 않는다. 제안: `dsx/kernel/linux/`를 두고 Core sync에 맡긴다. B3 전에 정한다 | INTENT D34 |
-| Q29 | 커널의 바탕 판: 지금의 WSL 태그(`linux-msft-wsl-6.18.64.1`)를 이어 쓸지, 안드로이드 공통 커널로 갈지. B3 전에 정한다 | INTENT D2 |
 
 ## 지난 마일스톤
 
