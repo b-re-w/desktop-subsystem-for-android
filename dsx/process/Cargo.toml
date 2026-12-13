@@ -19,3 +19,5 @@ path = "main.rs"
 [dependencies]
 dsx-memory.workspace = true
 dsx-syscall.workspace = true
+dsx-protocol.workspace = true
+dsx-transport.workspace = true

@@ -28,6 +28,7 @@ publish = false
 dsx-base = { path = "../dsx/base" }
 dsx-files = { path = "../dsx/files" }
 dsx-memory = { path = "../dsx/memory" }
+dsx-process = { path = "../dsx/process" }
 # The protocol moved to the shared core. These keep their old names here, so the code that
 # names them does not change until it moves too.
 dsa-transport = { path = "../dsx/protocol/transport", package = "dsx-transport" }

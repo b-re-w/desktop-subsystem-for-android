@@ -6,10 +6,15 @@
 //! out. The host sees an ordinary process: its memory, its processor time and its name are
 //! the guest process's own.
 //!
+//! - [`awake`]: the time the computer was awake, which a guest's time follows.
+//! - [`follower`]: what the host programs that follow a guest share: the wait for the service
+//!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
 
+pub mod awake;
+pub mod follower;
 #[cfg(windows)]
 pub mod guest;
 #[cfg(windows)]

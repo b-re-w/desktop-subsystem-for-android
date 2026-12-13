@@ -543,6 +543,7 @@ dependencies = [
  "dsx-base",
  "dsx-files",
  "dsx-memory",
+ "dsx-process",
  "dsx-protocol",
  "dsx-transport",
  "ed25519-dalek",
@@ -618,6 +619,7 @@ dependencies = [
  "dsx-base",
  "dsx-files",
  "dsx-memory",
+ "dsx-process",
  "dsx-protocol",
  "dsx-transport",
  "ed25519-dalek",
@@ -671,6 +673,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsx-process"
+version = "0.1.0"
+dependencies = [
+ "dsx-memory",
+ "dsx-protocol",
+ "dsx-syscall",
+ "dsx-transport",
+]
+
+[[package]]
 name = "dsx-protocol"
 version = "0.1.0"
 dependencies = [
@@ -685,6 +697,14 @@ name = "dsx-protocol-schema"
 version = "0.1.0"
 dependencies = [
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "dsx-syscall"
+version = "0.1.0"
+dependencies = [
+ "dsx-memory",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

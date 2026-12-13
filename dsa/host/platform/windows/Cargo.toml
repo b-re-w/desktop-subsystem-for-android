@@ -18,6 +18,7 @@ dsa-exe-resources = { path = "resources" }
 dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-memory.workspace = true
+dsx-process.workspace = true
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
 dsa-protocol.workspace = true
