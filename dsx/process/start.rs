@@ -1,6 +1,9 @@
-/// What the kernel's process hands a guest process when it starts it: the handles of the pool
-/// and of the first thread's channel, which the new process inherits, and where in the pool
-/// its queue of address space changes is.
+/// What the kernel's process hands a guest process when it starts it: the new process's own
+/// handles of the pool and of its first thread's channel, and where in the pool its queue of
+/// address space changes is.
+///
+/// The handles exist only once the process does, so this cannot come as arguments: it is the
+/// one line the new process reads from its input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Start {
     pub pool: usize,
@@ -11,9 +14,9 @@ pub struct Start {
 }
 
 impl Start {
-    /// The arguments that carry this to the new process.
-    pub fn to_arguments(&self) -> Vec<String> {
-        [
+    /// The line that carries this to the new process.
+    pub fn to_line(&self) -> String {
+        let values = [
             self.pool as u64,
             self.pool_len,
             self.channel[0] as u64,
@@ -21,15 +24,17 @@ impl Start {
             self.channel[2] as u64,
             self.changes_at,
             self.changes_pages,
-        ]
-        .map(|value| value.to_string())
-        .to_vec()
+        ];
+        let mut line = values.map(|value| value.to_string()).join(" ");
+        line.push('\n');
+        line
     }
 
-    /// Reads what [`Start::to_arguments`] wrote. `None` when the arguments are anything else.
-    pub fn from_arguments(arguments: impl Iterator<Item = String>) -> Option<Self> {
-        let values: Vec<u64> = arguments
-            .map(|argument| argument.parse().ok())
+    /// Reads what [`Start::to_line`] wrote. `None` when the line is anything else.
+    pub fn from_line(line: &str) -> Option<Self> {
+        let values: Vec<u64> = line
+            .split_ascii_whitespace()
+            .map(|value| value.parse().ok())
             .collect::<Option<_>>()?;
         let [pool, pool_len, call, kernel, caller, changes_at, changes_pages] = values[..] else {
             return None;
@@ -49,7 +54,7 @@ mod tests {
     use super::Start;
 
     #[test]
-    fn fr48_a_start_survives_the_way_through_arguments() {
+    fn fr48_a_start_survives_the_way_through_a_line() {
         let start = Start {
             pool: 0x1F4,
             pool_len: 1 << 40,
@@ -57,14 +62,9 @@ mod tests {
             changes_at: 0x3000,
             changes_pages: 2,
         };
-        assert_eq!(
-            Start::from_arguments(start.to_arguments().into_iter()),
-            Some(start)
-        );
-        assert_eq!(Start::from_arguments(["1".to_string()].into_iter()), None);
-        assert_eq!(
-            Start::from_arguments(std::iter::repeat_n("x".to_string(), 7)),
-            None
-        );
+        assert_eq!(Start::from_line(&start.to_line()), Some(start));
+        assert_eq!(Start::from_line("1\n"), None);
+        assert_eq!(Start::from_line("x x x x x x x\n"), None);
+        assert_eq!(Start::from_line(""), None);
     }
 }

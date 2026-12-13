@@ -1,23 +1,37 @@
 //! What runs inside the host process of a guest process.
 //!
-//! One loop per guest thread: run the code in the compartment until it needs the kernel, tell
-//! the kernel's process why it stopped, do what the kernel answers, and run again. Nothing
-//! here decides anything about the guest; the kernel does.
+//! One host thread for each guest thread, and one loop in each: run the code in the
+//! compartment until it needs the kernel, tell the kernel's process why it stopped, do what
+//! the kernel answers, and run again. Nothing here decides anything about the guest; the
+//! kernel does.
 
 use crate::Start;
 use dsx_memory::{AddressSpace, Changes, Pool};
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, SyscallTrap};
-use std::sync::Arc;
+use std::io::BufRead;
+use std::sync::{Arc, Mutex};
+use std::thread::Scope;
 
 /// The status of a guest process whose host process could not run it: the kernel's process
 /// is gone, or the host refused something the process cannot run without.
 pub const FAILED: i32 = 125;
 
-/// The whole life of a guest process's host process, from the arguments the kernel's process
+/// A host thread runs a guest thread's code in the compartment and waits; what it needs of
+/// its own stack is small and does not grow with the guest's.
+const HOST_STACK: usize = 256 << 10;
+
+type Failure = Box<dyn std::error::Error>;
+
+/// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with to the status it ends with.
-pub fn main(arguments: impl Iterator<Item = String>) -> i32 {
-    let Some(start) = Start::from_arguments(arguments) else {
+pub fn main(mut input: impl BufRead) -> i32 {
+    let mut line = String::new();
+    let start = match input.read_line(&mut line) {
+        Ok(_) => Start::from_line(&line),
+        Err(_) => None,
+    };
+    let Some(start) = start else {
         eprintln!("this program is started by a guest's kernel, not by hand");
         return FAILED;
     };
@@ -30,9 +44,18 @@ pub fn main(arguments: impl Iterator<Item = String>) -> i32 {
     }
 }
 
-fn run(start: Start) -> Result<i32, Box<dyn std::error::Error>> {
-    // SAFETY: the kernel's process made these handles for this process alone, which inherited
-    // them, and nothing else here uses them.
+/// What the threads of a guest process share.
+struct Process {
+    compartment: Compartment,
+    /// The address space, and the queue the kernel's changes to it come through. A thread
+    /// takes the queued changes and applies them under the one lock, so they are applied in
+    /// the order the kernel made them.
+    memory: Mutex<(AddressSpace, Changes)>,
+}
+
+fn run(start: Start) -> Result<i32, Failure> {
+    // SAFETY: the kernel's process made these handles for this process alone, and nothing
+    // else here uses them.
     let (pool, channel) = unsafe {
         (
             Arc::new(Pool::open(start.pool, start.pool_len)?),
@@ -40,19 +63,57 @@ fn run(start: Start) -> Result<i32, Box<dyn std::error::Error>> {
         )
     };
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
-    let compartment = Compartment::new(SyscallTrap::Target)?;
-    let mut space = AddressSpace::new(pool);
+    let process = Process {
+        compartment: Compartment::new(SyscallTrap::Target)?,
+        memory: Mutex::new((AddressSpace::new(pool), changes)),
+    };
+    // The process ends when the kernel says so, on whichever thread it says it. Until then
+    // the first thread is a thread like the others, and may end before them.
+    std::thread::scope(|scope| end_with(thread(scope, &process, channel)));
+    // Every thread ended and the kernel never ended the process: it is gone.
+    Ok(FAILED)
+}
+
+/// Ends the process if that is how a thread's loop ended; returns when only the thread ended.
+fn end_with(ended: Result<Option<i32>, Failure>) {
+    match ended {
+        Ok(None) => {}
+        // The other threads stop here with the process, wherever they are: that is what the
+        // kernel decided, or there is nothing they could go on with.
+        Ok(Some(status)) => std::process::exit(status),
+        Err(error) => {
+            eprintln!("the guest process cannot run: {error}");
+            std::process::exit(FAILED)
+        }
+    }
+}
+
+/// One guest thread, from its first request to its end. `Some` is the status the whole
+/// process ends with; `None` means only this thread ended.
+fn thread<'scope>(
+    scope: &'scope Scope<'scope, '_>,
+    process: &'scope Process,
+    channel: Channel,
+) -> Result<Option<i32>, Failure> {
+    let compartment = &process.compartment;
     let mut thread = compartment.thread(x86_64::USER_START, x86_64::USER_START)?;
 
     let mut request = Request::Start;
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
         let Some(reply) = channel.request(request) else {
-            return Ok(FAILED);
+            return Ok(Some(FAILED));
         };
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
-        space.apply(&compartment, &changes.take())?;
+        {
+            let mut memory = process
+                .memory
+                .lock()
+                .unwrap_or_else(|held| held.into_inner());
+            let (space, changes) = &mut *memory;
+            space.apply(compartment, &changes.take())?;
+        }
         match reply {
             Reply::Return(result) => thread.set(&[(Reg::Rax, Value::Word(result))])?,
             Reply::Resume => {}
@@ -71,7 +132,20 @@ fn run(start: Start) -> Result<i32, Box<dyn std::error::Error>> {
                 registers.copy_from_slice(&frame[..x86_64::FRAME.len()]);
                 thread.set_frame(&registers)?;
             }
-            Reply::Exit(status) => return Ok(status),
+            Reply::Spawn(handles) => {
+                // SAFETY: the kernel's process made these handles for this process's new
+                // thread, and nothing else here uses them.
+                let channel = unsafe { Channel::open(handles, Channel::SPIN)? };
+                std::thread::Builder::new()
+                    .stack_size(HOST_STACK)
+                    .spawn_scoped(scope, move || {
+                        end_with(self::thread(scope, process, channel))
+                    })?;
+                request = Request::Spawned;
+                continue;
+            }
+            Reply::End => return Ok(None),
+            Reply::Exit(status) => return Ok(Some(status)),
         }
         request = loop {
             match thread.run()? {
