@@ -44,6 +44,9 @@ pub(super) struct HostServices {
     keymint_given: bool,
     /// Why the latest boot that asked got no root key; `None` when it got one.
     keymint_problem: Option<String>,
+    /// Whether Android must not start while the kept KeyMint root key cannot be opened here:
+    /// data carried from another computer, as portable mode does.
+    keymint_required: bool,
     /// The root certificates added on the host, as the platform's stores last held them.
     host_certificates: Vec<FoundCertificate>,
     /// Whether the user turned off Android's trust in them. On unless they did.
@@ -269,6 +272,14 @@ impl Session {
     /// no lock, and leaves Android's as it is.
     pub fn serve_host_lock(&self, lock: Arc<HostLock>) {
         self.shared.services().host_lock = Some(lock);
+    }
+
+    /// Makes the kept KeyMint root key a condition of starting Android: while it cannot be
+    /// opened on this computer (sealed by another computer's hardware, as data carried in a
+    /// portable folder is), Android does not start. Without it Android starts with the reason
+    /// reported, as an installation always has.
+    pub fn require_keymint_key(&self, required: bool) {
+        self.shared.services().keymint_required = required;
     }
 
     /// Keeps the root key of the guest's KeyMint in `store`, made there on first use.
@@ -656,13 +667,19 @@ fn serve_keymint(mut connection: Box<dyn Connection>, shared: &Shared, hello: &c
     connection.close();
 }
 
-/// Why Android must not start, when the user's KeyMint root key is kept but cannot be opened
-/// on this computer: it was sealed by another computer's hardware (a data folder carried over,
-/// as portable mode does), or by hardware that was cleared. Android started without it would
+/// Why Android must not start, when the platform requires the key ([`Session::require_keymint_key`],
+/// portable mode) and the user's KeyMint root key is kept but cannot be opened on this computer:
+/// it was sealed by another computer's hardware, or by hardware that was cleared. Android started without it would
 /// find every key and its encrypted storage unreadable, so it does not start until the key is
 /// restored from a key backup, or Android's data is reset. `None` lets it start.
 pub(super) fn keymint_start_block(shared: &Shared) -> Option<String> {
-    let store = shared.services().keymint_keys.clone()?;
+    let store = {
+        let services = shared.services();
+        if !services.keymint_required {
+            return None;
+        }
+        services.keymint_keys.clone()?
+    };
     match store.load(KeyPurpose::KeyMintRoot) {
         Err(error @ crate::host_keys::KeyError::Unreadable(_)) => {
             let why = format!(

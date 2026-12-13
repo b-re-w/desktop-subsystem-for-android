@@ -1438,9 +1438,10 @@ fn fr36_keymint_root_key_falls_back_without_a_tpm_and_moves_to_one() {
     assert!(session.keymint_key_state().unwrap().problem.is_empty());
 
     // Cleared: the TPM is another one now. The key is refused, with what to do, and never
-    // replaced by a new one; Android does not start without it.
+    // replaced by a new one.
     host.set_tpm(FakeTpm::Working("tpm-2"));
-    let why = start_refused(&session);
+    let why = boot_and_ask(&session, &mut connector, &mut key_connector, &launcher)
+        .expect_err("a cleared TPM opens nothing it sealed");
     assert!(why.contains("cannot be opened"), "{why}");
     let problem = session.keymint_key_state().unwrap().problem;
     assert!(problem.contains("dsa reset-data"), "{problem}");
@@ -1468,9 +1469,10 @@ fn fr36_keymint_root_key_falls_back_without_a_tpm_and_moves_to_one() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A data folder carried to another computer keeps its KeyMint root key sealed there: Android
-/// does not start on this one by any path until the key comes back from its key backup, opened
-/// with the recovery key, and then it gets the same key.
+/// A portable folder carried to another computer keeps its KeyMint root key sealed by the first
+/// one: there Android does not start by any path until the key comes back from its key backup,
+/// opened with the recovery key, and then it gets the same key. An installation that is not
+/// portable keeps starting with the reason reported, as before.
 #[test]
 fn fr46_portable_android_does_not_start_until_the_keys_are_restored() {
     let dir = scratch("keymint-portable");
@@ -1481,22 +1483,37 @@ fn fr46_portable_android_does_not_start_until_the_keys_are_restored() {
     let root = load_or_create(first_pc.as_ref(), KeyPurpose::KeyMintRoot).unwrap();
     let backup_key = Secret::generate().unwrap();
     let backup = dsa_host_core::key_transfer::seal(&root, &backup_key).unwrap();
+    let carried = |name: &str| -> Arc<dyn HostKeyStore> {
+        let there = dir.join(name);
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::copy(
+            dir.join("PC-1").join("keymint-root-key.sealed"),
+            there.join("keymint-root-key.sealed"),
+        )
+        .unwrap();
+        Arc::new(SealedKeys::new(
+            &there,
+            FakeHost::new("PC-2", "alice", FakeTpm::Working("tpm-9")),
+        ))
+    };
 
-    let there = dir.join("PC-2");
-    std::fs::create_dir_all(&there).unwrap();
-    std::fs::copy(
-        dir.join("PC-1").join("keymint-root-key.sealed"),
-        there.join("keymint-root-key.sealed"),
-    )
-    .unwrap();
-    let keys: Arc<dyn HostKeyStore> = Arc::new(SealedKeys::new(
-        &there,
-        FakeHost::new("PC-2", "alice", FakeTpm::Working("tpm-9")),
-    ));
+    // Installed, not portable: Android starts, without the key, and says why.
     let launcher = FakeLauncher::default();
     let (session, mut connector) = session_with(launcher.clone());
     let (key_listener, mut key_connector) = memory::pair();
-    session.set_keymint_keys(keys);
+    session.set_keymint_keys(carried("installed"));
+    session.serve_keymint_port(Box::new(key_listener), "dsa-host keymint test");
+    let why = boot_and_ask(&session, &mut connector, &mut key_connector, &launcher)
+        .expect_err("the key sealed elsewhere does not open");
+    assert!(why.contains("cannot be opened"), "{why}");
+    drop(session);
+
+    // Portable: Android does not start until the keys are restored.
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone());
+    let (key_listener, mut key_connector) = memory::pair();
+    session.set_keymint_keys(carried("portable"));
+    session.require_keymint_key(true);
     session.serve_keymint_port(Box::new(key_listener), "dsa-host keymint test");
 
     let why = start_refused(&session);
