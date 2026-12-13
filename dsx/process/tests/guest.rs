@@ -48,7 +48,7 @@ fn two_threads() -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
     let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
     let channel = guest.channel.clone();
 
-    assert_eq!(channel.next(), Some(Request::Start));
+    started(channel.next());
     assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
     assert!(guest.changes.push(map(DATA_AT, data, Access::READ)));
     channel.reply(Reply::SetFrame(entry()));
@@ -59,7 +59,7 @@ fn two_threads() -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
     let (second, spawn) = guest.thread().unwrap();
     channel.reply(spawn);
     assert_eq!(channel.next(), Some(Request::Spawned));
-    assert_eq!(second.next(), Some(Request::Start));
+    started(second.next());
     let mut frame = entry();
     frame[FRAME_RIP] = SECOND_AT;
     frame[FRAME_FS_BASE] = DATA_AT;
@@ -102,6 +102,14 @@ fn syscall(number: u64, first: u64) -> Request {
     Request::Syscall(Call { number, arguments })
 }
 
+/// The place a new thread says it runs in, with its first request.
+fn started(request: Option<Request>) -> u32 {
+    match request {
+        Some(Request::Start { place }) => place,
+        other => panic!("a new thread was expected, not {other:?}"),
+    }
+}
+
 /// A system call's number and first argument, whatever the other registers hold.
 fn number_and_first(request: Option<Request>) -> (u64, u64) {
     match request {
@@ -129,7 +137,7 @@ fn fr48_a_guest_process_runs_code_whose_calls_and_faults_reach_the_kernel_proces
     let (channel, changes) = (guest.channel.clone(), &guest.changes);
 
     // The thread asks for its registers; the kernel maps the code and gives them.
-    assert_eq!(channel.next(), Some(Request::Start));
+    started(channel.next());
     assert!(changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
     channel.reply(Reply::SetFrame(entry()));
 
@@ -196,7 +204,7 @@ fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
         .map(|queue| Guest::start(Path::new(HOST), &pool, queue, 2).unwrap())
         .collect();
     for guest in &guests {
-        assert_eq!(guest.channel.next(), Some(Request::Start));
+        started(guest.channel.next());
         assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
         assert!(guest.changes.push(map(DATA_AT, shared, Access::READ)));
         guest.channel.reply(Reply::SetFrame(entry()));
@@ -274,7 +282,7 @@ fn fr48_the_kernel_side_stops_waiting_when_a_guest_process_ends() {
     pool.commit(0, 2 * PAGE).unwrap();
     let guest = Guest::start(Path::new(HOST), &pool, 0, 2).unwrap();
     let channel = guest.channel.clone();
-    assert_eq!(channel.next(), Some(Request::Start));
+    started(channel.next());
     channel.reply(Reply::Exit(3));
     // The process is gone, so no request comes, and the wait for one ends.
     assert_eq!(channel.next(), None);
@@ -282,7 +290,108 @@ fn fr48_the_kernel_side_stops_waiting_when_a_guest_process_ends() {
 }
 
 #[test]
+fn fr48_a_guest_process_ends_when_the_kernel_side_lets_go_of_it() {
+    if !hypervisor() {
+        return;
+    }
+    // jmp to itself: a process that would run for ever.
+    let (queue, text) = (0, 2 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(text, &[0xEB, 0xFE]).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let channel = guest.channel.clone();
+    started(channel.next());
+    assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    channel.reply(Reply::SetFrame(entry()));
+
+    // Nothing tells the process to end. The kernel's side drops it, as it also does when the
+    // kernel's process ends, and the wait for the thread's next request ends with it.
+    drop(guest);
+    let (send, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(channel.next()));
+    assert_eq!(
+        ended.recv_timeout(std::time::Duration::from_secs(10)),
+        Ok(None),
+        "the guest process outlived the kernel's side"
+    );
+}
+
+#[test]
 fn fr48_a_program_that_cannot_be_started_is_an_error_not_a_wait() {
     let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
     assert!(Guest::start(Path::new("no-such-program.exe"), &pool, 0, 2).is_err());
+}
+
+#[test]
+fn fr48_the_kernel_stops_a_thread_whose_code_asks_for_nothing_and_sends_it_elsewhere() {
+    if !hypervisor() {
+        return;
+    }
+    // jmp to itself. At SECOND_AT: mov eax, 60; syscall
+    let (spins, leaves) = ([0xEB, 0xFE], [0xB8, 0x3C, 0x00, 0x00, 0x00, 0x0F, 0x05]);
+    let (queue, text) = (0, 2 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(text, &spins).unwrap();
+    pool.write(text + (SECOND_AT - CODE_AT), &leaves).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let channel = guest.channel.clone();
+
+    let place = started(channel.next());
+    assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    channel.reply(Reply::SetFrame(entry()));
+
+    // The code runs and never asks for anything. The kernel stops it, reads where it stood,
+    // and has it go on somewhere else: what handing a signal to a running thread takes.
+    guest.stop(place);
+    assert_eq!(channel.next(), Some(Request::Stopped));
+    channel.reply(Reply::WantFrame);
+    let Some(Request::Frame(mut frame)) = channel.next() else {
+        panic!("the thread's frame was expected");
+    };
+    assert_eq!(frame[FRAME_RIP], CODE_AT);
+    frame[FRAME_RIP] = SECOND_AT;
+    channel.reply(Reply::SetFrame(frame));
+    assert_eq!(number_and_first(channel.next()).0, EXIT);
+    channel.reply(Reply::Exit(0));
+    assert_eq!(guest.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn fr48_a_stop_asked_of_a_thread_that_waits_in_the_kernel_is_not_lost() {
+    if !hypervisor() {
+        return;
+    }
+    // mov eax, 39; syscall; jmp to itself
+    let code = [0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05, 0xEB, 0xFE];
+    let (queue, text) = (0, 2 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(text, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let channel = guest.channel.clone();
+
+    let place = started(channel.next());
+    assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+
+    // The thread waits for the call's answer when the stop is asked. The answer comes, and
+    // then the thread says it stopped, behind the call and with its result.
+    guest.stop(place);
+    channel.reply(Reply::Return(5));
+    assert_eq!(channel.next(), Some(Request::Stopped));
+    channel.reply(Reply::WantFrame);
+    let Some(Request::Frame(frame)) = channel.next() else {
+        panic!("the thread's frame was expected");
+    };
+    assert_eq!((frame[0], frame[FRAME_RIP]), (5, CODE_AT + 7));
+
+    // It runs on, and a second stop is a stop of its own.
+    channel.reply(Reply::Resume);
+    guest.stop(place);
+    assert_eq!(channel.next(), Some(Request::Stopped));
+    channel.reply(Reply::Exit(0));
+    assert_eq!(guest.wait().unwrap().code(), Some(0));
 }

@@ -296,3 +296,120 @@ fn fr48_memory_detached_from_a_compartment_is_gone_for_its_code() {
         }
     );
 }
+
+// jmp to itself: code that never leaves the compartment by its own doing.
+const RUNS_FOR_EVER: &[u8] = &[0xEB, 0xFE];
+
+#[test]
+fn fr48_a_thread_whose_code_runs_stops_when_the_host_asks() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) =
+        with_code(SyscallTrap::Target, RUNS_FOR_EVER, Access::READ_WRITE);
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    let place = thread.place();
+    let running = std::sync::Barrier::new(2);
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            running.wait();
+            // The other host thread is in the compartment by now, or about to enter it:
+            // both are covered.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            compartment.stop(place).unwrap();
+        });
+        running.wait();
+        assert_eq!(thread.run().unwrap(), Exit::Stopped);
+    });
+    // The thread stands in its code, and runs on from there when it is run again.
+    assert_eq!(thread.frame().unwrap()[x86_64::FRAME_RIP], CODE_AT);
+    compartment.stop(place).unwrap();
+    assert_eq!(thread.run().unwrap(), Exit::Stopped);
+}
+
+#[test]
+fn fr48_a_stop_asked_while_a_thread_is_outside_reaches_it_when_it_runs_next() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, TWO_CALLS, Access::READ_WRITE);
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+
+    // Asked twice before the thread runs: it is told once, before any of its code ran.
+    compartment.stop(thread.place()).unwrap();
+    compartment.stop(thread.place()).unwrap();
+    assert_eq!(thread.run().unwrap(), Exit::Stopped);
+    assert_eq!(thread.frame().unwrap()[x86_64::FRAME_RIP], CODE_AT);
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [39]);
+
+    // And between two calls, while the host has the thread and has put the call's result in
+    // its registers. The thread has not returned to its code yet, and still it stands behind
+    // the call, with the result.
+    thread.set(&[(Reg::Rax, Value::Word(1234))]).unwrap();
+    compartment.stop(thread.place()).unwrap();
+    assert_eq!(thread.run().unwrap(), Exit::Stopped);
+    let frame = thread.frame().unwrap();
+    assert_eq!((frame[0], frame[x86_64::FRAME_RIP]), (1234, CODE_AT + 7));
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax, Reg::Rdi]).unwrap(), [60, 1234]);
+}
+
+#[test]
+fn fr48_a_stop_that_meets_a_call_on_its_way_out_follows_the_call() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, TWO_CALLS, Access::READ_WRITE);
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+
+    // The code made its call and the processor entered the target, and the stop takes the
+    // thread out before the target's first instruction ran. That moment cannot be met on
+    // purpose, so the thread is put there: back at the start of the target.
+    thread
+        .set(&[(Reg::Rip, Value::Word(x86_64::SYSCALL_ENTRY))])
+        .unwrap();
+    compartment.stop(thread.place()).unwrap();
+
+    // The call is told first, as if nothing had been asked, and then the stop, with the
+    // thread behind the call.
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [39]);
+    thread.set(&[(Reg::Rax, Value::Word(1234))]).unwrap();
+    assert_eq!(thread.run().unwrap(), Exit::Stopped);
+    let frame = thread.frame().unwrap();
+    assert_eq!((frame[0], frame[x86_64::FRAME_RIP]), (1234, CODE_AT + 7));
+    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    assert_eq!(thread.get(&[Reg::Rax, Reg::Rdi]).unwrap(), [60, 1234]);
+}
+
+#[test]
+fn fr48_a_stop_is_for_one_thread_and_dies_with_it() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, TWO_CALLS, Access::READ_WRITE);
+    let mut other = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    let ended = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    let place = ended.place();
+    assert_ne!(place, other.place());
+
+    // The thread ends with a stop still asked of it. Neither the other thread nor the one
+    // that takes its place is told to stop.
+    compartment.stop(place).unwrap();
+    drop(ended);
+    let mut next = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    assert_eq!(next.place(), place);
+    assert_eq!(next.run().unwrap(), Exit::Syscall);
+    assert_eq!(other.run().unwrap(), Exit::Syscall);
+
+    // A place no thread ever held has nobody to stop.
+    compartment.stop(Compartment::MAX_THREADS - 1).unwrap();
+    compartment.stop(usize::MAX).unwrap();
+}

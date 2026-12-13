@@ -12,6 +12,7 @@
 //! - [`guest`]: what runs inside the host process of a guest process.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`Start`]: what the kernel's process hands a guest process when it starts it.
+//! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
 pub mod follower;
@@ -20,5 +21,7 @@ pub mod guest;
 #[cfg(windows)]
 pub mod kernel;
 mod start;
+#[cfg(windows)]
+pub mod tie;
 
 pub use start::Start;
