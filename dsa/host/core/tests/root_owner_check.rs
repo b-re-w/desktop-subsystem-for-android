@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dsa_host_core::android_settings::AndroidSettings;
 use dsa_host_core::root_approval::{
     Account, AdminApproval, ApprovalMode, ApprovalPrompt, ApprovalRequest, Approver, LogLine,
     PromptAnswer, Purpose, RootApproval,
@@ -370,6 +371,7 @@ mod proof {
     //! Hello and the Secure Enclave, with HMAC standing in for their signatures, so a "key"
     //! here is the HMAC key and the "public key" the service keeps is the same bytes.
 
+    use dsa_host_core::android_settings::AndroidSettings;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 

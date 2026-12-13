@@ -1,5 +1,6 @@
 //! `dsa` against a running service, over the platform's real local transport.
 
+use dsa_host_core::android_settings::AndroidSettings;
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -5437,7 +5438,7 @@ fn fr32_dsa_gapps_remove_works_while_android_is_stopped_and_starts_nothing() {
     // An Android that Google's apps keep from starting is exactly when they must go.
     use dsa_host_core::gapps::GappsPackage;
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
-    use dsa_host_core::settings::{MemorySettings, SettingsStore};
+    use dsa_host_core::settings::MemorySettings;
     let ((listener, _, user), endpoint) = local_pair();
     let store = Arc::new(MemorySettings::default());
     // What 0.2.0 recorded, from an image this DSA no longer lays over.

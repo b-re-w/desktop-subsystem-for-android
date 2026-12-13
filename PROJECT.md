@@ -73,7 +73,7 @@ INTENT D1의 구조(커널 프로세스와 앱별 격리 칸)를 이 순서로 �
 
 | 트랙 | 지금 하는 작업 | 다음 |
 |---|---|---|
-| A (옮기기) | A2. A0과 A1은 끝났다: `dsx/`에 `dsx-base`(`color`, `hex`, `percent`)와 `dsx/protocol/`(정의, 생성기 `dsx-protocol-codegen`, `dsx-protocol`과 `queue`, `dsx-transport`, `dsx-protocol-schema`, 벡터, 생성된 Java와 C++)이 있다. DSA 작업 공간은 이것들을 옛 이름(`dsa-protocol`, `dsa-transport`, `dsa-protocol-schema`)으로 부르고, 부르는 코드가 옮겨 갈 때 새 이름으로 바꾼다. `png`는 `apk_info`를 부르므로 A2 뒤에 옮긴다 | A3 |
+| A (옮기기) | A2. A0과 A1은 끝났다: `dsx/`에 `dsx-base`(`color`, `hex`, `percent`)와 `dsx/protocol/`(정의, 생성기 `dsx-protocol-codegen`, `dsx-protocol`과 `queue`, `dsx-transport`, `dsx-protocol-schema`, 벡터, 생성된 Java와 C++)이 있다. DSA 작업 공간은 이것들을 옛 이름(`dsa-protocol`, `dsa-transport`, `dsa-protocol-schema`)으로 부르고, 부르는 코드가 옮겨 갈 때 새 이름으로 바꾼다. `png`는 `apk_info`를 부르므로 A2 뒤에 옮긴다. A2에서 `ui_text`, `org_policy`, `settings`는 방향을 뒤집었다: 안드로이드 모듈을 부르지 않고, 안드로이드 쪽이 채운다. 루트 승인과 설치 정책의 문구는 그 모듈의 `ui_text`로, 조직 정책의 값 일곱 개는 `android_policy`의 `PolicyEntry` 표로, 설정의 안드로이드 부분(설치 정책, ARM 번역, 게임, Google 앱, Widevine, 루트 앱과 승인)은 `android_settings`의 섹션으로 갔다. `settings`는 섹션을 글로만 맡고, `org_policy`는 정책이 정한 값을 `settings::Decided`로 건넨다. `file_share`, `ui_language`, `app_windows`, `update::program`은 게스트를 모르므로 그대로 둔다 | A3 |
 | B (새 구조) | B3 앞의 준비. 한 것: 격리 칸과 채널(`dsx/syscall/`), 풀, 주소 공간, 변경 큐(`dsx/memory/`), 게스트 프로세스를 호스트 프로세스로 띄우는 틀(`dsx/process/`: 커널 쪽과 게스트 쪽이 다른 프로세스로 돌고, 시스템 콜과 폴트가 커널 쪽에 닿고, 두 프로세스가 한 쪽을 공유하다 쓰면 나뉜다). 남은 것: 스레드를 여럿 두기, 돌고 있는 스레드 멈추기(시그널), FS와 GS 바탕 레지스터(TLS), 자식 프로세스에 필요한 핸들만 넘기기(지금은 상속 가능한 핸들이 모두 넘어간다. 낮은 권한 토큰으로 띄우는 일과 같이 한다), `gettid`와 `getuid`를 격리 칸 안에서 끝내기 | B3 |
 
 작업 하나가 병합될 때마다 그 PR이 이 표를 고친다.

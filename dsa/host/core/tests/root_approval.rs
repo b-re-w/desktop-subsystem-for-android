@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_settings::AndroidSettings;
 use dsa_host_core::root_approval::{
     command_text, ApprovalPrompt, ApprovalRequest, LogLine, PromptAnswer, RootApproval,
 };

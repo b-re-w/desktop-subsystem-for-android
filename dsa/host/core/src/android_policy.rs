@@ -16,18 +16,12 @@
 //! | `AlternativeStores` | 0 or 1 | whether the alternative stores and microG may be installed |
 //! | `GooglePlay` | 0 or 1 | whether Google Play may be installed and used |
 
-use crate::app_windows::AppWindowSettings;
-use crate::arm_translation::{Package, Translator};
-use crate::games::GameSettings;
-use crate::gapps::GappsPackage;
 use crate::install_policy::{parse_allowlist, AllowEntry, InstallPolicy, Locks, Mode};
-use crate::org_policy::ManagedSettings;
 use crate::org_policy::{
     managed_refusal, FlagField, MachineField, OrgPolicy, PolicyEntry, PolicyKind,
 };
 use crate::root_approval::ApprovalMode;
-use crate::settings::{Decided, MachineSettings, RootApp, Settings, SettingsStore};
-use crate::widevine::WidevinePackage;
+use crate::settings::Decided;
 
 /// The value names, as every host's policy store keeps them.
 pub mod names {
@@ -317,162 +311,14 @@ impl Locked {
     }
 }
 
-/// The managed settings as the store's readers see them. The shared part (the settings and the
-/// machine's) follows the policy through [`ManagedSettings`]' own rules; the parts the store
-/// keeps for Android pass through, except where Android's values decide them.
-impl SettingsStore for ManagedSettings {
-    fn get(&self, user: &str) -> Result<Settings, String> {
-        self.managed_get(user)
-    }
-
-    fn set(&self, user: &str, settings: &Settings) -> Result<Settings, String> {
-        self.managed_set(user, settings)
-    }
-
-    fn machine(&self) -> MachineSettings {
-        self.managed_machine()
-    }
-
-    fn set_machine(&self, machine: MachineSettings) -> Result<(), String> {
-        self.managed_set_machine(machine)
-    }
-
-    fn arm_translation(&self, user: &str) -> Result<Option<Package>, String> {
-        self.inner().arm_translation(user)
-    }
-
-    fn set_arm_translation(&self, user: &str, package: Option<&Package>) -> Result<(), String> {
-        self.inner().set_arm_translation(user, package)
-    }
-
-    fn arm_translation_boot(&self, user: &str) -> Result<Option<Translator>, String> {
-        self.inner().arm_translation_boot(user)
-    }
-
-    fn set_arm_translation_boot(
-        &self,
-        user: &str,
-        translator: Option<&Translator>,
-    ) -> Result<(), String> {
-        self.inner().set_arm_translation_boot(user, translator)
-    }
-
-    fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
-        self.inner().app_windows(user)
-    }
-
-    fn set_app_windows(&self, user: &str, apps: &[AppWindowSettings]) -> Result<(), String> {
-        self.inner().set_app_windows(user, apps)
-    }
-
-    fn games(&self, user: &str) -> Result<GameSettings, String> {
-        self.inner().games(user)
-    }
-
-    fn set_games(&self, user: &str, games: &GameSettings) -> Result<(), String> {
-        self.inner().set_games(user, games)
-    }
-
-    /// No build of Google's apps while the policy does not allow Google Play: the next start of
-    /// Android does not mount it. What the user installed is kept for when the policy allows it
-    /// again.
-    fn gapps(&self, user: &str) -> Result<Option<GappsPackage>, String> {
-        if !self.locks().google_play_allowed() {
-            return Ok(None);
-        }
-        self.inner().gapps(user)
-    }
-
-    fn set_gapps(&self, user: &str, package: Option<&GappsPackage>) -> Result<(), String> {
-        if package.is_some() && !self.locks().google_play_allowed() {
-            return Err(managed_refusal(settings_names::GOOGLE_PLAY, "not allowed"));
-        }
-        self.inner().set_gapps(user, package)
-    }
-
-    fn widevine(&self, user: &str) -> Result<Option<WidevinePackage>, String> {
-        self.inner().widevine(user)
-    }
-
-    fn set_widevine(&self, user: &str, package: Option<&WidevinePackage>) -> Result<(), String> {
-        self.inner().set_widevine(user, package)
-    }
-
-    fn root_apps(&self, user: &str) -> Result<Vec<RootApp>, String> {
-        self.inner().root_apps(user)
-    }
-
-    fn set_root_app(&self, user: &str, package: &str, level: &str) -> Result<(), String> {
-        self.inner().set_root_app(user, package, level)
-    }
-
-    fn root_approval(&self, user: &str) -> Result<ApprovalMode, String> {
-        match AndroidPolicy::of(&self.policy().current()).root_approval {
-            Some(mode) => Ok(mode),
-            None => self.inner().root_approval(user),
-        }
-    }
-
-    fn set_root_approval(&self, user: &str, mode: ApprovalMode) -> Result<(), String> {
-        let policy = AndroidPolicy::of(&self.policy().current());
-        if let Some(why) = policy.root_approval_refusal(mode) {
-            return Err(why);
-        }
-        if policy.root_approval.is_some() {
-            // Decided by the policy: the account's own choice stays as it was.
-            return Ok(());
-        }
-        self.inner().set_root_approval(user, mode)
-    }
-
-    fn root_owner_key(&self, user: &str) -> Result<Option<Vec<u8>>, String> {
-        self.inner().root_owner_key(user)
-    }
-
-    fn set_root_owner_key(&self, user: &str, key: Option<&[u8]>) -> Result<(), String> {
-        self.inner().set_root_owner_key(user, key)
-    }
-
-    fn install_policy(&self) -> Result<InstallPolicy, String> {
-        let mut stored = self.inner().install_policy()?;
-        let policy = AndroidPolicy::of(&self.policy().current());
-        if let Some(mode) = policy.install_policy {
-            stored.mode = mode;
-        }
-        if let Some(list) = policy.install_allowlist {
-            stored.allowlist = list;
-        }
-        Ok(stored)
-    }
-
-    fn set_install_policy(&self, wanted: &InstallPolicy) -> Result<(), String> {
-        let policy = AndroidPolicy::of(&self.policy().current());
-        if let Some(why) = policy.install_policy_refusal(wanted) {
-            return Err(why);
-        }
-        let mut kept = wanted.clone();
-        let stored = self.inner().install_policy()?;
-        if policy.install_policy.is_some() {
-            kept.mode = stored.mode;
-        }
-        if policy.install_allowlist.is_some() {
-            kept.allowlist = stored.allowlist;
-        }
-        self.inner().set_install_policy(&kept)
-    }
-
-    fn locks(&self) -> Locked {
-        AndroidPolicy::of(&self.policy().current()).locked()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::org_policy::{OrganizationPolicy, PolicySource, PolicyValue};
-    use crate::settings::MemorySettings;
+    use crate::android_settings::AndroidSettings;
+    use crate::org_policy::{ManagedSettings, OrganizationPolicy, PolicySource, PolicyValue};
+    use crate::settings::{MemorySettings, Settings, SettingsStore};
 
     /// A policy store whose values a test changes, telling the follower as the OS would.
     #[derive(Default)]

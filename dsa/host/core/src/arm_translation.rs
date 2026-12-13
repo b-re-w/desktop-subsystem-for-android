@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::android_settings::AndroidSettings;
 use crate::settings::SettingsStore;
 
 /// The package's description, in its folder.

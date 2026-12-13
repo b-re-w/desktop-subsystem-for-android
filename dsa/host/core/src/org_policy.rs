@@ -23,7 +23,8 @@
 
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
-use crate::settings::{Decided, MachineSettings, Settings, SettingsStore};
+use crate::app_windows::AppWindowSettings;
+use crate::settings::{Decided, MachineSettings, Section, Settings, SettingsStore, Stored};
 
 /// One value as the host OS keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -472,7 +473,7 @@ impl ManagedSettings {
     }
 
     /// The settings of `user`, with what the policy decides over them.
-    pub fn managed_get(&self, user: &str) -> Result<Settings, String> {
+    fn managed_get(&self, user: &str) -> Result<Settings, String> {
         let mut settings = self.inner.get(user)?;
         Self::overlay(&self.policy.current(), &mut settings);
         Ok(settings)
@@ -480,7 +481,7 @@ impl ManagedSettings {
 
     /// Keeps `settings` for `user` when they agree with what the policy decides, with the
     /// user's own values of what it decides kept as they were stored.
-    pub fn managed_set(&self, user: &str, settings: &Settings) -> Result<Settings, String> {
+    fn managed_set(&self, user: &str, settings: &Settings) -> Result<Settings, String> {
         let policy = self.policy.current();
         if let Some(why) = settings_refusal(&policy, settings) {
             return Err(why);
@@ -497,7 +498,7 @@ impl ManagedSettings {
     }
 
     /// The machine's settings, with what the policy decides over them.
-    pub fn managed_machine(&self) -> MachineSettings {
+    fn managed_machine(&self) -> MachineSettings {
         let mut machine = self.inner.machine();
         for (_, field, on) in self.policy.current().fields() {
             if let Some(machine_field) = field.machine {
@@ -509,7 +510,7 @@ impl ManagedSettings {
 
     /// Keeps the machine's settings, with the machine's own values of what the policy decides
     /// kept as they were stored.
-    pub fn managed_set_machine(&self, machine: MachineSettings) -> Result<(), String> {
+    fn managed_set_machine(&self, machine: MachineSettings) -> Result<(), String> {
         let mut kept = machine;
         let policy = self.policy.current();
         let mut stored = None;
@@ -520,6 +521,55 @@ impl ManagedSettings {
             }
         }
         self.inner.set_machine(kept)
+    }
+}
+
+/// The shared settings follow the policy through the entries' fields; a guest's sections pass
+/// through, and the guest's own code reads what the policy decides over them
+/// ([`SettingsStore::decided`]).
+impl SettingsStore for ManagedSettings {
+    fn get(&self, user: &str) -> Result<Settings, String> {
+        self.managed_get(user)
+    }
+
+    fn set(&self, user: &str, settings: &Settings) -> Result<Settings, String> {
+        self.managed_set(user, settings)
+    }
+
+    fn machine(&self) -> MachineSettings {
+        self.managed_machine()
+    }
+
+    fn set_machine(&self, machine: MachineSettings) -> Result<(), String> {
+        self.managed_set_machine(machine)
+    }
+
+    fn app_windows(&self, user: &str) -> Result<Vec<AppWindowSettings>, String> {
+        self.inner.app_windows(user)
+    }
+
+    fn set_app_windows(&self, user: &str, apps: &[AppWindowSettings]) -> Result<(), String> {
+        self.inner.set_app_windows(user, apps)
+    }
+
+    fn section(&self, section: Section<'_>) -> Result<Option<Stored>, String> {
+        self.inner.section(section)
+    }
+
+    fn put_section(&self, section: Section<'_>, text: Option<&str>) -> Result<(), String> {
+        self.inner.put_section(section, text)
+    }
+
+    fn change_section(
+        &self,
+        section: Section<'_>,
+        change: &mut dyn FnMut(Option<Stored>) -> Result<Option<String>, String>,
+    ) -> Result<(), String> {
+        self.inner.change_section(section, change)
+    }
+
+    fn decided(&self, name: &str) -> Option<Decided> {
+        self.policy.decided(name)
     }
 }
 

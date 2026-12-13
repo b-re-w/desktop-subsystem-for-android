@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use dsa_host_core::android_settings::AndroidSettings;
 use dsa_host_core::root_approval::ui_text::AskedWords;
 use dsa_host_core::root_approval::{Account, ApprovalRequest, Approver, PromptAnswer, Purpose};
 use dsa_host_core::tasks::AppInfo;
