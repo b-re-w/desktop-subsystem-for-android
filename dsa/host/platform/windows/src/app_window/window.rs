@@ -137,7 +137,9 @@ use super::pointer::PointerWindow;
 use super::system_menu::{self, SystemMenuItem};
 use super::tsf;
 use super::window_menu::{self, MenuMessage};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SendMessageW, SC_CLOSE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, SendMessageW, SetForegroundWindow, SC_CLOSE,
+};
 
 /// A task window that is open, as tests and logs see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1667,7 +1669,6 @@ unsafe fn open_window_menu(hwnd: HWND, data: &WindowData, opening: window_menu::
 /// The user chose `item` in `hwnd`'s system menu. The screenshot is taken here; the window
 /// manager carries out the rest.
 unsafe fn menu_chosen(hwnd: HWND, data: &WindowData, item: SystemMenuItem) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
     if item == SystemMenuItem::FullScreen {
         toggle_full_screen(hwnd, data);
         return;
@@ -1691,7 +1692,7 @@ unsafe fn menu_chosen(hwnd: HWND, data: &WindowData, item: SystemMenuItem) {
         // Each of these opens a window in another program (the app's new task, Android's
         // settings, DSA's settings). The user asked for it here, so that window may come to
         // the front rather than only flash on the taskbar.
-        AllowSetForegroundWindow(ASFW_ANY);
+        super::allow_foreground();
         (data.report)(FromHost::MenuChosen {
             task_id: data.task_id,
             action,
@@ -3349,6 +3350,9 @@ impl Ui {
                     SW_SHOWNOACTIVATE
                 },
             );
+        }
+        if focused {
+            SetForegroundWindow(hwnd);
         }
         self.open.insert(task_id, hwnd);
     }

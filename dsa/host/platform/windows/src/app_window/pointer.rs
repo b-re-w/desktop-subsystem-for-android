@@ -690,6 +690,15 @@ impl PointerWindow {
                 if button == MouseButton::Left {
                     self.leave.borrow_mut().pressed(down);
                 }
+                // A click inside an Android app (such as Open in Android's Settings) can launch
+                // another app whose window lives in its own process; pass on the foreground right
+                // so that new window opens in front instead of behind this one.
+                if matches!(
+                    button,
+                    MouseButton::Left | MouseButton::Right | MouseButton::Middle
+                ) {
+                    super::allow_foreground();
+                }
                 input_trace("app.pointer", self.task_id, &format!("mouse_down={down}"));
                 self.deliver(
                     hwnd,
@@ -777,6 +786,9 @@ impl PointerWindow {
             return Some(0);
         };
         if let WindowInput::Contact { phase, tool, .. } = input {
+            if matches!(phase, ContactPhase::Down | ContactPhase::Up) {
+                super::allow_foreground();
+            }
             if input_trace_on() && matches!(phase, ContactPhase::Down | ContactPhase::Up) {
                 input_trace(
                     "app.pointer",

@@ -211,6 +211,7 @@ fn main() -> std::process::ExitCode {
                     )
                 },
             )?;
+            dsa_host_windows::app_window::allow_foreground();
             let sent = host_file::send(
                 &mut NamedPipeConnector {
                     name: api_pipe.into(),
@@ -461,6 +462,9 @@ fn main() -> std::process::ExitCode {
             }) as Box<dyn dsa_transport::Connector>
         })),
     };
+    if launch {
+        dsa_host_windows::app_window::allow_foreground();
+    }
     match run(setup) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(why) => {
