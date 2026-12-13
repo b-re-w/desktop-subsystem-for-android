@@ -197,6 +197,7 @@ pub mod percent;
 pub mod pin_questions;
 pub mod png;
 pub mod pointer_lock;
+pub mod portable;
 pub mod power;
 pub mod power_hints;
 pub mod print;
