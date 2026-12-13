@@ -19,3 +19,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The session bus and the system bus, for the desktop portals and the device services.
+# Pure Rust, so the host links no D-Bus C library.
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Objective-C messages and blocks, for Foundation and AVFoundation.
+objc2 = "0.6"
+block2 = "0.6"

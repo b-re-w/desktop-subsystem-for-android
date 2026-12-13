@@ -5738,7 +5738,7 @@ impl HostApiService {
 
     /// Gives the caller's Android the volume the user set for one of its apps on the host.
     fn set_app_volume(&self, peer: &Peer, set: types::SetAppVolume) -> response::Body {
-        let change = match VolumeChange::from_host_api(set) {
+        let change = match VolumeChange::from_host_api(set, crate::background::valid_package) {
             Ok(change) => change,
             Err(why) => return error(ErrorCode::UnknownRequest, why),
         };
@@ -8850,7 +8850,7 @@ impl HostApiClient {
             self.timeout,
         )? {
             response::Body::AppAudio(list) => Ok(AppAudioStream {
-                streams: app_audio::streams_from_host_api(list),
+                streams: app_audio::streams_from_host_api(list, crate::background::valid_package),
                 connection: self.connection,
             }),
             _ => Err(ClientError::Malformed(

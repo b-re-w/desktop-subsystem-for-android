@@ -436,7 +436,10 @@ impl IAudioSessionEvents_Impl for SessionEvents_Impl {
 
 /// The session identity of `app`: one for each app, and one for DSA's shared output.
 fn session_guid(app: &AppStream) -> GUID {
-    GUID::from_u128(u128::from_be_bytes(session_id(&app.package_name)))
+    GUID::from_u128(u128::from_be_bytes(session_id(
+        dsa_host_core::IDENTITY.desktop_id,
+        &app.package_name,
+    )))
 }
 
 /// The icon the volume mixer shows for `app`: the icon of the app's own window program, as
@@ -474,7 +477,7 @@ fn open_session(
     // SAFETY: an initialised client of this thread's COM.
     let volume: ISimpleAudioVolume =
         unsafe { client.GetService() }.map_err(|e| format!("the session has no volume: {e}"))?;
-    let name = wide(app.display_name());
+    let name = wide(app.name_shown(dsa_host_core::IDENTITY.product));
     let icon = wide(&icon_path(app));
     // SAFETY: NUL-terminated strings that outlive the calls, and the window manager's context.
     unsafe {
@@ -657,7 +660,7 @@ fn follow_app(client: &mut Client, stream: &Stream) -> bool {
         (stream.log)(&format!(
             "audio stream {} now plays {}",
             stream.name,
-            app.display_name()
+            app.name_shown(dsa_host_core::IDENTITY.product)
         ));
         return false;
     }
@@ -723,7 +726,7 @@ fn render(
                 report(&mut opened, Ok(()));
                 log(&format!(
                     "audio stream {name} plays as {} on {} ({} frames of device buffer)",
-                    client.app.display_name(),
+                    client.app.name_shown(dsa_host_core::IDENTITY.product),
                     client.id,
                     client.buffer_frames
                 ));

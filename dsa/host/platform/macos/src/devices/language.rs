@@ -457,7 +457,7 @@ mod system {
             listen: &Listen,
             heard: HeardSink,
         ) -> Result<Box<dyn Listening>, (RecognitionFailure, String)> {
-            permissions::ask(Device::Microphone)
+            permissions::ask(Device::Microphone, dsa_host_core::IDENTITY.short)
                 .map_err(|why| (RecognitionFailure::Denied, why))?;
             unsafe { ask_for_speech() }.map_err(|why| (RecognitionFailure::Denied, why))?;
             let heard: Arc<HeardSink> = Arc::new(heard);

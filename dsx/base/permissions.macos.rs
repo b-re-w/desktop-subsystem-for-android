@@ -1,12 +1,12 @@
 //! The user's permission for the camera and the microphone, which macOS keeps per program
 //! (its privacy settings, TCC).
 //!
-//! The first time an app in Android opens the camera or the microphone, the device lender
-//! asks macOS, which shows its prompt with the reason in the lender's Info.plist, and waits
-//! for the user's answer before it opens the device. An answer already given is not asked
-//! again; a refusal is the user's, and the device reports itself as blocked until the user
-//! allows it in System Settings, Privacy & Security. The location is asked for by
-//! CoreLocation itself ([`super::location`]).
+//! The first time an app in the guest opens the camera or the microphone, the program that
+//! lends the device asks macOS, which shows its prompt with the reason in that program's
+//! Info.plist, and waits for the user's answer before it opens the device. An answer already
+//! given is not asked again; a refusal is the user's, and the device reports itself as blocked
+//! until the user allows it in System Settings, Privacy & Security. The location is asked for
+//! by CoreLocation itself.
 
 /// What macOS says about a program's access to a device (`AVAuthorizationStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,25 +48,24 @@ impl Device {
         }
     }
 
-    /// What to tell the user who refused it.
-    pub fn refused(self) -> &'static str {
+    /// What to tell the user who refused it to `subsystem`, the name macOS lists the program
+    /// by.
+    pub fn refused(self, subsystem: &str) -> String {
         match self {
-            Device::Camera => {
-                "the user did not allow DSA to use the camera; it can be allowed in System \
-                 Settings, Privacy & Security, Camera"
-            }
-            Device::Microphone => {
-                "the user did not allow DSA to use the microphone; it can be allowed in System \
-                 Settings, Privacy & Security, Microphone"
-            }
+            Device::Camera => format!(
+                "the user did not allow {subsystem} to use the camera; it can be allowed in \
+                 System Settings, Privacy & Security, Camera"
+            ),
+            Device::Microphone => format!(
+                "the user did not allow {subsystem} to use the microphone; it can be allowed in \
+                 System Settings, Privacy & Security, Microphone"
+            ),
         }
     }
 }
 
-#[cfg(target_os = "macos")]
 pub use system::{ask, status};
 
-#[cfg(target_os = "macos")]
 mod system {
     use std::sync::mpsc::channel;
     use std::time::Duration;
@@ -96,11 +95,11 @@ mod system {
     }
 
     /// Asks the user for `device` when they were not asked yet, and waits for the answer.
-    /// `Ok` when it may be used; the reason otherwise.
-    pub fn ask(device: Device) -> Result<(), String> {
+    /// `Ok` when it may be used; the reason otherwise, which names the program `subsystem`.
+    pub fn ask(device: Device, subsystem: &str) -> Result<(), String> {
         match status(device) {
             Permission::Allowed => return Ok(()),
-            Permission::Denied => return Err(device.refused().into()),
+            Permission::Denied => return Err(device.refused(subsystem)),
             Permission::Restricted => {
                 return Err(format!(
                     "a policy on this Mac does not let programs use the {}",
@@ -127,7 +126,7 @@ mod system {
         }
         match answered.recv_timeout(ANSWER) {
             Ok(true) => Ok(()),
-            Ok(false) => Err(device.refused().into()),
+            Ok(false) => Err(device.refused(subsystem)),
             Err(_) => Err("the user has not answered macOS's prompt yet".into()),
         }
     }
@@ -145,6 +144,8 @@ mod tests {
         assert_eq!(Permission::from_status(3), Permission::Allowed);
         assert_eq!(Device::Camera.media_type(), "vide");
         assert_eq!(Device::Microphone.media_type(), "soun");
-        assert!(Device::Microphone.refused().contains("Privacy & Security"));
+        assert!(Device::Microphone
+            .refused("Subsystem")
+            .contains("allow Subsystem to use the microphone"));
     }
 }

@@ -61,7 +61,7 @@ pub fn proxy<'a>(
 /// How a call failed, as the device tells the guest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    /// The user, or the desktop's policy, does not let DSA use it.
+    /// The user, or the desktop's policy, does not let the subsystem use it.
     Denied,
     /// The service is not running or the computer has no such device.
     Unavailable,
@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn fr26_a_refusal_reads_as_denied_and_anything_else_as_unavailable() {
         assert_eq!(
-            failure_of("org.freedesktop.DBus.Error.AccessDenied: 'dsa' disallowed"),
+            failure_of("org.freedesktop.DBus.Error.AccessDenied: 'subsystem' disallowed"),
             Failure::Denied
         );
         assert_eq!(

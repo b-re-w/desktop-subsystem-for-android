@@ -324,10 +324,16 @@ pub(super) fn properties(
         )
     };
     vec![
-        ("application.name", app.display_name().to_string()),
+        (
+            "application.name",
+            app.name_shown(dsa_host_core::IDENTITY.product).to_string(),
+        ),
         ("application.id", id),
         ("application.icon_name", icon),
-        ("media.name", app.display_name().to_string()),
+        (
+            "media.name",
+            app.name_shown(dsa_host_core::IDENTITY.product).to_string(),
+        ),
     ]
 }
 
@@ -539,7 +545,7 @@ impl Connection {
         wait_for_server: bool,
     ) -> Result<(), String> {
         let api = self.api;
-        let display = c_string(app.display_name());
+        let display = c_string(app.name_shown(dsa_host_core::IDENTITY.product));
         // SAFETY: the main loop's API, a NUL-terminated name and the property list.
         self.context = unsafe {
             (api.context_new)(
@@ -863,7 +869,10 @@ pub(super) fn play(
                     if let Some(tx) = opened.take() {
                         let _ = tx.send(Ok(()));
                     }
-                    eprintln!("sound: stream {name} plays as {}", app.display_name());
+                    eprintln!(
+                        "sound: stream {name} plays as {}",
+                        app.name_shown(dsa_host_core::IDENTITY.product)
+                    );
                     let least = CHUNK_FRAMES * FRAME_BYTES;
                     while !stop.load(Ordering::Relaxed) {
                         let room = match connection.wait_room(least, &replayed) {
@@ -879,7 +888,7 @@ pub(super) fn play(
                                 if !now.same_app(&app) {
                                     eprintln!(
                                         "sound: stream {name} now plays {}",
-                                        now.display_name()
+                                        now.name_shown(dsa_host_core::IDENTITY.product)
                                     );
                                     break;
                                 }
@@ -958,7 +967,7 @@ mod tests {
         let shared = properties_of_shared();
         assert!(shared.contains(&(
             "application.name",
-            dsa_host_core::app_audio::SHARED_LABEL.to_string()
+            dsa_host_core::IDENTITY.product.to_string()
         )));
     }
 

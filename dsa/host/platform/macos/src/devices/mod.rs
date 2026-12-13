@@ -43,7 +43,8 @@ pub mod language;
 pub mod links;
 pub mod location;
 pub mod passkey_ceremonies;
-pub mod permissions;
+#[cfg(target_os = "macos")]
+pub use dsx_base::permissions;
 pub mod print_jobs;
 pub use dsx_hal::sensors::host as sensors;
 pub mod settings;

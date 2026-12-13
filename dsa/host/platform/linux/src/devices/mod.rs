@@ -37,7 +37,7 @@
 
 pub mod audio;
 pub mod camera;
-pub mod dbus;
+pub use dsx_base::dbus;
 pub use dsx_files::file_share::host as file_share;
 pub mod iio_buffer;
 pub mod language;

@@ -563,6 +563,7 @@ dependencies = [
  "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-host-unix",
+ "dsx-base",
  "dsx-files",
  "dsx-hal",
  "dsx-memory",
@@ -657,7 +658,10 @@ dependencies = [
 name = "dsx-base"
 version = "0.1.0"
 dependencies = [
+ "block2",
+ "objc2",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]

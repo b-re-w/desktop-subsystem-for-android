@@ -9346,7 +9346,10 @@ impl Worker {
                 .app_audio
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .apply(app_audio::checked_streams(list)),
+                .apply(app_audio::checked_streams(
+                    list,
+                    crate::background::valid_package,
+                )),
             Some(Body::InstallProgress(progress)) => self.shared.install_event(
                 progress.transfer_id,
                 InstallEvent::Progress(progress.received),
