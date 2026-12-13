@@ -30,10 +30,16 @@ if (unset GITHUB_REPOSITORY; bash "$official_script" --require >/dev/null 2>&1);
 fi
 
 # Every literal official name in the workflows is the one the script prints, so a rename
-# cannot leave one guard behind.
+# cannot leave one guard behind. The one other name is the repository the shared core is
+# synced with, which only the core sync workflow names.
+peer="thisisthepy/desktop-subsystem-for-everything"
 while IFS= read -r line; do
-    [[ "$line" == *"$official"* ]] || fail "a workflow names another official repository: $line"
+    [[ "$line" == *"$official"* || "$line" == "$peer" ]] \
+        || fail "a workflow names another official repository: $line"
 done < <(grep -rhoE "thisisthepy/[A-Za-z0-9_.-]+" "$workflows" | sort -u)
+if grep -lF "$peer" "$workflows"/*.yml | grep -qv '/core-sync\.yml$'; then
+    fail "a workflow other than core sync names $peer"
+fi
 
 # The signing secrets: each missing one is named before anything is built.
 secrets() { env -u DSA_ANDROID_KEYS_1 -u DSA_ANDROID_KEYS_2 -u DSA_RELEASE_SIGNING_KEY "$@"; }

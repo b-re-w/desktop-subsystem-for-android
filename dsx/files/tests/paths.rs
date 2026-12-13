@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use dsa_host_core::host_paths::{FakeHostPaths, HostPaths};
+use dsx_files::paths::{FakeHostPaths, HostPaths};
 
 fn fake() -> FakeHostPaths {
     FakeHostPaths::new(PathBuf::from("machine"), PathBuf::from("users"))
@@ -50,7 +50,7 @@ fn fr19_a_user_name_that_is_a_path_is_refused() {
 #[test]
 fn fr36_the_sealed_keys_are_kept_in_a_folder_beside_the_settings() {
     assert_eq!(
-        dsa_host_core::host_paths::keys_dir_beside(std::path::Path::new("/var/lib/dsa/settings")),
+        dsx_files::paths::keys_dir_beside(std::path::Path::new("/var/lib/dsa/settings")),
         std::path::PathBuf::from("/var/lib/dsa/keys")
     );
 }

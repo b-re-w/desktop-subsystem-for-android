@@ -5,8 +5,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::follower::{reach_until, spawn, Log, NoStarts, Reconnect, ServiceStarts};
-use dsa_transport::Stop;
+use dsx_process::follower::{reach_until, spawn, Log, NoStarts, Reconnect, ServiceStarts};
+use dsx_transport::Stop;
 
 /// Records what a follower asks of its starts; each `wait` returns when the test sends, or
 /// once the test lets go of its end.

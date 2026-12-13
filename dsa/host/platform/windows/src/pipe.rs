@@ -17,19 +17,20 @@ use dsa_transport::stream::{FramedConnection, StreamSocket};
 use dsa_transport::{Closer, Connection, Connector, TransportError};
 
 use crate::stop_event::{StopEvent, Woken};
+pub use dsx_base::user::current_user_sid;
+pub(crate) use dsx_base::user::{token_user_sid, OwnedHandle};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_BROKEN_PIPE,
-    ERROR_CANNOT_IMPERSONATE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
-    INVALID_HANDLE_VALUE,
+    DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_BROKEN_PIPE, ERROR_CANNOT_IMPERSONATE,
+    ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, DuplicateToken, GetTokenInformation, RevertToSelf,
-    SecurityIdentification, TokenUser, WinBuiltinAdministratorsSid, PSECURITY_DESCRIPTOR,
-    SECURITY_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER,
+    CheckTokenMembership, CreateWellKnownSid, DuplicateToken, RevertToSelf, SecurityIdentification,
+    WinBuiltinAdministratorsSid, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE,
+    TOKEN_QUERY,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
@@ -64,20 +65,6 @@ fn last_error() -> io::Error {
 pub fn pipe_path(name: &str) -> String {
     format!(r"\\.\pipe\{name}")
 }
-
-pub(crate) struct OwnedHandle(pub(crate) HANDLE);
-
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        // SAFETY: an owned handle, closed once.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
-// SAFETY: kernel handles may be used from any thread.
-unsafe impl Send for OwnedHandle {}
-// SAFETY: the handle is only passed to kernel calls, which may run on several threads at once.
-unsafe impl Sync for OwnedHandle {}
 
 pub(crate) fn new_event() -> io::Result<OwnedHandle> {
     // SAFETY: an unnamed, manual-reset, initially unset event.
@@ -379,57 +366,6 @@ fn process_sid(pid: u32) -> io::Result<String> {
         return Err(last_error());
     }
     token_user_sid(&OwnedHandle(token))
-}
-
-/// The user SID of this process, in the same form [`NamedPipeListener`] reports clients.
-pub fn current_user_sid() -> io::Result<String> {
-    let mut token: HANDLE = std::ptr::null_mut();
-    // SAFETY: our own process token, opened for query only.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return Err(last_error());
-    }
-    token_user_sid(&OwnedHandle(token))
-}
-
-/// The user SID in `token`, as an `S-1-...` string.
-pub(crate) fn token_user_sid(token: &OwnedHandle) -> io::Result<String> {
-    sid_of_token(token.0)
-}
-
-/// The user SID in the raw token handle `token`, without taking ownership of it.
-pub(crate) fn sid_of_token(token: HANDLE) -> io::Result<String> {
-    let mut needed = 0u32;
-    // SAFETY: a size query.
-    unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut needed) };
-    let mut buffer = vec![0u64; (needed as usize).div_ceil(8).max(1)];
-    // SAFETY: the buffer holds at least `needed` bytes, aligned for TOKEN_USER.
-    if unsafe {
-        GetTokenInformation(
-            token,
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            needed,
-            &mut needed,
-        )
-    } == 0
-    {
-        return Err(last_error());
-    }
-    // SAFETY: the buffer holds a TOKEN_USER.
-    let sid = unsafe { (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
-    let mut text: *mut u16 = std::ptr::null_mut();
-    // SAFETY: a valid SID; the string is freed below.
-    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
-        return Err(last_error());
-    }
-    // SAFETY: a NUL-terminated string from LocalAlloc, freed once.
-    let sid = unsafe {
-        let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-        let value = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
-        LocalFree(text as HLOCAL);
-        value
-    };
-    Ok(sid)
 }
 
 /// The server end: creates one pipe instance at a time and hands each client over.

@@ -24,7 +24,7 @@
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use dsa_transport::{AcceptAgain, Closer, Connection, Listener, Stop, TransportError};
+use crate::{AcceptAgain, Closer, Connection, Listener, Stop, TransportError};
 
 /// Accepts on `listener` until `stop` is set, and hands each connection to `serve` with the
 /// [`Hold`] that counts it, which goes with the connection and is dropped after it. `failed`
@@ -65,7 +65,7 @@ pub fn accept_until_stopped(
 }
 
 /// What an accept loop waits for after `listener` failed to accept with an error other than
-/// [`dsa_transport::TransportError::Closed`]: whichever comes first of what the listener knows
+/// [`crate::TransportError::Closed`]: whichever comes first of what the listener knows
 /// ends its failure (it rings the loop through [`Listener::watch_accept_again`]), a connection
 /// counted in `held` that ends after `since` (taken before the accept), and `held`'s closer (the
 /// loop's stop). [`Release::Released`] means accept again; [`Release::Ended`] that the loop is
@@ -228,7 +228,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use dsa_transport::memory;
+    use crate::memory;
 
     use super::*;
 
@@ -328,11 +328,11 @@ mod tests {
             if std::mem::take(&mut watched.changed) {
                 drop(watched);
                 again.close();
-                return AcceptAgain::Watching(dsa_transport::AcceptWatch::done());
+                return AcceptAgain::Watching(crate::AcceptWatch::done());
             }
             watched.again = Some(again);
             let watch = Arc::clone(watch);
-            AcceptAgain::Watching(dsa_transport::AcceptWatch::new(move || {
+            AcceptAgain::Watching(crate::AcceptWatch::new(move || {
                 let mut watched = watch.lock().unwrap();
                 watched.again = None;
                 watched.withdrawn += 1;
