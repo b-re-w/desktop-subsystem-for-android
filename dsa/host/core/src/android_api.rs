@@ -41,7 +41,10 @@ pub use service::{
     service, AddonDiskSource, AndroidApi, AndroidService, ApproverRecordSource,
     DefaultArmTranslationSource,
 };
-pub use wire::{ArmTranslationStatus, GappsStatus, InstallPolicyReport, SettingsReport};
+pub use wire::{
+    AndroidSettingsWire, ArmTranslationStatus, GappsStatus, InstallPolicyReport, SettingsReport,
+    SETTINGS_WIRE,
+};
 
 /// How setting an app's root level went, as [`AndroidClient::set_app_root`] reports it.
 pub use dsa_protocol::host_api::types::AppRootStatus;
@@ -50,6 +53,11 @@ pub use dsa_protocol::host_api::types::AppRootStatus;
 /// default that says this Android cannot do it, which is what a guest without an Android part
 /// answers.
 pub trait AndroidUser: Send + Sync {
+    /// Lets the web links apps in this Android open go to apps in it (`on`), or to the host,
+    /// as the user's setting says.
+    fn links_in_android(&self, on: bool) {
+        let _ = on;
+    }
     /// Turns developer mode on (adb reaches this Android through `127.0.0.1:port`) or off,
     /// as the user's setting says. An error says why the port could not be opened.
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
@@ -362,6 +370,9 @@ pub(crate) fn install_error(error: SessionError) -> InstallError {
 }
 
 impl AndroidUser for Session {
+    fn links_in_android(&self, on: bool) {
+        Session::links_in_android(self, on)
+    }
     fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
         Session::developer_mode(self, on, port)
     }

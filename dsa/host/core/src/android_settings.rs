@@ -1,9 +1,13 @@
-//! The parts of the settings Android's features keep beside the shared ones
-//! ([`crate::settings`]), each in a section of its own, and how they follow an organization's
-//! policy ([`crate::android_policy`]).
+//! The parts of the settings only Android has, beside the shared ones ([`crate::settings`]),
+//! and how they follow an organization's policy ([`crate::android_policy`]).
 //!
-//! The shared store keeps a section as text and knows nothing of what it holds. The sections,
-//! in the service's folder:
+//! The small ones are keys in the shared settings files, each at the place it always had
+//! ([`LAYOUT`], [`keys`]): links in Android, developer mode with its adb port and automatic
+//! connection, and ARM translation in each user's file, and root elevation in the machine's.
+//! [`AndroidOptions`] reads and changes them on the settings a client sees.
+//!
+//! The larger ones are sections of their own. The shared store keeps a section as text and
+//! knows nothing of what it holds. The sections, in the service's folder:
 //!
 //! ```text
 //! <dir>/install-policy.json  {"mode": "no-sideload", "allowlist": ["<sha256> <package>"]},
@@ -34,7 +38,10 @@ use crate::gapps::GappsPackage;
 use crate::install_policy::{parse_allowlist, InstallPolicy, Mode};
 use crate::org_policy::managed_refusal;
 use crate::root_approval::ApprovalMode;
-use crate::settings::{section_text, Decided, Section, Sections, SettingsStore, Stored};
+use crate::settings::{
+    section_text, Decided, GuestKey, GuestLayout, GuestSettings, GuestValue, GuestValues,
+    MachineSettings, Section, Sections, Settings, SettingsStore, Stored,
+};
 use crate::widevine::WidevinePackage;
 
 /// The names of Android's sections.
@@ -47,6 +54,234 @@ pub mod sections {
     pub const WIDEVINE: &str = "widevine";
     pub const ROOT_APPS: &str = "root-apps";
     pub const ROOT_APPROVAL: &str = "root-approval";
+}
+
+/// The loopback port adb connects to in developer mode unless the user picks another: the one
+/// Windows Subsystem for Android used, which adb users and tools already know.
+pub const DEFAULT_ADB_PORT: u16 = 58526;
+
+/// The adb port as kept: 0, which a client sends for "the default", becomes
+/// [`DEFAULT_ADB_PORT`].
+pub fn normalise_adb_port(port: u16) -> u16 {
+    if port == 0 {
+        DEFAULT_ADB_PORT
+    } else {
+        port
+    }
+}
+
+fn keep_adb_port(value: GuestValue) -> GuestValue {
+    match value {
+        GuestValue::U16(port) => GuestValue::U16(normalise_adb_port(port)),
+        other => other,
+    }
+}
+
+/// Android's own keys in the shared settings files, each at the place it always had.
+pub mod keys {
+    use super::{keep_adb_port, DEFAULT_ADB_PORT};
+    use crate::settings::{GuestKey, GuestValue};
+
+    /// Whether the web links apps in the user's Android open go to apps in it rather than to
+    /// the host's default browser. Off by default.
+    pub const LINKS_IN_ANDROID: GuestKey = GuestKey {
+        name: "links_in_android",
+        after: "freeze",
+        default: GuestValue::Bool(false),
+        keep: GuestKey::as_given,
+    };
+    /// Whether adb reaches the user's Android through the host's loopback address. Off by
+    /// default.
+    pub const DEVELOPER_MODE: GuestKey = GuestKey {
+        name: "developer_mode",
+        after: "clipboard",
+        default: GuestValue::Bool(false),
+        keep: GuestKey::as_given,
+    };
+    /// The port on `127.0.0.1` adb connects to in developer mode. [`DEFAULT_ADB_PORT`] by
+    /// default, and for 0.
+    pub const ADB_PORT: GuestKey = GuestKey {
+        name: "adb_port",
+        after: "clipboard",
+        default: GuestValue::U16(DEFAULT_ADB_PORT),
+        keep: keep_adb_port,
+    };
+    /// Whether, while developer mode is on, the service attaches the port to the user's adb
+    /// server by itself, so adb lists it without `adb connect`. On by default.
+    pub const ADB_AUTO_CONNECT: GuestKey = GuestKey {
+        name: "adb_auto_connect",
+        after: "clipboard",
+        default: GuestValue::Bool(true),
+        keep: GuestKey::as_given,
+    };
+    /// Whether the user's Android uses an installed ARM translation package, from its next
+    /// start. On by default; it does nothing while no package is installed.
+    pub const ARM_TRANSLATION: GuestKey = GuestKey {
+        name: "arm_translation",
+        after: "clipboard",
+        default: GuestValue::Bool(true),
+        keep: GuestKey::as_given,
+    };
+    /// Whether apps may elevate to root through the host's administrator approval. The
+    /// machine's, shared by every user; off unless an administrator turns it on. It takes
+    /// effect from the next start of Android.
+    pub const ROOT_ELEVATION: GuestKey = GuestKey {
+        name: "root_elevation",
+        after: "resize_trace",
+        default: GuestValue::Bool(false),
+        keep: GuestKey::as_given,
+    };
+}
+
+/// Android's own keys in the shared settings files, in the order they are written. The
+/// service's store is made with it.
+pub static LAYOUT: GuestLayout = GuestLayout {
+    user: &[
+        keys::LINKS_IN_ANDROID,
+        keys::DEVELOPER_MODE,
+        keys::ADB_PORT,
+        keys::ADB_AUTO_CONNECT,
+        keys::ARM_TRANSLATION,
+    ],
+    machine: &[keys::ROOT_ELEVATION],
+};
+
+fn guest_flag(values: &GuestValues, key: &GuestKey) -> bool {
+    match (values.get(key), key.default) {
+        (GuestValue::Bool(on), _) => on,
+        (_, GuestValue::Bool(on)) => on,
+        _ => false,
+    }
+}
+
+fn guest_number(values: &GuestValues, key: &GuestKey) -> u16 {
+    match (values.get(key), key.default) {
+        (GuestValue::U16(number), _) => number,
+        (_, GuestValue::U16(number)) => number,
+        _ => 0,
+    }
+}
+
+/// Android's own settings among the shared ones, as a client sees them: the user's, and
+/// whether root elevation is on for the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AndroidOptions {
+    /// [`keys::LINKS_IN_ANDROID`].
+    pub links_in_android: bool,
+    /// [`keys::DEVELOPER_MODE`].
+    pub developer_mode: bool,
+    /// [`keys::ADB_PORT`].
+    pub adb_port: u16,
+    /// [`keys::ADB_AUTO_CONNECT`].
+    pub adb_auto_connect: bool,
+    /// [`keys::ARM_TRANSLATION`].
+    pub arm_translation: bool,
+    /// [`keys::ROOT_ELEVATION`]; the machine's.
+    pub root_elevation: bool,
+}
+
+impl Default for AndroidOptions {
+    fn default() -> AndroidOptions {
+        AndroidOptions::of_guest(&GuestSettings::default())
+    }
+}
+
+impl AndroidOptions {
+    /// Android's settings in `settings`.
+    pub fn of(settings: &Settings) -> AndroidOptions {
+        AndroidOptions::of_guest(&settings.guest)
+    }
+
+    /// Android's settings among the guest's own `guest`.
+    pub fn of_guest(guest: &GuestSettings) -> AndroidOptions {
+        let user = &guest.user;
+        AndroidOptions {
+            links_in_android: guest_flag(user, &keys::LINKS_IN_ANDROID),
+            developer_mode: guest_flag(user, &keys::DEVELOPER_MODE),
+            adb_port: guest_number(user, &keys::ADB_PORT),
+            adb_auto_connect: guest_flag(user, &keys::ADB_AUTO_CONNECT),
+            arm_translation: guest_flag(user, &keys::ARM_TRANSLATION),
+            root_elevation: guest_flag(&guest.machine, &keys::ROOT_ELEVATION),
+        }
+    }
+
+    /// Puts these into `settings`, as the keys keep them (a port of 0 as the default port).
+    pub fn put(self, settings: &mut Settings) {
+        self.put_guest(&mut settings.guest);
+    }
+
+    /// Puts these among the guest's own settings `guest`, as [`AndroidOptions::put`] does.
+    pub fn put_guest(self, guest: &mut GuestSettings) {
+        let user = &mut guest.user;
+        user.set(
+            &keys::LINKS_IN_ANDROID,
+            GuestValue::Bool(self.links_in_android),
+        );
+        user.set(&keys::DEVELOPER_MODE, GuestValue::Bool(self.developer_mode));
+        user.set(&keys::ADB_PORT, GuestValue::U16(self.adb_port));
+        user.set(
+            &keys::ADB_AUTO_CONNECT,
+            GuestValue::Bool(self.adb_auto_connect),
+        );
+        user.set(
+            &keys::ARM_TRANSLATION,
+            GuestValue::Bool(self.arm_translation),
+        );
+        guest
+            .machine
+            .set(&keys::ROOT_ELEVATION, GuestValue::Bool(self.root_elevation));
+    }
+}
+
+/// Android's settings read and changed on the settings a client sees.
+pub trait AndroidOptionsOf: Sized {
+    /// Android's settings in these.
+    fn android(&self) -> AndroidOptions;
+    /// Replaces Android's settings in these.
+    fn set_android(&mut self, options: AndroidOptions);
+    /// These with Android's settings changed by `change`.
+    fn with_android(mut self, change: impl FnOnce(&mut AndroidOptions)) -> Self {
+        let mut options = self.android();
+        change(&mut options);
+        self.set_android(options);
+        self
+    }
+}
+
+impl AndroidOptionsOf for Settings {
+    fn android(&self) -> AndroidOptions {
+        AndroidOptions::of(self)
+    }
+
+    fn set_android(&mut self, options: AndroidOptions) {
+        options.put(self);
+    }
+}
+
+/// Android's settings of the machine.
+pub trait AndroidMachineOptions {
+    /// Whether apps may elevate to root ([`keys::ROOT_ELEVATION`]).
+    fn root_elevation(&self) -> bool;
+    /// Turns root elevation on or off.
+    fn set_root_elevation(&mut self, on: bool);
+    /// These with root elevation on or off.
+    fn with_root_elevation(mut self, on: bool) -> Self
+    where
+        Self: Sized,
+    {
+        self.set_root_elevation(on);
+        self
+    }
+}
+
+impl AndroidMachineOptions for MachineSettings {
+    fn root_elevation(&self) -> bool {
+        guest_flag(&self.guest, &keys::ROOT_ELEVATION)
+    }
+
+    fn set_root_elevation(&mut self, on: bool) {
+        self.guest.set(&keys::ROOT_ELEVATION, GuestValue::Bool(on));
+    }
 }
 
 /// One app's stored root elevation level: the package and its level ("off", "ask" or
@@ -385,7 +620,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::settings::{FileSettings, MemorySettings, Settings};
+    use crate::app_windows::FullScreenDefaults;
+    use crate::settings::{user_from_text, FileSettings, GuestSettings, MemorySettings, Settings};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("dsa-settings-{name}-{}", std::process::id()));
@@ -396,7 +632,7 @@ mod tests {
     #[test]
     fn fr45_the_install_policy_is_open_until_changed_and_is_kept() {
         let dir = scratch("install-policy");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &LAYOUT);
         assert_eq!(store.install_policy().unwrap(), InstallPolicy::default());
         let chosen = InstallPolicy {
             mode: Mode::NoSideload,
@@ -406,7 +642,10 @@ mod tests {
             .unwrap(),
         };
         store.set_install_policy(&chosen).unwrap();
-        assert_eq!(FileSettings::new(&dir).install_policy().unwrap(), chosen);
+        assert_eq!(
+            FileSettings::new(&dir, &LAYOUT).install_policy().unwrap(),
+            chosen
+        );
         store.set_install_policy(&InstallPolicy::default()).unwrap();
         assert!(!dir.join("install-policy.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -415,8 +654,8 @@ mod tests {
     #[test]
     fn fr25_arm_translation_is_on_by_default_and_its_package_is_kept_per_user() {
         let dir = scratch("arm-translation");
-        let store = FileSettings::new(&dir);
-        assert!(store.get("uid:1000").unwrap().arm_translation);
+        let store = FileSettings::new(&dir, &LAYOUT);
+        assert!(store.get("uid:1000").unwrap().android().arm_translation);
         assert_eq!(store.arm_translation("uid:1000").unwrap(), None);
         let package = Package {
             name: "Translator".into(),
@@ -428,7 +667,7 @@ mod tests {
         store
             .set_arm_translation("uid:1000", Some(&package))
             .unwrap();
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &LAYOUT);
         assert_eq!(again.arm_translation("uid:1000").unwrap(), Some(package));
         assert_eq!(again.arm_translation("uid:1001").unwrap(), None);
         again.set_arm_translation("uid:1000", None).unwrap();
@@ -438,17 +677,15 @@ mod tests {
         let off = again
             .set(
                 "uid:1000",
-                &Settings {
-                    arm_translation: false,
-                    ..Settings::default()
-                },
+                &Settings::default().with_android(|android| android.arm_translation = false),
             )
             .unwrap();
-        assert!(!off.arm_translation);
+        assert!(!off.android().arm_translation);
         assert!(
-            !FileSettings::new(&dir)
+            !FileSettings::new(&dir, &LAYOUT)
                 .get("uid:1000")
                 .unwrap()
+                .android()
                 .arm_translation
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -458,7 +695,7 @@ mod tests {
     fn fr25_the_translator_a_boot_was_told_to_use_is_kept_per_user() {
         use crate::arm_translation::Source;
         let dir = scratch("arm-translation-boot");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &LAYOUT);
         assert_eq!(store.arm_translation_boot("uid:1000").unwrap(), None);
         let booted = Translator {
             source: Source::Default,
@@ -473,7 +710,7 @@ mod tests {
         store
             .set_arm_translation_boot("uid:1000", Some(&booted))
             .unwrap();
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &LAYOUT);
         assert_eq!(
             again.arm_translation_boot("uid:1000").unwrap(),
             Some(booted.clone())
@@ -496,7 +733,7 @@ mod tests {
     #[test]
     fn fr32_the_google_apps_a_user_installed_are_kept_per_user() {
         let dir = scratch("gapps");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &LAYOUT);
         assert_eq!(store.gapps("uid:1000").unwrap(), None);
         let package = GappsPackage {
             variant: "core".into(),
@@ -519,7 +756,7 @@ mod tests {
             }),
         };
         store.set_gapps("uid:1000", Some(&package)).unwrap();
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &LAYOUT);
         assert_eq!(again.gapps("uid:1000").unwrap(), Some(package));
         assert_eq!(again.gapps("uid:1001").unwrap(), None);
         again.set_gapps("uid:1000", None).unwrap();
@@ -532,7 +769,7 @@ mod tests {
     #[test]
     fn fr37_the_widevine_module_a_user_installed_is_kept_per_user() {
         let dir = scratch("widevine");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &LAYOUT);
         assert_eq!(store.widevine("uid:1000").unwrap(), None);
         let package = WidevinePackage {
             apex: "com.google.android.widevine.apex".into(),
@@ -545,7 +782,7 @@ mod tests {
             license: "android-sdk-license".into(),
         };
         store.set_widevine("uid:1000", Some(&package)).unwrap();
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &LAYOUT);
         assert_eq!(again.widevine("uid:1000").unwrap(), Some(package));
         assert_eq!(again.widevine("uid:1001").unwrap(), None);
         again.set_widevine("uid:1000", None).unwrap();
@@ -557,13 +794,13 @@ mod tests {
     #[test]
     fn fr35_root_levels_and_the_approval_mode_are_kept_per_user_and_forgotten_at_the_default() {
         let dir = scratch("root-sections");
-        let store = FileSettings::new(&dir);
+        let store = FileSettings::new(&dir, &LAYOUT);
         let user = "uid:1000";
         store
             .set_root_app(user, "com.example.su", "remember")
             .unwrap();
         assert_eq!(
-            FileSettings::new(&dir).root_apps(user).unwrap(),
+            FileSettings::new(&dir, &LAYOUT).root_apps(user).unwrap(),
             [RootApp {
                 package: "com.example.su".into(),
                 level: "remember".into(),
@@ -573,7 +810,7 @@ mod tests {
         assert_eq!(store.root_approval(user).unwrap(), ApprovalMode::Admin);
         store.set_root_approval(user, ApprovalMode::Owner).unwrap();
         store.set_root_owner_key(user, Some(&[1, 2, 3])).unwrap();
-        let again = FileSettings::new(&dir);
+        let again = FileSettings::new(&dir, &LAYOUT);
         assert_eq!(again.root_approval(user).unwrap(), ApprovalMode::Owner);
         assert_eq!(again.root_owner_key(user).unwrap(), Some(vec![1, 2, 3]));
         // Back to the defaults: nothing is kept.
@@ -589,5 +826,263 @@ mod tests {
         assert_eq!(memory.root_approval(user).unwrap(), ApprovalMode::Admin);
         assert_eq!(memory.root_owner_key(user).unwrap(), Some(vec![4]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr9_links_open_on_the_host_by_default_and_the_choice_is_kept() {
+        let dir = scratch("links");
+        let store = FileSettings::new(&dir, &LAYOUT);
+        assert!(!store.get("uid:1000").unwrap().android().links_in_android);
+        // A file saved before the setting existed keeps links on the host.
+        std::fs::create_dir_all(dir.join("users")).unwrap();
+        std::fs::write(
+            dir.join("users").join("uid_1001.json"),
+            r#"{"render_gpu": "display", "freeze": true}"#,
+        )
+        .unwrap();
+        assert!(!store.get("uid:1001").unwrap().android().links_in_android);
+        store
+            .set(
+                "uid:1000",
+                &Settings::default().with_android(|android| android.links_in_android = true),
+            )
+            .unwrap();
+        let again = FileSettings::new(&dir, &LAYOUT);
+        assert!(again.get("uid:1000").unwrap().android().links_in_android);
+        assert!(!again.get("uid:1001").unwrap().android().links_in_android);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr20_developer_mode_is_off_by_default_on_port_58526_and_kept_per_user() {
+        let dir = scratch("developer-mode");
+        let store = FileSettings::new(&dir, &LAYOUT);
+        let fresh = store.get("uid:1000").unwrap().android();
+        assert!(!fresh.developer_mode);
+        assert_eq!(fresh.adb_port, 58526);
+        let saved = store
+            .set(
+                "uid:1000",
+                &Settings::default().with_android(|android| {
+                    android.developer_mode = true;
+                    android.adb_port = 0;
+                }),
+            )
+            .unwrap()
+            .android();
+        assert!(saved.developer_mode);
+        assert_eq!(saved.adb_port, 58526, "0 means the default port");
+        store
+            .set(
+                "uid:1000",
+                &Settings::default().with_android(|android| {
+                    android.developer_mode = true;
+                    android.adb_port = 5037;
+                }),
+            )
+            .unwrap();
+        let again = FileSettings::new(&dir, &LAYOUT);
+        assert!(again.get("uid:1000").unwrap().android().developer_mode);
+        assert_eq!(again.get("uid:1000").unwrap().android().adb_port, 5037);
+        assert!(
+            !again.get("uid:1001").unwrap().android().developer_mode,
+            "the user's own"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr20_adb_auto_connect_is_on_by_default_and_kept_per_user() {
+        let dir = scratch("adb-auto-connect");
+        let store = FileSettings::new(&dir, &LAYOUT);
+        assert!(store.get("uid:1000").unwrap().android().adb_auto_connect);
+        let saved = store
+            .set(
+                "uid:1000",
+                &Settings::default().with_android(|android| android.adb_auto_connect = false),
+            )
+            .unwrap();
+        assert!(!saved.android().adb_auto_connect);
+        let again = FileSettings::new(&dir, &LAYOUT);
+        assert!(!again.get("uid:1000").unwrap().android().adb_auto_connect);
+        assert!(
+            again.get("uid:1001").unwrap().android().adb_auto_connect,
+            "the user's own"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr20_a_settings_file_from_before_auto_connect_reads_it_as_on() {
+        let kept =
+            user_from_text(r#"{"developer_mode": true, "adb_port": 58526}"#, &LAYOUT).unwrap();
+        let mut settings = Settings::default();
+        settings.guest.user = kept.guest;
+        assert!(settings.android().developer_mode);
+        assert!(settings.android().adb_auto_connect);
+    }
+
+    /// A user's file and the machine's as the release before Android's keys moved out of the
+    /// shared settings wrote them: `serde_json::to_string_pretty` of its `UserSettings` and
+    /// `MachineSettings`, whose fields were declared in this order. Written out by hand from
+    /// those declarations, not from the code under test.
+    const USER_FILE_BEFORE: &str = r#"{
+  "render_gpu": "discrete",
+  "freeze": true,
+  "links_in_android": true,
+  "memory_limit_mb": 4096,
+  "clipboard": false,
+  "developer_mode": true,
+  "adb_port": 5037,
+  "adb_auto_connect": false,
+  "arm_translation": false,
+  "stop_without_asking": true,
+  "file_sharing": false,
+  "shared_folders": [
+    "Pictures"
+  ],
+  "advanced_networking": true,
+  "touch_gestures_off": false,
+  "image_auto_restart": false,
+  "host_certificates": false,
+  "app_full_screen": {
+    "fullscreen": "screen",
+    "immersive": "window",
+    "top_edge_reveal": true
+  },
+  "vulkan_driver": "dozen"
+}"#;
+    const MACHINE_FILE_BEFORE: &str = r#"{
+  "program_updates": false,
+  "prerelease_updates": true,
+  "image_updates": false,
+  "input_trace": true,
+  "resize_trace": true,
+  "root_elevation": true
+}"#;
+    /// The same with every value at its default, as a user who saved without changing
+    /// anything has it.
+    const DEFAULT_MACHINE_FILE_BEFORE: &str = r#"{
+  "program_updates": true,
+  "prerelease_updates": false,
+  "image_updates": true,
+  "input_trace": false,
+  "resize_trace": false,
+  "root_elevation": false
+}"#;
+
+    /// The settings [`USER_FILE_BEFORE`] and [`MACHINE_FILE_BEFORE`] hold.
+    fn settings_before() -> Settings {
+        Settings {
+            render_gpu: "discrete".into(),
+            freeze: true,
+            memory_limit_mb: 4096,
+            clipboard: false,
+            stop_without_asking: true,
+            advanced_networking: true,
+            program_updates: false,
+            prerelease_updates: true,
+            image_updates: false,
+            input_trace: true,
+            resize_trace: true,
+            file_sharing: false,
+            shared_folders: vec!["Pictures".into()],
+            touch_gestures_off: false,
+            image_auto_restart: false,
+            host_certificates: false,
+            app_full_screen: FullScreenDefaults {
+                top_edge_reveal: true,
+                ..FullScreenDefaults::default()
+            },
+            vulkan_driver: "dozen".into(),
+            guest: GuestSettings::default(),
+        }
+        .with_android(|android| {
+            *android = AndroidOptions {
+                links_in_android: true,
+                developer_mode: true,
+                adb_port: 5037,
+                adb_auto_connect: false,
+                arm_translation: false,
+                root_elevation: true,
+            }
+        })
+    }
+
+    #[test]
+    fn fr17_the_settings_files_keep_every_byte_with_android_keys_from_the_guest() {
+        let dir = scratch("bytes");
+        let store = FileSettings::new(&dir, &LAYOUT);
+        store.set("uid:1000", &settings_before()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("users").join("uid_1000.json")).unwrap(),
+            USER_FILE_BEFORE
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("machine.json")).unwrap(),
+            MACHINE_FILE_BEFORE
+        );
+        // A machine change alone writes the machine's file the same way.
+        let mut machine = store.machine();
+        machine.set_root_elevation(false);
+        machine.program_updates = true;
+        machine.prerelease_updates = false;
+        machine.image_updates = true;
+        machine.input_trace = false;
+        machine.resize_trace = false;
+        store.set_machine(machine).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("machine.json")).unwrap(),
+            DEFAULT_MACHINE_FILE_BEFORE
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr17_files_the_earlier_release_wrote_read_as_they_were() {
+        let dir = scratch("bytes-read");
+        std::fs::create_dir_all(dir.join("users")).unwrap();
+        std::fs::write(dir.join("users").join("uid_1000.json"), USER_FILE_BEFORE).unwrap();
+        std::fs::write(dir.join("machine.json"), MACHINE_FILE_BEFORE).unwrap();
+        let store = FileSettings::new(&dir, &LAYOUT);
+        assert_eq!(store.get("uid:1000").unwrap(), settings_before());
+        assert!(store.machine().root_elevation());
+        // Saving what was read writes the same bytes back.
+        store.set("uid:1000", &settings_before()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("users").join("uid_1000.json")).unwrap(),
+            USER_FILE_BEFORE
+        );
+        // An adb port of 0 reads as the default port, as before.
+        std::fs::write(
+            dir.join("users").join("uid_1001.json"),
+            r#"{"developer_mode": true, "adb_port": 0}"#,
+        )
+        .unwrap();
+        assert_eq!(store.get("uid:1001").unwrap().android().adb_port, 58526);
+        // A value of the wrong kind is refused as the field refused it.
+        std::fs::write(
+            dir.join("users").join("uid_1002.json"),
+            r#"{"adb_port": "5037"}"#,
+        )
+        .unwrap();
+        let why = store.get("uid:1002").unwrap_err();
+        assert!(
+            why.contains("invalid type: string \"5037\", expected u16 at line 1"),
+            "{why}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fr17_the_memory_store_keeps_android_values_too() {
+        let store = MemorySettings::default();
+        store.set("uid:1000", &settings_before()).unwrap();
+        assert_eq!(store.get("uid:1000").unwrap(), settings_before());
+        assert!(
+            store.get("uid:1001").unwrap().android().root_elevation,
+            "root elevation is the machine's"
+        );
+        assert!(!store.get("uid:1001").unwrap().android().developer_mode);
     }
 }

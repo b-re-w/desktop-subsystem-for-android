@@ -1,7 +1,7 @@
 //! `dsa` against a running service, over the platform's real local transport.
 
 use dsa_host_core::android_api::AndroidService;
-use dsa_host_core::android_settings::AndroidSettings;
+use dsa_host_core::android_settings::{AndroidOptionsOf, AndroidSettings};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -5574,10 +5574,8 @@ fn fr35_the_settings_apps_read_root_elevation_and_each_apps_level() {
     use dsa_host_core::host_api::ServiceFacts;
     let report = SettingsReport {
         install: Default::default(),
-        settings: dsa_host_core::settings::Settings {
-            root_elevation: true,
-            ..Default::default()
-        },
+        settings: dsa_host_core::settings::Settings::default()
+            .with_android(|android| android.root_elevation = true),
         facts: ServiceFacts::default(),
         network: None,
         adb_auto_connect_state: Default::default(),

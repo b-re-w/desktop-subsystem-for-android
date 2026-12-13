@@ -1321,9 +1321,6 @@ impl UserAndroid for UpdatingAndroid {
     fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
         UserAndroid::fixed_graphics_memory(&*self.session)
     }
-    fn links_in_android(&self, on: bool) {
-        UserAndroid::links_in_android(&*self.session, on)
-    }
     fn dns_answered_by_host(&self) -> Option<bool> {
         UserAndroid::dns_answered_by_host(&*self.session)
     }

@@ -351,7 +351,10 @@ fn rig(with_image: bool) -> Rig {
     let updates = open_updates(config(&root, &first, None), "t")
         .unwrap()
         .unwrap();
-    let settings = Arc::new(FileSettings::new(scratch("rig-settings")));
+    let settings = Arc::new(FileSettings::new(
+        scratch("rig-settings"),
+        &dsa_host_core::android_settings::LAYOUT,
+    ));
     let made = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&made);
     let base = Instant::now();
@@ -408,7 +411,7 @@ fn fr14_turned_off_updates_are_rechecked_after_a_minute() {
     rig.updates.store.follow_supported(&[16]).unwrap();
     let mut machine = rig.settings.machine();
     machine.image_updates = false;
-    rig.settings.set_machine(machine).unwrap();
+    rig.settings.set_machine(machine.clone()).unwrap();
     let fetch = Counting::nothing();
     let due = rig.base + FIRST_CHECK_DELAY;
     assert!(rig.checker.tick(due, &fetch));

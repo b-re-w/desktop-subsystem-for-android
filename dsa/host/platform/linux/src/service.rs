@@ -19,6 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::AndroidService;
+use dsa_host_core::android_settings::AndroidOptionsOf;
 use dsa_host_core::boot::{BootPlanner, MemoryInputs};
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::clock_trace::{ClockTrace, HostClock};
@@ -764,7 +765,11 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
                 let settings = factory_store.get(user).ok();
                 android.freeze_when_idle(settings.as_ref().is_some_and(|s| s.freeze));
                 android.share_clipboard(settings.as_ref().is_none_or(|s| s.clipboard));
-                android.links_in_android(settings.as_ref().is_some_and(|s| s.links_in_android));
+                dsa_host_core::android_api::session_part(android.as_ref()).links_in_android(
+                    settings
+                        .as_ref()
+                        .is_some_and(|s| s.android().links_in_android),
+                );
                 android.image_auto_restart(settings.as_ref().is_none_or(|s| s.image_auto_restart));
                 android
                     .trust_host_certificates(settings.as_ref().is_none_or(|s| s.host_certificates));
@@ -776,11 +781,14 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
                             s.shared_folders.clone()
                         }),
                 );
-                dsa_host_core::android_api::session_part(android.as_ref())
-                    .adb_auto_connect(settings.as_ref().is_none_or(|s| s.adb_auto_connect));
-                if let Some(settings) = settings.as_ref().filter(|s| s.developer_mode) {
+                dsa_host_core::android_api::session_part(android.as_ref()).adb_auto_connect(
+                    settings
+                        .as_ref()
+                        .is_none_or(|s| s.android().adb_auto_connect),
+                );
+                if let Some(settings) = settings.as_ref().filter(|s| s.android().developer_mode) {
                     if let Err(why) = dsa_host_core::android_api::session_part(android.as_ref())
-                        .developer_mode(true, settings.adb_port)
+                        .developer_mode(true, settings.android().adb_port)
                     {
                         eprintln!("{user}: developer mode: {why}");
                     }
@@ -1005,7 +1013,7 @@ mod tests {
 
     #[test]
     fn fr35_the_test_approver_uses_real_settings_and_clears_grace_on_a_new_boot() {
-        use dsa_host_core::android_settings::AndroidSettings;
+        use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
         use dsa_host_core::root_approval::{
             ApprovalPrompt, FolderApprover, RootApproval, ANSWER_FILE, REQUESTS_FILE,
         };
@@ -1019,7 +1027,7 @@ mod tests {
 
         let store: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
         let mut machine = store.machine();
-        machine.root_elevation = true;
+        machine.set_root_elevation(true);
         store.set_machine(machine).unwrap();
         store.set_root_app("uid:0", "com.termux", "ask").unwrap();
 

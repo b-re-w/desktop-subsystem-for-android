@@ -3762,10 +3762,13 @@ mod real_input {
             HostApiClient::connect(&mut AsUser(running._api.clone()), "test settings", WAIT)
                 .expect("connecting to the service");
         let on = client
-            .set_settings(&Settings {
-                touch_gestures_off: true,
-                ..Settings::default()
-            })
+            .set_settings(
+                &Settings {
+                    touch_gestures_off: true,
+                    ..Settings::default()
+                },
+                &dsa_host_core::android_api::SETTINGS_WIRE,
+            )
             .expect("turning the setting on");
         assert!(on.settings.touch_gestures_off);
 

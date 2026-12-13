@@ -74,6 +74,7 @@ use std::time::{Duration, Instant};
 use boot_check::{lock, run_bounded, Process as Service, Watchdog};
 
 use dsa_host_core::android_api::AndroidClient;
+use dsa_host_core::android_settings::{AndroidOptions, AndroidOptionsOf};
 use dsa_host_core::guest_log::LogFilter;
 use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::video::{
@@ -461,9 +462,16 @@ fn fr35_set_machine_switch_as_admin() {
     };
     let enabled = std::env::var("DSA_ROOT_TEST_ENABLED").unwrap() == "1";
     let mut api = client(Path::new(&socket), Duration::from_secs(10));
-    let mut settings = api.settings().unwrap().settings;
-    settings.root_elevation = enabled;
-    api.set_settings(&settings).unwrap();
+    let mut settings = api
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap()
+        .settings;
+    settings.set_android(AndroidOptions {
+        root_elevation: enabled,
+        ..settings.android()
+    });
+    api.set_settings(&settings, &dsa_host_core::android_api::SETTINGS_WIRE)
+        .unwrap();
 }
 
 fn root_approval_check(
@@ -2047,7 +2055,9 @@ fn certificate_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(
             ))
         }
     }
-    let report = api.settings().map_err(|e| e.to_string())?;
+    let report = api
+        .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+        .map_err(|e| e.to_string())?;
     if !report
         .imported_certificates
         .iter()
@@ -2062,7 +2072,8 @@ fn certificate_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(
     // Off: the root goes, and Android's own stay.
     let mut wanted = report.settings;
     wanted.host_certificates = false;
-    api.set_settings(&wanted).map_err(|e| e.to_string())?;
+    api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE)
+        .map_err(|e| e.to_string())?;
     wait_for_https(
         adb,
         dir,
@@ -2077,7 +2088,8 @@ fn certificate_check(api: &mut HostApiClient, adb: &Adb, dir: &Path) -> Result<(
 
     // On again, then the root taken away on the host.
     wanted.host_certificates = true;
-    api.set_settings(&wanted).map_err(|e| e.to_string())?;
+    api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE)
+        .map_err(|e| e.to_string())?;
     wait_for_https(
         adb,
         dir,
@@ -2231,14 +2243,17 @@ fn boot_check(check_media: bool, check_root: bool, check_certificates: bool) {
     );
 
     // Developer mode, so adb reaches the guest through the service's loopback port.
-    let mut wanted = match api.settings() {
+    let mut wanted = match api.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
         Ok(report) => report.settings,
         Err(why) => fail(format!("reading the settings: {why}"), &service, &log),
     };
-    wanted.developer_mode = true;
-    wanted.adb_auto_connect = false;
-    let port = wanted.adb_port;
-    if let Err(why) = api.set_settings(&wanted) {
+    wanted.set_android(AndroidOptions {
+        developer_mode: true,
+        adb_auto_connect: false,
+        ..wanted.android()
+    });
+    let port = wanted.android().adb_port;
+    if let Err(why) = api.set_settings(&wanted, &dsa_host_core::android_api::SETTINGS_WIRE) {
         fail(format!("turning developer mode on: {why}"), &service, &log);
     }
     let adb = Adb {

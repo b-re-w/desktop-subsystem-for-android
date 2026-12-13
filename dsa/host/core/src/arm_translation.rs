@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::android_settings::AndroidSettings;
+use crate::android_settings::{AndroidOptionsOf, AndroidSettings};
 use crate::settings::SettingsStore;
 
 /// The package's description, in its folder.
@@ -360,7 +360,10 @@ pub fn bootconfig_for(
         eprintln!("arm translation: {user}'s package is not known ({why}); booting without it");
         None
     });
-    let enabled = store.get(user).map(|s| s.arm_translation).unwrap_or(true);
+    let enabled = store
+        .get(user)
+        .map(|s| s.android().arm_translation)
+        .unwrap_or(true);
     let default = image_dir.and_then(default_package);
     let chosen = choose(installed.as_ref(), default.as_ref(), enabled);
     match &chosen {
@@ -707,10 +710,7 @@ mod tests {
         store
             .set(
                 user,
-                &Settings {
-                    arm_translation: false,
-                    ..Settings::default()
-                },
+                &Settings::default().with_android(|android| android.arm_translation = false),
             )
             .unwrap();
         assert_eq!(bootconfig_for(&store, user, Some(&dir), &disk), "");

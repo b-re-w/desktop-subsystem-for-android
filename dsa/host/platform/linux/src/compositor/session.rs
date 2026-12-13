@@ -874,7 +874,11 @@ fn start_renderer(
     to_main: ToMain,
 ) -> Arc<RendererClient> {
     let render_gpu = connect()
-        .and_then(|mut client| client.settings().map_err(|error| error.to_string()))
+        .and_then(|mut client| {
+            client
+                .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
+                .map_err(|error| error.to_string())
+        })
         .map(|report| report.settings.render_gpu)
         .unwrap_or_default();
     let sink = FrameSink {

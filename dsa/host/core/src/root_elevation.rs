@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::android_api::AndroidUser;
-use crate::android_settings::AndroidSettings;
+use crate::android_settings::{AndroidMachineOptions, AndroidOptionsOf, AndroidSettings};
 use crate::settings::SettingsStore;
 
 /// How long an approval lasts, per app. Linux sudo's `timestamp_timeout` default.
@@ -312,7 +312,7 @@ impl Default for Policy {
 /// `user`'s developer mode is on, the adb shell item is among them at its stored level (ask
 /// unless set); with developer mode off adb is closed, so the item is left out.
 pub fn stored(store: &dyn SettingsStore, user: &str) -> (bool, Vec<AppLevel>) {
-    let on = store.machine().root_elevation;
+    let on = store.machine().root_elevation();
     let saved = match store.root_apps(user) {
         Ok(apps) => Some(apps),
         Err(why) => {
@@ -322,7 +322,7 @@ pub fn stored(store: &dyn SettingsStore, user: &str) -> (bool, Vec<AppLevel>) {
     };
     let developer_mode = store
         .get(user)
-        .map(|settings| settings.developer_mode)
+        .map(|settings| settings.android().developer_mode)
         .unwrap_or(false);
     let mut apps: Vec<AppLevel> = saved
         .iter()
@@ -592,13 +592,11 @@ mod tests {
 
     #[test]
     fn fr35_adb_shell_asks_for_root_like_an_app() {
-        use crate::settings::{MachineSettings, MemorySettings};
+        use crate::android_settings::AndroidOptions;
+        use crate::settings::MemorySettings;
         let store = MemorySettings::default();
         store
-            .set_machine(MachineSettings {
-                root_elevation: true,
-                ..store.machine()
-            })
+            .set_machine(store.machine().with_root_elevation(true))
             .unwrap();
         // Developer mode off: adb is closed, so the item is not given to Android.
         let (on, apps) = stored(&store, "u");
@@ -606,7 +604,10 @@ mod tests {
         assert!(apps.iter().all(|app| app.package != ADB_SHELL_PACKAGE));
         // Developer mode on: the item asks by default.
         let mut settings = store.get("u").unwrap();
-        settings.developer_mode = true;
+        settings.set_android(AndroidOptions {
+            developer_mode: true,
+            ..settings.android()
+        });
         store.set("u", &settings).unwrap();
         let (_, apps) = stored(&store, "u");
         assert!(apps.contains(&AppLevel {

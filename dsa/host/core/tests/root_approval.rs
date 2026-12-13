@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::android_settings::AndroidSettings;
+use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidSettings};
 use dsa_host_core::root_approval::{
     command_text, ApprovalPrompt, ApprovalRequest, LogLine, PromptAnswer, RootApproval,
 };
@@ -70,10 +70,7 @@ impl Fixture {
     fn new(levels: &[(&str, &str)], answers: Vec<PromptAnswer>) -> Fixture {
         let store = Arc::new(MemorySettings::default());
         store
-            .set_machine(MachineSettings {
-                root_elevation: true,
-                ..Default::default()
-            })
+            .set_machine(MachineSettings::default().with_root_elevation(true))
             .unwrap();
         for (package, level) in levels {
             store.set_root_app(USER, package, level).unwrap();
@@ -347,10 +344,7 @@ fn fr35_the_feature_turned_off_stops_approvals_and_turned_on_waits_for_a_restart
     let approval = fixture.approval();
     fixture
         .store
-        .set_machine(MachineSettings {
-            root_elevation: false,
-            ..Default::default()
-        })
+        .set_machine(MachineSettings::default().with_root_elevation(false))
         .unwrap();
     assert!(
         !approval
@@ -360,10 +354,7 @@ fn fr35_the_feature_turned_off_stops_approvals_and_turned_on_waits_for_a_restart
     // On again, but this boot was told it is off: still denied until Android restarts.
     fixture
         .store
-        .set_machine(MachineSettings {
-            root_elevation: true,
-            ..Default::default()
-        })
+        .set_machine(MachineSettings::default().with_root_elevation(true))
         .unwrap();
     assert!(
         !approval

@@ -16,6 +16,7 @@
 //! | `AlternativeStores` | 0 or 1 | whether the alternative stores and microG may be installed |
 //! | `GooglePlay` | 0 or 1 | whether Google Play may be installed and used |
 
+use crate::android_settings::{AndroidMachineOptions, AndroidOptions, AndroidOptionsOf};
 use crate::install_policy::{parse_allowlist, AllowEntry, InstallPolicy, Locks, Mode};
 use crate::org_policy::{
     managed_refusal, FlagField, MachineField, OrgPolicy, PolicyEntry, PolicyKind,
@@ -108,11 +109,16 @@ pub static ENTRIES: [PolicyEntry; 7] = [
         kind: PolicyKind::Flag,
         describe: |decided| format!("root elevation {}", on_off(decided)),
         field: Some(FlagField {
-            user: |settings| settings.root_elevation,
-            set_user: |settings, on| settings.root_elevation = on,
+            user: |settings| settings.android().root_elevation,
+            set_user: |settings, on| {
+                settings.set_android(AndroidOptions {
+                    root_elevation: on,
+                    ..settings.android()
+                })
+            },
             machine: Some(MachineField {
-                get: |machine| machine.root_elevation,
-                set: |machine, on| machine.root_elevation = on,
+                get: |machine| machine.root_elevation(),
+                set: |machine, on| machine.set_root_elevation(on),
             }),
         }),
     },
@@ -133,8 +139,13 @@ pub static ENTRIES: [PolicyEntry; 7] = [
         kind: PolicyKind::Flag,
         describe: |decided| format!("developer mode {}", on_off(decided)),
         field: Some(FlagField {
-            user: |settings| settings.developer_mode,
-            set_user: |settings, on| settings.developer_mode = on,
+            user: |settings| settings.android().developer_mode,
+            set_user: |settings, on| {
+                settings.set_android(AndroidOptions {
+                    developer_mode: on,
+                    ..settings.android()
+                })
+            },
             machine: None,
         }),
     },
@@ -359,12 +370,9 @@ mod tests {
         let inner: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
         let store = ManagedSettings::new(inner.clone(), policy.clone());
         // No policy: the user's choices stand.
-        let mine = Settings {
-            developer_mode: true,
-            ..Settings::default()
-        };
+        let mine = Settings::default().with_android(|android| android.developer_mode = true);
         store.set(USER, &mine).unwrap();
-        assert!(store.get(USER).unwrap().developer_mode);
+        assert!(store.get(USER).unwrap().android().developer_mode);
         // The organization turns developer mode off and sets no-sideload: they win at once,
         // without anything starting again.
         source.change(vec![
@@ -377,9 +385,9 @@ mod tests {
             value(names::ROOT_APPROVAL, PolicyValue::Text("admin".into())),
             value(names::GOOGLE_PLAY, PolicyValue::Number(0)),
         ]);
-        assert!(!store.get(USER).unwrap().developer_mode);
+        assert!(!store.get(USER).unwrap().android().developer_mode);
         assert_eq!(store.install_policy().unwrap().mode, Mode::NoSideload);
-        assert!(!store.machine().root_elevation);
+        assert!(!store.machine().root_elevation());
         assert!(!store.locks().google_play_allowed());
         assert_eq!(
             policy.current().managed(),
@@ -403,15 +411,15 @@ mod tests {
         // underneath.
         let other = Settings {
             clipboard: false,
-            developer_mode: false,
             ..Settings::default()
-        };
+        }
+        .with_android(|android| android.developer_mode = false);
         store.set(USER, &other).unwrap();
         assert!(!store.get(USER).unwrap().clipboard);
-        assert!(inner.get(USER).unwrap().developer_mode);
+        assert!(inner.get(USER).unwrap().android().developer_mode);
         // The organization drops the policy: the user's choice applies again.
         source.change(Vec::new());
-        assert!(store.get(USER).unwrap().developer_mode);
+        assert!(store.get(USER).unwrap().android().developer_mode);
         assert_eq!(store.install_policy().unwrap().mode, Mode::Open);
         assert!(store.locks().google_play_allowed());
     }

@@ -295,7 +295,7 @@ impl Service {
     /// Reads the user's setting again; the last value stays while the service cannot say.
     fn refresh(&mut self) -> bool {
         if let Some(client) = self.connected() {
-            match client.settings() {
+            match client.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
                 Ok(report) => self.wanted = report.settings.touch_gestures_off,
                 Err(_) => self.client = None,
             }
@@ -589,7 +589,7 @@ mod tests {
             let mut api = self.api.clone();
             HostApiClient::connect(&mut api, "test", ANSWER)
                 .unwrap()
-                .settings()
+                .settings(&dsa_host_core::host_api::NoGuestSettings)
                 .unwrap()
                 .touch_gestures
         }

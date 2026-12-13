@@ -749,7 +749,7 @@ fn watch(
         };
         last_error.clear();
         let ask_before_stop = connect()
-            .and_then(|mut client| client.settings())
+            .and_then(|mut client| client.settings(&dsa_host_core::android_api::SETTINGS_WIRE))
             .ok()
             .map(|settings| !settings.settings.stop_without_asking);
         let began = Feed::Began {
@@ -801,9 +801,13 @@ fn handle_reports(
             TrayReport::Command(package, command) => client.act_on_background(package, *command),
             TrayReport::Media(package, command) => client.control_media(package, *command),
             TrayReport::NeverAskBeforeStop => {
-                let mut settings = client.settings()?.settings;
+                let mut settings = client
+                    .settings(&dsa_host_core::android_api::SETTINGS_WIRE)?
+                    .settings;
                 settings.stop_without_asking = true;
-                client.set_settings(&settings).map(|_| ())
+                client
+                    .set_settings(&settings, &dsa_host_core::android_api::SETTINGS_WIRE)
+                    .map(|_| ())
             }
         });
         if let Err(error) = result {
