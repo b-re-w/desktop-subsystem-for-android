@@ -886,7 +886,9 @@ fn move_user_disks(config: &HostConfig, build: &str) {
 
 /// Moves every user's DSA folder to the location the installer recorded, when it differs from
 /// the one last applied. It runs as the service starts, before any user's Android does: an
-/// installation that changes the location stops the service, and so Android, first.
+/// installation that changes the location stops the service, and so Android, first. While
+/// it moves, the service tells the service manager its start goes on after every file and every
+/// 64 MiB copied, so a move across drives never runs past the start's wait hint.
 fn move_user_data_folders(config: &HostConfig, build: &str) {
     let current = match crate::paths::UserDataLocation::recorded() {
         Ok(location) => location,
