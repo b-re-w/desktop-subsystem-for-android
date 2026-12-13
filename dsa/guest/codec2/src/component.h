@@ -119,9 +119,9 @@ class Component : public c2aidl::BnComponent {
     bool finish(c2aidl::Work work, AHardwareBuffer* output, uint32_t width, uint32_t height, bool eos);
     // A buffer for a picture that arrived with `ticket`, once its consumer has stopped reading
     // it; null when none came in time or the gate closed. `from` is the surface's allocator
-    // it came from, when it did.
+    // it came from, when it did. `answer` says what the surface did, for the starvation watch.
     AHardwareBuffer* allocate(uint32_t width, uint32_t height, uint64_t ticket,
-                              std::shared_ptr<c2aidl::IGraphicBufferAllocator>* from);
+                              std::shared_ptr<c2aidl::IGraphicBufferAllocator>* from, SurfaceAnswer* answer);
     // Gives back a buffer that will not go out, so its surface can hand it out again.
     void discard(AHardwareBuffer* buffer, const std::shared_ptr<c2aidl::IGraphicBufferAllocator>& from);
     void closeHost();

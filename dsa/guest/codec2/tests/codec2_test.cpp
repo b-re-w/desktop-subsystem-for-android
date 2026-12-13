@@ -264,6 +264,47 @@ TEST(fr26_a_session_whose_surface_gives_no_buffer_back_is_reported_once_to_recov
     EXPECT_TRUE(watch.noBuffer(start + std::chrono::seconds(11)));
 }
 
+TEST(fr26_a_slow_consumer_is_never_reported_as_a_lost_surface) {
+    using std::chrono::milliseconds;
+    StarvationWatch watch(std::chrono::seconds(10), 10);
+    const auto start = StarvationWatch::Clock::now();
+    int reported = 0;
+    // A minute of pictures dropped because the consumer kept every buffer, with now and then
+    // one that came back only after the fence wait: the surface is slow, not lost.
+    for (int i = 0; i < 600; ++i) {
+        const SurfaceAnswer answer = i % 50 == 49 ? SurfaceAnswer::Late : SurfaceAnswer::Waited;
+        reported += watch.dropped(answer, start + milliseconds(100 * i)) ? 1 : 0;
+    }
+    EXPECT_EQ(reported, 0);
+    // A consumer that gives nothing back for the whole minute is still only slow.
+    for (int i = 0; i < 600; ++i) {
+        reported += watch.dropped(SurfaceAnswer::Waited, start + std::chrono::seconds(60) + milliseconds(100 * i))
+                        ? 1
+                        : 0;
+    }
+    EXPECT_EQ(reported, 0);
+}
+
+TEST(fr26_a_surface_that_refuses_every_buffer_is_reported_once) {
+    using std::chrono::milliseconds;
+    StarvationWatch watch(std::chrono::seconds(10), 10);
+    const auto start = StarvationWatch::Clock::now();
+    int reported = 0;
+    for (int i = 0; i < 200; ++i) {
+        reported += watch.dropped(SurfaceAnswer::Refused, start + milliseconds(100 * i)) ? 1 : 0;
+    }
+    EXPECT_EQ(reported, 1);
+    // A buffer that comes ends the run; refusals start a new one that waits its full limit.
+    EXPECT_TRUE(!watch.dropped(SurfaceAnswer::Given, start + std::chrono::seconds(21)));
+    reported = 0;
+    for (int i = 0; i < 50; ++i) {
+        reported += watch.dropped(SurfaceAnswer::Refused, start + std::chrono::seconds(22) + milliseconds(100 * i))
+                        ? 1
+                        : 0;
+    }
+    EXPECT_EQ(reported, 0);
+}
+
 TEST(fr26_the_platforms_verbose_lines_are_not_written_unless_their_tag_asks) {
     gLoggablePriority = ANDROID_LOG_INFO;
     const int before = gLogLinesWritten;

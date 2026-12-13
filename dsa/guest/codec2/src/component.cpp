@@ -527,7 +527,8 @@ void Component::discard(AHardwareBuffer* buffer, const std::shared_ptr<IGraphicB
 }
 
 AHardwareBuffer* Component::allocate(uint32_t width, uint32_t height, uint64_t ticket,
-                                     std::shared_ptr<IGraphicBufferAllocator>* from) {
+                                     std::shared_ptr<IGraphicBufferAllocator>* from, SurfaceAnswer* answer) {
+    *answer = SurfaceAnswer::Waited;
     std::shared_ptr<IGraphicBufferAllocator> igba;
     int waitable = -1;
     {
@@ -575,11 +576,13 @@ AHardwareBuffer* Component::allocate(uint32_t width, uint32_t height, uint64_t t
                                        mInfo.name, failures);
                         }
                         discard(buffer, igba);
+                        *answer = SurfaceAnswer::Late;
                         return nullptr;
                     }
                 }
                 mAllocateFailures.reset();
                 *from = igba;
+                *answer = SurfaceAnswer::Given;
                 return buffer;
             }
             if (peerIsGone(result.getExceptionCode(), result.getStatus())) {
@@ -593,6 +596,7 @@ AHardwareBuffer* Component::allocate(uint32_t width, uint32_t height, uint64_t t
                 case AllocateFailure::Stopped:
                     return nullptr;
                 case AllocateFailure::Failed:
+                    *answer = SurfaceAnswer::Refused;
                     if (mAllocateFailures.shouldLog(&failures)) {
                         CODEC_LOGE("%s: the surface gave no %ux%u buffer (%u in a row): %s", mInfo.name, width,
                                    height, failures, result.getDescription().c_str());
@@ -631,6 +635,7 @@ AHardwareBuffer* Component::allocate(uint32_t width, uint32_t height, uint64_t t
     desc.usage = usage | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN;
     AHardwareBuffer* buffer = nullptr;
     if (AHardwareBuffer_allocate(&desc, &buffer) != 0) {
+        *answer = SurfaceAnswer::Refused;
         if (mAllocateFailures.shouldLog(&failures)) {
             CODEC_LOGE("%s: cannot allocate a %ux%u picture buffer (%u in a row)", mInfo.name, width, height,
                        failures);
@@ -638,6 +643,7 @@ AHardwareBuffer* Component::allocate(uint32_t width, uint32_t height, uint64_t t
         return nullptr;
     }
     mAllocateFailures.reset();
+    *answer = SurfaceAnswer::Given;
     return buffer;
 }
 
@@ -656,7 +662,8 @@ void Component::picture(const Frame& frame, uint64_t ticket, Clock::time_point a
     times.queued = since(arrived, begun);
     const PictureSize bufferSize = bufferSizeFor(frame.width, frame.height);
     std::shared_ptr<IGraphicBufferAllocator> from;
-    AHardwareBuffer* buffer = allocate(bufferSize.width, bufferSize.height, ticket, &from);
+    SurfaceAnswer answer = SurfaceAnswer::Waited;
+    AHardwareBuffer* buffer = allocate(bufferSize.width, bufferSize.height, ticket, &from, &answer);
     const Clock::time_point allocated = Clock::now();
     times.buffer = since(begun, allocated);
     const bool gotBuffer = buffer != nullptr;
@@ -754,13 +761,16 @@ void Component::picture(const Frame& frame, uint64_t ticket, Clock::time_point a
         mStarvation.reset();
     } else {
         mStats.dropped(handed, gotBuffer ? Drop::NotWritten : Drop::NoBuffer);
-        if (!gotBuffer && mStarvation.noBuffer(handed)) {
-            // The surface has given no buffer back for any picture in a long while. The screen
-            // keeps the last picture shown, as no unwritten buffer ever goes out; the session
-            // is reported broken so the app makes a new decoder and surface buffers, as it
-            // does for any codec error, instead of showing that one picture for minutes.
-            CODEC_LOGE("%s: the surface has given no buffer back for 10 s or more; the decoder reports an error "
-                       "so the app starts it again",
+        if (gotBuffer) {
+            // A buffer came and only its write failed: the surface is alive.
+            mStarvation.reset();
+        } else if (mStarvation.dropped(answer, handed)) {
+            // The surface's allocator has refused every ask for a buffer in a long while: the
+            // surface is gone, not slow. The screen keeps the last picture shown, as no
+            // unwritten buffer ever goes out; the session is reported broken so the app makes a
+            // new decoder and surface, as it does for any codec error.
+            CODEC_LOGE("%s: the surface has refused every buffer for 10 s or more; the decoder reports an "
+                       "error so the app starts it again",
                        mInfo.name);
             if (mListener && !mPeerGone.load()) {
                 Status starved;
