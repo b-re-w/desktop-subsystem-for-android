@@ -225,7 +225,10 @@ fn fr2_tray_words_read_in_every_language() {
             words.cancel,
         ] {
             assert!(!text.trim().is_empty(), "{}", language.tag());
-            assert!(!text.contains('\u{2014}'), "{}: {text}", language.tag());
+            // The house style has no em dash (U+2014); the character is built from its code so
+            // this file does not hold it.
+            let em_dash = char::from_u32(0x2014).unwrap();
+            assert!(!text.contains(em_dash), "{}: {text}", language.tag());
         }
         assert_eq!(placeholders(words.ask_body), placeholders(english.ask_body));
     }
