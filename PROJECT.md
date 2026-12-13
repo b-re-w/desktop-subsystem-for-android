@@ -212,6 +212,7 @@ B1과 B2는 커널 없이 시험할 수 있어서 트랙 A와 같이 간다. B3�
 | winget과 Microsoft Store 배포, 릴리스 코드 서명 | 소유자가 다시 시작할 때. 서명 공급자(Q7)부터 정한다 | SPEC FR-37, RESEARCH R74 |
 | Linux 패키지 저장소(apt, dnf) 공개 | 소유자가 다시 시작할 때. 서명 키 시크릿 `DSA_REPO_GPG_KEY`를 넣는 것부터 한다. GitHub Pages는 이미 https다. 그때까지 Linux 패키지는 저장소를 등록하지 않고, 새 버전은 릴리스에서 받는다 | INTENT D22, SPEC FR-15 |
 | 옮긴 디스크의 `/data` 줄이기 | 볼륨 크기로 커진 1.1.0 이전 디스크의 그룹 메모리(약 1 MiB)와 비트맵 캐시가 문제로 재어질 때. 오프라인 `resize2fs`와 undo 파일 | INTENT_legacy D31, SPEC_legacy NFR-9, RESEARCH R78 |
+| 놓인 위젯의 앱을 Doze에서 계속 허용하기 | 새 구조에서 Doze를 어떻게 다룰지 정해진 뒤. 지금은 `Session::add_widget`이 Doze를 건드리지 않아 위젯을 둔 앱의 네트워크가 막힌다(이슈 1263의 남는 원인) | SPEC FR-12 |
 | Linux와 macOS 호스트의 디스크 따라가기 | Windows의 대안 C가 PC에서 확인된 뒤. core의 볼륨 값과 bootconfig를 두 호스트가 넘기기만 하면 된다 | INTENT_legacy D31, D9, SPEC_legacy NFR-9 |
 
 ## 정해 주셔야 할 것
