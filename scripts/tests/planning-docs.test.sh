@@ -30,7 +30,7 @@ case "$branch" in
         ;;
 esac
 
-required=(AGENTS.md PROJECT.md docs/INTENT.md docs/SPEC.md)
+required=(AGENTS.md PROJECT.md docs/INTENT.md docs/SPEC.md docs/INTENT_legacy.md docs/SPEC_legacy.md)
 missing=()
 for doc in "${required[@]}"; do
     [[ -s "$doc" ]] || missing+=("$doc")
