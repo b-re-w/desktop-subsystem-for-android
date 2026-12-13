@@ -63,7 +63,7 @@ pub use dsx_hal::host_certificates::host as host_certificates;
 pub mod host_lock;
 #[cfg(target_os = "linux")]
 pub mod host_services;
-pub mod iio_scan;
+pub use dsx_hal::iio_scan;
 pub mod image;
 pub mod input;
 pub mod interface_language;

@@ -26,6 +26,9 @@
 #[cfg(windows)]
 #[path = "camera.mingw.rs"]
 pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "camera.linux.rs"]
+pub mod host;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
@@ -446,6 +449,153 @@ pub fn nv12_to_bgr(frame: &Frame) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+/// An empty NV12 picture of `width` by `height`.
+fn blank(width: u32, height: u32) -> Result<Frame, String> {
+    let stride = width + (width & 1);
+    let len = Frame::nv12_len(width, height, stride)
+        .ok_or_else(|| format!("a picture of {width}x{height} cannot be made"))?;
+    Ok(Frame {
+        width,
+        height,
+        stride,
+        nv12: vec![0; len],
+        timestamp_ns: 0,
+    })
+}
+
+fn short(what: &str) -> String {
+    format!("the camera sent a {what} picture shorter than its size")
+}
+
+/// NV12 from an NV12 picture whose rows are `line` bytes apart, as a camera driver pads them.
+pub fn nv12_from_nv12(width: u32, height: u32, line: u32, bytes: &[u8]) -> Result<Frame, String> {
+    // Rows are never shorter than the picture is wide.
+    let line = line.max(width);
+    let mut frame = blank(width, height)?;
+    let (w, h, line, stride) = (
+        width as usize,
+        height as usize,
+        line as usize,
+        frame.stride as usize,
+    );
+    let chroma_rows = h.div_ceil(2);
+    if bytes.len() < line * (h + chroma_rows) - (line - w) {
+        return Err(short("NV12"));
+    }
+    for row in 0..h + chroma_rows {
+        let from = row * line;
+        frame.nv12[row * stride..row * stride + w].copy_from_slice(&bytes[from..from + w]);
+    }
+    Ok(frame)
+}
+
+/// NV12 from a YUYV (4:2:2, packed) picture whose rows are `line` bytes apart.
+pub fn nv12_from_yuyv(width: u32, height: u32, line: u32, bytes: &[u8]) -> Result<Frame, String> {
+    // Rows are never shorter than the picture is wide.
+    let line = line.max(width * 2);
+    let mut frame = blank(width, height)?;
+    let (w, h, line, stride) = (
+        width as usize,
+        height as usize,
+        line as usize,
+        frame.stride as usize,
+    );
+    if bytes.len() < line * (h - 1) + w * 2 {
+        return Err(short("YUYV"));
+    }
+    let chroma = stride * h;
+    for y in 0..h {
+        let row = &bytes[y * line..y * line + w * 2];
+        for x in 0..w {
+            frame.nv12[y * stride + x] = row[x * 2];
+        }
+        if y % 2 == 0 {
+            // Each chroma sample is the mean of the two rows it stands for.
+            let below = if y + 1 < h {
+                &bytes[(y + 1) * line..(y + 1) * line + w * 2]
+            } else {
+                row
+            };
+            for pair in 0..w / 2 {
+                let at = pair * 4;
+                let u = (u16::from(row[at + 1]) + u16::from(below[at + 1])) / 2;
+                let v = (u16::from(row[at + 3]) + u16::from(below[at + 3])) / 2;
+                let to = chroma + (y / 2) * stride + pair * 2;
+                frame.nv12[to] = u as u8;
+                frame.nv12[to + 1] = v as u8;
+            }
+        }
+    }
+    Ok(frame)
+}
+
+/// NV12 from an I420 (4:2:0, three planes) picture whose luma rows are `line` bytes apart.
+pub fn nv12_from_i420(width: u32, height: u32, line: u32, bytes: &[u8]) -> Result<Frame, String> {
+    // Rows are never shorter than the picture is wide.
+    let line = line.max(width);
+    let mut frame = blank(width, height)?;
+    let (w, h, line, stride) = (
+        width as usize,
+        height as usize,
+        line as usize,
+        frame.stride as usize,
+    );
+    let (cw, ch, cline) = (w.div_ceil(2), h.div_ceil(2), line.div_ceil(2));
+    let u_at = line * h;
+    let v_at = u_at + cline * ch;
+    if bytes.len() < v_at + cline * ch {
+        return Err(short("I420"));
+    }
+    for y in 0..h {
+        frame.nv12[y * stride..y * stride + w].copy_from_slice(&bytes[y * line..y * line + w]);
+    }
+    let chroma = stride * h;
+    for y in 0..ch {
+        for x in 0..cw {
+            let to = chroma + y * stride + x * 2;
+            frame.nv12[to] = bytes[u_at + y * cline + x];
+            frame.nv12[to + 1] = bytes[v_at + y * cline + x];
+        }
+    }
+    Ok(frame)
+}
+
+/// The BT.601 limited-range Y, U and V of an RGB pixel.
+fn yuv(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
+    let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+    let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+    let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+    (
+        y.clamp(0, 255) as u8,
+        u.clamp(0, 255) as u8,
+        v.clamp(0, 255) as u8,
+    )
+}
+
+/// NV12 from tightly packed RGB pixels.
+pub fn nv12_from_rgb(width: u32, height: u32, rgb: &[u8]) -> Result<Frame, String> {
+    let mut frame = blank(width, height)?;
+    let (w, h, stride) = (width as usize, height as usize, frame.stride as usize);
+    if rgb.len() < w * h * 3 {
+        return Err(short("RGB"));
+    }
+    let chroma = stride * h;
+    for y in 0..h {
+        for x in 0..w {
+            let at = (y * w + x) * 3;
+            let (luma, u, v) = yuv(rgb[at], rgb[at + 1], rgb[at + 2]);
+            frame.nv12[y * stride + x] = luma;
+            if y % 2 == 0 && x % 2 == 0 {
+                let to = chroma + (y / 2) * stride + x;
+                frame.nv12[to] = u;
+                frame.nv12[to + 1] = v;
+            }
+        }
+    }
+    Ok(frame)
 }
 
 /// Why a connection ended.

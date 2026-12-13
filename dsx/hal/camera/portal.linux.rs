@@ -2,8 +2,8 @@
 //! `/dev/video*` itself: one in a sandbox (a snap, a container), or on a desktop that gives
 //! cameras only through PipeWire.
 //!
-//! The portal (`org.freedesktop.portal.Camera`) asks the user once whether DSA may use the
-//! camera, and then hands over a PipeWire connection that reaches only the cameras. The
+//! The portal (`org.freedesktop.portal.Camera`) asks the user once whether the subsystem may
+//! use the camera, and then hands over a PipeWire connection that reaches only the cameras. The
 //! pictures are read from it by GStreamer's PipeWire source in a child process, which
 //! scales and converts them to the NV12 size the guest asked for and writes them whole to a
 //! pipe. The camera runs only while the child does: from the guest's open to its stop.
@@ -21,13 +21,13 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use dsa_host_core::camera::{Camera, CameraStream, CameraWatch, Cameras, Facing, Frame, Mode};
+use crate::camera::{Camera, CameraStream, CameraWatch, Cameras, Facing, Frame, Mode};
+use dsx_base::dbus::{portal_request, proxy, PORTAL, PORTAL_PATH};
+use dsx_base::identity::Identity;
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
-use super::camera::{encode_jpeg, V4l2Cameras};
-use super::dbus::portal_request;
-use super::Log;
+use super::{encode_jpeg, Log, V4l2Cameras, VideoNodeWatch};
 
 const CAMERA: &str = "org.freedesktop.portal.Camera";
 
@@ -40,13 +40,17 @@ const SIZES: [(u32, u32); 4] = [(640, 480), (1280, 720), (1920, 1080), (320, 240
 /// The cameras this lender can reach: Video4Linux2's, else the portal's.
 pub struct HostCameras {
     direct: V4l2Cameras,
+    identity: Identity,
     log: Log,
 }
 
 impl HostCameras {
-    pub fn new(log: Log) -> HostCameras {
+    /// The cameras, lent to the guest of the subsystem `identity` names: the logs and the
+    /// portal's prompt name it.
+    pub fn new(log: Log, identity: Identity) -> HostCameras {
         HostCameras {
-            direct: V4l2Cameras::new(log.clone()),
+            direct: V4l2Cameras::new(log.clone(), identity),
+            identity,
             log,
         }
     }
@@ -63,17 +67,17 @@ struct PortalCameraWatch {
 impl PortalCameraWatch {
     fn start(changed: Arc<dyn Fn() + Send + Sync>) -> Result<PortalCameraWatch, String> {
         let connection = Connection::session().map_err(|e| e.to_string())?;
-        let properties = super::dbus::proxy(
+        let properties = proxy(
             &connection,
-            super::dbus::PORTAL,
-            super::dbus::PORTAL_PATH.into(),
+            PORTAL,
+            PORTAL_PATH.into(),
             "org.freedesktop.DBus.Properties",
         )?;
         let changes = properties
             .receive_signal("PropertiesChanged")
             .map_err(|e| e.to_string())?;
         let thread = std::thread::Builder::new()
-            .name("dsa-camera-portal".into())
+            .name("camera-portal".into())
             .spawn(move || {
                 for message in changes {
                     type Change = (String, HashMap<String, OwnedValue>, Vec<String>);
@@ -111,7 +115,7 @@ impl Drop for PortalCameraWatch {
 impl Cameras for HostCameras {
     fn watch(&self, changed: Box<dyn Fn() + Send + Sync>) -> Result<CameraWatch, String> {
         let changed: Arc<dyn Fn() + Send + Sync> = Arc::from(changed);
-        let nodes = super::camera::VideoNodeWatch::start(Arc::clone(&changed));
+        let nodes = VideoNodeWatch::start(Arc::clone(&changed));
         let portal = PortalCameraWatch::start(changed);
         match (nodes, portal) {
             (Err(nodes), Err(portal)) => Err(format!("{nodes}; the camera portal: {portal}")),
@@ -149,7 +153,7 @@ impl Cameras for HostCameras {
 
     fn open(&self, id: &str, mode: Mode, fps: u32) -> Result<Box<dyn CameraStream>, String> {
         if id == PORTAL_CAMERA_ID {
-            Ok(Box::new(PortalStream::open(mode, fps)?))
+            Ok(Box::new(PortalStream::open(mode, fps, self.identity)?))
         } else {
             self.direct.open(id, mode, fps)
         }
@@ -183,21 +187,17 @@ pub fn portal_camera() -> Camera {
 
 fn portal_camera_present() -> Result<bool, String> {
     let connection = Connection::session().map_err(|e| e.to_string())?;
-    let portal = super::dbus::proxy(
-        &connection,
-        super::dbus::PORTAL,
-        super::dbus::PORTAL_PATH.into(),
-        CAMERA,
-    )?;
+    let portal = proxy(&connection, PORTAL, PORTAL_PATH.into(), CAMERA)?;
     portal
         .get_property::<bool>("IsCameraPresent")
         .map_err(|e| e.to_string())
 }
 
-/// Asks the portal for the camera and returns the PipeWire connection it gives.
-fn open_remote() -> Result<OwnedFd, String> {
+/// Asks the portal for the camera for the subsystem `identity` names and returns the PipeWire
+/// connection it gives.
+fn open_remote(identity: Identity) -> Result<OwnedFd, String> {
     let connection = Connection::session().map_err(|e| e.to_string())?;
-    let token = format!("dsa_camera_{}", std::process::id());
+    let token = format!("{}_camera_{}", identity.desktop_id, std::process::id());
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("handle_token", Value::from(token.as_str()));
     let (code, _): (u32, HashMap<String, OwnedValue>) =
@@ -205,14 +205,12 @@ fn open_remote() -> Result<OwnedFd, String> {
             camera.call("AccessCamera", &(options,))
         })?;
     if code != 0 {
-        return Err("the user did not let DSA use the camera".into());
+        return Err(format!(
+            "the user did not let {} use the camera",
+            identity.short
+        ));
     }
-    let portal = super::dbus::proxy(
-        &connection,
-        super::dbus::PORTAL,
-        super::dbus::PORTAL_PATH.into(),
-        CAMERA,
-    )?;
+    let portal = proxy(&connection, PORTAL, PORTAL_PATH.into(), CAMERA)?;
     let empty: HashMap<&str, Value<'_>> = HashMap::new();
     let fd: zbus::zvariant::OwnedFd = portal
         .call("OpenPipeWireRemote", &(empty,))
@@ -261,11 +259,11 @@ struct PortalStream {
 }
 
 impl PortalStream {
-    fn open(mode: Mode, fps: u32) -> Result<PortalStream, String> {
+    fn open(mode: Mode, fps: u32, identity: Identity) -> Result<PortalStream, String> {
         if mode.width % 2 != 0 || mode.height % 2 != 0 {
             return Err("the camera's size must be even".into());
         }
-        let remote = open_remote()?;
+        let remote = open_remote(identity)?;
         let raw = remote.as_raw_fd();
         let mut command = Command::new("gst-launch-1.0");
         command
@@ -332,7 +330,7 @@ mod tests {
     #[test]
     fn fr26_the_portals_camera_is_offered_in_sizes_the_guest_takes() {
         let camera = portal_camera();
-        let offered = dsa_host_core::camera::offered_modes(&camera.modes);
+        let offered = crate::camera::offered_modes(&camera.modes);
         assert_eq!(offered.len(), SIZES.len());
         assert!(!camera.blocked);
         assert_eq!(camera.facing, Facing::External);

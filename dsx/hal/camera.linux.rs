@@ -1,4 +1,7 @@
-//! The computer's cameras, through Video4Linux2.
+//! The host's cameras on Linux, through Video4Linux2, else the desktop's camera portal
+//! ([`portal`], whose [`HostCameras`](portal::HostCameras) is what the camera port serves).
+//!
+//! [`v4l2`] holds the parts of Video4Linux2 the cameras use.
 //!
 //! Each `/dev/video*` node that captures video is one camera. Its sizes and rates come from
 //! the driver, in whichever of the formats this converts it offers (NV12, YUYV, I420, Motion
@@ -21,15 +24,26 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use dsa_host_core::camera::{
-    sensor_orientation, Camera, CameraStream, CameraWatch, Cameras, Facing, Frame, Mode,
+use crate::camera::{
+    nv12_from_i420, nv12_from_nv12, nv12_from_rgb, nv12_from_yuyv, sensor_orientation, Camera,
+    CameraStream, CameraWatch, Cameras, Facing, Frame, Mode,
 };
-use dsa_host_unix::wake::ListenWake;
-use dsa_transport::stream::Readiness;
-use dsa_transport::Closer;
+use dsx_base::identity::Identity;
+use dsx_transport::listen_wake::ListenWake;
+use dsx_transport::stream::Readiness;
+use dsx_transport::Closer;
 
-use super::v4l2::{self, Capture, Device};
-use super::Log;
+use self::v4l2::{Capture, Device};
+
+// The desktop's camera portal, for a lender that cannot open the camera nodes itself.
+#[path = "camera/portal.linux.rs"]
+pub mod portal;
+// The structures and requests of `linux/videodev2.h`.
+#[path = "camera/v4l2.linux.rs"]
+pub mod v4l2;
+
+/// Where the cameras write what the user should know.
+pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The formats this converts, the most direct first.
 const FORMATS: [u32; 5] = [
@@ -49,14 +63,17 @@ type SizeFormat = (u32, u32, u32);
 /// The cameras of this computer.
 pub struct V4l2Cameras {
     log: Log,
+    identity: Identity,
     /// For each camera listed, the format to capture each size in.
     formats: Mutex<HashMap<String, Vec<SizeFormat>>>,
 }
 
 impl V4l2Cameras {
-    pub fn new(log: Log) -> V4l2Cameras {
+    /// The cameras, lent to the guest of the subsystem `identity` names, which the log names.
+    pub fn new(log: Log, identity: Identity) -> V4l2Cameras {
         V4l2Cameras {
             log,
+            identity,
             formats: Mutex::new(HashMap::new()),
         }
     }
@@ -147,8 +164,9 @@ impl V4l2Cameras {
             }
         }
         if modes.is_empty() {
+            let Identity { guest, short, .. } = self.identity;
             (self.log)(&format!(
-                "camera {name} ({id}) is not lent to Android: it delivers no format DSA converts"
+                "camera {name} ({id}) is not lent to {guest}: it delivers no format {short} converts"
             ));
             return None;
         }
@@ -266,7 +284,7 @@ impl VideoNodeWatch {
         let wake = ListenWake::new().map_err(|e| format!("cannot make the watch's wake: {e}"))?;
         let closer = wake.closer();
         let thread = std::thread::Builder::new()
-            .name("dsa-camera-nodes".into())
+            .name("camera-nodes".into())
             .spawn(move || {
                 let mut buffer = vec![0u8; 4096];
                 while let Ok(Readiness::Ready) = wake.wait(raw, None) {
@@ -389,20 +407,6 @@ impl CameraStream for V4l2Stream {
     }
 }
 
-/// An empty NV12 picture of `width` by `height`.
-fn blank(width: u32, height: u32) -> Result<Frame, String> {
-    let stride = width + (width & 1);
-    let len = Frame::nv12_len(width, height, stride)
-        .ok_or_else(|| format!("a picture of {width}x{height} cannot be made"))?;
-    Ok(Frame {
-        width,
-        height,
-        stride,
-        nv12: vec![0; len],
-        timestamp_ns: 0,
-    })
-}
-
 /// Turns a picture the camera delivered in `format` into NV12.
 pub fn to_nv12(
     format: u32,
@@ -420,107 +424,6 @@ pub fn to_nv12(
     }
 }
 
-fn short(what: &str) -> String {
-    format!("the camera sent a {what} picture shorter than its size")
-}
-
-fn nv12_from_nv12(width: u32, height: u32, line: u32, bytes: &[u8]) -> Result<Frame, String> {
-    let mut frame = blank(width, height)?;
-    let (w, h, line, stride) = (
-        width as usize,
-        height as usize,
-        line as usize,
-        frame.stride as usize,
-    );
-    let chroma_rows = h.div_ceil(2);
-    if bytes.len() < line * (h + chroma_rows) - (line - w) {
-        return Err(short("NV12"));
-    }
-    for row in 0..h + chroma_rows {
-        let from = row * line;
-        frame.nv12[row * stride..row * stride + w].copy_from_slice(&bytes[from..from + w]);
-    }
-    Ok(frame)
-}
-
-fn nv12_from_yuyv(width: u32, height: u32, line: u32, bytes: &[u8]) -> Result<Frame, String> {
-    let mut frame = blank(width, height)?;
-    let (w, h, line, stride) = (
-        width as usize,
-        height as usize,
-        line as usize,
-        frame.stride as usize,
-    );
-    if bytes.len() < line * (h - 1) + w * 2 {
-        return Err(short("YUYV"));
-    }
-    let chroma = stride * h;
-    for y in 0..h {
-        let row = &bytes[y * line..y * line + w * 2];
-        for x in 0..w {
-            frame.nv12[y * stride + x] = row[x * 2];
-        }
-        if y % 2 == 0 {
-            // Each chroma sample is the mean of the two rows it stands for.
-            let below = if y + 1 < h {
-                &bytes[(y + 1) * line..(y + 1) * line + w * 2]
-            } else {
-                row
-            };
-            for pair in 0..w / 2 {
-                let at = pair * 4;
-                let u = (u16::from(row[at + 1]) + u16::from(below[at + 1])) / 2;
-                let v = (u16::from(row[at + 3]) + u16::from(below[at + 3])) / 2;
-                let to = chroma + (y / 2) * stride + pair * 2;
-                frame.nv12[to] = u as u8;
-                frame.nv12[to + 1] = v as u8;
-            }
-        }
-    }
-    Ok(frame)
-}
-
-fn nv12_from_i420(width: u32, height: u32, line: u32, bytes: &[u8]) -> Result<Frame, String> {
-    let mut frame = blank(width, height)?;
-    let (w, h, line, stride) = (
-        width as usize,
-        height as usize,
-        line as usize,
-        frame.stride as usize,
-    );
-    let (cw, ch, cline) = (w.div_ceil(2), h.div_ceil(2), line.div_ceil(2));
-    let u_at = line * h;
-    let v_at = u_at + cline * ch;
-    if bytes.len() < v_at + cline * ch {
-        return Err(short("I420"));
-    }
-    for y in 0..h {
-        frame.nv12[y * stride..y * stride + w].copy_from_slice(&bytes[y * line..y * line + w]);
-    }
-    let chroma = stride * h;
-    for y in 0..ch {
-        for x in 0..cw {
-            let to = chroma + y * stride + x * 2;
-            frame.nv12[to] = bytes[u_at + y * cline + x];
-            frame.nv12[to + 1] = bytes[v_at + y * cline + x];
-        }
-    }
-    Ok(frame)
-}
-
-/// The BT.601 limited-range Y, U and V of an RGB pixel.
-fn yuv(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
-    let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
-    let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-    let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-    let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-    (
-        y.clamp(0, 255) as u8,
-        u.clamp(0, 255) as u8,
-        v.clamp(0, 255) as u8,
-    )
-}
-
 /// The RGB of a BT.601 limited-range Y, U and V.
 fn rgb_of(y: u8, u: u8, v: u8) -> [u8; 3] {
     let c = 298 * (i32::from(y) - 16);
@@ -532,29 +435,6 @@ fn rgb_of(y: u8, u: u8, v: u8) -> [u8; 3] {
         clamp(c - 100 * d - 208 * e),
         clamp(c + 516 * d),
     ]
-}
-
-/// NV12 from tightly packed RGB pixels.
-pub fn nv12_from_rgb(width: u32, height: u32, rgb: &[u8]) -> Result<Frame, String> {
-    let mut frame = blank(width, height)?;
-    let (w, h, stride) = (width as usize, height as usize, frame.stride as usize);
-    if rgb.len() < w * h * 3 {
-        return Err(short("RGB"));
-    }
-    let chroma = stride * h;
-    for y in 0..h {
-        for x in 0..w {
-            let at = (y * w + x) * 3;
-            let (luma, u, v) = yuv(rgb[at], rgb[at + 1], rgb[at + 2]);
-            frame.nv12[y * stride + x] = luma;
-            if y % 2 == 0 && x % 2 == 0 {
-                let to = chroma + (y / 2) * stride + x;
-                frame.nv12[to] = u;
-                frame.nv12[to + 1] = v;
-            }
-        }
-    }
-    Ok(frame)
 }
 
 fn nv12_from_jpeg(bytes: &[u8]) -> Result<Frame, String> {
@@ -644,28 +524,6 @@ mod tests {
         assert_eq!(names, [b"tty5".as_slice(), b"video2".as_slice()]);
         assert!(!is_video_node(names[0]));
         assert!(is_video_node(names[1]));
-    }
-
-    #[test]
-    fn fr26_yuyv_pictures_become_nv12() {
-        // 2x2: luma 10, 20 / 30, 40; chroma U 100 and 120, V 200 and 220 over the two rows.
-        let yuyv = [10, 100, 20, 200, 30, 120, 40, 220];
-        let frame = to_nv12(v4l2::PIX_YUYV, 2, 2, 4, &yuyv).unwrap();
-        assert_eq!(frame.nv12, vec![10, 20, 30, 40, 110, 210]);
-    }
-
-    #[test]
-    fn fr26_i420_pictures_become_nv12() {
-        let i420 = [1, 2, 3, 4, 50, 60];
-        let frame = to_nv12(v4l2::PIX_YU12, 2, 2, 2, &i420).unwrap();
-        assert_eq!(frame.nv12, vec![1, 2, 3, 4, 50, 60]);
-    }
-
-    #[test]
-    fn fr26_nv12_pictures_drop_the_drivers_padding() {
-        let padded = [1, 2, 0, 0, 3, 4, 0, 0, 7, 8];
-        let frame = to_nv12(v4l2::PIX_NV12, 2, 2, 4, &padded).unwrap();
-        assert_eq!(frame.nv12, vec![1, 2, 3, 4, 7, 8]);
     }
 
     #[test]

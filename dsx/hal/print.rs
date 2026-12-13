@@ -27,6 +27,9 @@
 #[cfg(windows)]
 #[path = "print.mingw.rs"]
 pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "print.linux.rs"]
+pub mod host;
 
 use std::collections::HashMap;
 use std::sync::Arc;

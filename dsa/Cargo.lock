@@ -569,7 +569,6 @@ dependencies = [
  "dsx-memory",
  "dsx-protocol",
  "dsx-transport",
- "image",
  "libc",
  "libloading",
  "serde",
@@ -579,8 +578,6 @@ dependencies = [
  "wayland-protocols-wlr",
  "x11rb",
  "zbus",
- "zune-core 0.4.12",
- "zune-jpeg 0.4.21",
 ]
 
 [[package]]
@@ -684,6 +681,7 @@ dependencies = [
  "dsx-protocol",
  "dsx-transport",
  "getrandom 0.2.17",
+ "image",
  "libc",
  "serde",
  "sha2 0.11.1",
@@ -692,6 +690,9 @@ dependencies = [
  "windows-core",
  "windows-future",
  "windows-sys 0.61.2",
+ "zbus",
+ "zune-core 0.4.12",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]
@@ -741,6 +742,9 @@ dependencies = [
 [[package]]
 name = "dsx-transport"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "ed25519"

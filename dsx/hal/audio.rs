@@ -25,6 +25,9 @@
 #[cfg(windows)]
 #[path = "audio.mingw.rs"]
 pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "audio.linux.rs"]
+pub mod host;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

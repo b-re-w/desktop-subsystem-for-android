@@ -6,5 +6,6 @@
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod vsock;
+/// The wait the vsock listener sleeps in, which the shared transport keeps.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub mod wake;
+pub use dsa_transport::listen_wake as wake;

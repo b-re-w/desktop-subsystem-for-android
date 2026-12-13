@@ -1,11 +1,13 @@
-//! A game controller's evdev buttons and axes as the guest's gamepad state.
+//! A game controller's evdev buttons and axes as the guest's gamepad state: the Linux
+//! kernel's codes, plain rules tested on every host, which the Linux reader (`gamepads::host`)
+//! applies.
 //!
 //! The kernel's gamepad drivers report the standard layout (`BTN_SOUTH` for A, `ABS_X` for
 //! the left stick, `ABS_Z` for the left trigger, a hat for the d-pad on most controllers and
 //! `BTN_DPAD_*` on a few). Each axis has its own range, which the device states; this scales
 //! it to the guest's.
 
-use dsa_host_core::gamepads::{buttons, GamepadDetails, GamepadLink, GamepadState};
+use super::{buttons, GamepadDetails, GamepadLink, GamepadState};
 
 /// The evdev codes a gamepad reports.
 pub mod codes {

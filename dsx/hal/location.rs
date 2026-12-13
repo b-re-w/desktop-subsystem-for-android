@@ -13,9 +13,12 @@
 //! with a fake provider; the watcher's loop over the local API is the subsystem's. Nothing here
 //! names a host operating system API; the platform supplies the provider.
 
-// The Windows location service as a `LocationProvider`.
+// Each host's location service as a `LocationProvider`.
 #[cfg(windows)]
 #[path = "location.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "location.linux.rs"]
 pub mod host;
 
 use std::sync::mpsc::TryRecvError;
