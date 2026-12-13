@@ -1295,17 +1295,27 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
                 );
                 // So is attaching developer mode's port to their adb server, on unless they
                 // turned it off.
-                android.adb_auto_connect(settings.as_ref().is_none_or(|s| s.adb_auto_connect));
+                dsa_host_core::android_api::session_part(android.as_ref())
+                    .adb_auto_connect(settings.as_ref().is_none_or(|s| s.adb_auto_connect));
                 // So is developer mode, off unless they turned it on, and its adb port.
                 if let Some(settings) = settings.as_ref().filter(|s| s.developer_mode) {
-                    if let Err(why) = android.developer_mode(true, settings.adb_port) {
+                    if let Err(why) = dsa_host_core::android_api::session_part(android.as_ref())
+                        .developer_mode(true, settings.adb_port)
+                    {
                         eprintln!("{factory_build}: developer mode for {sid}: {why}");
                     }
                 }
                 // Root elevation: the computer's switch, and the level of each of their apps.
-                dsa_host_core::root_elevation::apply(android.as_ref(), factory_store.as_ref(), sid);
+                dsa_host_core::root_elevation::apply(
+                    dsa_host_core::android_api::session_part(android.as_ref()),
+                    factory_store.as_ref(),
+                    sid,
+                );
                 // The install policy the guest's verifier is answered by.
-                dsa_host_core::install_policy::apply(android.as_ref(), factory_store.as_ref());
+                dsa_host_core::install_policy::apply(
+                    dsa_host_core::android_api::session_part(android.as_ref()),
+                    factory_store.as_ref(),
+                );
             }
             Err(why) => eprintln!("{factory_build}: no Android for {sid}: {why}"),
         }

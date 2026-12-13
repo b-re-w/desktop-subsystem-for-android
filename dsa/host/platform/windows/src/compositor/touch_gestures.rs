@@ -564,6 +564,7 @@ mod tests {
             let (listener, api) = local::pair();
             let store = Arc::new(MemorySettings::default());
             let service = HostApiService::new(Arc::new(FakeAndroids::default()), "test service")
+                .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
                 .with_settings(store.clone(), Default::default());
             let service = RunningService::start_service(Box::new(listener), service);
             let (fronts, rx) = mpsc::channel();

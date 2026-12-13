@@ -25,7 +25,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::host_api::UserAndroid;
+use crate::android_api::AndroidUser;
 use crate::settings::SettingsStore;
 
 /// How long an approval lasts, per app. Linux sudo's `timestamp_timeout` default.
@@ -410,7 +410,7 @@ pub fn group_level(saved: &[crate::settings::RootApp], group: &[String]) -> Leve
 
 /// Gives `user`'s Android their root elevation settings as `store` keeps them: when the
 /// Android is made, and after every change to the switch or to an app's level.
-pub fn apply(android: &dyn UserAndroid, store: &dyn SettingsStore, user: &str) {
+pub fn apply(android: &dyn AndroidUser, store: &dyn SettingsStore, user: &str) {
     let (on, apps) = stored(store, user);
     android.set_root_elevation_config(on, apps);
 }

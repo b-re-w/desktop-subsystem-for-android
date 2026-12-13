@@ -1829,3 +1829,66 @@ fn fr15_an_update_refused_because_android_did_not_stop_reports_no_phase() {
     );
     assert_eq!(h.installer.runs(), 0);
 }
+
+/// A guest that is not Android: its own part is a [`DesktopPart`], which only its own
+/// endpoints of the local API would read.
+struct Desktop(DesktopPart);
+
+struct DesktopPart(&'static str);
+
+impl UserAndroid for Desktop {
+    fn state(&self) -> SessionState {
+        SessionState::Active
+    }
+    fn last_reason(&self) -> Option<String> {
+        None
+    }
+    fn start(&self) {}
+    fn stop(&self) {}
+    fn guest_part(&self) -> Option<&dyn std::any::Any> {
+        Some(&self.0)
+    }
+    fn pointer(&self, _: &PointerEvent) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
+    fn key(
+        &self,
+        _: &dsa_host_core::keys::KeyEvent,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
+    fn ime(
+        &self,
+        _: &dsa_host_core::ime::ImeEvent,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
+    fn captured(
+        &self,
+        _: &dsa_host_core::input::CaptureInput,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
+    fn share_clipboard(&self, _: bool) {}
+    fn host_clipboard(&self, _: String) {}
+    fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
+        None
+    }
+}
+
+#[test]
+fn nfr12_the_program_status_hands_on_any_guests_own_part_as_it_is() {
+    // The wrapper that reports program updates knows nothing of the guest it wraps: a guest
+    // that is not Android gets its own part back through it, the very one it handed out.
+    let inner = Arc::new(Desktop(DesktopPart("a Linux desktop")));
+    let android = WithProgramStatus {
+        android: Arc::clone(&inner) as Arc<dyn UserAndroid>,
+        status: Arc::new(ProgramStatus::default()),
+    };
+    let part = android
+        .guest_part()
+        .and_then(|part| part.downcast_ref::<DesktopPart>())
+        .expect("the wrapper hands on the guest's own part");
+    assert_eq!(part.0, "a Linux desktop");
+    assert!(std::ptr::eq(part, &inner.0));
+}

@@ -637,7 +637,10 @@ fn service_for(alice: &Guest, bob: &Guest) -> (MemoryLocalConnector, Stop) {
             _ => Err("no such user".into()),
         }
     });
-    let service = Arc::new(HostApiService::new(Arc::new(androids), "test service"));
+    let service = Arc::new(
+        HostApiService::new(Arc::new(androids), "test service")
+            .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>(),
+    );
     let (listener, connector) = dsa_transport::local::pair();
     let stop = Stop::new();
     let flag = stop.clone();

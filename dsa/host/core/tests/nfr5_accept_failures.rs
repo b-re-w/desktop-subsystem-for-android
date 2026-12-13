@@ -81,10 +81,10 @@ impl LocalListener for Scripted {
 
 /// Serves `listener` on a thread of its own; the receiver gets what `serve` returned.
 fn serve(listener: Scripted, stop: Stop) -> mpsc::Receiver<Result<(), TransportError>> {
-    let service = Arc::new(HostApiService::new(
-        Arc::new(FakeAndroids::default()),
-        "dsa-host test",
-    ));
+    let service = Arc::new(
+        HostApiService::new(Arc::new(FakeAndroids::default()), "dsa-host test")
+            .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>(),
+    );
     let (done, finished) = mpsc::channel();
     thread::spawn(move || {
         let _ = done.send(service.serve(Box::new(listener), stop));

@@ -48,10 +48,8 @@ use super::service::UpdateNotices;
 use super::store::{download_checked, DownloadFailure, Expected, Fetch};
 use super::{from_hex, to_hex};
 use crate::accessibility::{AccessibilityWatch, ActionRequest};
-use crate::apk::{InstallOutcome, InstallPart, InstalledPackage};
 use crate::apps::UninstallOutcome;
 use crate::background::{BackgroundApp, BackgroundWatch, MediaSession};
-use crate::host_api::InstallError;
 use crate::host_api::{
     ProgramPhase, ProgramProgress, ProgramUpdate, UpdateProgram, UserAndroid, UserAndroids,
 };
@@ -1264,6 +1262,11 @@ impl UserAndroid for WithProgramStatus {
     fn vm_id(&self) -> Option<String> {
         self.android.vm_id()
     }
+    /// The wrapped Android's own part, as it is: what it holds is the guest's business, not
+    /// the program's.
+    fn guest_part(&self) -> Option<&dyn std::any::Any> {
+        self.android.guest_part()
+    }
     /// The Android's own changes, and setup starting or ending, which `last_reason` says.
     fn ring_on_status_change(&self, bell: &crate::queue::Bell) {
         self.android.ring_on_status_change(bell);
@@ -1322,37 +1325,6 @@ impl UserAndroid for WithProgramStatus {
     fn links_in_android(&self, on: bool) {
         self.android.links_in_android(on)
     }
-    fn read_addon_image(
-        &self,
-        addon: crate::addon_disk::Addon,
-        offset: u64,
-        length: u32,
-    ) -> Result<crate::host_api::AddonImagePart, crate::host_api::InstallError> {
-        self.android.read_addon_image(addon, offset, length)
-    }
-    fn remove_arm_translation(
-        &self,
-    ) -> Result<crate::arm_translation::GuestArmTranslation, crate::host_api::InstallError> {
-        self.android.remove_arm_translation()
-    }
-    fn arm_translation(&self) -> Option<crate::arm_translation::GuestArmTranslation> {
-        self.android.arm_translation()
-    }
-    fn remove_gapps(&self) -> Result<crate::gapps::GuestGapps, crate::host_api::InstallError> {
-        self.android.remove_gapps()
-    }
-    fn gapps(&self) -> Option<crate::gapps::GuestGapps> {
-        self.android.gapps()
-    }
-    fn developer_mode(&self, on: bool, port: u16) -> Result<(), String> {
-        self.android.developer_mode(on, port)
-    }
-    fn adb_auto_connect(&self, on: bool) {
-        self.android.adb_auto_connect(on)
-    }
-    fn adb_auto_connect_state(&self) -> crate::adb_discovery::AutoConnectState {
-        self.android.adb_auto_connect_state()
-    }
     fn dns_answered_by_host(&self) -> Option<bool> {
         self.android.dns_answered_by_host()
     }
@@ -1370,25 +1342,6 @@ impl UserAndroid for WithProgramStatus {
     }
     fn host_certificates(&self) -> Vec<crate::host_certificates::ImportedCertificate> {
         self.android.host_certificates()
-    }
-    fn set_root_elevation_config(&self, on: bool, apps: Vec<crate::root_elevation::AppLevel>) {
-        self.android.set_root_elevation_config(on, apps)
-    }
-    fn approve_keep_root(&self, package: &str) -> Result<(), String> {
-        self.android.approve_keep_root(package)
-    }
-    fn approve_owner_mode(&self) -> Result<String, String> {
-        self.android.approve_owner_mode()
-    }
-    fn approve_install_policy(&self, what: &str) -> Result<String, String> {
-        self.android.approve_install_policy(what)
-    }
-    fn set_install_policy(
-        &self,
-        policy: crate::install_policy::InstallPolicy,
-        locks: crate::install_policy::Locks,
-    ) {
-        self.android.set_install_policy(policy, locks)
     }
     fn android_files(&self) -> Result<String, String> {
         self.android.android_files()
@@ -1614,43 +1567,6 @@ impl UserAndroid for WithProgramStatus {
         pointer: dsa_protocol::control::WidgetPointer,
     ) -> Result<(), TaskRequestError> {
         UserAndroid::widget_pointer(&*self.android, pointer)
-    }
-    fn install_apk(
-        &self,
-        name: &str,
-        size: u64,
-        content: &mut dyn std::io::Read,
-    ) -> Result<InstallOutcome, InstallError> {
-        UserAndroid::install_apk(&*self.android, name, size, content)
-    }
-    fn install_apk_for(
-        &self,
-        name: &str,
-        size: u64,
-        abi: Option<&str>,
-        content: &mut dyn std::io::Read,
-    ) -> Result<InstallOutcome, InstallError> {
-        UserAndroid::install_apk_for(&*self.android, name, size, abi, content)
-    }
-    fn install_parts(
-        &self,
-        name: &str,
-        parts: &[InstallPart],
-        abi: Option<&str>,
-        content: &mut dyn std::io::Read,
-    ) -> Result<InstallOutcome, InstallError> {
-        UserAndroid::install_parts(&*self.android, name, parts, abi, content)
-    }
-    fn set_run_as_arm(
-        &self,
-        package: &str,
-        on: bool,
-        erase_data: bool,
-    ) -> Result<crate::native_abi::RunAsArmOutcome, TaskRequestError> {
-        UserAndroid::set_run_as_arm(&*self.android, package, on, erase_data)
-    }
-    fn package_state(&self, package: &str) -> Result<Option<InstalledPackage>, TaskRequestError> {
-        UserAndroid::package_state(&*self.android, package)
     }
     fn refresh_apps(&self) -> Result<(), TaskRequestError> {
         UserAndroid::refresh_apps(&*self.android)

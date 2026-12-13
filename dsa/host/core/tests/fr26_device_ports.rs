@@ -187,10 +187,12 @@ fn fr26_the_window_manager_or_device_lender_tells_the_users_android_of_each_port
     let androids = Arc::new(PerUser::new(move |_: &str| {
         Ok(Arc::clone(&shared) as Arc<dyn UserAndroid>)
     }));
-    let service = HostApiService::new(androids, "test service").with_settings(
-        Arc::new(dsa_host_core::settings::MemorySettings::default()),
-        ServiceFacts::default(),
-    );
+    let service = HostApiService::new(androids, "test service")
+        .with_android_part::<dsa_host_core::host_api_conformance::FakeAndroid>()
+        .with_settings(
+            Arc::new(dsa_host_core::settings::MemorySettings::default()),
+            ServiceFacts::default(),
+        );
     let _service = RunningService::start_service(Box::new(listener), service);
 
     // Answered while Android still boots: its HALs are the ones waiting for the word.

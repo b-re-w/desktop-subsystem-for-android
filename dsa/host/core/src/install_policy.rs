@@ -491,7 +491,7 @@ pub fn check_install_file(
 /// Has `android` decide each install by the install policy and the locks `store` holds now.
 /// A policy that cannot be read is logged and the Android keeps the one it had.
 pub fn apply(
-    android: &dyn crate::host_api::UserAndroid,
+    android: &dyn crate::android_api::AndroidUser,
     store: &dyn crate::settings::SettingsStore,
 ) {
     match store.install_policy() {
