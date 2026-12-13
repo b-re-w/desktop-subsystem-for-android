@@ -66,14 +66,7 @@ pub fn pipe_path(name: &str) -> String {
     format!(r"\\.\pipe\{name}")
 }
 
-pub(crate) fn new_event() -> io::Result<OwnedHandle> {
-    // SAFETY: an unnamed, manual-reset, initially unset event.
-    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-    if event.is_null() {
-        return Err(last_error());
-    }
-    Ok(OwnedHandle(event))
-}
+pub(crate) use dsx_base::wait::new_event;
 
 pub(crate) fn millis(timeout: Option<Duration>) -> u32 {
     match timeout {

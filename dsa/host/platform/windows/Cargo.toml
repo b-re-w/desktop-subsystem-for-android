@@ -17,6 +17,7 @@ gfxstream = ["dsa-gfx-sys/link"]
 dsa-exe-resources = { path = "resources" }
 dsx-base.workspace = true
 dsx-files.workspace = true
+dsx-hal.workspace = true
 dsx-memory.workspace = true
 dsx-process.workspace = true
 dsa-transport.workspace = true

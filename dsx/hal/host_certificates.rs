@@ -18,6 +18,17 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
+// Each host's `HostRootStore`: how it reads its trust stores and waits for them to change.
+#[cfg(windows)]
+#[path = "host_certificates.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "host_certificates.linux.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "host_certificates.macos.rs"]
+pub mod host;
+
 use sha2::{Digest, Sha256};
 
 /// The most certificates the guest is given. A trust store holds a few dozen at most; the limit

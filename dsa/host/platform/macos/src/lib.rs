@@ -75,7 +75,7 @@ pub mod fetch;
 #[cfg(target_os = "macos")]
 pub mod gfx;
 #[cfg(target_os = "macos")]
-pub mod host_certificates;
+pub use dsx_hal::host_certificates::host as host_certificates;
 #[cfg(target_os = "macos")]
 pub mod host_lock;
 #[cfg(target_os = "macos")]
@@ -85,7 +85,7 @@ pub mod host_services;
 #[cfg(target_os = "macos")]
 pub mod objc;
 #[cfg(target_os = "macos")]
-pub mod security;
+pub use dsx_base::security;
 #[cfg(target_os = "macos")]
 pub mod service;
 #[cfg(target_os = "macos")]

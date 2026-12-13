@@ -27,6 +27,7 @@ publish = false
 # The shared core, which is not part of this workspace: it has its own in `dsx/`.
 dsx-base = { path = "../dsx/base" }
 dsx-files = { path = "../dsx/files" }
+dsx-hal = { path = "../dsx/hal" }
 dsx-memory = { path = "../dsx/memory" }
 dsx-process = { path = "../dsx/process" }
 # The protocol moved to the shared core. These keep their old names here, so the code that

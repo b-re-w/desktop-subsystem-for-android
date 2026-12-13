@@ -11,7 +11,7 @@ publish.workspace = true
 path = "lib.rs"
 
 [target.'cfg(windows)'.dependencies]
-# The users of a Windows host: their SIDs, tokens and sessions.
+# The users of a Windows host: their SIDs, tokens and sessions, and timed waits.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",

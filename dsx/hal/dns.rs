@@ -28,7 +28,19 @@
 //! answered on a thread of its own, so a slow name holds back no other.
 
 pub mod cache;
+pub mod system;
 pub mod wire;
+
+// Each host's `HostResolver`: the operating system's own resolver.
+#[cfg(windows)]
+#[path = "dns.mingw.rs"]
+pub mod host;
+#[cfg(target_os = "linux")]
+#[path = "dns.linux.rs"]
+pub mod host;
+#[cfg(target_os = "macos")]
+#[path = "dns.macos.rs"]
+pub mod host;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -36,8 +48,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use dsa_protocol::control::{self, envelope::Body, Envelope};
-use dsa_transport::{Connection, FrameSender, TransportError};
+use dsx_protocol::control::{self, envelope::Body, Envelope};
+use dsx_transport::{Connection, FrameSender, TransportError};
 
 use cache::{Cache, CacheKey};
 use wire::{Message, Question, Rcode, Record};
@@ -289,7 +301,7 @@ pub fn serve_connection(
             Err(TransportError::Timeout) => continue,
             Err(error) => return error,
         };
-        let query = match dsa_protocol::decode(&frame) {
+        let query = match dsx_protocol::decode(&frame) {
             Ok(Envelope {
                 body: Some(Body::DnsQuery(query)),
             }) => query,
@@ -334,7 +346,7 @@ pub fn serve_connection(
 
 fn answer_frame(service: &DnsService, query: &control::DnsQuery) -> Option<Vec<u8>> {
     let message = service.answer(&query.message, query.tcp)?;
-    Some(dsa_protocol::encode(&Envelope {
+    Some(dsx_protocol::encode(&Envelope {
         body: Some(Body::DnsAnswer(control::DnsAnswer {
             id: query.id,
             message,

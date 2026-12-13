@@ -26,6 +26,7 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 [[ "$(needs installer dsx/files/paths.rs)" == true ]] || fail "a change to the core's files layer does not make the installer"
 [[ "$(needs installer dsx/memory/host_facts.rs)" == true ]] || fail "a change to the core's memory layer does not make the installer"
 [[ "$(needs installer dsx/process/follower.rs)" == true ]] || fail "a change to the core's process layer does not make the installer"
+[[ "$(needs installer dsx/hal/dns.rs)" == true ]] || fail "a change to the core's device layer does not make the installer"
 [[ "$(needs installer dsa/host/platform/windows/settings/DsaSettings/App.xaml.cs)" == true ]] \
     || fail "a settings app change does not make the installer"
 for part in image installer; do

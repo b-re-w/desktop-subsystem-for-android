@@ -112,9 +112,9 @@ pub mod desktop_shortcuts;
 #[cfg(windows)]
 pub mod disk_return;
 #[cfg(windows)]
-pub mod dns_resolver;
-#[cfg(windows)]
 pub use dsx_files::file_share::host as file_share;
+#[cfg(windows)]
+pub use dsx_hal::dns::host as dns_resolver;
 #[cfg(windows)]
 pub mod foreground;
 #[cfg(windows)]
@@ -127,7 +127,7 @@ pub mod hcn;
 #[cfg(windows)]
 pub mod hcs;
 #[cfg(windows)]
-pub mod host_certificates;
+pub use dsx_hal::host_certificates::host as host_certificates;
 pub mod host_config;
 #[cfg(windows)]
 pub mod host_lock;

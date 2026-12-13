@@ -98,6 +98,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsx-hal"
+version = "0.1.0"
+dependencies = [
+ "dsx-base",
+ "dsx-protocol",
+ "dsx-transport",
+ "libc",
+ "sha2",
+ "windows-sys",
+]
+
+[[package]]
 name = "dsx-memory"
 version = "0.1.0"
 dependencies = [

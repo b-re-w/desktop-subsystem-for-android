@@ -1,0 +1,36 @@
+[package]
+name = "dsx-hal"
+version = "0.1.0"
+description = "Devices behind the guest's HAL: what the host lends the guest, and each host's way of reaching it"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+dsx-base.workspace = true
+dsx-protocol.workspace = true
+dsx-transport.workspace = true
+# A root certificate is named by its SHA-256.
+sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+# The system's resolver (`DnsQueryEx`, `DnsQueryRaw`) and its certificate stores in the
+# registry.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_Dns",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# Linux: the system's resolver and inotify on the certificate folders.
+# macOS: the system's resolver.
+libc = "0.2"
