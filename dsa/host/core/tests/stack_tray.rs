@@ -193,11 +193,11 @@ fn fr2_waiting_for_the_stop_ends_when_the_watch_says_stopped() {
     board.set(Some(SessionState::Active));
     let waiter = {
         let board = Arc::clone(&board);
-        std::thread::spawn(move || board.wait_until_stopped())
+        std::thread::spawn(move || board.wait_until_stopped().is_ok())
     };
     assert!(board.set(Some(SessionState::Stopping)));
     assert!(board.set(Some(SessionState::Stopped)));
-    waiter.join().unwrap();
+    assert!(waiter.join().unwrap());
     assert!(!board.set(Some(SessionState::Stopped)));
 }
 
@@ -225,4 +225,16 @@ fn fr2_tray_words_read_in_every_language() {
         }
         assert_eq!(placeholders(words.ask_body), placeholders(english.ask_body));
     }
+}
+
+#[test]
+fn fr2_waiting_for_the_stop_is_bounded_by_the_service_stop_time() {
+    // The tray waits no longer than the service gives Android to shut down.
+    assert_eq!(
+        dsa_host_core::stack_tray::STOP_WAIT,
+        dsa_host_core::session::DEFAULT_STOP_TIMEOUT
+    );
+    let board = StatusBoard::new();
+    board.set(Some(SessionState::Active));
+    assert!(!board.wait_until_stopped_within(std::time::Duration::from_millis(20)));
 }

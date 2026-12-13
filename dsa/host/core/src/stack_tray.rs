@@ -16,9 +16,14 @@
 //! looks on a timer.
 
 use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use crate::session::SessionState;
 use crate::ui_text::stack_tray::{StackTrayWords, PRODUCT};
+
+/// How long [Stop all] waits for Android to be reported stopped: the time the service gives
+/// Android to shut down before it turns it off ([`crate::session::DEFAULT_STOP_TIMEOUT`]).
+pub const STOP_WAIT: Duration = crate::session::DEFAULT_STOP_TIMEOUT;
 
 /// The menu item that closes every app window, shuts Android down and ends the window manager
 /// and the renderer.
@@ -209,16 +214,33 @@ impl StatusBoard {
         *self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits, with no time limit, until the watch says Android is stopped or the service is
-    /// gone. A stop has its own time limit in the service, past which Android is turned off,
-    /// so the state comes.
-    pub fn wait_until_stopped(&self) {
+    /// Waits until the watch says Android is stopped or the service is gone, for at most
+    /// `limit`. True when it did. The watch wakes the wait; the limit is only for a service
+    /// that never says so.
+    pub fn wait_until_stopped_within(&self, limit: Duration) -> bool {
         let now = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let _stopped = self
+        let (_state, waited) = self
             .changed
-            .wait_while(now, |state| {
+            .wait_timeout_while(now, limit, |state| {
                 !matches!(state, None | Some(SessionState::Stopped))
             })
             .unwrap_or_else(|e| e.into_inner());
+        !waited.timed_out()
+    }
+
+    /// [`wait_until_stopped_within`](Self::wait_until_stopped_within) the time the service
+    /// gives Android to shut down ([`STOP_WAIT`]). Past it the service has turned Android off,
+    /// so the state has come unless the service is stuck; then the window manager is left
+    /// running and the reason is returned.
+    pub fn wait_until_stopped(&self) -> Result<(), String> {
+        if self.wait_until_stopped_within(STOP_WAIT) {
+            Ok(())
+        } else {
+            Err(format!(
+                "Android was not reported stopped within {} s, so the window manager is left \
+                 running",
+                STOP_WAIT.as_secs()
+            ))
+        }
     }
 }

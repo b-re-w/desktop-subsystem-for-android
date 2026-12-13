@@ -122,8 +122,7 @@ impl Stack for WindowsStack {
     }
 
     fn wait_until_stopped(&mut self) -> Result<(), String> {
-        self.board.wait_until_stopped();
-        Ok(())
+        self.board.wait_until_stopped()
     }
 
     fn window_manager_runs(&mut self) -> bool {
