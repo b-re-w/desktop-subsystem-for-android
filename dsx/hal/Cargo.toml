@@ -49,5 +49,11 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 # Linux: the system's resolver and inotify on the certificate folders.
-# macOS: the system's resolver.
+# macOS: the system's resolver and the kernel's memory pressure level.
 libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Objective-C messages and blocks, for AVFoundation, GameController, CoreLocation and the
+# notifications the Mac's devices are followed by.
+objc2 = "0.6"
+block2 = "0.6"

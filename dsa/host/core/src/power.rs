@@ -23,47 +23,10 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
-use dsa_protocol::control;
-
 use crate::queue::Bell;
 use crate::session::Session;
 
-/// The host's power at one moment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PowerState {
-    /// Whether the host runs on AC power; false while it runs on its battery.
-    pub ac_online: bool,
-    /// Whether the host has a battery.
-    pub battery_present: bool,
-    /// The battery's charge, from 0 to 100.
-    pub battery_percent: u8,
-    /// Whether the battery is charging.
-    pub charging: bool,
-    /// Whether the host's battery saver is on.
-    pub power_saver: bool,
-}
-
-impl PowerState {
-    /// A host without a battery: a full battery on AC power, as the guest is told.
-    pub const MAINS_ONLY: PowerState = PowerState {
-        ac_online: true,
-        battery_present: false,
-        battery_percent: 100,
-        charging: false,
-        power_saver: false,
-    };
-
-    /// The control message that carries this state.
-    pub fn to_control(&self) -> control::PowerState {
-        control::PowerState {
-            ac_online: self.ac_online,
-            battery_present: self.battery_present,
-            battery_percent: u32::from(self.battery_percent.min(100)),
-            charging: self.charging,
-            power_saver: self.power_saver,
-        }
-    }
-}
+pub use dsx_hal::power::{PowerReports, PowerState, SleepEvent};
 
 /// Says from the host's physical memory whether the host is short of it, with a margin so a
 /// host near the line does not flip back and forth: short once less than [`LOW_PERCENT`] of
@@ -322,15 +285,6 @@ pub fn follow_memory(hub: &PowerHub, follow: &MemoryFollow, source: &dyn HostMem
     }
 }
 
-/// What the host's platform says about its sleep, from its suspend and resume notification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SleepEvent {
-    /// The host is about to sleep, hibernate or enter modern standby's sleep.
-    Sleeping,
-    /// The host woke.
-    Woke,
-}
-
 /// How long the host's sleep waits for the guests to put their data on disk. A host's suspend
 /// notification gives its programs only a short time, and a sleep that a person asked for
 /// must not wait on a guest that does not answer.
@@ -543,6 +497,21 @@ fn ask(moments: &Moments, moment: MemoryMoment) {
         .clone();
     if let Some(hook) = hook {
         hook(moment);
+    }
+}
+
+/// The platform's power adapter in the shared device layer hands its readings to the hub.
+impl PowerReports for PowerHub {
+    fn update(&self, state: PowerState) {
+        PowerHub::update(self, state);
+    }
+
+    fn update_memory(&self, low: bool) {
+        PowerHub::update_memory(self, low);
+    }
+
+    fn on_sleep_event(&self, event: SleepEvent) -> bool {
+        PowerHub::on_sleep_event(self, event)
     }
 }
 

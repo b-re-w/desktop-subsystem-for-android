@@ -189,6 +189,11 @@ pub fn bytes_of(data: *mut AnyObject) -> Vec<u8> {
     }
 }
 
+/// A way to run work on the process's main thread, whose run loop delivers what AppKit,
+/// GameController and CoreLocation call back with. The program that runs that run loop owns
+/// it, and hands it to the parts of the core that need the main thread.
+pub type OnMain = fn(Box<dyn FnOnce() + Send>);
+
 /// Whether this is the process's main thread, the only one AppKit may be used from.
 pub fn is_main_thread() -> bool {
     unsafe { pthread_main_np() == 1 }

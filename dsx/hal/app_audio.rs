@@ -21,6 +21,12 @@
 //! host down: a list past the limits is cut, a name that is not one is dropped, and a volume
 //! out of range is brought into it.
 
+// A host with one volume for every program (the Mac): that volume, followed and set for the
+// guest's apps.
+#[cfg(target_os = "macos")]
+#[path = "app_audio.macos.rs"]
+pub mod host;
+
 use std::collections::BTreeMap;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -566,9 +572,81 @@ pub fn session_id(subsystem: &str, package_name: &str) -> [u8; 16] {
     id
 }
 
+/// The host's one volume and mute, for a host that has no volume of its own for each program,
+/// as the host last saw or set them. The guest's sound then has the host's volume and nothing
+/// else: a change the guest makes to an app's volume moves the host's volume
+/// ([`OneVolume::guest_changed`]), and a change the user makes to the host's volume becomes
+/// every app's volume ([`OneVolume::seen`]).
+#[derive(Debug, Default)]
+pub struct OneVolume {
+    last: Option<(f32, bool)>,
+}
+
+fn same(a: (f32, bool), b: (f32, bool)) -> bool {
+    same_volume(a.0, b.0) && a.1 == b.1
+}
+
+impl OneVolume {
+    /// The guest changed the volume of the apps in `changed`: the volume and mute the host
+    /// takes, the last of them, unless it has them already.
+    pub fn guest_changed(&mut self, changed: &[AppStream]) -> Option<(f32, bool)> {
+        let app = changed.last()?;
+        let wanted = (app.volume, app.muted);
+        if self.last.is_some_and(|last| same(last, wanted)) {
+            return None;
+        }
+        self.last = Some(wanted);
+        Some(wanted)
+    }
+
+    /// The host's volume and mute read now. True when the user changed them since the host
+    /// last saw or set them; the first reading is where things stand, not a change.
+    pub fn seen(&mut self, now: (f32, bool)) -> bool {
+        match self.last {
+            Some(last) if same(last, now) => false,
+            Some(_) => {
+                self.last = Some(now);
+                true
+            }
+            None => {
+                self.last = Some(now);
+                false
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn one_volume_app(volume: f32, muted: bool) -> AppStream {
+        AppStream {
+            stream: "app 0".into(),
+            package_name: "com.example.music".into(),
+            app_label: "Music".into(),
+            volume,
+            muted,
+        }
+    }
+
+    #[test]
+    fn fr26_the_macs_volume_moves_only_when_android_changes_an_apps_volume() {
+        let app = one_volume_app;
+        let mut one = OneVolume::default();
+        // Nothing the guest did yet: the first reading is where the host stands.
+        assert!(!one.seen((0.3, false)));
+        assert_eq!(one.guest_changed(&[]), None);
+        // An app set its volume: the host takes it, once.
+        assert_eq!(one.guest_changed(&[app(0.6, false)]), Some((0.6, false)));
+        assert_eq!(one.guest_changed(&[app(0.6, false)]), None);
+        // The host's own change, read back, is no change of the user's.
+        assert!(!one.seen((0.6, false)));
+        // The user turned the host down: every app in the guest takes it.
+        assert!(one.seen((0.2, false)));
+        assert!(!one.seen((0.2, false)));
+        assert!(one.seen((0.2, true)));
+    }
 
     /// An app name as a guest's might be: letters, digits, `_` and `.`.
     fn app_name(name: &str) -> bool {

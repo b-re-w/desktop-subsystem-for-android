@@ -2,66 +2,27 @@
 //!
 //! macOS has no volume of its own for each program, so the guest's sound has the volume of
 //! the Mac's default output device and nothing else: the guest sends every output at full
-//! scale. When an app in Android sets its volume, or a volume key is pressed there, the Mac's
-//! volume takes it ([`OneVolume::guest_changed`]); only such a change does, so starting
-//! Android or opening an app never moves the Mac's volume. When the user changes the Mac's
-//! volume or mute, every app in Android takes it as its own volume
-//! ([`OneVolume::seen`]), which is what apps there read.
+//! scale. When an app in the guest sets its volume, or a volume key is pressed there, the
+//! Mac's volume takes it ([`OneVolume::guest_changed`]); only such a change does, so starting
+//! the guest or opening an app never moves the Mac's volume. When the user changes the Mac's
+//! volume or mute, every app in the guest takes it as its own volume ([`OneVolume::seen`]),
+//! which is what apps there read.
 //!
 //! The device's volume is read when Core Audio reports a change of it, or of which device is
-//! the default ([`follow`], through property listeners): a change DSA made itself is known,
-//! and goes no further. Nothing reads it on a timer.
+//! the default ([`follow`], through property listeners): a change the host made itself is
+//! known, and goes no further. Nothing reads it on a timer.
 
 use std::sync::{Arc, Mutex};
 
-use dsa_host_core::app_audio::{same_volume, AppStream, AppVolumes};
-use dsa_host_core::queue::Bell;
-use dsa_transport::Stop;
+use dsx_protocol::queue::Bell;
+use dsx_transport::Stop;
 
-/// The Mac's volume and mute, as DSA last saw or set them.
-#[derive(Debug, Default)]
-pub struct OneVolume {
-    last: Option<(f32, bool)>,
-}
+use crate::app_audio::{AppVolumes, OneVolume};
 
-fn same(a: (f32, bool), b: (f32, bool)) -> bool {
-    same_volume(a.0, b.0) && a.1 == b.1
-}
-
-impl OneVolume {
-    /// Android changed the volume of the apps in `changed`: the volume and mute the Mac takes,
-    /// the last of them, unless it has them already.
-    pub fn guest_changed(&mut self, changed: &[AppStream]) -> Option<(f32, bool)> {
-        let app = changed.last()?;
-        let wanted = (app.volume, app.muted);
-        if self.last.is_some_and(|last| same(last, wanted)) {
-            return None;
-        }
-        self.last = Some(wanted);
-        Some(wanted)
-    }
-
-    /// The Mac's volume and mute read now. True when the user changed them since DSA last saw
-    /// or set them; the first reading is where things stand, not a change.
-    pub fn seen(&mut self, now: (f32, bool)) -> bool {
-        match self.last {
-            Some(last) if same(last, now) => false,
-            Some(_) => {
-                self.last = Some(now);
-                true
-            }
-            None => {
-                self.last = Some(now);
-                false
-            }
-        }
-    }
-}
-
-/// Follows the Mac's volume until `stop`, and gives every app in Android the user's change of
-/// it. `one` is shared with what sets the Mac's volume when Android changes it. The thread
-/// sleeps until Core Audio reports a change of the default output device, its volume or its
-/// mute, or the stop.
+/// Follows the Mac's volume until `stop`, and gives every app in the guest the user's change
+/// of it. `one` is shared with what sets the Mac's volume when the guest changes it. The
+/// thread sleeps until Core Audio reports a change of the default output device, its volume
+/// or its mute, or the stop.
 pub fn follow(volumes: &AppVolumes, one: &Arc<Mutex<OneVolume>>, stop: &Stop) {
     let bell = Bell::new();
     let _ringing = stop.close_on_stop(bell.closer());
@@ -87,12 +48,11 @@ pub fn follow(volumes: &AppVolumes, one: &Arc<Mutex<OneVolume>>, stop: &Stop) {
     }
 }
 
-/// Gives the Mac's default output device the volume and mute Android gave an app.
+/// Gives the Mac's default output device the volume and mute the guest gave an app.
 pub fn set(volume: f32, muted: bool) {
     device::write(volume, muted);
 }
 
-#[cfg(target_os = "macos")]
 mod device {
     use std::ffi::c_void;
 
@@ -341,57 +301,5 @@ mod device {
         if has(device, &mute) {
             put(device, &mute, u32::from(muted));
         }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-mod device {
-    /// No Core Audio: nothing to listen to.
-    pub(super) struct Watch;
-
-    impl Watch {
-        pub(super) fn start(_: std::sync::Arc<dyn Fn() + Send + Sync>) -> Watch {
-            Watch
-        }
-
-        pub(super) fn follow_default(&mut self) {}
-    }
-
-    pub(super) fn read() -> Option<(f32, bool)> {
-        None
-    }
-
-    pub(super) fn write(_: f32, _: bool) {}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn app(volume: f32, muted: bool) -> AppStream {
-        AppStream {
-            stream: "app 0".into(),
-            package_name: "com.example.music".into(),
-            app_label: "Music".into(),
-            volume,
-            muted,
-        }
-    }
-
-    #[test]
-    fn fr26_the_macs_volume_moves_only_when_android_changes_an_apps_volume() {
-        let mut one = OneVolume::default();
-        // Nothing Android did yet: the first reading is where the Mac stands.
-        assert!(!one.seen((0.3, false)));
-        assert_eq!(one.guest_changed(&[]), None);
-        // An app set its volume: the Mac takes it, once.
-        assert_eq!(one.guest_changed(&[app(0.6, false)]), Some((0.6, false)));
-        assert_eq!(one.guest_changed(&[app(0.6, false)]), None);
-        // DSA's own change, read back, is no change of the user's.
-        assert!(!one.seen((0.6, false)));
-        // The user turned the Mac down: every app in Android takes it.
-        assert!(one.seen((0.2, false)));
-        assert!(!one.seen((0.2, false)));
-        assert!(one.seen((0.2, true)));
     }
 }

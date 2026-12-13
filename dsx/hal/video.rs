@@ -38,6 +38,11 @@
 //! Nothing here names a host operating system API. The platform supplies the decoder through
 //! [`VideoDecoders`].
 
+// Each host's `VideoDecoders`: its own hardware decoders.
+#[cfg(target_os = "macos")]
+#[path = "video.macos.rs"]
+pub mod host;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};

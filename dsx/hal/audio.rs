@@ -21,6 +21,11 @@
 //! Nothing here names a host operating system API. The platform supplies the devices through
 //! [`AudioDevice`].
 
+// Each host's `AudioDevice`: its own default output and input devices.
+#[cfg(target_os = "macos")]
+#[path = "audio.macos.rs"]
+pub mod host;
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};

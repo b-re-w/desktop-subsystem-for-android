@@ -1,7 +1,8 @@
 //! The Mac's devices and settings, lent to the apps in the user's Android.
 //!
-//! Each device has a platform-neutral half in `dsa-host-core` (the guest's port, the rules,
-//! the messages) and a Mac half here that reaches the framework for it:
+//! Each device has a platform-neutral half in the shared device layer, `dsx_hal` (the guest's
+//! port, the rules, the messages), and a Mac half that reaches the framework for it: most in
+//! `dsx_hal` too (each device's `host`), re-exported here under its name, the rest here:
 //!
 //! ```text
 //! sound out and in   Audio Queue Services             [`audio`]
@@ -36,12 +37,15 @@
 //! Nothing here takes the host down. A device the Mac does not have, or one the user did not
 //! allow, is logged; the guest sees no such device, and everything else goes on.
 
-pub mod camera;
+#[cfg(target_os = "macos")]
+pub use dsx_hal::camera::host as camera;
 pub mod front;
+#[cfg(target_os = "macos")]
 pub mod gamepads;
 pub mod language;
 pub mod links;
-pub mod location;
+#[cfg(target_os = "macos")]
+pub use dsx_hal::location::host as location;
 pub mod passkey_ceremonies;
 #[cfg(target_os = "macos")]
 pub use dsx_base::permissions;
@@ -51,11 +55,13 @@ pub mod settings;
 pub mod share;
 #[cfg(target_os = "macos")]
 pub use dsx_files::file_share::host as shared_folders;
-pub mod system_volume;
-pub mod video;
+#[cfg(target_os = "macos")]
+pub use dsx_hal::app_audio::host as system_volume;
+#[cfg(target_os = "macos")]
+pub use dsx_hal::video::host as video;
 
 #[cfg(target_os = "macos")]
-pub mod audio;
+pub use dsx_hal::audio::host as audio;
 #[cfg(target_os = "macos")]
 pub mod passkeys;
 #[cfg(target_os = "macos")]
@@ -189,7 +195,7 @@ mod lender {
         ) {
             let volumes = dsa_host_core::app_audio::AppVolumes::new();
             let one = Arc::new(std::sync::Mutex::new(
-                super::system_volume::OneVolume::default(),
+                dsa_host_core::app_audio::OneVolume::default(),
             ));
             {
                 let (mut connector, stop, log) = (connect(), stop.clone(), Arc::clone(log));
@@ -224,7 +230,7 @@ mod lender {
             }
             let (stop, log) = (stop.clone(), Arc::clone(log));
             let device: Arc<dyn dsa_host_core::audio::AudioDevice> =
-                Arc::new(super::audio::CoreAudio);
+                Arc::new(super::audio::CoreAudio::new(dsa_host_core::IDENTITY.short));
             threads.extend(spawn("dsa-audio", &Arc::clone(&log), move || {
                 dsa_host_core::audio::serve_port(
                     &mut *listener,
@@ -244,7 +250,9 @@ mod lender {
             log,
         ) {
             let (stop, log) = (stop.clone(), Arc::clone(log));
-            let decoders = Arc::new(super::video::VideoToolboxDecoders);
+            let decoders = Arc::new(super::video::VideoToolboxDecoders::new(
+                dsa_host_core::IDENTITY.guest,
+            ));
             threads.extend(spawn("dsa-video", &Arc::clone(&log), move || {
                 dsa_host_core::video::serve(listener, decoders, build("video"), stop, log)
             }));
@@ -258,7 +266,9 @@ mod lender {
             log,
         ) {
             let (stop, log) = (stop.clone(), Arc::clone(log));
-            let cameras = Arc::new(super::camera::MacCameras::new());
+            let cameras = Arc::new(super::camera::MacCameras::new(
+                dsa_host_core::IDENTITY.short,
+            ));
             threads.extend(spawn("dsa-camera", &Arc::clone(&log), move || {
                 dsa_host_core::camera::serve(listener, cameras, build("camera"), stop, log)
             }));
@@ -296,7 +306,10 @@ mod lender {
             let (mut connector, mut starts, stop, log) =
                 (connect(), starts(&socket), stop.clone(), Arc::clone(log));
             threads.extend(spawn("dsa-location", &Arc::clone(&log), move || {
-                let mut provider = super::location::CoreLocation::new();
+                let mut provider = super::location::CoreLocation::new(
+                    dsa_host_core::IDENTITY.short,
+                    crate::objc::ON_MAIN,
+                );
                 let line = move |line: &str| log(line);
                 dsa_host_core::location::follow(
                     &mut *connector,
@@ -419,7 +432,7 @@ mod lender {
             threads.extend(spawn("dsa-gamepads", &Arc::clone(&log), move || {
                 let line = move |line: &str| log(line);
                 let mut connector = move || connect();
-                let motors = super::gamepads::Motors;
+                let motors = super::gamepads::motors();
                 let mut rumble =
                     |pad_id: u32, strong: u16, weak: u16| motors.rumble(pad_id, strong, weak);
                 dsa_host_core::gamepads::follow_events(

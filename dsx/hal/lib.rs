@@ -24,13 +24,14 @@
 //! - [`host_certificates`]: the root certificates a user or an administrator added to the host,
 //!   which the guest trusts beside its own.
 //! - [`location`]: the host's location, which the guest's GNSS HAL gives its apps.
+//! - [`power`]: the host's power, sleep and memory pressure, which every guest follows.
 //! - [`print`]: the documents apps in the guest print, which the host prints, and
 //!   [`print_region`], the memory the host shares with the guest for them.
 //! - [`render_gpu`]: which GPU the user wants the host renderer on, and the request for it.
 //! - [`sensors`]: the host's motion, light and environment sensors, read by the guest's sensors
 //!   HAL.
 //! - [`video`]: the guest's video, decoded on the host's hardware decoder, with
-//!   [`video_keyframe`], [`video_layout`], [`video_restore`] and [`video_slots`].
+//!   [`video_keyframe`], [`video_layout`], [`video_nal`], [`video_restore`] and [`video_slots`].
 
 pub mod app_audio;
 pub mod audio;
@@ -48,6 +49,7 @@ pub mod graphics_memory;
 pub mod graphics_state;
 pub mod host_certificates;
 pub mod location;
+pub mod power;
 pub mod print;
 pub mod print_region;
 pub mod render_gpu;
@@ -55,5 +57,6 @@ pub mod sensors;
 pub mod video;
 pub mod video_keyframe;
 pub mod video_layout;
+pub mod video_nal;
 pub mod video_restore;
 pub mod video_slots;

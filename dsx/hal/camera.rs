@@ -22,6 +22,11 @@
 //! Nothing here names a host operating system API. The platform supplies the cameras through
 //! [`Cameras`].
 
+// Each host's `Cameras`: its own cameras, as the guest's HAL opens them.
+#[cfg(target_os = "macos")]
+#[path = "camera.macos.rs"]
+pub mod host;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread;
@@ -412,6 +417,95 @@ pub fn scale_nv12(frame: &Frame, width: u32, height: u32) -> Option<Frame> {
         nv12,
         timestamp_ns: frame.timestamp_ns,
     })
+}
+
+/// The stride a frame of `width` gets: the width, rounded up to an even number of bytes so
+/// the chroma pairs line up.
+pub fn stride(width: u32) -> u32 {
+    width + (width & 1)
+}
+
+/// One plane of a picture in a host's buffer: its bytes and the length of each row in them.
+#[derive(Debug, Clone, Copy)]
+pub struct Plane<'a> {
+    pub bytes: &'a [u8],
+    pub bytes_per_row: usize,
+}
+
+/// A frame from the two planes of a bi-planar 4:2:0 buffer of `width` by `height`. `None`
+/// when a plane is shorter than its size says.
+pub fn pack_nv12(
+    width: u32,
+    height: u32,
+    luma: Plane<'_>,
+    chroma: Plane<'_>,
+    timestamp_ns: u64,
+) -> Option<Frame> {
+    let stride = stride(width);
+    let len = Frame::nv12_len(width, height, stride)?;
+    let mut nv12 = vec![0u8; len];
+    let (w, h, s) = (width as usize, height as usize, stride as usize);
+    let chroma_rows = h.div_ceil(2);
+    if luma.bytes_per_row < w || chroma.bytes_per_row < stride as usize {
+        return None;
+    }
+    if luma.bytes.len() < luma.bytes_per_row * (h - 1) + w
+        || chroma.bytes.len() < chroma.bytes_per_row * (chroma_rows - 1) + s
+    {
+        return None;
+    }
+    for row in 0..h {
+        let from = &luma.bytes[row * luma.bytes_per_row..][..w];
+        nv12[row * s..][..w].copy_from_slice(from);
+    }
+    let base = s * h;
+    for row in 0..chroma_rows {
+        let from = &chroma.bytes[row * chroma.bytes_per_row..][..s];
+        nv12[base + row * s..][..s].copy_from_slice(from);
+    }
+    Some(Frame {
+        width,
+        height,
+        stride,
+        nv12,
+        timestamp_ns,
+    })
+}
+
+/// `frame` as 8-bit RGB, three bytes a pixel, from BT.601 video range.
+pub fn nv12_to_rgb(frame: &Frame) -> Vec<u8> {
+    let (w, h, s) = (
+        frame.width as usize,
+        frame.height as usize,
+        frame.stride as usize,
+    );
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    let chroma = &frame.nv12[s * h..];
+    for y in 0..h {
+        for x in 0..w {
+            let luma = f32::from(frame.nv12[y * s + x]) - 16.0;
+            let at = (y / 2) * s + (x / 2) * 2;
+            let u = f32::from(chroma[at]) - 128.0;
+            let v = f32::from(chroma[at + 1]) - 128.0;
+            let c = 1.164 * luma;
+            let clamp = |value: f32| value.round().clamp(0.0, 255.0) as u8;
+            rgb.push(clamp(c + 1.596 * v));
+            rgb.push(clamp(c - 0.392 * u - 0.813 * v));
+            rgb.push(clamp(c + 2.017 * u));
+        }
+    }
+    rgb
+}
+
+/// Whether a frame taken `since_last_ns` after the last one passed on is due at `fps`. A
+/// camera runs at the rates its mode offers, and frames above what the guest asked for are
+/// dropped here; a little early still counts, so 30 a second from a camera at 30 all pass.
+pub fn frame_due(since_last_ns: u64, fps: u32) -> bool {
+    if fps == 0 {
+        return true;
+    }
+    let period = 1_000_000_000 / u64::from(fps);
+    since_last_ns >= period - period / 5
 }
 
 /// `frame` as 24-bit pixels, blue, green and red in each, rows `3 * width` bytes long, with
@@ -990,5 +1084,69 @@ pub fn follow_changes(
             ));
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr26_both_planes_are_copied_into_one_nv12_picture() {
+        // 3x2 with padded rows: luma rows of 8 bytes, one chroma row of 8.
+        let luma: Vec<u8> = (0..16).collect();
+        let chroma: Vec<u8> = (100..108).collect();
+        let frame = pack_nv12(
+            3,
+            2,
+            Plane {
+                bytes: &luma,
+                bytes_per_row: 8,
+            },
+            Plane {
+                bytes: &chroma,
+                bytes_per_row: 8,
+            },
+            42,
+        )
+        .unwrap();
+        assert_eq!(frame.stride, 4);
+        assert_eq!(frame.nv12.len(), 4 * 3);
+        assert_eq!(&frame.nv12[..3], &[0, 1, 2]);
+        assert_eq!(&frame.nv12[4..7], &[8, 9, 10]);
+        assert_eq!(&frame.nv12[8..12], &[100, 101, 102, 103]);
+        assert_eq!(frame.timestamp_ns, 42);
+    }
+
+    #[test]
+    fn fr26_a_plane_shorter_than_its_size_is_refused() {
+        let short = [0u8; 4];
+        let plane = Plane {
+            bytes: &short,
+            bytes_per_row: 4,
+        };
+        assert!(pack_nv12(4, 4, plane, plane, 0).is_none());
+    }
+
+    #[test]
+    fn fr26_grey_stays_grey_in_rgb() {
+        let frame = Frame {
+            width: 2,
+            height: 2,
+            stride: 2,
+            nv12: vec![126, 126, 126, 126, 128, 128],
+            timestamp_ns: 0,
+        };
+        let rgb = nv12_to_rgb(&frame);
+        assert_eq!(rgb.len(), 12);
+        assert!(rgb.iter().all(|v| *v == 128));
+    }
+
+    #[test]
+    fn fr26_frames_beyond_the_rate_asked_for_are_dropped() {
+        assert!(frame_due(33_333_333, 30));
+        assert!(frame_due(30_000_000, 30));
+        assert!(!frame_due(16_666_666, 30));
+        assert!(frame_due(1, 0));
     }
 }

@@ -290,11 +290,13 @@ dependencies = [
 name = "dsx-hal"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "dsx-base",
  "dsx-protocol",
  "dsx-transport",
  "getrandom 0.2.17",
  "libc",
+ "objc2",
  "serde",
  "serde_json",
  "sha2",
