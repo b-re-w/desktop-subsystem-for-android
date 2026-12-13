@@ -174,7 +174,6 @@ impl Compartment {
                 compartment: self,
                 index,
             };
-            thread.forget_floating_point()?;
             return Ok(thread);
         }
         if places.made == MAX_THREADS {
@@ -289,6 +288,7 @@ fn name(register: Reg) -> WHV_REGISTER_NAME {
         // The hypervisor keeps a base inside its segment register.
         Reg::FsBase => WHvX64RegisterFs,
         Reg::GsBase => WHvX64RegisterGs,
+        Reg::Xcr0 => WHvX64RegisterXCr0,
     }
 }
 
@@ -447,27 +447,35 @@ impl Thread<'_> {
 }
 
 impl Thread<'_> {
-    /// Puts the floating point control words back to what a processor starts with, so that a
-    /// thread does not compute with the rounding and masks of the thread before it.
-    fn forget_floating_point(&self) -> Result<(), Error> {
-        let names = [
-            WHvX64RegisterFpControlStatus,
-            WHvX64RegisterXmmControlStatus,
-        ];
-        let mut values = Values::new();
-        // The x87 control word, with every exception masked, in the low 16 bits; the status
-        // and the tags (none in use) are zero.
-        values.0[0].Reg128.Anonymous.Low64 = 0x037F;
-        // MXCSR, with every exception masked, in bits 64 to 95, and its mask above it.
-        values.0[1].Reg128.Anonymous.High64 = 0x0000_FFFF_0000_1F80;
-        // SAFETY: both arrays hold the two entries the call reads.
-        check("WHvSetVirtualProcessorRegisters", unsafe {
-            WHvSetVirtualProcessorRegisters(
+    /// The thread's XSAVE area, in the compacted form.
+    pub fn area(&self) -> Result<Vec<u8>, Error> {
+        // Longer than any processor's area: the largest, with AVX-512 and the tile registers,
+        // is below 12 KiB.
+        let mut area = vec![0u8; 16384];
+        let mut written = 0u32;
+        // SAFETY: the buffer is as long as the call is told.
+        check("WHvGetVirtualProcessorXsaveState", unsafe {
+            WHvGetVirtualProcessorXsaveState(
                 self.compartment.partition,
                 self.index,
-                names.as_ptr(),
-                names.len() as u32,
-                values.0.as_ptr(),
+                area.as_mut_ptr().cast(),
+                area.len() as u32,
+                &mut written,
+            )
+        })?;
+        area.truncate(written as usize);
+        Ok(area)
+    }
+
+    /// Replaces the thread's XSAVE area with one in the compacted form.
+    pub fn set_area(&self, area: &[u8]) -> Result<(), Error> {
+        // SAFETY: the buffer is as long as the call is told.
+        check("WHvSetVirtualProcessorXsaveState", unsafe {
+            WHvSetVirtualProcessorXsaveState(
+                self.compartment.partition,
+                self.index,
+                area.as_ptr().cast(),
+                area.len() as u32,
             )
         })
     }

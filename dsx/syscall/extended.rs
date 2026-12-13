@@ -1,0 +1,314 @@
+//! A thread's extended state: the floating point and vector registers, and whatever else the
+//! processor keeps in its XSAVE area.
+//!
+//! The area has two forms. The standard form puts each part at a fixed place that the
+//! processor's CPUID names, and it is the form a guest's kernel shows its processes (in a
+//! signal's frame, and to a debugger). The compacted form packs the parts a processor was told
+//! to keep one after the other, and it is the only form that can hold the parts user code
+//! cannot name (the shadow stack's, for one). A hypervisor hands a thread's area over in the
+//! compacted form; the kernel gets and gives the standard one, with the parts of user code only.
+
+/// The first 512 bytes: the x87 and SSE state, as `fxsave` lays it out.
+pub const LEGACY: usize = 512;
+/// The area's header follows the legacy part. Its first word says which parts hold values
+/// (the others are as a processor starts with them), the second how the area is laid out.
+pub const HEADER: usize = 64;
+const FIXED: usize = LEGACY + HEADER;
+/// Bit 63 of the header's second word marks the compacted form.
+const COMPACTED: u64 = 1 << 63;
+
+/// The x87 state.
+pub const X87: u64 = 1;
+/// The SSE state: the XMM registers and MXCSR.
+pub const SSE: u64 = 1 << 1;
+/// The parts of the area user code may be given: x87, SSE, AVX, the three of AVX-512 and the
+/// protection keys register. The tile registers of AMX are left out: a kernel gives them to a
+/// process only when it asks.
+pub const USER: u64 = 0x2E7;
+
+/// One part of the area beyond the legacy part and the header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// Its bit in the header's words and in XCR0.
+    pub bit: u32,
+    /// Its length in bytes.
+    pub size: usize,
+    /// Where it starts in the standard form. A part user code cannot name has no such place.
+    pub offset: usize,
+    /// Whether it starts at a multiple of 64 bytes in the compacted form.
+    pub aligned: bool,
+}
+
+/// Where a processor puts the parts of its XSAVE area.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    // By bit, ascending.
+    parts: Vec<Part>,
+}
+
+impl Layout {
+    /// A layout with these parts beyond the legacy part and the header.
+    pub fn new(mut parts: Vec<Part>) -> Self {
+        parts.sort_by_key(|part| part.bit);
+        Layout { parts }
+    }
+
+    /// The layout of the processor this runs on.
+    #[cfg(target_arch = "x86_64")]
+    pub fn of_this_processor() -> Self {
+        let mut parts = Vec::new();
+        if core::arch::x86_64::__cpuid(0).eax >= 0xD {
+            for bit in 2..63 {
+                let leaf = core::arch::x86_64::__cpuid_count(0xD, bit);
+                if leaf.eax != 0 {
+                    parts.push(Part {
+                        bit,
+                        size: leaf.eax as usize,
+                        offset: leaf.ebx as usize,
+                        aligned: leaf.ecx & 2 != 0,
+                    });
+                }
+            }
+        }
+        Layout { parts }
+    }
+
+    /// The layout of the processor this runs on: none, where it is not an x86-64 processor.
+    #[cfg(not(target_arch = "x86_64"))]
+    pub fn of_this_processor() -> Self {
+        Layout { parts: Vec::new() }
+    }
+
+    /// The parts among `held`, each with its place in a compacted area that holds `held`.
+    fn compacted(&self, held: u64) -> impl Iterator<Item = (Part, usize)> + '_ {
+        let mut next = FIXED;
+        self.parts
+            .iter()
+            .filter(move |part| held & (1 << part.bit) != 0)
+            .map(move |&part| {
+                if part.aligned {
+                    next = next.next_multiple_of(64);
+                }
+                let at = next;
+                next += part.size;
+                (part, at)
+            })
+    }
+
+    /// How long the standard form is with the parts `features` names.
+    pub fn standard_len(&self, features: u64) -> usize {
+        self.parts
+            .iter()
+            .filter(|part| features & (1 << part.bit) != 0)
+            .map(|part| part.offset + part.size)
+            .max()
+            .unwrap_or(FIXED)
+            .max(FIXED)
+    }
+
+    /// The standard form of a compacted area, with the parts `features` names and no others.
+    /// `None` when `compacted` is not a compacted area or is shorter than its header says.
+    pub fn to_standard(&self, compacted: &[u8], features: u64) -> Option<Vec<u8>> {
+        let (valued, held) = header(compacted)?;
+        if held & COMPACTED == 0 {
+            return None;
+        }
+        let mut standard = vec![0; self.standard_len(features)];
+        standard[..LEGACY].copy_from_slice(&compacted[..LEGACY]);
+        let valued = valued & features;
+        standard[LEGACY..LEGACY + 8].copy_from_slice(&valued.to_le_bytes());
+        for (part, at) in self.compacted(held) {
+            if valued & (1 << part.bit) != 0 {
+                standard[part.offset..part.offset + part.size]
+                    .copy_from_slice(compacted.get(at..at + part.size)?);
+            }
+        }
+        Some(standard)
+    }
+
+    /// Puts the parts `features` names from a standard area into a compacted one, which keeps
+    /// its other parts. `mxcsr_mask` has the bits of MXCSR the processor knows.
+    ///
+    /// `false`, with `compacted` as it was, when the standard area is not one the thread can
+    /// take: it is too short, it says a part holds values that is not among `features`, or it
+    /// sets a bit of MXCSR the processor does not know.
+    pub fn into_compacted(
+        &self,
+        standard: &[u8],
+        features: u64,
+        mxcsr_mask: u32,
+        compacted: &mut [u8],
+    ) -> bool {
+        let (Some((mut valued, _)), Some((kept, held))) = (header(standard), header(compacted))
+        else {
+            return false;
+        };
+        if held & COMPACTED == 0
+            || valued & !features != 0
+            || standard.len() < self.standard_len(valued)
+        {
+            return false;
+        }
+        let places: Vec<(Part, usize)> = self.compacted(held).collect();
+        if places
+            .iter()
+            .any(|(part, at)| at + part.size > compacted.len())
+        {
+            return false;
+        }
+        // The standard form's MXCSR counts when either the SSE or the AVX part holds values;
+        // the compacted form's only with the SSE part.
+        let vectors = valued & (SSE | 1 << 2) != 0;
+        let mxcsr = u32::from_le_bytes(standard[24..28].try_into().expect("four bytes"));
+        if vectors && mxcsr & !mxcsr_mask != 0 {
+            return false;
+        }
+        compacted[..LEGACY].copy_from_slice(&standard[..LEGACY]);
+        if vectors && valued & SSE == 0 {
+            // The XMM registers are as a processor starts with them: zero.
+            compacted[160..416].fill(0);
+            valued |= SSE;
+        }
+        for (part, at) in places {
+            if valued & (1 << part.bit) != 0 {
+                compacted[at..at + part.size]
+                    .copy_from_slice(&standard[part.offset..part.offset + part.size]);
+            }
+        }
+        let valued = (kept & !features) | valued;
+        compacted[LEGACY..LEGACY + 8].copy_from_slice(&valued.to_le_bytes());
+        true
+    }
+}
+
+/// The two words of an area's header: which parts hold values, and how the area is laid out.
+pub fn header(area: &[u8]) -> Option<(u64, u64)> {
+    let word = |at: usize| {
+        Some(u64::from_le_bytes(
+            area.get(at..at + 8)?.try_into().expect("eight bytes"),
+        ))
+    };
+    Some((word(LEGACY)?, word(LEGACY + 8)?))
+}
+
+/// A compacted area that holds the parts `held` names (the header's second word), with every
+/// part as a processor starts with it.
+pub fn cleared(held: u64) -> [u8; FIXED] {
+    let mut area = [0; FIXED];
+    area[LEGACY + 8..LEGACY + 16].copy_from_slice(&(held | COMPACTED).to_le_bytes());
+    area
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AVX as every processor has it, a part user code cannot name, and an aligned part.
+    fn layout() -> Layout {
+        Layout::new(vec![
+            Part {
+                bit: 9,
+                size: 8,
+                offset: 2688,
+                aligned: true,
+            },
+            Part {
+                bit: 2,
+                size: 256,
+                offset: 576,
+                aligned: false,
+            },
+            Part {
+                bit: 11,
+                size: 16,
+                offset: 0,
+                aligned: false,
+            },
+        ])
+    }
+
+    const HELD: u64 = 0xA07;
+    const FEATURES: u64 = 0x207;
+
+    fn compacted_area() -> Vec<u8> {
+        // 576, then AVX (256), the keys register at the next multiple of 64 (832, 8), then
+        // the part of bit 11 (840, 16).
+        let mut area = vec![0u8; 856];
+        area[LEGACY..LEGACY + 8].copy_from_slice(&0xA07u64.to_le_bytes());
+        area[LEGACY + 8..LEGACY + 16].copy_from_slice(&(HELD | COMPACTED).to_le_bytes());
+        area[24..28].copy_from_slice(&0x1F80u32.to_le_bytes());
+        area[160] = 1;
+        area[576] = 2;
+        area[832] = 3;
+        area[840] = 4;
+        area
+    }
+
+    #[test]
+    fn fr48_the_standard_form_has_each_user_part_at_its_own_place() {
+        let standard = layout().to_standard(&compacted_area(), FEATURES).unwrap();
+        assert_eq!(standard.len(), 2696);
+        assert_eq!(header(&standard), Some((0x207, 0)));
+        assert_eq!((standard[160], standard[576], standard[2688]), (1, 2, 3));
+        // Without the keys register the area ends behind AVX.
+        assert_eq!(
+            layout().to_standard(&compacted_area(), 7).unwrap().len(),
+            832
+        );
+    }
+
+    #[test]
+    fn fr48_a_standard_area_goes_back_without_touching_the_parts_user_code_cannot_name() {
+        let layout = layout();
+        let mut standard = layout.to_standard(&compacted_area(), FEATURES).unwrap();
+        standard[576] = 20;
+        standard[2688] = 30;
+        let mut area = compacted_area();
+        assert!(layout.into_compacted(&standard, FEATURES, 0xFFFF, &mut area));
+        assert_eq!((area[576], area[832], area[840]), (20, 30, 4));
+        assert_eq!(header(&area), Some((0xA07, HELD | COMPACTED)));
+
+        // A part the standard area says holds no values is as a processor starts with it.
+        standard[LEGACY..LEGACY + 8].copy_from_slice(&0x3u64.to_le_bytes());
+        assert!(layout.into_compacted(&standard, FEATURES, 0xFFFF, &mut area));
+        assert_eq!(header(&area), Some((0x803, HELD | COMPACTED)));
+    }
+
+    #[test]
+    fn fr48_mxcsr_counts_when_only_the_avx_part_holds_values() {
+        let layout = layout();
+        let mut standard = layout.to_standard(&compacted_area(), FEATURES).unwrap();
+        standard[LEGACY..LEGACY + 8].copy_from_slice(&0x4u64.to_le_bytes());
+        standard[24..28].copy_from_slice(&0x1F00u32.to_le_bytes());
+        let mut area = compacted_area();
+        assert!(layout.into_compacted(&standard, FEATURES, 0xFFFF, &mut area));
+        assert_eq!(header(&area).unwrap().0, 0x806);
+        assert_eq!(area[24..28], 0x1F00u32.to_le_bytes());
+        assert_eq!(area[160], 0, "the XMM registers start at zero");
+    }
+
+    #[test]
+    fn fr48_an_area_the_thread_cannot_take_is_refused_and_changes_nothing() {
+        let layout = layout();
+        let good = layout.to_standard(&compacted_area(), FEATURES).unwrap();
+        let before = compacted_area();
+        let mut area = compacted_area();
+
+        // Too short for the parts it says hold values.
+        assert!(!layout.into_compacted(&good[..1000], FEATURES, 0xFFFF, &mut area));
+        // A part the thread does not have.
+        let mut unknown = good.clone();
+        unknown[LEGACY..LEGACY + 8].copy_from_slice(&0x807u64.to_le_bytes());
+        assert!(!layout.into_compacted(&unknown, FEATURES, 0xFFFF, &mut area));
+        // A bit of MXCSR the processor does not know.
+        let mut mxcsr = good.clone();
+        mxcsr[24..28].copy_from_slice(&0x1_1F80u32.to_le_bytes());
+        assert!(!layout.into_compacted(&mxcsr, FEATURES, 0xFFFF, &mut area));
+        assert_eq!(area, before);
+    }
+
+    #[test]
+    fn fr48_a_cleared_area_says_no_part_holds_values() {
+        assert_eq!(header(&cleared(HELD)), Some((0, HELD | COMPACTED)));
+    }
+}
