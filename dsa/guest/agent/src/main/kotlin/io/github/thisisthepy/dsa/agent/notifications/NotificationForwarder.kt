@@ -68,6 +68,9 @@ class NoticeStyle(
     /** Notification.category. */
     val category: String = "",
 ) {
+    /** Whether it shows progress: a bar with a maximum, or one with no known end. */
+    val showsProgress: Boolean get() = progressIndeterminate || progressMax > 0
+
     override fun equals(other: Any?): Boolean =
         other is NoticeStyle && progress == other.progress && progressMax == other.progressMax &&
             progressIndeterminate == other.progressIndeterminate && appIconPng.contentEquals(other.appIconPng) &&
@@ -349,10 +352,12 @@ class NotificationForwarder(
      * - Not a group's summary. Android shows a group as its summary with the members under
      *   it; the host's notification centre shows each notification on its own, so the
      *   summary ("3 new messages") would only repeat the members, which are forwarded.
-     * - Not the ongoing notice of a foreground service ("syncing", "playing"). Android shows
-     *   it while the service runs, and updates it often; on the host each update would pop up
-     *   again. The host shows such an app in its notification area instead
-     *   ([io.github.thisisthepy.dsa.agent.background.BackgroundApps]).
+     * - Not the ongoing notice of a foreground service ("syncing", "playing") with no progress.
+     *   The host shows such an app in its notification area instead
+     *   ([io.github.thisisthepy.dsa.agent.background.BackgroundApps]). One with progress (a
+     *   download, an install, an upload) does go, as WSA showed the Play Store's install: the
+     *   host shows it as one notification whose bar moves in place, with its buttons
+     *   ("Cancel"), and never alerts again for its updates.
      * - Not of minimum importance: Android shows those nowhere but in the shade, folded away.
      * - Not empty: with no title and no text there is nothing to show.
      * - Not the system's notice about the layout of a physical keyboard ([PHYSICAL_KEYBOARD_CHANNEL]).
@@ -361,7 +366,7 @@ class NotificationForwarder(
         notice.packageName == ownPackage -> false
         notice.packageName == SYSTEM_PACKAGE && notice.channelId == PHYSICAL_KEYBOARD_CHANNEL -> false
         notice.groupSummary -> false
-        notice.ongoing && notice.foregroundService -> false
+        notice.ongoing && notice.foregroundService && !notice.style.showsProgress -> false
         notice.importance in 0..IMPORTANCE_MIN -> false
         notice.title.isBlank() && notice.text.isBlank() -> false
         else -> true

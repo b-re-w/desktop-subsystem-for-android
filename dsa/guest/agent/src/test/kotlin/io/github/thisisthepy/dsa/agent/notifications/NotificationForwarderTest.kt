@@ -210,6 +210,28 @@ class NotificationForwarderTest {
     }
 
     @Test
+    fun fr8_a_foreground_services_progress_goes_to_the_host() {
+        // The Play Store's download is a foreground service: its ongoing notice with progress
+        // goes, as WSA showed it, determinate or not. One with no progress (music) stays.
+        started()
+        notifications.post(
+            notice(key = "download", ongoing = true, foregroundService = true, style = NoticeStyle(progress = 28, progressMax = 100)),
+        )
+        notifications.post(
+            notice(key = "pending", ongoing = true, foregroundService = true, style = NoticeStyle(progressIndeterminate = true)),
+        )
+        notifications.post(notice(key = "music", ongoing = true, foregroundService = true))
+        scheduler.runDue()
+        assertEquals(listOf("download", "pending"), sentNotifications().map { it.key })
+        assertTrue(sentNotifications().all { it.ongoing })
+        assertTrue(sentNotifications().last().progressIndeterminate)
+        // The work is done and the service's notice has no bar any more: the toast goes.
+        notifications.post(notice(key = "download", ongoing = true, foregroundService = true))
+        scheduler.runDue()
+        assertEquals(listOf("download"), sentRemovals())
+    }
+
+    @Test
     fun fr5_the_systems_notice_about_the_guests_keyboard_layout_stays_in_the_guest() {
         // The guest's keyboard is the host's keys: Android's "configure the keyboard" notice
         // about it means nothing on the host. Another notice of the system's still goes.
