@@ -11,11 +11,11 @@ use dsa_host_core::root_approval::{Account, ApprovalRequest, Approver, PromptAns
 use dsa_host_core::tasks::AppInfo;
 use dsa_host_core::ui_text::root_approval::AskedWords;
 use dsa_host_windows::root_approval::{
-    admin_approval, answer_of_exit, approval_arguments, exit, helper_mode, is_pipe_name,
-    owner_arguments, owner_pipe_sddl, pipe_name, prompt_program, screen_reader_of_exit, uac_on,
-    wait_for_answer, wait_for_delivery, Delivered, HelperMode, PromptProcess, APPROVAL_ARGUMENT,
-    APPROVED_ARGUMENT, NO_DIALOG, RECEIVED, SCREEN_READER_ARGUMENT, SHARED_PROGRAM_KEY,
-    SHELL_PROGRAM_KEY, SYSTEM_PROGRAM_KEY,
+    admin_approval, answer_of_exit, approval_arguments, exit, hello_enrolled_of_exit, helper_mode,
+    is_pipe_name, owner_arguments, owner_pipe_sddl, pipe_name, prompt_program,
+    screen_reader_of_exit, uac_on, wait_for_answer, wait_for_delivery, Delivered, HelperMode,
+    PromptProcess, APPROVAL_ARGUMENT, APPROVED_ARGUMENT, HELLO_ENROLLED_ARGUMENT, NO_DIALOG,
+    RECEIVED, SCREEN_READER_ARGUMENT, SHARED_PROGRAM_KEY, SHELL_PROGRAM_KEY, SYSTEM_PROGRAM_KEY,
 };
 use dsa_host_windows::ui_language::UiLanguage;
 use dsa_transport::local::{self, Peer};
@@ -349,6 +349,28 @@ fn fr35_the_root_prompt_names_a_shared_user_id_by_its_apps() {
     assert_eq!(folder, SHARED_PROGRAM_KEY);
     assert_eq!(app.label, "하나, 둘");
     assert_eq!(app.icon_png, icon);
+}
+
+#[test]
+fn fr36_the_window_program_answers_whether_windows_hello_is_enrolled() {
+    // The service runs as LocalSystem, and Windows says whether Hello or a PIN is enrolled
+    // only to the user who asks, so the window program asks it in the user's session.
+    assert_eq!(
+        helper_mode(&[HELLO_ENROLLED_ARGUMENT.to_string()]),
+        Some(HelperMode::HelloEnrolled)
+    );
+    assert_eq!(hello_enrolled_of_exit(exit::HELLO_ENROLLED), Ok(true));
+    assert_eq!(hello_enrolled_of_exit(exit::NO_HELLO), Ok(false));
+    // A program that failed, or one too old to know the question, gives no answer, so the
+    // account is never taken for one without a lock.
+    for code in [
+        exit::FAILED,
+        exit::BAD_ARGUMENTS,
+        exit::SCREEN_READER_RUNNING,
+        77,
+    ] {
+        assert!(hello_enrolled_of_exit(code).is_err(), "code {code}");
+    }
 }
 
 #[test]

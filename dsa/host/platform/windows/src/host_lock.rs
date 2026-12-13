@@ -1,15 +1,15 @@
 //! Whether a Windows account has a sign-in lock, for [`dsa_host_core::host_lock`].
 //!
 //! A domain account, a Microsoft Entra ID account and a local account linked to a Microsoft
-//! account always sign in with a check of the person (a password, a PIN, Windows Hello). A
-//! plain local account may have a blank password, and then Windows signs it in without any:
-//! that account has no lock. No logon is tried to find this out, because a failed logon
-//! counts toward the account's lockout. The answer is read from the account database
-//! instead: the service runs as LocalSystem, which may read the SAM, and an account's `V`
-//! value there gives the length of its stored NT hash. A password leaves a hash of 20 bytes
-//! (the RC4 layout) or 56 bytes (the AES layout); a blank password leaves only the 4 or 24
-//! byte header. Any other length, or a SAM that cannot be read, is taken as locked: the safe
-//! side, since a wrong "no lock" would open the user's Android data without a check.
+//! account always sign in with a check of the person, so they are locked. A plain local
+//! account is locked when Windows Hello or a PIN is enrolled for it, and has no lock
+//! otherwise. Enrolment is asked through the public `KeyCredentialManager.IsSupportedAsync`,
+//! which Windows answers only for the user who asks, so the service asks it through the
+//! window program started in that user's session
+//! ([`crate::root_approval::hello_enrolled`]). No logon is tried, because a failed logon
+//! counts toward the account's lockout, and the account database is not read. When the
+//! answer cannot be had, the account counts as locked: a wrong "no lock" would open the
+//! user's Android data without a check.
 
 use dsa_host_core::host_lock::HostSignIn;
 
@@ -29,14 +29,14 @@ impl WindowsSignIn {
 impl HostSignIn for WindowsSignIn {
     fn secured(&self) -> Result<bool, String> {
         let (domain, name) = account_of(&self.sid)?;
-        if !domain.eq_ignore_ascii_case(&computer_name()?) {
-            // A domain or Entra ID account: its sign-in always checks the person.
-            return Ok(true);
-        }
-        if linked_to_microsoft_account(&name)? {
-            return Ok(true);
-        }
-        Ok(!blank_password(&self.sid).unwrap_or(false))
+        let local = domain.eq_ignore_ascii_case(&computer_name()?);
+        let linked = local && linked_to_microsoft_account(&name)?;
+        let hello = if local && !linked {
+            Some(crate::root_approval::hello_enrolled(&self.sid)?)
+        } else {
+            None
+        };
+        Ok(locked(local, linked, hello))
     }
 }
 
@@ -123,89 +123,27 @@ fn linked_to_microsoft_account(name: &str) -> Result<bool, String> {
     Ok(linked)
 }
 
-/// Whether the local account with SID `sid` has a blank password, from the length of the
-/// NT hash the SAM keeps for it. `None` when the SAM cannot be read or the length is not one
-/// of the known layouts.
-fn blank_password(sid: &str) -> Option<bool> {
-    let rid: u32 = sid.rsplit('-').next()?.parse().ok()?;
-    let value = sam_user_value(rid)?;
-    blank_in(&value)
-}
-
-/// The blank-password answer for a SAM `V` value: the NT hash entry's offset sits at 0xA8 and
-/// its length at 0xAC, both counted from the end of the 0xCC byte header.
-fn blank_in(value: &[u8]) -> Option<bool> {
-    let field = |at: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(value.get(at..at + 4)?.try_into().ok()?))
-    };
-    match field(0xAC)? {
-        20 | 56 => Some(false),
-        4 | 24 => Some(true),
-        _ => None,
-    }
-}
-
-/// The `V` value of the account with relative ID `rid` in the local SAM.
-fn sam_user_value(rid: u32) -> Option<Vec<u8>> {
-    use windows_sys::Win32::System::Registry::{
-        RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY,
-    };
-    let path = wide(&format!(r"SAM\SAM\Domains\Account\Users\{rid:08X}"));
-    let name = wide("V");
-    let mut size = 0u32;
-    // SAFETY: NUL-terminated strings; a size query with no buffer.
-    let code = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            path.as_ptr(),
-            name.as_ptr(),
-            RRF_RT_REG_BINARY,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut size,
-        )
-    };
-    if code != 0 || size == 0 {
-        return None;
-    }
-    let mut value = vec![0u8; size as usize];
-    // SAFETY: a buffer of the size given.
-    let code = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            path.as_ptr(),
-            name.as_ptr(),
-            RRF_RT_REG_BINARY,
-            std::ptr::null_mut(),
-            value.as_mut_ptr().cast(),
-            &mut size,
-        )
-    };
-    if code != 0 {
-        return None;
-    }
-    value.truncate(size as usize);
-    Some(value)
+/// Whether an account is locked: always when it is not local (a domain or Entra ID account)
+/// or is linked to a Microsoft account; otherwise when Windows Hello or a PIN is enrolled.
+/// An unknown enrolment counts as locked.
+fn locked(local: bool, linked: bool, hello_enrolled: Option<bool>) -> bool {
+    !local || linked || hello_enrolled.unwrap_or(true)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::blank_in;
-
-    fn value_with_hash_length(length: u32) -> Vec<u8> {
-        let mut value = vec![0u8; 0xCC];
-        value[0xAC..0xB0].copy_from_slice(&length.to_le_bytes());
-        value
-    }
+    use super::locked;
 
     #[test]
     fn fr36_the_host_sign_in_decides_whether_android_is_secured_without_a_logon() {
-        assert_eq!(blank_in(&value_with_hash_length(56)), Some(false));
-        assert_eq!(blank_in(&value_with_hash_length(20)), Some(false));
-        assert_eq!(blank_in(&value_with_hash_length(24)), Some(true));
-        assert_eq!(blank_in(&value_with_hash_length(4)), Some(true));
-        // An unknown layout or a short value is not taken as "no lock".
-        assert_eq!(blank_in(&value_with_hash_length(40)), None);
-        assert_eq!(blank_in(&[0u8; 16]), None);
+        // Domain, Entra ID and Microsoft accounts are locked whatever Hello says.
+        assert!(locked(false, false, Some(false)));
+        assert!(locked(false, false, None));
+        assert!(locked(true, true, Some(false)));
+        // A local account follows its Windows Hello or PIN enrolment.
+        assert!(locked(true, false, Some(true)));
+        assert!(!locked(true, false, Some(false)));
+        // An enrolment that cannot be read is not taken as "no lock".
+        assert!(locked(true, false, None));
     }
 }
