@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+#
+# A guest process runs x86-64 programs unchanged, so its system calls have x86-64's numbers.
+# The table is the kernel's own, read where it is.
+
+syscalltbl := $(srctree)/arch/x86/entry/syscalls/syscall_64.tbl
+syscall_abis_64 := common 64
