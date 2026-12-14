@@ -499,7 +499,7 @@ impl HostApiClient {
 
     /// Where the caller's backup stands.
     pub fn backup(&mut self) -> Result<BackupReport, ClientError> {
-        let wait = self.timeout;
+        let wait = self.timeout();
         self.backup_request(request::Body::GetBackup(types::GetBackup {}), wait)
     }
 
@@ -524,7 +524,7 @@ impl HostApiClient {
     pub fn backup_recovery_key(&mut self) -> Result<String, ClientError> {
         match self.exchange(
             request::Body::GetBackupRecoveryKey(types::GetBackupRecoveryKey {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::BackupRecoveryKey(key) => Ok(key.key),
             _ => Err(ClientError::Malformed("expected the recovery key".into())),
@@ -538,7 +538,7 @@ impl HostApiClient {
         enabled: bool,
         delete_backups: bool,
     ) -> Result<BackupReport, ClientError> {
-        let wait = self.timeout;
+        let wait = self.timeout();
         self.backup_request(
             request::Body::SetBackup(types::SetBackup {
                 enabled,
@@ -552,7 +552,7 @@ impl HostApiClient {
     pub fn key_protection(&mut self) -> Result<KeyMintKeyState, ClientError> {
         match self.exchange(
             request::Body::GetKeyProtection(types::GetKeyProtection {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::KeyProtection(wire) => Ok(protection_from_wire(wire)),
             _ => Err(ClientError::Malformed(
@@ -566,7 +566,7 @@ impl HostApiClient {
     pub fn export_keys(&mut self) -> Result<Vec<u8>, ClientError> {
         match self.exchange(
             request::Body::ExportKeys(types::ExportKeys {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::KeyBackup(backup) => Ok(backup.data),
             _ => Err(ClientError::Malformed("expected a key backup".into())),
@@ -581,7 +581,7 @@ impl HostApiClient {
                 recovery_key: recovery_key.to_string(),
                 data: data.to_vec(),
             }),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Done(_) => Ok(()),
             _ => Err(ClientError::Malformed(
@@ -592,7 +592,7 @@ impl HostApiClient {
 
     /// Keeps the key a recovery key carries as the caller's backup key.
     pub fn set_backup_recovery_key(&mut self, key: &str) -> Result<BackupReport, ClientError> {
-        let wait = self.timeout;
+        let wait = self.timeout();
         self.backup_request(
             request::Body::SetBackupRecoveryKey(types::SetBackupRecoveryKey {
                 key: key.to_string(),
@@ -603,10 +603,10 @@ impl HostApiClient {
 
     /// Turns this connection into a watch of the caller's passkey ceremonies.
     pub fn watch_passkeys(mut self) -> Result<PasskeyCeremonyWatch, ClientError> {
-        let wait = self.timeout;
+        let wait = self.timeout();
         match self.exchange(request::Body::WatchPasskeys(types::WatchPasskeys {}), wait)? {
             response::Body::Done(_) => Ok(PasskeyCeremonyWatch {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that passkey ceremonies are watched".into(),
@@ -620,7 +620,7 @@ impl HostApiClient {
         id: u64,
         result: &CeremonyResult,
     ) -> Result<(), ClientError> {
-        let wait = self.timeout;
+        let wait = self.timeout();
         match self.exchange(
             request::Body::ReportPasskeyCeremony(result_to_wire(id, result)),
             wait,
