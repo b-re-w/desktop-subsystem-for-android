@@ -14,7 +14,7 @@ use zbus::blocking::Connection;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 
-use dsa_host_core::stack_tray::TrayMenuItem;
+use dsa_host_core::stack_tray::{TrayBadge, TrayMenuItem};
 
 /// The item's tooltip as the status notifier interface carries it: an icon name, pixmaps (width,
 /// height, bytes), a title and a text.
@@ -33,14 +33,24 @@ const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 /// DSA's symbolic icon in the hicolor theme, which the packages install.
 pub const ICON_NAME: &str = "io.github.thisisthepy.DSA-symbolic";
 
-/// The panel indicator's own icon: DSA's window glyph as a one colour line drawing, a
-/// symbolic status icon in `hicolor/scalable/status`, which the panel recolours to match its
-/// other indicators.
-pub const TRAY_ICON_NAME: &str = "io.github.thisisthepy.DSA.Tray-symbolic";
+/// The panel indicator's own icons, one for each state badge: DSA's window in the manner of
+/// Adwaita's symbolic status icons, the badge a symbolic emblem at the bottom right. They are
+/// in `hicolor/scalable/status`, and the panel recolours them to match its other indicators.
+pub fn tray_icon_name(badge: TrayBadge) -> &'static str {
+    match badge {
+        TrayBadge::None => "io.github.thisisthepy.DSA.Tray-symbolic",
+        TrayBadge::Stopped => "io.github.thisisthepy.DSA.Tray-stopped-symbolic",
+        TrayBadge::Attention => "io.github.thisisthepy.DSA.Tray-attention-symbolic",
+    }
+}
 
-/// Where the packages install [`TRAY_ICON_NAME`], under the data folder (`/usr/share`).
-pub const TRAY_ICON_PATH: &str =
-    "icons/hicolor/scalable/status/io.github.thisisthepy.DSA.Tray-symbolic.svg";
+/// Where the packages install the icon for `badge`, under the data folder (`/usr/share`).
+pub fn tray_icon_path(badge: TrayBadge) -> String {
+    format!(
+        "icons/hicolor/scalable/status/{}.svg",
+        tray_icon_name(badge)
+    )
+}
 
 /// What the user did with the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +67,8 @@ pub enum ItemEvent {
 pub trait ItemFacts: Send + Sync + 'static {
     fn tooltip(&self) -> String;
     fn menu(&self) -> Vec<TrayMenuItem>;
+    /// The state badge the icon carries now.
+    fn badge(&self) -> TrayBadge;
 }
 
 struct Item {
@@ -96,7 +108,7 @@ impl Item {
 
     #[zbus(property)]
     fn icon_name(&self) -> &str {
-        TRAY_ICON_NAME
+        tray_icon_name(self.facts.badge())
     }
 
     #[zbus(property)]
@@ -115,7 +127,7 @@ impl Item {
         let tooltip = self.facts.tooltip();
         let (title, text) = tooltip.split_once('\n').unwrap_or((tooltip.as_str(), ""));
         (
-            TRAY_ICON_NAME.to_string(),
+            tray_icon_name(self.facts.badge()).to_string(),
             Vec::new(),
             title.to_string(),
             text.to_string(),
@@ -124,6 +136,9 @@ impl Item {
 
     #[zbus(signal)]
     async fn new_tool_tip(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn new_icon(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
 struct Menu {
@@ -262,6 +277,8 @@ impl Menu {
 /// DSA's item on the session bus.
 pub struct StatusItem {
     connection: Connection,
+    /// The badge the panel was last told about.
+    shown_badge: std::sync::Mutex<TrayBadge>,
 }
 
 impl StatusItem {
@@ -272,6 +289,7 @@ impl StatusItem {
         events: Sender<ItemEvent>,
     ) -> Result<StatusItem, String> {
         let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        let shown_badge = std::sync::Mutex::new(facts.badge());
         let connection = zbus::blocking::connection::Builder::session()
             .and_then(|builder| builder.name(name.as_str()))
             .and_then(|builder| {
@@ -294,7 +312,10 @@ impl StatusItem {
             })
             .and_then(|builder| builder.build())
             .map_err(|e| format!("cannot serve the panel icon on the session bus: {e}"))?;
-        let item = StatusItem { connection };
+        let item = StatusItem {
+            connection,
+            shown_badge,
+        };
         // The watcher may come later (a panel that starts after this program), or restart;
         // each time it appears the item registers again. The registration now covers a
         // watcher that is already there.
@@ -326,10 +347,16 @@ impl StatusItem {
         register_with(&self.connection, name)
     }
 
-    /// Tells the panel the tooltip and the menu changed.
+    /// Tells the panel the icon, the tooltip and the menu changed. The panel asks for the icon
+    /// name again only after `NewIcon`, which is sent only when the badge changed.
     pub fn changed(&self) {
         let server = self.connection.object_server();
         if let Ok(item) = server.interface::<_, Item>(ITEM_PATH) {
+            let badge = item.get().facts.badge();
+            let mut shown = self.shown_badge.lock().unwrap_or_else(|e| e.into_inner());
+            if std::mem::replace(&mut *shown, badge) != badge {
+                let _ = zbus::block_on(Item::new_icon(item.signal_emitter()));
+            }
             let _ = zbus::block_on(Item::new_tool_tip(item.signal_emitter()));
         }
         if let Ok(menu) = server.interface::<_, Menu>(MENU_PATH) {
