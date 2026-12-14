@@ -129,6 +129,22 @@ struct hosted_host {
 	unsigned long (*kernel_map)(unsigned long address, unsigned long pages,
 				    unsigned long at, unsigned int access);
 	void (*kernel_unmap)(unsigned long address, unsigned long pages);
+	/*
+	 * The kernel's processors. Each is a thread of the host process, and the thread that
+	 * entered the kernel is the first. There may be `processors` of them. processor_start
+	 * starts processor `processor` on a new thread, which enters the kernel at `entry` with
+	 * this table as the first did, and returns 0 when the host cannot. processor_stop ends
+	 * the calling processor for good: its thread leaves the kernel. The kernel ends when one
+	 * processor halts, and it stops the others first.
+	 */
+	unsigned long processors;
+	unsigned long (*processor_start)(unsigned long processor, unsigned long entry);
+	void (*processor_stop)(void) __attribute__((noreturn));
+	/*
+	 * Set `interrupts` in the word of waiting interrupts of `processor` (pending), and bring
+	 * that processor to them: out of its idle wait, or out of the code of a guest thread.
+	 */
+	void (*interrupt_send)(unsigned long processor, unsigned long interrupts);
 };
 
 #define HOSTED_ACCESS_READ	1U

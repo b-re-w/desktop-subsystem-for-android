@@ -73,6 +73,7 @@ fn options() -> Options {
         memory: 1 << 20,
         map_range: 1 << 20,
         command_line: "quiet loglevel=0".into(),
+        processors: 1,
     }
 }
 
@@ -114,6 +115,56 @@ fn fr48_a_kernel_with_nothing_to_run_waits_in_the_host_until_its_timer_runs_out(
         "the kernel waited for its timer: {:?}",
         before.elapsed()
     );
+}
+
+#[test]
+fn fr48_a_processor_the_kernel_starts_runs_on_a_thread_of_its_own_and_interrupts_another() {
+    let _alone = alone();
+    // The first processor starts the second at `second`, halts with 99 if it could not, and
+    // otherwise waits for an interrupt and halts with its word of waiting interrupts. The
+    // second sends the first interrupt 4 and stops. The first can only wake if the second
+    // ran, on a thread of its own, while the first waited.
+    let mut first: Vec<u8> = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + second]
+        0xbf, 1, 0, 0, 0, // mov edi, 1
+        0xff, 0x93, 208, 0, 0, 0, // call [rbx + 208]: processor_start
+        0x48, 0x85, 0xc0, // test rax, rax
+        0x75, 0x08, // jnz started
+        0xbf, 99, 0, 0, 0, // mov edi, 99
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        // started:
+        0xff, 0x53, 0x50, // call [rbx + 80]: idle
+        0x48, 0x8b, 0x43, 0x38, // mov rax, [rbx + 56]: the words of waiting interrupts
+        0x8b, 0x38, // mov edi, [rax]: the first processor's
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let second = first.len() as i32 - 11;
+    first[7..11].copy_from_slice(&second.to_le_bytes());
+    first.extend([
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x31, 0xff, // xor edi, edi
+        0xbe, 4, 0, 0, 0, // mov esi, 4
+        0xff, 0x93, 224, 0, 0, 0, // call [rbx + 224]: interrupt_send
+        0xff, 0x93, 216, 0, 0, 0, // call [rbx + 216]: processor_stop
+        0x0f, 0x0b, // ud2
+    ]);
+    let two = Options {
+        processors: 2,
+        ..options()
+    };
+    let ended = run(&image_of(&first), &two, &mut |_| {}).unwrap();
+    assert_eq!(
+        ended,
+        Ended::Halted(4),
+        "the second processor ran and interrupted the first"
+    );
+    // With one processor the kernel cannot start a second.
+    let ended = run(&image_of(&first), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(99), "no second processor to start");
 }
 
 #[test]
