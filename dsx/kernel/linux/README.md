@@ -10,11 +10,18 @@ into `.scratch/kernel-core/` and copies `arch/hosted/` into it.
 
 ## Status
 
-The kernel links: `build.sh vmlinux` makes an ELF of the real kernel with this architecture,
-from `tinyconfig`. It does not run yet. Nothing loads it, and the parts of the architecture
-that are not written (starting and switching tasks, time, interrupts, an address space in the
-host, user memory access) stop the kernel and name themselves through the host's `print`
-(`hosted_not_yet`) instead of returning as if they had worked.
+The kernel starts: `build.sh vmlinux` makes an ELF of the real kernel with this architecture,
+from `tinyconfig` and `configs/hosted.config`, and a host process (`dsx/kernel/`, the `enter`
+example) places it in its own memory and runs it. On one processor it goes through the whole
+of `start_kernel`, starts its kernel threads, switches between them, keeps time by the host's
+clock and timer, and panics with "No working init found", because there are no programs for
+it yet. The "Core kernel test" requires exactly that.
+
+It runs no guest process yet. The parts of the architecture for that (a guest process's
+thread, an address space in the host, user memory access) stop the kernel and name themselves
+through the host's `print` (`hosted_not_yet`) instead of returning as if they had worked. The
+kernel's first task still runs on the host thread's stack and not on one of its own, and the
+kernel takes an interrupt only where it turns interrupts on, not in the middle of running code.
 
 The kernel is position independent and begins at address 0. The host process chooses where
 it goes and applies the relocations in `.rela.dyn`, then calls `hosted_start` with a table of
