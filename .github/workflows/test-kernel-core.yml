@@ -57,13 +57,19 @@ jobs:
           grep -c '=y' "$GITHUB_WORKSPACE/.scratch/kernel-core/out/.config"
 
       # Not required yet: the architecture's headers and code are not all written.
-      - name: Show how far the headers get (not required yet)
-        continue-on-error: true
-        run: dsx/kernel/linux/build.sh prepare 2>&1 | tail -60
+      - name: Generate the headers and compile the first files
+        run: dsx/kernel/linux/build.sh prepare
 
+      # The kernel does not link yet. Until it does, this step compiles every file it can
+      # and lists what is missing, each error once with how many files hit it, so that one
+      # run shows everything there is to write.
       - name: Show how far the kernel gets (not required yet)
         continue-on-error: true
-        run: dsx/kernel/linux/build.sh vmlinux 2>&1 | tail -80
+        run: |
+          DSX_KERNEL_KEEP_GOING=1 dsx/kernel/linux/build.sh vmlinux > "$RUNNER_TEMP/vmlinux.log" 2>&1 \
+            && echo "the kernel links"
+          grep -E "error:|undefined (reference|symbol)|No rule to make" "$RUNNER_TEMP/vmlinux.log" \
+            | sed -E "s#^.*/(src|out)/##; s/:[0-9]+:[0-9]+: /: /" | sort | uniq -c | sort -rn | head -200
 
       - name: Upload the configuration
         uses: actions/upload-artifact@v4
