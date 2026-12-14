@@ -813,8 +813,10 @@ fn follow_key_maps(to_main: ToMain) -> dsa_host_core::key_map_follow::KeyMapSave
     use dsa_host_core::key_map_follow::{self, Connect, KeyMapSaver, Log};
     let connect: Connect = Arc::new(|| -> Box<dyn Connector> { Box::new(connector()) });
     let lines: Log = Arc::new(|line: &str| log(line));
-    let on_maps = Box::new(move |maps: Vec<dsa_host_core::key_map::KeyMap>| {
-        to_main.send(Message::KeyMaps(maps));
+    let on_maps = Box::new(
+        move |maps: Vec<dsa_host_core::key_map::KeyMap>,
+              look: dsa_host_core::key_map_theme::KeyMapLook| {
+            to_main.send(Message::KeyMaps(maps, look));
     });
     let saver = KeyMapSaver::new(Arc::clone(&connect), KEY_MAP_BUILD, Arc::clone(&lines));
     if let Err(why) = key_map_follow::follow(

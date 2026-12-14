@@ -175,8 +175,8 @@ pub fn start(
         Arc::new(move |line: &str| note(logger.as_deref(), line))
     };
     let delivered = Arc::clone(&arrived);
-    let on_maps = Box::new(move |maps: Vec<KeyMap>| {
-        *delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some(maps);
+    let on_maps = Box::new(move |maps: Vec<KeyMap>, look: KeyMapLook| {
+        *delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some((maps, look));
         // SAFETY: posting to a window of another thread; a stale handle only fails.
         unsafe {
             PostMessageW(wake as HWND, map_changed_message(), 0, 0);
@@ -982,7 +982,8 @@ unsafe extern "system" fn overlay_proc(
             ReleaseCapture();
             with_state(|state| {
                 if let Some(owner) = state.owner_of(hwnd) {
-                    state.host.editor_release(owner as isize);
+                    let out = state.host.editor_release(owner as isize);
+                    state.apply(out);
                 }
             });
             0

@@ -625,7 +625,8 @@ impl State {
     /// The pointer left the editor.
     pub(crate) fn key_map_pointer_left(&mut self) {
         if let Some((task_id, _)) = self.key_maps.pointer_on.take() {
-            self.key_maps.host.editor_release(task_id);
+            let out = self.key_maps.host.editor_release(task_id);
+            self.key_map_apply(out);
         }
     }
 
@@ -686,7 +687,10 @@ impl State {
                 let (_, out) = self.key_maps.host.editor_press(task_id, point, &frame);
                 self.key_map_apply(out);
             }
-            (evdev_button::LEFT, false) => self.key_maps.host.editor_release(task_id),
+            (evdev_button::LEFT, false) => {
+                let out = self.key_maps.host.editor_release(task_id);
+                self.key_map_apply(out);
+            }
             (evdev_button::RIGHT, false) => {
                 let Some(menu) = self.key_maps.host.editor_menu(task_id, point, &frame) else {
                     return;

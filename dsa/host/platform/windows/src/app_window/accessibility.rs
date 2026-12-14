@@ -142,7 +142,7 @@ impl CaptionKindUia for CaptionKind {
             CaptionKind::KeyMapSwitch => 0x4b4d_5357,
             CaptionKind::KeyMapHints => 0x4b4d_4849,
             CaptionKind::KeyMapEdit => 0x4b4d_4544,
-            CaptionKind::KeyMapProfile => 0x4b4d_5052,
+            CaptionKind::KeyMapHelp => 0x4b4d_4850,
             CaptionKind::Minimize => 0x4d49_4e49,
             CaptionKind::Maximize => 0x4d41_5849,
             CaptionKind::Close => 0x434c_4f53,
@@ -158,7 +158,7 @@ impl CaptionKindUia for CaptionKind {
             CaptionKind::KeyMapSwitch => "KeyMapSwitch",
             CaptionKind::KeyMapHints => "KeyMapHints",
             CaptionKind::KeyMapEdit => "KeyMapEdit",
-            CaptionKind::KeyMapProfile => "KeyMapProfile",
+            CaptionKind::KeyMapHelp => "KeyMapHelp",
             CaptionKind::Minimize => "Minimize",
             CaptionKind::Maximize => "Maximize",
             CaptionKind::Close => "Close",
@@ -192,7 +192,7 @@ fn caption_command(kind: CaptionKind, cells: &CaptionCells) -> Option<(u32, isiz
         | CaptionKind::KeyMapSwitch
         | CaptionKind::KeyMapHints
         | CaptionKind::KeyMapEdit
-        | CaptionKind::KeyMapProfile => None,
+        | CaptionKind::KeyMapHelp => None,
         // Alt+Space: the window menu, under the icon's cell, on its first item.
         CaptionKind::SystemMenu => Some((SC_KEYMENU, isize::from(b' '))),
         CaptionKind::Minimize => Some((SC_MINIMIZE, 0)),
@@ -2703,7 +2703,7 @@ mod tests {
             CaptionKind::KeyMapSwitch,
             CaptionKind::KeyMapHints,
             CaptionKind::KeyMapEdit,
-            CaptionKind::KeyMapProfile,
+            CaptionKind::KeyMapHelp,
         ];
         for language in [EN, KO] {
             let words = hud_text(language);

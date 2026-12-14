@@ -203,7 +203,9 @@ pub fn start(package: &str, host_api: PathBuf, events: Sender<InputEvent>) {
         })
     });
     let log: Log = Arc::new(|line: &str| eprintln!("dsa-app-window: {line}"));
-    let on_maps = Box::new(|maps: Vec<KeyMap>| on_main(move || maps_arrived(maps)));
+    let on_maps = Box::new(|maps: Vec<KeyMap>, look: KeyMapLook| {
+        on_main(move || maps_arrived(maps, look))
+    });
     let saver = KeyMapSaver::new(Arc::clone(&connect), BUILD, Arc::clone(&log));
     if let Err(why) = key_map_follow::follow(
         connect,
@@ -605,7 +607,7 @@ pub fn editor_pointer(
             }
         }
         EditorPointer::Up(0) => {
-            with_state(|state| state.host.editor_release(task_id));
+            call(|host, _| host.editor_release(task_id));
         }
         EditorPointer::Up(1) => open_editor_menu(task_id, point, view, event),
         EditorPointer::Down(number) => {
