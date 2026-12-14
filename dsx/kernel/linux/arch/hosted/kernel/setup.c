@@ -15,6 +15,7 @@
 
 #include <asm/host.h>
 #include <asm/pgtable.h>
+#include <asm/sections.h>
 #include <asm/setup.h>
 
 const struct hosted_host *hosted_host;
@@ -43,6 +44,8 @@ void hosted_not_yet(const char *what)
 
 void __init setup_arch(char **command_line)
 {
+	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
+
 	*command_line = boot_command_line;
 
 	/* Physical memory is the one range the host process gave, from address 0. */
@@ -50,6 +53,16 @@ void __init setup_arch(char **command_line)
 	min_low_pfn = 0;
 	max_low_pfn = PFN_DOWN(hosted_host->memory_size);
 	max_pfn = max_low_pfn;
+
+	/*
+	 * The host process put the kernel's image at the start of that range, so the kernel's
+	 * own code and data are pages of the memory it manages and must never be handed out.
+	 */
+	memblock_reserve(0, PAGE_ALIGN((unsigned long)_end - hosted_memory_base));
+
+	/* One zone: no device here needs its memory below some address. */
+	max_zone_pfn[ZONE_NORMAL] = max_low_pfn;
+	free_area_init(max_zone_pfn);
 }
 
 void machine_restart(char *command)
