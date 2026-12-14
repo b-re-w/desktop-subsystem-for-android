@@ -21,7 +21,7 @@ pub mod changes;
 pub mod host_facts;
 #[cfg(windows)]
 pub mod peer;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod pool;
 #[cfg(windows)]
 pub mod space;
@@ -31,7 +31,7 @@ pub use access::Access;
 pub use changes::Changes;
 #[cfg(windows)]
 pub use peer::Peer;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use pool::Pool;
 #[cfg(windows)]
 pub use space::{AddressSpace, Attach, Change};

@@ -20,6 +20,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# A file in memory that the kernel's process and each guest process map.
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The Mac's memory, from sysctl, for `host_facts`.
 libc = "0.2"
