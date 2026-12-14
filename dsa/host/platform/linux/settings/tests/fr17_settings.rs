@@ -1068,6 +1068,57 @@ fn fr17_korean_words_stay_whole_when_a_text_wraps() {
     assert_eq!(korean_words_markup("Android 17"), None);
 }
 
+/// Every row title and subtitle and every group description is set through the helpers that
+/// keep Korean words whole ([`set_title_words`], [`set_subtitle_words`],
+/// [`set_group_description`], and the group heading's [`set_label_words`]), so none is drawn
+/// with a line break inside a Korean word. Only the helpers themselves set them directly.
+#[test]
+fn fr17_every_row_and_group_text_keeps_korean_words_whole() {
+    let ui = crate_dir().join("src/ui");
+    let mut direct = Vec::new();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&ui)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap();
+        let name = file.file_name().unwrap().to_string_lossy().to_string();
+        // The helpers live in common.rs, between these two markers.
+        let checked = if name == "common.rs" {
+            let start = source.find("fn words_markup").unwrap();
+            let end = source.find("pub fn group(").unwrap();
+            format!("{}{}", &source[..start], &source[end..])
+        } else {
+            source
+        };
+        let mut previous = "";
+        for (number, line) in checked.lines().enumerate() {
+            let code = line.trim_start();
+            // A banner is not a row or a group: its title is one short line.
+            let banner = code.contains("banner") || previous.contains("Banner::builder()");
+            previous = code;
+            if code.starts_with("//") || banner {
+                continue;
+            }
+            for call in [".set_title(", ".set_subtitle(", ".set_description("] {
+                if code.contains(call)
+                    && !code.contains("banner")
+                    && !code.contains("group.set_title(title)")
+                {
+                    direct.push(format!("{name}:{}: {}", number + 1, code));
+                }
+            }
+        }
+    }
+    assert!(
+        direct.is_empty(),
+        "these set a row or group text directly, so a Korean word can break inside; use \
+         set_title_words, set_subtitle_words or set_group_description:\n{}",
+        direct.join("\n")
+    );
+}
+
 /// What `tr` gives is plain: no word joiners and no markup, so names, copies, logs and the
 /// command line get the text as written. Only a row's drawn subtitle carries markup.
 #[test]

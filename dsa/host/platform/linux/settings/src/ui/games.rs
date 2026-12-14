@@ -203,7 +203,7 @@ fn show_pads(shown: &Shown, list: &GamepadList) {
     let pads = &shown.pads;
     match view::gamepads_note(list) {
         Some(text) => {
-            pads.note.set_title(&text);
+            pads.note.set_title_words(&text);
             pads.note.set_visible(true);
         }
         None => pads.note.set_visible(false),

@@ -162,7 +162,7 @@ pub fn general(ctx: &Shared) -> gtk::Widget {
                 let appeared =
                     !text.is_empty() && (!row.is_visible() || label.label().as_str() != text);
                 if appeared && filled.get() {
-                    announce(row, &format!("{}: {text}", row.title()), false);
+                    announce(row, &format!("{}: {text}", row.title_text()), false);
                 }
                 row.set_visible(value.is_some());
                 label.set_label(text);
@@ -914,7 +914,7 @@ pub fn updates(ctx: &Shared) -> gtk::Widget {
     };
     *channel_switch.borrow_mut() = Some(switch);
     if let Some(switch) = channel_switch.borrow().as_ref() {
-        needs_administrator(&switch.row, &switch.row.subtitle().unwrap_or_default());
+        needs_administrator(&switch.row, &switch.row.subtitle_text());
         program.add(&switch.row);
     }
     {
@@ -960,7 +960,7 @@ pub fn updates(ctx: &Shared) -> gtk::Widget {
     };
     *image_switch.borrow_mut() = Some(switch);
     if let Some(switch) = image_switch.borrow().as_ref() {
-        needs_administrator(&switch.row, &switch.row.subtitle().unwrap_or_default());
+        needs_administrator(&switch.row, &switch.row.subtitle_text());
         image.add(&switch.row);
     }
     // Android first (what runs, its update, the version choice), then DSA itself.
@@ -1056,7 +1056,7 @@ fn program_progress(program: &adw::PreferencesGroup) {
         Rc::new(move || {
             let follower = follower.borrow();
             progress_row.set_visible(follower.in_progress());
-            progress_row.set_title(&follower.phase_text());
+            progress_row.set_title_words(&follower.phase_text());
             let mut lines: Vec<String> = follower.version_text().into_iter().collect();
             lines.push(view::ProgramUpdateFollower::keep_open_text());
             progress_row.set_subtitle_words(&lines.join("\n"));

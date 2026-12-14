@@ -229,7 +229,7 @@ pub fn apps(ctx: &Shared) -> gtk::Widget {
             following.borrow_mut().clear();
             let running = android_running.get();
             if !running {
-                rows.group.set_description(None);
+                set_group_description(&rows.group, None);
                 rows.note(&tr("Android is not running. Start Android on the General page to view and manage installed apps."));
             }
             let all = apps.borrow();
@@ -240,11 +240,14 @@ pub fn apps(ctx: &Shared) -> gtk::Widget {
             }
             let query = search.text().to_string();
             let shown = view::filter_apps(all, &query);
-            rows.group.set_description(Some(&view::apps_count(
-                all.len(),
-                shown.len(),
-                !query.trim().is_empty(),
-            )));
+            set_group_description(
+                &rows.group,
+                Some(&view::apps_count(
+                    all.len(),
+                    shown.len(),
+                    !query.trim().is_empty(),
+                )),
+            );
             if all.is_empty() {
                 rows.note(&tr(
                     "No app is installed in Android yet. Open an APK file to install one.",

@@ -199,7 +199,7 @@ pub fn backup(ctx: &Shared, page: &Rc<Page>) {
         let spinner = spinner.clone();
         Rc::new(move |job: BackupJob| {
             running.set(Some(job));
-            busy_row.set_title(&view::backup_busy_text(job));
+            busy_row.set_title_words(&view::backup_busy_text(job));
             // The spinner says what it waits for, as the row beside it does.
             accessible_name(&spinner, &view::backup_busy_text(job));
             busy_row.set_visible(job.is_long());
@@ -218,7 +218,7 @@ pub fn backup(ctx: &Shared, page: &Rc<Page>) {
                     busy_row.set_visible(false);
                     if let Ok(backup) = &r {
                         let result = view::backup_result(job, backup);
-                        result_row.set_title(&result);
+                        result_row.set_title_words(&result);
                         result_row.set_visible(true);
                         ctx2.toast(&result);
                     }
@@ -338,7 +338,7 @@ pub fn backup(ctx: &Shared, page: &Rc<Page>) {
                     running.set(None);
                     if r.is_ok() {
                         let result = view::backup_switched(on, delete);
-                        result_row.set_title(&result);
+                        result_row.set_title_words(&result);
                         result_row.set_visible(true);
                         ctx2.toast(&result);
                     }

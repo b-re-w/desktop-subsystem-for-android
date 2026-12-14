@@ -188,13 +188,13 @@ pub fn identity(ctx: &Shared) -> gtk::Widget {
                 // The value Android reports shows where nothing is chosen.
                 entry.set_tooltip_text(Some(identity.effective(key)));
                 if identity.chosen(key).is_empty() {
-                    entry.set_title(&format!(
+                    entry.set_title_words(&format!(
                         "{} ({})",
                         view::identity_label(key),
                         identity.effective(key)
                     ));
                 } else {
-                    entry.set_title(&view::identity_label(key));
+                    entry.set_title_words(&view::identity_label(key));
                 }
             }
             *known.borrow_mut() = Some(identity);
@@ -327,7 +327,7 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
     let refresh = icon_button("view-refresh-symbolic", &tr("Refresh"));
     status.set_header_suffix(Some(&refresh));
     let mode = action_row("", "");
-    mode.set_title(&tr("Connection"));
+    mode.set_title_words(&tr("Connection"));
     status.add(&mode);
     let (_, address) = {
         let (row, label) = value_row(&tr("Address"), "");
@@ -1344,7 +1344,7 @@ fn google_play(
             install_row.set_sensitive(now.as_ref().is_some_and(|g| g.can_install(busy)));
             remove_row.set_sensitive(now.as_ref().is_some_and(|g| g.can_remove(busy)));
             if let Some(gapps) = &now {
-                blocked.set_title(&view::gapps_blocked_text(gapps));
+                blocked.set_title_words(&view::gapps_blocked_text(gapps));
                 blocked.set_visible(gapps.blocked());
             }
         })
@@ -1528,7 +1528,7 @@ fn alt_stores(
                     .find(|(id, _)| id == &store.id)
                     .map(|(_, f)| f);
                 let this = installing.borrow().as_deref() == Some(store.id.as_str());
-                row.set_title(&store.name);
+                row.set_title_words(&store.name);
                 lock.set_subtitle_words(&view::alt_store_status(store, this, failure));
                 lock.set(!allowed.get());
                 install.set_visible(!store.installed);
@@ -1812,7 +1812,7 @@ fn apply(s: &Switches, now: &Settings) {
     ));
     match view::root_record_notice(now.root_approver_unrecorded) {
         Some((title, subtitle)) => {
-            s.root_record.set_title(&title);
+            s.root_record.set_title_words(&title);
             s.root_record.set_subtitle_words(&subtitle);
             s.root_record.set_visible(true);
         }
