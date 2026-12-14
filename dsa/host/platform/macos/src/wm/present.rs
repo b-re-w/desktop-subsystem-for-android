@@ -27,7 +27,7 @@
 //! a frame's surface, and its word that a frame is in it, reach [`Presenter::target_for`] and
 //! [`FrameSink::copied`] over its connection.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,7 +49,16 @@ use crate::compositor::renderer::FrameSink;
 use crate::compositor::surface::Surface;
 use crate::compositor::surface_port::SurfacePorts;
 
-/// How long the making of a surface waits for the window host's Mach port.
+/// How long the handing of a surface to a window host waits for the window host's Mach port.
+///
+/// The window host says its Mach hello before its `Attach`, and the surfaces are handed over
+/// only after the `Attach`, so the hello is normally filed already and
+/// [`SurfacePorts::send`] returns at once. It waits on the event that files a hello (a
+/// condition variable the Mach service's thread signals), never on a timer; this is only the
+/// bound on that wait, for the moment between the hello being queued in the kernel and the
+/// service's thread filing it. A window host whose hello never comes (its program could not
+/// reach the Mach service) waits out the bound once ([`Presenter::portless`]); its surfaces then go
+/// as global surfaces found by their IDs.
 const PORT_WAIT: Duration = Duration::from_millis(200);
 
 /// The largest frame taken, in pixels on a side. A size beyond it is a broken guest.
@@ -144,6 +153,9 @@ pub struct Presenter {
     blank: Mutex<BlankFrames>,
     /// Wakes the window manager's loop for an earlier deadline.
     frames_due: FramesDue,
+    /// The window host processes, by ID, whose Mach hello did not come within [`PORT_WAIT`]:
+    /// their next surfaces take a port only if the hello has come since, without waiting again.
+    portless: Mutex<HashSet<u32>>,
 }
 
 impl Presenter {
@@ -163,6 +175,7 @@ impl Presenter {
             drawn,
             blank: Mutex::new(BlankFrames::new()),
             frames_due,
+            portless: Mutex::new(HashSet::new()),
         }
     }
 
@@ -425,6 +438,33 @@ impl Presenter {
         if let Some(ports) = &self.ports {
             ports.forget(process_id);
         }
+        self.portless
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&process_id);
+    }
+
+    /// Sends `surface` as texture `texture_id` to the window host whose process is `pid` as a
+    /// Mach port. False when the window manager has no Mach service, or the window host's port
+    /// did not come (within [`PORT_WAIT`], or at once for a window host that already missed
+    /// it once), or the send failed: the surface must then go as a global one.
+    fn send_by_port(&self, pid: u32, texture_id: u64, surface: &Surface) -> bool {
+        let Some(ports) = &self.ports else {
+            return false;
+        };
+        let mut portless = self.portless.lock().unwrap_or_else(|e| e.into_inner());
+        let wait = if portless.contains(&pid) {
+            Duration::ZERO
+        } else {
+            PORT_WAIT
+        };
+        let sent = ports.send(pid, texture_id, surface, wait);
+        if sent {
+            portless.remove(&pid);
+        } else {
+            portless.insert(pid);
+        }
+        sent
     }
 
     /// The windows whose frames are looked at for one colour from now on, and what is told
@@ -509,9 +549,9 @@ impl Presenter {
             });
         };
         let mut sent = None;
-        if let Some(ports) = &self.ports {
+        if self.ports.is_some() {
             let private = Surface::create(width, height, false)?;
-            if ports.send(link.process_id(), texture_id, &private, PORT_WAIT) {
+            if self.send_by_port(link.process_id(), texture_id, &private) {
                 sent = Some(private);
             }
         }
@@ -555,9 +595,7 @@ impl Presenter {
             return Ok(());
         };
         if have.handle == 0 {
-            let sent = self.ports.as_ref().is_some_and(|ports| {
-                ports.send(link.process_id(), have.texture_id, &have.surface, PORT_WAIT)
-            });
+            let sent = self.send_by_port(link.process_id(), have.texture_id, &have.surface);
             if !sent {
                 let global = copy_to_global(&have.surface)?;
                 have.handle = u64::from(global.id());

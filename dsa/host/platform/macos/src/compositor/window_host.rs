@@ -1129,6 +1129,19 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
     if setup.launch {
         prepare_launch(&setup)?;
     }
+    // The frame surfaces come as Mach ports where the window manager has its Mach service;
+    // otherwise by their global IDs, and nothing more is needed here. The hello goes before
+    // the `Attach`, so the window manager has this program's port before it knows the program
+    // and hands it its first surface; it waits for the port only while the hello it has
+    // already been sent is still being filed.
+    let surfaces = receive_surfaces(
+        crate::launchd::WM_LABEL,
+        "dsa-app-window",
+        |texture_id, surface| on_main(move || surface_arrived(texture_id, surface)),
+    );
+    if let Err(why) = surfaces {
+        eprintln!("dsa-app-window: {why}; frames come by their global surface IDs");
+    }
     let mut connection = UnixLocalConnector {
         path: setup.window_manager.clone(),
     }
@@ -1149,17 +1162,6 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         .try_clone_sender()
         .ok_or("the window manager's connection cannot be shared")?;
     let reports: Reports = Arc::new(Mutex::new(sender));
-
-    // The frame surfaces come as Mach ports where the window manager has its Mach service;
-    // otherwise by their global IDs, and nothing more is needed here.
-    let surfaces = receive_surfaces(
-        crate::launchd::WM_LABEL,
-        "dsa-app-window",
-        |texture_id, surface| on_main(move || surface_arrived(texture_id, surface)),
-    );
-    if let Err(why) = surfaces {
-        eprintln!("dsa-app-window: {why}; frames come by their global surface IDs");
-    }
 
     // The task each window shows, which what the windows send Android itself goes to.
     let tasks = WindowTasks::new();
