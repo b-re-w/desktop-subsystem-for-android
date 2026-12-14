@@ -155,8 +155,24 @@ impl From<ImageError> for StartError {
 /// it is one word; the kernel's calls carry no other way to find it.
 static OUTPUT: AtomicPtr<Output<'static>> = AtomicPtr::new(std::ptr::null_mut());
 
-/// The host thread's stack pointer where it entered the kernel, for `halt` to return to.
-static ENTERED_FROM: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// This host thread's stack pointer where it entered the kernel: where `halt` returns
+    /// to, and below which the kernel's calls to the host run. A processor of the kernel is
+    /// a host thread, so each has its own.
+    static ENTERED_FROM: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Called by `kernel_enter`, on the host thread's stack.
+extern "sysv64" fn entered_at(stack: u64) {
+    ENTERED_FROM.with(|from| from.set(stack));
+}
+
+/// Called on a task's stack of the kernel, which is small: this reads one word of the
+/// thread's own and calls nothing. A fault's handler reads it too, to send the thread to
+/// `kernel_leave` with it.
+pub(crate) extern "sysv64" fn entered_from() -> u64 {
+    ENTERED_FROM.with(std::cell::Cell::get)
+}
 
 struct Output<'a> {
     write: &'a mut dyn FnMut(&[u8]),
@@ -406,15 +422,17 @@ pub(crate) fn interrupted() {
 }
 
 extern "sysv64" fn halt(code: i32) -> ! {
-    // SAFETY: only the kernel calls this, on the thread that `kernel_enter` took into it.
-    unsafe { kernel_leave(code) }
+    // SAFETY: only the kernel calls this, on a thread that `kernel_enter` took into it, and
+    // the stack pointer is the one that call left for this thread.
+    unsafe { kernel_leave(code, entered_from()) }
 }
 
 extern "sysv64" {
     /// Calls `entry` with `table` and comes back when the kernel halts, with its code.
     fn kernel_enter(entry: u64, table: *const HostTable) -> i32;
-    /// Returns from the `kernel_enter` that this thread is inside, with `code`.
-    fn kernel_leave(code: i32) -> !;
+    /// Returns from the `kernel_enter` that this thread is inside, with `code`. `stack` is
+    /// what that call told `entered_at`.
+    fn kernel_leave(code: i32, stack: u64) -> !;
 }
 
 // The kernel calls the host from whichever of its tasks runs, on that task's stack: a few
@@ -437,7 +455,20 @@ macro_rules! on_the_hosts_stack {
             "{from_kernel}:",
             "push rbp",
             "mov rbp, rsp",
-            "mov rax, [rip + {entered}]",
+            // The arguments wait on the task's stack while the thread's own word is read.
+            "push rdi",
+            "push rsi",
+            "push rdx",
+            "push rcx",
+            "push r8",
+            "push r9",
+            "call {entered}",
+            "pop r9",
+            "pop r8",
+            "pop rcx",
+            "pop rdx",
+            "pop rsi",
+            "pop rdi",
             "mov r11, rax",
             "sub r11, rsp",
             "cmp r11, {near}",
@@ -451,7 +482,7 @@ macro_rules! on_the_hosts_stack {
             "ret",
             from_kernel = sym $from_kernel,
             answer = sym $answer,
-            entered = sym ENTERED_FROM,
+            entered = sym entered_from,
             near = const ON_THE_HOSTS_STACK,
         );
     )*};
@@ -508,7 +539,15 @@ global_asm!(
     "push r13",
     "push r14",
     "push r15",
-    "mov [rip + {from}], rsp",
+    // The thread remembers where its stack is now: the entry and the table wait meanwhile.
+    "push rdi",
+    "push rsi",
+    "sub rsp, 8",
+    "lea rdi, [rsp + 24]",
+    "call {at}",
+    "add rsp, 8",
+    "pop rsi",
+    "pop rdi",
     "mov rax, rdi",
     "mov rdi, rsi",
     "sub rsp, 8",
@@ -517,7 +556,7 @@ global_asm!(
     ".globl {leave}",
     "{leave}:",
     "mov eax, edi",
-    "mov rsp, [rip + {from}]",
+    "mov rsp, rsi",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -527,7 +566,7 @@ global_asm!(
     "ret",
     enter = sym kernel_enter,
     leave = sym kernel_leave,
-    from = sym ENTERED_FROM,
+    at = sym entered_at,
 );
 
 /// Places the kernel in `file`, enters it, and returns how it ended. What the kernel prints
