@@ -3846,9 +3846,10 @@ mod tests {
         assert_eq!(import(&TEST_MAPS, &text).unwrap(), (map.clone(), 0));
         assert!(import(&TEST_MAPS, "{}").is_err());
         assert!(import(&TEST_MAPS, &text.replace("test-key-map", "something-else")).is_err());
+        assert!(text.contains(&format!("\"version\": {EXPORT_VERSION}")));
         assert!(import(
             &TEST_MAPS,
-            &text.replace("\"version\": 1", "\"version\": 9")
+            &text.replace(&format!("\"version\": {EXPORT_VERSION}"), "\"version\": 9")
         )
         .is_err());
         // It survives the local API as well.
