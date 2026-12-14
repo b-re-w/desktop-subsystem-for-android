@@ -1,6 +1,6 @@
 //! Files and text an app drags out of its window onto the host.
 //!
-//! An app in the guest starts a drag with `View.startDragAndDrop` and `DRAG_FLAG_GLOBAL`.
+//! An app in the guest starts a drag that may leave its window.
 //! When the pointer leaves the app's host window with the button still held, the window host
 //! asks the service ([`DragOut`]), which asks the guest's agent. The agent ends the drag in the
 //! guest on a window of its own, takes read access to what it carries, and answers with the
@@ -15,8 +15,8 @@
 
 use std::io::{self, Read};
 
-use dsa_protocol::control;
-use dsa_protocol::host_api::types;
+use dsx_protocol::control;
+use dsx_protocol::host_api::types;
 
 /// The most bytes one read of a dragged file asks for: 256 KiB, half the agent's share of a
 /// one-way binder call, so an answer always fits.
@@ -275,6 +275,8 @@ where
 {
     drag_id: u32,
     item: u32,
+    /// The guest's name, for the error that says it sent something wrong.
+    guest: &'static str,
     offset: u64,
     buffer: Vec<u8>,
     position: usize,
@@ -286,10 +288,12 @@ impl<F> DragContent<F>
 where
     F: FnMut(DragRead) -> Result<DragChunk, String>,
 {
-    pub fn new(drag_id: u32, item: u32, read: F) -> Self {
+    /// Reads item `item` of drag `drag_id` from `guest`, the guest's name as people call it.
+    pub fn new(drag_id: u32, item: u32, guest: &'static str, read: F) -> Self {
         DragContent {
             drag_id,
             item,
+            guest,
             offset: 0,
             buffer: Vec::new(),
             position: 0,
@@ -321,9 +325,10 @@ where
             self.offset += chunk.data.len() as u64;
             self.ended = chunk.end;
             if chunk.data.is_empty() && !chunk.end {
-                return Err(io::Error::other(
-                    "Android sent an empty piece of a file that has not ended",
-                ));
+                return Err(io::Error::other(format!(
+                    "{} sent an empty piece of a file that has not ended",
+                    self.guest
+                )));
             }
             self.buffer = chunk.data;
             self.position = 0;
@@ -338,6 +343,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The name the tests give the guest; a subsystem gives its own.
+    const GUEST: &str = "Guest";
 
     #[test]
     fn fr29_a_dragged_name_never_leaves_the_folder_it_is_dropped_in() {
@@ -361,7 +369,7 @@ mod tests {
             .collect();
         let source = content.clone();
         let mut reads = 0;
-        let mut reader = DragContent::new(4, 1, |read: DragRead| {
+        let mut reader = DragContent::new(4, 1, GUEST, |read: DragRead| {
             reads += 1;
             assert_eq!((read.drag_id, read.item), (4, 1));
             let start = read.offset as usize;
@@ -404,9 +412,25 @@ mod tests {
 
     #[test]
     fn fr29_a_failed_read_is_an_error_not_a_short_file() {
-        let mut reader = DragContent::new(1, 0, |_| Err("the app's file went away".into()));
+        let mut reader = DragContent::new(1, 0, GUEST, |_| Err("the app's file went away".into()));
         let mut copied = Vec::new();
         assert!(reader.read_to_end(&mut copied).is_err());
+    }
+
+    #[test]
+    fn fr29_an_empty_piece_before_the_end_is_an_error_that_names_the_guest() {
+        let mut reader = DragContent::new(1, 0, GUEST, |_| {
+            Ok(DragChunk {
+                data: Vec::new(),
+                end: false,
+            })
+        });
+        let mut copied = Vec::new();
+        let why = reader.read_to_end(&mut copied).unwrap_err();
+        assert_eq!(
+            why.to_string(),
+            "Guest sent an empty piece of a file that has not ended"
+        );
     }
 
     #[test]

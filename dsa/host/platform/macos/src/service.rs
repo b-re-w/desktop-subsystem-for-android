@@ -452,7 +452,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
     let launcher = match window_manager(config) {
         Some(window_manager) => {
-            let mut keeper = WindowManagerKeeper::new(window_manager);
+            let mut keeper = WindowManagerKeeper::new(window_manager, dsa_host_core::IDENTITY);
             launcher.with_prerequisite(Box::new(move || keeper.check(Instant::now())))
         }
         None => launcher,

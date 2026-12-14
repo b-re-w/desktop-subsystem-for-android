@@ -4600,7 +4600,7 @@ fn fr29_a_file_dragged_out_of_a_window_reaches_the_host_whole_with_its_name() {
         let session = Arc::clone(&session);
         thread::spawn(move || {
             let mut copied = Vec::new();
-            DragContent::new(5, 0, |read: DragRead| {
+            DragContent::new(5, 0, dsa_host_core::IDENTITY.guest, |read: DragRead| {
                 session.read_drag(read, WAIT).map_err(|e| e.to_string())
             })
             .read_to_end(&mut copied)

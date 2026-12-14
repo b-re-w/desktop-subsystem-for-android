@@ -3913,7 +3913,7 @@ pub fn dragged_file_reaches_the_caller(make: MakeLocal<'_>) {
     assert_eq!(offer.items[0].name, "notes.txt");
     assert_eq!(offer.text().as_deref(), Some("hello"));
     let mut copied = Vec::new();
-    crate::drag::DragContent::new(offer.drag_id, 0, |read| {
+    crate::drag::DragContent::new(offer.drag_id, 0, crate::IDENTITY.guest, |read| {
         client.read_drag(read).map_err(|e| e.to_string())
     })
     .read_to_end(&mut copied)

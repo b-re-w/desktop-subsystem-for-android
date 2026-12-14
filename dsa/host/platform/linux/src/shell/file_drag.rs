@@ -83,7 +83,12 @@ pub fn materialize(
         let path = unique_path(folder, &item.name);
         let written = (|| -> io::Result<()> {
             let mut file = fs::File::create(&path)?;
-            let mut content = DragContent::new(offer.drag_id, index, &mut read);
+            let mut content = DragContent::new(
+                offer.drag_id,
+                index,
+                dsa_host_core::IDENTITY.guest,
+                &mut read,
+            );
             let mut buffer = vec![0u8; 64 * 1024];
             loop {
                 let n = content.read(&mut buffer)?;

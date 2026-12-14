@@ -98,7 +98,7 @@
 // These moved to the shared core and keep their old paths here until their users name it.
 pub use dsa_protocol::queue;
 pub use dsa_transport::accept_wait;
-pub use dsx_base::{color, hex, loaded_modules, percent};
+pub use dsx_base::{clock_trace, color, hex, loaded_modules, percent};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
 pub use dsx_hal::{
@@ -107,7 +107,39 @@ pub use dsx_hal::{
     video_slots,
 };
 pub use dsx_memory::host_facts;
-pub use dsx_window::{ime, keys, still_frames, text_edit, touch_gestures};
+pub use dsx_window::{
+    drag, ime, keys, screenshot, still_frames, text_edit, touch_gestures, window_manager,
+};
+
+/// The resize trace (the shared core's), and the environment variable that turns its
+/// per-stage lines on in DSA's processes.
+pub mod resize_trace {
+    pub use dsx_base::resize_trace::*;
+
+    /// The environment variable that turns on the per-stage lines: any value but empty or `0`.
+    pub const DETAIL_ENV: &str = "DSA_RESIZE_TRACE";
+}
+
+/// The input trace (the shared core's), the environment variable that turns its host lines on
+/// in DSA's processes, and the boot setting that turns Android's own lines on.
+pub mod input_trace {
+    pub use dsx_base::input_trace::*;
+
+    /// The environment variable that turns the host's lines on: any value but empty or `0`. The
+    /// `input_trace` setting turns them on too.
+    pub const DETAIL_ENV: &str = "DSA_INPUT_TRACE";
+
+    /// The kernel command line setting that turns the guest's input trace on, which the clock
+    /// lines pair with.
+    pub const GUEST_INPUT_TRACE: &str = "androidboot.hardware.dsa_input_trace=1";
+
+    /// Whether a guest booted with `cmdline` writes the input trace.
+    pub fn guest_traces_input(cmdline: &str) -> bool {
+        cmdline
+            .split_whitespace()
+            .any(|word| word == GUEST_INPUT_TRACE)
+    }
+}
 
 /// The names DSA goes by, which the shared core shows for it: in messages that name the
 /// guest, in the host's mixer and prompts, and to a Linux desktop's portals.
@@ -153,7 +185,6 @@ pub mod boot_signs;
 pub mod bootconfig;
 pub mod camera;
 pub mod clipboard;
-pub mod clock_trace;
 pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
@@ -164,7 +195,6 @@ pub mod diagnostics;
 pub mod direct_mapped;
 pub mod direct_mapped_disk;
 pub mod disk;
-pub mod drag;
 pub mod erofs;
 pub mod files;
 pub mod files_door;
@@ -191,7 +221,6 @@ pub mod idle_vm_trim;
 pub mod image_files;
 pub mod input;
 pub mod input_relay;
-pub mod input_trace;
 pub mod install_policy;
 pub mod key_map;
 pub mod key_map_follow;
@@ -218,11 +247,9 @@ pub mod power;
 pub mod power_hints;
 pub mod print_follower;
 pub mod renderer;
-pub mod resize_trace;
 pub mod root_approval;
 pub mod root_elevation;
 pub mod root_requester;
-pub mod screenshot;
 pub mod session;
 pub mod settings;
 pub mod share;
@@ -242,4 +269,3 @@ pub mod widevine;
 pub mod widget_stacks;
 pub mod widget_windows;
 pub mod widgets;
-pub mod window_manager;
