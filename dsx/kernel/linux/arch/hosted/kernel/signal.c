@@ -136,7 +136,7 @@ int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs)
 
 	if (copy_to_user(extended, (void *)area, length) ||
 	    copy_to_user(&frame->uc, &uc, sizeof(uc)) ||
-	    put_user(signal->ka.sa.sa_restorer, &frame->pretcode))
+	    put_user((char __user *)signal->ka.sa.sa_restorer, &frame->pretcode))
 		goto out;
 	if (signal->ka.sa.sa_flags & SA_SIGINFO) {
 		if (copy_siginfo_to_user(&frame->info, &signal->info))
