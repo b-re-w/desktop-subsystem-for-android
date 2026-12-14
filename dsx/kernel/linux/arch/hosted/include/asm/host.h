@@ -39,6 +39,9 @@ struct hosted_host {
 
 #define HOSTED_IRQ_TIMER	1UL
 
+/* The code the kernel halts with when it panicked. */
+#define HOSTED_HALT_PANIC	2
+
 extern const struct hosted_host *hosted_host;
 
 /*

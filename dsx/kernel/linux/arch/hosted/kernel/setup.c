@@ -10,6 +10,8 @@
 #include <linux/pfn.h>
 #include <linux/reboot.h>
 #include <linux/mm.h>
+#include <linux/notifier.h>
+#include <linux/panic_notifier.h>
 #include <linux/sched.h>
 #include <linux/start_kernel.h>
 #include <linux/string.h>
@@ -56,6 +58,22 @@ static struct console hosted_console = {
 	.index	= -1,
 };
 
+/*
+ * A kernel that panicked has said why and will never run anything again. It ends, so the host
+ * process learns of it, instead of spinning for ever. It is called last, after everyone else
+ * who wants to know of a panic.
+ */
+static int hosted_panic(struct notifier_block *block, unsigned long event, void *message)
+{
+	hosted_host->halt(HOSTED_HALT_PANIC);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block hosted_panic_block = {
+	.notifier_call	= hosted_panic,
+	.priority	= INT_MIN,
+};
+
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
@@ -64,6 +82,7 @@ void __init setup_arch(char **command_line)
 
 	/* First, so that everything the kernel has said and says from here on is seen. */
 	register_console(&hosted_console);
+	atomic_notifier_chain_register(&panic_notifier_list, &hosted_panic_block);
 
 	/* Physical memory is the one range the host process gave, from address 0. */
 	memblock_add(0, hosted_host->memory_size);

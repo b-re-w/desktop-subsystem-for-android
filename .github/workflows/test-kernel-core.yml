@@ -91,9 +91,7 @@ jobs:
           llvm-readelf -r "$kernel" | grep -o "R_X86_64_[A-Z0-9_]*" | sort | uniq -c
           llvm-size "$kernel"
 
-      # The host process places the kernel in its own memory and calls it. The kernel's first
-      # line is required. What it does after that is shown, not judged: it stops at the first
-      # part of the architecture that is not written yet and says which.
+      # The host process places the kernel in its own memory and calls it.
       - name: Enter the kernel in a host process
         working-directory: dsx
         run: |
@@ -112,6 +110,17 @@ jobs:
           fi
           if [ "$(head -n 1 "$RUNNER_TEMP/kernel.txt")" != "hosted: the kernel is in the host process" ]; then
             echo "the kernel did not print its first line" >&2
+            exit 1
+          fi
+          # The kernel has no programs to run yet, so the end of a whole start is the panic of
+          # a kernel that looked for its first program and found none, and the code it halts
+          # with after a panic.
+          if ! grep -q "Kernel panic - not syncing: No working init found" "$RUNNER_TEMP/kernel.txt"; then
+            echo "the kernel did not get as far as looking for its first program" >&2
+            exit 1
+          fi
+          if [ "$status" != 2 ]; then
+            echo "the kernel did not end after its panic" >&2
             exit 1
           fi
 
