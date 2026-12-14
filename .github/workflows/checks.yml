@@ -60,10 +60,10 @@ on:
         required: false
         default: ""
       core_kernel:
-        description: "Core kernel test: build the Linux kernel with the core's architecture (being written)"
+        description: "Core kernel test: build the Linux kernel with the core's architecture"
         type: boolean
         required: false
-        default: false
+        default: true
       installer:
         description: "Installer test: build, install and uninstall the Windows installer"
         type: boolean
