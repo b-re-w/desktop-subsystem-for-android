@@ -50,8 +50,8 @@ pub const IDLE_SWAPCHAIN_DELAY: std::time::Duration = std::time::Duration::from_
 /// present is the one the desktop compositor still shows; it lets go of it when it composes
 /// the new one, at the next vertical blank (at most 16.7 ms at 60 Hz, 33.3 ms at 30 Hz). A
 /// frame that comes sooner waits in its copy for that blank, the renderer waits for the answer,
-/// and the hwcomposer composes the next frame into a second ColorBuffer. A frame 50 ms or more
-/// after the one before finds the other buffer free at 30 Hz and above.
+/// and the guest's composer composes the next frame into a second ColorBuffer. A frame 50 ms or
+/// more after the one before finds the other buffer free at 30 Hz and above.
 pub const PACED_FRAME_GAP: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// How many buffers a shown window's swapchain keeps when it last kept pace with the display
@@ -161,7 +161,7 @@ pub fn texture_fits(current: (u32, u32), wanted: (u32, u32)) -> bool {
 }
 
 /// The visual's scale that shows a frame of `frame` pixels 1:1 when the swapchain's buffers
-/// are `buffers` pixels. DirectComposition stretches a swapchain's source region over the
+/// are `buffers` pixels. The host's compositor stretches a swapchain's source region over the
 /// whole of its buffers, so this brings the frame back to its own size. A frame is never
 /// scaled to its window: the window takes the size of the frame it shows.
 pub fn frame_scale(buffers: (u32, u32), frame: (u32, u32)) -> (f32, f32) {

@@ -1,0 +1,15 @@
+[package]
+name = "dsx-window"
+version = "0.1.0"
+description = "One host window for each guest window: the compositor, the title bar, input and text input"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+# Text input arrives from the local API and goes to the guest as control messages.
+dsx-protocol.workspace = true

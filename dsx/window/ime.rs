@@ -12,18 +12,18 @@
 //! A key that types a character travels as text, not as a key event, so a layout other than
 //! US types what its keys show; the window gives the guest that key's press neither as a key
 //! event nor twice. Keys that type nothing (arrows, Enter, Backspace, shortcuts with Ctrl)
-//! stay key events (see [`crate::keys`]).
+//! stay key events, which the window's key input sends.
 //!
 //! The other way, the agent describes the focused editor ([`ImeEditor`]): the kind of text it
-//! takes and its text around the selection. An input method that reads the document (the
-//! text services framework on Windows) reconverts and predicts from it, and moves the
+//! takes and its text around the selection. An input method that reads the document (a
+//! host's text services framework) reconverts and predicts from it, and moves the
 //! selection or makes earlier text its composition again ([`ImeEvent::SetSelection`],
 //! [`ImeEvent::SetComposingRegion`]). [`EditorText`] is that text as the host knows it, and
 //! changes with each event exactly as the agent's input method changes the editor, so a host
 //! can tell its own edits coming back from a change the app or the user made in the guest.
 
-use dsa_protocol::control;
-use dsa_protocol::host_api::types as wire;
+use dsx_protocol::control;
+use dsx_protocol::host_api::types as wire;
 
 /// The longest text one message carries, in UTF-16 code units. A composition is a few
 /// characters; a commit longer than this is what a paste through the input method would be,
@@ -246,7 +246,7 @@ impl ImeEvent {
 
 impl ImeEvent {
     /// The selection the local API carried, or a reason it makes no sense: an offset past
-    /// what an Android editor can hold.
+    /// what the guest's editor can hold.
     pub fn from_wire_selection(selection: &wire::ImeSetSelection) -> Result<ImeEvent, String> {
         let (start, end) = check_range(selection.start, selection.end)?;
         Ok(ImeEvent::SetSelection {
@@ -257,7 +257,7 @@ impl ImeEvent {
     }
 
     /// The composing region the local API carried, or a reason it makes no sense: an offset
-    /// past what an Android editor can hold, or a start after its end.
+    /// past what the guest's editor can hold, or a start after its end.
     pub fn from_wire_composing_region(
         region: &wire::ImeSetComposingRegion,
     ) -> Result<ImeEvent, String> {
@@ -276,8 +276,8 @@ impl ImeEvent {
     }
 }
 
-/// `start` and `end` as offsets into an Android editor, whose offsets are Java ints, or a
-/// reason they are not.
+/// `start` and `end` as offsets into the guest's editor, whose offsets are signed 32-bit
+/// integers, or a reason they are not.
 fn check_range(start: u32, end: u32) -> Result<(u32, u32), String> {
     let most = i32::MAX as u32;
     if start > most || end > most {

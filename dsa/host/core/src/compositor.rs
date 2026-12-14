@@ -23,25 +23,19 @@
 //! [`window_mode`] says whether a window fills its monitor or floats as picture-in-picture;
 //! the platform only carries it out.
 
-pub mod blank_windows;
 pub mod boot_animation;
 pub mod boot_splash;
 pub mod caption;
 pub mod caption_icon;
 pub mod caption_pieces;
-pub mod early_frames;
-pub mod frame_buffers;
 pub mod frame_follow;
-pub mod frame_requests;
 pub mod frame_stall;
 pub mod gpu_reset;
 pub mod grown_window;
-pub mod idle_device;
 pub mod manager_looks;
 pub mod overlay_windows;
 pub mod present_watch;
 pub mod program_exit;
-pub mod resize_latency;
 pub mod resize_pacing;
 pub mod resize_queue;
 pub mod robot_head;
@@ -50,8 +44,6 @@ pub mod splash;
 pub mod surface_calls;
 pub mod task_watch;
 pub mod task_windows;
-pub mod visible_change;
-pub mod window_buffers;
 pub mod window_hosts;
 pub mod window_menu;
 pub mod window_mode;
@@ -59,6 +51,12 @@ pub mod window_monitor;
 pub mod window_reconnect;
 pub mod window_sizing;
 pub mod window_tasks;
+
+// The rules that name no guest are in the shared core's window layer.
+pub use dsx_window::compositor::{
+    blank_windows, early_frames, frame_buffers, frame_requests, idle_device, resize_latency,
+    visible_change, window_buffers,
+};
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;

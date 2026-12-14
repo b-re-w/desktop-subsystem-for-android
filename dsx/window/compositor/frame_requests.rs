@@ -1,11 +1,11 @@
 //! When a window that has no frame yet asks the guest for its task's frame.
 //!
-//! SurfaceFlinger presents only when something on the guest's display changes. A window the
+//! The guest's compositor presents only when something on the guest's display changes. A window the
 //! host opens for a task that already has its picture (the agent restarted, and the host
 //! reopened the windows of the tasks that outlived it) would otherwise wait for its app to
 //! draw again, and a still app (a dialog, a settings page) never does: the window would keep
 //! its splash. So the window asks for the task's frame (`RequestTaskFrame`) once, as soon as
-//! it is open and its task's display is known, and the hwcomposer sends the task's current
+//! it is open and its task's display is known, and the guest's composer sends the task's current
 //! frame even when nothing changed. The first frame that reaches the window ends it. If none
 //! does in [`FRAME_RETRY`] (the request was lost, or the window was not ready to show it), it
 //! asks again, at most [`FRAME_ASKS`] times in all, so a task that cannot be drawn costs a
