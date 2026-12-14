@@ -112,6 +112,17 @@ struct hosted_host {
 					unsigned long capacity, unsigned long *features);
 	unsigned long (*guest_set_extended)(unsigned long thread, unsigned long at,
 					    unsigned long length);
+	/*
+	 * The kernel's own mappings between vmalloc_start and vmalloc_end. The kernel's code is
+	 * code of the host process, so a page the kernel maps there has to be at that address
+	 * in the host process. kernel_map puts `pages` pages of the kernel's physical memory
+	 * from byte `at` at `address`, in place of whatever was there, and returns 0 when the
+	 * host cannot. kernel_unmap leaves nothing at `pages` pages from `address`; pages that
+	 * had nothing stay so.
+	 */
+	unsigned long (*kernel_map)(unsigned long address, unsigned long pages,
+				    unsigned long at, unsigned int access);
+	void (*kernel_unmap)(unsigned long address, unsigned long pages);
 };
 
 #define HOSTED_ACCESS_READ	1U

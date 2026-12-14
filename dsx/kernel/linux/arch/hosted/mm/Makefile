@@ -1,2 +1,2 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
-obj-y := init.o fault.o space.o uaccess.o
+obj-y := init.o fault.o space.o uaccess.o vmap.o
