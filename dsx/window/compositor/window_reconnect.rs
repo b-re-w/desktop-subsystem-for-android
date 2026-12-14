@@ -433,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn nfr5_a_window_of_a_task_android_no_longer_has_closes() {
+    fn nfr5_a_window_of_a_task_the_guest_no_longer_has_closes() {
         let now = Instant::now();
         let mut windows = KeptWindows::new();
         windows.shown(1);

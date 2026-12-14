@@ -419,6 +419,9 @@ pub enum HostAction<A> {
     Reopen { window: i32 },
 }
 
+/// A window host that did not start: its package, and the tasks that got no window.
+pub type NotStarted = (String, Vec<i32>);
+
 /// How long a window host may take to connect after it was started.
 pub const START_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1207,7 +1210,7 @@ impl<A: HostedApp> WindowHosts<A> {
     /// disconnections to make.
     /// A window host that waited [`APP_INFO_WAIT`] for its app's name without getting it is
     /// started without it.
-    pub fn tick(&mut self, now: Instant) -> (Vec<(String, Vec<i32>)>, Vec<HostAction<A>>) {
+    pub fn tick(&mut self, now: Instant) -> (Vec<NotStarted>, Vec<HostAction<A>>) {
         let mut actions = Vec::new();
         for (package, app) in self.hosts.iter_mut() {
             if let Link::Starting { since, named, .. } = &mut app.link {
