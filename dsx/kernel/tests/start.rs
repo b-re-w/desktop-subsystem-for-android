@@ -4,9 +4,12 @@
 
 use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
-use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, ORIG_AX};
+use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, ORIG_AX, WHOLE};
 use dsx_kernel::start::{run, run_with, Ended, Options, StartError};
 use dsx_memory::Access;
+use dsx_memory::Pool;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 
 const HEADER: usize = 64;
 const SEGMENT: usize = 56;
@@ -330,9 +333,14 @@ impl OneCall {
 }
 
 impl Spaces for OneCall {
-    fn open(&self) -> Option<u64> {
-        self.spaces.open()
+    fn begin(&self, _memory: &Arc<Pool>) {}
+    fn addresses(&self) -> (u64, u64) {
+        WHOLE
     }
+    fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
+        self.spaces.open(queue_at, queue_pages)
+    }
+    fn interrupt(&self) {}
     fn close(&self, space: u64) {
         self.spaces.close(space)
     }
@@ -349,7 +357,7 @@ impl Spaces for OneCall {
     fn thread_close(&self, thread: u64) {
         self.saw(format!("close {thread}"));
     }
-    fn run(&self, thread: u64, registers: &mut Registers, set: bool) -> Left {
+    fn run(&self, thread: u64, registers: &mut Registers, set: bool, _waiting: &AtomicU64) -> Left {
         self.saw(format!("run {thread} set {set}"));
         registers[ORIG_AX] = 60;
         Left::Syscall

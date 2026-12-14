@@ -3,6 +3,7 @@
  * Where the host process enters the kernel, and what the kernel learns from it first.
  */
 
+#include <linux/security.h>
 #include <linux/console.h>
 #include <linux/init.h>
 #include <linux/linkage.h>
@@ -26,6 +27,8 @@ const struct hosted_host *hosted_host;
 unsigned long hosted_memory_base;
 unsigned long hosted_vmalloc_start;
 unsigned long hosted_vmalloc_end;
+unsigned long hosted_user_start;
+unsigned long hosted_user_end;
 
 unsigned long hosted_irq_enabled;
 struct task_struct *hosted_current = &init_task;
@@ -84,6 +87,10 @@ void __init setup_arch(char **command_line)
 	register_console(&hosted_console);
 	atomic_notifier_chain_register(&panic_notifier_list, &hosted_panic_block);
 
+	/* A process is given no address below the first one its compartment has. */
+	if (dac_mmap_min_addr < hosted_user_start)
+		dac_mmap_min_addr = hosted_user_start;
+
 	/* Physical memory is the one range the host process gave, from address 0. */
 	memblock_add(0, hosted_host->memory_size);
 	min_low_pfn = 0;
@@ -129,6 +136,8 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	hosted_vmalloc_start = host->vmalloc_start;
 	hosted_vmalloc_end = host->vmalloc_end;
 	hosted_irq_pending = host->pending;
+	hosted_user_start = host->user_start;
+	hosted_user_end = host->user_end;
 
 	/* The first sign of life, before anything of the kernel proper has run. */
 	host->print(here, sizeof(here) - 1);

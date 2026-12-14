@@ -58,12 +58,14 @@ struct hosted_host {
 	void (*idle)(void);
 	/*
 	 * An address space of guest processes, as the host holds it. space_open gives a new,
-	 * empty one, or 0 when the host has no room for it; space_close ends one. space_map
+	 * empty one, or 0 when the host has no room for it; space_close ends one. The kernel
+	 * gives each space `queue_pages` zeroed pages of its physical memory from byte
+	 * `queue_at`, which are the host's to use while the space lives. space_map
 	 * puts `pages` pages of the kernel's physical memory from byte `at` at the address
 	 * `guest`, in place of whatever was there, for the process to use as `access` says
 	 * (HOSTED_ACCESS_*). space_unmap leaves nothing at `guest` for `pages` pages.
 	 */
-	unsigned long (*space_open)(void);
+	unsigned long (*space_open)(unsigned long queue_at, unsigned long queue_pages);
 	void (*space_close)(unsigned long space);
 	void (*space_map)(unsigned long space, unsigned long guest, unsigned long pages,
 			  unsigned long at, unsigned int access);
@@ -89,6 +91,12 @@ struct hosted_host {
 	void (*guest_run)(unsigned long thread, unsigned long *registers, unsigned long set,
 			  struct hosted_left *left);
 	unsigned long (*guest_registers)(unsigned long thread, unsigned long *registers);
+	/*
+	 * The addresses a guest process has, from the first to the one after the last: what
+	 * the host's compartments give. The kernel hands out nothing outside them.
+	 */
+	unsigned long user_start;
+	unsigned long user_end;
 };
 
 #define HOSTED_ACCESS_READ	1U

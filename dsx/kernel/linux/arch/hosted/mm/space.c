@@ -6,6 +6,7 @@
 
 #include <linux/mm.h>
 #include <linux/errno.h>
+#include <linux/gfp.h>
 #include <linux/minmax.h>
 #include <linux/mm_types.h>
 #include <linux/pgtable.h>
@@ -14,19 +15,32 @@
 #include <asm/host.h>
 #include <asm/mmu_context.h>
 #include <asm/pgtable.h>
+#include <asm/processor.h>
 #include <asm/tlbflush.h>
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
-	mm->context.space = hosted_host->space_open();
-	return mm->context.space ? 0 : -ENOMEM;
+	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
+	if (!mm->context.queue)
+		return -ENOMEM;
+	mm->context.space = hosted_host->space_open(__pa(mm->context.queue),
+						    1UL << HOSTED_QUEUE_ORDER);
+	if (mm->context.space)
+		return 0;
+	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
+	mm->context.queue = 0;
+	return -ENOMEM;
 }
 
 void destroy_context(struct mm_struct *mm)
 {
-	if (mm->context.space)
-		hosted_host->space_close(mm->context.space);
+	if (!mm->context.space)
+		return;
+	/* The host lets go of the pages before the kernel has them back. */
+	hosted_host->space_close(mm->context.space);
+	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.space = 0;
+	mm->context.queue = 0;
 }
 
 /* Pages in a row that the host is told of in one call: attached alike, or all absent. */
@@ -103,7 +117,7 @@ static void run_page(struct run *run, unsigned long address, pte_t pte)
 void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end)
 {
 	struct run run = { .space = mm->context.space };
-	unsigned long address = start & PAGE_MASK;
+	unsigned long address = max(start & PAGE_MASK, hosted_user_start);
 	unsigned long next;
 
 	if (!run.space)

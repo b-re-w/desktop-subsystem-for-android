@@ -7,11 +7,15 @@
 #include <asm/ptrace.h>
 
 /*
- * A guest process has the address space of an x86-64 Linux process with four levels of page
- * table: 47 bits, less the last page. It lives in its compartment, apart from the kernel's
- * addresses, so nothing of the kernel's has to fit above it.
+ * A guest process has the addresses the host's compartments give it, which the host says
+ * when it starts the kernel. It lives in its compartment, apart from the kernel's addresses,
+ * so nothing of the kernel's has to fit above it.
  */
-#define TASK_SIZE		_AC(0x00007ffffffff000, UL)
+#ifndef __ASSEMBLY__
+extern unsigned long hosted_user_start;
+extern unsigned long hosted_user_end;
+#endif
+#define TASK_SIZE		hosted_user_end
 #define TASK_SIZE_MAX		TASK_SIZE
 #define STACK_TOP		TASK_SIZE
 #define STACK_TOP_MAX		TASK_SIZE

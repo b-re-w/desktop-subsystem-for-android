@@ -9,6 +9,11 @@
 typedef struct {
 	/* The host's name for the address space; 0 for one that holds no guest process. */
 	unsigned long space;
+	/* The pages the kernel gave the host with the space, to free when the space ends. */
+	unsigned long queue;
 } mm_context_t;
+
+/* The pages of memory a space is given for the host's use: 2 to this power. */
+#define HOSTED_QUEUE_ORDER	2
 
 #endif

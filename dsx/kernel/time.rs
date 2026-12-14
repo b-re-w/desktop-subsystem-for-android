@@ -85,6 +85,8 @@ impl Shared {
                 asked.due = None;
                 self.pending.fetch_or(INTERRUPT_TIMER, Ordering::AcqRel);
                 self.raised.notify_all();
+                // The kernel may be waiting for a thread of a guest process whose code runs.
+                crate::start::interrupted();
                 continue;
             }
             asked = match self.changed.wait_timeout(asked, due - now) {
