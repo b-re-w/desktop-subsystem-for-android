@@ -341,6 +341,13 @@ extern "sysv64" {
 // thread's own stack first, below where it stood when it entered the kernel, and back when
 // the call returns. The arguments are in registers and stay there. Calls do not nest: the
 // host never calls the kernel back.
+//
+// A caller that is on the host thread's stack already stays where it is: the kernel's first
+// instructions run there, before it has a stack of its own, and moving up would overwrite
+// what the caller has on it. The kernel's own stacks are in its memory, which is not within
+// this distance below the host thread's stack.
+const ON_THE_HOSTS_STACK: u64 = 1 << 20;
+
 macro_rules! on_the_hosts_stack {
     ($($from_kernel:ident => $answer:ident;)*) => {$(
         global_asm!(
@@ -348,7 +355,13 @@ macro_rules! on_the_hosts_stack {
             "{from_kernel}:",
             "push rbp",
             "mov rbp, rsp",
-            "mov rsp, [rip + {entered}]",
+            "mov rax, [rip + {entered}]",
+            "mov r11, rax",
+            "sub r11, rsp",
+            "cmp r11, {near}",
+            "jb 2f",
+            "mov rsp, rax",
+            "2:",
             "and rsp, -16",
             "call {answer}",
             "mov rsp, rbp",
@@ -357,6 +370,7 @@ macro_rules! on_the_hosts_stack {
             from_kernel = sym $from_kernel,
             answer = sym $answer,
             entered = sym ENTERED_FROM,
+            near = const ON_THE_HOSTS_STACK,
         );
     )*};
 }
