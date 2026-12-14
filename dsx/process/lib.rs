@@ -7,6 +7,7 @@
 //! the guest process's own.
 //!
 //! - [`awake`]: the time the computer was awake, which a guest's time follows.
+//! - [`contain`]: the host's container that the kernel's process and the guest processes run in.
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
 //!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
@@ -17,6 +18,8 @@
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
+#[cfg(windows)]
+pub mod contain;
 pub mod follower;
 #[cfg(windows)]
 pub mod guest;

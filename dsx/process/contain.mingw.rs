@@ -1,0 +1,333 @@
+//! A container on Windows: an app container with the capability that lets a program reach the
+//! hypervisor. Without the capability no program inside could make a compartment.
+
+use std::ffi::c_void;
+use std::io::{Error, ErrorKind, Result};
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ,
+    HANDLE, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Security::Authorization::{
+    GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W,
+    GRANT_ACCESS, NO_MULTIPLE_TRUSTEE, REVOKE_ACCESS, SE_FILE_OBJECT, TRUSTEE_IS_SID,
+    TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
+};
+use windows_sys::Win32::Security::Isolation::{
+    CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
+};
+use windows_sys::Win32::Security::{
+    DeriveCapabilitySidsFromName, FreeSid, ACL, DACL_SECURITY_INFORMATION, PSID,
+    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
+};
+
+/// The capability the hypervisor's device admits.
+const HYPERVISOR: &str = "hypervisorPlatform";
+/// The attribute of a capability that is in force (`SE_GROUP_ENABLED`).
+const ENABLED: u32 = 4;
+
+pub(crate) struct Container {
+    /// The container's identifier, freed with `FreeSid`.
+    this: PSID,
+    /// The capability's identifier, freed with `LocalFree`.
+    hypervisor: PSID,
+}
+
+// SAFETY: both identifiers are memory this value owns and never changes.
+unsafe impl Send for Container {}
+// SAFETY: as above.
+unsafe impl Sync for Container {}
+
+fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+    text.encode_wide().chain([0]).collect()
+}
+
+/// An error of a call that answers with an `HRESULT`.
+fn failed(result: i32) -> Error {
+    Error::from_raw_os_error(result)
+}
+
+impl Container {
+    pub(crate) fn open(name: &str) -> Result<Self> {
+        let name = wide(name.as_ref());
+        let mut this: PSID = null_mut();
+        // SAFETY: the name ends with a zero and is given as the display name and the
+        // description too; no capability is stored with the profile.
+        let made = unsafe {
+            CreateAppContainerProfile(
+                name.as_ptr(),
+                name.as_ptr(),
+                name.as_ptr(),
+                null(),
+                0,
+                &mut this,
+            )
+        };
+        if made == (0x8007_0000u32 | ERROR_ALREADY_EXISTS) as i32 {
+            // SAFETY: the name ends with a zero.
+            let known =
+                unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut this) };
+            if known != 0 {
+                return Err(failed(known));
+            }
+        } else if made != 0 {
+            return Err(failed(made));
+        }
+        match hypervisor() {
+            Ok(hypervisor) => Ok(Self { this, hypervisor }),
+            Err(error) => {
+                // SAFETY: the identifier was made above and nothing else holds it.
+                unsafe { FreeSid(this) };
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn remove(name: &str) -> Result<()> {
+        let name = wide(name.as_ref());
+        // SAFETY: the name ends with a zero.
+        match unsafe { DeleteAppContainerProfile(name.as_ptr()) } {
+            0 => Ok(()),
+            result => Err(failed(result)),
+        }
+    }
+
+    pub(crate) fn admit(&self, folder: &Path, admitted: bool) -> Result<()> {
+        let folder = wide(folder.as_os_str());
+        let mut list: *mut ACL = null_mut();
+        let mut descriptor: *mut c_void = null_mut();
+        // SAFETY: the path ends with a zero, and only the access list is asked for.
+        let read = unsafe {
+            GetNamedSecurityInfoW(
+                folder.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                &mut list,
+                null_mut(),
+                &mut descriptor,
+            )
+        };
+        if read != ERROR_SUCCESS {
+            return Err(Error::from_raw_os_error(read as i32));
+        }
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: GENERIC_READ | GENERIC_EXECUTE,
+            grfAccessMode: if admitted {
+                GRANT_ACCESS
+            } else {
+                REVOKE_ACCESS
+            },
+            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: null_mut(),
+                MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_WELL_KNOWN_GROUP,
+                ptstrName: self.this.cast(),
+            },
+        };
+        let mut changed: *mut ACL = null_mut();
+        // SAFETY: one entry is given, and `list` is the folder's list read above.
+        let mut done = unsafe { SetEntriesInAclW(1, &entry, list, &mut changed) };
+        if done == ERROR_SUCCESS {
+            // SAFETY: the path ends with a zero and `changed` is the list made above.
+            done = unsafe {
+                SetNamedSecurityInfoW(
+                    folder.as_ptr(),
+                    SE_FILE_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    changed,
+                    null_mut(),
+                )
+            };
+        }
+        // SAFETY: both were allocated by the calls above, and `list` points into `descriptor`.
+        unsafe {
+            LocalFree(changed.cast());
+            LocalFree(descriptor);
+        }
+        if done == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(Error::from_raw_os_error(done as i32))
+        }
+    }
+
+    pub(crate) fn start(&self, program: &Path, arguments: &[&str]) -> Result<Contained> {
+        let mut line = quoted(&program.to_string_lossy())?;
+        for argument in arguments {
+            line.push(' ');
+            line.push_str(&quoted(argument)?);
+        }
+        let mut line = wide(line.as_ref());
+        let mut granted = [SID_AND_ATTRIBUTES {
+            Sid: self.hypervisor,
+            Attributes: ENABLED,
+        }];
+        let container = SECURITY_CAPABILITIES {
+            AppContainerSid: self.this,
+            Capabilities: granted.as_mut_ptr(),
+            CapabilityCount: 1,
+            Reserved: 0,
+        };
+        let mut size = 0;
+        // SAFETY: with no list the call only says how large a list of one attribute is.
+        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        // Words, so that the list is aligned as its pointers need.
+        let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let attributes = list.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
+        // SAFETY: the buffer is at least `size` bytes, and `container` and what it points to
+        // outlive the list.
+        let listed = unsafe {
+            InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) != 0
+                && UpdateProcThreadAttribute(
+                    attributes,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+                    (&container as *const SECURITY_CAPABILITIES).cast(),
+                    size_of::<SECURITY_CAPABILITIES>(),
+                    null_mut(),
+                    null(),
+                ) != 0
+        };
+        if !listed {
+            return Err(Error::last_os_error());
+        }
+        let mut start = STARTUPINFOEXW::default();
+        start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        start.lpAttributeList = attributes;
+        let mut made = PROCESS_INFORMATION::default();
+        // SAFETY: the line ends with a zero and may be written to, the start information is
+        // the extended one the flag announces, and no handle is inherited.
+        let started = unsafe {
+            CreateProcessW(
+                null(),
+                line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                EXTENDED_STARTUPINFO_PRESENT,
+                null(),
+                null(),
+                &start.StartupInfo,
+                &mut made,
+            )
+        };
+        let error = Error::last_os_error();
+        // SAFETY: the list was initialized above.
+        unsafe { DeleteProcThreadAttributeList(attributes) };
+        if started == 0 {
+            return Err(error);
+        }
+        // SAFETY: the thread's handle is this function's own and not needed.
+        unsafe { CloseHandle(made.hThread) };
+        Ok(Contained(made.hProcess))
+    }
+}
+
+impl Drop for Container {
+    fn drop(&mut self) {
+        // SAFETY: both identifiers are this value's own, each freed the way its maker says.
+        unsafe {
+            FreeSid(self.this);
+            LocalFree(self.hypervisor);
+        }
+    }
+}
+
+/// The identifier of the capability that lets a program reach the hypervisor.
+fn hypervisor() -> Result<PSID> {
+    let name = wide(HYPERVISOR.as_ref());
+    let (mut groups, mut group_count) = (null_mut::<PSID>(), 0);
+    let (mut capabilities, mut count) = (null_mut::<PSID>(), 0);
+    // SAFETY: the name ends with a zero, and the four results are this function's to free.
+    let derived = unsafe {
+        DeriveCapabilitySidsFromName(
+            name.as_ptr(),
+            &mut groups,
+            &mut group_count,
+            &mut capabilities,
+            &mut count,
+        )
+    };
+    if derived == 0 {
+        return Err(Error::last_os_error());
+    }
+    let mut found = null_mut();
+    // SAFETY: each array holds as many identifiers as its count says, and each identifier and
+    // each array was allocated for this function. The first capability is kept.
+    unsafe {
+        for index in 0..group_count as usize {
+            LocalFree(*groups.add(index));
+        }
+        for index in 0..count as usize {
+            if index == 0 {
+                found = *capabilities;
+            } else {
+                LocalFree(*capabilities.add(index));
+            }
+        }
+        LocalFree(groups.cast());
+        LocalFree(capabilities.cast());
+    }
+    if found.is_null() {
+        return Err(Error::new(
+            ErrorKind::NotFound,
+            "the host knows no such capability",
+        ));
+    }
+    Ok(found)
+}
+
+/// `text` as one argument of a command line.
+fn quoted(text: &str) -> Result<String> {
+    if text.contains(['"', '\0']) {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "an argument holds a quotation mark or a zero",
+        ));
+    }
+    // A backslash before the closing mark would take the mark for itself, so those are doubled.
+    let ending = text.len() - text.trim_end_matches('\\').len();
+    Ok(format!("\"{text}{}\"", "\\".repeat(ending)))
+}
+
+pub(crate) struct Contained(HANDLE);
+
+// SAFETY: the handle is of a kernel object any thread may use.
+unsafe impl Send for Contained {}
+
+impl Contained {
+    pub(crate) fn wait(self) -> Result<u32> {
+        let mut code = 0;
+        // SAFETY: the handle is this value's own and open.
+        let ended = unsafe {
+            WaitForSingleObject(self.0, INFINITE) == WAIT_OBJECT_0
+                && GetExitCodeProcess(self.0, &mut code) != 0
+        };
+        if ended {
+            Ok(code)
+        } else {
+            Err(Error::last_os_error())
+        }
+    }
+}
+
+impl Drop for Contained {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this value's own.
+        unsafe { CloseHandle(self.0) };
+    }
+}
