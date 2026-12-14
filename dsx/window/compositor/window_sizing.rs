@@ -603,8 +603,8 @@ impl LoopKind {
 
 /// Whether the host's resize message is the user dragging an edge: only inside a size loop.
 /// In a move loop the sizes the host proposes are taken as they are.
-pub fn is_edge_drag(kind: LoopKind, wm_sizing: bool) -> bool {
-    wm_sizing && kind == LoopKind::Size
+pub fn is_edge_drag(kind: LoopKind, resize_message: bool) -> bool {
+    resize_message && kind == LoopKind::Size
 }
 
 /// What a window does when its maximise button is clicked or its title bar double clicked:
@@ -3402,7 +3402,7 @@ mod tests {
     }
 
     #[test]
-    fn fr4_a_move_loop_is_never_an_edge_drag_even_when_windows_sends_wm_sizing() {
+    fn fr4_a_move_loop_is_never_an_edge_drag_even_when_the_host_sends_its_resize_message() {
         // The trace: the title bar is dragged to the top right snap zone, and the host sends
         // its resize message for the zone's 1462x863 inside the move loop.
         assert!(!is_edge_drag(LoopKind::Move, true));
