@@ -16,7 +16,7 @@ use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 
-use crate::objc::{class, ns_string, CGRect};
+use crate::objc::{class, ns_string};
 
 /// What wakes the manager when the screens were measured again.
 type Changed = Arc<dyn Fn() + Send + Sync>;
@@ -72,59 +72,16 @@ fn measured() {
     }
 }
 
-/// Each screen as a desktop monitor, with the band a task window shows there. Its ID is the
-/// screen's display number (`NSScreenNumber`), which names the same screen whatever order
-/// AppKit lists them in; its work area is its visible frame (without the menu bar and the
-/// Dock), in points from the main screen's top left.
+/// Each screen as a desktop monitor ([`crate::compositor::window::screen_monitors`], the list
+/// the window hosts place windows by), with the band a task window shows there.
 unsafe fn measure() -> Vec<(DesktopMonitor, CaptionBand)> {
     let bands = crate::compositor::window::screen_bands();
-    let Ok(screens_class) = class(c"NSScreen") else {
-        return Vec::new();
-    };
-    let screens: *mut AnyObject = msg_send![screens_class, screens];
-    if screens.is_null() {
-        return Vec::new();
-    }
-    let count: usize = msg_send![screens, count];
-    let mut main_height = 0.0;
-    let mut measured = Vec::with_capacity(count);
     // `screen_bands` lists the screens in the same order.
-    for (index, (dpi, band)) in bands.into_iter().enumerate().take(count) {
-        let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
-        let frame: CGRect = msg_send![screen, frame];
-        if index == 0 {
-            main_height = frame.size.height;
-        }
-        let visible: CGRect = msg_send![screen, visibleFrame];
-        let description: *mut AnyObject = msg_send![screen, deviceDescription];
-        let number: *mut AnyObject = if description.is_null() {
-            std::ptr::null_mut()
-        } else {
-            msg_send![description, objectForKey: &*ns_string("NSScreenNumber")]
-        };
-        let id = if number.is_null() {
-            format!("screen-{index}")
-        } else {
-            let number: u32 = msg_send![number, unsignedIntValue];
-            number.to_string()
-        };
-        let left = visible.origin.x.round() as i32;
-        let top = (main_height - (visible.origin.y + visible.size.height)).round() as i32;
-        let work = (
-            left,
-            top,
-            left + visible.size.width.round() as i32,
-            top + visible.size.height.round() as i32,
-        );
-        let monitor = DesktopMonitor {
-            id,
-            dpi,
-            main: index == 0,
-            work,
-        };
-        measured.push((monitor, band));
-    }
-    measured
+    crate::compositor::window::screen_monitors()
+        .into_iter()
+        .zip(bands)
+        .map(|((monitor, _), (_, band))| (monitor, band))
+        .collect()
 }
 
 /// Measures the screens now and whenever they change, for as long as the window manager runs.

@@ -62,6 +62,9 @@ fn main() -> std::process::ExitCode {
         host_api: host_api_socket(&support),
         launch: !args.iter().any(|a| a == "--shown-by-window-manager"),
         shortcut: shortcut_argument(&args),
+        records: std::env::var_os("HOME").map(|home| {
+            dsa_host_macos::host_config::user_folders_in(std::path::Path::new(&home)).apps()
+        }),
     };
     match run(setup) {
         Ok(()) => std::process::ExitCode::SUCCESS,

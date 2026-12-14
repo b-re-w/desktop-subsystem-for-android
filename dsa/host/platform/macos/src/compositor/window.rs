@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 
 use dsa_host_core::compositor::caption::{BandSample, CaptionBand, CaptionTone};
 use dsa_host_core::compositor::frame_follow::{Arrival, FrameFollow};
+use dsa_host_core::compositor::window_monitor::{opening_monitor, DesktopMonitor};
 use dsa_host_core::compositor::window_sizing::{
     frame_rect, kept_frame_action, shown_frame_placement, to_task_size, to_window_size,
     turned_rect, FrameRectRequest, KeptFrame, MoveLoop,
@@ -101,6 +102,11 @@ thread_local! {
     /// Each open window's events, by the window's address. Only the main thread touches
     /// windows, so only it has entries.
     static EVENTS: RefCell<HashMap<usize, Box<dyn WindowEvents>>> = RefCell::new(HashMap::new());
+    /// The screen each open window was last on ([`screen_number`]), by the window's address:
+    /// set when it opens and when AppKit says it moved to another screen
+    /// (`windowDidChangeScreen:`), so a minimized window, which AppKit gives no screen, still
+    /// names the one it was on.
+    static SCREENS: RefCell<HashMap<usize, String>> = RefCell::new(HashMap::new());
     /// The band each open window last reported, by the window's address.
     static BANDS: RefCell<HashMap<usize, CaptionBand>> = RefCell::new(HashMap::new());
     /// What decides each open window's title bar tone and fill, by the window's address.
@@ -305,6 +311,76 @@ pub fn screen_bands() -> Vec<(u32, CaptionBand)> {
             })
             .collect()
     }
+}
+
+/// The display number of `screen` (`NSScreenNumber`), which names the same screen whatever
+/// order AppKit lists the screens in. `None` for no screen.
+///
+/// # Safety
+///
+/// `screen` is an `NSScreen` or null.
+pub unsafe fn screen_number(screen: *mut AnyObject) -> Option<String> {
+    if screen.is_null() {
+        return None;
+    }
+    let description: *mut AnyObject = msg_send![screen, deviceDescription];
+    if description.is_null() {
+        return None;
+    }
+    let number: *mut AnyObject =
+        msg_send![description, objectForKey: &*ns_string("NSScreenNumber")];
+    if number.is_null() {
+        return None;
+    }
+    let number: u32 = msg_send![number, unsignedIntValue];
+    Some(number.to_string())
+}
+
+/// Each screen as a desktop monitor, in AppKit's order (the main screen, with the menu bar,
+/// first), with the `NSScreen` itself: its ID is its display number ([`screen_number`]), its
+/// DPI that of its backing scale ([`super::sizing::dpi_of`]), and its work area its visible
+/// frame (without the menu bar and the Dock), in points from the main screen's top left. The
+/// window manager and the window hosts read the same list, so both pick the same screen for a
+/// window ([`opening_monitor`]).
+///
+/// # Safety
+///
+/// Runs on the main thread. The screens are AppKit's, valid until the screens change.
+pub unsafe fn screen_monitors() -> Vec<(DesktopMonitor, *mut AnyObject)> {
+    let Ok(screens_class) = class(c"NSScreen") else {
+        return Vec::new();
+    };
+    let screens: *mut AnyObject = msg_send![screens_class, screens];
+    if screens.is_null() {
+        return Vec::new();
+    }
+    let count: usize = msg_send![screens, count];
+    let mut main_height = 0.0;
+    let mut monitors = Vec::with_capacity(count);
+    for index in 0..count {
+        let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
+        let frame: CGRect = msg_send![screen, frame];
+        if index == 0 {
+            main_height = frame.size.height;
+        }
+        let scale: f64 = msg_send![screen, backingScaleFactor];
+        let visible: CGRect = msg_send![screen, visibleFrame];
+        let left = visible.origin.x.round() as i32;
+        let top = (main_height - (visible.origin.y + visible.size.height)).round() as i32;
+        let monitor = DesktopMonitor {
+            id: screen_number(screen).unwrap_or_else(|| format!("screen-{index}")),
+            dpi: super::sizing::dpi_of(scale),
+            main: index == 0,
+            work: (
+                left,
+                top,
+                left + visible.size.width.round() as i32,
+                top + visible.size.height.round() as i32,
+            ),
+        };
+        monitors.push((monitor, screen));
+    }
+    monitors
 }
 
 /// The size of the title bar over `window`'s content, in points: the window's width and the
@@ -766,9 +842,21 @@ unsafe extern "C-unwind" fn did_change_backing(_this: &AnyObject, _: Sel, note: 
     report_band(window);
 }
 
+/// Notes the screen `window` is on now, while it is on one.
+unsafe fn note_screen(window: *mut AnyObject) {
+    if window.is_null() {
+        return;
+    }
+    let screen: *mut AnyObject = msg_send![window, screen];
+    if let Some(id) = screen_number(screen) {
+        SCREENS.with(|map| map.borrow_mut().insert(window as usize, id));
+    }
+}
+
 unsafe extern "C-unwind" fn did_change_screen(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
-    // On another screen the window can turn to another size.
     let window: *mut AnyObject = msg_send![note, object];
+    note_screen(window);
+    // On another screen the window can turn to another size.
     with_events(window, |events| events.view_changed());
 }
 
@@ -999,12 +1087,15 @@ thread_local! {
 }
 
 impl TaskWindow {
-    /// Opens a window titled `title` for task `task_id` showing a task of `pixels`, centered on the main
-    /// display. Must be called on the main thread.
+    /// Opens a window titled `title` for task `task_id` showing a task of `pixels`, centered on
+    /// the screen the app's last window closed on (`last_screen`, by its ID) while that screen
+    /// is connected, else on the main screen: the screen the window manager sized the task for
+    /// ([`opening_monitor`]). Must be called on the main thread.
     pub fn open(
         task_id: i32,
         title: &str,
         pixels: (u32, u32),
+        last_screen: Option<&str>,
         events: Box<dyn WindowEvents>,
         input: Box<dyn InputSink>,
     ) -> Result<TaskWindow, String> {
@@ -1014,7 +1105,19 @@ impl TaskWindow {
         unsafe {
             let window_class = window_class()?;
             let screen_class = class(c"NSScreen")?;
-            let screen: *mut AnyObject = msg_send![screen_class, mainScreen];
+            let screens = screen_monitors();
+            let monitors: Vec<DesktopMonitor> =
+                screens.iter().map(|(monitor, _)| monitor.clone()).collect();
+            let opening = opening_monitor(last_screen, &monitors).and_then(|monitor| {
+                screens
+                    .iter()
+                    .find(|(listed, _)| listed.id == monitor.id)
+                    .map(|(_, screen)| *screen)
+            });
+            let screen: *mut AnyObject = match opening {
+                Some(screen) => screen,
+                None => msg_send![screen_class, mainScreen],
+            };
             let scale: f64 = if screen.is_null() {
                 1.0
             } else {
@@ -1076,7 +1179,18 @@ impl TaskWindow {
             };
 
             let _: () = msg_send![&*window, center];
+            // `center` puts it on the main screen; another screen takes it at its own centre.
+            if !screen.is_null() {
+                let visible: CGRect = msg_send![screen, visibleFrame];
+                let frame: CGRect = msg_send![&*window, frame];
+                let origin = CGPoint {
+                    x: visible.origin.x + (visible.size.width - frame.size.width).max(0.0) / 2.0,
+                    y: visible.origin.y + (visible.size.height - frame.size.height).max(0.0) / 2.0,
+                };
+                let _: () = msg_send![&*window, setFrameOrigin: origin];
+            }
             let _: () = msg_send![&*window, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
+            note_screen(Retained::as_ptr(&window) as *mut AnyObject);
             // The window shown while Android started fades out over this one.
             super::starting_splash::dismiss();
             // Tells the guest the band from the start, which also clears what a window of the
@@ -1844,6 +1958,13 @@ impl TaskWindow {
         }
     }
 
+    /// The ID of the screen the window is on ([`screen_monitors`]), or was last on while it is
+    /// minimized.
+    pub fn screen_id(&self) -> Option<String> {
+        let window = Retained::as_ptr(&self.window) as usize;
+        SCREENS.with(|map| map.borrow().get(&window).cloned())
+    }
+
     /// Brings the window to the front and gives it the keyboard.
     pub fn activate(&self) {
         unsafe {
@@ -1871,6 +1992,7 @@ impl Drop for TaskWindow {
             }
         }
         BANDS.with(|map| map.borrow_mut().remove(&window));
+        SCREENS.with(|map| map.borrow_mut().remove(&window));
         TONES.with(|map| map.borrow_mut().remove(&window));
         FILLS.with(|map| map.borrow_mut().remove(&window));
         TITLES.with(|map| map.borrow_mut().remove(&window));

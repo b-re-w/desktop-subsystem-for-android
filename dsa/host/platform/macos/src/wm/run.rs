@@ -50,7 +50,7 @@ use super::settings_links::app_page_url;
 use crate::compositor::surface_port::SurfacePorts;
 use crate::compositor::window_host::{support_folder, window_manager_socket};
 use crate::gfx::client::RendererClient;
-use crate::host_config::{user_root_in, MacHostConfig, UserFolders};
+use crate::host_config::{user_folders, user_root_in, MacHostConfig, UserFolders};
 use crate::launchd::WM_LABEL;
 use crate::objc::class;
 use crate::service::relay_socket;
@@ -78,12 +78,7 @@ impl Places {
                 None
             }
         });
-        let user = match &config {
-            Some(config) => config.user(home),
-            None => UserFolders {
-                root: user_root_in(home),
-            },
-        };
+        let user = user_folders(config.as_ref(), home);
         let host_api = match &config {
             Some(config) => config.socket(&user),
             None => user.socket(),
