@@ -258,6 +258,9 @@ pub trait TextMeasure: std::fmt::Debug {
     fn width(&self, words: &str, px: f32, bold: bool) -> f32;
     /// How high `words` is when wrapped in a line `width` wide, at `px`.
     fn height(&self, words: &str, px: f32, bold: bool, width: f32) -> f32;
+    /// The face the next texts are measured in: the design's of the HUD being laid out. A
+    /// measure of one face keeps it.
+    fn use_face(&self, _face: Face) {}
 }
 
 /// A measure from the HUD's monospace face by rule ([`text_width`], [`text_height`]), for a

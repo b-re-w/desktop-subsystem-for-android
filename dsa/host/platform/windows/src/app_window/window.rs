@@ -1584,6 +1584,8 @@ unsafe extern "system" fn task_window_proc(
                     tree_may_be_due(hwnd, data);
                     report_room(hwnd, data);
                 }
+                // The animations setting and the accent the key map draws with.
+                super::key_mapping::settings_changed();
             }
             DefWindowProcW(hwnd, message, wparam, lparam)
         }

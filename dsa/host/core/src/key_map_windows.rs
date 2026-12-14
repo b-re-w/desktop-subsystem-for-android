@@ -1798,6 +1798,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             mapped.drawn_scale = scale;
         }
         let scene = self.scene(window, frame, now)?;
+        self.measure.use_face(scene.theme.theme().face);
         Some(key_map_hud::hud(
             &scene,
             client,

@@ -2697,7 +2697,22 @@ mod tests {
         use dsa_host_core::key_map_hud::KeyMapCells;
         use dsa_host_core::ui_text::key_map::hud_text;
         let layout = CaptionLayout::new(1200, 32, 96, 4);
-        let map = KeyMapCells::of(&layout, 96, "Default");
+        let state = dsa_host_core::key_map_hud::CaptionKeyMap {
+            on: true,
+            hints: false,
+            editing: false,
+            help: false,
+            profile: "Default".into(),
+            labels: Default::default(),
+            chips: Default::default(),
+            app_color: 0,
+        };
+        let map = KeyMapCells::of(
+            &layout,
+            96,
+            &state,
+            &dsa_host_core::key_map_hud::TitleStyle::WINDOWS,
+        );
         let cells = CaptionCells::of(&layout, false, false, true, false).with_key_map(&map);
         let kinds = [
             CaptionKind::KeyMapSwitch,
