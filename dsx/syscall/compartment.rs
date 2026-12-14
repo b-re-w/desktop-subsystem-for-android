@@ -75,7 +75,7 @@ pub struct Compartment {
     layout: Layout,
     // The parts the hypervisor keeps in a thread's extended state: the second word of the
     // area's header, which is the same for every thread.
-    held: OnceLock<u64>,
+    blank: OnceLock<Vec<u8>>,
     // The fixed pages, kept for as long as they are attached.
     _fixed: Pages,
 }
@@ -118,7 +118,7 @@ impl Compartment {
             host,
             trap,
             layout: Layout::of_this_processor(),
-            held: OnceLock::new(),
+            blank: OnceLock::new(),
             _fixed: fixed,
         })
     }
@@ -166,13 +166,17 @@ impl Compartment {
     /// [`Compartment::MAX_THREADS`].
     pub fn thread(&self, entry: u64, stack: u64) -> Result<Thread<'_>, Error> {
         let host = self.host.thread()?;
-        let held = match self.held.get() {
-            Some(&held) => held,
+        // A thread's area with nothing in it, as long as the hypervisor's own: the first
+        // thread's, cleared. Every thread of the compartment has the same layout.
+        let blank = match self.blank.get() {
+            Some(blank) => blank,
             None => {
-                let (_, held) = extended::header(&host.area()?).expect("an area has its header");
-                *self.held.get_or_init(|| held)
+                let mut area = host.area()?;
+                assert!(extended::clear(&mut area), "an area has its header");
+                self.blank.get_or_init(|| area)
             }
         };
+        let (_, held) = extended::header(blank).expect("an area has its header");
         let thread = Thread {
             host,
             layout: &self.layout,
@@ -181,7 +185,12 @@ impl Compartment {
             in_target: false,
             stop_owed: false,
         };
-        thread.host.set_area(&extended::cleared(held))?;
+        thread.host.set_area(blank).inspect_err(|_| {
+            eprintln!(
+                "the hypervisor refused a new thread's extended state: {}",
+                extended::described(blank)
+            );
+        })?;
         let start = x86_64::user_start(
             entry,
             stack,
@@ -352,7 +361,14 @@ impl Thread<'_> {
         {
             return Ok(false);
         }
-        self.host.set_area(&area)?;
+        self.host.set_area(&area).inspect_err(|_| {
+            // What a hypervisor takes differs between processors, and the error alone does
+            // not say which part of the area it refused.
+            eprintln!(
+                "the hypervisor refused a thread's extended state: {}",
+                extended::described(&area)
+            );
+        })?;
         Ok(true)
     }
 
