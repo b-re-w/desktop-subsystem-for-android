@@ -33,6 +33,15 @@ const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 /// DSA's symbolic icon in the hicolor theme, which the packages install.
 pub const ICON_NAME: &str = "io.github.thisisthepy.DSA-symbolic";
 
+/// The panel indicator's own icon: DSA's window glyph as a one colour line drawing, a
+/// symbolic status icon in `hicolor/scalable/status`, which the panel recolours to match its
+/// other indicators.
+pub const TRAY_ICON_NAME: &str = "io.github.thisisthepy.DSA.Tray-symbolic";
+
+/// Where the packages install [`TRAY_ICON_NAME`], under the data folder (`/usr/share`).
+pub const TRAY_ICON_PATH: &str =
+    "icons/hicolor/scalable/status/io.github.thisisthepy.DSA.Tray-symbolic.svg";
+
 /// What the user did with the item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemEvent {
@@ -87,7 +96,7 @@ impl Item {
 
     #[zbus(property)]
     fn icon_name(&self) -> &str {
-        ICON_NAME
+        TRAY_ICON_NAME
     }
 
     #[zbus(property)]
@@ -106,7 +115,7 @@ impl Item {
         let tooltip = self.facts.tooltip();
         let (title, text) = tooltip.split_once('\n').unwrap_or((tooltip.as_str(), ""));
         (
-            ICON_NAME.to_string(),
+            TRAY_ICON_NAME.to_string(),
             Vec::new(),
             title.to_string(),
             text.to_string(),
