@@ -32,23 +32,23 @@ pub struct HostTable {
     map_start: u64,
     map_end: u64,
     command_line: *const u8,
-    print: extern "sysv64" fn(text: *const u8, length: u64),
+    print: unsafe extern "sysv64" fn(text: *const u8, length: u64),
     halt: extern "sysv64" fn(code: i32) -> !,
     /// The interrupts that wait for the kernel, a bit each.
     pending: *const AtomicU64,
-    clock: extern "sysv64" fn() -> u64,
-    timer: extern "sysv64" fn(nanoseconds: u64),
-    idle: extern "sysv64" fn(),
+    clock: unsafe extern "sysv64" fn() -> u64,
+    timer: unsafe extern "sysv64" fn(nanoseconds: u64),
+    idle: unsafe extern "sysv64" fn(),
     /// The address spaces of the guest's processes ([`Spaces`]). A space is a number that
     /// is never 0; 0 from `space_open` says the host has no room for one.
-    space_open: extern "sysv64" fn(queue_at: u64, queue_pages: u64) -> u64,
-    space_close: extern "sysv64" fn(space: u64),
-    space_map: extern "sysv64" fn(space: u64, guest: u64, pages: u64, at: u64, access: u32),
-    space_unmap: extern "sysv64" fn(space: u64, guest: u64, pages: u64),
+    space_open: unsafe extern "sysv64" fn(queue_at: u64, queue_pages: u64) -> u64,
+    space_close: unsafe extern "sysv64" fn(space: u64),
+    space_map: unsafe extern "sysv64" fn(space: u64, guest: u64, pages: u64, at: u64, access: u32),
+    space_unmap: unsafe extern "sysv64" fn(space: u64, guest: u64, pages: u64),
     /// The threads that run the code of the guest's processes ([`Spaces`]). A thread is a
     /// number that is never 0, as a space is.
-    guest_open: extern "sysv64" fn(space: u64) -> u64,
-    guest_close: extern "sysv64" fn(thread: u64),
+    guest_open: unsafe extern "sysv64" fn(space: u64) -> u64,
+    guest_close: unsafe extern "sysv64" fn(thread: u64),
     guest_run: unsafe extern "sysv64" fn(
         thread: u64,
         registers: *mut Registers,
@@ -335,6 +335,62 @@ extern "sysv64" {
     fn kernel_leave(code: i32) -> !;
 }
 
+// The kernel calls the host from whichever of its tasks runs, on that task's stack: a few
+// pages of the kernel's own memory, which the host knows nothing of and which hold far less
+// than a call into the host may need. So each call the table offers moves to the host
+// thread's own stack first, below where it stood when it entered the kernel, and back when
+// the call returns. The arguments are in registers and stay there. Calls do not nest: the
+// host never calls the kernel back.
+macro_rules! on_the_hosts_stack {
+    ($($from_kernel:ident => $answer:ident;)*) => {$(
+        global_asm!(
+            ".globl {from_kernel}",
+            "{from_kernel}:",
+            "push rbp",
+            "mov rbp, rsp",
+            "mov rsp, [rip + {entered}]",
+            "and rsp, -16",
+            "call {answer}",
+            "mov rsp, rbp",
+            "pop rbp",
+            "ret",
+            from_kernel = sym $from_kernel,
+            answer = sym $answer,
+            entered = sym ENTERED_FROM,
+        );
+    )*};
+}
+
+on_the_hosts_stack! {
+    table_print => print;
+    table_clock => clock;
+    table_timer => timer;
+    table_idle => idle;
+    table_space_open => space_open;
+    table_space_close => space_close;
+    table_space_map => space_map;
+    table_space_unmap => space_unmap;
+    table_guest_open => guest_open;
+    table_guest_close => guest_close;
+    table_guest_run => guest_run;
+    table_guest_registers => guest_registers;
+}
+
+extern "sysv64" {
+    fn table_print(text: *const u8, length: u64);
+    fn table_clock() -> u64;
+    fn table_timer(nanoseconds: u64);
+    fn table_idle();
+    fn table_space_open(queue_at: u64, queue_pages: u64) -> u64;
+    fn table_space_close(space: u64);
+    fn table_space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32);
+    fn table_space_unmap(space: u64, guest: u64, pages: u64);
+    fn table_guest_open(space: u64) -> u64;
+    fn table_guest_close(thread: u64);
+    fn table_guest_run(thread: u64, registers: *mut Registers, set: u64, left: *mut LeftWords);
+    fn table_guest_registers(thread: u64, registers: *mut Registers) -> u64;
+}
+
 // The kernel does not return, so leaving it is putting the stack pointer back to where
 // `kernel_enter` had it and returning from there. The registers a System V function must keep
 // are pushed before the call and popped after it. The stack is 16 bytes aligned at the call,
@@ -461,20 +517,20 @@ pub fn run_with(
         map_start: map_range.address(),
         map_end: map_range.address() + map_range.size() as u64,
         command_line: command_line.as_ptr().cast(),
-        print,
+        print: table_print,
         halt,
         pending: time.shared().pending(),
-        clock,
-        timer,
-        idle,
-        space_open,
-        space_close,
-        space_map,
-        space_unmap,
-        guest_open,
-        guest_close,
-        guest_run,
-        guest_registers,
+        clock: table_clock,
+        timer: table_timer,
+        idle: table_idle,
+        space_open: table_space_open,
+        space_close: table_space_close,
+        space_map: table_space_map,
+        space_unmap: table_space_unmap,
+        guest_open: table_guest_open,
+        guest_close: table_guest_close,
+        guest_run: table_guest_run,
+        guest_registers: table_guest_registers,
         user_start,
         user_end,
     };

@@ -25,7 +25,7 @@ pub struct Guest {
     stops: Stops,
     /// The channels of the process's threads, for as long as the kernel's side holds them.
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
-    ended: Receiver<Result<ExitStatus>>,
+    ended: Mutex<Receiver<Result<ExitStatus>>>,
 }
 
 impl Guest {
@@ -87,7 +87,7 @@ impl Guest {
             _tie: tie,
             stops,
             channels,
-            ended,
+            ended: Mutex::new(ended),
         })
     }
 
@@ -122,6 +122,8 @@ impl Guest {
     /// Waits for the process to end and returns how it ended.
     pub fn wait(self) -> Result<ExitStatus> {
         self.ended
+            .into_inner()
+            .unwrap_or_else(|held| held.into_inner())
             .recv()
             .unwrap_or_else(|_| Err(std::io::Error::other("the watch of the process is gone")))
     }

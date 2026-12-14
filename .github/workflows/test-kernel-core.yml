@@ -219,3 +219,19 @@ jobs:
             echo "the kernel did not get to starting its first program" >&2
             exit 1
           fi
+
+      # The whole way: the kernel's process starts a host process for the program, the
+      # program's code runs in its compartment, and its system calls reach the kernel. The
+      # program ends with status 7, which the kernel reports as the end of its first program.
+      - name: Run the kernel's first program in a guest process
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process
+          status=0
+          timeout 120 target/debug/dsx-process-kernel.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          tail -n 12 "$RUNNER_TEMP/guest.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
+            echo "the kernel's first program did not run to its end in a guest process" >&2
+            exit 1
+          fi

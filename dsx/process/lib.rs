@@ -11,6 +11,8 @@
 //! - [`follower`]: what the host programs that follow a guest share: the wait for the service
 //!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
+//! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
+//!   answers the kernel's calls with host processes.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
@@ -23,6 +25,8 @@ pub mod contain;
 pub mod follower;
 #[cfg(windows)]
 pub mod guest;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod guests;
 #[cfg(windows)]
 pub mod kernel;
 pub mod session;

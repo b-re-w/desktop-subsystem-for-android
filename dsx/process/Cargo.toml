@@ -16,7 +16,14 @@ path = "lib.rs"
 name = "dsx-process-host"
 path = "main.rs"
 
+# The kernel's process with guest processes, for this package's own tests: it enters a kernel
+# image and runs the guest's processes as `dsx-process-host`, which it finds beside itself.
+[[bin]]
+name = "dsx-process-kernel"
+path = "kernel_main.rs"
+
 [dependencies]
+dsx-kernel.workspace = true
 dsx-memory.workspace = true
 dsx-syscall.workspace = true
 dsx-protocol.workspace = true
