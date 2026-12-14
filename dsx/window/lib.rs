@@ -13,6 +13,14 @@
 //! - [`input`]: what the mouse, a finger or a pen does in a task's window, as the guest task
 //!   receives it.
 //! - [`keys`]: key input in a task's window, as the guest task receives it.
+//! - [`key_map`]: a user's map of keys, mouse buttons and controller buttons to touches on a
+//!   game's window, its profiles, its file and its editor.
+//! - [`key_map_hud`]: how the key map's hints, notes, title bar cells and editor look, as a
+//!   list of drawing primitives every host draws.
+//! - [`key_map_overlay`]: the key map's overlay painted as pixels, for a host that draws it
+//!   on the CPU.
+//! - [`key_map_windows`]: what every host's window code does with the key maps of its task
+//!   windows.
 //! - [`media`]: what a window's media buttons show of an app's media session, and what they
 //!   ask of it.
 //! - [`pointer_lock`]: the mouse held for an app that holds pointer capture.
@@ -40,6 +48,10 @@ pub mod drag;
 pub mod guest_model;
 pub mod ime;
 pub mod input;
+pub mod key_map;
+pub mod key_map_hud;
+pub mod key_map_overlay;
+pub mod key_map_windows;
 pub mod keys;
 pub mod media;
 pub mod pointer_lock;

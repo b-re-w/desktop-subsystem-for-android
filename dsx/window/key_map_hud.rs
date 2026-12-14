@@ -2,8 +2,8 @@
 //! cells look, as one list of drawing primitives ([`Prim`]) that every host draws as it is.
 //!
 //! The look is a tactical HUD: 1 pixel lines, monospace labels, corner brackets, and two blues
-//! (`#7ea6ff`, `#a9c2ff`) over a near black (`#0b0e15`). It lives here once: Windows draws the
-//! list with Direct2D, and Linux and macOS paint it on the CPU
+//! (`#7ea6ff`, `#a9c2ff`) over a near black (`#0b0e15`). It lives here once: a host draws the
+//! list with its graphics system, or paints it on the CPU
 //! ([`crate::key_map_overlay::paint_prims`]), so no host keeps a look of its own that could drift.
 //!
 //! [`hud`] lays out a [`Scene`] and says where its buttons are ([`HudButton`]), so a host's
@@ -18,7 +18,7 @@ use crate::key_map::{
     PAD_STICK_RIGHT, REPEAT_CHOICES, SENSITIVITY_CHOICES,
 };
 use crate::key_map_windows::Scene;
-use crate::ui_text::key_map::{HudText, KeyMapText};
+use dsx_base::ui_text::key_map::{HudText, KeyMapText};
 
 /// A color as red, green, blue and alpha, each from 0 to 1, not premultiplied.
 pub type Color = (f32, f32, f32, f32);
@@ -1175,7 +1175,7 @@ pub fn hud(
 }
 
 /// The cells of a title bar's key map buttons (the shared core's title bar's).
-pub use dsx_window::compositor::caption::KeyMapCell;
+pub use crate::compositor::caption::KeyMapCell;
 
 /// What the title bar's key map cells show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1557,8 +1557,8 @@ mod tests {
     use super::*;
     use crate::compositor::caption::CaptionLayout;
     use crate::key_map::{marks, KeyControl, KeyMap, WASD};
-    use crate::ui_language::UiLanguage;
-    use crate::ui_text::key_map::{hud_text, key_map_text};
+    use dsx_base::ui_language::UiLanguage;
+    use dsx_base::ui_text::key_map::{hud_text, key_map_text};
 
     fn game() -> KeyMap {
         KeyMap {

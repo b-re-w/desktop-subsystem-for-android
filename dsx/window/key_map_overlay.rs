@@ -1,10 +1,10 @@
 //! A painter for the key map's HUD ([`crate::key_map_hud`]) on the CPU, for the hosts that show
-//! the overlay as pixels: Linux and macOS paint the HUD's primitives with [`paint_prims`] into
+//! the overlay as pixels: they paint the HUD's primitives with [`paint_prims`] into
 //! premultiplied BGRA pixels, with the text drawn by the host's own text engine in a
 //! monospace face ([`TextImage`]), and show those pixels over the window.
 //!
-//! Windows draws the same primitives with Direct2D. The look itself is the HUD's, so neither
-//! painter decides a color or a size.
+//! A host with a graphics system draws the same primitives with it. The look itself is the
+//! HUD's, so neither painter decides a color or a size.
 //!
 //! Nothing here names a host operating system API.
 

@@ -162,7 +162,7 @@ impl HostApiService {
         if let Some(set) = set {
             let package = set.package_name.clone();
             let replaced = KeyMap::from_wire(&set)
-                .checked()
+                .checked(&crate::GUEST_MODEL)
                 .and_then(|map| key_map::replace(&games.key_maps, map));
             games.key_maps = match replaced {
                 Ok(maps) => maps,

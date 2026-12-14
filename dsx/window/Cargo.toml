@@ -15,11 +15,11 @@ path = "lib.rs"
 dsx-base.workspace = true
 # An app's name becomes a file's name, which no host may keep for a device.
 dsx-files.workspace = true
+# The buttons of a game controller, which a key map's controls take as well as keys.
+dsx-hal.workspace = true
 # Text input arrives from the local API and goes to the guest as control messages.
 dsx-protocol.workspace = true
 dsx-transport.workspace = true
-# A user's window settings for each app are kept as JSON.
+# A user's window settings for each app are kept as JSON, and a key map is exported as JSON.
 serde = { version = "1", features = ["derive"] }
-
-[dev-dependencies]
 serde_json = "1"
