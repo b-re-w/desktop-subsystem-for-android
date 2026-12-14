@@ -107,7 +107,7 @@ pub use dsx_hal::{
     video_slots,
 };
 pub use dsx_memory::host_facts;
-pub use dsx_window::{ime, still_frames, text_edit, touch_gestures};
+pub use dsx_window::{ime, keys, still_frames, text_edit, touch_gestures};
 
 /// The names DSA goes by, which the shared core shows for it: in messages that name the
 /// guest, in the host's mixer and prompts, and to a Linux desktop's portals.
@@ -200,7 +200,6 @@ pub mod key_map_overlay;
 pub mod key_map_windows;
 pub mod key_transfer;
 pub mod keymint_root;
-pub mod keys;
 pub mod language;
 pub mod links;
 pub mod location;

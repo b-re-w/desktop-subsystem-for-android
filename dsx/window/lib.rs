@@ -3,6 +3,7 @@
 //!
 //! - [`compositor`]: the rules a task window's frames follow on their way to the screen.
 //! - [`ime`]: text input through the host's input method in a task's window.
+//! - [`keys`]: key input in a task's window, as the guest task receives it.
 //! - [`still_frames`]: when a stream of frames has stopped, with one timer and no cost per
 //!   frame.
 //! - [`text_edit`]: where two versions of a text differ, as an editor tells the other side
@@ -15,6 +16,7 @@
 
 pub mod compositor;
 pub mod ime;
+pub mod keys;
 pub mod still_frames;
 pub mod text_edit;
 pub mod touch_gestures;

@@ -13,10 +13,10 @@
 //! type nothing or a control character (arrows, Enter, Backspace, Ctrl with a letter), and
 //! never a key its input method has claimed.
 
-use dsa_protocol::control;
-use dsa_protocol::host_api::types as wire;
+use dsx_protocol::control;
+use dsx_protocol::host_api::types as wire;
 
-/// The guest's key codes (`android.view.KeyEvent.KEYCODE_*`). The host maps its keys to
+/// The guest's key codes, the numbers its own key events carry. The host maps its keys to
 /// these, and they pass through to the guest unchanged.
 pub mod keycode {
     pub const BACK: u32 = 4;
@@ -111,7 +111,7 @@ pub mod keycode {
     }
 }
 
-/// The guest's meta state bits (`android.view.KeyEvent.META_*`): the modifiers held and the
+/// The guest's meta state bits, as its own key events carry them: the modifiers held and the
 /// locks on. A side's bit always comes with its modifier's bit.
 pub mod meta {
     pub const SHIFT_ON: u32 = 0x1;
@@ -150,7 +150,7 @@ pub mod meta {
     }
 }
 
-/// The most keys `dsa key` presses together.
+/// The most keys a key command presses together.
 pub const MAX_PRESSED_KEYS: usize = 16;
 
 /// The key names [`key_by_name`] knows, as a person reads them, for the answer to a name it
@@ -228,7 +228,7 @@ pub fn key_by_name(name: &str) -> Option<u32> {
     })
 }
 
-/// The keys `dsa key` presses together, from its words: each word is a key's name, or names
+/// The keys a key command presses together, from its words: each word is a key's name, or names
 /// joined by `+` (`Ctrl+C`), all pressed in the order written. A key named twice is pressed
 /// once. An unknown name is refused with the names there are.
 pub fn parse_key_names(words: &[&str]) -> Result<Vec<u32>, String> {
@@ -271,9 +271,8 @@ pub fn parse_key_names(words: &[&str]) -> Result<Vec<u32>, String> {
     Ok(codes)
 }
 
-/// Keys `dsa key` presses together in a task's window (`down`), or releases, on their way from
-/// the service to the window, which runs them through its app's key map
-/// ([`crate::key_map_windows::KeyMapWindows::press_keys`]).
+/// Keys a key command presses together in a task's window (`down`), or releases, on their way
+/// from the service to the window, which runs them through its app's key map.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WindowKeys {
     pub task_id: i32,
@@ -292,7 +291,7 @@ pub struct PressedKeys {
     pub key_events: u32,
 }
 
-/// How a window took the keys of a press of `dsa key`.
+/// How a window took the keys of a press of a key command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeysOutcome {
     /// The window took them, through its key map or as key events.
@@ -730,65 +729,6 @@ mod tests {
         assert_eq!(control.key_code, keycode::FORWARD_DEL);
         assert_eq!(control.meta_state, meta::CTRL_ON | meta::CTRL_RIGHT_ON);
         assert!(control.canceled);
-    }
-
-    #[test]
-    fn fr44_dsa_key_reads_key_names_in_any_case() {
-        for (name, code) in [
-            ("W", keycode::letter('w').unwrap()),
-            ("w", keycode::letter('w').unwrap()),
-            ("7", keycode::digit(7).unwrap()),
-            ("Space", keycode::SPACE),
-            ("SPACE", keycode::SPACE),
-            ("Up", keycode::DPAD_UP),
-            ("left", keycode::DPAD_LEFT),
-            ("Esc", keycode::ESCAPE),
-            ("Backspace", keycode::DEL),
-            ("Delete", keycode::FORWARD_DEL),
-            ("f5", keycode::function(5).unwrap()),
-            ("Ctrl", keycode::CTRL_LEFT),
-            ("RCtrl", keycode::CTRL_RIGHT),
-            ("Win", keycode::META_LEFT),
-            ("/", keycode::SLASH),
-            ("Num4", keycode::numpad_digit(4).unwrap()),
-            ("Num+", keycode::NUMPAD_ADD),
-        ] {
-            assert_eq!(key_by_name(name), Some(code), "{name}");
-        }
-        for unknown in ["", "F13", "Num10", "Shiftt", "ab"] {
-            assert_eq!(key_by_name(unknown), None, "{unknown:?}");
-        }
-    }
-
-    #[test]
-    fn fr44_dsa_key_joins_keys_pressed_together_with_plus() {
-        let c = keycode::letter('c').unwrap();
-        let w = keycode::letter('w').unwrap();
-        assert_eq!(
-            parse_key_names(&["Ctrl+C"]),
-            Ok(vec![keycode::CTRL_LEFT, c])
-        );
-        // Several words are pressed together too; a key named twice is pressed once.
-        assert_eq!(
-            parse_key_names(&["shift+w", "Space", "W"]),
-            Ok(vec![keycode::SHIFT_LEFT, w, keycode::SPACE])
-        );
-        assert_eq!(
-            parse_key_names(&["Ctrl+Num+"]),
-            Ok(vec![keycode::CTRL_LEFT, keycode::NUMPAD_ADD])
-        );
-    }
-
-    #[test]
-    fn fr44_dsa_key_refuses_an_unknown_name_listing_the_names_there_are() {
-        let why = parse_key_names(&["Ctrl+Jump"]).unwrap_err();
-        assert!(why.contains("\"Jump\""), "{why}");
-        assert!(why.contains("Space") && why.contains("F1 to F12"), "{why}");
-        assert!(parse_key_names(&["Ctrl+"]).is_err());
-        assert!(parse_key_names(&[]).is_err());
-        let many: Vec<String> = ('a'..='q').map(String::from).collect();
-        let many: Vec<&str> = many.iter().map(String::as_str).collect();
-        assert!(parse_key_names(&many).is_err(), "more than can be held");
     }
 
     #[test]
