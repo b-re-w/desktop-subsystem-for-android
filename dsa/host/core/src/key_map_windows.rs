@@ -31,6 +31,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::input::{PointerAction, PointerEvent, PointerTool};
@@ -41,7 +42,8 @@ use crate::key_map::{
     REPEAT_CHOICES, SENSITIVITY_CHOICES,
 };
 use crate::key_map_hud::{
-    self, CaptionKeyMap, EditorView, Folded, Hud, HudButton, KeyMapCell, SelectedView,
+    self, CaptionKeyMap, EditorView, Folded, Hud, HudButton, KeyMapCell, MonospaceEstimate, Scroll,
+    SelectedView, TextMeasure,
 };
 use crate::keys::{chord_events, KeyEvent, KeysOutcome, PressedKeys};
 use crate::ui_language::UiLanguage;
@@ -442,6 +444,10 @@ pub struct KeyMapWindows<W> {
     maps: HashMap<String, KeyMap>,
     /// Whether the key hints show over the game while the map is on.
     /// The parts of the editor the user folded away, kept while the host runs.
+    /// How far the user scrolled the editor's panels, kept while the host runs.
+    scroll: Scroll,
+    /// How the host's painter measures the HUD's text.
+    measure: Rc<dyn TextMeasure>,
     folded: Folded,
     hints: bool,
     windows: HashMap<W, MappedWindow>,
@@ -460,6 +466,13 @@ fn task_size<W: Copy>(frame: FrameOf<'_, W>, window: W) -> (u32, u32) {
 }
 
 impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
+    /// Lays the HUD's text out with `measure`, the host painter's own measure of its face.
+    /// Until a host gives one, the text is measured by the monospace rule
+    /// ([`MonospaceEstimate`]).
+    pub fn set_text_measure(&mut self, measure: Rc<dyn TextMeasure>) {
+        self.measure = measure;
+    }
+
     /// No window yet, every map empty until the service's arrive, the hints on.
     pub fn new(style: ShortcutStyle, text: KeyMapText) -> KeyMapWindows<W> {
         KeyMapWindows {
@@ -469,6 +482,8 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             maps: HashMap::new(),
             hints: true,
             folded: Folded::default(),
+            measure: Rc::new(MonospaceEstimate),
+            scroll: Scroll::default(),
             windows: HashMap::new(),
             pad_held: HashMap::new(),
             epoch: Instant::now(),
@@ -1375,7 +1390,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         let editor = mapped
             .editor
             .as_ref()
-            .map(|editor| editor_view(editor, &self.words, self.folded));
+            .map(|editor| editor_view(editor, &self.words, self.folded, self.scroll));
         Some(Scene {
             marks,
             editing,
@@ -1406,6 +1421,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             scale,
             &self.text,
             &self.words,
+            &*self.measure,
         ))
     }
 
@@ -1431,6 +1447,38 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             return hud.on_panel(point).then(Effects::default);
         };
         Some(self.hud_button(window, button, frame, now))
+    }
+
+    /// The wheel turned by `notches` (positive away from the user) over `point` (client pixels)
+    /// of a client area of `client` pixels at `scale`, with the editor open: a panel whose body
+    /// scrolls, under the point, scrolls by three rows a notch. `None` when no such panel is
+    /// there, so the wheel goes on to the selected control.
+    #[allow(clippy::too_many_arguments)]
+    pub fn editor_wheel(
+        &mut self,
+        window: W,
+        point: (f32, f32),
+        notches: f32,
+        client: (f32, f32),
+        scale: f32,
+        frame: FrameOf<'_, W>,
+        now: Instant,
+    ) -> Option<Effects<W>> {
+        if !self.editing(window) || !notches.is_finite() {
+            return None;
+        }
+        let hud = self.hud(window, frame, client, scale, now)?;
+        let (x, y) = point;
+        let (part, _, reach) = hud
+            .scrolls
+            .iter()
+            .find(|(_, r, _)| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])?;
+        let step = 3.0 * key_map_hud::sizes::ROW * scale.max(0.5);
+        let to = (self.scroll.of(*part) - notches * step).clamp(0.0, *reach);
+        self.scroll = self.scroll.with(*part, to);
+        let mut out = Effects::default();
+        out.redraw(window);
+        Some(out)
     }
 
     /// Does what the editor's panel button `button` says.
@@ -1696,7 +1744,12 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
 }
 
 /// What the editor's panels show of `editor`.
-fn editor_view(editor: &KeyMapEditor, words: &HudText, folded: Folded) -> EditorView {
+fn editor_view(
+    editor: &KeyMapEditor,
+    words: &HudText,
+    folded: Folded,
+    scroll: Scroll,
+) -> EditorView {
     let selected = editor
         .selected
         .and_then(|index| editor.map.controls.get(index))
@@ -1739,6 +1792,7 @@ fn editor_view(editor: &KeyMapEditor, words: &HudText, folded: Folded) -> Editor
         recording: editor.recording_step,
         selected,
         folded,
+        scroll,
     }
 }
 
@@ -1891,6 +1945,59 @@ mod tests {
             Instant::now(),
         );
         assert!(!taken);
+    }
+
+    #[test]
+    fn fr44_the_wheel_scrolls_a_panel_taller_than_a_short_window() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        let now = Instant::now();
+        windows.toggle_editor(1, true, &frame, now);
+        let client = (1000.0, 260.0);
+        let palette = |windows: &mut KeyMapWindows<u32>| {
+            windows
+                .hud(1, &frame, client, 1.0, now)
+                .unwrap()
+                .scrolls
+                .into_iter()
+                .find(|(part, _, _)| *part == FoldPanel::Palette)
+                .expect("the palette scrolls in a short window")
+        };
+        let (_, body, reach) = palette(&mut windows);
+        let over = ((body[0] + body[2]) / 2.0, (body[1] + body[3]) / 2.0);
+        // Off the panels the wheel is the selected control's.
+        assert!(windows
+            .editor_wheel(1, (500.0, 200.0), -1.0, client, 1.0, &frame, now)
+            .is_none());
+        let out = windows
+            .editor_wheel(1, over, -1.0, client, 1.0, &frame, now)
+            .unwrap();
+        assert!(out.redraw.contains(&1));
+        let scrolled = windows
+            .scene(1, &frame, now)
+            .unwrap()
+            .editor
+            .unwrap()
+            .scroll;
+        assert!(scrolled.palette > 0.0 && scrolled.palette <= reach);
+        for _ in 0..50 {
+            windows.editor_wheel(1, over, -1.0, client, 1.0, &frame, now);
+        }
+        let end = windows
+            .scene(1, &frame, now)
+            .unwrap()
+            .editor
+            .unwrap()
+            .scroll;
+        assert_eq!(end.palette, reach);
+        windows.editor_wheel(1, over, 100.0, client, 1.0, &frame, now);
+        let back = windows
+            .scene(1, &frame, now)
+            .unwrap()
+            .editor
+            .unwrap()
+            .scroll;
+        assert_eq!(back.palette, 0.0);
     }
 
     #[test]
