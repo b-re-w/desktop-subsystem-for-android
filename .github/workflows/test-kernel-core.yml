@@ -124,6 +124,14 @@ jobs:
             echo "the kernel did not get as far as looking for its first program" >&2
             exit 1
           fi
+          # Every processor of the runner is a processor of the kernel, each a thread of the
+          # host process that the kernel starts and that halts with the rest.
+          cpus=$(nproc)
+          if [ "$cpus" -gt 64 ]; then cpus=64; fi
+          if ! grep -q "smp: Brought up 1 node, $cpus CPU" "$RUNNER_TEMP/kernel.txt"; then
+            echo "the kernel did not bring up all $cpus processors" >&2
+            exit 1
+          fi
           if [ "$status" != 2 ]; then
             echo "the kernel did not end after its panic" >&2
             exit 1
@@ -201,6 +209,14 @@ jobs:
           fi
           if ! grep -q "Kernel panic - not syncing: No working init found" "$RUNNER_TEMP/kernel.txt"; then
             echo "the kernel did not get as far as looking for its first program" >&2
+            exit 1
+          fi
+          # Every processor of the runner is a processor of the kernel, each a thread of the
+          # host process that the kernel starts and that halts with the rest.
+          cpus=$(nproc)
+          if [ "$cpus" -gt 64 ]; then cpus=64; fi
+          if ! grep -q "smp: Brought up 1 node, $cpus CPU" "$RUNNER_TEMP/kernel.txt"; then
+            echo "the kernel did not bring up all $cpus processors" >&2
             exit 1
           fi
           if [ "$status" != 2 ]; then
