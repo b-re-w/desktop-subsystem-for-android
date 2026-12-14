@@ -16,7 +16,7 @@ headers and the code they need are the next steps.
 
 What a guest's programs see of the kernel (the system call numbers, the layout of `struct stat`,
 the signal frames and the rest of the user API) has to be x86-64's exactly, because those
-programs are built for x86-64 Linux. The system call table and `byteorder.h` are x86-64's
+programs are built for x86-64 Linux. The system call table and the headers under `include/uapi/asm/` are x86-64's
 already. The other user API headers still come from the kernel's generic set, and several of
 those differ from x86-64's; each is to be replaced before any program runs.
 
