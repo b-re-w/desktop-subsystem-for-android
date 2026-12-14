@@ -13,10 +13,6 @@
 
 #define ATOMIC64_INIT(i)	{ (i) }
 
-typedef struct {
-	s64 counter;
-} atomic64_t;
-
 #define arch_atomic_read arch_atomic_read
 static __always_inline int arch_atomic_read(const atomic_t *v)
 {

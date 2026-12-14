@@ -18,9 +18,6 @@ config 64BIT
 config MMU
 	def_bool y
 
-config GENERIC_BUG
-	def_bool y
-
 config GENERIC_CALIBRATE_DELAY
 	def_bool y
 
