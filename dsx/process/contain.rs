@@ -1,0 +1,58 @@
+//! The host's container for a guest's processes.
+//!
+//! A compartment keeps a guest's code away from the host, and the guest's kernel keeps its
+//! processes away from each other. The container is what is left when one of those fails: the
+//! kernel's process and every guest process run inside it, and the host refuses a program
+//! inside it the user's files and whatever else the container was not let into. A program
+//! started inside starts its own programs inside too, so only the kernel's process is started
+//! through this.
+
+#[cfg(windows)]
+#[path = "contain.mingw.rs"]
+mod host;
+
+use std::io::Result;
+use std::path::Path;
+
+/// A container, known to the host by its name. Programs inside it can make compartments.
+pub struct Container(host::Container);
+
+impl Container {
+    /// The container `name`, made if the host does not know it yet. The host keeps it until
+    /// [`Container::remove`].
+    pub fn open(name: &str) -> Result<Self> {
+        host::Container::open(name).map(Self)
+    }
+
+    /// Has the host forget the container `name`. Programs still running inside go on.
+    pub fn remove(name: &str) -> Result<()> {
+        host::Container::remove(name)
+    }
+
+    /// Lets programs inside read and run what is in `folder` and below it, which is where the
+    /// programs themselves are.
+    pub fn admit(&self, folder: &Path) -> Result<()> {
+        self.0.admit(folder, true)
+    }
+
+    /// Takes back what [`Container::admit`] gave for `folder`.
+    pub fn dismiss(&self, folder: &Path) -> Result<()> {
+        self.0.admit(folder, false)
+    }
+
+    /// Starts `program` inside with `arguments`. It is given this process's environment and
+    /// none of its handles.
+    pub fn start(&self, program: &Path, arguments: &[&str]) -> Result<Contained> {
+        self.0.start(program, arguments).map(Contained)
+    }
+}
+
+/// A program running inside a container.
+pub struct Contained(host::Contained);
+
+impl Contained {
+    /// Waits for the program to end and gives the code it ended with.
+    pub fn wait(self) -> Result<u32> {
+        self.0.wait()
+    }
+}
