@@ -91,6 +91,23 @@ jobs:
           llvm-readelf -r "$kernel" | grep -o "R_X86_64_[A-Z0-9_]*" | sort | uniq -c
           llvm-size "$kernel"
 
+      # The host process places the kernel in its own memory and calls it. The kernel's first
+      # line is required. What it does after that is shown, not judged: it stops at the first
+      # part of the architecture that is not written yet and says which.
+      - name: Enter the kernel in a host process
+        working-directory: dsx
+        run: |
+          cargo test -q -p dsx-kernel
+          cargo build -q -p dsx-kernel --example enter
+          status=0
+          target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/kernel.txt"
+          echo "the host process ended with $status"
+          if [ "$(head -n 1 "$RUNNER_TEMP/kernel.txt")" != "hosted: the kernel is in the host process" ]; then
+            echo "the kernel did not print its first line" >&2
+            exit 1
+          fi
+
       - name: Upload the configuration
         uses: actions/upload-artifact@v4
         with:

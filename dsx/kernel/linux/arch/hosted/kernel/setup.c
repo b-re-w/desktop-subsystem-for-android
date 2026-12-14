@@ -67,13 +67,18 @@ void machine_power_off(void)
 	hosted_host->halt(0);
 }
 
-/* The host process calls this once, on the stack it made for the first task. */
+/* The host process calls this once, on the thread that becomes the kernel's first task. */
 asmlinkage __visible void __init hosted_start(const struct hosted_host *host)
 {
+	static const char here[] = "hosted: the kernel is in the host process\n";
+
 	hosted_host = host;
 	hosted_memory_base = host->memory_base;
 	hosted_vmalloc_start = host->vmalloc_start;
 	hosted_vmalloc_end = host->vmalloc_end;
+
+	/* The first sign of life, before anything of the kernel proper has run. */
+	host->print(here, sizeof(here) - 1);
 
 	strscpy(boot_command_line, host->command_line, COMMAND_LINE_SIZE);
 
