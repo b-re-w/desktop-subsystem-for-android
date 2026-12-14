@@ -3,19 +3,44 @@
  * Interrupts: the host process delivers them to the kernel's processors.
  */
 
+#include <linux/atomic.h>
+#include <linux/hardirq.h>
 #include <linux/init.h>
 #include <linux/irq.h>
 
 #include <asm/host.h>
+#include <asm/irq_regs.h>
 #include <asm/irqflags.h>
+#include <asm/ptrace.h>
 
-/* Set by the host process when an interrupt arrived while the processor took none. */
-unsigned long hosted_irq_pending;
+/* The host's word of waiting interrupts, from its table. Nothing waits before the kernel starts. */
+static unsigned long hosted_irq_none;
+unsigned long *hosted_irq_pending = &hosted_irq_none;
 
+struct pt_regs hosted_kernel_regs;
+
+/*
+ * Called when the processor takes interrupts again and some wait. Each is handled as on any
+ * machine: with interrupts off, between irq_enter() and irq_exit(). More may arrive meanwhile,
+ * so it goes round until none waits.
+ */
 void hosted_irq_deliver_pending(void)
 {
-	if (hosted_irq_pending)
-		hosted_not_yet("hosted_irq_deliver_pending");
+	unsigned long waiting;
+	struct pt_regs *before;
+
+	while ((waiting = xchg(hosted_irq_pending, 0)) != 0) {
+		hosted_irq_enabled = 0;
+		irq_enter();
+		before = set_irq_regs(&hosted_kernel_regs);
+
+		if (waiting & HOSTED_IRQ_TIMER)
+			hosted_timer_interrupt();
+
+		set_irq_regs(before);
+		irq_exit();
+		hosted_irq_enabled = 1;
+	}
 }
 
 /*

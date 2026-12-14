@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::room::{Room, PAGE};
+use crate::time::{Shared, Time};
 
 /// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
 /// it; nothing here does.
@@ -30,6 +31,11 @@ pub struct HostTable {
     command_line: *const u8,
     print: extern "sysv64" fn(text: *const u8, length: u64),
     halt: extern "sysv64" fn(code: i32) -> !,
+    /// The interrupts that wait for the kernel, a bit each.
+    pending: *const AtomicU64,
+    clock: extern "sysv64" fn() -> u64,
+    timer: extern "sysv64" fn(nanoseconds: u64),
+    idle: extern "sysv64" fn(),
 }
 
 /// How the kernel is started.
@@ -122,6 +128,31 @@ extern "sysv64" fn print(text: *const u8, length: u64) {
     }
 }
 
+/// The time of the kernel in this process, found the same way as its output.
+static TIME: AtomicPtr<Shared> = AtomicPtr::new(std::ptr::null_mut());
+
+fn time() -> Option<&'static Shared> {
+    // SAFETY: `TIME` points at the `Shared` of the `run` that the calling thread is inside,
+    // which outlives the kernel's call.
+    unsafe { TIME.load(Ordering::Acquire).as_ref() }
+}
+
+extern "sysv64" fn clock() -> u64 {
+    time().map_or(0, Shared::clock)
+}
+
+extern "sysv64" fn timer(nanoseconds: u64) {
+    if let Some(time) = time() {
+        time.timer(nanoseconds);
+    }
+}
+
+extern "sysv64" fn idle() {
+    if let Some(time) = time() {
+        time.idle();
+    }
+}
+
 extern "sysv64" fn halt(code: i32) -> ! {
     // SAFETY: only the kernel calls this, on the thread that `kernel_enter` took into it.
     unsafe { kernel_leave(code) }
@@ -196,16 +227,6 @@ pub fn run(
         .allow_code(image.span().next_multiple_of(PAGE))
         .map_err(StartError::Memory)?;
 
-    let table = HostTable {
-        memory_base: memory.address(),
-        memory_size: memory.size() as u64,
-        map_start: map_range.address(),
-        map_end: map_range.address() + map_range.size() as u64,
-        command_line: command_line.as_ptr().cast(),
-        print,
-        halt,
-    };
-
     let mut output = Output { write: output };
     let output: *mut Output<'_> = &mut output;
     if OUTPUT
@@ -219,23 +240,47 @@ pub fn run(
     {
         return Err(StartError::AlreadyRunning);
     }
-    let watch = match Watch::new(
-        address,
-        address + image.span() as u64,
-        kernel_leave as *const () as u64,
-    ) {
-        Ok(watch) => watch,
+    let started = Time::new().and_then(|time| {
+        Watch::new(
+            address,
+            address + image.span() as u64,
+            kernel_leave as *const () as u64,
+        )
+        .map(|watch| (time, watch))
+    });
+    let (time, watch) = match started {
+        Ok(started) => started,
         Err(why) => {
             OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
             return Err(StartError::Memory(why));
         }
     };
+    TIME.store(
+        std::ptr::from_ref(time.shared()).cast_mut(),
+        Ordering::Release,
+    );
+    let table = HostTable {
+        memory_base: memory.address(),
+        memory_size: memory.size() as u64,
+        map_start: map_range.address(),
+        map_end: map_range.address() + map_range.size() as u64,
+        command_line: command_line.as_ptr().cast(),
+        print,
+        halt,
+        pending: time.shared().pending(),
+        clock,
+        timer,
+        idle,
+    };
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
-    // for the executable memory it sits in, and `table`, the rooms and `output` live until
+    // for the executable memory it sits in, and `table`, the rooms, `time` and `output` live
+    // until
     // the kernel has halted and this returns.
     let code = unsafe { kernel_enter(placed.entry, &table) };
     let fault = watch.taken();
     drop(watch);
+    TIME.store(std::ptr::null_mut(), Ordering::Release);
+    drop(time);
     OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
     Ok(match fault {
         Some(fault) => Ended::Faulted(fault),

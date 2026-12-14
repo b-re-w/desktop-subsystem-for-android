@@ -8,6 +8,7 @@
 //! - [`image`]: reading the kernel's image and placing it in memory.
 //! - [`fault`]: a fault in the kernel's code, taken and reported instead of ending the process.
 //! - [`room`]: memory of the host process for the kernel to live in.
+//! - `time`: the clock, the timer and the waiting that the host gives the kernel.
 //! - [`start`]: placing the kernel, handing it the host's table and entering it.
 //!
 //! The kernel is x86-64 code that runs as it is, so entering it is for x86-64 hosts. A host
@@ -20,3 +21,5 @@ pub mod image;
 pub mod room;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod start;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod time;

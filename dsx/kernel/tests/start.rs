@@ -86,6 +86,58 @@ fn fr48_a_kernel_is_entered_with_the_hosts_table_and_left_when_it_halts() {
 }
 
 #[test]
+fn fr48_a_kernel_with_nothing_to_run_waits_in_the_host_until_its_timer_runs_out() {
+    let _alone = alone();
+    // Asks for the timer 20 ms from now, waits for an interrupt, and halts with the word of
+    // waiting interrupts.
+    let waits = image_of(&[
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0xbf, 0x00, 0x2d, 0x31, 0x01, // mov edi, 20_000_000
+        0xff, 0x53, 0x48, // call [rbx + 72]: timer
+        0xff, 0x53, 0x50, // call [rbx + 80]: idle
+        0x48, 0x8b, 0x43, 0x38, // mov rax, [rbx + 56]: the word of waiting interrupts
+        0x8b, 0x38, // mov edi, [rax]
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ]);
+    let before = std::time::Instant::now();
+    let ended = run(&waits, &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(1), "the timer's interrupt waits");
+    assert!(
+        before.elapsed() >= std::time::Duration::from_millis(20),
+        "the kernel waited for its timer: {:?}",
+        before.elapsed()
+    );
+}
+
+#[test]
+fn fr48_the_kernels_clock_counts_nanoseconds_and_never_goes_back() {
+    let _alone = alone();
+    // Reads the clock, spins until it has moved on by a millisecond, and halts with 5. A
+    // clock that stood still or went back would never let it halt.
+    let spins = image_of(&[
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x41, 0x54, // push r12
+        0x50, // push rax: the stack is 16 bytes aligned again
+        0xff, 0x53, 0x40, // call [rbx + 64]: clock
+        0x49, 0x89, 0xc4, // mov r12, rax
+        0x49, 0x81, 0xc4, 0x40, 0x42, 0x0f, 0x00, // add r12, 1_000_000
+        0xff, 0x53, 0x40, // again: call [rbx + 64]
+        0x4c, 0x39, 0xe0, // cmp rax, r12
+        0x72, 0xf8, // jb again
+        0xbf, 0x05, 0x00, 0x00, 0x00, // mov edi, 5
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ]);
+    let before = std::time::Instant::now();
+    let ended = run(&spins, &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(5));
+    assert!(before.elapsed() >= std::time::Duration::from_millis(1));
+}
+
+#[test]
 fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
     let _alone = alone();
     let mut printed = Vec::new();
