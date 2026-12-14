@@ -1,63 +1,91 @@
-//! The title bar band a task window shows on each screen, measured on the window manager's main
-//! thread, which runs AppKit, and handed to its manager thread
-//! ([`super::manager::ManagerEvent::Screens`]), which tells the guest the band at each density
-//! so a task's first window has its icon and caption buttons where they will be. Measured when
-//! the window manager starts and when AppKit says the screens changed
+//! The screens of the Mac and the title bar band a task window shows on each, measured on the
+//! window manager's main thread, which runs AppKit, for its manager thread: the manager tells
+//! the guest the band at each density so a task's first window has its icon and caption
+//! buttons where they will be, and picks the screen a new task's window opens on. Measured
+//! when the window manager starts and when AppKit says the screens changed
 //! (`NSApplicationDidChangeScreenParametersNotification`: a screen came or went, or its scale
-//! changed), never on a timer.
+//! or work area changed), never on a timer; each measure wakes the manager
+//! (`ManagerEvent::MonitorsChanged`).
 
-use std::sync::mpsc::Sender;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use block2::RcBlock;
 use dsa_host_core::compositor::caption::CaptionBand;
+use dsa_host_core::compositor::window_monitor::DesktopMonitor;
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 
-use super::manager::ManagerEvent;
 use crate::objc::{class, ns_string};
 
-/// The manager's events once it listens, and the bands (each screen's density with its band)
-/// measured before it did.
-type Slot = (
-    Option<Sender<ManagerEvent>>,
-    Option<Vec<(u32, CaptionBand)>>,
-);
+/// What wakes the manager when the screens were measured again.
+type Changed = Arc<dyn Fn() + Send + Sync>;
 
-/// Where the bands go: the manager's events once it listens, and the bands measured before it
-/// did, which it is given when it starts listening.
-static SLOT: Mutex<Slot> = Mutex::new((None, None));
+/// The screens as last measured, each with its band, and what wakes the manager.
+type Slot = (Vec<(DesktopMonitor, CaptionBand)>, Option<Changed>);
 
-/// The manager thread listens: the bands measured so far go to it now, and those measured
-/// later at once.
-pub fn listen(events: Sender<ManagerEvent>) {
-    if let Ok(mut slot) = SLOT.lock() {
-        if let Some(bands) = slot.1.take() {
-            let _ = events.send(ManagerEvent::Screens(bands));
-        }
-        slot.0 = Some(events);
-    }
+static SLOT: Mutex<Slot> = Mutex::new((Vec::new(), None));
+
+fn slot() -> std::sync::MutexGuard<'static, Slot> {
+    SLOT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Measures the bands and hands them to the manager.
+/// The manager listens: each later measure wakes it through `changed`. It reads the screens
+/// measured so far itself when it starts.
+pub fn listen(changed: Changed) {
+    slot().1 = Some(changed);
+}
+
+/// The screens as last measured: the first is the main one (the one with the menu bar).
+pub fn monitors() -> Vec<DesktopMonitor> {
+    slot()
+        .0
+        .iter()
+        .map(|(monitor, _)| monitor.clone())
+        .collect()
+}
+
+/// The title bar band a task window shows on a screen of `dpi`, as measured; none when no
+/// screen of that DPI was measured, which the guest is then not told of.
+pub fn band_at(dpi: u32) -> CaptionBand {
+    slot()
+        .0
+        .iter()
+        .find(|(monitor, _)| monitor.dpi == dpi)
+        .map(|(_, band)| *band)
+        .unwrap_or_default()
+}
+
+/// Measures the screens and wakes the manager.
 fn measured() {
-    let bands = crate::compositor::window::screen_bands();
-    if bands.is_empty() {
+    let screens = unsafe { measure() };
+    if screens.is_empty() {
         return;
     }
-    if let Ok(mut slot) = SLOT.lock() {
-        match &slot.0 {
-            Some(events) => {
-                let _ = events.send(ManagerEvent::Screens(bands));
-            }
-            None => slot.1 = Some(bands),
-        }
+    let changed = {
+        let mut slot = slot();
+        slot.0 = screens;
+        slot.1.clone()
+    };
+    if let Some(changed) = changed {
+        changed();
     }
 }
 
-/// Measures the bands now and whenever the screens change, for as long as the window manager
-/// runs. Call on the main thread.
+/// Each screen as a desktop monitor ([`crate::compositor::window::screen_monitors`], the list
+/// the window hosts place windows by), with the band a task window shows there.
+unsafe fn measure() -> Vec<(DesktopMonitor, CaptionBand)> {
+    let bands = crate::compositor::window::screen_bands();
+    // `screen_bands` lists the screens in the same order.
+    crate::compositor::window::screen_monitors()
+        .into_iter()
+        .zip(bands)
+        .map(|((monitor, _), (_, band))| (monitor, band))
+        .collect()
+}
+
+/// Measures the screens now and whenever they change, for as long as the window manager runs.
+/// Call on the main thread.
 pub fn watch() {
     measured();
     unsafe {

@@ -329,7 +329,7 @@ unsafe extern "C-unwind" fn scroll_wheel(this: &AnyObject, _: Sel, event: *mut A
 /// widget `stack_with`, through the settings app's URL scheme, which reaches it whether it
 /// runs already or has to start.
 fn open_widget_picker(stack_with: i32) -> Result<(), String> {
-    let url = super::manager::widget_picker_url(stack_with)
+    let url = super::settings_links::widget_picker_url(stack_with)
         .ok_or_else(|| format!("{stack_with} is not a widget"))?;
     let mut child = std::process::Command::new("/usr/bin/open")
         .arg(&url)
@@ -940,7 +940,8 @@ pub fn run_main(
     if !crate::objc::is_main_thread() {
         return Err("the widget panels must run on the main thread".into());
     }
-    // The title bar band on each screen, measured here, on the thread that runs AppKit.
+    // The screens and the title bar band on each, measured here, on the thread that runs
+    // AppKit.
     super::screens::watch();
     let (reports, received) = dsa_host_core::queue::channel();
     let (dark, accent) = unsafe { appearance() };

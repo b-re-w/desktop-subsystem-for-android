@@ -24,10 +24,12 @@
 //! the platform only carries it out. [`window_manager`] holds the window manager's rules,
 //! which use all of these, behind the calls each platform makes for them.
 
+pub mod blank_frames;
 pub mod boot_animation;
 pub mod boot_splash;
 pub mod frame_stall;
 pub mod gpu_reset;
+pub mod manager_wake;
 pub mod overlay_windows;
 pub mod present_watch;
 pub mod program_exit;

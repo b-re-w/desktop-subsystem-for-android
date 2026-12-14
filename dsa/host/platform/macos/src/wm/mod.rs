@@ -8,21 +8,29 @@
 //! (`dsa-app-window`, in the app's own bundle) per app, and hands each task's frames to its
 //! window host in shared `IOSurface`s, paced so that the guest never waits for a window.
 //!
-//! - [`manager`]: which task has a window and where each display's frames go (platform
-//!   neutral, tested on every build host).
+//! Which task has a window and where each display's frames go are the shared window manager's
+//! rules (`dsa_host_core::compositor::window_manager`), the same as on every host; `run`
+//! carries them out on a Mac.
+//!
 //! - [`frame_slots`]: the pacing of one task's frames between renderer and window host.
 //! - [`launch`]: starting an app's window host from its bundle.
-//! - `hosts`, `present`, `graphics`, `run` (macOS only): the window hosts' connections, the
-//!   frames' way to them, the graphics streams, and the loop that runs it all.
+//! - [`covers`]: which task windows their window hosts say are covered.
+//! - [`program_end`]: how an app's window program ended, and whether it crashed.
+//! - [`settings_links`]: the links that open DSA's settings app at a page.
+//! - `hosts`, `present`, `screens`, `graphics`, `run` (macOS only): the window hosts'
+//!   connections, the frames' way to them, the screens, the graphics streams, and the loop
+//!   that runs it all.
 //! - `clipboard` (macOS only): the clipboard between the user's pasteboard and their Android.
 //! - `notifications` (macOS only): the user's notifications, and DSA's own news about updates,
 //!   in the Notification Center.
 //! - [`widget_panels`]: what a widget's panel is on the desktop, its units, input and menu
 //!   (platform neutral); `widgets` (macOS only): the panels themselves.
 
+pub mod covers;
 pub mod frame_slots;
 pub mod launch;
-pub mod manager;
+pub mod program_end;
+pub mod settings_links;
 pub mod widget_panels;
 
 #[cfg(target_os = "macos")]

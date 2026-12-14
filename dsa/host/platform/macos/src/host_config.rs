@@ -47,6 +47,24 @@ pub fn user_root_in(home: &Path) -> PathBuf {
     home.join("Library").join("Application Support").join("DSA")
 }
 
+/// The DSA folder of the user whose home is `home`: the one the agent's `config` names, else
+/// the default one. The window manager and the window hosts find it the same way.
+pub fn user_folders(config: Option<&MacHostConfig>, home: &Path) -> UserFolders {
+    match config {
+        Some(config) => config.user(home),
+        None => UserFolders {
+            root: user_root_in(home),
+        },
+    }
+}
+
+/// The DSA folder of the user whose home is `home`, from the agent's configuration when it can
+/// be read ([`user_folders`]).
+pub fn user_folders_in(home: &Path) -> UserFolders {
+    let config = MacHostConfig::find(home).and_then(|path| MacHostConfig::read(&path).ok());
+    user_folders(config.as_ref(), home)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MacHostConfig {
@@ -312,6 +330,11 @@ impl UserFolders {
     }
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
+    }
+    /// What is remembered of each app's last window: the screen it closed on and the size it
+    /// closed at, a small file for each app.
+    pub fn apps(&self) -> PathBuf {
+        self.root.join("apps")
     }
     /// The guest's console.
     pub fn console_log(&self) -> PathBuf {

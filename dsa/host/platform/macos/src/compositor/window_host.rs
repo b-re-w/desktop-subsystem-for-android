@@ -19,6 +19,7 @@ use dsa_host_core::compositor::window_hosts::{
     connect_window_host, report_to_wire, to_host_from_wire, FromHost, ToHost,
 };
 use dsa_host_core::compositor::window_mode::WindowMode;
+use dsa_host_core::compositor::window_monitor::{remember_monitor, remembered_monitor};
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::drag::{DragOffer, DragOut};
 use dsa_host_core::files::{FileAction, FileTransfer};
@@ -28,7 +29,7 @@ use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
 use dsa_host_core::key_map::MapEnd;
 use dsa_host_unix::socket::UnixLocalConnector;
-use dsa_protocol::window_host::types::{envelope::Body, Attach, FramePresented};
+use dsa_protocol::window_host::types::{envelope::Body, Attach, FramePresented, WindowCovered};
 use dsa_protocol::window_host::{decode, encode_body};
 use dsa_transport::{Connector, FrameSender};
 use objc2::msg_send;
@@ -155,6 +156,9 @@ struct Events {
     reports: Reports,
     /// The windows' input, for the back button's keys.
     input: Sender<InputEvent>,
+    /// Whether the window manager was last told the window is covered; a window that opens
+    /// is not.
+    covered: bool,
 }
 
 /// The host's clock, in milliseconds of the system's uptime, which wraps: the clock of the
@@ -247,6 +251,21 @@ impl WindowEvents for Events {
                 shown,
             },
         );
+    }
+
+    fn covered(&mut self, covered: bool) {
+        // Told once for each change, so Android trims the app of a window the user cannot see
+        // and keeps it again once the window can be seen.
+        if covered == self.covered {
+            return;
+        }
+        self.covered = covered;
+        if let Ok(mut sender) = self.reports.lock() {
+            let _ = sender.send(&encode_body(Body::WindowCovered(WindowCovered {
+                task_id: self.task_id,
+                covered,
+            })));
+        }
     }
 
     fn view_changed(&mut self) {
@@ -361,6 +380,8 @@ struct State {
     drags: Option<Sender<DragOut>>,
     cursors: Cursors,
     editors: Editors,
+    /// Where the screen the app's last window closed on is remembered, and the app.
+    records: Option<(PathBuf, String)>,
 }
 
 thread_local! {
@@ -440,6 +461,7 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
             task_id,
             reports,
             input: input.clone(),
+            covered: false,
         });
         let sink = Box::new(Input {
             task_id,
@@ -449,7 +471,13 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
             files,
             drags,
         });
-        match TaskWindow::open(task_id, title, size, events, sink) {
+        // The window opens on the screen the app's last window closed on, while it is
+        // connected: the one the window manager sized the task for.
+        let last = state
+            .records
+            .as_ref()
+            .and_then(|(dir, package)| remembered_monitor(dir, package));
+        match TaskWindow::open(task_id, title, size, last.as_deref(), events, sink) {
             Ok(window) => {
                 if focused {
                     window.activate();
@@ -615,6 +643,16 @@ fn handle(message: ToHost) {
         ToHost::Close { task_id } => STATE.with(|state| {
             super::key_map::window_closed(task_id);
             let mut state = state.borrow_mut();
+            // The app's next window opens on the screen this one closes on.
+            if let (Some(window), Some((dir, package))) =
+                (state.windows.get(&task_id), state.records.as_ref())
+            {
+                if let Some(id) = window.screen_id() {
+                    if let Err(why) = remember_monitor(dir, package, &id) {
+                        eprintln!("dsa-app-window: the screen of task {task_id}'s window: {why}");
+                    }
+                }
+            }
             state.windows.remove(&task_id);
             // A dialog of the system that went gives its owner's input back.
             block_owners(&state.windows);
@@ -1009,6 +1047,9 @@ pub struct HostSetup {
     pub launch: bool,
     /// With `launch`, the app's shortcut to start rather than the app.
     pub shortcut: Option<String>,
+    /// Where what is remembered of each app's last window is kept, the folder the window
+    /// manager reads it from.
+    pub records: Option<PathBuf>,
 }
 
 /// Wakes the main thread's [`super::starting_splash::wait_for_event`] when dropped: at the end
@@ -1088,6 +1129,19 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
     if setup.launch {
         prepare_launch(&setup)?;
     }
+    // The frame surfaces come as Mach ports where the window manager has its Mach service;
+    // otherwise by their global IDs, and nothing more is needed here. The hello goes before
+    // the `Attach`, so the window manager has this program's port before it knows the program
+    // and hands it its first surface; it waits for the port only while the hello it has
+    // already been sent is still being filed.
+    let surfaces = receive_surfaces(
+        crate::launchd::WM_LABEL,
+        "dsa-app-window",
+        |texture_id, surface| on_main(move || surface_arrived(texture_id, surface)),
+    );
+    if let Err(why) = surfaces {
+        eprintln!("dsa-app-window: {why}; frames come by their global surface IDs");
+    }
     let mut connection = UnixLocalConnector {
         path: setup.window_manager.clone(),
     }
@@ -1108,17 +1162,6 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         .try_clone_sender()
         .ok_or("the window manager's connection cannot be shared")?;
     let reports: Reports = Arc::new(Mutex::new(sender));
-
-    // The frame surfaces come as Mach ports where the window manager has its Mach service;
-    // otherwise by their global IDs, and nothing more is needed here.
-    let surfaces = receive_surfaces(
-        crate::launchd::WM_LABEL,
-        "dsa-app-window",
-        |texture_id, surface| on_main(move || surface_arrived(texture_id, surface)),
-    );
-    if let Err(why) = surfaces {
-        eprintln!("dsa-app-window: {why}; frames come by their global surface IDs");
-    }
 
     // The task each window shows, which what the windows send Android itself goes to.
     let tasks = WindowTasks::new();
@@ -1187,6 +1230,10 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         state.input = Some(input);
         state.files = Some(files);
         state.drags = Some(drags);
+        state.records = setup
+            .records
+            .clone()
+            .map(|dir| (dir, setup.package.clone()));
     });
     watch_screen_parameters();
 

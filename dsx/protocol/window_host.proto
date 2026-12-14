@@ -334,6 +334,15 @@ message WindowShown {
   bool shown = 2;
 }
 
+// Window host to window manager: the task's window cannot be seen although it is open and not
+// minimized (`covered`: other windows cover all of it, or it is on another desktop), or can be
+// seen again. Sent by a window host whose window system tells each window so; a window that
+// opens is not covered until it says otherwise.
+message WindowCovered {
+  int32 task_id = 1;
+  bool covered = 2;
+}
+
 // Window host to window manager: the task's window keeps the size the desktop gave it
 // (`held`: it is maximised, snapped or full screen) whatever size Android gives its task, or
 // takes the size of its task's frames again. A window that keeps its size ignores the window
@@ -739,5 +748,6 @@ message Envelope {
     PressWindowKeys press_window_keys = 72;
     WindowKeysAnswered window_keys_answered = 73;
     PadInput pad_input = 74;
+    WindowCovered window_covered = 75;
   }
 }

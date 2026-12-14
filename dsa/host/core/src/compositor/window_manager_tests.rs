@@ -24,11 +24,15 @@ struct Fake {
     connections_closed: bool,
     ended: Vec<String>,
     exited: Vec<String>,
+    /// What this platform calls a crash; `None` for an exception's status, as Windows says.
+    crash_meaning: Option<fn(u32) -> bool>,
     requests: Vec<TaskRequest>,
     /// How many more requests reach the guest; `None` for all of them.
     requests_reach: Option<usize>,
     tried: usize,
     installed: Vec<String>,
+    /// The apps' requests to pin a shortcut, by request.
+    pins: Vec<u32>,
     app_pages: Vec<String>,
     media: Vec<(String, MediaCommand)>,
     media_gone: bool,
@@ -134,6 +138,12 @@ impl Platform for Fake {
         self.call(format!("host_exited {package}"));
         self.exited.push(package.to_string());
     }
+    fn ended_by_crash(&self, exit: u32) -> bool {
+        match self.crash_meaning {
+            Some(crashed) => crashed(exit),
+            None => crate::compositor::program_exit::ended_by_crash(exit),
+        }
+    }
     fn request(&mut self, request: TaskRequest) -> bool {
         self.tried += 1;
         match &mut self.requests_reach {
@@ -147,7 +157,9 @@ impl Platform for Fake {
     fn installed(&mut self, apps: &[AppInfo]) {
         self.installed = apps.iter().map(|a| a.package_name.clone()).collect();
     }
-    fn pin_requested(&mut self, _request: &PinShortcutRequest) {}
+    fn pin_requested(&mut self, request: &PinShortcutRequest) {
+        self.pins.push(request.request_id);
+    }
     fn open_app_page(&mut self, package: &str) -> Result<(), String> {
         self.app_pages.push(package.to_string());
         Ok(())
@@ -766,6 +778,24 @@ fn nfr5_a_window_program_that_crashes_too_often_closes_its_windows() {
 }
 
 #[test]
+fn nfr5_the_platform_says_which_end_of_a_window_program_is_a_crash() {
+    // A platform whose programs say a crash their own way: here, by the status 11.
+    let fake = Fake {
+        crash_meaning: Some(|exit| exit == 11),
+        ..Fake::new()
+    };
+    let mut manager = with_window_on(fake);
+    gone(&mut manager, HOST, Some(11));
+    assert!(!asked(&manager, &TaskRequest::Close { task_id: 7 }));
+    assert_eq!(manager.platform().started.len(), 2, "it starts again");
+    attach(&mut manager, OTHER, PACKAGE);
+    // What another platform calls a crash is not one here: the windows close.
+    gone(&mut manager, OTHER, Some(CRASH));
+    assert!(asked(&manager, &TaskRequest::Close { task_id: 7 }));
+    assert_eq!(manager.platform().started.len(), 2);
+}
+
+#[test]
 fn fr3_a_window_program_that_ended_is_made_again_and_its_file_let_go_once_none_runs() {
     let mut manager = with_window();
     // While its program is connected, an earlier program's exit leaves its file alone.
@@ -866,6 +896,18 @@ fn fr7_the_installed_apps_reach_the_platform() {
     let mut manager = Manager::new(Fake::new());
     task_event(&mut manager, TaskEvent::Installed(vec![app()]));
     assert_eq!(manager.platform().installed, vec![PACKAGE.to_string()]);
+}
+
+#[test]
+fn fr7_an_apps_request_to_pin_a_shortcut_reaches_the_platform() {
+    let mut manager = Manager::new(Fake::new());
+    let request = PinShortcutRequest {
+        request_id: 4,
+        package_name: PACKAGE.into(),
+        ..PinShortcutRequest::default()
+    };
+    task_event(&mut manager, TaskEvent::PinShortcut(request));
+    assert_eq!(manager.platform().pins, vec![4]);
 }
 
 #[test]

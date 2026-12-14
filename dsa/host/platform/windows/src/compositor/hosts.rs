@@ -36,7 +36,7 @@ use dsa_host_core::compositor::early_frames::EarlyFrames;
 use dsa_host_core::compositor::frame_buffers::texture_fits;
 use dsa_host_core::compositor::frame_stall::Stall;
 use dsa_host_core::compositor::idle_device::IdleDevice;
-use dsa_host_core::compositor::program_exit::describe_exit;
+use dsa_host_core::compositor::program_exit::{describe_exit, ended_by_crash, EXIT_WAIT};
 use dsa_host_core::compositor::resize_queue::DrawnFrames;
 use dsa_host_core::compositor::window_hosts::{
     accept_window_host, answer_attached, report_from_wire, to_wire, HostId, ToHost,
@@ -111,56 +111,9 @@ pub(crate) fn open_widget_picker(stack_with: i32) -> Result<(), String> {
 pub type ManagerEvent = dsa_host_core::compositor::window_manager::ManagerEvent<Arc<HostLink>>;
 
 /// Tells the manager something changed that its looks read, as one [`ManagerEvent`] while the
-/// manager has not taken the last one: what rings it may ring many times a second.
-#[derive(Clone)]
-pub struct ManagerWake {
-    events: Sender<ManagerEvent>,
-    pending: Arc<AtomicBool>,
-    event: fn() -> ManagerEvent,
-}
-
-impl ManagerWake {
-    /// A wake that sends [`ManagerEvent::Look`].
-    pub fn look(events: &Sender<ManagerEvent>) -> ManagerWake {
-        ManagerWake::new(events, || ManagerEvent::Look)
-    }
-
-    /// A wake that sends [`ManagerEvent::CoversChanged`].
-    pub fn covers(events: &Sender<ManagerEvent>) -> ManagerWake {
-        ManagerWake::new(events, || ManagerEvent::CoversChanged)
-    }
-
-    /// A wake that sends [`ManagerEvent::MonitorsChanged`].
-    pub fn monitors(events: &Sender<ManagerEvent>) -> ManagerWake {
-        ManagerWake::new(events, || ManagerEvent::MonitorsChanged)
-    }
-
-    fn new(events: &Sender<ManagerEvent>, event: fn() -> ManagerEvent) -> ManagerWake {
-        ManagerWake {
-            events: events.clone(),
-            pending: Arc::default(),
-            event,
-        }
-    }
-
-    /// Wakes the manager, unless it has a wake of this kind not yet taken.
-    pub fn ring(&self) {
-        if !self.pending.swap(true, Ordering::SeqCst) {
-            let _ = self.events.send((self.event)());
-        }
-    }
-
-    /// The manager took the wake: the next ring sends another.
-    fn taken(&self) {
-        self.pending.store(false, Ordering::SeqCst);
-    }
-
-    /// The ring as a callback, for those that tell through one.
-    pub fn callback(&self) -> Arc<dyn Fn() + Send + Sync> {
-        let wake = self.clone();
-        Arc::new(move || wake.ring())
-    }
-}
+/// manager has not taken the last one: what rings it may ring many times a second. The shared
+/// wake, for this host's events.
+pub type ManagerWake = dsa_host_core::compositor::manager_wake::ManagerWake<ManagerEvent>;
 
 /// The wake of the running manager for a change of the monitors. Windows announces one to the
 /// system settings' hidden windows (`WM_DISPLAYCHANGE`, and `WM_DPICHANGED` to the hidden window
@@ -934,10 +887,6 @@ pub fn accept_hosts(
     }
 }
 
-/// How long the window manager waits, once a window program's connection broke, for the
-/// program to end, so its exit code says whether it crashed.
-const EXIT_WAIT: Duration = Duration::from_secs(3);
-
 /// `STILL_ACTIVE`: what `GetExitCodeProcess` answers while the process runs.
 const STILL_ACTIVE: u32 = 259;
 
@@ -1383,6 +1332,11 @@ impl Platform for Desktop {
 
     fn host_exited(&mut self, package: &str) {
         self.launcher.exited(package);
+    }
+
+    /// The exit code: an exception's status is a crash.
+    fn ended_by_crash(&self, exit: u32) -> bool {
+        ended_by_crash(exit)
     }
 
     fn request(&mut self, request: TaskRequest) -> bool {

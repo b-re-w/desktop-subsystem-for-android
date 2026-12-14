@@ -38,6 +38,9 @@ pub struct RendererClient {
     memory: Pending<MemoryReport>,
     /// Each DeviceState the renderer sent: a change is a GPU reset.
     device_changes: DeviceChanges,
+    /// Told of each DeviceState, so the window manager looks at the count then.
+    #[allow(clippy::type_complexity)]
+    device_changed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     starts: Mutex<u64>,
 }
 
@@ -57,6 +60,7 @@ impl RendererClient {
             book: Mutex::new(TextureBook::new()),
             memory: Pending::new(),
             device_changes: DeviceChanges::new(),
+            device_changed: Mutex::new(None),
             starts: Mutex::new(0),
         });
         let weak: Weak<RendererClient> = Arc::downgrade(&client);
@@ -73,6 +77,15 @@ impl RendererClient {
     /// finds it.
     pub fn device_changes(&self) -> u64 {
         self.device_changes.count()
+    }
+
+    /// Tells `changed` each time the renderer says what became of its GPU device, so the
+    /// window manager reads [`RendererClient::device_changes`] then rather than on a timer.
+    pub fn on_device_change(&self, changed: Arc<dyn Fn() + Send + Sync>) {
+        *self
+            .device_changed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(changed);
     }
 
     /// How many renderers have started.
@@ -220,10 +233,17 @@ impl RendererHandler for RendererClient {
             }
             Body::MemoryReport(report) => self.memory.complete(report.request, report),
             Body::DeviceState(state) => {
-                // The manager looks at this at its next tick and takes the change as a GPU
-                // reset.
+                // The manager looks at this at once and takes the change as a GPU reset.
                 let line = self.device_changes.told(&state);
                 log(&format!("graphics: {line}"));
+                let changed = self
+                    .device_changed
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                if let Some(changed) = changed {
+                    changed();
+                }
             }
             Body::RendererLog(line) => {
                 let severity = char::from_u32(line.severity).unwrap_or('E');

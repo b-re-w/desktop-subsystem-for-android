@@ -26,6 +26,10 @@ pub const RESTARTS: usize = 3;
 /// The time the restarts of one app's window program are counted over.
 pub const RESTART_WINDOW: Duration = Duration::from_secs(120);
 
+/// How long the window manager waits, once a window program's connection broke, for the
+/// program to end, so how it ended says whether it crashed.
+pub const EXIT_WAIT: Duration = Duration::from_secs(3);
+
 /// `STATUS_CONTROL_C_EXIT`: the program was ended by Ctrl+C or Ctrl+Break, or the session
 /// ended. It has the severity of an error but is no crash.
 const CONTROL_C_EXIT: u32 = 0xC000_013A;
