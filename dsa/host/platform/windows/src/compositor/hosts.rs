@@ -3,7 +3,9 @@
 //! The window manager owns no window. One thread, the manager, keeps the guest's tasks
 //! (`TaskWindows`) and the window hosts (`WindowHosts`) and carries out what they decide:
 //! it starts each app's window program, sends each window host its windows, and asks the
-//! guest to end a task whose window the user closed. A listener thread takes the window
+//! guest to end a task whose window the user closed. The rules are the shared window
+//! manager's (`Manager`); this file is what they need of this desktop (`Desktop`, its
+//! `Platform`) and the loop that hands them their events. A listener thread takes the window
 //! hosts' connections, and a thread per connection reads what each says.
 //!
 //! Frames go from the renderer to the window hosts on the GPU: each task with a window has a
@@ -21,7 +23,7 @@
 //! as soon as the window host connects: an app's splash screen is drawn once, right after
 //! launch, and would otherwise be lost, leaving the window empty until the app draws.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,27 +31,23 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::background::MediaCommand;
-use dsa_host_core::compositor::blank_windows::BlankWatch;
+use dsa_host_core::compositor::caption::CaptionBand;
 use dsa_host_core::compositor::early_frames::EarlyFrames;
 use dsa_host_core::compositor::frame_buffers::texture_fits;
-use dsa_host_core::compositor::frame_stall::{FrameStall, Stall};
-use dsa_host_core::compositor::gpu_reset::{GpuResetWindows, Report};
+use dsa_host_core::compositor::frame_stall::Stall;
 use dsa_host_core::compositor::idle_device::IdleDevice;
-use dsa_host_core::compositor::manager_looks::{earliest, ManagerLooks};
-use dsa_host_core::compositor::program_exit::{describe_exit, ended_by_crash, CrashRestarts};
+use dsa_host_core::compositor::program_exit::describe_exit;
 use dsa_host_core::compositor::resize_queue::DrawnFrames;
-use dsa_host_core::compositor::shown_windows::{CoverWatch, ShownWindows};
-use dsa_host_core::compositor::task_windows::{TaskWindows, WindowChange};
 use dsa_host_core::compositor::window_hosts::{
-    accept_window_host, answer_attached, report_from_wire, to_wire, FromHost, HostAction, HostId,
-    MediaButtons, MenuWork, ToHost, WindowHosts,
+    accept_window_host, answer_attached, report_from_wire, to_wire, HostId, ToHost,
 };
+use dsa_host_core::compositor::window_manager::{Focus, Manager, Platform, Route};
 use dsa_host_core::compositor::window_monitor::{
-    opening_monitor, remember_closed_size, remembered_closed_size, remembered_monitor,
+    remember_closed_size, remembered_closed_size, remembered_monitor, ClosedSize, DesktopMonitor,
 };
 use dsa_host_core::memory::IdleTrim;
 use dsa_host_core::queue::Bell;
-use dsa_host_core::tasks::{AppInfo, TaskEvent, TaskRequest};
+use dsa_host_core::tasks::{AppInfo, PinShortcutRequest, TaskRequest};
 use dsa_protocol::window_host::types::{envelope::Body, Frame, SurfaceAnswer, SurfaceCall};
 use dsa_protocol::window_host::{decode, encode_body};
 use dsa_transport::{Closer, Connection, FrameSender, Listener, Stop, TransportError};
@@ -77,10 +75,6 @@ const HANDSHAKE: Duration = Duration::from_secs(5);
 // How long the renderer waits for a window host to copy a frame out of its texture, and the
 // least time between two looks of the manager at its windows' timers: the same on every host.
 use dsa_host_core::compositor::window_sizing::PRESENT_WAIT;
-
-/// The least time between two looks at which task windows are covered by other windows: a
-/// window dragged over them moves many times a second, and one look a second follows it.
-const COVERS_CHECK: Duration = Duration::from_secs(1);
 
 /// The name of the pipe the window hosts of session `session` dial.
 pub fn pipe_name(session: u32) -> String {
@@ -112,49 +106,9 @@ pub(crate) fn open_widget_picker(stack_with: i32) -> Result<(), String> {
     })
 }
 
-/// What the other threads tell the manager.
-pub enum ManagerEvent {
-    /// A new watch began; these are the guest's tasks now.
-    Sync(Vec<TaskEvent>),
-    /// A change to the guest's tasks. Boxed, as an app's event carries its icons.
-    Task(Box<TaskEvent>),
-    /// The service cannot be reached, so the guest's tasks are unknown.
-    Lost,
-    /// The request to end a task whose window the user closed did not reach the guest.
-    CloseFailed(i32),
-    /// A window host connected and said which app it shows.
-    Attached {
-        link: Arc<HostLink>,
-        package: String,
-        launch: bool,
-        /// With `launch`, the shortcut of the app to start rather than the app; empty for none.
-        shortcut: String,
-    },
-    /// A window host reported what the user did to a window.
-    Report { host: HostId, report: FromHost },
-    /// A window host's connection ended. `exit` is its program's exit code when the program
-    /// ended with it.
-    Gone { host: HostId, exit: Option<u32> },
-    /// The user's window settings for each app, as the service has them now.
-    AppWindows(dsa_host_core::app_windows::AppWindows),
-    /// The app's media session changed, or ended (`None`): the media buttons in the taskbar
-    /// preview of its windows follow it.
-    Media {
-        package: String,
-        media: Option<MediaButtons>,
-    },
-    /// Something the manager's looks read changed outside its other events: a GPU device was
-    /// lost or made, or a watched window's frames turned one colour or stopped being so.
-    Look,
-    /// A window on the desktop moved, changed or went, so which task windows are covered may
-    /// have changed.
-    CoversChanged,
-    /// A monitor came or went, or a monitor's scale changed, so the title bar band a task
-    /// draws under at each density may have changed.
-    MonitorsChanged,
-    /// The process of `package`'s window program has ended, after its connection did.
-    ProgramExited { package: String },
-}
+/// What the other threads tell the manager: the shared window manager's events, with this
+/// host's connection to a window host.
+pub type ManagerEvent = dsa_host_core::compositor::window_manager::ManagerEvent<Arc<HostLink>>;
 
 /// Tells the manager something changed that its looks read, as one [`ManagerEvent`] while the
 /// manager has not taken the last one: what rings it may ring many times a second.
@@ -320,14 +274,7 @@ fn controllers_reach_changed() {
 }
 
 /// Which icon a window program that was started shows before it is told anything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProgramIcon {
-    /// The app's icon it was started with: its program holds it.
-    AsGiven,
-    /// The one its program was made with before: the program runs already, or its file is
-    /// held, so it could not be made again with the app's icon.
-    Older,
-}
+pub use dsa_host_core::compositor::window_manager::ProgramIcon;
 
 /// Starts each app's window program.
 pub trait HostLauncher: Send {
@@ -1082,6 +1029,7 @@ fn serve_host(
     let process = ProgramProcess::open(attach.process_id);
     let mut exit = None;
     let attached = ManagerEvent::Attached {
+        host: id,
         link: Arc::clone(&link),
         package: attach.package_name,
         launch: attach.launch,
@@ -1227,142 +1175,458 @@ pub struct ManagerSetup {
     pub drawn: DrawnFrames,
 }
 
-struct Manager {
-    windows: TaskWindows,
-    /// The windows kept through a GPU reset, and which task each shows.
-    resets: GpuResetWindows,
-    /// How often each app's window program started again after a crash lately.
-    crashes: CrashRestarts,
-    /// Whether the guest draws again after a GPU reset.
-    stall: FrameStall,
-    /// The windows that outlived a window manager restart and show nothing.
-    blank: BlankWatch,
-    /// The generations of the window manager's Direct3D device and of the renderer's Vulkan
-    /// device last seen: a change is a GPU reset.
-    gpu_generation: u64,
-    renderer_generation: u64,
-    hosts: WindowHosts,
+/// What the window manager's rules ([`Manager`]) need of this desktop: the window programs'
+/// connections, each task window's frame target, the Direct3D device, the monitors, the
+/// desktop's other windows and the files that remember an app's last window.
+struct Desktop {
+    requests: Sender<TaskRequest>,
+    router: Arc<FrameRouter<RemoteWindow>>,
+    gpu: Option<Arc<Gpu>>,
+    launcher: Box<dyn HostLauncher>,
+    logger: Option<Arc<CompositorLogger>>,
+    listing: Arc<Mutex<Vec<i32>>>,
+    listed: Arc<dsa_host_core::queue::Bells>,
+    gpu_resets_seen: Arc<dsa_host_core::queue::Bells>,
+    sized: Option<WindowSized>,
+    look: ManagerWake,
+    covers: ManagerWake,
+    accept_again: Bell,
+    idle: Arc<Mutex<IdleTrim>>,
+    device: Option<Arc<Mutex<IdleDevice>>>,
+    trim_wake: Arc<dsa_host_core::queue::Bells>,
+    fronts: Option<Sender<bool>>,
+    renderer_generation: Option<Box<dyn Fn() -> u64 + Send>>,
+    media_pressed: Option<dsa_host_core::queue::Sender<(String, MediaCommand)>>,
+    recover: Option<Recovery>,
+    drawn: DrawnFrames,
+    /// The window hosts' connections, by host.
     links: HashMap<HostId, Arc<HostLink>>,
-    /// The package each window host that connected said it shows, until its connection ends.
-    host_packages: HashMap<HostId, String>,
+    /// Each task window's frame target, by window.
     remotes: HashMap<i32, Arc<RemoteWindow>>,
-    shown: ShownWindows,
-    /// The task windows covered by other windows or on another virtual desktop, and since when.
-    covers: CoverWatch,
-    /// When the task windows were last looked at for that.
-    covers_checked: Instant,
-    /// Whether a window on the desktop changed since that look.
-    covers_changed: bool,
-    /// Set when the desktop's window events could not be heard: covers are not followed.
-    covers_unheard: bool,
     /// Hears the desktop's window events while a task window exists.
     cover_events: Option<super::occlusion::CoverEvents>,
-    /// When the manager last looked at its windows' timers, and whether an event came since.
-    looks: ManagerLooks,
-    /// The task windows that are the active window.
-    focused: std::collections::BTreeSet<i32>,
-    /// The task window that was the active window last, while it is known.
-    last_focused: Option<i32>,
-    /// Whether a task window was the active window, as `fronts` was last told.
-    front: bool,
-    setup: ManagerSetup,
 }
 
 /// Runs the manager until the window manager stops, or every sender of its events is gone.
 /// Every window host is disconnected when it ends.
 pub fn manage(setup: ManagerSetup) {
-    let gpu_generation = setup.gpu.as_ref().map_or(0, |gpu| gpu.resets());
-    let renderer_generation = setup.renderer_generation.as_ref().map_or(0, |seen| seen());
-    let mut manager = Manager {
-        windows: TaskWindows::new(),
-        resets: GpuResetWindows::new(),
-        crashes: CrashRestarts::new(),
-        stall: FrameStall::new(),
-        blank: BlankWatch::new(Instant::now()),
-        gpu_generation,
+    let ManagerSetup {
+        events,
+        requests,
+        router,
+        gpu,
+        launcher,
+        logger,
+        listing,
+        listed,
+        gpu_resets_seen,
+        sized,
+        stop,
+        look,
+        covers,
+        monitors,
+        accept_again,
+        idle,
+        device,
+        trim_wake,
+        fronts,
         renderer_generation,
-        hosts: WindowHosts::new(),
+        media_pressed,
+        recover,
+        drawn,
+    } = setup;
+    let desktop = Desktop {
+        requests,
+        router,
+        gpu,
+        launcher,
+        logger,
+        listing,
+        listed,
+        gpu_resets_seen,
+        sized,
+        look: look.clone(),
+        covers: covers.clone(),
+        accept_again,
+        idle,
+        device,
+        trim_wake,
+        fronts,
+        renderer_generation,
+        media_pressed,
+        recover,
+        drawn: drawn.clone(),
         links: HashMap::new(),
-        host_packages: HashMap::new(),
         remotes: HashMap::new(),
-        shown: ShownWindows::new(),
-        covers: CoverWatch::default(),
-        covers_checked: Instant::now(),
-        covers_changed: false,
-        covers_unheard: false,
         cover_events: None,
-        looks: ManagerLooks::new(Instant::now()),
-        focused: std::collections::BTreeSet::new(),
-        last_focused: None,
-        front: false,
-        setup,
     };
+    let mut manager = Manager::new(desktop);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
-    manager.windows.watch_frames(manager.setup.drawn.clone());
+    manager.watch_frames(drawn);
     // The title bar band at each monitor's density, now and whenever Windows says the monitors
     // changed: a change before the wake was in place was heard by no one.
     if let Ok(mut wake) = MONITORS_WAKE.lock() {
-        *wake = Some(manager.setup.monitors.clone());
+        *wake = Some(monitors.clone());
     }
     manager.caption_geometry();
     // What changes outside the manager's events wakes it: its own GPU device lost or made, the
     // renderer's, and the stop.
-    if let Some(gpu) = &manager.setup.gpu {
-        gpu.on_change(manager.setup.look.callback());
+    if let Some(gpu) = &manager.platform().gpu {
+        gpu.on_change(look.callback());
     }
-    let stop_wake = manager.setup.look.clone();
-    let _stop_wakes = manager
-        .setup
-        .stop
-        .close_on_stop(Closer::new(move || stop_wake.ring()));
+    let stop_wake = look.clone();
+    let _stop_wakes = stop.close_on_stop(Closer::new(move || stop_wake.ring()));
     // The manager sleeps until an event comes or one of its windows' timers is due; with
     // neither it sleeps for good.
-    while !manager.setup.stop.is_stopped() {
-        let next = manager.looks.next(manager.next_due());
+    while !stop.is_stopped() {
+        let next = manager.next_wake();
         let received = match next {
-            Some(at) => manager
-                .setup
-                .events
-                .recv_timeout(at.saturating_duration_since(Instant::now())),
-            None => manager
-                .setup
-                .events
-                .recv()
-                .map_err(|_| RecvTimeoutError::Disconnected),
+            Some(at) => events.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match received {
             Ok(event) => {
+                // A wake taken: the next ring of its kind sends another.
+                match &event {
+                    ManagerEvent::Look => look.taken(),
+                    ManagerEvent::CoversChanged => covers.taken(),
+                    ManagerEvent::MonitorsChanged => monitors.taken(),
+                    _ => {}
+                }
                 manager.handle(event);
-                // A window that closed or an app's setting that changed may change whether the
-                // last active window keeps its focus.
-                manager.focus_changed();
-                manager.looks.arm();
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        let now = Instant::now();
-        if manager.looks.is_due(now, manager.next_due()) {
-            manager.looks.looked(now);
-            manager.tick();
-        }
-        manager.publish();
-        manager.note_windows();
-        manager.follow_cover_events();
+        manager.after_wake();
     }
-    manager.cover_events = None;
-    let actions = manager.hosts.reset();
-    manager.carry_out(actions);
-    for link in manager.links.values() {
-        link.close();
-    }
-    manager.setup.router.set_routes([]);
-    manager.publish();
+    manager.finish();
 }
 
-impl Manager {
-    fn log(&self, message: &str) {
-        note(self.setup.logger.as_deref(), message);
+impl Platform for Desktop {
+    type Link = Arc<HostLink>;
+    type Records = std::path::PathBuf;
+
+    fn now(&mut self) -> Instant {
+        Instant::now()
+    }
+
+    fn log(&mut self, line: &str) {
+        note(self.logger.as_deref(), line);
+    }
+
+    fn start_host(&mut self, package: &str, app: Option<&AppInfo>) -> Result<ProgramIcon, String> {
+        self.launcher.start_showing(package, app)
+    }
+
+    /// The program is about to dial: a listener that could not take a connection tries again.
+    fn host_starting(&mut self) {
+        self.accept_again.ring();
+    }
+
+    fn attached(&mut self, host: HostId, link: Arc<HostLink>) {
+        self.links.insert(host, link);
+    }
+
+    fn detached(&mut self, host: HostId) {
+        self.links.remove(&host);
+    }
+
+    fn connected(&self, host: HostId) -> bool {
+        self.links.contains_key(&host)
+    }
+
+    fn send(&mut self, host: HostId, message: &ToHost) {
+        if let Some(link) = self.links.get(&host) {
+            link.send(to_wire(message));
+        }
+    }
+
+    /// The window host that opens a focused window gets the right to take the foreground from
+    /// this window manager, once, now. The right came from the program the user acted in (DSA
+    /// Settings, `dsa`, an app's shortcut), or, when an app window in front opened it, from
+    /// that window, which is asked for it first.
+    fn give_foreground(&mut self, host: HostId) {
+        let Some(link) = self.links.get(&host) else {
+            return;
+        };
+        let opener = link.process_id();
+        let links = &self.links;
+        crate::foreground::take_from_foreground_task_window(opener, |process| {
+            links.values().any(|other| other.process_id() == process)
+        });
+        crate::foreground::pass_to(opener);
+    }
+
+    fn disconnect(&mut self, host: HostId) {
+        if let Some(link) = self.links.remove(&host) {
+            link.close();
+        }
+        self.remotes.retain(|_, remote| {
+            let keep = !remote.is_on(host);
+            if !keep {
+                remote.close();
+            }
+            keep
+        });
+    }
+
+    fn close_connections(&mut self) {
+        for link in self.links.values() {
+            link.close();
+        }
+    }
+
+    fn host_ended(&mut self, package: &str, app: Option<&AppInfo>) {
+        self.launcher.ended(package, app);
+    }
+
+    fn host_exited(&mut self, package: &str) {
+        self.launcher.exited(package);
+    }
+
+    fn request(&mut self, request: TaskRequest) -> bool {
+        self.requests.send(request).is_ok()
+    }
+
+    /// The watch of tasks hands the installed apps to the Start menu's thread itself.
+    fn installed(&mut self, _apps: &[AppInfo]) {}
+
+    /// The watch of tasks hands an app's request to pin a shortcut to the thread that asks the
+    /// user itself.
+    fn pin_requested(&mut self, _request: &PinShortcutRequest) {}
+
+    fn open_app_page(&mut self, package: &str) -> Result<(), String> {
+        open_app_page(package)
+    }
+
+    fn media_pressed(&mut self, package: String, command: MediaCommand) -> bool {
+        self.media_pressed
+            .as_ref()
+            .is_some_and(|media| media.send((package, command)).is_ok())
+    }
+
+    /// A minimized window's taskbar preview shows its content, so its frames go on.
+    fn minimized_keeps_frames(&self) -> bool {
+        true
+    }
+
+    /// A window whose task drew before its window host connected keeps its frame target, whose
+    /// frames are handed over once the window host has the window; any other gets a new one
+    /// on the window host's connection.
+    fn open_frames(&mut self, host: HostId, window: i32) {
+        match self.remotes.get(&window) {
+            Some(remote) if remote.is_waiting() => {}
+            _ => {
+                let (Some(gpu), Some(link)) = (&self.gpu, self.links.get(&host)) else {
+                    return;
+                };
+                let remote = RemoteWindow::new(
+                    window,
+                    Arc::clone(link),
+                    Arc::clone(gpu),
+                    self.drawn.clone(),
+                    self.logger.clone(),
+                );
+                if let Some(old) = self.remotes.insert(window, remote) {
+                    old.close();
+                }
+            }
+        }
+    }
+
+    fn hand_over_frames(&mut self, host: HostId, window: i32) {
+        let Some(link) = self.links.get(&host) else {
+            return;
+        };
+        if let Some(remote) = self
+            .remotes
+            .get(&window)
+            .filter(|remote| remote.is_waiting())
+        {
+            remote.attach(Arc::clone(link));
+        }
+    }
+
+    fn close_frames(&mut self, window: i32) {
+        if let Some(remote) = self.remotes.remove(&window) {
+            remote.close();
+        }
+    }
+
+    /// Every task with a window takes its frames from now on, whether or not its window host
+    /// has connected: the first ones are often its splash screen, drawn once. A task whose
+    /// window went before its window host connected lets its texture go.
+    fn routes(&mut self, routes: &[Route]) {
+        if let Some(gpu) = &self.gpu {
+            for route in routes {
+                self.remotes.entry(route.window).or_insert_with(|| {
+                    RemoteWindow::waiting(
+                        route.window,
+                        Arc::clone(gpu),
+                        self.drawn.clone(),
+                        self.logger.clone(),
+                    )
+                });
+            }
+        }
+        self.remotes.retain(|window, remote| {
+            let keep = !remote.is_waiting() || routes.iter().any(|route| route.window == *window);
+            if !keep {
+                remote.close();
+            }
+            keep
+        });
+        let routed: Vec<(u32, Arc<RemoteWindow>)> = routes
+            .iter()
+            .filter_map(|route| {
+                let remote = self.remotes.get(&route.window)?;
+                remote.drawn_by(route.task_id);
+                Some((route.display_id, Arc::clone(remote)))
+            })
+            .collect();
+        self.router.set_routes(routed);
+    }
+
+    fn unroute(&mut self) {
+        self.router.set_routes([]);
+    }
+
+    fn listed(&mut self, windows: Vec<i32>) {
+        *self.listing.lock().unwrap_or_else(|e| e.into_inner()) = windows;
+        self.listed.ring();
+    }
+
+    fn frames_shown(&mut self) -> u64 {
+        self.router.frames_shown()
+    }
+
+    fn recover_device(&mut self) {
+        let Some(gpu) = self.gpu.clone() else {
+            return;
+        };
+        match gpu.recover() {
+            Ok(Some((reason, generation))) => self.log(&format!(
+                "the GPU was reset (0x{:08x}); made a new Direct3D device for the task \
+                 windows' textures (number {generation})",
+                reason as u32
+            )),
+            Ok(None) => {}
+            Err(why) => self.log(&format!(
+                "the GPU was reset, and a new Direct3D device cannot be made yet: {why}"
+            )),
+        }
+    }
+
+    fn gpu_generation(&mut self) -> u64 {
+        self.gpu.as_ref().map_or(0, |gpu| gpu.resets())
+    }
+
+    /// It changes the moment the renderer finds its device lost, in its own process or in this
+    /// one.
+    fn renderer_generation(&mut self) -> u64 {
+        self.renderer_generation.as_ref().map_or(0, |seen| seen())
+    }
+
+    fn gpu_reset_seen(&mut self) {
+        self.gpu_resets_seen.ring();
+    }
+
+    fn recover(&mut self, stall: &Stall, packages: Vec<String>) {
+        if let Some(recover) = &self.recover {
+            recover(stall, packages);
+        }
+    }
+
+    fn blank_frames(&mut self) -> Vec<(i32, bool)> {
+        super::surfaces::blank_frames()
+    }
+
+    fn watch_blank_frames(&mut self, tasks: &[i32]) {
+        super::surfaces::watch_blank_frames(tasks, self.look.callback());
+    }
+
+    fn start_cover_events(&mut self) -> Result<(), String> {
+        let events = super::occlusion::CoverEvents::start(self.covers.callback())?;
+        self.cover_events = Some(events);
+        Ok(())
+    }
+
+    fn stop_cover_events(&mut self) {
+        self.cover_events = None;
+    }
+
+    /// The window marks name windows.
+    fn covered_windows(&mut self) -> BTreeSet<i32> {
+        super::occlusion::hidden_task_windows()
+    }
+
+    fn desktop_monitors(&mut self) -> Vec<DesktopMonitor> {
+        crate::window_monitors::desktop_monitors()
+    }
+
+    fn caption_band_at(&mut self, dpi: u32) -> CaptionBand {
+        crate::app_window::window::caption_band_at(dpi)
+    }
+
+    fn records(&mut self) -> Option<std::path::PathBuf> {
+        crate::paths::UserRoot::current().map(|root| root.apps())
+    }
+
+    fn remembered_monitor(&mut self, apps: &std::path::PathBuf, package: &str) -> Option<String> {
+        remembered_monitor(apps, package)
+    }
+
+    fn remembered_closed_size(
+        &mut self,
+        apps: &std::path::PathBuf,
+        package: &str,
+    ) -> Option<ClosedSize> {
+        remembered_closed_size(apps, package)
+    }
+
+    fn remember_closed_size(
+        &mut self,
+        apps: &std::path::PathBuf,
+        package: &str,
+        closed: ClosedSize,
+    ) -> Result<(), String> {
+        remember_closed_size(apps, package, closed)
+    }
+
+    /// Publishes which task windows are the active window, for the game controllers, which
+    /// reach Android only while one is, and the window with the keyboard focus, which hears
+    /// their changes.
+    fn focus(&mut self, focus: &Focus) {
+        FOCUSED_WINDOWS.store(focus.windows, Ordering::Relaxed);
+        let focused_host = focus
+            .keyboard
+            .and_then(|(task_id, host)| Some((task_id, Arc::clone(self.links.get(&host)?))));
+        let mut told = FOCUSED_HOST.lock().unwrap_or_else(|e| e.into_inner());
+        if told.as_ref().map(|(id, _)| *id) != focused_host.as_ref().map(|(id, _)| *id) {
+            // The window that takes the focus hears every controller at its next change; the
+            // one that lost it let go of what they held when it lost the keyboard focus.
+            *PADS_TOLD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        *told = focused_host;
+        drop(told);
+        KEPT_FOCUS.store(focus.kept, Ordering::Relaxed);
+        controllers_reach_changed();
+    }
+
+    fn focused(&mut self, any: bool) {
+        if let Some(fronts) = &self.fronts {
+            // A touch gestures thread that ended has put the user's value back already.
+            let _ = fronts.send(any);
+        }
+    }
+
+    fn windows_shown(&mut self, shown: bool) {
+        self.idle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .windows_shown(shown, Instant::now());
+        self.trim_wake.ring();
     }
 
     /// Tells the device's idle rule how many windows exist (the tasks with a window and the
@@ -1371,8 +1635,8 @@ impl Manager {
     /// a thread of its own, so the manager goes on meanwhile, while the window program makes
     /// its window. Its first call for a surface, or the renderer's first frame, waits for that
     /// device rather than making another.
-    fn note_windows(&self) {
-        let Some(device) = &self.setup.device else {
+    fn note_windows(&mut self) {
+        let Some(device) = &self.device else {
             return;
         };
         let windows = self.remotes.len() + self.links.len();
@@ -1384,18 +1648,18 @@ impl Manager {
         };
         // The last window went, or the first came: the device's release moves.
         if changed {
-            self.setup.trim_wake.ring();
+            self.trim_wake.ring();
         }
         if !appeared {
             return;
         }
-        let Some(gpu) = self.setup.gpu.clone() else {
+        let Some(gpu) = self.gpu.clone() else {
             return;
         };
         if gpu.is_made() {
             return;
         }
-        let logger = self.setup.logger.clone();
+        let logger = self.logger.clone();
         let spawned = thread::Builder::new()
             .name("dsa-wm-device".into())
             .spawn(move || {
@@ -1417,877 +1681,20 @@ impl Manager {
         }
     }
 
-    /// Tells the task rules the DPI of the monitor each new task's window opens on, before
-    /// they decide its window: the same monitor its window host puts it on.
-    /// Reads the monitors and notes the title bar band a task window shows on each, which the
-    /// guest is told by density so a task's first window has its icon and caption buttons
-    /// where they will be. Read when the manager starts and when Windows says the monitors
-    /// changed, never on a timer.
-    fn caption_geometry(&mut self) {
-        let bands: Vec<_> = crate::window_monitors::desktop_monitors()
-            .into_iter()
-            .map(|monitor| {
-                (
-                    monitor.dpi,
-                    crate::app_window::window::caption_band_at(monitor.dpi),
-                )
-            })
-            .collect();
-        self.windows.set_caption_geometry(bands);
+    fn trace_resized(&mut self, task_id: i32, size: (u32, u32)) {
+        trace_stage(
+            self.logger.as_deref(),
+            task_id,
+            "wm.window_resized",
+            size,
+            "",
+        );
     }
 
-    fn note_opening_monitors(&mut self, events: &[TaskEvent]) {
-        let mut monitors = None;
-        let apps = crate::paths::UserRoot::current().map(|root| root.apps());
-        for event in events {
-            let TaskEvent::Updated(task) = event else {
-                continue;
-            };
-            if task.is_overlay() || self.windows.package_of(task.task_id).is_some() {
-                continue;
-            }
-            let monitors = monitors.get_or_insert_with(crate::window_monitors::desktop_monitors);
-            // The monitor the app's last window closed on, while it is connected.
-            let last = apps
-                .as_deref()
-                .and_then(|dir| remembered_monitor(dir, &task.package_name));
-            let dpi = opening_monitor(last.as_deref(), monitors).map(|monitor| monitor.dpi);
-            self.windows.set_opening_dpi(&task.package_name, dpi);
-            // And the size it closed at there, which it opens at again.
-            let closed = apps
-                .as_deref()
-                .and_then(|dir| remembered_closed_size(dir, &task.package_name));
-            self.windows.set_closed_size(&task.package_name, closed);
+    fn sized(&mut self, task_id: i32, size: (u32, u32), requests: &[TaskRequest]) {
+        if let Some(sized) = &self.sized {
+            sized(task_id, size, requests);
         }
-    }
-
-    /// Remembers the size each window that closed closed at, beside the monitor its window
-    /// host remembers, so that its app's next window opens at it.
-    fn remember_closed_sizes(&mut self) {
-        let closed = self.windows.take_closed_sizes();
-        if closed.is_empty() {
-            return;
-        }
-        let Some(apps) = crate::paths::UserRoot::current().map(|root| root.apps()) else {
-            return;
-        };
-        for (package, size) in closed {
-            if let Err(why) = remember_closed_size(&apps, &package, size) {
-                self.log(&format!("the size {package}'s window closed at: {why}"));
-            }
-        }
-    }
-
-    fn handle(&mut self, event: ManagerEvent) {
-        let now = Instant::now();
-        match event {
-            ManagerEvent::Sync(current) => {
-                // A new watch may follow a restart of the service, which forgot the word on
-                // shown windows.
-                self.shown.retell();
-                for event in &current {
-                    if let TaskEvent::App(app) = event {
-                        let actions = self.hosts.app(app, now);
-                        self.carry_out(actions);
-                    }
-                }
-                self.note_opening_monitors(&current);
-                let changes = self.windows.sync(&current);
-                self.guest_change(changes, now);
-            }
-            ManagerEvent::Task(event) => {
-                if let TaskEvent::App(app) = &*event {
-                    let actions = self.hosts.app(app, now);
-                    self.carry_out(actions);
-                }
-                // An app opened again opens its windows that never showed.
-                if let TaskEvent::Launched { package_name } = &*event {
-                    let actions = self.hosts.launched(package_name);
-                    self.carry_out(actions);
-                }
-                self.note_opening_monitors(std::slice::from_ref(&*event));
-                let changes = self.windows.apply(&event);
-                for note in self.windows.take_notes() {
-                    self.log(&note);
-                }
-                self.guest_change(changes, now);
-                // A task that took a size its window gave it live outside a drag (a
-                // maximise, a snap) is reconfigured for it now, at a size it has.
-                let requests = self.windows.reconfigures(now);
-                self.request(requests);
-            }
-            ManagerEvent::Lost => {
-                let changes = self.windows.reset();
-                self.change(changes, now);
-                // A window kept for its app's next task waits for nothing now.
-                let kept = self.resets.close_all();
-                self.send_to_hosts(kept, now);
-            }
-            ManagerEvent::CloseFailed(task_id) => {
-                self.log(&format!(
-                    "the request to end task {task_id} did not reach Android; its window \
-                     opens again"
-                ));
-                let changes = self.windows.close_failed(task_id);
-                self.change(changes, now);
-            }
-            ManagerEvent::Attached {
-                link,
-                package,
-                launch,
-                shortcut,
-            } => {
-                let id = link.id();
-                self.links.insert(id, link);
-                self.host_packages.insert(id, package.clone());
-                let actions = self.hosts.attached_for(
-                    id,
-                    &package,
-                    launch,
-                    Some(shortcut.as_str()).filter(|id| !id.is_empty()),
-                    now,
-                );
-                self.carry_out(actions);
-            }
-            ManagerEvent::Report { host, report } => {
-                if let Some(report) = self.hosts.from_host(host, report) {
-                    self.reported(report, now);
-                }
-            }
-            ManagerEvent::AppWindows(apps) => {
-                let mut changes = self.windows.set_app_windows(&apps.apps);
-                changes.extend(self.windows.set_full_screen_defaults(apps.defaults));
-                self.change(changes, now);
-            }
-            ManagerEvent::Media { package, media } => {
-                let actions = self.hosts.media(&package, media);
-                self.carry_out(actions);
-            }
-            // The look this brings reads what changed.
-            ManagerEvent::Look => self.setup.look.taken(),
-            ManagerEvent::CoversChanged => {
-                self.setup.covers.taken();
-                self.covers_changed = true;
-            }
-            ManagerEvent::MonitorsChanged => {
-                self.setup.monitors.taken();
-                self.caption_geometry();
-                let requests = self.windows.reconfigures(now);
-                self.request(requests);
-            }
-            ManagerEvent::ProgramExited { package } => {
-                // Only once no window program of the app runs: a new one holds the file now.
-                if !self.host_packages.values().any(|p| *p == package) {
-                    self.setup.launcher.exited(&package);
-                }
-            }
-            ManagerEvent::Gone { host, exit } => {
-                self.links.remove(&host);
-                let package = self.hosts.package_of(host).map(str::to_string);
-                let tasks = self.hosts.detached(host);
-                let crashed = exit.is_some_and(ended_by_crash) && !tasks.is_empty();
-                // A program that crashed did not mean its windows to close: it starts again
-                // and opens them for the same tasks, which go on in Android. A GPU reset is
-                // one way a window program can crash, and the app must not end with it.
-                let restart = crashed
-                    && package
-                        .as_deref()
-                        .is_some_and(|package| self.crashes.may_restart(package, now));
-                if restart {
-                    self.log(&format!(
-                        "{}'s window program crashed with task windows {tasks:?} open; it \
-                         starts again with them, and their tasks go on",
-                        package.as_deref().unwrap_or_default()
-                    ));
-                    self.program_ended(host);
-                    for window in tasks {
-                        self.drop_remote(window);
-                        // A window kept through a GPU reset has no task to show yet; the app's
-                        // next task opens a window of its own.
-                        let Some(task_id) = self.resets.window_gone(window) else {
-                            continue;
-                        };
-                        // The new window becomes the active window when the user picks it.
-                        if self.focused.remove(&task_id) {
-                            self.focus_changed();
-                        }
-                        let changes = self.windows.reopen(task_id);
-                        self.change(changes, now);
-                    }
-                    return;
-                }
-                if crashed {
-                    self.log(
-                        "the window program crashed too often of late to start it again; its \
-                         windows close",
-                    );
-                }
-                if !tasks.is_empty() {
-                    self.log(&format!(
-                        "a window program ended with task windows {tasks:?} open; they close, \
-                         and Android ends their tasks"
-                    ));
-                }
-                for window in tasks {
-                    self.drop_remote(window);
-                    // A window kept through a GPU reset has no task to end.
-                    let Some(task_id) = self.resets.window_gone(window) else {
-                        continue;
-                    };
-                    // A window that went with its program is no longer the active window,
-                    // though it never said so.
-                    if self.focused.remove(&task_id) {
-                        self.focus_changed();
-                    }
-                    // Ending an app's window program closes its windows, as ending any
-                    // program does: Android ends their tasks.
-                    self.user_closed(task_id, now);
-                }
-                self.program_ended(host);
-            }
-        }
-    }
-
-    /// The window program on `host` no longer runs. One that ran under a name or icon the
-    /// guest has since changed (or never gave) is made again now.
-    fn program_ended(&mut self, host: HostId) {
-        if let Some(package) = self.host_packages.remove(&host) {
-            if !self.host_packages.values().any(|p| *p == package) {
-                let app = self.hosts.app_info(&package).cloned();
-                self.setup.launcher.ended(&package, app.as_ref());
-            }
-        }
-    }
-
-    fn reported(&mut self, report: FromHost, now: Instant) {
-        // The window hosts name windows; the task rules, tasks.
-        let report = match self.resets.report(report) {
-            Report::Task(report) => report,
-            Report::CloseKept(close) => {
-                self.log("a window kept through a GPU reset was closed before its app came back");
-                self.send_to_hosts(vec![close], now);
-                return;
-            }
-            Report::Dropped => return,
-        };
-        match report {
-            FromHost::Closed { task_id } => self.user_closed(task_id, now),
-            // The task takes its window's client size, and draws at its monitor's density.
-            // The requests go to the request thread, which sends only the latest size of a
-            // task when several are waiting.
-            FromHost::Resized {
-                task_id,
-                width,
-                height,
-            } => {
-                trace_stage(
-                    self.setup.logger.as_deref(),
-                    task_id,
-                    "wm.window_resized",
-                    (width, height),
-                    "",
-                );
-                let requests = self.windows.window_resized(task_id, (width, height), now);
-                if let Some(sized) = &self.setup.sized {
-                    sized(task_id, (width, height), &requests);
-                }
-                self.request(requests);
-            }
-            FromHost::Dpi { task_id, dpi } => {
-                let (changes, requests) = self.windows.window_dpi(task_id, dpi);
-                self.request(requests);
-                self.change(changes, now);
-            }
-            // The sizes asked for while the user drags are live; the end of a drag that
-            // resized the task asks once more, not live, which reconfigures the task.
-            FromHost::Dragging { task_id, dragging } => {
-                let requests = self.windows.window_dragging(task_id, dragging, now);
-                self.request(requests);
-            }
-            FromHost::Caption { task_id, band } => {
-                let requests = self.windows.window_caption(task_id, band);
-                self.request(requests);
-            }
-            FromHost::Focus { task_id, focused } => {
-                if focused {
-                    self.focused.insert(task_id);
-                    self.last_focused = Some(task_id);
-                } else {
-                    self.focused.remove(&task_id);
-                }
-                self.focus_changed();
-            }
-            FromHost::Shown { task_id, shown } => self.shown.reported(task_id, shown),
-            // A window that keeps the size the desktop gave it asks for it once more when its
-            // task did not take it in time, rather than fall back to the task's size.
-            FromHost::Held { task_id, held } => {
-                self.log(&format!(
-                    "task {task_id}: its window {}",
-                    if held {
-                        "keeps the size the desktop gave it"
-                    } else {
-                        "takes its frames' size again"
-                    }
-                ));
-                self.windows.window_held(task_id, held);
-            }
-            // How large the window may turn on its monitor, for the size Android is told in
-            // advance for an activity of the other orientation.
-            FromHost::Room {
-                task_id,
-                width,
-                height,
-            } => self.windows.window_room(task_id, (width, height)),
-            FromHost::MenuChosen { task_id, action } => {
-                let window = self.resets.window_of(task_id);
-                match self.hosts.menu_chosen(window, action) {
-                    Some(MenuWork::Request(request)) => self.request(vec![request]),
-                    Some(MenuWork::AppPage { package }) => {
-                        if let Err(why) = open_app_page(&package) {
-                            self.log(&format!("could not open the settings of {package}: {why}"));
-                        }
-                    }
-                    None => {}
-                }
-            }
-            // How a window took the keys of `dsa key`: the service answers the press.
-            FromHost::KeysAnswered {
-                press_id, outcome, ..
-            } => self.request(vec![TaskRequest::AnswerKeys { press_id, outcome }]),
-            FromHost::MediaButton { task_id, button } => {
-                let window = self.resets.window_of(task_id);
-                let Some(pressed) = self.hosts.media_pressed(window, button) else {
-                    return;
-                };
-                let sent = self
-                    .setup
-                    .media_pressed
-                    .as_ref()
-                    .is_some_and(|media| media.send(pressed).is_ok());
-                if !sent {
-                    self.log(
-                        "the media controls have ended; a media button does not reach Android",
-                    );
-                }
-            }
-        }
-    }
-
-    /// Publishes which task windows are the active window, and tells `fronts` when whether
-    /// any is changes.
-    fn focus_changed(&mut self) {
-        FOCUSED_WINDOWS.store(self.focused.len(), Ordering::Relaxed);
-        let focused_host = self
-            .last_focused
-            .filter(|task_id| self.focused.contains(task_id))
-            .and_then(|task_id| {
-                let host = self.hosts.host_of(task_id)?;
-                Some((task_id, Arc::clone(self.links.get(&host)?)))
-            });
-        let mut told = FOCUSED_HOST.lock().unwrap_or_else(|e| e.into_inner());
-        if told.as_ref().map(|(id, _)| *id) != focused_host.as_ref().map(|(id, _)| *id) {
-            // The window that takes the focus hears every controller at its next change; the
-            // one that lost it let go of what they held when it lost the keyboard focus.
-            *PADS_TOLD.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        }
-        *told = focused_host;
-        drop(told);
-        let kept = self.focused.is_empty()
-            && self
-                .last_focused
-                .is_some_and(|task_id| self.windows.keeps_focus(task_id));
-        KEPT_FOCUS.store(kept, Ordering::Relaxed);
-        controllers_reach_changed();
-        let front = !self.focused.is_empty();
-        if front != self.front {
-            self.front = front;
-            if let Some(fronts) = &self.setup.fronts {
-                // A touch gestures thread that ended has put the user's value back already.
-                let _ = fronts.send(front);
-            }
-        }
-    }
-
-    fn request(&self, requests: Vec<TaskRequest>) {
-        for request in requests {
-            if self.setup.requests.send(request).is_err() {
-                self.log("the request thread has ended; a window's change does not reach Android");
-                return;
-            }
-        }
-    }
-
-    fn user_closed(&mut self, task_id: i32, now: Instant) {
-        match self.windows.user_closed(task_id) {
-            Some(request) => {
-                if self.setup.requests.send(request).is_err() {
-                    self.log("the request thread has ended; a closed window's task stays");
-                }
-            }
-            None => return,
-        }
-        self.change(vec![WindowChange::Close { task_id }], now);
-    }
-
-    /// The task rules' changes the guest did not cause by ending a task: to the window hosts,
-    /// with the IDs of the windows the tasks show.
-    fn change(&mut self, changes: Vec<WindowChange>, now: Instant) {
-        self.closing(&changes);
-        let changes = self.resets.changes(changes);
-        self.send_to_hosts(changes, now);
-    }
-
-    /// The task rules' changes after the guest's tasks changed. A task that ended soon after a
-    /// GPU reset keeps its window and its app is started again; the app's new task takes the
-    /// window over.
-    fn guest_change(&mut self, changes: Vec<WindowChange>, now: Instant) {
-        self.closing(&changes);
-        let outcome = self.resets.guest_changes(changes, now);
-        for window in &outcome.kept {
-            self.log(&format!(
-                "task window {window}'s task ended right after a GPU reset; the window stays \
-                 open and its app is started again"
-            ));
-        }
-        for package in outcome.relaunch {
-            self.request(vec![TaskRequest::Launch {
-                package_name: package,
-            }]);
-        }
-        for (task_id, size) in outcome.adopted {
-            self.log(&format!(
-                "task {task_id} took over task window {} after the GPU reset",
-                self.resets.window_of(task_id)
-            ));
-            // The new task takes the size of the window it shows.
-            if let Some(size) = size {
-                let requests = self.windows.window_resized(task_id, size, now);
-                self.request(requests);
-            }
-        }
-        self.send_to_hosts(outcome.changes, now);
-    }
-
-    /// A window that closes is no longer the active window, though it may never say so.
-    fn closing(&mut self, changes: &[WindowChange]) {
-        self.remember_closed_sizes();
-        let mut changed = false;
-        for change in changes {
-            if let WindowChange::Close { task_id } = change {
-                changed |= self.focused.remove(task_id);
-            }
-        }
-        if changed {
-            self.focus_changed();
-        }
-    }
-
-    /// Changes by window ID, to the window hosts.
-    fn send_to_hosts(&mut self, changes: Vec<WindowChange>, now: Instant) {
-        for change in changes {
-            let actions = self.hosts.change(&change, now);
-            self.carry_out(actions);
-        }
-    }
-
-    /// Notes a GPU reset: the window manager's Direct3D device or the renderer's Vulkan device
-    /// was made again since the last look. The window manager's device is asked here too, so
-    /// a reset is seen while no frame comes.
-    fn follow_gpu_resets(&mut self, now: Instant) {
-        let mut reset = false;
-        if let Some(gpu) = self.setup.gpu.clone() {
-            match gpu.recover() {
-                Ok(Some((reason, generation))) => self.log(&format!(
-                    "the GPU was reset (0x{:08x}); made a new Direct3D device for the task \
-                     windows' textures (number {generation})",
-                    reason as u32
-                )),
-                Ok(None) => {}
-                Err(why) => self.log(&format!(
-                    "the GPU was reset, and a new Direct3D device cannot be made yet: {why}"
-                )),
-            }
-            // Devices let go of while Android was stopped and made again are not a reset.
-            let generation = gpu.resets();
-            if generation != self.gpu_generation {
-                self.gpu_generation = generation;
-                reset = true;
-            }
-        }
-        if let Some(seen) = &self.setup.renderer_generation {
-            // It changes the moment the renderer finds its device lost, in its own process or
-            // in this one, so the reset is followed long before this process's own Direct3D
-            // device fails, and before Android ends a task that lost its rendering.
-            let generation = seen();
-            if generation != self.renderer_generation {
-                self.renderer_generation = generation;
-                reset = true;
-            }
-        }
-        if reset {
-            self.resets.gpu_reset(now);
-            self.stall.gpu_reset(now, self.setup.router.frames_shown());
-            self.setup.gpu_resets_seen.ring();
-        }
-    }
-
-    /// After a GPU reset, looks whether the guest draws again: when no task window has had a
-    /// frame for long, its compositor did not recover, and the user is told and Android
-    /// restarted, with the apps that had windows opened again.
-    fn follow_frame_stall(&mut self, now: Instant) {
-        let shown = self.shown.shown_among(&self.windows.windows());
-        let frames = self.setup.router.frames_shown();
-        let Some(stall) = self.stall.tick(now, &shown, frames) else {
-            return;
-        };
-        self.log(&stall.reason());
-        let mut packages = self.windows.window_packages();
-        for package in self.resets.kept_packages() {
-            if !packages.contains(&package) {
-                packages.push(package);
-            }
-        }
-        if let Some(recover) = &self.setup.recover {
-            recover(&stall, packages);
-        }
-    }
-
-    /// Closes the windows that outlived a window manager restart and still show one colour:
-    /// the graphics stream of their app ended with the old renderer, and the window would stay
-    /// black for good while its task runs. Opening the app again gives it a new stream.
-    fn follow_blank_windows(&mut self, now: Instant) {
-        self.blank.inherit(&self.windows.windows(), now);
-        for (task_id, blank) in super::surfaces::blank_frames() {
-            self.blank.frame(task_id, blank, now);
-        }
-        for task_id in self.blank.due(now) {
-            self.log(&format!(
-                "task {task_id}'s window has shown one colour since the window manager started: \
-                 its app lost its graphics stream with the old renderer and did not draw again, \
-                 so the window closes"
-            ));
-            self.user_closed(task_id, now);
-        }
-        super::surfaces::watch_blank_frames(&self.blank.watched(now), self.setup.look.callback());
-    }
-
-    /// When the next of the manager's timers comes due if no event comes first: its windows',
-    /// the windows kept through a GPU reset, the watch of frames after a reset and of windows
-    /// that stayed one colour, the window hosts on their way, a covered window coming to count
-    /// as hidden, and the next look at covers after a window on the desktop changed. `None`
-    /// while all of them wait for an event.
-    fn next_due(&self) -> Option<Instant> {
-        let mut due = None;
-        earliest(&mut due, self.windows.next_due());
-        earliest(&mut due, self.resets.next_due());
-        earliest(&mut due, self.stall.next_due());
-        earliest(&mut due, self.blank.next_due());
-        earliest(&mut due, self.hosts.next_due());
-        earliest(&mut due, self.covers.next_due());
-        if self.covers_changed {
-            earliest(&mut due, Some(self.covers_checked + COVERS_CHECK));
-        }
-        due
-    }
-
-    /// Hears the desktop's window events while a task window exists, and not otherwise: which
-    /// task windows are covered matters only while there are some.
-    fn follow_cover_events(&mut self) {
-        let wanted = !self.windows.windows().is_empty();
-        if wanted == self.cover_events.is_some() || (wanted && self.covers_unheard) {
-            return;
-        }
-        if !wanted {
-            self.cover_events = None;
-            return;
-        }
-        match super::occlusion::CoverEvents::start(self.setup.covers.callback()) {
-            Ok(events) => {
-                self.cover_events = Some(events);
-                // The windows as they are now are looked at once.
-                self.covers_changed = true;
-            }
-            Err(why) => {
-                self.covers_unheard = true;
-                self.log(&format!(
-                    "which task windows other windows cover is not followed: {why}"
-                ));
-            }
-        }
-    }
-
-    fn tick(&mut self) {
-        self.follow_gpu_resets(Instant::now());
-        self.follow_frame_stall(Instant::now());
-        self.follow_blank_windows(Instant::now());
-        // A window kept through a GPU reset whose app did not come back closes.
-        let late = self.resets.tick(Instant::now());
-        if !late.is_empty() {
-            self.log(&format!(
-                "{} task window(s) kept through a GPU reset close: their app did not come back",
-                late.len()
-            ));
-        }
-        self.send_to_hosts(late, Instant::now());
-        // A window whose task did not take the size it asked for takes the task's size.
-        let changes = self.windows.tick(Instant::now());
-        self.change(changes, Instant::now());
-        // A task that never took the size it was given live is reconfigured at the size it
-        // stayed at, which its window has gone back to.
-        let requests = self.windows.reconfigures(Instant::now());
-        self.request(requests);
-        let (failed, actions) = self.hosts.tick(Instant::now());
-        for (package, tasks) in failed {
-            self.log(&format!(
-                "{package}'s window program did not start in time; {} window(s) stay closed",
-                tasks.len()
-            ));
-        }
-        self.carry_out(actions);
-        self.follow_covers(Instant::now());
-    }
-
-    /// After a window on the desktop changed (at most once a second), looks at which task
-    /// windows the user cannot see although they are open and not minimized (covered by other
-    /// windows, or on another virtual desktop), and tells the guest when which tasks the user
-    /// can see changed: it trims and keeps less memory for the apps of the others. A covered
-    /// window still counts as shown for the guest's sleep. When only time has passed, the
-    /// windows covered at the last look still are, and a window covered long enough comes to
-    /// count without the desktop being read again.
-    fn follow_covers(&mut self, now: Instant) {
-        let hidden = if self.covers_changed {
-            if now.duration_since(self.covers_checked) < COVERS_CHECK {
-                return;
-            }
-            self.covers_checked = now;
-            self.covers_changed = false;
-            // The window marks name windows; the guest is told of tasks.
-            super::occlusion::hidden_task_windows()
-                .into_iter()
-                .filter_map(|window| self.resets.task_of(window))
-                .collect()
-        } else {
-            self.covers.last_covered()
-        };
-        let covered = self.covers.seen(&hidden, now);
-        self.shown.covered(covered.clone());
-        let windows = self.windows.windows();
-        if let Some(request) = self.shown.update_tasks(&windows) {
-            // Once for each change of which windows the user can see, so the log shows the
-            // guest is told before it trims the apps of the others.
-            if let TaskRequest::TasksShown { task_ids } = &request {
-                self.log(&format!(
-                    "the user can see task windows {task_ids:?} of {windows:?}; covered or on another \
-                     desktop: {covered:?}"
-                ));
-            }
-            self.request(vec![request]);
-        }
-    }
-
-    fn drop_remote(&mut self, task_id: i32) {
-        self.blank.forget(task_id);
-        if let Some(remote) = self.remotes.remove(&task_id) {
-            remote.close();
-        }
-    }
-
-    fn carry_out(&mut self, actions: Vec<HostAction>) {
-        for action in actions {
-            match action {
-                HostAction::Start { package, app } => {
-                    match self.setup.launcher.start_showing(&package, app.as_deref()) {
-                        Err(why) => {
-                            self.log(&format!(
-                                "could not start {package}'s window program: {why}"
-                            ));
-                            self.hosts.start_failed(&package);
-                        }
-                        Ok(shows) => {
-                            // Its windows are sent the app's icon when it connects, since its
-                            // program could not take it.
-                            if shows == ProgramIcon::Older {
-                                self.hosts.started_with_older_icon(&package);
-                            }
-                            // It is about to dial: a listener that could not take a
-                            // connection tries again.
-                            self.setup.accept_again.ring();
-                        }
-                    }
-                }
-                HostAction::Send { host, message } => {
-                    let Some(link) = self.links.get(&host).cloned() else {
-                        continue;
-                    };
-                    // A window whose task drew before its window host connected: its frames
-                    // are handed over once the window host has the window.
-                    let mut waiting = None;
-                    // A window that opens focused may come to the front: the window host that
-                    // opens it gets the right to take the foreground from this window manager,
-                    // once, now. The right came from the program the user acted in (DSA
-                    // Settings, `dsa`, an app's shortcut), or, when an app window in front
-                    // opened it, from that window, which is asked for it first.
-                    if let ToHost::Show { focused: true, .. } = &message {
-                        let opener = link.process_id();
-                        crate::foreground::take_from_foreground_task_window(opener, |process| {
-                            self.links
-                                .values()
-                                .any(|other| other.process_id() == process)
-                        });
-                        crate::foreground::pass_to(opener);
-                    }
-                    match &message {
-                        ToHost::Show { task_id, .. } => match self.remotes.get(task_id) {
-                            Some(remote) if remote.is_waiting() => {
-                                waiting = Some(Arc::clone(remote));
-                            }
-                            _ => {
-                                if let Some(gpu) = &self.setup.gpu {
-                                    let remote = RemoteWindow::new(
-                                        *task_id,
-                                        Arc::clone(&link),
-                                        Arc::clone(gpu),
-                                        self.setup.drawn.clone(),
-                                        self.setup.logger.clone(),
-                                    );
-                                    if let Some(old) = self.remotes.insert(*task_id, remote) {
-                                        old.close();
-                                    }
-                                }
-                            }
-                        },
-                        ToHost::Close { task_id } => {
-                            self.focused.remove(task_id);
-                            self.focus_changed();
-                            self.drop_remote(*task_id)
-                        }
-                        ToHost::Retitle { .. }
-                        | ToHost::AppMenu { .. }
-                        | ToHost::AppIcon { .. }
-                        | ToHost::AppMedia { .. }
-                        | ToHost::Resize { .. }
-                        | ToHost::Turn { .. }
-                        | ToHost::TaskSize { .. }
-                        | ToHost::ImeCursor { .. }
-                        | ToHost::ImeEditor { .. }
-                        | ToHost::PointerCapture { .. }
-                        | ToHost::Keys { .. }
-                        | ToHost::Pad { .. }
-                        | ToHost::CaptionTone { .. }
-                        | ToHost::CaptionMode { .. }
-                        | ToHost::CaptionBack { .. }
-                        | ToHost::ShownTask { .. }
-                        | ToHost::Overlay { .. }
-                        | ToHost::Mode { .. } => {}
-                    }
-                    link.send(to_wire(&message));
-                    if let Some(remote) = waiting {
-                        remote.attach(link);
-                    }
-                }
-                HostAction::Launch { package, shortcut } => {
-                    let request = match shortcut {
-                        Some(shortcut_id) => TaskRequest::LaunchShortcut {
-                            package_name: package,
-                            shortcut_id,
-                        },
-                        None => TaskRequest::Launch {
-                            package_name: package,
-                        },
-                    };
-                    if self.setup.requests.send(request).is_err() {
-                        self.log("the request thread has ended; an app cannot be started");
-                    }
-                }
-                HostAction::Disconnect { host, why } => {
-                    if let Some(link) = self.links.remove(&host) {
-                        self.log(&format!("closing an app window program: {why}"));
-                        link.close();
-                    }
-                    self.remotes.retain(|_, remote| {
-                        let keep = !remote.is_on(host);
-                        if !keep {
-                            remote.close();
-                        }
-                        keep
-                    });
-                }
-                HostAction::Reopen { window } => {
-                    // A window kept through a GPU reset waits for its app's next task instead.
-                    let Some(task_id) = self.resets.task_of(window) else {
-                        continue;
-                    };
-                    self.log(&format!(
-                        "task {task_id}'s window never showed, as its window program could not \
-                         start; its app was opened again, so the window opens now"
-                    ));
-                    let changes = self.windows.reopen(task_id);
-                    self.change(changes, Instant::now());
-                }
-            }
-        }
-    }
-
-    /// Tells the frame router which display goes to which window, lists the windows, and
-    /// tells the guest when whether any window is shown changed, so it can sleep or wake.
-    fn publish(&mut self) {
-        // A press of `dsa key` that no window can take is answered so.
-        let mut answers = self.windows.take_key_answers();
-        answers.extend(self.hosts.take_key_answers());
-        self.request(answers);
-        let windows = self.windows.windows();
-        if let Some(request) = self.shown.update_tasks(&windows) {
-            self.request(vec![request]);
-        }
-        if let Some(request) = self.shown.update(&windows) {
-            if let TaskRequest::WindowsShown { shown } = request {
-                self.setup
-                    .idle
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .windows_shown(shown, Instant::now());
-                self.setup.trim_wake.ring();
-            }
-            self.request(vec![request]);
-        }
-        // Each display's frames go to the window its task shows: a task that took a window
-        // over after a GPU reset draws into that window.
-        let drawing = self.windows.routes();
-        let routed: Vec<(u32, i32)> = drawing
-            .iter()
-            .map(|(display_id, task_id)| (*display_id, self.resets.window_of(*task_id)))
-            .collect();
-        // Every task with a window takes its frames from now on, whether or not its window
-        // host has connected: the first ones are often its splash screen, drawn once.
-        if let Some(gpu) = &self.setup.gpu {
-            let logger = self.setup.logger.clone();
-            let drawn = self.setup.drawn.clone();
-            for (_, task_id) in &routed {
-                self.remotes.entry(*task_id).or_insert_with(|| {
-                    RemoteWindow::waiting(*task_id, Arc::clone(gpu), drawn.clone(), logger.clone())
-                });
-            }
-        }
-        // A task whose window went before its window host connected lets its texture go.
-        self.remotes.retain(|task_id, remote| {
-            let keep = !remote.is_waiting() || routed.iter().any(|(_, routed)| routed == task_id);
-            if !keep {
-                remote.close();
-            }
-            keep
-        });
-        let routes: Vec<(u32, Arc<RemoteWindow>)> = routed
-            .into_iter()
-            .zip(drawing)
-            .filter_map(|((display_id, window), (_, task_id))| {
-                let remote = self.remotes.get(&window)?;
-                remote.drawn_by(task_id);
-                Some((display_id, Arc::clone(remote)))
-            })
-            .collect();
-        self.setup.router.set_routes(routes);
-        *self.setup.listing.lock().unwrap_or_else(|e| e.into_inner()) = windows;
-        self.setup.listed.ring();
     }
 }
 
