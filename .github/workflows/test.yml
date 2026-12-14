@@ -581,12 +581,12 @@ jobs:
       - name: Lint the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo clippy -p dsx-base -p dsx-files -p dsx-hal -p dsx-memory --all-targets -- -D warnings
+        run: cargo clippy -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-memory --all-targets -- -D warnings
 
       - name: Test the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo test --no-fail-fast -p dsx-base -p dsx-files -p dsx-hal -p dsx-memory
+        run: cargo test --no-fail-fast -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-memory
 
       # "Test the Rust code" fails on formatting already; here it must not hide what the
       # build and the tests say.

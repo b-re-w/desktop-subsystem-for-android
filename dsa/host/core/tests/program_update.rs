@@ -404,30 +404,6 @@ impl Harness {
 }
 
 #[test]
-fn fr15_versions_compare_as_numbers_and_anything_else_is_refused() {
-    let v = |text| Version::parse(text).unwrap();
-    assert!(v("0.1.10") > v("0.1.9"));
-    assert!(v("1.0") > v("0.99.99"));
-    assert_eq!(v("0.1"), v("0.1.0"));
-    for bad in [
-        "",
-        "0.1.",
-        ".1",
-        "0.1.0-rc1",
-        "v0.1",
-        "0..1",
-        "../0.1",
-        "-dev.1",
-        "0.1.0-dev.",
-        "0.1.0-dev.x",
-        "0.1.0-dev.1-dev.2",
-    ] {
-        let why = Version::parse(bad).unwrap_err();
-        assert!(why.contains("dot-separated numbers"), "{bad:?}: {why}");
-    }
-}
-
-#[test]
 fn fr15_a_development_build_is_newer_than_the_last_release_and_older_than_the_next() {
     let v = |text| Version::parse(text).unwrap();
     assert!(v("0.2.4-dev.7").is_development());
@@ -1191,70 +1167,6 @@ fn channel_service(
     let followed = Arc::clone(channel);
     updates.follow_channel(Box::new(move || *followed.lock().unwrap()));
     (updates, status)
-}
-
-#[test]
-fn fr15_channels_are_named_stable_and_prerelease_and_below_1_0_every_release_is_a_prerelease() {
-    for channel in [ReleaseChannel::Stable, ReleaseChannel::Prerelease] {
-        assert_eq!(ReleaseChannel::parse(channel.as_str()).unwrap(), channel);
-    }
-    assert_eq!(
-        ReleaseChannel::parse("Pre-release").unwrap(),
-        ReleaseChannel::Prerelease
-    );
-    assert!(ReleaseChannel::parse("beta").is_err());
-    assert_eq!(
-        ReleaseChannel::of_version("0.1.9"),
-        ReleaseChannel::Prerelease
-    );
-    assert_eq!(
-        ReleaseChannel::of_version("0.99.99"),
-        ReleaseChannel::Prerelease
-    );
-    assert_eq!(ReleaseChannel::of_version("1.0.0"), ReleaseChannel::Stable);
-    assert_eq!(ReleaseChannel::of_version("1.2"), ReleaseChannel::Stable);
-}
-
-#[test]
-fn fr15_the_stable_channel_reads_the_stable_list_alone_and_the_prerelease_channel_the_higher() {
-    let stable = list_of("0.3.0", b"s");
-    let prerelease = list_of("0.4.0", b"p");
-    fn pick(
-        channel: ReleaseChannel,
-        stable: Option<&ProgramManifest>,
-        prerelease: Option<&ProgramManifest>,
-    ) -> Option<(ReleaseChannel, String)> {
-        program::choose(channel, stable, prerelease)
-            .map(|(from, list)| (from, list.version.clone()))
-    }
-    assert_eq!(
-        pick(ReleaseChannel::Stable, Some(&stable), Some(&prerelease)),
-        Some((ReleaseChannel::Stable, "0.3.0".to_string()))
-    );
-    assert_eq!(pick(ReleaseChannel::Stable, None, Some(&prerelease)), None);
-    assert_eq!(
-        pick(ReleaseChannel::Prerelease, Some(&stable), Some(&prerelease)),
-        Some((ReleaseChannel::Prerelease, "0.4.0".to_string()))
-    );
-    let newer_stable = list_of("0.5.0", b"s");
-    assert_eq!(
-        pick(
-            ReleaseChannel::Prerelease,
-            Some(&newer_stable),
-            Some(&prerelease)
-        ),
-        Some((ReleaseChannel::Stable, "0.5.0".to_string()))
-    );
-    let same = list_of("0.4.0", b"s");
-    assert_eq!(
-        pick(ReleaseChannel::Prerelease, Some(&same), Some(&prerelease)),
-        Some((ReleaseChannel::Stable, "0.4.0".to_string())),
-        "the same version from both lists counts as stable"
-    );
-    assert_eq!(
-        pick(ReleaseChannel::Prerelease, None, Some(&prerelease)),
-        Some((ReleaseChannel::Prerelease, "0.4.0".to_string()))
-    );
 }
 
 #[test]

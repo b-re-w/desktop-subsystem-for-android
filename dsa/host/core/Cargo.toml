@@ -15,6 +15,7 @@ conformance = []
 test-images = []
 
 [dependencies]
+dsx-api.workspace = true
 dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-hal.workspace = true
