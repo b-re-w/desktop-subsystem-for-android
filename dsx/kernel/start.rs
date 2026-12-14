@@ -59,6 +59,9 @@ pub struct HostTable {
     /// The addresses a guest process has ([`Spaces::addresses`]).
     user_start: u64,
     user_end: u64,
+    guest_extended:
+        unsafe extern "sysv64" fn(thread: u64, at: u64, capacity: u64, features: *mut u64) -> u64,
+    guest_set_extended: unsafe extern "sysv64" fn(thread: u64, at: u64, len: u64) -> u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -315,6 +318,35 @@ unsafe extern "sysv64" fn guest_registers(thread: u64, registers: *mut Registers
     }
 }
 
+/// The area's length, or 0 when there is none; `features` is written with the parts it has.
+///
+/// # Safety
+///
+/// `features` is the kernel's own word, valid until this returns.
+unsafe extern "sysv64" fn guest_extended(
+    thread: u64,
+    at: u64,
+    capacity: u64,
+    features: *mut u64,
+) -> u64 {
+    let Some((len, parts)) = spaces()
+        .zip(thread.checked_sub(1))
+        .and_then(|(spaces, thread)| spaces.extended(thread, at, capacity))
+    else {
+        return 0;
+    };
+    // SAFETY: the kernel gave a place of its own for the answer.
+    unsafe { features.write(parts) };
+    len
+}
+
+extern "sysv64" fn guest_set_extended(thread: u64, at: u64, len: u64) -> u64 {
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => u64::from(spaces.set_extended(thread, at, len)),
+        _ => 0,
+    }
+}
+
 /// An interrupt waits for the kernel: a thread whose code runs is brought back for it. The
 /// kernel's timer calls this from its own thread.
 pub(crate) fn interrupted() {
@@ -388,6 +420,8 @@ on_the_hosts_stack! {
     table_guest_close => guest_close;
     table_guest_run => guest_run;
     table_guest_registers => guest_registers;
+    table_guest_extended => guest_extended;
+    table_guest_set_extended => guest_set_extended;
 }
 
 extern "sysv64" {
@@ -403,6 +437,8 @@ extern "sysv64" {
     fn table_guest_close(thread: u64);
     fn table_guest_run(thread: u64, registers: *mut Registers, set: u64, left: *mut LeftWords);
     fn table_guest_registers(thread: u64, registers: *mut Registers) -> u64;
+    fn table_guest_extended(thread: u64, at: u64, capacity: u64, features: *mut u64) -> u64;
+    fn table_guest_set_extended(thread: u64, at: u64, len: u64) -> u64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -547,6 +583,8 @@ pub fn run_with(
         guest_registers: table_guest_registers,
         user_start,
         user_end,
+        guest_extended: table_guest_extended,
+        guest_set_extended: table_guest_set_extended,
     };
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the rooms, `time` and `output` live

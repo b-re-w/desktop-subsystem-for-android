@@ -58,7 +58,12 @@ struct Process {
     /// takes the queued changes and applies them under the one lock, so they are applied in
     /// the order the kernel made them.
     memory: Mutex<(AddressSpace, Changes)>,
+    /// The kernel's memory, where it has a thread's extended state written and read.
+    pool: Arc<Pool>,
 }
+
+/// More than any processor's XSAVE area: a longer one is not an area.
+const EXTENDED_MOST: u64 = 64 << 10;
 
 fn run(start: Start) -> Result<i32, Failure> {
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
@@ -73,7 +78,8 @@ fn run(start: Start) -> Result<i32, Failure> {
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
     let process = Arc::new(Process {
         compartment: Compartment::new(SyscallTrap::Target)?,
-        memory: Mutex::new((AddressSpace::new(pool), changes)),
+        memory: Mutex::new((AddressSpace::new(pool.clone()), changes)),
+        pool,
     });
     // The thread lives as long as the process: it has no end of its own to wait for.
     let asked = process.clone();
@@ -155,6 +161,24 @@ fn thread<'scope>(
                 let mut registers = [0; x86_64::FRAME.len()];
                 registers.copy_from_slice(&frame[..x86_64::FRAME.len()]);
                 thread.set_frame(&registers)?;
+            }
+            Reply::WantExtended { at, len } => {
+                let area = thread.extended()?;
+                // A place too small, or not in the pool, holds nothing: the kernel hears 0.
+                let fits = area.len() as u64 <= len && process.pool.write(at, &area).is_ok();
+                request = Request::Extended {
+                    len: if fits { area.len() as u64 } else { 0 },
+                    features: thread.features(),
+                };
+                continue;
+            }
+            Reply::SetExtended { at, len } => {
+                let mut area = vec![0; len.min(EXTENDED_MOST) as usize];
+                let taken = len <= EXTENDED_MOST
+                    && process.pool.read(at, &mut area).is_ok()
+                    && thread.set_extended(&area)?;
+                request = Request::ExtendedSet { taken };
+                continue;
             }
             Reply::Spawn(handles) => {
                 // SAFETY: the kernel's process made these handles for this process's new

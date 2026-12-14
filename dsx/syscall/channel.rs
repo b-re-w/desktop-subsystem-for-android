@@ -58,6 +58,13 @@ pub enum Request {
     Frame(Box<Frame>),
     /// The thread the kernel asked for runs, and waits on its own channel.
     Spawned,
+    /// The thread's extended state is in the pool where the kernel asked for it, `len` bytes
+    /// of an XSAVE area in the standard form, with the parts `features` names (as the bits
+    /// of XCR0). `len` is 0 when the place the kernel gave does not hold the area.
+    Extended { len: u64, features: u64 },
+    /// Whether the thread took the extended state the kernel gave. It does not when the area
+    /// is not one the thread can have, and is then as it was.
+    ExtendedSet { taken: bool },
     /// The kernel asked the thread to stop, and it left its code between two instructions.
     ///
     /// A stop that meets a thread on its way to the kernel for another reason is not lost:
@@ -82,6 +89,13 @@ pub enum Reply {
     WantFrame,
     /// Run on with exactly this frame.
     SetFrame(Box<Frame>),
+    /// Write the thread's extended state (its floating point and vector registers, as an
+    /// XSAVE area in the standard form) into the pool at `at`, where `len` bytes are free
+    /// for it, and say [`Request::Extended`]. It is what a signal's frame holds.
+    WantExtended { at: u64, len: u64 },
+    /// Replace the thread's extended state with the `len` bytes of a standard XSAVE area in
+    /// the pool at `at`, and say [`Request::ExtendedSet`]: a signal's handler returned.
+    SetExtended { at: u64, len: u64 },
     /// Start another thread of the process on the channel these handles open (the process's
     /// own, from [`Channel::handles`] as the kernel's side gave them to it), and say
     /// [`Request::Spawned`]. The new thread asks for its registers with [`Request::Start`].
@@ -100,6 +114,8 @@ const APPLIED: u32 = 5;
 const FRAME_SENT: u32 = 6;
 const SPAWNED: u32 = 7;
 const STOPPED: u32 = 8;
+const EXTENDED: u32 = 9;
+const EXTENDED_SET: u32 = 10;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -109,6 +125,8 @@ const SET_FRAME: u32 = 5;
 const EXIT: u32 = 6;
 const SPAWN: u32 = 7;
 const END: u32 = 8;
+const WANT_EXTENDED: u32 = 9;
+const SET_EXTENDED: u32 = 10;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -216,6 +234,8 @@ impl Channel {
             Request::Frame(frame) => self.put(FRAME_SENT, &frame[..]),
             Request::Spawned => self.put(SPAWNED, &[]),
             Request::Stopped => self.put(STOPPED, &[]),
+            Request::Extended { len, features } => self.put(EXTENDED, &[*len, *features]),
+            Request::ExtendedSet { taken } => self.put(EXTENDED_SET, &[*taken as u64]),
         }
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
@@ -233,6 +253,14 @@ impl Channel {
             EXIT => Reply::Exit(self.word(0) as i32),
             SPAWN => Reply::Spawn(std::array::from_fn(|index| self.word(index) as usize)),
             END => Reply::End,
+            WANT_EXTENDED => Reply::WantExtended {
+                at: self.word(0),
+                len: self.word(1),
+            },
+            SET_EXTENDED => Reply::SetExtended {
+                at: self.word(0),
+                len: self.word(1),
+            },
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
         };
@@ -269,6 +297,13 @@ impl Channel {
             FRAME_SENT => Request::Frame(self.frame()),
             SPAWNED => Request::Spawned,
             STOPPED => Request::Stopped,
+            EXTENDED => Request::Extended {
+                len: self.word(0),
+                features: self.word(1),
+            },
+            EXTENDED_SET => Request::ExtendedSet {
+                taken: self.word(0) != 0,
+            },
             // A guest process writes what it likes into its own channel: what is no request
             // is treated as the fault it is.
             FAULT => Request::Fault {
@@ -289,6 +324,8 @@ impl Channel {
             Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
             Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
             Reply::End => self.put(END, &[]),
+            Reply::WantExtended { at, len } => self.put(WANT_EXTENDED, &[*at, *len]),
+            Reply::SetExtended { at, len } => self.put(SET_EXTENDED, &[*at, *len]),
         }
         if self
             .slot()

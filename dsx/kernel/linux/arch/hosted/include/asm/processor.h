@@ -45,7 +45,18 @@ struct thread_struct {
 	bool changed;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
+	/*
+	 * The thread's last exception, as x86-64 numbers it and as a signal's frame shows it:
+	 * the vector, the error code, and for a page fault the address.
+	 */
+	unsigned long trap_nr;
+	unsigned long error_code;
+	unsigned long cr2;
 };
+
+struct ksignal;
+/* Makes the thread go on in the signal's handler. 0, or why the frame could not be made. */
+int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs);
 
 /* Make every register of `task`, the current one, what its thread holds. */
 void hosted_regs_whole(struct task_struct *task);

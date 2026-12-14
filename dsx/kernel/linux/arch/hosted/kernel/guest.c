@@ -104,8 +104,31 @@ static void guest_signals(struct pt_regs *regs)
 	struct ksignal signal;
 
 	hosted_regs_whole(current);
-	if (get_signal(&signal))
-		hosted_not_yet("delivering a signal to a guest process's handler");
+	if (get_signal(&signal)) {
+		/* A handler runs: the call it broke off fails, or is made again after it. */
+		if (thread->in_syscall) {
+			switch ((long)regs->ax) {
+			case -ERESTART_RESTARTBLOCK:
+			case -ERESTARTNOHAND:
+				regs->ax = -EINTR;
+				break;
+			case -ERESTARTSYS:
+				if (!(signal.ka.sa.sa_flags & SA_RESTART)) {
+					regs->ax = -EINTR;
+					break;
+				}
+				fallthrough;
+			case -ERESTARTNOINTR:
+				regs->ax = regs->orig_ax;
+				regs->ip -= SYSCALL_INSTRUCTION;
+				break;
+			}
+			thread->in_syscall = false;
+		}
+		signal_setup_done(hosted_signal_frame(&signal, regs), &signal, 0);
+		thread->changed = true;
+		return;
+	}
 	/* No handler runs: a call that a signal broke off is made again. */
 	if (thread->in_syscall) {
 		switch ((long)regs->ax) {
@@ -127,14 +150,29 @@ static void guest_signals(struct pt_regs *regs)
 	restore_saved_sigmask();
 }
 
+/* x86-64's page fault and the bits of its error code. */
+#define HOSTED_PAGE_FAULT	14
+#define HOSTED_FAULT_PRESENT	0x1
+#define HOSTED_FAULT_WRITE	0x2
+#define HOSTED_FAULT_USER	0x4
+#define HOSTED_FAULT_FETCH	0x10
+
 static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 {
 	void __user *address = (void __user *)left->address;
+	struct thread_struct *thread = &current->thread;
 	int error = -EFAULT;
 
 	/* Outside the addresses a process has, there is nothing the kernel could bring. */
 	if (left->address >= hosted_user_start && left->address < hosted_user_end)
 		error = hosted_user_fault(left->address, left->detail & HOSTED_ACCESS_WRITE);
+	/* What a handler reads of the fault: a page fault of user code, and how it touched. */
+	thread->trap_nr = HOSTED_PAGE_FAULT;
+	thread->cr2 = left->address;
+	thread->error_code = HOSTED_FAULT_USER |
+		(error == -EACCES ? HOSTED_FAULT_PRESENT : 0) |
+		(left->detail & HOSTED_ACCESS_WRITE ? HOSTED_FAULT_WRITE : 0) |
+		(left->detail & HOSTED_ACCESS_EXECUTE ? HOSTED_FAULT_FETCH : 0);
 	switch (error) {
 	case 0:
 		return;
@@ -161,6 +199,8 @@ static void guest_fault(struct pt_regs *regs, unsigned long vector)
 	void __user *at;
 
 	hosted_regs_whole(current);
+	current->thread.trap_nr = vector;
+	current->thread.error_code = 0;
 	at = (void __user *)regs->ip;
 	switch (vector) {
 	case 0:
@@ -200,9 +240,20 @@ void hosted_guest(void)
 		unsigned long work;
 
 		/*
+		 * The host's thread exists before anything is asked of it: a signal that waits
+		 * for a new thread needs the thread's extended state for its frame.
+		 */
+		/*
 		 * Interrupts are off from the look at what waits to the run: one that arrives
 		 * in between is kept, and the host returns from the run at once for it.
 		 */
+		if (!thread->guest) {
+			thread->guest = hosted_host->guest_open(current->mm->context.space);
+			if (!thread->guest) {
+				pr_err("hosted: the host cannot run a thread of this process\n");
+				do_group_exit(SIGKILL);
+			}
+		}
 		local_irq_disable();
 		work = read_thread_flags();
 		if (work & _TIF_NEED_RESCHED) {
@@ -221,14 +272,6 @@ void hosted_guest(void)
 				hosted_regs_whole(current);
 			resume_user_mode_work(regs);
 			continue;
-		}
-		if (!thread->guest) {
-			thread->guest = hosted_host->guest_open(current->mm->context.space);
-			if (!thread->guest) {
-				local_irq_enable();
-				pr_err("hosted: the host cannot run a thread of this process\n");
-				do_group_exit(SIGKILL);
-			}
 		}
 		thread->in_syscall = false;
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, thread->changed,
