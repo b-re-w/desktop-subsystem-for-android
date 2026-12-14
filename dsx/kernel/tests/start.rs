@@ -4,7 +4,9 @@
 
 use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
-use dsx_kernel::start::{run, Ended, Options, StartError};
+use dsx_kernel::spaces::{Page, Recorded};
+use dsx_kernel::start::{run, run_with, Ended, Options, StartError};
+use dsx_memory::Access;
 
 const HEADER: usize = 64;
 const SEGMENT: usize = 56;
@@ -214,6 +216,87 @@ fn nfr5_a_fault_on_a_stack_of_the_kernels_own_is_still_reported() {
     // And the host's thread is as it was.
     let ended = run(&sample(), &options(), &mut |_| {}).unwrap();
     assert_eq!(ended, Ended::Halted(7));
+}
+
+/// Opens an address space, maps two pages at 0x400000 from 0x3000 to read and write, unmaps
+/// the second, closes the space if `close`, and halts with the space's number.
+fn space_user(close: bool) -> Vec<u8> {
+    let mut code = vec![
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0xff, 0x53, 0x58, // call [rbx + 88]: space_open
+        0x49, 0x89, 0xc4, // mov r12, rax
+        0x4c, 0x89, 0xe7, // mov rdi, r12
+        0xbe, 0x00, 0x00, 0x40, 0x00, // mov esi, 0x400000
+        0xba, 0x02, 0x00, 0x00, 0x00, // mov edx, 2
+        0xb9, 0x00, 0x30, 0x00, 0x00, // mov ecx, 0x3000
+        0x41, 0xb8, 0x03, 0x00, 0x00, 0x00, // mov r8d, 3
+        0xff, 0x53, 0x68, // call [rbx + 104]: space_map
+        0x4c, 0x89, 0xe7, // mov rdi, r12
+        0xbe, 0x00, 0x10, 0x40, 0x00, // mov esi, 0x401000
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1
+        0xff, 0x53, 0x70, // call [rbx + 112]: space_unmap
+    ];
+    if close {
+        code.extend([
+            0x4c, 0x89, 0xe7, // mov rdi, r12
+            0xff, 0x53, 0x60, // call [rbx + 96]: space_close
+        ]);
+    }
+    code.extend([
+        0x44, 0x89, 0xe7, // mov edi, r12d
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ]);
+    code
+}
+
+#[test]
+fn fr48_the_kernel_tells_its_host_of_an_address_space_and_its_pages() {
+    let _alone = alone();
+    let spaces = Recorded::new();
+    let ended = run_with(
+        &image_of(&space_user(false)),
+        &options(),
+        &mut |_| {},
+        &spaces,
+    );
+    // The kernel's number for a space is never 0, which says "none" to it.
+    let Ended::Halted(named) = ended.unwrap() else {
+        panic!("the kernel halts");
+    };
+    assert_ne!(named, 0);
+    let [space] = spaces.open_now()[..] else {
+        panic!("one space is open");
+    };
+    assert_eq!(
+        spaces.pages(space).unwrap(),
+        [(
+            0x40_0000,
+            Page {
+                at: 0x3000,
+                access: Access::READ_WRITE
+            }
+        )]
+    );
+
+    // A space the kernel closed is gone, and the next one is another.
+    let ended = run_with(
+        &image_of(&space_user(true)),
+        &options(),
+        &mut |_| {},
+        &spaces,
+    );
+    assert!(matches!(ended.unwrap(), Ended::Halted(code) if code != 0));
+    assert_eq!(spaces.open_now(), [space]);
+    assert_eq!(spaces.made(), 2);
+}
+
+#[test]
+fn fr48_a_host_that_holds_no_processes_gives_the_kernel_no_address_space() {
+    let _alone = alone();
+    let ended = run(&image_of(&space_user(true)), &options(), &mut |_| {});
+    assert_eq!(ended.unwrap(), Ended::Halted(0));
 }
 
 #[test]

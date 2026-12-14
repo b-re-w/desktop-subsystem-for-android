@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::room::Room;
+use crate::spaces::{NoSpaces, Spaces};
 use crate::time::{Shared, Time};
-use dsx_memory::Pool;
+use dsx_memory::{Access, Pool};
 
 /// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
 /// it; nothing here does.
@@ -37,7 +38,18 @@ pub struct HostTable {
     clock: extern "sysv64" fn() -> u64,
     timer: extern "sysv64" fn(nanoseconds: u64),
     idle: extern "sysv64" fn(),
+    /// The address spaces of the guest's processes ([`Spaces`]). A space is a number that
+    /// is never 0; 0 from `space_open` says the host has no room for one.
+    space_open: extern "sysv64" fn() -> u64,
+    space_close: extern "sysv64" fn(space: u64),
+    space_map: extern "sysv64" fn(space: u64, guest: u64, pages: u64, at: u64, access: u32),
+    space_unmap: extern "sysv64" fn(space: u64, guest: u64, pages: u64),
 }
+
+/// The bits of `access` in `space_map`, as the kernel's `asm/host.h` names them.
+const ACCESS_READ: u32 = 1;
+const ACCESS_WRITE: u32 = 2;
+const ACCESS_EXECUTE: u32 = 4;
 
 /// How the kernel is started.
 #[derive(Debug, Clone)]
@@ -154,6 +166,46 @@ extern "sysv64" fn idle() {
     }
 }
 
+/// The address spaces of the kernel in this process, found the same way as its output.
+static SPACES: AtomicPtr<&'static dyn Spaces> = AtomicPtr::new(std::ptr::null_mut());
+
+fn spaces() -> Option<&'static dyn Spaces> {
+    // SAFETY: `SPACES` points at the reference that the `run_with` the calling thread is
+    // inside keeps until the kernel has halted.
+    unsafe { SPACES.load(Ordering::Acquire).as_ref().copied() }
+}
+
+extern "sysv64" fn space_open() -> u64 {
+    // A space is never 0 to the kernel, so a host's own numbering goes up by one.
+    spaces()
+        .and_then(|spaces| spaces.open())
+        .and_then(|space| space.checked_add(1))
+        .unwrap_or(0)
+}
+
+extern "sysv64" fn space_close(space: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.close(space);
+    }
+}
+
+extern "sysv64" fn space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        let access = Access {
+            read: access & ACCESS_READ != 0,
+            write: access & ACCESS_WRITE != 0,
+            execute: access & ACCESS_EXECUTE != 0,
+        };
+        spaces.map(space, guest, pages, at, access);
+    }
+}
+
+extern "sysv64" fn space_unmap(space: u64, guest: u64, pages: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.unmap(space, guest, pages);
+    }
+}
+
 extern "sysv64" fn halt(code: i32) -> ! {
     // SAFETY: only the kernel calls this, on the thread that `kernel_enter` took into it.
     unsafe { kernel_leave(code) }
@@ -209,6 +261,16 @@ pub fn run(
     file: &[u8],
     options: &Options,
     output: &mut dyn FnMut(&[u8]),
+) -> Result<Ended, StartError> {
+    run_with(file, options, output, &NoSpaces)
+}
+
+/// As [`run`], on a host that keeps the address spaces of the guest's processes in `spaces`.
+pub fn run_with(
+    file: &[u8],
+    options: &Options,
+    output: &mut dyn FnMut(&[u8]),
+    spaces: &dyn Spaces,
 ) -> Result<Ended, StartError> {
     let image = Image::parse(file)?;
     if image.span() >= options.memory {
@@ -270,6 +332,10 @@ pub fn run(
         std::ptr::from_ref(time.shared()).cast_mut(),
         Ordering::Release,
     );
+    // SAFETY: the reference is only used through `SPACES`, which is cleared below before
+    // this returns and `spaces` can end.
+    let spaces: &'static dyn Spaces = unsafe { std::mem::transmute(spaces) };
+    SPACES.store(std::ptr::from_ref(&spaces).cast_mut(), Ordering::Release);
     let table = HostTable {
         memory_base: address,
         memory_size: memory.len(),
@@ -282,6 +348,10 @@ pub fn run(
         clock,
         timer,
         idle,
+        space_open,
+        space_close,
+        space_map,
+        space_unmap,
     };
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the rooms, `time` and `output` live
@@ -290,6 +360,7 @@ pub fn run(
     let code = unsafe { kernel_enter(placed.entry, &table) };
     let fault = watch.taken();
     drop(watch);
+    SPACES.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
     drop(time);
     OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
