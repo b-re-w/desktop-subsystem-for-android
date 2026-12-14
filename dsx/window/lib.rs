@@ -13,6 +13,8 @@
 //! - [`input`]: what the mouse, a finger or a pen does in a task's window, as the guest task
 //!   receives it.
 //! - [`keys`]: key input in a task's window, as the guest task receives it.
+//! - [`media`]: what a window's media buttons show of an app's media session, and what they
+//!   ask of it.
 //! - [`pointer_lock`]: the mouse held for an app that holds pointer capture.
 //! - [`records`]: where the small records the window layer keeps for an app are kept, as the
 //!   subsystem says.
@@ -39,6 +41,7 @@ pub mod guest_model;
 pub mod ime;
 pub mod input;
 pub mod keys;
+pub mod media;
 pub mod pointer_lock;
 pub mod records;
 pub mod screenshot;

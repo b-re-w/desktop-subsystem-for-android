@@ -18,10 +18,12 @@
 //! [`resize_queue`] holds and folds the sizes that wait for it,
 //! [`shown_windows`] says whether any window is shown, which lets the guest sleep,
 //! [`splash`] draws what a window shows before its first frame,
+//! [`window_hosts`] which app window host shows which task window, and what passes between
+//! the window manager and the window hosts,
 //! [`window_mode`] says whether a window fills its monitor or floats as picture-in-picture,
 //! [`window_monitor`] which monitor an app's window opens on, and where,
 //! [`surface_calls`] what an app window host asks of the window manager's GPU,
-//! [`task_windows`] the size a task's window opens at,
+//! [`task_windows`] the size a task's window opens at and the changes its window carries out,
 //! [`visible_change`] says when a press first visibly changes a window,
 //! [`window_buffers`] what a window holds in buffers of its size, and
 //! [`window_sizing`] how a window's size and scale reach its task.
@@ -48,6 +50,7 @@ pub mod surface_calls;
 pub mod task_windows;
 pub mod visible_change;
 pub mod window_buffers;
+pub mod window_hosts;
 pub mod window_mode;
 pub mod window_monitor;
 pub mod window_sizing;

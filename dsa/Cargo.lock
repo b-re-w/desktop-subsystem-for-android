@@ -766,6 +766,7 @@ dependencies = [
  "dsx-base",
  "dsx-files",
  "dsx-protocol",
+ "dsx-transport",
  "serde",
 ]
 

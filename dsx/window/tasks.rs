@@ -589,6 +589,13 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
         .collect()
 }
 
+/// Whether `id` can name a shortcut on a command line and in a file: not empty, at most 256
+/// characters, and no control characters. The guest may take any string as an ID; one that is not
+/// this is left out of the jump list rather than passed to a shell.
+pub fn is_valid_shortcut_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().count() <= 256 && !id.chars().any(char::is_control)
+}
+
 /// What a task's window shows of an app the guest has a task of, whatever else the subsystem
 /// knows about it.
 pub trait AppLook {

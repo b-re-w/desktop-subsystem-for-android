@@ -17,6 +17,7 @@ dsx-base.workspace = true
 dsx-files.workspace = true
 # Text input arrives from the local API and goes to the guest as control messages.
 dsx-protocol.workspace = true
+dsx-transport.workspace = true
 # A user's window settings for each app are kept as JSON.
 serde = { version = "1", features = ["derive"] }
 
