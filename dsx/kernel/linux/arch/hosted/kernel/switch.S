@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+/*
+ * Switching between two tasks' kernel stacks, and the first instructions of a new kernel
+ * thread. The kernel is System V x86-64 code, so a task that is switched away from only has
+ * to keep the registers a function keeps for its caller; the rest are the compiler's to save
+ * around the call that got here.
+ */
+
+#include <linux/linkage.h>
+
+/*
+ * struct task_struct *hosted_switch_stack(unsigned long *keep, unsigned long take,
+ *					    struct task_struct *left)
+ */
+SYM_FUNC_START(hosted_switch_stack)
+	pushq	%rbp
+	pushq	%rbx
+	pushq	%r12
+	pushq	%r13
+	pushq	%r14
+	pushq	%r15
+	movq	%rsp, (%rdi)
+	movq	%rsi, %rsp
+	popq	%r15
+	popq	%r14
+	popq	%r13
+	popq	%r12
+	popq	%rbx
+	popq	%rbp
+	movq	%rdx, %rax
+	ret
+SYM_FUNC_END(hosted_switch_stack)
+
+/*
+ * A new kernel thread arrives here from hosted_switch_stack(), with the task that was left in
+ * rax and, from the frame copy_thread() made, its function in r12 and the argument in r13.
+ * The stack is 16 bytes aligned.
+ */
+SYM_FUNC_START(hosted_thread_start)
+	movq	%rax, %rdi
+	call	schedule_tail
+	movq	%r13, %rdi
+	call	*%r12
+	/*
+	 * A kernel thread's function returns only after it has made the task a guest process
+	 * (kernel_execve), to go and run it.
+	 */
+	leaq	hosted_enter_guest_name(%rip), %rdi
+	call	hosted_not_yet
+SYM_FUNC_END(hosted_thread_start)
+
+	.section .rodata
+hosted_enter_guest_name:
+	.asciz	"entering a guest process"

@@ -8,19 +8,48 @@
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
 #include <linux/sched/task.h>
+#include <linux/sched/task_stack.h>
+#include <linux/string.h>
 
 #include <asm/host.h>
+#include <asm/current.h>
 #include <asm/processor.h>
 #include <asm/switch_to.h>
 
+/*
+ * A new task starts as if it had been switched away from: a frame on top of its own kernel
+ * stack that the first switch to it pops. A kernel thread's frame leads to
+ * hosted_thread_start with its function and the argument.
+ */
 int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 {
-	hosted_not_yet("copy_thread");
+	struct hosted_switch_frame *frame;
+	unsigned long top;
+
+	if (!args->fn)
+		hosted_not_yet("copy_thread for a guest process");
+
+	/*
+	 * 16 bytes below the top, so that the stack is 16 bytes aligned when the frame has been
+	 * popped and hosted_thread_start makes its first call.
+	 */
+	top = (unsigned long)task_stack_page(task) + THREAD_SIZE - 16;
+	frame = (struct hosted_switch_frame *)top - 1;
+	memset(frame, 0, sizeof(*frame));
+	frame->r12 = (unsigned long)args->fn;
+	frame->r13 = (unsigned long)args->fn_arg;
+	frame->ip = (unsigned long)hosted_thread_start;
+
+	memset(&task->thread, 0, sizeof(task->thread));
+	task->thread.sp = (unsigned long)frame;
+	return 0;
 }
 
+/* Called with interrupts off. The task that goes on is the current one from here. */
 struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to)
 {
-	hosted_not_yet("__switch_to");
+	hosted_current = to;
+	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);
 }
 
 void flush_thread(void)
