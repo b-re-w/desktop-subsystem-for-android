@@ -108,7 +108,8 @@ pub use dsx_hal::{
 };
 pub use dsx_memory::host_facts;
 pub use dsx_window::{
-    drag, ime, keys, screenshot, still_frames, text_edit, touch_gestures, window_manager,
+    drag, ime, input, keys, pointer_lock, screenshot, still_frames, text_edit, touch_gestures,
+    window_manager,
 };
 
 /// The resize trace (the shared core's), and the environment variable that turns its
@@ -253,7 +254,6 @@ pub mod host_memory;
 pub mod host_virtualization;
 pub mod idle_vm_trim;
 pub mod image_files;
-pub mod input;
 pub mod input_relay;
 pub mod install_policy;
 pub mod key_map;
@@ -274,7 +274,6 @@ pub mod org_policy;
 pub mod owner_proof;
 pub mod passkeys;
 pub mod pin_questions;
-pub mod pointer_lock;
 pub mod portable;
 pub mod power;
 pub mod power_hints;
