@@ -13,8 +13,14 @@
 
 #include <asm/stack.h>
 
-/* The host's word of waiting interrupts (asm/host.h). */
+/*
+ * The host's words of waiting interrupts, one for each processor, side by side from the first
+ * one's (asm/host.h).
+ */
 extern unsigned long *hosted_irq_pending;
+
+/* This processor's word of waiting interrupts. */
+#define hosted_irq_mine (&hosted_irq_pending[hosted_this_cpu])
 
 void hosted_irq_deliver_pending(void);
 
@@ -28,7 +34,7 @@ static inline unsigned long arch_local_save_flags(void)
 static inline void arch_local_irq_restore(unsigned long flags)
 {
 	hosted_irqs_on = flags;
-	if (flags && *(volatile unsigned long *)hosted_irq_pending)
+	if (flags && *(volatile unsigned long *)hosted_irq_mine)
 		hosted_irq_deliver_pending();
 }
 

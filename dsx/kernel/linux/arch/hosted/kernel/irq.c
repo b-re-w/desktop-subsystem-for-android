@@ -13,7 +13,10 @@
 #include <asm/irqflags.h>
 #include <asm/ptrace.h>
 
-/* The host's word of waiting interrupts, from its table. Nothing waits before the kernel starts. */
+/*
+ * The host's words of waiting interrupts, from its table, one for each processor. Nothing waits
+ * before the kernel starts, when only the first processor runs.
+ */
 static unsigned long hosted_irq_none;
 unsigned long *hosted_irq_pending = &hosted_irq_none;
 
@@ -29,7 +32,7 @@ void hosted_irq_deliver_pending(void)
 	unsigned long waiting;
 	struct pt_regs *before;
 
-	while ((waiting = xchg(hosted_irq_pending, 0)) != 0) {
+	while ((waiting = xchg(hosted_irq_mine, 0)) != 0) {
 		hosted_irqs_on = 0;
 		irq_enter();
 		before = set_irq_regs(&hosted_kernel_regs);

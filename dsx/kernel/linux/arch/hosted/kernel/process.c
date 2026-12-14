@@ -25,21 +25,22 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 {
 	struct hosted_switch_frame *frame;
 	struct thread_struct *thread = &task->thread;
+	unsigned long *end = (unsigned long *)(task_stack_page(task) + THREAD_SIZE);
 	unsigned long top;
 
 	/*
-	 * 16 bytes below the top, so that the stack is 16 bytes aligned when the frame has been
-	 * popped and hosted_thread_start makes its first call.
+	 * Below the words at the stack's end (asm/stack.h), which keep the stack 16 bytes
+	 * aligned when the frame has been popped and hosted_thread_start makes its first call.
 	 */
-	top = (unsigned long)task_stack_page(task) + THREAD_SIZE - 16;
+	top = (unsigned long)(end - HOSTED_STACK_WORDS);
 	/*
 	 * The stack's last word names its task: it is how the task is found. The word before
 	 * it says whether the processor takes interrupts: the task is a copy of one that took
-	 * them, and it starts, as every task a processor switches to, with them off
-	 * (asm/stack.h).
+	 * them, and it starts, as every task a processor switches to, with them off. The
+	 * processor's number is written when a processor switches to the task.
 	 */
-	*(struct task_struct **)(top + 8) = task;
-	*(unsigned long *)top = 0;
+	memset(end - HOSTED_STACK_WORDS, 0, HOSTED_STACK_WORDS * sizeof(*end));
+	end[-HOSTED_STACK_TASK] = (unsigned long)task;
 	frame = (struct hosted_switch_frame *)top - 1;
 	memset(frame, 0, sizeof(*frame));
 	if (args->fn) {
@@ -74,6 +75,10 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
  */
 struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to)
 {
+	unsigned long *end = (unsigned long *)(task_stack_page(to) + THREAD_SIZE);
+
+	/* The scheduler put the task on this processor, which says so on the task's stack. */
+	end[-HOSTED_STACK_CPU] = task_thread_info(to)->cpu;
 	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);
 }
 
