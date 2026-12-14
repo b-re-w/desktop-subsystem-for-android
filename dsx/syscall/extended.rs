@@ -14,6 +14,10 @@ pub const LEGACY: usize = 512;
 /// (the others are as a processor starts with them), the second how the area is laid out.
 pub const HEADER: usize = 64;
 const FIXED: usize = LEGACY + HEADER;
+/// Where MXCSR is in the legacy part. The processor's word for the bits it knows follows it.
+const MXCSR: usize = 24;
+/// The x87 and XMM registers in the legacy part, up to the bytes no processor reads.
+const REGISTERS: core::ops::Range<usize> = 32..416;
 /// Bit 63 of the header's second word marks the compacted form.
 const COMPACTED: u64 = 1 << 63;
 
@@ -159,11 +163,20 @@ impl Layout {
         // The standard form's MXCSR counts when either the SSE or the AVX part holds values;
         // the compacted form's only with the SSE part.
         let vectors = valued & (SSE | 1 << 2) != 0;
-        let mxcsr = u32::from_le_bytes(standard[24..28].try_into().expect("four bytes"));
+        let mxcsr = u32::from_le_bytes(standard[MXCSR..MXCSR + 4].try_into().expect("four bytes"));
         if vectors && mxcsr & !mxcsr_mask != 0 {
             return false;
         }
-        compacted[..LEGACY].copy_from_slice(&standard[..LEGACY]);
+        // Only what a processor reads from the legacy part is taken: the x87 state, MXCSR
+        // when it counts, and the XMM registers. The rest stays as the hypervisor gave it:
+        // the processor's own word for MXCSR's bits, and the bytes at the end that are left
+        // to software, where a kernel keeps notes about a signal's frame. A hypervisor may
+        // refuse an area whose bytes there are not its own.
+        compacted[..MXCSR].copy_from_slice(&standard[..MXCSR]);
+        if vectors {
+            compacted[MXCSR..MXCSR + 4].copy_from_slice(&standard[MXCSR..MXCSR + 4]);
+        }
+        compacted[REGISTERS].copy_from_slice(&standard[REGISTERS]);
         if vectors && valued & SSE == 0 {
             // The XMM registers are as a processor starts with them: zero.
             compacted[160..416].fill(0);
@@ -181,6 +194,17 @@ impl Layout {
     }
 }
 
+/// What an area's header and MXCSR say, for a message about an area that was refused.
+pub fn described(area: &[u8]) -> String {
+    match (header(area), area.get(MXCSR..MXCSR + 8)) {
+        (Some((valued, held)), Some(mxcsr)) => format!(
+            "{} bytes, parts with values {valued:#x}, layout {held:#x}, MXCSR and its mask {mxcsr:02x?}",
+            area.len()
+        ),
+        _ => format!("{} bytes, too short for a header", area.len()),
+    }
+}
+
 /// The two words of an area's header: which parts hold values, and how the area is laid out.
 pub fn header(area: &[u8]) -> Option<(u64, u64)> {
     let word = |at: usize| {
@@ -191,12 +215,18 @@ pub fn header(area: &[u8]) -> Option<(u64, u64)> {
     Some((word(LEGACY)?, word(LEGACY + 8)?))
 }
 
-/// A compacted area that holds the parts `held` names (the header's second word), with every
-/// part as a processor starts with it.
-pub fn cleared(held: u64) -> [u8; FIXED] {
-    let mut area = [0; FIXED];
-    area[LEGACY + 8..LEGACY + 16].copy_from_slice(&(held | COMPACTED).to_le_bytes());
-    area
+/// Makes every part of a compacted area what a processor starts with. The area keeps its
+/// length and its layout, and the bytes no processor reads: a hypervisor is given back an
+/// area as long as the one it gave. `false`, with the area as it was, when it has no header.
+pub fn clear(area: &mut [u8]) -> bool {
+    if area.len() < FIXED {
+        return false;
+    }
+    area[..MXCSR + 4].fill(0);
+    area[REGISTERS].fill(0);
+    area[LEGACY..LEGACY + 8].fill(0);
+    area[FIXED..].fill(0);
+    true
 }
 
 #[cfg(test)]
@@ -242,6 +272,31 @@ mod tests {
         area[832] = 3;
         area[840] = 4;
         area
+    }
+
+    #[test]
+    fn fr48_bytes_no_processor_reads_stay_as_the_hypervisor_gave_them() {
+        let layout = layout();
+        let mut area = vec![0u8; 4096];
+        area[LEGACY + 8..LEGACY + 16]
+            .copy_from_slice(&(FEATURES | 1 << 11 | COMPACTED).to_le_bytes());
+        // The hypervisor's own word for MXCSR's bits, and its bytes at the end.
+        area[28..32].copy_from_slice(&0xFFBFu32.to_le_bytes());
+        area[416..512].fill(0x11);
+        let mut standard = vec![0u8; layout.standard_len(FEATURES)];
+        standard[LEGACY..LEGACY + 8].copy_from_slice(&(X87 | SSE).to_le_bytes());
+        standard[..8].copy_from_slice(&7u64.to_le_bytes());
+        standard[24..28].copy_from_slice(&0x1F80u32.to_le_bytes());
+        standard[28..32].fill(0x22);
+        standard[160..168].copy_from_slice(&9u64.to_le_bytes());
+        // A kernel's notes about the frame.
+        standard[416..512].fill(0x33);
+        assert!(layout.into_compacted(&standard, FEATURES, 0xFFFF, &mut area));
+        assert_eq!(area[..8], 7u64.to_le_bytes());
+        assert_eq!(area[24..28], 0x1F80u32.to_le_bytes());
+        assert_eq!(area[160..168], 9u64.to_le_bytes());
+        assert_eq!(area[28..32], 0xFFBFu32.to_le_bytes());
+        assert!(area[416..512].iter().all(|&byte| byte == 0x11));
     }
 
     #[test]
@@ -308,7 +363,15 @@ mod tests {
     }
 
     #[test]
-    fn fr48_a_cleared_area_says_no_part_holds_values() {
-        assert_eq!(header(&cleared(HELD)), Some((0, HELD | COMPACTED)));
+    fn fr48_a_cleared_area_keeps_its_length_and_layout() {
+        let mut area = compacted_area();
+        area[28..32].copy_from_slice(&0xFFBFu32.to_le_bytes());
+        let length = area.len();
+        assert!(clear(&mut area));
+        assert_eq!(area.len(), length);
+        assert_eq!(header(&area), Some((0, HELD | COMPACTED)));
+        assert_eq!(area[28..32], 0xFFBFu32.to_le_bytes());
+        assert!(area[FIXED..].iter().all(|&byte| byte == 0));
+        assert!(!clear(&mut [0; 100]));
     }
 }
