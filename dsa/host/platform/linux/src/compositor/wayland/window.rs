@@ -442,6 +442,9 @@ impl State {
                 }
                 self.redraw(*task_id);
             }
+            WindowChange::AppColor { task_id, color } => {
+                self.key_map_app_color(*task_id, *color);
+            }
             // The compositor's session sends each window's input to the task it shows (its
             // `GpuResetWindows`); the window itself has nothing to change.
             WindowChange::ShownTask { .. } => {}

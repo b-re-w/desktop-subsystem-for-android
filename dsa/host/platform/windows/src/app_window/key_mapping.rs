@@ -418,6 +418,18 @@ pub fn window_opened(window: isize, task_id: i32) {
     });
 }
 
+/// The app gave its task a colour of its own (0xAARRGGBB, 0 for none): the title bar's key map
+/// buttons take their accent from it, and Windows' accent while it has none.
+pub fn app_color(color: u32) {
+    with_state(|state| {
+        let package = state.package.clone();
+        let own = (color >> 24 != 0).then_some(color & 0x00ff_ffff);
+        let out = state.host.set_app_color(&package, own);
+        // SAFETY: the app's windows are live on this thread.
+        unsafe { state.apply(out) };
+    });
+}
+
 /// A task window is closing: its touches lift and its overlay goes.
 pub fn window_closed(window: isize) {
     with_state(|state| {

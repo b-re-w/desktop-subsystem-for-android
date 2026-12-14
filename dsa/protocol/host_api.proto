@@ -1795,6 +1795,9 @@ message Task {
   // The status bar color the app set, as 0xAARRGGBB; 0 when none. Used only while the
   // appearance is unspecified.
   fixed32 status_bar_color = 12;
+  // The colour the app gives its task as its own (its task description's primary colour), as
+  // 0xAARRGGBB, which the title bar's key map accent follows. 0 when the app has none.
+  fixed32 primary_color = 30;
   // The orientation the task's top activity is locked to, if any.
   TaskOrientation orientation = 20;
   // Whether the task's app asked to fill the screen, in either way.

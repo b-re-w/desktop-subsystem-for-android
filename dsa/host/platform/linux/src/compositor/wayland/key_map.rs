@@ -354,6 +354,21 @@ impl State {
         self.key_map_apply(out);
     }
 
+    /// Task `task_id`'s app gave it a colour of its own (0xAARRGGBB, 0 for none): the title
+    /// bar's key map buttons take their accent from it, and GNOME's while it has none.
+    pub(crate) fn key_map_app_color(&mut self, task_id: i32, color: u32) {
+        let Some(package) = self
+            .windows
+            .get(&task_id)
+            .map(|window| window.model.package.clone())
+        else {
+            return;
+        };
+        let own = (color >> 24 != 0).then_some(color & 0x00ff_ffff);
+        let out = self.key_maps.host.set_app_color(&package, own);
+        self.key_map_apply(out);
+    }
+
     /// Task `task_id`'s window is closing: its touches lift and its overlay goes.
     pub(crate) fn key_map_closed(&mut self, task_id: i32) {
         let windows = &self.windows;

@@ -342,6 +342,17 @@ fn maps_arrived(maps: Vec<KeyMap>, look: KeyMapLook) {
     });
 }
 
+/// The app gave its task a colour of its own (0xAARRGGBB, 0 for none): the title bar's key map
+/// buttons take their accent from it, and macOS's accent colour while it has none.
+pub fn app_color(color: u32) {
+    with_state(|state| {
+        let package = state.package.clone();
+        let own = (color >> 24 != 0).then_some(color & 0x00ff_ffff);
+        let out = state.host.set_app_color(&package, own);
+        state.apply(out);
+    });
+}
+
 /// The accessibility setting "Reduce motion" changed: a press then only flashes, and the
 /// knob does not spring. The window host calls it from the workspace's notification.
 pub fn reduced_motion_changed() {

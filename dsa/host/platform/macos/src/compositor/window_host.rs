@@ -738,6 +738,7 @@ fn handle(message: ToHost) {
                 window.set_back(back);
             }
         }),
+        ToHost::AppColor { color, .. } => super::key_map::app_color(color),
         // The window's view holds the pointer for the app's capture while it is the key window.
         ToHost::PointerCapture { task_id, captured } => {
             let view = STATE.with(|state| {

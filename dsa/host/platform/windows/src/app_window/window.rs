@@ -3073,6 +3073,7 @@ impl Ui {
                             }
                         }
                     }
+                    ToHost::AppColor { color, .. } => super::key_mapping::app_color(color),
                     ToHost::PointerCapture { task_id, captured } => {
                         if let Some(hwnd) = self.open.get(&task_id) {
                             if let Some(data) = window_data(*hwnd) {
