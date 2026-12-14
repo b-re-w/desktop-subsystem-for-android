@@ -5,6 +5,9 @@
 
 #include <linux/init.h>
 #include <linux/linkage.h>
+#include <linux/memblock.h>
+#include <linux/pfn.h>
+#include <linux/reboot.h>
 #include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/start_kernel.h>
@@ -25,6 +28,44 @@ struct task_struct *hosted_current = &init_task;
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD] __page_aligned_bss;
 unsigned long empty_zero_page[PAGE_SIZE / sizeof(unsigned long)] __page_aligned_bss;
+
+void hosted_not_yet(const char *what)
+{
+	static const char before[] = "hosted: not written yet: ";
+
+	hosted_host->print(before, sizeof(before) - 1);
+	hosted_host->print(what, strlen(what));
+	hosted_host->print("\n", 1);
+	hosted_host->halt(1);
+	for (;;)
+		;
+}
+
+void __init setup_arch(char **command_line)
+{
+	*command_line = boot_command_line;
+
+	/* Physical memory is the one range the host process gave, from address 0. */
+	memblock_add(0, hosted_host->memory_size);
+	min_low_pfn = 0;
+	max_low_pfn = PFN_DOWN(hosted_host->memory_size);
+	max_pfn = max_low_pfn;
+}
+
+void machine_restart(char *command)
+{
+	hosted_host->halt(0);
+}
+
+void machine_halt(void)
+{
+	hosted_host->halt(0);
+}
+
+void machine_power_off(void)
+{
+	hosted_host->halt(0);
+}
 
 /* The host process calls this once, on the stack it made for the first task. */
 asmlinkage __visible void __init hosted_start(const struct hosted_host *host)

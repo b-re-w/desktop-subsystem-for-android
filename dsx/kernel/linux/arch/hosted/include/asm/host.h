@@ -24,4 +24,10 @@ struct hosted_host {
 
 extern const struct hosted_host *hosted_host;
 
+/*
+ * Stop the kernel at a part of the architecture that is not written yet, and say which. A
+ * part that is missing never returns as if it had worked.
+ */
+void hosted_not_yet(const char *what) __attribute__((noreturn));
+
 #endif
