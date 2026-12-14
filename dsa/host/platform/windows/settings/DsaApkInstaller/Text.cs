@@ -17,7 +17,10 @@ internal sealed class ResourceText : ITextSource
     {
         try
         {
-            return Manager.GetString(key, UiLanguage.Resolve(CultureInfo.CurrentUICulture).Culture) ?? key;
+            var language = UiLanguage.Resolve(CultureInfo.CurrentUICulture);
+            var text = Manager.GetString(key, language.Culture) ?? key;
+            // Korean wraps at the spaces between words, never inside one.
+            return language == UiLanguage.Korean ? KoreanWords.Keep(text) : text;
         }
         catch (MissingManifestResourceException)
         {

@@ -23,12 +23,44 @@ pub fn init() {
 pub fn tr(text: &str) -> String {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        gnu::gettext(text)
+        keep_korean_words(&gnu::gettext(text))
     }
     #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
     {
         text.to_string()
     }
+}
+
+/// The word joiner, U+2060: it forbids a line break and takes no space.
+pub const WORD_JOINER: char = '\u{2060}';
+
+fn is_hangul(c: char) -> bool {
+    matches!(u32::from(c), 0xAC00..=0xD7A3 | 0x1100..=0x11FF | 0x3130..=0x318F)
+}
+
+/// `text` with a word joiner between two characters of a word when either is Hangul, so a
+/// Korean word stays whole when the text wraps. Korean puts spaces between words, and a Korean
+/// reader expects a line to end only at one, as CSS `word-break: keep-all` does on the web.
+/// Pango follows the Unicode line breaking rules (UAX #14), which allow a break between any two
+/// Hangul syllables; with the joiners, the spaces are the only places left to break. Text
+/// without Hangul comes back as it is.
+pub fn keep_korean_words(text: &str) -> String {
+    if !text.chars().any(is_hangul) {
+        return text.to_string();
+    }
+    let word = |c: char| is_hangul(c) || c.is_alphanumeric();
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut previous: Option<char> = None;
+    for c in text.chars() {
+        if let Some(p) = previous {
+            if (is_hangul(p) || is_hangul(c)) && word(p) && word(c) {
+                out.push(WORD_JOINER);
+            }
+        }
+        out.push(c);
+        previous = Some(c);
+    }
+    out
 }
 
 /// `template` with `{0}` replaced by the first of `values`, `{1}` by the second, and so on.

@@ -121,6 +121,11 @@ struct BannerSection: View {
 }
 
 /// A row's title with the line that explains it below, as System Settings shows them.
+/// How wide a description or a note may grow: about 90 Latin letters or 45 Hangul syllables
+/// in the callout font, so a line stays short enough to follow in a wide window. Text wraps by
+/// its container below that, never by line breaks in the string.
+let descriptionMaxWidth: CGFloat = 560
+
 struct RowLabel: View {
     let title: String
     var detail: String = ""
@@ -132,7 +137,9 @@ struct RowLabel: View {
                 Text(detail)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: descriptionMaxWidth, alignment: .leading)
             }
         }
     }
@@ -176,7 +183,9 @@ struct Note: View {
         Text(text)
             .font(.callout)
             .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: descriptionMaxWidth, alignment: .leading)
     }
 }
 

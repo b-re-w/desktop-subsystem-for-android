@@ -54,10 +54,14 @@
                         <TextBlock Text="{Binding SecurityPatch, Mode=OneWay}" Style="{StaticResource CardValue}" />
                     </ui:CardControl>
                     <ui:CardControl Icon="{ui:SymbolIcon BranchFork24}">
+                        <!-- Which versions it follows is a sentence, so it wraps under the title,
+                             flush left, rather than as a right-aligned value. -->
                         <ui:CardControl.Header>
-                            <TextBlock Text="{l:Text AndroidFollowsCard.Header}" Style="{StaticResource CardTitle}" />
+                            <StackPanel>
+                                <TextBlock Text="{l:Text AndroidFollowsCard.Header}" Style="{StaticResource CardTitle}" />
+                                <TextBlock Text="{Binding ChannelText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                            </StackPanel>
                         </ui:CardControl.Header>
-                        <TextBlock Text="{Binding ChannelText, Mode=OneWay}" Style="{StaticResource CardValue}" />
                     </ui:CardControl>
                     <ui:CardControl x:Name="AndroidUpdateCard" Icon="{ui:SymbolIcon ArrowDownload24}">
                         <ui:CardControl.Header>

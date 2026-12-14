@@ -98,7 +98,7 @@ pub fn games(ctx: &Shared) -> gtk::Widget {
     let maps_group = group(&tr("Keyboard to touch mapping"), None);
     let maps_card = action_row(
         &tr("Key maps"),
-        &tr("Play games that only take touch with the keyboard and mouse.\nOpen a game and press Ctrl+Shift+E, or choose Key mapping in its window menu.\nWhile you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints.\nCtrl+Shift+M turns the mouse view on or off."),
+        &tr("Play games that only take touch with the keyboard and mouse. Open a game and press Ctrl+Shift+E, or choose Key mapping in its window menu. While you play, Ctrl+Shift+K turns the map on or off and Ctrl+Shift+H shows or hides the key hints. Ctrl+Shift+M turns the mouse view on or off."),
     );
     maps_card.add_prefix(&gtk::Image::from_icon_name("input-keyboard-symbolic"));
     let import = button(&tr("Import"));
@@ -109,7 +109,7 @@ pub fn games(ctx: &Shared) -> gtk::Widget {
     let list = group(&tr("Game convenience"), None);
     let keep_focus = action_row(
         &tr("Keep game focus"),
-        &tr("The list shows your games and the apps you add with Add app.\nApps turned on below keep running when you click another window, so a game that pauses without focus plays on.\nKeys and typing still go only to the window you are using."),
+        &tr("The list shows your games and the apps you add with Add app. Apps turned on below keep running when you click another window, so a game that pauses without focus plays on. Keys and typing still go only to the window you are using."),
     );
     let add = button(&tr("Add app"));
     let select_all = button(&tr("Select all"));

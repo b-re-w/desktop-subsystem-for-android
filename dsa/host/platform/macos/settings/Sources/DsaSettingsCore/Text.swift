@@ -40,11 +40,47 @@ public final class BundleText: TextSource {
         for source in [table, english].compactMap({ $0 }) {
             let text = source.localizedString(forKey: key, value: missing, table: "Localizable")
             if text != missing {
-                return text
+                return KoreanWords.keep(text)
             }
         }
-        return bundle.localizedString(forKey: key, value: key, table: "Localizable")
+        return KoreanWords.keep(bundle.localizedString(forKey: key, value: key, table: "Localizable"))
     }
+}
+
+/// Keeps Korean words whole when a text wraps. Korean puts spaces between words, and a Korean
+/// reader expects a line to end only at one, as CSS `word-break: keep-all` does on the web.
+/// SwiftUI's Text offers no such option and follows the Unicode line breaking rules (UAX #14),
+/// which allow a break between any two Hangul syllables. A word joiner (U+2060), which forbids a
+/// break and takes no space, between the characters of a word that has Hangul leaves the spaces
+/// as the only places to break. Text without Hangul is returned as it is.
+public enum KoreanWords {
+    public static let joiner: Character = "\u{2060}"
+
+    private static func isHangul(_ c: Character) -> Bool {
+        c.unicodeScalars.contains { s in
+            (0xAC00...0xD7A3).contains(s.value) || (0x1100...0x11FF).contains(s.value)
+                || (0x3130...0x318F).contains(s.value)
+        }
+    }
+
+    private static func isWord(_ c: Character) -> Bool { isHangul(c) || c.isLetter || c.isNumber }
+
+    public static func keep(_ text: String) -> String {
+        guard text.contains(where: isHangul) else { return text }
+        var out = ""
+        var previous: Character?
+        for c in text {
+            if let p = previous, isHangul(p) || isHangul(c), isWord(p), isWord(c) {
+                out.append(joiner)
+            }
+            out.append(c)
+            previous = c
+        }
+        return out
+    }
+
+    /// `text` without the joiners `keep` added, for text that leaves the window.
+    public static func strip(_ text: String) -> String { text.replacingOccurrences(of: "\u{2060}", with: "") }
 }
 
 public enum Format {

@@ -30,7 +30,7 @@ type SwitchHandler = Rc<RefCell<Option<Rc<dyn Fn(bool)>>>>;
 pub fn backup(ctx: &Shared, page: &Rc<Page>) {
     let backup_group = group(
         &tr("Backup"),
-        Some(&tr("DSA keeps an encrypted backup of your Android apps' data in a folder of your home folder.\nThe apps and their data can come back after Android's data is reset, or on another computer.\nThe key that opens it is kept in your keyring.")),
+        Some(&tr("DSA keeps an encrypted backup of your Android apps' data in a folder of your home folder. The apps and their data can come back after Android's data is reset, or on another computer. The key that opens it is kept in your keyring.")),
     );
     // The switch's changes are handled once the rest of the section exists.
     let switched: SwitchHandler = Rc::default();
