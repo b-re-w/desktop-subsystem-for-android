@@ -131,3 +131,53 @@ jobs:
           path: .scratch/kernel-core/out/.config
           include-hidden-files: true
           if-no-files-found: error
+
+      # The same image is run on Windows by the job below.
+      - name: Upload the kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-kernel-image
+          path: .scratch/kernel-core/out/vmlinux
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    name: Start the core's kernel in a host process (windows, x64)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the kernel
+        uses: actions/download-artifact@v4
+        with:
+          name: core-kernel-image
+          path: .scratch/kernel-core/out
+
+      # The kernel is the image the build job made, not one built here: the same bytes start
+      # on every host, and only the host process around them differs.
+      - name: Enter the kernel in a host process
+        working-directory: dsx
+        run: |
+          cargo test -q -p dsx-kernel
+          cargo build -q -p dsx-kernel --example enter
+          status=0
+          timeout 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/kernel.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          if [ "$(head -n 1 "$RUNNER_TEMP/kernel.txt" | tr -d '\r')" != "hosted: the kernel is in the host process" ]; then
+            echo "the kernel did not print its first line" >&2
+            exit 1
+          fi
+          if ! grep -q "Kernel panic - not syncing: No working init found" "$RUNNER_TEMP/kernel.txt"; then
+            echo "the kernel did not get as far as looking for its first program" >&2
+            exit 1
+          fi
+          if [ "$status" != 2 ]; then
+            echo "the kernel did not end after its panic" >&2
+            exit 1
+          fi
