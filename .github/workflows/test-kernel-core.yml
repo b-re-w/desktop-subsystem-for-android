@@ -52,7 +52,9 @@ jobs:
           fi
           echo "DSX_KERNEL_SRC=$DSX_KERNEL_SRC_CACHE" >> "$GITHUB_ENV"
           echo "DSX_KERNEL_OUT=$GITHUB_WORKSPACE/.scratch/kernel-core/out" >> "$GITHUB_ENV"
-          DSX_KERNEL_SRC="$DSX_KERNEL_SRC_CACHE" DSX_KERNEL_OUT="$GITHUB_WORKSPACE/.scratch/kernel-core/out" \
+          # The kernel under test carries one program, tests/init.S, as its /init.
+          echo "DSX_KERNEL_TEST_INIT=1" >> "$GITHUB_ENV"
+          DSX_KERNEL_TEST_INIT=1 DSX_KERNEL_SRC="$DSX_KERNEL_SRC_CACHE" DSX_KERNEL_OUT="$GITHUB_WORKSPACE/.scratch/kernel-core/out" \
             dsx/kernel/linux/build.sh config
           grep -c '=y' "$GITHUB_WORKSPACE/.scratch/kernel-core/out/.config"
 
@@ -102,7 +104,7 @@ jobs:
           cargo test -q -p dsx-kernel
           cargo build -q -p dsx-kernel --example enter
           status=0
-          timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
+          timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/kernel.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           # A fault is reported by where it is in the image, which the image's symbols name.
@@ -116,15 +118,35 @@ jobs:
             echo "the kernel did not print its first line" >&2
             exit 1
           fi
-          # The kernel has no programs to run yet, so the end of a whole start is the panic of
-          # a kernel that looked for its first program and found none, and the code it halts
-          # with after a panic.
+          # Told to start a program it does not have, the kernel goes through its whole
+          # start, finds no first program and panics, and halts with the code of a panic.
           if ! grep -q "Kernel panic - not syncing: No working init found" "$RUNNER_TEMP/kernel.txt"; then
             echo "the kernel did not get as far as looking for its first program" >&2
             exit 1
           fi
           if [ "$status" != 2 ]; then
             echo "the kernel did not end after its panic" >&2
+            exit 1
+          fi
+
+      # The same kernel with nothing said starts its own /init. The architecture cannot run a
+      # guest process yet, so what is required is that the kernel gets to starting it; the
+      # rest is shown, and says which part of the architecture it stopped at.
+      - name: Start the kernel's first program
+        working-directory: dsx
+        run: |
+          status=0
+          timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" > "$RUNNER_TEMP/init.txt" 2>&1 || status=$?
+          tail -n 12 "$RUNNER_TEMP/init.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          at=$(grep -o 'image offset 0x[0-9a-f]*' "$RUNNER_TEMP/init.txt" | head -n 1 | cut -d' ' -f3)
+          if [ -n "$at" ]; then
+            echo "the fault is in:"
+            llvm-symbolizer --obj="$DSX_KERNEL_OUT/vmlinux" --functions --no-inlines "$at" | head -n 2
+            llvm-objdump -d --no-show-raw-insn --start-address="$((at - 48))" --stop-address="$((at + 16))" "$DSX_KERNEL_OUT/vmlinux" | tail -n 22
+          fi
+          if ! grep -q "Run /init as init process" "$RUNNER_TEMP/init.txt"; then
+            echo "the kernel did not get to starting its first program" >&2
             exit 1
           fi
 
@@ -170,7 +192,7 @@ jobs:
           cargo test -q -p dsx-kernel
           cargo build -q -p dsx-kernel --example enter
           status=0
-          timeout 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
+          timeout 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/kernel.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if [ "$(head -n 1 "$RUNNER_TEMP/kernel.txt" | tr -d '\r')" != "hosted: the kernel is in the host process" ]; then
@@ -183,5 +205,17 @@ jobs:
           fi
           if [ "$status" != 2 ]; then
             echo "the kernel did not end after its panic" >&2
+            exit 1
+          fi
+
+      - name: Start the kernel's first program
+        working-directory: dsx
+        run: |
+          status=0
+          timeout 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/init.txt" 2>&1 || status=$?
+          tail -n 12 "$RUNNER_TEMP/init.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          if ! grep -q "Run /init as init process" "$RUNNER_TEMP/init.txt"; then
+            echo "the kernel did not get to starting its first program" >&2
             exit 1
           fi
