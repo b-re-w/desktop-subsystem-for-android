@@ -10,12 +10,13 @@ use std::ffi::CString;
 use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
-use crate::time::{processor, Shared, Time};
+use crate::time::{processor, set_processor, Shared, Time};
 use dsx_memory::{Access, Pool, Window};
 
 /// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
@@ -65,6 +66,17 @@ pub struct HostTable {
     /// The kernel's own mappings in the range `map_start` to `map_end` ([`Mapped`]).
     kernel_map: unsafe extern "sysv64" fn(address: u64, pages: u64, at: u64, access: u32) -> u64,
     kernel_unmap: unsafe extern "sysv64" fn(address: u64, pages: u64),
+    /// How many processors the kernel may have. Each is a thread of the host process; the
+    /// thread that enters the kernel is the first.
+    processors: u64,
+    /// Starts processor `processor` on a new thread of the host process, which enters the
+    /// kernel at `entry` with this table, as the first did. 0 when it cannot.
+    processor_start: unsafe extern "sysv64" fn(processor: u64, entry: u64) -> u64,
+    /// The calling processor stops, for good: its thread leaves the kernel.
+    processor_stop: extern "sysv64" fn() -> !,
+    /// Sets `interrupts` in the word of waiting interrupts of `processor`, and brings it to
+    /// them: out of its idle wait, or out of the code of a guest thread it runs.
+    interrupt_send: unsafe extern "sysv64" fn(processor: u64, interrupts: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -95,6 +107,9 @@ pub struct Options {
     pub map_range: usize,
     /// The kernel's command line.
     pub command_line: String,
+    /// How many processors the kernel may have, at least 1. Each is a thread of the host
+    /// process, which the kernel starts when it brings the processor up.
+    pub processors: usize,
 }
 
 /// How a kernel that was entered came to an end.
@@ -421,10 +436,72 @@ pub(crate) fn interrupted(processor: usize) {
     }
 }
 
+/// The code the kernel halted with, from whichever processor halted it, with
+/// [`HALT_SAID`] set. 0 until a processor halts.
+static HALTED: AtomicU64 = AtomicU64::new(0);
+const HALT_SAID: u64 = 1 << 32;
+
+/// What the thread of a processor that stopped leaves the kernel with. The kernel's halt
+/// code is what [`HALTED`] holds.
+const STOPPED: i32 = i32::MIN;
+
+/// The table the kernel was entered with, for the threads of the processors it starts.
+static TABLE: AtomicPtr<HostTable> = AtomicPtr::new(std::ptr::null_mut());
+
+/// The threads of the processors after the first, for `run` to wait for when the kernel
+/// ends.
+static STARTED: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+
+fn processor_threads() -> std::sync::MutexGuard<'static, Vec<JoinHandle<()>>> {
+    STARTED.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+/// Called on a task's stack of the kernel: it takes no lock and calls nothing that could
+/// need more of it.
 extern "sysv64" fn halt(code: i32) -> ! {
+    let _ = HALTED.compare_exchange(
+        0,
+        HALT_SAID | u64::from(code as u32),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
     // SAFETY: only the kernel calls this, on a thread that `kernel_enter` took into it, and
     // the stack pointer is the one that call left for this thread.
     unsafe { kernel_leave(code, entered_from()) }
+}
+
+extern "sysv64" fn processor_stop() -> ! {
+    // SAFETY: as for `halt`.
+    unsafe { kernel_leave(STOPPED, entered_from()) }
+}
+
+extern "sysv64" fn processor_start(processor: u64, entry: u64) -> u64 {
+    let table = TABLE.load(Ordering::Acquire) as usize;
+    let count = time().map_or(0, Shared::processors);
+    if table == 0 || processor == 0 || processor >= count as u64 {
+        return 0;
+    }
+    let spawned = std::thread::Builder::new()
+        .name(format!("kernel processor {processor}"))
+        .spawn(move || {
+            set_processor(processor as usize);
+            // SAFETY: `entry` is the kernel's, and the table and all it points at live until
+            // `run` has waited for this thread.
+            unsafe { kernel_enter(entry, table as *const HostTable) };
+        });
+    match spawned {
+        Ok(thread) => {
+            processor_threads().push(thread);
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
+extern "sysv64" fn interrupt_send(processor: u64, interrupts: u64) {
+    if let Some(time) = time() {
+        time.raise(processor as usize, interrupts);
+    }
 }
 
 extern "sysv64" {
@@ -505,6 +582,8 @@ on_the_hosts_stack! {
     table_guest_set_extended => guest_set_extended;
     table_kernel_map => kernel_map;
     table_kernel_unmap => kernel_unmap;
+    table_processor_start => processor_start;
+    table_interrupt_send => interrupt_send;
 }
 
 extern "sysv64" {
@@ -524,6 +603,8 @@ extern "sysv64" {
     fn table_guest_set_extended(thread: u64, at: u64, len: u64) -> u64;
     fn table_kernel_map(address: u64, pages: u64, at: u64, access: u32) -> u64;
     fn table_kernel_unmap(address: u64, pages: u64);
+    fn table_processor_start(processor: u64, entry: u64) -> u64;
+    fn table_interrupt_send(processor: u64, interrupts: u64);
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -632,8 +713,8 @@ pub fn run_with(
     {
         return Err(StartError::AlreadyRunning);
     }
-    // The host starts the kernel's first processor only, on this thread.
-    let started = Time::new(1).and_then(|time| {
+    // The kernel's first processor is this thread; it starts the others itself.
+    let started = Time::new(options.processors.max(1)).and_then(|time| {
         Watch::new(
             address,
             address + image.span() as u64,
@@ -684,13 +765,37 @@ pub fn run_with(
         guest_set_extended: table_guest_set_extended,
         kernel_map: table_kernel_map,
         kernel_unmap: table_kernel_unmap,
+        processors: options.processors.max(1) as u64,
+        processor_start: table_processor_start,
+        processor_stop,
+        interrupt_send: table_interrupt_send,
     };
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the memory, `time` and `output` live
     // until
     // the kernel has halted and this returns.
-    let code = unsafe { kernel_enter(placed.entry, &table) };
+    HALTED.store(0, Ordering::Release);
+    TABLE.store(std::ptr::from_ref(&table).cast_mut(), Ordering::Release);
+    let first = unsafe { kernel_enter(placed.entry, &table) };
+    // The kernel ends on every processor before anything it uses goes: a processor that
+    // halts the kernel has stopped the others, and their threads leave it.
+    loop {
+        let threads = std::mem::take(&mut *processor_threads());
+        if threads.is_empty() {
+            break;
+        }
+        for thread in threads {
+            let _ = thread.join();
+        }
+    }
+    TABLE.store(std::ptr::null_mut(), Ordering::Release);
+    let halted = HALTED.swap(0, Ordering::AcqRel);
+    let code = if halted & HALT_SAID != 0 {
+        halted as u32 as i32
+    } else {
+        first
+    };
     let fault = watch.taken();
     drop(watch);
     SPACES.store(std::ptr::null_mut(), Ordering::Release);

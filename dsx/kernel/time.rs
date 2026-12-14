@@ -30,6 +30,11 @@ pub(crate) fn processor() -> usize {
     PROCESSOR.with(Cell::get)
 }
 
+/// Makes the calling host thread the kernel's processor `processor`, before it enters.
+pub(crate) fn set_processor(processor: usize) {
+    PROCESSOR.with(|own| own.set(processor));
+}
+
 struct Asked {
     /// When each processor's timer runs out, if it asked for one.
     due: Box<[Option<Instant>]>,
@@ -64,6 +69,28 @@ impl Shared {
     /// The word of waiting interrupts of the calling thread's processor.
     pub(crate) fn waiting(&self) -> &AtomicU64 {
         &self.pending[processor()]
+    }
+
+    /// How many processors the kernel may have.
+    pub(crate) fn processors(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Sets `interrupts` in the word of `processor` and brings the processor to them: out of
+    /// its idle wait, or out of the code of a guest thread it runs. Nothing for a processor
+    /// the kernel does not have.
+    pub(crate) fn raise(&self, processor: usize, interrupts: u64) {
+        let (Some(pending), Some(raised)) =
+            (self.pending.get(processor), self.raised.get(processor))
+        else {
+            return;
+        };
+        {
+            let _asked = self.asked();
+            pending.fetch_or(interrupts, Ordering::AcqRel);
+            raised.notify_all();
+        }
+        crate::start::interrupted(processor);
     }
 
     /// Nanoseconds since the kernel's clock began.

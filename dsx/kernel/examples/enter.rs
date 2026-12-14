@@ -31,6 +31,7 @@ fn main() -> ExitCode {
         memory: 64 << 20,
         map_range: 1 << 30,
         command_line,
+        processors: 1,
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.
