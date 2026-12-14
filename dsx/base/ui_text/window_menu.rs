@@ -1,4 +1,4 @@
-//! The words of the items DSA adds to a task window's menu, in each of the languages the
+//! The words of the items the subsystem adds to a task window's menu, in each of the languages the
 //! interface is shown in.
 //!
 //! Every host offers the same items (Full screen, New window, Screenshot, Aspect ratio, Open
@@ -12,9 +12,9 @@
 
 use crate::ui_language::UiLanguage;
 
-/// The words of DSA's own window menu items in one language.
+/// The words of the subsystem's own window menu items in one language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DsaMenuText {
+pub struct MenuText {
     pub full_screen: &'static str,
     pub new_window: &'static str,
     pub screenshot: &'static str,
@@ -28,10 +28,10 @@ pub struct DsaMenuText {
     pub screenshot_file: &'static str,
 }
 
-/// The words of DSA's own window menu items in `language`.
-pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
+/// The words of the subsystem's own window menu items in `language`.
+pub fn menu_text(language: UiLanguage) -> MenuText {
     match language {
-        UiLanguage::English => DsaMenuText {
+        UiLanguage::English => MenuText {
             full_screen: "Full screen",
             new_window: "New window",
             screenshot: "Screenshot",
@@ -41,7 +41,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "More window options",
             screenshot_file: "Screenshot",
         },
-        UiLanguage::Korean => DsaMenuText {
+        UiLanguage::Korean => MenuText {
             full_screen: "전체 화면",
             new_window: "새 창",
             screenshot: "스크린샷",
@@ -51,7 +51,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "창 메뉴 더 보기",
             screenshot_file: "스크린샷",
         },
-        UiLanguage::Japanese => DsaMenuText {
+        UiLanguage::Japanese => MenuText {
             full_screen: "全画面表示",
             new_window: "新しいウィンドウ",
             screenshot: "スクリーンショット",
@@ -61,7 +61,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "その他のウィンドウ オプション",
             screenshot_file: "スクリーンショット",
         },
-        UiLanguage::ChineseSimplified => DsaMenuText {
+        UiLanguage::ChineseSimplified => MenuText {
             full_screen: "全屏",
             new_window: "新建窗口",
             screenshot: "屏幕截图",
@@ -71,7 +71,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "更多窗口选项",
             screenshot_file: "屏幕截图",
         },
-        UiLanguage::ChineseTraditional => DsaMenuText {
+        UiLanguage::ChineseTraditional => MenuText {
             full_screen: "全螢幕",
             new_window: "新增視窗",
             screenshot: "螢幕擷取畫面",
@@ -81,7 +81,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "更多視窗選項",
             screenshot_file: "螢幕擷取畫面",
         },
-        UiLanguage::Spanish => DsaMenuText {
+        UiLanguage::Spanish => MenuText {
             full_screen: "Pantalla completa",
             new_window: "Nueva ventana",
             screenshot: "Captura de pantalla",
@@ -91,7 +91,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "Más opciones de ventana",
             screenshot_file: "Captura de pantalla",
         },
-        UiLanguage::French => DsaMenuText {
+        UiLanguage::French => MenuText {
             full_screen: "Plein écran",
             new_window: "Nouvelle fenêtre",
             screenshot: "Capture d'écran",
@@ -101,7 +101,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "Plus d'options de fenêtre",
             screenshot_file: "Capture d'écran",
         },
-        UiLanguage::German => DsaMenuText {
+        UiLanguage::German => MenuText {
             full_screen: "Vollbild",
             new_window: "Neues Fenster",
             screenshot: "Screenshot",
@@ -111,7 +111,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "Weitere Fensteroptionen",
             screenshot_file: "Screenshot",
         },
-        UiLanguage::PortugueseBrazil => DsaMenuText {
+        UiLanguage::PortugueseBrazil => MenuText {
             full_screen: "Tela inteira",
             new_window: "Nova janela",
             screenshot: "Captura de tela",
@@ -121,7 +121,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "Mais opções de janela",
             screenshot_file: "Captura de tela",
         },
-        UiLanguage::Russian => DsaMenuText {
+        UiLanguage::Russian => MenuText {
             full_screen: "Во весь экран",
             new_window: "Новое окно",
             screenshot: "Снимок экрана",
@@ -131,7 +131,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "Другие параметры окна",
             screenshot_file: "Снимок экрана",
         },
-        UiLanguage::Italian => DsaMenuText {
+        UiLanguage::Italian => MenuText {
             full_screen: "Schermo intero",
             new_window: "Nuova finestra",
             screenshot: "Screenshot",
@@ -141,7 +141,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "Altre opzioni finestra",
             screenshot_file: "Screenshot",
         },
-        UiLanguage::Vietnamese => DsaMenuText {
+        UiLanguage::Vietnamese => MenuText {
             full_screen: "Toàn màn hình",
             new_window: "Cửa sổ mới",
             screenshot: "Ảnh chụp màn hình",
@@ -151,7 +151,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "Tùy chọn cửa sổ khác",
             screenshot_file: "Ảnh chụp màn hình",
         },
-        UiLanguage::Indonesian => DsaMenuText {
+        UiLanguage::Indonesian => MenuText {
             full_screen: "Layar penuh",
             new_window: "Jendela baru",
             screenshot: "Tangkapan layar",
@@ -161,7 +161,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
             more_options: "Opsi jendela lainnya",
             screenshot_file: "Tangkapan layar",
         },
-        UiLanguage::Turkish => DsaMenuText {
+        UiLanguage::Turkish => MenuText {
             full_screen: "Tam ekran",
             new_window: "Yeni pencere",
             screenshot: "Ekran görüntüsü",
@@ -178,7 +178,7 @@ pub fn dsa_menu_text(language: UiLanguage) -> DsaMenuText {
 mod tests {
     use super::*;
 
-    fn fields(text: DsaMenuText) -> [&'static str; 8] {
+    fn fields(text: MenuText) -> [&'static str; 8] {
         [
             text.full_screen,
             text.new_window,
@@ -192,10 +192,10 @@ mod tests {
     }
 
     #[test]
-    fn fr22_dsa_menu_text_is_translated_in_every_language() {
-        let english = fields(dsa_menu_text(UiLanguage::English));
+    fn fr22_the_menu_text_is_translated_in_every_language() {
+        let english = fields(menu_text(UiLanguage::English));
         for language in UiLanguage::ALL {
-            let words = fields(dsa_menu_text(language));
+            let words = fields(menu_text(language));
             for (n, (word, en)) in words.iter().zip(english).enumerate() {
                 let tag = language.tag();
                 assert!(!word.trim().is_empty(), "item {n} is empty in {tag}");
@@ -218,27 +218,24 @@ mod tests {
                 }
             }
             // A file name every file system accepts.
-            assert!(!dsa_menu_text(language)
+            assert!(!menu_text(language)
                 .screenshot_file
                 .contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']));
         }
     }
 
     #[test]
-    fn fr22_windows_wording_of_the_dsa_items_is_unchanged() {
-        let english = dsa_menu_text(UiLanguage::English);
+    fn fr22_the_wording_of_the_menu_items_is_unchanged() {
+        let english = menu_text(UiLanguage::English);
         assert_eq!(english.new_window, "New window");
         assert_eq!(english.open_by_default, "Open by default");
-        let korean = dsa_menu_text(UiLanguage::Korean);
+        let korean = menu_text(UiLanguage::Korean);
         assert_eq!(korean.app_info, "앱 정보");
         assert_eq!(korean.screenshot_file, "스크린샷");
         assert_eq!(korean.open_by_default, "링크 열기 설정");
+        assert_eq!(menu_text(UiLanguage::German).screenshot_file, "Screenshot");
         assert_eq!(
-            dsa_menu_text(UiLanguage::German).screenshot_file,
-            "Screenshot"
-        );
-        assert_eq!(
-            dsa_menu_text(UiLanguage::French).aspect_ratio,
+            menu_text(UiLanguage::French).aspect_ratio,
             "Rapport hauteur/largeur"
         );
     }

@@ -1,9 +1,9 @@
 //! How an app window host outlives its window manager.
 //!
 //! The window manager can crash or be restarted while apps are open. The app window hosts keep
-//! their windows (each window's DirectComposition visuals still hold the last frame, and the
-//! taskbar keeps its entry), dial the new window manager again, and say which app they show
-//! once more. The new window manager learns the tasks from Android, finds the window host by
+//! their windows (each window's compositor visuals still hold the last frame, and the taskbar
+//! keeps its entry), dial the new window manager again, and say which app they show
+//! once more. The new window manager learns the tasks from the guest, finds the window host by
 //! its app and shows it the windows of the app's tasks; a window host has such a window open
 //! already and keeps it.
 //!
@@ -14,8 +14,8 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use dsa_protocol::window_host::types::Attach;
-use dsa_transport::{Connection, Connector, FrameSender, TransportError};
+use dsx_protocol::window_host::types::Attach;
+use dsx_transport::{Connection, Connector, FrameSender, TransportError};
 
 use super::window_hosts::connect_window_host;
 
@@ -25,8 +25,8 @@ use super::window_hosts::connect_window_host;
 pub const RECONNECT_WITHIN: Duration = Duration::from_secs(90);
 
 /// How long a window host keeps trying when the window manager answers but turns it away
-/// (it does not know the app's tasks yet, or Android has none left for it). A window manager
-/// that has just started learns the tasks from Android within seconds.
+/// (it does not know the app's tasks yet, or the guest has none left for it). A window manager
+/// that has just started learns the tasks from the guest within seconds.
 pub const REFUSED_WITHIN: Duration = Duration::from_secs(20);
 
 /// How often a window host dials while no window manager answers.
@@ -40,7 +40,7 @@ pub const RECONNECT_HANDSHAKE: Duration = Duration::from_secs(5);
 
 /// How long after it attached again the window manager is given to name the windows of the
 /// app's tasks. It sends them all at once, so a window it has not named by then is of a task
-/// that Android no longer has.
+/// that the guest no longer has.
 pub const REATTACH_SETTLE: Duration = Duration::from_secs(3);
 
 /// A window host's time without a window manager.
@@ -51,12 +51,14 @@ pub struct Outage {
     within: Duration,
     refused_within: Duration,
     poll: Duration,
+    /// The guest's name, for the log.
+    guest: &'static str,
 }
 
 impl Outage {
-    /// The window manager was lost at `now`.
-    pub fn new(now: Instant) -> Outage {
-        Outage::with_limits(now, RECONNECT_WITHIN, REFUSED_WITHIN, RECONNECT_POLL)
+    /// The window manager was lost at `now`, in a subsystem whose guest is called `guest`.
+    pub fn new(now: Instant, guest: &'static str) -> Outage {
+        Outage::with_limits(now, RECONNECT_WITHIN, REFUSED_WITHIN, RECONNECT_POLL, guest)
     }
 
     /// An outage with other limits, for tests.
@@ -65,6 +67,7 @@ impl Outage {
         within: Duration,
         refused_within: Duration,
         poll: Duration,
+        guest: &'static str,
     ) -> Outage {
         Outage {
             lost_at: now,
@@ -72,6 +75,7 @@ impl Outage {
             within,
             refused_within,
             poll,
+            guest,
         }
     }
 
@@ -101,8 +105,9 @@ impl Outage {
     pub fn why_given_up(&self, now: Instant) -> String {
         match self.first_refused {
             Some(first) if now.duration_since(first) >= self.refused_within => format!(
-                "the window manager came back but does not show the app's windows (Android has \
+                "the window manager came back but does not show the app's windows ({} has \
                  no task for them), after {} s",
+                self.guest,
                 self.refused_within.as_secs()
             ),
             _ => format!(
@@ -248,11 +253,11 @@ impl KeptWindows {
 mod tests {
     use super::*;
     use crate::compositor::window_hosts::{accept_window_host, answer_attached};
-    use dsa_transport::{memory, Listener};
+    use dsx_transport::{memory, Listener};
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
 
-    const CLOCK: &str = "com.android.deskclock";
+    const CLOCK: &str = "com.example.clock";
 
     fn attach() -> Attach {
         Attach {
@@ -286,6 +291,7 @@ mod tests {
             Duration::from_millis(within_ms),
             Duration::from_millis(within_ms),
             Duration::from_millis(1),
+            "Guest",
         )
     }
 
@@ -370,6 +376,7 @@ mod tests {
             Duration::from_secs(90),
             Duration::from_secs(20),
             RECONNECT_POLL,
+            "Guest",
         );
         assert!(outage.may_try(start + Duration::from_secs(60)));
         outage.refused(start + Duration::from_secs(5));
@@ -377,9 +384,9 @@ mod tests {
         assert!(!outage.may_try(start + Duration::from_secs(26)));
         assert!(outage
             .why_given_up(start + Duration::from_secs(26))
-            .contains("no task"));
+            .contains("(Guest has no task for them)"));
         // Without a refusal, the whole time is its own.
-        let fresh = Outage::new(start);
+        let fresh = Outage::new(start, "Guest");
         assert!(fresh.may_try(start + Duration::from_secs(89)));
         assert!(!fresh.may_try(start + Duration::from_secs(90)));
     }
@@ -426,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn nfr5_a_window_of_a_task_android_no_longer_has_closes() {
+    fn nfr5_a_window_of_a_task_the_guest_no_longer_has_closes() {
         let now = Instant::now();
         let mut windows = KeptWindows::new();
         windows.shown(1);

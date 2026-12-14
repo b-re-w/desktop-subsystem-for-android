@@ -12,14 +12,21 @@
 //! [`frame_requests`] asks the guest for a task's frame when a window has none yet,
 //! [`idle_device`] says when the graphics device is let go of and made again,
 //! [`manager_looks`] when a window manager next looks at its windows' timers,
+//! [`overlay_windows`] where an app's overlay windows go on the desktop,
 //! [`resize_latency`] measures how long a resized window waits for a frame of its new size,
 //! [`resize_pacing`] sends a drag's sizes no faster than the app draws them, and
 //! [`resize_queue`] holds and folds the sizes that wait for it,
 //! [`shown_windows`] says whether any window is shown, which lets the guest sleep,
 //! [`splash`] draws what a window shows before its first frame,
+//! [`window_hosts`] which app window host shows which task window, and what passes between
+//! the window manager and the window hosts, [`window_menu`] the items the subsystem adds to a
+//! task window's menu,
 //! [`window_mode`] says whether a window fills its monitor or floats as picture-in-picture,
+//! [`window_monitor`] which monitor an app's window opens on, and where,
+//! [`window_reconnect`] how an app window host outlives its window manager,
+//! [`window_tasks`] which guest task each of a window host's windows shows,
 //! [`surface_calls`] what an app window host asks of the window manager's GPU,
-//! [`task_windows`] the size a task's window opens at,
+//! [`task_windows`] the size a task's window opens at and the changes its window carries out,
 //! [`visible_change`] says when a press first visibly changes a window,
 //! [`window_buffers`] what a window holds in buffers of its size, and
 //! [`window_sizing`] how a window's size and scale reach its task.
@@ -36,6 +43,7 @@ pub mod frame_requests;
 pub mod grown_window;
 pub mod idle_device;
 pub mod manager_looks;
+pub mod overlay_windows;
 pub mod resize_latency;
 pub mod resize_pacing;
 pub mod resize_queue;
@@ -45,5 +53,10 @@ pub mod surface_calls;
 pub mod task_windows;
 pub mod visible_change;
 pub mod window_buffers;
+pub mod window_hosts;
+pub mod window_menu;
 pub mod window_mode;
+pub mod window_monitor;
+pub mod window_reconnect;
 pub mod window_sizing;
+pub mod window_tasks;

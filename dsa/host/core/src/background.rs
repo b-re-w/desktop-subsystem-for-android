@@ -13,6 +13,8 @@
 //! amount per app. [`BackgroundHub`] keeps the current apps and sessions and who watches them
 //! under one lock, so a watcher's starting point and the changes after it never overlap.
 
+pub use dsx_window::media::{MediaCommand, Playback};
+
 use crate::queue::Sender;
 use std::collections::BTreeMap;
 
@@ -60,15 +62,6 @@ impl BackgroundApp {
     }
 }
 
-/// Where a media session's playback is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Playback {
-    #[default]
-    Stopped,
-    Playing,
-    Paused,
-}
-
 /// An app's active media session.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MediaSession {
@@ -84,6 +77,29 @@ pub struct MediaSession {
     pub can_pause: bool,
     pub can_next: bool,
     pub can_previous: bool,
+}
+
+/// What a window's media buttons show of the session.
+impl dsx_window::media::MediaLook for MediaSession {
+    fn playback(&self) -> Playback {
+        self.playback
+    }
+
+    fn can_play(&self) -> bool {
+        self.can_play
+    }
+
+    fn can_pause(&self) -> bool {
+        self.can_pause
+    }
+
+    fn can_next(&self) -> bool {
+        self.can_next
+    }
+
+    fn can_previous(&self) -> bool {
+        self.can_previous
+    }
 }
 
 /// A change to the apps that run in the background, as a watcher hears it.
@@ -108,29 +124,6 @@ pub enum BackgroundCommand {
     Action(u32),
     /// Ends the app: Android force-stops its package.
     Stop,
-}
-
-/// A command for a media session, as a media key sends it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaCommand {
-    Play,
-    Pause,
-    Next,
-    Previous,
-    Stop,
-}
-
-impl MediaCommand {
-    /// The command as the control channel carries it.
-    pub fn to_control(self) -> control::MediaCommand {
-        match self {
-            MediaCommand::Play => control::MediaCommand::Play,
-            MediaCommand::Pause => control::MediaCommand::Pause,
-            MediaCommand::Next => control::MediaCommand::Next,
-            MediaCommand::Previous => control::MediaCommand::Previous,
-            MediaCommand::Stop => control::MediaCommand::Stop,
-        }
-    }
 }
 
 /// Whether `name` could be an Android package name: 1 to [`MAX_PACKAGE_BYTES`] bytes of

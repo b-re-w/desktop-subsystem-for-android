@@ -87,7 +87,7 @@
 //!   backups in an encrypted folder of the user's, passkeys through the host's authenticator,
 //!   and the root key of the guest's KeyMint.
 //! - [`ui_language`]: the fourteen languages DSA's own user interface is shown in, and how the
-//!   system's display language picks one.
+//!   system's display language picks one (the shared core's).
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
 //! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
 //!   session or the guest listens on it and dials it.
@@ -183,6 +183,27 @@ pub const DISPLAY_MODEL: dsx_window::compositor::display_model::DisplayModel =
         // Chrome's tab strip (see there why).
         app_drawn_band_dp: app_windows::APP_DRAWN_BAND_DP,
     };
+
+/// What Android says of its apps to the shared core's window layer: its rule for a package
+/// name, and the apps that take another default than the rest.
+pub const APP_MODEL: dsx_window::guest_model::AppModel = dsx_window::guest_model::AppModel {
+    is_package: compositor::window_hosts::is_android_package,
+    system_scaled_by_default: app_windows::SYSTEM_SCALED_BY_DEFAULT,
+    title_bar_contract_by_default: app_windows::TITLE_BAR_CONTRACT_BY_DEFAULT,
+    desktop_caption_apps: app_windows::DESKTOP_CAPTION_APPS,
+    below_title_bar_by_default: app_windows::BELOW_TITLE_BAR_BY_DEFAULT,
+    // DSA's image carries the framework change that gives a task a new density without
+    // relaunching its activity.
+    forced_density: true,
+};
+
+/// Everything Android gives the shared core's window layer: its name, its display's numbers
+/// and what it says of its apps.
+pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_model::GuestModel {
+    name: IDENTITY.guest,
+    display: DISPLAY_MODEL,
+    apps: APP_MODEL,
+};
 
 pub use dsx_process::awake;
 
@@ -290,7 +311,7 @@ pub mod start_button;
 pub mod start_failure;
 pub mod system_settings;
 pub mod tasks;
-pub mod ui_language;
+pub use dsx_base::ui_language;
 pub mod ui_text;
 pub mod update;
 pub mod verified_boot;

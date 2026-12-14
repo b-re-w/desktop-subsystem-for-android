@@ -351,7 +351,10 @@ mod tests {
         // restart of DSA.
         let entry = windows[0].clone();
         assert!(entry.in_games_list && !entry.is_default());
-        assert_eq!(AppWindowSettings::from_wire(&entry.to_wire()), entry);
+        assert_eq!(
+            AppWindowSettings::from_wire(&crate::GUEST_MODEL, &entry.to_wire(&crate::GUEST_MODEL)),
+            entry
+        );
         let stored = serde_json::to_string(&windows).unwrap();
         let restarted: Vec<AppWindowSettings> = serde_json::from_str(&stored).unwrap();
         assert_eq!(game_apps(&installed(), &restarted), list);

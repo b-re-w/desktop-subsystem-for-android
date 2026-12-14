@@ -27,6 +27,9 @@
 //! - [`resize_trace`]: a trace of where the time goes between a window taking a new size and
 //!   showing a frame of it.
 //! - `security` (macOS): the part of CoreFoundation and Security.framework the host calls.
+//! - [`ui_language`]: the fourteen languages a subsystem's own user interface is shown in, and
+//!   how the system's display language picks one.
+//! - [`ui_text`]: the words every host shows itself, in each of those languages.
 //! - `user` (Windows): the host's users, their tokens and the sessions they are signed in to.
 //! - `wait` (Windows): timed waits on kernel objects that never end before their deadline.
 
@@ -58,6 +61,8 @@ pub mod resize_trace;
 #[cfg(target_os = "macos")]
 #[path = "security.macos.rs"]
 pub mod security;
+pub mod ui_language;
+pub mod ui_text;
 #[cfg(windows)]
 #[path = "user.mingw.rs"]
 pub mod user;

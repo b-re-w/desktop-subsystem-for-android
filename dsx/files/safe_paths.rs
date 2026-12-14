@@ -32,9 +32,41 @@ pub fn is_below(inner: &Path, root: &Path) -> bool {
     inner == root || inner.starts_with(&format!("{root}\\"))
 }
 
+/// Whether `stem`, the part of a name before its first dot, is a name some hosts keep for a
+/// device (`con`, `prn`, `aux`, `nul`, and `com` or `lpt` followed by one digit), in any case.
+/// No file can be made with such a name there, so a name that becomes a file name on one host is
+/// refused with it on every host, and a name works alike wherever it is kept.
+pub fn is_device_name(stem: &str) -> bool {
+    const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let first = stem.to_ascii_lowercase();
+    let numbered_device = first.len() == 4
+        && (first.starts_with("com") || first.starts_with("lpt"))
+        && first.as_bytes()[3].is_ascii_digit();
+    DEVICES.contains(&first.as_str()) || numbered_device
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nfr5_a_name_some_hosts_keep_for_a_device_is_one_in_any_case() {
+        for name in ["con", "PRN", "Aux", "nul", "COM1", "lpt9", "com0"] {
+            assert!(is_device_name(name), "{name}");
+        }
+        for name in [
+            "",
+            "com",
+            "com10",
+            "comx",
+            "lpt",
+            "console",
+            "example",
+            "1password",
+        ] {
+            assert!(!is_device_name(name), "{name}");
+        }
+    }
 
     #[test]
     fn fr32_final_paths_compare_without_their_prefix_case_or_last_separator() {

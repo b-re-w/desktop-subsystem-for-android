@@ -1157,6 +1157,20 @@ pub(crate) fn user_from_text(text: &str, layout: &GuestLayout) -> Result<UserSet
     .map_err(|e| e.to_string())
 }
 
+/// The shared core window layer's records of an app, as files named after each record in a
+/// folder (`.0`), read and written as the settings files are.
+pub struct RecordsIn<'a>(pub &'a Path);
+
+impl dsx_window::records::RecordStore for RecordsIn<'_> {
+    fn read<T: serde::de::DeserializeOwned>(&self, name: &str) -> Result<Option<T>, String> {
+        read_json(&self.0.join(name))
+    }
+
+    fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
+        write_json(&self.0.join(name), value)
+    }
+}
+
 /// Writes `value` to `path` through a file beside it, so a reader never sees half a file.
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     write_text(

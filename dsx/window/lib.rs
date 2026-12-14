@@ -1,15 +1,23 @@
 //! The shared core's window layer: one host window for each guest window, and what the user
 //! does in it.
 //!
-//! - [`app_windows`]: what a task's window does on a monitor of another scale, as a user's
-//!   window settings for its app decide it.
+//! - [`accessibility`]: the accessibility tree of a task's window, as a host accessibility
+//!   client reads it.
+//! - [`app_windows`]: a user's window settings for each app, and what a task's window does
+//!   with them.
 //! - [`compositor`]: the rules a task window's frames follow on their way to the screen.
 //! - [`drag`]: files and text an app drags out of its window onto the host.
+//! - [`guest_model`]: what one guest gives the window layer, its name, its display's numbers
+//!   and the facts about its apps.
 //! - [`ime`]: text input through the host's input method in a task's window.
 //! - [`input`]: what the mouse, a finger or a pen does in a task's window, as the guest task
 //!   receives it.
 //! - [`keys`]: key input in a task's window, as the guest task receives it.
+//! - [`media`]: what a window's media buttons show of an app's media session, and what they
+//!   ask of it.
 //! - [`pointer_lock`]: the mouse held for an app that holds pointer capture.
+//! - [`records`]: where the small records the window layer keeps for an app are kept, as the
+//!   subsystem says.
 //! - [`screenshot`]: the picture a screenshot of a window takes, and the name it is saved
 //!   under.
 //! - [`still_frames`]: when a stream of frames has stopped, with one timer and no cost per
@@ -25,13 +33,17 @@
 //! This layer names no guest and no subsystem. The rest of the window code still lives in the
 //! subsystem and moves here a piece at a time.
 
+pub mod accessibility;
 pub mod app_windows;
 pub mod compositor;
 pub mod drag;
+pub mod guest_model;
 pub mod ime;
 pub mod input;
 pub mod keys;
+pub mod media;
 pub mod pointer_lock;
+pub mod records;
 pub mod screenshot;
 pub mod still_frames;
 pub mod tasks;

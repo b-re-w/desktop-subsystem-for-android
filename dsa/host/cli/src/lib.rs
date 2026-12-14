@@ -3183,7 +3183,8 @@ fn app_window_json(app: &AppWindowSettings) -> Value {
         "fixed_size": app.fixed_size,
         "start_size": app.start_size_dp.map(|(width, height)| json!([width, height])),
         "dpi_scaling": app.dpi_scaling.name(),
-        "default_dpi_scaling": DpiScaling::default_for(&app.package_name).name(),
+        "default_dpi_scaling": DpiScaling::default_for(&dsa_host_core::GUEST_MODEL, &app.package_name)
+            .name(),
         "fullscreen": app.fullscreen.name(),
         "immersive": app.immersive.name(),
         "below_title_bar": starts_below_title_bar(&app.package_name, Some(app)),
@@ -3198,7 +3199,10 @@ fn app_window_json(app: &AppWindowSettings) -> Value {
 /// scale.
 fn describe_dpi_scaling(scaling: DpiScaling, package: &str) -> String {
     match scaling {
-        DpiScaling::Auto if DpiScaling::default_for(package) == DpiScaling::System => {
+        DpiScaling::Auto
+            if DpiScaling::default_for(&dsa_host_core::GUEST_MODEL, package)
+                == DpiScaling::System =>
+        {
             "is scaled by DSA on another monitor (the default for this app, which breaks when \
              its density changes while it runs)"
                 .to_string()
@@ -3206,7 +3210,7 @@ fn describe_dpi_scaling(scaling: DpiScaling, package: &str) -> String {
         DpiScaling::Auto => "scales its own way on another monitor".to_string(),
         DpiScaling::App => "redraws at another monitor's scale".to_string(),
         DpiScaling::System => "is scaled by DSA on another monitor".to_string(),
-        DpiScaling::SystemForced if DpiScaling::FORCED_AVAILABLE => {
+        DpiScaling::SystemForced if dsa_host_core::APP_MODEL.forced_density => {
             "is given another monitor's scale without a restart (scaled by DSA instead on an \
              Android image that cannot)"
                 .to_string()
@@ -3344,7 +3348,7 @@ fn app_window(invocation: &Invocation, mut client: HostApiClient) -> Result<Stri
     Ok(if invocation.json {
         json!({
             "apps": shown.iter().map(app_window_json).collect::<Vec<_>>(),
-            "system_forced_available": DpiScaling::FORCED_AVAILABLE,
+            "system_forced_available": dsa_host_core::APP_MODEL.forced_density,
             // The apps whose auto is system, so a settings app can say so of an app that has
             // no entry here.
             "system_scaled_by_default": SYSTEM_SCALED_BY_DEFAULT,

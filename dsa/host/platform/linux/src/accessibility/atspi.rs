@@ -5,7 +5,7 @@
 //! the accessibility bus reads them by. They are plain values, so they are tested on every
 //! host.
 
-use dsa_host_core::accessibility::{Node, NodeAction, Role};
+use dsa_host_core::accessibility::{GuestRole, Node, NodeAction, Role};
 
 /// AT-SPI role numbers (`AtspiRole`).
 pub mod role {

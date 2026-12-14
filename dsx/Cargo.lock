@@ -495,7 +495,11 @@ name = "dsx-window"
 version = "0.1.0"
 dependencies = [
  "dsx-base",
+ "dsx-files",
  "dsx-protocol",
+ "dsx-transport",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

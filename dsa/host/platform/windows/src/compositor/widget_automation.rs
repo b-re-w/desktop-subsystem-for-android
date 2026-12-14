@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::accessibility::{
     from_screen, to_screen, ActionRequest, Changes, ClientDemand, Demand, DemandReason,
-    GuestAccessibility, Node, NodeAction, PresenceChange, Tree, TreeError,
+    GuestAccessibility, GuestRole, Node, NodeAction, PresenceChange, Tree, TreeError,
 };
 use dsa_host_core::follower::Reconnect;
 use dsa_host_core::host_api::{HostApiClient, TreeTurn};

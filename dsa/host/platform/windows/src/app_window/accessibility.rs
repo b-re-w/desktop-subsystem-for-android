@@ -85,7 +85,7 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::accessibility::{
     focus_trace_line, from_screen, to_screen, wall_millis, AccessibilityTarget, ActionRequest,
-    Announcement, Changes, ClientDemand, Demand, DemandReason, GuestAccessibility, Node,
+    Announcement, Changes, ClientDemand, Demand, DemandReason, GuestAccessibility, GuestRole, Node,
     NodeAction, PresenceChange, Tree, TreeError,
 };
 #[cfg(test)]

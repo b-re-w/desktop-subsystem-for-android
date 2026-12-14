@@ -842,7 +842,7 @@ impl ILegacyIAccessibleProvider_Impl for NodeProvider_Impl {
     }
 
     fn Role(&self) -> windows::core::Result<u32> {
-        use dsa_host_core::accessibility::Role;
+        use dsa_host_core::accessibility::{GuestRole, Role};
         self.with_node(|_, node| match node.role() {
             Role::Button | Role::Switch => 0x2b,
             Role::CheckBox => 0x2c,

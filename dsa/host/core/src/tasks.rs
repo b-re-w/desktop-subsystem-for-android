@@ -19,8 +19,8 @@ use std::fmt;
 use crate::native_abi::NativeLibraries;
 
 pub use dsx_window::tasks::{
-    coalesce, AppSettingsPage, Bounds, DensityCaption, FullScreenRequest, OverlayWindow,
-    StatusBarAppearance, Task, TaskOrientation, TaskRequest, OVERLAY_ID_BASE,
+    coalesce, is_valid_shortcut_id, AppSettingsPage, Bounds, DensityCaption, FullScreenRequest,
+    OverlayWindow, StatusBarAppearance, Task, TaskOrientation, TaskRequest, OVERLAY_ID_BASE,
 };
 
 /// The name and launcher icon of an app the guest has a task of.
@@ -136,13 +136,6 @@ pub const MAX_SHORTCUTS: usize = 64;
 /// The largest shortcut icon the table keeps, in bytes; a larger one is dropped and the
 /// shortcut shows the app's icon.
 pub const MAX_SHORTCUT_ICON_BYTES: usize = 256 * 1024;
-
-/// Whether `id` can name a shortcut on a command line and in a file: not empty, at most 256
-/// characters, and no control characters. Android takes any string as an ID; one that is not
-/// this is left out of the jump list rather than passed to a shell.
-pub fn is_valid_shortcut_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().count() <= 256 && !id.chars().any(char::is_control)
-}
 
 /// An app's request to put one of its shortcuts on the desktop (`requestPinShortcut`). The
 /// window manager asks the user and answers with [`TaskRequest::AnswerPinShortcut`].

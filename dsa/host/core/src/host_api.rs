@@ -6428,8 +6428,8 @@ impl HostApiService {
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
         if let Some(set) = set {
-            let checked = AppWindowSettings::from_wire(&set)
-                .checked()
+            let checked = AppWindowSettings::from_wire(&crate::GUEST_MODEL, &set)
+                .checked(&crate::GUEST_MODEL)
                 .and_then(|app| app_windows::replace(&apps, app));
             let replaced = match checked {
                 Ok(replaced) => replaced,
@@ -6452,7 +6452,10 @@ impl HostApiService {
             .map(|settings| settings.app_full_screen)
             .unwrap_or_default();
         response::Body::AppWindowSettings(types::AppWindowSettingsList {
-            apps: apps.iter().map(AppWindowSettings::to_wire).collect(),
+            apps: apps
+                .iter()
+                .map(|app| app.to_wire(&crate::GUEST_MODEL))
+                .collect(),
             defaults: Some(defaults.to_wire()),
         })
     }
@@ -8556,7 +8559,11 @@ impl HostApiClient {
         let body = request::Body::ListAppWindowSettings(types::ListAppWindowSettings {});
         match self.exchange(body, self.timeout)? {
             response::Body::AppWindowSettings(list) => Ok(AppWindows {
-                apps: list.apps.iter().map(AppWindowSettings::from_wire).collect(),
+                apps: list
+                    .apps
+                    .iter()
+                    .map(|app| AppWindowSettings::from_wire(&crate::GUEST_MODEL, app))
+                    .collect(),
                 defaults: FullScreenDefaults::from_wire(list.defaults.as_ref()),
             }),
             _ => Err(ClientError::Malformed(
@@ -8572,7 +8579,7 @@ impl HostApiClient {
         app: &AppWindowSettings,
     ) -> Result<Vec<AppWindowSettings>, ClientError> {
         let body = request::Body::SetAppWindowSettings(types::SetAppWindowSettings {
-            app: Some(app.to_wire()),
+            app: Some(app.to_wire(&crate::GUEST_MODEL)),
         });
         app_windows_report(self.exchange(body, self.timeout)?)
     }
@@ -9466,9 +9473,11 @@ impl GamepadStream {
 /// The app window settings an answer carries.
 fn app_windows_report(body: response::Body) -> Result<Vec<AppWindowSettings>, ClientError> {
     match body {
-        response::Body::AppWindowSettings(list) => {
-            Ok(list.apps.iter().map(AppWindowSettings::from_wire).collect())
-        }
+        response::Body::AppWindowSettings(list) => Ok(list
+            .apps
+            .iter()
+            .map(|app| AppWindowSettings::from_wire(&crate::GUEST_MODEL, app))
+            .collect()),
         _ => Err(ClientError::Malformed(
             "expected the window settings of the apps".into(),
         )),
@@ -9660,7 +9669,7 @@ impl AccessibilityStream {
             Ok(Envelope {
                 body: Some(Body::AccessibilityActionResult(result)),
             }) => Ok(Some(GuestAccessibility::ActionResult(
-                ActionResult::from_host_api(result),
+                ActionResult::from_host_api(result, crate::IDENTITY.guest),
             ))),
             Ok(Envelope {
                 body: Some(Body::AccessibilityAnnouncement(announcement)),
