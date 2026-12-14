@@ -85,8 +85,12 @@ on:
 # workflow and the branch, never the run. Each called test has its own group, which carries
 # this workflow's name (github.workflow is the caller's), so it never waits on this group or
 # on a run of that test started on its own.
+#
+# A run that asks for the core kernel test alone has a group of its own. The architecture is
+# written against that test's output, one run after another, and each of those runs would
+# otherwise wait behind a run of everything, or replace one that waits.
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ github.ref }}${{ (inputs.core_kernel && !inputs.test && !inputs.graphics && !inputs.image && !inputs.kernel && !inputs.installer && !inputs.linux_package && !inputs.macos_package) && '-core-kernel' || '' }}
   cancel-in-progress: false
 
 permissions:
