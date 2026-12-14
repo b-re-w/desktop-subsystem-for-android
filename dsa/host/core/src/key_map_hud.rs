@@ -140,7 +140,7 @@ pub mod sizes {
     pub const BRACKET: f32 = 2.0;
     pub const BRACKET_ARM: f32 = 8.0;
     /// The smallest half side of a control's mark.
-    pub const MARK_MIN: f32 = 14.0;
+    pub const MARK_MIN: f32 = crate::key_map::MARK_HALF_MIN;
     /// A key's label, and a kind's or detail's below it.
     pub const KEY_TEXT: f32 = 13.0;
     pub const SMALL_TEXT: f32 = 9.0;

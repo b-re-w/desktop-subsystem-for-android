@@ -427,6 +427,8 @@ struct MappedWindow {
     pressed: Vec<u32>,
     /// The warning the editor shows before saving with conflicts, until the map changes.
     warning: Option<String>,
+    /// The scale the overlay was last drawn at, which the editor's marks are hit at.
+    drawn_scale: f32,
 }
 
 /// The key maps of a host's task windows, on the thread that runs them. `W` is the host's
@@ -627,6 +629,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 view_locked: false,
                 pressed: Vec::new(),
                 warning: None,
+                drawn_scale: 1.0,
             },
         );
         let mut out = Effects::default();
@@ -1390,6 +1393,9 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         scale: f32,
         now: Instant,
     ) -> Option<Hud> {
+        if let Some(mapped) = self.windows.get_mut(&window) {
+            mapped.drawn_scale = scale;
+        }
         let scene = self.scene(window, frame, now)?;
         Some(key_map_hud::hud(
             &scene,
@@ -1511,9 +1517,11 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         frame: FrameOf<'_, W>,
     ) -> Option<EditorPart> {
         let frame = frame(window)?;
-        let editor = self.windows.get(&window)?.editor.as_ref()?;
+        let mapped = self.windows.get(&window)?;
+        let mapped_scale = mapped.drawn_scale;
+        let editor = mapped.editor.as_ref()?;
         let (at, size) = frame.in_frame(point);
-        editor_hit(&editor.map, size, at).map(|(_, part)| part)
+        editor_hit(&editor.map, size, at, mapped_scale).map(|(_, part)| part)
     }
 
     /// The editor's left button went down at `point` (client pixels): whether a drag began,
@@ -1528,6 +1536,10 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         let Some(frame) = frame(window) else {
             return (false, out);
         };
+        let scale = self
+            .windows
+            .get(&window)
+            .map_or(1.0, |mapped| mapped.drawn_scale);
         let Some(editor) = self
             .windows
             .get_mut(&window)
@@ -1536,7 +1548,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             return (false, out);
         };
         let (at, size) = frame.in_frame(point);
-        editor.press(at, size);
+        editor.press(at, size, scale);
         if let Some(mapped) = self.windows.get_mut(&window) {
             mapped.warning = None;
         }
@@ -1609,9 +1621,11 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         frame: FrameOf<'_, W>,
     ) -> Option<EditorMenu> {
         let frame = frame(window)?;
-        let editor = self.windows.get(&window)?.editor.as_ref()?;
+        let mapped = self.windows.get(&window)?;
+        let mapped_scale = mapped.drawn_scale;
+        let editor = mapped.editor.as_ref()?;
         let (at, size) = frame.in_frame(point);
-        let hit = editor_hit(&editor.map, size, at).map(|(index, _)| index);
+        let hit = editor_hit(&editor.map, size, at, mapped_scale).map(|(index, _)| index);
         let control = hit.and_then(|index| editor.map.controls.get(index));
         Some(EditorMenu {
             point,
