@@ -36,7 +36,7 @@ use dsa_host_core::compositor::early_frames::EarlyFrames;
 use dsa_host_core::compositor::frame_buffers::texture_fits;
 use dsa_host_core::compositor::frame_stall::Stall;
 use dsa_host_core::compositor::idle_device::IdleDevice;
-use dsa_host_core::compositor::program_exit::describe_exit;
+use dsa_host_core::compositor::program_exit::{describe_exit, ended_by_crash};
 use dsa_host_core::compositor::resize_queue::DrawnFrames;
 use dsa_host_core::compositor::window_hosts::{
     accept_window_host, answer_attached, report_from_wire, to_wire, HostId, ToHost,
@@ -1336,6 +1336,11 @@ impl Platform for Desktop {
 
     fn host_exited(&mut self, package: &str) {
         self.launcher.exited(package);
+    }
+
+    /// The exit code: an exception's status is a crash.
+    fn ended_by_crash(&self, exit: u32) -> bool {
+        ended_by_crash(exit)
     }
 
     fn request(&mut self, request: TaskRequest) -> bool {

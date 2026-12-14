@@ -32,7 +32,7 @@ use crate::compositor::caption::CaptionBand;
 use crate::compositor::frame_stall::{FrameStall, Stall};
 use crate::compositor::gpu_reset::{GpuResetWindows, Report};
 use crate::compositor::manager_looks::{earliest, ManagerLooks};
-use crate::compositor::program_exit::{ended_by_crash, CrashRestarts};
+use crate::compositor::program_exit::CrashRestarts;
 use crate::compositor::resize_queue::DrawnFrames;
 use crate::compositor::shown_windows::{CoverWatch, ShownWindows};
 use crate::compositor::task_windows::{TaskWindows, WindowChange};
@@ -68,8 +68,8 @@ pub enum ManagerEvent<L> {
     },
     /// A window host reported what the user did to a window.
     Report { host: HostId, report: FromHost },
-    /// A window host's connection ended. `exit` is its program's exit code when the program
-    /// ended with it.
+    /// A window host's connection ended. `exit` is how its program ended, as the platform
+    /// reads it ([`Platform::ended_by_crash`]), when the program ended with it.
     Gone { host: HostId, exit: Option<u32> },
     /// The user's window settings for each app, as the service has them now.
     AppWindows(AppWindows),
@@ -165,6 +165,10 @@ pub trait Platform {
     fn host_ended(&mut self, package: &str, app: Option<&AppInfo>);
     /// The process of `package`'s last window program has ended.
     fn host_exited(&mut self, package: &str);
+    /// Whether a window program that ended with `exit` crashed, `exit` being how the program
+    /// ended as the platform reads it ([`ManagerEvent::Gone`]): each operating system says it
+    /// its own way. A crashed program's windows come back in a new one, and their tasks go on.
+    fn ended_by_crash(&self, exit: u32) -> bool;
 
     /// Sends `request` to the guest. False when requests no longer reach it.
     fn request(&mut self, request: TaskRequest) -> bool;
@@ -579,7 +583,8 @@ impl<P: Platform> Manager<P> {
         self.platform.detached(host);
         let package = self.hosts.package_of(host).map(str::to_string);
         let tasks = self.hosts.detached(host);
-        let crashed = exit.is_some_and(ended_by_crash) && !tasks.is_empty();
+        let crashed =
+            exit.is_some_and(|exit| self.platform.ended_by_crash(exit)) && !tasks.is_empty();
         // A program that crashed did not mean its windows to close: it starts again and opens
         // them for the same tasks, which go on in Android. A GPU reset is one way a window
         // program can crash, and the app must not end with it.

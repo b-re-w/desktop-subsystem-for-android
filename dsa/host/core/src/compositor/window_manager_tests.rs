@@ -24,6 +24,8 @@ struct Fake {
     connections_closed: bool,
     ended: Vec<String>,
     exited: Vec<String>,
+    /// What this platform calls a crash; `None` for an exception's status, as Windows says.
+    crash_meaning: Option<fn(u32) -> bool>,
     requests: Vec<TaskRequest>,
     /// How many more requests reach the guest; `None` for all of them.
     requests_reach: Option<usize>,
@@ -133,6 +135,12 @@ impl Platform for Fake {
     fn host_exited(&mut self, package: &str) {
         self.call(format!("host_exited {package}"));
         self.exited.push(package.to_string());
+    }
+    fn ended_by_crash(&self, exit: u32) -> bool {
+        match self.crash_meaning {
+            Some(crashed) => crashed(exit),
+            None => crate::compositor::program_exit::ended_by_crash(exit),
+        }
     }
     fn request(&mut self, request: TaskRequest) -> bool {
         self.tried += 1;
@@ -763,6 +771,24 @@ fn nfr5_a_window_program_that_crashes_too_often_closes_its_windows() {
     ));
     assert!(asked(&manager, &TaskRequest::Close { task_id: 7 }));
     assert_eq!(manager.platform().started.len(), 4);
+}
+
+#[test]
+fn nfr5_the_platform_says_which_end_of_a_window_program_is_a_crash() {
+    // A platform whose programs say a crash their own way: here, by the status 11.
+    let fake = Fake {
+        crash_meaning: Some(|exit| exit == 11),
+        ..Fake::new()
+    };
+    let mut manager = with_window_on(fake);
+    gone(&mut manager, HOST, Some(11));
+    assert!(!asked(&manager, &TaskRequest::Close { task_id: 7 }));
+    assert_eq!(manager.platform().started.len(), 2, "it starts again");
+    attach(&mut manager, OTHER, PACKAGE);
+    // What another platform calls a crash is not one here: the windows close.
+    gone(&mut manager, OTHER, Some(CRASH));
+    assert!(asked(&manager, &TaskRequest::Close { task_id: 7 }));
+    assert_eq!(manager.platform().started.len(), 2);
 }
 
 #[test]
