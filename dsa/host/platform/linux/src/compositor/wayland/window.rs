@@ -1084,9 +1084,16 @@ fn key_map_cells(
                 alpha: coverage.alpha,
             })
         },
-        // The band has no SVG renderer for Adwaita's symbolic icons: Pango draws the same
-        // symbols from the desktop's fonts.
+        // Adwaita's symbolic icons from the desktop's icon theme; a theme without one gets
+        // the same symbol from the desktop's fonts.
         &mut |icon, side| {
+            if let Some(alpha) = crate::compositor::symbolic_icons::coverage(icon, side) {
+                return Some(TextImage {
+                    width: side,
+                    height: side,
+                    alpha: alpha.as_ref().clone(),
+                });
+            }
             let glyph = match icon {
                 TitleIcon::Help => "?",
                 TitleIcon::Eye => "\u{1f441}",

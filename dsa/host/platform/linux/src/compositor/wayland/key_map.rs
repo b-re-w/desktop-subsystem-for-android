@@ -125,11 +125,18 @@ impl dsa_host_core::key_map_hud::TextMeasure for PangoMeasure {
     }
 }
 
+/// Hands the text of a profile file the user picked for task `task_id`'s editor to the main
+/// thread, which imports it ([`State::key_map_imported`](super::State)).
+pub type KeyMapImported = std::sync::Arc<dyn Fn(i32, String) + Send + Sync>;
+
 /// The task windows' maps.
 pub struct KeyMaps {
     host: KeyMapWindows<i32>,
     overlays: HashMap<i32, Overlay>,
     saver: Option<KeyMapSaver>,
+    /// Hands a profile the user picked to import to the main thread, by task.
+    imported: Option<KeyMapImported>,
+    language: UiLanguage,
     /// The overlay the pointer is on while its editor is open, and where, in logical units.
     pointer_on: Option<(i32, (f64, f64))>,
 }
@@ -154,6 +161,8 @@ impl KeyMaps {
             host,
             overlays: HashMap::new(),
             saver: None,
+            imported: None,
+            language,
             pointer_on: None,
         }
     }
@@ -181,6 +190,17 @@ impl State {
         self.key_maps.saver = Some(saver);
     }
 
+    /// Where the profiles picked in the editor's Import go, to come back to the main thread.
+    pub fn set_key_map_imported(&mut self, imported: KeyMapImported) {
+        self.key_maps.imported = Some(imported);
+    }
+
+    /// The file task `task_id`'s editor asked to import was read: its profile goes in.
+    pub fn key_map_imported(&mut self, task_id: i32, text: &str) {
+        let out = self.key_maps.host.import_profile(task_id, text);
+        self.key_map_apply(out);
+    }
+
     /// Does what the map asked for after a call.
     fn key_map_apply(&mut self, out: Effects<i32>) {
         for line in &out.log {
@@ -199,10 +219,24 @@ impl State {
                 None => log("key map: the map is not kept: no service to keep it"),
             }
         }
-        if out.file.is_some() {
-            // The compositor has no file chooser of its own; the Games page of DSA Settings
-            // imports and exports profiles.
-            log("key map: import and export are on the Games page of DSA Settings");
+        if let Some((task_id, ask)) = out.file {
+            // The desktop's own file chooser, through its portal.
+            let words = dsa_host_core::ui_text::key_map_theme::theme_text(self.key_maps.language);
+            let title = match ask {
+                dsa_host_core::key_map_windows::FileAsk::Import => words.import,
+                dsa_host_core::key_map_windows::FileAsk::Export { .. } => words.export,
+            }
+            .to_string();
+            let back = self.key_maps.imported.clone();
+            crate::compositor::file_chooser::ask(
+                ask,
+                title,
+                Box::new(move |text| match back {
+                    Some(back) => back(task_id, text),
+                    None => log("key map: the imported profile has nowhere to go"),
+                }),
+                log,
+            );
         }
         // The touches the mouse view lifted are out first; then its pointer lock follows.
         for (task_id, on) in out.view_lock {
