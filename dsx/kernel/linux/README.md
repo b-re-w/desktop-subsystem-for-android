@@ -17,8 +17,13 @@ of `start_kernel`, starts its kernel threads, switches between them, keeps time 
 clock and timer, and panics with "No working init found", because there are no programs for
 it yet. The "Core kernel test" requires exactly that.
 
-It runs no guest process yet. The parts of the architecture for that (a guest process's
-thread, an address space in the host, user memory access) stop the kernel and name themselves
+It runs no guest process yet, and goes as far as starting one: with the test's `/init` built
+into the image (`DSX_KERNEL_TEST_INIT=1`), it loads the program, opens an address space in
+the host for it, tells the host which pages its tables hold (`space_map`, `space_unmap` in
+`asm/host.h`), and reads and writes the process's memory through those tables. The kernel's
+physical memory is a pool of `dsx-memory`, so the same pages can be attached to a guest
+process. The parts still missing (entering a guest process, a guest thread's `copy_thread`)
+stop the kernel and name themselves
 through the host's `print` (`hosted_not_yet`) instead of returning as if they had worked. The
 kernel takes an interrupt only where it turns interrupts on, not in the middle of running code.
 
