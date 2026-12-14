@@ -36,6 +36,11 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 	*(struct task_struct **)(top + 8) = task;
 	frame = (struct hosted_switch_frame *)top - 1;
 	memset(frame, 0, sizeof(*frame));
+	/*
+	 * The task is a copy of one that took interrupts. It starts, as every task a processor
+	 * switches to, with them off (asm/irqflags.h).
+	 */
+	task_thread_info(task)->irqs_on = 0;
 	if (args->fn) {
 		frame->r12 = (unsigned long)args->fn;
 		frame->r13 = (unsigned long)args->fn_arg;
