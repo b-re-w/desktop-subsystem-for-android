@@ -13,6 +13,10 @@ config HOSTED
 	select NO_IOPORT_MAP
 	select THREAD_INFO_IN_TASK
 
+# The kernel has no device memory to map: its devices are calls to the host.
+config NO_IOMEM
+	def_bool y
+
 config 64BIT
 	def_bool y
 
