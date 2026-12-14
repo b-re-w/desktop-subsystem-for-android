@@ -106,6 +106,18 @@ impl FrameSlots {
         self.send_ready(now)
     }
 
+    /// When a frame that waits for the window host's answer goes without it ([`overdue`]):
+    /// [`PRESENT_WAIT`] after the frame in flight was announced. `None` while no frame waits, so
+    /// nothing is due and nothing needs to wake for it.
+    ///
+    /// [`overdue`]: FrameSlots::overdue
+    pub fn due(&self) -> Option<Instant> {
+        match (self.in_flight, self.ready) {
+            (Some((_, _, since)), Some(_)) => Some(since + PRESENT_WAIT),
+            _ => None,
+        }
+    }
+
     /// The surfaces were made again or the window host went away: nothing is in flight and
     /// nothing waits.
     pub fn reset(&mut self) {
@@ -127,6 +139,19 @@ impl FrameSlots {
             sequence,
             content,
         })
+    }
+}
+
+/// Whether a frame's deadline `due` is earlier than the one the window manager's loop knows of
+/// (`told`, which it then is): the loop sleeps until the deadline it read, so only an earlier
+/// one, or one while it knows of none, wakes it.
+pub fn earlier_due(told: &mut Option<Instant>, due: Option<Instant>) -> bool {
+    match due {
+        Some(due) if told.is_none_or(|told| due < told) => {
+            *told = Some(due);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -212,6 +237,56 @@ mod tests {
         assert_eq!(slots.overdue(now), None);
         let later = now + PRESENT_WAIT;
         assert_eq!(slots.overdue(later), announce(1, 2));
+    }
+
+    #[test]
+    fn nfr3_only_a_frame_that_waits_for_the_window_host_has_a_deadline() {
+        let now = Instant::now();
+        let mut slots = FrameSlots::new();
+        assert_eq!(slots.due(), None);
+        let first = slots.begin();
+        slots.written(first, (10, 10), now);
+        // The window host reads a frame, and nothing waits: nothing is due.
+        assert_eq!(slots.due(), None);
+        let second = slots.begin();
+        slots.written(second, (10, 10), now);
+        assert_eq!(slots.due(), Some(now + PRESENT_WAIT));
+        // It is due exactly when the waiting frame goes without the answer.
+        let at = slots.due().unwrap();
+        assert_eq!(
+            slots.overdue(at - std::time::Duration::from_millis(1)),
+            None
+        );
+        assert_eq!(slots.overdue(at), announce(1, 2));
+        // The frame that went is in flight now, and nothing waits again.
+        assert_eq!(slots.due(), None);
+    }
+
+    #[test]
+    fn nfr3_only_an_earlier_deadline_wakes_the_loop() {
+        let now = Instant::now();
+        let mut told = None;
+        assert!(!earlier_due(&mut told, None));
+        assert!(earlier_due(&mut told, Some(now + PRESENT_WAIT)));
+        assert_eq!(told, Some(now + PRESENT_WAIT));
+        // The same or a later one: the loop wakes for it anyway.
+        assert!(!earlier_due(&mut told, Some(now + PRESENT_WAIT)));
+        assert!(!earlier_due(&mut told, Some(now + PRESENT_WAIT * 2)));
+        assert!(earlier_due(&mut told, Some(now)));
+        assert_eq!(told, Some(now));
+    }
+
+    #[test]
+    fn nfr3_an_answer_in_time_takes_the_deadline_away() {
+        let now = Instant::now();
+        let mut slots = FrameSlots::new();
+        let first = slots.begin();
+        slots.written(first, (10, 10), now);
+        let second = slots.begin();
+        slots.written(second, (10, 10), now);
+        assert!(slots.due().is_some());
+        slots.presented(1, now);
+        assert_eq!(slots.due(), None);
     }
 
     #[test]

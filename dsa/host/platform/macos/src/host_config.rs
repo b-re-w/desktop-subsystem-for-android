@@ -313,6 +313,11 @@ impl UserFolders {
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
     }
+    /// What is remembered of each app's last window: the screen it closed on and the size it
+    /// closed at, a small file for each app.
+    pub fn apps(&self) -> PathBuf {
+        self.root.join("apps")
+    }
     /// The guest's console.
     pub fn console_log(&self) -> PathBuf {
         self.logs().join("android-console.log")

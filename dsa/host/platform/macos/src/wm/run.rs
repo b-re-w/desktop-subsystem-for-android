@@ -5,49 +5,57 @@
 //! service restarts. A broken stream, a dead guest, a window host that misbehaves or a
 //! missing renderer is reported and waited out; none of it ends the window manager.
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use dsa_host_core::android_presence::{follow_in_background as follow_presence, SharedPresence};
 use dsa_host_core::app_windows::AppWindows;
+use dsa_host_core::background::MediaCommand;
+use dsa_host_core::compositor::caption::CaptionBand;
 use dsa_host_core::compositor::frame_stall::{restart_in_background, Stall};
+use dsa_host_core::compositor::manager_looks::earliest;
+use dsa_host_core::compositor::manager_wake::ManagerWake;
 use dsa_host_core::compositor::resize_queue::{DrawnFrames, ResizeQueue};
 use dsa_host_core::compositor::task_watch::{follow_tasks, next_batch, send_request, TaskFeed};
 use dsa_host_core::compositor::window_hosts::{to_wire, HostId, ToHost};
+use dsa_host_core::compositor::window_manager::{
+    Focus, Manager, ManagerEvent, Platform, ProgramIcon, Route,
+};
+use dsa_host_core::compositor::window_monitor::{
+    remember_closed_size, remembered_closed_size, remembered_monitor, ClosedSize, DesktopMonitor,
+};
 use dsa_host_core::compositor::GraphicsStreamKind;
 use dsa_host_core::guest_display::{display_for_area, display_or_smallest};
 use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::notifications::Notification;
+use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
 use dsa_host_core::tasks::{AppInfo, PinShortcutRequest, TaskRequest};
+use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
 use dsa_host_unix::socket::UnixLocalConnector;
+use dsa_transport::{Closer, Stop};
+use objc2::msg_send;
+use objc2::runtime::AnyObject;
 
-use super::hosts::{self, connect, Links, BUILD};
+use super::covers::Covers;
+use super::hosts::{self, connect, HostLink, BUILD};
 use super::launch::{installed_window_host, AppLauncher};
 use super::log;
-use super::manager::{Manager, ManagerEvent, Platform, Route};
 use super::present::Presenter;
+use super::settings_links::app_page_url;
 use crate::compositor::surface_port::SurfacePorts;
 use crate::compositor::window_host::{support_folder, window_manager_socket};
 use crate::gfx::client::RendererClient;
 use crate::host_config::{user_root_in, MacHostConfig, UserFolders};
 use crate::launchd::WM_LABEL;
+use crate::objc::class;
 use crate::service::relay_socket;
 use crate::shell::app_stubs;
-use dsa_host_core::android_presence::{follow_in_background as follow_presence, SharedPresence};
-use dsa_host_core::compositor::window_sizing::{MANAGER_TICK, PRESENT_WAIT};
-use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
-use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
-use dsa_transport::Stop;
 
-/// How often the manager looks at its timers: the same on every host.
-const TICK: Duration = MANAGER_TICK;
-/// How often the presenter looks for window hosts that are late: a fifth of the time one may
-/// take, so a late window host is let go within a fifth of [`PRESENT_WAIT`] of its deadline.
-/// (The Windows host waits for each answer on the frame's own thread instead.)
-const PRESENT_TICK: Duration = Duration::from_millis(PRESENT_WAIT.as_millis() as u64 / 5);
 /// Where the window manager finds what it serves.
 pub struct Places {
     /// The window hosts' socket.
@@ -116,9 +124,25 @@ pub fn bundled_vulkan_driver() -> Option<PathBuf> {
     driver.is_file().then_some(driver)
 }
 
+/// What the manager's events are on a Mac: each window host's connection is its link.
+pub type Event = ManagerEvent<Arc<HostLink>>;
+
+/// What wakes the window manager's loop.
+pub enum Wake {
+    /// An event for the manager.
+    Manager(Event),
+    /// A frame came to wait for its window host's answer with a deadline earlier than the loop
+    /// knew of ([`Presenter::next_due`]).
+    Frames,
+}
+
+/// Wakes the loop, once while the loop has not taken the last wake of its kind.
+type Wakes = ManagerWake<Wake>;
+
 /// What the manager does outside itself, on a Mac.
 struct MacPlatform {
-    links: Links,
+    /// The window hosts' connections, by host.
+    links: HashMap<HostId, Arc<HostLink>>,
     presenter: Arc<Presenter>,
     requests: Sender<TaskRequest>,
     launcher: Arc<AppLauncher>,
@@ -130,40 +154,98 @@ struct MacPlatform {
     host_api: PathBuf,
     /// DSA's own news for the Notification Center.
     news: super::notifications::News,
-}
-
-impl MacPlatform {
-    fn link(&self, host: HostId) -> Option<Arc<hosts::HostLink>> {
-        let links = self.links.lock().unwrap_or_else(|e| e.into_inner());
-        links.get(&host).cloned()
-    }
+    /// The renderer, which says when it made its GPU device again.
+    client: Arc<RendererClient>,
+    /// Wakes the manager to look, when a watched window's frames turn one colour.
+    look: Wakes,
+    /// Wakes the manager when a window host says a window became covered or can be seen.
+    covers_wake: Wakes,
+    /// What the window hosts say of their windows being covered.
+    covers: Arc<Covers>,
+    /// Where what is remembered of each app's last window is kept.
+    records: PathBuf,
 }
 
 impl Platform for MacPlatform {
-    fn start_host(&mut self, package: &str, app: Option<&AppInfo>) -> Result<(), String> {
-        self.launcher.start(package, app)
+    type Link = Arc<HostLink>;
+    type Records = PathBuf;
+
+    fn now(&mut self) -> Instant {
+        Instant::now()
+    }
+
+    fn log(&mut self, line: &str) {
+        log(line);
+    }
+
+    /// Through Launch Services, from the app's bundle. A Mac app's bundle is rewritten in
+    /// place while it runs (only what changed is written), so a running program never keeps
+    /// its new name or icon from it: it shows them as given.
+    fn start_host(&mut self, package: &str, app: Option<&AppInfo>) -> Result<ProgramIcon, String> {
+        self.launcher
+            .start(package, app)
+            .map(|()| ProgramIcon::AsGiven)
+    }
+
+    /// Nothing to do: the window hosts' listener fails only when this process has no
+    /// descriptor left for a new connection, which only a connection that ends gives back, and
+    /// it waits for that already. A program that starts gives nothing back.
+    fn host_starting(&mut self) {}
+
+    fn attached(&mut self, host: HostId, link: Arc<HostLink>) {
+        self.links.insert(host, link);
+    }
+
+    fn detached(&mut self, host: HostId) {
+        self.links.remove(&host);
+    }
+
+    fn connected(&self, host: HostId) -> bool {
+        self.links.contains_key(&host)
     }
 
     fn send(&mut self, host: HostId, message: &ToHost) {
-        if let Some(link) = self.link(host) {
+        if let Some(link) = self.links.get(&host) {
             link.send(to_wire(message));
         }
     }
 
+    /// The window host that opens a focused window is made the active app, as the user's
+    /// action that opened it asked.
+    fn give_foreground(&mut self, host: HostId) {
+        if let Some(link) = self.links.get(&host) {
+            activate_program(link.process_id());
+        }
+    }
+
     fn disconnect(&mut self, host: HostId) {
-        if let Some(link) = self.link(host) {
+        if let Some(link) = self.links.remove(&host) {
+            link.close();
+        }
+        self.presenter.drop_host(host);
+    }
+
+    fn close_connections(&mut self) {
+        for link in self.links.values() {
             link.close();
         }
     }
 
-    fn request(&mut self, request: TaskRequest) {
-        if self.requests.send(request).is_err() {
-            log("the request thread has ended; a window's change does not reach Android");
-        }
+    /// Nothing waits for the program's end: the app's bundle took the new name and icon while
+    /// it ran ([`MacPlatform::start_host`]).
+    fn host_ended(&mut self, _package: &str, _app: Option<&AppInfo>) {}
+
+    /// Nothing waits for the process's end: a Mac app's bundle is not held by its running
+    /// program, so nothing is let go when it ends.
+    fn host_exited(&mut self, _package: &str) {}
+
+    /// The program's wait status: a signal that a fault or an abort raises is a crash.
+    fn ended_by_crash(&self, exit: u32) -> bool {
+        super::program_end::ended_by_crash(exit)
     }
 
-    fn routes(&mut self, routes: &[Route]) {
-        self.presenter.set_routes(routes);
+    fn request(&mut self, request: TaskRequest) -> bool {
+        self.requests.send(request).is_ok()
     }
 
     fn installed(&mut self, apps: &[AppInfo]) {
@@ -186,18 +268,21 @@ impl Platform for MacPlatform {
     fn pin_requested(&mut self, request: &PinShortcutRequest) {
         if self.pins.send(request.clone()).is_err() {
             // Nobody asks the user: the app hears no at once.
-            self.request(TaskRequest::AnswerPinShortcut {
+            let no = TaskRequest::AnswerPinShortcut {
                 request_id: request.request_id,
                 accepted: false,
-            });
+            };
+            if !self.request(no) {
+                log("the request thread has ended; an app's pin request is not answered");
+            }
         }
     }
 
     fn open_app_page(&mut self, package: &str) -> Result<(), String> {
         // Through the settings app's URL scheme, which reaches it whether it runs already
         // (in the menu bar) or has to start; arguments would reach only a new copy.
-        let url = super::manager::app_page_url(package)
-            .ok_or_else(|| format!("{package} is not a package name"))?;
+        let url =
+            app_page_url(package).ok_or_else(|| format!("{package} is not a package name"))?;
         let mut child = std::process::Command::new("/usr/bin/open")
             .arg(&url)
             .spawn()
@@ -211,9 +296,66 @@ impl Platform for MacPlatform {
         Ok(())
     }
 
+    /// A Mac task window has no media buttons of its own (the app's media session is shown
+    /// in the system's Now Playing), so none is ever pressed.
+    fn media_pressed(&mut self, _package: String, _command: MediaCommand) -> bool {
+        true
+    }
+
+    /// A minimized window shows nothing on a Mac (the Dock shows its picture from when it was
+    /// minimized), so its frames stop and its surfaces go until it is shown again.
+    fn minimized_keeps_frames(&self) -> bool {
+        false
+    }
+
+    fn open_frames(&mut self, host: HostId, window: i32) {
+        if let Some(link) = self.links.get(&host) {
+            self.presenter.open(window, Arc::clone(link));
+        }
+    }
+
+    fn hand_over_frames(&mut self, host: HostId, window: i32) {
+        if let Some(link) = self.links.get(&host) {
+            self.presenter.hand_over(window, Arc::clone(link));
+        }
+    }
+
+    fn close_frames(&mut self, window: i32) {
+        self.presenter.close(window);
+    }
+
+    fn routes(&mut self, routes: &[Route]) {
+        self.presenter.set_routes(routes);
+    }
+
+    fn unroute(&mut self) {
+        self.presenter.set_routes(&[]);
+    }
+
+    /// Nothing reads the list on a Mac: on Windows it is for that host's tests.
+    fn listed(&mut self, _windows: Vec<i32>) {}
+
     fn frames_shown(&mut self) -> u64 {
         self.presenter.frames_shown()
     }
+
+    /// The window manager holds no GPU device on a Mac: the frames are in IOSurfaces, which
+    /// outlive a GPU reset, and only the renderer's device is made again.
+    fn recover_device(&mut self) {}
+
+    /// No device of its own ([`MacPlatform::recover_device`]), so never made again.
+    fn gpu_generation(&mut self) -> u64 {
+        0
+    }
+
+    /// It changes the moment the renderer finds its device lost or makes it again, and the
+    /// renderer's word wakes the manager.
+    fn renderer_generation(&mut self) -> u64 {
+        self.client.device_changes()
+    }
+
+    /// Nothing waits for it on a Mac: on Windows it is for that host's tests.
+    fn gpu_reset_seen(&mut self) {}
 
     fn recover(&mut self, stall: &Stall, packages: Vec<String>) {
         let notice = stall.notice().notification(crate::ui_language::current());
@@ -237,14 +379,108 @@ impl Platform for MacPlatform {
         }
     }
 
-    fn log(&mut self, line: &str) {
-        log(line);
+    fn blank_frames(&mut self) -> Vec<(i32, bool)> {
+        self.presenter.blank_frames()
+    }
+
+    fn watch_blank_frames(&mut self, windows: &[i32]) {
+        self.presenter
+            .watch_blank_frames(windows, self.look.callback());
+    }
+
+    /// The window hosts say it of each window as AppKit tells them; the manager hears each
+    /// change from now on.
+    fn start_cover_events(&mut self) -> Result<(), String> {
+        self.covers.listen(Some(self.covers_wake.callback()));
+        Ok(())
+    }
+
+    fn stop_cover_events(&mut self) {
+        self.covers.listen(None);
+    }
+
+    fn covered_windows(&mut self) -> BTreeSet<i32> {
+        let presenter = &self.presenter;
+        self.covers.covered(|window| presenter.host_of(window))
+    }
+
+    fn desktop_monitors(&mut self) -> Vec<DesktopMonitor> {
+        super::screens::monitors()
+    }
+
+    fn caption_band_at(&mut self, dpi: u32) -> CaptionBand {
+        super::screens::band_at(dpi)
+    }
+
+    fn records(&mut self) -> Option<PathBuf> {
+        Some(self.records.clone())
+    }
+
+    fn remembered_monitor(&mut self, apps: &PathBuf, package: &str) -> Option<String> {
+        remembered_monitor(apps, package)
+    }
+
+    fn remembered_closed_size(&mut self, apps: &PathBuf, package: &str) -> Option<ClosedSize> {
+        remembered_closed_size(apps, package)
+    }
+
+    fn remember_closed_size(
+        &mut self,
+        apps: &PathBuf,
+        package: &str,
+        closed: ClosedSize,
+    ) -> Result<(), String> {
+        remember_closed_size(apps, package, closed)
+    }
+
+    /// Nothing to tell: on a Mac the game controllers follow the front app (`dsa-devices`
+    /// hears which app is active from the system), and the window host with the keyboard
+    /// focus hears them itself.
+    fn focus(&mut self, _focus: &Focus) {}
+
+    /// Nothing follows it on a Mac: on Windows it turns the system's touch gestures off while
+    /// a task window is in front, and a Mac has no such gestures over a window.
+    fn focused(&mut self, _any: bool) {}
+
+    /// Nothing follows it on a Mac: on Windows it starts the trim of the window manager's idle
+    /// memory, and macOS reclaims an idle process's memory itself, with no call to ask for it.
+    fn windows_shown(&mut self, _shown: bool) {}
+
+    /// Nothing follows it on a Mac: on Windows it says when the task windows' Direct3D device
+    /// goes, and the window manager here holds no GPU device.
+    fn note_windows(&mut self) {}
+
+    /// Nothing traces it on a Mac: the stage trace of a resize is the Windows host's.
+    fn trace_resized(&mut self, _task_id: i32, _size: (u32, u32)) {}
+
+    /// Nothing waits for it on a Mac: on Windows it is for that host's tests.
+    fn sized(&mut self, _task_id: i32, _size: (u32, u32), _requests: &[TaskRequest]) {}
+}
+
+/// Makes the app of process `process_id` the active app
+/// (`-[NSRunningApplication activateWithOptions:]`). Since macOS 14 the system lets it only
+/// while the active app yields; before, it is done at once.
+fn activate_program(process_id: u32) {
+    let Ok(pid) = i32::try_from(process_id) else {
+        return;
+    };
+    // NSApplicationActivateIgnoringOtherApps.
+    const IGNORING_OTHER_APPS: usize = 1 << 1;
+    unsafe {
+        let Ok(apps) = class(c"NSRunningApplication") else {
+            return;
+        };
+        let app: *mut AnyObject = msg_send![apps, runningApplicationWithProcessIdentifier: pid];
+        if app.is_null() {
+            return;
+        }
+        let _: bool = msg_send![app, activateWithOptions: IGNORING_OTHER_APPS];
     }
 }
 
 /// Follows the guest's tasks, reconnecting whenever the watch ends or the service starts
 /// listening again (its socket appearing), until `stop` comes.
-fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>, stop: Stop) {
+fn watch_tasks(host_api: PathBuf, events: Sender<Wake>, stop: Stop) {
     let _ = thread::Builder::new()
         .name("dsa-wm-tasks".into())
         .spawn(move || {
@@ -258,11 +494,11 @@ fn watch_tasks(host_api: PathBuf, events: Sender<ManagerEvent>, stop: Stop) {
                 },
                 |feed| {
                     events
-                        .send(match feed {
+                        .send(Wake::Manager(match feed {
                             TaskFeed::Sync(tasks) => ManagerEvent::Sync(tasks),
                             TaskFeed::Task(event) => ManagerEvent::Task(event),
                             TaskFeed::Lost => ManagerEvent::Lost,
-                        })
+                        }))
                         .is_ok()
                 },
                 &stop,
@@ -284,7 +520,7 @@ fn app_windows(host_api: &Path) -> Result<AppWindows, String> {
 fn serve_requests(
     host_api: PathBuf,
     requests: Receiver<TaskRequest>,
-    events: Sender<ManagerEvent>,
+    events: Sender<Wake>,
     drawn: DrawnFrames,
 ) {
     let _ = thread::Builder::new()
@@ -303,7 +539,7 @@ fn serve_requests(
                             request.describe(dsa_host_core::IDENTITY.guest)
                         ));
                         if let TaskRequest::Close { task_id } = request {
-                            let _ = events.send(ManagerEvent::CloseFailed(task_id));
+                            let _ = events.send(Wake::Manager(ManagerEvent::CloseFailed(task_id)));
                         }
                     }
                 }
@@ -351,10 +587,7 @@ pub fn run(places: Places, stop: Stop) -> Result<(), String> {
 }
 
 /// The window manager but its widget panels, until `stop` is set.
-fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
-    // The threads below read the flag between pieces of work; the app windows' listener is
-    // ended by `stop_signal` itself, at once.
-    let stop = stop_signal.shared_flag();
+fn serve(places: Places, stop: Stop) -> Result<(), String> {
     let ports = match SurfacePorts::check_in(WM_LABEL, "dsa-wm") {
         Ok(ports) => Some(ports),
         Err(why) => {
@@ -362,13 +595,20 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
             None
         }
     };
-    let links: Links = Arc::default();
+    // Everything that wakes the manager's loop comes on this channel: the manager's events,
+    // and the wakes of what changed outside them, each sent once until the loop takes it.
+    let (events, received) = channel::<Wake>();
+    let look = Wakes::new(&events, || Wake::Manager(ManagerEvent::Look));
+    let covers_wake = Wakes::new(&events, || Wake::Manager(ManagerEvent::CoversChanged));
+    let monitors = Wakes::new(&events, || Wake::Manager(ManagerEvent::MonitorsChanged));
+    let frames = Wakes::new(&events, || Wake::Frames);
     let drawn = DrawnFrames::new();
-    let presenter = Arc::new(Presenter::new(Arc::clone(&links), ports, drawn.clone()));
+    let presenter = Arc::new(Presenter::new(ports, drawn.clone(), frames.callback()));
+    let covers = Arc::new(Covers::default());
     // The renderer runs in a process of its own, dsa-gfx, which this process starts while
-    // Android runs (none runs while it is stopped) and starts again whenever it ends: a crash in the renderer or MoltenVK then ends only that
-    // process, and the app windows keep their last frame. It serves the guest's streams on the
-    // relay sockets.
+    // Android runs (none runs while it is stopped) and starts again whenever it ends: a crash
+    // in the renderer or MoltenVK then ends only that process, and the app windows keep their
+    // last frame. It serves the guest's streams on the relay sockets.
     let sockets = (
         relay_socket(&places.user, GraphicsStreamKind::Command.port()),
         relay_socket(&places.user, GraphicsStreamKind::ProcessPipe.port()),
@@ -378,6 +618,9 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         sockets,
         display_for_area(display_or_smallest(None)),
     );
+    // The renderer's word on its device wakes the manager: any change is a GPU reset,
+    // followed at once.
+    client.on_device_change(look.callback());
     let fds: CurrentFds = Arc::default();
     let mut launcher = UnixLauncher::installed(fds);
     if let Some(program) = renderer_program() {
@@ -389,7 +632,7 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         Box::new(launcher),
         Arc::clone(&client) as Arc<dyn RendererHandler>,
         BUILD.to_string(),
-        stop_signal.clone(),
+        stop.clone(),
         Arc::clone(&presence),
     ) {
         log(&format!(
@@ -398,15 +641,14 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         ));
     }
 
-    let (events, received) = channel();
-    // The title bar band on each screen, which the main thread measures.
-    super::screens::listen(events.clone());
+    // The screens, which the main thread measures, wake the manager when they change.
+    super::screens::listen(monitors.callback());
     hosts::listen(
         &places.window_manager,
-        Arc::clone(&links),
         events.clone(),
         Arc::clone(&presenter),
-        stop_signal.clone(),
+        Arc::clone(&covers),
+        stop.clone(),
     )?;
     let (requests, to_send) = channel();
     serve_requests(
@@ -415,7 +657,7 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         events.clone(),
         drawn.clone(),
     );
-    watch_tasks(places.host_api.clone(), events.clone(), stop_signal.clone());
+    watch_tasks(places.host_api.clone(), events.clone(), stop.clone());
     // Whether Android runs, from the service's watch of the status, which also says when the
     // settings were saved: the app window settings are read when the watch begins and then.
     {
@@ -427,10 +669,10 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
             move || connect(&host_api),
             Box::new(starts),
             presence,
-            stop_signal.clone(),
+            stop.clone(),
             move || match app_windows(&settings_api) {
                 Ok(apps) => {
-                    let _ = settings_events.send(ManagerEvent::AppWindows(apps));
+                    let _ = settings_events.send(Wake::Manager(ManagerEvent::AppWindows(apps)));
                 }
                 Err(why) => log(&format!(
                     "the window settings of apps cannot be read: {why}"
@@ -456,12 +698,12 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
     super::notifications::show(
         places.host_api.clone(),
         places.user.root.join("notifications"),
-        stop_signal.clone(),
+        stop.clone(),
         &pins,
         notification_work,
         Arc::clone(&launcher),
     );
-    super::clipboard::share(places.host_api.clone(), stop_signal.clone());
+    super::clipboard::share(places.host_api.clone(), stop.clone());
     // Android that crashes is said in the Notification Center, as DSA's own news.
     {
         let news = Mutex::new(news.clone());
@@ -487,7 +729,7 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         }
     }
     let platform = MacPlatform {
-        links: Arc::clone(&links),
+        links: HashMap::new(),
         presenter: Arc::clone(&presenter),
         requests,
         launcher,
@@ -495,24 +737,69 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
         pins,
         host_api: places.host_api.clone(),
         news,
+        client: Arc::clone(&client),
+        look: look.clone(),
+        covers_wake: covers_wake.clone(),
+        covers,
+        records: places.user.apps(),
     };
     let mut manager = Manager::new(platform);
     // A window that opens with no frame asks the guest for its task's frame until one arrives.
     manager.watch_frames(drawn);
-    let mut last_tick = Instant::now();
-    // The renderer's word on its device: any change is a GPU reset, followed at once.
-    let mut device_changes = client.device_changes();
-    while !stop.load(Ordering::Relaxed) {
-        let changes = client.device_changes();
-        if changes != device_changes {
-            device_changes = changes;
-            manager.handle(ManagerEvent::GpuReset, Instant::now());
-        }
-        match received.recv_timeout(PRESENT_TICK) {
-            Ok(event) => {
+    // The title bar band on each screen, as measured so far: a measure before the wake was
+    // in place was heard by no one.
+    manager.caption_geometry();
+    // The stop wakes the loop.
+    let stop_wake = look.clone();
+    let _stop_wakes = stop.close_on_stop(Closer::new(move || stop_wake.ring()));
+    run_loop(
+        &mut manager,
+        &received,
+        &presenter,
+        &stop,
+        &[&look, &covers_wake, &monitors, &frames],
+    );
+    manager.finish();
+    log("dsa-wm stopped");
+    Ok(())
+}
+
+/// The manager's loop: it sleeps until an event comes, one of its windows' timers is due, or
+/// a frame that waits for its window host is due ([`Presenter::next_due`]); with none of them
+/// it sleeps for good. `wakes` are the look, covers, monitors and frames wakes, in that order.
+fn run_loop(
+    manager: &mut Manager<MacPlatform>,
+    received: &Receiver<Wake>,
+    presenter: &Presenter,
+    stop: &Stop,
+    wakes: &[&Wakes; 4],
+) {
+    let [look, covers, monitors, frames] = *wakes;
+    while !stop.is_stopped() {
+        let mut next = manager.next_wake();
+        earliest(&mut next, presenter.next_due());
+        let woken = match next {
+            Some(at) => received.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => received.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match woken {
+            Ok(Wake::Frames) => {
+                // Only the presenter has something due: the manager has nothing new.
+                frames.taken();
+                presenter.tick(Instant::now());
+                continue;
+            }
+            Ok(Wake::Manager(event)) => {
+                // A wake taken: the next ring of its kind sends another.
+                match &event {
+                    ManagerEvent::Look => look.taken(),
+                    ManagerEvent::CoversChanged => covers.taken(),
+                    ManagerEvent::MonitorsChanged => monitors.taken(),
+                    _ => {}
+                }
                 // A failure in the rules must not end the window manager; the event is lost.
                 let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    manager.handle(event, Instant::now())
+                    manager.handle(event)
                 }));
                 if handled.is_err() {
                     log("an event from Android or a window could not be handled; it is skipped");
@@ -521,29 +808,21 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        let now = Instant::now();
-        presenter.tick(now);
-        if now.saturating_duration_since(last_tick) >= TICK {
-            last_tick = now;
-            manager.tick(now);
-        }
+        presenter.tick(Instant::now());
+        manager.after_wake();
     }
-    manager.finish();
-    for link in links.lock().unwrap_or_else(|e| e.into_inner()).values() {
-        link.close();
-    }
-    log("dsa-wm stopped");
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use dsa_host_core::compositor::window_sizing::vectors::TIMING;
+    use dsa_host_core::compositor::window_sizing::MANAGER_TICK;
 
     #[test]
     fn nfr8_the_macos_manager_keeps_the_shared_timing() {
-        assert_eq!(super::TICK, TIMING.tick);
+        // The manager's looks are paced by the shared manager, and a frame goes without its
+        // window host's answer after the shared wait: the same on every host.
+        assert_eq!(MANAGER_TICK, TIMING.tick);
         assert_eq!(super::super::frame_slots::PRESENT_WAIT, TIMING.present_wait);
-        assert!(super::PRESENT_TICK < TIMING.present_wait);
     }
 }

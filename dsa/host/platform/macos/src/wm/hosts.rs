@@ -3,10 +3,12 @@
 //! The window hosts dial the window manager's socket (`window-manager.sock` in the user's DSA
 //! folder, mode 0600). A thread takes each connection, runs the handshake and the `Attach`,
 //! and reads what the window host says from then on: what the user did to its windows goes
-//! to the manager, and each frame it showed to the presenter. A malformed message is logged
-//! and dropped; it never ends the window manager.
+//! to the manager, each frame it showed to the presenter, and whether its windows are covered
+//! to [`Covers`]. A malformed message is logged and dropped; it never ends the window manager.
+//!
+//! When the connection breaks without the window manager ending it, the thread waits a moment
+//! for the program's end ([`super::program_end`]), so the manager knows whether it crashed.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -18,6 +20,7 @@ use dsa_host_core::accept_wait::{Held, Release};
 use dsa_host_core::compositor::window_hosts::{
     accept_window_host, answer_attached, report_from_wire, HostId,
 };
+use dsa_host_core::compositor::window_manager::ManagerEvent;
 use dsa_host_core::host_api::HostApiClient;
 use dsa_host_unix::socket::{current_uid, UnixLocalConnector, UnixLocalListener};
 use dsa_protocol::window_host::types::envelope::Body;
@@ -26,9 +29,11 @@ use dsa_protocol::window_host::{decode, encode_body};
 use dsa_transport::local::LocalListener;
 use dsa_transport::{Closer, Connection, FrameSender, Stop, StopRegistration, TransportError};
 
+use super::covers::Covers;
 use super::log;
-use super::manager::ManagerEvent;
 use super::present::Presenter;
+use super::program_end::{describe_end, EXIT_WAIT, PROGRAM_ENDS};
+use super::run::Wake;
 
 /// The build the window manager names itself by to the window hosts.
 pub const BUILD: &str = concat!("dsa-wm ", env!("CARGO_PKG_VERSION"));
@@ -70,19 +75,28 @@ impl HostLink {
     /// A link that sends nowhere but succeeds, for tests of what depends on one.
     #[cfg(test)]
     pub fn silent(id: HostId, process_id: u32) -> HostLink {
-        struct Silent;
-        impl FrameSender for Silent {
-            fn send(&mut self, _frame: &[u8]) -> Result<(), TransportError> {
+        HostLink::recording(id, process_id).0
+    }
+
+    /// A link that keeps what it is sent, for tests of what depends on one.
+    #[cfg(test)]
+    pub fn recording(id: HostId, process_id: u32) -> (HostLink, Arc<Mutex<Vec<Vec<u8>>>>) {
+        struct Recording(Arc<Mutex<Vec<Vec<u8>>>>);
+        impl FrameSender for Recording {
+            fn send(&mut self, frame: &[u8]) -> Result<(), TransportError> {
+                self.0.lock().unwrap().push(frame.to_vec());
                 Ok(())
             }
         }
-        HostLink {
+        let sent = Arc::default();
+        let link = HostLink {
             id,
             process_id,
-            sender: Mutex::new(Some(Box::new(Silent))),
+            sender: Mutex::new(Some(Box::new(Recording(Arc::clone(&sent))))),
             closed: AtomicBool::new(false),
             closer: None,
-        }
+        };
+        (link, sent)
     }
 
     /// Sends `body` to the window host. False when the connection is gone.
@@ -109,16 +123,13 @@ impl HostLink {
     }
 }
 
-/// The connected window hosts, by connection.
-pub type Links = Arc<Mutex<HashMap<HostId, Arc<HostLink>>>>;
-
 /// Listens on `socket` for window hosts until `stop` is set. An error when the socket cannot
 /// be made.
 pub fn listen(
     socket: &Path,
-    links: Links,
-    events: Sender<ManagerEvent>,
+    events: Sender<Wake>,
     presenter: Arc<Presenter>,
+    covers: Arc<Covers>,
     stop: Stop,
 ) -> Result<(), String> {
     if let Some(folder) = socket.parent() {
@@ -174,10 +185,10 @@ pub fn listen(
                 }
                 let id = HostId(next);
                 next += 1;
-                let (links, events, presenter, stop) = (
-                    Arc::clone(&links),
+                let (events, presenter, covers, stop) = (
                     events.clone(),
                     Arc::clone(&presenter),
+                    Arc::clone(&covers),
                     stop.clone(),
                 );
                 let hold = held.hold();
@@ -186,7 +197,7 @@ pub fn listen(
                     .spawn(move || {
                         // Dropped after the connection, which `serve` ends first.
                         let _hold = hold;
-                        serve(connection, id, links, events, presenter, stop)
+                        serve(connection, id, events, presenter, covers, stop)
                     });
             }
         })
@@ -205,9 +216,9 @@ fn refusal_is_worth_logging(why: &str) -> bool {
 fn serve(
     mut connection: Box<dyn Connection>,
     id: HostId,
-    links: Links,
-    events: Sender<ManagerEvent>,
+    events: Sender<Wake>,
     presenter: Arc<Presenter>,
+    covers: Arc<Covers>,
     stop: Stop,
 ) {
     let attach = match accept_window_host(&mut *connection, BUILD, HANDSHAKE) {
@@ -235,24 +246,46 @@ fn serve(
             return;
         }
     };
-    links
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, Arc::clone(&link));
+    let package = attach.package_name.clone();
+    let process_id = attach.process_id;
+    // Followed from now, so the end heard when the connection breaks is this program's.
+    PROGRAM_ENDS.follow(process_id);
     let attached = ManagerEvent::Attached {
         host: id,
+        link: Arc::clone(&link),
         package: attach.package_name,
         launch: attach.launch,
         shortcut: attach.shortcut_id,
     };
-    if events.send(attached).is_ok() {
-        read(&mut *connection, &link, &events, &presenter, stop.flag());
+    let mut exit = None;
+    if events.send(Wake::Manager(attached)).is_ok() {
+        let broke = read(
+            &mut *connection,
+            &link,
+            &events,
+            &presenter,
+            &covers,
+            stop.flag(),
+        );
+        if let Some(error) = broke {
+            // Its windows close with it and Android ends their tasks, or, when it crashed, it
+            // starts again with its windows; the log says which it was.
+            exit = PROGRAM_ENDS.take(process_id, EXIT_WAIT);
+            let how = exit.map_or_else(
+                || "it still runs, or how it ended is not known".to_string(),
+                describe_end,
+            );
+            log(&format!(
+                "{package}'s window program (process {process_id}) is gone: {error} ({how})"
+            ));
+        }
     }
+    PROGRAM_ENDS.forget(process_id);
     link.close();
     connection.close();
-    links.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-    presenter.host_gone(id, link.process_id());
-    let _ = events.send(ManagerEvent::Gone { host: id });
+    presenter.host_gone(process_id);
+    covers.host_gone(id);
+    let _ = events.send(Wake::Manager(ManagerEvent::Gone { host: id, exit }));
 }
 
 /// The link to window host `id` (process `process_id`) over `connection`, which `sender` writes
@@ -286,19 +319,23 @@ fn next_frame(connection: &mut dyn Connection) -> Result<Vec<u8>, TransportError
     connection.recv(None)
 }
 
-/// Reads the window host's messages until it goes or the window manager stops.
+/// Reads the window host's messages until it goes or the window manager stops. Returns why
+/// the connection broke when it broke without the window manager ending it.
 fn read(
     connection: &mut dyn Connection,
     link: &HostLink,
-    events: &Sender<ManagerEvent>,
+    events: &Sender<Wake>,
     presenter: &Presenter,
+    covers: &Covers,
     stop: &AtomicBool,
-) {
+) -> Option<TransportError> {
     let id = link.id();
     let mut malformed_logged = false;
     while !stop.load(Ordering::Relaxed) && !link.is_closed() {
-        let Ok(frame) = next_frame(connection) else {
-            return;
+        let frame = match next_frame(connection) {
+            Ok(frame) => frame,
+            Err(_) if link.is_closed() || stop.load(Ordering::Relaxed) => return None,
+            Err(error) => return Some(error),
         };
         let Ok(envelope) = decode(&frame) else {
             if !malformed_logged {
@@ -312,15 +349,18 @@ fn read(
         };
         if let Body::FramePresented(presented) = &body {
             presenter.presented(id, presented.task_id, presented.sequence, Instant::now());
+        } else if let Body::WindowCovered(covered) = &body {
+            covers.reported(id, covered.task_id, covered.covered);
         } else if let Some(report) = report_from_wire(&body) {
             if events
-                .send(ManagerEvent::Report { host: id, report })
+                .send(Wake::Manager(ManagerEvent::Report { host: id, report }))
                 .is_err()
             {
-                return;
+                return None;
             }
         }
     }
+    None
 }
 
 #[cfg(test)]
