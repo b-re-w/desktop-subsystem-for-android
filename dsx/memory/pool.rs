@@ -8,8 +8,8 @@
 use crate::PAGE;
 use std::io::{Error, ErrorKind, Result};
 
-#[cfg(windows)]
-#[path = "pool.mingw.rs"]
+#[cfg_attr(windows, path = "pool.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "pool.linux.rs")]
 mod host;
 
 /// One process's view of a pool.
@@ -80,6 +80,16 @@ impl Pool {
         let first = at - at % PAGE;
         let end = (at + len).div_ceil(PAGE) * PAGE;
         self.host.commit(first, end - first)
+    }
+
+    /// Lets code in the committed pages that hold `len` bytes from `at` run in this process.
+    /// A guest's kernel is code in its own memory, so the process that made the pool, which
+    /// runs that kernel, may do this; a process that opened the pool may not, and is refused.
+    pub fn allow_code(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        let first = at - at % PAGE;
+        let end = (at + len).div_ceil(PAGE) * PAGE;
+        self.host.allow_code(first, end - first)
     }
 
     /// Gives the host back the memory of the whole pages from `at` for `len` bytes. What was

@@ -86,6 +86,37 @@ fn nfr1_pages_are_given_back_whole_and_only_inside_the_pool() {
 }
 
 #[test]
+fn fr48_a_process_that_opened_a_pool_runs_no_code_in_it() {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+    let pool = Pool::create(16 * PAGE).unwrap();
+    pool.commit(0, PAGE).unwrap();
+    let mut own: HANDLE = std::ptr::null_mut();
+    // SAFETY: a second handle of this process to the same pool, as a guest process is given.
+    let done = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            pool.handle() as HANDLE,
+            GetCurrentProcess(),
+            &mut own,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    assert_ne!(done, 0);
+    // SAFETY: the handle was made above for this view alone.
+    let opened = unsafe { Pool::open(own as usize, 16 * PAGE) }.unwrap();
+    pool.write(0, &[5]).unwrap();
+    let mut read = [0u8; 1];
+    opened.read(0, &mut read).unwrap();
+    assert_eq!(read, [5]);
+    assert_eq!(
+        opened.allow_code(0, PAGE).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
 fn fr52_a_process_the_owner_starts_does_not_inherit_the_pool() {
     let pool = Pool::create(4 * PAGE).unwrap();
     let mut flags = 0;
