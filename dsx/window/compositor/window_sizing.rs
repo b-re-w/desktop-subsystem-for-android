@@ -298,7 +298,7 @@ pub fn maximized_position(start: i32, area: i32, outer: i32, border: i32) -> i32
 /// `frame` pixels in each direction: its client area is the whole work area, and never the
 /// whole monitor. The taskbar stays visible, and the guest is asked for the work area's size.
 ///
-/// Windows does not give a task window that size by itself. It proposes a maximised size
+/// A host may not give a task window that size by itself. One proposes a maximised size
 /// measured on the primary monitor, and the client area of a window whose title bar is drawn
 /// in its client area can come out as large as the monitor, under the taskbar. So the window
 /// keeps every maximised size to this one, on its own monitor: on a monitor smaller than the
@@ -516,9 +516,9 @@ fn fit_placement(frame: (u32, u32), view: (u32, u32)) -> FramePlacement {
 /// (`band`, then `fill`, as the title bar's band reads it) when it is known, else the app's
 /// splash background, else the theme's window colour.
 ///
-/// A window without a surface of its own behind its visuals (on Windows,
-/// `WS_EX_NOREDIRECTIONBITMAP`) shows the desktop wherever no visual covers it, so every
-/// host puts this colour under the frame. Only a `see_through` window, whose transparency is
+/// A window without a surface of its own behind its visuals (a host's window can be made
+/// without one) shows the desktop wherever no visual covers it, so every host puts this
+/// colour under the frame. Only a `see_through` window, whose transparency is
 /// the point, gets none. `theme` is asked only when nothing of the app's is known. The frame
 /// itself is never scaled for it: it stays where [`frame_placement`] puts it.
 pub fn uncovered_fill(
@@ -572,24 +572,26 @@ impl MoveLoop {
     }
 }
 
-/// How the desktop's move or size loop of a window started. Windows runs both loops from one
-/// `WM_SYSCOMMAND` (`SC_SIZE` for an edge, `SC_MOVE` for the title bar, from the pointer or the
-/// keyboard) and sends `WM_SIZING` in either: inside a move loop it changes the size itself
-/// (restoring a snapped window as the drag starts, a snap preview, the drop on a snap zone).
+/// How the desktop's move or size loop of a window started. A host can run both loops from one
+/// system command message (its size command for an edge, its move command for the title bar,
+/// from the pointer or the keyboard) and send its resize message in either: inside a move loop
+/// it changes the size itself (restoring a snapped window as the drag starts, a snap preview,
+/// the drop on a snap zone).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LoopKind {
     /// No loop is running.
     #[default]
     None,
-    /// The window is moved: every size Windows proposes is its own choice.
+    /// The window is moved: every size the host proposes is its own choice.
     Move,
     /// The user drags an edge.
     Size,
 }
 
 impl LoopKind {
-    /// The loop a `WM_SYSCOMMAND` starts, from whether its command is the size command and
-    /// whether it is the move command; `None` for any other command (the loop kind stays).
+    /// The loop the host's system command message starts, from whether its command is the
+    /// size command and whether it is the move command; `None` for any other command (the
+    /// loop kind stays).
     pub fn started_by(size_command: bool, move_command: bool) -> Option<LoopKind> {
         match (size_command, move_command) {
             (true, _) => Some(LoopKind::Size),
@@ -599,8 +601,8 @@ impl LoopKind {
     }
 }
 
-/// Whether a `WM_SIZING` is the user dragging an edge: only inside a size loop. In a move loop
-/// the sizes Windows proposes are taken as they are.
+/// Whether the host's resize message is the user dragging an edge: only inside a size loop.
+/// In a move loop the sizes the host proposes are taken as they are.
 pub fn is_edge_drag(kind: LoopKind, wm_sizing: bool) -> bool {
     wm_sizing && kind == LoopKind::Size
 }
@@ -1531,7 +1533,7 @@ pub fn frame_rect(request: FrameRectRequest) -> (i32, i32, i32, i32) {
 
 /// The rectangle a proposal (`proposed`, x, y, width, height) stands for while the user drags
 /// an edge: the one the pointer last asked for (`pointer`, as the desktop reported it while
-/// sizing). Windows ends a size loop with one more proposal built from a rectangle the window
+/// sizing). A host can end a size loop with one more proposal built from a rectangle the window
 /// was held to earlier in the drag (the size of a frame it showed then), not from where the
 /// pointer let go. Taken as it is, the guest was asked for that smaller, older size and the
 /// window shrank to it after the release. Outside an edge drag, or before the pointer asked
@@ -1572,7 +1574,7 @@ pub fn kept_frame_action(held: bool, arranged: bool) -> KeptFrame {
 }
 
 /// Inputs and the decisions the sizing policy makes for them, which every host's adapter runs
-/// through its own pure functions, so Windows and macOS decide alike for the same input.
+/// through its own pure functions, so every host decides alike for the same input.
 pub mod vectors {
     use std::time::Duration;
 
@@ -1857,7 +1859,8 @@ mod tests {
     fn fr4_the_release_of_an_edge_drag_keeps_the_size_the_pointer_left() {
         let mut pointer = None;
         let mut shown = (343, 343, 1027, 891);
-        // Each step: the pointer's rectangle (WM_SIZING), then Windows' proposal for it.
+        // Each step: the pointer's rectangle (the host's resize message), then the host's
+        // proposal for it.
         for asked in [1041, 1055, 1069] {
             pointer = Some((343, 343, asked, 891));
             let taken = edge_drag_proposal(pointer, (343, 343, asked, 891), true);
@@ -1872,7 +1875,7 @@ mod tests {
         }
         // The 1069 frame arrives and the window takes it.
         shown = (343, 343, 1069, 891);
-        // The release: Windows proposes a rectangle the window was held to mid-drag.
+        // The release: the host proposes a rectangle the window was held to mid-drag.
         let released = edge_drag_proposal(pointer, (343, 343, 1041, 891), true);
         assert_eq!(released, (343, 343, 1069, 891));
         assert_eq!((released.2, released.3), (shown.2, shown.3));
@@ -2171,7 +2174,7 @@ mod tests {
     fn fr4_a_window_maximised_on_a_monitor_smaller_than_the_primary_stays_on_its_screen() {
         // A 2048x1152 monitor whose work area is 2048x1104, beside a larger primary one, at
         // 100%: the window fills its own work area, 2064x1120 with its borders, whatever size
-        // Windows measured on the primary monitor.
+        // the host measured on the primary monitor.
         assert_eq!(maximized_outer((2048, 1104), (16, 16)), (2064, 1120));
         // On a 4K monitor it fills that work area as well: the guest's largest frame is shown
         // in it, and the window does not shrink to it.
@@ -2236,8 +2239,8 @@ mod tests {
             shown_frame_placement(frame, follow.view(), (1, 1), true, follow.stretched())
         };
         // FLO restored at 471x831 on the 2880x1800 main monitor at 200%, maximised (the button,
-        // a double click on the title bar and SC_MAXIMIZE take the same path): the client
-        // becomes 2880x1704 and no frame of that size has come yet.
+        // a double click on the title bar and the host's maximise command take the same path):
+        // the client becomes 2880x1704 and no frame of that size has come yet.
         let mut follow = FrameFollow::new((471, 831));
         follow.set_limit(Some((2880, 2880)));
         assert_eq!(follow.frame_arrived((471, 831)), Arrival::Show);
@@ -2954,7 +2957,7 @@ mod tests {
 
     #[test]
     fn fr4_a_drag_200_100_200_resizes_nothing_mid_drag_and_ends_at_the_size_it_started() {
-        // One drag from a 200% monitor onto a 100% one and back. Windows suggests each size
+        // One drag from a 200% monitor onto a 100% one and back. The host suggests each size
         // by its own rounding (the whole window, frame included, at the ratio of the DPIs),
         // a few pixels off the task's size at the window's scale.
         for mode in [ScalingMode::App, ScalingMode::System] {
@@ -3400,8 +3403,8 @@ mod tests {
 
     #[test]
     fn fr4_a_move_loop_is_never_an_edge_drag_even_when_windows_sends_wm_sizing() {
-        // The trace: the title bar is dragged to the top right snap zone, and Windows sends
-        // WM_SIZING for the zone's 1462x863 inside the move loop.
+        // The trace: the title bar is dragged to the top right snap zone, and the host sends
+        // its resize message for the zone's 1462x863 inside the move loop.
         assert!(!is_edge_drag(LoopKind::Move, true));
         assert!(!is_edge_drag(LoopKind::None, true));
         let rect = frame_rect(FrameRectRequest {

@@ -941,7 +941,7 @@ mod tests {
     #[test]
     fn fr6_a_character_beyond_the_basic_plane_is_typed_from_its_two_halves() {
         let mut input = TextInput::new(2);
-        // U+1F600, as two WM_CHAR code units.
+        // U+1F600, as two code units of the host's character message.
         assert_eq!(input.character(0xd83d), None);
         assert_eq!(
             input.character(0xde00),

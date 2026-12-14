@@ -644,8 +644,8 @@ mod tests {
             top_left((471, 831)),
         );
         assert_eq!(follow.in_place(), None);
-        // A maximised window sent to another monitor (Win+Shift+arrow): the two client areas do
-        // not overlap, so it has not grown, even onto a larger monitor.
+        // A maximised window sent to another monitor (the host's key for it): the two client
+        // areas do not overlap, so it has not grown, even onto a larger monitor.
         assert!(!grown(rect(0, 0, 1920, 1032), rect(1920, 0, 2560, 1380)));
         // A held window whose monitor's scale changes lets any in-place frame go.
         let (old, new) = flo_maximised();

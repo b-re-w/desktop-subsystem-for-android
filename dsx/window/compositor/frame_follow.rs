@@ -847,7 +847,7 @@ mod tests {
         assert_eq!(follow.frame_arrived((2880, 1704)), Arrival::Show);
         assert_eq!(follow.shown(), Some((2880, 1704)));
         assert_eq!(follow.view(), (2880, 1704));
-        // Windows proposes the maximised size again (a change of frame or of the work area):
+        // The host proposes the maximised size again (a change of frame or of the work area):
         // the window takes it as it is, and nothing claims a size for it.
         assert_eq!(follow.size_for((2880, 1704)), None);
         assert!(!follow.claimed());
@@ -862,8 +862,8 @@ mod tests {
     #[test]
     fn fr4_a_maximise_whose_frame_comes_before_the_window_takes_its_size_shows_that_frame() {
         // The Clock app at 2048x1622 is maximised on the 2880x1800 main monitor at 200%. The
-        // window begins to hold its size and the guest is asked for 2880x1704 when Windows
-        // proposes it; Windows' maximise animation holds the window's own resize back for
+        // window begins to hold its size and the guest is asked for 2880x1704 when the host
+        // proposes it; the host's maximise animation holds the window's own resize back for
         // about 400 ms, and the app's frame of 2880x1704 comes after 231 ms, before it.
         let mut follow = FrameFollow::new((2048, 1622));
         follow.set_limit(Some((2880, 2880)));
@@ -926,7 +926,7 @@ mod tests {
     }
 
     /// Where a window that holds its size shows its last frame after it took `new` from `old`,
-    /// as the window does it at WM_SIZE: `view_taken`, then `grew`.
+    /// as the window does it at the host's resize message: `view_taken`, then `grew`.
     fn take_held_size(follow: &mut FrameFollow, old: (u32, u32), new: (u32, u32)) {
         follow.view_taken(new);
         let shown = follow.shown().unwrap_or(old);
@@ -951,11 +951,11 @@ mod tests {
         // the window holds its size and has its frame of that size. Maximised from there, it is
         // proposed 2560x1380 and the guest is asked for it while the window still is 1280x1380:
         // set_held began no wait, the window held its size already. The guest keeps the task at
-        // 2400x1380 and that frame comes before WM_SIZE (anything slow ahead of view_taken there
-        // gives it the time, as a title bar once drawn there did). The window must not wait again
-        // from that frame: every later frame of 2400x1380 would be taken for the app's old
-        // drawing, and the window would show a shrunk copy of it at its top left, the rest
-        // filled, until it changed size again.
+        // 2400x1380 and that frame comes before the host's resize message (anything slow ahead
+        // of view_taken there gives it the time, as a title bar once drawn there did). The
+        // window must not wait again from that frame: every later frame of 2400x1380 would be
+        // taken for the app's old drawing, and the window would show a shrunk copy of it at its
+        // top left, the rest filled, until it changed size again.
         let mut follow = FrameFollow::new((1000, 800));
         follow.set_limit(Some((2400, 1380)));
         follow.frame_arrived((1000, 800));
@@ -1375,7 +1375,7 @@ mod tests {
         };
         check(&follow, old_frame, (1, 1), OLD_DPI);
 
-        // WM_DPICHANGED: the window takes the desktop's suggestion, once.
+        // The host's scale change message: the window takes the desktop's suggestion, once.
         assert_eq!(follow.scale_changed(suggested), suggested);
         // The scale may reach the frame before the window has its new rectangle.
         let measured = to_window_size(old_frame, interim);
