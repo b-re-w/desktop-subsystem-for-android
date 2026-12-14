@@ -1,11 +1,25 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 #
-# The kernel is built as x86-64 code that the host process loads and calls. It never runs in
-# an interrupt handler of the processor itself, so nothing below a stack pointer is safe from
-# an interrupt the host process delivers: no red zone.
+# The kernel is built as x86-64 code that the host process loads and calls.
+#
+# It never runs in an interrupt handler of the processor itself, so nothing below a stack
+# pointer is safe from an interrupt the host process delivers: no red zone.
+#
+# The host process puts the kernel wherever its address space has room, which differs from
+# host to host and from run to run, so the kernel is position independent and the host
+# process applies its relocations. Every symbol is hidden, so that the compiler reaches the
+# kernel's own data relative to the instruction and not through a table.
+#
+# Only the general registers: a kernel thread then has no vector or floating point state for
+# a switch to save.
 
 KBUILD_DEFCONFIG := hosted_defconfig
 
-KBUILD_CFLAGS += -m64 -mno-red-zone -mcmodel=kernel -fno-pic
+KBUILD_CFLAGS += -m64 -mno-red-zone -mgeneral-regs-only
+KBUILD_CFLAGS += -fPIE -include $(srctree)/include/linux/hidden.h
 KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
+LDFLAGS_vmlinux := -pie --no-dynamic-linker -z norelro
+
+# Until the kernel links, show every symbol that is missing, not the first twenty.
+LDFLAGS_vmlinux += --error-limit=0
