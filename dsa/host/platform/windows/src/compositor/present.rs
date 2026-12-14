@@ -65,18 +65,15 @@ use dsa_host_core::compositor::present_watch::{FrameStatistics, PresentWatch};
 use dsa_host_core::compositor::resize_latency::ResizeLatency;
 use dsa_host_core::compositor::splash;
 use dsa_host_core::compositor::surface_calls::{
-    assemble_read, band_from_answer, PendingCalls, SURFACE_OP_CAPTION, SURFACE_OP_FILL,
-    SURFACE_OP_PRESENT_FRAME, SURFACE_OP_PRESENT_KEPT, SURFACE_OP_READ_FRAME,
-    SURFACE_OP_RELEASE_ALL, SURFACE_OP_RELEASE_FRAME, SURFACE_OP_RELEASE_SPLASH, SURFACE_OP_SPLASH,
-    SURFACE_OP_TICK,
+    assemble_read, band_from_answer, SURFACE_OP_CAPTION, SURFACE_OP_FILL, SURFACE_OP_PRESENT_FRAME,
+    SURFACE_OP_PRESENT_KEPT, SURFACE_OP_READ_FRAME, SURFACE_OP_RELEASE_ALL,
+    SURFACE_OP_RELEASE_FRAME, SURFACE_OP_RELEASE_SPLASH, SURFACE_OP_SPLASH, SURFACE_OP_TICK,
 };
 use dsa_host_core::compositor::window_sizing::{
     placement_ratios, shown_frame_placement, to_task_length, uncovered_fill, window_size_of,
     FramePlacement, Scale,
 };
-use dsa_protocol::window_host::encode_body;
-use dsa_protocol::window_host::types::{envelope::Body, SurfaceAnswer, SurfaceCall};
-use dsa_transport::FrameSender;
+use dsa_protocol::window_host::types::{SurfaceAnswer, SurfaceCall};
 use windows::core::IUnknown;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -106,63 +103,8 @@ const CALL_WAIT: Duration = Duration::from_secs(2);
 /// How long reading a frame back waits for every part of it.
 const READ_WAIT: Duration = Duration::from_secs(5);
 
-/// The connection a window host asks the window manager's GPU over: it sends each
-/// [`SurfaceCall`] and waits for its answer, which the thread that reads the connection hands
-/// in ([`SurfaceLink::answered`]).
-pub struct SurfaceLink {
-    sender: Arc<Mutex<Box<dyn FrameSender>>>,
-    calls: PendingCalls,
-}
-
-impl SurfaceLink {
-    pub fn new(sender: Arc<Mutex<Box<dyn FrameSender>>>) -> Arc<SurfaceLink> {
-        Arc::new(SurfaceLink {
-            sender,
-            calls: PendingCalls::new(),
-        })
-    }
-
-    /// Sends `call` and returns its answers. An error when the connection is gone or the
-    /// window manager did not answer in time.
-    fn call(&self, mut call: SurfaceCall, wait: Duration) -> Result<Vec<SurfaceAnswer>, String> {
-        let id = self.calls.begin().map_err(|e| e.to_string())?;
-        call.call_id = id;
-        let frame = encode_body(Body::SurfaceCall(call));
-        let sent = self
-            .sender
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .send(&frame);
-        if let Err(why) = sent {
-            self.calls.abandon(id);
-            return Err(format!("could not ask the window manager: {why}"));
-        }
-        self.calls.wait(id, wait).map_err(|e| e.to_string())
-    }
-
-    /// An answer came from the window manager.
-    pub fn answered(&self, answer: SurfaceAnswer) {
-        self.calls.deliver(answer);
-    }
-
-    /// The connection ended: every call waiting on it ends, and none starts until
-    /// [`SurfaceLink::reopen`].
-    pub fn close(&self) {
-        self.calls.close();
-    }
-
-    /// A new window manager replaced the one that ended: calls go to it, over the sender this
-    /// link was made with, which now reaches it.
-    pub fn reopen(&self) {
-        self.calls.reopen();
-    }
-
-    /// Whether the window manager can be asked: false from the end of its connection until a
-    /// new window manager has replaced it.
-    pub fn is_up(&self) -> bool {
-        !self.calls.is_closed()
-    }
-}
+/// The connection a window host asks the window manager's GPU over, which the shared core keeps.
+pub use dsa_host_core::compositor::surface_calls::SurfaceLink;
 
 /// This process's DirectComposition device, made without a rendering device, and how many
 /// times it was made. Every task window of the process shares it.

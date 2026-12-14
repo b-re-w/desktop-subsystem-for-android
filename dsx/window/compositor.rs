@@ -14,6 +14,7 @@
 //! [`idle_device`] says when the graphics device is let go of and made again,
 //! [`manager_looks`] when a window manager next looks at its windows' timers,
 //! [`overlay_windows`] where an app's overlay windows go on the desktop,
+//! [`read_back_frames`] turns a frame the renderer read back into the order a surface takes,
 //! [`resize_latency`] measures how long a resized window waits for a frame of its new size,
 //! [`resize_pacing`] sends a drag's sizes no faster than the app draws them, and
 //! [`resize_queue`] holds and folds the sizes that wait for it,
@@ -26,7 +27,8 @@
 //! [`window_monitor`] which monitor an app's window opens on, and where,
 //! [`window_reconnect`] how an app window host outlives its window manager,
 //! [`window_tasks`] which guest task each of a window host's windows shows,
-//! [`surface_calls`] what an app window host asks of the window manager's GPU,
+//! [`surface_calls`] what an app window host asks of the window manager's GPU, and on a host
+//! that shares frame surfaces, `surface` and `surface_port` the surfaces and their handing over,
 //! [`task_windows`] the size a task's window opens at and the changes its window carries out,
 //! [`visible_change`] says when a press first visibly changes a window,
 //! [`window_buffers`] what a window holds in buffers of its size, and
@@ -46,12 +48,21 @@ pub mod grown_window;
 pub mod idle_device;
 pub mod manager_looks;
 pub mod overlay_windows;
+pub mod read_back_frames;
 pub mod resize_latency;
 pub mod resize_pacing;
 pub mod resize_queue;
 pub mod shown_windows;
 pub mod splash;
+// The frame surfaces a window manager shares with its window hosts, and how they are handed
+// over, on the hosts that share them this way.
+#[cfg(target_os = "macos")]
+#[path = "compositor/surface.macos.rs"]
+pub mod surface;
 pub mod surface_calls;
+#[cfg(target_os = "macos")]
+#[path = "compositor/surface_port.macos.rs"]
+pub mod surface_port;
 pub mod task_windows;
 pub mod visible_change;
 pub mod window_buffers;

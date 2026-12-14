@@ -12,13 +12,16 @@
 //!
 //! This module holds the parts both ends share and that name no OS API: the operations, the
 //! wire form of a band sample, how a frame read back is cut and put together again, and the
-//! calls a window host waits on ([`PendingCalls`]).
+//! calls a window host waits on ([`PendingCalls`]), and the window host's end of the
+//! connection they travel over ([`SurfaceLink`]).
 
 use std::collections::HashMap;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use dsx_protocol::window_host::types::SurfaceAnswer;
+use dsx_protocol::window_host::encode_body;
+use dsx_protocol::window_host::types::{envelope::Body, SurfaceAnswer, SurfaceCall};
+use dsx_transport::FrameSender;
 
 use super::caption::BandSample;
 
@@ -268,6 +271,68 @@ impl PendingCalls {
     /// Whether the connection ended and no new one has replaced it.
     pub fn is_closed(&self) -> bool {
         self.calls.lock().unwrap_or_else(|e| e.into_inner()).closed
+    }
+}
+
+/// The connection a window host asks the window manager's GPU over: it sends each
+/// [`SurfaceCall`] and waits for its answer, which the thread that reads the connection hands
+/// in ([`SurfaceLink::answered`]).
+pub struct SurfaceLink {
+    sender: Arc<Mutex<Box<dyn FrameSender>>>,
+    calls: PendingCalls,
+}
+
+impl SurfaceLink {
+    pub fn new(sender: Arc<Mutex<Box<dyn FrameSender>>>) -> Arc<SurfaceLink> {
+        Arc::new(SurfaceLink {
+            sender,
+            calls: PendingCalls::new(),
+        })
+    }
+
+    /// Sends `call` and returns its answers. An error when the connection is gone or the
+    /// window manager did not answer in time.
+    pub fn call(
+        &self,
+        mut call: SurfaceCall,
+        wait: Duration,
+    ) -> Result<Vec<SurfaceAnswer>, String> {
+        let id = self.calls.begin().map_err(|e| e.to_string())?;
+        call.call_id = id;
+        let frame = encode_body(Body::SurfaceCall(call));
+        let sent = self
+            .sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(&frame);
+        if let Err(why) = sent {
+            self.calls.abandon(id);
+            return Err(format!("could not ask the window manager: {why}"));
+        }
+        self.calls.wait(id, wait).map_err(|e| e.to_string())
+    }
+
+    /// An answer came from the window manager.
+    pub fn answered(&self, answer: SurfaceAnswer) {
+        self.calls.deliver(answer);
+    }
+
+    /// The connection ended: every call waiting on it ends, and none starts until
+    /// [`SurfaceLink::reopen`].
+    pub fn close(&self) {
+        self.calls.close();
+    }
+
+    /// A new window manager replaced the one that ended: calls go to it, over the sender this
+    /// link was made with, which now reaches it.
+    pub fn reopen(&self) {
+        self.calls.reopen();
+    }
+
+    /// Whether the window manager can be asked: false from the end of its connection until a
+    /// new window manager has replaced it.
+    pub fn is_up(&self) -> bool {
+        !self.calls.is_closed()
     }
 }
 

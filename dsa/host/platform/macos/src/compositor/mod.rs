@@ -13,7 +13,8 @@
 //! a resize the window shows the last frame one to one rather than stretched ([`sizing`]).
 
 pub mod frame_gate;
-pub mod frames;
+// The frames read back, the frame surfaces and their Mach messages are the shared core's.
+pub use dsx_window::compositor::read_back_frames as frames;
 pub mod screenshot;
 pub mod sizing;
 pub mod title_bar;
@@ -32,10 +33,8 @@ pub mod renderer;
 #[cfg(target_os = "macos")]
 pub mod starting_splash;
 #[cfg(target_os = "macos")]
-pub mod surface;
-#[cfg(target_os = "macos")]
-pub mod surface_port;
-#[cfg(target_os = "macos")]
 pub mod window;
 #[cfg(target_os = "macos")]
 pub mod window_host;
+#[cfg(target_os = "macos")]
+pub use dsx_window::compositor::{surface, surface_port};
