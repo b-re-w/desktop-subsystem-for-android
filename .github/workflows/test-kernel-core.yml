@@ -76,10 +76,14 @@ jobs:
         run: |
           kernel="$DSX_KERNEL_OUT/vmlinux"
           llvm-readelf -h "$kernel" | grep -E "Type:|Machine:|Entry point"
-          llvm-readelf -h "$kernel" | grep -q "Type:.*DYN"
-          llvm-readelf -h "$kernel" | grep -q "Machine:.*X86-64"
-          llvm-nm "$kernel" | grep -q " T hosted_start$"
-          llvm-nm "$kernel" | grep -q " [TtDdBb] start_kernel$"
+          need() { grep -qE "$1" "$2" || { echo "the kernel has no $3"; exit 1; }; }
+          llvm-readelf -h "$kernel" > "$RUNNER_TEMP/header"
+          llvm-nm "$kernel" > "$RUNNER_TEMP/symbols"
+          need "Type:.*DYN" "$RUNNER_TEMP/header" "position independent image"
+          need "Machine:.*X86-64" "$RUNNER_TEMP/header" "x86-64 code"
+          # Every symbol is hidden, so the linker makes them local: "t", not "T".
+          need " [Tt] hosted_start$" "$RUNNER_TEMP/symbols" "hosted_start"
+          need " [Tt] start_kernel$" "$RUNNER_TEMP/symbols" "start_kernel"
           if llvm-nm -u "$kernel" | grep -q .; then
             echo "the kernel has undefined symbols:"; llvm-nm -u "$kernel"; exit 1
           fi
