@@ -5,6 +5,7 @@
 
 #include <linux/security.h>
 #include <linux/console.h>
+#include <linux/cpumask.h>
 #include <linux/init.h>
 #include <linux/linkage.h>
 #include <linux/memblock.h>
@@ -14,6 +15,7 @@
 #include <linux/notifier.h>
 #include <linux/panic_notifier.h>
 #include <linux/sched.h>
+#include <linux/smp.h>
 #include <linux/start_kernel.h>
 #include <linux/string.h>
 
@@ -40,7 +42,13 @@ void hosted_not_yet(const char *what)
 	hosted_host->print(before, sizeof(before) - 1);
 	hosted_host->print(what, strlen(what));
 	hosted_host->print("\n", 1);
-	hosted_host->halt(1);
+	hosted_halt(1);
+}
+
+void hosted_halt(int code)
+{
+	smp_send_stop();
+	hosted_host->halt(code);
 	for (;;)
 		;
 }
@@ -80,6 +88,8 @@ static struct notifier_block hosted_panic_block = {
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
+	unsigned long processors = min_t(unsigned long, hosted_host->processors, NR_CPUS);
+	unsigned int cpu;
 
 	*command_line = boot_command_line;
 
@@ -103,6 +113,12 @@ void __init setup_arch(char **command_line)
 	 */
 	memblock_reserve(0, PAGE_ALIGN((unsigned long)_end - hosted_memory_base));
 
+	/* The processors the host gives, each a thread of it that the kernel starts. */
+	for (cpu = 0; cpu < processors; cpu++) {
+		set_cpu_possible(cpu, true);
+		set_cpu_present(cpu, true);
+	}
+
 	/* One zone: no device here needs its memory below some address. */
 	max_zone_pfn[ZONE_NORMAL] = max_low_pfn;
 	free_area_init(max_zone_pfn);
@@ -110,17 +126,17 @@ void __init setup_arch(char **command_line)
 
 void machine_restart(char *command)
 {
-	hosted_host->halt(0);
+	hosted_halt(0);
 }
 
 void machine_halt(void)
 {
-	hosted_host->halt(0);
+	hosted_halt(0);
 }
 
 void machine_power_off(void)
 {
-	hosted_host->halt(0);
+	hosted_halt(0);
 }
 
 /*

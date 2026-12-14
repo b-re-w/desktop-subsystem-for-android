@@ -10,6 +10,7 @@
 #include <linux/init.h>
 #include <linux/jiffies.h>
 #include <linux/math64.h>
+#include <linux/percpu.h>
 #include <linux/time.h>
 
 #include <asm/host.h>
@@ -30,8 +31,8 @@ static struct clocksource hosted_clock = {
 };
 
 /*
- * The timer goes off once, when the kernel asks. Nothing ticks by itself, so a kernel with
- * nothing to do asks for nothing and the host process sleeps.
+ * Each processor has its timer, which goes off once, when that processor asks. Nothing ticks
+ * by itself, so a kernel with nothing to do asks for nothing and the host process sleeps.
  */
 static int hosted_timer_next(unsigned long nanoseconds, struct clock_event_device *timer)
 {
@@ -45,17 +46,27 @@ static int hosted_timer_off(struct clock_event_device *timer)
 	return 0;
 }
 
-static struct clock_event_device hosted_timer = {
-	.name			= "host",
-	.features		= CLOCK_EVT_FEAT_ONESHOT,
-	.rating			= 300,
-	.set_next_event		= hosted_timer_next,
-	.set_state_shutdown	= hosted_timer_off,
-};
+static DEFINE_PER_CPU(struct clock_event_device, hosted_timer);
 
 void hosted_timer_interrupt(void)
 {
-	hosted_timer.event_handler(&hosted_timer);
+	struct clock_event_device *timer = this_cpu_ptr(&hosted_timer);
+
+	timer->event_handler(timer);
+}
+
+/* Called on processor `cpu` itself: the host's timer is the calling processor's. */
+void hosted_timer_start(unsigned int cpu)
+{
+	struct clock_event_device *timer = per_cpu_ptr(&hosted_timer, cpu);
+
+	timer->name = "host";
+	timer->features = CLOCK_EVT_FEAT_ONESHOT;
+	timer->rating = 300;
+	timer->set_next_event = hosted_timer_next;
+	timer->set_state_shutdown = hosted_timer_off;
+	timer->cpumask = cpumask_of(cpu);
+	clockevents_config_and_register(timer, NSEC_PER_SEC, 1000, LONG_MAX);
 }
 
 void __init time_init(void)
@@ -68,8 +79,7 @@ void __init time_init(void)
 
 	clocksource_register_hz(&hosted_clock, NSEC_PER_SEC);
 
-	hosted_timer.cpumask = cpumask_of(0);
-	clockevents_config_and_register(&hosted_timer, NSEC_PER_SEC, 1000, LONG_MAX);
+	hosted_timer_start(0);
 }
 
 /* Waits that many nanoseconds, by the host's clock. */

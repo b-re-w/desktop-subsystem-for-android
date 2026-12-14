@@ -7,6 +7,8 @@
 #include <linux/hardirq.h>
 #include <linux/init.h>
 #include <linux/irq.h>
+#include <linux/sched.h>
+#include <linux/smp.h>
 
 #include <asm/host.h>
 #include <asm/irq_regs.h>
@@ -37,8 +39,14 @@ void hosted_irq_deliver_pending(void)
 		irq_enter();
 		before = set_irq_regs(&hosted_kernel_regs);
 
+		if (waiting & HOSTED_IRQ_STOP)
+			hosted_stop_this_cpu();
 		if (waiting & HOSTED_IRQ_TIMER)
 			hosted_timer_interrupt();
+		if (waiting & HOSTED_IRQ_RESCHEDULE)
+			scheduler_ipi();
+		if (waiting & HOSTED_IRQ_CALL)
+			generic_smp_call_function_interrupt();
 
 		set_irq_regs(before);
 		irq_exit();

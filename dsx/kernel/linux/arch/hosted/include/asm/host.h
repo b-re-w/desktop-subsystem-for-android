@@ -45,8 +45,8 @@ struct hosted_host {
 	 * The interrupts that wait for each of the kernel's processors: a word each, side by
 	 * side from the first processor's, and a bit each in it (HOSTED_IRQ_*). The host process
 	 * sets a bit from any of its threads; a processor takes the bits it finds in its own
-	 * word and clears them, when it takes interrupts. The host starts the first processor
-	 * only yet, so the kernel reads the first word.
+	 * word and clears them, when it takes interrupts. The kernel starts the processors
+	 * after the first (processor_start), and each reads its own word.
 	 */
 	unsigned long *pending;
 	/* Nanoseconds since some moment that does not change, never going back. */
@@ -152,6 +152,10 @@ struct hosted_host {
 #define HOSTED_ACCESS_EXECUTE	4U
 
 #define HOSTED_IRQ_TIMER	1UL
+/* What one processor asks of another (interrupt_send). */
+#define HOSTED_IRQ_RESCHEDULE	2UL
+#define HOSTED_IRQ_CALL		4UL
+#define HOSTED_IRQ_STOP		8UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -164,6 +168,15 @@ extern const struct hosted_host *hosted_host;
  */
 /* The timer ran out: called with interrupts off, inside irq_enter(). */
 void hosted_timer_interrupt(void);
+
+/* Gives the calling processor, `cpu`, its timer. */
+void hosted_timer_start(unsigned int cpu);
+
+/* The calling processor stops for good, as another one asked: its thread leaves the kernel. */
+void hosted_stop_this_cpu(void) __attribute__((noreturn));
+
+/* Stops the other processors, then ends the kernel with `code`. */
+void hosted_halt(int code) __attribute__((noreturn));
 
 void hosted_not_yet(const char *what) __attribute__((noreturn));
 

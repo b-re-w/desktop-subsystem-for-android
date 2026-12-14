@@ -36,6 +36,19 @@ SYM_FUNC_END(hosted_start)
 	.text
 
 /*
+ * void hosted_secondary_entry(const struct hosted_host *host)
+ *
+ * Where the thread of a processor after the first enters the kernel. It moves at once to the
+ * stack of that processor's idle task, which __cpu_up() made ready (smp.c), and does not
+ * return either.
+ */
+SYM_FUNC_START(hosted_secondary_entry)
+	movq	hosted_starting_stack(%rip), %rsp
+	call	hosted_secondary_begin
+	ud2
+SYM_FUNC_END(hosted_secondary_entry)
+
+/*
  * struct task_struct *hosted_switch_stack(unsigned long *keep, unsigned long take,
  *					    struct task_struct *left)
  */
