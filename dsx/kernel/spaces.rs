@@ -54,16 +54,26 @@ pub trait Spaces: Sync {
     /// When it leaves for a system call, the host writes the number at [`ORIG_AX`] and the
     /// arguments ([`ARGUMENTS`]), and nothing else.
     ///
-    /// It returns [`Left::Interrupt`] when an interrupt waits for the kernel. `waiting` is
-    /// the kernel's word of waiting interrupts: the host reads it once it is ready to hear
-    /// [`Spaces::interrupt`] for this thread, and does not run the code if it is not 0. One
-    /// that arrives later comes through `interrupt`.
-    fn run(&self, thread: u64, registers: &mut Registers, set: bool, waiting: &AtomicU64) -> Left;
+    /// `processor` is the kernel's processor that runs the thread: each runs one thread at
+    /// a time, from its own thread of the host process, and several may run at once.
+    ///
+    /// It returns [`Left::Interrupt`] when an interrupt waits for that processor. `waiting`
+    /// is its word of waiting interrupts: the host reads it once it is ready to hear
+    /// [`Spaces::interrupt`] for this processor, and does not run the code if it is not 0.
+    /// One that arrives later comes through `interrupt`.
+    fn run(
+        &self,
+        processor: usize,
+        thread: u64,
+        registers: &mut Registers,
+        set: bool,
+        waiting: &AtomicU64,
+    ) -> Left;
 
-    /// An interrupt waits for the kernel now. If a thread's code runs, the host takes the
-    /// thread out of it, and its `run` returns [`Left::Interrupt`]. Called from a thread of
-    /// the host that is not the kernel's.
-    fn interrupt(&self);
+    /// An interrupt waits for the kernel's `processor` now. If a thread's code runs on it,
+    /// the host takes the thread out of it, and its `run` returns [`Left::Interrupt`]. Called
+    /// from a thread of the host that is not that processor's.
+    fn interrupt(&self, processor: usize);
 
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. `false` when the thread is gone.
@@ -162,6 +172,7 @@ impl Spaces for NoSpaces {
 
     fn run(
         &self,
+        _processor: usize,
         _thread: u64,
         _registers: &mut Registers,
         _set: bool,
@@ -170,7 +181,7 @@ impl Spaces for NoSpaces {
         Left::Gone
     }
 
-    fn interrupt(&self) {}
+    fn interrupt(&self, _processor: usize) {}
 
     fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
         false
@@ -286,6 +297,7 @@ impl Spaces for Recorded {
 
     fn run(
         &self,
+        _processor: usize,
         _thread: u64,
         _registers: &mut Registers,
         _set: bool,
@@ -294,7 +306,7 @@ impl Spaces for Recorded {
         Left::Gone
     }
 
-    fn interrupt(&self) {}
+    fn interrupt(&self, _processor: usize) {}
 
     fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
         false

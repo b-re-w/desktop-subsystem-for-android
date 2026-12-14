@@ -42,19 +42,25 @@ struct hosted_host {
 	/* End the kernel, and the host process with it. */
 	void (*halt)(int code);
 	/*
-	 * The interrupts that wait for the kernel, a bit each (HOSTED_IRQ_*). The host process
-	 * sets a bit from any of its threads; the kernel takes the bits it finds and clears
-	 * them, when it takes interrupts.
+	 * The interrupts that wait for each of the kernel's processors: a word each, side by
+	 * side from the first processor's, and a bit each in it (HOSTED_IRQ_*). The host process
+	 * sets a bit from any of its threads; a processor takes the bits it finds in its own
+	 * word and clears them, when it takes interrupts. The host starts the first processor
+	 * only yet, so the kernel reads the first word.
 	 */
 	unsigned long *pending;
 	/* Nanoseconds since some moment that does not change, never going back. */
 	unsigned long (*clock)(void);
 	/*
-	 * Set HOSTED_IRQ_TIMER once, that many nanoseconds from now, in place of whatever was
-	 * asked before. 0 asks for nothing.
+	 * Set HOSTED_IRQ_TIMER in the calling processor's word once, that many nanoseconds from
+	 * now, in place of whatever that processor asked before. 0 asks for nothing. Each
+	 * processor is a thread of the host process, and the host knows which one calls.
 	 */
 	void (*timer)(unsigned long nanoseconds);
-	/* Return when an interrupt waits. The kernel has nothing to run until then. */
+	/*
+	 * Return when an interrupt waits for the calling processor. It has nothing to run until
+	 * then.
+	 */
 	void (*idle)(void);
 	/*
 	 * An address space of guest processes, as the host holds it. space_open gives a new,

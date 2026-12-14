@@ -340,7 +340,7 @@ impl Spaces for OneCall {
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
         self.spaces.open(queue_at, queue_pages)
     }
-    fn interrupt(&self) {}
+    fn interrupt(&self, _processor: usize) {}
     fn close(&self, space: u64) {
         self.spaces.close(space)
     }
@@ -357,7 +357,14 @@ impl Spaces for OneCall {
     fn thread_close(&self, thread: u64) {
         self.saw(format!("close {thread}"));
     }
-    fn run(&self, thread: u64, registers: &mut Registers, set: bool, _waiting: &AtomicU64) -> Left {
+    fn run(
+        &self,
+        _processor: usize,
+        thread: u64,
+        registers: &mut Registers,
+        set: bool,
+        _waiting: &AtomicU64,
+    ) -> Left {
         self.saw(format!("run {thread} set {set}"));
         registers[ORIG_AX] = 60;
         Left::Syscall
