@@ -1,0 +1,371 @@
+//! The guest's processes, as the host of the guest's kernel runs them.
+//!
+//! The kernel keeps every process's page tables and decides everything about it. This is what
+//! answers the kernel's calls ([`Spaces`]) with host processes: an address space of the
+//! kernel is one guest process ([`Guest`]), a page the kernel maps is a change in that
+//! process's queue, and a thread the kernel runs is a thread of that process, run until its
+//! code needs the kernel.
+//!
+//! The kernel runs on one host thread. While its code runs, no thread of a guest process
+//! does: each waits for the kernel's answer. So whatever the kernel asks of a process can be
+//! said to any of the process's threads.
+
+use crate::kernel::Guest;
+use dsx_kernel::spaces::{self, Left, Registers, Spaces};
+use dsx_memory::{Access, Change, Changes, Pool, PAGE};
+use dsx_syscall::x86_64::{self, FRAME as GUEST_FRAME};
+use dsx_syscall::{Channel, Frame, Reply, Request};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Where each register of a guest thread's frame ([`x86_64::FRAME`]) is among the kernel's.
+const IN_KERNEL: [usize; GUEST_FRAME.len()] = [
+    spaces::AX,
+    spaces::CX,
+    spaces::DX,
+    spaces::BX,
+    spaces::SP,
+    spaces::BP,
+    spaces::SI,
+    spaces::DI,
+    spaces::R8,
+    spaces::R9,
+    spaces::R10,
+    spaces::R11,
+    spaces::R12,
+    spaces::R13,
+    spaces::R14,
+    spaces::R15,
+    spaces::IP,
+    spaces::FLAGS,
+    spaces::FS_BASE,
+    spaces::GS_BASE,
+];
+
+fn to_frame(registers: &Registers) -> Box<Frame> {
+    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
+    for (word, &place) in frame.iter_mut().zip(&IN_KERNEL) {
+        *word = registers[place];
+    }
+    Box::new(frame)
+}
+
+fn from_frame(frame: &Frame, registers: &mut Registers) {
+    for (&word, &place) in frame.iter().zip(&IN_KERNEL) {
+        registers[place] = word;
+    }
+}
+
+/// What a thread that waits for the kernel's answer is owed.
+enum Owed {
+    /// Its registers: it has none yet, or left for something that is not a call.
+    Nothing,
+    /// The result of the system call it left for.
+    Result,
+    /// An answer the kernel gave and the thread has not had, because an interrupt waited
+    /// when it was to run: exactly this frame, or this result of its call.
+    Frame(Box<Frame>),
+    Returned(u64),
+}
+
+struct Space {
+    queue_at: u64,
+    queue_pages: u64,
+    /// The process's queue of changes, once the process exists.
+    queue: Option<Changes>,
+    /// The changes that found the queue full or the process not there yet, oldest first.
+    /// They go into the queue, in order, before a thread of the process runs.
+    late: VecDeque<Change>,
+    guest: Option<Arc<Guest>>,
+}
+
+struct Thread {
+    space: u64,
+    guest: Arc<Guest>,
+    channel: Arc<Channel>,
+    place: u32,
+    owed: Owed,
+}
+
+#[derive(Default)]
+struct Held {
+    memory: Option<Arc<Pool>>,
+    spaces: BTreeMap<u64, Space>,
+    threads: BTreeMap<u64, Thread>,
+    made: u64,
+}
+
+/// The guest's processes on this host. One of these answers one kernel.
+pub struct Guests {
+    /// The program that is the host process of a guest process.
+    program: PathBuf,
+    held: Mutex<Held>,
+    /// The thread whose code runs now, for an interrupt to take out of it.
+    running: Mutex<Option<(Arc<Guest>, u32)>>,
+}
+
+impl Guests {
+    /// Guest processes that are each a run of `program`.
+    pub fn new(program: PathBuf) -> Self {
+        Self {
+            program,
+            held: Mutex::default(),
+            running: Mutex::default(),
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    fn running(&self) -> MutexGuard<'_, Option<(Arc<Guest>, u32)>> {
+        self.running.lock().unwrap_or_else(|held| held.into_inner())
+    }
+}
+
+impl Space {
+    /// Queues a change behind every change before it.
+    fn change(&mut self, change: Change) {
+        let queued = match &self.queue {
+            Some(queue) if self.late.is_empty() => queue.push(change),
+            _ => false,
+        };
+        if !queued {
+            self.late.push_back(change);
+        }
+    }
+
+    /// Gets every late change into the queue through `channel`, on which a thread of the
+    /// process waits for the kernel's answer. `false` when the process is gone.
+    fn catch_up(&mut self, channel: &Channel) -> bool {
+        let Some(queue) = &self.queue else {
+            return self.late.is_empty();
+        };
+        while let Some(&change) = self.late.front() {
+            if queue.push(change) {
+                self.late.pop_front();
+                continue;
+            }
+            // The queue is full: the process applies what is queued and says so.
+            channel.reply(Reply::Apply);
+            if channel.next() != Some(Request::Applied) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Spaces for Guests {
+    fn begin(&self, memory: &Arc<Pool>) {
+        self.held().memory = Some(memory.clone());
+    }
+
+    fn addresses(&self) -> (u64, u64) {
+        (x86_64::USER_START, x86_64::USER_END)
+    }
+
+    fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
+        let mut held = self.held();
+        held.made += 1;
+        let space = held.made;
+        // The process starts with the space's first thread: a space the kernel makes and
+        // never runs costs no host process.
+        held.spaces.insert(
+            space,
+            Space {
+                queue_at,
+                queue_pages,
+                queue: None,
+                late: VecDeque::new(),
+                guest: None,
+            },
+        );
+        Some(space)
+    }
+
+    fn close(&self, space: u64) {
+        let mut held = self.held();
+        // The process ends when the last hold on it goes: its threads' and this one.
+        held.threads.retain(|_, thread| thread.space != space);
+        held.spaces.remove(&space);
+    }
+
+    fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {
+        if let Some(space) = self.held().spaces.get_mut(&space) {
+            space.change(Change::Map {
+                guest,
+                pages,
+                at,
+                access,
+            });
+        }
+    }
+
+    fn unmap(&self, space: u64, guest: u64, pages: u64) {
+        if let Some(space) = self.held().spaces.get_mut(&space) {
+            space.change(Change::Unmap { guest, pages });
+        }
+    }
+
+    fn thread_open(&self, space: u64) -> Option<u64> {
+        let mut held = self.held();
+        let memory = held.memory.clone()?;
+        // Another thread of the process, if it has one: the one that is told to start this.
+        let other = held
+            .threads
+            .values()
+            .find(|thread| thread.space == space)
+            .map(|thread| thread.channel.clone());
+        let known = held.spaces.get_mut(&space)?;
+        let (guest, channel) = match (&known.guest, other) {
+            (None, _) => {
+                let guest =
+                    Guest::start(&self.program, &memory, known.queue_at, known.queue_pages).ok()?;
+                known.queue = Some(Changes::new(memory, known.queue_at, known.queue_pages));
+                let guest = Arc::new(guest);
+                known.guest = Some(guest.clone());
+                let channel = guest.channel.clone();
+                (guest, channel)
+            }
+            (Some(guest), Some(other)) => {
+                let (channel, spawn) = guest.thread().ok()?;
+                other.reply(spawn);
+                if other.next() != Some(Request::Spawned) {
+                    return None;
+                }
+                (guest.clone(), channel)
+            }
+            // A process whose every thread ended runs no more: there is no thread left to
+            // start another.
+            (Some(_), None) => return None,
+        };
+        let Some(Request::Start { place }) = channel.next() else {
+            return None;
+        };
+        held.made += 1;
+        let thread = held.made;
+        held.threads.insert(
+            thread,
+            Thread {
+                space,
+                guest,
+                channel,
+                place,
+                owed: Owed::Nothing,
+            },
+        );
+        Some(thread)
+    }
+
+    fn thread_close(&self, thread: u64) {
+        if let Some(thread) = self.held().threads.remove(&thread) {
+            thread.channel.reply(Reply::End);
+        }
+    }
+
+    fn run(&self, thread: u64, registers: &mut Registers, set: bool, waiting: &AtomicU64) -> Left {
+        let (guest, channel, place) = {
+            let mut held = self.held();
+            let Held {
+                spaces, threads, ..
+            } = &mut *held;
+            let Some(known) = threads.get_mut(&thread) else {
+                return Left::Gone;
+            };
+            // The kernel's newest word about the registers replaces an answer not yet had.
+            if set {
+                known.owed = Owed::Frame(to_frame(registers));
+            } else if matches!(known.owed, Owed::Result) {
+                known.owed = Owed::Returned(registers[spaces::AX]);
+            }
+            let caught_up = spaces
+                .get_mut(&known.space)
+                .is_some_and(|space| space.catch_up(&known.channel));
+            if !caught_up {
+                return Left::Gone;
+            }
+            (known.guest.clone(), known.channel.clone(), known.place)
+        };
+        // From here an interrupt takes the thread out of its code. One that waits already
+        // is seen now, and the thread keeps what it is owed for its next run.
+        *self.running() = Some((guest, place));
+        if waiting.load(Ordering::Acquire) != 0 {
+            *self.running() = None;
+            return Left::Interrupt;
+        }
+        let owed = match self.held().threads.get_mut(&thread) {
+            Some(known) => std::mem::replace(&mut known.owed, Owed::Nothing),
+            None => Owed::Nothing,
+        };
+        channel.reply(match owed {
+            Owed::Frame(frame) => Reply::SetFrame(frame),
+            Owed::Returned(result) => Reply::Return(result),
+            Owed::Nothing | Owed::Result => Reply::Resume,
+        });
+        let request = channel.next();
+        *self.running() = None;
+        match request {
+            Some(Request::Syscall(call)) => {
+                registers[spaces::ORIG_AX] = call.number;
+                for (&place, argument) in spaces::ARGUMENTS.iter().zip(call.arguments) {
+                    registers[place] = argument;
+                }
+                if let Some(known) = self.held().threads.get_mut(&thread) {
+                    known.owed = Owed::Result;
+                }
+                Left::Syscall
+            }
+            Some(Request::Memory {
+                address,
+                write,
+                execute,
+            }) => Left::Memory {
+                address,
+                access: Access {
+                    read: !write && !execute,
+                    write,
+                    execute,
+                },
+            },
+            Some(Request::Fault { vector }) => Left::Fault {
+                vector: vector.into(),
+            },
+            // An interrupt took it out, or one did a while ago and the thread had already
+            // left for something else: the kernel looks at what waits and runs it again.
+            Some(Request::Stopped) => Left::Interrupt,
+            _ => Left::Gone,
+        }
+    }
+
+    fn interrupt(&self) {
+        if let Some((guest, place)) = &*self.running() {
+            guest.stop(*place);
+        }
+    }
+
+    fn registers(&self, thread: u64, registers: &mut Registers) -> bool {
+        let mut held = self.held();
+        let Some(known) = held.threads.get_mut(&thread) else {
+            return false;
+        };
+        // A frame the thread has not had yet is what its registers are.
+        if let Owed::Frame(frame) = &known.owed {
+            from_frame(frame, registers);
+            return true;
+        }
+        known.channel.reply(Reply::WantFrame);
+        let Some(Request::Frame(frame)) = known.channel.next() else {
+            return false;
+        };
+        from_frame(&frame, registers);
+        if let Owed::Returned(result) = known.owed {
+            registers[spaces::AX] = result;
+        }
+        true
+    }
+}
+
+const _: () = assert!(x86_64::USER_START % PAGE == 0 && x86_64::USER_END % PAGE == 0);
