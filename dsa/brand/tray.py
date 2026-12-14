@@ -17,6 +17,11 @@ def variant(svg, badge):
             svg = re.sub(rf'\s*<g id="badge-{name}">.*?</g>', "", svg, flags=re.S)
     if not badge:
         svg = svg.replace(' clip-path="url(#cut)"', "")
+    # A master whose cut is baked into its paths has the window twice: plain, and cut back
+    # around the badge.
+    if '<g id="glyph-cut">' in svg:
+        keep, drop = ("glyph-cut", "glyph") if badge else ("glyph", "glyph-cut")
+        svg = re.sub(rf'\s*<g id="{drop}">.*?</g>', "", svg, flags=re.S)
     return svg
 
 
@@ -37,4 +42,5 @@ def linux(out, master, write):
 
 def macos(out, master, render, write):
     for path, pixels, badge in icons.MACOS_MENU_BAR:
-        write(out, path, render(variant(master("menubar-template"), badge), pixels))
+        grid = master(icons.MACOS_GRIDS.get(pixels, "menubar-template"))
+        write(out, path, render(variant(grid, badge), pixels))

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">
-  <!-- The macOS menu bar extra, 18 pt: a filled glyph in the manner of SF Symbols' ".fill"
+  <!-- The macOS menu bar extra, 18 pt (the @2x image; menubar-template-18.svg is @1x): a filled glyph in the manner of SF Symbols' ".fill"
        variants, at about the weight of the menu bar's text. The DSA window is one solid
        shape; its title bar line and its inner panel are knocked out as negative space, and
        the antennae are 1.5 pt round-capped strokes. Black on a clear background, so it is a

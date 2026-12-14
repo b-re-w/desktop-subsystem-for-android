@@ -109,6 +109,9 @@ MACOS_APP_ICNS = {
 MACOS_ICON = MACOS / "DSA.icon"
 MACOS_LAYERS = ["title-bar", "window"]
 MACOS_LAYER_SIZE = 1024
+# The menu bar image at @1x is drawn on its own grid, so the badge's marks fall on whole
+# pixels; @2x is the plain master.
+MACOS_GRIDS = {18: "menubar-template-18"}
 # The menu bar template image, 18 points, for each badge: (file, pixels, badge).
 MACOS_MENU_BAR = [
     (MACOS / f"MenuBarTemplate{suffix}{scale}.png", pixels, badge)

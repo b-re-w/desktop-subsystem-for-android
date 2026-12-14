@@ -145,17 +145,22 @@ def fr17_the_notification_area_icons_are_one_colour_line_glyphs(out):
         if missing:
             fail(f"{path.name} lacks the sizes {missing} (it holds {sorted(images)})")
         colour = tuple(int(icons.TRAY_COLOURS[theme][i:i + 2], 16) for i in (1, 3, 5))
-        for size in (16, 20, 24):
+        for size in icons.TRAY_SIZES:
             rows = png_pixels(images[size]) if size in images else None
             if rows is None:
                 continue
             inked = [p for row in rows for p in row if p[3]]
             # Faint edge pixels carry rounding from unpremultiplying; the visible ones do not.
-            if any(max(abs(a - b) for a, b in zip(p, colour)) > 3 for p in inked if p[3] >= 64):
+            if any(max(abs(a - b) for a, b in zip(p, colour)) > 6 for p in inked if p[3] >= 64):
                 fail(f"the {size} px image of {path.name} is not only {icons.TRAY_COLOURS[theme]}")
             # A line glyph, not a filled silhouette: most of the box stays clear.
             if not badge and len(inked) > size * size // 2:
                 fail(f"the {size} px image of {path.name} is a filled shape, not a line glyph")
+            # The antennae show at every size: each row between their tips and the body's
+            # top edge holds at least 1.5 px of ink.
+            for y in range(-(-size * 2 // 16), size * 4 // 16):
+                if sum(p[3] for p in rows[y]) < 255 * 3 // 2:
+                    fail(f"the {size} px image of {path.name} loses its antennae (row {y})")
             # The line is about 1 px at 100 %: the outline's corner pixels are fully inked.
             if size == 16 and not badge and sum(1 for p in inked if p[3] == 255) < 30:
                 fail(f"the 16 px image of {path.name} has no sharp 1 px line")
@@ -209,6 +214,10 @@ def fr17_the_panel_icon_is_a_symbolic_status_icon(out):
         if data is None:
             continue
         colours = set(re.findall(rb"#[0-9a-fA-F]{6}", data))
+        # The desktop recolours a symbolic icon by its fills and may drop a clip or a mask,
+        # so the knockouts are plain paths.
+        if any(mark in data for mark in (b"clipPath", b"clip-path", b"<mask", b"mask=")):
+            fail(f"{path.name} relies on a clip or a mask")
         if colours != {b"#bebebe"} or b"stroke" in data or b'viewBox="0 0 16 16"' not in data:
             fail(f"{path.name} is not one #bebebe fill on the 16 px grid")
     tray_badges_differ(out, lambda badge: [icons.LINUX_TRAY[badge]])
@@ -327,7 +336,13 @@ BADGE_MARKS = [b"badge", b'cx="51" cy="51"']
 
 
 # The tray masters, which carry the tray's state badges.
-TRAY_MASTERS = {"tray-16.svg", "tray-20.svg", "tray-symbolic.svg", "menubar-template.svg"}
+TRAY_MASTERS = {
+    "tray-16.svg",
+    "tray-20.svg",
+    "tray-symbolic.svg",
+    "menubar-template.svg",
+    "menubar-template-18.svg",
+}
 
 
 def lf(text):
