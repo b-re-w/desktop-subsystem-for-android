@@ -1174,38 +1174,8 @@ pub fn hud(
     out
 }
 
-/// The cells of a title bar's key map buttons, in client pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum KeyMapCell {
-    /// Turns the map on or off.
-    Switch,
-    /// Shows or hides the key hints.
-    Hints,
-    /// Opens or closes the editor.
-    Edit,
-    /// The current profile: the next becomes current.
-    Profile,
-}
-
-impl KeyMapCell {
-    /// Every cell, left to right.
-    pub const ALL: [KeyMapCell; 4] = [
-        KeyMapCell::Switch,
-        KeyMapCell::Hints,
-        KeyMapCell::Edit,
-        KeyMapCell::Profile,
-    ];
-
-    /// The cell's place in [`KeyMapCell::ALL`], which a window message can carry.
-    pub fn index(self) -> usize {
-        self as usize
-    }
-
-    /// The cell at `index` of [`KeyMapCell::ALL`].
-    pub fn from_index(index: usize) -> Option<KeyMapCell> {
-        KeyMapCell::ALL.get(index).copied()
-    }
-}
+/// The cells of a title bar's key map buttons (the shared core's title bar's).
+pub use dsx_window::compositor::caption::KeyMapCell;
 
 /// What the title bar's key map cells show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1220,6 +1190,17 @@ pub struct CaptionKeyMap {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyMapCells {
     pub cells: Vec<(KeyMapCell, ClientRect)>,
+}
+
+/// The cells and where each is, as the title bar takes them
+/// ([`CaptionCells::with_key_map`](crate::compositor::caption::CaptionCells::with_key_map)).
+impl<'a> IntoIterator for &'a KeyMapCells {
+    type Item = &'a (KeyMapCell, ClientRect);
+    type IntoIter = std::slice::Iter<'a, (KeyMapCell, ClientRect)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.cells.iter()
+    }
 }
 
 impl KeyMapCells {

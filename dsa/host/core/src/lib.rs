@@ -179,6 +179,8 @@ pub const DISPLAY_MODEL: dsx_window::compositor::display_model::DisplayModel =
         // The size Android's splash screen shows an app's masked launcher icon at, and the
         // agent's starting window with it.
         icon_dp: 160,
+        // Chrome's tab strip (see there why).
+        app_drawn_band_dp: app_windows::APP_DRAWN_BAND_DP,
     };
 
 pub use dsx_process::awake;

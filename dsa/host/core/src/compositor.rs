@@ -25,16 +25,12 @@
 
 pub mod boot_animation;
 pub mod boot_splash;
-pub mod caption;
-pub mod caption_icon;
-pub mod caption_pieces;
 pub mod frame_stall;
 pub mod gpu_reset;
 pub mod overlay_windows;
 pub mod present_watch;
 pub mod program_exit;
 pub mod robot_head;
-pub mod surface_calls;
 pub mod task_watch;
 pub mod task_windows;
 pub mod window_hosts;
@@ -46,10 +42,35 @@ pub mod window_tasks;
 
 // The rules that name no guest are in the shared core's window layer.
 pub use dsx_window::compositor::{
-    blank_windows, display_model, early_frames, frame_buffers, frame_follow, frame_requests,
-    grown_window, idle_device, manager_looks, resize_latency, resize_pacing, resize_queue,
-    shown_windows, visible_change, window_buffers,
+    blank_windows, caption_icon, caption_pieces, display_model, early_frames, frame_buffers,
+    frame_follow, frame_requests, grown_window, idle_device, manager_looks, resize_latency,
+    resize_pacing, resize_queue, shown_windows, surface_calls, visible_change, window_buffers,
 };
+
+/// The title bar a task window draws over its app (the shared core's), with the band of an app
+/// that draws its own title bar as high as Android's Chrome needs ([`crate::DISPLAY_MODEL`]).
+pub mod caption {
+    pub use dsx_window::compositor::caption::*;
+
+    use crate::DISPLAY_MODEL;
+
+    /// `dp` density-independent pixels at `density_dpi`, in pixels, rounded as Android turns a
+    /// dimension resource into pixels (`TypedValue.complexToDimensionPixelSize`).
+    pub fn dp_to_pixels(dp: u32, density_dpi: u32) -> u32 {
+        dsx_window::compositor::caption::dp_to_pixels(&DISPLAY_MODEL, dp, density_dpi)
+    }
+
+    /// The height of the title bar band of a window at `dpi` whose app draws its own title bar.
+    pub fn app_drawn_band_height(caption_height: u32, dpi: u32) -> u32 {
+        dsx_window::compositor::caption::app_drawn_band_height(caption_height, dpi, &DISPLAY_MODEL)
+    }
+
+    /// The band a window at `dpi` whose standard caption is `caption_height` pixels high
+    /// reports for its Android task.
+    pub fn window_band(caption_height: u32, dpi: u32, forced: bool) -> CaptionBand {
+        dsx_window::compositor::caption::window_band(caption_height, dpi, forced, &DISPLAY_MODEL)
+    }
+}
 
 /// How a window's size and scale reach its task (the shared core's), worked out with
 /// Android's numbers ([`crate::DISPLAY_MODEL`]).

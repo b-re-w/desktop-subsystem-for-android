@@ -899,7 +899,7 @@ impl CaptionWindow {
             dpi,
             border,
         )
-        .for_app(self.app_title_bar(), dpi)
+        .for_app(self.app_title_bar(), dpi, &dsa_host_core::DISPLAY_MODEL)
     }
 
     /// Lets DWM draw the window's shadow and border around a client area that reaches the
@@ -1746,6 +1746,7 @@ mod tests {
                     forced: false,
                 },
                 dpi,
+                &dsa_host_core::DISPLAY_MODEL,
             )
             .icon_rect()
             .unwrap();
@@ -1756,6 +1757,7 @@ mod tests {
                 forced: true,
             },
             dpi,
+            &dsa_host_core::DISPLAY_MODEL,
         );
         let first_tab = [Bounds {
             left: 20,

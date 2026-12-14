@@ -43,7 +43,7 @@ use super::caption::{
     band_base, paint_band, paint_buttons_on_band, CaptionLayout, CaptionPalette, CaptionState,
     TitleBarContent,
 };
-use crate::resize_trace::millis;
+use dsx_base::resize_trace::millis;
 
 /// The resize trace stage that says, for each new width, where the buttons were placed and
 /// whether the content's commit carried them.

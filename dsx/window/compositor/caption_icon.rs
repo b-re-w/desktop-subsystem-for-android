@@ -16,8 +16,8 @@
 //! searches in that list, whether the icon stands out ([`TitleIcon::needs_plate`]): its
 //! background stands out against the band, or enough of its picture does. When an adaptive
 //! icon's foreground does not, the whole icon is drawn instead ([`IconLook::Whole`]): the app's
-//! own background layer under the foreground, composed and masked as Android composes it, so
-//! the picture sits in the middle of its background with Android's own margin. When an icon
+//! own background layer under the foreground, composed and masked as the guest composes it, so
+//! the picture sits in the middle of its background with the guest's own margin. When an icon
 //! without a background of its own does not stand out, it is drawn on a borderless pale plate in a grey the picture stands out against
 //! ([`TitleIcon::pixels`]): the plate takes the place of the icon's own background, or, for an
 //! icon without one, fills the icon's box behind it with rounded corners. The icon keeps its
@@ -27,7 +27,7 @@
 //! window dims the icon as it is, plate or not, so focus never adds or takes away a plate.
 
 use super::caption::{relative_luminance, BandSample, CaptionTone};
-use crate::png;
+use dsx_base::png;
 
 /// The largest image a title bar icon is decoded from, in pixels on a side, so a broken
 /// message cannot take much memory.
@@ -57,7 +57,7 @@ impl CaptionIconSource {
         !self.caption_icon_png.is_empty()
     }
 
-    /// The whole adaptive icon, its own background layer under its foreground in Android's
+    /// The whole adaptive icon, its own background layer under its foreground in the guest's
     /// mask, which the title bar draws when the foreground alone would vanish into the band
     /// ([`IconLook::Whole`]); `None` when the icon is not adaptive.
     pub fn whole_png(&self) -> Option<&[u8]> {
@@ -97,7 +97,7 @@ pub enum IconLook {
     /// An icon without a background of its own on a borderless pale plate, its size
     /// unchanged: its picture would vanish into the band.
     Plate,
-    /// An adaptive icon whole, its foreground on its own background layer as Android composes
+    /// An adaptive icon whole, its foreground on its own background layer as the guest composes
     /// it: the foreground alone would vanish into the band.
     Whole,
 }
@@ -337,7 +337,7 @@ pub struct TitleIcon {
     /// The icon on its plate, made the first time the band calls for it.
     plated: std::cell::OnceCell<Vec<u8>>,
     /// For an adaptive icon, the whole icon at the same side: its background layer and its
-    /// foreground composed and masked by Android, premultiplied BGRA, `side` square.
+    /// foreground composed and masked by the guest, premultiplied BGRA, `side` square.
     whole: Option<Vec<u8>>,
 }
 
@@ -371,7 +371,7 @@ impl TitleIcon {
     /// enlarged by [`super::caption::caption_icon`]), and the whole icon, `whole`, both
     /// premultiplied BGRA rows `side` square. Where the logo would vanish into the band, the
     /// whole icon is drawn: the app's own background layer under the foreground, at the inset,
-    /// scale and mask Android composes it with, centred in the icon's box. A `whole` that is
+    /// scale and mask the guest composes it with, centred in the icon's box. A `whole` that is
     /// missing or of the wrong size leaves the icon without one, so it falls back to a plate.
     pub fn adaptive(logo: Vec<u8>, whole: Option<Vec<u8>>, side: u32) -> Option<TitleIcon> {
         let length = side as usize * side as usize * 4;
@@ -956,7 +956,7 @@ mod tests {
         assert!((contrast_ratio(1.0, 0.0) - 21.0).abs() < 1e-9);
     }
 
-    /// An adaptive icon as Android draws it whole, `side` square: its background layer (a
+    /// An adaptive icon as the guest draws it whole, `side` square: its background layer (a
     /// disc of `background` filling the mask) with a disc of `foreground` of `fraction` of the
     /// side in its middle.
     fn whole_adaptive(side: u32, background: u32, foreground: u32, fraction: f64) -> Vec<u8> {
@@ -1017,7 +1017,7 @@ mod tests {
 
     #[test]
     fn fr22_foreground_centred_at_any_scale() {
-        // The whole icon is drawn as Android composed it, at every scale of a monitor: the
+        // The whole icon is drawn as the guest composed it, at every scale of a monitor: the
         // foreground sits in the middle of its background, with no part of it cut off.
         for side in [16, 20, 24, 28, 32, 40, 48] {
             let whole = whole_adaptive(side, 0xFF3D_1CF5, 0xFFFF_FFFF, 0.5);
