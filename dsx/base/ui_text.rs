@@ -7,9 +7,14 @@
 //!
 //! The tables here do not know which guest runs. Words that only one guest's features use are
 //! that guest's module's own table, built on [`fill`] and the same languages, so this module
-//! calls nothing of theirs. The other shared tables still live in the subsystem and join these
-//! as they move.
+//! calls nothing of theirs. Where a shared table has words that name the guest or the subsystem,
+//! in the grammar of each language, the subsystem gives those words, and the table holds the rest.
 
+pub mod bluetooth_pairing;
+pub mod caption;
+pub mod key_map;
+pub mod pin_shortcut;
+pub mod stack_tray;
 pub mod window_menu;
 
 /// `template` with each `{name}` among `values` replaced by its value, in one pass, so a value
