@@ -125,7 +125,7 @@ namespace Dsa.Setup
             AutomationProperties.SetName(this.Progress, this.ProgressTitle.Text);
             this.Progress.Value = 0;
             this.ProgressPercent.Text = "0%";
-            this.ProgressDetail.Text = Words(Text.ProgressPreparing);
+            Show(this.ProgressDetail, Text.ProgressPreparing);
             this.CancelButton.IsEnabled = true;
             this.Show(Screen.Progress);
         }
@@ -140,13 +140,13 @@ namespace Dsa.Setup
 
             if (detail != null && this.CancelButton.IsEnabled)
             {
-                this.ProgressDetail.Text = Words(detail);
+                Show(this.ProgressDetail, detail);
             }
         }
 
         internal void ShowCancelling()
         {
-            this.ProgressDetail.Text = Words(Text.ProgressCancelling);
+            Show(this.ProgressDetail, Text.ProgressCancelling);
             this.CancelButton.IsEnabled = false;
         }
 
@@ -357,11 +357,12 @@ namespace Dsa.Setup
                 badge == Badge.Success ? "M3.5,8.5 L6.5,11.5 L12.5,4.5"
                 : badge == Badge.Error ? "M5.5,5.5 L10.5,10.5 M10.5,5.5 L5.5,10.5"
                 : "M8,7.5 L8,11.5 M8,4.6 L8,4.7");
-            this.ResultTitle.Text = Words(title);
+            Show(this.ResultTitle, title);
             this.ResultText.Inlines.Clear();
             if (text != null)
             {
                 this.AddWithCode(this.ResultText.Inlines, Words(text));
+                AutomationProperties.SetName(this.ResultText, text);
             }
 
             this.ResultRestart.Visibility = Visible(restart);
@@ -371,6 +372,15 @@ namespace Dsa.Setup
         /// read: WPF would otherwise break a line between any two Hangul syllables.</summary>
         private static string Words(string text) =>
             Text.Language == UiLanguage.Korean ? KoreanWords.Keep(text) : text;
+
+        /// <summary>Draws <paramref name="text"/> in <paramref name="block"/> with Korean words
+        /// kept whole, and names the block with the plain text, so a screen reader and UI
+        /// Automation get no word joiners.</summary>
+        private static void Show(TextBlock block, string text)
+        {
+            block.Text = Words(text);
+            AutomationProperties.SetName(block, text);
+        }
 
         // ---- Filling in ----
 
@@ -393,14 +403,15 @@ namespace Dsa.Setup
             }
 
             this.FillLocation();
-            this.InstallText.Text = Words(this.app.BundledImage ? Text.InstallTextBundledImage : Text.InstallText);
+            Show(this.InstallText, this.app.BundledImage ? Text.InstallTextBundledImage : Text.InstallText);
             this.LegalText.Inlines.Add(new Run(Words(Text.LegalBefore)));
             this.LegalText.Inlines.Add(this.Link(Text.LegalLink, () => SetupApplication.Open(Text.LicenseUrl)));
             this.LegalText.Inlines.Add(new Run(Words(Text.LegalAfter)));
-            this.OptionsNote.Text = Words(Text.OptionsDataNote);
-            this.MaintenanceText.Text = Words(Text.ModifyText);
+            AutomationProperties.SetName(this.LegalText, Text.LegalBefore + Text.LegalLink + Text.LegalAfter);
+            Show(this.OptionsNote, Text.OptionsDataNote);
+            Show(this.MaintenanceText, Text.ModifyText);
             this.HelpText.Text = Text.HelpText;
-            this.ResultRestart.Text = Words(Text.RestartText);
+            Show(this.ResultRestart, Text.RestartText);
             this.LocationHeader.Text = Text.LocationHeader;
             this.OptionsHeader.Text = Text.OptionsHeader;
             this.OptionsProgramLabel.Text = Text.OptionsProgramLabel;

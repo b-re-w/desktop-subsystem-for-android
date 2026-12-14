@@ -12,7 +12,7 @@
                 <ui:CardControl.Header>
                     <StackPanel>
                         <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                        <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
+                        <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
                     </StackPanel>
                 </ui:CardControl.Header>
                 <TextBlock Text="{Binding Size}" Style="{StaticResource CardValue}" />
@@ -103,7 +103,7 @@
                         <ui:CardControl.Header>
                             <StackPanel>
                                 <TextBlock Text="{l:Text MemoryGuestTotalCard.Header}" Style="{StaticResource CardTitle}" />
-                                <TextBlock Text="{Binding GuestAge, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                                <TextBlock l:Words.Text="{Binding GuestAge, Mode=OneWay}" Style="{StaticResource CardDescription}" />
                             </StackPanel>
                         </ui:CardControl.Header>
                         <StackPanel MinWidth="220">

@@ -169,6 +169,23 @@ final class StringCatalogTests: XCTestCase {
         }
     }
 
+    /// What the app looks up, copies, logs or names a control with is plain: only the views that
+    /// draw a description add word joiners.
+    func test_fr17_the_texts_are_plain_without_word_joiners() throws {
+        for (key, values) in try catalog() {
+            for (language, value) in values where value.contains("\u{2060}") {
+                XCTFail("\(key) (\(language)) has a word joiner")
+            }
+        }
+        // The lookup itself adds none.
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/DsaSettingsCore/Text.swift"), encoding: .utf8)
+        let lookup = source.components(separatedBy: "public func get(_ key: String) -> String {")[1]
+            .components(separatedBy: "\n    }")[0]
+        XCTAssertFalse(lookup.contains("KoreanWords"))
+    }
+
     func test_fr17_korean_words_stay_whole_when_a_text_wraps() {
         let kept = KoreanWords.keep("이미지 업데이트")
         XCTAssertEqual(kept, "이\u{2060}미\u{2060}지 업\u{2060}데\u{2060}이\u{2060}트")

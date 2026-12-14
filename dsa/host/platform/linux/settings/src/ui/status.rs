@@ -297,12 +297,12 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
     let refresh = icon_button("view-refresh-symbolic", &tr("Refresh"));
     host.set_header_suffix(Some(&refresh));
     let (total_row, total_label) = value_row(&tr("In use on this computer"), "");
-    total_row.set_subtitle(&tr(
+    total_row.set_subtitle_words(&tr(
         "The RAM the virtual machine, the window manager, the graphics renderer, the app windows and the service hold now.",
     ));
     host.add(&total_row);
     let (vm_row, vm_label) = value_row(&tr("Android's VM now"), "");
-    vm_row.set_subtitle(&tr(
+    vm_row.set_subtitle_words(&tr(
         "The memory the VM holds on this computer, and how much of it Android uses",
     ));
     host.add(&vm_row);
@@ -396,7 +396,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
                     }
                     Some(guest) => {
                         available_row.set_visible(true);
-                        available_row.set_subtitle(&trf(
+                        available_row.set_subtitle_words(&trf(
                             "Reported {0} seconds ago",
                             &[&guest.age_seconds.to_string()],
                         ));
@@ -514,7 +514,7 @@ pub fn memory(ctx: &Shared) -> gtk::Widget {
 fn memory_row(row: &view::MemoryRow) -> adw::ActionRow {
     let (action, _) = value_row(&row.label, &row.size);
     if !row.detail.is_empty() {
-        action.set_subtitle(&row.detail);
+        action.set_subtitle_words(&row.detail);
     }
     action
 }
@@ -548,7 +548,7 @@ pub fn display(ctx: &Shared) -> gtk::Widget {
     };
     gpu.add(&combo.row);
     let (display_row, display_label) = value_row(&tr("GPU of the primary monitor"), "");
-    display_row.set_subtitle(&tr("What the default choice renders on now."));
+    display_row.set_subtitle_words(&tr("What the default choice renders on now."));
     gpu.add(&display_row);
     page.add(&gpu);
 
@@ -716,7 +716,7 @@ fn android_groups(ctx: &Shared, page: &Rc<Page>, image: &adw::PreferencesGroup) 
             // Without an image there is no version, build or security patch to show.
             let has_image = view::android_has_image(&version);
             version_label.set_label(&view::android_version_title(&version));
-            version_row.set_subtitle(if has_image { &version.version } else { "" });
+            version_row.set_subtitle_words(if has_image { &version.version } else { "" });
             build_row.set_visible(has_image);
             patch_row.set_visible(has_image);
             build_label.set_label(&version.build_id.clone().unwrap_or_else(|| tr("Unknown")));
@@ -727,7 +727,7 @@ fn android_groups(ctx: &Shared, page: &Rc<Page>, image: &adw::PreferencesGroup) 
                     .unwrap_or_else(|| tr("Unknown")),
             );
             follows_label.set_label(&view::android_channel_text(&version));
-            update_row.set_subtitle(&view::android_update_text(&version));
+            update_row.set_subtitle_words(&view::android_update_text(&version));
             restart.set_visible(version.restart_pending.is_some());
             match view::android_download_percent(version.notice.as_deref()) {
                 Some(percent) => {
@@ -740,7 +740,7 @@ fn android_groups(ctx: &Shared, page: &Rc<Page>, image: &adw::PreferencesGroup) 
             let labels: Vec<String> = choices.into_iter().map(|c| c.label).collect();
             let index = view::android_choice_index(&version) as u32;
             combo.set(&labels, index);
-            combo.row.set_subtitle(&trf(
+            combo.row.set_subtitle_words(&trf(
                 "Supported versions: Android {0}",
                 &[&version
                     .supported
@@ -979,7 +979,7 @@ pub fn updates(ctx: &Shared) -> gtk::Widget {
                     switch.set(settings.prerelease_updates);
                     switch.row.set_sensitive(settings.update_channel_available);
                     if !settings.update_channel_available {
-                        switch.row.set_subtitle(&tr(
+                        switch.row.set_subtitle_words(&tr(
                             "This installation does not follow a release channel.",
                         ));
                     }
@@ -988,9 +988,9 @@ pub fn updates(ctx: &Shared) -> gtk::Widget {
                     switch.set(settings.image_updates);
                     switch.row.set_sensitive(settings.image_updates_available);
                     if !settings.image_updates_available {
-                        switch
-                            .row
-                            .set_subtitle(&tr("This installation does not offer image updates."));
+                        switch.row.set_subtitle_words(&tr(
+                            "This installation does not offer image updates.",
+                        ));
                     }
                 }
             },
@@ -1059,7 +1059,7 @@ fn program_progress(program: &adw::PreferencesGroup) {
             progress_row.set_title(&follower.phase_text());
             let mut lines: Vec<String> = follower.version_text().into_iter().collect();
             lines.push(view::ProgramUpdateFollower::keep_open_text());
-            progress_row.set_subtitle(&lines.join("\n"));
+            progress_row.set_subtitle_words(&lines.join("\n"));
             match follower.ended_text() {
                 Some((succeeded, text)) => {
                     // How the update ended appears without moving the focus.
@@ -1156,7 +1156,7 @@ pub fn about(ctx: &Shared) -> gtk::Widget {
     let (service_row, service_label) = value_row(&tr("DSA service version"), "");
     product.add(&service_row);
     let (image_row, image_label) = value_row(&tr("Android image version"), "");
-    image_row.set_subtitle(&tr(
+    image_row.set_subtitle_words(&tr(
         "The Android image the next start boots. Image updates change it.",
     ));
     product.add(&image_row);

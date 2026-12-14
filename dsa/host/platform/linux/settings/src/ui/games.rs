@@ -43,12 +43,12 @@ impl PadRow {
     fn update(&self, pad: &Gamepad) {
         let subtitle = view::gamepad_subtitle(pad);
         if *self.subtitle.borrow() != subtitle {
-            self.expander.set_subtitle(&subtitle);
+            self.expander.set_subtitle_words(&subtitle);
             *self.subtitle.borrow_mut() = subtitle;
         }
         let values = view::gamepad_values(pad);
         if *self.values.borrow() != values {
-            self.test.set_subtitle(&values);
+            self.test.set_subtitle_words(&values);
             *self.values.borrow_mut() = values;
         }
         if self.android.is_active() != pad.android {

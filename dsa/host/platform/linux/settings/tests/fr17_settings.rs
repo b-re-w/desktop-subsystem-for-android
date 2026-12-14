@@ -1052,15 +1052,43 @@ fn soft_breaks(text: &str, first_line_shown: bool) -> Vec<String> {
 
 #[test]
 fn fr17_korean_words_stay_whole_when_a_text_wraps() {
-    let kept = dsa_settings_linux::i18n::keep_korean_words("이미지 업데이트");
+    use dsa_settings_linux::i18n::korean_words_markup;
+    // Each Korean word goes in a span that allows no break; spaces stay places to break.
     assert_eq!(
-        kept,
-        "이\u{2060}미\u{2060}지 업\u{2060}데\u{2060}이\u{2060}트"
+        korean_words_markup("이미지 업데이트").as_deref(),
+        Some(
+            "<span allow_breaks=\"false\">이미지</span> <span allow_breaks=\"false\">업데이트</span>"
+        )
     );
+    // The text is escaped, so a screen reader and a copy get it as written.
     assert_eq!(
-        dsa_settings_linux::i18n::keep_korean_words("Android 17"),
-        "Android 17"
+        korean_words_markup("R&D <앱을>").as_deref(),
+        Some("R&amp;D &lt;<span allow_breaks=\"false\">앱을</span>&gt;")
     );
+    assert_eq!(korean_words_markup("Android 17"), None);
+}
+
+/// What `tr` gives is plain: no word joiners and no markup, so names, copies, logs and the
+/// command line get the text as written. Only a row's drawn subtitle carries markup.
+#[test]
+fn fr17_the_texts_are_plain_without_word_joiners() {
+    for (language, catalogue) in catalogues() {
+        for (id, translated) in &catalogue {
+            assert!(
+                !translated.contains('\u{2060}') && !id.contains('\u{2060}'),
+                "{language}: {translated:?} has a word joiner"
+            );
+        }
+    }
+    let i18n = std::fs::read_to_string(crate_dir().join("src/i18n.rs")).unwrap();
+    let tr = i18n
+        .split("pub fn tr(")
+        .nth(1)
+        .unwrap()
+        .split("\n}")
+        .next()
+        .unwrap();
+    assert!(!tr.contains("korean"), "tr() must return the plain text");
 }
 
 #[test]

@@ -55,8 +55,8 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Name}" Style="{StaticResource CardTitle}" />
-                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
-                                            <TextBlock Text="{Binding Battery}" Style="{StaticResource CardDescription}"
+                                            <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
+                                            <TextBlock l:Words.Text="{Binding Battery}" Style="{StaticResource CardDescription}"
                                                        Visibility="{Binding HasBattery, Converter={StaticResource Visible}}" />
                                         </StackPanel>
                                         <ui:ToggleSwitch Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center"
@@ -69,7 +69,7 @@
                                 </ui:CardExpander.Header>
                                 <StackPanel>
                                     <TextBlock Text="{l:Text GamesControllerTestHeader.Text}" Style="{StaticResource CardTitle}" />
-                                    <TextBlock Text="{Binding Values}" Style="{StaticResource CardDescription}"
+                                    <TextBlock l:Words.Text="{Binding Values}" Style="{StaticResource CardDescription}"
                                                FontFamily="Cascadia Mono, Consolas" Margin="0,4,0,8"
                                                AutomationProperties.LiveSetting="Off" />
                                     <ui:Button Content="{l:Text GamesControllerRumbleButton.Content}" Tag="{Binding Key}"
@@ -113,7 +113,7 @@
                                         </Border>
                                         <StackPanel VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}"
+                                            <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}"
                                                        TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </StackPanel>
@@ -177,7 +177,7 @@
                                             </Border>
                                             <StackPanel VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                                                <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
+                                                <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
                                             </StackPanel>
                                         </StackPanel>
                                     </CheckBox>
@@ -210,7 +210,7 @@
                                         </Border>
                                         <StackPanel VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
+                                            <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
                                         </StackPanel>
                                     </StackPanel>
                                 </ui:CardControl.Header>

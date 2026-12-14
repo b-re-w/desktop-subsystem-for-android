@@ -255,6 +255,42 @@ impl Page {
     }
 }
 
+/// Sets a row's subtitle so that its Korean words stay whole when it wraps. Korean text is
+/// drawn as Pango markup ([`crate::i18n::korean_words_markup`]); the row then takes markup,
+/// so its title is escaped once and every later subtitle is escaped too. A screen reader reads
+/// the plain text either way.
+pub trait SubtitleWords {
+    fn set_subtitle_words(&self, text: &str);
+}
+
+macro_rules! subtitle_words {
+    ($($row:ty),*) => {$(
+        impl SubtitleWords for $row {
+            fn set_subtitle_words(&self, text: &str) {
+                match crate::i18n::korean_words_markup(text) {
+                    Some(markup) => {
+                        if !self.uses_markup() {
+                            let title = self.title();
+                            self.set_use_markup(true);
+                            self.set_title(&glib::markup_escape_text(&title));
+                        }
+                        self.set_subtitle(&markup);
+                    }
+                    None if self.uses_markup() => self.set_subtitle(&glib::markup_escape_text(text)),
+                    None => self.set_subtitle(text),
+                }
+            }
+        }
+    )*};
+}
+
+subtitle_words!(
+    adw::ActionRow,
+    adw::SwitchRow,
+    adw::ComboRow,
+    adw::ExpanderRow
+);
+
 pub fn group(title: &str, description: Option<&str>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
     if !title.is_empty() {
@@ -273,7 +309,7 @@ pub fn action_row(title: &str, subtitle: &str) -> adw::ActionRow {
         .use_markup(false)
         .build();
     if !subtitle.is_empty() {
-        row.set_subtitle(subtitle);
+        row.set_subtitle_words(subtitle);
     }
     row
 }
@@ -302,7 +338,7 @@ pub fn expander_row(title: &str, subtitle: &str) -> adw::ExpanderRow {
         .use_markup(false)
         .build();
     if !subtitle.is_empty() {
-        row.set_subtitle(subtitle);
+        row.set_subtitle_words(subtitle);
     }
     row
 }
@@ -426,7 +462,7 @@ impl Switch {
             .use_markup(false)
             .build();
         if !subtitle.is_empty() {
-            row.set_subtitle(subtitle);
+            row.set_subtitle_words(subtitle);
         }
         let quiet = Rc::new(Cell::new(false));
         let q = quiet.clone();
@@ -460,7 +496,7 @@ impl Combo {
             .use_markup(false)
             .build();
         if !subtitle.is_empty() {
-            row.set_subtitle(subtitle);
+            row.set_subtitle_words(subtitle);
         }
         let quiet = Rc::new(Cell::new(false));
         let q = quiet.clone();

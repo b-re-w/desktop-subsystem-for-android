@@ -79,4 +79,53 @@ public class Fr17TextWrapTests
         Assert.Equal("Android 17, version 2", KoreanWords.Keep("Android 17, version 2"));
         Assert.Equal("보안 업데이트와 이미지 업데이트만", KoreanWords.Strip(kept));
     }
+
+    [Theory]
+    [MemberData(nameof(StringTables.Files), MemberType = typeof(StringTables))]
+    public void Fr17_the_texts_are_plain_without_word_joiners(string file)
+    {
+        // Text read for a name, a tool tip, a box that can be copied, a log or the command line
+        // comes from the tables as it is: only what a TextBlock draws gets the joiners.
+        var offenders = StringTables.Load(file).Where(s => s.Value.Contains(KoreanWords.Joiner)).Select(s => s.Key).ToList();
+        Assert.True(offenders.Count == 0, $"{file} has word joiners in: {string.Join(", ", offenders)}");
+    }
+
+    [Fact]
+    public void Fr17_korean_words_are_kept_only_where_text_is_drawn()
+    {
+        var folder = SettingsFolder();
+        // The lookup gives plain text in both apps.
+        foreach (var lookup in new[] { Path.Combine(folder, "Text.cs"), Path.Combine(folder, "..", "DsaApkInstaller", "Text.cs") })
+        {
+            var source = File.ReadAllText(lookup);
+            var get = source.Substring(source.IndexOf("public string Get(string key)", StringComparison.Ordinal));
+            get = get.Substring(0, get.IndexOf("\n    }", StringComparison.Ordinal));
+            Assert.DoesNotContain("KoreanWords", get);
+        }
+        // What a TextBlock draws keeps the words, and its name is the plain text.
+        var words = File.ReadAllText(Path.Combine(folder, "Words.cs"));
+        Assert.Contains("block.Text = KoreanWords.Keep(plain);", words);
+        Assert.Contains("AutomationProperties.SetName(block, plain);", words);
+        var markup = File.ReadAllText(Path.Combine(folder, "Text.cs"));
+        Assert.Contains("AutomationProperties.SetName(block, text);", markup);
+        Assert.Contains("return KoreanWords.Keep(text);", markup);
+    }
+
+    [Fact]
+    public void Fr17_every_bound_description_draws_through_words()
+    {
+        var folder = SettingsFolder();
+        var files = Directory.EnumerateFiles(folder, "*.xaml", SearchOption.AllDirectories)
+            .Concat(Directory.EnumerateFiles(Path.Combine(folder, "..", "DsaApkInstaller"), "*.xaml"))
+            .Where(f => !f.Split(Path.DirectorySeparatorChar).Any(p => p is "bin" or "obj"));
+        string[] styles = { "CardDescription", "Note", "PageIntro", "BodyText", "CaptionText" };
+        var offenders = files.SelectMany(f => XDocument.Load(f).Descendants(Wpf + "TextBlock")
+                .Where(t => styles.Any(s => (string?)t.Attribute("Style") == "{StaticResource " + s + "}")
+                    && ((string?)t.Attribute("Text"))?.StartsWith("{Binding", StringComparison.Ordinal) == true)
+                .Select(t => $"{Path.GetFileName(f)}: {t.Attribute("Text")!.Value}"))
+            .ToList();
+        Assert.True(offenders.Count == 0,
+            "these descriptions bind Text directly, so Korean breaks inside a word; bind l:Words.Text instead: "
+            + string.Join("; ", offenders));
+    }
 }

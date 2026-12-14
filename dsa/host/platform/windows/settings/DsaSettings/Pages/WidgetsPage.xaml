@@ -53,8 +53,8 @@
                                 <ui:CardControl.Header>
                                     <StackPanel>
                                         <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                                        <TextBlock Text="{Binding App}" Style="{StaticResource CardDescription}" />
-                                        <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
+                                        <TextBlock l:Words.Text="{Binding App}" Style="{StaticResource CardDescription}" />
+                                        <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
                                     </StackPanel>
                                 </ui:CardControl.Header>
                                 <ui:Button Content="{l:Text WidgetsRemoveButton.Content}" Tag="{Binding Id}" Click="OnRemove"
@@ -104,7 +104,7 @@
                                                 <TextBlock Text="{Binding Name}" Style="{StaticResource CardTitle}"
                                                            Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                                            TextTrimming="CharacterEllipsis" />
-                                                <TextBlock Text="{Binding CountText}" Style="{StaticResource CardDescription}" />
+                                                <TextBlock l:Words.Text="{Binding CountText}" Style="{StaticResource CardDescription}" />
                                             </StackPanel>
                                         </Grid>
                                     </ui:CardExpander.Header>
@@ -144,7 +144,7 @@
                                                             </Border>
                                                             <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}"
                                                                        TextWrapping="Wrap" MaxHeight="40" TextTrimming="CharacterEllipsis" />
-                                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}"
+                                                            <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}"
                                                                        TextWrapping="Wrap" />
                                                         </StackPanel>
                                                     </ui:Button>

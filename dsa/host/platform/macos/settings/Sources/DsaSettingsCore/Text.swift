@@ -40,10 +40,10 @@ public final class BundleText: TextSource {
         for source in [table, english].compactMap({ $0 }) {
             let text = source.localizedString(forKey: key, value: missing, table: "Localizable")
             if text != missing {
-                return KoreanWords.keep(text)
+                return text
             }
         }
-        return KoreanWords.keep(bundle.localizedString(forKey: key, value: key, table: "Localizable"))
+        return bundle.localizedString(forKey: key, value: key, table: "Localizable")
     }
 }
 
@@ -52,7 +52,9 @@ public final class BundleText: TextSource {
 /// SwiftUI's Text offers no such option and follows the Unicode line breaking rules (UAX #14),
 /// which allow a break between any two Hangul syllables. A word joiner (U+2060), which forbids a
 /// break and takes no space, between the characters of a word that has Hangul leaves the spaces
-/// as the only places to break. Text without Hangul is returned as it is.
+/// as the only places to break. Text without Hangul is returned as it is. Only what a view draws
+/// gets the joiners (see `RowLabel` and `Note`); the strings the app looks up, copies, logs or
+/// names a control with stay plain.
 public enum KoreanWords {
     public static let joiner: Character = "\u{2060}"
 

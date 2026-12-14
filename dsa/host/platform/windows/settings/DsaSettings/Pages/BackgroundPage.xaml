@@ -48,7 +48,7 @@
                                         </Border>
                                         <StackPanel VerticalAlignment="Center">
                                             <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                                            <TextBlock Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
+                                            <TextBlock l:Words.Text="{Binding Detail}" Style="{StaticResource CardDescription}" />
                                         </StackPanel>
                                     </StackPanel>
                                 </ui:CardControl.Header>

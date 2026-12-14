@@ -836,7 +836,7 @@ fn app_row(
 
     let (uninstall_row, uninstall) = button_row(&tr("Uninstall"), "", &tr("Uninstall"));
     if app.system_app {
-        uninstall_row.set_subtitle(&tr(
+        uninstall_row.set_subtitle_words(&tr(
             "This app is part of Android and cannot be uninstalled.",
         ));
     }

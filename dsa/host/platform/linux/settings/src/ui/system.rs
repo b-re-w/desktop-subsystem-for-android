@@ -176,7 +176,7 @@ pub fn identity(ctx: &Shared) -> gtk::Widget {
                 origin.set_label(&view::origin_label(identity.origin(key)));
             }
             for (key, row) in spec_rows.iter() {
-                row.set_subtitle(&match identity.of_computer(key) {
+                row.set_subtitle_words(&match identity.of_computer(key) {
                     "" => tr("Not reported"),
                     value => value.to_string(),
                 });
@@ -385,7 +385,7 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
                 certificates.add(&row);
             }
             let network = settings.network.as_ref();
-            mode.set_subtitle(&view::network_mode_text(network));
+            mode.set_subtitle_words(&view::network_mode_text(network));
             address.set_label(&view::list_or_none(
                 network.map(|n| n.addresses.as_slice()).unwrap_or_default(),
             ));
@@ -393,7 +393,7 @@ pub fn network(ctx: &Shared) -> gtk::Widget {
             gateway.set_label(&network.map(|n| n.gateway.clone()).unwrap_or_default());
             let why = network.and_then(|n| n.problem.clone());
             problem.set_visible(why.is_some());
-            problem.set_subtitle(why.as_deref().unwrap_or_default());
+            problem.set_subtitle_words(why.as_deref().unwrap_or_default());
             restart.set_visible(view::network_restart_needed(
                 settings.advanced_networking,
                 network,
@@ -671,13 +671,13 @@ pub fn advanced(ctx: &Shared) -> gtk::Widget {
                 page.show_failure(&tr("The setting was not changed"), r.as_ref().err());
                 let Ok(status) = r else { return };
                 arm_status.set_label(&view::arm_status(&status));
-                arm_status_row.set_subtitle(&view::arm_abis(&status));
+                arm_status_row.set_subtitle_words(&view::arm_abis(&status));
                 arm_restart.set_visible(status.restart_needed);
                 let default = view::arm_default_text(&status);
                 arm_remove_row.set_visible(default.is_none());
                 arm_remove_row.set_sensitive(status.package.is_some());
                 arm_default_row.set_visible(default.is_some());
-                arm_default_row.set_subtitle(default.as_deref().unwrap_or_default());
+                arm_default_row.set_subtitle_words(default.as_deref().unwrap_or_default());
                 arm_default_row.set_sensitive(view::arm_can_use_default(&status));
                 google.offer(status.google_fetch_available);
             },
@@ -1108,7 +1108,7 @@ fn developer(ctx: &Shared, page: &Rc<Page>) -> adw::PreferencesGroup {
                 lock.set(managed);
             }
             port.set_sensitive(!managed);
-            state.set_subtitle(&view::adb_auto_connect_text(now.adb_auto_connect_state));
+            state.set_subtitle_words(&view::adb_auto_connect_text(now.adb_auto_connect_state));
         })
     };
     // Shows what the service now keeps; every row follows it.
@@ -1151,7 +1151,7 @@ fn developer(ctx: &Shared, page: &Rc<Page>) -> adw::PreferencesGroup {
     );
     developer_group.add(&auto_connect.row);
     developer_group.add(&auto_connect_state);
-    adb_row.set_subtitle(&tr(
+    adb_row.set_subtitle_words(&tr(
         "While developer mode is on and Android is running, run this command:",
     ));
     adb_command.add_css_class("monospace");
@@ -1366,10 +1366,10 @@ fn google_play(
                 page.show_failure(&failed, r.as_ref().err());
                 if let Ok(gapps) = r {
                     status.set_label(&view::gapps_status(&gapps));
-                    status_row.set_subtitle(&view::gapps_source(&gapps));
+                    status_row.set_subtitle_words(&view::gapps_source(&gapps));
                     restart.set_visible(gapps.restart_needed);
                     id.set_label(gapps.device_id.as_deref().unwrap_or_default());
-                    id_row.set_subtitle(&view::gapps_device_id(&gapps));
+                    id_row.set_subtitle_words(&view::gapps_device_id(&gapps));
                     *now.borrow_mut() = Some(gapps);
                 }
                 buttons();
@@ -1529,7 +1529,7 @@ fn alt_stores(
                     .map(|(_, f)| f);
                 let this = installing.borrow().as_deref() == Some(store.id.as_str());
                 row.set_title(&store.name);
-                lock.set_subtitle(&view::alt_store_status(store, this, failure));
+                lock.set_subtitle_words(&view::alt_store_status(store, this, failure));
                 lock.set(!allowed.get());
                 install.set_visible(!store.installed);
                 install.set_sensitive(store.can_install(busy));
@@ -1813,11 +1813,11 @@ fn apply(s: &Switches, now: &Settings) {
     match view::root_record_notice(now.root_approver_unrecorded) {
         Some((title, subtitle)) => {
             s.root_record.set_title(&title);
-            s.root_record.set_subtitle(&subtitle);
+            s.root_record.set_subtitle_words(&subtitle);
             s.root_record.set_visible(true);
         }
         None => s.root_record.set_visible(false),
     }
     s.root_log
-        .set_subtitle(&view::root_log_text(now.log_dir.as_deref()));
+        .set_subtitle_words(&view::root_log_text(now.log_dir.as_deref()));
 }

@@ -14,9 +14,9 @@
                 <ui:CardControl.Header>
                     <StackPanel>
                         <TextBlock Text="{Binding Label}" Style="{StaticResource CardTitle}" />
-                        <TextBlock Text="{Binding Description}" Style="{StaticResource CardDescription}" />
-                        <TextBlock Text="{Binding OriginText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
-                        <TextBlock Text="{Binding Problem, Mode=OneWay}" Style="{StaticResource CardDescription}"
+                        <TextBlock l:Words.Text="{Binding Description}" Style="{StaticResource CardDescription}" />
+                        <TextBlock l:Words.Text="{Binding OriginText, Mode=OneWay}" Style="{StaticResource CardDescription}" />
+                        <TextBlock l:Words.Text="{Binding Problem, Mode=OneWay}" Style="{StaticResource CardDescription}"
                                    Foreground="{DynamicResource SystemFillColorCriticalBrush}"
                                    Visibility="{Binding HasProblem, Converter={StaticResource Visible}}" />
                     </StackPanel>
