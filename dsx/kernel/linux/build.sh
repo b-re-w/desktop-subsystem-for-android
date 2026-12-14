@@ -41,7 +41,8 @@ mkdir -p "$out"
 # The kernel's list of compiler targets has an entry for each architecture it knows, read
 # before the architecture's own Makefile. This one's entry is given here instead.
 flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-linux-gnu "-j$(nproc)")
-make -s "${flags[@]}" tinyconfig
+# The smallest configuration, and on top of it what this kernel needs to be worked on.
+make -s "${flags[@]}" tinyconfig hosted.config
 echo "configured: $out/.config" >&2
 [[ "$stage" == config ]] && exit 0
 

@@ -3,6 +3,7 @@
  * Where the host process enters the kernel, and what the kernel learns from it first.
  */
 
+#include <linux/console.h>
 #include <linux/init.h>
 #include <linux/linkage.h>
 #include <linux/memblock.h>
@@ -42,11 +43,27 @@ void hosted_not_yet(const char *what)
 		;
 }
 
+/* The kernel's messages go to wherever the host process shows them. */
+static void hosted_console_write(struct console *console, const char *text, unsigned int length)
+{
+	hosted_host->print(text, length);
+}
+
+static struct console hosted_console = {
+	.name	= "host",
+	.write	= hosted_console_write,
+	.flags	= CON_PRINTBUFFER,
+	.index	= -1,
+};
+
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
 
 	*command_line = boot_command_line;
+
+	/* First, so that everything the kernel has said and says from here on is seen. */
+	register_console(&hosted_console);
 
 	/* Physical memory is the one range the host process gave, from address 0. */
 	memblock_add(0, hosted_host->memory_size);

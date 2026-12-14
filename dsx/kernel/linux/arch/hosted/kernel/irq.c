@@ -18,7 +18,11 @@ void hosted_irq_deliver_pending(void)
 		hosted_not_yet("hosted_irq_deliver_pending");
 }
 
+/*
+ * There is nothing to set up: no interrupt controller exists here, and no device with an
+ * interrupt line. What interrupts the kernel is an event of the host process (a timer that
+ * ran out, another processor's request), which arrives through hosted_irq_pending.
+ */
 void __init init_IRQ(void)
 {
-	hosted_not_yet("init_IRQ");
 }
