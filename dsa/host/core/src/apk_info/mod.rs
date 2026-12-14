@@ -12,7 +12,8 @@ pub mod arsc;
 pub mod axml;
 #[cfg(any(test, feature = "conformance"))]
 pub mod fixture;
-pub mod inflate;
+// The DEFLATE decoder is the shared core's.
+pub use dsx_base::inflate;
 pub mod permissions;
 pub mod signing;
 pub mod vector;

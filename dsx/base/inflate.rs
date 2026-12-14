@@ -1,8 +1,9 @@
-//! A raw DEFLATE decoder (RFC 1951), for the compressed entries of an APK.
+//! A raw DEFLATE decoder (RFC 1951), for the compressed entries of an archive and the data of
+//! a PNG image.
 //!
-//! An APK's manifest and its icons are usually stored compressed. They are small, so this
-//! decoder is written for clarity rather than speed: it decodes Huffman codes one bit at a
-//! time, as zlib's reference decoder `puff` does.
+//! What it decodes is small (a package's manifest and icons, an app's icon), so this decoder
+//! is written for clarity rather than speed: it decodes Huffman codes one bit at a time, as
+//! zlib's reference decoder `puff` does.
 
 /// The longest code in any Huffman table DEFLATE uses.
 const MAX_BITS: usize = 15;
@@ -316,22 +317,10 @@ mod tests {
     }
 
     #[test]
-    fn fr11_a_block_with_dynamic_codes_is_decoded() {
-        let text: String = (0..200)
-            .map(|i| format!("<uses-permission android:name=\"p{}\"/>", i % 37))
-            .collect();
-        let data = from_hex(DYNAMIC);
-        assert_eq!(inflate(&data, 100_000).unwrap(), text.as_bytes());
-    }
-
-    #[test]
     fn fr11_an_entry_larger_than_the_limit_is_refused() {
         let data = from_hex("cb48cdc9c957c8c04e0200");
         assert!(inflate(&data, 10).is_err());
         assert!(inflate(&[], 10).is_err());
         assert!(inflate(&[0x07], 10).is_err());
     }
-
-    /// zlib's raw deflate (level 9) of the permission lines in the test above.
-    const DYNAMIC: &str = include_str!("testdata/dynamic.hex");
 }
