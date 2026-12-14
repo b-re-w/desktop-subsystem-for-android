@@ -28,8 +28,7 @@ process and a compartment for each guest process, and the test's program runs to
 there. A host without compartments (Linux, macOS today) starts the kernel and runs no
 process. A signal's handler is entered with x86-64's frame, the thread's extended state in
 it (the host writes it into the kernel's pages: `guest_extended`), and `rt_sigreturn` puts
-back what the frame holds. `/dev/console` is a terminal whose output the host process shows
-beside the kernel's own messages (`kernel/console.c`); nothing can be read from it yet. The parts still missing (telling every processor of a change to
+back what the frame holds. The parts still missing (telling every processor of a change to
 the kernel's own page tables) stop the kernel and name themselves
 through the host's `print` (`hosted_not_yet`) instead of returning as if they had worked. The
 kernel takes an interrupt only where it turns interrupts on, not in the middle of running code.

@@ -134,10 +134,4 @@ void hosted_timer_interrupt(void);
 
 void hosted_not_yet(const char *what) __attribute__((noreturn));
 
-struct console;
-struct tty_driver;
-
-/* The terminal behind the kernel's console, for /dev/console. NULL until it is made. */
-struct tty_driver *hosted_console_device(struct console *console, int *index);
-
 #endif

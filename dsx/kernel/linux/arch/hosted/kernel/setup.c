@@ -57,9 +57,6 @@ static void hosted_console_write(struct console *console, const char *text, unsi
 static struct console hosted_console = {
 	.name	= "host",
 	.write	= hosted_console_write,
-#ifdef CONFIG_TTY
-	.device	= hosted_console_device,
-#endif
 	.flags	= CON_PRINTBUFFER,
 	.index	= -1,
 };

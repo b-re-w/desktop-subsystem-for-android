@@ -15,8 +15,8 @@
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
- * status. Any other status names the check that failed. The line goes to the console the
- * kernel opened for the program, which the host process shows.
+ * status. Any other status names the check that failed. The line goes nowhere while the
+ * kernel has no console device.
  */
 #define SIGUSR1		10
 #define SIGSEGV		11
