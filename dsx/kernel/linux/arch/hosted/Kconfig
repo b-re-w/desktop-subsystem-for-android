@@ -5,6 +5,7 @@
 
 config HOSTED
 	def_bool y
+	select ARCH_HAS_PTE_SPECIAL
 	select GENERIC_CPU_DEVICES
 	select GENERIC_IRQ_SHOW
 	select HAVE_PAGE_SIZE_4KB
