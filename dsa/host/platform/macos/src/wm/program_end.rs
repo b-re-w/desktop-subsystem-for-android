@@ -1,23 +1,21 @@
 //! How an app's window program ended on a Mac, and whether that was a crash.
 //!
-//! A window host is opened through Launch Services (`open -a`), so it is no child of the window
-//! manager: launchd starts it and reaps it, and only launchd learns its wait status. AppKit
-//! hands that on to every app: `NSWorkspace` posts `NSWorkspaceDidTerminateApplicationNotification`
-//! when an app ends, with the app (`NSWorkspaceApplicationKey`) and its wait status
-//! (`NSWorkspaceExitStatusKey`) in the notification's user info. The window manager's main
-//! thread, which runs AppKit, hears it ([`watch`]) and keeps the status of each window program
-//! whose connection is open ([`ProgramEnds`]); the thread that reads a window host's connection
-//! waits for it, at most [`EXIT_WAIT`], once the connection broke.
+//! A window host is opened through Launch Services (`open -a`), or by the window manager as a
+//! plain program (`dsa-app-window --package`), and in neither case is it the window manager's
+//! child, so `waitpid` cannot be used. The kernel tells any process that may signal another
+//! (one of the same user) when it ends: a kqueue filter on the process (`EVFILT_PROC`) with
+//! `NOTE_EXIT` posts an event when it exits, and with `NOTE_EXITSTATUS` the event's data is
+//! its wait status, as `waitpid` gives it. The window manager registers it when the window
+//! host attaches ([`ProgramWatch::follow`]); the kernel keeps the event until it is read, so
+//! nothing runs while the program does, and the thread that reads the window host's
+//! connection reads the event, waiting at most [`EXIT_WAIT`], once the connection broke
+//! ([`ProgramWatch::end`]).
 //!
 //! A program that crashed was ended by a signal that says so: a bad memory access (`SIGSEGV`,
 //! `SIGBUS`), an abort (`SIGABRT`, which a failed assertion and a Rust abort raise), an illegal
 //! or trapping instruction (`SIGILL`, `SIGTRAP`, `SIGEMT`), an arithmetic fault (`SIGFPE`) or a
 //! bad system call (`SIGSYS`). One the user ended (Force Quit's `SIGKILL`, a `SIGTERM`, the
 //! logout's) or that returned by itself is no crash.
-
-use std::collections::BTreeMap;
-use std::sync::{Condvar, Mutex};
-use std::time::{Duration, Instant};
 
 pub use dsa_host_core::compositor::program_exit::EXIT_WAIT;
 
@@ -56,158 +54,158 @@ pub fn describe_end(status: u32) -> String {
     }
 }
 
-/// The ends of the window programs whose connection is open, as AppKit tells them.
-#[derive(Debug, Default)]
-pub struct ProgramEnds {
-    /// By process: `None` while it runs; once it ended, its wait status when AppKit gave one.
-    ends: Mutex<BTreeMap<u32, Option<Option<u32>>>>,
-    ended: Condvar,
+/// How a followed window program ended, as far as the window manager can tell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// It ended with this wait status.
+    Status(u32),
+    /// It had not ended when the wait for its end was over.
+    Running,
+    /// It had already ended when the window manager came to follow it (the kernel said
+    /// there is no such process), between its `Attach` and the window manager reading it.
+    /// Its wait status went to whoever reaped it, launchd, and cannot be read any more. That
+    /// end counts as not known, so as no crash: a restart needs a crash to be seen, and
+    /// restarting a program whose end is unknown could start again one the user quit.
+    GoneBeforeFollowed,
+    /// The kernel would not follow it, for this reason: how it ended is not known.
+    NotFollowed(String),
 }
 
-impl ProgramEnds {
-    pub const fn new() -> ProgramEnds {
-        ProgramEnds {
-            ends: Mutex::new(BTreeMap::new()),
-            ended: Condvar::new(),
+impl End {
+    /// The wait status, when it is known.
+    pub fn status(&self) -> Option<u32> {
+        match self {
+            End::Status(status) => Some(*status),
+            _ => None,
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u32, Option<Option<u32>>>> {
-        self.ends.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// The window program of process `pid` connected: its end is kept when it comes.
-    pub fn follow(&self, pid: u32) {
-        self.lock().insert(pid, None);
-    }
-
-    /// Process `pid` ended, with the wait status `status` when AppKit gave one. Only a
-    /// followed process is kept: AppKit tells of every app that ends.
-    pub fn ended(&self, pid: u32, status: Option<u32>) {
-        let mut ends = self.lock();
-        if let Some(end) = ends.get_mut(&pid) {
-            *end = Some(status);
-            self.ended.notify_all();
-        }
-    }
-
-    /// How process `pid` ended, waiting at most `wait` for it to end, and lets it go. `None`
-    /// while it runs, or when it ended without a status.
-    pub fn take(&self, pid: u32, wait: Duration) -> Option<u32> {
-        let deadline = Instant::now() + wait;
-        let mut ends = self.lock();
-        loop {
-            match ends.get(&pid) {
-                Some(Some(status)) => {
-                    let status = *status;
-                    ends.remove(&pid);
-                    return status;
-                }
-                Some(None) => {}
-                None => return None,
+    /// How it ended, in words for the log.
+    pub fn describe(&self) -> String {
+        match self {
+            End::Status(status) => describe_end(*status),
+            End::Running => "it still runs".into(),
+            End::GoneBeforeFollowed => {
+                "it ended before the window manager could follow it, so how is not known".into()
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                ends.remove(&pid);
-                return None;
-            }
-            ends = self
-                .ended
-                .wait_timeout(ends, left)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+            End::NotFollowed(why) => format!("how it ended is not known: {why}"),
         }
-    }
-
-    /// Process `pid`'s connection ended without its program ending, or it was taken: it is no
-    /// longer followed.
-    pub fn forget(&self, pid: u32) {
-        self.lock().remove(&pid);
     }
 }
-
-/// The ends of this window manager's window programs.
-pub static PROGRAM_ENDS: ProgramEnds = ProgramEnds::new();
 
 #[cfg(target_os = "macos")]
-pub use watch::watch;
+pub use watch::ProgramWatch;
 
 #[cfg(target_os = "macos")]
 mod watch {
-    use block2::RcBlock;
-    use objc2::msg_send;
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
+    use std::time::{Duration, Instant};
 
-    use super::PROGRAM_ENDS;
-    use crate::objc::{class, ns_string};
+    use super::End;
 
-    /// Hears each app that ends for as long as the window manager runs, and keeps the wait
-    /// status of the window programs among them. Call on the main thread, which runs AppKit:
-    /// the notification comes on its queue.
-    pub fn watch() {
-        unsafe {
-            let Ok(workspaces) = class(c"NSWorkspace") else {
-                return;
-            };
-            let workspace: *mut AnyObject = msg_send![workspaces, sharedWorkspace];
-            if workspace.is_null() {
-                return;
+    /// A kqueue that hears the end of one window program.
+    #[derive(Debug)]
+    pub struct ProgramWatch {
+        /// The kqueue, or how the end is already known.
+        kq: Result<libc::c_int, End>,
+        pid: u32,
+    }
+
+    impl ProgramWatch {
+        /// Follows the end of process `pid` from now on.
+        pub fn follow(pid: u32) -> ProgramWatch {
+            ProgramWatch {
+                kq: register(pid),
+                pid,
             }
-            // The workspace's notifications come on its own center, not the default one.
-            let center: *mut AnyObject = msg_send![workspace, notificationCenter];
-            let Ok(queues) = class(c"NSOperationQueue") else {
-                return;
+        }
+
+        /// How the program ended, waiting at most `wait` for it to end.
+        pub fn end(self, wait: Duration) -> End {
+            let kq = match &self.kq {
+                Ok(kq) => *kq,
+                Err(end) => return end.clone(),
             };
-            let main_queue: *mut AnyObject = msg_send![queues, mainQueue];
-            if center.is_null() || main_queue.is_null() {
-                return;
+            let deadline = Instant::now() + wait;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let timeout = libc::timespec {
+                    tv_sec: left.as_secs() as libc::time_t,
+                    tv_nsec: left.subsec_nanos() as libc::c_long,
+                };
+                // SAFETY: a zeroed kevent is a valid buffer for one event.
+                let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+                // SAFETY: waits at most `timeout` for one event on the kqueue this watch owns.
+                let got = unsafe { libc::kevent(kq, std::ptr::null(), 0, &mut event, 1, &timeout) };
+                if got < 0 {
+                    let why = std::io::Error::last_os_error();
+                    if why.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    return End::NotFollowed(format!("reading its end failed: {why}"));
+                }
+                if got == 0 {
+                    return End::Running;
+                }
+                if event.flags & libc::EV_ERROR != 0 {
+                    return End::NotFollowed(format!(
+                        "the kernel could not follow it: {}",
+                        std::io::Error::from_raw_os_error(event.data as i32)
+                    ));
+                }
+                if event.ident == self.pid as usize && event.fflags & libc::NOTE_EXIT != 0 {
+                    if event.fflags & libc::NOTE_EXITSTATUS == 0 {
+                        return End::NotFollowed("the kernel gave no wait status".into());
+                    }
+                    return End::Status(event.data as u32);
+                }
             }
-            let ended = RcBlock::new(|note: *mut AnyObject| application_ended(note));
-            let none: *mut AnyObject = std::ptr::null_mut();
-            let observer: Option<Retained<AnyObject>> = msg_send![
-                center,
-                addObserverForName: &*ns_string("NSWorkspaceDidTerminateApplicationNotification"),
-                object: none,
-                queue: main_queue,
-                usingBlock: &*ended
-            ];
-            // The window manager listens until it quits, which ends the process.
-            std::mem::forget(observer);
         }
     }
 
-    /// An app ended: its process and its wait status from the notification's user info.
-    fn application_ended(note: *mut AnyObject) {
-        // SAFETY: `note` is the notification AppKit hands the observer, or null.
-        unsafe { read_end(note) }
+    impl Drop for ProgramWatch {
+        fn drop(&mut self) {
+            if let Ok(kq) = self.kq {
+                // SAFETY: the kqueue this watch made, which nothing else holds.
+                unsafe { libc::close(kq) };
+            }
+        }
     }
 
-    /// [`application_ended`] for a notification `note` that is live or null.
-    unsafe fn read_end(note: *mut AnyObject) {
-        if note.is_null() {
-            return;
+    /// A kqueue that posts one event when process `pid` exits, with its wait status; or how
+    /// its end is known already.
+    fn register(pid: u32) -> Result<libc::c_int, End> {
+        // SAFETY: a plain call that returns a new descriptor or -1.
+        let kq = unsafe { libc::kqueue() };
+        if kq < 0 {
+            return Err(End::NotFollowed(format!(
+                "no kqueue: {}",
+                std::io::Error::last_os_error()
+            )));
         }
-        let info: *mut AnyObject = msg_send![note, userInfo];
-        if info.is_null() {
-            return;
-        }
-        let app: *mut AnyObject =
-            msg_send![info, objectForKey: &*ns_string("NSWorkspaceApplicationKey")];
-        if app.is_null() {
-            return;
-        }
-        let pid: i32 = msg_send![app, processIdentifier];
-        let Ok(pid) = u32::try_from(pid) else {
-            return;
+        let change = libc::kevent {
+            ident: pid as usize,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT | libc::NOTE_EXITSTATUS,
+            data: 0,
+            udata: std::ptr::null_mut(),
         };
-        let status: *mut AnyObject =
-            msg_send![info, objectForKey: &*ns_string("NSWorkspaceExitStatusKey")];
-        let status = (!status.is_null()).then(|| {
-            let status: i32 = msg_send![status, intValue];
-            status as u32
-        });
-        PROGRAM_ENDS.ended(pid, status);
+        // SAFETY: one filled change, no events asked back, on the kqueue just made.
+        let added =
+            unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        if added < 0 {
+            let why = std::io::Error::last_os_error();
+            // SAFETY: the kqueue made above, which nothing else holds.
+            unsafe { libc::close(kq) };
+            // No such process: it ended before it could be followed.
+            if why.raw_os_error() == Some(libc::ESRCH) {
+                return Err(End::GoneBeforeFollowed);
+            }
+            return Err(End::NotFollowed(format!(
+                "the kernel would not follow it: {why}"
+            )));
+        }
+        Ok(kq)
     }
 }
 
@@ -263,44 +261,33 @@ mod tests {
     }
 
     #[test]
-    fn nfr5_the_end_of_a_followed_window_program_is_kept_until_taken() {
-        let ends = ProgramEnds::new();
-        // Another app's end is not kept.
-        ends.ended(41, Some(signalled(11)));
-        assert_eq!(ends.take(41, Duration::ZERO), None);
-        ends.follow(42);
-        ends.ended(42, Some(signalled(11)));
-        assert_eq!(ends.take(42, Duration::ZERO), Some(signalled(11)));
-        // Taken once.
-        assert_eq!(ends.take(42, Duration::ZERO), None);
-        // An end without a status says nothing of how.
-        ends.follow(43);
-        ends.ended(43, None);
-        assert_eq!(ends.take(43, Duration::from_secs(5)), None);
+    fn nfr5_an_end_that_is_not_known_is_no_crash() {
+        // Each end but a wait status says nothing of how the program ended, so the manager is
+        // given none and does not count it as a crash.
+        for end in [
+            End::Running,
+            End::GoneBeforeFollowed,
+            End::NotFollowed("no kqueue".into()),
+        ] {
+            assert_eq!(end.status(), None, "{end:?}");
+        }
+        assert_eq!(End::Status(signalled(11)).status(), Some(signalled(11)));
     }
 
     #[test]
-    fn nfr5_a_window_program_that_still_runs_is_waited_for_only_so_long() {
-        let ends = ProgramEnds::new();
-        ends.follow(44);
-        let started = Instant::now();
-        assert_eq!(ends.take(44, Duration::from_millis(50)), None);
-        assert!(started.elapsed() >= Duration::from_millis(50));
-        // And is let go.
-        ends.ended(44, Some(signalled(11)));
-        assert_eq!(ends.take(44, Duration::ZERO), None);
-    }
-
-    #[test]
-    fn nfr5_an_end_that_comes_while_the_reader_waits_wakes_it() {
-        let ends = std::sync::Arc::new(ProgramEnds::new());
-        ends.follow(45);
-        let teller = std::sync::Arc::clone(&ends);
-        let told = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            teller.ended(45, Some(signalled(6)));
-        });
-        assert_eq!(ends.take(45, Duration::from_secs(10)), Some(signalled(6)));
-        told.join().unwrap();
+    fn nfr5_the_log_says_why_the_end_of_a_window_program_is_not_known() {
+        assert_eq!(
+            End::Status(signalled(6)).describe(),
+            "ended by signal 6, an abort (SIGABRT)"
+        );
+        assert_eq!(End::Running.describe(), "it still runs");
+        assert_eq!(
+            End::GoneBeforeFollowed.describe(),
+            "it ended before the window manager could follow it, so how is not known"
+        );
+        assert_eq!(
+            End::NotFollowed("no kqueue".into()).describe(),
+            "how it ended is not known: no kqueue"
+        );
     }
 }

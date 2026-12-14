@@ -6,8 +6,9 @@
 //! to the manager, each frame it showed to the presenter, and whether its windows are covered
 //! to [`Covers`]. A malformed message is logged and dropped; it never ends the window manager.
 //!
-//! When the connection breaks without the window manager ending it, the thread waits a moment
-//! for the program's end ([`super::program_end`]), so the manager knows whether it crashed.
+//! The program's end is followed from its `Attach` on, through the kernel
+//! ([`super::program_end`]). When the connection breaks without the window manager ending it,
+//! the thread reads that end, waiting a moment for it, so the manager knows whether it crashed.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,7 @@ use dsa_transport::{Closer, Connection, FrameSender, Stop, StopRegistration, Tra
 use super::covers::Covers;
 use super::log;
 use super::present::Presenter;
-use super::program_end::{describe_end, EXIT_WAIT, PROGRAM_ENDS};
+use super::program_end::{ProgramWatch, EXIT_WAIT};
 use super::run::Wake;
 
 /// The build the window manager names itself by to the window hosts.
@@ -248,8 +249,8 @@ fn serve(
     };
     let package = attach.package_name.clone();
     let process_id = attach.process_id;
-    // Followed from now, so the end heard when the connection breaks is this program's.
-    PROGRAM_ENDS.follow(process_id);
+    // Followed from now, so the end read when the connection breaks is this program's.
+    let watch = ProgramWatch::follow(process_id);
     let attached = ManagerEvent::Attached {
         host: id,
         link: Arc::clone(&link),
@@ -270,17 +271,14 @@ fn serve(
         if let Some(error) = broke {
             // Its windows close with it and Android ends their tasks, or, when it crashed, it
             // starts again with its windows; the log says which it was.
-            exit = PROGRAM_ENDS.take(process_id, EXIT_WAIT);
-            let how = exit.map_or_else(
-                || "it still runs, or how it ended is not known".to_string(),
-                describe_end,
-            );
+            let end = watch.end(EXIT_WAIT);
+            exit = end.status();
             log(&format!(
-                "{package}'s window program (process {process_id}) is gone: {error} ({how})"
+                "{package}'s window program (process {process_id}) is gone: {error} ({})",
+                end.describe()
             ));
         }
     }
-    PROGRAM_ENDS.forget(process_id);
     link.close();
     connection.close();
     presenter.host_gone(process_id);

@@ -941,9 +941,8 @@ pub fn run_main(
         return Err("the widget panels must run on the main thread".into());
     }
     // The screens and the title bar band on each, measured here, on the thread that runs
-    // AppKit, and the end of each app, which AppKit tells this thread.
+    // AppKit.
     super::screens::watch();
-    super::program_end::watch();
     let (reports, received) = dsa_host_core::queue::channel();
     let (dark, accent) = unsafe { appearance() };
     let decode: dsa_host_core::widget_windows::desk::Decode = Box::new(|png: &[u8]| {
