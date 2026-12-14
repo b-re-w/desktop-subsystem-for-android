@@ -28,12 +28,12 @@ use crate::tasks::{
     Bounds, DensityCaption, FullScreenRequest, Task, TaskEvent, TaskOrientation, TaskRequest,
 };
 
+// The sizes a task's window opens at are the shared core's.
+pub use dsx_window::compositor::task_windows::{fit_within, window_size, DEFAULT_WINDOW_SIZE};
+
 /// The display the guest's whole freeform screen is posted to. Its frames are never shown,
 /// whatever the guest says about it.
 pub const WHOLE_SCREEN_DISPLAY: u32 = 0;
-
-/// The size a window opens at when the guest reports a task without a size.
-pub const DEFAULT_WINDOW_SIZE: (u32, u32) = (480, 800);
 
 /// What the platform's windows must do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,32 +339,6 @@ pub fn window_title(task: &Task) -> String {
     } else {
         format!("Task {}", task.task_id)
     }
-}
-
-/// The client area size of a task's window, in pixels: the task's size on the guest's
-/// display, or [`DEFAULT_WINDOW_SIZE`] when the guest gave none.
-pub fn window_size(bounds: &Bounds) -> (u32, u32) {
-    match (bounds.width(), bounds.height()) {
-        (0, _) | (_, 0) => DEFAULT_WINDOW_SIZE,
-        size => size,
-    }
-}
-
-/// The largest size of the same shape as `size` that fits in `area`, or `size` itself when it
-/// fits already. A task taller than the screen opens smaller rather than off the screen, and
-/// its frames keep their proportions.
-pub fn fit_within(size: (u32, u32), area: (u32, u32)) -> (u32, u32) {
-    let (width, height) = size;
-    let (max_width, max_height) = (area.0.max(1), area.1.max(1));
-    if width <= max_width && height <= max_height {
-        return size;
-    }
-    let scale = f64::min(
-        f64::from(max_width) / f64::from(width.max(1)),
-        f64::from(max_height) / f64::from(height.max(1)),
-    );
-    let fit = |length: u32, max: u32| ((f64::from(length) * scale).round() as u32).clamp(1, max);
-    (fit(width, max_width), fit(height, max_height))
 }
 
 /// The tone `task`'s app asked for the caption glyphs of its window; `None` when it

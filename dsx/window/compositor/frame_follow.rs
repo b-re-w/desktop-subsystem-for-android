@@ -1,8 +1,8 @@
 //! How a task window's size follows the frames its app draws, so the window is never shown at
 //! a size other than the frame in it.
 //!
-//! A native window lays itself out within the resize, so its content always fits it. An
-//! Android app needs tens to hundreds of milliseconds to draw at a new size, and anything the
+//! A native window lays itself out within the resize, so its content always fits it. A
+//! guest's app needs tens to hundreds of milliseconds to draw at a new size, and anything the
 //! window showed meanwhile (the last frame stretched, cropped, or with a margin filled in) did
 //! not match the window. So the window takes a size only together with a frame of that size:
 //!
@@ -398,7 +398,7 @@ impl FrameFollow {
         } else if self.dragged_past(size) {
             // A late frame of a size the user dragged past: the window has a newer size, whose
             // frame the app drew or is drawing. Following it would shrink or grow the window
-            // back to that older size after the user let go. Only Android refusing the size
+            // back to that older size after the user let go. Only the guest refusing the size
             // the user let go at moves the window there: the window manager then resizes the
             // window to the task's size, and frames of it are of the window's size.
             Arrival::Stale
@@ -1300,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn fr4_frames_of_a_size_dragged_past_move_the_window_only_once_android_refused_the_size() {
+    fn fr4_frames_of_a_size_dragged_past_move_the_window_only_once_the_guest_refused_the_size() {
         let mut follow = FrameFollow::new((644, 949));
         follow.frame_arrived((644, 949));
         follow.size_for((670, 977));
@@ -1313,7 +1313,7 @@ mod tests {
             assert_eq!(follow.frame_arrived((670, 977)), Arrival::Stale);
         }
         assert_eq!(follow.view(), (677, 987));
-        // Android kept the task at 670x977 although asked again: the window manager resizes
+        // The guest kept the task at 670x977 although asked again: the window manager resizes
         // the window to it, and its frames are shown.
         assert!(!follow.view_taken((670, 977)));
         assert_eq!(follow.frame_arrived((670, 977)), Arrival::Show);
