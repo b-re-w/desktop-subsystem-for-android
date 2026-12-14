@@ -16,13 +16,16 @@
  *
  * Where the host process enters the kernel, once, on the thread that becomes the kernel's
  * first processor. The kernel's first task has a stack of its own like every task, so the
- * kernel moves to it before anything else and never uses the host thread's stack again. It
+ * kernel moves to it before anything else and never uses the host thread's stack again. The
+ * stack's last word names its task, as every kernel stack's does (asm/current.h). It
  * does not return: it ends through the host's halt. It is start code like the C code it
  * calls, and goes with it when the kernel frees what only its start needed.
  */
 	__INIT
 SYM_FUNC_START(hosted_start)
-	leaq	init_stack + HOSTED_THREAD_SIZE(%rip), %rsp
+	leaq	init_stack + HOSTED_THREAD_SIZE - 16(%rip), %rsp
+	leaq	init_task(%rip), %rax
+	movq	%rax, 8(%rsp)
 	call	hosted_begin
 	ud2
 SYM_FUNC_END(hosted_start)

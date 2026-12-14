@@ -31,7 +31,6 @@ unsigned long hosted_user_start;
 unsigned long hosted_user_end;
 
 unsigned long hosted_irq_enabled;
-struct task_struct *hosted_current = &init_task;
 
 pgd_t swapper_pg_dir[PTRS_PER_PGD] __page_aligned_bss;
 unsigned long empty_zero_page[PAGE_SIZE / sizeof(unsigned long)] __page_aligned_bss;
