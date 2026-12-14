@@ -54,31 +54,30 @@ pub fn package_argument(args: &[String]) -> Option<Option<String>> {
 }
 
 /// Whether `name` is an Android package name: two or more dot-separated parts, each an ASCII
-/// letter followed by letters, digits and underscores. Only such a name becomes a file name
-/// for an app's window host, so a name whose first part Windows reserves for a device
-/// (`con`, `nul`, `com1` and the like) is refused too.
+/// letter followed by letters, digits and underscores, 255 bytes at most.
 ///
 /// Android's own package, [`SYSTEM_PACKAGE`], is the one name of a single part: its screens
 /// (the version easter egg, the chooser, a crash dialog in a task of its own) are tasks like
 /// any app's, so they get a window host and a window too.
-pub fn is_valid_package(name: &str) -> bool {
+pub fn is_android_package(name: &str) -> bool {
     if name == SYSTEM_PACKAGE {
         return true;
     }
-    const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
     let parts: Vec<&str> = name.split('.').collect();
-    let first = parts[0].to_ascii_lowercase();
-    let numbered_device = first.len() == 4
-        && (first.starts_with("com") || first.starts_with("lpt"))
-        && first.as_bytes()[3].is_ascii_digit();
     name.len() <= 255
         && parts.len() >= 2
-        && !DEVICES.contains(&first.as_str())
-        && !numbered_device
         && parts.iter().all(|part| {
             part.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
                 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
+}
+
+/// Whether `name` is an Android package name ([`is_android_package`]) that may name an app's
+/// files. Only such a name becomes a file name for an app's window host, so a name whose first
+/// part Windows reserves for a device (`con`, `nul`, `com1` and the like) is refused too, on
+/// every host.
+pub fn is_valid_package(name: &str) -> bool {
+    dsx_window::app_windows::is_valid_package(is_android_package, name)
 }
 
 /// Names one connection from a window host, for as long as it lasts.
