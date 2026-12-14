@@ -28,8 +28,8 @@ use crate::resize_trace::wall_now;
 /// How often the session probes the guest's clock while the trace is on.
 pub const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The host's monotonic clock, the same in every host process (on Windows, the performance
-/// counter), as time since its own origin.
+/// The host's monotonic clock, the same in every host process (such as the host's high
+/// resolution performance counter), as time since its own origin.
 pub trait HostClock: Send + Sync {
     fn now(&self) -> Duration;
 }

@@ -14,7 +14,7 @@
 //!   bar inset and keeps nothing it can be touched on there; sharing the band would make the
 //!   same point sometimes drag the window and sometimes press the app.
 //! - [`reported_tone`]: whether the buttons' glyphs are dark or light, from what the app told
-//!   the system about its status bar, as Android's own status bar takes its icons' tone, and
+//!   the system about its status bar, as the guest's own status bar takes its icons' tone, and
 //!   [`shown_tone`]: the tone actually drawn, which starts from the reported one whenever the
 //!   app said something, gives way where the app's frame leaves that tone unreadable all
 //!   across the band, and otherwise comes from the pixels of the app's frame under the band
@@ -32,19 +32,18 @@
 //! the band opaque, in the color the app's own decor painted there
 //! ([`below_title_bar_sample`]).
 //!
-//! An app may ask to draw its own title bar, as on Android's desktop windows (a transparent
+//! An app may ask to draw its own title bar, as on the guest's own desktop windows (a transparent
 //! caption bar background): its content then fills the band, as a browser puts its tabs
 //! there. The window draws only its caption buttons and the icon's cell over it, never the
 //! app's name or a fill, and tells the app how far those reach in from each end
 //! ([`CaptionLayout::band`]), so the app keeps its controls clear of them. Its band is as high
-//! as Chrome's tab strip at least ([`app_drawn_band_height`]), so the icon and the buttons stand
+//! as a browser's tab strip at least ([`app_drawn_band_height`]), so the icon and the buttons stand
 //! in the middle of the tabs' row ([`CaptionLayout::for_app`]). An app with the title bar
 //! contract forced on it cannot know where an icon cell would be and draws its top bar from the
 //! window's left edge, so its window has no icon cell at all ([`AppTitleBar::forced`]).
 
-use crate::app_windows::APP_DRAWN_BAND_DP;
-use crate::compositor::window_sizing::density_for_dpi;
-use crate::key_map_hud::{KeyMapCell, KeyMapCells};
+use super::display_model::DisplayModel;
+use super::window_sizing::density_for_dpi;
 use crate::tasks::{Bounds, StatusBarAppearance};
 
 /// Whether a window's caption glyphs are dark (over a light status bar) or light.
@@ -262,7 +261,7 @@ pub const EQUAL_CONTRAST: u16 = 179;
 /// still nothing decides; the window then draws [`CaptionTone::default`].
 ///
 /// A band the window fills takes the tone of the fill, since the glyphs stand on the window's
-/// own color there. Otherwise the app's word is where the tone starts, as Android's status bar
+/// own color there. Otherwise the app's word is where the tone starts, as the guest's status bar
 /// icons follow the app's appearance: an average over a header with light and dark parts
 /// picks the wrong side as often as the right one, and the app knows which side its bar is
 /// meant to be. Its word gives way only where the frame leaves that tone unreadable all across
@@ -600,30 +599,35 @@ impl CaptionBand {
     }
 }
 
-/// `dp` density-independent pixels at `density_dpi`, in pixels, rounded as Android turns a
-/// dimension resource into pixels (`TypedValue.complexToDimensionPixelSize`): to the nearest
-/// pixel, halves up, and at least one pixel for a length above 0.
-pub fn dp_to_pixels(dp: u32, density_dpi: u32) -> u32 {
+/// `dp` density-independent pixels of `model`'s guest at `density_dpi`, in pixels, rounded as
+/// the guest turns a dimension into pixels: to the nearest pixel, halves up, and at least one
+/// pixel for a length above 0.
+pub fn dp_to_pixels(model: &DisplayModel, dp: u32, density_dpi: u32) -> u32 {
     if dp == 0 {
         return 0;
     }
-    ((u64::from(dp) * u64::from(density_dpi) + 80) / 160).max(1) as u32
+    ((u64::from(dp) * u64::from(density_dpi) + u64::from(model.base_density) / 2)
+        / u64::from(model.base_density))
+    .max(1) as u32
 }
 
 /// The height of the title bar band of a window at `dpi` (96 is 100%) whose app draws its own
 /// title bar, when a standard caption there is `caption_height` pixels high: the larger of that
-/// and [`APP_DRAWN_BAND_DP`] at the density a task draws at on that monitor (see there why).
+/// and [`DisplayModel::app_drawn_band_dp`] of `model`'s guest at the density a task draws at on
+/// that monitor, so a browser's tab strip fills the band and the icon and the buttons stand in
+/// the middle of the tabs' row.
 /// The density is the task's own while the window shows it 1:1; a window that shows its task
 /// at another scale shows it so that the same dp come out at this density. A window that shows
 /// no band (`caption_height` 0) shows none for such an app either.
-pub fn app_drawn_band_height(caption_height: u32, dpi: u32) -> u32 {
+pub fn app_drawn_band_height(caption_height: u32, dpi: u32, model: &DisplayModel) -> u32 {
     if caption_height == 0 {
         return 0;
     }
-    let density = density_for_dpi(dpi);
-    let least: u32 = APP_DRAWN_BAND_DP
+    let density = density_for_dpi(model, dpi);
+    let least: u32 = model
+        .app_drawn_band_dp
         .iter()
-        .map(|dp| dp_to_pixels(*dp, density))
+        .map(|dp| dp_to_pixels(model, *dp, density))
         .sum();
     caption_height.max(least)
 }
@@ -649,13 +653,19 @@ pub struct AppTitleBar {
 /// the title bar contract forced, `forced`) and how far the caption buttons reach in. Both
 /// heights go with every report, whether or not the app draws its own title bar now, so the
 /// guest gives a task whose app does the band it will have before the window hears of it.
-pub fn window_band(caption_height: u32, dpi: u32, forced: bool) -> CaptionBand {
+pub fn window_band(
+    caption_height: u32,
+    dpi: u32,
+    forced: bool,
+    model: &DisplayModel,
+) -> CaptionBand {
     let drawn = CaptionLayout::new(0, caption_height, dpi, 0).for_app(
         AppTitleBar {
             app_drawn: true,
             forced,
         },
         dpi,
+        model,
     );
     CaptionBand {
         height: caption_height,
@@ -666,6 +676,39 @@ pub fn window_band(caption_height: u32, dpi: u32, forced: bool) -> CaptionBand {
 
 /// A rectangle in the window's client pixels: left, top, width, height.
 pub type ClientRect = (i32, i32, u32, u32);
+
+/// The cells of a title bar's key map buttons, in client pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeyMapCell {
+    /// Turns the map on or off.
+    Switch,
+    /// Shows or hides the key hints.
+    Hints,
+    /// Opens or closes the editor.
+    Edit,
+    /// The current profile: the next becomes current.
+    Profile,
+}
+
+impl KeyMapCell {
+    /// Every cell, left to right.
+    pub const ALL: [KeyMapCell; 4] = [
+        KeyMapCell::Switch,
+        KeyMapCell::Hints,
+        KeyMapCell::Edit,
+        KeyMapCell::Profile,
+    ];
+
+    /// The cell's place in [`KeyMapCell::ALL`], which a window message can carry.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The cell at `index` of [`KeyMapCell::ALL`].
+    pub fn from_index(index: usize) -> Option<KeyMapCell> {
+        KeyMapCell::ALL.get(index).copied()
+    }
+}
 
 /// One button of the title bar the window draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -769,10 +812,14 @@ impl CaptionCells {
         }
     }
 
-    /// The same title bar with the key map cells `cells` laid out in its band.
-    pub fn with_key_map(mut self, cells: &KeyMapCells) -> CaptionCells {
+    /// The same title bar with the key map cells `cells` laid out in its band, each with where
+    /// it is.
+    pub fn with_key_map<'a>(
+        mut self,
+        cells: impl IntoIterator<Item = &'a (KeyMapCell, ClientRect)>,
+    ) -> CaptionCells {
         self.key_map = [None; 4];
-        for (cell, rect) in &cells.cells {
+        for (cell, rect) in cells {
             self.key_map[cell.index()] = Some(*rect);
         }
         self
@@ -885,8 +932,8 @@ pub const BUTTON_WIDTH_AT_100: u32 = 46;
 /// The side of a caption glyph at 100%, in pixels.
 const GLYPH_AT_100: f64 = 10.0;
 
-/// The side of the app's icon in the title bar at 100%, in pixels: the small icon Windows 11
-/// draws in a caption.
+/// The side of the app's icon in the title bar at 100%, in pixels: the small icon a desktop's
+/// own caption draws.
 pub const ICON_AT_100: u32 = 16;
 
 /// The title bar's icon `side` pixels square from an image of `width` x `height` premultiplied
@@ -1029,10 +1076,10 @@ pub const TITLE_PADDING_AT_100: u32 = 16;
 /// The space kept between the end of the app's name and the caption buttons at 100%.
 const TITLE_END_AT_100: u32 = 8;
 
-/// The height of the app's name at 100%, in pixels: the caption text of Windows 11.
+/// The height of the app's name at 100%, in pixels: a desktop's own caption text.
 pub const TITLE_TEXT_AT_100: u32 = 12;
 
-/// How opaque the icon is drawn while the window is not the active one, as Windows dims an
+/// How opaque the icon is drawn while the window is not the active one, as a desktop dims an
 /// inactive caption.
 const ICON_INACTIVE_OPACITY: f64 = 0.4;
 
@@ -1056,7 +1103,7 @@ pub struct CaptionLayout {
     /// The space between the end of the name and the buttons.
     pub title_end: u32,
     /// Whether the title bar has a maximize button. A window that cannot be maximized (the
-    /// window shown while Android starts) has only minimize and close, and they keep the
+    /// window shown while the guest starts) has only minimize and close, and they keep the
     /// right end of the band.
     pub maximize: bool,
     /// Whether the band has the icon's cell at its left end. Only a window whose app has the
@@ -1090,18 +1137,19 @@ impl CaptionLayout {
         }
     }
 
-    /// The same layout, at `dpi`, over an app that does with the band what `app` says. A window
-    /// whose app draws its own title bar has a band [`app_drawn_band_height`] high, so the
+    /// The same layout, at `dpi`, over an app of `model`'s guest that does with the band what
+    /// `app` says. A window whose app draws its own title bar has a band
+    /// [`app_drawn_band_height`] high, so the
     /// icon's cell and the buttons, which take the band's whole height with their pictures in
     /// its middle, stand in the middle of the tabs' row, and the hit test's band reaches the
     /// tab strip's bottom edge. One whose app has the title bar contract forced has no icon
     /// cell. Any other window keeps the layout as it is.
-    pub fn for_app(self, app: AppTitleBar, dpi: u32) -> CaptionLayout {
+    pub fn for_app(self, app: AppTitleBar, dpi: u32, model: &DisplayModel) -> CaptionLayout {
         if !app.app_drawn {
             return self;
         }
         CaptionLayout {
-            height: app_drawn_band_height(self.height, dpi),
+            height: app_drawn_band_height(self.height, dpi, model),
             icon_cell: !app.forced,
             ..self
         }
@@ -1217,11 +1265,11 @@ impl CaptionLayout {
         if y < 0 || y >= self.height as i32 || x < 0 || x >= self.width as i32 {
             return CaptionHit::Client;
         }
-        // Over the caption buttons the resize edge is one pixel deep, as at Windows' own
+        // Over the caption buttons the resize edge is one pixel deep, as at a desktop's own
         // caption buttons. Deeper, a restored window (the only one with a top edge) answers
         // the top of the maximise button with a resize code, so the pointer reaches the button
-        // only below it and Windows 11's Snap Layouts flyout, which opens from the hover on
-        // the maximise button, hardly ever starts. A maximised window has no edge at all.
+        // only below it and a host's snap layouts flyout, which opens from the hover on the
+        // maximise button, hardly ever starts. A maximised window has no edge at all.
         let over_buttons = x >= self.buttons_left();
         let depth = if over_buttons {
             self.resize_border.min(1)
@@ -1276,7 +1324,7 @@ pub struct CaptionPalette {
 }
 
 impl CaptionPalette {
-    /// The colors Windows 11 draws its own caption buttons in, for glyphs of `tone`.
+    /// The colors a desktop draws its own caption buttons in, for glyphs of `tone`.
     pub fn of(tone: CaptionTone) -> CaptionPalette {
         let close = CaptionPalette {
             rest: 0,
@@ -1780,6 +1828,7 @@ fn over(bottom: [f64; 4], top: [f64; 4]) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compositor::display_model::TRACED;
 
     #[test]
     fn nfr8_the_band_fill_is_the_apps_top_colour_unless_the_app_draws_its_band() {
@@ -1969,7 +2018,7 @@ mod tests {
             }
         }
         // A status bar color the app set is where the tone starts as well: the frame shows
-        // the bar the app really drew, light here, where Android no longer draws that color.
+        // the bar the app really drew, light here, where the guest no longer draws that color.
         let says_by_color = reported_tone(StatusBarAppearance::Unspecified, 0xFF20_2124);
         assert_eq!(says_by_color, Some(CaptionTone::LightGlyphs));
         assert_eq!(
@@ -2684,7 +2733,7 @@ mod tests {
         assert_eq!(
             maximized.hit(799, 0),
             CaptionHit::Button(CaptionButton::Close),
-            "a maximized window's corner closes it, as in Windows"
+            "a maximized window's corner closes it, as on a desktop's own windows"
         );
     }
 
@@ -2865,11 +2914,11 @@ mod tests {
     }
 
     /// Writes pictures of the top of a light and a dark app window, at 100% and 200%, at rest
-    /// and with the pointer over close, into the folder `DSA_CAPTION_PICTURES` names. CI keeps
+    /// and with the pointer over close, into the folder `DSX_CAPTION_PICTURES` names. CI keeps
     /// them with the run; without the variable the pictures are only checked.
     #[test]
     fn fr22_pictures_of_a_light_and_a_dark_app_window() {
-        let folder = std::env::var_os("DSA_CAPTION_PICTURES").map(std::path::PathBuf::from);
+        let folder = std::env::var_os("DSX_CAPTION_PICTURES").map(std::path::PathBuf::from);
         let at_rest = CaptionState {
             active: true,
             ..CaptionState::default()
@@ -3495,44 +3544,6 @@ mod tests {
         assert!(CaptionCells::default().kinds().is_empty());
     }
 
-    #[test]
-    fn fr44_the_key_map_cells_are_title_bar_buttons_between_the_icon_and_minimize() {
-        let layout = CaptionLayout::new(1200, 32, 96, 4);
-        let map = KeyMapCells::of(&layout, 96, "Default");
-        assert_eq!(map.cells.len(), 4, "a wide band has room for the cells");
-        let cells = buttons_of(&layout, false, false).with_key_map(&map);
-        assert_eq!(
-            cells.kinds(),
-            vec![
-                CaptionKind::SystemMenu,
-                CaptionKind::KeyMapSwitch,
-                CaptionKind::KeyMapHints,
-                CaptionKind::KeyMapEdit,
-                CaptionKind::KeyMapProfile,
-                CaptionKind::Minimize,
-                CaptionKind::Maximize,
-                CaptionKind::Close,
-            ]
-        );
-        for (cell, rect) in &map.cells {
-            let kind = CaptionKind::of_key_map(*cell);
-            assert_eq!(kind.key_map_cell(), Some(*cell));
-            assert_eq!(cells.cell(kind), Some(*rect));
-            assert!(cells.enabled(kind));
-            let (x, y) = (rect.0 as f64 + 1.0, rect.1 as f64 + 1.0);
-            assert_eq!(cells.at(x, y), Some(kind));
-        }
-        // An app with no key map, or a band too narrow for the cells, has none of them.
-        let none = cells.with_key_map(&KeyMapCells::default());
-        assert!(none
-            .kinds()
-            .iter()
-            .all(|kind| kind.key_map_cell().is_none()));
-        for cell in KeyMapCell::ALL {
-            assert_eq!(KeyMapCell::from_index(cell.index()), Some(cell));
-        }
-    }
-
     const APP_DRAWN: AppTitleBar = AppTitleBar {
         app_drawn: true,
         forced: false,
@@ -3559,17 +3570,29 @@ mod tests {
 
     #[test]
     fn fr22_an_app_drawn_band_is_as_high_as_chromes_tab_strip_at_100_150_and_200_percent() {
-        // Chrome's 40 dp tab strip and the 2 dp it keeps above it, each rounded as Android
+        // Chrome's 40 dp tab strip and the 2 dp it keeps above it, each rounded as the guest
         // rounds a dimension: at 130 dpi 33 + 2, at 196 dpi 49 + 2, at 262 dpi 66 + 3.
-        assert_eq!(dp_to_pixels(40, density_for_dpi(96)), 33);
-        assert_eq!(dp_to_pixels(2, density_for_dpi(192)), 3);
+        assert_eq!(dp_to_pixels(&TRACED, 40, density_for_dpi(&TRACED, 96)), 33);
+        assert_eq!(dp_to_pixels(&TRACED, 2, density_for_dpi(&TRACED, 192)), 3);
         for (dpi, caption, band) in [(96, 31, 35), (144, 45, 51), (192, 58, 69)] {
-            assert_eq!(app_drawn_band_height(caption, dpi), band, "at {dpi}");
+            assert_eq!(
+                app_drawn_band_height(caption, dpi, &TRACED),
+                band,
+                "at {dpi}"
+            );
             let layout = CaptionLayout::new(scaled(800, dpi), caption, dpi, 0);
-            assert_eq!(layout.for_app(APP_DRAWN, dpi).height, band, "at {dpi}");
-            assert_eq!(layout.for_app(FORCED, dpi).height, band, "at {dpi}");
+            assert_eq!(
+                layout.for_app(APP_DRAWN, dpi, &TRACED).height,
+                band,
+                "at {dpi}"
+            );
+            assert_eq!(
+                layout.for_app(FORCED, dpi, &TRACED).height,
+                band,
+                "at {dpi}"
+            );
             // Both heights go to the guest with every report.
-            let reported = window_band(caption, dpi, false);
+            let reported = window_band(caption, dpi, false, &TRACED);
             assert_eq!(
                 (reported.height, reported.app_drawn_height),
                 (caption, band),
@@ -3578,9 +3601,9 @@ mod tests {
         }
         // A caption already higher than the tab strip keeps its height, and a window with no
         // band (full screen) has none for such an app either.
-        assert_eq!(app_drawn_band_height(80, 96), 80);
-        assert_eq!(app_drawn_band_height(0, 192), 0);
-        assert_eq!(window_band(0, 192, false).app_drawn_height, 0);
+        assert_eq!(app_drawn_band_height(80, 96, &TRACED), 80);
+        assert_eq!(app_drawn_band_height(0, 192, &TRACED), 0);
+        assert_eq!(window_band(0, 192, false, &TRACED).app_drawn_height, 0);
     }
 
     #[test]
@@ -3591,7 +3614,7 @@ mod tests {
             ..CaptionState::default()
         };
         for dpi in [96, 144, 192] {
-            let layout = standard_at(dpi).for_app(APP_DRAWN, dpi);
+            let layout = standard_at(dpi).for_app(APP_DRAWN, dpi, &TRACED);
             let height = layout.height;
             // The icon's cell and every button take the band's whole height.
             let (_, cell_top, _, cell_height) = layout.icon_cell().unwrap();
@@ -3651,15 +3674,18 @@ mod tests {
             let standard = standard_at(dpi);
             // A window whose app does not draw its own title bar is laid out as before, and a
             // forced flag without an app-drawn title bar changes nothing.
-            assert_eq!(standard.for_app(AppTitleBar::default(), dpi), standard);
+            assert_eq!(
+                standard.for_app(AppTitleBar::default(), dpi, &TRACED),
+                standard
+            );
             let not_drawn = AppTitleBar {
                 app_drawn: false,
                 forced: true,
             };
-            assert_eq!(standard.for_app(not_drawn, dpi), standard);
+            assert_eq!(standard.for_app(not_drawn, dpi, &TRACED), standard);
             // Such a task is told the band it had: the standard height, the icon's cell and
             // the buttons.
-            let reported = window_band(standard.height, dpi, false);
+            let reported = window_band(standard.height, dpi, false, &TRACED);
             assert_eq!(reported.height, standard.height, "at {dpi}");
             assert_eq!(
                 reported.start_width,
@@ -3679,7 +3705,7 @@ mod tests {
             ..CaptionState::default()
         };
         for dpi in [96, 144, 192] {
-            let layout = standard_at(dpi).for_app(FORCED, dpi);
+            let layout = standard_at(dpi).for_app(FORCED, dpi, &TRACED);
             assert!(!layout.icon_cell, "at {dpi}");
             assert_eq!(layout.icon_rect(), None);
             assert_eq!(layout.icon_cell(), None);
@@ -3716,7 +3742,7 @@ mod tests {
                 );
             }
             // The caption buttons stay as they are in an app-drawn band.
-            let drawn = standard_at(dpi).for_app(APP_DRAWN, dpi);
+            let drawn = standard_at(dpi).for_app(APP_DRAWN, dpi, &TRACED);
             for button in CaptionButton::ALL {
                 assert_eq!(layout.button_rect(button), drawn.button_rect(button));
             }
@@ -3726,7 +3752,7 @@ mod tests {
     #[test]
     fn fr22_a_point_where_a_forced_windows_icon_would_be_goes_to_the_app_or_drags() {
         for dpi in [96, 144, 192] {
-            let layout = standard_at(dpi).for_app(FORCED, dpi);
+            let layout = standard_at(dpi).for_app(FORCED, dpi, &TRACED);
             let (left, _, width, _) = standard_at(dpi).icon_cell().unwrap();
             let point = (left + width as i32 / 2, layout.height as i32 / 2);
             // Firefox's first tab where the icon would be.
@@ -3758,7 +3784,7 @@ mod tests {
                 );
             }
             // An unforced app-drawn window keeps its icon's cell there.
-            let drawn = standard_at(dpi).for_app(APP_DRAWN, dpi);
+            let drawn = standard_at(dpi).for_app(APP_DRAWN, dpi, &TRACED);
             assert_eq!(
                 title_bar_hit(
                     &drawn,
@@ -3777,8 +3803,8 @@ mod tests {
     #[test]
     fn fr22_a_forced_window_tells_the_guest_no_icon_cell() {
         for (dpi, caption, band) in [(96, 31, 35), (144, 45, 51), (192, 58, 69)] {
-            let forced = window_band(caption, dpi, true);
-            let drawn = window_band(caption, dpi, false);
+            let forced = window_band(caption, dpi, true, &TRACED);
+            let drawn = window_band(caption, dpi, false, &TRACED);
             assert_eq!(forced.start_width, 0, "at {dpi}");
             assert!(drawn.start_width > 0, "at {dpi}");
             // Only the icon's cell goes: both heights and the buttons stay.

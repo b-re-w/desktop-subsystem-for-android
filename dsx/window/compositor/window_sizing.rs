@@ -33,6 +33,7 @@
 
 use std::time::{Duration, Instant};
 
+use super::display_model::DisplayModel;
 use super::manager_looks::earliest;
 use super::task_windows::{fit_within, window_size};
 pub use crate::app_windows::ScalingMode;
@@ -157,25 +158,6 @@ pub fn to_task_position(position: f64, (numerator, denominator): Scale) -> f64 {
 /// 1/96 inch.
 pub const BASE_DPI: u32 = 96;
 
-/// The density at which an app draws one pixel per density-independent pixel (the guest's
-/// default density): a length in dp is `dp x density / 160` pixels.
-pub const BASE_DENSITY: u32 = 160;
-
-/// The guest's density per unit of monitor scale, before rounding: 131 dpi at 100%.
-///
-/// The guest sizes a desktop monitor's touch target at 48 dp for 10.4 mm, so its desktop dp is
-/// 10.4 / 48 mm, or 1/117.23 inch (the default density of the guest's external displays). A
-/// host DIP is 1/96 inch at a scale of 100% and 1/96 inch times the scale `s` at `s`. A dp is
-/// then `density / 160` pixels of a monitor of `96 x s` pixels per inch when
-/// `density = 96 x s x (10.4 / 25.4) x (160 / 48) = 131.0 x s`, and 1 dp = 0.819 DIP. An app's
-/// buttons, icons and margins come out at the size of a host app's: the phone's dp (1/160
-/// inch) makes them too small, and one dp per DIP (WSA) leaves them at their touch size.
-/// Text follows the same ratio, so the guest's font scale is the host's text size alone.
-pub const DENSITY_PER_SCALE: u32 = 131;
-
-/// The guest's density on a monitor at a scale of 100%: [`density_for_dpi`] of [`BASE_DPI`].
-pub const DENSITY_AT_BASE_DPI: u32 = 130;
-
 /// How long the guest has to take a size the host asked for before the window follows the
 /// size the guest did take instead. The agent reports the size it is giving a task as soon
 /// as it asks for it, so the answer normally arrives in a few milliseconds; this is for a
@@ -194,39 +176,40 @@ pub const MANAGER_TICK: Duration = Duration::from_millis(500);
 /// its answer, on every host.
 pub const PRESENT_WAIT: Duration = Duration::from_millis(500);
 
-/// The density a task draws at on a monitor of `dpi`, so it looks the size it would at 100%:
-/// [`DENSITY_PER_SCALE`] times the monitor's scale, rounded to the nearest dpi and then down
-/// to an even number: 130 at 96 dpi (100%), 164 at 120
-/// (125%), 196 at 144 (150%), 228 at 168 (175%), 262 at 192 (200%), 328 at 240 (250%). A
-/// monitor that reports no DPI counts as 100%.
-pub fn density_for_dpi(dpi: u32) -> u32 {
+/// The density a task of `model`'s guest draws at on a monitor of `dpi`, so it looks the size
+/// it would at 100%: [`DisplayModel::density_per_scale`] times the monitor's scale, rounded to
+/// the nearest dpi and then down to an even number: with a density of 131 per scale, 130 at 96
+/// dpi (100%), 164 at 120 (125%), 196 at 144 (150%), 228 at 168 (175%), 262 at 192 (200%), 328
+/// at 240 (250%). A monitor that reports no DPI counts as 100%.
+pub fn density_for_dpi(model: &DisplayModel, dpi: u32) -> u32 {
     let dpi = if dpi == 0 { BASE_DPI } else { dpi };
-    let density = (u64::from(dpi) * u64::from(DENSITY_PER_SCALE) + u64::from(BASE_DPI) / 2)
+    let density = (u64::from(dpi) * u64::from(model.density_per_scale) + u64::from(BASE_DPI) / 2)
         / u64::from(BASE_DPI);
     (density & !1).min(u64::from(u32::MAX - 1)) as u32
 }
 
-/// `dp` density-independent pixels of an app drawn at `density`, in pixels, rounded to the
-/// nearest. A density of 0 counts as the density at 100%.
-pub fn dp_to_px(dp: u32, density: u32) -> u32 {
+/// `dp` density-independent pixels of an app of `model`'s guest drawn at `density`, in pixels,
+/// rounded to the nearest. A density of 0 counts as the density at 100%.
+pub fn dp_to_px(model: &DisplayModel, dp: u32, density: u32) -> u32 {
     let density = if density == 0 {
-        DENSITY_AT_BASE_DPI
+        model.density_at_base_dpi
     } else {
         density
     };
-    ((u64::from(dp) * u64::from(density) + u64::from(BASE_DENSITY) / 2) / u64::from(BASE_DENSITY))
-        .min(u64::from(u32::MAX)) as u32
+    ((u64::from(dp) * u64::from(density) + u64::from(model.base_density) / 2)
+        / u64::from(model.base_density))
+    .min(u64::from(u32::MAX)) as u32
 }
 
-/// `px` pixels of an app drawn at `density`, in its density-independent pixels, rounded to
-/// the nearest. A density of 0 counts as the density at 100%.
-pub fn px_to_dp(px: u32, density: u32) -> u32 {
+/// `px` pixels of an app of `model`'s guest drawn at `density`, in its density-independent
+/// pixels, rounded to the nearest. A density of 0 counts as the density at 100%.
+pub fn px_to_dp(model: &DisplayModel, px: u32, density: u32) -> u32 {
     let density = if density == 0 {
-        DENSITY_AT_BASE_DPI
+        model.density_at_base_dpi
     } else {
         density
     };
-    ((u64::from(px) * u64::from(BASE_DENSITY) + u64::from(density) / 2) / u64::from(density))
+    ((u64::from(px) * u64::from(model.base_density) + u64::from(density) / 2) / u64::from(density))
         .min(u64::from(u32::MAX)) as u32
 }
 
@@ -298,7 +281,7 @@ pub fn maximized_position(start: i32, area: i32, outer: i32, border: i32) -> i32
 /// `frame` pixels in each direction: its client area is the whole work area, and never the
 /// whole monitor. The taskbar stays visible, and the guest is asked for the work area's size.
 ///
-/// Windows does not give a task window that size by itself. It proposes a maximised size
+/// A host may not give a task window that size by itself. One proposes a maximised size
 /// measured on the primary monitor, and the client area of a window whose title bar is drawn
 /// in its client area can come out as large as the monitor, under the taskbar. So the window
 /// keeps every maximised size to this one, on its own monitor: on a monitor smaller than the
@@ -516,9 +499,9 @@ fn fit_placement(frame: (u32, u32), view: (u32, u32)) -> FramePlacement {
 /// (`band`, then `fill`, as the title bar's band reads it) when it is known, else the app's
 /// splash background, else the theme's window colour.
 ///
-/// A window without a surface of its own behind its visuals (on Windows,
-/// `WS_EX_NOREDIRECTIONBITMAP`) shows the desktop wherever no visual covers it, so every
-/// host puts this colour under the frame. Only a `see_through` window, whose transparency is
+/// A window without a surface of its own behind its visuals (a host's window can be made
+/// without one) shows the desktop wherever no visual covers it, so every host puts this
+/// colour under the frame. Only a `see_through` window, whose transparency is
 /// the point, gets none. `theme` is asked only when nothing of the app's is known. The frame
 /// itself is never scaled for it: it stays where [`frame_placement`] puts it.
 pub fn uncovered_fill(
@@ -572,24 +555,26 @@ impl MoveLoop {
     }
 }
 
-/// How the desktop's move or size loop of a window started. Windows runs both loops from one
-/// `WM_SYSCOMMAND` (`SC_SIZE` for an edge, `SC_MOVE` for the title bar, from the pointer or the
-/// keyboard) and sends `WM_SIZING` in either: inside a move loop it changes the size itself
-/// (restoring a snapped window as the drag starts, a snap preview, the drop on a snap zone).
+/// How the desktop's move or size loop of a window started. A host can run both loops from one
+/// system command message (its size command for an edge, its move command for the title bar,
+/// from the pointer or the keyboard) and send its resize message in either: inside a move loop
+/// it changes the size itself (restoring a snapped window as the drag starts, a snap preview,
+/// the drop on a snap zone).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LoopKind {
     /// No loop is running.
     #[default]
     None,
-    /// The window is moved: every size Windows proposes is its own choice.
+    /// The window is moved: every size the host proposes is its own choice.
     Move,
     /// The user drags an edge.
     Size,
 }
 
 impl LoopKind {
-    /// The loop a `WM_SYSCOMMAND` starts, from whether its command is the size command and
-    /// whether it is the move command; `None` for any other command (the loop kind stays).
+    /// The loop the host's system command message starts, from whether its command is the
+    /// size command and whether it is the move command; `None` for any other command (the
+    /// loop kind stays).
     pub fn started_by(size_command: bool, move_command: bool) -> Option<LoopKind> {
         match (size_command, move_command) {
             (true, _) => Some(LoopKind::Size),
@@ -599,10 +584,10 @@ impl LoopKind {
     }
 }
 
-/// Whether a `WM_SIZING` is the user dragging an edge: only inside a size loop. In a move loop
-/// the sizes Windows proposes are taken as they are.
-pub fn is_edge_drag(kind: LoopKind, wm_sizing: bool) -> bool {
-    wm_sizing && kind == LoopKind::Size
+/// Whether the host's resize message is the user dragging an edge: only inside a size loop.
+/// In a move loop the sizes the host proposes are taken as they are.
+pub fn is_edge_drag(kind: LoopKind, resize_message: bool) -> bool {
+    resize_message && kind == LoopKind::Size
 }
 
 /// What a window does when its maximise button is clicked or its title bar double clicked:
@@ -641,18 +626,20 @@ pub fn rescaled_rect(suggested: (i32, i32, i32, i32), limit: (i32, i32)) -> (i32
     )
 }
 
-/// The smallest a task window's client area gets, in density-independent pixels in each
-/// direction: the smallest task the guest's own freeform windows let a user make. Below it the
-/// guest would keep the task larger than the window, so no frame could ever show 1:1, and
-/// apps are not designed to be laid out in less.
-pub const MIN_CLIENT_DP: u32 = 220;
-
-/// The smallest client area a window on a monitor of `dpi` may have, in pixels: at least
+/// The smallest client area a window of `model`'s guest on a monitor of `dpi` may have, in
+/// pixels: [`DisplayModel::min_client_dp`] at the density a task draws at there, at least
 /// `task`, the smallest the guest gives the task (an app may declare more than the default),
-/// and within `max`, the most the guest can draw, when that is smaller.
-pub fn min_client_size(dpi: u32, max: Option<(u32, u32)>, task: Option<(u32, u32)>) -> (u32, u32) {
+/// and within `max`, the most the guest can draw, when that is smaller. Below the guest's own
+/// minimum the guest would keep the task larger than the window, so no frame could ever show
+/// 1:1, and apps are not designed to be laid out in less.
+pub fn min_client_size(
+    model: &DisplayModel,
+    dpi: u32,
+    max: Option<(u32, u32)>,
+    task: Option<(u32, u32)>,
+) -> (u32, u32) {
     // The guest's own minimum is in its dp, at the density the task draws at there.
-    let side = dp_to_px(MIN_CLIENT_DP, density_for_dpi(dpi));
+    let side = dp_to_px(model, model.min_client_dp, density_for_dpi(model, dpi));
     let (task_width, task_height) = task.unwrap_or((0, 0));
     let (width, height) = (side.max(task_width), side.max(task_height));
     match max {
@@ -696,6 +683,8 @@ pub struct WindowSizing {
     placed: bool,
     /// Whether the task follows its window's monitor's density or keeps its own.
     mode: ScalingMode,
+    /// The guest's numbers the densities are worked out with.
+    model: DisplayModel,
     /// Whether the density requests go out forced: the task's app is set to System (forced)
     /// scaling, so the guest gives it a new density without relaunching its activity
     /// ([`set_forced`](Self::set_forced)).
@@ -770,15 +759,15 @@ fn beyond_rescale_rounding(size: (u32, u32), current: (u32, u32)) -> bool {
 const PASSED_KEPT: usize = 256;
 
 impl WindowSizing {
-    /// A window that shows `task` at the size the guest gave it, whose task follows its
-    /// monitor's density.
-    pub fn new(task: &Task) -> WindowSizing {
-        WindowSizing::with_mode(task, ScalingMode::App)
+    /// A window that shows `task` of `model`'s guest at the size the guest gave it, whose task
+    /// follows its monitor's density.
+    pub fn new(task: &Task, model: &DisplayModel) -> WindowSizing {
+        WindowSizing::with_mode(task, ScalingMode::App, model)
     }
 
-    /// A window that shows `task` at the size the guest gave it, following its monitor's
-    /// scale in `mode`.
-    pub fn with_mode(task: &Task, mode: ScalingMode) -> WindowSizing {
+    /// A window that shows `task` of `model`'s guest at the size the guest gave it, following
+    /// its monitor's scale in `mode`.
+    pub fn with_mode(task: &Task, mode: ScalingMode, model: &DisplayModel) -> WindowSizing {
         let guest = window_size(&task.bounds);
         WindowSizing {
             task_id: task.task_id,
@@ -794,6 +783,7 @@ impl WindowSizing {
             reconfigure: false,
             placed: false,
             mode,
+            model: *model,
             forced: false,
             monitor_density: 0,
             kept_density: match mode {
@@ -963,7 +953,7 @@ impl WindowSizing {
     /// A task that keeps its density opens at the same size to the eye: its window shows it
     /// scaled, and no density is asked for.
     pub fn opened(&mut self, dpi: u32) -> ((u32, u32), Option<TaskRequest>) {
-        let wanted = density_for_dpi(dpi);
+        let wanted = density_for_dpi(&self.model, dpi);
         self.monitor_density = wanted;
         let request = (self.mode == ScalingMode::App
             && self.asked_density.unwrap_or(self.density) != wanted)
@@ -975,7 +965,7 @@ impl WindowSizing {
                     forced: self.forced,
                 }
             });
-        let size = rescale(self.guest, self.density, density_for_dpi(dpi));
+        let size = rescale(self.guest, self.density, density_for_dpi(&self.model, dpi));
         let size = match self.max_client_size() {
             Some(max) => fit_within(size, max),
             None => size,
@@ -1027,7 +1017,7 @@ impl WindowSizing {
     /// A task that keeps its density ([`ScalingMode::System`]) is never asked for another:
     /// its window takes the scale between the monitor's density and the task's.
     pub fn dpi_changed(&mut self, dpi: u32) -> Option<TaskRequest> {
-        let wanted = density_for_dpi(dpi);
+        let wanted = density_for_dpi(&self.model, dpi);
         if self.dragging && wanted != self.monitor_density {
             self.rescaled_in_drag = true;
         }
@@ -1531,7 +1521,7 @@ pub fn frame_rect(request: FrameRectRequest) -> (i32, i32, i32, i32) {
 
 /// The rectangle a proposal (`proposed`, x, y, width, height) stands for while the user drags
 /// an edge: the one the pointer last asked for (`pointer`, as the desktop reported it while
-/// sizing). Windows ends a size loop with one more proposal built from a rectangle the window
+/// sizing). A host can end a size loop with one more proposal built from a rectangle the window
 /// was held to earlier in the drag (the size of a frame it showed then), not from where the
 /// pointer let go. Taken as it is, the guest was asked for that smaller, older size and the
 /// window shrank to it after the release. Outside an edge drag, or before the pointer asked
@@ -1572,11 +1562,11 @@ pub fn kept_frame_action(held: bool, arranged: bool) -> KeptFrame {
 }
 
 /// Inputs and the decisions the sizing policy makes for them, which every host's adapter runs
-/// through its own pure functions, so Windows and macOS decide alike for the same input.
+/// through its own pure functions, so every host decides alike for the same input.
 pub mod vectors {
     use std::time::Duration;
 
-    use super::{FramePlacement, Scale, SizeProposal};
+    use super::{DisplayModel, FramePlacement, Scale, SizeProposal};
 
     /// Where a frame goes in a window ([`super::frame_placement`]).
     #[derive(Debug, Clone, Copy)]
@@ -1662,7 +1652,7 @@ pub mod vectors {
         pub expected: Option<u32>,
     }
 
-    pub fn fills() -> Vec<FillCase> {
+    pub fn fills(model: &DisplayModel) -> Vec<FillCase> {
         let case = |see_through, band, fill, splash, dark, expected| FillCase {
             see_through,
             band,
@@ -1702,7 +1692,7 @@ pub mod vectors {
                 None,
                 None,
                 true,
-                Some(super::super::splash::background(true) | 0xFF00_0000),
+                Some(super::super::splash::background(model, true) | 0xFF00_0000),
             ),
             case(
                 false,
@@ -1710,7 +1700,7 @@ pub mod vectors {
                 None,
                 None,
                 false,
-                Some(super::super::splash::background(false) | 0xFF00_0000),
+                Some(super::super::splash::background(model, false) | 0xFF00_0000),
             ),
             case(true, Some(0x0011_2233), None, None, false, None),
         ]
@@ -1749,7 +1739,8 @@ pub mod vectors {
         held(false, true, true, true),
     ];
 
-    /// The smallest client area ([`super::min_client_size`]).
+    /// The smallest client area ([`super::min_client_size`]) of a guest whose density is 131
+    /// per unit of monitor scale and whose smallest task is 220 dp.
     #[derive(Debug, Clone, Copy)]
     pub struct MinClientCase {
         pub dpi: u32,
@@ -1830,6 +1821,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::compositor::display_model::TRACED;
     use crate::tasks::Bounds;
 
     fn task(width: i32, height: i32, density_dpi: u32) -> Task {
@@ -1857,7 +1849,8 @@ mod tests {
     fn fr4_the_release_of_an_edge_drag_keeps_the_size_the_pointer_left() {
         let mut pointer = None;
         let mut shown = (343, 343, 1027, 891);
-        // Each step: the pointer's rectangle (WM_SIZING), then Windows' proposal for it.
+        // Each step: the pointer's rectangle (the host's resize message), then the host's
+        // proposal for it.
         for asked in [1041, 1055, 1069] {
             pointer = Some((343, 343, asked, 891));
             let taken = edge_drag_proposal(pointer, (343, 343, asked, 891), true);
@@ -1872,7 +1865,7 @@ mod tests {
         }
         // The 1069 frame arrives and the window takes it.
         shown = (343, 343, 1069, 891);
-        // The release: Windows proposes a rectangle the window was held to mid-drag.
+        // The release: the host proposes a rectangle the window was held to mid-drag.
         let released = edge_drag_proposal(pointer, (343, 343, 1041, 891), true);
         assert_eq!(released, (343, 343, 1069, 891));
         assert_eq!((released.2, released.3), (shown.2, shown.3));
@@ -1892,7 +1885,7 @@ mod tests {
         // A move from 125% to 200% ends: the task is asked for 262 dpi and the window's
         // 1186x1693 1:1. Its first frame at 262 dpi comes before the guest reports the
         // density, while the window still shows the task at 262:164.
-        let mut sizing = WindowSizing::new(&big(737, 1060, 164));
+        let mut sizing = WindowSizing::new(&big(737, 1060, 164), &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(120);
         sizing.dragging(true, now);
@@ -1958,7 +1951,7 @@ mod tests {
 
     #[test]
     fn fr4_sizes_asked_while_dragging_are_live_and_the_drag_end_reconfigures_once() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let now = Instant::now();
         assert_eq!(sizing.dragging(true, now), None);
         assert_eq!(sizing.view_resized((500, 300), now), live_resize(500, 300));
@@ -1981,7 +1974,7 @@ mod tests {
     #[test]
     fn fr4_a_maximise_gives_the_task_its_size_live_then_reconfigures_it_at_that_size() {
         // A 608x1080 task on a monitor at 200%; the guest draws at most 1920x1080.
-        let mut sizing = WindowSizing::new(&task(608, 1080, 320));
+        let mut sizing = WindowSizing::new(&task(608, 1080, 320), &TRACED);
         let now = Instant::now();
         assert_eq!(sizing.reconfigure(now), None, "nothing to reconfigure");
         // The window is maximised to the most the guest can draw: no drag, one size.
@@ -2010,7 +2003,7 @@ mod tests {
     #[test]
     fn fr4_a_maximise_on_a_monitor_larger_than_the_guest_asks_for_no_more_than_it_draws() {
         // A 4K monitor's work area at 200% is larger than the 1920x1080 the guest draws.
-        let mut sizing = WindowSizing::new(&task(608, 1080, 320));
+        let mut sizing = WindowSizing::new(&task(608, 1080, 320), &TRACED);
         assert_eq!(
             sizing.view_resized((3840, 2054), Instant::now()),
             live_resize(1920, 1080)
@@ -2020,7 +2013,7 @@ mod tests {
 
     #[test]
     fn fr4_a_size_the_guest_never_takes_still_ends_with_the_task_reconfigured() {
-        let mut sizing = WindowSizing::new(&task(608, 1080, 320));
+        let mut sizing = WindowSizing::new(&task(608, 1080, 320), &TRACED);
         let start = Instant::now();
         sizing.view_resized((1920, 1080), start);
         assert_eq!(sizing.reconfigure(start + SETTLE / 2), None);
@@ -2032,7 +2025,7 @@ mod tests {
 
     #[test]
     fn nfr3_a_size_asked_for_is_due_once_when_the_guest_has_had_its_time() {
-        let mut sizing = WindowSizing::new(&task(608, 1080, 320));
+        let mut sizing = WindowSizing::new(&task(608, 1080, 320), &TRACED);
         let start = Instant::now();
         assert_eq!(sizing.next_due(), None, "nothing waits");
         sizing.view_resized((1920, 1080), start);
@@ -2056,7 +2049,7 @@ mod tests {
         let mut declared = task(800, 600, 130);
         declared.min_width = 700;
         declared.min_height = 500;
-        let mut sizing = WindowSizing::new(&declared);
+        let mut sizing = WindowSizing::new(&declared, &TRACED);
         let now = Instant::now();
         // A window one pixel narrower than the task's smallest size, as rounding at another
         // scale can make it.
@@ -2086,7 +2079,7 @@ mod tests {
 
     #[test]
     fn fr4_a_drag_that_starts_before_a_maximise_is_reconfigured_reconfigures_it_once() {
-        let mut sizing = WindowSizing::new(&task(608, 1080, 320));
+        let mut sizing = WindowSizing::new(&task(608, 1080, 320), &TRACED);
         let now = Instant::now();
         sizing.view_resized((1920, 1080), now);
         sizing.guest_updated(&task(1920, 1080, 320));
@@ -2157,7 +2150,7 @@ mod tests {
         let mut settings = task(1041, 1495, 262);
         settings.max_width = 2880;
         settings.max_height = 2880;
-        let mut sizing = WindowSizing::new(&settings);
+        let mut sizing = WindowSizing::new(&settings, &TRACED);
         assert_eq!(
             sizing.view_resized(client, Instant::now()),
             live_resize(2880, 1704)
@@ -2171,7 +2164,7 @@ mod tests {
     fn fr4_a_window_maximised_on_a_monitor_smaller_than_the_primary_stays_on_its_screen() {
         // A 2048x1152 monitor whose work area is 2048x1104, beside a larger primary one, at
         // 100%: the window fills its own work area, 2064x1120 with its borders, whatever size
-        // Windows measured on the primary monitor.
+        // the host measured on the primary monitor.
         assert_eq!(maximized_outer((2048, 1104), (16, 16)), (2064, 1120));
         // On a 4K monitor it fills that work area as well: the guest's largest frame is shown
         // in it, and the window does not shrink to it.
@@ -2236,8 +2229,8 @@ mod tests {
             shown_frame_placement(frame, follow.view(), (1, 1), true, follow.stretched())
         };
         // FLO restored at 471x831 on the 2880x1800 main monitor at 200%, maximised (the button,
-        // a double click on the title bar and SC_MAXIMIZE take the same path): the client
-        // becomes 2880x1704 and no frame of that size has come yet.
+        // a double click on the title bar and the host's maximise command take the same path):
+        // the client becomes 2880x1704 and no frame of that size has come yet.
         let mut follow = FrameFollow::new((471, 831));
         follow.set_limit(Some((2880, 2880)));
         assert_eq!(follow.frame_arrived((471, 831)), Arrival::Show);
@@ -2330,7 +2323,7 @@ mod tests {
         // A task at the 200% main monitor's density, maximised on a 125% monitor: the window
         // is 2560x1380 and shows its task at 82:131, so it asked for 4087x2204 task pixels.
         // The guest's display holds 2880 across, so the frame is 2880x2205.
-        let scale = scale_between(density_for_dpi(120), density_for_dpi(192));
+        let scale = scale_between(density_for_dpi(&TRACED, 120), density_for_dpi(&TRACED, 192));
         assert_eq!(scale, (82, 131));
         let view = (2560, 1380);
         let placed = frame_placement((2880, 2205), view, scale, true);
@@ -2415,10 +2408,10 @@ mod tests {
                 "{case:?}"
             );
         }
-        for case in fills() {
+        for case in fills(&TRACED) {
             assert_eq!(
                 uncovered_fill(case.see_through, case.band, case.fill, case.splash, || {
-                    super::super::splash::background(case.dark)
+                    super::super::splash::background(&TRACED, case.dark)
                 }),
                 case.expected,
                 "{case:?}"
@@ -2429,7 +2422,7 @@ mod tests {
         }
         for case in MIN_CLIENT {
             assert_eq!(
-                min_client_size(case.dpi, case.max, case.task),
+                min_client_size(&TRACED, case.dpi, case.max, case.task),
                 case.expected,
                 "{case:?}"
             );
@@ -2550,7 +2543,7 @@ mod tests {
 
     #[test]
     fn fr4_the_drag_end_asks_for_a_size_the_guest_has_not_reported_yet() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let start = Instant::now();
         sizing.dragging(true, start);
         assert_eq!(
@@ -2568,7 +2561,7 @@ mod tests {
 
     #[test]
     fn fr4_the_drag_end_asks_for_no_more_than_the_guest_can_draw() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let now = Instant::now();
         sizing.dragging(true, now);
         assert_eq!(
@@ -2580,7 +2573,7 @@ mod tests {
 
     #[test]
     fn fr4_a_drag_that_does_not_resize_the_task_asks_nothing_at_its_end() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let now = Instant::now();
         // The user only moves the window.
         assert_eq!(sizing.dragging(true, now), None);
@@ -2598,7 +2591,7 @@ mod tests {
 
     #[test]
     fn fr4_a_start_the_window_reports_twice_does_not_forget_the_live_sizes() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let now = Instant::now();
         sizing.dragging(true, now);
         sizing.view_resized((500, 300), now);
@@ -2609,27 +2602,42 @@ mod tests {
     #[test]
     fn fr4_a_window_stays_at_least_the_smallest_task_size_on_its_monitor() {
         // 220 dp at 130, 196 and 262 dpi.
-        assert_eq!(min_client_size(96, None, None), (179, 179));
-        assert_eq!(min_client_size(144, None, None), (270, 270));
-        assert_eq!(min_client_size(192, Some((1920, 1080)), None), (360, 360));
+        assert_eq!(min_client_size(&TRACED, 96, None, None), (179, 179));
+        assert_eq!(min_client_size(&TRACED, 144, None, None), (270, 270));
         assert_eq!(
-            min_client_size(0, None, None),
+            min_client_size(&TRACED, 192, Some((1920, 1080)), None),
+            (360, 360)
+        );
+        assert_eq!(
+            min_client_size(&TRACED, 0, None, None),
             (179, 179),
             "no DPI counts as 100%"
         );
         // A guest that draws less than that decides.
-        assert_eq!(min_client_size(192, Some((200, 1080)), None), (200, 360));
+        assert_eq!(
+            min_client_size(&TRACED, 192, Some((200, 1080)), None),
+            (200, 360)
+        );
     }
 
     #[test]
     fn fr4_a_window_respects_a_minimum_its_app_declares_above_the_default() {
-        assert_eq!(min_client_size(96, None, Some((700, 500))), (700, 500));
+        assert_eq!(
+            min_client_size(&TRACED, 96, None, Some((700, 500))),
+            (700, 500)
+        );
         // Each direction on its own: the default still holds where the app asks for less.
-        assert_eq!(min_client_size(96, None, Some((700, 100))), (700, 179));
-        assert_eq!(min_client_size(192, None, Some((200, 500))), (360, 500));
+        assert_eq!(
+            min_client_size(&TRACED, 96, None, Some((700, 100))),
+            (700, 179)
+        );
+        assert_eq!(
+            min_client_size(&TRACED, 192, None, Some((200, 500))),
+            (360, 500)
+        );
         // Never more than the guest can draw.
         assert_eq!(
-            min_client_size(96, Some((600, 1080)), Some((700, 500))),
+            min_client_size(&TRACED, 96, Some((600, 1080)), Some((700, 500))),
             (600, 500)
         );
     }
@@ -2639,7 +2647,7 @@ mod tests {
         let mut declared = task(400, 300, 130);
         declared.min_width = 700;
         declared.min_height = 500;
-        let mut sizing = WindowSizing::new(&declared);
+        let mut sizing = WindowSizing::new(&declared, &TRACED);
         assert_eq!(sizing.task_size().2, Some((700, 500)));
         // Another activity on top of the task declares another minimum.
         declared.min_width = 800;
@@ -2701,7 +2709,8 @@ mod tests {
         assert_eq!(scale_between(0, 130), (1, 1));
         assert_eq!(to_window_size((400, 300), (3, 2)), (600, 450));
         assert_eq!(to_task_size((600, 450), (3, 2)), (400, 300));
-        let mut sizing = WindowSizing::with_mode(&task(400, 300, 130), ScalingMode::System);
+        let mut sizing =
+            WindowSizing::with_mode(&task(400, 300, 130), ScalingMode::System, &TRACED);
         // It opens on a 150% monitor: the same size to the eye as a task drawn there at 196
         // dpi, and no density asked for.
         assert_eq!(sizing.dpi_reported(144), (Some((603, 452)), None));
@@ -2738,7 +2747,7 @@ mod tests {
         settings.max_height = 4096;
         let now = Instant::now();
 
-        let mut secondary = WindowSizing::with_mode(&settings, ScalingMode::System);
+        let mut secondary = WindowSizing::with_mode(&settings, ScalingMode::System, &TRACED);
         assert_eq!(secondary.dpi_reported(120), (Some((769, 565)), None));
         assert_eq!(secondary.scale(), (82, 131));
         // The 4096 pixel guest display is 2564 window pixels wide here, so the work area fits.
@@ -2748,7 +2757,7 @@ mod tests {
             live_resize(4090, 2205)
         );
 
-        let mut main = WindowSizing::with_mode(&settings, ScalingMode::System);
+        let mut main = WindowSizing::with_mode(&settings, ScalingMode::System, &TRACED);
         main.dpi_reported(192);
         assert_eq!(main.scale(), (1, 1));
         assert_eq!(
@@ -2759,21 +2768,25 @@ mod tests {
 
     #[test]
     fn fr4_density_follows_the_monitor_scale() {
-        assert_eq!(density_for_dpi(96), 130);
-        assert_eq!(density_for_dpi(120), 164);
-        assert_eq!(density_for_dpi(144), 196);
-        assert_eq!(density_for_dpi(168), 228);
-        assert_eq!(density_for_dpi(192), 262);
-        assert_eq!(density_for_dpi(240), 328);
-        assert_eq!(density_for_dpi(288), 392);
-        assert_eq!(density_for_dpi(96), DENSITY_AT_BASE_DPI);
+        assert_eq!(density_for_dpi(&TRACED, 96), 130);
+        assert_eq!(density_for_dpi(&TRACED, 120), 164);
+        assert_eq!(density_for_dpi(&TRACED, 144), 196);
+        assert_eq!(density_for_dpi(&TRACED, 168), 228);
+        assert_eq!(density_for_dpi(&TRACED, 192), 262);
+        assert_eq!(density_for_dpi(&TRACED, 240), 328);
+        assert_eq!(density_for_dpi(&TRACED, 288), 392);
+        assert_eq!(density_for_dpi(&TRACED, 96), TRACED.density_at_base_dpi);
         assert_eq!(
-            density_for_dpi(0),
+            density_for_dpi(&TRACED, 0),
             130,
             "a monitor that reports nothing is 100%"
         );
         for dpi in 1..=960 {
-            assert_eq!(density_for_dpi(dpi) % 2, 0, "{dpi} dpi: densities are even");
+            assert_eq!(
+                density_for_dpi(&TRACED, dpi) % 2,
+                0,
+                "{dpi} dpi: densities are even"
+            );
         }
     }
 
@@ -2792,10 +2805,14 @@ mod tests {
             (250, 240, 328, 205, 451),
         ];
         for (percent, dpi, density, px_100_dp, px_220_dp) in scales {
-            assert_eq!(density_for_dpi(dpi), density, "{percent}%");
-            assert_eq!(dp_to_px(100, density), px_100_dp, "{percent}%");
-            assert_eq!(px_to_dp(px_100_dp, density), 100, "{percent}%");
-            assert_eq!(min_client_size(dpi, None, None).0, px_220_dp, "{percent}%");
+            assert_eq!(density_for_dpi(&TRACED, dpi), density, "{percent}%");
+            assert_eq!(dp_to_px(&TRACED, 100, density), px_100_dp, "{percent}%");
+            assert_eq!(px_to_dp(&TRACED, px_100_dp, density), 100, "{percent}%");
+            assert_eq!(
+                min_client_size(&TRACED, dpi, None, None).0,
+                px_220_dp,
+                "{percent}%"
+            );
             // 100 dp is 81.9 DIP, which is 81.9 x the scale in the monitor's pixels. Rounding
             // the density to an even number moves it by less than 1%, and the pixel count
             // then rounds to a whole pixel, which at 100% is itself more than 1% of 81 pixels.
@@ -2829,12 +2846,12 @@ mod tests {
 
     #[test]
     fn fr4_resizing_the_window_asks_the_guest_for_its_client_size() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let now = Instant::now();
         assert_eq!(sizing.view_resized((640, 480), now), live_resize(640, 480));
         // The same size again, or the size the task already has, asks nothing.
         assert_eq!(sizing.view_resized((640, 480), now), None);
-        let mut fresh = WindowSizing::new(&task(400, 300, 130));
+        let mut fresh = WindowSizing::new(&task(400, 300, 130), &TRACED);
         assert_eq!(fresh.view_resized((400, 300), now), None);
         assert_eq!(
             fresh.view_resized((0, 300), now),
@@ -2845,7 +2862,7 @@ mod tests {
 
     #[test]
     fn fr4_the_guest_is_never_asked_for_more_than_it_can_draw() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         assert_eq!(sizing.max_client_size(), Some((1920, 1080)));
         assert_eq!(
             sizing.view_resized((2560, 900), Instant::now()),
@@ -2855,7 +2872,7 @@ mod tests {
 
     #[test]
     fn fr4_the_window_does_not_jump_while_the_guest_catches_up() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let now = Instant::now();
         sizing.dragging(true, now);
         sizing.view_resized((500, 300), now);
@@ -2871,7 +2888,7 @@ mod tests {
 
     #[test]
     fn fr4_a_size_the_guest_does_not_take_is_not_left_stretched() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let start = Instant::now();
         sizing.view_resized((700, 300), start);
         // The guest gives the task another size than the one asked for.
@@ -2885,7 +2902,7 @@ mod tests {
 
     #[test]
     fn fr4_the_window_never_resizes_itself_under_a_drag() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let start = Instant::now();
         sizing.dragging(true, start);
         sizing.view_resized((700, 300), start);
@@ -2900,7 +2917,7 @@ mod tests {
 
     #[test]
     fn fr4_a_task_the_guest_resizes_on_its_own_resizes_its_window() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         assert_eq!(sizing.guest_updated(&task(800, 600, 130)), Some((800, 600)));
         // The window reporting that size asks nothing back.
         assert_eq!(sizing.view_resized((800, 600), Instant::now()), None);
@@ -2921,7 +2938,7 @@ mod tests {
             max_height: 3840,
             ..task(width, height, density_dpi)
         };
-        let mut sizing = WindowSizing::new(&flo(840, 1516, 262));
+        let mut sizing = WindowSizing::new(&flo(840, 1516, 262), &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(192);
         assert_eq!(sizing.dragging(true, now), None);
@@ -2954,11 +2971,11 @@ mod tests {
 
     #[test]
     fn fr4_a_drag_200_100_200_resizes_nothing_mid_drag_and_ends_at_the_size_it_started() {
-        // One drag from a 200% monitor onto a 100% one and back. Windows suggests each size
+        // One drag from a 200% monitor onto a 100% one and back. The host suggests each size
         // by its own rounding (the whole window, frame included, at the ratio of the DPIs),
         // a few pixels off the task's size at the window's scale.
         for mode in [ScalingMode::App, ScalingMode::System] {
-            let mut sizing = WindowSizing::with_mode(&big(1186, 1711, 262), mode);
+            let mut sizing = WindowSizing::with_mode(&big(1186, 1711, 262), mode, &TRACED);
             let now = Instant::now();
             sizing.dpi_reported(192);
             assert_eq!(sizing.dragging(true, now), None);
@@ -2992,7 +3009,7 @@ mod tests {
         // 1208x1704 there; the rounded size was asked of the guest mid-drag (740x1058), and the
         // window shrank to it after the user let go before growing back. Each move now asks
         // nothing until it ends, and then the density and the window's own size, once.
-        let mut sizing = WindowSizing::new(&big(1186, 1711, 262));
+        let mut sizing = WindowSizing::new(&big(1186, 1711, 262), &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(192);
         // 200% to 100%.
@@ -3028,7 +3045,8 @@ mod tests {
 
     #[test]
     fn fr4_an_edge_dragged_after_a_scale_change_in_the_same_loop_is_still_asked() {
-        let mut sizing = WindowSizing::with_mode(&big(1186, 1711, 262), ScalingMode::System);
+        let mut sizing =
+            WindowSizing::with_mode(&big(1186, 1711, 262), ScalingMode::System, &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(192);
         sizing.dragging(true, now);
@@ -3044,7 +3062,8 @@ mod tests {
         // A task kept at the main monitor's 262 dpi (System scaling), maximised on a 125%
         // monitor: its 2560x1380 client area needs about 4090 guest pixels across, more than
         // a display of 3840 has.
-        let mut sizing = WindowSizing::with_mode(&big(1186, 1711, 262), ScalingMode::System);
+        let mut sizing =
+            WindowSizing::with_mode(&big(1186, 1711, 262), ScalingMode::System, &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(120);
         let view = (2560, 1380);
@@ -3089,7 +3108,7 @@ mod tests {
     fn fr4_a_window_the_display_held_nothing_back_from_asks_nothing_when_it_grows() {
         // A window of its task's own size on the main monitor: the display growing gives it
         // nothing to ask for, so its size stays exactly as it was.
-        let mut sizing = WindowSizing::new(&big(1186, 1711, 262));
+        let mut sizing = WindowSizing::new(&big(1186, 1711, 262), &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(192);
         assert_eq!(sizing.view_resized((1186, 1711), now), None);
@@ -3110,7 +3129,8 @@ mod tests {
         // window 816x1323. The app goes on drawing 812x1320, which the window does not show, so
         // the picture froze on the frame from the old monitor until an edge drag resized it.
         use crate::compositor::frame_follow::{Arrival, FrameFollow};
-        let mut sizing = WindowSizing::with_mode(&big(812, 1320, 262), ScalingMode::System);
+        let mut sizing =
+            WindowSizing::with_mode(&big(812, 1320, 262), ScalingMode::System, &TRACED);
         let now = Instant::now();
         assert_eq!(sizing.dpi_reported(120), (Some((508, 826)), None));
         assert_eq!(sizing.view_resized((508, 826), now), None);
@@ -3189,9 +3209,10 @@ mod tests {
                     let case = format!("{mode:?} {path:?} dpi, desktop off by {dx},{dy}");
                     let density_dpi = match mode {
                         ScalingMode::System => 262,
-                        ScalingMode::App => density_for_dpi(from),
+                        ScalingMode::App => density_for_dpi(&TRACED, from),
                     };
-                    let mut sizing = WindowSizing::with_mode(&big(812, 1320, density_dpi), mode);
+                    let mut sizing =
+                        WindowSizing::with_mode(&big(812, 1320, density_dpi), mode, &TRACED);
                     let now = Instant::now();
                     let (opened, _) = sizing.dpi_reported(from);
                     let view = opened.unwrap_or((812, 1320));
@@ -3272,7 +3293,7 @@ mod tests {
 
     #[test]
     fn fr4_an_app_mode_task_takes_no_density_during_the_drag_and_none_back_on_its_own_scale() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(96);
         sizing.dragging(true, now);
@@ -3288,7 +3309,7 @@ mod tests {
     #[test]
     fn fr4_a_move_outside_a_drag_takes_the_density_at_the_size_the_window_was_given() {
         // The desktop moved the window (a keyboard shortcut, a monitor's scale changed).
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(96);
         assert_eq!(sizing.dpi_changed(192), None);
@@ -3301,7 +3322,7 @@ mod tests {
 
     #[test]
     fn fr4_a_window_whose_task_never_takes_the_density_is_not_left_scaled() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(96);
         sizing.dpi_changed(192);
@@ -3315,7 +3336,8 @@ mod tests {
 
     #[test]
     fn fr4_a_system_mode_window_asks_for_no_density_through_a_move() {
-        let mut sizing = WindowSizing::with_mode(&task(400, 300, 130), ScalingMode::System);
+        let mut sizing =
+            WindowSizing::with_mode(&task(400, 300, 130), ScalingMode::System, &TRACED);
         let now = Instant::now();
         sizing.dpi_reported(96);
         sizing.dragging(true, now);
@@ -3331,7 +3353,7 @@ mod tests {
 
     #[test]
     fn fr4_the_first_scale_a_window_reports_is_where_it_opened() {
-        let mut sizing = WindowSizing::new(&task(400, 300, 130));
+        let mut sizing = WindowSizing::new(&task(400, 300, 130), &TRACED);
         assert_eq!(sizing.dpi_reported(192), (Some((806, 605)), density(262)));
         // The window reports its new size; the task is asked for it.
         assert_eq!(
@@ -3342,21 +3364,21 @@ mod tests {
         // the task is asked for the density of the monitor it is on.
         assert_eq!(sizing.dpi_reported(96), (None, None));
         assert_eq!(sizing.settle(Instant::now()).first(), density(130).as_ref());
-        let mut at_100 = WindowSizing::new(&task(400, 300, 130));
+        let mut at_100 = WindowSizing::new(&task(400, 300, 130), &TRACED);
         assert_eq!(at_100.dpi_reported(96), (None, None));
         assert_eq!(at_100.task_size(), ((400, 300), Some((1920, 1080)), None));
     }
 
     #[test]
     fn fr4_a_window_opens_at_its_monitors_scale() {
-        let mut on_200 = WindowSizing::new(&task(548, 974, 130));
+        let mut on_200 = WindowSizing::new(&task(548, 974, 130), &TRACED);
         assert_eq!(on_200.opened(192), ((607, 1080), density(262)));
-        let mut on_100 = WindowSizing::new(&task(548, 974, 130));
+        let mut on_100 = WindowSizing::new(&task(548, 974, 130), &TRACED);
         assert_eq!(on_100.opened(96), ((548, 974), None));
-        let mut on_150 = WindowSizing::new(&task(400, 300, 130));
+        let mut on_150 = WindowSizing::new(&task(400, 300, 130), &TRACED);
         assert_eq!(on_150.opened(144), ((603, 452), density(196)));
         // A task whose density the agent could not read keeps its size.
-        let mut unknown = WindowSizing::new(&task(400, 300, 0));
+        let mut unknown = WindowSizing::new(&task(400, 300, 0), &TRACED);
         assert_eq!(unknown.opened(192), ((400, 300), density(262)));
     }
 
@@ -3399,9 +3421,9 @@ mod tests {
     }
 
     #[test]
-    fn fr4_a_move_loop_is_never_an_edge_drag_even_when_windows_sends_wm_sizing() {
-        // The trace: the title bar is dragged to the top right snap zone, and Windows sends
-        // WM_SIZING for the zone's 1462x863 inside the move loop.
+    fn fr4_a_move_loop_is_never_an_edge_drag_even_when_the_host_sends_its_resize_message() {
+        // The trace: the title bar is dragged to the top right snap zone, and the host sends
+        // its resize message for the zone's 1462x863 inside the move loop.
         assert!(!is_edge_drag(LoopKind::Move, true));
         assert!(!is_edge_drag(LoopKind::None, true));
         let rect = frame_rect(FrameRectRequest {
@@ -3552,7 +3574,7 @@ mod tests {
         // FLO, dragged from 644x949 to 677x987: the guest reports each size it is asked for,
         // the app draws 677x987, and then a report of 670x977, a size the drag passed, comes
         // after the user let go.
-        let mut sizing = WindowSizing::new(&task(644, 949, 130));
+        let mut sizing = WindowSizing::new(&task(644, 949, 130), &TRACED);
         let start = Instant::now();
         sizing.dragging(true, start);
         for size in [(670, 977), (676, 986), (677, 987)] {
@@ -3576,7 +3598,7 @@ mod tests {
 
     #[test]
     fn fr4_a_size_dragged_past_that_the_guest_reports_again_is_its_answer() {
-        let mut sizing = WindowSizing::new(&task(644, 949, 130));
+        let mut sizing = WindowSizing::new(&task(644, 949, 130), &TRACED);
         let start = Instant::now();
         sizing.dragging(true, start);
         sizing.view_resized((670, 977), start);
@@ -3592,7 +3614,7 @@ mod tests {
 
     #[test]
     fn fr4_once_the_drag_has_settled_the_guest_may_resize_the_task_to_any_size() {
-        let mut sizing = WindowSizing::new(&task(644, 949, 130));
+        let mut sizing = WindowSizing::new(&task(644, 949, 130), &TRACED);
         let start = Instant::now();
         sizing.dragging(true, start);
         sizing.view_resized((670, 977), start);
@@ -3613,7 +3635,7 @@ mod tests {
         let mut limited = task(644, 949, 130);
         limited.max_width = 700;
         limited.max_height = 990;
-        let mut sizing = WindowSizing::new(&limited);
+        let mut sizing = WindowSizing::new(&limited, &TRACED);
         assert_eq!(sizing.max_client_size(), Some((700, 990)));
         let start = Instant::now();
         sizing.dragging(true, start);

@@ -3,14 +3,14 @@
 //! Pictures folder.
 //!
 //! The host links no image library for PNG, so both directions are written here, on the
-//! DEFLATE decoder the APK reader already has. Decoding takes what Android's own encoder
+//! core's own DEFLATE decoder ([`crate::inflate`]). Decoding takes what the guest's own encoder
 //! writes (8 or 16 bits a sample, gray, RGB, palette, with or without alpha, not
 //! interlaced). Encoding writes 8-bit RGB or RGBA with one fixed-code DEFLATE block and a
 //! short LZ77 search, which keeps a screenshot a fraction of its raw size without a large
 //! encoder.
 
-use crate::apk_info::inflate::inflate;
-use crate::diagnostics::crc32;
+use crate::crc32::crc32;
+use crate::inflate::inflate;
 
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 

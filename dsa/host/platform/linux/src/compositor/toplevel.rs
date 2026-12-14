@@ -193,7 +193,7 @@ impl Toplevel {
     /// of an app that draws its own title bar.
     fn band_height(&self) -> u32 {
         CaptionLayout::new(0, self.standard_height(), self.dpi(), 0)
-            .for_app(self.app, self.dpi())
+            .for_app(self.app, self.dpi(), &dsa_host_core::DISPLAY_MODEL)
             .height
     }
 
@@ -226,7 +226,11 @@ impl Toplevel {
         } else {
             0
         };
-        CaptionLayout::new(self.shown.0, height, self.dpi(), border).for_app(self.app, self.dpi())
+        CaptionLayout::new(self.shown.0, height, self.dpi(), border).for_app(
+            self.app,
+            self.dpi(),
+            &dsa_host_core::DISPLAY_MODEL,
+        )
     }
 
     /// The title bar's band when the guest has not been told it yet: its height, which is the

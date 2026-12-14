@@ -6,7 +6,10 @@
 //! - [`compositor`]: the rules a task window's frames follow on their way to the screen.
 //! - [`drag`]: files and text an app drags out of its window onto the host.
 //! - [`ime`]: text input through the host's input method in a task's window.
+//! - [`input`]: what the mouse, a finger or a pen does in a task's window, as the guest task
+//!   receives it.
 //! - [`keys`]: key input in a task's window, as the guest task receives it.
+//! - [`pointer_lock`]: the mouse held for an app that holds pointer capture.
 //! - [`screenshot`]: the picture a screenshot of a window takes, and the name it is saved
 //!   under.
 //! - [`still_frames`]: when a stream of frames has stopped, with one timer and no cost per
@@ -26,7 +29,9 @@ pub mod app_windows;
 pub mod compositor;
 pub mod drag;
 pub mod ime;
+pub mod input;
 pub mod keys;
+pub mod pointer_lock;
 pub mod screenshot;
 pub mod still_frames;
 pub mod tasks;

@@ -319,9 +319,10 @@ jobs:
       # title bar, kept with the run.
       - name: Draw the title bar pictures
         if: runner.os == 'Windows'
+        working-directory: dsx
         env:
-          DSA_CAPTION_PICTURES: ${{ github.workspace }}/.scratch/caption-pictures
-        run: cargo test -p dsa-host-core --lib fr22_pictures_of_a_light_and_a_dark_app_window
+          DSX_CAPTION_PICTURES: ${{ github.workspace }}/.scratch/caption-pictures
+        run: cargo test -p dsx-window --lib fr22_pictures_of_a_light_and_a_dark_app_window
 
       - name: Keep the title bar pictures
         if: runner.os == 'Windows'

@@ -4,43 +4,36 @@
 //! splash screen, drawn by the agent as the starting window) follows a moment later. A window
 //! with nothing in it would show the desktop through it, so until that frame the window shows a
 //! splash of its own: the app's icon centred on the colour the guest puts behind a splash screen
-//! whose theme names none. The guest's own splash, in the app's colours, then replaces it.
+//! whose theme names none. The guest's own splash, in the app's colours, then replaces it. The
+//! guest's colours and the icon's size are the guest's own ([`DisplayModel`]).
 
-/// The splash background of a day theme that sets none: white, as the guest uses.
-pub const DAY_BACKGROUND: u32 = 0xFFFF_FFFF;
-
-/// The splash background of a night theme that sets none, as the guest uses.
-pub const NIGHT_BACKGROUND: u32 = 0xFF20_2124;
-
-/// The splash icon's size in density-independent pixels: the size the guest's splash screen
-/// shows an app's masked launcher icon at, and the agent's starting window with it, so the
-/// icon keeps its size when the guest's splash replaces this one.
-pub const ICON_DP: u32 = 160;
+use super::display_model::DisplayModel;
 
 /// The icon never takes more than this share of the window's shorter side, in fifths.
 const ICON_SHARE_FIFTHS: u32 = 2;
 
-/// The splash background for the user's theme, as `0xAARRGGBB`.
-pub fn background(dark: bool) -> u32 {
+/// The splash background of `model`'s guest for the user's theme, as `0xAARRGGBB`.
+pub fn background(model: &DisplayModel, dark: bool) -> u32 {
     if dark {
-        NIGHT_BACKGROUND
+        model.night_background
     } else {
-        DAY_BACKGROUND
+        model.day_background
     }
 }
 
 /// The edge of the icon in a window of `view` client pixels on a monitor of `dpi` dots per inch
-/// (96 is 100 %), drawn from an image `source` pixels on its shorter side: 160 dp at the
-/// density a task draws at on that monitor (130 pixels at 100 %, as a dp of 1/117.23 inch is
+/// (96 is 100 %), drawn from an image `source` pixels on its shorter side:
+/// [`DisplayModel::icon_dp`] at the density a task of `model`'s guest draws at on that monitor
+/// (with 160 dp and a density of 131 per scale, 130 pixels at 100 %, as a dp of 1/117.23 inch is
 /// 0.819 of a pixel at 100 %), rounded to the nearest pixel, and never more than two fifths of
 /// the shorter side, so a small window still shows its background around the icon.
 ///
 /// Nor is it ever larger than the image: an icon scaled up is blurred, and a sharp icon a
 /// little smaller is better than a blurred one at full size. The window programs carry an
 /// image large enough for 160 dp up to 390 %.
-pub fn icon_edge(view: (u32, u32), dpi: u32, source: u32) -> u32 {
-    let density = super::window_sizing::density_for_dpi(dpi.max(96));
-    let scaled = super::window_sizing::dp_to_px(ICON_DP, density);
+pub fn icon_edge(model: &DisplayModel, view: (u32, u32), dpi: u32, source: u32) -> u32 {
+    let density = super::window_sizing::density_for_dpi(model, dpi.max(96));
+    let scaled = super::window_sizing::dp_to_px(model, model.icon_dp, density);
     let limit = view.0.min(view.1) * ICON_SHARE_FIFTHS / 5;
     scaled.min(limit).min(source)
 }
@@ -151,6 +144,7 @@ fn coverage(source: usize, edge: usize) -> Vec<Vec<(usize, u32)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compositor::display_model::TRACED;
 
     fn pixel(pixels: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
         let at = ((y * width + x) * 4) as usize;
@@ -165,7 +159,7 @@ mod tests {
     #[test]
     fn fr3_a_window_before_its_first_frame_is_opaque_everywhere() {
         let icon = solid_icon(64, [0, 0, 0, 0]);
-        for background in [DAY_BACKGROUND, NIGHT_BACKGROUND, 0x0012_3456] {
+        for background in [TRACED.day_background, TRACED.night_background, 0x0012_3456] {
             let pixels = compose(
                 (300, 200),
                 background,
@@ -186,7 +180,7 @@ mod tests {
         let icon = solid_icon(32, [0, 0, 0xFF, 0xFF]);
         let pixels = compose(
             (400, 300),
-            NIGHT_BACKGROUND,
+            TRACED.night_background,
             Some(Icon {
                 size: (32, 32),
                 pixels: &icon,
@@ -212,7 +206,7 @@ mod tests {
         let icon = solid_icon(8, [0x80, 0, 0, 0x80]);
         let pixels = compose(
             (20, 20),
-            DAY_BACKGROUND,
+            TRACED.day_background,
             Some(Icon {
                 size: (8, 8),
                 pixels: &icon,
@@ -226,13 +220,13 @@ mod tests {
 
     #[test]
     fn fr3_a_window_without_an_icon_shows_its_background_alone() {
-        let pixels = compose((10, 10), DAY_BACKGROUND, None, 4);
+        let pixels = compose((10, 10), TRACED.day_background, None, 4);
         assert!(pixels.chunks(4).all(|p| p == [0xFF, 0xFF, 0xFF, 0xFF]));
         // An icon whose pixels do not match its size is left out rather than read past.
         let short = [0u8; 12];
         let pixels = compose(
             (10, 10),
-            NIGHT_BACKGROUND,
+            TRACED.night_background,
             Some(Icon {
                 size: (4, 4),
                 pixels: &short,
@@ -244,32 +238,32 @@ mod tests {
 
     #[test]
     fn fr3_the_splash_background_follows_the_users_theme() {
-        assert_eq!(background(false), DAY_BACKGROUND);
-        assert_eq!(background(true), NIGHT_BACKGROUND);
+        assert_eq!(background(&TRACED, false), TRACED.day_background);
+        assert_eq!(background(&TRACED, true), TRACED.night_background);
     }
 
     #[test]
     fn fr3_the_icon_keeps_its_size_to_the_eye_and_fits_a_small_window() {
         // 160 dp, as the guest's splash shows the app's icon, at 100%, 125% and 200%: at 130,
         // 164 and 262 dpi, 0.819 DIP a dp.
-        assert_eq!(icon_edge((1000, 800), 96, 512), 130);
-        assert_eq!(icon_edge((1000, 800), 120, 512), 164);
-        assert_eq!(icon_edge((1000, 800), 192, 512), 262);
+        assert_eq!(icon_edge(&TRACED, (1000, 800), 96, 512), 130);
+        assert_eq!(icon_edge(&TRACED, (1000, 800), 120, 512), 164);
+        assert_eq!(icon_edge(&TRACED, (1000, 800), 192, 512), 262);
         // Two fifths of the shorter side at most.
-        assert_eq!(icon_edge((200, 100), 96, 512), 40);
+        assert_eq!(icon_edge(&TRACED, (200, 100), 96, 512), 40);
         // A window with no area draws no icon.
-        assert_eq!(icon_edge((0, 0), 96, 512), 0);
+        assert_eq!(icon_edge(&TRACED, (0, 0), 96, 512), 0);
     }
 
     #[test]
     fn fr3_the_splash_icon_is_never_scaled_up() {
         // A program that carries only a 256 pixel icon shows it at 256 on a 200% monitor
         // rather than blurred to 262.
-        assert_eq!(icon_edge((2000, 1600), 192, 256), 256);
-        assert_eq!(icon_edge((2000, 1600), 120, 256), 164);
+        assert_eq!(icon_edge(&TRACED, (2000, 1600), 192, 256), 256);
+        assert_eq!(icon_edge(&TRACED, (2000, 1600), 120, 256), 164);
         for dpi in [96, 120, 144, 192, 240, 288] {
             for source in [48, 256, 512] {
-                assert!(icon_edge((4000, 4000), dpi, source) <= source);
+                assert!(icon_edge(&TRACED, (4000, 4000), dpi, source) <= source);
             }
         }
     }
@@ -289,7 +283,7 @@ mod tests {
         }
         let pixels = compose(
             (8, 8),
-            NIGHT_BACKGROUND,
+            TRACED.night_background,
             Some(Icon {
                 size: (8, 8),
                 pixels: &icon,
@@ -306,7 +300,7 @@ mod tests {
         let icon = [[0, 0, 0, 0xFF], [0xFF, 0xFF, 0xFF, 0xFF], [0, 0, 0, 0xFF]].concat();
         let pixels = compose(
             (2, 1),
-            DAY_BACKGROUND,
+            TRACED.day_background,
             Some(Icon {
                 size: (3, 1),
                 pixels: &icon,

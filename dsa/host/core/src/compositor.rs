@@ -25,31 +25,114 @@
 
 pub mod boot_animation;
 pub mod boot_splash;
-pub mod caption;
-pub mod caption_icon;
-pub mod caption_pieces;
 pub mod frame_stall;
 pub mod gpu_reset;
 pub mod overlay_windows;
 pub mod present_watch;
 pub mod program_exit;
 pub mod robot_head;
-pub mod surface_calls;
 pub mod task_watch;
 pub mod task_windows;
 pub mod window_hosts;
 pub mod window_menu;
-pub mod window_mode;
 pub mod window_monitor;
 pub mod window_reconnect;
 pub mod window_tasks;
 
 // The rules that name no guest are in the shared core's window layer.
 pub use dsx_window::compositor::{
-    blank_windows, early_frames, frame_buffers, frame_follow, frame_requests, grown_window,
-    idle_device, manager_looks, resize_latency, resize_pacing, resize_queue, shown_windows, splash,
-    visible_change, window_buffers, window_sizing,
+    blank_windows, caption_icon, caption_pieces, display_model, early_frames, frame_buffers,
+    frame_follow, frame_requests, grown_window, idle_device, manager_looks, resize_latency,
+    resize_pacing, resize_queue, shown_windows, surface_calls, visible_change, window_buffers,
+    window_mode,
 };
+
+/// The title bar a task window draws over its app (the shared core's), with the band of an app
+/// that draws its own title bar as high as Android's Chrome needs ([`crate::DISPLAY_MODEL`]).
+pub mod caption {
+    pub use dsx_window::compositor::caption::*;
+
+    use crate::DISPLAY_MODEL;
+
+    /// `dp` density-independent pixels at `density_dpi`, in pixels, rounded as Android turns a
+    /// dimension resource into pixels (`TypedValue.complexToDimensionPixelSize`).
+    pub fn dp_to_pixels(dp: u32, density_dpi: u32) -> u32 {
+        dsx_window::compositor::caption::dp_to_pixels(&DISPLAY_MODEL, dp, density_dpi)
+    }
+
+    /// The height of the title bar band of a window at `dpi` whose app draws its own title bar.
+    pub fn app_drawn_band_height(caption_height: u32, dpi: u32) -> u32 {
+        dsx_window::compositor::caption::app_drawn_band_height(caption_height, dpi, &DISPLAY_MODEL)
+    }
+
+    /// The band a window at `dpi` whose standard caption is `caption_height` pixels high
+    /// reports for its Android task.
+    pub fn window_band(caption_height: u32, dpi: u32, forced: bool) -> CaptionBand {
+        dsx_window::compositor::caption::window_band(caption_height, dpi, forced, &DISPLAY_MODEL)
+    }
+}
+
+/// How a window's size and scale reach its task (the shared core's), worked out with
+/// Android's numbers ([`crate::DISPLAY_MODEL`]).
+pub mod window_sizing {
+    pub use dsx_window::compositor::window_sizing::*;
+
+    use crate::DISPLAY_MODEL;
+    use dsx_window::compositor::window_sizing as core;
+
+    /// Android's default density: a length in dp is `dp x density / 160` pixels.
+    pub const BASE_DENSITY: u32 = DISPLAY_MODEL.base_density;
+
+    /// Android's density on a monitor at a scale of 100%: [`density_for_dpi`] of [`BASE_DPI`].
+    pub const DENSITY_AT_BASE_DPI: u32 = DISPLAY_MODEL.density_at_base_dpi;
+
+    /// The smallest a task window's client area gets, in dp in each direction: the smallest
+    /// task Android's own freeform windows let a user make.
+    pub const MIN_CLIENT_DP: u32 = DISPLAY_MODEL.min_client_dp;
+
+    /// The density an Android task draws at on a monitor of `dpi`.
+    pub fn density_for_dpi(dpi: u32) -> u32 {
+        core::density_for_dpi(&DISPLAY_MODEL, dpi)
+    }
+
+    /// The smallest client area an Android task's window on a monitor of `dpi` may have.
+    pub fn min_client_size(
+        dpi: u32,
+        max: Option<(u32, u32)>,
+        task: Option<(u32, u32)>,
+    ) -> (u32, u32) {
+        core::min_client_size(&DISPLAY_MODEL, dpi, max, task)
+    }
+
+    /// The shared core's sizing vectors, with Android's splash colours.
+    pub mod vectors {
+        pub use dsx_window::compositor::window_sizing::vectors::*;
+
+        /// The colours beside a frame, with Android's splash backgrounds.
+        pub fn fills() -> Vec<FillCase> {
+            dsx_window::compositor::window_sizing::vectors::fills(&crate::DISPLAY_MODEL)
+        }
+    }
+}
+
+/// What a task window shows before its app's first frame (the shared core's), in Android's
+/// colours and at its icon size ([`crate::DISPLAY_MODEL`]).
+pub mod splash {
+    pub use dsx_window::compositor::splash::*;
+
+    use crate::DISPLAY_MODEL;
+
+    /// The splash background for the user's theme, as Android uses it, as `0xAARRGGBB`.
+    pub fn background(dark: bool) -> u32 {
+        dsx_window::compositor::splash::background(&DISPLAY_MODEL, dark)
+    }
+
+    /// The edge of the splash icon in a window of `view` client pixels on a monitor of `dpi`,
+    /// from an image `source` pixels on its shorter side, at Android's icon size.
+    pub fn icon_edge(view: (u32, u32), dpi: u32, source: u32) -> u32 {
+        dsx_window::compositor::splash::icon_edge(&DISPLAY_MODEL, view, dpi, source)
+    }
+}
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;

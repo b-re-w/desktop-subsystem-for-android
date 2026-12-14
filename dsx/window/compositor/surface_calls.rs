@@ -1,11 +1,11 @@
 //! What an app window host asks of the window manager's GPU, and how the answers come back.
 //!
-//! An app window host owns its task windows and their DirectComposition visuals, but no
-//! Direct3D device and no DXGI factory: a device costs each app process tens of MiB of driver
-//! memory. The window manager, which has every task's frame texture on its own device, owns
-//! each window's swapchains, binds each to a DirectComposition surface handle, and places the
-//! handle in the window host's process. The window host shows the surface from that handle
-//! and sends a `SurfaceCall` for each thing to do on the GPU (copy and present a frame, draw
+//! An app window host owns its task windows and their visuals in the host's compositor, but no
+//! graphics device and no factory of swapchains: a device costs each app process tens of MiB of
+//! driver memory. The window manager, which has every task's frame texture on its own device,
+//! owns each window's swapchains, binds each to a surface handle of the host's compositor, and
+//! places the handle in the window host's process. The window host shows the surface from that
+//! handle and sends a `SurfaceCall` for each thing to do on the GPU (copy and present a frame, draw
 //! the caption, read a frame back); the window manager answers with one `SurfaceAnswer`, or
 //! several for a frame read back, which is cut into parts that each fit in one frame of the
 //! connection.
@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_protocol::window_host::types::SurfaceAnswer;
+use dsx_protocol::window_host::types::SurfaceAnswer;
 
 use super::caption::BandSample;
 

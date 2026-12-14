@@ -8,8 +8,8 @@
 //! window must hold on to the mouse while a button is down. Nothing here names a window
 //! system, so the rules run in tests and in whichever process owns the window.
 
-use dsa_protocol::control;
-use dsa_protocol::host_api::types as wire;
+use dsx_protocol::control;
+use dsx_protocol::host_api::types as wire;
 
 use crate::compositor::window_sizing::{to_task_position, to_window_position, Scale};
 
@@ -223,7 +223,7 @@ impl PointerEvent {
 
 /// The mouse of a task window while the task holds pointer capture: the mouse's own motion
 /// since the previous one, without the host's pointer acceleration, the buttons held after it,
-/// and the wheel's turn. Android hands it to the view that holds capture.
+/// and the wheel's turn. The guest hands it to the view that holds capture.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CapturedPointer {
     pub task_id: i32,
@@ -238,13 +238,13 @@ pub struct CapturedPointer {
     pub scroll_y: f32,
 }
 
-/// What a task window sends Android about pointer capture.
+/// What a task window sends the guest about pointer capture.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CaptureInput {
     /// The mouse, while the task holds capture and the window holds the pointer for it.
     Pointer(CapturedPointer),
     /// The window let the task's capture go (it lost the focus, was minimized or closed), so
-    /// Android ends it and the app is told.
+    /// the guest ends it and the app is told.
     Release { task_id: i32 },
 }
 
@@ -319,7 +319,7 @@ impl CaptureInput {
     }
 
     /// The release the local API carried, or a reason it makes no sense: a window takes a
-    /// capture only from Android, so it never asks for one.
+    /// capture only from the guest, so it never asks for one.
     pub fn from_wire_capture(capture: &wire::PointerCapture) -> Result<CaptureInput, String> {
         if capture.captured {
             return Err(format!(
@@ -793,10 +793,10 @@ impl PointerMapper {
 }
 
 /// The pointers one stream of input (one window program's connection) has down or hovering,
-/// as its events said, so that when the stream ends Android can be told to drop them.
+/// as its events said, so that when the stream ends the guest can be told to drop them.
 ///
 /// A window program that ends or loses its connection mid-gesture never sends the lift, and
-/// its task may go on in Android: a finger, a mapped key's touch or a mouse press it left
+/// its task may go on in the guest: a finger, a mapped key's touch or a mouse press it left
 /// down would stay down there, and a hover would stay. [`StreamPointers::ended`] gives the
 /// events that end them: a cancel for each pointer down, a hover exit for each hover.
 #[derive(Debug, Clone, Default)]
@@ -827,7 +827,7 @@ impl StreamPointers {
             && a.pointer_id == b.pointer_id
     }
 
-    /// Notes `event`, which the stream sent on to Android.
+    /// Notes `event`, which the stream sent on to the guest.
     pub fn saw(&mut self, event: &PointerEvent) {
         match event.action {
             PointerAction::Down | PointerAction::Move => {
@@ -836,7 +836,7 @@ impl StreamPointers {
                     .retain(|hover| device_of(hover.tool) != device_of(event.tool));
                 match self.down.iter_mut().find(|known| Self::same(known, event)) {
                     Some(known) => *known = *event,
-                    // A move of a pointer the stream never put down is Android's to drop.
+                    // A move of a pointer the stream never put down is the guest's to drop.
                     None if event.action == PointerAction::Down => self.down.push(*event),
                     None => {}
                 }
@@ -861,7 +861,7 @@ impl StreamPointers {
         }
     }
 
-    /// Notes `event`, which the stream sent on to Android.
+    /// Notes `event`, which the stream sent on to the guest.
     pub fn saw_capture(&mut self, event: &CaptureInput) {
         match event {
             CaptureInput::Pointer(pointer) => {
@@ -1011,7 +1011,7 @@ mod tests {
     }
 
     /// The Settings window the offset was reported on: placed at 900 by 1100 window pixels on
-    /// a 2880 by 1800 monitor at 200%. Windows draws the side and bottom borders outside the
+    /// a 2880 by 1800 monitor at 200%. The host draws the side and bottom borders outside the
     /// client area, and the window's messages carry client coordinates, so those borders never
     /// reach the mapping. The title bar is inside the client area, over the app, and its band
     /// is answered by the window's hit test before any point reaches the mapping. The task is the client area's size,
@@ -1025,7 +1025,7 @@ mod tests {
         use crate::compositor::caption::{CaptionHit, CaptionLayout};
         // The Settings window at 200%, now with its client area reaching the window's top
         // edge: the task is the whole client area, title bar band included, and the band (62
-        // pixels, a standard caption at 192 dpi) belongs to Windows.
+        // pixels, a standard caption at 192 dpi) belongs to the host.
         let geometry = settings_at_200_percent();
         let layout = CaptionLayout::new(geometry.client.0, 62, 192, 16);
         let (width, height) = geometry.client;
@@ -1094,8 +1094,9 @@ mod tests {
     /// density of the main monitor at 100% and is shown on a monitor at 125% (window DPI 120),
     /// so the window shows each task pixel at the monitor's density over the task's.
     fn play_store_at_125_percent() -> WindowGeometry {
+        use crate::compositor::display_model::TRACED;
         use crate::compositor::window_sizing::{density_for_dpi, scale_between, to_window_size};
-        let scale = scale_between(density_for_dpi(120), density_for_dpi(96));
+        let scale = scale_between(density_for_dpi(&TRACED, 120), density_for_dpi(&TRACED, 96));
         let task = (2286, 1376);
         WindowGeometry {
             client: to_window_size(task, scale),

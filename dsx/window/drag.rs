@@ -197,16 +197,18 @@ pub struct DragChunk {
 
 /// A name for a dragged file that stays in the folder it is dropped in: the last part of
 /// whatever the guest sent, without separators, `..`, control characters or the characters a
-/// Windows file name cannot hold, and no longer than [`MAX_NAME_BYTES`]. A name with nothing
-/// left becomes `file-<n>`, with an extension from `mime_type` when it is a common one.
+/// file name on the strictest host cannot hold, and no longer than [`MAX_NAME_BYTES`]. A name
+/// with nothing left becomes `file-<n>`, with an extension from `mime_type` when it is a common
+/// one.
 pub fn safe_name(name: &str, mime_type: &str, index: usize) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let mut clean: String = last
         .chars()
         .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
         .collect();
-    // Windows drops trailing dots and spaces, which would turn "a." into "a" and "..." into
-    // nothing; leading dots and spaces are trimmed so ".." and "." leave nothing behind.
+    // The strictest host drops trailing dots and spaces, which would turn "a." into "a" and
+    // "..." into nothing; leading dots and spaces are trimmed so ".." and "." leave nothing
+    // behind.
     clean = clean
         .trim_matches(|c: char| c == ' ' || c == '.')
         .to_string();
@@ -222,7 +224,7 @@ pub fn safe_name(name: &str, mime_type: &str, index: usize) -> String {
     clean
 }
 
-/// Whether `name` is one Windows keeps for a device, such as `CON` or `com1.txt`.
+/// Whether `name` is one the strictest host keeps for a device, such as `CON` or `com1.txt`.
 fn is_reserved_device(name: &str) -> bool {
     let stem = name
         .split('.')

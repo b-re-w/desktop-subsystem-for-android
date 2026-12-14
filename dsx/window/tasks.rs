@@ -3,8 +3,9 @@
 //!
 //! The guest reports each app task the host shows as a window ([`Task`]); the window code
 //! answers with [`TaskRequest`]s, and [`coalesce`] folds a run of them waiting to be sent into
-//! the ones still worth sending. What a subsystem keeps about the apps themselves stays with
-//! the subsystem.
+//! the ones still worth sending. Every change to the tasks reaches the window code as a
+//! [`TaskEvent`]. What a subsystem keeps about the apps themselves stays with the subsystem; the
+//! window code reads an app through [`AppLook`].
 
 /// A rectangle in guest display pixels: left and top inclusive, right and bottom exclusive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -586,6 +587,93 @@ pub fn coalesce(requests: Vec<TaskRequest>) -> Vec<TaskRequest> {
         .filter(|(index, request)| !after_drag_end(*index, request))
         .map(|(_, request)| request.clone())
         .collect()
+}
+
+/// What a task's window shows of an app the guest has a task of, whatever else the subsystem
+/// knows about it.
+pub trait AppLook {
+    /// The app's package, which names its tasks.
+    fn package_name(&self) -> &str;
+    /// The name the app goes by.
+    fn display_name(&self) -> &str;
+    /// The app's launcher icon as a PNG image; empty when the guest gave none.
+    fn icon_png(&self) -> &[u8];
+    /// The icon a window's title bar shows, as a PNG image; empty when it shows the launcher
+    /// icon there.
+    fn caption_icon_png(&self) -> &[u8];
+    /// Whether the app supports several windows at once, so its windows offer New window.
+    fn multiple_windows(&self) -> bool;
+}
+
+/// A change to the guest's tasks.
+///
+/// `A` is what the subsystem knows of one of the guest's apps, and `P` an app's request to put
+/// one of its shortcuts on the desktop: both are the subsystem's own, and the window code reads
+/// an app only through [`AppLook`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskEvent<A, P> {
+    /// A task appeared, or something its window shows changed. It carries the whole task.
+    Updated(Task),
+    /// The task ended.
+    Removed { task_id: i32 },
+    /// The task's frames now arrive on the graphics stream as posts to `display_id`.
+    Frames { task_id: i32, display_id: u32 },
+    /// The name or icon of an app changed, or the app is about to have its first task.
+    App(A),
+    /// The cursor of the editor focused in the task moved, or an editor gained the focus.
+    /// It only places the input method's windows, so it is passed on as it comes and is not
+    /// part of the tasks a late watcher starts from.
+    ImeCursor {
+        task_id: i32,
+        cursor: crate::ime::ImeCursor,
+    },
+    /// The editor focused in the task changed: its kind, its text or its selection. The
+    /// window's input method reads the editor from it, so like the cursor it is passed on as
+    /// it comes and is not part of the tasks a late watcher starts from.
+    ImeEditor {
+        task_id: i32,
+        editor: crate::ime::ImeEditor,
+    },
+    /// The apps installed in the guest that a launcher lists changed. It carries the whole
+    /// list, in package order, as the host's start menu shows it.
+    Installed(Vec<A>),
+    /// An app asks for one of its shortcuts on the desktop. Like the cursor it is passed on as
+    /// it comes and is not part of the tasks a late watcher starts from.
+    PinShortcut(P),
+    /// A view of the task's app holds pointer capture now (`captured`), or no longer does. The
+    /// task's window holds the pointer for it while it is the active window. A task holding it
+    /// is part of the tasks a late watcher starts from, so a window manager that starts again
+    /// knows it.
+    PointerCapture { task_id: i32, captured: bool },
+    /// Keys the subsystem's command line presses in the task's window, or releases: the window
+    /// runs them through its app's key map as the keyboard's keys. Passed on as it comes, and
+    /// not part of the tasks a late watcher starts from.
+    WindowKeys(crate::keys::WindowKeys),
+    /// The app was asked to open (from the command line, an installer, a shortcut). The guest
+    /// brings a task the app has forward rather than starting one, which no other event says,
+    /// so the window manager hears this to open a window of the app's that never showed. Like
+    /// the cursor it is passed on as it comes and is not part of the tasks a late watcher
+    /// starts from.
+    Launched { package_name: String },
+}
+
+impl<A, P> TaskEvent<A, P> {
+    /// The task the event is about; `None` for an event about an app.
+    pub fn task_id(&self) -> Option<i32> {
+        match self {
+            TaskEvent::Updated(task) => Some(task.task_id),
+            TaskEvent::Removed { task_id }
+            | TaskEvent::Frames { task_id, .. }
+            | TaskEvent::ImeCursor { task_id, .. }
+            | TaskEvent::ImeEditor { task_id, .. }
+            | TaskEvent::PointerCapture { task_id, .. } => Some(*task_id),
+            TaskEvent::WindowKeys(keys) => Some(keys.task_id),
+            TaskEvent::App(_)
+            | TaskEvent::Installed(_)
+            | TaskEvent::PinShortcut(_)
+            | TaskEvent::Launched { .. } => None,
+        }
+    }
 }
 
 #[cfg(test)]

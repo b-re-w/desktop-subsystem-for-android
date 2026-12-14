@@ -3,9 +3,9 @@
 //!
 //! The app decides first: a task whose app asks to fill the screen gets a window that fills
 //! its monitor when the user's setting for that kind of request says the whole screen, or keeps
-//! its window when it says inside the window ([`crate::app_windows::full_screen_place`]), and a
-//! task in picture-in-picture a small window that stays on top. The user's F11 then turns full
-//! screen on or off over that, until the app asks for something else. [`ModeState`] holds one
+//! its window when it says inside the window (the subsystem reads that setting), and a task in
+//! picture-in-picture a small window that stays on top. The user's F11 then turns full screen
+//! on or off over that, until the app asks for something else. [`ModeState`] holds one
 //! window's side of this; the window host carries out the mode it returns. It names no window
 //! system.
 //!
@@ -32,8 +32,8 @@ pub enum WindowMode {
     PictureInPicture,
     /// The window shows an app overlay window, not a task: no border, no title bar and no
     /// close button, above the others, see-through where the app drew nothing, and placed by
-    /// [`super::overlay_windows`]. Only a window that opened for an overlay has it, and it
-    /// never leaves it.
+    /// the subsystem's overlay window rules. Only a window that opened for an overlay has it,
+    /// and it never leaves it.
     Overlay,
 }
 
@@ -114,9 +114,9 @@ pub fn caption_revealed(shown: bool, pointer_y: Option<i32>, band: u32, dpi: u32
 
 /// Whether the pointer keeps a full screen window's title bar out, as [`caption_revealed`]
 /// says, when the user's settings for the app turn the top edge reveal on (`top_edge_reveal`,
-/// [`crate::app_windows::top_edge_reveals`]). Off, the pointer never brings the bar out, and
-/// takes away one it brought out before the setting was turned off; a bar the keyboard brought
-/// out is the keyboard's to take away, and the window does not ask this for it.
+/// which the subsystem reads). Off, the pointer never brings the bar out, and takes away one it
+/// brought out before the setting was turned off; a bar the keyboard brought out is the
+/// keyboard's to take away, and the window does not ask this for it.
 pub fn pointer_reveals_caption(
     top_edge_reveal: bool,
     shown: bool,
