@@ -12,6 +12,8 @@
 //!   receives it.
 //! - [`keys`]: key input in a task's window, as the guest task receives it.
 //! - [`pointer_lock`]: the mouse held for an app that holds pointer capture.
+//! - [`records`]: where the small records the window layer keeps for an app are kept, as the
+//!   subsystem says.
 //! - [`screenshot`]: the picture a screenshot of a window takes, and the name it is saved
 //!   under.
 //! - [`still_frames`]: when a stream of frames has stopped, with one timer and no cost per
@@ -35,6 +37,7 @@ pub mod ime;
 pub mod input;
 pub mod keys;
 pub mod pointer_lock;
+pub mod records;
 pub mod screenshot;
 pub mod still_frames;
 pub mod tasks;
