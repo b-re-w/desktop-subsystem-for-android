@@ -51,3 +51,13 @@ void show_stack(struct task_struct *task, unsigned long *sp, const char *level)
 	/* There is no unwinder: the kernel is built without frame records it could follow. */
 	printk("%sstack at %px (no unwinder)\n", level, sp);
 }
+
+/*
+ * Nothing to run: the processor's host thread waits in the host until an interrupt does.
+ * Called with interrupts off and returns with them off; the interrupt is taken when the idle
+ * loop turns them on.
+ */
+void arch_cpu_idle(void)
+{
+	hosted_host->idle();
+}

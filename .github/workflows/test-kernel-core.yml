@@ -100,9 +100,9 @@ jobs:
           cargo test -q -p dsx-kernel
           cargo build -q -p dsx-kernel --example enter
           status=0
-          target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
+          timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/kernel.txt"
-          echo "the host process ended with $status"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
           # A fault is reported by where it is in the image, which the image's symbols name.
           at=$(grep -o 'image offset 0x[0-9a-f]*' "$RUNNER_TEMP/kernel.txt" | head -n 1 | cut -d' ' -f3)
           if [ -n "$at" ]; then

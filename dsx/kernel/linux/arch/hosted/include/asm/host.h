@@ -20,7 +20,24 @@ struct hosted_host {
 	void (*print)(const char *text, unsigned long length);
 	/* End the kernel, and the host process with it. */
 	void (*halt)(int code);
+	/*
+	 * The interrupts that wait for the kernel, a bit each (HOSTED_IRQ_*). The host process
+	 * sets a bit from any of its threads; the kernel takes the bits it finds and clears
+	 * them, when it takes interrupts.
+	 */
+	unsigned long *pending;
+	/* Nanoseconds since some moment that does not change, never going back. */
+	unsigned long (*clock)(void);
+	/*
+	 * Set HOSTED_IRQ_TIMER once, that many nanoseconds from now, in place of whatever was
+	 * asked before. 0 asks for nothing.
+	 */
+	void (*timer)(unsigned long nanoseconds);
+	/* Return when an interrupt waits. The kernel has nothing to run until then. */
+	void (*idle)(void);
 };
+
+#define HOSTED_IRQ_TIMER	1UL
 
 extern const struct hosted_host *hosted_host;
 
@@ -28,6 +45,9 @@ extern const struct hosted_host *hosted_host;
  * Stop the kernel at a part of the architecture that is not written yet, and say which. A
  * part that is missing never returns as if it had worked.
  */
+/* The timer ran out: called with interrupts off, inside irq_enter(). */
+void hosted_timer_interrupt(void);
+
 void hosted_not_yet(const char *what) __attribute__((noreturn));
 
 #endif

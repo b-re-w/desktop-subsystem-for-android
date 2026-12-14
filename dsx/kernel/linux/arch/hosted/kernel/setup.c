@@ -106,6 +106,7 @@ asmlinkage __visible void __init hosted_start(const struct hosted_host *host)
 	hosted_memory_base = host->memory_base;
 	hosted_vmalloc_start = host->vmalloc_start;
 	hosted_vmalloc_end = host->vmalloc_end;
+	hosted_irq_pending = host->pending;
 
 	/* The first sign of life, before anything of the kernel proper has run. */
 	host->print(here, sizeof(here) - 1);
