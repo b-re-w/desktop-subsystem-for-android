@@ -26,6 +26,7 @@ SYM_FUNC_START(hosted_start)
 	leaq	init_stack + HOSTED_THREAD_SIZE - 16(%rip), %rsp
 	leaq	init_task(%rip), %rax
 	movq	%rax, 8(%rsp)
+	movq	$0, (%rsp)
 	call	hosted_begin
 	ud2
 SYM_FUNC_END(hosted_start)

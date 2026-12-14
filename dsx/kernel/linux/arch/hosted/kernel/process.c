@@ -32,15 +32,16 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 	 * popped and hosted_thread_start makes its first call.
 	 */
 	top = (unsigned long)task_stack_page(task) + THREAD_SIZE - 16;
-	/* The stack's last word names its task: it is how the task is found (asm/current.h). */
+	/*
+	 * The stack's last word names its task: it is how the task is found. The word before
+	 * it says whether the processor takes interrupts: the task is a copy of one that took
+	 * them, and it starts, as every task a processor switches to, with them off
+	 * (asm/stack.h).
+	 */
 	*(struct task_struct **)(top + 8) = task;
+	*(unsigned long *)top = 0;
 	frame = (struct hosted_switch_frame *)top - 1;
 	memset(frame, 0, sizeof(*frame));
-	/*
-	 * The task is a copy of one that took interrupts. It starts, as every task a processor
-	 * switches to, with them off (asm/irqflags.h).
-	 */
-	task_thread_info(task)->irqs_on = 0;
 	if (args->fn) {
 		frame->r12 = (unsigned long)args->fn;
 		frame->r13 = (unsigned long)args->fn_arg;
