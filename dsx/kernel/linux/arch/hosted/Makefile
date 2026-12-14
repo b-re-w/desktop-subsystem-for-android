@@ -21,5 +21,5 @@ KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
 LDFLAGS_vmlinux := -pie --no-dynamic-linker -z norelro
 
-# Until the kernel links, show every symbol that is missing, not the first twenty.
+# Show every symbol that is missing, not the first twenty: one run then names all of them.
 LDFLAGS_vmlinux += --error-limit=0
