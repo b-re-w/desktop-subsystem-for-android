@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use windows_sys::Win32::System::Hypervisor::*;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
 fn check(call: &'static str, code: i32) -> Result<(), Error> {
     if code < 0 {
@@ -446,6 +447,43 @@ impl Thread<'_> {
     }
 }
 
+/// The hypervisor platform's call `name` (a C string), found when it is used.
+///
+/// The two calls for the XSAVE area are not imported like the rest: the hypervisor platform
+/// of a computer with another kind of processor does not have them, and a program that
+/// imports a call its library lacks does not start at all, even to say that it cannot run.
+fn platform_call(name: &'static str) -> Result<unsafe extern "system" fn() -> isize, Error> {
+    // SAFETY: both names end in a zero byte; the library is loaded, since this program
+    // imports its other calls.
+    let found = unsafe {
+        GetProcAddress(
+            GetModuleHandleA(c"WinHvPlatform.dll".as_ptr().cast()),
+            name.as_ptr(),
+        )
+    };
+    found.ok_or(Error {
+        call: name.trim_end_matches('\0'),
+        code: NO_SUCH_CALL,
+    })
+}
+
+/// `ERROR_PROC_NOT_FOUND` as a result code.
+const NO_SUCH_CALL: i32 = 0x8007_007Fu32 as i32;
+
+type GetArea = unsafe extern "system" fn(
+    WHV_PARTITION_HANDLE,
+    u32,
+    *mut c_void,
+    u32,
+    *mut u32,
+) -> windows_sys::core::HRESULT;
+type SetArea = unsafe extern "system" fn(
+    WHV_PARTITION_HANDLE,
+    u32,
+    *const c_void,
+    u32,
+) -> windows_sys::core::HRESULT;
+
 impl Thread<'_> {
     /// The thread's XSAVE area, in the compacted form.
     pub fn area(&self) -> Result<Vec<u8>, Error> {
@@ -453,9 +491,12 @@ impl Thread<'_> {
         // is below 12 KiB.
         let mut area = vec![0u8; 16384];
         let mut written = 0u32;
+        let call = platform_call("WHvGetVirtualProcessorXsaveState\0")?;
+        // SAFETY: this is the signature the platform documents for the call.
+        let call: GetArea = unsafe { std::mem::transmute(call) };
         // SAFETY: the buffer is as long as the call is told.
         check("WHvGetVirtualProcessorXsaveState", unsafe {
-            WHvGetVirtualProcessorXsaveState(
+            call(
                 self.compartment.partition,
                 self.index,
                 area.as_mut_ptr().cast(),
@@ -469,9 +510,12 @@ impl Thread<'_> {
 
     /// Replaces the thread's XSAVE area with one in the compacted form.
     pub fn set_area(&self, area: &[u8]) -> Result<(), Error> {
+        let call = platform_call("WHvSetVirtualProcessorXsaveState\0")?;
+        // SAFETY: this is the signature the platform documents for the call.
+        let call: SetArea = unsafe { std::mem::transmute(call) };
         // SAFETY: the buffer is as long as the call is told.
         check("WHvSetVirtualProcessorXsaveState", unsafe {
-            WHvSetVirtualProcessorXsaveState(
+            call(
                 self.compartment.partition,
                 self.index,
                 area.as_ptr().cast(),
