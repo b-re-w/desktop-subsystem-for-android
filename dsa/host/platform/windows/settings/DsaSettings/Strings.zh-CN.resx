@@ -155,7 +155,7 @@
     <value>Android {0} 仍处于试用阶段，问题并非由它引起：{1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>未安装 Android 映像，因为此电脑可用的映像都无法在其上启动：{0} 要重试，请选择一个版本或选择“立即检查”（或运行 dsa android use {1}）。如果再次失败，请用 dsa logs collect -o dsa-logs.zip 收集日志，并将该文件附加到你的报告中。</value>
+    <value>未安装 Android 映像，因为此电脑可用的映像都无法在其上启动：{0}。要重试，请选择一个版本或选择“立即检查”（或运行 dsa android use {1}）。如果再次失败，请用 dsa logs collect -o dsa-logs.zip 收集日志，并将该文件附加到你的报告中。</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>未安装 Android 映像，目前也没有可安装的映像（支持：Android {0}）。DSA 会继续检查。</value>
@@ -1590,7 +1590,9 @@ DSA 不会附带或转发该转译器。</value>
     <value>完整指纹</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags 设置后，无论上面各部分如何，它都会成为 Build.FINGERPRINT。</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+设置后，无论上面各部分如何，它都会成为 Build.FINGERPRINT。</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>请按 brand/name/device:release/id/incremental:type/tags 的格式填写，类型为 user、userdebug 或 eng。</value>

@@ -155,7 +155,7 @@ bcdedit에 "hypervisorlaunchtype Off"가 보이면 관리자 권한으로 "bcded
     <value>Android {0}은(는) 시험 중으로 두며 문제의 원인이 아닙니다: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>이 컴퓨터에서 쓸 수 있는 이미지가 시작하지 못해 설치된 Android 이미지가 없습니다: {0} 다시 시도하려면 버전을 고르거나 지금 확인을 누르십시오(또는 dsa android use {1} 실행). 다시 실패하면 dsa logs collect -o dsa-logs.zip으로 로그를 모아 그 파일을 보고에 첨부하십시오.</value>
+    <value>이 컴퓨터에서 쓸 수 있는 이미지가 시작하지 못해 설치된 Android 이미지가 없습니다: {0}. 다시 시도하려면 버전을 고르거나 지금 확인을 누르십시오(또는 dsa android use {1} 실행). 다시 실패하면 dsa logs collect -o dsa-logs.zip으로 로그를 모아 그 파일을 보고에 첨부하십시오.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>설치된 Android 이미지가 없고 아직 설치할 이미지도 없습니다(지원: Android {0}). DSA가 계속 확인합니다.</value>
@@ -419,7 +419,7 @@ bcdedit에 "hypervisorlaunchtype Off"가 보이면 관리자 권한으로 "bcded
     <value>지금 CPU 위의 Dozen으로 렌더링합니다. 이 GPU에는 Direct3D 12 드라이버가 없습니다.</value>
   </data>
   <data name="Graphics_Unavailable" xml:space="preserve">
-    <value>렌더링할 Vulkan이 없어 Android를 시작하지 않습니다. Microsoft Store나 winget install Microsoft.OpenCLGLVulkanCompatibilityPack으로 Compatibility Pack을 설치한 뒤로그아웃했다가 다시 로그인하십시오.</value>
+    <value>렌더링할 Vulkan이 없어 Android를 시작하지 않습니다. Microsoft Store나 winget install Microsoft.OpenCLGLVulkanCompatibilityPack으로 Compatibility Pack을 설치한 뒤 로그아웃했다가 다시 로그인하십시오.</value>
   </data>
   <data name="Graphics_WithDetail" xml:space="preserve">
     <value>{0} ({1})</value>
@@ -1590,7 +1590,9 @@ Android를 다음에 시작할 때부터 적용됩니다.</value>
     <value>지문 전체</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags 적으면 위의 구성 요소와 상관없이 이것이 Build.FINGERPRINT가 됩니다.</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+적으면 위의 구성 요소와 상관없이 이것이 Build.FINGERPRINT가 됩니다.</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>brand/name/device:release/id/incremental:type/tags 꼴로 쓰고, 유형은 user, userdebug, eng 중 하나로 하세요.</value>

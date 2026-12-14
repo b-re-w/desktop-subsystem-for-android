@@ -155,7 +155,7 @@ bcdedit に「hypervisorlaunchtype Off」と表示される場合は、管理者
     <value>Android {0} は試用中のままで、問題の原因ではありません: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>このコンピューターで使えるイメージが起動しなかったため、Android のイメージがインストールされていません: {0} もう一度試すには、バージョンを選ぶか [今すぐ確認] を選んでください (または dsa android use {1} を実行します)。再び失敗したら、dsa logs collect -o dsa-logs.zip でログを集め、そのファイルを報告に添付してください。</value>
+    <value>このコンピューターで使えるイメージが起動しなかったため、Android のイメージがインストールされていません: {0}。もう一度試すには、バージョンを選ぶか [今すぐ確認] を選んでください (または dsa android use {1} を実行します)。再び失敗したら、dsa logs collect -o dsa-logs.zip でログを集め、そのファイルを報告に添付してください。</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>Android のイメージがインストールされておらず、インストールできるイメージもまだありません (対応: Android {0})。DSA は確認を続けます。</value>
@@ -1590,7 +1590,9 @@ Android の次回起動時から適用されます。</value>
     <value>フィンガープリント全体</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags 設定すると、上の各部分に関係なく、これが Build.FINGERPRINT になります。</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+設定すると、上の各部分に関係なく、これが Build.FINGERPRINT になります。</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>brand/name/device:release/id/incremental:type/tags の形式で書き、種類には user、userdebug、eng のいずれかを指定してください。</value>

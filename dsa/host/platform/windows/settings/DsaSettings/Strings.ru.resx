@@ -155,7 +155,7 @@
     <value>Android {0} остаётся на испытании и не является причиной: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>Образ Android не установлен: доступные для этого компьютера образы на нём не запустились: {0} Чтобы попробовать снова, выберите версию или нажмите «Проверить сейчас» (или выполните dsa android use {1}). Если снова не получится, соберите журналы командой dsa logs collect -o dsa-logs.zip и приложите файл к сообщению.</value>
+    <value>Образ Android не установлен: доступные для этого компьютера образы на нём не запустились: {0}. Чтобы попробовать снова, выберите версию или нажмите «Проверить сейчас» (или выполните dsa android use {1}). Если снова не получится, соберите журналы командой dsa logs collect -o dsa-logs.zip и приложите файл к сообщению.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>Образ Android не установлен, и образа для установки пока нет (поддерживаются: Android {0}). DSA продолжает проверять.</value>
@@ -1590,7 +1590,9 @@ DSA не поставляет и не передаёт транслятор.</va
     <value>Отпечаток целиком</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags Если задан, он становится Build.FINGERPRINT независимо от частей выше.</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+Если задан, он становится Build.FINGERPRINT независимо от частей выше.</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>Запишите в виде brand/name/device:release/id/incremental:type/tags, где type: user, userdebug или eng.</value>

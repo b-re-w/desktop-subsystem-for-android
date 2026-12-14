@@ -155,7 +155,7 @@ If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlauncht
     <value>Android {0} is kept on trial and is not to blame: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>No Android image is installed, because the images available for this computer failed to start on it: {0} To try again, choose a version or select Check now (or run dsa android use {1}). If it fails again, collect the logs with dsa logs collect -o dsa-logs.zip and attach the file to your report.</value>
+    <value>No Android image is installed, because the images available for this computer failed to start on it: {0}. To try again, choose a version or select Check now (or run dsa android use {1}). If it fails again, collect the logs with dsa logs collect -o dsa-logs.zip and attach the file to your report.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>No Android image is installed, and no image to install is available yet (supported: Android {0}). DSA keeps checking.</value>
@@ -1590,7 +1590,9 @@ It applies from the next start of Android.</value>
     <value>Whole fingerprint</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags When set, it is Build.FINGERPRINT, whatever the parts above say.</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+When set, it is Build.FINGERPRINT, whatever the parts above say.</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>Write it as brand/name/device:release/id/incremental:type/tags, with the type user, userdebug or eng.</value>

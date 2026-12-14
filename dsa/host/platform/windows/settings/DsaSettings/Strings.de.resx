@@ -155,7 +155,7 @@ Zeigt bcdedit „hypervisorlaunchtype Off“, führen Sie „bcdedit /set hyperv
     <value>Android {0} bleibt in der Testphase und ist nicht die Ursache: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>Kein Android-Abbild ist installiert, weil die für diesen Computer verfügbaren Abbilder darauf nicht gestartet sind: {0} Um es erneut zu versuchen, wählen Sie eine Version aus oder wählen Sie „Jetzt suchen“ (oder führen Sie dsa android use {1} aus). Wenn es erneut fehlschlägt, sammeln Sie die Protokolle mit dsa logs collect -o dsa-logs.zip und hängen Sie die Datei an Ihre Meldung an.</value>
+    <value>Kein Android-Abbild ist installiert, weil die für diesen Computer verfügbaren Abbilder darauf nicht gestartet sind: {0}. Um es erneut zu versuchen, wählen Sie eine Version aus oder wählen Sie „Jetzt suchen“ (oder führen Sie dsa android use {1} aus). Wenn es erneut fehlschlägt, sammeln Sie die Protokolle mit dsa logs collect -o dsa-logs.zip und hängen Sie die Datei an Ihre Meldung an.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>Kein Android-Abbild ist installiert, und noch ist keines zum Installieren verfügbar (unterstützt: Android {0}). DSA sucht weiter.</value>
@@ -1590,7 +1590,9 @@ Das gilt ab dem nächsten Start von Android.</value>
     <value>Ganzer Fingerabdruck</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags Wenn gesetzt, ist dies Build.FINGERPRINT, unabhängig von den Teilen oben.</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+Wenn gesetzt, ist dies Build.FINGERPRINT, unabhängig von den Teilen oben.</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>Schreiben Sie ihn als brand/name/device:release/id/incremental:type/tags, mit dem Typ user, userdebug oder eng.</value>

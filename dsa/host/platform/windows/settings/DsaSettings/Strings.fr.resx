@@ -155,7 +155,7 @@ Si bcdedit affiche « hypervisorlaunchtype Off », exécutez « bcdedit /set hyp
     <value>Android {0} reste à l'essai et n'est pas en cause : {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>Aucune image Android n'est installée, car les images disponibles pour cet ordinateur n'y ont pas démarré : {0} Pour réessayer, choisissez une version ou sélectionnez Rechercher maintenant (ou exécutez dsa android use {1}). Si l'échec se reproduit, collectez les journaux avec dsa logs collect -o dsa-logs.zip et joignez le fichier à votre signalement.</value>
+    <value>Aucune image Android n'est installée, car les images disponibles pour cet ordinateur n'y ont pas démarré : {0}. Pour réessayer, choisissez une version ou sélectionnez Rechercher maintenant (ou exécutez dsa android use {1}). Si l'échec se reproduit, collectez les journaux avec dsa logs collect -o dsa-logs.zip et joignez le fichier à votre signalement.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>Aucune image Android n'est installée, et aucune n'est encore disponible à installer (prises en charge : Android {0}). DSA continue de vérifier.</value>
@@ -1590,7 +1590,9 @@ Cela s'applique au prochain démarrage d'Android.</value>
     <value>Empreinte complète</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags Si elle est définie, elle devient Build.FINGERPRINT, quelles que soient les parties ci-dessus.</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+Si elle est définie, elle devient Build.FINGERPRINT, quelles que soient les parties ci-dessus.</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>Écrivez-la sous la forme brand/name/device:release/id/incremental:type/tags, avec le type user, userdebug ou eng.</value>

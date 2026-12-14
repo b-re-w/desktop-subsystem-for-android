@@ -155,7 +155,7 @@ bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlauncht
     <value>Android {0} denemede tutuluyor ve sorunun nedeni değil: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>Bu bilgisayar için kullanılabilen görüntüler burada başlamadığından yüklü Android görüntüsü yok: {0} Yeniden denemek için bir sürüm seçin veya Şimdi denetle'yi seçin (ya da dsa android use {1} komutunu çalıştırın). Yeniden başarısız olursa günlükleri dsa logs collect -o dsa-logs.zip ile toplayın ve dosyayı raporunuza ekleyin.</value>
+    <value>Bu bilgisayar için kullanılabilen görüntüler burada başlamadığından yüklü Android görüntüsü yok: {0}. Yeniden denemek için bir sürüm seçin veya Şimdi denetle'yi seçin (ya da dsa android use {1} komutunu çalıştırın). Yeniden başarısız olursa günlükleri dsa logs collect -o dsa-logs.zip ile toplayın ve dosyayı raporunuza ekleyin.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>Yüklü Android görüntüsü yok ve henüz yüklenecek bir görüntü de yok (desteklenen: Android {0}). DSA denetlemeyi sürdürüyor.</value>
@@ -1590,7 +1590,9 @@ Android'in sonraki başlatılışından itibaren uygulanır.</value>
     <value>Tam parmak izi</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags Ayarlandığında, yukarıdaki parçalar ne derse desin Build.FINGERPRINT budur.</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+Ayarlandığında, yukarıdaki parçalar ne derse desin Build.FINGERPRINT budur.</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>brand/name/device:release/id/incremental:type/tags biçiminde yazın; tür user, userdebug veya eng olmalı.</value>

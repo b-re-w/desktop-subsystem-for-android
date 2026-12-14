@@ -155,7 +155,7 @@ Se bcdedit mostra "hypervisorlaunchtype Off", esegui "bcdedit /set hypervisorlau
     <value>Android {0} resta in prova e non è la causa: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>Nessuna immagine di Android installata, perché le immagini disponibili per questo computer non si sono avviate: {0} Per riprovare, scegli una versione o seleziona Controlla ora (oppure esegui dsa android use {1}). Se non riesce di nuovo, raccogli i log con dsa logs collect -o dsa-logs.zip e allega il file alla segnalazione.</value>
+    <value>Nessuna immagine di Android installata, perché le immagini disponibili per questo computer non si sono avviate: {0}. Per riprovare, scegli una versione o seleziona Controlla ora (oppure esegui dsa android use {1}). Se non riesce di nuovo, raccogli i log con dsa logs collect -o dsa-logs.zip e allega il file alla segnalazione.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>Nessuna immagine di Android installata e nessuna è ancora disponibile da installare (supportate: Android {0}). DSA continua a controllare.</value>
@@ -1590,7 +1590,9 @@ Si applica dal prossimo avvio di Android.</value>
     <value>Impronta completa</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags Se impostata, è Build.FINGERPRINT, qualunque cosa dicano le parti qui sopra.</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+Se impostata, è Build.FINGERPRINT, qualunque cosa dicano le parti qui sopra.</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>Scrivila come brand/name/device:release/id/incremental:type/tags, con il tipo user, userdebug o eng.</value>

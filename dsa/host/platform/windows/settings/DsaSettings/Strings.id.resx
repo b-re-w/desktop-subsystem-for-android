@@ -155,7 +155,7 @@ Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hype
     <value>Android {0} tetap dalam masa uji dan bukan penyebabnya: {1}</value>
   </data>
   <data name="UpdateNotice_AndroidFailedHere" xml:space="preserve">
-    <value>Tidak ada image Android yang terinstal, karena image yang tersedia untuk komputer ini tidak dapat dimulai di sini: {0} Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa android use {1}). Jika gagal lagi, kumpulkan log dengan dsa logs collect -o dsa-logs.zip dan lampirkan filenya ke laporan Anda.</value>
+    <value>Tidak ada image Android yang terinstal, karena image yang tersedia untuk komputer ini tidak dapat dimulai di sini: {0}. Untuk mencoba lagi, pilih versi atau pilih Periksa sekarang (atau jalankan dsa android use {1}). Jika gagal lagi, kumpulkan log dengan dsa logs collect -o dsa-logs.zip dan lampirkan filenya ke laporan Anda.</value>
   </data>
   <data name="UpdateNotice_AndroidNoImageAvailable" xml:space="preserve">
     <value>Tidak ada image Android yang terinstal, dan belum ada image yang tersedia untuk diinstal (didukung: Android {0}). DSA terus memeriksa.</value>
@@ -1590,7 +1590,9 @@ Berlaku saat Android dimulai berikutnya.</value>
     <value>Seluruh sidik jari</value>
   </data>
   <data name="Identity_fingerprint_Description" xml:space="preserve">
-    <value>brand/name/device:release/id/incremental:type/tags Jika diisi, inilah Build.FINGERPRINT, apa pun isi bagian di atas.</value>
+    <value>brand/name/device:release/id/incremental:type/tags
+
+Jika diisi, inilah Build.FINGERPRINT, apa pun isi bagian di atas.</value>
   </data>
   <data name="Identity_fingerprint_Invalid" xml:space="preserve">
     <value>Tulis sebagai brand/name/device:release/id/incremental:type/tags, dengan jenis user, userdebug, atau eng.</value>
