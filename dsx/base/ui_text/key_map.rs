@@ -1144,7 +1144,7 @@ mod tests {
             assert!(text.sensitivity.contains("{value}"), "{language:?}");
             assert_ne!(text.left_button, text.right_button, "{language:?}");
             // The instructions name the key that saves and closes as the keyboard does in that
-            // language: French keyboards and French Windows call it "Échap".
+            // language: French keyboards and French desktops call it "Échap".
             let escape = if language == UiLanguage::French {
                 "Échap"
             } else {

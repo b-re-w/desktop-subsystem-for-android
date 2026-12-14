@@ -497,6 +497,7 @@ version = "0.1.0"
 dependencies = [
  "dsx-base",
  "dsx-files",
+ "dsx-hal",
  "dsx-protocol",
  "dsx-transport",
  "serde",

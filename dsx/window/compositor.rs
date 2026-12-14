@@ -2,7 +2,8 @@
 //!
 //! [`display_model`] holds a guest's own numbers the rest work with,
 //! [`caption`] lays out and draws the title bar a window draws over its app,
-//! [`caption_icon`] whether its icon stands out against it, and [`caption_pieces`] splits it so
+//! [`caption_icon`] whether its icon stands out against it, [`caption_names`] what a screen
+//! reader hears for each of its buttons, and [`caption_pieces`] splits it so
 //! its buttons move with the window's content in a resize,
 //! [`blank_windows`] closes a window that outlived a window manager restart but only shows an
 //! empty frame, [`early_frames`] keeps a task's first frames until its window host connects,
@@ -34,6 +35,7 @@
 pub mod blank_windows;
 pub mod caption;
 pub mod caption_icon;
+pub mod caption_names;
 pub mod caption_pieces;
 pub mod display_model;
 pub mod early_frames;

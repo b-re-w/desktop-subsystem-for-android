@@ -26,7 +26,7 @@ use dsx_transport::Connection;
 use super::caption::{CaptionBand, CaptionTone};
 use super::task_windows::WindowChange;
 use super::window_mode::WindowMode;
-use crate::guest_model::AppModel;
+use crate::guest_model::{AppModel, GuestModel};
 use crate::keys::{KeysOutcome, PressedKeys};
 use crate::media::{MediaCommand, MediaLook, Playback};
 use crate::tasks::{is_valid_shortcut_id, AppLook, AppSettingsPage, Bounds, TaskRequest};
@@ -51,13 +51,18 @@ pub fn package_argument(apps: &AppModel, args: &[String]) -> Option<Option<Strin
     argument(args, PACKAGE_ARGUMENT).map(|named| apps.is_valid_package(&named).then_some(named))
 }
 
-/// What the window hosts keep of an app the guest has a task of: what its windows show
-/// ([`AppLook`]), the guest's rule for package names, and room for the title bar's icon known
-/// from before.
+/// What the window hosts and the task windows keep of an app the guest has a task of: what its
+/// windows show ([`AppLook`]), what its guest gives the window layer (its rule for package
+/// names among it), and room for the title bar's icon known from before.
 pub trait HostedApp: AppLook + Clone {
+    /// What the guest gives the window layer: its name, its display's numbers and the facts
+    /// about its apps. A subsystem returns a reference to its one `const`.
+    fn guest() -> &'static GuestModel;
     /// What the guest says about its apps, whose package rule says which names may name an
     /// app's window host.
-    fn apps() -> &'static AppModel;
+    fn apps() -> &'static AppModel {
+        &Self::guest().apps
+    }
     /// Keeps `png` as the icon the app's title bar shows.
     fn set_caption_icon_png(&mut self, png: Vec<u8>);
 }

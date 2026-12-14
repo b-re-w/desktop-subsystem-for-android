@@ -11,8 +11,8 @@
 
 pub mod bluetooth_pairing;
 pub mod caption;
-pub mod key_map;
-pub mod pin_shortcut;
+// The key map's words and the shortcut question's are the shared core's as they are.
+pub use dsx_base::ui_text::{key_map, pin_shortcut};
 pub mod stack_tray;
 /// The words of the items DSA adds to a task window's menu (the shared core's), under the
 /// names DSA's hosts use.
