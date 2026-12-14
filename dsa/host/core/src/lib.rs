@@ -87,7 +87,7 @@
 //!   backups in an encrypted folder of the user's, passkeys through the host's authenticator,
 //!   and the root key of the guest's KeyMint.
 //! - [`ui_language`]: the fourteen languages DSA's own user interface is shown in, and how the
-//!   system's display language picks one.
+//!   system's display language picks one (the shared core's).
 //! - [`ui_text`]: the words the host shows itself, kept with the policy they belong to.
 //! - [`vsock_ports`]: every vsock port of the guest's VM, and whether the service, the user's
 //!   session or the guest listens on it and dials it.
@@ -311,7 +311,7 @@ pub mod start_button;
 pub mod start_failure;
 pub mod system_settings;
 pub mod tasks;
-pub mod ui_language;
+pub use dsx_base::ui_language;
 pub mod ui_text;
 pub mod update;
 pub mod verified_boot;

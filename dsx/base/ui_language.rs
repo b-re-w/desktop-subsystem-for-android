@@ -1,18 +1,18 @@
-//! The languages DSA's own user interface is shown in, and how the system's display language
+//! The languages a subsystem's own user interface is shown in, and how the system's display language
 //! picks one.
 //!
 //! Every host surface (menus, notices, accessibility names, prompts) shows its words in one of
 //! the fourteen languages the README is translated into. The system's display language picks
-//! it; a language DSA has no translation for falls back to English. Chinese follows the script:
+//! it; a language with no translation falls back to English. Chinese follows the script:
 //! Traditional for `zh-Hant` and the regions that write it (Taiwan, Hong Kong, Macao),
 //! Simplified otherwise. Portuguese is Brazilian Portuguese in every region, and Indonesian
 //! answers to its old code `in` as well.
 //!
-//! A platform reads its display language in its own way (a Windows language ID, `LANGUAGE`
-//! and the POSIX locale variables, `NSLocale.preferredLanguages`) and hands the tags to
+//! A platform reads its display language in its own way (a language ID, the locale variables,
+//! a list of preferred languages) and hands the tags to
 //! [`UiLanguage::from_tag`] or [`UiLanguage::first_supported`].
 
-/// A language DSA's user interface is translated into.
+/// A language the user interface is translated into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum UiLanguage {
     #[default]
@@ -39,7 +39,7 @@ impl UiLanguage {
     /// The language a POSIX session whose environment `var` reads shows messages in, as gettext
     /// picks it: the first of `LC_ALL`, `LC_MESSAGES` and `LANG` that is set names the locale; when
     /// it names a language (not `C` or `POSIX`), `LANGUAGE`, a colon list by preference, comes
-    /// first. Anything DSA has no translation for is English.
+    /// first. Anything with no translation is English.
     pub fn from_posix_env(var: impl Fn(&str) -> Option<String>) -> UiLanguage {
         let Some(locale) = posix_messages_locale(&var) else {
             return UiLanguage::English;
@@ -104,11 +104,11 @@ impl UiLanguage {
         self as usize
     }
 
-    /// The translation DSA shows for the language tag `tag`, or `None` when DSA has none and
+    /// The translation shown for the language tag `tag`, or `None` when there is none and
     /// the caller should try the next preferred language or fall back to English.
     ///
     /// `tag` may be a BCP 47 tag (`ko-KR`, `zh-Hant-HK`), a POSIX locale (`pt_BR.UTF-8`,
-    /// `sr_RS@latin`) or a Windows locale name (`zh-TW`), in any case. `C` and `POSIX` name no
+    /// `sr_RS@latin`) or a host's locale name (`zh-TW`), in any case. `C` and `POSIX` name no
     /// language.
     pub fn from_tag(tag: &str) -> Option<UiLanguage> {
         // Drop a POSIX encoding (`.UTF-8`) and modifier (`@latin`).
@@ -148,14 +148,14 @@ impl UiLanguage {
         })
     }
 
-    /// The language for `tag`, English when DSA has no translation for it.
+    /// The language for `tag`, English when there is no translation for it.
     pub fn from_tag_or_english(tag: &str) -> UiLanguage {
         UiLanguage::from_tag(tag).unwrap_or_default()
     }
 
-    /// The first of the user's preferred languages, most preferred first, that DSA has a
-    /// translation for, else English. A preference list such as macOS's or gettext's
-    /// `LANGUAGE` goes on to the next language when DSA has none for the first.
+    /// The first of the user's preferred languages, most preferred first, that has a
+    /// translation, else English. A preference list such as a host's or gettext's `LANGUAGE`
+    /// goes on to the next language when there is none for the first.
     pub fn first_supported<'a>(tags: impl IntoIterator<Item = &'a str>) -> UiLanguage {
         tags.into_iter()
             .find_map(UiLanguage::from_tag)
