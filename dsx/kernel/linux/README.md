@@ -10,9 +10,14 @@ into `.scratch/kernel-core/` and copies `arch/hosted/` into it.
 
 ## Status
 
-Not a kernel yet. The architecture is known to the kernel's configuration: `build.sh config`
-makes a configuration for it. `build.sh prepare` and `build.sh vmlinux` do not pass yet; the
-headers and the code they need are the next steps.
+Not a kernel yet. `build.sh config` and `build.sh prepare` pass, and every file of the kernel
+compiles against the architecture's headers. `build.sh vmlinux` does not link yet: the
+functions the architecture has to give the kernel (starting and switching tasks, time,
+interrupts, memory setup, user memory access) are the next step.
+
+The kernel is position independent and begins at address 0. The host process chooses where
+it goes and applies the relocations in `.rela.dyn`, then calls `hosted_start` with a table of
+what it gives the kernel (`include/asm/host.h`).
 
 What a guest's programs see of the kernel (the system call numbers, the layout of `struct stat`,
 the signal frames and the rest of the user API) has to be x86-64's exactly, because those
