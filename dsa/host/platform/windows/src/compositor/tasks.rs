@@ -142,7 +142,10 @@ pub fn serve_requests(
             if let Err(why) = outcome {
                 note(
                     logger.as_deref(),
-                    &format!("could not ask Android to {}: {why}", request.describe()),
+                    &format!(
+                        "could not ask Android to {}: {why}",
+                        request.describe(dsa_host_core::IDENTITY.guest)
+                    ),
                 );
                 if let TaskRequest::Close { task_id } = request {
                     if !deliver(ManagerEvent::CloseFailed(task_id)) {
