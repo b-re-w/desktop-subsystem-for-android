@@ -12,8 +12,15 @@ path = "lib.rs"
 
 [target.'cfg(windows)'.dependencies]
 # The memory the kernel's image and its physical memory are placed in.
-windows-sys = { version = "0.61", features = ["Win32_System_Memory"] }
+# Faults in the kernel's code are taken as exceptions of the host process.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_Memory",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The memory the kernel's image and its physical memory are placed in.
+# The memory the kernel's image and its physical memory are placed in, and the signals its
+# faults arrive as.
 libc = "0.2"

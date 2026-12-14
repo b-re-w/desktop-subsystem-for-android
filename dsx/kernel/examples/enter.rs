@@ -1,14 +1,14 @@
 //! Enters the kernel in a file and shows what it prints.
 //!
 //! `enter <kernel image> [command line]`. The process ends with the code the kernel halted
-//! with.
+//! with, or with 3 when its code faulted, after saying where.
 
 use std::io::Write;
 use std::process::ExitCode;
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 fn main() -> ExitCode {
-    use dsx_kernel::start::{run, Options};
+    use dsx_kernel::start::{run, Ended, Options};
 
     let mut arguments = std::env::args_os().skip(1);
     let Some(path) = arguments.next() else {
@@ -39,7 +39,11 @@ fn main() -> ExitCode {
         let _ = out.flush();
     };
     match run(&file, &options, &mut show) {
-        Ok(code) => ExitCode::from(code as u8),
+        Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
+        Ok(Ended::Faulted(fault)) => {
+            eprintln!("{fault}");
+            ExitCode::from(3)
+        }
         Err(why) => {
             eprintln!("{why}");
             ExitCode::from(2)

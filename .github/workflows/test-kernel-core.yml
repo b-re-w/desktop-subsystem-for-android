@@ -103,6 +103,13 @@ jobs:
           target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/kernel.txt"
           echo "the host process ended with $status"
+          # A fault is reported by where it is in the image, which the image's symbols name.
+          at=$(grep -o 'image offset 0x[0-9a-f]*' "$RUNNER_TEMP/kernel.txt" | head -n 1 | cut -d' ' -f3)
+          if [ -n "$at" ]; then
+            echo "the fault is in:"
+            llvm-symbolizer --obj="$DSX_KERNEL_OUT/vmlinux" --functions --no-inlines "$at" | head -n 2
+            llvm-objdump -d --no-show-raw-insn --start-address="$((at - 48))" --stop-address="$((at + 16))" "$DSX_KERNEL_OUT/vmlinux" | tail -n 22
+          fi
           if [ "$(head -n 1 "$RUNNER_TEMP/kernel.txt")" != "hosted: the kernel is in the host process" ]; then
             echo "the kernel did not print its first line" >&2
             exit 1

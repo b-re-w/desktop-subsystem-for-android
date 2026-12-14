@@ -11,6 +11,7 @@ use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
+use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::room::{Room, PAGE};
 
@@ -42,11 +43,20 @@ pub struct Options {
     pub command_line: String,
 }
 
+/// How a kernel that was entered came to an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// It halted, with this code.
+    Halted(i32),
+    /// Its code faulted. The kernel is gone; nothing of it runs again.
+    Faulted(Fault),
+}
+
 /// Why the kernel was not entered.
 #[derive(Debug)]
 pub enum StartError {
     Image(ImageError),
-    /// The host did not give the memory.
+    /// The host did not give the memory, or would not hand over the kernel's faults.
     Memory(io::Error),
     /// The kernel's image does not fit in the physical memory asked for.
     TooLittleMemory {
@@ -64,7 +74,7 @@ impl fmt::Display for StartError {
         match self {
             StartError::Image(why) => why.fmt(f),
             StartError::Memory(why) => {
-                write!(f, "the host gave no memory for the kernel: {why}")
+                write!(f, "the host did not give the kernel what it needs: {why}")
             }
             StartError::TooLittleMemory { image, memory } => write!(
                 f,
@@ -159,15 +169,15 @@ global_asm!(
     from = sym ENTERED_FROM,
 );
 
-/// Places the kernel in `file`, enters it, and returns the code it halted with. What the
-/// kernel prints goes to `output` as it is printed.
+/// Places the kernel in `file`, enters it, and returns how it ended. What the kernel prints
+/// goes to `output` as it is printed.
 ///
-/// The call does not return until the kernel halts.
+/// The call does not return until the kernel halts or faults.
 pub fn run(
     file: &[u8],
     options: &Options,
     output: &mut dyn FnMut(&[u8]),
-) -> Result<i32, StartError> {
+) -> Result<Ended, StartError> {
     let image = Image::parse(file)?;
     if image.span() >= options.memory {
         return Err(StartError::TooLittleMemory {
@@ -209,10 +219,26 @@ pub fn run(
     {
         return Err(StartError::AlreadyRunning);
     }
+    let watch = match Watch::new(
+        address,
+        address + image.span() as u64,
+        kernel_leave as *const () as u64,
+    ) {
+        Ok(watch) => watch,
+        Err(why) => {
+            OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
+            return Err(StartError::Memory(why));
+        }
+    };
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the rooms and `output` live until
     // the kernel has halted and this returns.
     let code = unsafe { kernel_enter(placed.entry, &table) };
+    let fault = watch.taken();
+    drop(watch);
     OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
-    Ok(code)
+    Ok(match fault {
+        Some(fault) => Ended::Faulted(fault),
+        None => Ended::Halted(code),
+    })
 }
