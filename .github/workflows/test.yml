@@ -275,7 +275,7 @@ jobs:
         run: cargo test --no-fail-fast --workspace
 
       - name: Check license policy with cargo-deny
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           curl -sSL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.16.4/cargo-deny-0.16.4-x86_64-unknown-linux-musl.tar.gz | tar -xz --strip-components=1 -C /usr/local/bin cargo-deny-0.16.4-x86_64-unknown-linux-musl/cargo-deny
           cargo deny --all-features check --config deny.toml licenses
@@ -294,7 +294,10 @@ jobs:
       # Every test binary runs even after one fails (--no-fail-fast), and every host's run
       # goes ahead after a failure, so one run reports all the failing tests. Stopping at the
       # first failure hid later failures for a run each.
+      # They run after a failure in the shared core's tests too, as do the steps below: a
+      # failing test there must not keep this host's own tests from running.
       - name: Run the tests
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           failed=0
@@ -318,14 +321,14 @@ jobs:
       # Pictures of the top of a light and a dark app window as the task window draws its
       # title bar, kept with the run.
       - name: Draw the title bar pictures
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         working-directory: dsx
         env:
           DSX_CAPTION_PICTURES: ${{ github.workspace }}/.scratch/caption-pictures
         run: cargo test -p dsx-window --lib fr22_pictures_of_a_light_and_a_dark_app_window
 
       - name: Keep the title bar pictures
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: caption-pictures
@@ -334,13 +337,13 @@ jobs:
       # Pictures of a widget's menu (the menu and its Resize submenu) and of a widget being
       # edited with its menu under it, in both themes at 100% and 150%, kept with the run.
       - name: Draw the widget menu pictures
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         env:
           DSA_WIDGET_MENU_PICTURES: ${{ github.workspace }}/.scratch/widget-menu-pictures
         run: cargo test -p dsa-host-windows --lib fr12_pictures_of_the_widget_menu
 
       - name: Keep the widget menu pictures
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         uses: actions/upload-artifact@v4
         with:
           name: widget-menu-pictures-${{ matrix.os }}
@@ -349,7 +352,7 @@ jobs:
       # Registers dsa-hostd as a real Windows service, reaches it through its named pipe and
       # stops it. The runner's account is an administrator, which this needs.
       - name: Run the service test as an installed Windows service
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         env:
           DSA_SERVICE_TESTS: "1"
         run: cargo test -p dsa-host-windows --test service --test user_disk_update -- --nocapture
@@ -357,7 +360,7 @@ jobs:
       # The guest transport's suite over real vsock needs the loopback transport, which
       # the runner's kernel ships as a module.
       - name: Run the vsock tests over vsock loopback
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
         run: |
           sudo modprobe vsock_loopback
           cargo test -p dsa-guest-transport -p dsa-guest-channeld --features vsock-loopback-tests
