@@ -3711,6 +3711,9 @@ message KeyMap {
   string profile = 4;
   // The app's other profiles, in the order the user made them.
   repeated KeyProfile profiles = 5;
+  // The design the app's key map is drawn in: "sf", "tactical", "fantasy", "neon", "casual" or
+  // "arcade". Empty while the app follows the default design (KeyMapLook.theme).
+  string theme = 6;
 }
 
 // Lists the caller's key maps. The service answers KeyMaps.
@@ -3726,6 +3729,25 @@ message SetKeyMap {
 // The caller's key maps, one for each app that has one.
 message KeyMaps {
   repeated KeyMap maps = 1;
+  // How every map is drawn unless an app chose otherwise.
+  KeyMapLook look = 2;
+}
+
+// How the caller's key maps are drawn: the default design, whether the key hints show over
+// a game, and whether a press shows its design's effect. Every field is off by default, so
+// the default is SF with the hints and the effects on.
+message KeyMapLook {
+  // The default design ("sf" when empty), which every app without its own follows.
+  string theme = 1;
+  bool hide_hints = 2;
+  bool no_press_effects = 3;
+}
+
+// Replaces how the caller's key maps are drawn. The service answers KeyMaps with every map
+// and the look as they are then, or ERROR_CODE_INVALID_SETTING for a design it does not
+// know; the watches of the maps hear the change.
+message SetKeyMapLook {
+  KeyMapLook look = 1;
 }
 
 // Watches the caller's key maps. The service answers KeyMaps with every map as it is now, and
@@ -4042,6 +4064,7 @@ message Request {
     WatchGamepadList watch_gamepad_list = 766;
     PressKeys press_keys = 767;
     AnswerWindowKeys answer_window_keys = 768;
+    SetKeyMapLook set_key_map_look = 769;
     ServeBluetooth serve_bluetooth = 800;
     ReportDevicePort report_device_port = 810;
     WatchStatus watch_status = 820;

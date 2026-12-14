@@ -7427,6 +7427,9 @@ impl HostApiService {
             Some(request::Body::SetKeyMap(set)) => {
                 self.key_maps(peer, Some(set.map.unwrap_or_default()))
             }
+            Some(request::Body::SetKeyMapLook(set)) => {
+                self.key_map_look(peer, set.look.unwrap_or_default())
+            }
             Some(request::Body::PressKeys(_)) => error(
                 ErrorCode::UnknownRequest,
                 "a key press is served on a connection of its own".into(),
@@ -7623,6 +7626,7 @@ impl HostApiService {
                         | request::Body::TestGamepadRumble(_)
                         | request::Body::ListKeyMaps(_)
                         | request::Body::SetKeyMap(_)
+                        | request::Body::SetKeyMapLook(_)
                         | request::Body::WatchKeyMaps(_)
                         | request::Body::WatchGamepadList(_)
                         | request::Body::PressKeys(_)
