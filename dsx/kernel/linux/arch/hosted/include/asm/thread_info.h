@@ -3,9 +3,7 @@
 #define _ASM_HOSTED_THREAD_INFO_H
 
 #include <asm/page.h>
-
-#define THREAD_SIZE_ORDER	2
-#define THREAD_SIZE		(PAGE_SIZE << THREAD_SIZE_ORDER)
+#include <asm/stack.h>
 
 #ifndef __ASSEMBLY__
 
@@ -14,12 +12,6 @@ struct thread_info {
 	int preempt_count;
 	/* The processor the task runs on, or ran on last. */
 	unsigned int cpu;
-	/*
-	 * Whether the processor the task runs on takes interrupts (asm/irqflags.h). A
-	 * processor switches tasks with interrupts off only, so the word of the task that runs
-	 * is the processor's own, and a task that does not run has 0 here.
-	 */
-	unsigned long irqs_on;
 };
 
 #define INIT_THREAD_INFO(task)			\
@@ -27,7 +19,6 @@ struct thread_info {
 	.flags = 0,				\
 	.preempt_count = INIT_PREEMPT_COUNT,	\
 	.cpu = 0,				\
-	.irqs_on = 0,				\
 }
 
 #endif /* __ASSEMBLY__ */

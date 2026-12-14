@@ -5,17 +5,13 @@
 /*
  * The kernel's processors are host threads, and an interrupt is something the host process
  * delivers to one of them. Whether a processor takes interrupts is therefore a word of the
- * kernel's own, not a processor flag: the word in the thread_info of the task it runs, which
- * is found from the stack pointer and so needs nothing of the processor's own. An interrupt
- * that arrives while the word says no is kept, and arch_local_irq_restore() delivers it when
- * the word says yes again.
+ * kernel's own, not a processor flag: a word at the end of the stack of the task it runs
+ * (asm/stack.h), found from the stack pointer and so needing nothing of the processor's own.
+ * An interrupt that arrives while the word says no is kept, and arch_local_irq_restore()
+ * delivers it when the word says yes again.
  */
 
-#include <asm/current.h>
-#include <asm/thread_info.h>
-
-/* The thread_info is the first member of struct task_struct. */
-#define hosted_irqs_on (((struct thread_info *)hosted_current())->irqs_on)
+#include <asm/stack.h>
 
 /* The host's word of waiting interrupts (asm/host.h). */
 extern unsigned long *hosted_irq_pending;
