@@ -184,6 +184,27 @@ pub const DISPLAY_MODEL: dsx_window::compositor::display_model::DisplayModel =
         app_drawn_band_dp: app_windows::APP_DRAWN_BAND_DP,
     };
 
+/// What Android says of its apps to the shared core's window layer: its rule for a package
+/// name, and the apps that take another default than the rest.
+pub const APP_MODEL: dsx_window::guest_model::AppModel = dsx_window::guest_model::AppModel {
+    is_package: compositor::window_hosts::is_android_package,
+    system_scaled_by_default: app_windows::SYSTEM_SCALED_BY_DEFAULT,
+    title_bar_contract_by_default: app_windows::TITLE_BAR_CONTRACT_BY_DEFAULT,
+    desktop_caption_apps: app_windows::DESKTOP_CAPTION_APPS,
+    below_title_bar_by_default: app_windows::BELOW_TITLE_BAR_BY_DEFAULT,
+    // DSA's image carries the framework change that gives a task a new density without
+    // relaunching its activity.
+    forced_density: true,
+};
+
+/// Everything Android gives the shared core's window layer: its name, its display's numbers
+/// and what it says of its apps.
+pub const GUEST_MODEL: dsx_window::guest_model::GuestModel = dsx_window::guest_model::GuestModel {
+    name: IDENTITY.guest,
+    display: DISPLAY_MODEL,
+    apps: APP_MODEL,
+};
+
 pub use dsx_process::awake;
 
 /// What the programs that follow the user's Android for a host share: the shared core's

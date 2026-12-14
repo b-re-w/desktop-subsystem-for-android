@@ -1,10 +1,12 @@
 //! The shared core's window layer: one host window for each guest window, and what the user
 //! does in it.
 //!
-//! - [`app_windows`]: what a task's window does on a monitor of another scale, as a user's
-//!   window settings for its app decide it.
+//! - [`app_windows`]: a user's window settings for each app, and what a task's window does
+//!   with them.
 //! - [`compositor`]: the rules a task window's frames follow on their way to the screen.
 //! - [`drag`]: files and text an app drags out of its window onto the host.
+//! - [`guest_model`]: what one guest gives the window layer, its name, its display's numbers
+//!   and the facts about its apps.
 //! - [`ime`]: text input through the host's input method in a task's window.
 //! - [`input`]: what the mouse, a finger or a pen does in a task's window, as the guest task
 //!   receives it.
@@ -28,6 +30,7 @@
 pub mod app_windows;
 pub mod compositor;
 pub mod drag;
+pub mod guest_model;
 pub mod ime;
 pub mod input;
 pub mod keys;

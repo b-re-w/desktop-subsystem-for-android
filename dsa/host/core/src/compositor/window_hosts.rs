@@ -77,7 +77,7 @@ pub fn is_android_package(name: &str) -> bool {
 /// part Windows reserves for a device (`con`, `nul`, `com1` and the like) is refused too, on
 /// every host.
 pub fn is_valid_package(name: &str) -> bool {
-    dsx_window::app_windows::is_valid_package(is_android_package, name)
+    crate::APP_MODEL.is_valid_package(name)
 }
 
 /// Names one connection from a window host, for as long as it lasts.

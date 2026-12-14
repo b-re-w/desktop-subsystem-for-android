@@ -946,6 +946,7 @@ impl TaskWindows {
     /// of density, and as the guest can give it one without a relaunch.
     fn scaling_of(&self, task: &Task) -> ScalingMode {
         self.dpi_scaling_of(task).mode_on(
+            &crate::GUEST_MODEL,
             &task.package_name,
             task.handles_density_change,
             task.forced_density_available,
@@ -955,8 +956,11 @@ impl TaskWindows {
     /// Whether `task`'s density requests go out forced: its app is set to System (forced)
     /// scaling and the guest can give it a density without a relaunch.
     fn forced_of(&self, task: &Task) -> bool {
-        self.dpi_scaling_of(task)
-            .forced_on(&task.package_name, task.forced_density_available)
+        self.dpi_scaling_of(task).forced_on(
+            &crate::GUEST_MODEL,
+            &task.package_name,
+            task.forced_density_available,
+        )
     }
 
     /// Whether the density `task` takes before its window opens goes out forced: its app is
@@ -972,8 +976,10 @@ impl TaskWindows {
     /// the app is never relaunched for it. A guest that cannot mark it gives no density, and
     /// the window opens after the wait, scaled, as a System task's.
     fn opening_forced_of(&self, task: &Task) -> bool {
-        DpiScaling::FORCED_AVAILABLE
-            && self.dpi_scaling_of(task).resolved_for(&task.package_name)
+        crate::GUEST_MODEL.apps.forced_density
+            && self
+                .dpi_scaling_of(task)
+                .resolved_for(&crate::GUEST_MODEL, &task.package_name)
                 == DpiScaling::SystemForced
     }
 

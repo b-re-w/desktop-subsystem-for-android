@@ -489,6 +489,8 @@ dependencies = [
  "dsx-base",
  "dsx-files",
  "dsx-protocol",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
