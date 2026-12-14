@@ -1296,8 +1296,10 @@ Android의 샌드박스는 진짜 커널이 그대로 하고, Windows와의 경�
 | 앱 ↔ Windows | WHP 격리 칸 | 앱 코드는 칸 안에서만 돌고, 붙여 준 메모리만 보며, Windows API를 부를 수 없음 |
 | 커널 exe ↔ Windows | AppContainer 같은 낮은 권한 | 커널에 결함이 있어도 그 exe의 권한 밖으로 못 나감 |
 
+- Windows에서는 커널 프로세스와 게스트 프로세스를 `hypervisorPlatform` 권한을 준 AppContainer 하나에 넣는다(INTENT D12). 이 권한이 있어야 그 안에서 격리 칸을 만들 수 있다.
 - 수용 기준: 격리 칸 안의 앱 코드는 붙여 준 메모리 밖을 읽지 못하고, Windows API를 부를 수 없다. (시험)
 - 수용 기준: `dsa-kernel.exe`가 AppContainer 같은 낮은 권한으로 돌아, 사용자 파일과 레지스트리에 허용된 곳 밖으로 쓰지 못한다. (시험)
+- 수용 기준: 게스트 프로세스가 그 AppContainer 안에서 격리 칸을 만들어 코드를 돌리고, 사용자의 프로필 폴더와 문서 폴더를 읽지 못한다. (시험)
 - 수용 기준: Android의 SELinux, 앱별 uid, seccomp 시험(CTS의 보안 시험)이 VM 구조와 같이 통과한다. (시험)
 
 ### FR-53 휴대용 모드 (`dsa-portable.exe`) (`Agreed`)
