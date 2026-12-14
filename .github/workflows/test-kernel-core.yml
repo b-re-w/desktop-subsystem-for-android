@@ -235,3 +235,8 @@ jobs:
             echo "the kernel's first program did not run to its end in a guest process" >&2
             exit 1
           fi
+          # What the program wrote to its output came out of the host process.
+          if ! grep -q "init: a guest program runs" "$RUNNER_TEMP/guest.txt"; then
+            echo "the line the kernel's first program wrote was not shown" >&2
+            exit 1
+          fi
