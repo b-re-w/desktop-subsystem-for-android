@@ -245,7 +245,7 @@ pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     };
     let arrived = Arc::new(Arrived::default());
     let filed = Arc::clone(&arrived);
-    if let Err(why) = receive_surfaces(WM_LABEL, move |texture_id, surface| {
+    if let Err(why) = receive_surfaces(WM_LABEL, "dsa-app-window", move |texture_id, surface| {
         filed
             .surfaces
             .lock()

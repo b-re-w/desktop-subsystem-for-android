@@ -20,6 +20,8 @@ dsx-base.workspace = true
 dsx-files.workspace = true
 dsx-hal.workspace = true
 dsx-memory.workspace = true
+# The frame surfaces shared with the window hosts, and their Mach messages.
+dsx-window.workspace = true
 dsa-protocol.workspace = true
 dsa-host-unix = { path = "../unix" }
 # The renderer's entry points; only dsa-gfx and the renderer's tests link the renderer.

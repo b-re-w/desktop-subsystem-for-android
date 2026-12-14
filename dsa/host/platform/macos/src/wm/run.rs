@@ -355,7 +355,7 @@ fn serve(places: Places, stop_signal: Stop) -> Result<(), String> {
     // The threads below read the flag between pieces of work; the app windows' listener is
     // ended by `stop_signal` itself, at once.
     let stop = stop_signal.shared_flag();
-    let ports = match SurfacePorts::check_in(WM_LABEL) {
+    let ports = match SurfacePorts::check_in(WM_LABEL, "dsa-wm") {
         Ok(ports) => Some(ports),
         Err(why) => {
             log(&why);

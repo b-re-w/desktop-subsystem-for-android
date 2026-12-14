@@ -13,7 +13,7 @@ use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 
-use crate::objc::{class, ns_string};
+use dsx_base::objc::{class, ns_string};
 
 #[link(name = "IOSurface", kind = "framework")]
 extern "C" {
@@ -191,7 +191,7 @@ impl Surface {
             for y in 0..h {
                 let to = std::slice::from_raw_parts_mut(base.add(y * stride), w * 4);
                 let from = &rgba[y * row..y * row + w * 4];
-                super::frames::swap_red_blue(from, to);
+                super::read_back_frames::swap_red_blue(from, to);
             }
             IOSurfaceUnlock(self.surface, 0, std::ptr::null_mut());
         }

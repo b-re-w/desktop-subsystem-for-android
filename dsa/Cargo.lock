@@ -597,6 +597,7 @@ dependencies = [
  "dsx-memory",
  "dsx-protocol",
  "dsx-transport",
+ "dsx-window",
  "libc",
  "objc2",
  "objc2-foundation",
@@ -768,6 +769,8 @@ dependencies = [
  "dsx-hal",
  "dsx-protocol",
  "dsx-transport",
+ "libc",
+ "objc2",
  "serde",
  "serde_json",
 ]

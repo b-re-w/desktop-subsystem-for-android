@@ -1111,9 +1111,11 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
 
     // The frame surfaces come as Mach ports where the window manager has its Mach service;
     // otherwise by their global IDs, and nothing more is needed here.
-    let surfaces = receive_surfaces(crate::launchd::WM_LABEL, |texture_id, surface| {
-        on_main(move || surface_arrived(texture_id, surface))
-    });
+    let surfaces = receive_surfaces(
+        crate::launchd::WM_LABEL,
+        "dsa-app-window",
+        |texture_id, surface| on_main(move || surface_arrived(texture_id, surface)),
+    );
     if let Err(why) = surfaces {
         eprintln!("dsa-app-window: {why}; frames come by their global surface IDs");
     }

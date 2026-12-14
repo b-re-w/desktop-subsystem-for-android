@@ -1,5 +1,5 @@
-//! Frames as the host renderer reads them back: RGBA rows from the top, no padding. A
-//! `CAMetalLayer` takes BGRA, so the red and blue channels change places on the way.
+//! Frames as the host renderer reads them back: RGBA rows from the top, no padding. A surface
+//! that takes BGRA gets them with the red and blue channels swapped.
 
 /// A frame the renderer read back for one display, owned, BGRA, rows top to bottom.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -23,3 +23,9 @@ dsx-transport.workspace = true
 # A user's window settings for each app are kept as JSON, and a key map is exported as JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The frame surfaces (IOSurface) are made through Objective-C messages, and the Mach service
+# that hands them to window hosts takes only messages from the user's own processes (geteuid).
+objc2 = "0.6"
+libc = "0.2"

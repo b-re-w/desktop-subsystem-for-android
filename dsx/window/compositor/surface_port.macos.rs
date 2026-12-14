@@ -4,8 +4,8 @@
 //! only for compatibility and which lets any process read any task's frames. A surface can
 //! instead travel as a Mach send right (`IOSurfaceCreateMachPort`), which only the process
 //! it is sent to holds. Mach rights cannot cross a Unix socket, so the window manager has a
-//! Mach service of its own, registered by its launchd agent (`MachServices`), named
-//! [`crate::launchd::WM_LABEL`]:
+//! Mach service of its own, registered by its launchd agent (`MachServices`), under the name
+//! the subsystem gives both sides:
 //!
 //! 1. A window host looks the service up, makes a port of its own, and sends the service a
 //!    hello that carries a send right to that port.
@@ -243,9 +243,10 @@ pub struct SurfacePorts {
 }
 
 impl SurfacePorts {
-    /// Takes the window manager's Mach service from launchd and listens on it. An error when
-    /// launchd has no such service for this process, as when it was started by hand.
-    pub fn check_in(name: &str) -> Result<Arc<SurfacePorts>, String> {
+    /// Takes the window manager's Mach service `name` from launchd and listens on it, on a
+    /// thread named after `program`, the window manager's program. An error when launchd has
+    /// no such service for this process, as when it was started by hand.
+    pub fn check_in(name: &str, program: &str) -> Result<Arc<SurfacePorts>, String> {
         let c_name = service_name(name)?;
         let mut service = MACH_PORT_NULL;
         // SAFETY: a NUL-terminated name and an out pointer that outlive the call.
@@ -262,7 +263,7 @@ impl SurfacePorts {
         });
         let listening = Arc::clone(&ports);
         std::thread::Builder::new()
-            .name("dsa-wm-surface-ports".into())
+            .name(format!("{program}-surface-ports"))
             .spawn(move || listening.listen(service))
             .map_err(|e| format!("the surface service could not start: {e}"))?;
         Ok(ports)
@@ -361,10 +362,12 @@ impl SurfacePorts {
 }
 
 /// The window host's side: says hello to the window manager's service and hands each surface
-/// that arrives to `arrived`, with its texture ID. An error when the service is not there, as
+/// that arrives to `arrived`, with its texture ID. The thread that receives them is named after
+/// `program`, which also starts each line it writes. An error when the service is not there, as
 /// when the window manager runs by hand; the surfaces then come by their global IDs.
 pub fn receive_surfaces(
     name: &str,
+    program: &'static str,
     arrived: impl Fn(u64, Surface) + Send + 'static,
 ) -> Result<(), String> {
     let c_name = service_name(name)?;
@@ -393,7 +396,7 @@ pub fn receive_surfaces(
         return Err("the window manager's Mach service did not take the hello".into());
     }
     std::thread::Builder::new()
-        .name("dsa-app-window-surfaces".into())
+        .name(format!("{program}-surfaces"))
         .spawn(move || loop {
             let Some(received) = receive(own) else {
                 std::thread::sleep(Duration::from_millis(100));
@@ -410,7 +413,7 @@ pub fn receive_surfaces(
             deallocate(received.port);
             match surface {
                 Ok(surface) => arrived(received.value, surface),
-                Err(why) => eprintln!("dsa-app-window: {why}"),
+                Err(why) => eprintln!("{program}: {why}"),
             }
         })
         .map_err(|e| format!("the frame surfaces cannot be received: {e}"))?;
