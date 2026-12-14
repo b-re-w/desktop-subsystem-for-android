@@ -86,7 +86,11 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
         _ => (FaultKind::Other, None),
     };
     match note(instruction, kind, address) {
-        Some(leave) => context.uc_mcontext.gregs[libc::REG_RIP as usize] = leave as i64,
+        Some(leave) => {
+            context.uc_mcontext.gregs[libc::REG_RIP as usize] = leave as i64;
+            // `leave` returns to where this thread entered the kernel: its second argument.
+            context.uc_mcontext.gregs[libc::REG_RSI as usize] = crate::start::entered_from() as i64;
+        }
         None => {
             // Not the kernel's code. The instruction runs again when this returns and
             // faults again, and this time the signal does what it does to any process.

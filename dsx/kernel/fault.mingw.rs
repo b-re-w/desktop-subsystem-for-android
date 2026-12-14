@@ -67,6 +67,8 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
     match note(context.Rip, kind, address) {
         Some(leave) => {
             context.Rip = leave;
+            // `leave` returns to where this thread entered the kernel: its second argument.
+            context.Rsi = crate::start::entered_from();
             CONTINUE_EXECUTION
         }
         None => CONTINUE_SEARCH,
