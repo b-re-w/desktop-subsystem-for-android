@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 use dsx_protocol::host_api::types;
 use serde::{Deserialize, Serialize};
 
+use dsx_hal::gamepads::{GamepadDetails, GamepadInfo, GamepadState};
+
 use crate::guest_model::GuestModel;
 use crate::keys::keycode;
 
@@ -3311,6 +3313,47 @@ impl KeyMapEditor {
     /// controls that cannot work ([`KeyMap::without_broken`]).
     pub fn finished(&self) -> (KeyMap, usize) {
         self.map.without_broken()
+    }
+}
+
+/// What changed of the controllers from one signal to the next, as a window's key map hears
+/// it: each controller whose buttons or sticks changed, and each that went away.
+#[derive(Debug, Default)]
+pub struct PadChanges {
+    last: Vec<PadInput>,
+}
+
+impl PadChanges {
+    /// The controllers whose state changed since the last call (`true`: connected), with
+    /// each that is gone (`false`).
+    pub fn changed(
+        &mut self,
+        pads: &[(GamepadInfo, GamepadState, GamepadDetails)],
+    ) -> Vec<(PadInput, bool)> {
+        let now: Vec<PadInput> = pads
+            .iter()
+            .map(|(info, state, _)| {
+                PadInput::of(
+                    info.pad_id,
+                    state.buttons,
+                    (i32::from(state.left_x), i32::from(state.left_y)),
+                    (i32::from(state.right_x), i32::from(state.right_y)),
+                )
+            })
+            .collect();
+        let mut out = Vec::new();
+        for gone in &self.last {
+            if !now.iter().any(|pad| pad.pad_id == gone.pad_id) {
+                out.push((*gone, false));
+            }
+        }
+        for pad in &now {
+            if !self.last.contains(pad) {
+                out.push((*pad, true));
+            }
+        }
+        self.last = now;
+        out
     }
 }
 
