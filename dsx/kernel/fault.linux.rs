@@ -33,7 +33,7 @@ impl Installed {
 
         // SAFETY: zeroed is a valid sigaction, and every field that matters is set below.
         let mut action: libc::sigaction = unsafe { mem::zeroed() };
-        action.sa_sigaction = taken as usize;
+        action.sa_sigaction = taken as *const () as usize;
         action.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
         // SAFETY: the mask is the action's own.
         unsafe { libc::sigemptyset(&mut action.sa_mask) };
