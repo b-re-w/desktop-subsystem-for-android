@@ -48,5 +48,6 @@ echo "configured: $out/.config" >&2
 make -s "${flags[@]}" prepare
 [[ "$stage" == prepare ]] && exit 0
 
-make -s "${flags[@]}" vmlinux
+# DSX_KERNEL_KEEP_GOING: go on past a file that does not compile, to see every error at once.
+make -s ${DSX_KERNEL_KEEP_GOING:+-k} "${flags[@]}" vmlinux
 echo "built: $out/vmlinux" >&2
