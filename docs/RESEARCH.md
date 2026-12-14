@@ -5813,7 +5813,7 @@ Doze를 강제하지 않으면 FR-12의 "놓인 위젯은 `Dozing` 상태에서�
 
 질문: 새 구조에서 커널 프로세스는 AppContainer 같은 낮은 권한으로 돌고(INTENT D12), 게스트 프로세스는 저마다 격리 칸(WHP 파티션)을 만든다. 낮은 권한 토큰으로 띄운 프로세스가 WHP를 쓸 수 있는가.
 
-답: **무결성 수준을 낮추고 특권을 뺀 토큰은 된다. 제한 SID를 건 토큰과 권한(capability) 없는 AppContainer는 `WHvCreatePartition`에서 접근이 거부된다.** 어떤 토큰으로 띄울지는 PROJECT의 Q28에 있다.
+답: **무결성 수준을 낮추고 특권을 뺀 토큰은 된다. 제한 SID를 건 토큰과 권한(capability) 없는 AppContainer는 `WHvCreatePartition`에서 접근이 거부된다.** 어떤 토큰으로 띄울지는 PROJECT의 Q28에 있다. 권한을 준 AppContainer는 된다는 것을 아래 "둘째 측정"에서 쟀다.
 
 ### 측정
 
@@ -5838,6 +5838,24 @@ Doze를 강제하지 않으면 FR-12의 "놓인 위젯은 `Dozing` 상태에서�
 - 격리 칸을 만드는 것은 게스트 프로세스다. 게스트 프로세스가 권한 없는 AppContainer 안에 있으면 격리 칸을 만들지 못한다.
 - 커널 프로세스를 AppContainer에 넣고 게스트 프로세스를 그 자식으로 띄우면 자식도 같은 AppContainer에 들어간다. 그러면 위와 같은 이유로 격리 칸을 만들지 못한다.
 - 따라서 지금 아는 것으로 되는 길은 둘이다. 게스트 프로세스를 서비스(`dsa-hostd`)가 낮은 무결성 수준과 특권 없는 토큰으로 띄우고 커널 프로세스와 잇는 길, 또는 파티션을 만들 수 있는 AppContainer 권한을 찾는 길이다. 둘째는 있는지부터 조사해야 한다.
+
+### 둘째 측정: 파티션을 만들게 해 주는 AppContainer 권한 (2026-12-14)
+
+질문: 첫 측정이 남긴 것. 권한 없는 AppContainer는 파티션을 만들지 못했다. 만들게 해 주는 권한(capability)이 있는가.
+
+답: **있다. `hypervisorPlatform` 권한을 준 AppContainer는 파티션을 만들고, 사용자 폴더는 읽지 못한다.**
+
+- **환경:** 첫 측정과 같다.
+- **방법:** WHP가 여는 장치 `\\.\VidExo`를 `READ_CONTROL`로 열어 접근 목록을 읽었다. 거기 있는 권한 SID를 임시 AppContainer(`CreateAppContainerProfile`로 만들고 재고 지웠다)의 `SECURITY_CAPABILITIES`에 넣어 자식을 띄우고, 자식이 첫 측정의 WHP 호출과 사용자 폴더 목록 읽기를 했다. 권한의 이름은 `DeriveCapabilitySidsFromName`에 후보 이름을 넣어 같은 SID가 나오는 것을 찾았다.
+- **장치의 접근 목록:** `D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1201bf;;;AU)(A;;0x1201bf;;;S-1-15-3-1024-1350733694-1533467442-3402045280-1710179238-1008639688-2282869650-3611451526-669908847)`. SYSTEM과 관리자는 모든 권한, 인증된 사용자와 권한 SID 하나는 읽기와 쓰기다. 그 SID는 이름 `hypervisorPlatform`에서 나온다(대소문자는 가리지 않는다).
+
+| AppContainer | `WHvCreatePartition` | 프로세서 수, `WHvSetupPartition`, `WHvCreateVirtualProcessor`, `WHvMapGpaRange` | 사용자 프로필 폴더와 문서 폴더의 목록 |
+| --- | --- | --- | --- |
+| 권한 없음 | `0x80070005` | 하지 못함 | 거부(오류 5) |
+| `hypervisorPlatform` | 성공 | 모두 성공 | 거부(오류 5) |
+
+- **읽는 법:** 첫 측정의 "읽기까지 막는 방법은 파티션을 만들지 못한다"는 권한을 주지 않았을 때의 결과다. 권한을 주면 AppContainer 하나로 둘 다 된다. 커널 프로세스와 게스트 프로세스가 같은 AppContainer에 있어도 되므로, "커널 프로세스의 자식은 같은 AppContainer에 들어간다"는 것이 더는 걸림돌이 아니다.
+- **재지 않은 것:** `WHvRunVirtualProcessor`로 코드를 돌리는 것(첫 측정의 여섯째 호출), AppContainer 안의 부모가 띄운 자식에서의 결과, 풀의 섹션 핸들을 그 자식에게 넘기는 것, 이 권한을 가진 프로그램을 배포할 때의 조건(MSIX 매니페스트가 아닌 설치기에서 프로필을 만드는 방식), 다른 Windows 빌드.
 
 ## R107. 커널 `arch/`를 Windows 사용자 모드 프로그램으로 빌드하는 방법과 그 `arch/`가 해야 할 일 (2026-12-14)
 
