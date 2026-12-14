@@ -5,6 +5,7 @@
 #include <linux/types.h>
 #include <asm/page.h>
 #include <asm/ptrace.h>
+#include <asm/vdso/processor.h>
 
 /*
  * A guest process has the addresses the host's compartments give it, which the host says
@@ -73,11 +74,6 @@ void hosted_guest(void) __attribute__((noreturn));
 
 void start_thread(struct pt_regs *regs, unsigned long ip, unsigned long sp);
 unsigned long __get_wchan(struct task_struct *task);
-
-static inline void cpu_relax(void)
-{
-	__builtin_ia32_pause();
-}
 
 #endif /* __ASSEMBLY__ */
 
