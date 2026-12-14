@@ -53,8 +53,8 @@ pub fn is_valid_package(name: &str) -> bool {
 
 /// What the window hosts keep of an Android app.
 impl HostedApp for AppInfo {
-    fn apps() -> &'static dsx_window::guest_model::AppModel {
-        &APP_MODEL
+    fn guest() -> &'static dsx_window::guest_model::GuestModel {
+        &crate::GUEST_MODEL
     }
 
     fn set_caption_icon_png(&mut self, png: Vec<u8>) {
