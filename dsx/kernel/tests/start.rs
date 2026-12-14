@@ -175,6 +175,47 @@ fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
     assert_eq!(printed, [MESSAGE.to_vec(), b"quiet".to_vec()]);
 }
 
+/// Room after the code for a stack of the image's own.
+const OWN_STACK: usize = 65536;
+
+#[test]
+fn fr48_a_kernel_on_a_stack_of_its_own_calls_the_host_and_is_left_from_there() {
+    let _alone = alone();
+    // Moves to a stack inside its own image, as the kernel does for its first task, and
+    // halts with 9 from there.
+    let mut code = vec![
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x8d, 0x25, 0xde, 0xff, 0x00, 0x00, // lea rsp, [rip + 65502]: 16 bytes aligned
+        0xbf, 0x09, 0x00, 0x00, 0x00, // mov edi, 9
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    code.resize(OWN_STACK, 0);
+    for _ in 0..2 {
+        let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+        assert_eq!(ended, Ended::Halted(9));
+    }
+}
+
+#[test]
+fn nfr5_a_fault_on_a_stack_of_the_kernels_own_is_still_reported() {
+    let _alone = alone();
+    let mut code = vec![
+        0x48, 0x8d, 0x25, 0xe9, 0xff, 0x00, 0x00, // lea rsp, [rip + 65513]
+        0x0f, 0x0b, // ud2
+    ];
+    code.resize(OWN_STACK, 0);
+    let Ended::Faulted(fault) = run(&image_of(&code), &options(), &mut |_| {}).unwrap() else {
+        panic!("the kernel faulted");
+    };
+    assert_eq!(fault.kind, FaultKind::Instruction);
+    assert_eq!(fault.at, CODE + 7);
+
+    // And the host's thread is as it was.
+    let ended = run(&sample(), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(7));
+}
+
 #[test]
 fn nfr5_a_kernel_that_cannot_be_started_is_an_error_with_the_reason() {
     let _alone = alone();

@@ -20,7 +20,6 @@ it yet. The "Core kernel test" requires exactly that.
 It runs no guest process yet. The parts of the architecture for that (a guest process's
 thread, an address space in the host, user memory access) stop the kernel and name themselves
 through the host's `print` (`hosted_not_yet`) instead of returning as if they had worked. The
-kernel's first task still runs on the host thread's stack and not on one of its own, and the
 kernel takes an interrupt only where it turns interrupts on, not in the middle of running code.
 
 The kernel is position independent and begins at address 0. The host process chooses where

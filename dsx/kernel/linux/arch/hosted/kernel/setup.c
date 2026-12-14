@@ -116,8 +116,11 @@ void machine_power_off(void)
 	hosted_host->halt(0);
 }
 
-/* The host process calls this once, on the thread that becomes the kernel's first task. */
-asmlinkage __visible void __init hosted_start(const struct hosted_host *host)
+/*
+ * The first C code of the kernel, called by hosted_start (switch.S) on the first task's own
+ * stack, with the table the host process gave.
+ */
+asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 {
 	static const char here[] = "hosted: the kernel is in the host process\n";
 
