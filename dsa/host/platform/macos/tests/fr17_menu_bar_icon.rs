@@ -2,6 +2,9 @@
 
 use std::path::Path;
 
+use dsa_host_core::stack_tray::TrayBadge;
+use dsa_host_macos::menu_bar::image_name;
+
 fn png(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("packaging/icon")
@@ -20,10 +23,21 @@ fn png_size(data: &[u8]) -> (u32, u32) {
 #[test]
 fn fr17_the_menu_bar_icon_is_an_18_point_template_image() {
     // 18 points at @1x and @2x, with an alpha channel (8-bit RGBA).
-    for (name, pixels) in [("MenuBarTemplate.png", 18), ("MenuBarTemplate@2x.png", 36)] {
-        let data = png(name);
-        assert_eq!(png_size(&data), (pixels, pixels), "{name}");
-        assert_eq!(&data[24..26], b"\x08\x06", "{name} has no alpha channel");
+    for badge in TrayBadge::ALL {
+        let base = image_name(badge);
+        assert_eq!(base, format!("MenuBarTemplate{}", badge.suffix()));
+        for (scale, pixels) in [("", 18), ("@2x", 36)] {
+            let name = format!("{base}{scale}.png");
+            let data = png(&name);
+            assert_eq!(png_size(&data), (pixels, pixels), "{name}");
+            assert_eq!(&data[24..26], b"\x08\x06", "{name} has no alpha channel");
+            // The helper that shows the item carries every image.
+            let build = std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/build-app.sh"),
+            )
+            .unwrap();
+            assert!(build.contains(&format!("\"$here/icon/{name}\"")), "{name}");
+        }
     }
     // The item marks the image as a template, so the system colours it for the menu bar.
     let tray =
@@ -53,4 +67,16 @@ fn fr17_the_menu_bar_icon_is_an_18_point_template_image() {
             .count()
             >= 2
     );
+}
+
+#[test]
+fn fr2_each_menu_bar_badge_has_its_own_image() {
+    let plain = png("MenuBarTemplate@2x.png");
+    for badge in [TrayBadge::Stopped, TrayBadge::Attention] {
+        assert_ne!(
+            png(&format!("{}@2x.png", image_name(badge))),
+            plain,
+            "{badge:?}"
+        );
+    }
 }

@@ -1,8 +1,9 @@
 import AppKit
 
 /// The menu bar item's icon: a template image (black on a clear background), so the system
-/// colours it for a light or a dark menu bar. It is the DSA window and its two antennae as a
-/// 1 pt line, like the system's own menu bar glyphs.
+/// colours it for a light or a dark menu bar. It is a filled glyph in the manner of SF
+/// Symbols' ".fill" variants: the DSA window as one solid shape with its title bar line and
+/// inner panel knocked out, and two round-capped antennae.
 ///
 /// DSA.app carries the image as `MenuBarTemplate.png` and `MenuBarTemplate@2x.png`, rendered
 /// from `dsa/brand/menubar-template.svg`. A copy of the app run outside its bundle draws the
@@ -20,18 +21,20 @@ enum MenuBarIcon {
     private static func drawn() -> NSImage {
         NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             NSColor.black.setStroke()
-            let glyph = NSBezierPath()
-            glyph.move(to: NSPoint(x: 6, y: 5.5))
-            glyph.line(to: NSPoint(x: 4.5, y: 3))
-            glyph.move(to: NSPoint(x: 12, y: 5.5))
-            glyph.line(to: NSPoint(x: 13.5, y: 3))
-            glyph.append(NSBezierPath(roundedRect: NSRect(x: 2.5, y: 5.5, width: 13, height: 9), xRadius: 2, yRadius: 2))
-            glyph.move(to: NSPoint(x: 2.5, y: 8.5))
-            glyph.line(to: NSPoint(x: 15.5, y: 8.5))
-            glyph.lineWidth = 1
-            glyph.lineCapStyle = .round
-            glyph.lineJoinStyle = .round
-            glyph.stroke()
+            NSColor.black.setFill()
+            let antennae = NSBezierPath()
+            antennae.move(to: NSPoint(x: 6.5, y: 5.25))
+            antennae.line(to: NSPoint(x: 5, y: 2.5))
+            antennae.move(to: NSPoint(x: 11.5, y: 5.25))
+            antennae.line(to: NSPoint(x: 13, y: 2.5))
+            antennae.lineWidth = 1.5
+            antennae.lineCapStyle = .round
+            antennae.stroke()
+            let body = NSBezierPath(roundedRect: NSRect(x: 1.75, y: 4.75, width: 14.5, height: 10.75), xRadius: 2.75, yRadius: 2.75)
+            body.append(NSBezierPath(rect: NSRect(x: 1.75, y: 8, width: 14.5, height: 1)))
+            body.append(NSBezierPath(roundedRect: NSRect(x: 4.25, y: 10.75, width: 9.5, height: 1.5), xRadius: 0.75, yRadius: 0.75))
+            body.windingRule = .evenOdd
+            body.fill()
             return true
         }
     }
