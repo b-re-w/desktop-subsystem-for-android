@@ -12,12 +12,15 @@
 struct thread_info {
 	unsigned long flags;
 	int preempt_count;
+	/* The processor the task runs on, or ran on last. */
+	unsigned int cpu;
 };
 
 #define INIT_THREAD_INFO(task)			\
 {						\
 	.flags = 0,				\
 	.preempt_count = INIT_PREEMPT_COUNT,	\
+	.cpu = 0,				\
 }
 
 #endif /* __ASSEMBLY__ */

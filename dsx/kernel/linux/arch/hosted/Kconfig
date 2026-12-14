@@ -34,10 +34,20 @@ config PGTABLE_LEVELS
 	int
 	default 4
 
+config SMP
+	bool "More than one processor"
+	select ARCH_USE_QUEUED_RWLOCKS
+	select GENERIC_SMP_IDLE_THREAD
+	help
+	  Each processor of the kernel is one thread of the host process, so the kernel can run
+	  as many tasks at once as the host has processors.
+
 config NR_CPUS
 	int "The most processors the kernel runs"
-	range 1 240
-	default 1
+	range 1 1 if !SMP
+	range 2 240 if SMP
+	default 1 if !SMP
+	default 64 if SMP
 	help
 	  Each processor of the kernel is one thread of the host process.
 
