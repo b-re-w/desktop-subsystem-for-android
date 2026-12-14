@@ -55,6 +55,10 @@ pub trait WindowEvents {
     fn scale_changed(&mut self, scale: f64);
     /// The window was minimized into the Dock (`shown` false), or came back from it.
     fn shown(&mut self, _shown: bool) {}
+    /// The window cannot be seen although it is open and not minimized (`covered`: other
+    /// windows cover all of it, or it is on another Space), or can be seen again, as AppKit
+    /// says of its occlusion state.
+    fn covered(&mut self, _covered: bool) {}
     /// The user started resizing the window by its edge, or let go.
     fn dragging(&mut self, _dragging: bool) {}
     /// The title bar band over the window's content is `band` now (empty with a standard
@@ -774,6 +778,8 @@ unsafe extern "C-unwind" fn did_miniaturize(_this: &AnyObject, _: Sel, note: *mu
         view::minimized(view, true);
     }
     with_events(window, |events| events.shown(false));
+    // A minimized window is not counted as covered: it is not shown at all.
+    report_covered(window);
 }
 
 unsafe extern "C-unwind" fn did_deminiaturize(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
@@ -782,6 +788,36 @@ unsafe extern "C-unwind" fn did_deminiaturize(_this: &AnyObject, _: Sel, note: *
         view::minimized(view, false);
     }
     with_events(window, |events| events.shown(true));
+    report_covered(window);
+}
+
+/// `NSWindowOcclusionStateVisible`: some of the window can be seen.
+const OCCLUSION_VISIBLE: usize = 1 << 1;
+
+/// Whether `window` cannot be seen although it is open and not minimized: AppKit's occlusion
+/// state says no part of it is visible (other windows cover all of it, or it is on another
+/// Space).
+unsafe fn is_covered(window: *mut AnyObject) -> bool {
+    let occlusion: usize = msg_send![window, occlusionState];
+    let minimized: bool = msg_send![window, isMiniaturized];
+    let visible: bool = msg_send![window, isVisible];
+    visible && !minimized && occlusion & OCCLUSION_VISIBLE == 0
+}
+
+/// Tells the window's events whether it is covered now.
+unsafe fn report_covered(window: *mut AnyObject) {
+    if window.is_null() {
+        return;
+    }
+    let covered = is_covered(window);
+    with_events(window, |events| events.covered(covered));
+}
+
+/// AppKit says the window's occlusion state changed (`windowDidChangeOcclusionState:`): it
+/// became wholly covered or hidden on another Space, or came into view again.
+unsafe extern "C-unwind" fn did_change_occlusion(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
+    let window: *mut AnyObject = msg_send![note, object];
+    report_covered(window);
 }
 
 unsafe extern "C-unwind" fn live_resize_began(_this: &AnyObject, _: Sel, note: *mut AnyObject) {
@@ -841,6 +877,10 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
             builder.add_method(
                 sel!(windowDidDeminiaturize:),
                 did_deminiaturize as unsafe extern "C-unwind" fn(_, _, _),
+            );
+            builder.add_method(
+                sel!(windowDidChangeOcclusionState:),
+                did_change_occlusion as unsafe extern "C-unwind" fn(_, _, _),
             );
             builder.add_method(
                 sel!(windowWillStartLiveResize:),

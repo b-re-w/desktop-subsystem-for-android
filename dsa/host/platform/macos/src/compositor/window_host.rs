@@ -28,7 +28,7 @@ use dsa_host_core::input::InputEvent;
 use dsa_host_core::input_relay::InputRelay;
 use dsa_host_core::key_map::MapEnd;
 use dsa_host_unix::socket::UnixLocalConnector;
-use dsa_protocol::window_host::types::{envelope::Body, Attach, FramePresented};
+use dsa_protocol::window_host::types::{envelope::Body, Attach, FramePresented, WindowCovered};
 use dsa_protocol::window_host::{decode, encode_body};
 use dsa_transport::{Connector, FrameSender};
 use objc2::msg_send;
@@ -155,6 +155,9 @@ struct Events {
     reports: Reports,
     /// The windows' input, for the back button's keys.
     input: Sender<InputEvent>,
+    /// Whether the window manager was last told the window is covered; a window that opens
+    /// is not.
+    covered: bool,
 }
 
 /// The host's clock, in milliseconds of the system's uptime, which wraps: the clock of the
@@ -247,6 +250,21 @@ impl WindowEvents for Events {
                 shown,
             },
         );
+    }
+
+    fn covered(&mut self, covered: bool) {
+        // Told once for each change, so Android trims the app of a window the user cannot see
+        // and keeps it again once the window can be seen.
+        if covered == self.covered {
+            return;
+        }
+        self.covered = covered;
+        if let Ok(mut sender) = self.reports.lock() {
+            let _ = sender.send(&encode_body(Body::WindowCovered(WindowCovered {
+                task_id: self.task_id,
+                covered,
+            })));
+        }
     }
 
     fn view_changed(&mut self) {
@@ -440,6 +458,7 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
             task_id,
             reports,
             input: input.clone(),
+            covered: false,
         });
         let sink = Box::new(Input {
             task_id,
