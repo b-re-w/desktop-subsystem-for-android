@@ -34,7 +34,14 @@ pub mod robot_head;
 pub mod task_watch;
 pub mod task_windows;
 pub mod window_hosts;
-pub mod window_menu;
+/// The items DSA adds to a task window's menu (the shared core's), under the names DSA's hosts
+/// use.
+pub mod window_menu {
+    pub use dsx_window::compositor::window_menu::*;
+    pub use dsx_window::compositor::window_menu::{
+        guest_items as android_items, GuestItem as AndroidItem,
+    };
+}
 pub mod window_monitor;
 
 // The rules that name no guest are in the shared core's window layer.

@@ -19,7 +19,8 @@
 //! [`shown_windows`] says whether any window is shown, which lets the guest sleep,
 //! [`splash`] draws what a window shows before its first frame,
 //! [`window_hosts`] which app window host shows which task window, and what passes between
-//! the window manager and the window hosts,
+//! the window manager and the window hosts, [`window_menu`] the items the subsystem adds to a
+//! task window's menu,
 //! [`window_mode`] says whether a window fills its monitor or floats as picture-in-picture,
 //! [`window_monitor`] which monitor an app's window opens on, and where,
 //! [`window_reconnect`] how an app window host outlives its window manager,
@@ -53,6 +54,7 @@ pub mod task_windows;
 pub mod visible_change;
 pub mod window_buffers;
 pub mod window_hosts;
+pub mod window_menu;
 pub mod window_mode;
 pub mod window_monitor;
 pub mod window_reconnect;
