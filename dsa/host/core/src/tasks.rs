@@ -9,8 +9,9 @@
 //!
 //! A task as its window knows it (its bounds, what its window shows, the requests the window
 //! code makes of it, and how they are folded) is the shared core's (`dsx_window::tasks`) and
-//! is re-exported here under its old path. What is the guest's own stays here: its apps, their
-//! shortcuts and native code, and the table the session keeps.
+//! is re-exported here under its old path, and so is the shape of a change to the tasks
+//! ([`TaskEvent`]), whose app events carry Android's own types. What is the guest's own stays
+//! here: its apps, their shortcuts and native code, and the table the session keeps.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -184,6 +185,29 @@ impl PinShortcutRequest {
     }
 }
 
+/// What a task's window shows of the app: the shared core's view of an [`AppInfo`].
+impl dsx_window::tasks::AppLook for AppInfo {
+    fn package_name(&self) -> &str {
+        &self.package_name
+    }
+
+    fn display_name(&self) -> &str {
+        AppInfo::display_name(self)
+    }
+
+    fn icon_png(&self) -> &[u8] {
+        &self.icon_png
+    }
+
+    fn caption_icon_png(&self) -> &[u8] {
+        &self.caption_icon_png
+    }
+
+    fn multiple_windows(&self) -> bool {
+        self.multiple_windows
+    }
+}
+
 impl AppInfo {
     /// The name the app goes by: its label, or its package when it has none.
     pub fn display_name(&self) -> &str {
@@ -198,72 +222,9 @@ impl AppInfo {
     }
 }
 
-/// A change to the guest's tasks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TaskEvent {
-    /// A task appeared, or something its window shows changed. It carries the whole task.
-    Updated(Task),
-    /// The task ended.
-    Removed { task_id: i32 },
-    /// The task's frames now arrive on the graphics stream as posts to `display_id`.
-    Frames { task_id: i32, display_id: u32 },
-    /// The name or icon of an app changed, or the app is about to have its first task.
-    App(AppInfo),
-    /// The cursor of the editor focused in the task moved, or an editor gained the focus.
-    /// It only places the input method's windows, so it is passed on as it comes and is not
-    /// part of the tasks a late watcher starts from.
-    ImeCursor {
-        task_id: i32,
-        cursor: crate::ime::ImeCursor,
-    },
-    /// The editor focused in the task changed: its kind, its text or its selection. The
-    /// window's input method reads the editor from it, so like the cursor it is passed on as
-    /// it comes and is not part of the tasks a late watcher starts from.
-    ImeEditor {
-        task_id: i32,
-        editor: crate::ime::ImeEditor,
-    },
-    /// The apps installed in the guest that a launcher lists changed. It carries the whole
-    /// list, in package order, as the host's start menu shows it.
-    Installed(Vec<AppInfo>),
-    /// An app asks for one of its shortcuts on the desktop. Like the cursor it is passed on as
-    /// it comes and is not part of the tasks a late watcher starts from.
-    PinShortcut(PinShortcutRequest),
-    /// A view of the task's app holds pointer capture now (`captured`), or no longer does. The
-    /// task's window holds the pointer for it while it is the active window. A task holding it
-    /// is part of the tasks a late watcher starts from, so a window manager that starts again
-    /// knows it.
-    PointerCapture { task_id: i32, captured: bool },
-    /// Keys `dsa key` presses in the task's window, or releases: the window runs them through
-    /// its app's key map as the keyboard's keys. Passed on as it comes, and not part of the
-    /// tasks a late watcher starts from.
-    WindowKeys(crate::keys::WindowKeys),
-    /// The app was asked to open (`dsa launch`, the APK Installer, a shortcut). Android brings
-    /// a task the app has forward rather than starting one, which no other event says, so the
-    /// window manager hears this to open a window of the app's that never showed. Like the
-    /// cursor it is passed on as it comes and is not part of the tasks a late watcher starts
-    /// from.
-    Launched { package_name: String },
-}
-
-impl TaskEvent {
-    /// The task the event is about; `None` for an event about an app.
-    pub fn task_id(&self) -> Option<i32> {
-        match self {
-            TaskEvent::Updated(task) => Some(task.task_id),
-            TaskEvent::Removed { task_id }
-            | TaskEvent::Frames { task_id, .. }
-            | TaskEvent::ImeCursor { task_id, .. }
-            | TaskEvent::ImeEditor { task_id, .. }
-            | TaskEvent::PointerCapture { task_id, .. } => Some(*task_id),
-            TaskEvent::WindowKeys(keys) => Some(keys.task_id),
-            TaskEvent::App(_)
-            | TaskEvent::Installed(_)
-            | TaskEvent::PinShortcut(_)
-            | TaskEvent::Launched { .. } => None,
-        }
-    }
-}
+/// A change to the guest's tasks: the shared core's event, whose app events carry Android's
+/// apps ([`AppInfo`]) and shortcut requests ([`PinShortcutRequest`]).
+pub type TaskEvent = dsx_window::tasks::TaskEvent<AppInfo, PinShortcutRequest>;
 
 /// The guest's tasks as they are now, and every change to them from then on.
 pub struct TaskWatch {
