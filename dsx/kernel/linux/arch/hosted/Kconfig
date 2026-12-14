@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+#
+# The kernel as one process of a host operating system. The processors it runs are host
+# threads, its memory is memory the host gave it, and its devices are calls to the host.
+
+config HOSTED
+	def_bool y
+	select GENERIC_CPU_DEVICES
+	select GENERIC_IRQ_SHOW
+	select MODULES_USE_ELF_RELA
+	select NO_IOPORT_MAP
+
+config 64BIT
+	def_bool y
+
+config MMU
+	def_bool y
+
+config GENERIC_BUG
+	def_bool y
+
+config GENERIC_CALIBRATE_DELAY
+	def_bool y
+
+config GENERIC_HWEIGHT
+	def_bool y
+
+config PGTABLE_LEVELS
+	int
+	default 4
+
+config NR_CPUS
+	int "The most processors the kernel runs"
+	range 1 240
+	default 1
+	help
+	  Each processor of the kernel is one thread of the host process.
+
+source "kernel/Kconfig.hz"

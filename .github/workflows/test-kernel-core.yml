@@ -1,0 +1,74 @@
+# Builds the core's kernel: the Linux kernel with the architecture in dsx/kernel/linux/, which
+# runs it as one host process. The source is the revision dsx/kernel/linux/revision names.
+#
+# The architecture is being written. Its configuration must pass; the steps after it show how
+# far the build gets and do not fail the job until the kernel links.
+
+name: Core kernel test
+
+on:
+  workflow_dispatch:
+  # Checks (checks.yml) runs it as one of its jobs when asked to.
+  workflow_call:
+
+concurrency:
+  # A run in progress always finishes, and only the newest waiting run stays.
+  group: core-kernel-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the core's kernel (x86_64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev
+
+      - name: Take the kernel's source from the cache
+        id: source
+        uses: actions/cache@v4
+        with:
+          path: .scratch/kernel-core/src
+          key: core-kernel-source-${{ hashFiles('dsx/kernel/linux/revision') }}
+
+      - name: Fetch the source if it is not there, and configure the kernel
+        env:
+          DSX_KERNEL_SRC_CACHE: ${{ github.workspace }}/.scratch/kernel-core/src
+        run: |
+          revision="$(grep -v '^#' dsx/kernel/linux/revision | tr -d '[:space:]')"
+          if [[ ! -e "$DSX_KERNEL_SRC_CACHE/Makefile" ]]; then
+            mkdir -p "$DSX_KERNEL_SRC_CACHE"
+            git -C "$DSX_KERNEL_SRC_CACHE" init -q
+            git -C "$DSX_KERNEL_SRC_CACHE" fetch -q --depth 1 https://android.googlesource.com/kernel/common "$revision"
+            git -C "$DSX_KERNEL_SRC_CACHE" checkout -q FETCH_HEAD
+          fi
+          echo "DSX_KERNEL_SRC=$DSX_KERNEL_SRC_CACHE" >> "$GITHUB_ENV"
+          echo "DSX_KERNEL_OUT=$GITHUB_WORKSPACE/.scratch/kernel-core/out" >> "$GITHUB_ENV"
+          DSX_KERNEL_SRC="$DSX_KERNEL_SRC_CACHE" DSX_KERNEL_OUT="$GITHUB_WORKSPACE/.scratch/kernel-core/out" \
+            dsx/kernel/linux/build.sh config
+          grep -c '=y' "$GITHUB_WORKSPACE/.scratch/kernel-core/out/.config"
+
+      # Not required yet: the architecture's headers and code are not all written.
+      - name: Show how far the headers get (not required yet)
+        continue-on-error: true
+        run: dsx/kernel/linux/build.sh prepare 2>&1 | tail -60
+
+      - name: Show how far the kernel gets (not required yet)
+        continue-on-error: true
+        run: dsx/kernel/linux/build.sh vmlinux 2>&1 | tail -80
+
+      - name: Upload the configuration
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-kernel-config
+          path: .scratch/kernel-core/out/.config
+          include-hidden-files: true
+          if-no-files-found: error
