@@ -47,9 +47,12 @@ impl DragState {
         let written = (|| -> std::io::Result<()> {
             let mut file = std::fs::File::create(path)?;
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-            let mut content = DragContent::new(self.offer.drag_id, item, |read| {
-                client.read_drag(read).map_err(|e| e.to_string())
-            });
+            let mut content = DragContent::new(
+                self.offer.drag_id,
+                item,
+                dsa_host_core::IDENTITY.guest,
+                |read| client.read_drag(read).map_err(|e| e.to_string()),
+            );
             let mut buffer = vec![0u8; 64 * 1024];
             loop {
                 let n = content.read(&mut buffer)?;

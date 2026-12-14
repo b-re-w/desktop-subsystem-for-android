@@ -148,7 +148,7 @@ mod save_tests {
 
     #[test]
     fn d9_two_screenshots_in_one_second_are_saved_under_two_names() {
-        let folder = std::env::temp_dir().join(format!("dsa-shots-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("screenshot-names-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let time = LocalTime {
             year: 2026,

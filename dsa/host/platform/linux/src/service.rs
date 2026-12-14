@@ -423,6 +423,7 @@ pub fn create_user_android(
     if let Some(command) = config.window_manager.clone().filter(|c| !c.is_empty()) {
         let mut keeper = WindowManagerKeeper::new(
             crate::window_manager::CommandWindowManager::new(account.clone(), command),
+            dsa_host_core::IDENTITY,
         );
         launcher = launcher.with_prerequisite(Box::new(move || keeper.check(Instant::now())));
     }

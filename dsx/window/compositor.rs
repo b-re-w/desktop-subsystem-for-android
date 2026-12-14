@@ -3,17 +3,35 @@
 //! [`blank_windows`] closes a window that outlived a window manager restart but only shows an
 //! empty frame, [`early_frames`] keeps a task's first frames until its window host connects,
 //! [`frame_buffers`] keeps a window's buffers at one size while it is resized,
+//! [`frame_follow`] keeps a window at the size of the frame it shows, and [`grown_window`]
+//! where a window that has grown shows its last frame until the app draws at its new size,
 //! [`frame_requests`] asks the guest for a task's frame when a window has none yet,
 //! [`idle_device`] says when the graphics device is let go of and made again,
+//! [`manager_looks`] when a window manager next looks at its windows' timers,
 //! [`resize_latency`] measures how long a resized window waits for a frame of its new size,
-//! [`visible_change`] says when a press first visibly changes a window, and
-//! [`window_buffers`] what a window holds in buffers of its size.
+//! [`resize_pacing`] sends a drag's sizes no faster than the app draws them, and
+//! [`resize_queue`] holds and folds the sizes that wait for it,
+//! [`shown_windows`] says whether any window is shown, which lets the guest sleep,
+//! [`splash`] draws what a window shows before its first frame,
+//! [`task_windows`] the size a task's window opens at,
+//! [`visible_change`] says when a press first visibly changes a window,
+//! [`window_buffers`] what a window holds in buffers of its size, and
+//! [`window_sizing`] how a window's size and scale reach its task.
 
 pub mod blank_windows;
 pub mod early_frames;
 pub mod frame_buffers;
+pub mod frame_follow;
 pub mod frame_requests;
+pub mod grown_window;
 pub mod idle_device;
+pub mod manager_looks;
 pub mod resize_latency;
+pub mod resize_pacing;
+pub mod resize_queue;
+pub mod shown_windows;
+pub mod splash;
+pub mod task_windows;
 pub mod visible_change;
 pub mod window_buffers;
+pub mod window_sizing;

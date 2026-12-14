@@ -2,7 +2,7 @@
 //! showing a frame of that size.
 //!
 //! Every process on the path (the app window host, the window manager, the service, and in
-//! the guest the agent and the hwcomposer) writes lines of the same shape to its log:
+//! the guest its agent and its composer) writes lines of the same shape to its log:
 //!
 //! ```text
 //! resize-trace task=7 size=800x600 stage=app.view utc=2026-10-26T06:23:03.123Z mono=1234.567 ...
@@ -26,9 +26,6 @@ use std::time::{Duration, Instant, SystemTime};
 /// The word every trace line starts with, to find them in a log.
 pub const TAG: &str = "resize-trace";
 
-/// The environment variable that turns on the per-stage lines: any value but empty or `0`.
-pub const DETAIL_ENV: &str = "DSA_RESIZE_TRACE";
-
 /// The stage of a live request for a task's size, which the task takes without being
 /// reconfigured.
 pub const REQUEST_STAGE: &str = "wm.request";
@@ -44,7 +41,7 @@ pub const REQUEST_END_STAGE: &str = "wm.request_end";
 /// The shortest gap between two summary lines of one task.
 pub const SUMMARY_INTERVAL: Duration = Duration::from_millis(500);
 
-/// Whether the per-stage lines are wanted: the environment variable [`DETAIL_ENV`] holds
+/// Whether the per-stage lines are wanted: the subsystem's environment variable for them holds
 /// `env_value`, and the `resize_trace` setting is `setting`.
 pub fn detail_requested(env_value: Option<&str>, setting: bool) -> bool {
     let env = env_value.is_some_and(|value| {
@@ -446,7 +443,7 @@ mod tests {
         let mut stage = |stage, size| trace.stage(15, stage, size, "", start, ms(0));
         assert!(stage(REQUEST_STAGE, (1270, 1009)).is_some());
         assert!(stage(REQUEST_END_STAGE, (1270, 1009)).is_some());
-        // A maximise asks for another size live; Android does not take it, and the task is
+        // A maximise asks for another size live; the guest does not take it, and the task is
         // reconfigured at the size it kept. That end is the line to see.
         assert!(stage(REQUEST_STAGE, (2880, 1704)).is_some());
         assert!(stage(REQUEST_END_STAGE, (1270, 1009)).is_some());

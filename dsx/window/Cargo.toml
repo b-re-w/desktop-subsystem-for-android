@@ -11,5 +11,7 @@ publish.workspace = true
 path = "lib.rs"
 
 [dependencies]
+# The names a subsystem goes by, for what the window manager's keeper says while the guest waits.
+dsx-base.workspace = true
 # Text input arrives from the local API and goes to the guest as control messages.
 dsx-protocol.workspace = true

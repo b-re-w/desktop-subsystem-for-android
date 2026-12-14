@@ -4,7 +4,7 @@
 //! Each host process stamps its trace lines with `host=`, the host's monotonic clock, which
 //! every host process shares. The guest's lines carry `mono=`, the guest's `CLOCK_MONOTONIC`.
 //! While the trace is on, the session sends the guest's control daemon a
-//! [`ClockProbe`](dsa_protocol::control::ClockProbe) once a second with its send time; the
+//! `ClockProbe` control message once a second with its send time; the
 //! daemon answers at once with its own clock, and the session logs one `clock` line per
 //! answer:
 //!

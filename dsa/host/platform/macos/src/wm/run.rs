@@ -300,7 +300,7 @@ fn serve_requests(
                     if let Err(why) = result {
                         log(&format!(
                             "{} did not reach Android: {why}",
-                            request.describe()
+                            request.describe(dsa_host_core::IDENTITY.guest)
                         ));
                         if let TaskRequest::Close { task_id } = request {
                             let _ = events.send(ManagerEvent::CloseFailed(task_id));

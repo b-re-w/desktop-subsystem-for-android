@@ -28,19 +28,12 @@ pub mod boot_splash;
 pub mod caption;
 pub mod caption_icon;
 pub mod caption_pieces;
-pub mod frame_follow;
 pub mod frame_stall;
 pub mod gpu_reset;
-pub mod grown_window;
-pub mod manager_looks;
 pub mod overlay_windows;
 pub mod present_watch;
 pub mod program_exit;
-pub mod resize_pacing;
-pub mod resize_queue;
 pub mod robot_head;
-pub mod shown_windows;
-pub mod splash;
 pub mod surface_calls;
 pub mod task_watch;
 pub mod task_windows;
@@ -49,13 +42,13 @@ pub mod window_menu;
 pub mod window_mode;
 pub mod window_monitor;
 pub mod window_reconnect;
-pub mod window_sizing;
 pub mod window_tasks;
 
 // The rules that name no guest are in the shared core's window layer.
 pub use dsx_window::compositor::{
-    blank_windows, early_frames, frame_buffers, frame_requests, idle_device, resize_latency,
-    visible_change, window_buffers,
+    blank_windows, early_frames, frame_buffers, frame_follow, frame_requests, grown_window,
+    idle_device, manager_looks, resize_latency, resize_pacing, resize_queue, shown_windows, splash,
+    visible_change, window_buffers, window_sizing,
 };
 
 use std::sync::atomic::{AtomicUsize, Ordering};

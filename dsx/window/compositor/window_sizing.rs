@@ -17,7 +17,7 @@
 //! the app lays itself out again. The window goes on showing the last frame, scaled to fill
 //! it, until the guest reports the task at the new density.
 //!
-//! Android relaunches an activity whose density
+//! The guest relaunches an activity whose density
 //! changes unless the app says it handles that itself, and no app may be restarted for a
 //! move, so a task whose app does not say so keeps its density, and its window shows its
 //! frames scaled to the new monitor instead ([`ScalingMode::System`]): a task at 130 dpi on a
@@ -157,24 +157,23 @@ pub fn to_task_position(position: f64, (numerator, denominator): Scale) -> f64 {
 /// 1/96 inch.
 pub const BASE_DPI: u32 = 96;
 
-/// The density at which an app draws one pixel per density-independent pixel (Android's
-/// `DENSITY_DEFAULT`): a length in dp is `dp x density / 160` pixels.
+/// The density at which an app draws one pixel per density-independent pixel (the guest's
+/// default density): a length in dp is `dp x density / 160` pixels.
 pub const BASE_DENSITY: u32 = 160;
 
-/// Android's density per unit of monitor scale, before rounding: 131 dpi at 100%.
+/// The guest's density per unit of monitor scale, before rounding: 131 dpi at 100%.
 ///
-/// Android sizes a desktop monitor's touch target at 48 dp for 10.4 mm, so its desktop dp is
-/// 10.4 / 48 mm, or 1/117.23 inch (the default density of Android 16's external displays). A
+/// The guest sizes a desktop monitor's touch target at 48 dp for 10.4 mm, so its desktop dp is
+/// 10.4 / 48 mm, or 1/117.23 inch (the default density of the guest's external displays). A
 /// host DIP is 1/96 inch at a scale of 100% and 1/96 inch times the scale `s` at `s`. A dp is
 /// then `density / 160` pixels of a monitor of `96 x s` pixels per inch when
 /// `density = 96 x s x (10.4 / 25.4) x (160 / 48) = 131.0 x s`, and 1 dp = 0.819 DIP. An app's
 /// buttons, icons and margins come out at the size of a host app's: the phone's dp (1/160
 /// inch) makes them too small, and one dp per DIP (WSA) leaves them at their touch size.
-/// Text follows the same ratio, so the guest's font scale is the host's text size alone
-/// ([`crate::guest_display::font_scale`]).
+/// Text follows the same ratio, so the guest's font scale is the host's text size alone.
 pub const DENSITY_PER_SCALE: u32 = 131;
 
-/// Android's density on a monitor at a scale of 100%: [`density_for_dpi`] of [`BASE_DPI`].
+/// The guest's density on a monitor at a scale of 100%: [`density_for_dpi`] of [`BASE_DPI`].
 pub const DENSITY_AT_BASE_DPI: u32 = 130;
 
 /// How long the guest has to take a size the host asked for before the window follows the
@@ -643,7 +642,7 @@ pub fn rescaled_rect(suggested: (i32, i32, i32, i32), limit: (i32, i32)) -> (i32
 }
 
 /// The smallest a task window's client area gets, in density-independent pixels in each
-/// direction: the smallest task Android's own freeform windows let a user make. Below it the
+/// direction: the smallest task the guest's own freeform windows let a user make. Below it the
 /// guest would keep the task larger than the window, so no frame could ever show 1:1, and
 /// apps are not designed to be laid out in less.
 pub const MIN_CLIENT_DP: u32 = 220;
@@ -652,7 +651,7 @@ pub const MIN_CLIENT_DP: u32 = 220;
 /// `task`, the smallest the guest gives the task (an app may declare more than the default),
 /// and within `max`, the most the guest can draw, when that is smaller.
 pub fn min_client_size(dpi: u32, max: Option<(u32, u32)>, task: Option<(u32, u32)>) -> (u32, u32) {
-    // Android's own minimum is in its dp, at the density the task draws at there.
+    // The guest's own minimum is in its dp, at the density the task draws at there.
     let side = dp_to_px(MIN_CLIENT_DP, density_for_dpi(dpi));
     let (task_width, task_height) = task.unwrap_or((0, 0));
     let (width, height) = (side.max(task_width), side.max(task_height));
@@ -1115,7 +1114,7 @@ impl WindowSizing {
         {
             // A size the drag passed, after the drag ended at another: a late echo of an old
             // frame, never the user's choice. The size the user let go at stays the last one
-            // Android is asked for.
+            // the guest is asked for.
             self.late_echo = Some(size);
             return None;
         }
@@ -2780,10 +2779,10 @@ mod tests {
 
     #[test]
     fn fr4_dp_and_dip_convert_by_their_definitions_at_each_scale() {
-        // Android's desktop dp is 10.4 / 48 mm (1/117.23 inch) and a DIP 1/96 inch at 100%, so
-        // a dp is 0.819 DIP and Android draws at 131 x the scale, rounded to an even density.
-        // (scale in percent, the monitor's DPI, Android's density there, 100 dp in pixels, the
-        // smallest task Android allows, 220 dp, in pixels)
+        // The guest's desktop dp is 10.4 / 48 mm (1/117.23 inch) and a DIP 1/96 inch at 100%, so
+        // a dp is 0.819 DIP and the guest draws at 131 x the scale, rounded to an even density.
+        // (scale in percent, the monitor's DPI, the guest's density there, 100 dp in pixels, the
+        // smallest task the guest allows, 220 dp, in pixels)
         let scales = [
             (100, 96, 130, 81, 179),
             (125, 120, 164, 103, 226),
@@ -3570,7 +3569,7 @@ mod tests {
         assert_eq!(sizing.guest_size(), (677, 987));
         assert_eq!(sizing.take_stale(), Some(((670, 977), (677, 987))));
         assert_eq!(sizing.take_stale(), None, "said once");
-        // Android is asked again for the size the user let go at.
+        // The guest is asked again for the size the user let go at.
         assert_eq!(sizing.reconfigure(start), resize(677, 987));
         assert_eq!(sizing.tick(start + SETTLE * 2), None);
     }

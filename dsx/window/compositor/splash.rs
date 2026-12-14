@@ -3,16 +3,16 @@
 //! The window opens as soon as the guest reports the task, and the guest's first frame (its
 //! splash screen, drawn by the agent as the starting window) follows a moment later. A window
 //! with nothing in it would show the desktop through it, so until that frame the window shows a
-//! splash of its own: the app's icon centred on the colour Android puts behind a splash screen
+//! splash of its own: the app's icon centred on the colour the guest puts behind a splash screen
 //! whose theme names none. The guest's own splash, in the app's colours, then replaces it.
 
-/// The splash background of a day theme that sets none: white, as Android uses.
+/// The splash background of a day theme that sets none: white, as the guest uses.
 pub const DAY_BACKGROUND: u32 = 0xFFFF_FFFF;
 
-/// The splash background of a night theme that sets none, as Android uses.
+/// The splash background of a night theme that sets none, as the guest uses.
 pub const NIGHT_BACKGROUND: u32 = 0xFF20_2124;
 
-/// The splash icon's size in density-independent pixels: the size Android's splash screen
+/// The splash icon's size in density-independent pixels: the size the guest's splash screen
 /// shows an app's masked launcher icon at, and the agent's starting window with it, so the
 /// icon keeps its size when the guest's splash replaces this one.
 pub const ICON_DP: u32 = 160;

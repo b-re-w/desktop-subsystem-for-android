@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::compositor::window_sizing::MIN_CLIENT_DP;
 use crate::tasks::FullScreenRequest;
 
+// What a task's window does on a monitor of another scale is the shared core's.
+pub use dsx_window::app_windows::ScalingMode;
+
 /// The apps whose windows DSA scales the system way unless the user chose otherwise: apps that
 /// break when their density changes while they run, so that only restarting their process
 /// would repair them. [`DpiScaling::Auto`] is [`DpiScaling::System`] for these, and for every
@@ -62,16 +65,6 @@ pub enum DpiScaling {
     /// an image whose framework cannot do it ([`DpiScaling::mode_on`]), it works as
     /// [`DpiScaling::System`] does.
     SystemForced,
-}
-
-/// What a task's window does on a monitor of another scale, once the user's choice and the
-/// app's own say are taken together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScalingMode {
-    /// The task takes each monitor's density.
-    App,
-    /// The task keeps its density and the window is scaled.
-    System,
 }
 
 impl DpiScaling {

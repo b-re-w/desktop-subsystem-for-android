@@ -349,7 +349,7 @@ fn serve_requests(requests: Receiver<Request>, drawn: DrawnFrames) {
                 if let Err(why) = send_request(&mut client, &request, connect) {
                     log(&format!(
                         "could not ask Android to {}: {why}",
-                        request.describe()
+                        request.describe(dsa_host_core::IDENTITY.guest)
                     ));
                 }
             }
