@@ -31,6 +31,8 @@ struct Fake {
     requests_reach: Option<usize>,
     tried: usize,
     installed: Vec<String>,
+    /// The apps' requests to pin a shortcut, by request.
+    pins: Vec<u32>,
     app_pages: Vec<String>,
     media: Vec<(String, MediaCommand)>,
     media_gone: bool,
@@ -155,7 +157,9 @@ impl Platform for Fake {
     fn installed(&mut self, apps: &[AppInfo]) {
         self.installed = apps.iter().map(|a| a.package_name.clone()).collect();
     }
-    fn pin_requested(&mut self, _request: &PinShortcutRequest) {}
+    fn pin_requested(&mut self, request: &PinShortcutRequest) {
+        self.pins.push(request.request_id);
+    }
     fn open_app_page(&mut self, package: &str) -> Result<(), String> {
         self.app_pages.push(package.to_string());
         Ok(())
@@ -892,6 +896,18 @@ fn fr7_the_installed_apps_reach_the_platform() {
     let mut manager = Manager::new(Fake::new());
     task_event(&mut manager, TaskEvent::Installed(vec![app()]));
     assert_eq!(manager.platform().installed, vec![PACKAGE.to_string()]);
+}
+
+#[test]
+fn fr7_an_apps_request_to_pin_a_shortcut_reaches_the_platform() {
+    let mut manager = Manager::new(Fake::new());
+    let request = PinShortcutRequest {
+        request_id: 4,
+        package_name: PACKAGE.into(),
+        ..PinShortcutRequest::default()
+    };
+    task_event(&mut manager, TaskEvent::PinShortcut(request));
+    assert_eq!(manager.platform().pins, vec![4]);
 }
 
 #[test]
