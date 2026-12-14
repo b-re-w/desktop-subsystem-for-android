@@ -30,7 +30,7 @@ void hosted_irq_deliver_pending(void)
 	struct pt_regs *before;
 
 	while ((waiting = xchg(hosted_irq_pending, 0)) != 0) {
-		hosted_irq_enabled = 0;
+		hosted_irqs_on = 0;
 		irq_enter();
 		before = set_irq_regs(&hosted_kernel_regs);
 
@@ -39,7 +39,7 @@ void hosted_irq_deliver_pending(void)
 
 		set_irq_regs(before);
 		irq_exit();
-		hosted_irq_enabled = 1;
+		hosted_irqs_on = 1;
 	}
 }
 
