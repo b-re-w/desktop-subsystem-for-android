@@ -97,6 +97,21 @@ struct hosted_host {
 	 */
 	unsigned long user_start;
 	unsigned long user_end;
+	/*
+	 * A thread's extended state: its floating point and vector registers, as an XSAVE area
+	 * in the standard form, which is what a signal's frame holds.
+	 *
+	 * guest_extended writes it into the kernel's memory at physical address `at`, where
+	 * `capacity` bytes are free, writes which parts the area has (the bits of XCR0) to
+	 * `features`, and returns the area's length: 0 when the thread is gone or the area
+	 * does not fit. guest_set_extended replaces the thread's state with the `length` bytes
+	 * at `at`, and returns 0, with the thread as it was, when the area is not one the
+	 * thread can have.
+	 */
+	unsigned long (*guest_extended)(unsigned long thread, unsigned long at,
+					unsigned long capacity, unsigned long *features);
+	unsigned long (*guest_set_extended)(unsigned long thread, unsigned long at,
+					    unsigned long length);
 };
 
 #define HOSTED_ACCESS_READ	1U

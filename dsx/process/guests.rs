@@ -366,6 +366,27 @@ impl Spaces for Guests {
         }
         true
     }
+
+    fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
+        let held = self.held();
+        let known = held.threads.get(&thread)?;
+        known
+            .channel
+            .reply(Reply::WantExtended { at, len: capacity });
+        match known.channel.next()? {
+            Request::Extended { len, features } if len != 0 => Some((len, features)),
+            _ => None,
+        }
+    }
+
+    fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool {
+        let held = self.held();
+        let Some(known) = held.threads.get(&thread) else {
+            return false;
+        };
+        known.channel.reply(Reply::SetExtended { at, len });
+        known.channel.next() == Some(Request::ExtendedSet { taken: true })
+    }
 }
 
 const _: () = assert!(x86_64::USER_START % PAGE == 0 && x86_64::USER_END % PAGE == 0);

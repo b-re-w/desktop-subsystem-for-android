@@ -365,6 +365,55 @@ impl Spaces for OneCall {
     fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
         false
     }
+    fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
+        self.saw(format!("extended of {thread} at {at:#x} in {capacity:#x}"));
+        Some((40, 3))
+    }
+    fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool {
+        self.saw(format!("extended of {thread} from {at:#x} of {len}"));
+        true
+    }
+}
+
+/// Asks for the extended state of the kernel's thread 1, gives it back as it came, and halts
+/// with the area's length, plus whether it was taken, plus the parts it has.
+fn extended_user() -> Vec<u8> {
+    vec![
+        0x48, 0x83, 0xec, 0x18, // sub rsp, 24
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0xbf, 0x01, 0x00, 0x00, 0x00, // mov edi, 1: the thread
+        0xbe, 0x00, 0x30, 0x00, 0x00, // mov esi, 0x3000: where in the kernel's memory
+        0xba, 0x00, 0x20, 0x00, 0x00, // mov edx, 0x2000: how much is free there
+        0x48, 0x89, 0xe1, // mov rcx, rsp: the parts
+        0xff, 0x93, 0xa8, 0x00, 0x00, 0x00, // call [rbx + 168]: guest_extended
+        0x49, 0x89, 0xc4, // mov r12, rax
+        0xbf, 0x01, 0x00, 0x00, 0x00, // mov edi, 1
+        0xbe, 0x00, 0x30, 0x00, 0x00, // mov esi, 0x3000
+        0x4c, 0x89, 0xe2, // mov rdx, r12
+        0xff, 0x93, 0xb0, 0x00, 0x00, 0x00, // call [rbx + 176]: guest_set_extended
+        0x41, 0x01, 0xc4, // add r12d, eax
+        0x44, 0x03, 0x24, 0x24, // add r12d, [rsp]
+        0x44, 0x89, 0xe7, // mov edi, r12d
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ]
+}
+
+#[test]
+fn fr48_the_kernel_reads_and_replaces_a_threads_extended_state_through_its_host() {
+    let _alone = alone();
+    let host = OneCall::default();
+    let ended = run_with(&image_of(&extended_user()), &options(), &mut |_| {}, &host);
+    // 40 bytes, taken, parts 3.
+    assert_eq!(ended.unwrap(), Ended::Halted(44));
+    // The kernel's thread 1 is the host's thread 0.
+    assert_eq!(
+        *host.seen.lock().unwrap(),
+        [
+            "extended of 0 at 0x3000 in 0x2000".to_string(),
+            "extended of 0 from 0x3000 of 40".to_string()
+        ]
+    );
 }
 
 #[test]

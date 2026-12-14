@@ -68,6 +68,17 @@ pub trait Spaces: Sync {
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. `false` when the thread is gone.
     fn registers(&self, thread: u64, registers: &mut Registers) -> bool;
+
+    /// Writes the thread's extended state (its floating point and vector registers, as an
+    /// XSAVE area in the standard form) into the kernel's memory at offset `at`, where
+    /// `capacity` bytes are free for it. Returns the area's length and the parts it has, as
+    /// the bits of XCR0. `None` when the thread is gone or the area does not fit.
+    fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)>;
+
+    /// Replaces the thread's extended state with the `len` bytes of a standard XSAVE area in
+    /// the kernel's memory at offset `at`. `false`, with the thread as it was, when the
+    /// thread is gone or the area is not one it can have.
+    fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool;
 }
 
 /// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order x86-64
@@ -162,6 +173,14 @@ impl Spaces for NoSpaces {
     fn interrupt(&self) {}
 
     fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
+        false
+    }
+
+    fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn set_extended(&self, _thread: u64, _at: u64, _len: u64) -> bool {
         false
     }
 }
@@ -278,6 +297,14 @@ impl Spaces for Recorded {
     fn interrupt(&self) {}
 
     fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
+        false
+    }
+
+    fn extended(&self, _thread: u64, _at: u64, _capacity: u64) -> Option<(u64, u64)> {
+        None
+    }
+
+    fn set_extended(&self, _thread: u64, _at: u64, _len: u64) -> bool {
         false
     }
 }

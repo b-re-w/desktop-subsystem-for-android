@@ -57,7 +57,3 @@ SYSCALL_DEFINE3(ioperm, unsigned long, from, unsigned long, count, int, on)
 	return -ENOSYS;
 }
 
-SYSCALL_DEFINE0(rt_sigreturn)
-{
-	hosted_not_yet("rt_sigreturn");
-}

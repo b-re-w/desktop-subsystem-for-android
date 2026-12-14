@@ -359,6 +359,76 @@ fn fr48_the_kernel_stops_a_thread_whose_code_asks_for_nothing_and_sends_it_elsew
 }
 
 #[test]
+fn fr48_the_kernel_reads_and_replaces_a_threads_vector_registers() {
+    if !hypervisor() {
+        return;
+    }
+    // mov rax, 0x1122334455667788; movq xmm0, rax; mov eax, 39; syscall;
+    // movq rdi, xmm0; mov eax, 60; syscall
+    let code = [
+        0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x66, 0x48, 0x0F, 0x6E, 0xC0,
+        0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x66, 0x48, 0x0F, 0x7E, 0xC7, 0xB8, 0x3C, 0x00,
+        0x00, 0x00, 0x0F, 0x05,
+    ];
+    // XMM0 in the area's first part, as `fxsave` lays it out.
+    const XMM0: usize = 160;
+    let (queue, text, area_at) = (0, 2 * PAGE, 4 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 6 * PAGE).unwrap();
+    pool.write(text, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let channel = guest.channel.clone();
+
+    started(channel.next());
+    assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+
+    // The thread waits in the kernel with its value in XMM0. The kernel has the state
+    // written into its memory, as for a signal's frame.
+    channel.reply(Reply::WantExtended {
+        at: area_at,
+        len: 2 * PAGE,
+    });
+    let Some(Request::Extended { len, features }) = channel.next() else {
+        panic!("the thread's extended state was expected");
+    };
+    // The legacy part and the header at least, with x87 and SSE among the parts.
+    assert!((576..=2 * PAGE).contains(&len), "{len} bytes");
+    assert_eq!(features & 3, 3);
+    let mut area = vec![0; len as usize];
+    pool.read(area_at, &mut area).unwrap();
+    assert_eq!(area[XMM0..XMM0 + 8], 0x1122_3344_5566_7788u64.to_le_bytes());
+
+    // A place too small for the area gets nothing.
+    channel.reply(Reply::WantExtended {
+        at: area_at,
+        len: 64,
+    });
+    assert!(matches!(
+        channel.next(),
+        Some(Request::Extended { len: 0, .. })
+    ));
+
+    // An area that is none is not taken, and the thread is as it was.
+    channel.reply(Reply::SetExtended {
+        at: area_at,
+        len: 64,
+    });
+    assert_eq!(channel.next(), Some(Request::ExtendedSet { taken: false }));
+
+    // The kernel gives the state back with another value, as a handler's return does.
+    area[XMM0..XMM0 + 8].copy_from_slice(&MARK.to_le_bytes());
+    pool.write(area_at, &area).unwrap();
+    channel.reply(Reply::SetExtended { at: area_at, len });
+    assert_eq!(channel.next(), Some(Request::ExtendedSet { taken: true }));
+    channel.reply(Reply::Return(0));
+    assert_eq!(number_and_first(channel.next()), (EXIT, MARK));
+    channel.reply(Reply::Exit(0));
+    assert_eq!(guest.wait().unwrap().code(), Some(0));
+}
+
+#[test]
 fn fr48_a_stop_asked_of_a_thread_that_waits_in_the_kernel_is_not_lost() {
     if !hypervisor() {
         return;
