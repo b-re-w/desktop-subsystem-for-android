@@ -114,6 +114,10 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
         pool.read(COPY, &mut copy).unwrap();
         pool.read(SHARED, &mut shared).unwrap();
         let second = Attach::detach(&compartment, DATA_AT, PAGE as usize).is_ok();
+        // A process has one compartment at a time, so this one ends before the cases start.
+        drop(again);
+        drop(thread);
+        drop(compartment);
         let cases = [
             (
                 "writable, touched, another thread",
