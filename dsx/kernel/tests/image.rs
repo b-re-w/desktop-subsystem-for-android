@@ -1,0 +1,251 @@
+//! The kernel's image is read from a file and placed in memory with its addresses filled in.
+
+use dsx_kernel::image::{Access, Image, ImageError};
+
+const HEADER: usize = 64;
+const SEGMENT: usize = 56;
+
+/// A small image: one part to load, whose file bytes hold a dynamic table, one relocation and
+/// a word for it to fill, followed by room that starts as zeros.
+struct Sample {
+    bytes: Vec<u8>,
+}
+
+const DYNAMIC_AT: usize = HEADER + 2 * SEGMENT;
+const RELOCATION_AT: usize = DYNAMIC_AT + 4 * 16;
+const WORD_AT: usize = RELOCATION_AT + 24;
+const FILE_SIZE: usize = WORD_AT + 8;
+const MEMORY_SIZE: u64 = 0x1800;
+const ENTRY: u64 = 0x40;
+const ADDEND: u64 = 0x1234;
+
+impl Sample {
+    fn new() -> Self {
+        let mut bytes = vec![0u8; FILE_SIZE];
+        bytes[..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[6] = 1;
+        put16(&mut bytes, 16, 3);
+        put16(&mut bytes, 18, 62);
+        put64(&mut bytes, 24, ENTRY);
+        put64(&mut bytes, 32, HEADER as u64);
+        put16(&mut bytes, 54, SEGMENT as u16);
+        put16(&mut bytes, 56, 2);
+
+        // The part to load: the whole file at address 0, readable, writable and executable.
+        let load = HEADER;
+        put32(&mut bytes, load, 1);
+        put32(&mut bytes, load + 4, 7);
+        put64(&mut bytes, load + 8, 0);
+        put64(&mut bytes, load + 16, 0);
+        put64(&mut bytes, load + 32, FILE_SIZE as u64);
+        put64(&mut bytes, load + 40, MEMORY_SIZE);
+
+        // The dynamic table.
+        let dynamic = HEADER + SEGMENT;
+        put32(&mut bytes, dynamic, 2);
+        put64(&mut bytes, dynamic + 8, DYNAMIC_AT as u64);
+        put64(&mut bytes, dynamic + 16, DYNAMIC_AT as u64);
+        put64(&mut bytes, dynamic + 32, 4 * 16);
+        put64(&mut bytes, dynamic + 40, 4 * 16);
+
+        for (index, (tag, value)) in [(7, RELOCATION_AT as u64), (8, 24), (9, 24), (0, 0)]
+            .into_iter()
+            .enumerate()
+        {
+            put64(&mut bytes, DYNAMIC_AT + index * 16, tag);
+            put64(&mut bytes, DYNAMIC_AT + index * 16 + 8, value);
+        }
+
+        put64(&mut bytes, RELOCATION_AT, WORD_AT as u64);
+        put64(&mut bytes, RELOCATION_AT + 8, 8);
+        put64(&mut bytes, RELOCATION_AT + 16, ADDEND);
+
+        // What the linker leaves in the word before it is relocated.
+        put64(&mut bytes, WORD_AT, 0xdead_beef);
+        Sample { bytes }
+    }
+}
+
+fn put16(bytes: &mut [u8], at: usize, value: u16) {
+    bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put32(bytes: &mut [u8], at: usize, value: u32) {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn put64(bytes: &mut [u8], at: usize, value: u64) {
+    bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+}
+
+fn word(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
+}
+
+#[test]
+fn fr48_a_kernel_image_is_placed_where_the_host_has_room_and_its_addresses_follow() {
+    let sample = Sample::new();
+    let image = Image::parse(&sample.bytes).expect("the sample is an image");
+
+    assert_eq!(image.span(), 0x2000, "the span is whole pages");
+    assert_eq!(image.segments().len(), 1);
+    assert_eq!(
+        image.segments()[0].access,
+        Access {
+            read: true,
+            write: true,
+            execute: true
+        }
+    );
+
+    for address in [0x7ff6_1234_0000u64, 0x1_0000_0000] {
+        let mut memory = vec![0xaau8; image.span()];
+        let placed = image.place(&mut memory, address).expect("it fits");
+
+        assert_eq!(placed.entry, address + ENTRY);
+        assert_eq!(placed.relocations, 1);
+        assert_eq!(
+            word(&memory, WORD_AT),
+            address + ADDEND,
+            "the word holds the image's address plus its constant"
+        );
+        assert_eq!(
+            &memory[..DYNAMIC_AT],
+            &sample.bytes[..DYNAMIC_AT],
+            "the file's bytes are where the image says"
+        );
+        assert!(
+            memory[FILE_SIZE..].iter().all(|byte| *byte == 0),
+            "the room after the file's bytes starts as zeros"
+        );
+    }
+}
+
+#[test]
+fn fr48_an_image_with_no_relocations_is_placed_as_it_is() {
+    let mut sample = Sample::new();
+    // No dynamic table: the second segment becomes one the loader does not know.
+    put32(&mut sample.bytes, HEADER + SEGMENT, 0x6000_0000);
+    let image = Image::parse(&sample.bytes).unwrap();
+    let mut memory = vec![0u8; image.span()];
+    let placed = image.place(&mut memory, 0x4000_0000).unwrap();
+    assert_eq!(placed.relocations, 0);
+    assert_eq!(word(&memory, WORD_AT), 0xdead_beef);
+}
+
+#[test]
+fn nfr5_a_file_that_is_not_a_kernel_image_is_refused_with_the_reason() {
+    let sample = Sample::new();
+
+    let mut other = sample.bytes.clone();
+    other[0] = b'M';
+    assert!(matches!(
+        Image::parse(&other),
+        Err(ImageError::NotAnImage(_))
+    ));
+
+    let mut arm = sample.bytes.clone();
+    put16(&mut arm, 18, 183);
+    assert_eq!(
+        Image::parse(&arm).unwrap_err().to_string(),
+        "the file is not a kernel image: it is not x86-64 code"
+    );
+
+    let mut fixed = sample.bytes.clone();
+    put16(&mut fixed, 16, 2);
+    assert_eq!(
+        Image::parse(&fixed).unwrap_err().to_string(),
+        "the file is not a kernel image: it is not position independent"
+    );
+
+    assert_eq!(
+        Image::parse(&sample.bytes[..40]).unwrap_err(),
+        ImageError::Truncated("header")
+    );
+    assert_eq!(
+        Image::parse(&sample.bytes[..HEADER + 20]).unwrap_err(),
+        ImageError::Truncated("segment table")
+    );
+    assert_eq!(
+        Image::parse(&sample.bytes[..FILE_SIZE - 1]).unwrap_err(),
+        ImageError::Truncated("segment")
+    );
+}
+
+#[test]
+fn nfr5_an_image_that_lies_about_its_sizes_never_writes_outside_the_memory_it_was_given() {
+    let sample = Sample::new();
+
+    // More bytes in the file than room in memory.
+    let mut swollen = sample.bytes.clone();
+    put64(&mut swollen, HEADER + 40, 8);
+    assert!(matches!(
+        Image::parse(&swollen),
+        Err(ImageError::OutOfBounds(_))
+    ));
+
+    // An address so high that its end does not fit in 64 bits.
+    let mut wrapped = sample.bytes.clone();
+    put64(&mut wrapped, HEADER + 16, u64::MAX - 4);
+    assert!(matches!(
+        Image::parse(&wrapped),
+        Err(ImageError::OutOfBounds(_))
+    ));
+
+    // An entry point outside the image.
+    let mut astray = sample.bytes.clone();
+    put64(&mut astray, 24, 0x10_0000);
+    assert_eq!(
+        Image::parse(&astray).unwrap_err(),
+        ImageError::OutOfBounds("entry point")
+    );
+
+    // A dynamic table outside the image.
+    let mut outside = sample.bytes.clone();
+    put64(&mut outside, HEADER + SEGMENT + 16, 0x10_0000);
+    assert_eq!(
+        Image::parse(&outside).unwrap_err(),
+        ImageError::OutOfBounds("dynamic table")
+    );
+
+    // A relocation that points outside the image.
+    let mut far = sample.bytes.clone();
+    put64(&mut far, RELOCATION_AT, 0x1ffc);
+    let image = Image::parse(&far).unwrap();
+    let mut memory = vec![0u8; image.span()];
+    assert_eq!(
+        image.place(&mut memory, 0x4000_0000).unwrap_err(),
+        ImageError::OutOfBounds("relocated place")
+    );
+
+    // A relocation table that runs past the image.
+    let mut long = sample.bytes.clone();
+    put64(&mut long, DYNAMIC_AT + 16 + 8, 0x10_0000);
+    let image = Image::parse(&long).unwrap();
+    assert_eq!(
+        image.place(&mut memory, 0x4000_0000).unwrap_err(),
+        ImageError::OutOfBounds("relocation table")
+    );
+
+    // A relocation of a kind that needs a symbol.
+    let mut symbolic = sample.bytes.clone();
+    put64(&mut symbolic, RELOCATION_AT + 8, 1);
+    let image = Image::parse(&symbolic).unwrap();
+    assert_eq!(
+        image.place(&mut memory, 0x4000_0000).unwrap_err(),
+        ImageError::Relocation(1)
+    );
+
+    // Memory smaller than the image.
+    let image = Image::parse(&sample.bytes).unwrap();
+    let mut small = vec![0u8; image.span() - 1];
+    assert_eq!(
+        image.place(&mut small, 0x4000_0000).unwrap_err(),
+        ImageError::TooSmall {
+            needed: 0x2000,
+            given: 0x1fff
+        }
+    );
+}

@@ -1,0 +1,326 @@
+//! The kernel's image: an ELF file of position independent x86-64 code.
+//!
+//! The image says which parts of the file go where, counted from address 0, and lists the
+//! places that hold an address and so depend on where the image ends up. [`Image::parse`]
+//! checks the file, and [`Image::place`] copies it into memory the caller has for it and
+//! fills those places in. Nothing here asks the host for memory or runs the image, so it
+//! reads any file without trusting it: a file that is cut short or lies about its sizes is
+//! an error, never a panic and never a write outside the caller's memory.
+
+use std::fmt;
+
+const PAGE: u64 = 4096;
+
+const HEADER_SIZE: usize = 64;
+const SEGMENT_SIZE: usize = 56;
+const DYNAMIC_SIZE: usize = 16;
+const RELOCATION_SIZE: usize = 24;
+
+const CLASS_64: u8 = 2;
+const LITTLE_ENDIAN: u8 = 1;
+const TYPE_POSITION_INDEPENDENT: u16 = 3;
+const MACHINE_X86_64: u16 = 62;
+
+const SEGMENT_LOAD: u32 = 1;
+const SEGMENT_DYNAMIC: u32 = 2;
+
+const DYNAMIC_END: u64 = 0;
+const DYNAMIC_RELOCATIONS: u64 = 7;
+const DYNAMIC_RELOCATIONS_SIZE: u64 = 8;
+const DYNAMIC_RELOCATION_SIZE: u64 = 9;
+
+/// The one kind of relocation a position independent image needs when all its symbols are
+/// its own: the place holds the image's address plus a constant.
+const RELOCATION_RELATIVE: u32 = 8;
+
+/// Why a file is not a kernel image this host can place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageError {
+    /// The file ends before something it says it has.
+    Truncated(&'static str),
+    /// The file is not an ELF file of position independent x86-64 code.
+    NotAnImage(&'static str),
+    /// A part of the image lies outside the image's own span, or two sizes disagree.
+    OutOfBounds(&'static str),
+    /// The image needs a kind of relocation other than "this address plus a constant".
+    Relocation(u32),
+    /// The memory given to [`Image::place`] is smaller than [`Image::span`].
+    TooSmall { needed: usize, given: usize },
+}
+
+impl fmt::Display for ImageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ImageError::Truncated(what) => {
+                write!(f, "the kernel image ends before its {what}")
+            }
+            ImageError::NotAnImage(why) => {
+                write!(f, "the file is not a kernel image: {why}")
+            }
+            ImageError::OutOfBounds(what) => {
+                write!(f, "the kernel image's {what} lies outside the image")
+            }
+            ImageError::Relocation(kind) => write!(
+                f,
+                "the kernel image has a relocation of kind {kind}, and only kind \
+                 {RELOCATION_RELATIVE} (the image's address plus a constant) can be applied"
+            ),
+            ImageError::TooSmall { needed, given } => write!(
+                f,
+                "the kernel image needs {needed} bytes of memory and was given {given}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ImageError {}
+
+/// What the code in a part of the image may do with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Access {
+    pub read: bool,
+    pub write: bool,
+    pub execute: bool,
+}
+
+/// One part of the image: bytes of the file that go at an address, and the room after them
+/// that starts as zeros.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    /// Where the part goes, counted from the start of the image.
+    pub address: u64,
+    /// How much room it takes there.
+    pub size: u64,
+    /// Where its bytes are in the file, and how many.
+    pub file_offset: u64,
+    pub file_size: u64,
+    pub access: Access,
+}
+
+/// A kernel image that has been checked.
+#[derive(Debug, Clone)]
+pub struct Image<'a> {
+    file: &'a [u8],
+    segments: Vec<Segment>,
+    entry: u64,
+    span: u64,
+    dynamic: Option<(u64, u64)>,
+}
+
+/// The image as it sits in memory after [`Image::place`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed {
+    /// The address of the kernel's entry point.
+    pub entry: u64,
+    /// How many places were filled in with an address.
+    pub relocations: usize,
+}
+
+impl<'a> Image<'a> {
+    /// Checks that `file` is a kernel image and reads where its parts go.
+    pub fn parse(file: &'a [u8]) -> Result<Self, ImageError> {
+        let header = file
+            .get(..HEADER_SIZE)
+            .ok_or(ImageError::Truncated("header"))?;
+        if header[..4] != [0x7f, b'E', b'L', b'F'] {
+            return Err(ImageError::NotAnImage("it is not an ELF file"));
+        }
+        if header[4] != CLASS_64 || header[5] != LITTLE_ENDIAN {
+            return Err(ImageError::NotAnImage("it is not 64-bit little endian"));
+        }
+        if u16_at(header, 16) != TYPE_POSITION_INDEPENDENT {
+            return Err(ImageError::NotAnImage("it is not position independent"));
+        }
+        if u16_at(header, 18) != MACHINE_X86_64 {
+            return Err(ImageError::NotAnImage("it is not x86-64 code"));
+        }
+        let entry = u64_at(header, 24);
+        let table = u64_at(header, 32);
+        let entry_size = usize::from(u16_at(header, 54));
+        let count = usize::from(u16_at(header, 56));
+        if count != 0 && entry_size != SEGMENT_SIZE {
+            return Err(ImageError::NotAnImage(
+                "its segment table has entries of an unknown size",
+            ));
+        }
+
+        let mut segments = Vec::new();
+        let mut dynamic = None;
+        let mut span = 0u64;
+        for index in 0..count {
+            let start = usize::try_from(table)
+                .ok()
+                .and_then(|table| table.checked_add(index * SEGMENT_SIZE))
+                .ok_or(ImageError::Truncated("segment table"))?;
+            let entry = start
+                .checked_add(SEGMENT_SIZE)
+                .and_then(|end| file.get(start..end))
+                .ok_or(ImageError::Truncated("segment table"))?;
+            let kind = u32_at(entry, 0);
+            let flags = u32_at(entry, 4);
+            let file_offset = u64_at(entry, 8);
+            let address = u64_at(entry, 16);
+            let file_size = u64_at(entry, 32);
+            let size = u64_at(entry, 40);
+            match kind {
+                SEGMENT_LOAD => {
+                    if file_size > size {
+                        return Err(ImageError::OutOfBounds(
+                            "segment (more bytes in the file than room in memory)",
+                        ));
+                    }
+                    let end = address
+                        .checked_add(size)
+                        .ok_or(ImageError::OutOfBounds("segment"))?;
+                    let file_end = file_offset
+                        .checked_add(file_size)
+                        .ok_or(ImageError::Truncated("segment"))?;
+                    if file_end > file.len() as u64 {
+                        return Err(ImageError::Truncated("segment"));
+                    }
+                    span = span.max(end);
+                    segments.push(Segment {
+                        address,
+                        size,
+                        file_offset,
+                        file_size,
+                        access: Access {
+                            execute: flags & 1 != 0,
+                            write: flags & 2 != 0,
+                            read: flags & 4 != 0,
+                        },
+                    });
+                }
+                SEGMENT_DYNAMIC => dynamic = Some((address, size)),
+                _ => {}
+            }
+        }
+        if segments.is_empty() {
+            return Err(ImageError::NotAnImage("it has nothing to load"));
+        }
+        let span = span
+            .checked_next_multiple_of(PAGE)
+            .ok_or(ImageError::OutOfBounds("segment"))?;
+        if entry >= span {
+            return Err(ImageError::OutOfBounds("entry point"));
+        }
+        if let Some((address, size)) = dynamic {
+            if address.checked_add(size).is_none_or(|end| end > span) {
+                return Err(ImageError::OutOfBounds("dynamic table"));
+            }
+        }
+        usize::try_from(span).map_err(|_| ImageError::OutOfBounds("segment"))?;
+        Ok(Image {
+            file,
+            segments,
+            entry,
+            span,
+            dynamic,
+        })
+    }
+
+    /// How much memory the image takes, in whole pages.
+    pub fn span(&self) -> usize {
+        self.span as usize
+    }
+
+    /// The parts of the image, in the file's order.
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    /// Copies the image into `memory`, which will be at `address` when the kernel runs, and
+    /// fills in every place that holds an address.
+    ///
+    /// `memory` is written from its start for [`Image::span`] bytes: the file's bytes where
+    /// the image has them and zeros everywhere else.
+    pub fn place(&self, memory: &mut [u8], address: u64) -> Result<Placed, ImageError> {
+        let given = memory.len();
+        let memory = memory.get_mut(..self.span()).ok_or(ImageError::TooSmall {
+            needed: self.span(),
+            given,
+        })?;
+        memory.fill(0);
+        for segment in &self.segments {
+            // Checked in parse: the bytes are in the file and the room is inside the span.
+            let from = segment.file_offset as usize;
+            let to = segment.address as usize;
+            let size = segment.file_size as usize;
+            memory[to..to + size].copy_from_slice(&self.file[from..from + size]);
+        }
+
+        let relocations = self.relocations(memory)?;
+        let mut applied = 0;
+        if let Some((table, size)) = relocations {
+            for index in 0..size / RELOCATION_SIZE {
+                let entry = table + index * RELOCATION_SIZE;
+                let place = u64_at(memory, entry);
+                let kind = u64_at(memory, entry + 8) as u32;
+                let addend = u64_at(memory, entry + 16);
+                if kind != RELOCATION_RELATIVE {
+                    return Err(ImageError::Relocation(kind));
+                }
+                let place = usize::try_from(place)
+                    .ok()
+                    .filter(|place| place.checked_add(8).is_some_and(|end| end <= memory.len()))
+                    .ok_or(ImageError::OutOfBounds("relocated place"))?;
+                memory[place..place + 8]
+                    .copy_from_slice(&address.wrapping_add(addend).to_le_bytes());
+                applied += 1;
+            }
+        }
+        Ok(Placed {
+            entry: address.wrapping_add(self.entry),
+            relocations: applied,
+        })
+    }
+
+    /// Where the placed image's relocation table is and how long, from its dynamic table.
+    fn relocations(&self, memory: &[u8]) -> Result<Option<(usize, usize)>, ImageError> {
+        let Some((dynamic, dynamic_size)) = self.dynamic else {
+            return Ok(None);
+        };
+        let mut table = None;
+        let mut size = None;
+        let mut entry_size = RELOCATION_SIZE as u64;
+        // Checked in parse: the dynamic table is inside the span.
+        for index in 0..dynamic_size as usize / DYNAMIC_SIZE {
+            let entry = dynamic as usize + index * DYNAMIC_SIZE;
+            let value = u64_at(memory, entry + 8);
+            match u64_at(memory, entry) {
+                DYNAMIC_END => break,
+                DYNAMIC_RELOCATIONS => table = Some(value),
+                DYNAMIC_RELOCATIONS_SIZE => size = Some(value),
+                DYNAMIC_RELOCATION_SIZE => entry_size = value,
+                _ => {}
+            }
+        }
+        let (Some(table), Some(size)) = (table, size) else {
+            return Ok(None);
+        };
+        if entry_size != RELOCATION_SIZE as u64 {
+            return Err(ImageError::NotAnImage(
+                "its relocation table has entries of an unknown size",
+            ));
+        }
+        if table
+            .checked_add(size)
+            .is_none_or(|end| end > memory.len() as u64)
+        {
+            return Err(ImageError::OutOfBounds("relocation table"));
+        }
+        Ok(Some((table as usize, size as usize)))
+    }
+}
+
+fn u16_at(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes(bytes[at..at + 2].try_into().expect("two bytes"))
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
+}
