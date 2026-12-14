@@ -107,6 +107,7 @@ pub use dsx_hal::{
     video_slots,
 };
 pub use dsx_memory::host_facts;
+pub use dsx_window::{ime, still_frames, text_edit, touch_gestures};
 
 /// The names DSA goes by, which the shared core shows for it: in messages that name the
 /// guest, in the host's mixer and prompts, and to a Linux desktop's portals.
@@ -188,7 +189,6 @@ pub mod host_memory;
 pub mod host_virtualization;
 pub mod idle_vm_trim;
 pub mod image_files;
-pub mod ime;
 pub mod input;
 pub mod input_relay;
 pub mod input_trace;
@@ -230,11 +230,8 @@ pub mod share;
 pub mod stack_tray;
 pub mod start_button;
 pub mod start_failure;
-pub mod still_frames;
 pub mod system_settings;
 pub mod tasks;
-pub mod text_edit;
-pub mod touch_gestures;
 pub mod ui_language;
 pub mod ui_text;
 pub mod update;

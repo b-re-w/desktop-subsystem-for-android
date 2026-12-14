@@ -1,7 +1,7 @@
 //! Closing a window that outlived a window manager restart but only ever shows an empty frame.
 //!
 //! The windows of an app stay open when the window manager crashes or restarts, and the new
-//! window manager shows the tasks in them again. The graphics streams of the apps in Android
+//! window manager shows the tasks in them again. The graphics streams of the apps in the guest
 //! ended with the old renderer, though, and the new renderer does not know the buffers an
 //! app drew into before: such an app's frames reach the window as one colour, and stay so.
 //! Left alone the window is black for good while its task still runs.
@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// How long after the window manager starts the tasks that exist are taken as its
-/// inheritance. A task Android reports later was started with this renderer.
+/// inheritance. A task the guest reports later was started with this renderer.
 pub const INHERIT_WITHIN: Duration = Duration::from_secs(15);
 
 /// How long an inherited task's frames stay one colour before its window is closed. Long
@@ -47,7 +47,7 @@ impl BlankWatch {
         }
     }
 
-    /// Takes `tasks`, the tasks Android has at `now`, as inherited while the window manager
+    /// Takes `tasks`, the tasks the guest has at `now`, as inherited while the window manager
     /// is new. Later calls add nothing.
     pub fn inherit(&mut self, tasks: &[i32], now: Instant) {
         if now.saturating_duration_since(self.started) < INHERIT_WITHIN {

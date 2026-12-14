@@ -2,7 +2,7 @@
 //! manager logs when that changes.
 //!
 //! A task window's picture passes through several buffers as large as the task can be: the
-//! guest's ColorBuffers the hwcomposer composes the task into (the renderer's), the texture the
+//! ColorBuffers the guest's composer composes the task into (the renderer's), the texture the
 //! renderer copies each frame into (the window manager's, which the renderer imports and so
 //! does not hold twice), the window's swapchain, and, while the input trace is on, a copy of the
 //! last frame to compare a press with. Each is a whole frame: 24 MiB for a task of 3072x2048.

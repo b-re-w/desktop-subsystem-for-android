@@ -16,6 +16,7 @@ members = [
     "protocol/schema",
     "protocol/transport",
     "syscall",
+    "window",
 ]
 
 [workspace.package]
@@ -35,4 +36,5 @@ dsx-protocol = { path = "protocol" }
 dsx-protocol-schema = { path = "protocol/schema" }
 dsx-syscall = { path = "syscall" }
 dsx-transport = { path = "protocol/transport" }
+dsx-window = { path = "window" }
 prost = "0.14"
