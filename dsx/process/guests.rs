@@ -102,8 +102,9 @@ pub struct Guests {
     /// The program that is the host process of a guest process.
     program: PathBuf,
     held: Mutex<Held>,
-    /// The thread whose code runs now, for an interrupt to take out of it.
-    running: Mutex<Option<(Arc<Guest>, u32)>>,
+    /// The thread whose code runs on each of the kernel's processors now, for an interrupt
+    /// of that processor to take out of it.
+    running: Mutex<BTreeMap<usize, (Arc<Guest>, u32)>>,
 }
 
 impl Guests {
@@ -120,7 +121,7 @@ impl Guests {
         self.held.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    fn running(&self) -> MutexGuard<'_, Option<(Arc<Guest>, u32)>> {
+    fn running(&self) -> MutexGuard<'_, BTreeMap<usize, (Arc<Guest>, u32)>> {
         self.running.lock().unwrap_or_else(|held| held.into_inner())
     }
 }
@@ -266,7 +267,14 @@ impl Spaces for Guests {
         }
     }
 
-    fn run(&self, thread: u64, registers: &mut Registers, set: bool, waiting: &AtomicU64) -> Left {
+    fn run(
+        &self,
+        processor: usize,
+        thread: u64,
+        registers: &mut Registers,
+        set: bool,
+        waiting: &AtomicU64,
+    ) -> Left {
         let (guest, channel, place) = {
             let mut held = self.held();
             let Held {
@@ -291,9 +299,9 @@ impl Spaces for Guests {
         };
         // From here an interrupt takes the thread out of its code. One that waits already
         // is seen now, and the thread keeps what it is owed for its next run.
-        *self.running() = Some((guest, place));
+        self.running().insert(processor, (guest, place));
         if waiting.load(Ordering::Acquire) != 0 {
-            *self.running() = None;
+            self.running().remove(&processor);
             return Left::Interrupt;
         }
         let owed = match self.held().threads.get_mut(&thread) {
@@ -306,7 +314,7 @@ impl Spaces for Guests {
             Owed::Nothing | Owed::Result => Reply::Resume,
         });
         let request = channel.next();
-        *self.running() = None;
+        self.running().remove(&processor);
         match request {
             Some(Request::Syscall(call)) => {
                 registers[spaces::ORIG_AX] = call.number;
@@ -340,8 +348,8 @@ impl Spaces for Guests {
         }
     }
 
-    fn interrupt(&self) {
-        if let Some((guest, place)) = &*self.running() {
+    fn interrupt(&self, processor: usize) {
+        if let Some((guest, place)) = self.running().get(&processor) {
             guest.stop(*place);
         }
     }

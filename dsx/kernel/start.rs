@@ -15,7 +15,7 @@ use std::sync::Arc;
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
-use crate::time::{Shared, Time};
+use crate::time::{processor, Shared, Time};
 use dsx_memory::{Access, Pool, Window};
 
 /// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
@@ -33,7 +33,8 @@ pub struct HostTable {
     command_line: *const u8,
     print: unsafe extern "sysv64" fn(text: *const u8, length: u64),
     halt: extern "sysv64" fn(code: i32) -> !,
-    /// The interrupts that wait for the kernel, a bit each.
+    /// The interrupts that wait for each of the kernel's processors, a word each and a bit
+    /// each in it, side by side from the first processor's.
     pending: *const AtomicU64,
     clock: unsafe extern "sysv64" fn() -> u64,
     timer: unsafe extern "sysv64" fn(nanoseconds: u64),
@@ -329,10 +330,9 @@ unsafe extern "sysv64" fn guest_run(
 ) {
     let why = match (spaces(), thread.checked_sub(1), time()) {
         (Some(spaces), Some(thread), Some(time)) => {
-            // SAFETY: the kernel keeps the registers until this returns, and the word of
-            // waiting interrupts lives as long as the kernel's time.
-            let (registers, waiting) = unsafe { (&mut *registers, &*time.pending()) };
-            spaces.run(thread, registers, set != 0, waiting)
+            // SAFETY: the kernel keeps the registers until this returns.
+            let registers = unsafe { &mut *registers };
+            spaces.run(processor(), thread, registers, set != 0, time.waiting())
         }
         _ => Left::Gone,
     };
@@ -413,11 +413,11 @@ extern "sysv64" fn guest_set_extended(thread: u64, at: u64, len: u64) -> u64 {
     }
 }
 
-/// An interrupt waits for the kernel: a thread whose code runs is brought back for it. The
-/// kernel's timer calls this from its own thread.
-pub(crate) fn interrupted() {
+/// An interrupt waits for the kernel's `processor`: a thread whose code runs on it is brought
+/// back for it. The kernel's timer calls this from its own thread.
+pub(crate) fn interrupted(processor: usize) {
     if let Some(spaces) = spaces() {
-        spaces.interrupt();
+        spaces.interrupt(processor);
     }
 }
 
@@ -632,7 +632,8 @@ pub fn run_with(
     {
         return Err(StartError::AlreadyRunning);
     }
-    let started = Time::new().and_then(|time| {
+    // The host starts the kernel's first processor only, on this thread.
+    let started = Time::new(1).and_then(|time| {
         Watch::new(
             address,
             address + image.span() as u64,
