@@ -9246,7 +9246,10 @@ impl Worker {
                 let target = AccessibilityTarget::of(result.task_id, result.widget_id);
                 self.shared.publish_accessibility(
                     target,
-                    GuestAccessibility::ActionResult(ActionResult::from_control(result)),
+                    GuestAccessibility::ActionResult(ActionResult::from_control(
+                        result,
+                        crate::IDENTITY.guest,
+                    )),
                 );
             }
             Some(Body::AccessibilityAnnouncement(announcement)) => {

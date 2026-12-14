@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use dsa_host_core::accessibility::{
     chars_to_utf16, from_screen, to_screen, utf16_to_chars, ActionRequest, Changes, ClientPresence,
-    Node, NodeAction, NodeRange, Tree, TreeError, TreeUpdate,
+    GuestRole, Node, NodeAction, NodeRange, Tree, TreeError, TreeUpdate,
 };
 use dsa_host_core::compositor::caption::{CaptionButton, CaptionKind};
 use dsa_host_core::input::WindowGeometry;

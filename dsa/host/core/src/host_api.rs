@@ -9669,7 +9669,7 @@ impl AccessibilityStream {
             Ok(Envelope {
                 body: Some(Body::AccessibilityActionResult(result)),
             }) => Ok(Some(GuestAccessibility::ActionResult(
-                ActionResult::from_host_api(result),
+                ActionResult::from_host_api(result, crate::IDENTITY.guest),
             ))),
             Ok(Envelope {
                 body: Some(Body::AccessibilityAnnouncement(announcement)),

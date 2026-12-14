@@ -1,6 +1,8 @@
 //! The shared core's window layer: one host window for each guest window, and what the user
 //! does in it.
 //!
+//! - [`accessibility`]: the accessibility tree of a task's window, as a host accessibility
+//!   client reads it.
 //! - [`app_windows`]: a user's window settings for each app, and what a task's window does
 //!   with them.
 //! - [`compositor`]: the rules a task window's frames follow on their way to the screen.
@@ -29,6 +31,7 @@
 //! This layer names no guest and no subsystem. The rest of the window code still lives in the
 //! subsystem and moves here a piece at a time.
 
+pub mod accessibility;
 pub mod app_windows;
 pub mod compositor;
 pub mod drag;

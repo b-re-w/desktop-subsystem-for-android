@@ -6,7 +6,7 @@
 //! numbers are UI Automation's own (UIAutomationClient.h): control type IDs from 50000,
 //! pattern IDs from 10000.
 
-use dsa_host_core::accessibility::{Node, NodeAction, Role};
+use dsa_host_core::accessibility::{GuestRole, Node, NodeAction, Role};
 
 /// UI Automation control type IDs.
 pub mod control_type {

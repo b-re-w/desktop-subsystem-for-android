@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use dsa_host_core::accessibility::{
     focus_trace_line, from_screen, role_of, service_focus_trace_line, to_screen,
     AccessibilityTarget, ActionRequest, ActionResult, ClientDemand, ClientPresence, Demand,
-    DemandReason, FocusTrace, Node, NodeAction, NodeRange, NodeStates, PresenceChange, Role, Tree,
-    TreeError, TreeUpdate, MAX_NODES, MAX_TEXT_CHARS, SNAPSHOT_INTERVAL,
+    DemandReason, FocusTrace, GuestRole, Node, NodeAction, NodeRange, NodeStates, PresenceChange,
+    Role, Tree, TreeError, TreeUpdate, MAX_NODES, MAX_TEXT_CHARS, SNAPSHOT_INTERVAL,
 };
 use dsa_host_core::compositor::window_sizing::{density_for_dpi, scale_between, to_window_size};
 use dsa_host_core::input::WindowGeometry;
@@ -313,7 +313,10 @@ fn fr18_the_tree_crosses_the_local_api_unchanged() {
         request_id: 9,
         outcome: Err("the node is gone".into()),
     };
-    assert_eq!(ActionResult::from_host_api(refused.to_host_api()), refused);
+    assert_eq!(
+        ActionResult::from_host_api(refused.to_host_api(), dsa_host_core::IDENTITY.guest),
+        refused
+    );
 }
 
 #[test]
