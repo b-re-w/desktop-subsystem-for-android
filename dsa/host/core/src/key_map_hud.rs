@@ -1232,7 +1232,10 @@ pub type HelpLines = (String, Vec<(String, String, bool)>);
 /// The words of the editor's header beyond [`HudText`]'s.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BarWords {
-    pub auto_save: String,
+    /// Saves the map and closes the editor.
+    pub save: String,
+    /// Closes the editor and leaves the map as it was when the editor opened.
+    pub cancel_edits: String,
     pub import: String,
     pub export: String,
     pub reset: String,
@@ -1451,8 +1454,8 @@ pub fn editor_panels(
     let row = sizes::ROW * scale;
     let gap = 4.0 * scale;
     let mut covered = Vec::new();
-    // The header: the profile chip, the app's design, the two tabs, undo and redo with the
-    // auto save mark, then import, export, reset and help. It is as wide as its parts, in
+    // The header: the profile chip, the app's design, the two tabs, undo and redo, save and
+    // cancel edits, then import, export, reset and help. It is as wide as its parts, in
     // the middle of the top, and wraps onto more rows when the overlay is narrower.
     let px = sizes::PANEL_TEXT * scale;
     let fits = |least: f32, label: &str| -> f32 {
@@ -1460,7 +1463,6 @@ pub fn editor_panels(
     };
     let profile = format!("{} \u{25b8} {}", words.profile, view.profile);
     let design = format!("{} \u{25be}", view.design);
-    let saved = format!("\u{2713} {}", view.bar.auto_save);
     // Each group stays on one row; a group is (button, words, on, enabled) a part, where a
     // part without a button is a mark only.
     type Part = (Option<HudButton>, String, bool, bool);
@@ -1504,7 +1506,15 @@ pub fn editor_panels(
                 false,
                 view.can_redo,
             ),
-            (None, saved, false, true),
+        ],
+        vec![
+            (Some(HudButton::Save), view.bar.save.clone(), true, true),
+            (
+                Some(HudButton::Discard),
+                view.bar.cancel_edits.clone(),
+                false,
+                true,
+            ),
         ],
         vec![
             (

@@ -1083,7 +1083,6 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                     EditorKey::Changed => {
                         mapped.warning = None;
                         out.redraw(window);
-                        self.auto_save(window, &mut out);
                     }
                     EditorKey::Nothing => {}
                 }
@@ -1674,7 +1673,8 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         let design = self.design_words(&package);
         let menu = self.menu_entries(&package);
         let bar = key_map_hud::BarWords {
-            auto_save: self.theme_text.auto_save.to_string(),
+            save: self.words.save.to_string(),
+            cancel_edits: self.theme_text.cancel_edits.to_string(),
             import: self.theme_text.import.to_string(),
             export: self.theme_text.export.to_string(),
             reset: self.theme_text.reset.to_string(),
@@ -1989,7 +1989,6 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         if changed {
             mapped.warning = None;
             out.redraw(window);
-            self.auto_save(window, &mut out);
         }
         out
     }
@@ -2048,7 +2047,6 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             Ok(()) => {
                 mapped.warning = None;
                 out.redraw(window);
-                self.auto_save(window, &mut out);
             }
             Err(why) => {
                 out.log
@@ -2141,7 +2139,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
 
     /// The editor's left button came up.
     pub fn editor_release(&mut self, window: W) -> Effects<W> {
-        let mut out = Effects::default();
+        let out = Effects::default();
         if let Some(editor) = self
             .windows
             .get_mut(&window)
@@ -2149,39 +2147,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         {
             editor.release();
         }
-        self.auto_save(window, &mut out);
         out
-    }
-
-    /// Keeps what the editor over the window made as soon as it changed, so nothing waits for
-    /// the editor to close. A map whose controls share keys is not kept until the user closes
-    /// the editor and is warned of them once.
-    fn auto_save(&mut self, window: W, out: &mut Effects<W>) {
-        let Some(mapped) = self.windows.get(&window) else {
-            return;
-        };
-        let Some(editor) = mapped.editor.as_ref() else {
-            return;
-        };
-        if !editor.map.conflicts().is_empty() {
-            return;
-        }
-        let package = mapped.package.clone();
-        let (made, left_out) = editor.finished();
-        if left_out > 0 || made == self.map(&package) {
-            // A control with no key yet is still being made: it is kept once it has one.
-            return;
-        }
-        match made.checked() {
-            Ok(map) => {
-                self.maps.insert(package, map.clone());
-                out.save = Some(map);
-                out.caption(window);
-            }
-            Err(why) => out
-                .log
-                .push(format!("key map: the edited map was not kept: {why}")),
-        }
     }
 
     /// A mouse button other than the left and right ones went down in the editor: the
@@ -2195,7 +2161,6 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             .is_some_and(|editor| editor.assign(Trigger::Mouse(button)));
         if assigned {
             out.redraw(window);
-            self.auto_save(window, &mut out);
         }
         out
     }
@@ -3209,18 +3174,26 @@ mod tests {
     }
 
     #[test]
-    fn fr44_the_editor_keeps_each_change_as_it_is_made() {
+    fn fr44_changes_wait_for_save_and_cancel_edits_returns_to_the_opening_map() {
         let mut windows = host();
         windows.window_opened(1, GAME, 7);
         windows.set_maps(&[space_tap(true)], &frame);
         let now = Instant::now();
         windows.toggle_editor(1, true, &frame, now);
         let out = windows.hud_button(1, HudButton::Add(ControlKind::Joystick), &frame, now);
-        let kept = out.save.expect("the new joystick is kept at once");
-        assert_eq!(kept.controls.len(), 2);
-        // Closing keeps nothing more: it was kept already.
-        let out = windows.toggle_editor(1, true, &frame, now);
+        assert!(out.save.is_none(), "a change waits for Save");
+        // Cancel edits closes the editor and keeps the map it opened with.
+        let out = windows.hud_button(1, HudButton::Discard, &frame, now);
         assert!(out.save.is_none());
+        assert!(!windows.editing(1));
+        assert_eq!(windows.map(GAME).controls.len(), 1);
+        // Save keeps what the editor made.
+        windows.toggle_editor(1, true, &frame, now);
+        windows.hud_button(1, HudButton::Add(ControlKind::Joystick), &frame, now);
+        let out = windows.hud_button(1, HudButton::Save, &frame, now);
+        let kept = out.save.expect("Save keeps the new joystick");
+        assert_eq!(kept.controls.len(), 2);
+        assert!(!windows.editing(1));
     }
 
     #[test]

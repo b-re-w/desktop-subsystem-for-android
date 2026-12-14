@@ -1,5 +1,5 @@
 //! The words of the key map's designs and of the parts that came with them: the designs'
-//! names, the editor's header (the design selector, auto save, import, export, reset and
+//! names, the editor's header (the design selector, save, cancel edits, import, export, reset and
 //! help), the title bar's buttons, the legend along the bottom and the help panel, in each of
 //! the languages the interface is shown in.
 
@@ -16,8 +16,8 @@ pub struct ThemeText {
     pub default_of: &'static str,
     /// The selector's accessible name: the design of this app.
     pub design: &'static str,
-    /// Said beside undo and redo: every change is kept as it is made.
-    pub auto_save: &'static str,
+    /// The header's button that takes the editor back to the map it opened with, beside Save.
+    pub cancel_edits: &'static str,
     pub import: &'static str,
     pub export: &'static str,
     /// Takes every control off the current profile.
@@ -80,7 +80,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Arcade",
             "{name} (default)",
             "Design of this app",
-            "Auto-saved",
+            "Cancel edits",
             "Import",
             "Export",
             "Reset",
@@ -122,7 +122,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "아케이드",
             "{name}(기본)",
             "이 앱의 디자인",
-            "자동 저장",
+            "수정 취소",
             "가져오기",
             "내보내기",
             "초기화",
@@ -164,7 +164,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "アーケード",
             "{name}(既定)",
             "このアプリのデザイン",
-            "自動保存",
+            "編集を取り消す",
             "読み込み",
             "書き出し",
             "リセット",
@@ -206,7 +206,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "街机",
             "{name}(默认)",
             "此应用的设计",
-            "自动保存",
+            "取消编辑",
             "导入",
             "导出",
             "重置",
@@ -248,7 +248,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "街機",
             "{name}(預設)",
             "此應用程式的設計",
-            "自動儲存",
+            "取消編輯",
             "匯入",
             "匯出",
             "重設",
@@ -290,7 +290,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Arcade",
             "{name} (predeterminado)",
             "Diseño de esta app",
-            "Guardado automático",
+            "Cancelar cambios",
             "Importar",
             "Exportar",
             "Restablecer",
@@ -332,7 +332,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Arcade",
             "{name} (par défaut)",
             "Design de cette app",
-            "Enregistré automatiquement",
+            "Annuler les modifications",
             "Importer",
             "Exporter",
             "Réinitialiser",
@@ -374,7 +374,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Arcade",
             "{name} (Standard)",
             "Design dieser App",
-            "Automatisch gespeichert",
+            "Änderungen verwerfen",
             "Importieren",
             "Exportieren",
             "Zurücksetzen",
@@ -416,7 +416,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Fliperama",
             "{name} (padrão)",
             "Design deste app",
-            "Salvo automaticamente",
+            "Cancelar edições",
             "Importar",
             "Exportar",
             "Redefinir",
@@ -458,7 +458,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Аркада",
             "{name} (по умолчанию)",
             "Оформление этого приложения",
-            "Сохраняется автоматически",
+            "Отменить правки",
             "Импорт",
             "Экспорт",
             "Сбросить",
@@ -500,7 +500,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Arcade",
             "{name} (predefinito)",
             "Design di questa app",
-            "Salvataggio automatico",
+            "Annulla modifiche",
             "Importa",
             "Esporta",
             "Reimposta",
@@ -542,7 +542,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Arcade",
             "{name} (mặc định)",
             "Thiết kế của ứng dụng này",
-            "Tự động lưu",
+            "Hủy chỉnh sửa",
             "Nhập",
             "Xuất",
             "Đặt lại",
@@ -584,7 +584,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Arkade",
             "{name} (bawaan)",
             "Desain aplikasi ini",
-            "Tersimpan otomatis",
+            "Batalkan perubahan",
             "Impor",
             "Ekspor",
             "Atur ulang",
@@ -626,7 +626,7 @@ const ROWS: [(UiLanguage, [&str; 37]); 14] = [
             "Atari",
             "{name} (varsayılan)",
             "Bu uygulamanın tasarımı",
-            "Otomatik kaydedildi",
+            "Düzenlemeyi iptal et",
             "İçe aktar",
             "Dışa aktar",
             "Sıfırla",
@@ -669,7 +669,7 @@ pub fn theme_text(language: UiLanguage) -> ThemeText {
         names: [row[0], row[1], row[2], row[3], row[4], row[5]],
         default_of: row[6],
         design: row[7],
-        auto_save: row[8],
+        cancel_edits: row[8],
         import: row[9],
         export: row[10],
         reset: row[11],
@@ -720,7 +720,10 @@ mod tests {
             // SF keeps its name in every language.
             assert_eq!(words.name(ThemeId::Sf), "SF");
             if language != UiLanguage::English {
-                assert_ne!(words.auto_save, theme_text(UiLanguage::English).auto_save);
+                assert_ne!(
+                    words.cancel_edits,
+                    theme_text(UiLanguage::English).cancel_edits
+                );
             }
         }
         assert_eq!(
