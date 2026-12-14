@@ -66,6 +66,20 @@ impl Overlay {
 /// same size and weight, wrapped by words at the same width.
 struct PangoMeasure {
     text: crate::compositor::text::Text,
+    /// The face of the HUD being laid out.
+    face: std::cell::Cell<dsa_host_core::key_map_theme::Face>,
+}
+
+/// The Pango family a key map design's `face` is written in on a Linux desktop.
+pub(crate) fn face_family(face: dsa_host_core::key_map_theme::Face) -> &'static std::ffi::CStr {
+    use dsa_host_core::key_map_theme::Face;
+    match face {
+        Face::Mono => c"Monospace",
+        Face::Gothic => c"Noto Sans CJK KR, Sans",
+        Face::Display => c"Cantarell, Sans",
+        Face::Round => c"NanumSquareRound, Sans",
+        Face::Text => c"Noto Sans, Sans",
+    }
 }
 
 impl std::fmt::Debug for PangoMeasure {
@@ -77,7 +91,13 @@ impl std::fmt::Debug for PangoMeasure {
 impl dsa_host_core::key_map_hud::TextMeasure for PangoMeasure {
     fn width(&self, words: &str, px: f32, bold: bool) -> f32 {
         self.text
-            .mono_size(words, f64::from(px), None, bold)
+            .face_size(
+                words,
+                f64::from(px),
+                None,
+                bold,
+                face_family(self.face.get()),
+            )
             .map_or_else(
                 || dsa_host_core::key_map_hud::text_width(words, px),
                 |(width, _)| width as f32,
@@ -87,11 +107,21 @@ impl dsa_host_core::key_map_hud::TextMeasure for PangoMeasure {
     fn height(&self, words: &str, px: f32, bold: bool, width: f32) -> f32 {
         let wrap = width.max(1.0).min(u32::MAX as f32) as u32;
         self.text
-            .mono_size(words, f64::from(px), Some(wrap), bold)
+            .face_size(
+                words,
+                f64::from(px),
+                Some(wrap),
+                bold,
+                face_family(self.face.get()),
+            )
             .map_or_else(
                 || dsa_host_core::key_map_hud::text_height(words, px, width),
                 |(_, height)| height as f32,
             )
+    }
+
+    fn use_face(&self, face: dsa_host_core::key_map_theme::Face) {
+        self.face.set(face);
     }
 }
 
@@ -107,10 +137,14 @@ pub struct KeyMaps {
 impl KeyMaps {
     pub fn new(language: UiLanguage) -> KeyMaps {
         let mut host = KeyMapWindows::new(ShortcutStyle::Control, key_map_text(language))
-            .with_words(hud_text(language));
+            .with_words(hud_text(language))
+            .with_language(language);
         // The HUD sizes its boxes by what Pango lays out, as the overlay draws it.
         match crate::compositor::text::Text::load() {
-            Ok(text) => host.set_text_measure(std::rc::Rc::new(PangoMeasure { text })),
+            Ok(text) => host.set_text_measure(std::rc::Rc::new(PangoMeasure {
+                text,
+                face: std::cell::Cell::new(dsa_host_core::key_map_theme::Face::Mono),
+            })),
             Err(why) => eprintln!(
                 "dsa-app-window: key map: Pango cannot measure the HUD's text ({why}); it is 
                  sized by rule"
@@ -164,6 +198,11 @@ impl State {
                 Some(saver) => saver.save(map),
                 None => log("key map: the map is not kept: no service to keep it"),
             }
+        }
+        if out.file.is_some() {
+            // The compositor has no file chooser of its own; the Games page of DSA Settings
+            // imports and exports profiles.
+            log("key map: import and export are on the Games page of DSA Settings");
         }
         // The touches the mouse view lifted are out first; then its pointer lock follows.
         for (task_id, on) in out.view_lock {
@@ -297,10 +336,15 @@ impl State {
     }
 
     /// The service's maps, every one the user has.
-    pub fn key_map_set_maps(&mut self, maps: &[KeyMap]) {
+    pub fn key_map_set_maps(
+        &mut self,
+        maps: &[KeyMap],
+        look: &dsa_host_core::key_map_theme::KeyMapLook,
+    ) {
         let windows = &self.windows;
         let frame = |task_id: i32| frame_of(windows, task_id);
-        let out = self.key_maps.host.set_maps(maps, &frame);
+        let mut out = self.key_maps.host.set_look(look);
+        out.extend(self.key_maps.host.set_maps(maps, &frame));
         self.key_map_apply(out);
     }
 
@@ -524,8 +568,9 @@ impl State {
         let scale = window.model.scale.max(1);
         let parent = window.surface.clone();
         let text = self.text.as_ref();
+        let family = face_family(hud.face());
         let pixels = paint_prims(&hud.prims, size, &mut |words, px, bold, width| {
-            let coverage = text?.mono_paragraph(words, f64::from(px), width, bold)?;
+            let coverage = text?.face_paragraph(words, f64::from(px), width, bold, family)?;
             Some(TextImage {
                 width: coverage.width,
                 height: coverage.height,

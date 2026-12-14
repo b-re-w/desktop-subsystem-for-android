@@ -192,7 +192,10 @@ enum Message {
         accent: u32,
     },
     /// The user's key maps, as the watch brings them.
-    KeyMaps(Vec<dsa_host_core::key_map::KeyMap>),
+    KeyMaps(
+        Vec<dsa_host_core::key_map::KeyMap>,
+        dsa_host_core::key_map_theme::KeyMapLook,
+    ),
     /// A game controller changed (`true`) or went away: the key map of the window with the
     /// keyboard focus works the controls bound to it.
     Pad(dsa_host_core::key_map::PadInput, bool),
@@ -817,7 +820,8 @@ fn follow_key_maps(to_main: ToMain) -> dsa_host_core::key_map_follow::KeyMapSave
         move |maps: Vec<dsa_host_core::key_map::KeyMap>,
               look: dsa_host_core::key_map_theme::KeyMapLook| {
             to_main.send(Message::KeyMaps(maps, look));
-    });
+        },
+    );
     let saver = KeyMapSaver::new(Arc::clone(&connect), KEY_MAP_BUILD, Arc::clone(&lines));
     if let Err(why) = key_map_follow::follow(
         connect,
@@ -1191,7 +1195,7 @@ impl Main {
                 .title_bar_action(command.task_id, command.action),
             Message::Widget(command) => self.desktop.state.widget_command(command),
             Message::WidgetLook { dark, accent } => self.desktop.state.widget_look(dark, accent),
-            Message::KeyMaps(maps) => self.desktop.state.key_map_set_maps(&maps),
+            Message::KeyMaps(maps, look) => self.desktop.state.key_map_set_maps(&maps, &look),
             Message::Pad(pad, connected) => self.desktop.state.key_map_pad(pad, connected),
         }
     }
@@ -1538,11 +1542,8 @@ impl Main {
             open
         });
         for (task_id, window) in windows {
-            let profile = window
-                .key_map_caption
-                .as_ref()
-                .map(|(shown, _)| shown.profile.as_str());
-            let facts = window_facts(&window.model, &window.title_bar, profile);
+            let shown = window.key_map_caption.as_ref().map(|(shown, _)| shown);
+            let facts = window_facts(&window.model, &window.title_bar, shown);
             if self.accessible.get(task_id) != Some(&facts) {
                 accessibility.sync(*task_id, facts.clone());
                 self.accessible.insert(*task_id, facts);
