@@ -8,8 +8,7 @@
     uv run dsa/brand/generate.py --out D   # writes them under D instead, same layout
 
 It writes the Windows .ico files (16 to 256 px, the small sizes from the small masters),
-the notification area icons (a 1 px line glyph per taskbar theme), the panel indicator's
-symbolic status icon, the Linux colour and symbolic SVGs, the macOS .icns (16 to
+each host's tray icon in its own idiom with its state badges (`tray.py`), the Linux colour and symbolic SVGs, the macOS .icns (16 to
 1024 px) of DSA and of each companion app, its layered Icon Composer source and menu bar
 template, and the README logo. No icon carries a badge: Settings and Files are the plain
 symbol and the APK Installer is its own open box drawing.
@@ -21,6 +20,7 @@ import sys
 from pathlib import Path
 
 import icons
+import tray
 
 BRAND = icons.BRAND
 
@@ -88,19 +88,7 @@ def windows(out):
         ]
         write(out, path.with_suffix(".ico"), ico(images))
         write(out, path.with_suffix(".png"), images[-1][1])
-    for theme, path in icons.WINDOWS_TRAY.items():
-        colour = icons.TRAY_COLOURS[theme]
-        images = [
-            (size, render(tray_master(size).replace(icons.TRAY_INK, colour), size))
-            for size in icons.TRAY_SIZES
-        ]
-        write(out, path, ico(images))
-
-
-def tray_master(size):
-    """The notification area master whose grid puts the 1 px line on pixel centres at
-    `size`."""
-    return master(icons.TRAY_GRIDS.get(size, icons.TRAY_GRID_DEFAULT))
+    tray.windows(out, master, render, ico, write)
 
 
 def linux(out):
@@ -114,7 +102,7 @@ def linux(out):
         else:
             write(out, scalable, colour)
             write(out, symbolic_path, symbolic)
-    write(out, icons.LINUX_TRAY, master("tray-symbolic"))
+    tray.linux(out, master, write)
 
 
 def macos_layer(svg, keep):
@@ -160,9 +148,7 @@ def macos(out):
         "supported-platforms": {"squares": ["macOS"]},
     }
     write(out, icons.MACOS_ICON / "icon.json", json.dumps(manifest, indent=2) + "\n")
-    template = master("menubar-template")
-    for path, pixels in icons.MACOS_MENU_BAR:
-        write(out, path, render(template, pixels))
+    tray.macos(out, master, render, write)
 
 
 def readme(out):

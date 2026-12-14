@@ -136,7 +136,7 @@ def fr17_the_notification_area_icons_are_one_colour_line_glyphs(out):
     """Each notification area .ico holds every size from 100 % to 300 % scale and the eight
     every .ico holds, and every pixel of it is the taskbar's one colour: near black for a
     light taskbar, white for a dark one, like the system's own glyphs."""
-    for theme, path in icons.WINDOWS_TRAY.items():
+    for (theme, badge), path in icons.WINDOWS_TRAY.items():
         data = read(out, path)
         if data is None:
             continue
@@ -154,45 +154,64 @@ def fr17_the_notification_area_icons_are_one_colour_line_glyphs(out):
             if any(max(abs(a - b) for a, b in zip(p, colour)) > 3 for p in inked if p[3] >= 64):
                 fail(f"the {size} px image of {path.name} is not only {icons.TRAY_COLOURS[theme]}")
             # A line glyph, not a filled silhouette: most of the box stays clear.
-            if len(inked) > size * size // 2:
+            if not badge and len(inked) > size * size // 2:
                 fail(f"the {size} px image of {path.name} is a filled shape, not a line glyph")
             # The line is about 1 px at 100 %: the outline's corner pixels are fully inked.
-            if size == 16 and sum(1 for p in inked if p[3] == 255) < 30:
+            if size == 16 and not badge and sum(1 for p in inked if p[3] == 255) < 30:
                 fail(f"the 16 px image of {path.name} has no sharp 1 px line")
     for grid in {icons.TRAY_GRID_DEFAULT, *icons.TRAY_GRIDS.values()}:
         svg = (icons.BRAND / f"{grid}.svg").read_text(encoding="utf-8")
         if 'stroke-width="1"' not in svg or icons.TRAY_INK not in svg or "<mask" in svg:
             fail(f"{grid}.svg is not a 1 px line glyph in {icons.TRAY_INK}")
+    tray_badges_differ(out, lambda badge: [p for (_, b), p in icons.WINDOWS_TRAY.items() if b == badge])
+
+
+def tray_badges_differ(out, files_of):
+    """Each badge's files are drawings of their own, not copies of the plain icon."""
+    plain = [read(out, path) for path in files_of("")]
+    for badge in icons.TRAY_BADGES:
+        if badge:
+            for ours, base in zip((read(out, path) for path in files_of(badge)), plain):
+                if ours is not None and ours == base:
+                    fail(f"the {badge} tray icon is the plain one")
 
 
 def fr17_the_menu_bar_icon_is_a_template_image(out):
     """The menu bar image is black with transparency only, the form of a template image the
-    system colours."""
-    for path, pixels in icons.MACOS_MENU_BAR:
+    system colours, and a filled glyph like the menu bar's own (more ink than a 1 px
+    outline)."""
+    for path, pixels, badge in icons.MACOS_MENU_BAR:
         image = read(out, path)
         rows = png_pixels(image) if image is not None else None
         if rows is None:
             continue
         if any(p[:3] != (0, 0, 0) for row in rows for p in row if p[3]):
             fail(f"{path.name} is not black on a clear background")
+        solid = sum(1 for row in rows for p in row if p[3] == 255)
+        if solid < pixels * pixels // 5:
+            fail(f"{path.name} is not a filled glyph")
+    tray_badges_differ(out, lambda badge: [p for p, _, b in icons.MACOS_MENU_BAR if b == badge])
 
 
 def fr17_the_panel_icon_is_a_symbolic_status_icon(out):
     """The panel indicator's icon is a symbolic icon in hicolor/scalable/status: its name
     ends in -symbolic and it is filled shapes of one colour, no strokes, so the panel can
     recolour it."""
-    if not icons.LINUX_TRAY_NAME.endswith("-symbolic"):
-        fail(f"{icons.LINUX_TRAY_NAME} is not a symbolic icon name")
-    if icons.LINUX_TRAY.parent.as_posix().split("/")[-2:] != ["scalable", "status"]:
-        fail(f"{icons.LINUX_TRAY} is not in hicolor/scalable/status")
-    data = read(out, icons.LINUX_TRAY)
-    if data is None:
-        return
     import re
 
-    colours = set(re.findall(rb'#[0-9a-fA-F]{6}', data))
-    if colours != {b"#bebebe"} or b"stroke" in data or b'viewBox="0 0 16 16"' not in data:
-        fail(f"{icons.LINUX_TRAY.name} is not one #bebebe fill on the 16 px grid")
+    for badge, name in icons.LINUX_TRAY_NAMES.items():
+        path = icons.LINUX_TRAY[badge]
+        if not name.endswith("-symbolic") or path.stem != name:
+            fail(f"{name} is not a symbolic icon name")
+        if path.parent.as_posix().split("/")[-2:] != ["scalable", "status"]:
+            fail(f"{path} is not in hicolor/scalable/status")
+        data = read(out, path)
+        if data is None:
+            continue
+        colours = set(re.findall(rb"#[0-9a-fA-F]{6}", data))
+        if colours != {b"#bebebe"} or b"stroke" in data or b'viewBox="0 0 16 16"' not in data:
+            fail(f"{path.name} is not one #bebebe fill on the 16 px grid")
+    tray_badges_differ(out, lambda badge: [icons.LINUX_TRAY[badge]])
 
 
 def fr17_every_linux_app_has_a_colour_and_a_symbolic_icon(out):
@@ -230,7 +249,7 @@ def fr17_the_macos_icon_holds_every_size_and_its_layers(out):
             size = icons.MACOS_LAYER_SIZE
             if layer is not None and png_size(layer) != (size, size):
                 fail(f"the layer {name}.png is not {size} px")
-    for path, pixels in icons.MACOS_MENU_BAR:
+    for path, pixels, _ in icons.MACOS_MENU_BAR:
         image = read(out, path)
         if image is not None and png_size(image) != (pixels, pixels):
             fail(f"{path.name} is not {pixels} px")
@@ -307,6 +326,10 @@ def plain_symbol(out, app):
 BADGE_MARKS = [b"badge", b'cx="51" cy="51"']
 
 
+# The tray masters, which carry the tray's state badges.
+TRAY_MASTERS = {"tray-16.svg", "tray-20.svg", "tray-symbolic.svg", "menubar-template.svg"}
+
+
 def lf(text):
     """A text file with the line ends a checkout on Windows may have given it undone."""
     return text.replace(b"\r\n", b"\n")
@@ -336,7 +359,9 @@ def fr29_the_files_icon_has_no_badge(out):
 
 
 def fr17_no_icon_has_a_badge(out):
-    """Every companion app is checked, and the generator can no longer draw a badge."""
+    """Every companion app is checked, and the generator can no longer draw a badge on an
+    app icon. The tray icons are not app icons: their state badges say whether Android runs,
+    and `tray.py` draws them from the tray masters, which this check leaves out."""
     checked = {"settings", "files", *icons.OWN_MASTERS}
     if set(icons.COMPANION_APPS) != checked:
         fail(f"the companion apps {sorted(set(icons.COMPANION_APPS) - checked)} are not checked")
@@ -347,6 +372,8 @@ def fr17_no_icon_has_a_badge(out):
         if drawing in generator:
             fail(f"generate.py draws a badge ({drawing})")
     for svg in sorted(icons.BRAND.glob("*.svg")):
+        if svg.name in TRAY_MASTERS:
+            continue
         if any(mark in svg.read_bytes() for mark in BADGE_MARKS):
             fail(f"the master {svg.name} draws a badge")
 
