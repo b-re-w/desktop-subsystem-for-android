@@ -59,6 +59,11 @@ on:
         description: "Kernel test: a WSL kernel tag to build instead of the pinned one; empty for the pinned one"
         required: false
         default: ""
+      core_kernel:
+        description: "Core kernel test: build the Linux kernel with the core's architecture (being written)"
+        type: boolean
+        required: false
+        default: false
       installer:
         description: "Installer test: build, install and uninstall the Windows installer"
         type: boolean
@@ -134,6 +139,13 @@ jobs:
     with:
       tag: ${{ inputs.kernel_tag }}
 
+  core-kernel:
+    name: Run the core kernel test
+    if: inputs.core_kernel
+    permissions:
+      contents: read
+    uses: ./.github/workflows/test-kernel-core.yml
+
   installer:
     name: Run the installer test
     if: inputs.installer
@@ -181,7 +193,7 @@ jobs:
   result:
     name: Report the checks result
     if: always()
-    needs: [test, graphics, image, kernel, installer, real-installer, linux-package, macos-package]
+    needs: [test, graphics, image, kernel, core-kernel, installer, real-installer, linux-package, macos-package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
