@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+#ifndef _ASM_HOSTED_PAGE_H
+#define _ASM_HOSTED_PAGE_H
+
+#include <linux/const.h>
+#include <vdso/page.h>
+
+#ifndef __ASSEMBLY__
+
+/*
+ * The kernel's physical memory is one range of the host process's address space, which the
+ * host process chooses when it starts. Physical address 0 is the first byte of that range,
+ * so a physical address and its kernel address differ by where the range begins.
+ */
+extern unsigned long hosted_memory_base;
+
+#define PAGE_OFFSET		hosted_memory_base
+
+#define __pa(address)		((unsigned long)(address) - PAGE_OFFSET)
+#define __va(physical)		((void *)((unsigned long)(physical) + PAGE_OFFSET))
+
+#define clear_page(page)	memset((page), 0, PAGE_SIZE)
+#define copy_page(to, from)	memcpy((to), (from), PAGE_SIZE)
+
+#define clear_user_page(page, address, pg)	clear_page(page)
+#define copy_user_page(to, from, address, pg)	copy_page(to, from)
+
+typedef struct { unsigned long pte; } pte_t;
+typedef struct { unsigned long pmd; } pmd_t;
+typedef struct { unsigned long pud; } pud_t;
+typedef struct { unsigned long pgd; } pgd_t;
+typedef struct { unsigned long pgprot; } pgprot_t;
+typedef struct page *pgtable_t;
+
+#define pte_val(x)	((x).pte)
+#define pmd_val(x)	((x).pmd)
+#define pud_val(x)	((x).pud)
+#define pgd_val(x)	((x).pgd)
+#define pgprot_val(x)	((x).pgprot)
+
+#define __pte(x)	((pte_t) { (x) })
+#define __pmd(x)	((pmd_t) { (x) })
+#define __pud(x)	((pud_t) { (x) })
+#define __pgd(x)	((pgd_t) { (x) })
+#define __pgprot(x)	((pgprot_t) { (x) })
+
+#define ARCH_PFN_OFFSET		0UL
+
+#define virt_to_pfn(address)	(__pa(address) >> PAGE_SHIFT)
+#define pfn_to_virt(pfn)	__va((unsigned long)(pfn) << PAGE_SHIFT)
+#define virt_to_page(address)	pfn_to_page(virt_to_pfn(address))
+#define page_to_virt(page)	pfn_to_virt(page_to_pfn(page))
+#define virt_addr_valid(address)	pfn_valid(virt_to_pfn(address))
+
+#endif /* __ASSEMBLY__ */
+
+#define VM_DATA_DEFAULT_FLAGS	VM_DATA_FLAGS_NON_EXEC
+
+#include <asm-generic/memory_model.h>
+#include <asm-generic/getorder.h>
+
+#endif
