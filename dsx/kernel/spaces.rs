@@ -3,7 +3,9 @@
 //! The kernel keeps every process's page tables, and no processor reads them. Each address
 //! space the kernel makes has a counterpart on the host that holds what is attached for the
 //! processes that live in it, and the kernel tells the host of every page that appears,
-//! changes or goes. [`Spaces`] is what a host answers those calls with.
+//! changes or goes. The code of a process runs on the host too: the kernel asks the host to
+//! run a thread of a space and hears why the thread left its code. [`Spaces`] is what a host
+//! answers those calls with.
 
 use dsx_memory::Access;
 use std::collections::BTreeMap;
@@ -25,6 +27,76 @@ pub trait Spaces: Sync {
 
     /// Nothing is at `guest` for `pages` pages any more.
     fn unmap(&self, space: u64, guest: u64, pages: u64);
+
+    /// A new thread to run code in `space`. `None` when the host cannot run one, which ends
+    /// the process that asked.
+    fn thread_open(&self, space: u64) -> Option<u64>;
+
+    /// The kernel has no use for the thread any more.
+    fn thread_close(&self, thread: u64);
+
+    /// Runs the thread's code until it needs the kernel, and says why it left. With `set`
+    /// the thread runs on with exactly `registers`; without, as it stands, and if it left
+    /// for a system call, with `registers[AX]` as the call's result.
+    ///
+    /// When it leaves for a system call, the host writes the number at [`ORIG_AX`] and the
+    /// arguments ([`ARGUMENTS`]), and nothing else.
+    ///
+    /// It returns [`Left::Interrupt`] when an interrupt waits for the kernel: at once if one
+    /// waits already, and out of the running code when one arrives.
+    fn run(&self, thread: u64, registers: &mut Registers, set: bool) -> Left;
+
+    /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
+    /// are the kernel's to say. `false` when the thread is gone.
+    fn registers(&self, thread: u64, registers: &mut Registers) -> bool;
+}
+
+/// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order x86-64
+/// programs and debuggers know, then the FS base and the GS base.
+pub type Registers = [u64; REGISTERS];
+pub const REGISTERS: usize = 23;
+
+pub const R15: usize = 0;
+pub const R14: usize = 1;
+pub const R13: usize = 2;
+pub const R12: usize = 3;
+pub const BP: usize = 4;
+pub const BX: usize = 5;
+pub const R11: usize = 6;
+pub const R10: usize = 7;
+pub const R9: usize = 8;
+pub const R8: usize = 9;
+pub const AX: usize = 10;
+pub const CX: usize = 11;
+pub const DX: usize = 12;
+pub const SI: usize = 13;
+pub const DI: usize = 14;
+/// The number of the system call the thread left for.
+pub const ORIG_AX: usize = 15;
+pub const IP: usize = 16;
+pub const CS: usize = 17;
+pub const FLAGS: usize = 18;
+pub const SP: usize = 19;
+pub const SS: usize = 20;
+pub const FS_BASE: usize = 21;
+pub const GS_BASE: usize = 22;
+
+/// Where a system call's six arguments are, in their order.
+pub const ARGUMENTS: [usize; 6] = [DI, SI, DX, R10, R8, R9];
+
+/// Why a thread left its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// It made a system call.
+    Syscall,
+    /// It touched `address` in a way nothing attached there allows.
+    Memory { address: u64, access: Access },
+    /// The processor raised the exception `vector`.
+    Fault { vector: u64 },
+    /// An interrupt waits for the kernel.
+    Interrupt,
+    /// The host cannot run the thread any more.
+    Gone,
 }
 
 /// A host that holds no guest processes. The kernel starts and runs its own threads; a
@@ -41,6 +113,20 @@ impl Spaces for NoSpaces {
     fn map(&self, _space: u64, _guest: u64, _pages: u64, _at: u64, _access: Access) {}
 
     fn unmap(&self, _space: u64, _guest: u64, _pages: u64) {}
+
+    fn thread_open(&self, _space: u64) -> Option<u64> {
+        None
+    }
+
+    fn thread_close(&self, _thread: u64) {}
+
+    fn run(&self, _thread: u64, _registers: &mut Registers, _set: bool) -> Left {
+        Left::Gone
+    }
+
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
+        false
+    }
 }
 
 /// One page of an address space: where in the kernel's physical memory it is, and what the
@@ -127,5 +213,20 @@ impl Spaces for Recorded {
                 held.remove(&(guest + page * PAGE));
             }
         }
+    }
+
+    // A record runs no code.
+    fn thread_open(&self, _space: u64) -> Option<u64> {
+        None
+    }
+
+    fn thread_close(&self, _thread: u64) {}
+
+    fn run(&self, _thread: u64, _registers: &mut Registers, _set: bool) -> Left {
+        Left::Gone
+    }
+
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
+        false
     }
 }

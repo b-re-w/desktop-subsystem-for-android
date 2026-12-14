@@ -20,8 +20,9 @@ unsigned long __must_check __clear_user(void __user *to, unsigned long count);
 
 /*
  * The current process used `address`, to write if `write`, and the page was not there for
- * that: have the kernel bring it, and attach it. 0 when it is there now, -EFAULT when the
- * process has no such memory or may not use it so.
+ * that: have the kernel bring it, and attach it. 0 when it is there now; -EFAULT when the
+ * process has no memory there, -EACCES when it may not use it so, -EIO when what backs the
+ * memory could not give the page, -ENOMEM when the kernel had no memory for it.
  */
 int hosted_user_fault(unsigned long address, bool write);
 

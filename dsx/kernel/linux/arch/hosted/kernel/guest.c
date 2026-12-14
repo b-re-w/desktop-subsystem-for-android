@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * A task that runs a guest process: the host runs the process's code in its compartment, and
+ * the task is here whenever that code needs the kernel.
+ */
+
+#include <linux/build_bug.h>
+#include <linux/nospec.h>
+#include <linux/printk.h>
+#include <linux/ptrace.h>
+#include <linux/resume_user_mode.h>
+#include <linux/sched.h>
+#include <linux/sched/signal.h>
+#include <linux/sched/task.h>
+#include <linux/signal.h>
+#include <linux/stddef.h>
+#include <linux/uaccess.h>
+
+#include <asm/host.h>
+#include <asm/processor.h>
+#include <asm/unistd.h>
+
+typedef long (*hosted_syscall_t)(unsigned long, unsigned long, unsigned long,
+				 unsigned long, unsigned long, unsigned long);
+extern const hosted_syscall_t hosted_syscalls[];
+extern const unsigned long hosted_syscall_count;
+
+void hosted_regs_whole(struct task_struct *task)
+{
+	struct thread_struct *thread = &task->thread;
+
+	BUILD_BUG_ON(offsetof(struct thread_struct, fsbase) !=
+		     offsetof(struct thread_struct, regs) + sizeof(struct pt_regs));
+	BUILD_BUG_ON(offsetof(struct thread_struct, gsbase) !=
+		     offsetof(struct thread_struct, fsbase) + sizeof(unsigned long));
+	BUILD_BUG_ON(sizeof(struct pt_regs) + 2 * sizeof(unsigned long) !=
+		     HOSTED_REGISTERS * sizeof(unsigned long));
+
+	if (thread->whole || !thread->guest)
+		return;
+	/* A thread that is gone has no registers to give: the next run ends the task. */
+	if (hosted_host->guest_registers(thread->guest, (unsigned long *)&thread->regs))
+		thread->whole = true;
+}
+
+void hosted_regs_change(struct task_struct *task)
+{
+	hosted_regs_whole(task);
+	task->thread.changed = true;
+}
+
+/* The calls that read registers the host does not hand over with a call. */
+static bool needs_registers(unsigned long number)
+{
+	switch (number) {
+	case __NR_rt_sigreturn:
+	case __NR_clone:
+	case __NR_fork:
+	case __NR_vfork:
+	case __NR_sigaltstack:
+	case __NR_clone3:
+		return true;
+	}
+	return false;
+}
+
+static void guest_syscall(struct pt_regs *regs)
+{
+	bool traced = test_thread_flag(TIF_SYSCALL_TRACE);
+	unsigned long number = regs->orig_ax;
+
+	current->thread.in_syscall = true;
+	if (traced || needs_registers(number))
+		hosted_regs_whole(current);
+	regs->ax = -ENOSYS;
+	if (traced) {
+		if (ptrace_report_syscall_entry(regs))
+			return;
+		number = regs->orig_ax;
+	}
+	if (number < hosted_syscall_count) {
+		number = array_index_nospec(number, hosted_syscall_count);
+		regs->ax = hosted_syscalls[number](regs->di, regs->si, regs->dx,
+						   regs->r10, regs->r8, regs->r9);
+	}
+	if (traced)
+		ptrace_report_syscall_exit(regs, 0);
+}
+
+/* The length of the instruction that makes a system call, to run it once more. */
+#define SYSCALL_INSTRUCTION	2
+
+static void guest_signals(struct pt_regs *regs)
+{
+	struct thread_struct *thread = &current->thread;
+	struct ksignal signal;
+
+	hosted_regs_whole(current);
+	if (get_signal(&signal))
+		hosted_not_yet("delivering a signal to a guest process's handler");
+	/* No handler runs: a call that a signal broke off is made again. */
+	if (thread->in_syscall) {
+		switch ((long)regs->ax) {
+		case -ERESTARTNOHAND:
+		case -ERESTARTSYS:
+		case -ERESTARTNOINTR:
+			regs->ax = regs->orig_ax;
+			regs->ip -= SYSCALL_INSTRUCTION;
+			thread->changed = true;
+			break;
+		case -ERESTART_RESTARTBLOCK:
+			regs->ax = __NR_restart_syscall;
+			regs->ip -= SYSCALL_INSTRUCTION;
+			thread->changed = true;
+			break;
+		}
+		thread->in_syscall = false;
+	}
+	restore_saved_sigmask();
+}
+
+static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
+{
+	void __user *address = (void __user *)left->address;
+
+	switch (hosted_user_fault(left->address, left->detail & HOSTED_ACCESS_WRITE)) {
+	case 0:
+		return;
+	case -ENOMEM:
+		pagefault_out_of_memory();
+		return;
+	case -EACCES:
+		hosted_regs_whole(current);
+		force_sig_fault(SIGSEGV, SEGV_ACCERR, address);
+		return;
+	case -EIO:
+		hosted_regs_whole(current);
+		force_sig_fault(SIGBUS, BUS_ADRERR, address);
+		return;
+	default:
+		hosted_regs_whole(current);
+		force_sig_fault(SIGSEGV, SEGV_MAPERR, address);
+	}
+}
+
+/* An exception of the processor in the process's code, as the signal x86-64 Linux sends. */
+static void guest_fault(struct pt_regs *regs, unsigned long vector)
+{
+	void __user *at;
+
+	hosted_regs_whole(current);
+	at = (void __user *)regs->ip;
+	switch (vector) {
+	case 0:
+		force_sig_fault(SIGFPE, FPE_INTDIV, at);
+		break;
+	case 1:
+		force_sig_fault(SIGTRAP, TRAP_TRACE, at);
+		break;
+	case 3:
+		force_sig_fault(SIGTRAP, TRAP_BRKPT, at);
+		break;
+	case 6:
+		force_sig_fault(SIGILL, ILL_ILLOPN, at);
+		break;
+	case 12:
+		force_sig_fault(SIGBUS, BUS_ADRERR, NULL);
+		break;
+	case 16:
+	case 19:
+		force_sig_fault(SIGFPE, FPE_FLTINV, at);
+		break;
+	case 17:
+		force_sig_fault(SIGBUS, BUS_ADRALN, NULL);
+		break;
+	default:
+		force_sig(SIGSEGV);
+	}
+}
+
+void hosted_guest(void)
+{
+	struct thread_struct *thread = &current->thread;
+	struct pt_regs *regs = &thread->regs;
+	struct hosted_left left;
+
+	for (;;) {
+		unsigned long work;
+
+		/*
+		 * Interrupts are off from the look at what waits to the run: one that arrives
+		 * in between is kept, and the host returns from the run at once for it.
+		 */
+		local_irq_disable();
+		work = read_thread_flags();
+		if (work & _TIF_NEED_RESCHED) {
+			local_irq_enable();
+			schedule();
+			continue;
+		}
+		if (work & (_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)) {
+			local_irq_enable();
+			guest_signals(regs);
+			continue;
+		}
+		if (work & _TIF_NOTIFY_RESUME) {
+			local_irq_enable();
+			if (IS_ENABLED(CONFIG_RSEQ))
+				hosted_regs_whole(current);
+			resume_user_mode_work(regs);
+			continue;
+		}
+		if (!thread->guest) {
+			thread->guest = hosted_host->guest_open(current->mm->context.space);
+			if (!thread->guest) {
+				local_irq_enable();
+				pr_err("hosted: the host cannot run a thread of this process\n");
+				do_group_exit(SIGKILL);
+			}
+		}
+		thread->in_syscall = false;
+		hosted_host->guest_run(thread->guest, (unsigned long *)regs, thread->changed,
+				       &left);
+		thread->whole = false;
+		thread->changed = false;
+		local_irq_enable();
+
+		switch (left.reason) {
+		case HOSTED_LEFT_SYSCALL:
+			guest_syscall(regs);
+			break;
+		case HOSTED_LEFT_MEMORY:
+			guest_memory(regs, &left);
+			break;
+		case HOSTED_LEFT_FAULT:
+			guest_fault(regs, left.detail);
+			break;
+		case HOSTED_LEFT_INTERRUPT:
+			break;
+		default:
+			do_group_exit(SIGKILL);
+		}
+	}
+}

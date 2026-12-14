@@ -15,6 +15,7 @@ int hosted_user_fault(unsigned long address, bool write)
 	unsigned int flags = FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
 	struct vm_area_struct *vma;
 	vm_fault_t fault;
+	int error = -EFAULT;
 
 	if (!mm || faulthandler_disabled())
 		return -EFAULT;
@@ -33,6 +34,7 @@ int hosted_user_fault(unsigned long address, bool write)
 			if (!vma)
 				return -EFAULT;
 		}
+		error = -EACCES;
 		if (!(vma->vm_flags & (write ? VM_WRITE : VM_READ | VM_WRITE | VM_EXEC)))
 			break;
 		fault = handle_mm_fault(vma, address, flags, NULL);
@@ -43,10 +45,18 @@ int hosted_user_fault(unsigned long address, bool write)
 			if (fatal_signal_pending(current))
 				return -EFAULT;
 			flags |= FAULT_FLAG_TRIED;
+			error = -EFAULT;
 			continue;
 		}
-		if (fault & VM_FAULT_ERROR)
+		if (fault & VM_FAULT_ERROR) {
+			if (fault & VM_FAULT_OOM)
+				error = -ENOMEM;
+			else if (fault & VM_FAULT_SIGSEGV)
+				error = -EFAULT;
+			else
+				error = -EIO;
 			break;
+		}
 		/*
 		 * The kernel does nothing more for a page its tables already held, so what is
 		 * attached is brought in step here whatever it did.
@@ -56,5 +66,5 @@ int hosted_user_fault(unsigned long address, bool write)
 		return 0;
 	}
 	mmap_read_unlock(mm);
-	return -EFAULT;
+	return error;
 }

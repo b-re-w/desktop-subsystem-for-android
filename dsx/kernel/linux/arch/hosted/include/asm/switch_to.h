@@ -29,4 +29,7 @@ struct task_struct *hosted_switch_stack(unsigned long *keep, unsigned long take,
 /* Where a new kernel thread begins: its function in r12, the function's argument in r13. */
 void hosted_thread_start(void);
 
+/* Where a task made by a guest process's fork or clone begins. */
+void hosted_fork_start(void);
+
 #endif

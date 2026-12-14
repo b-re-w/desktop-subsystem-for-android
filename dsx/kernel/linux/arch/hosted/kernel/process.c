@@ -24,10 +24,8 @@
 int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 {
 	struct hosted_switch_frame *frame;
+	struct thread_struct *thread = &task->thread;
 	unsigned long top;
-
-	if (!args->fn)
-		hosted_not_yet("copy_thread for a guest process");
 
 	/*
 	 * 16 bytes below the top, so that the stack is 16 bytes aligned when the frame has been
@@ -36,12 +34,29 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 	top = (unsigned long)task_stack_page(task) + THREAD_SIZE - 16;
 	frame = (struct hosted_switch_frame *)top - 1;
 	memset(frame, 0, sizeof(*frame));
-	frame->r12 = (unsigned long)args->fn;
-	frame->r13 = (unsigned long)args->fn_arg;
-	frame->ip = (unsigned long)hosted_thread_start;
-
-	memset(&task->thread, 0, sizeof(task->thread));
-	task->thread.sp = (unsigned long)frame;
+	if (args->fn) {
+		frame->r12 = (unsigned long)args->fn;
+		frame->r13 = (unsigned long)args->fn_arg;
+		frame->ip = (unsigned long)hosted_thread_start;
+		memset(thread, 0, sizeof(*thread));
+	} else {
+		/*
+		 * The task's copy of the calling thread's registers is whole: a system call
+		 * that makes a task fetches them first. The new thread returns 0 from the call,
+		 * on its own stack and with its own thread pointer when the caller gave them.
+		 */
+		frame->ip = (unsigned long)hosted_fork_start;
+		thread->regs.ax = 0;
+		if (args->stack)
+			thread->regs.sp = args->stack;
+		if (args->flags & CLONE_SETTLS)
+			thread->fsbase = args->tls;
+		thread->guest = 0;
+		thread->whole = true;
+		thread->changed = true;
+		thread->in_syscall = false;
+	}
+	thread->sp = (unsigned long)frame;
 	return 0;
 }
 
@@ -64,8 +79,17 @@ struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to
 /* A program takes the place of the one the task ran: nothing of the old one's stays. */
 void flush_thread(void)
 {
+	exit_thread(current);
 	current->thread.fsbase = 0;
 	current->thread.gsbase = 0;
+}
+
+/* The host's thread goes with the program it ran: with the task, or with what it ran before. */
+void exit_thread(struct task_struct *task)
+{
+	if (task->thread.guest)
+		hosted_host->guest_close(task->thread.guest);
+	task->thread.guest = 0;
 }
 
 /* The registers a new program begins with: its entry, its stack, and nothing else. */
@@ -77,6 +101,8 @@ void start_thread(struct pt_regs *regs, unsigned long ip, unsigned long sp)
 	regs->cs = HOSTED_USER_CS;
 	regs->ss = HOSTED_USER_SS;
 	regs->flags = HOSTED_USER_FLAGS;
+	current->thread.whole = true;
+	current->thread.changed = true;
 }
 
 /* Where a task that sleeps is waiting. 0 says the architecture cannot tell. */

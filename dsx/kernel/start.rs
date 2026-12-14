@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::room::Room;
-use crate::spaces::{NoSpaces, Spaces};
+use crate::spaces::{Left, NoSpaces, Registers, Spaces};
 use crate::time::{Shared, Time};
 use dsx_memory::{Access, Pool};
 
@@ -44,7 +44,32 @@ pub struct HostTable {
     space_close: extern "sysv64" fn(space: u64),
     space_map: extern "sysv64" fn(space: u64, guest: u64, pages: u64, at: u64, access: u32),
     space_unmap: extern "sysv64" fn(space: u64, guest: u64, pages: u64),
+    /// The threads that run the code of the guest's processes ([`Spaces`]). A thread is a
+    /// number that is never 0, as a space is.
+    guest_open: extern "sysv64" fn(space: u64) -> u64,
+    guest_close: extern "sysv64" fn(thread: u64),
+    guest_run: unsafe extern "sysv64" fn(
+        thread: u64,
+        registers: *mut Registers,
+        set: u64,
+        left: *mut LeftWords,
+    ),
+    guest_registers: unsafe extern "sysv64" fn(thread: u64, registers: *mut Registers) -> u64,
 }
+
+/// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
+#[repr(C)]
+struct LeftWords {
+    reason: u64,
+    address: u64,
+    detail: u64,
+}
+
+const LEFT_SYSCALL: u64 = 1;
+const LEFT_MEMORY: u64 = 2;
+const LEFT_FAULT: u64 = 3;
+const LEFT_INTERRUPT: u64 = 4;
+const LEFT_GONE: u64 = 5;
 
 /// The bits of `access` in `space_map`, as the kernel's `asm/host.h` names them.
 const ACCESS_READ: u32 = 1;
@@ -206,6 +231,82 @@ extern "sysv64" fn space_unmap(space: u64, guest: u64, pages: u64) {
     }
 }
 
+extern "sysv64" fn guest_open(space: u64) -> u64 {
+    spaces()
+        .zip(space.checked_sub(1))
+        .and_then(|(spaces, space)| spaces.thread_open(space))
+        .and_then(|thread| thread.checked_add(1))
+        .unwrap_or(0)
+}
+
+extern "sysv64" fn guest_close(thread: u64) {
+    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
+        spaces.thread_close(thread);
+    }
+}
+
+/// # Safety
+///
+/// `registers` and `left` are the kernel's own, valid until this returns.
+unsafe extern "sysv64" fn guest_run(
+    thread: u64,
+    registers: *mut Registers,
+    set: u64,
+    left: *mut LeftWords,
+) {
+    let why = match (spaces(), thread.checked_sub(1)) {
+        // SAFETY: the kernel keeps the registers until this returns.
+        (Some(spaces), Some(thread)) => spaces.run(thread, unsafe { &mut *registers }, set != 0),
+        _ => Left::Gone,
+    };
+    let words = match why {
+        Left::Syscall => LeftWords {
+            reason: LEFT_SYSCALL,
+            address: 0,
+            detail: 0,
+        },
+        Left::Memory { address, access } => LeftWords {
+            reason: LEFT_MEMORY,
+            address,
+            detail: u64::from(
+                (if access.read { ACCESS_READ } else { 0 })
+                    | (if access.write { ACCESS_WRITE } else { 0 })
+                    | (if access.execute { ACCESS_EXECUTE } else { 0 }),
+            ),
+        },
+        Left::Fault { vector } => LeftWords {
+            reason: LEFT_FAULT,
+            address: 0,
+            detail: vector,
+        },
+        Left::Interrupt => LeftWords {
+            reason: LEFT_INTERRUPT,
+            address: 0,
+            detail: 0,
+        },
+        Left::Gone => LeftWords {
+            reason: LEFT_GONE,
+            address: 0,
+            detail: 0,
+        },
+    };
+    // SAFETY: the kernel gave a place of its own for the answer.
+    unsafe { left.write(words) };
+}
+
+/// # Safety
+///
+/// `registers` are the kernel's own, valid until this returns.
+unsafe extern "sysv64" fn guest_registers(thread: u64, registers: *mut Registers) -> u64 {
+    match (spaces(), thread.checked_sub(1)) {
+        // SAFETY: the kernel keeps the registers until this returns.
+        (Some(spaces), Some(thread)) => {
+            u64::from(spaces.registers(thread, unsafe { &mut *registers }))
+        }
+        _ => 0,
+    }
+}
+
 extern "sysv64" fn halt(code: i32) -> ! {
     // SAFETY: only the kernel calls this, on the thread that `kernel_enter` took into it.
     unsafe { kernel_leave(code) }
@@ -352,6 +453,10 @@ pub fn run_with(
         space_close,
         space_map,
         space_unmap,
+        guest_open,
+        guest_close,
+        guest_run,
+        guest_registers,
     };
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the rooms, `time` and `output` live

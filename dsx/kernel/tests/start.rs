@@ -4,7 +4,7 @@
 
 use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
-use dsx_kernel::spaces::{Page, Recorded};
+use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, ORIG_AX};
 use dsx_kernel::start::{run, run_with, Ended, Options, StartError};
 use dsx_memory::Access;
 
@@ -290,6 +290,92 @@ fn fr48_the_kernel_tells_its_host_of_an_address_space_and_its_pages() {
     assert!(matches!(ended.unwrap(), Ended::Halted(code) if code != 0));
     assert_eq!(spaces.open_now(), [space]);
     assert_eq!(spaces.made(), 2);
+}
+
+/// Opens a space and a thread in it, runs the thread once with registers of its own to set,
+/// closes the thread, and halts with why the thread left plus the system call it left for.
+fn thread_user() -> Vec<u8> {
+    vec![
+        0x48, 0x81, 0xec, 0xd8, 0x00, 0x00, 0x00, // sub rsp, 216
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0xff, 0x53, 0x58, // call [rbx + 88]: space_open
+        0x48, 0x89, 0xc7, // mov rdi, rax
+        0xff, 0x53, 0x78, // call [rbx + 120]: guest_open
+        0x49, 0x89, 0xc4, // mov r12, rax
+        0x4c, 0x89, 0xe7, // mov rdi, r12
+        0x48, 0x89, 0xe6, // mov rsi, rsp: the registers
+        0xba, 0x01, 0x00, 0x00, 0x00, // mov edx, 1: set
+        0x48, 0x8d, 0x8c, 0x24, 0xb8, 0x00, 0x00, 0x00, // lea rcx, [rsp + 184]: why it left
+        0xff, 0x93, 0x88, 0x00, 0x00, 0x00, // call [rbx + 136]: guest_run
+        0x4c, 0x89, 0xe7, // mov rdi, r12
+        0xff, 0x93, 0x80, 0x00, 0x00, 0x00, // call [rbx + 128]: guest_close
+        0x8b, 0x7c, 0x24, 0x78, // mov edi, [rsp + 120]: orig_ax
+        0x03, 0xbc, 0x24, 0xb8, 0x00, 0x00, 0x00, // add edi, [rsp + 184]: the reason
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ]
+}
+
+/// A host whose one thread leaves for system call 60 as soon as it runs.
+#[derive(Default)]
+struct OneCall {
+    spaces: Recorded,
+    seen: std::sync::Mutex<Vec<String>>,
+}
+
+impl OneCall {
+    fn saw(&self, what: String) {
+        self.seen.lock().unwrap().push(what);
+    }
+}
+
+impl Spaces for OneCall {
+    fn open(&self) -> Option<u64> {
+        self.spaces.open()
+    }
+    fn close(&self, space: u64) {
+        self.spaces.close(space)
+    }
+    fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {
+        self.spaces.map(space, guest, pages, at, access)
+    }
+    fn unmap(&self, space: u64, guest: u64, pages: u64) {
+        self.spaces.unmap(space, guest, pages)
+    }
+    fn thread_open(&self, space: u64) -> Option<u64> {
+        self.saw(format!("open in {space}"));
+        Some(0)
+    }
+    fn thread_close(&self, thread: u64) {
+        self.saw(format!("close {thread}"));
+    }
+    fn run(&self, thread: u64, registers: &mut Registers, set: bool) -> Left {
+        self.saw(format!("run {thread} set {set}"));
+        registers[ORIG_AX] = 60;
+        Left::Syscall
+    }
+    fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
+        false
+    }
+}
+
+#[test]
+fn fr48_the_kernel_has_its_host_run_a_thread_and_hears_why_it_left() {
+    let _alone = alone();
+    let host = OneCall::default();
+    let ended = run_with(&image_of(&thread_user()), &options(), &mut |_| {}, &host);
+    // 60 for the call, and 1 for "it left for a system call".
+    assert_eq!(ended.unwrap(), Ended::Halted(61));
+    let space = host.spaces.open_now()[0];
+    // The host's own number of a thread may be 0; the kernel's never is.
+    assert_eq!(
+        *host.seen.lock().unwrap(),
+        [
+            format!("open in {space}"),
+            "run 0 set true".to_string(),
+            "close 0".to_string()
+        ]
+    );
 }
 
 #[test]
