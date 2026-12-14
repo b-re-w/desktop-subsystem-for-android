@@ -1,0 +1,11 @@
+[package]
+name = "dsx-kernel"
+version = "0.1.0"
+description = "The guest's real kernel as a host process: loading its image and starting it"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
