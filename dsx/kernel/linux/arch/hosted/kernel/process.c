@@ -52,9 +52,31 @@ struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to
 	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);
 }
 
+/*
+ * The selectors and flags an x86-64 Linux program starts with: 64-bit code and data of the
+ * least privilege, and interrupts on. A compartment gives the program exactly these, and a
+ * program or a debugger that looks at its registers finds what it finds on real hardware.
+ */
+#define HOSTED_USER_CS		0x33
+#define HOSTED_USER_SS		0x2b
+#define HOSTED_USER_FLAGS	0x202
+
+/* A program takes the place of the one the task ran: nothing of the old one's stays. */
 void flush_thread(void)
 {
-	hosted_not_yet("flush_thread");
+	current->thread.fsbase = 0;
+	current->thread.gsbase = 0;
+}
+
+/* The registers a new program begins with: its entry, its stack, and nothing else. */
+void start_thread(struct pt_regs *regs, unsigned long ip, unsigned long sp)
+{
+	memset(regs, 0, sizeof(*regs));
+	regs->ip = ip;
+	regs->sp = sp;
+	regs->cs = HOSTED_USER_CS;
+	regs->ss = HOSTED_USER_SS;
+	regs->flags = HOSTED_USER_FLAGS;
 }
 
 /* Where a task that sleeps is waiting. 0 says the architecture cannot tell. */

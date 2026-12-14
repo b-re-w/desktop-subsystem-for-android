@@ -7,7 +7,8 @@
 #   build.sh vmlinux   also the kernel itself
 #
 # DSX_KERNEL_SRC names a checkout to use as it is (nothing is fetched, and only arch/hosted
-# in it is replaced). DSX_KERNEL_OUT names the output folder.
+# in it is replaced). DSX_KERNEL_OUT names the output folder. DSX_KERNEL_TEST_INIT=1 puts the
+# test program tests/init.S into the kernel as its first program, /init.
 set -euo pipefail
 
 stage="${1:-vmlinux}"
@@ -43,6 +44,16 @@ mkdir -p "$out"
 flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-linux-gnu "-j$(nproc)")
 # The smallest configuration, and on top of it what this kernel needs to be worked on.
 make -s "${flags[@]}" tinyconfig hosted.config
+if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
+    # A kernel carries its first files inside itself. The test kernel's are one program.
+    mkdir -p "$out/test-init"
+    clang --target=x86_64-linux-gnu -nostdlib -static -fuse-ld=lld \
+        -o "$out/test-init/init" "$here/tests/init.S"
+    printf 'file /init %s 0755 0 0\n' "$out/test-init/init" > "$out/test-init/files"
+    "$src/scripts/config" --file "$out/.config" \
+        --set-str INITRAMFS_SOURCE "$out/test-init/files"
+    make -s "${flags[@]}" olddefconfig
+fi
 echo "configured: $out/.config" >&2
 [[ "$stage" == config ]] && exit 0
 
