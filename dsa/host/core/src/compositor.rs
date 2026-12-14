@@ -35,7 +35,6 @@ pub mod task_watch;
 pub mod task_windows;
 pub mod window_hosts;
 pub mod window_menu;
-pub mod window_mode;
 pub mod window_monitor;
 pub mod window_reconnect;
 pub mod window_tasks;
@@ -45,6 +44,7 @@ pub use dsx_window::compositor::{
     blank_windows, caption_icon, caption_pieces, display_model, early_frames, frame_buffers,
     frame_follow, frame_requests, grown_window, idle_device, manager_looks, resize_latency,
     resize_pacing, resize_queue, shown_windows, surface_calls, visible_change, window_buffers,
+    window_mode,
 };
 
 /// The title bar a task window draws over its app (the shared core's), with the band of an app
