@@ -36,7 +36,7 @@ use dsa_host_core::compositor::early_frames::EarlyFrames;
 use dsa_host_core::compositor::frame_buffers::texture_fits;
 use dsa_host_core::compositor::frame_stall::Stall;
 use dsa_host_core::compositor::idle_device::IdleDevice;
-use dsa_host_core::compositor::program_exit::{describe_exit, ended_by_crash};
+use dsa_host_core::compositor::program_exit::{describe_exit, ended_by_crash, EXIT_WAIT};
 use dsa_host_core::compositor::resize_queue::DrawnFrames;
 use dsa_host_core::compositor::window_hosts::{
     accept_window_host, answer_attached, report_from_wire, to_wire, HostId, ToHost,
@@ -886,10 +886,6 @@ pub fn accept_hosts(
             });
     }
 }
-
-/// How long the window manager waits, once a window program's connection broke, for the
-/// program to end, so its exit code says whether it crashed.
-const EXIT_WAIT: Duration = Duration::from_secs(3);
 
 /// `STILL_ACTIVE`: what `GetExitCodeProcess` answers while the process runs.
 const STILL_ACTIVE: u32 = 259;
