@@ -1369,6 +1369,8 @@ pub(crate) mod win {
     }
 
     /// The taskbar's theme, from `SystemUsesLightTheme` (Windows' "default app mode" is separate).
+    use dsa_host_core::stack_tray::TrayBadge;
+
     fn taskbar_theme() -> crate::tray_icon::TaskbarTheme {
         use windows_sys::Win32::System::Registry::{
             RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD,
@@ -1394,8 +1396,8 @@ pub(crate) mod win {
 
     /// The PNG image of DSA's own notification area icon for the taskbar's theme at `size`
     /// pixels. An app whose icon cannot be read shows it too.
-    fn dsa_tray_png(size: u32) -> Option<Vec<u8>> {
-        crate::tray_icon::png_for(taskbar_theme(), size)
+    fn dsa_tray_png(badge: TrayBadge, size: u32) -> Option<Vec<u8>> {
+        crate::tray_icon::png_for(taskbar_theme(), badge, size)
     }
 
     /// An icon of the notification area's size from the app's PNG, else DSA's own icon for
@@ -1421,7 +1423,10 @@ pub(crate) mod win {
         };
         let (pixels, themed) = match decode(png) {
             Some(pixels) => (Some(pixels), false),
-            None => (dsa_tray_png(size).and_then(|png| decode(&png)), true),
+            None => (
+                dsa_tray_png(TrayBadge::None, size).and_then(|png| decode(&png)),
+                true,
+            ),
         };
         let fallback = || {
             // SAFETY: a system icon, which is never destroyed.
@@ -1445,11 +1450,11 @@ pub(crate) mod win {
     /// DSA's own notification area icon at the size of the notification area for `window`,
     /// drawn for the taskbar's current theme; the default application icon when it cannot be
     /// read. The caller destroys it unless it is the default one, which the flag says.
-    pub(crate) fn dsa_icon(window: HWND) -> (HICON, bool) {
+    pub(crate) fn dsa_icon(window: HWND, badge: TrayBadge) -> (HICON, bool) {
         let size = small_icon_size(window);
         let pixels = crate::compositor::widgets::png::Decoder::new()
             .ok()
-            .zip(dsa_tray_png(size))
+            .zip(dsa_tray_png(badge, size))
             .and_then(|(decoder, png)| decoder.decode_straight(&png, size, size).ok());
         match pixels.and_then(|pixels| icon_from_pixels(&pixels, size)) {
             Some(icon) => (icon, true),
