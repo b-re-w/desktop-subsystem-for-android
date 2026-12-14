@@ -13,9 +13,14 @@
 #define THREAD_SIZE_ORDER	2
 #define THREAD_SIZE		(PAGE_SIZE << THREAD_SIZE_ORDER)
 
-/* The words below a stack's end: the task it is for, and whether interrupts are taken. */
+/*
+ * The words below a stack's end: the task it is for, whether interrupts are taken, and the
+ * processor the task runs on. A new stack's first frame is below them.
+ */
 #define HOSTED_STACK_TASK	1
 #define HOSTED_STACK_IRQS_ON	2
+#define HOSTED_STACK_CPU	3
+#define HOSTED_STACK_WORDS	4
 
 #ifndef __ASSEMBLY__
 
@@ -50,6 +55,13 @@ static __always_inline struct task_struct *hosted_current(void)
  * that does not run has 0 here.
  */
 #define hosted_irqs_on (hosted_stack_end()[-HOSTED_STACK_IRQS_ON])
+
+/*
+ * The number of this processor. __switch_to writes it on the stack of the task the processor
+ * goes on with, the scheduler having put the task on this processor; thread_info.cpu says the
+ * same, but the headers that need it here cannot reach struct thread_info.
+ */
+#define hosted_this_cpu (hosted_stack_end()[-HOSTED_STACK_CPU])
 
 #endif /* __ASSEMBLY__ */
 

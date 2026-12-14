@@ -10,6 +10,7 @@
 #include <linux/linkage.h>
 
 #include <generated/asm-offsets.h>
+#include <asm/stack.h>
 
 /*
  * void hosted_start(const struct hosted_host *host)
@@ -23,10 +24,11 @@
  */
 	__INIT
 SYM_FUNC_START(hosted_start)
-	leaq	init_stack + HOSTED_THREAD_SIZE - 16(%rip), %rsp
+	leaq	init_stack + HOSTED_THREAD_SIZE - HOSTED_STACK_WORDS * 8(%rip), %rsp
 	leaq	init_task(%rip), %rax
-	movq	%rax, 8(%rsp)
-	movq	$0, (%rsp)
+	movq	%rax, (HOSTED_STACK_WORDS - HOSTED_STACK_TASK) * 8(%rsp)
+	movq	$0, (HOSTED_STACK_WORDS - HOSTED_STACK_IRQS_ON) * 8(%rsp)
+	movq	$0, (HOSTED_STACK_WORDS - HOSTED_STACK_CPU) * 8(%rsp)
 	call	hosted_begin
 	ud2
 SYM_FUNC_END(hosted_start)
