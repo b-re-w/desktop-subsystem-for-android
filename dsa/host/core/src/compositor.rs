@@ -21,7 +21,8 @@
 //! window shown while Android starts is sized and fades, [`boot_animation`] what it shows,
 //! and [`robot_head`] the robot head its title bar and its taskbar item carry;
 //! [`window_mode`] says whether a window fills its monitor or floats as picture-in-picture;
-//! the platform only carries it out.
+//! the platform only carries it out. [`window_manager`] holds the window manager's rules,
+//! which use all of these, behind the calls each platform makes for them.
 
 pub mod boot_animation;
 pub mod boot_splash;
@@ -34,6 +35,7 @@ pub mod robot_head;
 pub mod task_watch;
 pub mod task_windows;
 pub mod window_hosts;
+pub mod window_manager;
 /// The items DSA adds to a task window's menu (the shared core's), under the names DSA's hosts
 /// use.
 pub mod window_menu {
