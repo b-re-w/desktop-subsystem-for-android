@@ -346,6 +346,17 @@ pub struct WindowShown {
     #[prost(bool, tag = "2")]
     pub shown: bool,
 }
+/// Window host to window manager: the task's window cannot be seen although it is open and not
+/// minimized (`covered`: other windows cover all of it, or it is on another desktop), or can be
+/// seen again. Sent by a window host whose window system tells each window so; a window that
+/// opens is not covered until it says otherwise.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct WindowCovered {
+    #[prost(int32, tag = "1")]
+    pub task_id: i32,
+    #[prost(bool, tag = "2")]
+    pub covered: bool,
+}
 /// Window host to window manager: the task's window keeps the size the desktop gave it
 /// (`held`: it is maximised, snapped or full screen) whatever size Android gives its task, or
 /// takes the size of its task's frames again. A window that keeps its size ignores the window
@@ -772,7 +783,7 @@ pub struct SurfaceAnswer {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 30, 31, 32, 33, 34, 35, 36, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -862,6 +873,8 @@ pub mod envelope {
         WindowKeysAnswered(super::WindowKeysAnswered),
         #[prost(message, tag = "74")]
         PadInput(super::PadInput),
+        #[prost(message, tag = "75")]
+        WindowCovered(super::WindowCovered),
     }
 }
 /// The protocol version. CURRENT goes up when the meaning of existing messages changes.
