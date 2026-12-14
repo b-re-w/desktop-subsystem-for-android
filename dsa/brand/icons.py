@@ -53,6 +53,18 @@ WINDOWS_TRAY = {
     "light": WINDOWS / "resources" / "icons" / "tray-light.ico",
     "dark": WINDOWS / "resources" / "icons" / "tray-dark.ico",
 }
+# The colour of the notification area glyph on each taskbar: the system glyphs' own, near
+# black on a light taskbar and white on a dark one.
+TRAY_COLOURS = {"light": "#1b1b1b", "dark": "#ffffff"}
+# The sizes of the notification area icons: the small icon size at 100 % to 300 % scale
+# (16, 20, 24, 28, 32, 36, 40, 48), and the eight sizes every .ico holds.
+TRAY_SIZES = [16, 20, 24, 28, 32, 36, 40, 48, 64, 256]
+# The glyph is drawn on two grids so its 1 px line lands on pixel centres: the 20 px grid for
+# 20 and 40 px, the 16 px grid for every other size.
+TRAY_GRIDS = {20: "tray-20", 40: "tray-20"}
+TRAY_GRID_DEFAULT = "tray-16"
+# The colour that stands for the taskbar's in the masters.
+TRAY_INK = "#000000"
 
 # Linux: the colour and the symbolic SVG of DSA and of each companion app.
 LINUX_APPS = {
@@ -61,6 +73,11 @@ LINUX_APPS = {
     "apk": LINUX_ID + ".ApkInstaller",
     "files": LINUX_ID + ".Files",
 }
+
+
+# The panel indicator's icon: the notification area glyph as a symbolic status icon.
+LINUX_TRAY_NAME = LINUX_ID + ".Tray-symbolic"
+LINUX_TRAY = LINUX_ICONS / "scalable" / "status" / f"{LINUX_TRAY_NAME}.svg"
 
 
 def linux_paths(app_id):

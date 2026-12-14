@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- The notification area glyph on the 16 px grid: the DSA window and its two antennae as
+       a 1 px outline, like the system's own tray glyphs. Every line sits on a pixel centre, so
+       it is sharp at 16, 32, 48 and 64 px; at 24 px the line is 1.5 px. The generator puts
+       the taskbar's colour in place of #000000. -->
+  <g fill="none" stroke="#000000" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 4.5 3.5 2M11 4.5 12.5 2"/>
+    <rect x="1.5" y="4.5" width="13" height="9" rx="2"/>
+    <path d="M1.5 7.5h13"/>
+  </g>
+</svg>

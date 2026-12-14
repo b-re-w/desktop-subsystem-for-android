@@ -45,6 +45,55 @@ def ico_sizes(data):
     return sizes
 
 
+def png_pixels(data):
+    """The RGBA pixels of an 8-bit RGBA PNG as rows of (r, g, b, a), or None for another
+    kind of PNG."""
+    import zlib
+
+    width, height = png_size(data)
+    if data[24:26] != b"\x08\x06":
+        return None
+    at, idat = 8, b""
+    while at < len(data):
+        length = struct.unpack(">I", data[at:at + 4])[0]
+        if data[at + 4:at + 8] == b"IDAT":
+            idat += data[at + 8:at + 8 + length]
+        at += 12 + length
+    raw, stride, rows, previous = zlib.decompress(idat), width * 4, [], bytearray(width * 4)
+    for y in range(height):
+        kind = raw[y * (stride + 1)]
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for x in range(stride):
+            left = line[x - 4] if x >= 4 else 0
+            up = previous[x]
+            corner = previous[x - 4] if x >= 4 else 0
+            if kind == 1:
+                line[x] = (line[x] + left) & 255
+            elif kind == 2:
+                line[x] = (line[x] + up) & 255
+            elif kind == 3:
+                line[x] = (line[x] + (left + up) // 2) & 255
+            elif kind == 4:
+                guess = left + up - corner
+                near = min((abs(guess - left), 0), (abs(guess - up), 1), (abs(guess - corner), 2))[1]
+                line[x] = (line[x] + (left, up, corner)[near]) & 255
+        rows.append([tuple(line[i:i + 4]) for i in range(0, stride, 4)])
+        previous = line
+    return rows
+
+
+def ico_images(data):
+    images = {}
+    for index in range(struct.unpack("<H", data[4:6])[0]):
+        entry = 6 + 16 * index
+        length, offset = struct.unpack("<II", data[entry + 8:entry + 16])
+        image = data[offset:offset + length]
+        size = png_size(image)
+        if size:
+            images[size[0]] = image
+    return images
+
+
 def icns_chunks(data):
     if data[:4] != b"icns":
         return None
@@ -66,7 +115,6 @@ def read(out, path):
 
 def fr17_every_windows_icon_holds_every_size(out):
     files = [path.with_suffix(".ico") for path, _ in icons.WINDOWS_ICONS]
-    files += list(icons.WINDOWS_TRAY.values())
     for path in files:
         data = read(out, path)
         if data is None:
@@ -82,6 +130,69 @@ def fr17_every_windows_icon_holds_every_size(out):
         data = read(out, path.with_suffix(".png"))
         if data is not None and png_size(data) != (256, 256):
             fail(f"{path.with_suffix('.png').name} is not a 256 px PNG image")
+
+
+def fr17_the_notification_area_icons_are_one_colour_line_glyphs(out):
+    """Each notification area .ico holds every size from 100 % to 300 % scale and the eight
+    every .ico holds, and every pixel of it is the taskbar's one colour: near black for a
+    light taskbar, white for a dark one, like the system's own glyphs."""
+    for theme, path in icons.WINDOWS_TRAY.items():
+        data = read(out, path)
+        if data is None:
+            continue
+        images = ico_images(data)
+        missing = [s for s in icons.TRAY_SIZES if s not in images]
+        if missing:
+            fail(f"{path.name} lacks the sizes {missing} (it holds {sorted(images)})")
+        colour = tuple(int(icons.TRAY_COLOURS[theme][i:i + 2], 16) for i in (1, 3, 5))
+        for size in (16, 20, 24):
+            rows = png_pixels(images[size]) if size in images else None
+            if rows is None:
+                continue
+            inked = [p for row in rows for p in row if p[3]]
+            # Faint edge pixels carry rounding from unpremultiplying; the visible ones do not.
+            if any(max(abs(a - b) for a, b in zip(p, colour)) > 3 for p in inked if p[3] >= 64):
+                fail(f"the {size} px image of {path.name} is not only {icons.TRAY_COLOURS[theme]}")
+            # A line glyph, not a filled silhouette: most of the box stays clear.
+            if len(inked) > size * size // 2:
+                fail(f"the {size} px image of {path.name} is a filled shape, not a line glyph")
+            # The line is about 1 px at 100 %: the outline's corner pixels are fully inked.
+            if size == 16 and sum(1 for p in inked if p[3] == 255) < 30:
+                fail(f"the 16 px image of {path.name} has no sharp 1 px line")
+    for grid in {icons.TRAY_GRID_DEFAULT, *icons.TRAY_GRIDS.values()}:
+        svg = (icons.BRAND / f"{grid}.svg").read_text(encoding="utf-8")
+        if 'stroke-width="1"' not in svg or icons.TRAY_INK not in svg or "<mask" in svg:
+            fail(f"{grid}.svg is not a 1 px line glyph in {icons.TRAY_INK}")
+
+
+def fr17_the_menu_bar_icon_is_a_template_image(out):
+    """The menu bar image is black with transparency only, the form of a template image the
+    system colours."""
+    for path, pixels in icons.MACOS_MENU_BAR:
+        image = read(out, path)
+        rows = png_pixels(image) if image is not None else None
+        if rows is None:
+            continue
+        if any(p[:3] != (0, 0, 0) for row in rows for p in row if p[3]):
+            fail(f"{path.name} is not black on a clear background")
+
+
+def fr17_the_panel_icon_is_a_symbolic_status_icon(out):
+    """The panel indicator's icon is a symbolic icon in hicolor/scalable/status: its name
+    ends in -symbolic and it is filled shapes of one colour, no strokes, so the panel can
+    recolour it."""
+    if not icons.LINUX_TRAY_NAME.endswith("-symbolic"):
+        fail(f"{icons.LINUX_TRAY_NAME} is not a symbolic icon name")
+    if icons.LINUX_TRAY.parent.as_posix().split("/")[-2:] != ["scalable", "status"]:
+        fail(f"{icons.LINUX_TRAY} is not in hicolor/scalable/status")
+    data = read(out, icons.LINUX_TRAY)
+    if data is None:
+        return
+    import re
+
+    colours = set(re.findall(rb'#[0-9a-fA-F]{6}', data))
+    if colours != {b"#bebebe"} or b"stroke" in data or b'viewBox="0 0 16 16"' not in data:
+        fail(f"{icons.LINUX_TRAY.name} is not one #bebebe fill on the 16 px grid")
 
 
 def fr17_every_linux_app_has_a_colour_and_a_symbolic_icon(out):
@@ -274,6 +385,9 @@ def main(argv):
     out = Path(argv[1]).resolve() if argv[:1] == ["--out"] and len(argv) == 2 else None
     checks = [
         fr17_every_windows_icon_holds_every_size,
+        fr17_the_notification_area_icons_are_one_colour_line_glyphs,
+        fr17_the_menu_bar_icon_is_a_template_image,
+        fr17_the_panel_icon_is_a_symbolic_status_icon,
         fr17_every_linux_app_has_a_colour_and_a_symbolic_icon,
         fr17_the_macos_icon_holds_every_size_and_its_layers,
         fr17_the_readme_logo_is_there,
