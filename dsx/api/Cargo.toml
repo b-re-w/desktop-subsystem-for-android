@@ -1,0 +1,21 @@
+[package]
+name = "dsx-api"
+version = "0.1.0"
+description = "What the host's programs ask the service, what a user chose, and what the computer installs next: the local API, the settings store and updates"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+# The lists the project publishes are signed with Ed25519.
+ed25519-dalek = "2"
+# The program list is JSON.
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+# The setup files in the tests' program lists are named by their SHA-256.
+sha2 = "0.11"

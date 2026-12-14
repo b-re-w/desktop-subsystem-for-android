@@ -63,24 +63,8 @@ pub struct FileEntry {
     pub sha256: String,
 }
 
-/// Whether `name` is safe as a single path component.
-pub(crate) fn is_plain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
-}
-
-/// Parses a trusted public key: 32 bytes in hexadecimal.
-pub fn parse_key(hex: &str) -> Result<VerifyingKey, UpdateError> {
-    let bytes = from_hex::<32>(hex).ok_or_else(|| {
-        UpdateError::BadSignature(format!("{hex:?} is not a 32-byte key in hexadecimal"))
-    })?;
-    VerifyingKey::from_bytes(&bytes)
-        .map_err(|e| UpdateError::BadSignature(format!("{hex:?} is not an Ed25519 key: {e}")))
-}
+pub(crate) use dsx_api::update::is_plain_name;
+pub use dsx_api::update::parse_key;
 
 /// Checks `signature_hex` over `bytes` against `keys`, then parses and checks the list.
 /// Nothing is parsed before the signature has been verified.

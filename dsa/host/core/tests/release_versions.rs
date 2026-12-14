@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use dsa_host_core::update::manifest::{self, FileEntry, ImageEntry, Manifest, FORMAT};
 use dsa_host_core::update::policy::{decide_on_channel, Decision, InstalledImage};
-use dsa_host_core::update::program::{self, ProgramManifest, ReleaseChannel, SetupFile, Version};
+use dsa_host_core::update::program::ReleaseChannel;
 use dsa_host_core::update::service::check_on_channel;
 use dsa_host_core::update::store::{Fetch, ImageStore};
 use dsa_host_core::update::versions::{
@@ -106,38 +106,6 @@ fn fr15_image_versions_order_stable_prerelease_and_development() {
             pair[1]
         );
     }
-}
-
-#[test]
-fn fr15_program_versions_order_development_builds_below_their_release() {
-    let v = |text: &str| Version::parse(text).unwrap();
-    let ordered = [
-        "1.0.0",
-        "1.0.1-dev.4",
-        "1.0.1-dev.5",
-        "1.0.1",
-        "1.0.2",
-        "1.1.0",
-    ];
-    for pair in ordered.windows(2) {
-        assert!(
-            v(pair[0]) < v(pair[1]),
-            "{} is not before {}",
-            pair[0],
-            pair[1]
-        );
-    }
-    // A pre-release stays below the next stable release.
-    assert!(v("1.0.99") < v("1.1.0"));
-    assert!(v("1.1.0-dev.9") < v("1.1.0"));
-
-    assert!(v("1.0.0").fits_stable_channel());
-    assert!(v("1.1.0").fits_stable_channel());
-    assert!(v("2.0.0").fits_stable_channel());
-    assert!(!v("1.0.1").fits_stable_channel());
-    assert!(!v("1.1.0-dev.3").fits_stable_channel());
-    // Versions below 1.0 were all pre-releases, numbered before the rule.
-    assert!(v("0.2.3").fits_stable_channel());
 }
 
 fn image(version: &str, n: u64) -> ImageEntry {
@@ -363,48 +331,4 @@ fn fr15_the_prerelease_channel_reads_the_prerelease_image_list() {
     .unwrap();
     assert!(stable_only.fetched(PRERELEASE_LIST));
     assert_eq!(store.state().unwrap().current.version, "17.0.0-16373615-16");
-}
-
-fn program_list(version: &str) -> ProgramManifest {
-    ProgramManifest {
-        format: program::FORMAT,
-        version: version.into(),
-        setup: SetupFile {
-            url: format!("https://example.invalid/DSA-v{version}-win-x64-setup.exe"),
-            size: 1,
-            sha256: hex(&Sha256::digest(version.as_bytes())),
-        },
-    }
-}
-
-#[test]
-fn fr15_the_stable_program_list_names_stable_versions_only() {
-    let version = |chosen: Option<(ReleaseChannel, &ProgramManifest)>| {
-        chosen.map(|(channel, list)| (channel, list.version.clone()))
-    };
-    // A stable list naming a pre-release or a development build is not followed.
-    for wrong in ["1.0.1", "1.1.0-dev.3"] {
-        let stable = program_list(wrong);
-        assert_eq!(
-            version(program::choose(ReleaseChannel::Stable, Some(&stable), None)),
-            None,
-            "{wrong}"
-        );
-    }
-    let stable = program_list("1.1.0");
-    assert_eq!(
-        version(program::choose(ReleaseChannel::Stable, Some(&stable), None)),
-        Some((ReleaseChannel::Stable, "1.1.0".to_string()))
-    );
-    // The pre-release channel takes the higher of the two.
-    let stable = program_list("1.0.0");
-    let prerelease = program_list("1.0.2");
-    assert_eq!(
-        version(program::choose(
-            ReleaseChannel::Prerelease,
-            Some(&stable),
-            Some(&prerelease)
-        )),
-        Some((ReleaseChannel::Prerelease, "1.0.2".to_string()))
-    );
 }
