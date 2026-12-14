@@ -1,0 +1,218 @@
+//! Placing the kernel, handing it the host's table and entering it.
+//!
+//! The kernel's image goes at the start of the kernel's physical memory, so the kernel finds
+//! itself in the memory it manages. It is entered by a call, as System V x86-64 code on every
+//! host, with a pointer to [`HostTable`]: what the host gives it. It never returns. It ends
+//! by calling the table's `halt`, and that puts the host's thread back where it entered.
+
+use std::arch::global_asm;
+use std::ffi::CString;
+use std::fmt;
+use std::io;
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+
+use crate::image::{Image, ImageError};
+use crate::room::{Room, PAGE};
+
+/// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
+/// it; nothing here does.
+#[allow(dead_code)]
+#[repr(C)]
+pub struct HostTable {
+    /// The kernel's physical memory: where it begins in the host process, and its size. The
+    /// kernel's image is at its start.
+    memory_base: u64,
+    memory_size: u64,
+    /// The range of addresses the kernel may map other memory in.
+    map_start: u64,
+    map_end: u64,
+    command_line: *const u8,
+    print: extern "sysv64" fn(text: *const u8, length: u64),
+    halt: extern "sysv64" fn(code: i32) -> !,
+}
+
+/// How the kernel is started.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// The kernel's physical memory in bytes, whole pages.
+    pub memory: usize,
+    /// How many bytes of addresses the kernel may map other memory in, whole pages.
+    pub map_range: usize,
+    /// The kernel's command line.
+    pub command_line: String,
+}
+
+/// Why the kernel was not entered.
+#[derive(Debug)]
+pub enum StartError {
+    Image(ImageError),
+    /// The host did not give the memory.
+    Memory(io::Error),
+    /// The kernel's image does not fit in the physical memory asked for.
+    TooLittleMemory {
+        image: usize,
+        memory: usize,
+    },
+    /// The command line has a zero byte in it.
+    CommandLine,
+    /// A kernel is already running in this process.
+    AlreadyRunning,
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StartError::Image(why) => why.fmt(f),
+            StartError::Memory(why) => {
+                write!(f, "the host gave no memory for the kernel: {why}")
+            }
+            StartError::TooLittleMemory { image, memory } => write!(
+                f,
+                "the kernel's image takes {image} bytes and its memory is only {memory}"
+            ),
+            StartError::CommandLine => {
+                write!(f, "the kernel's command line has a zero byte in it")
+            }
+            StartError::AlreadyRunning => {
+                write!(f, "a kernel is already running in this process")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StartError {}
+
+impl From<ImageError> for StartError {
+    fn from(why: ImageError) -> Self {
+        StartError::Image(why)
+    }
+}
+
+/// What the kernel in this process writes its messages to. One kernel runs in a process, so
+/// it is one word; the kernel's calls carry no other way to find it.
+static OUTPUT: AtomicPtr<Output<'static>> = AtomicPtr::new(std::ptr::null_mut());
+
+/// The host thread's stack pointer where it entered the kernel, for `halt` to return to.
+static ENTERED_FROM: AtomicU64 = AtomicU64::new(0);
+
+struct Output<'a> {
+    write: &'a mut dyn FnMut(&[u8]),
+}
+
+extern "sysv64" fn print(text: *const u8, length: u64) {
+    let output = OUTPUT.load(Ordering::Acquire);
+    if output.is_null() || text.is_null() {
+        return;
+    }
+    // SAFETY: the kernel passes bytes of its own that it keeps until this returns, and
+    // `OUTPUT` points at the `Output` of the `run` that this thread is inside.
+    unsafe {
+        let text = std::slice::from_raw_parts(text, length as usize);
+        ((*output).write)(text);
+    }
+}
+
+extern "sysv64" fn halt(code: i32) -> ! {
+    // SAFETY: only the kernel calls this, on the thread that `kernel_enter` took into it.
+    unsafe { kernel_leave(code) }
+}
+
+extern "sysv64" {
+    /// Calls `entry` with `table` and comes back when the kernel halts, with its code.
+    fn kernel_enter(entry: u64, table: *const HostTable) -> i32;
+    /// Returns from the `kernel_enter` that this thread is inside, with `code`.
+    fn kernel_leave(code: i32) -> !;
+}
+
+// The kernel does not return, so leaving it is putting the stack pointer back to where
+// `kernel_enter` had it and returning from there. The registers a System V function must keep
+// are pushed before the call and popped after it. The stack is 16 bytes aligned at the call,
+// as the kernel's code expects.
+global_asm!(
+    ".globl {enter}",
+    "{enter}:",
+    "push rbp",
+    "push rbx",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "mov [rip + {from}], rsp",
+    "mov rax, rdi",
+    "mov rdi, rsi",
+    "sub rsp, 8",
+    "call rax",
+    "ud2",
+    ".globl {leave}",
+    "{leave}:",
+    "mov eax, edi",
+    "mov rsp, [rip + {from}]",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop rbx",
+    "pop rbp",
+    "ret",
+    enter = sym kernel_enter,
+    leave = sym kernel_leave,
+    from = sym ENTERED_FROM,
+);
+
+/// Places the kernel in `file`, enters it, and returns the code it halted with. What the
+/// kernel prints goes to `output` as it is printed.
+///
+/// The call does not return until the kernel halts.
+pub fn run(
+    file: &[u8],
+    options: &Options,
+    output: &mut dyn FnMut(&[u8]),
+) -> Result<i32, StartError> {
+    let image = Image::parse(file)?;
+    if image.span() >= options.memory {
+        return Err(StartError::TooLittleMemory {
+            image: image.span(),
+            memory: options.memory,
+        });
+    }
+    let command_line =
+        CString::new(options.command_line.as_str()).map_err(|_| StartError::CommandLine)?;
+
+    let mut memory = Room::new(options.memory).map_err(StartError::Memory)?;
+    let map_range = Room::reserve(options.map_range).map_err(StartError::Memory)?;
+    let address = memory.address();
+    let placed = image.place(memory.memory(), address)?;
+    memory
+        .allow_code(image.span().next_multiple_of(PAGE))
+        .map_err(StartError::Memory)?;
+
+    let table = HostTable {
+        memory_base: memory.address(),
+        memory_size: memory.size() as u64,
+        map_start: map_range.address(),
+        map_end: map_range.address() + map_range.size() as u64,
+        command_line: command_line.as_ptr().cast(),
+        print,
+        halt,
+    };
+
+    let mut output = Output { write: output };
+    let output: *mut Output<'_> = &mut output;
+    if OUTPUT
+        .compare_exchange(
+            std::ptr::null_mut(),
+            output.cast(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return Err(StartError::AlreadyRunning);
+    }
+    // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
+    // for the executable memory it sits in, and `table`, the rooms and `output` live until
+    // the kernel has halted and this returns.
+    let code = unsafe { kernel_enter(placed.entry, &table) };
+    OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
+    Ok(code)
+}

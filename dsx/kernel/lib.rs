@@ -6,5 +6,14 @@
 //! relocations, and calls its entry point with a table of what the host gives it.
 //!
 //! - [`image`]: reading the kernel's image and placing it in memory.
+//! - [`room`]: memory of the host process for the kernel to live in.
+//! - [`start`]: placing the kernel, handing it the host's table and entering it.
+//!
+//! The kernel is x86-64 code that runs as it is, so entering it is for x86-64 hosts. A host
+//! with another processor needs a compartment for the kernel too, which is not written.
 
 pub mod image;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub mod room;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub mod start;
