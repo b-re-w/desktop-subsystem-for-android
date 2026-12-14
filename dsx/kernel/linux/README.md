@@ -10,10 +10,11 @@ into `.scratch/kernel-core/` and copies `arch/hosted/` into it.
 
 ## Status
 
-Not a kernel yet. `build.sh config` and `build.sh prepare` pass, and every file of the kernel
-compiles against the architecture's headers. `build.sh vmlinux` does not link yet: the
-functions the architecture has to give the kernel (starting and switching tasks, time,
-interrupts, memory setup, user memory access) are the next step.
+The kernel links: `build.sh vmlinux` makes an ELF of the real kernel with this architecture,
+from `tinyconfig`. It does not run yet. Nothing loads it, and the parts of the architecture
+that are not written (starting and switching tasks, time, interrupts, an address space in the
+host, user memory access) stop the kernel and name themselves through the host's `print`
+(`hosted_not_yet`) instead of returning as if they had worked.
 
 The kernel is position independent and begins at address 0. The host process chooses where
 it goes and applies the relocations in `.rela.dyn`, then calls `hosted_start` with a table of
