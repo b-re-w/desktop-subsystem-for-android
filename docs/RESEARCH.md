@@ -5813,7 +5813,7 @@ Doze를 강제하지 않으면 FR-12의 "놓인 위젯은 `Dozing` 상태에서�
 
 질문: 새 구조에서 커널 프로세스는 AppContainer 같은 낮은 권한으로 돌고(INTENT D12), 게스트 프로세스는 저마다 격리 칸(WHP 파티션)을 만든다. 낮은 권한 토큰으로 띄운 프로세스가 WHP를 쓸 수 있는가.
 
-답: **무결성 수준을 낮추고 특권을 뺀 토큰은 된다. 제한 SID를 건 토큰과 권한(capability) 없는 AppContainer는 `WHvCreatePartition`에서 접근이 거부된다.** 어떤 토큰으로 띄울지는 PROJECT의 Q28에 있다. 권한을 준 AppContainer는 된다는 것을 아래 "둘째 측정"에서 쟀다.
+답: **무결성 수준을 낮추고 특권을 뺀 토큰은 된다. 제한 SID를 건 토큰과 권한(capability) 없는 AppContainer는 `WHvCreatePartition`에서 접근이 거부된다.** 어떤 토큰으로 띄울지는 INTENT D12에 정해져 있다(권한을 준 AppContainer). 권한을 준 AppContainer는 된다는 것을 아래 "둘째 측정"에서 쟀다.
 
 ### 측정
 
@@ -5954,7 +5954,7 @@ UML의 seccomp 모드(`os-Linux/skas/process.c`의 `wait_stub_done_seccomp()`, `
   5. **예외와 폴트:** uaccess가 호스트 폴트를 쓰지 않으므로(1절), 커널 ELF 안의 예외는 버그(`ud2`의 `BUG()`, 잘못된 포인터)뿐이다. `AddVectoredExceptionHandler`로 받아 `__bug_table`/oops로 넘긴다. VEH는 프레임 기반 처리기보다 먼저 불린다(문서 기억, 미확인). `KiUserExceptionDispatcher`가 `CONTEXT`(약 1.2 KiB)와 예외 레코드를 지금 스택에 쌓으므로 커널 스택에 그만큼 여유가 있어야 한다. ELF 코드에는 `.pdata`가 없어서 디버거가 커널 프레임을 풀지 못한다. `RtlAddFunctionTable`로 등록할지는 나중 일이다.
   6. **guard page:** 커널 스택은 Windows 스택이 아니므로 guard page가 없다. 커널의 `VMAP_STACK`과 같은 효과를 내려면 스택 아래 한 페이지를 `PAGE_NOACCESS`로 두고 VEH에서 스택 넘침으로 보고한다.
   7. **CET 그림자 스택:** `dsa-kernel.exe`가 CET 호환(`/CETCOMPAT`)으로 표시되면 스택 바꾸기(`__switch_to`)가 그림자 스택과 맞지 않아 끝난다(추론). 이 exe는 CET 호환 표시를 하지 않거나, 전환을 Windows fiber로 한다. 둘 중 무엇인지는 실험으로 정한다.
-  8. **실행 메모리:** 적재기는 ELF의 텍스트를 `PAGE_EXECUTE_READ`로 둔다. 프로세스에 ACG(동적 코드 금지)를 걸면 안 된다. 낮은 권한 토큰(R106, Q28)에서도 되는지는 재야 한다.
+  8. **실행 메모리:** 적재기는 ELF의 텍스트를 `PAGE_EXECUTE_READ`로 둔다. 프로세스에 ACG(동적 코드 금지)를 걸면 안 된다. AppContainer(R106, INTENT D12)에서도 되는지는 재야 한다.
 - 장점: 공통 커널 코드를 하나도 고치지 않는다. 같은 ELF 형식과 적재기를 macOS 호스트에서도 쓴다(Mach-O로 바꿀 필요가 없다). 커널의 도구(`objtool`, `kallsyms`, `scripts/`)가 그대로 돈다.
 - 단점: 적재기와 트램펄린을 우리가 쓴다(작다). Windows 디버거와 프로파일러가 커널 심볼을 모른다.
 
