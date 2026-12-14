@@ -38,9 +38,9 @@ rm -rf "$src/arch/hosted"
 cp -r "$here/arch/hosted" "$src/arch/hosted"
 
 mkdir -p "$out"
-# The kernel's own list of compiler targets does not know this architecture, so the target is
-# named here: with LLVM the prefix is only read for its target, and no tool of that name runs.
-flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CROSS_COMPILE=x86_64-linux-gnu- "-j$(nproc)")
+# The kernel's list of compiler targets has an entry for each architecture it knows, read
+# before the architecture's own Makefile. This one's entry is given here instead.
+flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-linux-gnu "-j$(nproc)")
 make -s "${flags[@]}" tinyconfig
 echo "configured: $out/.config" >&2
 [[ "$stage" == config ]] && exit 0
