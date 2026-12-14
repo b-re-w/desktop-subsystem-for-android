@@ -1,14 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
 /*
  * The first program of a test kernel: a static x86-64 program with no library, as a guest's
- * own programs are. It takes signals in the four ways a program meets them, and checks each
+ * own programs are. It takes signals in the five ways a program meets them, and checks each
  * time that the handler ran and that its own registers came back whole:
  *
  *   1. a signal it sends itself, taken on the way back from the call that sent it;
  *   2. a timer's signal that breaks off a call that waits, which then fails with EINTR;
  *   3. a timer's signal that arrives while its code runs and asks the kernel for nothing;
  *   4. a fault of its own code, handled on a stack for signals, with the handler reading
- *      what the fault was and sending the code on past it.
+ *      what the fault was and sending the code on past it;
+ *   5. a timer's signal that breaks off a call that waits, for a handler that asks for such
+ *      calls to go on: the call is made again by the kernel and ends as if nothing came.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -22,6 +24,7 @@
 #define SA_SIGINFO	0x4
 #define SA_RESTORER	0x04000000
 #define SA_ONSTACK	0x08000000
+#define SA_RESTART	0x10000000
 #define EINTR		4
 #define VALUE		0x1122334455667788
 /* An address the program has nothing at. */
@@ -151,6 +154,52 @@ fault_after:
 	call	whole
 	jne	failed
 
+	/*
+	 * 5. The timer fires while the program waits to read a pipe nothing was written to.
+	 * The handler writes the byte, and the read, made again, returns it: had the kernel
+	 * not made the call again, the read would have failed with EINTR.
+	 */
+	movl	$293, %eax		/* pipe2 */
+	leaq	pipe(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$61, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	leaq	pipe_handler(%rip), %rax
+	movq	%rax, action(%rip)
+	movq	$(SA_SIGINFO | SA_RESTORER | SA_RESTART), action + 8(%rip)
+	movl	$SIGALRM, %edi
+	call	act
+	movl	$62, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$0, seen(%rip)
+	movabsq	$VALUE, %rax
+	movq	%rax, %xmm0
+	movq	%rax, %r12
+	call	timer
+	movl	$63, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	xorl	%eax, %eax		/* read */
+	movl	pipe(%rip), %edi
+	leaq	byte(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	movl	$64, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	movl	$65, %ebx
+	cmpb	$'x', byte(%rip)
+	jne	failed
+	movl	$66, %ebx
+	cmpl	$SIGALRM, seen(%rip)
+	jne	failed
+	movl	$67, %ebx
+	call	whole
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -231,6 +280,23 @@ fault_handler:
 	xorl	%r12d, %r12d
 	ret
 
+/*
+ * The handler of the timer in the fifth case: it notes the signal as the first handler does,
+ * then writes the byte the broken-off read waits for.
+ */
+pipe_handler:
+	cmpl	%edi, (%rsi)		/* si_signo */
+	jne	1f
+	movl	%edi, seen(%rip)
+1:	movl	$1, %eax		/* write */
+	movl	pipe + 4(%rip), %edi
+	leaq	letter(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	pxor	%xmm0, %xmm0
+	xorl	%r12d, %r12d
+	ret
+
 restorer:
 	movl	$15, %eax		/* rt_sigreturn */
 	syscall
@@ -240,6 +306,8 @@ restorer:
 line:
 	.ascii	"init: a guest program runs\n"
 line_end:
+letter:
+	.ascii	"x"
 	.balign	8
 /* An itimerval: no interval, and 20 ms until it fires. */
 soon:
@@ -257,6 +325,11 @@ action:
 	.skip	32
 stack:
 	.skip	24
+/* The two ends of the pipe, to read and to write, and the byte read from it. */
+pipe:
+	.skip	8
+byte:
+	.skip	1
 	.balign	16
 alternate:
 	.skip	ALTERNATE_SIZE
