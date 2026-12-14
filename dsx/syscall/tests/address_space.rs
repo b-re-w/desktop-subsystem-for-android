@@ -143,6 +143,22 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
                 "writable, touched, then a copy",
                 after_unmap(Access::READ_WRITE, true, true, false),
             ),
+            (
+                "writable, touched, a thread made before the touch",
+                after_unmap_how(How::MadeBefore),
+            ),
+            (
+                "writable, touched, unmapped twice",
+                after_unmap_how(How::UnmappedTwice),
+            ),
+            (
+                "writable, touched, the first thread run again first",
+                after_unmap_how(How::FirstRunsAgain),
+            ),
+            (
+                "writable, touched, another page mapped and unmapped after",
+                after_unmap_how(How::OtherPageAfter),
+            ),
         ]
         .map(|(case, exit)| format!("{case}: {exit}"))
         .join("; ");
@@ -215,4 +231,87 @@ fn after_unmap(first: Access, touched: bool, copied: bool, same_thread: bool) ->
         let mut again = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
         format!("{:?}", again.run().unwrap())
     }
+}
+
+/// What is done differently around the unmapping in [`after_unmap_how`].
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// The thread that reads afterwards exists before the first one touches the page.
+    MadeBefore,
+    /// The page is detached a second time.
+    UnmappedTwice,
+    /// The first thread runs again after the unmapping, before the other one.
+    FirstRunsAgain,
+    /// Another page is attached at another address and detached again after the unmapping.
+    OtherPageAfter,
+}
+
+/// As [`after_unmap`] for a writable page the first thread touched and another thread reads,
+/// with one thing done differently.
+fn after_unmap_how(how: How) -> String {
+    let code = [
+        0x8A, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xFE, 0xC0, 0x88, 0x04, 0x25, 0x00, 0x00, 0x60,
+        0x00, 0x0F, 0x05,
+    ];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 4 * PAGE).unwrap();
+    pool.write(CODE, &code).unwrap();
+    let compartment = Compartment::new(SyscallTrap::Target).unwrap();
+    let mut space = AddressSpace::new(pool.clone());
+    let map = |guest, at, access| Change::Map {
+        guest,
+        pages: 1,
+        at,
+        access,
+    };
+    let unmap = |guest| Change::Unmap { guest, pages: 1 };
+    space
+        .apply(
+            &compartment,
+            &[
+                map(CODE_AT, CODE, Access::READ_EXECUTE),
+                map(DATA_AT, SHARED, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    let mut thread = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
+    let mut before =
+        (how == How::MadeBefore).then(|| compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap());
+    thread.run().unwrap();
+    space.apply(&compartment, &[unmap(DATA_AT)]).unwrap();
+    let mut first_again = String::new();
+    match how {
+        How::UnmappedTwice => {
+            let second = Attach::detach(&compartment, DATA_AT, PAGE as usize);
+            first_again = format!(" (the second detach: {second:?})");
+        }
+        How::FirstRunsAgain => {
+            drop(thread);
+            let mut same = compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap();
+            first_again = format!(" (the first processor: {:?})", same.run().unwrap());
+            thread = same;
+        }
+        How::OtherPageAfter => {
+            space
+                .apply(
+                    &compartment,
+                    &[map(DATA_AT + 0x10_0000, 3 * PAGE, Access::READ_WRITE)],
+                )
+                .unwrap();
+            space
+                .apply(&compartment, &[unmap(DATA_AT + 0x10_0000)])
+                .unwrap();
+        }
+        How::MadeBefore => {}
+    }
+    let exit = match before.as_mut() {
+        Some(made) => made.run().unwrap(),
+        None => compartment
+            .thread(CODE_AT, CODE_AT + 0x800)
+            .unwrap()
+            .run()
+            .unwrap(),
+    };
+    drop(thread);
+    format!("{exit:?}{first_again}")
 }
