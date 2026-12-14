@@ -412,7 +412,9 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         // The window manager is gone with windows open: they keep their last frame and their
         // taskbar entries, and this process dials the next window manager.
         let now = Instant::now();
-        let mut lost = outage.take().unwrap_or_else(|| Outage::new(now));
+        let mut lost = outage
+            .take()
+            .unwrap_or_else(|| Outage::new(now, dsa_host_core::IDENTITY.guest));
         if reattached && !kept.any_named() {
             // Taken on and turned away, so it does not know the app's tasks (yet).
             lost.refused(now);

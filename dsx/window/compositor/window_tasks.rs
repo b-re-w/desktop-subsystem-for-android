@@ -1,14 +1,14 @@
-//! Which Android task each of a window host's windows shows.
+//! Which guest task each of a window host's windows shows.
 //!
 //! A window host knows each window by the ID of the task it opened for, and so does every
 //! message between it and the window manager. After a GPU reset an app's task can end and the
-//! app start again; its new task then takes the old window over (see [`super::gpu_reset`]),
-//! and the window manager says so with [`ToHost::ShownTask`]. What the window sends Android
-//! itself, past the window manager, must name the task it shows now, or it reaches a task that
-//! has ended: its pointer, touch, pen, wheel, key and text input (the caption's back button
-//! among them), its accessibility watch and actions, and a drag out of it. What it reports to
-//! the window manager (a close, a resize, a maximise) keeps the window's ID, which the window
-//! manager turns into the task's.
+//! app start again; its new task then takes the old window over, and the window manager says
+//! so with [`ToHost::ShownTask`]. What the window sends the guest itself, past the window
+//! manager, must name the task it shows now, or it reaches a task that has ended: its pointer,
+//! touch, pen, wheel, key and text input (the caption's back button among them), its
+//! accessibility watch and actions, and a drag out of it. What it reports to the window manager
+//! (a close, a resize, a maximise) keeps the window's ID, which the window manager turns into
+//! the task's.
 //!
 //! [`WindowTasks`] keeps that for a window host, shared by its threads.
 
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use super::window_hosts::ToHost;
 use crate::drag::DragOut;
 use crate::input::InputEvent;
-use crate::queue::{Bell, Bells};
+use dsx_protocol::queue::{Bell, Bells};
 
 /// The task each window shows, by window ID, where it is not the task the window opened for.
 /// Cloning it shares it.

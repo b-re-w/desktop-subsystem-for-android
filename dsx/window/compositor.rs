@@ -22,6 +22,8 @@
 //! the window manager and the window hosts,
 //! [`window_mode`] says whether a window fills its monitor or floats as picture-in-picture,
 //! [`window_monitor`] which monitor an app's window opens on, and where,
+//! [`window_reconnect`] how an app window host outlives its window manager,
+//! [`window_tasks`] which guest task each of a window host's windows shows,
 //! [`surface_calls`] what an app window host asks of the window manager's GPU,
 //! [`task_windows`] the size a task's window opens at and the changes its window carries out,
 //! [`visible_change`] says when a press first visibly changes a window,
@@ -53,4 +55,6 @@ pub mod window_buffers;
 pub mod window_hosts;
 pub mod window_mode;
 pub mod window_monitor;
+pub mod window_reconnect;
 pub mod window_sizing;
+pub mod window_tasks;
