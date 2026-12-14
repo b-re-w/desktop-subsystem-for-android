@@ -13,8 +13,9 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
-use crate::room::{Room, PAGE};
+use crate::room::Room;
 use crate::time::{Shared, Time};
+use dsx_memory::Pool;
 
 /// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
 /// it; nothing here does.
@@ -219,12 +220,22 @@ pub fn run(
     let command_line =
         CString::new(options.command_line.as_str()).map_err(|_| StartError::CommandLine)?;
 
-    let mut memory = Room::new(options.memory).map_err(StartError::Memory)?;
-    let map_range = Room::reserve(options.map_range).map_err(StartError::Memory)?;
-    let address = memory.address();
-    let placed = image.place(memory.memory(), address)?;
+    // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
+    // page of it, which that process's own view of the pool holds as well.
+    let memory = Pool::create(options.memory as u64).map_err(StartError::Memory)?;
     memory
-        .allow_code(image.span().next_multiple_of(PAGE))
+        .commit(0, options.memory as u64)
+        .map_err(StartError::Memory)?;
+    let map_range = Room::reserve(options.map_range).map_err(StartError::Memory)?;
+    let address = memory.address(0) as u64;
+    // SAFETY: the pool's view is `options.memory` committed bytes that nothing else uses
+    // until the kernel is entered.
+    let placed = image.place(
+        unsafe { std::slice::from_raw_parts_mut(memory.address(0), options.memory) },
+        address,
+    )?;
+    memory
+        .allow_code(0, image.span() as u64)
         .map_err(StartError::Memory)?;
 
     let mut output = Output { write: output };
@@ -260,8 +271,8 @@ pub fn run(
         Ordering::Release,
     );
     let table = HostTable {
-        memory_base: memory.address(),
-        memory_size: memory.size() as u64,
+        memory_base: address,
+        memory_size: memory.len(),
         map_start: map_range.address(),
         map_end: map_range.address() + map_range.size() as u64,
         command_line: command_line.as_ptr().cast(),
