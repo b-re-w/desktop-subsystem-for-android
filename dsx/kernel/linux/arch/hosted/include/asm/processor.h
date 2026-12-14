@@ -2,6 +2,7 @@
 #ifndef _ASM_HOSTED_PROCESSOR_H
 #define _ASM_HOSTED_PROCESSOR_H
 
+#include <linux/types.h>
 #include <asm/page.h>
 #include <asm/ptrace.h>
 
@@ -25,10 +26,29 @@ struct thread_struct {
 	unsigned long sp;
 	/* The guest process's registers. A kernel thread has none. */
 	struct pt_regs regs;
-	/* The guest process's FS and GS bases. */
+	/* The guest process's FS and GS bases. They follow the registers: the host reads on. */
 	unsigned long fsbase;
 	unsigned long gsbase;
+	/* The host's name for the thread that runs the guest process's code; 0 before it runs. */
+	unsigned long guest;
+	/*
+	 * The registers above are all the thread's now. When it leaves for a system call the
+	 * host hands over the call alone, and the rest is fetched by whoever needs it
+	 * (hosted_regs_whole).
+	 */
+	bool whole;
+	/* The kernel changed the registers: the thread runs on with exactly them. */
+	bool changed;
+	/* The thread left for a system call and has not run on since. */
+	bool in_syscall;
 };
+
+/* Make every register of `task`, the current one, what its thread holds. */
+void hosted_regs_whole(struct task_struct *task);
+/* The same, and the thread will run on with what the caller writes to them. */
+void hosted_regs_change(struct task_struct *task);
+/* Where a task goes to run its guest process's code, and stays until the process ends. */
+void hosted_guest(void) __attribute__((noreturn));
 
 #define INIT_THREAD	{ }
 

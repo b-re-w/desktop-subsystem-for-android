@@ -7,6 +7,27 @@
  * code whatever the host is, so every call here is a System V call that the host process
  * answers.
  */
+/* Why a guest thread left its code. */
+struct hosted_left {
+	unsigned long reason;
+	/* HOSTED_LEFT_MEMORY: the address that was touched. */
+	unsigned long address;
+	/* HOSTED_LEFT_MEMORY: HOSTED_ACCESS_* of the touch. HOSTED_LEFT_FAULT: the vector. */
+	unsigned long detail;
+};
+
+#define HOSTED_LEFT_SYSCALL	1UL
+/* The code touched an address in a way nothing attached there allows. */
+#define HOSTED_LEFT_MEMORY	2UL
+/* The processor raised an exception. */
+#define HOSTED_LEFT_FAULT	3UL
+#define HOSTED_LEFT_INTERRUPT	4UL
+/* The host cannot run the thread any more. */
+#define HOSTED_LEFT_GONE	5UL
+
+/* struct pt_regs, then the FS base and the GS base. */
+#define HOSTED_REGISTERS	23
+
 struct hosted_host {
 	/* The kernel's physical memory: where it begins in the host process, and its size. */
 	unsigned long memory_base;
@@ -47,6 +68,27 @@ struct hosted_host {
 	void (*space_map)(unsigned long space, unsigned long guest, unsigned long pages,
 			  unsigned long at, unsigned int access);
 	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
+	/*
+	 * A thread of a guest process, as the host runs it. guest_open gives a new one in
+	 * `space`, or 0 when the host cannot run one; guest_close ends one.
+	 *
+	 * guest_run runs the thread's code until it needs the kernel, and says why in `left`.
+	 * `registers` are the thread's, as struct pt_regs and the FS and GS bases after it
+	 * (HOSTED_REGISTERS words). With `set` the thread runs on with exactly these; without,
+	 * it runs on as it stands, with the word at ax as its system call's result if it left
+	 * for a system call. When it leaves for a system call, the host writes the number at
+	 * orig_ax and the six arguments, and nothing else: guest_registers writes all the
+	 * registers when the kernel needs them, and returns 0 if the thread is gone. The host
+	 * never writes orig_ax then, nor cs and ss, which are the kernel's to say.
+	 *
+	 * guest_run also returns, with HOSTED_LEFT_INTERRUPT, when an interrupt waits: before
+	 * the code runs if one waits already, and out of the running code when one arrives.
+	 */
+	unsigned long (*guest_open)(unsigned long space);
+	void (*guest_close)(unsigned long thread);
+	void (*guest_run)(unsigned long thread, unsigned long *registers, unsigned long set,
+			  struct hosted_left *left);
+	unsigned long (*guest_registers)(unsigned long thread, unsigned long *registers);
 };
 
 #define HOSTED_ACCESS_READ	1U

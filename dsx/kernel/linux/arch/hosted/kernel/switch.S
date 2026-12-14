@@ -66,10 +66,17 @@ SYM_FUNC_START(hosted_thread_start)
 	 * A kernel thread's function returns only after it has made the task a guest process
 	 * (kernel_execve), to go and run it.
 	 */
-	leaq	hosted_enter_guest_name(%rip), %rdi
-	call	hosted_not_yet
+	call	hosted_guest
+	ud2
 SYM_FUNC_END(hosted_thread_start)
 
-	.section .rodata
-hosted_enter_guest_name:
-	.asciz	"entering a guest process"
+/*
+ * A task made by a guest process's fork or clone arrives here from hosted_switch_stack(), with
+ * the task that was left in rax. Its registers are the copy copy_thread() made.
+ */
+SYM_FUNC_START(hosted_fork_start)
+	movq	%rax, %rdi
+	call	schedule_tail
+	call	hosted_guest
+	ud2
+SYM_FUNC_END(hosted_fork_start)
