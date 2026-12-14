@@ -41,7 +41,7 @@ use crate::key_map::{
     REPEAT_CHOICES, SENSITIVITY_CHOICES,
 };
 use crate::key_map_hud::{
-    self, CaptionKeyMap, EditorView, Hud, HudButton, KeyMapCell, SelectedView,
+    self, CaptionKeyMap, EditorView, Folded, Hud, HudButton, KeyMapCell, SelectedView,
 };
 use crate::keys::{chord_events, KeyEvent, KeysOutcome, PressedKeys};
 use crate::ui_language::UiLanguage;
@@ -441,6 +441,8 @@ pub struct KeyMapWindows<W> {
     /// Each app's map as the service keeps it.
     maps: HashMap<String, KeyMap>,
     /// Whether the key hints show over the game while the map is on.
+    /// The parts of the editor the user folded away, kept while the host runs.
+    folded: Folded,
     hints: bool,
     windows: HashMap<W, MappedWindow>,
     /// Each controller's buttons as its last state said, by pad ID: the editor takes a button
@@ -466,6 +468,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             words: hud_text(UiLanguage::English),
             maps: HashMap::new(),
             hints: true,
+            folded: Folded::default(),
             windows: HashMap::new(),
             pad_held: HashMap::new(),
             epoch: Instant::now(),
@@ -1372,7 +1375,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         let editor = mapped
             .editor
             .as_ref()
-            .map(|editor| editor_view(editor, &self.words));
+            .map(|editor| editor_view(editor, &self.words, self.folded));
         Some(Scene {
             marks,
             editing,
@@ -1442,6 +1445,12 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             HudButton::Save => return self.toggle_editor(window, true, frame, now),
             HudButton::Discard => return self.toggle_editor(window, false, frame, now),
             HudButton::NextProfile => return self.next_profile(window, frame, now),
+            HudButton::Fold(part) => {
+                self.folded = self.folded.toggled(part);
+                let mut out = Effects::default();
+                out.redraw(window);
+                return out;
+            }
             _ => {}
         }
         let mut out = Effects::default();
@@ -1499,7 +1508,9 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             HudButton::AddTapStep => editor.add_touch_step(),
             HudButton::RemoveStep => editor.remove_last_step(),
             HudButton::Delay(by) => editor.change_last_delay(i64::from(by)),
-            HudButton::Save | HudButton::Discard | HudButton::NextProfile => false,
+            HudButton::Save | HudButton::Discard | HudButton::NextProfile | HudButton::Fold(_) => {
+                false
+            }
         };
         if changed {
             mapped.warning = None;
@@ -1685,7 +1696,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
 }
 
 /// What the editor's panels show of `editor`.
-fn editor_view(editor: &KeyMapEditor, words: &HudText) -> EditorView {
+fn editor_view(editor: &KeyMapEditor, words: &HudText, folded: Folded) -> EditorView {
     let selected = editor
         .selected
         .and_then(|index| editor.map.controls.get(index))
@@ -1727,6 +1738,7 @@ fn editor_view(editor: &KeyMapEditor, words: &HudText) -> EditorView {
         profiles: editor.map.profile_names().len(),
         recording: editor.recording_step,
         selected,
+        folded,
     }
 }
 
@@ -1734,6 +1746,7 @@ fn editor_view(editor: &KeyMapEditor, words: &HudText) -> EditorView {
 mod tests {
     use super::*;
     use crate::key_map::{KeyControl, KeyMap};
+    use crate::key_map_hud::FoldPanel;
     use crate::keys::{keycode, KeysOutcome, PressedKeys};
     use crate::ui_language::UiLanguage;
     use crate::ui_text::key_map::key_map_text;
@@ -1878,6 +1891,38 @@ mod tests {
             Instant::now(),
         );
         assert!(!taken);
+    }
+
+    #[test]
+    fn fr44_the_editor_panels_fold_and_stay_folded_while_the_host_runs() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        let now = Instant::now();
+        windows.toggle_editor(1, true, &frame, now);
+        let folded = |windows: &mut KeyMapWindows<u32>| {
+            windows
+                .scene(1, &frame, now)
+                .and_then(|scene| scene.editor)
+                .map(|view| view.folded)
+                .unwrap()
+        };
+        assert_eq!(folded(&mut windows), Folded::default());
+        for part in [FoldPanel::Palette, FoldPanel::Properties, FoldPanel::Help] {
+            let out = windows.hud_button(1, HudButton::Fold(part), &frame, now);
+            assert!(out.redraw.contains(&1));
+        }
+        let all = Folded {
+            palette: true,
+            properties: true,
+            help: true,
+        };
+        assert_eq!(folded(&mut windows), all);
+        // Closed and opened again, and in another window, the editor stays as the user left it.
+        windows.toggle_editor(1, true, &frame, now);
+        windows.toggle_editor(1, true, &frame, now);
+        assert_eq!(folded(&mut windows), all);
+        windows.hud_button(1, HudButton::Fold(FoldPanel::Help), &frame, now);
+        assert!(!folded(&mut windows).help);
     }
 
     #[test]

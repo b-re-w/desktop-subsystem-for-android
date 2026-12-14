@@ -143,7 +143,7 @@ pub mod sizes {
     pub const MARK_MIN: f32 = crate::key_map::MARK_HALF_MIN;
     /// A key's label, and a kind's or detail's below it.
     pub const KEY_TEXT: f32 = 13.0;
-    pub const SMALL_TEXT: f32 = 9.0;
+    pub const SMALL_TEXT: f32 = 10.0;
     /// The editor's panels.
     pub const MARGIN: f32 = 10.0;
     pub const BAR_HEIGHT: f32 = 30.0;
@@ -165,9 +165,142 @@ pub mod sizes {
     pub const NAME_ROOM: u32 = 96;
 }
 
+/// How high a line of text `px` high is laid out, as a share of `px`: the monospace face's
+/// line, with room for the fallback face that draws Hangul and kana, which is taller.
+pub const LINE_HEIGHT: f32 = 1.45;
+
+/// Whether `c` takes a whole em in a monospace face (Hangul, kana, CJK, full width forms);
+/// the others take about 0.6 of one.
+fn wide(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+    )
+}
+
+/// How wide `words` is at `px`, in the HUD's monospace face.
+pub fn text_width(words: &str, px: f32) -> f32 {
+    words
+        .chars()
+        .map(|c| match c {
+            '\u{2060}' => 0.0,
+            c if wide(c) => px,
+            _ => px * 0.6,
+        })
+        .sum()
+}
+
+/// How many lines `words` takes at `px` in a line `width` wide, broken at spaces only, as
+/// [`kept_words`] keeps a Korean word whole; a word wider than a line alone is broken where
+/// it must be.
+pub fn line_count(words: &str, px: f32, width: f32) -> usize {
+    let width = width.max(px);
+    let space = px * 0.6;
+    let mut lines = 0;
+    for paragraph in words.split('\n') {
+        let mut line = 0.0f32;
+        lines += 1;
+        for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
+            let w = text_width(word, px);
+            if line > 0.0 && line + space + w <= width {
+                line += space + w;
+                continue;
+            }
+            if line > 0.0 {
+                lines += 1;
+            }
+            // A word longer than the line runs over as many lines as it fills.
+            let extra = ((w / width).ceil() as usize).max(1) - 1;
+            lines += extra;
+            line = w - extra as f32 * width;
+        }
+    }
+    lines.max(1)
+}
+
+/// The height `words` needs at `px` in a line `width` wide.
+pub fn text_height(words: &str, px: f32, width: f32) -> f32 {
+    line_count(words, px, width) as f32 * px * LINE_HEIGHT
+}
+
+/// `words` with a word joiner (U+2060) between the characters of each word that holds
+/// Hangul, so a painter that wraps breaks a Korean line only at its spaces, as an English one,
+/// and never inside a word. The joiner takes no room.
+pub fn kept_words(words: &str) -> String {
+    let hangul = |c: char| matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7A3);
+    let mut out = String::with_capacity(words.len());
+    let mut previous: Option<char> = None;
+    for c in words.chars() {
+        if let Some(before) = previous {
+            if !before.is_whitespace()
+                && !c.is_whitespace()
+                && before != '\u{2060}'
+                && c != '\u{2060}'
+                && (hangul(before) || hangul(c))
+            {
+                out.push('\u{2060}');
+            }
+        }
+        out.push(c);
+        previous = Some(c);
+    }
+    out
+}
+
+/// A part of the editor the user can fold away: the palette and the property panel fold to
+/// their title, and the help along the bottom to a small button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FoldPanel {
+    Palette,
+    Properties,
+    Help,
+}
+
+/// Which parts of the editor are folded. The host keeps it while it runs, so a part the user
+/// folded stays folded as the editor closes and opens again, in every window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Folded {
+    pub palette: bool,
+    pub properties: bool,
+    pub help: bool,
+}
+
+impl Folded {
+    /// Whether `part` is folded.
+    pub fn of(&self, part: FoldPanel) -> bool {
+        match part {
+            FoldPanel::Palette => self.palette,
+            FoldPanel::Properties => self.properties,
+            FoldPanel::Help => self.help,
+        }
+    }
+
+    /// These folds with `part` folded or unfolded the other way.
+    pub fn toggled(mut self, part: FoldPanel) -> Folded {
+        match part {
+            FoldPanel::Palette => self.palette = !self.palette,
+            FoldPanel::Properties => self.properties = !self.properties,
+            FoldPanel::Help => self.help = !self.help,
+        }
+        self
+    }
+}
+
 /// What a press on the editor's panels does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HudButton {
+    /// Folds the part away, or unfolds it.
+    Fold(FoldPanel),
     /// The profile chip: the next profile becomes current.
     NextProfile,
     Undo,
@@ -214,6 +347,14 @@ impl Hud {
             .map(|(button, _)| *button)
     }
 
+    /// Where button `id` is drawn, if it is.
+    pub fn at_button(&self, id: HudButton) -> Option<[f32; 4]> {
+        self.buttons
+            .iter()
+            .find(|(button, _)| *button == id)
+            .map(|(_, rect)| *rect)
+    }
+
     /// Whether `point` is on one of the editor's panels, where a press never reaches the
     /// controls below.
     pub fn on_panel(&self, (x, y): (f32, f32)) -> bool {
@@ -250,7 +391,7 @@ pub fn brackets(rect: [f32; 4], color: Color, scale: f32) -> Vec<Prim> {
 fn text(rect: [f32; 4], words: &str, px: f32, bold: bool, color: Color, align: Align) -> Prim {
     Prim::Text {
         rect,
-        text: words.to_string(),
+        text: kept_words(words),
         px,
         bold,
         color,
@@ -368,7 +509,7 @@ pub fn mark_prims(
                 });
                 if let Some(letter) = mark.sides.get(side) {
                     let at = (cx + ux * radius * 0.66, cy + uy * radius * 0.66);
-                    let px = (radius * 0.2).clamp(9.0 * scale, 16.0 * scale);
+                    let px = (radius * 0.2).clamp(10.0 * scale, 16.0 * scale);
                     out.push(text(
                         [at.0 - px * 1.5, at.1 - px, at.0 + px * 1.5, at.1 + px],
                         letter,
@@ -439,7 +580,7 @@ pub fn mark_prims(
                     cx - mark.radius,
                     cy + arm + 2.0,
                     cx + mark.radius,
-                    cy + arm + 2.0 + px * 1.4,
+                    cy + arm + 2.0 + px * LINE_HEIGHT,
                 ],
                 &mark.label,
                 px,
@@ -451,9 +592,9 @@ pub fn mark_prims(
             out.push(text(
                 [
                     cx - mark.radius,
-                    cy + arm + 2.0 + px * 1.4,
+                    cy + arm + 2.0 + px * LINE_HEIGHT,
                     cx + mark.radius,
-                    cy + arm + 2.0 + px * 1.4 + small * 1.5,
+                    cy + arm + 2.0 + px * LINE_HEIGHT + small * LINE_HEIGHT,
                 ],
                 &format!("{} {}", kind_word(text_of, hud, mark.kind), mark.detail),
                 small,
@@ -499,10 +640,15 @@ pub fn mark_prims(
                 });
             }
             out.extend(brackets(rect, bracket, scale));
-            let px = (half * 0.55).clamp(9.0 * scale, sizes::KEY_TEXT * 1.5 * scale);
+            let px = (half * 0.55).clamp(10.0 * scale, sizes::KEY_TEXT * 1.5 * scale);
             let small = sizes::SMALL_TEXT * scale;
             out.push(text(
-                [rect[0], cy - px * 0.9, rect[2], cy + px * 0.5],
+                [
+                    rect[0],
+                    cy - px * (LINE_HEIGHT - 0.5),
+                    rect[2],
+                    cy + px * 0.5,
+                ],
                 &mark.label,
                 px,
                 true,
@@ -519,7 +665,7 @@ pub fn mark_prims(
                     rect[0] - half,
                     cy + px * 0.5,
                     rect[2] + half,
-                    cy + px * 0.5 + small * 1.5,
+                    cy + px * 0.5 + small * LINE_HEIGHT,
                 ],
                 &under,
                 small,
@@ -593,6 +739,8 @@ pub struct EditorView {
     /// Whether the next key becomes a macro's key step.
     pub recording: bool,
     pub selected: Option<SelectedView>,
+    /// The parts of the editor the user folded away.
+    pub folded: Folded,
 }
 
 /// The selected control, as the property panel shows it.
@@ -654,8 +802,21 @@ fn button(
     }
 }
 
-/// A panel's frame with its brackets and its title.
-fn panel(hud: &mut Hud, rect: [f32; 4], title: &str, scale: f32) {
+/// How high a panel's title row is for `title` in a panel `width` wide, with room for its fold
+/// button: one row, or as many lines as the title wraps to.
+fn title_height(title: &str, width: f32, scale: f32) -> f32 {
+    let row = sizes::ROW * scale;
+    if title.is_empty() {
+        return 0.0;
+    }
+    let room = width - 8.0 * scale - row;
+    (text_height(&format!("// {title}"), sizes::PANEL_TEXT * scale, room) + 6.0 * scale).max(row)
+}
+
+/// A panel's frame with its brackets and its title, and with `fold` the button in its top
+/// right corner that folds it to its title or opens it again.
+fn panel(hud: &mut Hud, rect: [f32; 4], title: &str, fold: Option<(FoldPanel, bool)>, scale: f32) {
+    let row = sizes::ROW * scale;
     hud.prims.push(Prim::Rect {
         rect,
         fill: Some(colors::PANEL),
@@ -664,12 +825,13 @@ fn panel(hud: &mut Hud, rect: [f32; 4], title: &str, scale: f32) {
     });
     hud.prims.extend(brackets(rect, colors::ACCENT, scale));
     if !title.is_empty() {
+        let width = rect[2] - rect[0];
         hud.prims.push(text(
             [
                 rect[0] + 8.0 * scale,
                 rect[1],
-                rect[2] - 8.0 * scale,
-                rect[1] + sizes::ROW * scale,
+                rect[2] - row,
+                rect[1] + title_height(title, width, scale),
             ],
             &format!("// {title}"),
             sizes::PANEL_TEXT * scale,
@@ -678,8 +840,24 @@ fn panel(hud: &mut Hud, rect: [f32; 4], title: &str, scale: f32) {
             Align::Left,
         ));
     }
+    if let Some((part, folded)) = fold {
+        let button = [rect[2] - row, rect[1], rect[2], rect[1] + row];
+        let sign = match (part, folded) {
+            (FoldPanel::Help, _) => "\u{00d7}",
+            (_, true) => "\u{25b8}",
+            (_, false) => "\u{25be}",
+        };
+        hud.prims.push(text(
+            button,
+            sign,
+            sizes::PANEL_TEXT * 1.2 * scale,
+            true,
+            colors::ACCENT_LIGHT,
+            Align::Center,
+        ));
+        hud.buttons.push((HudButton::Fold(part), button));
+    }
 }
-
 /// The editor's panels in an overlay `size` wide and high: the bar across the top, the palette
 /// on the left and the selected control's properties on the right. The rectangles the panels
 /// cover come back too, so a press there never reaches the controls under them.
@@ -697,10 +875,12 @@ pub fn editor_panels(
     let mut covered = Vec::new();
     // The bar: profile chip, undo, redo, the two tabs, save, discard.
     let bar = [m, m, size.0 - m, m + sizes::BAR_HEIGHT * scale];
-    panel(hud, bar, "", scale);
+    panel(hud, bar, "", None, scale);
     covered.push(bar);
     let inner_top = bar[1] + 3.0 * scale;
     let inner_bottom = bar[3] - 3.0 * scale;
+    // A button of the bar is as wide as its words need, at the least its usual width.
+    let fits = |least: f32, label: &str| least.max(text_width(label, sizes::PANEL_TEXT) + 14.0);
     let mut x = bar[0] + 6.0 * scale;
     let mut next = |width: f32| {
         let rect = [x, inner_top, x + width * scale, inner_bottom];
@@ -720,7 +900,7 @@ pub fn editor_panels(
     button(
         hud,
         HudButton::Undo,
-        next(64.0),
+        next(fits(64.0, words.undo)),
         words.undo,
         false,
         view.can_undo,
@@ -729,7 +909,7 @@ pub fn editor_panels(
     button(
         hud,
         HudButton::Redo,
-        next(64.0),
+        next(fits(64.0, words.redo)),
         words.redo,
         false,
         view.can_redo,
@@ -738,7 +918,7 @@ pub fn editor_panels(
     button(
         hud,
         HudButton::Tab(EditorTab::Keyboard),
-        next(76.0),
+        next(fits(76.0, words.keys_tab)),
         words.keys_tab,
         view.tab == EditorTab::Keyboard,
         true,
@@ -747,7 +927,7 @@ pub fn editor_panels(
     button(
         hud,
         HudButton::Tab(EditorTab::Gamepad),
-        next(76.0),
+        next(fits(76.0, words.pad_tab)),
         words.pad_tab,
         view.tab == EditorTab::Gamepad,
         true,
@@ -762,7 +942,7 @@ pub fn editor_panels(
     button(
         hud,
         HudButton::Save,
-        from_right(84.0),
+        from_right(fits(84.0, words.save)),
         words.save,
         true,
         true,
@@ -771,73 +951,87 @@ pub fn editor_panels(
     button(
         hud,
         HudButton::Discard,
-        from_right(84.0),
+        from_right(fits(84.0, words.discard)),
         words.discard,
         false,
         true,
         scale,
     );
 
-    // The palette: a control of each kind, then a new profile from each preset.
+    // The palette: a control of each kind, then a new profile from each preset. Each row is
+    // as high as its words need, and the panel as high as its rows.
     let width = sizes::PANEL_WIDTH * scale;
     let top = bar[3] + m;
-    let rows = ControlKind::ALL.len() + Preset::ALL.len() + 2;
-    let palette = [
-        m,
-        top,
-        m + width,
-        (top + row * (rows as f32 + 0.5)).min(size.1 - m),
-    ];
-    panel(hud, palette, words.controls, scale);
-    covered.push(palette);
-    let mut y = palette[1] + row;
+    let px = sizes::PANEL_TEXT * scale;
+    // A button's words sit 6 px in from its sides, and the button 6 px in from the panel's.
+    let fit = |label: &str, cell: f32| -> f32 {
+        (text_height(label, px, cell - 12.0 * scale) + 6.0 * scale).max(row)
+    };
+    let header = format!("// {}", words.new_profile);
+    let header_height = (text_height(&header, px, width - 16.0 * scale) + 6.0 * scale).max(row);
+    let mut entries: Vec<(Option<HudButton>, String, f32)> = Vec::new();
     for kind in ControlKind::ALL {
-        let rect = [
-            palette[0] + 6.0 * scale,
-            y + 2.0,
-            palette[2] - 6.0 * scale,
-            y + row - 2.0,
-        ];
-        button(
-            hud,
-            HudButton::Add(kind),
-            rect,
-            &kind_word(text_of, words, kind),
-            false,
-            true,
-            scale,
-        );
-        y += row;
+        let label = kind_word(text_of, words, kind);
+        let height = fit(&label, width - 12.0 * scale);
+        entries.push((Some(HudButton::Add(kind)), label, height));
     }
-    hud.prims.push(text(
-        [palette[0] + 8.0 * scale, y, palette[2], y + row],
-        &format!("// {}", words.new_profile),
-        sizes::PANEL_TEXT * scale,
-        true,
-        colors::ACCENT_LIGHT,
-        Align::Left,
-    ));
-    y += row;
+    entries.push((None, header, header_height));
     for preset in Preset::ALL {
-        let label = preset_word(words, preset);
-        let rect = [
-            palette[0] + 6.0 * scale,
-            y + 2.0,
-            palette[2] - 6.0 * scale,
-            y + row - 2.0,
-        ];
-        button(
-            hud,
-            HudButton::NewProfile(preset),
-            rect,
-            label,
-            false,
-            true,
-            scale,
-        );
-        y += row;
+        let label = preset_word(words, preset).to_string();
+        let height = fit(&label, width - 12.0 * scale);
+        entries.push((Some(HudButton::NewProfile(preset)), label, height));
     }
-
+    let folded = view.folded.palette;
+    let palette_title = title_height(words.controls, width, scale);
+    let palette_height = if folded {
+        palette_title
+    } else {
+        palette_title + entries.iter().map(|(_, _, h)| h).sum::<f32>() + row * 0.5
+    };
+    let palette = [m, top, m + width, top + palette_height];
+    panel(
+        hud,
+        palette,
+        words.controls,
+        Some((FoldPanel::Palette, folded)),
+        scale,
+    );
+    covered.push(palette);
+    if !folded {
+        let mut y = palette[1] + palette_title;
+        for (id, label, height) in &entries {
+            match id {
+                Some(id) => button(
+                    hud,
+                    *id,
+                    [
+                        palette[0] + 6.0 * scale,
+                        y + 2.0,
+                        palette[2] - 6.0 * scale,
+                        y + height - 2.0,
+                    ],
+                    label,
+                    false,
+                    true,
+                    scale,
+                ),
+                None => hud.prims.push(text(
+                    [
+                        palette[0] + 8.0 * scale,
+                        y,
+                        palette[2] - 8.0 * scale,
+                        y + height,
+                    ],
+                    label,
+                    px,
+                    true,
+                    colors::ACCENT_LIGHT,
+                    Align::Left,
+                )),
+            }
+            y += height;
+        }
+    }
     // The property panel.
     let Some(selected) = &view.selected else {
         return covered;
@@ -1003,44 +1197,70 @@ pub fn editor_panels(
         false,
         true,
     )]);
-    let height = row * (1.0 + rows.len() as f32 + lines.len() as f32) + row * 0.5;
-    let properties = [left, top, left + width, (top + height).min(size.1 - m)];
+    let folded = view.folded.properties;
+    let title = kind_word(text_of, words, selected.kind);
+    let properties_title = title_height(&title, width, scale);
+    let inner = width - 12.0 * scale;
+    let line_room = width - 14.0 * scale;
+    let line_height =
+        |words_line: &str| (text_height(words_line, px, line_room) + 6.0 * scale).max(row);
+    let row_height = |cells: &Vec<(HudButton, String, bool, bool)>| -> f32 {
+        let cell = (inner - gap * (cells.len() as f32 - 1.0)) / cells.len().max(1) as f32;
+        cells
+            .iter()
+            .map(|(_, label, _, _)| fit(label, cell))
+            .fold(row, f32::max)
+    };
+    let height = if folded {
+        properties_title
+    } else {
+        properties_title
+            + lines.iter().map(|(_, l, _)| line_height(l)).sum::<f32>()
+            + rows.iter().map(row_height).sum::<f32>()
+            + row * 0.5
+    };
+    let properties = [left, top, left + width, top + height];
     panel(
         hud,
         properties,
-        &kind_word(text_of, words, selected.kind),
+        &title,
+        Some((FoldPanel::Properties, folded)),
         scale,
     );
     covered.push(properties);
-    let mut y = properties[1] + row;
+    if folded {
+        return covered;
+    }
+    let mut y = properties[1] + properties_title;
     for at in 0..=rows.len() {
         for (_, words_line, color) in lines.iter().filter(|(before, _, _)| *before == at) {
+            let height = line_height(words_line);
             hud.prims.push(text(
                 [
                     properties[0] + 8.0 * scale,
                     y,
                     properties[2] - 6.0 * scale,
-                    y + row,
+                    y + height,
                 ],
                 words_line,
-                sizes::PANEL_TEXT * scale,
+                px,
                 false,
                 *color,
                 Align::Left,
             ));
-            y += row;
+            y += height;
         }
         let Some(cells) = rows.get(at) else {
             break;
         };
-        let inner = properties[2] - properties[0] - 12.0 * scale;
+        let height = row_height(cells);
         let cell = (inner - gap * (cells.len() as f32 - 1.0)) / cells.len() as f32;
         let mut x = properties[0] + 6.0 * scale;
         for (id, label, on, enabled) in cells {
             button(
                 hud,
                 *id,
-                [x, y + 2.0, x + cell, y + row - 2.0],
+                [x, y + 2.0, x + cell, y + height - 2.0],
                 label,
                 *on,
                 *enabled,
@@ -1048,7 +1268,7 @@ pub fn editor_panels(
             );
             x += cell + gap;
         }
-        y += row;
+        y += height;
     }
     covered
 }
@@ -1067,32 +1287,76 @@ pub fn preset_name(words: &HudText, preset: Preset) -> &'static str {
     preset_word(words, preset)
 }
 
-/// A banner across the overlay, its top at `top`.
-fn banner(hud: &mut Hud, words: &str, width: f32, top: f32, color: Color, scale: f32) {
+/// Where a banner goes: its bottom at the height given, or its middle.
+#[derive(Debug, Clone, Copy)]
+enum Place {
+    Bottom(f32),
+    Middle(f32),
+}
+
+/// A banner across the overlay. Its words wrap in it and it grows to hold them all. With
+/// `fold`, it has a button in its corner that folds it to a small button along the bottom,
+/// which opens it again; the banner and the button take presses from the controls under them.
+fn banner(
+    hud: &mut Hud,
+    words: &str,
+    width: f32,
+    place: Place,
+    color: Color,
+    scale: f32,
+    fold: Option<(FoldPanel, bool)>,
+) {
+    let row = sizes::ROW * scale;
+    if let Some((part, true)) = fold {
+        let bottom = match place {
+            Place::Bottom(bottom) => bottom,
+            Place::Middle(middle) => middle + row / 2.0,
+        };
+        let rect = [
+            width / 2.0 - row / 2.0,
+            bottom - row,
+            width / 2.0 + row / 2.0,
+            bottom,
+        ];
+        panel(hud, rect, "", None, scale);
+        hud.prims.push(text(
+            rect,
+            "?",
+            sizes::PANEL_TEXT * 1.2 * scale,
+            true,
+            colors::ACCENT_LIGHT,
+            Align::Center,
+        ));
+        hud.buttons.push((HudButton::Fold(part), rect));
+        hud.panels.push(rect);
+        return;
+    }
     let box_width = (width - 2.0 * sizes::MARGIN * scale).min(sizes::NOTE_WIDTH * scale);
     let left = (width - box_width) / 2.0;
-    let rect = [
-        left,
-        top,
-        left + box_width,
-        top + sizes::NOTE_HEIGHT * scale,
-    ];
-    panel(hud, rect, "", scale);
+    let px = sizes::PANEL_TEXT * 1.15 * scale;
+    let pad = 10.0 * scale;
+    // The fold button keeps a corner of its own, beside the words.
+    let words_right = left + box_width - if fold.is_some() { row } else { pad };
+    let height = (text_height(words, px, words_right - left - pad) + 2.0 * pad)
+        .max(sizes::NOTE_HEIGHT * scale);
+    let top = match place {
+        Place::Bottom(bottom) => bottom - height,
+        Place::Middle(middle) => middle - height / 2.0,
+    };
+    let rect = [left, top, left + box_width, top + height];
+    panel(hud, rect, "", fold, scale);
     hud.prims.push(text(
-        [
-            rect[0] + 10.0 * scale,
-            rect[1],
-            rect[2] - 10.0 * scale,
-            rect[3],
-        ],
+        [rect[0] + pad, rect[1] + pad, words_right, rect[3] - pad],
         words,
-        sizes::PANEL_TEXT * 1.15 * scale,
+        px,
         false,
         color,
         Align::Center,
     ));
+    if fold.is_some() {
+        hud.panels.push(rect);
+    }
 }
-
 /// The whole HUD of `scene` over an overlay of `size` at `scale`: the dim and grid while the
 /// editor is open, the marks, the editor's panels, the warning and the note, in drawing order.
 pub fn hud(
@@ -1141,24 +1405,27 @@ pub fn hud(
         let panels = editor_panels(view, size, scale, text_of, words, &mut out);
         out.panels = panels;
     }
-    let note_top = size.1 / 2.0 - sizes::NOTE_HEIGHT * scale / 2.0;
+    let bottom = size.1 - sizes::MARGIN * scale;
     if let Some(warning) = &scene.warning {
         banner(
             &mut out,
             warning,
             size.0,
-            size.1 - sizes::MARGIN * scale - sizes::NOTE_HEIGHT * scale,
+            Place::Bottom(bottom),
             colors::WARN,
             scale,
+            None,
         );
     } else if let Some(instructions) = &scene.instructions {
+        let folded = scene.editor.as_ref().is_some_and(|view| view.folded.help);
         banner(
             &mut out,
             instructions,
             size.0,
-            size.1 - sizes::MARGIN * scale - sizes::NOTE_HEIGHT * scale,
+            Place::Bottom(bottom),
             colors::TEXT_2,
             scale,
+            Some((FoldPanel::Help, folded)),
         );
     }
     if let Some(note) = &scene.note {
@@ -1166,9 +1433,10 @@ pub fn hud(
             &mut out,
             note,
             size.0,
-            note_top,
+            Place::Middle(size.1 / 2.0),
             colors::ACCENT_LIGHT,
             scale,
+            None,
         );
     }
     out
@@ -1606,6 +1874,127 @@ mod tests {
     }
 
     #[test]
+    fn fr44_the_editor_text_boxes_grow_to_hold_their_words() {
+        let text = key_map_text(UiLanguage::Korean);
+        let words = hud_text(UiLanguage::Korean);
+        let view = EditorView {
+            tab: EditorTab::Keyboard,
+            can_undo: true,
+            can_redo: true,
+            profile: "기본".into(),
+            profiles: 1,
+            recording: false,
+            folded: Folded::default(),
+            selected: Some(SelectedView {
+                kind: ControlKind::Joystick,
+                keys: vec!["W".into(), "A".into(), "S".into(), "D".into()],
+                pad_buttons: Vec::new(),
+                pad_stick: 0,
+                interval_ms: 0,
+                sensitivity: 0,
+                steps: Vec::new(),
+            }),
+        };
+        let mut shown = scene(Vec::new(), Some(view));
+        shown.instructions = Some(text.instructions.to_string());
+        for (size, scale) in [
+            ((800.0, 600.0), 1.0),
+            ((1280.0, 720.0), 1.5),
+            ((640.0, 900.0), 2.0),
+        ] {
+            let drawn = hud(&shown, size, scale, &text, &words);
+            for prim in &drawn.prims {
+                if let Prim::Text { rect, text, px, .. } = prim {
+                    let need = text_height(text, *px, rect[2] - rect[0]);
+                    assert!(
+                        rect[3] - rect[1] + 0.5 >= need,
+                        "{text:?} at {scale}x needs {need} px, has {}",
+                        rect[3] - rect[1]
+                    );
+                }
+            }
+            // The help along the bottom holds all its lines inside the overlay.
+            let help = drawn
+                .prims
+                .iter()
+                .find_map(|prim| match prim {
+                    Prim::Text { rect, text, .. } if text.contains("Esc") => Some(*rect),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(help[3] <= size.1 && help[1] >= 0.0);
+        }
+    }
+
+    #[test]
+    fn fr44_korean_words_are_kept_whole_where_the_hud_wraps() {
+        let kept = kept_words("저장하고 닫습니다. Esc를");
+        assert_eq!(
+            kept,
+            "저\u{2060}장\u{2060}하\u{2060}고 닫\u{2060}습\u{2060}니\u{2060}다\u{2060}. Esc\u{2060}를"
+        );
+        // Two words that do not fit one line break between them, never inside one.
+        assert_eq!(line_count("저장하고 닫습니다", 10.0, 50.0), 2);
+        assert_eq!(kept_words("Save and close"), "Save and close");
+    }
+
+    #[test]
+    fn fr44_the_editor_panels_fold_to_their_titles() {
+        let text = key_map_text(UiLanguage::English);
+        let words = hud_text(UiLanguage::English);
+        let view = |folded: Folded| EditorView {
+            tab: EditorTab::Keyboard,
+            can_undo: false,
+            can_redo: false,
+            profile: "Default".into(),
+            profiles: 1,
+            recording: false,
+            folded,
+            selected: Some(SelectedView {
+                kind: ControlKind::Tap,
+                keys: vec!["Q".into()],
+                pad_buttons: Vec::new(),
+                pad_stick: 0,
+                interval_ms: 0,
+                sensitivity: 0,
+                steps: Vec::new(),
+            }),
+        };
+        let drawn = |folded: Folded| {
+            let mut shown = scene(Vec::new(), Some(view(folded)));
+            shown.instructions = Some(text.instructions.to_string());
+            hud(&shown, (1280.0, 720.0), 1.0, &text, &words)
+        };
+        let open = drawn(Folded::default());
+        for part in [FoldPanel::Palette, FoldPanel::Properties, FoldPanel::Help] {
+            assert!(open.at_button(HudButton::Fold(part)).is_some(), "{part:?}");
+        }
+        assert!(open.at_button(HudButton::Add(ControlKind::Tap)).is_some());
+        assert!(open.at_button(HudButton::Delete).is_some());
+        let folded = drawn(Folded {
+            palette: true,
+            properties: true,
+            help: true,
+        });
+        assert!(folded.at_button(HudButton::Add(ControlKind::Tap)).is_none());
+        assert!(folded.at_button(HudButton::Delete).is_none());
+        let help = text_of_help(&text);
+        assert!(!folded
+            .prims
+            .iter()
+            .any(|prim| matches!(prim, Prim::Text { text: drawn, .. } if *drawn == help)));
+        // Each folded part keeps the button that opens it again.
+        for part in [FoldPanel::Palette, FoldPanel::Properties, FoldPanel::Help] {
+            let rect = folded.at_button(HudButton::Fold(part)).unwrap();
+            assert!(folded.on_panel(((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0)));
+        }
+    }
+
+    fn text_of_help(text: &KeyMapText) -> String {
+        kept_words(text.instructions)
+    }
+
+    #[test]
     fn fr44_the_hud_is_one_list_of_primitives_every_host_draws() {
         let text = key_map_text(UiLanguage::English);
         let words = hud_text(UiLanguage::English);
@@ -1714,6 +2103,7 @@ mod tests {
             profile: "Default".into(),
             profiles: 2,
             recording: false,
+            folded: Folded::default(),
             selected: Some(SelectedView {
                 kind: ControlKind::Macro,
                 keys: vec!["Q".into()],
