@@ -67,6 +67,10 @@ jobs:
           if ! DSX_KERNEL_KEEP_GOING=1 dsx/kernel/linux/build.sh vmlinux > "$RUNNER_TEMP/vmlinux.log" 2>&1; then
             grep -E "error:|undefined .*symbol|No rule to make" "$RUNNER_TEMP/vmlinux.log" \
               | sed -E "s#^.*/(src|out)/##; s/:[0-9]+:[0-9]+: /: /" | sort | uniq -c | sort -rn | head -200
+            # Not every failure says "error:" (a section mismatch does not), so the end of
+            # the build's output is shown as it is.
+            echo "the end of the build's output:"
+            tail -n 40 "$RUNNER_TEMP/vmlinux.log"
             exit 1
           fi
 

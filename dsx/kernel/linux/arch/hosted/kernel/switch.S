@@ -6,6 +6,7 @@
  * around the call that got here.
  */
 
+#include <linux/init.h>
 #include <linux/linkage.h>
 
 #include <generated/asm-offsets.h>
@@ -16,13 +17,17 @@
  * Where the host process enters the kernel, once, on the thread that becomes the kernel's
  * first processor. The kernel's first task has a stack of its own like every task, so the
  * kernel moves to it before anything else and never uses the host thread's stack again. It
- * does not return: it ends through the host's halt.
+ * does not return: it ends through the host's halt. It is start code like the C code it
+ * calls, and goes with it when the kernel frees what only its start needed.
  */
+	__INIT
 SYM_FUNC_START(hosted_start)
 	leaq	init_stack + HOSTED_THREAD_SIZE(%rip), %rsp
 	call	hosted_begin
 	ud2
 SYM_FUNC_END(hosted_start)
+
+	.text
 
 /*
  * struct task_struct *hosted_switch_stack(unsigned long *keep, unsigned long take,
