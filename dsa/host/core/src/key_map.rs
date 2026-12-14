@@ -333,6 +333,14 @@ pub struct KeyControl {
     /// A macro's steps; empty for the other kinds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<MacroStep>,
+    /// Whether the user placed the control themselves: moved or sized it, or added it where
+    /// it is. A design that arranges controls its own way leaves such a control where it is.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub placed: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -391,6 +399,7 @@ impl KeyControl {
             } else {
                 Vec::new()
             },
+            placed: false,
         }
     }
 
@@ -576,6 +585,7 @@ impl KeyControl {
             pad_buttons: control.pad_buttons.clone(),
             pad_stick: control.pad_stick,
             steps: control.steps.iter().map(MacroStep::from_wire).collect(),
+            placed: control.placed,
         })
     }
 
@@ -594,6 +604,7 @@ impl KeyControl {
             pad_buttons: self.pad_buttons.clone(),
             pad_stick: self.pad_stick,
             steps: self.steps.iter().map(|step| step.to_wire()).collect(),
+            placed: self.placed,
         }
     }
 }

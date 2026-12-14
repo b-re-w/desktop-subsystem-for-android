@@ -3692,6 +3692,10 @@ message KeyControl {
   uint32 pad_stick = 12;
   // A macro's steps, 64 at most.
   repeated MacroStep steps = 13;
+  // Whether the user placed the control themselves (moved or sized it, or added it where it
+  // is). A design that arranges the controls its own way (fantasy's honeycomb) leaves such a
+  // control where the user put it.
+  bool placed = 14;
 }
 
 // A named key map of an app besides the one in use: its controls, kept as KeyMap keeps the

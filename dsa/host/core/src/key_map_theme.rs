@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::key_map::ControlKind;
+use crate::key_map::{ControlKind, KeyControl, KeyMap};
 
 /// A color as red, green, blue and alpha, each from 0 to 1, not premultiplied.
 pub type Color = (f32, f32, f32, f32);
@@ -1612,6 +1612,91 @@ pub fn title_accent(app: Option<Color>, system: Color, bar: Color) -> Color {
     }
 }
 
+/// A place a design gives a control of its own: its centre as fractions of the window's width
+/// and height, and its radius as a fraction of the window's smaller side.
+pub type Slot = (f32, f32, f32);
+
+/// Where the design puts the action controls (taps, holds, repeats, swipes and macros) the
+/// user has not placed themselves, biggest first; empty for a design that leaves every control
+/// where it is. Fantasy packs them in a honeycomb at the bottom right, in hexes of three sizes.
+pub fn layout(id: ThemeId) -> &'static [Slot] {
+    match id {
+        ThemeId::Fantasy => &[
+            (0.894, 0.805, 0.0756),
+            (0.822, 0.695, 0.0667),
+            (0.936, 0.650, 0.0444),
+            (0.760, 0.805, 0.0444),
+            (0.814, 0.885, 0.0444),
+        ],
+        _ => &[],
+    }
+}
+
+/// Whether the design's layout places controls of `kind`.
+fn arranged(kind: ControlKind) -> bool {
+    matches!(
+        kind,
+        ControlKind::Tap
+            | ControlKind::Hold
+            | ControlKind::Repeat
+            | ControlKind::Swipe
+            | ControlKind::Macro
+    )
+}
+
+/// `map` as design `id` shows and plays it: its action controls the user has not placed go to
+/// the design's slots, in order, until the slots run out. Touches follow what is shown.
+pub fn laid_out(map: &KeyMap, id: ThemeId) -> KeyMap {
+    let slots = layout(id);
+    if slots.is_empty() {
+        return map.clone();
+    }
+    let mut laid = map.clone();
+    let mut free = slots.iter();
+    for control in laid.controls.iter_mut() {
+        if control.placed || !arranged(control.kind) {
+            continue;
+        }
+        let Some(&(x, y, radius)) = free.next() else {
+            break;
+        };
+        control.x = x;
+        control.y = y;
+        control.radius = radius;
+    }
+    laid
+}
+
+/// Whether two controls are the same one, wherever they are.
+fn same(a: &KeyControl, b: &KeyControl) -> bool {
+    a.kind == b.kind && a.keys == b.keys && a.mouse_button == b.mouse_button
+}
+
+/// What the editor `made` from `laid` (the map as the design laid it out) keeps of `raw` (the
+/// map as stored): a control still where the design put it keeps its own place, so another
+/// design shows it there again; a control the user moved, sized or added is placed.
+pub fn settled(made: &KeyMap, laid: &KeyMap, raw: &KeyMap) -> KeyMap {
+    let mut kept = made.clone();
+    for control in kept.controls.iter_mut() {
+        if control.placed {
+            continue;
+        }
+        let shown = laid.controls.iter().find(|was| same(was, control));
+        let stored = raw.controls.iter().find(|was| same(was, control));
+        match (shown, stored) {
+            (Some(shown), Some(stored))
+                if (shown.x, shown.y, shown.radius) == (control.x, control.y, control.radius) =>
+            {
+                control.x = stored.x;
+                control.y = stored.y;
+                control.radius = stored.radius;
+            }
+            _ => control.placed = true,
+        }
+    }
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1787,5 +1872,50 @@ mod tests {
                 assert!((-10.0..=110.0).contains(&x) && (-0.5..=50.5).contains(&y));
             }
         }
+    }
+
+    #[test]
+    fn fr44_fantasy_packs_the_unplaced_action_controls_in_its_honeycomb() {
+        let mut map = KeyMap::empty("com.example.game");
+        map.controls = vec![
+            KeyControl::new(ControlKind::Joystick, 0.2, 0.7),
+            KeyControl::new(ControlKind::Tap, 0.5, 0.5),
+            KeyControl {
+                placed: true,
+                ..KeyControl::new(ControlKind::Hold, 0.3, 0.3)
+            },
+            KeyControl::new(ControlKind::Repeat, 0.6, 0.4),
+        ];
+        // Other designs leave every control where it is.
+        assert_eq!(laid_out(&map, ThemeId::Sf), map);
+        let laid = laid_out(&map, ThemeId::Fantasy);
+        let slots = layout(ThemeId::Fantasy);
+        assert_eq!((laid.controls[0].x, laid.controls[0].y), (0.2, 0.7));
+        assert_eq!(
+            (
+                laid.controls[1].x,
+                laid.controls[1].y,
+                laid.controls[1].radius
+            ),
+            slots[0]
+        );
+        // The user's own place wins.
+        assert_eq!((laid.controls[2].x, laid.controls[2].y), (0.3, 0.3));
+        assert_eq!(
+            (
+                laid.controls[3].x,
+                laid.controls[3].y,
+                laid.controls[3].radius
+            ),
+            slots[1]
+        );
+        // Moving one in the editor places it; the rest keep their stored places.
+        let mut made = laid.clone();
+        made.controls[3].x = 0.7;
+        let kept = settled(&made, &laid, &map);
+        assert_eq!((kept.controls[1].x, kept.controls[1].y), (0.5, 0.5));
+        assert!(!kept.controls[1].placed);
+        assert!(kept.controls[3].placed);
+        assert_eq!(kept.controls[3].x, 0.7);
     }
 }

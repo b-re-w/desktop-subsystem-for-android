@@ -4142,6 +4142,11 @@ pub struct KeyControl {
     /// A macro's steps, 64 at most.
     #[prost(message, repeated, tag = "13")]
     pub steps: ::prost::alloc::vec::Vec<MacroStep>,
+    /// Whether the user placed the control themselves (moved or sized it, or added it where it
+    /// is). A design that arranges the controls its own way (fantasy's honeycomb) leaves such a
+    /// control where the user put it.
+    #[prost(bool, tag = "14")]
+    pub placed: bool,
 }
 /// A named key map of an app besides the one in use: its controls, kept as KeyMap keeps the
 /// current one.

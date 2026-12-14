@@ -655,6 +655,11 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             .unwrap_or_else(|| KeyMap::empty(package))
     }
 
+    /// `package`'s map as its design shows and plays it ([`key_map_theme::laid_out`]).
+    fn laid(&self, package: &str) -> KeyMap {
+        key_map_theme::laid_out(&self.map(package), self.theme_of(package))
+    }
+
     /// Whether `window` is a task window this keeps a map for.
     pub fn has(&self, window: W) -> bool {
         self.windows.contains_key(&window)
@@ -736,19 +741,18 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         }
         for package in packages {
             let map = key_map::map_of(maps, &package);
-            if self.maps.get(&package) == Some(&map) {
-                continue;
-            }
-            self.maps.insert(package.clone(), map.clone());
+            self.maps.insert(package.clone(), map);
+            // The map as its design lays it out: a new look can move its controls too.
+            let laid = self.laid(&package);
             let windows: Vec<W> = self
                 .windows
                 .iter()
-                .filter(|(_, mapped)| mapped.package == package)
+                .filter(|(_, mapped)| mapped.package == package && *mapped.mapper.map() != laid)
                 .map(|(window, _)| *window)
                 .collect();
             for window in windows {
                 let touches = match self.windows.get_mut(&window) {
-                    Some(mapped) => mapped.mapper.set_map(map.clone()),
+                    Some(mapped) => mapped.mapper.set_map(laid.clone()),
                     None => continue,
                 };
                 self.lifted(window, &touches, frame, &mut out);
@@ -762,7 +766,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
 
     /// A task window of `package` opened, showing task `task_id`.
     pub fn window_opened(&mut self, window: W, package: &str, task_id: i32) -> Effects<W> {
-        let mapper = TouchMapper::new(self.map(package));
+        let mapper = TouchMapper::new(self.laid(package));
         self.windows.insert(
             window,
             MappedWindow {
@@ -1454,7 +1458,8 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         else {
             return out;
         };
-        let current = self.map(&package);
+        let current = self.laid(&package);
+        let stored = self.map(&package);
         let Some(mapped) = self.windows.get_mut(&window) else {
             return out;
         };
@@ -1484,7 +1489,8 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                         }
                         out.timer(window);
                     }
-                    if made != current {
+                    let made = key_map_theme::settled(&made, &current, &stored);
+                    if made != stored {
                         // Saved as edited, on or off as it was: a map stays off until the user
                         // turns it on, so a map that is off says how, unless the note already
                         // says what was not kept.
@@ -1510,7 +1516,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                         }
                     }
                 }
-                let map = self.map(&package);
+                let map = self.laid(&package);
                 for other in self.windows() {
                     let Some(mapped) = self.windows.get_mut(&other) else {
                         continue;
@@ -1894,7 +1900,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 }
                 return out;
             }
-            HudButton::PickTheme(theme) => return self.pick_theme(window, theme),
+            HudButton::PickTheme(theme) => return self.pick_theme(window, theme, frame),
             HudButton::Import => {
                 return Effects {
                     file: Some((window, FileAsk::Import)),
@@ -1995,7 +2001,12 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
 
     /// Gives the window's app the design `theme`, or makes it follow the default (`None`); it
     /// is kept at once, and every window of the app draws in it.
-    pub fn pick_theme(&mut self, window: W, theme: Option<ThemeId>) -> Effects<W> {
+    pub fn pick_theme(
+        &mut self,
+        window: W,
+        theme: Option<ThemeId>,
+        frame: FrameOf<'_, W>,
+    ) -> Effects<W> {
         let mut out = Effects::default();
         let Some(package) = self
             .windows
@@ -2024,11 +2035,23 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         }
         self.maps.insert(package.clone(), map.clone());
         out.save = Some(map);
-        for (other, mapped) in &self.windows {
-            if mapped.package == package {
-                out.redraw(*other);
-                out.caption(*other);
-            }
+        // A design with a layout of its own moves the controls the user has not placed, and
+        // the touches follow; an open editor keeps what it holds until it closes.
+        let laid = self.laid(&package);
+        for other in self.windows() {
+            let touches = match self.windows.get_mut(&other) {
+                Some(mapped) if mapped.package == package => {
+                    if mapped.editor.is_none() && *mapped.mapper.map() != laid {
+                        mapped.mapper.set_map(laid.clone())
+                    } else {
+                        Vec::new()
+                    }
+                }
+                _ => continue,
+            };
+            self.lifted(other, &touches, frame, &mut out);
+            out.redraw(other);
+            out.caption(other);
         }
         out
     }
@@ -3141,7 +3164,7 @@ mod tests {
         assert!(out.redraw.contains(&1) && out.captions.contains(&1));
         assert_eq!(windows.scene(1, &frame, now).unwrap().theme, ThemeId::Neon);
         // The app's own design wins, and is kept at once.
-        let out = windows.pick_theme(1, Some(ThemeId::Arcade));
+        let out = windows.pick_theme(1, Some(ThemeId::Arcade), &frame);
         assert_eq!(
             out.save.as_ref().map(|map| map.theme.as_str()),
             Some("arcade")
@@ -3151,7 +3174,7 @@ mod tests {
             ThemeId::Arcade
         );
         // Following the default again.
-        let out = windows.pick_theme(1, None);
+        let out = windows.pick_theme(1, None, &frame);
         assert_eq!(out.save.as_ref().map(|map| map.theme.as_str()), Some(""));
         assert_eq!(windows.scene(1, &frame, now).unwrap().theme, ThemeId::Neon);
     }
