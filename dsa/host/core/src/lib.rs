@@ -149,6 +149,38 @@ pub const IDENTITY: dsx_base::identity::Identity = dsx_base::identity::Identity 
     short: "DSA",
     desktop_id: "dsa",
 };
+
+/// Android's numbers for the windows of its tasks, which the shared core's window layer works
+/// with.
+pub const DISPLAY_MODEL: dsx_window::compositor::display_model::DisplayModel =
+    dsx_window::compositor::display_model::DisplayModel {
+        // Android's default density (mdpi): a length in dp is `dp x density / 160` pixels.
+        base_density: 160,
+        // Android's density per unit of monitor scale, before rounding: 131 dpi at 100%.
+        //
+        // Android sizes a desktop monitor's touch target at 48 dp for 10.4 mm, so its desktop
+        // dp is 10.4 / 48 mm, or 1/117.23 inch (the default density of Android's external
+        // displays). A host DIP is 1/96 inch at a scale of 100% and 1/96 inch times the scale
+        // `s` at `s`. A dp is then `density / 160` pixels of a monitor of `96 x s` pixels per
+        // inch when `density = 96 x s x (10.4 / 25.4) x (160 / 48) = 131.0 x s`, and 1 dp =
+        // 0.819 DIP. An app's buttons, icons and margins come out at the size of a host app's:
+        // the phone's dp (1/160 inch) makes them too small, and one dp per DIP (WSA) leaves
+        // them at their touch size. Text follows the same ratio, so Android's font scale is
+        // the host's text size alone.
+        density_per_scale: 131,
+        // Android's density on a monitor at a scale of 100%: the density for 96 dpi.
+        density_at_base_dpi: 130,
+        // The smallest task Android's own freeform windows let a user make.
+        min_client_dp: 220,
+        // The splash background of a day theme that sets none: white, as Android uses.
+        day_background: 0xFFFF_FFFF,
+        // The splash background of a night theme that sets none, as Android uses.
+        night_background: 0xFF20_2124,
+        // The size Android's splash screen shows an app's masked launcher icon at, and the
+        // agent's starting window with it.
+        icon_dp: 160,
+    };
+
 pub use dsx_process::awake;
 
 /// What the programs that follow the user's Android for a host share: the shared core's

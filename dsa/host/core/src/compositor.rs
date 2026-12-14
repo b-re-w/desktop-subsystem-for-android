@@ -46,10 +46,72 @@ pub mod window_tasks;
 
 // The rules that name no guest are in the shared core's window layer.
 pub use dsx_window::compositor::{
-    blank_windows, early_frames, frame_buffers, frame_follow, frame_requests, grown_window,
-    idle_device, manager_looks, resize_latency, resize_pacing, resize_queue, shown_windows, splash,
-    visible_change, window_buffers, window_sizing,
+    blank_windows, display_model, early_frames, frame_buffers, frame_follow, frame_requests,
+    grown_window, idle_device, manager_looks, resize_latency, resize_pacing, resize_queue,
+    shown_windows, visible_change, window_buffers,
 };
+
+/// How a window's size and scale reach its task (the shared core's), worked out with
+/// Android's numbers ([`crate::DISPLAY_MODEL`]).
+pub mod window_sizing {
+    pub use dsx_window::compositor::window_sizing::*;
+
+    use crate::DISPLAY_MODEL;
+    use dsx_window::compositor::window_sizing as core;
+
+    /// Android's default density: a length in dp is `dp x density / 160` pixels.
+    pub const BASE_DENSITY: u32 = DISPLAY_MODEL.base_density;
+
+    /// Android's density on a monitor at a scale of 100%: [`density_for_dpi`] of [`BASE_DPI`].
+    pub const DENSITY_AT_BASE_DPI: u32 = DISPLAY_MODEL.density_at_base_dpi;
+
+    /// The smallest a task window's client area gets, in dp in each direction: the smallest
+    /// task Android's own freeform windows let a user make.
+    pub const MIN_CLIENT_DP: u32 = DISPLAY_MODEL.min_client_dp;
+
+    /// The density an Android task draws at on a monitor of `dpi`.
+    pub fn density_for_dpi(dpi: u32) -> u32 {
+        core::density_for_dpi(&DISPLAY_MODEL, dpi)
+    }
+
+    /// The smallest client area an Android task's window on a monitor of `dpi` may have.
+    pub fn min_client_size(
+        dpi: u32,
+        max: Option<(u32, u32)>,
+        task: Option<(u32, u32)>,
+    ) -> (u32, u32) {
+        core::min_client_size(&DISPLAY_MODEL, dpi, max, task)
+    }
+
+    /// The shared core's sizing vectors, with Android's splash colours.
+    pub mod vectors {
+        pub use dsx_window::compositor::window_sizing::vectors::*;
+
+        /// The colours beside a frame, with Android's splash backgrounds.
+        pub fn fills() -> Vec<FillCase> {
+            dsx_window::compositor::window_sizing::vectors::fills(&crate::DISPLAY_MODEL)
+        }
+    }
+}
+
+/// What a task window shows before its app's first frame (the shared core's), in Android's
+/// colours and at its icon size ([`crate::DISPLAY_MODEL`]).
+pub mod splash {
+    pub use dsx_window::compositor::splash::*;
+
+    use crate::DISPLAY_MODEL;
+
+    /// The splash background for the user's theme, as Android uses it, as `0xAARRGGBB`.
+    pub fn background(dark: bool) -> u32 {
+        dsx_window::compositor::splash::background(&DISPLAY_MODEL, dark)
+    }
+
+    /// The edge of the splash icon in a window of `view` client pixels on a monitor of `dpi`,
+    /// from an image `source` pixels on its shorter side, at Android's icon size.
+    pub fn icon_edge(view: (u32, u32), dpi: u32, source: u32) -> u32 {
+        dsx_window::compositor::splash::icon_edge(&DISPLAY_MODEL, view, dpi, source)
+    }
+}
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;

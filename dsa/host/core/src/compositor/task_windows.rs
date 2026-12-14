@@ -979,7 +979,8 @@ impl TaskWindows {
 
     /// A new record of how `task`'s window follows its task.
     fn sizing_for(&self, task: &Task) -> WindowSizing {
-        let mut sizing = WindowSizing::with_mode(task, self.scaling_of(task));
+        let mut sizing =
+            WindowSizing::with_mode(task, self.scaling_of(task), &crate::DISPLAY_MODEL);
         sizing.set_forced(self.forced_of(task));
         sizing
     }

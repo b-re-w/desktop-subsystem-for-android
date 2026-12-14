@@ -1,5 +1,6 @@
 //! The rules a task window's frames follow on their way to the screen.
 //!
+//! [`display_model`] holds a guest's own numbers the rest work with,
 //! [`blank_windows`] closes a window that outlived a window manager restart but only shows an
 //! empty frame, [`early_frames`] keeps a task's first frames until its window host connects,
 //! [`frame_buffers`] keeps a window's buffers at one size while it is resized,
@@ -19,6 +20,7 @@
 //! [`window_sizing`] how a window's size and scale reach its task.
 
 pub mod blank_windows;
+pub mod display_model;
 pub mod early_frames;
 pub mod frame_buffers;
 pub mod frame_follow;
