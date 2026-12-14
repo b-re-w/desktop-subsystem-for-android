@@ -10,6 +10,7 @@ use std::ffi::CString;
 use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
@@ -40,7 +41,7 @@ pub struct HostTable {
     idle: extern "sysv64" fn(),
     /// The address spaces of the guest's processes ([`Spaces`]). A space is a number that
     /// is never 0; 0 from `space_open` says the host has no room for one.
-    space_open: extern "sysv64" fn() -> u64,
+    space_open: extern "sysv64" fn(queue_at: u64, queue_pages: u64) -> u64,
     space_close: extern "sysv64" fn(space: u64),
     space_map: extern "sysv64" fn(space: u64, guest: u64, pages: u64, at: u64, access: u32),
     space_unmap: extern "sysv64" fn(space: u64, guest: u64, pages: u64),
@@ -55,6 +56,9 @@ pub struct HostTable {
         left: *mut LeftWords,
     ),
     guest_registers: unsafe extern "sysv64" fn(thread: u64, registers: *mut Registers) -> u64,
+    /// The addresses a guest process has ([`Spaces::addresses`]).
+    user_start: u64,
+    user_end: u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -200,10 +204,10 @@ fn spaces() -> Option<&'static dyn Spaces> {
     unsafe { SPACES.load(Ordering::Acquire).as_ref().copied() }
 }
 
-extern "sysv64" fn space_open() -> u64 {
+extern "sysv64" fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
     // A space is never 0 to the kernel, so a host's own numbering goes up by one.
     spaces()
-        .and_then(|spaces| spaces.open())
+        .and_then(|spaces| spaces.open(queue_at, queue_pages))
         .and_then(|space| space.checked_add(1))
         .unwrap_or(0)
 }
@@ -254,9 +258,13 @@ unsafe extern "sysv64" fn guest_run(
     set: u64,
     left: *mut LeftWords,
 ) {
-    let why = match (spaces(), thread.checked_sub(1)) {
-        // SAFETY: the kernel keeps the registers until this returns.
-        (Some(spaces), Some(thread)) => spaces.run(thread, unsafe { &mut *registers }, set != 0),
+    let why = match (spaces(), thread.checked_sub(1), time()) {
+        (Some(spaces), Some(thread), Some(time)) => {
+            // SAFETY: the kernel keeps the registers until this returns, and the word of
+            // waiting interrupts lives as long as the kernel's time.
+            let (registers, waiting) = unsafe { (&mut *registers, &*time.pending()) };
+            spaces.run(thread, registers, set != 0, waiting)
+        }
         _ => Left::Gone,
     };
     let words = match why {
@@ -304,6 +312,14 @@ unsafe extern "sysv64" fn guest_registers(thread: u64, registers: *mut Registers
             u64::from(spaces.registers(thread, unsafe { &mut *registers }))
         }
         _ => 0,
+    }
+}
+
+/// An interrupt waits for the kernel: a thread whose code runs is brought back for it. The
+/// kernel's timer calls this from its own thread.
+pub(crate) fn interrupted() {
+    if let Some(spaces) = spaces() {
+        spaces.interrupt();
     }
 }
 
@@ -385,7 +401,7 @@ pub fn run_with(
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.
-    let memory = Pool::create(options.memory as u64).map_err(StartError::Memory)?;
+    let memory = Arc::new(Pool::create(options.memory as u64).map_err(StartError::Memory)?);
     memory
         .commit(0, options.memory as u64)
         .map_err(StartError::Memory)?;
@@ -437,6 +453,8 @@ pub fn run_with(
     // this returns and `spaces` can end.
     let spaces: &'static dyn Spaces = unsafe { std::mem::transmute(spaces) };
     SPACES.store(std::ptr::from_ref(&spaces).cast_mut(), Ordering::Release);
+    spaces.begin(&memory);
+    let (user_start, user_end) = spaces.addresses();
     let table = HostTable {
         memory_base: address,
         memory_size: memory.len(),
@@ -457,6 +475,8 @@ pub fn run_with(
         guest_close,
         guest_run,
         guest_registers,
+        user_start,
+        user_end,
     };
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the rooms, `time` and `output` live

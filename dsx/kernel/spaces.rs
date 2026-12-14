@@ -7,16 +7,28 @@
 //! run a thread of a space and hears why the thread left its code. [`Spaces`] is what a host
 //! answers those calls with.
 
-use dsx_memory::Access;
+use dsx_memory::{Access, Pool};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
 
 /// What the kernel's host does for the address spaces of the guest's processes. The kernel
 /// calls it from its own thread, with a space named by the number [`Spaces::open`] gave.
 pub trait Spaces: Sync {
+    /// The kernel is about to start, with `memory` as its physical memory. What the kernel
+    /// later calls a place in its memory is a byte of this pool.
+    fn begin(&self, memory: &Arc<Pool>);
+
+    /// The addresses a guest process has on this host, from the first to the one after the
+    /// last: what its compartments give. The kernel hands out nothing outside them.
+    fn addresses(&self) -> (u64, u64);
+
     /// A new, empty address space. `None` when the host cannot hold another, which the
     /// kernel reports to whoever asked for the process as being out of memory.
-    fn open(&self) -> Option<u64>;
+    ///
+    /// The kernel gives the space `queue_pages` zeroed pages of its memory from `queue_at`,
+    /// which are the host's to use until the space is closed.
+    fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64>;
 
     /// The kernel has no use for the space any more. Nothing of it is named again.
     fn close(&self, space: u64);
@@ -42,9 +54,16 @@ pub trait Spaces: Sync {
     /// When it leaves for a system call, the host writes the number at [`ORIG_AX`] and the
     /// arguments ([`ARGUMENTS`]), and nothing else.
     ///
-    /// It returns [`Left::Interrupt`] when an interrupt waits for the kernel: at once if one
-    /// waits already, and out of the running code when one arrives.
-    fn run(&self, thread: u64, registers: &mut Registers, set: bool) -> Left;
+    /// It returns [`Left::Interrupt`] when an interrupt waits for the kernel. `waiting` is
+    /// the kernel's word of waiting interrupts: the host reads it once it is ready to hear
+    /// [`Spaces::interrupt`] for this thread, and does not run the code if it is not 0. One
+    /// that arrives later comes through `interrupt`.
+    fn run(&self, thread: u64, registers: &mut Registers, set: bool, waiting: &AtomicU64) -> Left;
+
+    /// An interrupt waits for the kernel now. If a thread's code runs, the host takes the
+    /// thread out of it, and its `run` returns [`Left::Interrupt`]. Called from a thread of
+    /// the host that is not the kernel's.
+    fn interrupt(&self);
 
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. `false` when the thread is gone.
@@ -103,8 +122,18 @@ pub enum Left {
 /// process it is asked for fails as out of memory.
 pub struct NoSpaces;
 
+/// The addresses of an x86-64 process with four levels of page table, from the lowest the
+/// kernel hands out by itself: what a host without compartments says it gives.
+pub const WHOLE: (u64, u64) = (0x1_0000, 0x7fff_ffff_f000);
+
 impl Spaces for NoSpaces {
-    fn open(&self) -> Option<u64> {
+    fn begin(&self, _memory: &Arc<Pool>) {}
+
+    fn addresses(&self) -> (u64, u64) {
+        WHOLE
+    }
+
+    fn open(&self, _queue_at: u64, _queue_pages: u64) -> Option<u64> {
         None
     }
 
@@ -120,9 +149,17 @@ impl Spaces for NoSpaces {
 
     fn thread_close(&self, _thread: u64) {}
 
-    fn run(&self, _thread: u64, _registers: &mut Registers, _set: bool) -> Left {
+    fn run(
+        &self,
+        _thread: u64,
+        _registers: &mut Registers,
+        _set: bool,
+        _waiting: &AtomicU64,
+    ) -> Left {
         Left::Gone
     }
+
+    fn interrupt(&self) {}
 
     fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
         false
@@ -181,7 +218,13 @@ impl Recorded {
 const PAGE: u64 = crate::room::PAGE as u64;
 
 impl Spaces for Recorded {
-    fn open(&self) -> Option<u64> {
+    fn begin(&self, _memory: &Arc<Pool>) {}
+
+    fn addresses(&self) -> (u64, u64) {
+        WHOLE
+    }
+
+    fn open(&self, _queue_at: u64, _queue_pages: u64) -> Option<u64> {
         let mut record = self.record();
         record.made += 1;
         let space = record.made;
@@ -222,9 +265,17 @@ impl Spaces for Recorded {
 
     fn thread_close(&self, _thread: u64) {}
 
-    fn run(&self, _thread: u64, _registers: &mut Registers, _set: bool) -> Left {
+    fn run(
+        &self,
+        _thread: u64,
+        _registers: &mut Registers,
+        _set: bool,
+        _waiting: &AtomicU64,
+    ) -> Left {
         Left::Gone
     }
+
+    fn interrupt(&self) {}
 
     fn registers(&self, _thread: u64, _registers: &mut Registers) -> bool {
         false

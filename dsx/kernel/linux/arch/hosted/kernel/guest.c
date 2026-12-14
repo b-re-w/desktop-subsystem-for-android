@@ -36,11 +36,19 @@ void hosted_regs_whole(struct task_struct *task)
 	BUILD_BUG_ON(sizeof(struct pt_regs) + 2 * sizeof(unsigned long) !=
 		     HOSTED_REGISTERS * sizeof(unsigned long));
 
+	unsigned long result = thread->regs.ax;
+
 	if (thread->whole || !thread->guest)
 		return;
 	/* A thread that is gone has no registers to give: the next run ends the task. */
 	if (hosted_host->guest_registers(thread->guest, (unsigned long *)&thread->regs))
 		thread->whole = true;
+	/*
+	 * The thread still holds the call's number where the result goes; what the kernel has
+	 * there is the result so far.
+	 */
+	if (thread->in_syscall)
+		thread->regs.ax = result;
 }
 
 void hosted_regs_change(struct task_struct *task)
@@ -70,9 +78,9 @@ static void guest_syscall(struct pt_regs *regs)
 	unsigned long number = regs->orig_ax;
 
 	current->thread.in_syscall = true;
+	regs->ax = -ENOSYS;
 	if (traced || needs_registers(number))
 		hosted_regs_whole(current);
-	regs->ax = -ENOSYS;
 	if (traced) {
 		if (ptrace_report_syscall_entry(regs))
 			return;
@@ -122,8 +130,12 @@ static void guest_signals(struct pt_regs *regs)
 static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 {
 	void __user *address = (void __user *)left->address;
+	int error = -EFAULT;
 
-	switch (hosted_user_fault(left->address, left->detail & HOSTED_ACCESS_WRITE)) {
+	/* Outside the addresses a process has, there is nothing the kernel could bring. */
+	if (left->address >= hosted_user_start && left->address < hosted_user_end)
+		error = hosted_user_fault(left->address, left->detail & HOSTED_ACCESS_WRITE);
+	switch (error) {
 	case 0:
 		return;
 	case -ENOMEM:
