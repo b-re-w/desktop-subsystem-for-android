@@ -1,0 +1,167 @@
+//! A window on Windows: a placeholder for the whole range, from which a page is split off and
+//! replaced by a view of that page of the pool's section. A view is one page, so that any
+//! page of the pool can follow any other; hiding a page puts its placeholder back.
+
+use crate::PAGE;
+use std::io::{Error, Result};
+use std::sync::Mutex;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_ADDRESS, HANDLE};
+use windows_sys::Win32::System::Memory::{
+    MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc2, VirtualFree, MEMORY_MAPPED_VIEW_ADDRESS,
+    MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
+    MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+/// Joins the placeholders of a range into one (`MEM_COALESCE_PLACEHOLDERS`).
+const COALESCE: u32 = 0x1;
+
+pub(crate) struct Range {
+    base: *mut u8,
+    len: usize,
+    // Which pages are views now, a bit each. A page that is not a view is a placeholder.
+    shown: Mutex<Vec<u64>>,
+}
+
+// SAFETY: the range is raw addresses reached through pointers the callers answer for, and
+// what is shown is changed under the lock.
+unsafe impl Send for Range {}
+// SAFETY: as above.
+unsafe impl Sync for Range {}
+
+impl Range {
+    pub(crate) fn reserve(len: u64) -> Result<Self> {
+        // SAFETY: a new range anywhere the system chooses; nothing of this process is touched.
+        let base = unsafe {
+            VirtualAlloc2(
+                GetCurrentProcess(),
+                std::ptr::null(),
+                len as usize,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                PAGE_NOACCESS,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if base.is_null() {
+            return Err(Error::last_os_error());
+        }
+        Ok(Self {
+            base: base.cast(),
+            len: len as usize,
+            shown: Mutex::new(vec![0; (len / PAGE).div_ceil(64) as usize]),
+        })
+    }
+
+    pub(crate) fn base(&self) -> *mut u8 {
+        self.base
+    }
+
+    pub(crate) fn show(
+        &self,
+        at: u64,
+        pool: usize,
+        from: u64,
+        len: u64,
+        write: bool,
+    ) -> Result<()> {
+        let access = if write { PAGE_READWRITE } else { PAGE_READONLY };
+        let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
+        for page in 0..len / PAGE {
+            let index = (at / PAGE + page) as usize;
+            // SAFETY: the page is inside this window, as `Window` checked.
+            let address = unsafe { self.base.add(index * PAGE as usize) };
+            if shown[index / 64] & 1 << (index % 64) != 0 {
+                self.unmap(address)?;
+                shown[index / 64] &= !(1 << (index % 64));
+            } else {
+                // The page gets a placeholder of its own. One that is already exactly a page
+                // (it was shown before) is refused as an address that cannot be split.
+                // SAFETY: the page is a placeholder of this window, or part of one.
+                let split = unsafe {
+                    VirtualFree(
+                        address.cast(),
+                        PAGE as usize,
+                        MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER,
+                    )
+                };
+                // SAFETY: reads this thread's last error.
+                if split == 0 && unsafe { GetLastError() } != ERROR_INVALID_ADDRESS {
+                    return Err(Error::last_os_error());
+                }
+            }
+            // SAFETY: the page is a placeholder of exactly one page, and `pool` is a section
+            // that holds the page, as `Window` checked.
+            let view = unsafe {
+                MapViewOfFile3(
+                    pool as HANDLE,
+                    GetCurrentProcess(),
+                    address.cast(),
+                    from + page * PAGE,
+                    PAGE as usize,
+                    MEM_REPLACE_PLACEHOLDER,
+                    access,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if view.Value.is_null() {
+                return Err(Error::last_os_error());
+            }
+            shown[index / 64] |= 1 << (index % 64);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn hide(&self, at: u64, len: u64) -> Result<()> {
+        let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
+        let (first, end) = ((at / PAGE) as usize, ((at + len) / PAGE) as usize);
+        let mut index = first;
+        while index < end {
+            let word = shown[index / 64] >> (index % 64);
+            if word == 0 {
+                // Nothing shown in the rest of this word.
+                index = (index / 64 + 1) * 64;
+                continue;
+            }
+            index += word.trailing_zeros() as usize;
+            if index >= end {
+                break;
+            }
+            // SAFETY: the page is inside this window, as `Window` checked.
+            self.unmap(unsafe { self.base.add(index * PAGE as usize) })?;
+            shown[index / 64] &= !(1 << (index % 64));
+            index += 1;
+        }
+        Ok(())
+    }
+
+    /// Takes the view at `address` away and leaves a placeholder of a page there.
+    fn unmap(&self, address: *mut u8) -> Result<()> {
+        // SAFETY: `address` is where a view of this window begins.
+        let done = unsafe {
+            UnmapViewOfFile2(
+                GetCurrentProcess(),
+                MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: address.cast(),
+                },
+                MEM_PRESERVE_PLACEHOLDER,
+            )
+        };
+        if done == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Range {
+    fn drop(&mut self) {
+        let _ = self.hide(0, self.len as u64);
+        // SAFETY: the range is this value's own: placeholders only, joined and then released.
+        unsafe {
+            VirtualFree(self.base.cast(), self.len, MEM_RELEASE | COALESCE);
+            VirtualFree(self.base.cast(), 0, MEM_RELEASE);
+        }
+    }
+}

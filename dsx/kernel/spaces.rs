@@ -234,7 +234,7 @@ impl Recorded {
     }
 }
 
-const PAGE: u64 = crate::room::PAGE as u64;
+const PAGE: u64 = dsx_memory::PAGE;
 
 impl Spaces for Recorded {
     fn begin(&self, _memory: &Arc<Pool>) {}

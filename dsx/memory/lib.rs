@@ -25,6 +25,8 @@ pub mod peer;
 pub mod pool;
 #[cfg(windows)]
 pub mod space;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod window;
 
 pub use access::Access;
 #[cfg(windows)]
@@ -35,6 +37,8 @@ pub use peer::Peer;
 pub use pool::Pool;
 #[cfg(windows)]
 pub use space::{AddressSpace, Attach, Change};
+#[cfg(any(windows, target_os = "linux"))]
+pub use window::Window;
 
 /// The size of a page of guest memory, in bytes.
 pub const PAGE: u64 = 4096;

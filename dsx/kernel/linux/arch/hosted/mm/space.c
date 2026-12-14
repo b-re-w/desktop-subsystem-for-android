@@ -175,8 +175,3 @@ void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned l
 {
 	hosted_space_sync(vma->vm_mm, start, end);
 }
-
-void flush_tlb_kernel_range(unsigned long start, unsigned long end)
-{
-	hosted_not_yet("flush_tlb_kernel_range");
-}

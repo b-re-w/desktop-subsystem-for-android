@@ -14,10 +14,9 @@ use std::sync::Arc;
 
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
-use crate::room::Room;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
 use crate::time::{Shared, Time};
-use dsx_memory::{Access, Pool};
+use dsx_memory::{Access, Pool, Window};
 
 /// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
 /// it; nothing here does.
@@ -62,6 +61,9 @@ pub struct HostTable {
     guest_extended:
         unsafe extern "sysv64" fn(thread: u64, at: u64, capacity: u64, features: *mut u64) -> u64,
     guest_set_extended: unsafe extern "sysv64" fn(thread: u64, at: u64, len: u64) -> u64,
+    /// The kernel's own mappings in the range `map_start` to `map_end` ([`Mapped`]).
+    kernel_map: unsafe extern "sysv64" fn(address: u64, pages: u64, at: u64, access: u32) -> u64,
+    kernel_unmap: unsafe extern "sysv64" fn(address: u64, pages: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -205,6 +207,54 @@ fn spaces() -> Option<&'static dyn Spaces> {
     // SAFETY: `SPACES` points at the reference that the `run_with` the calling thread is
     // inside keeps until the kernel has halted.
     unsafe { SPACES.load(Ordering::Acquire).as_ref().copied() }
+}
+
+/// The range of addresses the kernel maps its own memory in a second time, and the memory.
+///
+/// The kernel's code is code of this process, so an address the kernel maps a page at has to
+/// show that page in this process: the kernel says so when it has changed its tables.
+struct Mapped {
+    window: Window,
+    memory: Arc<Pool>,
+}
+
+static MAPPED: AtomicPtr<Mapped> = AtomicPtr::new(std::ptr::null_mut());
+
+fn mapped() -> Option<&'static Mapped> {
+    // SAFETY: `MAPPED` points at the value that the `run_with` the calling thread is inside
+    // keeps until the kernel has halted.
+    unsafe { MAPPED.load(Ordering::Acquire).as_ref() }
+}
+
+/// 1 when the `pages` pages of the kernel's memory from byte `at` are at `address` now, 0
+/// when the host could not put them there or the kernel asked for what it does not have.
+extern "sysv64" fn kernel_map(address: u64, pages: u64, at: u64, access: u32) -> u64 {
+    let Some(mapped) = mapped() else {
+        return 0;
+    };
+    let shown = address
+        .checked_sub(mapped.window.address() as u64)
+        .zip(pages.checked_mul(dsx_memory::PAGE))
+        .is_some_and(|(place, len)| {
+            mapped
+                .window
+                .show(place, &mapped.memory, at, len, access & ACCESS_WRITE != 0)
+                .is_ok()
+        });
+    u64::from(shown)
+}
+
+extern "sysv64" fn kernel_unmap(address: u64, pages: u64) {
+    let Some(mapped) = mapped() else {
+        return;
+    };
+    if let Some((place, len)) = address
+        .checked_sub(mapped.window.address() as u64)
+        .zip(pages.checked_mul(dsx_memory::PAGE))
+    {
+        // A range that is not in the window has nothing shown in it.
+        let _ = mapped.window.hide(place, len);
+    }
 }
 
 extern "sysv64" fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
@@ -422,6 +472,8 @@ on_the_hosts_stack! {
     table_guest_registers => guest_registers;
     table_guest_extended => guest_extended;
     table_guest_set_extended => guest_set_extended;
+    table_kernel_map => kernel_map;
+    table_kernel_unmap => kernel_unmap;
 }
 
 extern "sysv64" {
@@ -439,6 +491,8 @@ extern "sysv64" {
     fn table_guest_registers(thread: u64, registers: *mut Registers) -> u64;
     fn table_guest_extended(thread: u64, at: u64, capacity: u64, features: *mut u64) -> u64;
     fn table_guest_set_extended(thread: u64, at: u64, len: u64) -> u64;
+    fn table_kernel_map(address: u64, pages: u64, at: u64, access: u32) -> u64;
+    fn table_kernel_unmap(address: u64, pages: u64);
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -511,7 +565,10 @@ pub fn run_with(
     memory
         .commit(0, options.memory as u64)
         .map_err(StartError::Memory)?;
-    let map_range = Room::reserve(options.map_range).map_err(StartError::Memory)?;
+    let mapped = Mapped {
+        window: Window::reserve(options.map_range as u64).map_err(StartError::Memory)?,
+        memory: Arc::clone(&memory),
+    };
     let address = memory.address(0) as u64;
     // SAFETY: the pool's view is `options.memory` committed bytes that nothing else uses
     // until the kernel is entered.
@@ -564,8 +621,8 @@ pub fn run_with(
     let table = HostTable {
         memory_base: address,
         memory_size: memory.len(),
-        map_start: map_range.address(),
-        map_end: map_range.address() + map_range.size() as u64,
+        map_start: mapped.window.address() as u64,
+        map_end: mapped.window.address() as u64 + mapped.window.len(),
         command_line: command_line.as_ptr().cast(),
         print: table_print,
         halt,
@@ -585,15 +642,19 @@ pub fn run_with(
         user_end,
         guest_extended: table_guest_extended,
         guest_set_extended: table_guest_set_extended,
+        kernel_map: table_kernel_map,
+        kernel_unmap: table_kernel_unmap,
     };
+    MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
-    // for the executable memory it sits in, and `table`, the rooms, `time` and `output` live
+    // for the executable memory it sits in, and `table`, the memory, `time` and `output` live
     // until
     // the kernel has halted and this returns.
     let code = unsafe { kernel_enter(placed.entry, &table) };
     let fault = watch.taken();
     drop(watch);
     SPACES.store(std::ptr::null_mut(), Ordering::Release);
+    MAPPED.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
     drop(time);
     OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
