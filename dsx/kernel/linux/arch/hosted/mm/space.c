@@ -5,7 +5,10 @@
  */
 
 #include <linux/mm.h>
+#include <linux/errno.h>
+#include <linux/minmax.h>
 #include <linux/mm_types.h>
+#include <linux/pgtable.h>
 #include <linux/sched.h>
 
 #include <asm/host.h>
@@ -15,18 +18,128 @@
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
-	hosted_not_yet("init_new_context");
+	mm->context.space = hosted_host->space_open();
+	return mm->context.space ? 0 : -ENOMEM;
 }
 
 void destroy_context(struct mm_struct *mm)
 {
-	hosted_not_yet("destroy_context");
+	if (mm->context.space)
+		hosted_host->space_close(mm->context.space);
+	mm->context.space = 0;
+}
+
+/* Pages in a row that the host is told of in one call: attached alike, or all absent. */
+struct run {
+	unsigned long space;
+	unsigned long guest;
+	unsigned long pages;
+	unsigned long at;
+	unsigned int access;
+};
+
+static void run_end(struct run *run)
+{
+	if (!run->pages)
+		return;
+	if (run->access)
+		hosted_host->space_map(run->space, run->guest, run->pages, run->at,
+				       run->access);
+	else
+		hosted_host->space_unmap(run->space, run->guest, run->pages);
+	run->pages = 0;
+}
+
+static void run_absent(struct run *run, unsigned long address, unsigned long pages)
+{
+	if (run->pages && !run->access &&
+	    run->guest + (run->pages << PAGE_SHIFT) == address) {
+		run->pages += pages;
+		return;
+	}
+	run_end(run);
+	run->guest = address;
+	run->pages = pages;
+	run->access = 0;
+}
+
+/* What the process may do with a page now, by what the kernel has seen done with it. */
+static unsigned int access_of(pte_t pte)
+{
+	unsigned int access = HOSTED_ACCESS_READ;
+
+	if (!(pte_val(pte) & _PAGE_PRESENT) || !pte_young(pte))
+		return 0;
+	if (pte_write(pte) && pte_dirty(pte))
+		access |= HOSTED_ACCESS_WRITE;
+	if (pte_exec(pte))
+		access |= HOSTED_ACCESS_EXECUTE;
+	return access;
+}
+
+static void run_page(struct run *run, unsigned long address, pte_t pte)
+{
+	unsigned int access = access_of(pte);
+	unsigned long at = pte_pfn(pte) << PAGE_SHIFT;
+
+	if (!access) {
+		run_absent(run, address, 1);
+		return;
+	}
+	if (run->pages && run->access == access &&
+	    run->guest + (run->pages << PAGE_SHIFT) == address &&
+	    run->at + (run->pages << PAGE_SHIFT) == at) {
+		run->pages++;
+		return;
+	}
+	run_end(run);
+	run->guest = address;
+	run->pages = 1;
+	run->at = at;
+	run->access = access;
+}
+
+/* Whoever changed the tables calls this, and holds what keeps them in place meanwhile. */
+void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	struct run run = { .space = mm->context.space };
+	unsigned long address = start & PAGE_MASK;
+	unsigned long next;
+
+	if (!run.space)
+		return;
+	end = min(PAGE_ALIGN(end), TASK_SIZE);
+	while (address < end) {
+		p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
+
+		next = pgd_addr_end(address, end);
+		if (!p4d_none(*p4d)) {
+			pud_t *pud = pud_offset(p4d, address);
+
+			next = pud_addr_end(address, end);
+			if (!pud_none(*pud)) {
+				pmd_t *pmd = pmd_offset(pud, address);
+
+				next = pmd_addr_end(address, end);
+				if (!pmd_none(*pmd)) {
+					pte_t *pte = pte_offset_kernel(pmd, address);
+
+					for (; address < next; address += PAGE_SIZE, pte++)
+						run_page(&run, address, ptep_get(pte));
+					continue;
+				}
+			}
+		}
+		run_absent(&run, address, (next - address) >> PAGE_SHIFT);
+		address = next;
+	}
+	run_end(&run);
 }
 
 void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 			    unsigned long address, pte_t *ptep, unsigned int count)
 {
-	hosted_not_yet("update_mmu_cache_range");
+	hosted_space_sync(vma->vm_mm, address, address + ((unsigned long)count << PAGE_SHIFT));
 }
 
 void flush_tlb_all(void)
@@ -36,17 +149,17 @@ void flush_tlb_all(void)
 
 void flush_tlb_mm(struct mm_struct *mm)
 {
-	hosted_not_yet("flush_tlb_mm");
+	hosted_space_sync(mm, 0, TASK_SIZE);
 }
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
 {
-	hosted_not_yet("flush_tlb_page");
+	hosted_space_sync(vma->vm_mm, address, address + PAGE_SIZE);
 }
 
 void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned long end)
 {
-	hosted_not_yet("flush_tlb_range");
+	hosted_space_sync(vma->vm_mm, start, end);
 }
 
 void flush_tlb_kernel_range(unsigned long start, unsigned long end)

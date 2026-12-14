@@ -7,7 +7,8 @@
  * their compartments. The kernel only holds it and hands it back to the host's calls.
  */
 typedef struct {
-	void *space;
+	/* The host's name for the address space; 0 for one that holds no guest process. */
+	unsigned long space;
 } mm_context_t;
 
 #endif

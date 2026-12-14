@@ -35,7 +35,23 @@ struct hosted_host {
 	void (*timer)(unsigned long nanoseconds);
 	/* Return when an interrupt waits. The kernel has nothing to run until then. */
 	void (*idle)(void);
+	/*
+	 * An address space of guest processes, as the host holds it. space_open gives a new,
+	 * empty one, or 0 when the host has no room for it; space_close ends one. space_map
+	 * puts `pages` pages of the kernel's physical memory from byte `at` at the address
+	 * `guest`, in place of whatever was there, for the process to use as `access` says
+	 * (HOSTED_ACCESS_*). space_unmap leaves nothing at `guest` for `pages` pages.
+	 */
+	unsigned long (*space_open)(void);
+	void (*space_close)(unsigned long space);
+	void (*space_map)(unsigned long space, unsigned long guest, unsigned long pages,
+			  unsigned long at, unsigned int access);
+	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
 };
+
+#define HOSTED_ACCESS_READ	1U
+#define HOSTED_ACCESS_WRITE	2U
+#define HOSTED_ACCESS_EXECUTE	4U
 
 #define HOSTED_IRQ_TIMER	1UL
 

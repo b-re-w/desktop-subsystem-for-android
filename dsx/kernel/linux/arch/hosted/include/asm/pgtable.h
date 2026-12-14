@@ -41,6 +41,8 @@
 #define _PAGE_ACCESSED		(_AC(1, UL) << 3)
 #define _PAGE_DIRTY		(_AC(1, UL) << 4)
 #define _PAGE_SPECIAL		(_AC(1, UL) << 5)
+/* A page that is there and that the process may not touch at all. */
+#define _PAGE_PROTNONE		(_AC(1, UL) << 7)
 /* In an entry that is not present and not empty: the swap entry is held by one owner. */
 #define _PAGE_SWP_EXCLUSIVE	(_AC(1, UL) << 1)
 
@@ -50,7 +52,7 @@
 #define PFN_PTE_SHIFT		PAGE_SHIFT
 #define _PAGE_CHG_MASK		(PAGE_MASK | _PAGE_ACCESSED | _PAGE_DIRTY | _PAGE_SPECIAL)
 
-#define PAGE_NONE		__pgprot(0)
+#define PAGE_NONE		__pgprot(_PAGE_PROTNONE | _PAGE_ACCESSED)
 #define PAGE_READONLY		__pgprot(_PAGE_PRESENT | _PAGE_ACCESSED)
 #define PAGE_READONLY_EXEC	__pgprot(_PAGE_PRESENT | _PAGE_ACCESSED | _PAGE_EXEC)
 #define PAGE_SHARED		__pgprot(_PAGE_PRESENT | _PAGE_ACCESSED | _PAGE_WRITE)
@@ -86,7 +88,10 @@ extern unsigned long hosted_vmalloc_end;
 /* Pages. */
 
 static inline int pte_none(pte_t pte)		{ return pte_val(pte) == 0; }
-static inline int pte_present(pte_t pte)	{ return pte_val(pte) & _PAGE_PRESENT; }
+static inline int pte_present(pte_t pte)
+{
+	return (pte_val(pte) & (_PAGE_PRESENT | _PAGE_PROTNONE)) != 0;
+}
 static inline int pte_write(pte_t pte)		{ return pte_val(pte) & _PAGE_WRITE; }
 static inline int pte_exec(pte_t pte)		{ return pte_val(pte) & _PAGE_EXEC; }
 static inline int pte_dirty(pte_t pte)		{ return pte_val(pte) & _PAGE_DIRTY; }
@@ -174,11 +179,11 @@ static inline pud_t *p4d_pgtable(p4d_t p4d)
 
 /*
  * An entry that is not present and not empty names a place in swap: the type in bits 2 to 6,
- * the offset from bit 7. Bit 0 stays clear, so the entry is never taken for a page.
+ * the offset from bit 8. Bits 0 and 7 stay clear, so the entry is never taken for a page.
  */
 #define __swp_type(entry)		(((entry).val >> 2) & 0x1f)
-#define __swp_offset(entry)		((entry).val >> 7)
-#define __swp_entry(type, offset)	((swp_entry_t) { ((type) << 2) | ((offset) << 7) })
+#define __swp_offset(entry)		((entry).val >> 8)
+#define __swp_entry(type, offset)	((swp_entry_t) { ((type) << 2) | ((offset) << 8) })
 #define __pte_to_swp_entry(pte)		((swp_entry_t) { pte_val(pte) & ~_PAGE_SWP_EXCLUSIVE })
 #define __swp_entry_to_pte(entry)	__pte((entry).val)
 #define MAX_SWAPFILES_CHECK()		BUILD_BUG_ON(MAX_SWAPFILES_SHIFT > 5)

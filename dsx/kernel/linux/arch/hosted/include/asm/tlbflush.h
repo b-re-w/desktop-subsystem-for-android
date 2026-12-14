@@ -11,6 +11,16 @@
 struct mm_struct;
 struct vm_area_struct;
 
+/*
+ * Make what the host holds for `mm` from `start` to `end` what the tables say. A page the
+ * tables hold is attached only for what the kernel has already seen done with it: a page
+ * that was not used yet is not attached, and one that was not written yet is attached
+ * without writing. The first use or write then comes to the kernel as a fault, which is how
+ * it learns of them with no processor to mark its tables.
+ */
+void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end);
+
+
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address);
