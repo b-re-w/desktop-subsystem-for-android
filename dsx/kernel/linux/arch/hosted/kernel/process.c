@@ -32,6 +32,8 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 	 * popped and hosted_thread_start makes its first call.
 	 */
 	top = (unsigned long)task_stack_page(task) + THREAD_SIZE - 16;
+	/* The stack's last word names its task: it is how the task is found (asm/current.h). */
+	*(struct task_struct **)(top + 8) = task;
 	frame = (struct hosted_switch_frame *)top - 1;
 	memset(frame, 0, sizeof(*frame));
 	if (args->fn) {
@@ -60,10 +62,12 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 	return 0;
 }
 
-/* Called with interrupts off. The task that goes on is the current one from here. */
+/*
+ * Called with interrupts off. The task that goes on is the current one once the processor is
+ * on its stack.
+ */
 struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to)
 {
-	hosted_current = to;
 	return hosted_switch_stack(&from->thread.sp, to->thread.sp, from);
 }
 
