@@ -59,11 +59,15 @@ use std::time::{Duration, Instant};
 use dsa_protocol::host_api::types::{
     self, envelope::Body, request, response, Envelope, ErrorCode, Request, Response, Role,
 };
-use dsa_protocol::host_api::{
-    client_connect, decode, encode, local_hello, send, service_accept, HandshakeError,
-};
+use dsa_protocol::host_api::{decode, encode, local_hello, send, service_accept};
 use dsa_transport::local::{LocalListener, Peer};
 use dsa_transport::{Closer, Connection, Connector, FrameSender, Stop, TransportError};
+pub(crate) use dsx_api::client::wait_limit;
+use dsx_api::client::{ranges_from_wire, ranges_to_wire, Client, Subsystem};
+pub use dsx_api::client::{
+    GraphicsMemoryList, GraphicsPiece, GraphicsRefusal, ProgramUpdate, UNTIL_CLOSED,
+};
+use std::ops::{Deref, DerefMut};
 
 use crate::accessibility::{
     service_focus_trace_line, AccessibilityTarget, AccessibilityWatch, ActionRequest, ActionResult,
@@ -100,10 +104,7 @@ use crate::memory::{
 use crate::notifications::{
     self, Notification, NotificationAction, NotificationButton, NotificationEvent,
 };
-use crate::print::{
-    self, Duplex, PageRange, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintPdf,
-    PrintRequest,
-};
+use crate::print::{self, Duplex, PrintDocument, PrintEvent, PrintLayout, PrintOutcome, PrintPdf};
 use crate::resize_trace::{self, detail_requested, ResizeTrace, DETAIL_ENV};
 use crate::session::{BackgroundRequest, GuestIdleWatch, Session, SessionError, SessionState};
 use crate::settings::{GuestSettings, MachineSettings, Settings, SettingsStore};
@@ -1216,15 +1217,6 @@ pub trait UserAndroids: Send + Sync {
     }
 }
 
-/// The answer to a request to update DSA itself.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProgramUpdate {
-    /// The version setup is installing; `None` when there is nothing newer.
-    pub installing: Option<String>,
-    /// What happens next, in words for the user.
-    pub detail: String,
-}
-
 /// How far an update of DSA itself has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProgramPhase {
@@ -2054,27 +2046,25 @@ pub(crate) fn pass_on<T>(queue: &Receiver<T>, mut send: impl FnMut(T) -> bool) -
     }
 }
 
-/// The time a stream's `next` waits that has no limit: it returns only with what comes, when
-/// the stream ends, or when its closer is used.
-pub const UNTIL_CLOSED: Duration = Duration::MAX;
+/// The sending half of a stream from the service, from its `sender`: the shared core's
+/// ([`dsx_api::client::StreamSender`]), with the clipboard's sending, whose clips are DSA's.
+pub struct StreamSender(dsx_api::client::StreamSender<Dsa>);
 
-/// The time limit a client's read passes to the transport: none for [`UNTIL_CLOSED`].
-pub(crate) fn wait_limit(timeout: Duration) -> Option<Duration> {
-    (timeout != UNTIL_CLOSED).then_some(timeout)
+impl Deref for StreamSender {
+    type Target = dsx_api::client::StreamSender<Dsa>;
+
+    fn deref(&self) -> &dsx_api::client::StreamSender<Dsa> {
+        &self.0
+    }
 }
 
-/// The sending half of a stream from the service, from its `sender`: one thread sends on it
-/// while another waits in the stream's `next`.
-pub struct StreamSender(Box<dyn FrameSender>);
+impl DerefMut for StreamSender {
+    fn deref_mut(&mut self) -> &mut dsx_api::client::StreamSender<Dsa> {
+        &mut self.0
+    }
+}
 
 impl StreamSender {
-    /// Sends `body` on the stream.
-    pub fn send(&mut self, body: Body) -> Result<(), ClientError> {
-        self.0
-            .send(&encode(&Envelope { body: Some(body) }))
-            .map_err(ClientError::Transport)
-    }
-
     /// Says that the host's clipboard got `clip`, as [`ClipboardStream::send`] and
     /// [`ClipboardStream::send_image`] do.
     pub fn send_clip(&mut self, clip: &Clip) -> Result<(), ClientError> {
@@ -2090,20 +2080,6 @@ impl StreamSender {
             }
         }
     }
-
-    /// Sends the host's speech and spelling answer, as [`LanguageServiceStream::send`] does.
-    pub fn send_language(&mut self, answer: &control::Envelope) -> Result<(), ClientError> {
-        self.send(Body::LanguageServiceFrame(types::LanguageServiceFrame {
-            control: dsa_protocol::encode(answer),
-        }))
-    }
-
-    /// Sends a Bluetooth message of the host, as [`BluetoothServiceStream::send`] does.
-    pub fn send_bluetooth(&mut self, message: &control::Envelope) -> Result<(), ClientError> {
-        self.send(Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
-            control: dsa_protocol::encode(message),
-        }))
-    }
 }
 
 /// Gives the client streams the two handles a follower needs to wait in `next` with no time
@@ -2114,20 +2090,13 @@ macro_rules! stream_handles {
             /// Ends this stream from another thread: a `next` waiting now returns an error at
             /// once, and so does every later one.
             pub fn closer(&self) -> Result<Closer, ClientError> {
-                self.connection.closer().map_err(ClientError::Transport)
+                dsx_api::client::stream_closer(&*self.connection)
             }
 
             /// A handle that sends on this stream from another thread while this one waits in
             /// `next`. An error for a transport that cannot share a connection.
             pub fn sender(&self) -> Result<StreamSender, ClientError> {
-                self.connection
-                    .try_clone_sender()
-                    .map(StreamSender)
-                    .ok_or_else(|| {
-                        ClientError::Transport(TransportError::Unsupported(
-                            "this connection cannot send while another thread receives".into(),
-                        ))
-                    })
+                dsx_api::client::stream_sender(&*self.connection).map(StreamSender)
             }
         })*
     };
@@ -2137,13 +2106,7 @@ stream_handles!(
     TaskStream,
     NotificationStream,
     ClipboardStream,
-    LanguageServiceStream,
-    BluetoothServiceStream,
-    LocationStream,
-    GeocodeStream,
     ShareStream,
-    PrintStream,
-    LinkStream,
     WidgetStream,
     StatusStream,
     MemoryStream,
@@ -7384,57 +7347,6 @@ impl TaskList {
     }
 }
 
-/// Why a local API call failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientError {
-    /// Connecting or the handshake failed; the detail says why.
-    Connect(HandshakeError),
-    /// The connection broke or timed out.
-    Transport(TransportError),
-    /// The service answered with an error.
-    Service { code: ErrorCode, detail: String },
-    /// The service's answer did not make sense.
-    Malformed(String),
-}
-
-impl std::fmt::Display for ClientError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ClientError::Connect(error) => write!(f, "{error}"),
-            ClientError::Transport(error) => write!(f, "the DSA service: {error}"),
-            ClientError::Service { detail, .. } => write!(f, "the DSA service: {detail}"),
-            ClientError::Malformed(why) => write!(f, "the DSA service answered oddly: {why}"),
-        }
-    }
-}
-
-impl std::error::Error for ClientError {}
-
-impl ClientError {
-    /// Whether the service refused to move to an older Android major because that erases
-    /// user data the request did not agree to lose.
-    pub fn data_would_be_lost(&self) -> bool {
-        matches!(
-            self,
-            ClientError::Service {
-                code: ErrorCode::DataWouldBeLost,
-                ..
-            }
-        )
-    }
-
-    /// Whether the service answered that Android is not running.
-    pub fn is_not_running(&self) -> bool {
-        matches!(
-            self,
-            ClientError::Service {
-                code: ErrorCode::NotRunning,
-                ..
-            }
-        )
-    }
-}
-
 /// How long Android may take to start before opening an app gives up.
 pub const APP_START_ANDROID: Duration = Duration::from_secs(360);
 
@@ -7465,35 +7377,6 @@ pub fn ensure_android_for_app(
         .map_err(|e| format!("Android did not start: {e}"))
 }
 
-/// Tells the service that the caller has just started listening on its Android's device port
-/// `port` (sound, video decoding, sensors, cameras), so a guest HAL that found no host there
-/// connects now. Every host's window manager or device lender calls this right after it binds
-/// a device port, for each VM it binds one for. `api` reaches the service and `build` names
-/// the caller. An error says why the service could not be told; the port serves all the same.
-pub fn report_device_port(api: &mut dyn Connector, build: &str, port: u32) -> Result<(), String> {
-    HostApiClient::connect(api, build, Duration::from_secs(5))
-        .and_then(|mut client| client.report_device_port(port))
-        .map_err(|e| format!("the service was not told of device port {port}: {e}"))
-}
-
-/// A piece of the caller's graphics memory window, as the service answers it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphicsPiece {
-    pub offset: u64,
-    pub length: u64,
-    pub section_name: String,
-}
-
-impl GraphicsPiece {
-    fn from_wire(piece: &types::GraphicsMemoryPiece) -> GraphicsPiece {
-        GraphicsPiece {
-            offset: piece.offset,
-            length: piece.length,
-            section_name: piece.section_name.clone(),
-        }
-    }
-}
-
 fn graphics_piece_to_wire(piece: &crate::graphics_memory::Piece) -> types::GraphicsMemoryPiece {
     types::GraphicsMemoryPiece {
         offset: piece.offset,
@@ -7502,53 +7385,54 @@ fn graphics_piece_to_wire(piece: &crate::graphics_memory::Piece) -> types::Graph
     }
 }
 
-/// The caller's graphics memory window, as the service answers ListGraphicsMemory.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GraphicsMemoryList {
-    /// The window's size in bytes; 0 while Android runs without one.
-    pub window: u64,
-    /// The cap the user's settings set, in bytes; 0 for none but the host's memory. Also there
-    /// while Android runs without the window when its graphics memory goes through fixed
-    /// regions instead, whose cap the renderer keeps to itself.
-    pub cap: u64,
-    /// Every piece backed now.
-    pub pieces: Vec<GraphicsPiece>,
-    /// The units of the grants table backed now past the first, in order: each piece's offset
-    /// is its unit.
-    pub table_units: Vec<GraphicsPiece>,
-    /// Why Android runs without the window, when something refused it this boot: Android
-    /// started without it, and host-visible memory goes through shared memory of a fixed size,
-    /// or, without that too, is copied through the graphics stream.
-    pub unavailable: Option<String>,
+/// DSA as the local API client knows it: the name the client's errors say ("the DSA
+/// service").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dsa {}
+
+impl Subsystem for Dsa {
+    const IDENTITY: dsx_base::identity::Identity = crate::IDENTITY;
 }
 
-/// A GraphicsMemoryGrowth as the client reads it.
-fn growth_from_wire(growth: types::GraphicsMemoryGrowth) -> Result<GraphicsPiece, GraphicsRefusal> {
-    match growth.piece {
-        Some(piece) if growth.refused == 0 => Ok(GraphicsPiece::from_wire(&piece)),
-        _ => Err(GraphicsRefusal {
-            commit_refused: growth.refused == types::GraphicsMemoryRefusal::CommitRefused as i32,
-            cap_reached: growth.refused == types::GraphicsMemoryRefusal::CapReached as i32,
-            detail: growth.detail,
-        }),
+/// Why a local API call failed.
+pub type ClientError = dsx_api::client::ClientError<Dsa>;
+/// The speech and spelling requests of the caller's Android, from
+/// [`HostApiClient::serve_language_services`].
+pub type LanguageServiceStream = dsx_api::client::LanguageServiceStream<Dsa>;
+/// The Bluetooth messages of the caller's Android, from [`HostApiClient::serve_bluetooth`].
+pub type BluetoothServiceStream = dsx_api::client::BluetoothServiceStream<Dsa>;
+/// The location between the host and the caller's Android, from
+/// [`HostApiClient::watch_location`].
+pub type LocationStream = dsx_api::client::LocationStream<Dsa>;
+/// The address lookups of the caller's Android, from [`HostApiClient::watch_geocoding`].
+pub type GeocodeStream = dsx_api::client::GeocodeStream<Dsa>;
+/// The web links the caller's Android opens, from [`HostApiClient::watch_links`].
+pub type LinkStream = dsx_api::client::LinkStream<Dsa>;
+/// The print jobs of the caller's Android, from [`HostApiClient::watch_print_jobs`].
+pub type PrintStream = dsx_api::client::PrintStream<Dsa>;
+
+/// The client end of the local API: the shared core's client, with the requests only
+/// Android has. Every request of the core's ([`Client`]) is reached through it as well.
+pub struct HostApiClient(Client<Dsa>);
+
+impl Deref for HostApiClient {
+    type Target = Client<Dsa>;
+
+    fn deref(&self) -> &Client<Dsa> {
+        &self.0
     }
 }
 
-/// Why the service did not back a piece of graphics memory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GraphicsRefusal {
-    /// The host would not commit the memory.
-    pub commit_refused: bool,
-    /// The cap the user's settings set is reached.
-    pub cap_reached: bool,
-    pub detail: String,
+impl DerefMut for HostApiClient {
+    fn deref_mut(&mut self) -> &mut Client<Dsa> {
+        &mut self.0
+    }
 }
 
-/// The client end of the local API.
-pub struct HostApiClient {
-    connection: Box<dyn Connection>,
-    next_id: u64,
-    timeout: Duration,
+/// Tells the service that the caller has just started listening on its Android's device port
+/// `port`, as [`dsx_api::client::report_device_port`] does.
+pub fn report_device_port(api: &mut dyn Connector, build: &str, port: u32) -> Result<(), String> {
+    dsx_api::client::report_device_port::<Dsa>(api, build, port)
 }
 
 impl HostApiClient {
@@ -7559,16 +7443,46 @@ impl HostApiClient {
         build: &str,
         timeout: Duration,
     ) -> Result<HostApiClient, ClientError> {
-        let mut connection = connector
-            .connect(timeout)
-            .map_err(|error| ClientError::Connect(HandshakeError::Transport(error)))?;
-        client_connect(&mut *connection, &local_hello(Role::Client, build), timeout)
-            .map_err(ClientError::Connect)?;
-        Ok(HostApiClient {
-            connection,
-            next_id: 1,
-            timeout,
-        })
+        Client::connect(connector, build, timeout).map(HostApiClient)
+    }
+
+    /// Sends `body` and returns the answer's body, as [`Client::exchange`] does.
+    pub fn exchange(
+        &mut self,
+        body: request::Body,
+        timeout: Duration,
+    ) -> Result<response::Body, ClientError> {
+        self.0.exchange(body, timeout)
+    }
+
+    /// As [`Client::watch_location`]: the client is used up.
+    pub fn watch_location(self) -> Result<LocationStream, ClientError> {
+        self.0.watch_location()
+    }
+
+    /// As [`Client::serve_language_services`]: the client is used up.
+    pub fn serve_language_services(self) -> Result<LanguageServiceStream, ClientError> {
+        self.0.serve_language_services()
+    }
+
+    /// As [`Client::serve_bluetooth`]: the client is used up.
+    pub fn serve_bluetooth(self) -> Result<BluetoothServiceStream, ClientError> {
+        self.0.serve_bluetooth()
+    }
+
+    /// As [`Client::watch_links`]: the client is used up.
+    pub fn watch_links(self) -> Result<LinkStream, ClientError> {
+        self.0.watch_links()
+    }
+
+    /// As [`Client::watch_print_jobs`]: the client is used up.
+    pub fn watch_print_jobs(self) -> Result<PrintStream, ClientError> {
+        self.0.watch_print_jobs()
+    }
+
+    /// As [`Client::watch_geocoding`]: the client is used up.
+    pub fn watch_geocoding(self) -> Result<GeocodeStream, ClientError> {
+        self.0.watch_geocoding()
     }
 
     pub fn status(&mut self) -> Result<Status, ClientError> {
@@ -7606,21 +7520,6 @@ impl HostApiClient {
         self.call(request::Body::FreezeSession(types::FreezeSession {}))
     }
 
-    /// Says whether any task window of the caller's Android is shown.
-    pub fn set_windows_shown(&mut self, shown: bool) -> Result<(), ClientError> {
-        self.done(request::Body::SetWindowsShown(types::SetWindowsShown {
-            shown,
-        }))
-    }
-
-    /// Says which tasks of the caller's Android have their window shown: open and not
-    /// minimized.
-    pub fn set_tasks_shown(&mut self, task_ids: &[i32]) -> Result<(), ClientError> {
-        self.done(request::Body::SetTasksShown(types::SetTasksShown {
-            task_ids: task_ids.to_vec(),
-        }))
-    }
-
     /// Tells the service whether the caller's window manager can turn the host's touch
     /// gestures off, which the settings then report.
     pub fn report_touch_gestures(&mut self, state: &TouchGesturesState) -> Result<(), ClientError> {
@@ -7632,137 +7531,17 @@ impl HostApiClient {
         ))
     }
 
-    /// Tells the service that the caller has just started listening on its Android's device
-    /// port `port`, so the guest's HAL for it, if it found no host there, connects now.
-    pub fn report_device_port(&mut self, port: u32) -> Result<(), ClientError> {
-        self.done(request::Body::ReportDevicePort(types::ReportDevicePort {
-            port,
-        }))
-    }
-
-    /// Asks the service to back `length` bytes at `offset` of the caller's graphics memory
-    /// window. The piece, or why it was refused.
-    pub fn grow_graphics_memory(
-        &mut self,
-        offset: u64,
-        length: u64,
-    ) -> Result<Result<GraphicsPiece, GraphicsRefusal>, ClientError> {
-        let timeout = self.timeout;
-        match self.exchange(
-            request::Body::GrowGraphicsMemory(types::GrowGraphicsMemory { offset, length }),
-            timeout,
-        )? {
-            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
-            _ => Err(ClientError::Malformed(
-                "expected graphics memory pieces".into(),
-            )),
-        }
-    }
-
-    /// Asks the service to back the unit `unit` of the caller's grants table. The unit (its
-    /// offset is the unit), or why it was refused.
-    pub fn grow_graphics_table(
-        &mut self,
-        unit: u64,
-    ) -> Result<Result<GraphicsPiece, GraphicsRefusal>, ClientError> {
-        let timeout = self.timeout;
-        match self.exchange(
-            request::Body::GrowGraphicsTable(types::GrowGraphicsTable { unit }),
-            timeout,
-        )? {
-            response::Body::GraphicsMemoryGrowth(growth) => Ok(growth_from_wire(growth)),
-            _ => Err(ClientError::Malformed(
-                "expected a unit of the graphics grants table".into(),
-            )),
-        }
-    }
-
-    /// Tells the service no entry of the unit `unit` of the grants table is in use, and it
-    /// drops it.
-    pub fn shrink_graphics_table(&mut self, unit: u64) -> Result<(), ClientError> {
-        self.done(request::Body::ShrinkGraphicsTable(
-            types::ShrinkGraphicsTable { unit },
-        ))
-    }
-
-    /// Tells the service the guest let go of the piece at `offset`, which it then drops.
-    pub fn shrink_graphics_memory(&mut self, offset: u64) -> Result<(), ClientError> {
-        self.done(request::Body::ShrinkGraphicsMemory(
-            types::ShrinkGraphicsMemory { offset },
-        ))
-    }
-
-    /// The caller's graphics memory window: its size, its cap (0 for none), every piece backed
-    /// now, and why there is none when something refused it this boot. The cap is there also
-    /// when the memory goes through fixed regions instead of the window.
-    pub fn list_graphics_memory(&mut self) -> Result<GraphicsMemoryList, ClientError> {
-        let timeout = self.timeout;
-        match self.exchange(
-            request::Body::ListGraphicsMemory(types::ListGraphicsMemory {}),
-            timeout,
-        )? {
-            response::Body::GraphicsMemoryPieces(list) => Ok(GraphicsMemoryList {
-                window: list.window,
-                cap: list.cap,
-                pieces: list.pieces.iter().map(GraphicsPiece::from_wire).collect(),
-                unavailable: Some(list.unavailable).filter(|why| !why.is_empty()),
-                table_units: list
-                    .table_units
-                    .iter()
-                    .map(GraphicsPiece::from_wire)
-                    .collect(),
-            }),
-            _ => Err(ClientError::Malformed(
-                "expected graphics memory pieces".into(),
-            )),
-        }
-    }
-
-    /// Tells the service what the caller's graphics renderer runs on, which the settings then
-    /// report; while it is unavailable the service does not start the caller's Android.
-    pub fn report_graphics(&mut self, state: &GraphicsState) -> Result<(), ClientError> {
-        self.done(request::Body::ReportGraphics(types::ReportGraphics {
-            state: state.as_str().to_string(),
-            detail: state.detail().to_string(),
-        }))
-    }
-
-    /// Asks the service to install the newest version of DSA now. Downloading it can take
-    /// a while, so the answer is awaited for at most `timeout`.
-    pub fn update_program(&mut self, timeout: Duration) -> Result<ProgramUpdate, ClientError> {
-        match self.exchange(
-            request::Body::UpdateProgram(types::UpdateProgram {}),
-            timeout,
-        )? {
-            response::Body::ProgramUpdate(update) => Ok(ProgramUpdate {
-                installing: Some(update.installing).filter(|version| !version.is_empty()),
-                detail: update.detail,
-            }),
-            _ => Err(ClientError::Malformed(
-                "expected the answer to an update request".into(),
-            )),
-        }
-    }
-
-    /// Asks for the runtime ID of the caller's Android VM, if running.
-    pub fn vm_id(&mut self) -> Result<Option<String>, ClientError> {
-        match self.exchange(request::Body::GetVmId(types::GetVmId {}), self.timeout)? {
-            response::Body::VmId(vm_id) => Ok(Some(vm_id.vm_id).filter(|id| !id.is_empty())),
-            _ => Err(ClientError::Malformed("expected a vm_id response".into())),
-        }
-    }
-
     /// How much memory the caller's Android takes, in the guest and on the host. The service
     /// asks Android for a fresh report first, so this takes a moment.
     pub fn memory(&mut self) -> Result<MemorySnapshot, ClientError> {
-        let timeout = self.timeout + MEMORY_WAIT;
+        let timeout = self.timeout() + MEMORY_WAIT;
         self.get_memory(false, timeout)
     }
 
     /// How much memory the caller's Android takes, with the guest's last report as it is: what
     /// a client that follows [`HostApiClient::watch_memory`] reads at each change.
     pub fn last_memory(&mut self) -> Result<MemorySnapshot, ClientError> {
-        let timeout = self.timeout;
+        let timeout = self.timeout();
         self.get_memory(true, timeout)
     }
 
@@ -7789,10 +7568,10 @@ impl HostApiClient {
     pub fn watch_memory(mut self) -> Result<MemoryStream, ClientError> {
         match self.exchange(
             request::Body::WatchMemory(types::WatchMemory {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Done(_) => Ok(MemoryStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that the memory is watched".into(),
@@ -7802,7 +7581,10 @@ impl HostApiClient {
 
     /// The app tasks of the caller's Android.
     pub fn tasks(&mut self) -> Result<TaskList, ClientError> {
-        match self.exchange(request::Body::ListTasks(types::ListTasks {}), self.timeout)? {
+        match self.exchange(
+            request::Body::ListTasks(types::ListTasks {}),
+            self.timeout(),
+        )? {
             response::Body::Tasks(tasks) => Ok(tasks_from_wire(tasks)),
             _ => Err(ClientError::Malformed("expected the list of tasks".into())),
         }
@@ -7814,7 +7596,7 @@ impl HostApiClient {
         &mut self,
     ) -> Result<crate::update::versions::VersionReport, ClientError> {
         let body = request::Body::GetAndroidVersions(types::GetAndroidVersions {});
-        match self.exchange(body, self.timeout)? {
+        match self.exchange(body, self.timeout())? {
             response::Body::AndroidVersions(report) => Ok(versions_from_wire(report)),
             _ => Err(ClientError::Malformed(
                 "expected the Android versions".into(),
@@ -7833,7 +7615,7 @@ impl HostApiClient {
             major: channel.to_wire(),
             erase_data,
         });
-        match self.exchange(body, self.timeout)? {
+        match self.exchange(body, self.timeout())? {
             response::Body::AndroidVersions(report) => Ok(versions_from_wire(report)),
             _ => Err(ClientError::Malformed(
                 "expected the Android versions".into(),
@@ -7845,7 +7627,7 @@ impl HostApiClient {
     /// image it restarts into (`None` when none waits) and what happens next, in words.
     pub fn restart_for_update(&mut self) -> Result<(Option<String>, String), ClientError> {
         let body = request::Body::RestartForUpdate(types::RestartForUpdate {});
-        match self.exchange(body, self.timeout)? {
+        match self.exchange(body, self.timeout())? {
             response::Body::UpdateRestart(restart) => Ok((
                 Some(restart.version).filter(|version| !version.is_empty()),
                 restart.detail,
@@ -7870,7 +7652,7 @@ impl HostApiClient {
     pub fn settings_wire(&mut self) -> Result<types::Settings, ClientError> {
         match self.exchange(
             request::Body::GetSettings(types::GetSettings {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Settings(settings) => Ok(settings),
             _ => Err(ClientError::Malformed("expected the settings".into())),
@@ -7888,7 +7670,7 @@ impl HostApiClient {
     /// defaults and where each came from.
     pub fn device_identity_report(&mut self) -> Result<IdentityReport, ClientError> {
         let body = request::Body::GetDeviceIdentity(types::GetDeviceIdentity {});
-        identity_report(self.exchange(body, self.timeout)?)
+        identity_report(self.exchange(body, self.timeout())?)
     }
 
     /// Replaces the caller's device identity with `identity`, and returns it as
@@ -7910,7 +7692,7 @@ impl HostApiClient {
         let body = request::Body::SetDeviceIdentity(types::SetDeviceIdentity {
             identity: Some(crate::device_identity::to_wire(identity)),
         });
-        identity_report(self.exchange(body, self.timeout)?)
+        identity_report(self.exchange(body, self.timeout())?)
     }
 
     /// Replaces the settings of the caller's DSA, the guest's own as `guest` writes them, and
@@ -7934,7 +7716,7 @@ impl HostApiClient {
         let body = request::Body::SetSettings(types::SetSettings {
             settings: Some(settings_to_wire(settings, &ServiceFacts::default(), guest)),
         });
-        match self.exchange(body, self.timeout)? {
+        match self.exchange(body, self.timeout())? {
             response::Body::Settings(settings) => Ok(settings),
             _ => Err(ClientError::Malformed("expected the settings".into())),
         }
@@ -7945,7 +7727,7 @@ impl HostApiClient {
     /// stopped.
     pub fn android_files(&mut self) -> Result<String, ClientError> {
         let body = request::Body::GetAndroidFiles(types::GetAndroidFiles {});
-        match self.exchange(body, self.timeout)? {
+        match self.exchange(body, self.timeout())? {
             response::Body::AndroidFiles(files) => Ok(files.location),
             _ => Err(ClientError::Malformed(
                 "expected where Android's files are".into(),
@@ -7967,10 +7749,10 @@ impl HostApiClient {
 
     fn list_apps(&mut self, refresh: bool) -> Result<Option<Vec<AppInfo>>, ClientError> {
         let timeout = if refresh {
-            self.timeout
+            self.timeout()
                 .max(apps::REFRESH_WAIT + Duration::from_secs(5))
         } else {
-            self.timeout
+            self.timeout()
         };
         match self.exchange(
             request::Body::ListApps(types::ListApps { refresh }),
@@ -8014,7 +7796,7 @@ impl HostApiClient {
             request::Body::UninstallApp(types::UninstallApp {
                 package_name: package.to_string(),
             }),
-            self.timeout
+            self.timeout()
                 .max(apps::UNINSTALL_WAIT + Duration::from_secs(5)),
         )? {
             response::Body::UninstallResult(result) => Ok(UninstallOutcome::from_wire(result)),
@@ -8080,105 +7862,6 @@ impl HostApiClient {
         }
     }
 
-    /// Asks the caller's Android to end a task, as when the user closes its window.
-    pub fn close_task(&mut self, task_id: i32) -> Result<(), ClientError> {
-        self.done(request::Body::CloseTask(types::CloseTask { task_id }))
-    }
-
-    /// Asks the caller's Android to end every process of an app and give its memory back,
-    /// even one a widget or a foreground service keeps running: the user's Stop.
-    pub fn stop_app(&mut self, package_name: &str) -> Result<(), ClientError> {
-        self.done(request::Body::StopApp(types::StopApp {
-            package_name: package_name.to_string(),
-        }))
-    }
-
-    /// Asks the caller's Android to start an app in a new task of its own.
-    pub fn launch_app(&mut self, package_name: &str) -> Result<(), ClientError> {
-        self.done(request::Body::LaunchApp(types::LaunchApp {
-            package_name: package_name.into(),
-            new_window: false,
-        }))
-    }
-
-    /// Asks the caller's Android to start another task of an app that supports several
-    /// windows, even when it has one, in a window of its own.
-    pub fn new_window(&mut self, package_name: &str) -> Result<(), ClientError> {
-        self.done(request::Body::LaunchApp(types::LaunchApp {
-            package_name: package_name.into(),
-            new_window: true,
-        }))
-    }
-
-    /// Asks the caller's Android to give a task the client size of its window, in Android
-    /// display pixels, as when the user resizes the window. `live` is true while the user is
-    /// still dragging the window's edge: the task takes the size without being reconfigured,
-    /// and the resize with `live` false at the end of the drag reconfigures it once.
-    pub fn resize_task(
-        &mut self,
-        task_id: i32,
-        width: u32,
-        height: u32,
-        live: bool,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::ResizeTask(types::ResizeTask {
-            task_id,
-            width,
-            height,
-            live,
-        }))
-    }
-
-    /// Asks the caller's Android to draw a task at `density_dpi`, as when its window moves
-    /// to a monitor of another scale. With `forced`, the task's app is set to System (forced)
-    /// scaling: Android gives the task the density without relaunching its activity, or gives
-    /// it none.
-    pub fn set_task_density(
-        &mut self,
-        task_id: i32,
-        density_dpi: u32,
-        forced: bool,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::SetTaskDensity(types::SetTaskDensity {
-            task_id,
-            density_dpi,
-            // Never set: Android redraws or recreates the task at a new density on its own.
-            recreate: false,
-            forced,
-        }))
-    }
-
-    /// Asks the caller's Android to draw an app overlay window alone at `density_dpi`, the
-    /// density of the monitor its window is on, or at its app's own density again with 0.
-    pub fn set_overlay_density(
-        &mut self,
-        overlay_id: i32,
-        density_dpi: u32,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::SetOverlayDensity(types::SetOverlayDensity {
-            overlay_id,
-            density_dpi,
-        }))
-    }
-
-    /// Tells the caller's Android which apps start below the title bar, which keep their focus
-    /// while another app's window has it, which draw in the title bar with the contract forced,
-    /// and which draw there themselves once given the desktop caption insets.
-    pub fn set_caption_compat(
-        &mut self,
-        below_title_bar: &[String],
-        keep_focus: &[String],
-        title_bar_contract: &[String],
-        desktop_caption: &[String],
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::SetCaptionCompat(types::SetCaptionCompat {
-            below_title_bar: below_title_bar.to_vec(),
-            keep_focus: keep_focus.to_vec(),
-            title_bar_contract: title_bar_contract.to_vec(),
-            desktop_caption: desktop_caption.to_vec(),
-        }))
-    }
-
     /// Tells the caller's Android the title bar band the task windows draw at each density a
     /// task can draw at on the host's monitors.
     pub fn set_caption_geometry(
@@ -8199,78 +7882,6 @@ impl HostApiClient {
                     .collect(),
             },
         ))
-    }
-
-    /// Asks the caller's Android to give a task a top inset of `height` pixels, which its
-    /// window's title bar covers, or of `app_drawn_height` pixels while the task's app draws
-    /// its own title bar.
-    pub fn set_task_caption(
-        &mut self,
-        task_id: i32,
-        height: u32,
-        start_width: u32,
-        end_width: u32,
-        app_drawn_height: u32,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::SetTaskCaption(types::SetTaskCaption {
-            task_id,
-            height,
-            start_width,
-            end_width,
-            app_drawn_height,
-        }))
-    }
-
-    /// Asks the caller's Android to keep a task that leaves freeform for fullscreen inside its
-    /// window (`in_window`), or to let it fill the screen.
-    pub fn set_task_full_screen(
-        &mut self,
-        task_id: i32,
-        in_window: bool,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::SetTaskFullScreen(types::SetTaskFullScreen {
-            task_id,
-            in_window,
-        }))
-    }
-
-    /// Asks the caller's Android to give the task `width` by `height` when the activity on top
-    /// of it now finishes, before the activity below resumes; 0 by 0 takes the size away.
-    pub fn set_task_return_size(
-        &mut self,
-        task_id: i32,
-        width: u32,
-        height: u32,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::SetTaskReturnSize(types::SetTaskReturnSize {
-            task_id,
-            width,
-            height,
-        }))
-    }
-
-    /// Asks the caller's Android to give the task `width` by `height` when an activity that
-    /// declares a fixed orientation the task's size does not have starts on it, before that
-    /// activity is first laid out; 0 by 0 takes the size away.
-    pub fn set_task_turn_size(
-        &mut self,
-        task_id: i32,
-        width: u32,
-        height: u32,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::SetTaskTurnSize(types::SetTaskTurnSize {
-            task_id,
-            width,
-            height,
-        }))
-    }
-
-    /// Asks the caller's Android for the current frame of a task whose window has none yet:
-    /// it is sent even when nothing in it changed.
-    pub fn request_task_frame(&mut self, task_id: i32) -> Result<(), ClientError> {
-        self.done(request::Body::RequestTaskFrame(types::RequestTaskFrame {
-            task_id,
-        }))
     }
 
     /// Carries out `request` against the caller's Android.
@@ -8353,32 +7964,6 @@ impl HostApiClient {
         }
     }
 
-    /// Asks the caller's Android to start one of an app's shortcuts in a task of its own, as
-    /// its jump list task or desktop shortcut does.
-    pub fn launch_shortcut(
-        &mut self,
-        package_name: &str,
-        shortcut_id: &str,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::LaunchShortcut(types::LaunchShortcut {
-            package_name: package_name.into(),
-            shortcut_id: shortcut_id.into(),
-        }))
-    }
-
-    /// Gives the caller's Android the user's answer to an app's request to put a shortcut on
-    /// the desktop.
-    pub fn answer_pin_shortcut(
-        &mut self,
-        request_id: u32,
-        accepted: bool,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::AnswerPinShortcut(types::AnswerPinShortcut {
-            request_id,
-            accepted,
-        }))
-    }
-
     /// Watches the app tasks of the caller's Android. The connection carries nothing else
     /// from here on, so the client is used up.
     pub fn watch_tasks(self) -> Result<TaskStream, ClientError> {
@@ -8395,10 +7980,10 @@ impl HostApiClient {
     fn watch_tasks_as(mut self, window_manager: bool) -> Result<TaskStream, ClientError> {
         match self.exchange(
             request::Body::WatchTasks(types::WatchTasks { window_manager }),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Tasks(tasks) => Ok(TaskStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
                 current: tasks_from_wire(tasks),
             }),
             _ => Err(ClientError::Malformed("expected the list of tasks".into())),
@@ -8415,9 +8000,11 @@ impl HostApiClient {
     ) -> Result<crate::guest_log_api::LogReader, ClientError> {
         match self.exchange(
             request::Body::WatchLog(filter.to_host_api(dump)),
-            self.timeout,
+            self.timeout(),
         )? {
-            response::Body::Done(_) => Ok(crate::guest_log_api::LogReader::new(self.connection)),
+            response::Body::Done(_) => Ok(crate::guest_log_api::LogReader::new(
+                self.0.into_connection(),
+            )),
             _ => Err(ClientError::Malformed(
                 "expected the answer that the log is sent".into(),
             )),
@@ -8431,10 +8018,10 @@ impl HostApiClient {
     ) -> Result<crate::guest_log_api::DiagnosticsReader, ClientError> {
         match self.exchange(
             request::Body::CollectDiagnostics(types::CollectDiagnostics {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Done(_) => Ok(crate::guest_log_api::DiagnosticsReader::new(
-                self.connection,
+                self.0.into_connection(),
             )),
             _ => Err(ClientError::Malformed(
                 "expected the answer that the diagnostics are gathered".into(),
@@ -8447,10 +8034,10 @@ impl HostApiClient {
     pub fn stream_input(mut self) -> Result<InputStream, ClientError> {
         match self.exchange(
             request::Body::StreamInput(types::StreamInput {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Done(_) => Ok(InputStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that input may be sent".into(),
@@ -8463,64 +8050,13 @@ impl HostApiClient {
     pub fn watch_clipboard(mut self) -> Result<ClipboardStream, ClientError> {
         match self.exchange(
             request::Body::WatchClipboard(types::WatchClipboard {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Done(_) => Ok(ClipboardStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that the clipboard is carried".into(),
-            )),
-        }
-    }
-
-    /// Carries the location between the host and the caller's Android: the client hears when
-    /// the Android wants it and sends what the host's location service reports. The
-    /// connection carries nothing else from here on, so the client is used up.
-    pub fn watch_location(mut self) -> Result<LocationStream, ClientError> {
-        match self.exchange(
-            request::Body::WatchLocation(types::WatchLocation {}),
-            self.timeout,
-        )? {
-            response::Body::Done(_) => Ok(LocationStream {
-                connection: self.connection,
-            }),
-            _ => Err(ClientError::Malformed(
-                "expected the answer that the location is carried".into(),
-            )),
-        }
-    }
-
-    /// Serves the speech and spelling of the caller's Android: the client hears each request
-    /// of its text-to-speech engine, speech recognition service and spell checker, and sends
-    /// the answers. The connection carries nothing else from here on, so the client is used up.
-    pub fn serve_language_services(mut self) -> Result<LanguageServiceStream, ClientError> {
-        match self.exchange(
-            request::Body::ServeLanguageServices(types::ServeLanguageServices {}),
-            self.timeout,
-        )? {
-            response::Body::Done(_) => Ok(LanguageServiceStream {
-                connection: self.connection,
-            }),
-            _ => Err(ClientError::Malformed(
-                "expected the answer that speech and spelling are served".into(),
-            )),
-        }
-    }
-
-    /// Serves the Bluetooth of the caller's Android: the client hears each of its Bluetooth
-    /// messages, and sends the host's. The connection carries nothing else from here on, so the
-    /// client is used up.
-    pub fn serve_bluetooth(mut self) -> Result<BluetoothServiceStream, ClientError> {
-        match self.exchange(
-            request::Body::ServeBluetooth(types::ServeBluetooth {}),
-            self.timeout,
-        )? {
-            response::Body::Done(_) => Ok(BluetoothServiceStream {
-                connection: self.connection,
-            }),
-            _ => Err(ClientError::Malformed(
-                "expected the answer that Bluetooth is served".into(),
             )),
         }
     }
@@ -8537,10 +8073,10 @@ impl HostApiClient {
     pub fn watch_gamepads(mut self) -> Result<GamepadStream, ClientError> {
         match self.exchange(
             request::Body::WatchGamepads(types::WatchGamepads {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Done(_) => Ok(GamepadStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that the controllers are carried".into(),
@@ -8557,7 +8093,7 @@ impl HostApiClient {
     /// every app without its own follows: what a window manager reads.
     pub fn app_windows(&mut self) -> Result<AppWindows, ClientError> {
         let body = request::Body::ListAppWindowSettings(types::ListAppWindowSettings {});
-        match self.exchange(body, self.timeout)? {
+        match self.exchange(body, self.timeout())? {
             response::Body::AppWindowSettings(list) => Ok(AppWindows {
                 apps: list
                     .apps
@@ -8581,23 +8117,7 @@ impl HostApiClient {
         let body = request::Body::SetAppWindowSettings(types::SetAppWindowSettings {
             app: Some(app.to_wire(&crate::GUEST_MODEL)),
         });
-        app_windows_report(self.exchange(body, self.timeout)?)
-    }
-
-    /// Receives the web links the caller's Android opens, for the host's browser. The
-    /// connection carries nothing else from here on, so the client is used up.
-    pub fn watch_links(mut self) -> Result<LinkStream, ClientError> {
-        match self.exchange(
-            request::Body::WatchLinks(types::WatchLinks {}),
-            self.timeout,
-        )? {
-            response::Body::Done(_) => Ok(LinkStream {
-                connection: self.connection,
-            }),
-            _ => Err(ClientError::Malformed(
-                "expected the answer that links are sent".into(),
-            )),
-        }
+        app_windows_report(self.exchange(body, self.timeout())?)
     }
 
     /// Watches the accessibility tree of the caller's task `task_id`: its tree and the answers
@@ -8629,9 +8149,9 @@ impl HostApiClient {
         mut self,
         watch: types::WatchAccessibility,
     ) -> Result<AccessibilityStream, ClientError> {
-        match self.exchange(request::Body::WatchAccessibility(watch), self.timeout)? {
+        match self.exchange(request::Body::WatchAccessibility(watch), self.timeout())? {
             response::Body::Done(_) => Ok(AccessibilityStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that the tree is watched".into(),
@@ -8647,7 +8167,7 @@ impl HostApiClient {
             FileAction::View => types::FileAction::View,
             FileAction::Send => types::FileAction::Send,
         };
-        let id = self.next_id;
+        let id = self.next_id();
         self.exchange(
             request::Body::OpenFile(types::OpenFile {
                 name: file.name.clone(),
@@ -8655,7 +8175,7 @@ impl HostApiClient {
                 action: action as i32,
                 package: file.package.clone(),
             }),
-            self.timeout,
+            self.timeout(),
         )
         .and_then(|body| match body {
             response::Body::Done(_) => Ok(()),
@@ -8665,7 +8185,7 @@ impl HostApiClient {
         })?;
         for piece in file.content.chunks(files::LOCAL_CHUNK_BYTES) {
             send(
-                &mut *self.connection,
+                self.connection(),
                 Body::FileChunk(types::FileChunk {
                     data: piece.to_vec(),
                 }),
@@ -8687,10 +8207,10 @@ impl HostApiClient {
     pub fn watch_status(mut self) -> Result<StatusStream, ClientError> {
         match self.exchange(
             request::Body::WatchStatus(types::WatchStatus {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Done(_) => Ok(StatusStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that the status is watched".into(),
@@ -8703,10 +8223,10 @@ impl HostApiClient {
     pub fn watch_notifications(mut self) -> Result<NotificationStream, ClientError> {
         match self.exchange(
             request::Body::WatchNotifications(types::WatchNotifications {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Done(_) => Ok(NotificationStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that notifications are watched".into(),
@@ -8743,30 +8263,13 @@ impl HostApiClient {
         self.done(request::Body::ActOnNotification(act))
     }
 
-    /// Watches the print jobs of the caller's Android. The connection carries nothing else
-    /// from here on, so the client is used up.
-    pub fn watch_print_jobs(mut self) -> Result<PrintStream, ClientError> {
-        match self.exchange(
-            request::Body::WatchPrintJobs(types::WatchPrintJobs {}),
-            self.timeout,
-        )? {
-            response::Body::Done(_) => Ok(PrintStream {
-                connection: self.connection,
-                arriving: None,
-            }),
-            _ => Err(ClientError::Malformed(
-                "expected the answer that print jobs are watched".into(),
-            )),
-        }
-    }
-
     /// The apps that run in the background in the caller's Android, and its media sessions.
     pub fn background_apps(
         &mut self,
     ) -> Result<(Vec<BackgroundApp>, Vec<MediaSession>), ClientError> {
         match self.exchange(
             request::Body::ListBackgroundApps(types::ListBackgroundApps {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::BackgroundApps(list) => Ok(background_from_wire(list)),
             _ => Err(ClientError::Malformed(
@@ -8775,86 +8278,15 @@ impl HostApiClient {
         }
     }
 
-    /// Asks the app that prints one of the caller's Android's print jobs for its document laid
-    /// out as `layout`. The document comes on the connection that watches print jobs, with
-    /// `layout_id`.
-    pub fn lay_out_print_job(
-        &mut self,
-        job_id: u32,
-        layout_id: u32,
-        layout: &PrintLayout,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::LayOutPrintJob(layout_to_wire(
-            job_id, layout_id, layout,
-        )))
-    }
-
-    /// Tells the caller's Android that the client reads a document it was given in the memory
-    /// Android shares for print documents no more ([`PrintPdf::InRegion`]).
-    pub fn release_print_job_document(
-        &mut self,
-        job_id: u32,
-        layout_id: u32,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::ReleasePrintJobDocument(
-            types::ReleasePrintJobDocument { job_id, layout_id },
-        ))
-    }
-
-    /// Tells the caller's Android what became of one of its print jobs.
-    pub fn report_print_job(
-        &mut self,
-        job_id: u32,
-        outcome: &PrintOutcome,
-    ) -> Result<(), ClientError> {
-        let (outcome, message) = match outcome {
-            PrintOutcome::Printed => (types::PrintOutcome::Printed, String::new()),
-            PrintOutcome::Canceled => (types::PrintOutcome::Canceled, String::new()),
-            PrintOutcome::Failed(why) => (types::PrintOutcome::Failed, why.clone()),
-        };
-        self.done(request::Body::ReportPrintJob(types::ReportPrintJob {
-            job_id,
-            outcome: outcome as i32,
-            message,
-        }))
-    }
-
-    /// Watches the address lookups of the caller's Android. The connection carries nothing
-    /// else from here on, so the client is used up.
-    pub fn watch_geocoding(mut self) -> Result<GeocodeStream, ClientError> {
-        match self.exchange(
-            request::Body::WatchGeocoding(types::WatchGeocoding {}),
-            self.timeout,
-        )? {
-            response::Body::Done(_) => Ok(GeocodeStream {
-                connection: self.connection,
-            }),
-            _ => Err(ClientError::Malformed(
-                "expected the answer that lookups are watched".into(),
-            )),
-        }
-    }
-
-    /// Tells the caller's Android what one of its lookups found.
-    pub fn report_geocode(
-        &mut self,
-        query_id: u32,
-        outcome: &GeocodeOutcome,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::ReportGeocode(geocode::report_to_host_api(
-            query_id, outcome,
-        )))
-    }
-
     /// Watches what the apps of the caller's Android share with the host. The connection
     /// carries nothing else from here on, so the client is used up.
     pub fn watch_shares(mut self) -> Result<ShareStream, ClientError> {
         match self.exchange(
             request::Body::WatchShares(types::WatchShares {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Done(_) => Ok(ShareStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the answer that shares are watched".into(),
@@ -8876,11 +8308,11 @@ impl HostApiClient {
     pub fn watch_app_audio(mut self) -> Result<AppAudioStream, ClientError> {
         match self.exchange(
             request::Body::WatchAppAudio(types::WatchAppAudio {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::AppAudio(list) => Ok(AppAudioStream {
                 streams: app_audio::streams_from_host_api(list, crate::background::valid_package),
-                connection: self.connection,
+                connection: self.0.into_connection(),
             }),
             _ => Err(ClientError::Malformed(
                 "expected the outputs of Android's sound".into(),
@@ -8888,24 +8320,19 @@ impl HostApiClient {
         }
     }
 
-    /// Gives the caller's Android the volume the user set for one of its apps on the host.
-    pub fn set_app_volume(&mut self, change: &VolumeChange) -> Result<(), ClientError> {
-        self.done(request::Body::SetAppVolume(change.to_host_api()))
-    }
-
     /// Watches the apps that run in the background in the caller's Android. The connection
     /// carries nothing else from here on, so the client is used up.
     pub fn watch_background(mut self) -> Result<BackgroundStream, ClientError> {
         match self.exchange(
             request::Body::WatchBackgroundApps(types::WatchBackgroundApps {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::BackgroundApps(list) => {
                 let (apps, media) = background_from_wire(list);
                 Ok(BackgroundStream {
                     apps,
                     media,
-                    connection: self.connection,
+                    connection: self.0.into_connection(),
                 })
             }
             _ => Err(ClientError::Malformed(
@@ -8968,7 +8395,7 @@ impl HostApiClient {
                 tool: out.tool,
                 pointer_id: out.pointer_id,
             }),
-            self.timeout.max(DRAG_OUT_WAIT + Duration::from_secs(2)),
+            self.timeout().max(DRAG_OUT_WAIT + Duration::from_secs(2)),
         )? {
             response::Body::DragOffer(offer) if offer.items.is_empty() => Ok(None),
             response::Body::DragOffer(offer) => Ok(Some(DragOffer {
@@ -8995,7 +8422,7 @@ impl HostApiClient {
                 offset: read.offset,
                 length: read.length,
             }),
-            self.timeout.max(DRAG_READ_WAIT + Duration::from_secs(5)),
+            self.timeout().max(DRAG_READ_WAIT + Duration::from_secs(5)),
         )? {
             response::Body::DragData(data) => Ok(DragChunk {
                 data: data.data,
@@ -9004,18 +8431,6 @@ impl HostApiClient {
             _ => Err(ClientError::Malformed(
                 "expected part of the dragged file".into(),
             )),
-        }
-    }
-
-    /// Ends a drag [`drag_out`](Self::drag_out) handed over, dropped or cancelled, so Android
-    /// gives back its access to what was dragged.
-    pub fn end_drag(&mut self, drag_id: u32, dropped: bool) -> Result<(), ClientError> {
-        match self.exchange(
-            request::Body::EndDrag(types::EndDrag { drag_id, dropped }),
-            self.timeout,
-        )? {
-            response::Body::Done(_) => Ok(()),
-            _ => Err(ClientError::Malformed("expected Done".into())),
         }
     }
 
@@ -9036,7 +8451,8 @@ impl HostApiClient {
     fn list_widget_providers(&mut self, lazy_previews: bool) -> Result<WidgetGallery, ClientError> {
         match self.exchange(
             request::Body::ListWidgetProviders(types::ListWidgetProviders { lazy_previews }),
-            self.timeout.max(WIDGET_LIST_WAIT + Duration::from_secs(5)),
+            self.timeout()
+                .max(WIDGET_LIST_WAIT + Duration::from_secs(5)),
         )? {
             response::Body::WidgetProviders(list) => Ok(WidgetGallery {
                 providers: list.providers.into_iter().map(provider_from_wire).collect(),
@@ -9058,7 +8474,7 @@ impl HostApiClient {
             request::Body::GetWidgetPreviews(types::GetWidgetPreviews {
                 providers: providers.to_vec(),
             }),
-            self.timeout
+            self.timeout()
                 .max(WIDGET_PREVIEW_WAIT + Duration::from_secs(5)),
         )? {
             response::Body::WidgetPreviews(list) => {
@@ -9098,13 +8514,6 @@ impl HostApiClient {
         }
     }
 
-    /// Removes a widget.
-    pub fn remove_widget(&mut self, widget_id: i32) -> Result<(), ClientError> {
-        self.done(request::Body::RemoveWidget(types::RemoveWidget {
-            widget_id,
-        }))
-    }
-
     /// Opens the setup of a placed widget again, as its app's window, and returns the widget
     /// once the user finishes it, waiting at most `timeout`. A setup the user leaves, or a
     /// widget that cannot be set up again, is an error with the reason.
@@ -9128,7 +8537,7 @@ impl HostApiClient {
     pub fn widgets(&mut self) -> Result<(Vec<Widget>, u32), ClientError> {
         match self.exchange(
             request::Body::ListWidgets(types::ListWidgets {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Widgets(list) => Ok((
                 list.widgets.into_iter().map(widget_from_wire).collect(),
@@ -9184,34 +8593,15 @@ impl HostApiClient {
         ))
     }
 
-    /// Passes pointer input in a widget's window to the caller's Android. `action` is one of
-    /// press, move, release and cancel.
-    pub fn widget_pointer(
-        &mut self,
-        widget_id: i32,
-        action: types::PointerAction,
-        pointer_id: u32,
-        x: f32,
-        y: f32,
-    ) -> Result<(), ClientError> {
-        self.done(request::Body::WidgetPointer(types::WidgetPointer {
-            widget_id,
-            action: action as i32,
-            pointer_id,
-            x,
-            y,
-        }))
-    }
-
     /// Watches the widgets of the caller's Android. The connection carries nothing else from
     /// here on, so the client is used up.
     pub fn watch_widgets(mut self) -> Result<WidgetStream, ClientError> {
         match self.exchange(
             request::Body::WatchWidgets(types::WatchWidgets {}),
-            self.timeout,
+            self.timeout(),
         )? {
             response::Body::Widgets(list) => Ok(WidgetStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
                 current: list.widgets.into_iter().map(widget_from_wire).collect(),
                 remembered: list.remembered,
             }),
@@ -9221,17 +8611,8 @@ impl HostApiClient {
         }
     }
 
-    fn done(&mut self, body: request::Body) -> Result<(), ClientError> {
-        match self.exchange(body, self.timeout)? {
-            response::Body::Done(_) => Ok(()),
-            _ => Err(ClientError::Malformed(
-                "expected the answer that the request was carried out".into(),
-            )),
-        }
-    }
-
     fn call(&mut self, body: request::Body) -> Result<Status, ClientError> {
-        match self.exchange(body, self.timeout)? {
+        match self.exchange(body, self.timeout())? {
             response::Body::Status(status) => Ok(Status {
                 state: from_wire(status.state).ok_or_else(|| {
                     ClientError::Malformed(format!("unknown session state {}", status.state))
@@ -9245,81 +8626,6 @@ impl HostApiClient {
                     .and_then(ProgramProgress::from_wire),
             }),
             _ => Err(ClientError::Malformed("expected a status".into())),
-        }
-    }
-
-    /// The id the next request takes.
-    pub fn next_id(&self) -> u64 {
-        self.next_id
-    }
-
-    /// How long each step waits for the service.
-    pub fn timeout(&self) -> Duration {
-        self.timeout
-    }
-
-    /// Sends `body` as the next request without waiting for its answer, and returns its id.
-    pub fn send_request(&mut self, body: request::Body) -> Result<u64, ClientError> {
-        let id = self.next_id;
-        self.next_id += 1;
-        send(
-            &mut *self.connection,
-            Body::Request(Request {
-                id,
-                body: Some(body),
-            }),
-        )
-        .map_err(ClientError::Transport)?;
-        Ok(id)
-    }
-
-    /// Sends `frame` on the connection, as a request that streams its content does.
-    pub fn send_frame(&mut self, frame: Body) -> Result<(), TransportError> {
-        send(&mut *self.connection, frame)
-    }
-
-    /// Closes the connection, as a request whose content cannot be read does.
-    pub fn close(&mut self) {
-        self.connection.close();
-    }
-
-    /// Sends `body` and returns the answer's body; an error answer is an error.
-    pub fn exchange(
-        &mut self,
-        body: request::Body,
-        timeout: Duration,
-    ) -> Result<response::Body, ClientError> {
-        let id = self.send_request(body)?;
-        self.answer(id, timeout)
-    }
-
-    /// Waits at most `timeout` for the answer to request `id` and returns its body; an error
-    /// answer is an error.
-    pub fn answer(&mut self, id: u64, timeout: Duration) -> Result<response::Body, ClientError> {
-        let frame = self
-            .connection
-            .recv(Some(timeout))
-            .map_err(ClientError::Transport)?;
-        let response = match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::Response(response)),
-            }) => response,
-            Ok(_) => return Err(ClientError::Malformed("expected a response".into())),
-            Err(error) => return Err(ClientError::Malformed(error.to_string())),
-        };
-        if response.id != id {
-            return Err(ClientError::Malformed(format!(
-                "the answer is for request {}, expected {id}",
-                response.id
-            )));
-        }
-        match response.body {
-            Some(response::Body::Error(error)) => Err(ClientError::Service {
-                code: ErrorCode::try_from(error.code).unwrap_or(ErrorCode::Unspecified),
-                detail: error.detail,
-            }),
-            Some(body) => Ok(body),
-            None => Err(ClientError::Malformed("an empty response".into())),
         }
     }
 }
@@ -9484,141 +8790,6 @@ fn app_windows_report(body: response::Body) -> Result<Vec<AppWindowSettings>, Cl
     }
 }
 
-/// A connection that serves the speech and spelling of the caller's Android, from
-/// [`HostApiClient::serve_language_services`].
-pub struct LanguageServiceStream {
-    connection: Box<dyn Connection>,
-}
-
-impl LanguageServiceStream {
-    /// The Android's next request, waiting at most `timeout`. `Ok(None)` means none came in
-    /// time; an error means the connection has ended.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError> {
-        let frame = match self.connection.recv(wait_limit(timeout)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return Ok(None),
-            Err(error) => return Err(ClientError::Transport(error)),
-        };
-        match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::LanguageServiceFrame(frame)),
-            }) => dsa_protocol::decode(&frame.control)
-                .map(Some)
-                .map_err(|error| ClientError::Malformed(error.to_string())),
-            Ok(_) => Err(ClientError::Malformed(
-                "expected a speech or spelling request".into(),
-            )),
-            Err(error) => Err(ClientError::Malformed(error.to_string())),
-        }
-    }
-
-    /// Sends an answer to the Android. Nothing is awaited. An error means the connection has
-    /// ended, and a new one is needed.
-    pub fn send(&mut self, answer: &control::Envelope) -> Result<(), ClientError> {
-        let frame = Body::LanguageServiceFrame(types::LanguageServiceFrame {
-            control: dsa_protocol::encode(answer),
-        });
-        send(&mut *self.connection, frame).map_err(ClientError::Transport)
-    }
-}
-
-/// A connection that serves the Bluetooth of the caller's Android, from
-/// [`HostApiClient::serve_bluetooth`].
-pub struct BluetoothServiceStream {
-    connection: Box<dyn Connection>,
-}
-
-impl BluetoothServiceStream {
-    /// The Android's next Bluetooth message, waiting at most `timeout`. `Ok(None)` means none
-    /// came in time; an error means the connection has ended.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<control::Envelope>, ClientError> {
-        let frame = match self.connection.recv(wait_limit(timeout)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return Ok(None),
-            Err(error) => return Err(ClientError::Transport(error)),
-        };
-        match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::BluetoothServiceFrame(frame)),
-            }) => dsa_protocol::decode(&frame.control)
-                .map(Some)
-                .map_err(|error| ClientError::Malformed(error.to_string())),
-            Ok(_) => Err(ClientError::Malformed(
-                "expected a Bluetooth message".into(),
-            )),
-            Err(error) => Err(ClientError::Malformed(error.to_string())),
-        }
-    }
-
-    /// Sends a message to the Android. Nothing is awaited. An error means the connection has
-    /// ended, and a new one is needed.
-    pub fn send(&mut self, message: &control::Envelope) -> Result<(), ClientError> {
-        let frame = Body::BluetoothServiceFrame(types::BluetoothServiceFrame {
-            control: dsa_protocol::encode(message),
-        });
-        send(&mut *self.connection, frame).map_err(ClientError::Transport)
-    }
-}
-
-/// A connection that carries the location between the host and the caller's Android, from
-/// [`HostApiClient::watch_location`].
-pub struct LocationStream {
-    connection: Box<dyn Connection>,
-}
-
-impl LocationStream {
-    /// The Android's next word on whether it wants the location, waiting at most `timeout`.
-    /// `Ok(None)` means none came in time; an error means the connection has ended.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<Wanted>, ClientError> {
-        let frame = match self.connection.recv(wait_limit(timeout)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return Ok(None),
-            Err(error) => return Err(ClientError::Transport(error)),
-        };
-        match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::LocationWanted(wanted)),
-            }) => Ok(Some(Wanted::from_host_api(&wanted))),
-            Ok(_) => Err(ClientError::Malformed(
-                "expected whether the location is wanted".into(),
-            )),
-            Err(error) => Err(ClientError::Malformed(error.to_string())),
-        }
-    }
-
-    /// Sends what the host's location service reported. Nothing is awaited. An error means
-    /// the connection has ended, and a new one is needed.
-    pub fn send(&mut self, event: &LocationEvent) -> Result<(), ClientError> {
-        send(&mut *self.connection, event.to_host_api()).map_err(ClientError::Transport)
-    }
-}
-
-/// The address lookups of the caller's Android, from [`HostApiClient::watch_geocoding`].
-pub struct GeocodeStream {
-    connection: Box<dyn Connection>,
-}
-
-impl GeocodeStream {
-    /// The next lookup, checked, waiting at most `timeout`. `Ok(None)` means none came in
-    /// time; an error means the connection has ended or the service sent something else.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<GeocodeQuery>, ClientError> {
-        let frame = match self.connection.recv(wait_limit(timeout)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return Ok(None),
-            Err(error) => return Err(ClientError::Transport(error)),
-        };
-        match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::GeocodeQuery(query)),
-            }) => GeocodeQuery::from_host_api(&query)
-                .map(Some)
-                .map_err(ClientError::Malformed),
-            Ok(_) => Err(ClientError::Malformed("expected an address lookup".into())),
-            Err(error) => Err(ClientError::Malformed(error.to_string())),
-        }
-    }
-}
-
 /// What the apps of the caller's Android share, from [`HostApiClient::watch_shares`].
 pub struct ShareStream {
     connection: Box<dyn Connection>,
@@ -9727,13 +8898,9 @@ impl AccessibilityStream {
         ) -> TreeTurn,
     ) -> Result<TreeTurn, ClientError> {
         let closer = self.connection.closer().map_err(ClientError::Transport)?;
-        let mut sender = AccessibilitySender(StreamSender(
-            self.connection.try_clone_sender().ok_or_else(|| {
-                ClientError::Transport(TransportError::Unsupported(
-                    "this connection cannot send while another thread receives".into(),
-                ))
-            })?,
-        ));
+        let mut sender = AccessibilitySender(StreamSender(dsx_api::client::stream_sender(
+            &*self.connection,
+        )?));
         let (events, came) = crate::queue::channel::<Result<GuestAccessibility, ClientError>>();
         came.ring(bell);
         let _closing = stop.close_on_stop(closer.clone());
@@ -9809,31 +8976,6 @@ impl AccessibilitySender {
         self.0.send(Body::AccessibilityListening(
             types::AccessibilityListening { listening },
         ))
-    }
-}
-
-/// The web links the caller's Android opens, from [`HostApiClient::watch_links`].
-pub struct LinkStream {
-    connection: Box<dyn Connection>,
-}
-
-impl LinkStream {
-    /// The next link, waiting at most `timeout`. `Ok(None)` means none came in time; an error
-    /// means the connection has ended, and a new one is needed. The link is as the service
-    /// sent it: the caller checks it again before opening it.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<String>, ClientError> {
-        let frame = match self.connection.recv(wait_limit(timeout)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return Ok(None),
-            Err(error) => return Err(ClientError::Transport(error)),
-        };
-        match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::OpenLink(link)),
-            }) => Ok(Some(link.url)),
-            Ok(_) => Err(ClientError::Malformed("expected a link".into())),
-            Err(error) => Err(ClientError::Malformed(error.to_string())),
-        }
     }
 }
 
@@ -10245,26 +9387,6 @@ fn frame_to_wire(frame: WidgetFrame) -> Body {
     })
 }
 
-/// A print layout on the wire, for the job `job_id`.
-fn layout_to_wire(job_id: u32, layout_id: u32, layout: &PrintLayout) -> types::LayOutPrintJob {
-    types::LayOutPrintJob {
-        job_id,
-        layout_id,
-        media_width_mils: layout.media_width_mils,
-        media_height_mils: layout.media_height_mils,
-        landscape: layout.landscape,
-        color: layout.color,
-        duplex: match layout.duplex {
-            Duplex::None => types::PrintDuplex::None,
-            Duplex::LongEdge => types::PrintDuplex::LongEdge,
-            Duplex::ShortEdge => types::PrintDuplex::ShortEdge,
-        } as i32,
-        dpi: layout.dpi,
-        preview: layout.preview,
-        pages: ranges_to_wire(&layout.pages),
-    }
-}
-
 /// A print layout from the wire.
 fn layout_from_wire(layout: types::LayOutPrintJob) -> PrintLayout {
     PrintLayout {
@@ -10277,25 +9399,6 @@ fn layout_from_wire(layout: types::LayOutPrintJob) -> PrintLayout {
         preview: layout.preview,
         pages: ranges_from_wire(&layout.pages),
     }
-}
-
-fn ranges_to_wire(ranges: &[PageRange]) -> Vec<types::PrintPageRange> {
-    ranges
-        .iter()
-        .take(print::MAX_RANGES)
-        .map(|range| types::PrintPageRange {
-            first: range.first,
-            last: range.last,
-        })
-        .collect()
-}
-
-fn ranges_from_wire(ranges: &[types::PrintPageRange]) -> Vec<PageRange> {
-    ranges
-        .iter()
-        .take(print::MAX_RANGES)
-        .map(|range| PageRange::new(range.first, range.last))
-        .collect()
 }
 
 /// Sends a document on a connection that watches print jobs: its header, then its pieces, or
@@ -10338,125 +9441,6 @@ fn send_print_document(out: &Outbox, document: &PrintDocument) -> bool {
         offset += piece.len();
     }
     true
-}
-
-/// A document whose pieces are still arriving on a [`PrintStream`].
-struct ArrivingDocument {
-    header: types::PrintJobDocument,
-    pdf: Vec<u8>,
-}
-
-/// A connection that watches the print jobs of the caller's Android, from
-/// [`HostApiClient::watch_print_jobs`].
-pub struct PrintStream {
-    connection: Box<dyn Connection>,
-    arriving: Option<ArrivingDocument>,
-}
-
-impl PrintStream {
-    /// The next print job, whole document, failed layout or withdrawal, waiting at most
-    /// `timeout` for each frame ([`UNTIL_CLOSED`] for no limit). `Ok(None)` means nothing whole
-    /// came in time; an error means the connection has ended or the service sent something
-    /// that is not about a print job.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<PrintEvent>, ClientError> {
-        loop {
-            let frame = match self.connection.recv(wait_limit(timeout)) {
-                Ok(frame) => frame,
-                Err(TransportError::Timeout) => return Ok(None),
-                Err(error) => return Err(ClientError::Transport(error)),
-            };
-            let body = match decode(&frame) {
-                Ok(Envelope { body: Some(body) }) => body,
-                Ok(_) => return Err(ClientError::Malformed("expected a print job".into())),
-                Err(error) => return Err(ClientError::Malformed(error.to_string())),
-            };
-            match body {
-                Body::PrintJobOffer(offer) => {
-                    return Ok(Some(PrintEvent::Job(PrintRequest {
-                        job_id: offer.job_id,
-                        package_name: offer.package_name,
-                        app_label: offer.app_label,
-                        document_name: offer.document_name,
-                    })));
-                }
-                Body::PrintJobDocument(header) => {
-                    if header.size == 0 || header.size > print::MAX_PRINT_BYTES {
-                        return Err(ClientError::Malformed(format!(
-                            "a print document of {} bytes",
-                            header.size
-                        )));
-                    }
-                    if header.in_region {
-                        // No pieces follow: the client reads it in its own view of the memory.
-                        self.arriving = None;
-                        return Ok(Some(PrintEvent::Document(PrintDocument {
-                            job_id: header.job_id,
-                            layout_id: header.layout_id,
-                            page_count: header.page_count,
-                            written: ranges_from_wire(&header.written),
-                            pdf: PrintPdf::InRegion {
-                                region_id: header.region_id,
-                                offset: header.region_offset,
-                                size: header.size,
-                            },
-                        })));
-                    }
-                    self.arriving = Some(ArrivingDocument {
-                        header,
-                        pdf: Vec::new(),
-                    });
-                }
-                Body::PrintJobData(piece) => {
-                    let Some(arriving) = self.arriving.as_mut() else {
-                        return Err(ClientError::Malformed(
-                            "a piece of a print document that was not announced".into(),
-                        ));
-                    };
-                    let received = arriving.pdf.len() as u64;
-                    let end = received + piece.data.len() as u64;
-                    let in_place = piece.job_id == arriving.header.job_id
-                        && piece.layout_id == arriving.header.layout_id
-                        && piece.offset == received
-                        && end <= arriving.header.size;
-                    if !in_place {
-                        return Err(ClientError::Malformed(
-                            "a piece of a print document out of place".into(),
-                        ));
-                    }
-                    if arriving.pdf.is_empty() {
-                        arriving.pdf.reserve_exact(arriving.header.size as usize);
-                    }
-                    arriving.pdf.extend_from_slice(&piece.data);
-                    if (arriving.pdf.len() as u64) < arriving.header.size {
-                        continue;
-                    }
-                    let Some(ArrivingDocument { header, pdf }) = self.arriving.take() else {
-                        continue;
-                    };
-                    return Ok(Some(PrintEvent::Document(PrintDocument {
-                        job_id: header.job_id,
-                        layout_id: header.layout_id,
-                        page_count: header.page_count,
-                        written: ranges_from_wire(&header.written),
-                        pdf: PrintPdf::Bytes(Arc::new(pdf)),
-                    })));
-                }
-                Body::PrintJobLayoutFailed(failed) => {
-                    return Ok(Some(PrintEvent::LayoutFailed {
-                        job_id: failed.job_id,
-                        layout_id: failed.layout_id,
-                        why: failed.message,
-                    }));
-                }
-                Body::PrintJobWithdrawn(withdrawn) => {
-                    return Ok(Some(PrintEvent::Withdrawn {
-                        job_id: withdrawn.job_id,
-                    }));
-                }
-                _ => return Err(ClientError::Malformed("expected a print job".into())),
-            }
-        }
-    }
 }
 
 fn background_app_to_wire(app: BackgroundApp) -> types::BackgroundApp {

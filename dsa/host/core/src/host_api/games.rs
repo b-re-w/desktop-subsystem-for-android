@@ -825,7 +825,7 @@ impl HostApiClient {
     /// The controllers the caller's window manager sees, whether Android has them or not.
     pub fn gamepads(&mut self) -> Result<GamepadList, ClientError> {
         let body = request::Body::ListGamepads(types::ListGamepads {});
-        gamepad_list(self.exchange(body, self.timeout)?)
+        gamepad_list(self.exchange(body, self.timeout())?)
     }
 
     /// Gives Android the controller of `key`, or keeps it away, and returns the controllers
@@ -839,7 +839,7 @@ impl HostApiClient {
             key: key.to_string(),
             android,
         });
-        gamepad_list(self.exchange(body, self.timeout)?)
+        gamepad_list(self.exchange(body, self.timeout())?)
     }
 
     /// Runs the motors of the controller of `key` for `duration_ms`, for the Games page's test.
@@ -863,11 +863,11 @@ impl HostApiClient {
     /// from here on, so the client is used up.
     pub fn watch_gamepad_list(mut self) -> Result<(GamepadList, GamepadListStream), ClientError> {
         let body = request::Body::WatchGamepadList(types::WatchGamepadList {});
-        let list = gamepad_list(self.exchange(body, self.timeout)?)?;
+        let list = gamepad_list(self.exchange(body, self.timeout())?)?;
         Ok((
             list,
             GamepadListStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             },
         ))
     }
@@ -875,7 +875,7 @@ impl HostApiClient {
     /// The caller's key maps, one for each app that has one.
     pub fn key_maps(&mut self) -> Result<Vec<KeyMap>, ClientError> {
         let body = request::Body::ListKeyMaps(types::ListKeyMaps {});
-        key_maps_of(self.exchange(body, self.timeout)?)
+        key_maps_of(self.exchange(body, self.timeout())?)
     }
 
     /// Watches the caller's key maps: every map as it is now, and a stream that gives them
@@ -883,11 +883,11 @@ impl HostApiClient {
     /// the client is used up.
     pub fn watch_key_maps(mut self) -> Result<(Vec<KeyMap>, KeyMapStream), ClientError> {
         let body = request::Body::WatchKeyMaps(types::WatchKeyMaps {});
-        let maps = key_maps_of(self.exchange(body, self.timeout)?)?;
+        let maps = key_maps_of(self.exchange(body, self.timeout())?)?;
         Ok((
             maps,
             KeyMapStream {
-                connection: self.connection,
+                connection: self.0.into_connection(),
             },
         ))
     }
@@ -910,7 +910,7 @@ impl HostApiClient {
             hold_ms,
         });
         // The answer comes once the keys are released, after the hold.
-        let wait = self.timeout + Duration::from_millis(u64::from(hold_ms));
+        let wait = self.timeout() + Duration::from_millis(u64::from(hold_ms));
         match self.exchange(body, wait)? {
             response::Body::KeysPressed(pressed) => Ok(PressedKeys {
                 mapped: pressed.mapped,
@@ -943,7 +943,7 @@ impl HostApiClient {
         let body = request::Body::SetKeyMap(types::SetKeyMap {
             map: Some(map.to_wire()),
         });
-        key_maps_of(self.exchange(body, self.timeout)?)
+        key_maps_of(self.exchange(body, self.timeout())?)
     }
 }
 
