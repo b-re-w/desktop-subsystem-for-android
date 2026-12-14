@@ -264,6 +264,8 @@ pub enum FoldPanel {
     Palette,
     Properties,
     Help,
+    /// Every panel but the bar, and the help.
+    All,
 }
 
 /// Which parts of the editor are folded. The host keeps it while it runs, so a part the user
@@ -273,6 +275,7 @@ pub struct Folded {
     pub palette: bool,
     pub properties: bool,
     pub help: bool,
+    pub all: bool,
 }
 
 impl Folded {
@@ -282,6 +285,7 @@ impl Folded {
             FoldPanel::Palette => self.palette,
             FoldPanel::Properties => self.properties,
             FoldPanel::Help => self.help,
+            FoldPanel::All => self.all,
         }
     }
 
@@ -291,6 +295,7 @@ impl Folded {
             FoldPanel::Palette => self.palette = !self.palette,
             FoldPanel::Properties => self.properties = !self.properties,
             FoldPanel::Help => self.help = !self.help,
+            FoldPanel::All => self.all = !self.all,
         }
         self
     }
@@ -660,6 +665,34 @@ pub fn mark_prims(
             } else {
                 format!("{} {}", kind_word(text_of, hud, kind), mark.detail)
             };
+            let backing =
+                (text_width(&under, small) + 8.0 * scale).min(rect[2] - rect[0] + 2.0 * half);
+            out.push(Prim::Rect {
+                rect: [
+                    cx - backing / 2.0,
+                    cy + px * 0.5,
+                    cx + backing / 2.0,
+                    cy + px * 0.5 + small * LINE_HEIGHT,
+                ],
+                fill: Some(colors::PANEL),
+                stroke: None,
+                dashed: false,
+            });
+            if editing && mark.selected {
+                // The handle that resizes the control, on its corner.
+                let side = 7.0 * scale;
+                out.push(Prim::Rect {
+                    rect: [
+                        rect[2] - side / 2.0,
+                        rect[3] - side / 2.0,
+                        rect[2] + side / 2.0,
+                        rect[3] + side / 2.0,
+                    ],
+                    fill: Some(colors::ACCENT),
+                    stroke: Some((colors::INK, line)),
+                    dashed: false,
+                });
+            }
             out.push(text(
                 [
                     rect[0] - half,
@@ -933,6 +966,20 @@ pub fn editor_panels(
         true,
         scale,
     );
+    // Hides every panel but the bar, and the help, or shows them again.
+    button(
+        hud,
+        HudButton::Fold(FoldPanel::All),
+        next(fits(32.0, "\u{25a4}")),
+        if view.folded.all {
+            "\u{25a1}"
+        } else {
+            "\u{25a4}"
+        },
+        view.folded.all,
+        true,
+        scale,
+    );
     let mut right = bar[2] - 6.0 * scale;
     let mut from_right = |width: f32| {
         let rect = [right - width * scale, inner_top, right, inner_bottom];
@@ -958,6 +1005,9 @@ pub fn editor_panels(
         scale,
     );
 
+    if view.folded.all {
+        return covered;
+    }
     // The palette: a control of each kind, then a new profile from each preset. Each row is
     // as high as its words need, and the panel as high as its rows.
     let width = sizes::PANEL_WIDTH * scale;
@@ -1418,15 +1468,18 @@ pub fn hud(
         );
     } else if let Some(instructions) = &scene.instructions {
         let folded = scene.editor.as_ref().is_some_and(|view| view.folded.help);
-        banner(
-            &mut out,
-            instructions,
-            size.0,
-            Place::Bottom(bottom),
-            colors::TEXT_2,
-            scale,
-            Some((FoldPanel::Help, folded)),
-        );
+        let hidden = scene.editor.as_ref().is_some_and(|view| view.folded.all);
+        if !hidden {
+            banner(
+                &mut out,
+                instructions,
+                size.0,
+                Place::Bottom(bottom),
+                colors::TEXT_2,
+                scale,
+                Some((FoldPanel::Help, folded)),
+            );
+        }
     }
     if let Some(note) = &scene.note {
         banner(
@@ -1975,6 +2028,7 @@ mod tests {
             palette: true,
             properties: true,
             help: true,
+            all: false,
         });
         assert!(folded.at_button(HudButton::Add(ControlKind::Tap)).is_none());
         assert!(folded.at_button(HudButton::Delete).is_none());
@@ -1988,6 +2042,15 @@ mod tests {
             let rect = folded.at_button(HudButton::Fold(part)).unwrap();
             assert!(folded.on_panel(((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0)));
         }
+        // The bar's toggle hides every panel and the help, and shows them again.
+        let hidden = drawn(Folded {
+            all: true,
+            ..Folded::default()
+        });
+        assert!(hidden.at_button(HudButton::Fold(FoldPanel::All)).is_some());
+        assert!(hidden.at_button(HudButton::Add(ControlKind::Tap)).is_none());
+        assert!(hidden.at_button(HudButton::Delete).is_none());
+        assert!(hidden.at_button(HudButton::Fold(FoldPanel::Help)).is_none());
     }
 
     fn text_of_help(text: &KeyMapText) -> String {

@@ -1915,6 +1915,7 @@ mod tests {
             palette: true,
             properties: true,
             help: true,
+            all: false,
         };
         assert_eq!(folded(&mut windows), all);
         // Closed and opened again, and in another window, the editor stays as the user left it.
