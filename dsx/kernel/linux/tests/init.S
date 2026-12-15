@@ -104,6 +104,9 @@
  * Then it checks that a process that made another keeps its memory: 29. it writes a page the
  * child has not touched yet, and each finds its own bytes there.
  *
+ * Then it checks a disk it may write: 30. it writes a word to one, has it go to the disk, and
+ * finds it in the host's file. Without such a disk it passes over the check.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -242,6 +245,7 @@
 /* The twenty-sixth check: the first disk there is, its long file, and a place in that. */
 #define A_DISK		0060600
 #define FIRST_DISK	0x10300		/* 259:0 */
+#define SECOND_DISK	0x10301
 #define ENXIO		6
 #define NUMBERS		(80 * PAGE)
 #define IN_NUMBERS	217096
@@ -2122,6 +2126,49 @@ fault_after:
 	cmpl	$2, (%r13)
 	jne	failed
 
+	/* 30. */
+	movl	$133, %eax		/* mknod */
+	leaq	spare_path(%rip), %rdi
+	movl	$A_DISK, %esi
+	movl	$SECOND_DISK, %edx
+	syscall
+	movl	$78, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	spare_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	cmpq	$-ENXIO, %rax
+	je	1f
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	leaq	spare_word(%rip), %rsi
+	movl	$(spare_word_end - spare_word), %edx
+	movl	$(PAGE + 100), %r10d
+	syscall
+	movl	$79, %ebx
+	cmpq	$(spare_word_end - spare_word), %rax
+	jne	failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	leaq	spare_file(%rip), %rdi
+	call	read_whole
+	movl	$80, %ebx
+	js	failed
+	leaq	spare_word(%rip), %rsi
+	movl	$(spare_word_end - spare_word), %edx
+	call	count
+	cmpq	$1, %rax
+	jne	failed
+1:
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2903,6 +2950,13 @@ made_path:
 	.asciz	"/host/made.txt"
 moved_path:
 	.asciz	"/host/inner/moved.txt"
+spare_path:
+	.asciz	"/spare"
+spare_file:
+	.asciz	"/host/spare.img"
+spare_word:
+	.ascii	"init: a word for the disk"
+spare_word_end:
 mapped_path:
 	.asciz	"/host/mapped.txt"
 long_path:

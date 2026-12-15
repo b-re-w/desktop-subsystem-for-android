@@ -286,12 +286,14 @@ jobs:
           printf 'from the host\n' > "$RUNNER_TEMP/shared/word.txt"
           # And the disk it mounts, which the kernel finds in that folder.
           cp ../.scratch/kernel-core/out/disk.erofs "$RUNNER_TEMP/shared/"
+          # And one it writes, which is empty.
+          head -c 16384 /dev/zero > "$RUNNER_TEMP/shared/spare.img"
           cargo test -q -p dsx-files --test folder
           status=0
           # The program reads a line from its console: the host process is given it on its
           # own input, which it passes to the kernel. A file in the folder is lost while the
           # program has it mapped.
-          printf 'dsx\n' | timeout 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          printf 'dsx\n' | timeout 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           tail -n 16 "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
@@ -324,6 +326,11 @@ jobs:
             echo "the file the program made is not in the host's folder as it wrote it" >&2
             exit 1
           fi
+          # What it wrote to its other disk is in that disk's file.
+          if ! grep -qa "init: a word for the disk" "$RUNNER_TEMP/shared/spare.img"; then
+            echo "what the program wrote to a disk is not in the host's file" >&2
+            exit 1
+          fi
           # And one it wrote as memory.
           if [ "$(cat "$RUNNER_TEMP/shared/mapped.txt")" != "From the host" ]; then
             echo "the file the program mapped is not in the host's folder as it wrote it" >&2
@@ -336,7 +343,7 @@ jobs:
         working-directory: dsx
         run: |
           status=0
-          printf 'dsx\n' | timeout 120 target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
+          printf 'dsx\n' | timeout 120 target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           tail -n 16 "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs"; do
