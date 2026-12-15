@@ -167,6 +167,26 @@ impl Guests {
         }
     }
 
+    /// As [`Guests::applied`], by `thread`, which waits in the kernel. `false` when the thread is
+    /// not the space's, or is gone.
+    fn applied_by(&self, thread: u64, space: u64) -> bool {
+        let mut held = self.held();
+        let Held {
+            spaces, threads, ..
+        } = &mut *held;
+        let Some(known) = threads.get(&thread).filter(|it| it.space == space) else {
+            return false;
+        };
+        let caught_up = spaces
+            .get_mut(&space)
+            .is_some_and(|space| space.catch_up(&known.channel));
+        if !caught_up {
+            return false;
+        }
+        known.channel.reply(Reply::Apply);
+        known.channel.next() == Some(Request::Applied)
+    }
+
     /// The pages from `at` for `pages` pages as `space` is to have them at `guest`: each run
     /// with where it begins, how many pages it has, and whether they are the process's own. The
     /// caller holds `moving`.
@@ -185,7 +205,7 @@ impl Guests {
                 Owner::Space { space: whose, .. } => whose != space,
             })
             .collect();
-        self.bring_pages(owners, &here);
+        self.bring_pages(owners, &here, None);
         let mut runs: Vec<(u64, u64, bool)> = Vec::new();
         for page in 0..pages {
             let at = at + page * PAGE;
@@ -207,9 +227,12 @@ impl Guests {
     }
 
     /// Has the bytes of the pages at `pages` be in the kernel's memory. The caller holds
-    /// `moving`.
-    fn bring_pages(&self, owners: &Owners, pages: &[u64]) {
+    /// `moving`. `thread` waits in the kernel, if any, and is asked first.
+    fn bring_pages(&self, owners: &Owners, pages: &[u64], thread: Option<u64>) {
         let mut coming: Vec<(u64, u64)> = Vec::new();
+        // Pages that lie together for both sides, with the space that has them: they come in one
+        // change, which costs little more than one page does.
+        let mut runs: Vec<(u64, u64, u64, u64)> = Vec::new();
         for &at in pages {
             match owners.of(at) {
                 Owner::Kernel => {}
@@ -219,20 +242,30 @@ impl Guests {
                 }
                 Owner::Space { space, guest } => {
                     self.shut(at, 1, false);
-                    if let Some(space) = self.held().spaces.get_mut(&space) {
-                        space.change(Change::Bring {
-                            guest,
-                            pages: 1,
-                            at,
-                        });
+                    match runs.last_mut() {
+                        Some((whose, from, pages, first))
+                            if *whose == space
+                                && *from + *pages * PAGE == guest
+                                && *first + *pages * PAGE == at =>
+                        {
+                            *pages += 1;
+                        }
+                        _ => runs.push((space, guest, 1, at)),
                     }
                     coming.push((at, space));
                 }
             }
         }
+        for (space, guest, pages, at) in runs {
+            if let Some(space) = self.held().spaces.get_mut(&space) {
+                space.change(Change::Bring { guest, pages, at });
+            }
+        }
         let asked: BTreeSet<u64> = coming.iter().map(|&(_, space)| space).collect();
         let gone: BTreeSet<u64> = (asked.into_iter())
-            .filter(|&space| !self.applied(space))
+            .filter(|&space| {
+                !thread.is_some_and(|thread| self.applied_by(thread, space)) && !self.applied(space)
+            })
             .collect();
         for (at, space) in coming {
             // What was in the memory of a process that ended by itself went with it.
@@ -395,10 +428,10 @@ impl Spaces for Guests {
         self.owners.get()
     }
 
-    fn bring(&self, at: u64) {
+    fn bring(&self, at: u64, thread: Option<u64>) {
         if let Some(owners) = self.owners.get() {
             let _moving = self.moving();
-            self.bring_pages(owners, &[at]);
+            self.bring_pages(owners, &[at], thread);
         }
     }
 
@@ -426,7 +459,7 @@ impl Spaces for Guests {
     fn close(&self, space: u64, shared: bool) {
         if let (true, Some(owners)) = (shared, self.owners.get()) {
             let _moving = self.moving();
-            self.bring_pages(owners, &owners.held_by(space));
+            self.bring_pages(owners, &owners.held_by(space), None);
         }
         let mut held = self.held();
         // The process ends when the last hold on it goes: its threads' and this one.

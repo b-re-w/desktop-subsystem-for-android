@@ -244,7 +244,7 @@ impl Adders {
 
     /// The word in the kernel's memory, after the kernel asked for it.
     fn word(&self) -> u64 {
-        self.guests.bring(PAGE_AT);
+        self.guests.bring(PAGE_AT, None);
         assert_eq!(self.owner(), Owner::Kernel);
         let mut bytes = [0; 8];
         self.pool.read(PAGE_AT, &mut bytes).unwrap();
@@ -270,6 +270,31 @@ fn fr44_a_new_page_is_the_processs_own_until_the_kernel_touches_it() {
     assert_eq!(guest.add(thread), Left::Syscall);
     assert_eq!(guest.word(), 3);
     guest.guests.close(space, false);
+}
+
+#[test]
+fn fr44_the_thread_that_waits_in_the_kernel_brings_its_processs_page() {
+    let Some(guest) = Adders::new() else { return };
+    let ((space, thread), (_, other)) = (guest.process(0), guest.process(1));
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    guest.guests.bring(PAGE_AT, Some(thread));
+    assert_eq!(guest.word(), 1);
+    // The call it waits in is answered as if nothing had been asked of it meanwhile.
+    let mut registers: Registers = [0; REGISTERS];
+    let left = guest
+        .guests
+        .run(0, thread, &mut registers, false, &AtomicU64::new(0));
+    assert_eq!(left, Left::Syscall);
+    assert_eq!(guest.word(), 2);
+
+    // A thread of another process cannot, and the page comes all the same.
+    guest.guests.unmap(space, DATA_AT, 1);
+    guest.guests.drop_pages(PAGE_AT, 1);
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    guest.guests.bring(PAGE_AT, Some(other));
+    assert_eq!(guest.word(), 1);
 }
 
 #[test]

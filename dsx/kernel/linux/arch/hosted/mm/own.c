@@ -14,6 +14,7 @@
 #include <linux/compiler.h>
 #include <linux/gfp.h>
 #include <linux/mm.h>
+#include <linux/sched.h>
 
 #include <asm/host.h>
 
@@ -50,7 +51,7 @@ void hosted_page_here(const void *page)
 	struct hosted_owner *owner = owner_of(__pa(page));
 
 	if (owner && READ_ONCE(owner->space))
-		hosted_host->page_bring(__pa(page) & PAGE_MASK);
+		hosted_host->page_bring(__pa(page) & PAGE_MASK, current->thread.guest);
 }
 
 void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long address)

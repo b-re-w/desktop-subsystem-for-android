@@ -167,7 +167,7 @@ pub struct HostTable {
     /// the kernel's memory. The kernel has them there ([`Spaces::bring`]) before it touches
     /// them, and says when pages are free ([`Spaces::drop_pages`]).
     page_owners: u64,
-    page_bring: unsafe extern "sysv64" fn(at: u64),
+    page_bring: unsafe extern "sysv64" fn(at: u64, thread: u64),
     page_drop: unsafe extern "sysv64" fn(at: u64, pages: u64),
 }
 
@@ -745,9 +745,9 @@ extern "sysv64" fn space_close(space: u64, shared: u64) {
     }
 }
 
-extern "sysv64" fn page_bring(at: u64) {
+extern "sysv64" fn page_bring(at: u64, thread: u64) {
     if let Some(spaces) = spaces() {
-        spaces.bring(at);
+        spaces.bring(at, thread.checked_sub(1));
     }
 }
 
@@ -1158,7 +1158,7 @@ extern "sysv64" {
     fn table_file_hide(at: u64);
     fn table_memory_free(at: u64, len: u64) -> u64;
     fn table_random(words: *mut u64, count: u64) -> u64;
-    fn table_page_bring(at: u64);
+    fn table_page_bring(at: u64, thread: u64);
     fn table_page_drop(at: u64, pages: u64);
 }
 

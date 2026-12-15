@@ -330,11 +330,13 @@ struct hosted_host {
 	 * process it is mapped for.
 	 *
 	 * page_bring returns when the bytes of the page at `at` are in the kernel's memory, and
-	 * they stay there. It may be called with any lock held. page_drop says that the `pages`
+	 * they stay there. It may be called with any lock held. `thread` is the guest thread that
+	 * waits for the calling task, 0 for none: if the page is its process's, the host asks it,
+	 * which is sooner done than to wake another one. page_drop says that the `pages`
 	 * pages from `at` are free: no address space has them, and their bytes are lost.
 	 */
 	struct hosted_owner *page_owners;
-	void (*page_bring)(unsigned long at);
+	void (*page_bring)(unsigned long at, unsigned long thread);
 	void (*page_drop)(unsigned long at, unsigned long pages);
 };
 
