@@ -22,6 +22,7 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 
+#include <asm/archrandom.h>
 #include <asm/host.h>
 #include <asm/pgtable.h>
 #include <asm/sections.h>
@@ -88,6 +89,11 @@ static struct notifier_block hosted_panic_block = {
 	.notifier_call	= hosted_panic,
 	.priority	= INT_MIN,
 };
+
+size_t hosted_random(unsigned long *words, size_t count)
+{
+	return hosted_host->random(words, count) ? count : 0;
+}
 
 void __init setup_arch(char **command_line)
 {
