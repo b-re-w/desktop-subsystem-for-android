@@ -233,12 +233,13 @@ B1과 B2는 커널 없이 시험할 수 있어서 트랙 A와 같이 간다. 게
 | Q18 | WebAssembly 호스트가 항상 켜져 있지 못하는 것을 받아들일지, 받아들이면 그 호스트의 목표는 무엇인지 | RESEARCH R76, INTENT D7 |
 | Q19 | WebAssembly에서 Vulkan을 WebGPU 위에서 실행하는 것이 D4에 맞는지 | RESEARCH R76, INTENT D4 |
 | Q20 | Android, iOS, WebAssembly 호스트와 폰 VM 백엔드(옛 D26)의 순서 | RESEARCH R76 |
-| Q21 | 새 구조에서 `/data`의 내용을 어떻게 지킬지. 이름, 권한, SELinux 표시는 진짜 ext4에, 내용만 잠근 호스트 폴더의 파일에 두는 방법을 고르려 한다(RESEARCH R121). 정할 것: 내용을 평문으로 두고 디스크의 보호를 Windows(폴더 권한, BitLocker)에 맡길지. 안드로이드의 파일 기반 암호화를 내용에도 쓰면 평문이 게스트 메모리에 한 벌 더 있어야 해서 "캐시는 하나"(INTENT D11)가 깨진다. 이 방법의 작은 ext4 이미지를 "가상 디스크가 없다"의 예외로 둘지도 함께 정한다. | INTENT D11, SPEC FR-19, FR-31, FR-51 |
+| Q21 | 새 구조에서 `/data`를 어떤 모양으로 둘지. 앱 데이터를 암호화된 채로 두는 것은 정해졌다(INTENT D11). 안드로이드의 파일 기반 암호화를 쓰고 호스트 캐시를 거르고 읽으면(`FILE_FLAG_NO_BUFFERING`) 푼 내용이 한 벌이다. 다만 그 한 벌은 호스트 캐시가 아니라 커널의 메모리에 있어 SPEC FR-51의 수용 기준과 어긋난다. 정할 것: `/data`에 한해 기준을 "커널 메모리에 한 벌, 호스트가 메모리를 필요로 하면 돌려준다"로 바꿀지. 모양(ext4 전체인지, RESEARCH R121처럼 나눌지)은 호스트 캐시를 거른 값을 다시 재고 정한다. | INTENT D11, SPEC FR-19, FR-31, FR-51 |
 | Q24 | 새 구조에서 폰 VM 백엔드(INTENT_legacy D26, SPEC_legacy FR-33)를 어떻게 할지 | INTENT_legacy D26 |
 | Q25 | macOS의 TCC 동의(파일, 카메라, 마이크)가 어느 프로세스에 붙을지 | SPEC FR-26, FR-29 |
 | Q26 | x86 PC에서 arm64 앱의 네이티브 코드 번역은 이 구조에서도 따로 필요하다. | RESEARCH R87, SPEC FR-25 |
 | Q27 | 새 구조에서 Doze를 강제하지 않을지. 메모리를 돌려받는 이유는 사라지고, 창 없는 앱의 CPU와 네트워크를 묶는 이유만 남는다. 창 없이 30분씩 네 구간을 잰 값은 강제할 때 코어 하나의 2.1~2.9%와 받은 양 19~40 KiB, 강제하지 않을 때 5.9~7.3%와 4.5~8.8 MiB다(R105의 둘째 측정). 이 값은 VM 구조에서 잰 것이라, 새 구조가 돌 때 다시 재고 정한다(2026-12-14 소유자 결정). 그때까지는 강제한다. 강제하지 않기로 하면 INTENT D7과 SPEC FR-10을 고치고, FR-12의 놓인 위젯 문장은 저절로 충족된다 | RESEARCH R105, INTENT D7, SPEC FR-10, FR-12 |
 | Q30 | GitHub의 Windows Server 2025 러너에서, 격리 칸에서 뗀 페이지가 그 뒤에 만든 가상 프로세서에 남는다(`fr48_a_write_to_a_shared_page_lands_in_a_private_copy`가 그 러너에서만 실패한다). 원인을 모른다. 격리 칸의 경계(FR-52)에 닿으므로 시험을 고치거나 건너뛰지 않고 실패로 둔다. 가상 머신이 아닌 Windows 11 24H2에서 일어나는지 재고, 일어나면 프로세서를 미리 만들어 두는 식으로 막는다. | RESEARCH R109 |
+| Q32 | 호스트마다 게스트 파일의 자리(`\\dsx`)를 무엇으로 만들지. Windows는 WinFsp(드라이버를 함께 설치한다)와 직접 만든 드라이버(EV 인증서가 필요하다), macOS는 FSKit(15.4부터), Linux는 FUSE가 후보다 | SPEC FR-29, RESEARCH R123 |
 
 ## 지난 마일스톤
 
