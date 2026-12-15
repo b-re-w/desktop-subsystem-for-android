@@ -4,8 +4,10 @@
  * library. It mounts binderfs and makes a child that becomes binder's context manager, as
  * Android's servicemanager is. The program calls the child ROUNDS times. Each message is
  * written by the kernel into pages of the other process, which that process only reads, so
- * every answer shows that the pages the kernel put there are the ones it sees. Then it has the
- * child end in the middle of a call and is told that the one it called is dead.
+ * every answer shows that the pages the kernel put there are the ones it sees. Then it hands
+ * the child an open file, the end of a pipe that the child never had, and the child answers
+ * with what it reads from it. Last it has the child end in the middle of a call and is told
+ * that the one it called is dead.
  *
  * It writes how long a call and its answer took, and ends with status 7. Any other status
  * names the check that failed: 1 to 19 are the program's, 31 to 39 the child's.
@@ -22,7 +24,13 @@
 
 /* linux/android/binder.h */
 #define WRITE_READ	0xc0306201	/* BINDER_WRITE_READ */
-#define CONTEXT_MGR	0x40046207	/* BINDER_SET_CONTEXT_MGR */
+#define CONTEXT_MGR	0x4018620d	/* BINDER_SET_CONTEXT_MGR_EXT */
+#define ACCEPTS_FDS	0x100		/* FLAT_BINDER_FLAG_ACCEPTS_FDS */
+#define TYPE_BINDER	0x73622a85	/* BINDER_TYPE_BINDER */
+#define TYPE_FD		0x66642a85	/* BINDER_TYPE_FD */
+/* An object in a message: its size, and where a file's number is in it. */
+#define OBJECT_SIZE	24
+#define OBJECT_FD	8
 #define VERSION		0xc0046209	/* BINDER_VERSION */
 #define THIS_VERSION	8
 #define BC_TRANSACTION	0x40406300
@@ -38,10 +46,13 @@
 #define CODE		16
 #define SENDER		24
 #define DATA_SIZE	32
+#define OBJECTS_SIZE	40
 #define DATA_AT		48
-/* What the program asks of the child: an answer, or its end. */
+#define OBJECTS_AT	56
+/* What the program asks of the child: an answer, its end, or an answer from a file. */
 #define ANSWER		1
 #define END		2
+#define GIVE		3
 
 	.text
 	.globl	_start
@@ -137,6 +148,44 @@ _start:
 	leaq	ended(%rip), %rsi
 	call	now
 
+	/* A pipe made after the child was, with a number in it. The child gets the end to read. */
+	movl	$22, %eax		/* pipe */
+	leaq	handed(%rip), %rdi
+	syscall
+	movl	$14, %ebx
+	testq	%rax, %rax
+	jnz	blame
+	movq	%r13, message(%rip)
+	movl	$1, %eax		/* write */
+	movl	handed + 4(%rip), %edi
+	leaq	message(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	movl	$15, %ebx
+	cmpq	$8, %rax
+	jne	blame
+	movl	handed(%rip), %eax
+	movl	%eax, file + OBJECT_FD(%rip)
+	leaq	file(%rip), %rax
+	movq	%rax, data + DATA_AT(%rip)
+	movq	$OBJECT_SIZE, data + DATA_SIZE(%rip)
+	leaq	file_at(%rip), %rax
+	movq	%rax, data + OBJECTS_AT(%rip)
+	movq	$8, data + OBJECTS_SIZE(%rip)
+	movl	$GIVE, data + CODE(%rip)
+	leaq	commands(%rip), %rsi
+	call	talk
+	movl	$16, %ebx
+	cmpl	$BR_REPLY, told(%rip)
+	jne	blame
+	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
+	incq	%r13
+	movl	$17, %ebx
+	cmpq	%r13, (%rax)
+	jne	blame
+	movq	$0, data + OBJECTS_SIZE(%rip)
+
 	/* A call that is never answered: the one called ends first. */
 	movl	$END, data + CODE(%rip)
 	leaq	commands(%rip), %rsi
@@ -202,7 +251,7 @@ manager:
 	movl	$16, %eax		/* ioctl */
 	movq	%r15, %rdi
 	movl	$CONTEXT_MGR, %esi
-	leaq	zero(%rip), %rdx
+	leaq	manager_object(%rip), %rdx
 	syscall
 	movl	$32, %ebx
 	testq	%rax, %rax
@@ -230,17 +279,37 @@ manager:
 	cmpl	$1, SENDER(%rax)
 	jne	failed
 	movl	$36, %ebx
+	cmpl	$GIVE, CODE(%rax)
+	je	3f
 	cmpq	$8, DATA_SIZE(%rax)
 	jne	failed
 	movq	DATA_AT(%rax), %rax
 	movq	%rax, used(%rip)
 	movq	(%rax), %rcx
-	incq	%rcx
+2:	incq	%rcx
 	movq	%rcx, message(%rip)
 	movl	$BC_REPLY, command(%rip)
 	movl	$0, data_end - 4(%rip)	/* the looper's command was here */
 	leaq	commands(%rip), %rsi
 	jmp	1b
+	/* The message holds a file: its number is one of this process's own by now. */
+3:	cmpq	$OBJECT_SIZE, DATA_SIZE(%rax)
+	jne	failed
+	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
+	movl	$37, %ebx
+	cmpl	$TYPE_FD, (%rax)
+	jne	failed
+	movl	OBJECT_FD(%rax), %edi
+	xorl	%eax, %eax		/* read */
+	leaq	message(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	movl	$38, %ebx
+	cmpq	$8, %rax
+	jne	failed
+	movq	message(%rip), %rcx
+	jmp	2b
 
 /* Opens the device into r15 and maps it. Negative when either fails. */
 open_binder:
@@ -332,9 +401,14 @@ binder_path:
 	.asciz	"/dev/binderfs/binder"
 binder_name:
 	.asciz	"binder"
-	.balign	4
-zero:
-	.long	0
+	.balign	8
+/* What the child is as the context manager: one that takes files. */
+manager_object:
+	.long	TYPE_BINDER, ACCEPTS_FDS
+	.quad	0, 0
+/* Where the object is in the message that hands a file over. */
+file_at:
+	.quad	0
 
 	.data
 line:
@@ -344,6 +418,12 @@ digits:
 digits_end:
 	.ascii	" ns\n"
 line_end:
+
+	.balign	8
+/* The message that hands a file over. */
+file:
+	.long	TYPE_FD, 0
+	.quad	0, 0
 
 	.balign	16
 	.skip	4
@@ -375,6 +455,8 @@ began:
 ended:
 	.skip	16
 ready:
+	.skip	8
+handed:
 	.skip	8
 version:
 	.skip	4
