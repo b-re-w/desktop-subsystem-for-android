@@ -9,6 +9,7 @@ fn call(number: u64) -> Call {
     Call {
         number,
         arguments: [number + 1, 2, 3, 4, 5, 6],
+        next: 7,
     }
 }
 

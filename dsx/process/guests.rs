@@ -720,6 +720,7 @@ impl Spaces for Guests {
                 for (&place, argument) in spaces::ARGUMENTS.iter().zip(call.arguments) {
                     registers[place] = argument;
                 }
+                registers[spaces::IP] = call.next;
                 if let Some(known) = self.held().threads.get_mut(&thread) {
                     known.owed = Owed::Result;
                 }

@@ -87,8 +87,8 @@ pub trait Spaces: Sync {
     /// the thread runs on with exactly `registers`; without, as it stands, and if it left
     /// for a system call, with `registers[AX]` as the call's result.
     ///
-    /// When it leaves for a system call, the host writes the number at [`ORIG_AX`] and the
-    /// arguments ([`ARGUMENTS`]), and nothing else.
+    /// When it leaves for a system call, the host writes the number at [`ORIG_AX`], the
+    /// arguments ([`ARGUMENTS`]) and where the thread goes on ([`IP`]), and nothing else.
     ///
     /// `processor` is the kernel's processor that runs the thread: each runs one thread at
     /// a time, from its own thread of the host process, and several may run at once.

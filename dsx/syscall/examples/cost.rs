@@ -84,6 +84,7 @@ mod windows {
         let call = Call {
             number: 39,
             arguments: [0; 6],
+            next: 0,
         };
         for _ in 0..1000 {
             channel.call(call).expect("an answer");

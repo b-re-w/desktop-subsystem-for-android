@@ -257,6 +257,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 Request::Syscall(Call {
                     number: registers[0],
                     arguments: std::array::from_fn(|index| registers[index + 1]),
+                    next: registers[7],
                 })
             }
             Exit::Memory {

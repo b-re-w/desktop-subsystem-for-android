@@ -87,8 +87,9 @@ pub const FRAME_RFLAGS: usize = 17;
 pub const FRAME_FS_BASE: usize = 18;
 pub const FRAME_GS_BASE: usize = 19;
 
-/// The registers a system call's number and six arguments are in, in that order.
-pub const SYSCALL: [Reg; 7] = [
+/// The registers a system call's number and six arguments are in, in that order, and behind
+/// them the one where the processor put the address of the next instruction.
+pub const SYSCALL: [Reg; 8] = [
     Reg::Rax,
     Reg::Rdi,
     Reg::Rsi,
@@ -96,6 +97,7 @@ pub const SYSCALL: [Reg; 7] = [
     Reg::R10,
     Reg::R8,
     Reg::R9,
+    Reg::Rcx,
 ];
 
 /// A segment register as the processor holds it once loaded.

@@ -21,11 +21,14 @@ mod host;
 /// How many arguments a system call carries.
 pub const ARGUMENTS: usize = 6;
 
-/// One system call: its number and its arguments, as the guest's code left them in registers.
+/// One system call: its number and its arguments, as the guest's code left them in registers,
+/// and the address of the instruction behind it. The kernel's filters of calls may ask where a
+/// call was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Call {
     pub number: u64,
     pub arguments: [u64; ARGUMENTS],
+    pub next: u64,
 }
 
 /// How many registers a frame has room for: enough for every processor this runs on.
@@ -236,6 +239,7 @@ impl Channel {
                 for (to, from) in slot.words[1..].iter().zip(call.arguments) {
                     to.store(from, Ordering::Relaxed);
                 }
+                slot.words[1 + ARGUMENTS].store(call.next, Ordering::Relaxed);
             }
             Request::Memory {
                 address,
@@ -305,6 +309,7 @@ impl Channel {
             SYSCALL => Request::Syscall(Call {
                 number: self.word(0),
                 arguments: std::array::from_fn(|index| self.word(index + 1)),
+                next: self.word(1 + ARGUMENTS),
             }),
             MEMORY => Request::Memory {
                 address: self.word(0),
