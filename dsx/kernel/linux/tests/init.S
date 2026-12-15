@@ -95,6 +95,9 @@
  * program from it, and says what a page and such a program cost. tests/disk.sh makes the disk.
  * A kernel that was given none passes over the check.
  *
+ * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
+ * reads from a connection what it wrote to the other end, once at 127.0.0.1 and once at ::1.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -236,6 +239,10 @@
 #define ENXIO		6
 #define NUMBERS		(80 * PAGE)
 #define IN_NUMBERS	217096
+/* The twenty-seventh check. */
+#define AF_INET		2
+#define AF_INET6	10
+#define SIOCSIFFLAGS	0x8914
 
 	.text
 	.globl	_start
@@ -2025,6 +2032,32 @@ fault_after:
 	leaq	ran_digits_end(%rip), %rdi
 	call	say_cost
 5:
+	/* 27. */
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$57, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$SIOCSIFFLAGS, %esi
+	leaq	loopback(%rip), %rdx
+	syscall
+	movl	$58, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$3, %eax		/* close */
+	syscall
+	movl	$AF_INET, %r14d
+	leaq	at_four(%rip), %r15
+	call	connected
+	movl	$AF_INET6, %r14d
+	leaq	at_six(%rip), %r15
+	call	connected
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2055,6 +2088,89 @@ teller:
 	syscall
 	movl	$200, %ebx
 	jmp	failed
+
+/*
+ * A connection of kind r14 at the address at r15, of which this program has both ends: what it
+ * writes to the one it reads from the other.
+ */
+connected:
+	call	a_socket
+	movq	%rax, %r12
+	movl	$49, %eax		/* bind */
+	call	with_address
+	movl	$59, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$50, %eax		/* listen */
+	movq	%r12, %rdi
+	movl	$1, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movq	%r12, %r13
+	call	a_socket
+	movq	%rax, %r12
+	movl	$42, %eax		/* connect */
+	call	with_address
+	movl	$60, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	word(%rip), %rsi
+	movl	$(word_end - word), %edx
+	syscall
+	cmpq	$(word_end - word), %rax
+	jne	failed
+	movl	$43, %eax		/* accept */
+	movq	%r13, %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$68, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %rdi
+	xorl	%eax, %eax		/* read */
+	leaq	text(%rip), %rsi
+	movl	$(word_end - word), %edx
+	syscall
+	cmpq	$(word_end - word), %rax
+	jne	failed
+	movq	word(%rip), %rax
+	cmpq	%rax, text(%rip)
+	jne	failed
+	movl	$3, %eax		/* close, all three */
+	syscall
+	movl	$3, %eax
+	movq	%r12, %rdi
+	syscall
+	movl	$3, %eax
+	movq	%r13, %rdi
+	syscall
+	ret
+
+a_socket:
+	movl	$41, %eax		/* socket */
+	movl	%r14d, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$57, %ebx
+	testq	%rax, %rax
+	js	failed
+	ret
+
+/* The call eax of socket r12 with the address at r15, which says what kind it is. */
+with_address:
+	movq	%r12, %rdi
+	movq	%r15, %rsi
+	movl	$16, %edx
+	cmpw	$AF_INET6, (%r15)
+	jne	1f
+	movl	$28, %edx
+1:	syscall
+	ret
 
 /* The twenty-sixth check's child runs this program again, from the disk. */
 from_disk:
@@ -2646,6 +2762,23 @@ once_soon:
 	.quad	0, 0, 0, 1000000
 when_read:
 	.long	1, 0x64, 0
+/* The twenty-seventh check: the guest's own network device, to be turned on, and two addresses. */
+	.balign	8
+loopback:
+	.ascii	"lo"
+	.skip	14
+	.quad	1, 0, 0
+at_four:
+	.short	AF_INET
+	.byte	0x1b, 0x58, 127, 0, 0, 1
+	.quad	0
+at_six:
+	.short	AF_INET6
+	.byte	0x1b, 0x59
+	.long	0
+	.skip	15
+	.byte	1
+	.long	0
 /* The twenty-sixth check's disk, and the line of its long file that it reads. */
 number_there:
 	.ascii	"0027137\n"
