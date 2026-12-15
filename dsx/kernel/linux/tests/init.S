@@ -24,6 +24,10 @@
  * Then it checks the terminals a shell runs on: 9. it opens a pseudo terminal, writes a
  * line to its master end and reads it from the other.
  *
+ * Then it checks what locks are made of: 10. a thread sleeps on a word until another wakes
+ * it, threads on every processor change one word at once, half of the changes made by the
+ * kernel, and the end of each thread is waited for, as a threads library joins one.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -66,6 +70,17 @@
 /* Unlock a pseudo terminal's other end, and ask for its number. */
 #define TIOCSPTLCK	0x40045431
 #define TIOCGPTN	0x80045430
+#define FUTEX_WAIT	0
+#define FUTEX_WAKE	1
+#define FUTEX_WAKE_OP	5
+#define FUTEX_PRIVATE	128
+/* For FUTEX_WAKE_OP: add 1 to the word. */
+#define FUTEX_ADD_ONE	0x10001000
+#define EAGAIN		11
+/* As CLONE_THREADS, and the kernel keeps the thread's id in a word until the thread ends. */
+#define CLONE_JOINABLE	(CLONE_THREADS | 0x300000)	/* PARENT_SETTID, CHILD_CLEARTID */
+/* How many times each thread adds to the sum by itself, and as many through the kernel. */
+#define ADDS		2000
 
 	.text
 	.globl	_start
@@ -454,6 +469,83 @@ fault_after:
 	cmpl	pty_line(%rip), %eax
 	jne	failed
 
+	/*
+	 * 10. A wait for a word that has changed already is refused. Then a thread for every
+	 * processor, two at least, this one included. The first one started sleeps on the gate,
+	 * which holds 0 throughout, so only a wake that finds it asleep lets it on. All of them
+	 * add to the sum at once. The kernel clears a thread's id and wakes whoever waits for
+	 * that when the thread ends.
+	 */
+	movl	$202, %eax		/* futex */
+	leaq	gate(%rip), %rdi
+	movl	$(FUTEX_WAIT | FUTEX_PRIVATE), %esi
+	movl	$1, %edx
+	xorl	%r10d, %r10d
+	syscall
+	movl	$111, %ebx
+	cmpq	$-EAGAIN, %rax
+	jne	failed
+	movq	threads(%rip), %r12
+	cmpq	$2, %r12
+	jae	1f
+	movl	$2, %r12d
+1:	movl	$1, %r13d		/* the next thread's number; this one is 0 */
+2:	cmpq	%r12, %r13
+	jae	3f
+	movl	$56, %eax		/* clone */
+	movl	$CLONE_JOINABLE, %edi
+	imulq	$THREAD_STACK, %r13, %rsi
+	leaq	adder_stacks(%rip), %rcx
+	addq	%rcx, %rsi
+	leaq	ids(%rip), %rdx
+	leaq	(%rdx, %r13, 4), %rdx
+	movq	%rdx, %r10
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jz	adder
+	movl	$112, %ebx
+	js	failed
+	incq	%r13
+	jmp	2b
+3:	movl	$202, %eax		/* futex */
+	leaq	gate(%rip), %rdi
+	movl	$(FUTEX_WAKE | FUTEX_PRIVATE), %esi
+	movl	$1, %edx
+	syscall
+	movl	$113, %ebx
+	testq	%rax, %rax
+	js	failed
+	jnz	4f
+	movl	$24, %eax		/* sched_yield: it does not sleep yet */
+	syscall
+	jmp	3b
+4:	call	adds
+	movl	$1, %r13d
+5:	cmpq	%r12, %r13
+	jae	7f
+6:	leaq	ids(%rip), %rdi
+	leaq	(%rdi, %r13, 4), %rdi
+	movl	(%rdi), %edx
+	testl	%edx, %edx
+	jz	8f
+	movl	$202, %eax		/* futex */
+	movl	$FUTEX_WAIT, %esi	/* the kernel's wake at a thread's end is not private */
+	xorl	%r10d, %r10d
+	syscall
+	movl	$115, %ebx
+	testq	%rax, %rax
+	jz	6b
+	cmpq	$-EAGAIN, %rax
+	je	6b
+	jmp	failed
+8:	incq	%r13
+	jmp	5b
+7:	imulq	$(2 * ADDS), %r12, %rcx
+	movl	$117, %ebx
+	cmpl	%ecx, sum(%rip)
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -473,6 +565,44 @@ thread:
 	xorl	%edi, %edi
 	syscall
 	ud2
+
+/* A thread the tenth check started. The first one sleeps until it is woken. */
+adder:
+	cmpq	$1, %r13
+	jne	1f
+	movl	$202, %eax		/* futex */
+	leaq	gate(%rip), %rdi
+	movl	$(FUTEX_WAIT | FUTEX_PRIVATE), %esi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	syscall
+	movl	$114, %ebx
+	testq	%rax, %rax
+	jnz	failed
+1:	call	adds
+	movl	$60, %eax		/* exit */
+	xorl	%edi, %edi
+	syscall
+	ud2
+
+/* Adds 1 to the sum 2 * ADDS times, by this code and by the kernel in turn. */
+adds:
+	movl	$ADDS, %r15d
+1:	lock incl	sum(%rip)
+	movl	$202, %eax		/* futex */
+	leaq	sum(%rip), %rdi
+	movl	$(FUTEX_WAKE_OP | FUTEX_PRIVATE), %esi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	movq	%rdi, %r8
+	movl	$FUTEX_ADD_ONE, %r9d
+	syscall
+	movl	$116, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	decl	%r15d
+	jnz	1b
+	ret
 
 /*
  * Thread r13's turns: the token's values r13, r13 + threads and so on, each passed on by
@@ -700,3 +830,14 @@ typed:
 /* The number of the ninth check's pseudo terminal. */
 pty_number:
 	.skip	4
+/* The tenth check: the word its first thread sleeps on, the sum, and the threads' ids. */
+	.balign	4
+gate:
+	.skip	4
+sum:
+	.skip	4
+ids:
+	.skip	MOST_THREADS * 4
+	.balign	16
+adder_stacks:
+	.skip	MOST_THREADS * THREAD_STACK

@@ -3,6 +3,7 @@
  * Access to a guest process's memory, through the pages the kernel's tables record for it.
  */
 
+#include <linux/futex.h>
 #include <linux/irqflags.h>
 #include <linux/mm.h>
 #include <linux/pgtable.h>
@@ -10,6 +11,7 @@
 #include <linux/string.h>
 #include <linux/uaccess.h>
 
+#include <asm/futex.h>
 #include <asm/host.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
@@ -138,4 +140,53 @@ unsigned long raw_copy_to_user(void __user *to, const void *from, unsigned long 
 unsigned long __clear_user(void __user *to, unsigned long count)
 {
 	return user_bytes((unsigned long)to, NULL, count, CLEAR_USER);
+}
+
+/*
+ * Atomic against the process's own threads too: the kernel and the process reach the same
+ * memory, each through its own address for it, and a locked instruction holds for both.
+ */
+int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 newval)
+{
+	unsigned long address = (unsigned long)uaddr;
+	struct held page;
+
+	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true))
+		return -EFAULT;
+	*uval = cmpxchg((u32 *)(page.at + offset_in_page(address)), oldval, newval);
+	let_go(&page);
+	return 0;
+}
+
+int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
+{
+	unsigned long address = (unsigned long)uaddr;
+	struct held page;
+	int error = 0;
+	u32 *word;
+
+	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true))
+		return -EFAULT;
+	word = page.at + offset_in_page(address);
+	switch (op) {
+	case FUTEX_OP_SET:
+		*oval = __atomic_exchange_n(word, oparg, __ATOMIC_SEQ_CST);
+		break;
+	case FUTEX_OP_ADD:
+		*oval = __atomic_fetch_add(word, oparg, __ATOMIC_SEQ_CST);
+		break;
+	case FUTEX_OP_OR:
+		*oval = __atomic_fetch_or(word, oparg, __ATOMIC_SEQ_CST);
+		break;
+	case FUTEX_OP_ANDN:
+		*oval = __atomic_fetch_and(word, ~oparg, __ATOMIC_SEQ_CST);
+		break;
+	case FUTEX_OP_XOR:
+		*oval = __atomic_fetch_xor(word, oparg, __ATOMIC_SEQ_CST);
+		break;
+	default:
+		error = -ENOSYS;
+	}
+	let_go(&page);
+	return error;
 }
