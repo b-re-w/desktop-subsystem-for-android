@@ -101,6 +101,9 @@
  * Then it checks the first files the host gave: 28. it finds one among its own, and says so.
  * Without them it passes over the check.
  *
+ * Then it checks that a process that made another keeps its memory: 29. it writes a page the
+ * child has not touched yet, and each finds its own bytes there.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -2080,6 +2083,45 @@ fault_after:
 	syscall
 1:
 
+	/* 29. A page that began as zeros: it is in this process's own memory. */
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$3, %edx		/* to read and to write */
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$75, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r13
+	movl	$1, (%r13)
+	movl	$22, %eax		/* pipe */
+	leaq	family(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$57, %eax		/* fork */
+	syscall
+	testq	%rax, %rax
+	jz	not_yet
+	movl	$75, %ebx
+	js	failed
+	movq	%rax, %r14
+	movl	$2, (%r13)
+	movl	$1, %eax		/* write: now the child may look */
+	movl	family + 4(%rip), %edi
+	leaq	first_line(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	call	await
+	movl	$76, %ebx
+	cmpl	$(7 << 8), %eax
+	jne	failed
+	cmpl	$2, (%r13)
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2215,6 +2257,20 @@ forked:
 	jmp	await
 1:	ret
 2:	jmp	*%rbx
+
+/* The twenty-ninth check's child, which waits until its maker has written the page at r13. */
+not_yet:
+	xorl	%eax, %eax		/* read */
+	movl	family(%rip), %edi
+	leaq	text(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	movl	$77, %ebx
+	cmpl	$1, (%r13)
+	jne	failed
+	movl	$60, %eax		/* exit */
+	movl	$7, %edi
+	syscall
 
 /* The twenty-fourth check's child, whose last call ends it. */
 filtered:
