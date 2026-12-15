@@ -97,9 +97,10 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 
 /*
  * Called with interrupts off. The task that goes on is the current one once the processor is
- * on its stack.
+ * on its stack. It counts as the scheduler's, so that a sleeping task is shown to wait where
+ * it called the scheduler.
  */
-struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to)
+__sched struct task_struct *__switch_to(struct task_struct *from, struct task_struct *to)
 {
 	unsigned long *end = (unsigned long *)(task_stack_page(to) + THREAD_SIZE);
 
@@ -150,12 +151,6 @@ void start_thread(struct pt_regs *regs, unsigned long ip, unsigned long sp)
 	current->thread.changed = true;
 }
 
-/* Where a task that sleeps is waiting. 0 says the architecture cannot tell. */
-unsigned long __get_wchan(struct task_struct *task)
-{
-	return 0;
-}
-
 void show_regs(struct pt_regs *regs)
 {
 	pr_info("ip %016lx sp %016lx flags %016lx\n", regs->ip, regs->sp, regs->flags);
@@ -166,12 +161,6 @@ void show_regs(struct pt_regs *regs)
 	pr_info("r9 %016lx r10 %016lx r11 %016lx r12 %016lx\n",
 		regs->r9, regs->r10, regs->r11, regs->r12);
 	pr_info("r13 %016lx r14 %016lx r15 %016lx\n", regs->r13, regs->r14, regs->r15);
-}
-
-void show_stack(struct task_struct *task, unsigned long *sp, const char *level)
-{
-	/* There is no unwinder: the kernel is built without frame records it could follow. */
-	printk("%sstack at %px (no unwinder)\n", level, sp);
 }
 
 /*
