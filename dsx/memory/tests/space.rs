@@ -167,6 +167,35 @@ fn fr48_pages_that_are_attached_as_the_kernel_wants_them_are_left_alone() {
 }
 
 #[test]
+fn fr48_a_cleared_address_space_has_nothing_attached_and_takes_new_pages() {
+    let (mut space, compartment) = space();
+    space
+        .apply(
+            &compartment,
+            &[
+                map(AT, 2, 0, Access::READ),
+                map(AT + 2 * PAGE, 1, 9, Access::READ_WRITE),
+                map(AT + 8 * PAGE, 1, 10, Access::READ),
+            ],
+        )
+        .unwrap();
+    compartment.calls.borrow_mut().clear();
+    space.clear(&compartment).unwrap();
+    assert_eq!(
+        *compartment.calls.borrow(),
+        ["detach 0x400000+3", "detach 0x408000+1"]
+    );
+    assert_eq!(space.pages(), 0);
+    compartment.calls.borrow_mut().clear();
+    space
+        .apply(&compartment, &[map(AT, 1, 0, Access::READ)])
+        .unwrap();
+    assert_eq!(*compartment.calls.borrow(), ["attach 0x400000+1 pool 0 r"]);
+    space.clear(&compartment).unwrap();
+    space.clear(&compartment).unwrap();
+}
+
+#[test]
 fn fr48_an_unmapping_detaches_only_what_is_attached_and_keeps_the_rest() {
     let (mut space, compartment) = space();
     space

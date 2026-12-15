@@ -33,7 +33,7 @@ pub trait Attach {
     ) -> Result<(), Self::Error>;
 
     /// Detaches the `len` bytes at `guest`, all of which are attached. They may be part of
-    /// what one call attached.
+    /// what one call attached, or what several did.
     fn detach(&self, guest: u64, len: usize) -> Result<(), Self::Error>;
 }
 
@@ -148,6 +148,25 @@ impl AddressSpace {
             }
         }
         Ok(())
+    }
+
+    /// Detaches everything from the compartment `to`.
+    pub fn clear<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
+        let mut runs = std::mem::take(&mut self.runs)
+            .into_iter()
+            .map(|(start, run)| (start, start + run.pages * PAGE));
+        let Some((mut start, mut end)) = runs.next() else {
+            return Ok(());
+        };
+        // Ranges that touch go in one call: each call costs much more than its pages do.
+        for (next, next_end) in runs {
+            if next != end {
+                to.detach(start, (end - start) as usize)?;
+                start = next;
+            }
+            end = next_end;
+        }
+        to.detach(start, (end - start) as usize)
     }
 
     /// The parts of `wanted` at `guest` that are not attached just so already.

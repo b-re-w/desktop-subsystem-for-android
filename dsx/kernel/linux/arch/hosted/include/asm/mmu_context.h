@@ -23,6 +23,10 @@ static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 {
 }
 
+/* A program takes the place of the one that ran in `prev`. */
+#define activate_mm hosted_activate_mm
+void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next);
+
 #include <asm-generic/mm_hooks.h>
 #include <asm-generic/mmu_context.h>
 

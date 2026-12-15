@@ -211,6 +211,44 @@ impl Spaces for Guests {
         }
     }
 
+    fn pass(&self, from: u64, to: u64, thread: u64) {
+        let mut held = self.held();
+        let Held {
+            memory,
+            spaces,
+            threads,
+            ..
+        } = &mut *held;
+        let Some(memory) = memory else { return };
+        if threads.values().filter(|known| known.space == from).count() != 1 {
+            return;
+        }
+        let Some(known) = threads.get_mut(&thread).filter(|it| it.space == from) else {
+            return;
+        };
+        let Some(next) = spaces.get(&to).filter(|next| next.guest.is_none()) else {
+            return;
+        };
+        let (changes_at, changes_pages) = (next.queue_at, next.queue_pages);
+        // The thread waits in the kernel, in the call that brings the new program.
+        known.channel.reply(Reply::Renew {
+            changes_at,
+            changes_pages,
+        });
+        if known.channel.next() != Some(Request::Renewed) {
+            return;
+        }
+        known.space = to;
+        let guest = spaces.get_mut(&from).and_then(|old| {
+            old.queue = None;
+            old.guest.take()
+        });
+        if let Some(next) = spaces.get_mut(&to) {
+            next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
+            next.guest = guest;
+        }
+    }
+
     fn thread_open(&self, space: u64) -> Option<u64> {
         let mut held = self.held();
         let memory = held.memory.clone()?;

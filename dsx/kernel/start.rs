@@ -81,6 +81,8 @@ pub struct HostTable {
     /// Up to `capacity` of the bytes typed for the kernel's console into `buffer`, in order;
     /// how many. 0 when none waits ([`give_input`]).
     input: unsafe extern "sysv64" fn(buffer: *mut u8, capacity: u64) -> u64,
+    /// A process leaves one address space for another ([`Spaces::pass`]).
+    space_pass: unsafe extern "sysv64" fn(from: u64, to: u64, thread: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -371,6 +373,17 @@ extern "sysv64" fn space_unmap(space: u64, guest: u64, pages: u64) {
     }
 }
 
+extern "sysv64" fn space_pass(from: u64, to: u64, thread: u64) {
+    if let (Some(spaces), Some(from), Some(to), Some(thread)) = (
+        spaces(),
+        from.checked_sub(1),
+        to.checked_sub(1),
+        thread.checked_sub(1),
+    ) {
+        spaces.pass(from, to, thread);
+    }
+}
+
 extern "sysv64" fn guest_open(space: u64) -> u64 {
     spaces()
         .zip(space.checked_sub(1))
@@ -636,6 +649,7 @@ on_the_hosts_stack! {
     table_processor_start => processor_start;
     table_interrupt_send => interrupt_send;
     table_input => input;
+    table_space_pass => space_pass;
 }
 
 extern "sysv64" {
@@ -658,6 +672,7 @@ extern "sysv64" {
     fn table_processor_start(processor: u64, entry: u64) -> u64;
     fn table_interrupt_send(processor: u64, interrupts: u64);
     fn table_input(buffer: *mut u8, capacity: u64) -> u64;
+    fn table_space_pass(from: u64, to: u64, thread: u64);
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -823,6 +838,7 @@ pub fn run_with(
         processor_stop,
         interrupt_send: table_interrupt_send,
         input: table_input,
+        space_pass: table_space_pass,
     };
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated

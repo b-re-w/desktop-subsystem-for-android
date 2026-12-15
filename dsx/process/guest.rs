@@ -214,6 +214,20 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 request = Request::ExtendedSet { taken };
                 continue;
             }
+            Reply::Renew {
+                changes_at,
+                changes_pages,
+            } => {
+                let mut memory = process
+                    .memory
+                    .lock()
+                    .unwrap_or_else(|held| held.into_inner());
+                memory.0.clear(compartment)?;
+                // The old queue's pages are the kernel's again once this is answered.
+                memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
+                request = Request::Renewed;
+                continue;
+            }
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::End => return Ok(None),

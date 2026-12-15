@@ -43,6 +43,19 @@ void destroy_context(struct mm_struct *mm)
 	mm->context.queue = 0;
 }
 
+/*
+ * The host's process of the old program can run the new one, which saves making another, if
+ * nobody else lives in the old address space: a process made by vfork shares its maker's. The
+ * caller still holds the old space, so its count is 1 then. A kernel thread that becomes a
+ * process has no thread on the host, and `prev` is not its own.
+ */
+void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
+{
+	if (current->thread.guest && prev->context.space && atomic_read(&prev->mm_users) == 1)
+		hosted_host->space_pass(prev->context.space, next->context.space,
+					current->thread.guest);
+}
+
 /* Pages in a row that the host is told of in one call: attached alike, or all absent. */
 struct run {
 	unsigned long space;
