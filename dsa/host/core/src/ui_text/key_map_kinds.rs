@@ -814,7 +814,10 @@ mod tests {
                 assert!(!text.description(kind).trim().is_empty(), "{language:?}");
             }
             assert!(!text.wheel.trim().is_empty() && !text.done.trim().is_empty());
-            assert!(!text.cell_hint.contains('\u{2014}'), "{language:?}");
+            assert!(
+                !text.cell_hint.contains(char::from_u32(0x2014).unwrap()),
+                "{language:?}"
+            );
         }
     }
 }

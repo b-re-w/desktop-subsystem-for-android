@@ -3442,6 +3442,8 @@ pub struct KeyMapEditor {
     capturing: Option<(usize, usize)>,
     /// The control whose name is being typed.
     naming: Option<usize>,
+    /// What the input method is composing into that name, not yet committed.
+    composing: String,
     drag: Option<(usize, EditorPart, KeyControl, (f32, f32))>,
     /// The map as it was before each change, the latest last.
     undo: Vec<(KeyMap, Option<usize>)>,
@@ -3462,6 +3464,7 @@ impl KeyMapEditor {
             recording_step: false,
             capturing: None,
             naming: None,
+            composing: String::new(),
             drag: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -3818,7 +3821,7 @@ impl KeyMapEditor {
     /// change is one step to undo however many characters it took.
     pub fn name(&mut self) -> bool {
         if self.naming() {
-            self.naming = None;
+            self.end_naming();
             return true;
         }
         let Some(index) = self.selected else {
@@ -3831,7 +3834,55 @@ impl KeyMapEditor {
         self.recording_step = false;
         self.changing();
         self.naming = Some(index);
+        self.composing.clear();
         true
+    }
+
+    /// Ends typing the name: what the input method was composing stays in it, as an input
+    /// method commits its composition when the field loses the focus.
+    fn end_naming(&mut self) {
+        let composing = std::mem::take(&mut self.composing);
+        self.typed(&composing);
+        self.naming = None;
+    }
+
+    /// What the input method is composing into the name, not yet committed.
+    pub fn composing(&self) -> &str {
+        if self.naming() {
+            &self.composing
+        } else {
+            ""
+        }
+    }
+
+    /// The input method's composition in the name is now `text`; empty removes it. False when
+    /// no name is being typed.
+    pub fn compose(&mut self, text: &str) -> bool {
+        if !self.naming() {
+            return false;
+        }
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        if text == self.composing {
+            return false;
+        }
+        self.composing = text;
+        true
+    }
+
+    /// The input method deletes `count` characters before the name's end (its cursor), as it
+    /// does when it corrects what it typed.
+    pub fn delete_before(&mut self, count: usize) -> bool {
+        let Some(control) = self
+            .naming
+            .filter(|_| self.naming())
+            .and_then(|at| self.map.controls.get_mut(at))
+        else {
+            return false;
+        };
+        let keep = control.name.chars().count().saturating_sub(count);
+        let before = control.name.len();
+        control.name = control.name.chars().take(keep).collect();
+        control.name.len() != before
     }
 
     /// `text` typed into the name being typed: control characters are left out, and the name
@@ -3840,6 +3891,7 @@ impl KeyMapEditor {
         let Some(index) = self.naming.filter(|_| self.naming()) else {
             return false;
         };
+        let had_composition = !std::mem::take(&mut self.composing).is_empty();
         let Some(control) = self.map.controls.get_mut(index) else {
             return false;
         };
@@ -3850,7 +3902,7 @@ impl KeyMapEditor {
             }
             control.name.push(c);
         }
-        control.name != before
+        control.name != before || had_composition
     }
 
     /// Control `index` turned into a control of `kind` where it is: it keeps its place, size,
@@ -3885,6 +3937,7 @@ impl KeyMapEditor {
         }
         self.capturing = None;
         self.naming = None;
+        self.composing.clear();
         self.change(index, |control| *control = next)
     }
 
@@ -3910,6 +3963,9 @@ impl KeyMapEditor {
     /// Stops editing the selected control: nothing is selected after.
     pub fn deselect(&mut self) -> bool {
         let was = self.selected.is_some();
+        if self.naming() {
+            self.end_naming();
+        }
         self.selected = None;
         self.naming = None;
         self.capturing = None;
@@ -4124,7 +4180,7 @@ impl KeyMapEditor {
         // Backspace takes its last character.
         if self.naming() {
             if key == keycode::ESCAPE || key == keycode::ENTER {
-                self.naming = None;
+                self.end_naming();
                 return EditorKey::Changed;
             }
             if key == keycode::DEL {

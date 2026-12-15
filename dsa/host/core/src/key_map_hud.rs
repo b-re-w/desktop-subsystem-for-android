@@ -628,6 +628,9 @@ pub struct Hud {
     /// The panels whose body scrolls, where the body shows and how far it can scroll, in
     /// pixels.
     pub scrolls: Vec<(FoldPanel, [f32; 4], f32)>,
+    /// The caret of the control's name being typed, where the input method's candidate list
+    /// goes beside it.
+    pub caret: Option<[f32; 4]>,
 }
 
 impl Hud {
@@ -1498,6 +1501,8 @@ pub struct SelectedView {
     /// The name the user gave it, and whether it is being typed.
     pub name: String,
     pub naming: bool,
+    /// What the input method is composing into the name, drawn underlined at its end.
+    pub composing: String,
     /// How opaque it is drawn while playing, in percent.
     pub opacity: u32,
     /// Whether its hint is hidden while playing.
@@ -1557,6 +1562,49 @@ fn button(
     if enabled {
         hud.buttons.push((id, rect));
     }
+}
+
+/// The caret at the end of the name being typed in its button `rect`, and the underline under
+/// what the input method composes there, as a text field shows them.
+fn name_caret(
+    hud: &mut Hud,
+    measure: &dyn TextMeasure,
+    rect: [f32; 4],
+    selected: &SelectedView,
+    scale: f32,
+) {
+    let t = hud.theme.theme();
+    let px = sizes::PANEL_TEXT * scale;
+    let typed = drawn_width(measure, &selected.name, px, true);
+    let composed = drawn_width(
+        measure,
+        &format!("{}{}", selected.name, selected.composing),
+        px,
+        true,
+    );
+    // The label is centred in the button, inside its 6 px sides.
+    let inner = (rect[0] + 6.0 * scale, rect[2] - 6.0 * scale);
+    let left = ((inner.0 + inner.1) / 2.0 - composed / 2.0).max(inner.0);
+    let mid = (rect[1] + rect[3]) / 2.0;
+    let (top, bottom) = (mid - px * 0.6, mid + px * 0.6);
+    let ink = t.palette.on_text;
+    let line = sizes::LINE * scale;
+    if !selected.composing.is_empty() {
+        hud.prims.push(Prim::Line {
+            from: ((left + typed).min(inner.1), bottom),
+            to: ((left + composed).min(inner.1), bottom),
+            color: ink,
+            width: line,
+        });
+    }
+    let at = (left + composed + line).min(inner.1);
+    hud.prims.push(Prim::Line {
+        from: (at, top),
+        to: (at, bottom),
+        color: ink,
+        width: line,
+    });
+    hud.caret = Some([at, top, at + line, bottom]);
 }
 
 /// A panel button's outline in design `t`: rounded by its radius, or, for the esports frame,
@@ -2399,7 +2447,7 @@ pub fn editor_panels(
             // Its name, typed in place once clicked, and its kind, turned either way.
             lines.push((note(&rows), words.kinds.name.to_string(), t.palette.text));
             let name = if selected.naming {
-                format!("{}|", selected.name)
+                format!("{}{}", selected.name, selected.composing)
             } else if selected.name.is_empty() {
                 kind_name(text_of, words, selected.kind)
             } else {
@@ -2675,15 +2723,11 @@ pub fn editor_panels(
         let cell = (inner - gap * (cells.len() as f32 - 1.0)) / cells.len() as f32;
         let mut x = properties[0] + 6.0 * scale;
         for (id, label, on, enabled) in cells {
-            button(
-                hud,
-                *id,
-                [x, y + 2.0, x + cell, y + height - 2.0],
-                label,
-                *on,
-                *enabled,
-                scale,
-            );
+            let rect = [x, y + 2.0, x + cell, y + height - 2.0];
+            button(hud, *id, rect, label, *on, *enabled, scale);
+            if *id == HudButton::Name && selected.naming {
+                name_caret(hud, measure, rect, selected, scale);
+            }
             x += cell + gap;
         }
     }
@@ -3163,6 +3207,7 @@ pub fn hud(
     out.buttons
         .extend(chrome.buttons.into_iter().map(|(b, r)| (b, down(r))));
     out.panels.extend(chrome.panels.into_iter().map(down));
+    out.caret = chrome.caret.map(down);
     out.scrolls.extend(
         chrome
             .scrolls
@@ -4108,6 +4153,7 @@ mod tests {
                 size: 100,
                 name: String::new(),
                 naming: false,
+                composing: String::new(),
                 opacity: 100,
                 hint_hidden: false,
                 kind: ControlKind::Joystick,
@@ -4280,6 +4326,7 @@ mod tests {
                 size: 100,
                 name: String::new(),
                 naming: false,
+                composing: String::new(),
                 opacity: 100,
                 hint_hidden: false,
                 kind: ControlKind::Tap,
@@ -4360,6 +4407,7 @@ mod tests {
                 size: 100,
                 name: String::new(),
                 naming: false,
+                composing: String::new(),
                 opacity: 100,
                 hint_hidden: false,
                 kind: ControlKind::Macro,
@@ -4636,6 +4684,7 @@ mod tests {
                 size: 100,
                 name: String::new(),
                 naming: false,
+                composing: String::new(),
                 opacity: 100,
                 hint_hidden: false,
                 kind: ControlKind::Macro,

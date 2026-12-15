@@ -34,6 +34,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use crate::ime::{ImeEditor, ImeEvent, InputKind};
 use crate::input::{PointerAction, PointerEvent, PointerTool};
 use crate::key_map::{
     self, editor_hit, key_label, marks, sensitivity_hundredths, sensitivity_label, shortcut_in,
@@ -482,6 +483,8 @@ struct MappedWindow {
     warning: Option<String>,
     /// The scale the overlay was last drawn at, which the editor's marks are hit at.
     drawn_scale: f32,
+    /// Where the name's caret was last drawn, in client pixels.
+    caret: Option<[f32; 4]>,
     /// The marks lit when the overlay was last drawn, so a mark that lights starts its press.
     lit: Vec<usize>,
     /// The presses whose effect shows: which mark, when, and its seed.
@@ -799,6 +802,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 pressed: Vec::new(),
                 warning: None,
                 drawn_scale: 1.0,
+                caret: None,
                 lit: Vec::new(),
                 presses: Vec::new(),
                 springs: HashMap::new(),
@@ -1938,14 +1942,18 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         }
         let scene = self.scene(window, frame, now)?;
         self.measure.use_face(scene.theme.theme().face);
-        Some(key_map_hud::hud(
+        let drawn = key_map_hud::hud(
             &scene,
             client,
             scale,
             &self.text,
             &self.words,
             &*self.measure,
-        ))
+        );
+        if let Some(mapped) = self.windows.get_mut(&window) {
+            mapped.caret = drawn.caret;
+        }
+        Some(drawn)
     }
 
     /// The editor's left button went down at `point` (client pixels) of a client area of
@@ -2186,6 +2194,61 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             .get(&window)
             .and_then(|mapped| mapped.editor.as_ref())
             .is_some_and(|editor| editor.naming())
+    }
+
+    /// The name being typed as the editor the host's input method types into: its text with
+    /// the cursor at the end, and what is being composed as the composition there. `None`
+    /// while no name is being typed, when the host goes back to the app's own editor.
+    pub fn name_editor(&self, window: W) -> Option<ImeEditor> {
+        let editor = self.windows.get(&window)?.editor.as_ref()?;
+        if !editor.naming() {
+            return None;
+        }
+        let name = &editor.map.controls[editor.selected?].name;
+        let composing = editor.composing();
+        let start = name.encode_utf16().count() as u32;
+        let end = start + composing.encode_utf16().count() as u32;
+        Some(ImeEditor {
+            kind: InputKind::Text,
+            text: format!("{name}{composing}"),
+            text_start: 0,
+            selection: (end, end),
+            composition: (end > start).then_some((start, end)),
+        })
+    }
+
+    /// Where the name's caret was last drawn, in client pixels, for the input method's
+    /// candidate list; `None` while no name is being typed.
+    pub fn name_caret(&self, window: W) -> Option<[f32; 4]> {
+        self.windows
+            .get(&window)
+            .filter(|mapped| mapped.editor.as_ref().is_some_and(|editor| editor.naming()))
+            .and_then(|mapped| mapped.caret)
+    }
+
+    /// What the host's input method did while the window's editor types a control's name:
+    /// its composition shows in the name, underlined, and its commit goes into it. True when
+    /// the name took it; false when no name is being typed, and the event is the app's.
+    pub fn name_ime(&mut self, window: W, event: &ImeEvent) -> (bool, Effects<W>) {
+        let mut out = Effects::default();
+        let Some(editor) = self
+            .windows
+            .get_mut(&window)
+            .and_then(|mapped| mapped.editor.as_mut())
+            .filter(|editor| editor.naming())
+        else {
+            return (false, out);
+        };
+        let changed = match event {
+            ImeEvent::Composition { text, .. } => editor.compose(text),
+            ImeEvent::Commit { text, .. } => editor.typed(text),
+            ImeEvent::DeleteSurrounding { before, .. } => editor.delete_before(*before as usize),
+            _ => false,
+        };
+        if changed {
+            out.redraw(window);
+        }
+        (true, out)
     }
 
     /// `text` the keys made while the window's editor types a control's name.
@@ -2532,6 +2595,7 @@ fn editor_view(
             mode: control.mode,
             name: control.name.clone(),
             naming: editor.naming(),
+            composing: editor.composing().to_string(),
             opacity: if control.opacity == 0 {
                 100
             } else {
@@ -2833,6 +2897,61 @@ mod tests {
         assert_eq!(folded(&mut windows), all);
         windows.hud_button(1, HudButton::Fold(FoldPanel::Help), &frame, now);
         assert!(!folded(&mut windows).help);
+    }
+
+    #[test]
+    fn fr44_a_name_takes_the_input_methods_composition_and_commit() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        let now = Instant::now();
+        let e = keycode::letter('e').unwrap();
+        windows.key(1, e, true, ctrl_shift(), &frame, now);
+        let menu = windows.editor_menu(1, (100.0, 100.0), &frame).unwrap();
+        windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Tap), &frame, now);
+        let composing = |text: &str| ImeEvent::Composition {
+            task_id: 7,
+            text: text.into(),
+            cursor: text.encode_utf16().count() as u32,
+        };
+        // No name is typed: the input method's events are the app's.
+        assert!(!windows.name_ime(1, &composing("ㅈ")).0);
+        assert_eq!(windows.name_editor(1), None);
+        windows.hud_button(1, HudButton::Name, &frame, now);
+        assert!(windows.naming(1));
+        // Composing shows at the name's end as its composition, and a caret is drawn there.
+        let (taken, out) = windows.name_ime(1, &composing("ㅈ"));
+        assert!(taken && !out.redraw.is_empty());
+        windows.name_ime(1, &composing("점"));
+        let editor = windows.name_editor(1).unwrap();
+        assert_eq!(editor.text, "점");
+        assert_eq!(
+            (editor.composition, editor.selection),
+            (Some((0, 1)), (1, 1))
+        );
+        let hud = windows.hud(1, &frame, (1920.0, 1080.0), 1.0, now).unwrap();
+        assert!(hud.caret.is_some());
+        assert_eq!(windows.name_caret(1), hud.caret);
+        // The commit replaces the composition; the next composes after it.
+        windows.name_ime(
+            1,
+            &ImeEvent::Commit {
+                task_id: 7,
+                text: "점".into(),
+            },
+        );
+        windows.name_ime(1, &composing("ㅍ"));
+        let editor = windows.name_editor(1).unwrap();
+        assert_eq!(
+            (editor.text.as_str(), editor.composition),
+            ("점ㅍ", Some((1, 2)))
+        );
+        // Ending the name keeps what was being composed, as an input method commits on blur.
+        windows.key(1, keycode::ENTER, true, Modifiers::default(), &frame, now);
+        assert!(!windows.naming(1));
+        assert_eq!(windows.name_editor(1), None);
+        assert_eq!(windows.name_caret(1), None);
+        let (_, out) = windows.key(1, save_key(), true, ctrl(), &frame, now);
+        assert_eq!(out.save.expect("the map is kept").controls[0].name, "점ㅍ");
     }
 
     #[test]
