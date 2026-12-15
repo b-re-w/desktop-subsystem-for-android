@@ -52,11 +52,8 @@ mod lost {
     use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING;
 
     const SIZE: usize = 512 << 10;
-
-    /// As the host needs it for what it writes past its cache. Only what is not in the cache is
-    /// read from the disk again.
-    #[repr(align(4096))]
-    struct Contents([u8; SIZE]);
+    /// What the host writes past its cache begins at a multiple of this in memory.
+    const SECTOR: usize = 4096;
 
     pub struct Place {
         path: PathBuf,
@@ -155,13 +152,16 @@ mod lost {
                     &mut place.key,
                 )
             });
+            let contents = vec![b'd'; SIZE + SECTOR];
+            let from = contents.as_ptr().align_offset(SECTOR);
+            // Only what is not in the host's cache is read from the disk again.
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .custom_flags(FILE_FLAG_NO_BUFFERING)
                 .open(place.path.join("page.bin"))
                 .unwrap()
-                .write_all(&Box::new(Contents([b'd'; SIZE])).0)
+                .write_all(&contents[from..from + SIZE])
                 .unwrap();
             place
         }
