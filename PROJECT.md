@@ -63,6 +63,7 @@ INTENT D33이 허물기로 한 경계를 하나씩 줄인다. 순서는 소유�
 | Linux 패키지 저장소(apt, dnf) 공개 | 소유자가 다시 시작할 때. 서명 키 시크릿 `DSA_REPO_GPG_KEY`를 넣는 것부터 한다. GitHub Pages는 이미 https다. 그때까지 Linux 패키지는 저장소를 등록하지 않고, 새 버전은 릴리스에서 받는다 | INTENT D18, SPEC FR-15 |
 | 옮긴 디스크의 `/data` 줄이기 | 볼륨 크기로 커진 1.1.0 이전 디스크의 그룹 메모리(약 1 MiB)와 비트맵 캐시가 문제로 재어질 때. 오프라인 `resize2fs`와 undo 파일 | INTENT D31, SPEC NFR-9, RESEARCH R78 |
 | Linux와 macOS 호스트의 디스크 따라가기 | Windows의 대안 C가 PC에서 확인된 뒤. core의 볼륨 값과 bootconfig를 두 호스트가 넘기기만 하면 된다 | INTENT D31, D9, SPEC NFR-9 |
+| ARM64 이미지를 CI에서 부팅하기 | 방법 조사부터. CI의 부팅 검사는 x86_64 KVM에서만 돈다. 1.1.2부터 다른 CPU용 파일은 이미지를 만들 때 걸리지만, 그 밖의 ARM64 부팅 실패는 기기에서만 드러난다 | SPEC FR-27 |
 | Linux와 macOS에서 누르고 있는 글자 키 | 글자 입력란이 없는 게임에서 글자 키나 Space를 누르고 있으면, 누르고 있는 키가 아니라 순간적인 글자로 앱에 간다. Windows는 #1576과 #1638에서 고쳤다. Linux `seat.rs`는 `Typed::Text`를 모두 글자로 보내고, macOS `view.rs`의 `key_down`은 늘 `interpretKeyEvents`를 부른다. | SPEC FR-6, FR-44 |
 
 ## 정해 주셔야 할 것
