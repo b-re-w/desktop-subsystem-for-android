@@ -45,6 +45,11 @@ programs are built for x86-64 Linux. The system call table and the headers under
 already. The other user API headers still come from the kernel's generic set, and several of
 those differ from x86-64's; each is to be replaced before any program runs.
 
+It shows folders of the host as file systems (`fs/folder.c`): `mount -t hosted <name> <where>`
+mounts the folder the host process calls `<name>`. Each look at a file, each read and each
+list of names is a call to the host, which answers with its own file calls, so the host's cache
+of a file is the only one. Files are read only so far: they cannot be written or mapped.
+
 ## Building
 
 On Linux, with clang, lld, flex, bison and bc:

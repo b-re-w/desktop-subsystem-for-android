@@ -25,6 +25,33 @@ struct hosted_left {
 /* The host cannot run the thread any more. */
 #define HOSTED_LEFT_GONE	5UL
 
+/* What the host says of a file. The id and the moment it was made name it while it exists. */
+struct hosted_about {
+	unsigned long id;
+	/* When it was made, read and changed, in nanoseconds since 1970. */
+	long born;
+	long read;
+	long changed;
+	unsigned long size;
+	/* HOSTED_FILE or HOSTED_FOLDER. */
+	unsigned int kind;
+	unsigned int links;
+	/* 1 when the host lets nobody write it. */
+	unsigned int read_only;
+	unsigned int unused;
+};
+
+#define HOSTED_FILE	1U
+#define HOSTED_FOLDER	2U
+
+/* A name in a folder (file_list). The next one begins at the multiple of 8 after it. */
+struct hosted_name {
+	unsigned long id;
+	unsigned int kind;
+	unsigned int length;
+	char name[];
+};
+
 /* struct pt_regs, then the FS base and the GS base. */
 #define HOSTED_REGISTERS	23
 
@@ -168,6 +195,35 @@ struct hosted_host {
 	 * for something else.
 	 */
 	void (*space_settle)(unsigned long space);
+	/*
+	 * The folders the host shares with the guest, and the files in them, which the host
+	 * opens and reads with its own calls. Each call returns a negative error number when it
+	 * fails.
+	 *
+	 * folder_find gives the number of the folder called `name`. A path is the names from
+	 * that folder, each after a '/', and '/' is the folder itself. file_look says what is at
+	 * a path, and file_open opens it to be read as well, and writes a number for the open
+	 * file to `open`, which holds until file_close. file_about says what the host knows of
+	 * an open file now, also when its name is gone.
+	 *
+	 * file_read reads up to `length` bytes from byte `at` and returns how many: fewer only
+	 * where the file ends. file_list writes names of an open folder, from number `from` on
+	 * and as many as fit (struct hosted_name), and returns how many bytes they take: 0 after
+	 * the last. The host reads the names when `from` is 0 and keeps them until then again.
+	 * folder_space says how large the folder's disk is and what is free of it, in bytes.
+	 */
+	long (*folder_find)(const char *name, unsigned long length);
+	long (*folder_space)(unsigned long folder, unsigned long *total, unsigned long *free);
+	long (*file_look)(unsigned long folder, const char *path, unsigned long length,
+			  struct hosted_about *about);
+	long (*file_open)(unsigned long folder, const char *path, unsigned long length,
+			  struct hosted_about *about, unsigned long *open);
+	void (*file_close)(unsigned long open);
+	long (*file_about)(unsigned long open, struct hosted_about *about);
+	long (*file_read)(unsigned long open, unsigned long at, char *bytes,
+			  unsigned long length);
+	long (*file_list)(unsigned long open, unsigned long from, char *names,
+			  unsigned long room);
 };
 
 #define HOSTED_ACCESS_READ	1U

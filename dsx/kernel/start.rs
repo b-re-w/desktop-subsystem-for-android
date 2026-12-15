@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::ffi::CString;
 use std::fmt;
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -18,6 +19,7 @@ use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
 use crate::time::{processor, set_processor, Shared, Time};
+use dsx_files::folder::{About, Errno, Folders};
 use dsx_memory::{Access, Pool, Window};
 
 /// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
@@ -85,6 +87,27 @@ pub struct HostTable {
     space_pass: unsafe extern "sysv64" fn(from: u64, to: u64, thread: u64),
     /// What the kernel took from a space is gone for all its threads ([`Spaces::settle`]).
     space_settle: unsafe extern "sysv64" fn(space: u64),
+    /// The host's folders and the files in them ([`Folders`]). A call that fails returns the
+    /// error's number, negative.
+    folder_find: unsafe extern "sysv64" fn(name: *const u8, length: u64) -> i64,
+    folder_space: unsafe extern "sysv64" fn(folder: u64, total: *mut u64, free: *mut u64) -> i64,
+    file_look: unsafe extern "sysv64" fn(
+        folder: u64,
+        path: *const u8,
+        length: u64,
+        about: *mut About,
+    ) -> i64,
+    file_open: unsafe extern "sysv64" fn(
+        folder: u64,
+        path: *const u8,
+        length: u64,
+        about: *mut About,
+        open: *mut u64,
+    ) -> i64,
+    file_close: unsafe extern "sysv64" fn(open: u64),
+    file_about: unsafe extern "sysv64" fn(open: u64, about: *mut About) -> i64,
+    file_read: unsafe extern "sysv64" fn(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64,
+    file_list: unsafe extern "sysv64" fn(open: u64, from: u64, names: *mut u8, room: u64) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -118,6 +141,8 @@ pub struct Options {
     /// How many processors the kernel may have, at least 1. Each is a thread of the host
     /// process, which the kernel starts when it brings the processor up.
     pub processors: usize,
+    /// The host's folders the kernel can mount: what it calls each, and where it is.
+    pub folders: Vec<(String, PathBuf)>,
 }
 
 /// How a kernel that was entered came to an end.
@@ -140,6 +165,8 @@ pub enum StartError {
         image: usize,
         memory: usize,
     },
+    /// One of the folders is not there, or may not be opened.
+    Folders(io::Error),
     /// The command line has a zero byte in it.
     CommandLine,
     /// A kernel is already running in this process.
@@ -157,6 +184,9 @@ impl fmt::Display for StartError {
                 f,
                 "the kernel's image takes {image} bytes and its memory is only {memory}"
             ),
+            StartError::Folders(why) => {
+                write!(f, "a folder for the kernel could not be opened: {why}")
+            }
             StartError::CommandLine => {
                 write!(f, "the kernel's command line has a zero byte in it")
             }
@@ -294,6 +324,126 @@ fn spaces() -> Option<&'static dyn Spaces> {
     // SAFETY: `SPACES` points at the reference that the `run_with` the calling thread is
     // inside keeps until the kernel has halted.
     unsafe { SPACES.load(Ordering::Acquire).as_ref().copied() }
+}
+
+/// The host's folders the kernel in this process has, found the same way as its output.
+static FOLDERS: AtomicPtr<Folders> = AtomicPtr::new(std::ptr::null_mut());
+
+/// What `call` answers, as the kernel takes it: the value, or the error's number, negative.
+fn with_folders(call: impl FnOnce(&Folders) -> Result<u64, Errno>) -> i64 {
+    const ENODEV: i64 = 19;
+    // SAFETY: `FOLDERS` points at the value that the `run_with` the calling thread is inside
+    // keeps until the kernel has halted.
+    let Some(folders) = (unsafe { FOLDERS.load(Ordering::Acquire).as_ref() }) else {
+        return -ENODEV;
+    };
+    match call(folders) {
+        Ok(value) => value as i64,
+        Err(why) => -i64::from(why),
+    }
+}
+
+/// The `length` bytes of the kernel's own at `at`, for as long as its call lasts.
+///
+/// # Safety
+///
+/// The kernel keeps them and does not write them until its call returns.
+unsafe fn given<'a>(at: *const u8, length: u64) -> &'a [u8] {
+    // SAFETY: the caller's contract.
+    unsafe { std::slice::from_raw_parts(at, length as usize) }
+}
+
+/// As [`given`], for bytes the host writes.
+///
+/// # Safety
+///
+/// The kernel keeps them and does not use them until its call returns.
+unsafe fn room<'a>(at: *mut u8, length: u64) -> &'a mut [u8] {
+    // SAFETY: the caller's contract.
+    unsafe { std::slice::from_raw_parts_mut(at, length as usize) }
+}
+
+extern "sysv64" fn folder_find(name: *const u8, length: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let name = unsafe { given(name, length) };
+        folders
+            .find(&String::from_utf8_lossy(name))
+            .map(|number| number as u64)
+    })
+}
+
+extern "sysv64" fn folder_space(folder: u64, total: *mut u64, free: *mut u64) -> i64 {
+    with_folders(|folders| {
+        let space = folders.space(folder as usize)?;
+        // SAFETY: the kernel passes two words of its own to be written.
+        unsafe {
+            *total = space.0;
+            *free = space.1;
+        }
+        Ok(0)
+    })
+}
+
+extern "sysv64" fn file_look(folder: u64, path: *const u8, length: u64, about: *mut About) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let found = folders.look(folder as usize, unsafe { given(path, length) })?;
+        // SAFETY: the kernel passes a structure of its own to be written.
+        unsafe { *about = found };
+        Ok(0)
+    })
+}
+
+extern "sysv64" fn file_open(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    about: *mut About,
+    open: *mut u64,
+) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let (number, found) = folders.open(folder as usize, unsafe { given(path, length) })?;
+        // SAFETY: the kernel passes a structure and a word of its own to be written.
+        unsafe {
+            *about = found;
+            *open = number;
+        }
+        Ok(0)
+    })
+}
+
+extern "sysv64" fn file_close(open: u64) {
+    with_folders(|folders| {
+        folders.close(open);
+        Ok(0)
+    });
+}
+
+extern "sysv64" fn file_about(open: u64, about: *mut About) -> i64 {
+    with_folders(|folders| {
+        let found = folders.about(open)?;
+        // SAFETY: the kernel passes a structure of its own to be written.
+        unsafe { *about = found };
+        Ok(0)
+    })
+}
+
+extern "sysv64" fn file_read(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+        let read = folders.read(open, at, unsafe { room(bytes, length) })?;
+        Ok(read as u64)
+    })
+}
+
+extern "sysv64" fn file_list(open: u64, from: u64, names: *mut u8, length: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+        let written = folders.list(open, from, unsafe { room(names, length) })?;
+        Ok(written as u64)
+    })
 }
 
 /// The range of addresses the kernel maps its own memory in a second time, and the memory.
@@ -659,6 +809,14 @@ on_the_hosts_stack! {
     table_input => input;
     table_space_pass => space_pass;
     table_space_settle => space_settle;
+    table_folder_find => folder_find;
+    table_folder_space => folder_space;
+    table_file_look => file_look;
+    table_file_open => file_open;
+    table_file_close => file_close;
+    table_file_about => file_about;
+    table_file_read => file_read;
+    table_file_list => file_list;
 }
 
 extern "sysv64" {
@@ -683,6 +841,20 @@ extern "sysv64" {
     fn table_input(buffer: *mut u8, capacity: u64) -> u64;
     fn table_space_pass(from: u64, to: u64, thread: u64);
     fn table_space_settle(space: u64);
+    fn table_folder_find(name: *const u8, length: u64) -> i64;
+    fn table_folder_space(folder: u64, total: *mut u64, free: *mut u64) -> i64;
+    fn table_file_look(folder: u64, path: *const u8, length: u64, about: *mut About) -> i64;
+    fn table_file_open(
+        folder: u64,
+        path: *const u8,
+        length: u64,
+        about: *mut About,
+        open: *mut u64,
+    ) -> i64;
+    fn table_file_close(open: u64);
+    fn table_file_about(open: u64, about: *mut About) -> i64;
+    fn table_file_read(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64;
+    fn table_file_list(open: u64, from: u64, names: *mut u8, room: u64) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -756,6 +928,7 @@ pub fn run_with(
     }
     let command_line =
         CString::new(options.command_line.as_str()).map_err(|_| StartError::CommandLine)?;
+    let folders = Folders::new(&options.folders).map_err(StartError::Folders)?;
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.
@@ -850,8 +1023,17 @@ pub fn run_with(
         input: table_input,
         space_pass: table_space_pass,
         space_settle: table_space_settle,
+        folder_find: table_folder_find,
+        folder_space: table_folder_space,
+        file_look: table_file_look,
+        file_open: table_file_open,
+        file_close: table_file_close,
+        file_about: table_file_about,
+        file_read: table_file_read,
+        file_list: table_file_list,
     };
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
+    FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the memory, `time` and `output` live
     // until
@@ -894,6 +1076,7 @@ pub fn run_with(
     drop(watch);
     SPACES.store(std::ptr::null_mut(), Ordering::Release);
     MAPPED.store(std::ptr::null_mut(), Ordering::Release);
+    FOLDERS.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
     drop(time);
     OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
