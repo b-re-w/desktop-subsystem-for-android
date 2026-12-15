@@ -150,6 +150,8 @@ pub struct HostTable {
     ) -> i64,
     file_is_spelled: unsafe extern "sysv64" fn(folder: u64, path: *const u8, length: u64) -> i64,
     file_reserve: unsafe extern "sysv64" fn(open: u64, at: u64, length: u64) -> i64,
+    /// How many bytes of addresses follow the kernel's physical memory, for pages of files.
+    file_room: u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -178,6 +180,10 @@ pub struct Options {
     pub memory: usize,
     /// How many bytes of addresses the kernel may map other memory in, whole pages.
     pub map_range: usize,
+    /// How many bytes of addresses follow the kernel's physical memory, for the pages of files
+    /// that programs map: a multiple of [`dsx_memory::VIEW`]. They take no memory until the
+    /// kernel uses them. With any, `memory` is such a multiple too.
+    pub file_room: usize,
     /// The kernel's command line.
     pub command_line: String,
     /// How many processors the kernel may have, at least 1. Each is a thread of the host
@@ -1131,7 +1137,10 @@ pub fn run_with(
 
     // The kernel's physical memory is a pool: what the kernel hands a process as a page is a
     // page of it, which that process's own view of the pool holds as well.
-    let memory = Arc::new(Pool::create(options.memory as u64).map_err(StartError::Memory)?);
+    let memory = Arc::new(
+        Pool::with_room(options.memory as u64, options.file_room as u64)
+            .map_err(StartError::Memory)?,
+    );
     memory
         .commit(0, options.memory as u64)
         .map_err(StartError::Memory)?;
@@ -1241,6 +1250,7 @@ pub fn run_with(
         file_set_read_only: table_file_set_read_only,
         file_is_spelled: table_file_is_spelled,
         file_reserve: table_file_reserve,
+        file_room: memory.room(),
     };
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);

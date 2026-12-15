@@ -30,7 +30,8 @@ impl Pool {
     /// pages, in this process only. Pages of host files are shown there ([`Pool::show_file`]),
     /// so a kernel reaches them at addresses that follow its memory's. The room takes no
     /// memory. It is a whole number of pieces of [`crate::VIEW`] bytes, and so is `len`.
-    #[cfg(windows)]
+    ///
+    /// A host whose code for it is not written yet refuses any `room` but 0.
     pub fn with_room(len: u64, room: u64) -> Result<Self> {
         if len % crate::VIEW != 0 || room % crate::VIEW != 0 {
             return Err(Error::new(

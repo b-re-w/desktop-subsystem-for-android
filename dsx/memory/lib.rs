@@ -35,7 +35,7 @@ pub use access::Access;
 #[cfg(windows)]
 pub use changes::Changes;
 #[cfg(windows)]
-pub use file::{FileMemory, VIEW};
+pub use file::FileMemory;
 #[cfg(windows)]
 pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux"))]
@@ -47,3 +47,7 @@ pub use window::Window;
 
 /// The size of a page of guest memory, in bytes.
 pub const PAGE: u64 = 4096;
+
+/// How much of a file one view shows, and one piece of a pool's room for files. The host places
+/// a view only at a multiple of it.
+pub const VIEW: u64 = 64 << 10;

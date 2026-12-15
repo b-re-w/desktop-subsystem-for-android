@@ -8,8 +8,7 @@
 //! The section allows code, and only the view of the process that made it does: a process
 //! that opens the pool maps it for reading and writing alone.
 
-use crate::file::VIEW;
-use crate::PAGE;
+use crate::{PAGE, VIEW};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::sync::Mutex;

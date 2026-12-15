@@ -1,6 +1,6 @@
 //! A file as memory on Windows: a section of the file, and views of it.
 
-use super::VIEW;
+use crate::VIEW;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::windows::io::AsRawHandle;

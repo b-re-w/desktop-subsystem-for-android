@@ -13,8 +13,8 @@
 //! Pages of a host file are attached from views of the file that the address space makes when
 //! it needs them and lets go of with their last attached page.
 
-use crate::file::{View, VIEW};
-use crate::{Access, Pool, PAGE};
+use crate::file::View;
+use crate::{Access, Pool, PAGE, VIEW};
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::sync::Arc;
