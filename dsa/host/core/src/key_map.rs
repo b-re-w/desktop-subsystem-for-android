@@ -3321,6 +3321,24 @@ impl KeyMapEditor {
         true
     }
 
+    /// Makes the profile at `index` of [`KeyMap::profile_names`] current. False when it
+    /// already is, or there is none there.
+    pub fn pick_profile(&mut self, index: usize) -> bool {
+        let Some(name) = self.map.profile_names().get(index).cloned() else {
+            return false;
+        };
+        let Ok(next) = self.map.switched(&name) else {
+            return false;
+        };
+        if next == self.map {
+            return false;
+        }
+        self.changing();
+        self.map = next;
+        self.selected = None;
+        true
+    }
+
     /// Adds a profile made from `preset` and makes it current. Its name is the preset's word
     /// in the user's language (`label`), numbered when the app has one of that name already.
     pub fn new_profile(&mut self, preset: Preset, label: &str) -> bool {

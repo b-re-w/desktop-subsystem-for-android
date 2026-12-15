@@ -38,7 +38,7 @@ use crate::input::{PointerAction, PointerEvent, PointerTool};
 use crate::key_map::{
     self, editor_hit, key_label, marks, sensitivity_hundredths, sensitivity_label, shortcut_in,
     ControlKind, EditorKey, EditorPart, EditorTab, KeyMap, KeyMapEditor, MapEnd, MapShortcut, Mark,
-    Modifiers, PadInput, SaveCheck, ShortcutStyle, Touch, TouchMapper, TouchPhase, Trigger,
+    Modifiers, PadInput, Preset, SaveCheck, ShortcutStyle, Touch, TouchMapper, TouchPhase, Trigger,
     REPEAT_CHOICES, SENSITIVITY_CHOICES,
 };
 use crate::key_map_hud::{
@@ -482,6 +482,8 @@ struct MappedWindow {
     help: bool,
     /// Whether the editor's design selector shows its list.
     menu: bool,
+    /// The profiles' list or menu the header shows open, by the part that opened it.
+    list: Option<HudButton>,
 }
 
 /// The key maps of a host's task windows, on the thread that runs them. `W` is the host's
@@ -792,6 +794,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 springs: HashMap::new(),
                 help: false,
                 menu: false,
+                list: None,
             },
         );
         let mut out = Effects::default();
@@ -1690,6 +1693,12 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             import: self.theme_text.import.to_string(),
             export: self.theme_text.export.to_string(),
             reset: self.theme_text.reset.to_string(),
+            screen: self.theme_text.screen.to_string(),
+            profile: self.theme_text.profile.to_string(),
+            drag_to_place: self.theme_text.drag_to_place.to_string(),
+            basic: self.theme_text.basic.to_string(),
+            move_and_view: self.theme_text.move_and_view.to_string(),
+            actions: self.theme_text.actions.to_string(),
         };
         let mapped = self.windows.get_mut(&window)?;
         if mapped.note.as_ref().is_some_and(|(_, until)| now >= *until) {
@@ -1774,10 +1783,43 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             return None;
         }
         let menu = mapped.menu.then_some(menu);
+        let words = self.words;
+        let list = mapped.list.zip(mapped.editor.as_ref()).map(|(at, editor)| {
+            let entries = if at == HudButton::ProfileList {
+                let current = editor.map.profile_name().to_string();
+                editor
+                    .map
+                    .profile_names()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        let chosen = name == current;
+                        (HudButton::PickProfile(index), name, chosen)
+                    })
+                    .collect()
+            } else {
+                Preset::ALL
+                    .iter()
+                    .map(|preset| {
+                        (
+                            HudButton::NewProfile(*preset),
+                            format!(
+                                "{} {}",
+                                words.new_profile,
+                                key_map_hud::preset_name(&words, *preset)
+                            ),
+                            false,
+                        )
+                    })
+                    .collect()
+            };
+            (at, entries)
+        });
         let editor = mapped.editor.as_ref().map(|editor| {
             let mut view = editor_view(editor, &self.words, self.folded, self.scroll);
             view.design = design;
             view.menu = menu;
+            view.list = list;
             view.bar = bar;
             view
         });
@@ -1903,6 +1945,16 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 let mut out = Effects::default();
                 if let Some(mapped) = self.windows.get_mut(&window) {
                     mapped.menu = !mapped.menu;
+                    mapped.list = None;
+                    out.redraw(window);
+                }
+                return out;
+            }
+            HudButton::ProfileList | HudButton::ProfileMenu => {
+                let mut out = Effects::default();
+                if let Some(mapped) = self.windows.get_mut(&window) {
+                    mapped.list = (mapped.list != Some(button)).then_some(button);
+                    mapped.menu = false;
                     out.redraw(window);
                 }
                 return out;
@@ -1943,7 +1995,13 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         let Some(editor) = mapped.editor.as_mut() else {
             return out;
         };
+        // A pick from a list closes it.
+        if matches!(button, HudButton::PickProfile(_) | HudButton::NewProfile(_)) {
+            mapped.list = None;
+            out.redraw(window);
+        }
         let changed = match button {
+            HudButton::PickProfile(index) => editor.pick_profile(index),
             HudButton::Undo => editor.undo(),
             HudButton::Redo => editor.redo(),
             HudButton::Tab(tab) => {
@@ -1995,6 +2053,8 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             | HudButton::NextProfile
             | HudButton::Fold(_)
             | HudButton::ThemeMenu
+            | HudButton::ProfileList
+            | HudButton::ProfileMenu
             | HudButton::PickTheme(_)
             | HudButton::Import
             | HudButton::Export => false,
@@ -2319,6 +2379,7 @@ fn editor_view(
         scroll,
         design: String::new(),
         menu: None,
+        list: None,
         bar: key_map_hud::BarWords::default(),
     }
 }
