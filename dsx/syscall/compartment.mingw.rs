@@ -4,11 +4,11 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
-use super::{Access, Error, SyscallTrap};
-use crate::x86_64::{Reg, Value};
+use super::{Access, Error, Owners, SyscallTrap};
+use crate::x86_64::{Reg, Value, TOP_TABLE};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 use windows_sys::Win32::System::Hypervisor::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
@@ -46,6 +46,14 @@ pub struct Compartment {
     /// cleared when a thread takes a place, and a cancel that arrives without its mark is one
     /// nobody waits for.
     asked: [AtomicBool; MAX_THREADS as usize],
+    /// How often the processors were told to forget the ways their page tables led.
+    forgets: AtomicU64,
+    /// For each place, whether its thread is inside the hypervisor's run, and the last of
+    /// those tellings it followed.
+    inside: [AtomicBool; MAX_THREADS as usize],
+    forgot: [AtomicU64; MAX_THREADS as usize],
+    /// Where the one who tells waits for the threads that were inside.
+    followed: (Mutex<()>, Condvar),
 }
 
 /// The virtual processors of a partition. Making one takes about 3 ms and deleting one 0.7 ms
@@ -83,6 +91,10 @@ impl Compartment {
                     free: Vec::new(),
                 }),
                 asked: [const { AtomicBool::new(false) }; MAX_THREADS as usize],
+                forgets: AtomicU64::new(0),
+                inside: [const { AtomicBool::new(false) }; MAX_THREADS as usize],
+                forgot: [const { AtomicU64::new(0) }; MAX_THREADS as usize],
+                followed: (Mutex::new(()), Condvar::new()),
             };
             compartment.property(WHvPartitionPropertyCodeProcessorCount, &MAX_THREADS)?;
             // Every exception leaves the compartment: there is no handler inside it. Bit 2 of
@@ -263,6 +275,44 @@ impl Compartment {
     }
 }
 
+impl Compartment {
+    /// Returns once no processor of the compartment remembers where its page tables led
+    /// before this call. A thread that runs its code leaves for it and goes on by itself.
+    pub fn forget_ways(&self) -> Result<(), Error> {
+        let made = self
+            .places
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .made as usize;
+        let told = self.forgets.fetch_add(1, Ordering::SeqCst) + 1;
+        // A thread says it is inside before it looks for a telling, so one that is not seen
+        // inside here follows this one before its code runs again.
+        let behind = |place: usize| {
+            self.inside[place].load(Ordering::SeqCst)
+                && self.forgot[place].load(Ordering::SeqCst) < told
+        };
+        for place in (0..made).filter(|&place| behind(place)) {
+            // SAFETY: the call takes plain values, and the processor exists.
+            check("WHvCancelRunVirtualProcessor", unsafe {
+                WHvCancelRunVirtualProcessor(self.partition, place as u32, 0)
+            })?;
+        }
+        let (lock, left) = &self.followed;
+        let mut held = lock.lock().unwrap_or_else(|held| held.into_inner());
+        while (0..made).any(behind) {
+            held = left.wait(held).unwrap_or_else(|held| held.into_inner());
+        }
+        Ok(())
+    }
+
+    /// Tells the one who waits in [`Compartment::forget_ways`] that a thread moved.
+    fn moved(&self) {
+        let (lock, left) = &self.followed;
+        drop(lock.lock().unwrap_or_else(|held| held.into_inner()));
+        left.notify_all();
+    }
+}
+
 impl Drop for Compartment {
     fn drop(&mut self) {
         // SAFETY: the handle is this compartment's own and is not used again.
@@ -369,9 +419,38 @@ impl Thread<'_> {
         self.index as usize
     }
 
-    pub fn run(&mut self) -> Result<Left, Error> {
+    /// Runs the thread's code until it leaves the compartment for a reason of its own. What
+    /// it left for is said in the process's addresses, which `owners` knows.
+    pub fn run(&mut self, owners: &Owners) -> Result<Left, Error> {
+        let compartment = self.compartment;
+        let inside = &compartment.inside[self.index as usize];
+        let forgot = &compartment.forgot[self.index as usize];
+        inside.store(true, Ordering::SeqCst);
+        let left = self.run_inside(owners);
+        inside.store(false, Ordering::SeqCst);
+        if compartment.forgets.load(Ordering::SeqCst) != forgot.load(Ordering::Relaxed) {
+            compartment.moved();
+        }
+        left
+    }
+
+    /// Follows the last telling to forget where the page tables led, if it has not yet.
+    fn follow(&self) -> Result<(), Error> {
+        let forgot = &self.compartment.forgot[self.index as usize];
+        let told = self.compartment.forgets.load(Ordering::SeqCst);
+        if forgot.load(Ordering::Relaxed) != told {
+            // Giving a processor its top table is what makes it forget, as on real hardware.
+            self.set(&[(Reg::Cr3, Value::Word(TOP_TABLE))])?;
+            forgot.store(told, Ordering::SeqCst);
+            self.compartment.moved();
+        }
+        Ok(())
+    }
+
+    fn run_inside(&mut self, owners: &Owners) -> Result<Left, Error> {
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
         loop {
+            self.follow()?;
             // SAFETY: the buffer is the exit context the call fills, of the size given.
             check("WHvRunVirtualProcessor", unsafe {
                 WHvRunVirtualProcessor(
@@ -415,7 +494,7 @@ impl Thread<'_> {
                     // The low two bits of the access info are the kind: read, write, execute.
                     let kind = access.AccessInfo.AsUINT32 & 3;
                     Left::Memory {
-                        address: access.Gpa,
+                        address: owners.address(access.Gpa),
                         write: kind == 1,
                         execute: kind == 2,
                     }

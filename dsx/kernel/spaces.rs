@@ -162,9 +162,9 @@ pub enum Left {
 /// process it is asked for fails as out of memory.
 pub struct NoSpaces;
 
-/// The addresses of an x86-64 process with four levels of page table, from the lowest the
-/// kernel hands out by itself: what a host without compartments says it gives.
-pub const WHOLE: (u64, u64) = (0x1_0000, 0x7fff_ffff_f000);
+/// The addresses of an x86-64 process with four levels of page table: what a host without
+/// compartments says it gives.
+pub const WHOLE: (u64, u64) = (0, 0x7fff_ffff_f000);
 
 impl Spaces for NoSpaces {
     fn begin(&self, _memory: &Arc<Pool>) {}

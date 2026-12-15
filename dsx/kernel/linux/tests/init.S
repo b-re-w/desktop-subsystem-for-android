@@ -74,6 +74,9 @@
  * The host process is run by the example `lose` for this; without it the file is not there, and
  * the check is passed over.
  *
+ * Then it checks that it has every address a program of the host has: 22. it maps a page at the
+ * lowest of them, one in the middle and one near the top, and runs code in each.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -1572,6 +1575,30 @@ fault_after:
 	movl	$(lost_line_end - lost_line), %edx
 	syscall
 3:
+	/* The twenty-second check: r12 is at the next place to map. */
+	leaq	far_places(%rip), %r12
+4:	movq	(%r12), %rdi
+	testq	%rdi, %rdi
+	jz	5f
+	movl	$9, %eax		/* mmap */
+	movl	$4096, %esi
+	movl	$7, %edx		/* to read, write and run */
+	movl	$0x100022, %r10d	/* PRIVATE, ANONYMOUS, FIXED_NOREPLACE */
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$219, %ebx
+	cmpq	(%r12), %rax
+	jne	failed
+	movabsq	$0xc30000002ab8, %rcx	/* movl $42, %eax; ret */
+	movq	%rcx, (%rax)
+	call	*%rax
+	movl	$220, %ebx
+	cmpl	$42, %eax
+	jne	failed
+	addq	$8, %r12
+	jmp	4b
+5:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2134,6 +2161,11 @@ line_end:
 letter:
 	.ascii	"x"
 	.balign	8
+/* Where the twenty-second check maps a page: the first beyond 39 bits is the second. */
+	.balign	8
+far_places:
+	.quad	0x10000, 0x8000000000, 0x555555555000, 0x7fff00000000, 0
+
 /* An itimerval: no interval, and 20 ms until it fires. */
 soon:
 	.quad	0, 0, 0, 20000
