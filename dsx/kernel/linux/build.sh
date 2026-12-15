@@ -51,7 +51,7 @@ if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
         -o "$out/test-init/init" "$here/tests/init.S"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.
-    printf 'dir /dev 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nfile /init %s 0755 0 0\n' \
+    printf 'dir /dev 0755 0 0\ndir /proc 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nfile /init %s 0755 0 0\n' \
         "$out/test-init/init" > "$out/test-init/files"
     "$src/scripts/config" --file "$out/.config" \
         --set-str INITRAMFS_SOURCE "$out/test-init/files"
