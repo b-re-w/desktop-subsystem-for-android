@@ -21,6 +21,9 @@ pub struct Guest {
     /// The process lives while this does: it ends when the kernel's side drops it, and when
     /// the kernel's process ends, however that happens.
     _tie: Tie,
+    /// The process's control channel: one thread of the process waits on it, apart from the
+    /// guest's threads, and starts a thread when the kernel's side asks. One caller at a time.
+    control: Mutex<Arc<Channel>>,
     /// The process's line of stops.
     stops: Stops,
     /// The channels of the process's threads, for as long as the kernel's side holds them.
@@ -43,9 +46,10 @@ impl Guest {
         changes_pages: u64,
     ) -> Result<Self> {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
+        let control = Arc::new(Channel::create(Channel::SPIN)?);
         let stops = Stops::create()?;
         let mut child = Command::new(program).stdin(Stdio::piped()).spawn()?;
-        let line = (&*channel, &stops);
+        let line = (&*channel, &*control, &stops);
         // The tie comes before the process is told what it is: it runs nothing of a guest
         // that it could go on with alone.
         let handed = Tie::of(&child).and_then(|tie| {
@@ -62,7 +66,10 @@ impl Guest {
         };
         // When the process ends, for whatever reason, no thread of the kernel that waits for
         // a request of one of its threads must wait for ever.
-        let channels = Arc::new(Mutex::new(vec![Arc::downgrade(&channel)]));
+        let channels = Arc::new(Mutex::new(vec![
+            Arc::downgrade(&channel),
+            Arc::downgrade(&control),
+        ]));
         let (send, ended) = mpsc::channel();
         let watched = channels.clone();
         std::thread::Builder::new()
@@ -85,6 +92,7 @@ impl Guest {
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
             peer,
             _tie: tie,
+            control: Mutex::new(control),
             stops,
             channels,
             ended: Mutex::new(ended),
@@ -102,21 +110,32 @@ impl Guest {
         self.stops.stop(place as usize);
     }
 
-    /// Makes the channel of another thread of the process. The reply tells the process to
-    /// start the thread; it goes to a thread of the process that waits for an answer, and
-    /// that thread says [`dsx_syscall::Request::Spawned`] once the new one runs. The new
-    /// thread sends [`dsx_syscall::Request::Start`] on its channel and waits for its
-    /// registers.
-    pub fn thread(&self) -> Result<(Arc<Channel>, Reply)> {
+    /// Starts another thread of the process and returns its channel. The new thread sends
+    /// [`dsx_syscall::Request::Start`] on it and waits for its registers.
+    ///
+    /// The process is asked on its control channel, not on a channel of one of its threads:
+    /// those belong to whoever runs that thread, and with more than one processor another
+    /// one may be running it right now. The control's thread says
+    /// [`dsx_syscall::Request::Spawned`] whenever it waits for the next thread to start.
+    pub fn thread(&self) -> Result<Arc<Channel>> {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let handles = give(&self.peer, &channel)?;
-        let mut channels = self
-            .channels
-            .lock()
-            .unwrap_or_else(|held| held.into_inner());
-        channels.retain(|known| known.strong_count() > 0);
-        channels.push(Arc::downgrade(&channel));
-        Ok((channel, Reply::Spawn(handles)))
+        {
+            let mut channels = self
+                .channels
+                .lock()
+                .unwrap_or_else(|held| held.into_inner());
+            channels.retain(|known| known.strong_count() > 0);
+            channels.push(Arc::downgrade(&channel));
+        }
+        let control = self.control.lock().unwrap_or_else(|held| held.into_inner());
+        if control.next() != Some(dsx_syscall::Request::Spawned) {
+            return Err(std::io::Error::other(
+                "the guest process does not take new threads",
+            ));
+        }
+        control.reply(Reply::Spawn(handles));
+        Ok(channel)
     }
 
     /// Waits for the process to end and returns how it ended.
@@ -139,7 +158,7 @@ fn give(peer: &Peer, channel: &Channel) -> Result<[usize; 3]> {
 fn hand_over(
     child: &mut Child,
     pool: &Pool,
-    (channel, stops): (&Channel, &Stops),
+    (channel, control, stops): (&Channel, &Channel, &Stops),
     changes_at: u64,
     changes_pages: u64,
 ) -> Result<Peer> {
@@ -148,6 +167,7 @@ fn hand_over(
         pool: peer.give(pool.handle())?,
         pool_len: pool.len(),
         channel: give(&peer, channel)?,
+        control: give(&peer, control)?,
         stops: {
             let [marks, asked] = stops.handles();
             [peer.give(marks)?, peer.give(asked)?]

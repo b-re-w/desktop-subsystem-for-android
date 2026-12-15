@@ -56,7 +56,8 @@ pub enum Request {
     Applied,
     /// The frame the kernel asked for.
     Frame(Box<Frame>),
-    /// The thread the kernel asked for runs, and waits on its own channel.
+    /// Said on a process's control channel: the process waits for the next thread to start
+    /// ([`Reply::Spawn`]). The thread it started before runs, and waits on its own channel.
     Spawned,
     /// The thread's extended state is in the pool where the kernel asked for it, `len` bytes
     /// of an XSAVE area in the standard form, with the parts `features` names (as the bits
@@ -97,8 +98,9 @@ pub enum Reply {
     /// the pool at `at`, and say [`Request::ExtendedSet`]: a signal's handler returned.
     SetExtended { at: u64, len: u64 },
     /// Start another thread of the process on the channel these handles open (the process's
-    /// own, from [`Channel::handles`] as the kernel's side gave them to it), and say
-    /// [`Request::Spawned`]. The new thread asks for its registers with [`Request::Start`].
+    /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the
+    /// process's control channel only, which then says [`Request::Spawned`] again. The new
+    /// thread asks for its registers with [`Request::Start`].
     Spawn([usize; 3]),
     /// The thread ends. The process and its other threads go on.
     End,
