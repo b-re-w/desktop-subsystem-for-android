@@ -7,7 +7,8 @@
 //! Attaching a page where another is attached replaces it, so a page that gets a private copy
 //! or another access costs one call and its neighbours are not touched. Detaching is the
 //! expensive call (it grows with the range), so an [`AddressSpace`] remembers what is attached
-//! and detaches only that.
+//! and detaches only that. It also leaves alone what a change finds as it should be: the kernel
+//! tells of whole ranges when one page in them changed, as it does of a process that forked.
 
 use crate::{Access, Pool, PAGE};
 use std::collections::BTreeMap;
@@ -89,7 +90,8 @@ impl AddressSpace {
     /// Applies the kernel's changes, in order, to the compartment `to`.
     ///
     /// A mapping over pages that are attached replaces them: they are detached and the new
-    /// ones attached. Between the two the pages are not there, so another thread of the
+    /// ones attached. Pages the mapping finds already there, with the same access, stay as
+    /// they are. Between the two the pages are not there, so another thread of the
     /// process that touches them just then leaves its compartment with a fault for a page the
     /// kernel has mapped. The kernel answers such a fault by letting the thread go on, as it
     /// does for any fault it finds already settled.
@@ -112,23 +114,26 @@ impl AddressSpace {
                     let end = pages.checked_mul(PAGE).and_then(|len| at.checked_add(len));
                     assert!(end.is_some_and(|end| end <= self.pool.len()));
                     assert!(guest.checked_add(pages * PAGE).is_some());
-                    // What is attached there goes first. A hypervisor may keep both when pages
-                    // are attached over attached ones, and a later detach then takes only one
-                    // of them away (Windows Server 2025's does; Windows 11 build 26300 replaces).
-                    for (start, pages) in self.forget(guest, pages) {
-                        to.detach(start, (pages * PAGE) as usize)?;
+                    for (start, run) in self.differing(guest, Run { pages, at, access }) {
+                        // What is attached there goes first. A hypervisor may keep both when
+                        // pages are attached over attached ones, and a later detach then takes
+                        // only one of them away (Windows Server 2025's does; Windows 11 build
+                        // 26300 replaces).
+                        for (start, pages) in self.forget(start, run.pages) {
+                            to.detach(start, (pages * PAGE) as usize)?;
+                        }
+                        // SAFETY: the pages are inside the pool, which this address space
+                        // keeps alive, and the pool's view does not move.
+                        unsafe {
+                            to.attach(
+                                start,
+                                self.pool.address(run.at),
+                                (run.pages * PAGE) as usize,
+                                run.access,
+                            )?;
+                        }
+                        self.runs.insert(start, run);
                     }
-                    // SAFETY: the pages are inside the pool, which this address space keeps
-                    // alive, and the pool's view does not move.
-                    unsafe {
-                        to.attach(
-                            guest,
-                            self.pool.address(at),
-                            (pages * PAGE) as usize,
-                            access,
-                        )?;
-                    }
-                    self.runs.insert(guest, Run { pages, at, access });
                 }
                 Change::Unmap { guest, pages } => {
                     assert!(guest % PAGE == 0 && pages > 0);
@@ -143,6 +148,42 @@ impl AddressSpace {
             }
         }
         Ok(())
+    }
+
+    /// The parts of `wanted` at `guest` that are not attached just so already.
+    fn differing(&self, guest: u64, wanted: Run) -> Vec<(u64, Run)> {
+        let end = guest + wanted.pages * PAGE;
+        let first = self
+            .runs
+            .range(..=guest)
+            .next_back()
+            .map_or(guest, |(&start, _)| start);
+        let part = |from: u64, to: u64| {
+            let run = Run {
+                pages: (to - from) / PAGE,
+                at: wanted.at + (from - guest),
+                access: wanted.access,
+            };
+            (from, run)
+        };
+        let mut parts = Vec::new();
+        let mut from = guest;
+        for (&start, run) in self.runs.range(first..end) {
+            let (same_from, same_to) = (start.max(guest), (start + run.pages * PAGE).min(end));
+            let same = same_from < same_to
+                && run.access == wanted.access
+                && run.at + (same_from - start) == wanted.at + (same_from - guest);
+            if same {
+                if from < same_from {
+                    parts.push(part(from, same_from));
+                }
+                from = same_to;
+            }
+        }
+        if from < end {
+            parts.push(part(from, end));
+        }
+        parts
     }
 
     /// Forgets what is attached in `pages` pages from `guest`, and returns the pieces that

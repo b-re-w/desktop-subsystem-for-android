@@ -112,6 +112,61 @@ fn fr48_a_private_copy_of_one_shared_page_leaves_its_neighbours_shared() {
 }
 
 #[test]
+fn fr48_pages_that_are_attached_as_the_kernel_wants_them_are_left_alone() {
+    let (mut space, compartment) = space();
+    space
+        .apply(&compartment, &[map(AT, 8, 0, Access::READ_WRITE)])
+        .unwrap();
+    compartment.calls.borrow_mut().clear();
+    // The kernel tells of the same pages again, whole, in part, and with one page behind them.
+    let again = [
+        map(AT, 8, 0, Access::READ_WRITE),
+        map(AT + 3 * PAGE, 2, 3, Access::READ_WRITE),
+        map(AT + 6 * PAGE, 3, 6, Access::READ_WRITE),
+    ];
+    space.apply(&compartment, &again).unwrap();
+    assert_eq!(
+        *compartment.calls.borrow(),
+        ["attach 0x408000+1 pool 8 rw"],
+        "only the page that was not there is attached"
+    );
+    assert_eq!(space.pages(), 9);
+    compartment.calls.borrow_mut().clear();
+    // Another page in the middle, then the whole range as it was: that page alone changes.
+    space
+        .apply(
+            &compartment,
+            &[
+                map(AT + 2 * PAGE, 1, 20, Access::READ_WRITE),
+                map(AT, 8, 0, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        *compartment.calls.borrow(),
+        [
+            "detach 0x402000+1",
+            "attach 0x402000+1 pool 20 rw",
+            "detach 0x402000+1",
+            "attach 0x402000+1 pool 2 rw"
+        ]
+    );
+    compartment.calls.borrow_mut().clear();
+    // The same pages with another access are not as they were.
+    space
+        .apply(&compartment, &[map(AT, 2, 0, Access::READ)])
+        .unwrap();
+    assert_eq!(
+        *compartment.calls.borrow(),
+        ["detach 0x400000+2", "attach 0x400000+2 pool 0 r"]
+    );
+    assert_eq!(
+        space.lookup(AT + 2 * PAGE),
+        Some((2 * PAGE, Access::READ_WRITE))
+    );
+}
+
+#[test]
 fn fr48_an_unmapping_detaches_only_what_is_attached_and_keeps_the_rest() {
     let (mut space, compartment) = space();
     space
