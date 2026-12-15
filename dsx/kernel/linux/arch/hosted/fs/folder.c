@@ -110,6 +110,26 @@ static void learn(struct inode *inode, const struct hosted_about *about)
 	spin_unlock(&inode->i_lock);
 }
 
+/*
+ * The host has said what `inode` is while a path was followed to it. The same system call
+ * often wants just that next, as stat does, and need not ask again. A task that makes no
+ * system calls has no moment at which this ends, so it asks each time.
+ */
+static void remember_told(struct inode *inode)
+{
+	if (!(current->flags & (PF_KTHREAD | PF_USER_WORKER)))
+		current_thread_info()->told = inode;
+}
+
+/* Whether the host was asked in this system call. What it said then is used once. */
+static bool was_told(struct inode *inode)
+{
+	bool told = current_thread_info()->told == inode;
+
+	current_thread_info()->told = NULL;
+	return told;
+}
+
 static int test_inode(struct inode *inode, void *about)
 {
 	return is_same(inode, about);
@@ -156,10 +176,13 @@ static struct dentry *folder_lookup(struct inode *dir, struct dentry *dentry, un
 	if (dentry->d_name.len > NAME_MAX)
 		return ERR_PTR(-ENAMETOOLONG);
 	answer = ask(dentry, &about, NULL);
-	if (!answer)
+	if (!answer) {
 		inode = inode_for(dir->i_sb, &about);
-	else if (answer != -ENOENT)
+		if (!IS_ERR(inode))
+			remember_told(inode);
+	} else if (answer != -ENOENT) {
 		return ERR_PTR(answer);
+	}
 	return d_splice_alias(inode, dentry);
 }
 
@@ -186,6 +209,7 @@ static int still_there(struct dentry *dentry, unsigned int flags)
 	if (answer || !is_same(inode, &about))
 		return 0;
 	learn(inode, &about);
+	remember_told(inode);
 	return 1;
 }
 
@@ -207,7 +231,7 @@ static int folder_getattr(struct mnt_idmap *idmap, const struct path *path, stru
 	struct hosted_about about;
 
 	/* A file whose name is gone, but which is still open, is what it last was. */
-	if (!ask(path->dentry, &about, NULL) && is_same(inode, &about))
+	if (!was_told(inode) && !ask(path->dentry, &about, NULL) && is_same(inode, &about))
 		learn(inode, &about);
 	generic_fillattr(idmap, mask, inode, stat);
 	return 0;
