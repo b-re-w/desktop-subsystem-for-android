@@ -38,8 +38,9 @@ pub trait Spaces: Sync {
     }
 
     /// The kernel is about to touch what is in the page at `at` of its memory. When this
-    /// returns, the bytes are there, and they stay there.
-    fn bring(&self, _at: u64) {}
+    /// returns, the bytes are there, and they stay there. `thread` waits for the kernel just now
+    /// and no other processor runs it, so the host may have it do what is to be done.
+    fn bring(&self, _at: u64, _thread: Option<u64>) {}
 
     /// The `pages` pages from `at` are free: no space has them, and their bytes are lost.
     fn drop_pages(&self, _at: u64, _pages: u64) {}
