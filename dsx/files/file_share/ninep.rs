@@ -71,6 +71,7 @@ pub mod errno {
     pub const EACCES: u32 = 13;
     pub const EBUSY: u32 = 16;
     pub const EEXIST: u32 = 17;
+    pub const EXDEV: u32 = 18;
     pub const ENOTDIR: u32 = 20;
     pub const EISDIR: u32 = 21;
     pub const EINVAL: u32 = 22;

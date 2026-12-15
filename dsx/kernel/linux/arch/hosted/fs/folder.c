@@ -11,7 +11,10 @@
  * The host knows a file by its path from the folder. What it says of a file has an id and the
  * moment it was made, which together tell one file from the next of the same name.
  *
- * Files are read, and not written or mapped yet, so the file system is always read only.
+ * A write is the host's write in the same way: nothing waits here to be written later. Whose a
+ * file is and its mode are the mount's, except that the host knows whether it may be written.
+ *
+ * Files are not mapped yet.
  */
 
 #include <linux/cred.h>
@@ -38,6 +41,7 @@
 
 /* The most that one call reads, and the room for the names of a folder in one call. */
 #define READ_MOST	(64UL << 10)
+#define WRITE_MOST	(64UL << 10)
 #define LIST_ROOM	(16UL << 10)
 
 struct folder {
@@ -59,26 +63,49 @@ static struct folder *folder_of(struct super_block *sb)
 }
 
 /*
- * Asks the host for the file that `dentry` names: what it is, or with `open` to open it as
- * well, which leaves the host's number for the open file there.
+ * Puts in `answer` what `call` of the host answers, a call about the file `dentry` names: it
+ * has the folder's number and the path with its length as `folder`, `path` and `length`.
  */
-static int ask(struct dentry *dentry, struct hosted_about *about, unsigned long *open)
+#define ASK(answer, dentry, call)						\
+do {										\
+	unsigned long folder = folder_of((dentry)->d_sb)->number;		\
+	char *room = __getname();						\
+										\
+	if (room) {								\
+		char *path = dentry_path_raw(dentry, room, PATH_MAX);		\
+										\
+		if (IS_ERR(path)) {						\
+			answer = PTR_ERR(path);					\
+		} else {							\
+			unsigned long length = strlen(path);			\
+										\
+			answer = hosted_host->call;				\
+		}								\
+		__putname(room);						\
+	} else {								\
+		answer = -ENOMEM;						\
+	}									\
+} while (0)
+
+/* What the file is that `dentry` names. */
+static int ask(struct dentry *dentry, struct hosted_about *about)
 {
-	unsigned long folder = folder_of(dentry->d_sb)->number;
-	char *room = __getname();
-	char *path;
 	long answer;
 
-	if (!room)
-		return -ENOMEM;
-	path = dentry_path_raw(dentry, room, PATH_MAX);
-	if (IS_ERR(path))
-		answer = PTR_ERR(path);
-	else if (open)
-		answer = hosted_host->file_open(folder, path, strlen(path), about, open);
-	else
-		answer = hosted_host->file_look(folder, path, strlen(path), about);
-	__putname(room);
+	ASK(answer, dentry, file_look(folder, path, length, about));
+	return answer;
+}
+
+/*
+ * The host may find a file by a spelling that is not its own. To give it that spelling is a
+ * change of its name, so when a file is to be given the name of `dentry`, only a file that is
+ * spelled so has it: 1 then, 0 when not, or an error.
+ */
+static int is_spelled(struct dentry *dentry)
+{
+	long answer;
+
+	ASK(answer, dentry, file_is_spelled(folder, path, length));
 	return answer;
 }
 
@@ -175,7 +202,13 @@ static struct dentry *folder_lookup(struct inode *dir, struct dentry *dentry, un
 
 	if (dentry->d_name.len > NAME_MAX)
 		return ERR_PTR(-ENAMETOOLONG);
-	answer = ask(dentry, &about, NULL);
+	answer = ask(dentry, &about);
+	if (!answer && (flags & LOOKUP_RENAME_TARGET)) {
+		int spelled = is_spelled(dentry);
+
+		if (spelled <= 0)
+			answer = spelled ?: -ENOENT;
+	}
 	if (!answer) {
 		inode = inode_for(dir->i_sb, &about);
 		if (!IS_ERR(inode))
@@ -203,10 +236,12 @@ static int still_there(struct dentry *dentry, unsigned int flags)
 		return 1;
 	if (flags & LOOKUP_RCU)
 		return -ECHILD;
-	answer = ask(dentry, &about, NULL);
+	answer = ask(dentry, &about);
 	if (answer == -ENOMEM)
 		return answer;
 	if (answer || !is_same(inode, &about))
+		return 0;
+	if ((flags & LOOKUP_RENAME_TARGET) && !is_spelled(dentry))
 		return 0;
 	learn(inode, &about);
 	remember_told(inode);
@@ -231,30 +266,47 @@ static int folder_getattr(struct mnt_idmap *idmap, const struct path *path, stru
 	struct hosted_about about;
 
 	/* A file whose name is gone, but which is still open, is what it last was. */
-	if (!was_told(inode) && !ask(path->dentry, &about, NULL) && is_same(inode, &about))
+	if (!was_told(inode) && !ask(path->dentry, &about) && is_same(inode, &about))
 		learn(inode, &about);
 	generic_fillattr(idmap, mask, inode, stat);
 	return 0;
 }
 
-static int host_open(struct inode *inode, struct file *file)
+/* Has the host open the file that `dentry` names, and puts its number for it in `open`. */
+static int open_by_name(struct dentry *dentry, unsigned long how, unsigned long *open)
 {
+	struct inode *inode = d_inode(dentry);
 	struct hosted_about about;
-	unsigned long open;
-	int answer = ask(file->f_path.dentry, &about, &open);
+	long answer;
 
+	ASK(answer, dentry, file_open(folder, path, length, how, &about, open));
 	/* The file went between finding its name and this: the name is looked for again. */
 	if (answer == -ENOENT)
 		return -ESTALE;
 	if (answer)
 		return answer;
 	if (!is_same(inode, &about)) {
-		hosted_host->file_close(open);
+		hosted_host->file_close(*open);
 		return -ESTALE;
 	}
 	learn(inode, &about);
-	file->private_data = (void *)open;
 	return 0;
+}
+
+static int host_open(struct inode *inode, struct file *file)
+{
+	unsigned long how = 0;
+	unsigned long open;
+	int answer;
+
+	if (file->f_mode & FMODE_READ)
+		how |= HOSTED_READ;
+	if (file->f_mode & FMODE_WRITE)
+		how |= HOSTED_WRITE;
+	answer = open_by_name(file->f_path.dentry, how, &open);
+	if (!answer)
+		file->private_data = (void *)open;
+	return answer;
 }
 
 static int host_release(struct inode *inode, struct file *file)
@@ -302,17 +354,91 @@ static ssize_t file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	return done ? done : answer;
 }
 
+/* Asks the host what an open file is now, which it knows also when the file's name is gone. */
+static int refresh(struct file *file)
+{
+	struct hosted_about about;
+	long answer = hosted_host->file_about((unsigned long)file->private_data, &about);
+
+	if (!answer)
+		learn(file_inode(file), &about);
+	return answer;
+}
+
+static ssize_t file_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct file *file = iocb->ki_filp;
+	struct inode *inode = file_inode(file);
+	unsigned long open = (unsigned long)file->private_data;
+	bool at_end = iocb->ki_flags & IOCB_APPEND;
+	ssize_t done = 0;
+	ssize_t answer = 0;
+	char *bytes = NULL;
+	size_t room;
+
+	inode_lock(inode);
+	/* Another program of the host may have moved the end, which the limits count from. */
+	if (at_end)
+		answer = refresh(file);
+	if (!answer)
+		answer = generic_write_checks(iocb, from);
+	if (answer <= 0)
+		goto out;
+	room = min_t(size_t, iov_iter_count(from), WRITE_MOST);
+	bytes = kvmalloc(room, GFP_KERNEL);
+	if (!bytes) {
+		answer = -ENOMEM;
+		goto out;
+	}
+	while (iov_iter_count(from)) {
+		size_t asked = min(iov_iter_count(from), room);
+		size_t copied;
+
+		if (fatal_signal_pending(current)) {
+			answer = -EINTR;
+			break;
+		}
+		copied = copy_from_iter(bytes, asked, from);
+		if (!copied) {
+			answer = -EFAULT;
+			break;
+		}
+		answer = hosted_host->file_write(open, at_end ? HOSTED_END : iocb->ki_pos, bytes,
+						 copied);
+		if (answer <= 0)
+			break;
+		iocb->ki_pos += answer;
+		done += answer;
+		if (answer != copied || copied != asked)
+			break;
+	}
+	/* Where the end is now, the host knows: it put the bytes there. */
+	if (done && at_end && !refresh(file)) {
+		iocb->ki_pos = i_size_read(inode);
+	} else if (done && iocb->ki_pos > i_size_read(inode)) {
+		spin_lock(&inode->i_lock);
+		i_size_write(inode, iocb->ki_pos);
+		spin_unlock(&inode->i_lock);
+	}
+out:
+	inode_unlock(inode);
+	kvfree(bytes);
+	return done ? generic_write_sync(iocb, done) : answer;
+}
+
+static int host_fsync(struct file *file, loff_t from, loff_t to, int datasync)
+{
+	return hosted_host->file_sync((unsigned long)file->private_data);
+}
+
 /* Where the file ends is the host's to say, and another program may have moved it. */
 static loff_t file_llseek(struct file *file, loff_t offset, int whence)
 {
-	struct hosted_about about;
-	int answer;
-
 	if (whence != SEEK_SET && whence != SEEK_CUR) {
-		answer = hosted_host->file_about((unsigned long)file->private_data, &about);
+		int answer = refresh(file);
+
 		if (answer)
 			return answer;
-		learn(file_inode(file), &about);
 	}
 	return generic_file_llseek(file, offset, whence);
 }
@@ -351,6 +477,167 @@ out:
 	return answer;
 }
 
+/*
+ * Makes a file or a folder of `kind`. The mode the program asks for is not the host's to keep,
+ * and one that forbids writing would be in the way of the open that made the file.
+ */
+static int make(struct inode *dir, struct dentry *dentry, unsigned long kind)
+{
+	struct hosted_about about;
+	struct inode *inode;
+	long answer;
+
+	ASK(answer, dentry, file_make(folder, path, length, kind, &about));
+	if (answer)
+		return answer;
+	inode = inode_for(dir->i_sb, &about);
+	if (IS_ERR(inode))
+		return PTR_ERR(inode);
+	d_instantiate(dentry, inode);
+	return 0;
+}
+
+static int folder_create(struct mnt_idmap *idmap, struct inode *dir, struct dentry *dentry,
+			 umode_t mode, bool exclusive)
+{
+	struct hosted_about about;
+	int answer = make(dir, dentry, HOSTED_FILE);
+
+	/*
+	 * A program of the host made one just now, which is as good when the program here does
+	 * not need to be first: the name is looked for again. Or what is there is not shown to
+	 * the guest, such as a link out of the folder.
+	 */
+	if (answer == -EEXIST && !exclusive)
+		return ask(dentry, &about) ? -EACCES : -ESTALE;
+	return answer;
+}
+
+static struct dentry *folder_mkdir(struct mnt_idmap *idmap, struct inode *dir,
+				   struct dentry *dentry, umode_t mode)
+{
+	return ERR_PTR(make(dir, dentry, HOSTED_FOLDER));
+}
+
+static int folder_unlink(struct inode *dir, struct dentry *dentry)
+{
+	struct inode *inode = d_inode(dentry);
+	long answer;
+
+	ASK(answer, dentry, file_remove(folder, path, length, HOSTED_FILE));
+	if (!answer && inode->i_nlink)
+		drop_nlink(inode);
+	return answer;
+}
+
+static int folder_rmdir(struct inode *dir, struct dentry *dentry)
+{
+	long answer;
+
+	ASK(answer, dentry, file_remove(folder, path, length, HOSTED_FOLDER));
+	if (!answer)
+		clear_nlink(d_inode(dentry));
+	return answer;
+}
+
+static int folder_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct dentry *old,
+			 struct inode *new_dir, struct dentry *new, unsigned int flags)
+{
+	unsigned long replace = !(flags & RENAME_NOREPLACE);
+	struct inode *gone = d_inode(new);
+	char *room, *to;
+	long answer;
+
+	if (flags & ~RENAME_NOREPLACE)
+		return -EINVAL;
+	room = __getname();
+	if (!room)
+		return -ENOMEM;
+	to = dentry_path_raw(new, room, PATH_MAX);
+	if (IS_ERR(to))
+		answer = PTR_ERR(to);
+	else
+		ASK(answer, old, file_rename(folder, path, length, to, strlen(to), replace));
+	__putname(room);
+	if (!answer && gone) {
+		if (S_ISDIR(gone->i_mode))
+			clear_nlink(gone);
+		else if (gone->i_nlink)
+			drop_nlink(gone);
+	}
+	return answer;
+}
+
+static int resize(struct dentry *dentry, const struct iattr *change)
+{
+	struct inode *inode = d_inode(dentry);
+	struct file *file = change->ia_valid & ATTR_FILE ? change->ia_file : NULL;
+	unsigned long open;
+	long answer;
+
+	if (file && (file->f_mode & FMODE_WRITE)) {
+		answer = hosted_host->file_resize((unsigned long)file->private_data,
+						  change->ia_size);
+	} else {
+		answer = open_by_name(dentry, HOSTED_WRITE, &open);
+		if (answer)
+			return answer;
+		answer = hosted_host->file_resize(open, change->ia_size);
+		hosted_host->file_close(open);
+	}
+	if (!answer) {
+		spin_lock(&inode->i_lock);
+		i_size_write(inode, change->ia_size);
+		spin_unlock(&inode->i_lock);
+	}
+	return answer;
+}
+
+static int host_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *change)
+{
+	struct inode *inode = d_inode(dentry);
+	unsigned int valid = change->ia_valid;
+	struct hosted_about about;
+	long answer = setattr_prepare(idmap, dentry, change);
+
+	if (answer)
+		return answer;
+	/* Whose the files are is the mount's. */
+	if (i_uid_needs_update(idmap, change, inode) || i_gid_needs_update(idmap, change, inode))
+		return -EPERM;
+	if (valid & ATTR_SIZE) {
+		answer = resize(dentry, change);
+		if (answer)
+			return answer;
+		/* The host notes the time of that itself. */
+		if (!(valid & ATTR_MTIME_SET))
+			valid &= ~ATTR_MTIME;
+	}
+	if (valid & (ATTR_ATIME | ATTR_MTIME)) {
+		long read = HOSTED_STAYS, changed = HOSTED_STAYS;
+
+		if (valid & ATTR_ATIME)
+			read = timespec64_to_ns(&change->ia_atime);
+		if (valid & ATTR_MTIME)
+			changed = timespec64_to_ns(&change->ia_mtime);
+		ASK(answer, dentry, file_set_times(folder, path, length, read, changed));
+		if (answer)
+			return answer;
+	}
+	/* Of the mode, the host keeps whether a file may be written. */
+	if ((valid & ATTR_MODE) && S_ISREG(inode->i_mode) &&
+	    !(change->ia_mode & 0222) != !(inode->i_mode & 0222)) {
+		ASK(answer, dentry,
+		    file_set_read_only(folder, path, length, !(change->ia_mode & 0222)));
+		if (answer)
+			return answer;
+	}
+	if ((valid & (ATTR_ATIME | ATTR_MTIME | ATTR_MODE)) && !ask(dentry, &about) &&
+	    is_same(inode, &about))
+		learn(inode, &about);
+	return 0;
+}
+
 static int folder_statfs(struct dentry *dentry, struct kstatfs *space)
 {
 	unsigned long total, free;
@@ -378,11 +665,18 @@ static int folder_show_options(struct seq_file *m, struct dentry *root)
 
 static const struct inode_operations folder_inode_operations = {
 	.lookup		= folder_lookup,
+	.create		= folder_create,
+	.mkdir		= folder_mkdir,
+	.unlink		= folder_unlink,
+	.rmdir		= folder_rmdir,
+	.rename		= folder_rename,
 	.getattr	= folder_getattr,
+	.setattr	= host_setattr,
 };
 
 static const struct inode_operations file_inode_operations = {
 	.getattr	= folder_getattr,
+	.setattr	= host_setattr,
 };
 
 static const struct file_operations folder_operations = {
@@ -391,13 +685,17 @@ static const struct file_operations folder_operations = {
 	.iterate_shared	= folder_iterate,
 	.llseek		= generic_file_llseek,
 	.read		= generic_read_dir,
+	.fsync		= host_fsync,
 };
 
 static const struct file_operations file_operations = {
 	.open		= host_open,
 	.release	= host_release,
 	.read_iter	= file_read_iter,
+	.write_iter	= file_write_iter,
+	.fsync		= host_fsync,
 	.splice_read	= copy_splice_read,
+	.splice_write	= iter_file_splice_write,
 	.llseek		= file_llseek,
 };
 
@@ -425,6 +723,9 @@ static int folder_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_blocksize = PAGE_SIZE;
 	sb->s_blocksize_bits = PAGE_SHIFT;
 	sb->s_time_gran = 1;
+	/* Times go to the host in nanoseconds, in one word. */
+	sb->s_time_min = LONG_MIN / NSEC_PER_SEC + 1;
+	sb->s_time_max = LONG_MAX / NSEC_PER_SEC - 1;
 	sb->s_op = &folder_super_operations;
 	set_default_d_op(sb, &folder_dentry_operations);
 
@@ -465,14 +766,7 @@ static int folder_parse_param(struct fs_context *fc, struct fs_parameter *param)
 
 static int folder_get_tree(struct fs_context *fc)
 {
-	fc->sb_flags |= SB_RDONLY;
 	return get_tree_nodev(fc, folder_fill_super);
-}
-
-static int folder_reconfigure(struct fs_context *fc)
-{
-	fc->sb_flags |= SB_RDONLY;
-	return 0;
 }
 
 static void folder_free_context(struct fs_context *fc)
@@ -483,7 +777,6 @@ static void folder_free_context(struct fs_context *fc)
 static const struct fs_context_operations folder_context_operations = {
 	.parse_param	= folder_parse_param,
 	.get_tree	= folder_get_tree,
-	.reconfigure	= folder_reconfigure,
 	.free		= folder_free_context,
 };
 

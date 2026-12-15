@@ -2,7 +2,7 @@
 #![cfg(any(windows, target_os = "linux"))]
 
 use dsx_files::file_share::ninep::errno;
-use dsx_files::folder::{Folders, FILE, FOLDER};
+use dsx_files::folder::{Folders, END, FILE, FOLDER, READ, WRITE};
 use std::path::{Path, PathBuf};
 
 /// A folder of the test's own, gone when it ends. It has a file, a folder with a file, and
@@ -62,7 +62,7 @@ fn fr29_a_file_is_read_as_the_host_has_it() {
 
     let about = folders.look(docs, b"/word.txt").unwrap();
     assert_eq!((about.kind, about.size, about.links), (FILE, 14, 1));
-    let (open, at_open) = folders.open(docs, b"/word.txt").unwrap();
+    let (open, at_open) = folders.open(docs, b"/word.txt", READ).unwrap();
     assert_eq!(at_open, about);
     let mut bytes = [0u8; 32];
     assert_eq!(folders.read(open, 0, &mut bytes), Ok(14));
@@ -92,7 +92,7 @@ fn fr29_a_folder_lists_its_names_with_what_they_are() {
         std::fs::write(scratch.0.join(format!("shared/inner/{number}")), b"").unwrap();
     }
     let folders = scratch.folders();
-    let (root, about) = folders.open(0, b"/").unwrap();
+    let (root, about) = folders.open(0, b"/", READ).unwrap();
     assert_eq!(about.kind, FOLDER);
     let inner = folders.look(0, b"/inner").unwrap();
     let word = folders.look(0, b"/word.txt").unwrap();
@@ -103,7 +103,7 @@ fn fr29_a_folder_lists_its_names_with_what_they_are() {
             ("word.txt".to_owned(), word.id, FILE)
         ]
     );
-    let (open, _) = folders.open(0, b"/inner").unwrap();
+    let (open, _) = folders.open(0, b"/inner", READ).unwrap();
     let few = names(&folders, open, 64);
     assert_eq!(few.len(), 301);
     assert_eq!(few, names(&folders, open, 64 << 10));
@@ -139,7 +139,7 @@ fn fr29_a_path_does_not_leave_the_folder() {
     assert_eq!(folders.look(0, b"/out/secret.txt"), Err(errno::EACCES));
     assert_eq!(folders.look(0, b"/out"), Err(errno::EACCES));
     assert_eq!(folders.look(0, b"/in/deep.txt").unwrap().size, 4);
-    let (root, _) = folders.open(0, b"/").unwrap();
+    let (root, _) = folders.open(0, b"/", READ).unwrap();
     let listed: Vec<_> = names(&folders, root, 4096)
         .into_iter()
         .map(|(name, ..)| name)
@@ -171,6 +171,171 @@ fn fr29_a_new_file_of_the_same_name_is_another_file() {
     assert_ne!((before.id, before.born), (after.id, after.born));
     let (total, free) = folders.space(0).unwrap();
     assert!(total > 0 && free <= total);
+}
+
+#[test]
+fn fr29_what_the_guest_writes_is_the_hosts_file() {
+    let scratch = Scratch::new("write");
+    let folders = scratch.folders();
+    let there = scratch.0.join("shared/new.txt");
+    let made = folders.make(0, b"/new.txt", FILE).unwrap();
+    assert_eq!((made.kind, made.size), (FILE, 0));
+    assert_eq!(folders.make(0, b"/new.txt", FILE), Err(errno::EEXIST));
+    let (open, about) = folders.open(0, b"/new.txt", WRITE).unwrap();
+    assert_eq!((about.id, about.born), (made.id, made.born));
+    assert_eq!(folders.write(open, 0, b"one two"), Ok(7));
+    assert_eq!(std::fs::read(&there).unwrap(), b"one two");
+
+    // At the end, also when a program of the host moved it.
+    std::fs::write(&there, b"host").unwrap();
+    assert_eq!(folders.write(open, END, b" and guest"), Ok(10));
+    assert_eq!(folders.write(open, 0, b"H"), Ok(1));
+    assert_eq!(std::fs::read(&there).unwrap(), b"Host and guest");
+
+    // Past the end: what is between reads as zeros.
+    folders.resize(open, 4).unwrap();
+    assert_eq!(folders.write(open, 6, b"!"), Ok(1));
+    assert_eq!(std::fs::read(&there).unwrap(), b"Host\0\0!");
+    folders.sync(open).unwrap();
+    assert!(folders.read(open, 0, &mut [0; 4]).is_err());
+
+    let (reader, _) = folders.open(0, b"/new.txt", READ).unwrap();
+    assert!(folders.write(reader, 0, b"no").is_err());
+    folders.sync(reader).unwrap();
+    let (root, _) = folders.open(0, b"/", READ).unwrap();
+    folders.sync(root).unwrap();
+    let (both, _) = folders.open(0, b"/new.txt", READ | WRITE).unwrap();
+    assert_eq!(folders.write(both, 0, b"h"), Ok(1));
+    let mut bytes = [0; 4];
+    assert_eq!(folders.read(both, 0, &mut bytes), Ok(4));
+    assert_eq!(&bytes, b"host");
+}
+
+#[test]
+fn fr29_names_are_made_moved_and_taken_away() {
+    let scratch = Scratch::new("names");
+    let folders = scratch.folders();
+    let shared = scratch.0.join("shared");
+    assert_eq!(folders.make(0, b"/box", FOLDER).unwrap().kind, FOLDER);
+    assert_eq!(folders.make(0, b"/box", FOLDER), Err(errno::EEXIST));
+    assert_eq!(folders.make(0, b"/none/x", FILE), Err(errno::ENOENT));
+    assert_eq!(folders.make(0, b"/a:b", FILE), Err(errno::EINVAL));
+
+    // A file takes another name and another folder, over what was there, and is the same file.
+    let word = folders.look(0, b"/word.txt").unwrap();
+    std::fs::write(shared.join("box/old"), b"old").unwrap();
+    assert_eq!(
+        folders.rename(0, b"/word.txt", b"/box/old", false),
+        Err(errno::EEXIST)
+    );
+    let (old, _) = folders.open(0, b"/box/old", READ).unwrap();
+    folders.rename(0, b"/word.txt", b"/box/old", true).unwrap();
+    let moved = folders.look(0, b"/box/old").unwrap();
+    assert_eq!((moved.id, moved.born), (word.id, word.born));
+    assert_eq!(folders.look(0, b"/word.txt"), Err(errno::ENOENT));
+    // What was there is gone by name, and whoever has it open keeps it.
+    let mut bytes = [0; 3];
+    assert_eq!(folders.read(old, 0, &mut bytes), Ok(3));
+    assert_eq!(&bytes, b"old");
+
+    // Only the spelling changes.
+    folders.rename(0, b"/box/old", b"/box/OLD", true).unwrap();
+    assert_eq!(folders.is_spelled(0, b"/box/OLD"), Ok(true));
+    if cfg!(windows) {
+        assert_eq!(folders.is_spelled(0, b"/box/old"), Ok(false));
+    }
+
+    // A folder goes where an empty one is, and not where one with names is.
+    assert_eq!(folders.remove(0, b"/box", FOLDER), Err(errno::ENOTEMPTY));
+    assert_eq!(
+        folders.rename(0, b"/inner", b"/box", true),
+        Err(errno::ENOTEMPTY)
+    );
+    folders.make(0, b"/empty", FOLDER).unwrap();
+    folders.rename(0, b"/inner", b"/empty", true).unwrap();
+    assert_eq!(folders.look(0, b"/empty/deep.txt").unwrap().size, 4);
+    folders.rename(0, b"/empty", b"/Empty", true).unwrap();
+
+    // A name goes at once, also while the file is open, and can be had again.
+    let (open, _) = folders.open(0, b"/box/OLD", READ | WRITE).unwrap();
+    folders.set_read_only(0, b"/box/OLD", true).unwrap();
+    folders.remove(0, b"/box/OLD", FILE).unwrap();
+    assert_eq!(folders.look(0, b"/box/OLD"), Err(errno::ENOENT));
+    folders.make(0, b"/box/OLD", FILE).unwrap();
+    assert_eq!(folders.write(open, 0, b"still"), Ok(5));
+    assert_eq!(folders.look(0, b"/box/OLD").unwrap().size, 0);
+    folders.remove(0, b"/box/OLD", FILE).unwrap();
+    folders.remove(0, b"/box", FOLDER).unwrap();
+    assert!(!shared.join("box").exists());
+}
+
+#[test]
+fn fr29_nothing_is_changed_outside_the_folder() {
+    let scratch = Scratch::new("outside");
+    let folders = scratch.folders();
+    link(&scratch.0, &scratch.0.join("shared").join("out"));
+    let refused = Err(errno::EACCES);
+    assert_eq!(folders.make(0, b"/out/new", FILE), Err(errno::EACCES));
+    assert_eq!(folders.make(0, b"/out/new", FOLDER), Err(errno::EACCES));
+    assert_eq!(folders.remove(0, b"/out/secret.txt", FILE), refused);
+    assert_eq!(
+        folders.rename(0, b"/word.txt", b"/out/word.txt", true),
+        refused
+    );
+    assert_eq!(
+        folders.rename(0, b"/out/secret.txt", b"/secret.txt", true),
+        refused
+    );
+    assert_eq!(
+        folders.set_times(0, b"/out/secret.txt", Some(0), Some(0)),
+        refused
+    );
+    assert_eq!(folders.set_read_only(0, b"/out/secret.txt", true), refused);
+    assert_eq!(
+        folders.open(0, b"/out/secret.txt", WRITE).err(),
+        Some(errno::EACCES)
+    );
+    assert_eq!(folders.make(0, b"/../beside", FILE), Err(errno::ENOENT));
+    assert_eq!(
+        std::fs::read(scratch.0.join("secret.txt")).unwrap(),
+        b"not shared"
+    );
+}
+
+#[test]
+fn fr29_the_guest_sets_a_files_times_and_whether_it_may_be_written() {
+    const THEN: i64 = 1_000_000_000_123_456_700;
+    const BEFORE: i64 = -1_000_000_000;
+    let scratch = Scratch::new("times");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", WRITE).unwrap();
+    folders.write(open, 0, b"F").unwrap();
+    folders
+        .set_times(0, b"/word.txt", Some(BEFORE), Some(THEN))
+        .unwrap();
+    // As `cp -p` does it: the file that was written is closed after its time was set.
+    folders.close(open);
+    let about = folders.look(0, b"/word.txt").unwrap();
+    assert_eq!((about.read, about.changed), (BEFORE, THEN));
+
+    // A write after that is noted as any other.
+    let (open, _) = folders.open(0, b"/word.txt", WRITE).unwrap();
+    folders
+        .set_times(0, b"/word.txt", None, Some(THEN))
+        .unwrap();
+    folders.write(open, 0, b"f").unwrap();
+    folders.close(open);
+    assert!(folders.look(0, b"/word.txt").unwrap().changed > THEN);
+    folders
+        .set_times(0, b"/inner", Some(THEN), Some(THEN))
+        .unwrap();
+    assert_eq!(folders.look(0, b"/inner").unwrap().changed, THEN);
+
+    folders.set_read_only(0, b"/word.txt", true).unwrap();
+    assert_eq!(folders.look(0, b"/word.txt").unwrap().read_only, 1);
+    folders.set_read_only(0, b"/word.txt", false).unwrap();
+    assert_eq!(folders.look(0, b"/word.txt").unwrap().read_only, 0);
+    folders.open(0, b"/word.txt", WRITE).unwrap();
 }
 
 /// A link to the folder `to`. On Windows a junction, which needs no right of its own.

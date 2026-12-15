@@ -5,19 +5,36 @@ use std::fs::{File, OpenOptions};
 use std::io::{Error, Result};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+    FileDispositionInformation, FileDispositionInformationEx, FileRenameInformation,
+    FileRenameInformationEx, NtCreateFile, NtSetInformationFile, FILE_CREATE, FILE_DIRECTORY_FILE,
+    FILE_INFORMATION_CLASS, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT,
+    FILE_OPEN_REPARSE_POINT, FILE_RENAME_IGNORE_READONLY_ATTRIBUTE, FILE_RENAME_POSIX_SEMANTICS,
+    FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT, NTCREATEFILE_CREATE_DISPOSITION,
+    NTCREATEFILE_CREATE_OPTIONS,
+};
 use windows_sys::Win32::Foundation::{
-    ERROR_LOCK_VIOLATION, ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, FILETIME, GENERIC_READ,
+    RtlNtStatusToDosError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_INVALID_FUNCTION,
+    ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED,
+    ERROR_NO_MORE_FILES, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE, FILETIME, GENERIC_READ,
+    GENERIC_WRITE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetDiskFreeSpaceExW,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO,
-    FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, VOLUME_NAME_NT,
+    FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FindClose,
+    FindFirstFileW, GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
+    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED,
+    FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
 };
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use super::{About, Errno, FILE, FOLDER};
 use crate::file_share::ninep::errno;
@@ -28,13 +45,22 @@ pub(super) use crate::safe_paths::is_below;
 pub(super) enum For {
     Looking,
     Reading,
+    Writing,
+    Both,
+    /// Its times and whether it may be written.
+    Changing,
 }
+
+const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
 pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
     OpenOptions::new()
         .access_mode(match purpose {
             For::Looking => FILE_READ_ATTRIBUTES,
             For::Reading => GENERIC_READ,
+            For::Writing => GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+            For::Both => GENERIC_READ | GENERIC_WRITE,
+            For::Changing => FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
         })
         // Without it the host opens no folder.
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
@@ -77,7 +103,9 @@ pub(super) fn about(file: &File) -> Result<About> {
     let folder = is(FILE_ATTRIBUTE_DIRECTORY);
     Ok(About {
         id: u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
-        born: nanoseconds(info.ftCreationTime),
+        // The id counts how often its place was used. When the file was made is no help: a file
+        // that takes the name of one just gone is given that one's time too.
+        born: 0,
         read: nanoseconds(info.ftLastAccessTime),
         changed: nanoseconds(info.ftLastWriteTime),
         size: u64::from(info.nFileSizeHigh) << 32 | u64::from(info.nFileSizeLow),
@@ -89,15 +117,314 @@ pub(super) fn about(file: &File) -> Result<About> {
     })
 }
 
+const FROM_1601_TO_1970: i64 = 116_444_736_000_000_000;
+
 /// The host counts 100 ns steps from 1601.
 fn nanoseconds(time: FILETIME) -> i64 {
-    const FROM_1601_TO_1970: i64 = 116_444_736_000_000_000;
     let steps = i64::from(time.dwHighDateTime) << 32 | i64::from(time.dwLowDateTime);
     (steps - FROM_1601_TO_1970).saturating_mul(100)
 }
 
 pub(super) fn read_at(file: &File, at: u64, into: &mut [u8]) -> Result<usize> {
     file.seek_read(into, at)
+}
+
+/// `at` may be [`super::END`], which is also what the host calls the end.
+pub(super) fn write_at(file: &File, at: u64, bytes: &[u8]) -> Result<usize> {
+    file.seek_write(bytes, at)
+}
+
+pub(super) fn sync(file: &File) -> Result<()> {
+    match file.sync_all() {
+        Err(why) if is(&why, ERROR_ACCESS_DENIED) => {}
+        done => return done,
+    }
+    // The host flushes only what is open to be written, and a folder by the right to add to it.
+    // No name at all is the open file itself.
+    opened(file, "", FILE_OPEN, 0, FILE_WRITE_DATA)?.sync_all()
+}
+
+/// Opens the one name `name` in the open folder `parent`, or makes it.
+fn child(parent: &File, name: &str, folder: bool, make: bool, access: u32) -> Result<File> {
+    let disposition = if make { FILE_CREATE } else { FILE_OPEN };
+    let kind = if folder {
+        FILE_DIRECTORY_FILE
+    } else {
+        FILE_NON_DIRECTORY_FILE
+    };
+    opened(parent, name, disposition, kind, access)
+}
+
+/// Opens what `name` is from the open file `from`. A link there is opened itself.
+fn opened(
+    from: &File,
+    name: &str,
+    disposition: NTCREATEFILE_CREATE_DISPOSITION,
+    options: NTCREATEFILE_CREATE_OPTIONS,
+    access: u32,
+) -> Result<File> {
+    let mut name: Vec<u16> = name.encode_utf16().collect();
+    let length = (name.len() * 2) as u16;
+    let name = UNICODE_STRING {
+        Length: length,
+        MaximumLength: length,
+        Buffer: name.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: from.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        ..Default::default()
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: an open handle and structures that live until the call returns.
+    let answer = unsafe {
+        NtCreateFile(
+            &mut handle,
+            access | SYNCHRONIZE,
+            &attributes,
+            &mut status,
+            std::ptr::null(),
+            FILE_ATTRIBUTE_NORMAL,
+            SHARED,
+            disposition,
+            options
+                | FILE_OPEN_REPARSE_POINT
+                | FILE_OPEN_FOR_BACKUP_INTENT
+                | FILE_SYNCHRONOUS_IO_NONALERT,
+            std::ptr::null(),
+            0,
+        )
+    };
+    said(answer)?;
+    // SAFETY: the host just opened it, and nothing else owns it.
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+/// What a call of the host's native interface answered.
+fn said(status: i32) -> Result<()> {
+    if status >= 0 {
+        return Ok(());
+    }
+    // SAFETY: it takes any number.
+    let code = unsafe { RtlNtStatusToDosError(status) };
+    Err(Error::from_raw_os_error(code as i32))
+}
+
+fn is(why: &Error, code: u32) -> bool {
+    why.raw_os_error() == Some(code as i32)
+}
+
+/// Whether the file system does not know this way of asking, as ones older than NTFS do not.
+fn not_known(why: &Error) -> bool {
+    [
+        ERROR_INVALID_FUNCTION,
+        ERROR_INVALID_PARAMETER,
+        ERROR_NOT_SUPPORTED,
+    ]
+    .iter()
+    .any(|code| is(why, *code))
+}
+
+pub(super) fn make(parent: &File, name: &str, folder: bool) -> Result<File> {
+    child(parent, name, folder, true, FILE_READ_ATTRIBUTES)
+}
+
+pub(super) fn remove(parent: &File, name: &str, folder: bool) -> Result<()> {
+    remove_open(&child(parent, name, folder, false, DELETE)?)
+}
+
+fn remove_open(file: &File) -> Result<()> {
+    // The name is gone at once, also while someone has the file open.
+    let now = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE
+            | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+            | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    };
+    // SAFETY: a structure of the size given, as this way of asking takes it.
+    match unsafe {
+        tell(
+            file,
+            FileDispositionInformationEx,
+            (&raw const now).cast(),
+            4,
+        )
+    } {
+        Err(why) if not_known(&why) => {
+            // SAFETY: as above; this one is a single byte that says yes.
+            unsafe { tell(file, FileDispositionInformation, (&raw const YES).cast(), 1) }
+        }
+        done => done,
+    }
+}
+
+static YES: u8 = 1;
+
+/// # Safety
+///
+/// `at` is `length` bytes of what `class` takes, at the alignment it needs.
+unsafe fn tell(
+    file: &File,
+    class: FILE_INFORMATION_CLASS,
+    at: *const std::ffi::c_void,
+    length: usize,
+) -> Result<()> {
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: an open handle, and the caller's contract.
+    said(unsafe {
+        NtSetInformationFile(file.as_raw_handle(), &mut status, at, length as u32, class)
+    })
+}
+
+pub(super) fn rename(
+    old: &File,
+    old_name: &str,
+    new: &File,
+    new_name: &str,
+    replace: bool,
+) -> Result<()> {
+    let access = DELETE | FILE_READ_ATTRIBUTES;
+    let (file, folder) = match child(old, old_name, true, false, access) {
+        Ok(file) => (file, true),
+        Err(why) if why.kind() == std::io::ErrorKind::NotADirectory => {
+            (child(old, old_name, false, false, access)?, false)
+        }
+        Err(why) => return Err(why),
+    };
+    match give_name(&file, new, new_name, replace) {
+        Err(why)
+            if folder
+                && replace
+                && (is(&why, ERROR_ACCESS_DENIED) || is(&why, ERROR_ALREADY_EXISTS)) =>
+        {
+            // The host puts nothing in the place of a folder, not even of an empty one, so
+            // that one goes first. It does not when it is the folder itself, spelled otherwise.
+            let Ok(there) = child(new, new_name, true, false, access) else {
+                return Err(why);
+            };
+            if about(&there)?.id == about(&file)?.id {
+                return Err(why);
+            }
+            remove_open(&there)?;
+            drop(there);
+            give_name(&file, new, new_name, false)
+        }
+        done => done,
+    }
+}
+
+fn give_name(file: &File, parent: &File, name: &str, replace: bool) -> Result<()> {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let name_at = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let length = (name_at + name.len() * 2).max(size_of::<FILE_RENAME_INFO>());
+    let mut words = vec![0u64; length.div_ceil(8)];
+    let info = words.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    let mut flags = FILE_RENAME_POSIX_SEMANTICS | FILE_RENAME_IGNORE_READONLY_ATTRIBUTE;
+    if replace {
+        flags |= FILE_RENAME_REPLACE_IF_EXISTS;
+    }
+    // SAFETY: the words are as many as the structure with the name at its end, and begin at a
+    // multiple of 8 as it must.
+    unsafe {
+        (*info).Anonymous.Flags = flags;
+        (*info).RootDirectory = parent.as_raw_handle();
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        let to = info.cast::<u8>().add(name_at).cast::<u16>();
+        std::ptr::copy_nonoverlapping(name.as_ptr(), to, name.len());
+    }
+    // SAFETY: the structure above.
+    match unsafe { tell(file, FileRenameInformationEx, info.cast(), length) } {
+        Err(why) if not_known(&why) => {
+            // SAFETY: as above; the older form has a single byte where the flags were.
+            unsafe {
+                (*info).Anonymous.Flags = u32::from(replace);
+                tell(file, FileRenameInformation, info.cast(), length)
+            }
+        }
+        done => done,
+    }
+}
+
+pub(super) fn is_spelled(path: &Path) -> Result<bool> {
+    let Some(name) = path.file_name() else {
+        return Ok(true);
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut found = WIN32_FIND_DATAW::default();
+    // SAFETY: a path that ends in zero, and a structure the call fills.
+    let search = unsafe { FindFirstFileW(wide.as_ptr(), &mut found) };
+    if search == INVALID_HANDLE_VALUE {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: the search begun above, which ends here.
+    unsafe { FindClose(search) };
+    let kept = found
+        .cFileName
+        .iter()
+        .copied()
+        .take_while(|unit| *unit != 0);
+    Ok(name.encode_wide().eq(kept))
+}
+
+/// What a time of [`FILE_BASIC_INFO`] says when it is to stay, and when the host is to note
+/// the file's writes in it again, which it stops when a time was set through the same handle.
+const STAYS: i64 = 0;
+const NOTED: i64 = -2;
+
+fn set_basic(file: &File, read: i64, changed: i64, attributes: u32) -> Result<()> {
+    let info = FILE_BASIC_INFO {
+        CreationTime: STAYS,
+        LastAccessTime: read,
+        LastWriteTime: changed,
+        ChangeTime: STAYS,
+        FileAttributes: attributes,
+    };
+    // SAFETY: an open handle and a structure of the size given.
+    let done = unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw const info).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if done == 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+pub(super) fn set_times(file: &File, read: Option<i64>, changed: Option<i64>) -> Result<()> {
+    // The host's earliest time is 1601, and its first steps mean something else above.
+    let steps = |time: Option<i64>| {
+        time.map_or(STAYS, |time| {
+            (time.div_euclid(100) + FROM_1601_TO_1970).max(1)
+        })
+    };
+    set_basic(file, steps(read), steps(changed), 0)
+}
+
+pub(super) fn time_again(file: &File) -> Result<()> {
+    set_basic(file, NOTED, NOTED, 0)
+}
+
+pub(super) fn set_read_only(file: &File, on: bool) -> Result<()> {
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: an open handle and a structure the call fills.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(Error::last_os_error());
+    }
+    let others = info.dwFileAttributes & !FILE_ATTRIBUTE_READONLY;
+    let attributes = match (on, others) {
+        (true, others) => others | FILE_ATTRIBUTE_READONLY,
+        // None at all would say that they stay as they are.
+        (false, 0) => FILE_ATTRIBUTE_NORMAL,
+        (false, others) => others,
+    };
+    set_basic(file, STAYS, STAYS, attributes)
 }
 
 /// A name in a folder, with its id and kind when the host said them with the name.
@@ -177,7 +504,10 @@ pub(super) fn space(path: &Path) -> Result<(u64, u64)> {
 
 pub(super) fn number_of(why: &Error) -> Option<Errno> {
     match why.raw_os_error()? as u32 {
-        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => Some(errno::EBUSY),
+        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_USER_MAPPED_FILE => {
+            Some(errno::EBUSY)
+        }
+        ERROR_NOT_SAME_DEVICE => Some(errno::EXDEV),
         _ => None,
     }
 }

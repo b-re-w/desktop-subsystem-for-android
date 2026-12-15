@@ -6,13 +6,14 @@
 //!
 //! A path never leaves its folder. Each name on it is checked ([`check_name`]), and what was
 //! opened is asked where it really is, after every link was followed. It is asked of the open
-//! file and not of the path, so nothing can be put in its place in between.
+//! file and not of the path, so nothing can be put in its place in between. A name is made,
+//! removed or moved in a folder that was opened and checked so, and only as that one name.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::file_share::ninep::{check_name, errno, errno_of};
@@ -31,6 +32,13 @@ pub type Errno = u32;
 pub const FILE: u32 = 1;
 pub const FOLDER: u32 = 2;
 
+/// What a file is opened to do ([`Folders::open`]): either, or both added up.
+pub const READ: u32 = 1;
+pub const WRITE: u32 = 2;
+
+/// The place to write at that is the end of the file, wherever that is by then.
+pub const END: u64 = u64::MAX;
+
 /// What the host says of a file, laid out as the guest's kernel reads it.
 ///
 /// `id` and `born` together name the file as long as it exists, whatever it is called: the
@@ -39,8 +47,10 @@ pub const FOLDER: u32 = 2;
 #[repr(C)]
 pub struct About {
     pub id: u64,
-    /// When the file was made, read and changed, in nanoseconds since 1970.
+    /// When the file was made, in nanoseconds since 1970, or 0 on a host that never gives an
+    /// id twice.
     pub born: i64,
+    /// When the file was read and changed, in nanoseconds since 1970.
     pub read: i64,
     pub changed: i64,
     pub size: u64,
@@ -75,6 +85,10 @@ struct Open {
     file: File,
     folder: usize,
     path: PathBuf,
+    /// The file's id, when it was opened to be written.
+    written: Option<u64>,
+    /// The guest set the file's times, and nothing was written since.
+    timed: AtomicBool,
     /// A folder's names as they were when the reading of them began.
     entries: Mutex<Vec<Entry>>,
 }
@@ -124,16 +138,30 @@ impl Folders {
             .map(|(_, about)| about)
     }
 
-    /// Opens the file or folder at `path` in `folder` to read it. The number stands for it
-    /// until [`Folders::close`].
-    pub fn open(&self, folder: usize, path: &[u8]) -> Result<(u64, About), Errno> {
+    /// Whether the last name of `path` is spelled the way the host keeps it. A host that does
+    /// not tell large letters from small ones finds a file by other spellings too.
+    pub fn is_spelled(&self, folder: usize, path: &[u8]) -> Result<bool, Errno> {
+        host::is_spelled(&self.below(folder, path)?).map_err(number_of)
+    }
+
+    /// Opens the file or folder at `path` in `folder`, for [`READ`], [`WRITE`] or both. The
+    /// number stands for it until [`Folders::close`].
+    pub fn open(&self, folder: usize, path: &[u8], how: u32) -> Result<(u64, About), Errno> {
         let path = self.below(folder, path)?;
-        let (file, about) = self.at(folder, &path, host::For::Reading)?;
+        let purpose = match (how & READ != 0, how & WRITE != 0) {
+            (true, false) => host::For::Reading,
+            (false, true) => host::For::Writing,
+            (true, true) => host::For::Both,
+            (false, false) => host::For::Looking,
+        };
+        let (file, about) = self.at(folder, &path, purpose)?;
         let number = self.next.fetch_add(1, Ordering::Relaxed);
         let open = Open {
             file,
             folder,
             path,
+            written: (how & WRITE != 0).then_some(about.id),
+            timed: AtomicBool::new(false),
             entries: Mutex::new(Vec::new()),
         };
         self.files().insert(number, Arc::new(open));
@@ -166,6 +194,99 @@ impl Folders {
             }
         }
         Ok(done)
+    }
+
+    /// Writes `bytes` to an open file from byte `at` on, or after its last byte ([`END`]), and
+    /// returns how many were written: fewer when the disk was full after some.
+    pub fn write(&self, open: u64, at: u64, bytes: &[u8]) -> Result<usize, Errno> {
+        let open = self.known(open)?;
+        if open.timed.swap(false, Ordering::Relaxed) {
+            host::time_again(&open.file).map_err(number_of)?;
+        }
+        let mut done = 0;
+        while done < bytes.len() {
+            let at = if at == END { END } else { at + done as u64 };
+            match host::write_at(&open.file, at, &bytes[done..]) {
+                Ok(0) => break,
+                Ok(written) => done += written,
+                Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) if done > 0 => break,
+                Err(why) => return Err(number_of(why)),
+            }
+        }
+        Ok(done)
+    }
+
+    /// Makes an open file `size` bytes long.
+    pub fn resize(&self, open: u64, size: u64) -> Result<(), Errno> {
+        self.known(open)?.file.set_len(size).map_err(number_of)
+    }
+
+    /// Returns when what was written to an open file, or the names in an open folder, are on
+    /// the disk.
+    pub fn sync(&self, open: u64) -> Result<(), Errno> {
+        host::sync(&self.known(open)?.file).map_err(number_of)
+    }
+
+    /// Makes an empty file or a folder (`kind`) at `path`, where nothing may be yet.
+    pub fn make(&self, folder: usize, path: &[u8], kind: u32) -> Result<About, Errno> {
+        let (parent, name) = self.parent(folder, path)?;
+        let file = host::make(&parent, name, kind == FOLDER).map_err(number_of)?;
+        host::about(&file).map_err(number_of)
+    }
+
+    /// Takes the name at `path` away, which is a file's or an empty folder's (`kind`). Whoever
+    /// has the file open keeps it.
+    pub fn remove(&self, folder: usize, path: &[u8], kind: u32) -> Result<(), Errno> {
+        let (parent, name) = self.parent(folder, path)?;
+        host::remove(&parent, name, kind == FOLDER).map_err(number_of)
+    }
+
+    /// Gives what is at `from` the name `to`. What had that name before is gone then, unless
+    /// `replace` is false: then the call fails.
+    pub fn rename(
+        &self,
+        folder: usize,
+        from: &[u8],
+        to: &[u8],
+        replace: bool,
+    ) -> Result<(), Errno> {
+        let (old, old_name) = self.parent(folder, from)?;
+        let (new, new_name) = self.parent(folder, to)?;
+        host::rename(&old, old_name, &new, new_name, replace).map_err(number_of)
+    }
+
+    /// Sets when the file at `path` was last read and changed, each if given.
+    pub fn set_times(
+        &self,
+        folder: usize,
+        path: &[u8],
+        read: Option<i64>,
+        changed: Option<i64>,
+    ) -> Result<(), Errno> {
+        let path = self.below(folder, path)?;
+        let (file, about) = self.at(folder, &path, host::For::Changing)?;
+        host::set_times(&file, read, changed).map_err(number_of)?;
+        // A host may note the last write only when the file it was made through is closed, and
+        // would put that over the time set here unless it was set through the same one.
+        let writers: Vec<_> = self
+            .files()
+            .values()
+            .filter(|open| open.folder == folder && open.written == Some(about.id))
+            .cloned()
+            .collect();
+        for open in writers {
+            host::set_times(&open.file, read, changed).map_err(number_of)?;
+            open.timed.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Has the host let nobody write the file at `path`, or let its owner again.
+    pub fn set_read_only(&self, folder: usize, path: &[u8], on: bool) -> Result<(), Errno> {
+        let path = self.below(folder, path)?;
+        let (file, _) = self.at(folder, &path, host::For::Changing)?;
+        host::set_read_only(&file, on).map_err(number_of)
     }
 
     /// Writes the names of an open folder from number `from` on into `into`, as many as fit,
@@ -244,6 +365,19 @@ impl Folders {
             whole.push(name);
         }
         Ok(whole)
+    }
+
+    /// The folder that the last name of `path` is in, open and checked, and that name.
+    fn parent<'a>(&self, folder: usize, path: &'a [u8]) -> Result<(File, &'a str), Errno> {
+        let path = std::str::from_utf8(path).map_err(|_| errno::EINVAL)?;
+        let (parent, name) = path.rsplit_once('/').ok_or(errno::EINVAL)?;
+        check_name(name)?;
+        let parent = self.below(folder, parent.as_bytes())?;
+        let (file, about) = self.at(folder, &parent, host::For::Looking)?;
+        if about.kind != FOLDER {
+            return Err(errno::ENOTDIR);
+        }
+        Ok((file, name))
     }
 
     fn at(
