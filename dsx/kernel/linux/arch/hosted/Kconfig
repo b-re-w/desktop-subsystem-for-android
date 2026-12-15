@@ -6,8 +6,6 @@
 config HOSTED
 	def_bool y
 	select ARCH_HAS_PTE_SPECIAL
-	select ARCH_STACKWALK
-	select ARCH_WANT_FRAME_POINTERS
 	select GENERIC_CPU_DEVICES
 	select GENERIC_IRQ_SHOW
 	select HAVE_ARCH_TRACEHOOK
@@ -17,7 +15,6 @@ config HOSTED
 	select MODULES_USE_ELF_RELA
 	select NO_IOPORT_MAP
 	select THREAD_INFO_IN_TASK
-	select TRACE_IRQFLAGS_SUPPORT
 
 # The kernel has no device memory to map: its devices are calls to the host.
 config NO_IOMEM
@@ -32,15 +29,7 @@ config MMU
 config GENERIC_CALIBRATE_DELAY
 	def_bool y
 
-# The sums of network packets, in C: the processor's own instructions for them are not used.
-config GENERIC_CSUM
-	def_bool y
-
 config GENERIC_HWEIGHT
-	def_bool y
-
-# A task's kernel stack can be followed, through the frame records the functions leave on it.
-config STACKTRACE_SUPPORT
 	def_bool y
 
 config PGTABLE_LEVELS
