@@ -62,7 +62,8 @@
  * Then it checks that the host's files are memory: 19. it maps one, and what it, a process it
  * made and a write to the file put there each finds at once in the memory and in the file. A
  * mapping of its own changes without the file. The file goes to the disk and is cut to nothing
- * while it is mapped, and the memory is the file again as it is by then. It maps a file of 40
+ * while it is mapped, also where the folder is mounted a second time, to be read only, and the
+ * memory is the file again as it is by then. It maps a file of 40
  * MiB, writes a byte in each 64 KiB, and says what that costs.
  *
  * Then it checks that memory which holds no code is not run: 20. a child goes on in its data, and
@@ -1420,6 +1421,47 @@ fault_after:
 	jnz	failed
 	cmpb	$'F', (%r13)
 	jne	failed
+	/* The folder in a second place: r15 is the file there, r14 where that is mapped. */
+	movl	$83, %eax		/* mkdir */
+	leaq	twice_dir(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	movl	$165, %eax		/* mount */
+	leaq	shared_name(%rip), %rdi
+	leaq	twice_dir(%rip), %rsi
+	leaq	shared_type(%rip), %rdx
+	movl	$MS_RDONLY, %r10d
+	leaq	shared_options(%rip), %r8
+	syscall
+	movl	$225, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	twice_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	cmpq	$-EROFS, %rax
+	jne	failed
+	movl	$2, %eax		/* open */
+	leaq	twice_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r15
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$1, %edx
+	movl	$MAP_SHARED, %r10d
+	movq	%r15, %r8
+	xorl	%r9d, %r9d
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r14
+	cmpb	$'F', (%r14)
+	jne	failed
 	movl	$77, %eax		/* ftruncate */
 	movq	%r12, %rdi
 	xorl	%esi, %esi
@@ -1438,6 +1480,22 @@ fault_after:
 	cmpb	$'f', (%r13)
 	jne	failed
 	movb	$'F', (%r13)
+	movl	$210, %ebx
+	cmpb	$'F', (%r14)
+	jne	failed
+	movl	$11, %eax		/* munmap */
+	movq	%r14, %rdi
+	movl	$PAGE, %esi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r15, %rdi
+	syscall
+	movl	$166, %eax		/* umount2 */
+	leaq	twice_dir(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
 	movl	$11, %eax		/* munmap */
 	movq	%r13, %rdi
 	movl	$PAGE, %esi
@@ -2230,6 +2288,10 @@ shared_name:
 	.asciz	"shared"
 shared_dir:
 	.asciz	"/host"
+twice_dir:
+	.asciz	"/twice"
+twice_path:
+	.asciz	"/twice/mapped.txt"
 shared_type:
 	.asciz	"hosted"
 shared_options:
