@@ -94,10 +94,15 @@ fn entry() -> Box<Frame> {
     Box::new(frame)
 }
 
-fn syscall(number: u64, first: u64) -> Request {
+/// The call with one argument whose next instruction is at `next`.
+fn syscall(number: u64, first: u64, next: u64) -> Request {
     let mut arguments = [0; 6];
     arguments[0] = first;
-    Request::Syscall(Call { number, arguments })
+    Request::Syscall(Call {
+        number,
+        arguments,
+        next,
+    })
 }
 
 /// The place a new thread says it runs in, with its first request.
@@ -203,7 +208,10 @@ fn fr48_a_guest_process_runs_code_whose_calls_and_faults_reach_the_kernel_proces
     channel.reply(Reply::Resume);
 
     // The code read back what it stored and ends with it as its first argument.
-    assert_eq!(channel.next(), Some(syscall(EXIT, 1234)));
+    assert_eq!(
+        channel.next(),
+        Some(syscall(EXIT, 1234, CODE_AT + code.len() as u64))
+    );
     channel.reply(Reply::Exit(7));
     assert_eq!(guest.wait().unwrap().code(), Some(7));
     let mut stored = [0; 4];

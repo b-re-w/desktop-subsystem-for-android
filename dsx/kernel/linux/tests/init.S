@@ -82,6 +82,13 @@
  * bits chosen at random that x86-64 has, and runs itself again and again, each time with its
  * stack and its first mapping far from where they were.
  *
+ * Then it checks that a process can give up system calls: 24. a child sets a filter that fails
+ * one call, allows another from one place only, and answers a third with SIGSYS, which ends it.
+ *
+ * Then it checks what programs wait with and share memory with: 25. a timer's file wakes it
+ * through epoll, a child finds and changes what it wrote to a file that is memory, and memory it
+ * says it does not need any more reads as zeros.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -209,6 +216,14 @@
 #define SIGBUS		7
 #define EIO		5
 #define EFAULT		14
+/* The twenty-fourth check: the filter's answers, and the errors it gives. */
+#define SIGSYS		31
+#define SECCOMP_ALLOW	0x7fff0000
+#define SECCOMP_ERRNO	0x00050000
+#define SECCOMP_TRAP	0x00030000
+#define SECCOMP_KILL	0x80000000
+#define REFUSED		99
+#define X86_64_CALLS	0xc000003e
 
 	.text
 	.globl	_start
@@ -1761,6 +1776,126 @@ fault_after:
 	movl	$199, %ebx
 	shrq	$26, %r15
 	jz	failed
+
+	/* 24. */
+	leaq	filtered(%rip), %rbx
+	call	forked
+	movl	%eax, %ebx
+	shrl	$8, %ebx		/* a child that failed says where */
+	cmpl	$SIGSYS, %eax
+	jne	failed
+
+	/* 25. r12 is the timer's file, r13 the epoll. */
+	movl	$283, %eax		/* timerfd_create */
+	movl	$1, %edi		/* CLOCK_MONOTONIC */
+	xorl	%esi, %esi
+	syscall
+	movl	$30, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$286, %eax		/* timerfd_settime */
+	movq	%r12, %rdi
+	xorl	%esi, %esi
+	leaq	once_soon(%rip), %rdx
+	xorl	%r10d, %r10d
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$291, %eax		/* epoll_create1 */
+	xorl	%edi, %edi
+	syscall
+	movl	$36, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r13
+	movl	$233, %eax		/* epoll_ctl: to be read */
+	movq	%r13, %rdi
+	movl	$1, %esi
+	movq	%r12, %rdx
+	leaq	when_read(%rip), %r10
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$232, %eax		/* epoll_wait */
+	movq	%r13, %rdi
+	leaq	text(%rip), %rsi
+	movl	$1, %edx
+	movl	$10000, %r10d
+	syscall
+	movl	$37, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	cmpl	$0x64, text + 4(%rip)
+	jne	failed
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$319, %eax		/* memfd_create */
+	leaq	shared_name(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$38, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$77, %eax		/* ftruncate */
+	movq	%r12, %rdi
+	movl	$PAGE, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$PAGE, %esi
+	movl	$MAP_SHARED, %r10d
+	call	map_file
+	js	failed
+	movq	%rax, %r13
+	movb	$'a', (%r13)
+	leaq	sharer(%rip), %rbx
+	call	forked
+	movl	$39, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	cmpb	$'b', (%r13)
+	jne	failed
+	movl	$28, %eax		/* madvise: not needed. The file has it still. */
+	movq	%r13, %rdi
+	movl	$PAGE, %esi
+	movl	$4, %edx
+	syscall
+	movl	$40, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	cmpb	$'b', (%r13)
+	jne	failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$9, %eax		/* mmap, memory of its own */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$43, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r13
+	movb	$'c', (%r13)
+	movl	$28, %eax		/* madvise: not needed. Nobody has it any more. */
+	movq	%r13, %rdi
+	movl	$PAGE, %esi
+	movl	$4, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	cmpb	$0, (%r13)
+	jne	failed
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -1803,6 +1938,59 @@ forked:
 	jmp	await
 1:	ret
 2:	jmp	*%rbx
+
+/* The twenty-fourth check's child, whose last call ends it. */
+filtered:
+	leaq	allowed_here(%rip), %rax
+	movl	%eax, allowed_from(%rip)
+	leaq	filter(%rip), %rax
+	movq	%rax, filter_at(%rip)
+	movl	$157, %eax		/* prctl: no new privileges */
+	movl	$38, %edi
+	movl	$1, %esi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	movl	$25, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$157, %eax		/* prctl: this filter */
+	movl	$22, %edi
+	movl	$2, %esi
+	leaq	filter_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$39, %eax		/* getpid: refused */
+	syscall
+	movl	$26, %ebx
+	cmpq	$-REFUSED, %rax
+	jne	failed
+	movl	$110, %eax		/* getppid, from where it is allowed */
+	syscall
+allowed_here:
+	movl	$27, %ebx
+	testq	%rax, %rax
+	jle	failed
+	movl	$110, %eax		/* getppid, from elsewhere */
+	syscall
+	movl	$28, %ebx
+	cmpq	$-REFUSED, %rax
+	jne	failed
+	movl	$99, %eax		/* sysinfo: SIGSYS */
+	syscall
+	movl	$29, %ebx
+	jmp	failed
+
+/* The twenty-fifth check's child shares the page at r13 with its maker. */
+sharer:
+	movl	$44, %ebx
+	cmpb	$'a', (%r13)
+	jne	failed
+	movb	$'b', (%r13)
+	movl	$7, %ebx
+	jmp	failed
 
 /* The twentieth check's child goes on in memory that holds no code. */
 jumper:
@@ -2282,7 +2470,43 @@ count:
 	jmp	1b
 4:	ret
 
+	.data
+/*
+ * The twenty-fourth check's filter, in the kernel's instructions for them: what to do, how many
+ * to pass over if it is so and if it is not, and a number.
+ */
+	.balign	8
+filter:
+	.short	0x20; .byte 0, 0; .long 4			/* the calls' convention */
+	.short	0x15; .byte 1, 0; .long X86_64_CALLS
+	.short	0x06; .byte 0, 0; .long SECCOMP_KILL
+	.short	0x20; .byte 0, 0; .long 0			/* the call's number */
+	.short	0x15; .byte 5, 0; .long 39			/* getpid */
+	.short	0x15; .byte 5, 0; .long 99			/* sysinfo */
+	.short	0x15; .byte 1, 0; .long 110			/* getppid */
+	.short	0x06; .byte 0, 0; .long SECCOMP_ALLOW
+	.short	0x20; .byte 0, 0; .long 8			/* where it was made */
+	.short	0x15; .byte 2, 0
+allowed_from:
+	.long	0
+	.short	0x06; .byte 0, 0; .long SECCOMP_ERRNO + REFUSED
+	.short	0x06; .byte 0, 0; .long SECCOMP_TRAP
+	.short	0x06; .byte 0, 0; .long SECCOMP_ALLOW
+filter_end:
+	.balign	8
+filter_length:
+	.short	(filter_end - filter) / 8
+	.balign	8
+filter_at:
+	.quad	0
+
 	.section .rodata
+/* The twenty-fifth check: a timer that goes off once, in a millisecond, and what is told. */
+	.balign	8
+soon:
+	.quad	0, 0, 0, 1000000
+when_read:
+	.long	1, 0x64, 0
 /* What the host process is given for the eighteenth check. */
 shared_name:
 	.asciz	"shared"
@@ -2343,7 +2567,7 @@ far_places:
 	.quad	0x10000, 0x8000000000, 0x555555555000, 0x7fff00000000, 0
 
 /* An itimerval: no interval, and 20 ms until it fires. */
-soon:
+once_soon:
 	.quad	0, 0, 0, 20000
 /* A timespec far longer than the test may take. */
 long_sleep:

@@ -14,6 +14,7 @@
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/sched/task.h>
+#include <linux/seccomp.h>
 #include <linux/signal.h>
 #include <linux/stddef.h>
 #include <linux/uaccess.h>
@@ -89,12 +90,21 @@ static void guest_syscall(struct pt_regs *regs)
 			return;
 		number = regs->orig_ax;
 	}
+	/*
+	 * After the debugger, as on x86-64: the filter judges the call that is made. What it says
+	 * instead of a call it refuses is in ax. It may ask another process, which may change the
+	 * call.
+	 */
+	if (secure_computing())
+		goto done;
+	number = regs->orig_ax;
 	current_thread_info()->told = NULL;
 	if (number < hosted_syscall_count) {
 		number = array_index_nospec(number, hosted_syscall_count);
 		regs->ax = hosted_syscalls[number](regs->di, regs->si, regs->dx,
 						   regs->r10, regs->r8, regs->r9);
 	}
+done:
 	/* The call was the one instruction of a step: that ends here, before the next one. */
 	if (traced || step)
 		ptrace_report_syscall_exit(regs, step);

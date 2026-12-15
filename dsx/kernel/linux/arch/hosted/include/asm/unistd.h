@@ -4,6 +4,8 @@
 
 #include <uapi/asm/unistd.h>
 
+#define NR_syscalls	__NR_syscalls
+
 /*
  * The older calls that x86-64's table still holds and the kernel builds only for an
  * architecture that asks: a guest process's programs find every call x86-64 has.

@@ -141,7 +141,7 @@ struct hosted_host {
 	 * (HOSTED_REGISTERS words). With `set` the thread runs on with exactly these; without,
 	 * it runs on as it stands, with the word at ax as its system call's result if it left
 	 * for a system call. When it leaves for a system call, the host writes the number at
-	 * orig_ax and the six arguments, and nothing else: guest_registers writes all the
+	 * orig_ax, the six arguments and ip, and nothing else: guest_registers writes all the
 	 * registers when the kernel needs them, and returns 0 if the thread is gone. The host
 	 * never writes orig_ax then, nor cs and ss, which are the kernel's to say.
 	 *
