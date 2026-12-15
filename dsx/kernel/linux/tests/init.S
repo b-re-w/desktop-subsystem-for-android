@@ -36,6 +36,8 @@
  * registers and memory while the child is stopped, has it run one instruction, and stops it
  * at a breakpoint it puts in the child's code.
  *
+ * Then it checks two sockets: 13. what is written to one end of a pair is read from the other.
+ *
  * Then it checks what the kernel tells of itself: 14. the functions the program's own task is
  * in, and an event of the kernel that the program turned on.
  *
@@ -113,6 +115,8 @@
 #define REG_CALL	120
 #define REG_RIP		128
 #define FP_XMM0		160
+#define AF_UNIX		1
+#define SOCK_STREAM	1
 /* The fourteenth check: the fewest functions a task that reads its own stack is in. */
 #define LEAST_DEPTH	4
 
@@ -736,6 +740,38 @@ fault_after:
 	call	await
 	movl	$161, %ebx
 	cmpl	$(CHILD_STATUS << 8), %eax
+	jne	failed
+
+	/* 13. A line through a pair of sockets. */
+	movl	$53, %eax		/* socketpair */
+	movl	$AF_UNIX, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	leaq	family(%rip), %r10
+	syscall
+	movl	$181, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$1, %eax		/* write */
+	movl	family(%rip), %edi
+	leaq	pty_line(%rip), %rsi
+	movl	$(pty_line_end - pty_line), %edx
+	syscall
+	movl	$182, %ebx
+	cmpq	$(pty_line_end - pty_line), %rax
+	jne	failed
+	movl	$0, typed(%rip)
+	xorl	%eax, %eax		/* read */
+	movl	family + 4(%rip), %edi
+	leaq	typed(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	movl	$183, %ebx
+	cmpq	$(pty_line_end - pty_line), %rax
+	jne	failed
+	movl	typed(%rip), %eax
+	movl	$184, %ebx
+	cmpl	pty_line(%rip), %eax
 	jne	failed
 
 	/* 14. One line for each function between this program and the read itself. */
