@@ -519,3 +519,65 @@ fn fr48_a_thread_does_not_start_with_the_vector_registers_of_the_one_before() {
     assert_eq!(second.run().unwrap(), Exit::Syscall);
     assert_eq!(second.get(&[Reg::Rax]).unwrap(), [0]);
 }
+
+/// The leaves a program asks about: every basic leaf with its first subleaves, the
+/// hypervisor's first leaf, and every extended leaf.
+fn cpuid_leaves() -> Vec<(u32, u32)> {
+    let basic = core::arch::x86_64::__cpuid(0).eax;
+    let extended = core::arch::x86_64::__cpuid(0x8000_0000).eax;
+    let mut leaves = Vec::new();
+    for leaf in 0..=basic {
+        for subleaf in 0..4 {
+            leaves.push((leaf, subleaf));
+        }
+    }
+    leaves.push((0x4000_0000, 0));
+    leaves.extend((0x8000_0000..=extended).map(|leaf| (leaf, 0)));
+    leaves
+}
+
+/// mov eax, leaf; mov ecx, subleaf; cpuid; mov r8d, ecx; syscall, for each leaf. The
+/// `syscall` writes over rcx, so ecx's answer is kept in r8.
+fn cpuid_code(leaves: &[(u32, u32)]) -> Vec<u8> {
+    let mut code = Vec::new();
+    for (leaf, subleaf) in leaves {
+        code.push(0xB8);
+        code.extend(leaf.to_le_bytes());
+        code.push(0xB9);
+        code.extend(subleaf.to_le_bytes());
+        code.extend([0x0F, 0xA2, 0x41, 0x89, 0xC8, 0x0F, 0x05]);
+    }
+    code
+}
+
+#[test]
+fn fr54_cpuid_in_a_compartment_gives_the_host_processors_own_values() {
+    let Some(_turn) = hypervisor() else { return };
+    // One processor for the whole test: some values (the APIC id) are the processor's own.
+    // SAFETY: the pseudo handle of this thread, and a mask of one processor it may run on.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+        assert_ne!(SetThreadAffinityMask(GetCurrentThread(), 1), 0);
+    }
+    let leaves = cpuid_leaves();
+    let code = cpuid_code(&leaves);
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    let mut differ = Vec::new();
+    for (leaf, subleaf) in leaves {
+        assert_eq!(thread.run().unwrap(), Exit::Syscall);
+        let got = thread
+            .get(&[Reg::Rax, Reg::Rbx, Reg::R8, Reg::Rdx])
+            .unwrap();
+        let host = core::arch::x86_64::__cpuid_count(leaf, subleaf);
+        let want = [host.eax, host.ebx, host.ecx, host.edx].map(u64::from);
+        if got != want {
+            differ.push(format!(
+                "leaf {leaf:#x}.{subleaf}: the compartment gave {got:08x?}, the host {want:08x?}"
+            ));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
