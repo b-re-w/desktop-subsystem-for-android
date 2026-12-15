@@ -183,13 +183,32 @@ impl Pool {
         }
     }
 
-    /// Gives the pages that hold `len` bytes from `at` host memory, in every process's view.
-    /// The kernel's process does this when it first hands a page out.
+    /// Has the pages that hold `len` bytes from `at` be there, in every process's view. The
+    /// process that made the pool does this before another process or the host itself uses
+    /// them. It costs next to nothing for pages that are there already. What is around them may
+    /// be there afterwards too.
     pub fn commit(&self, at: u64, len: u64) -> Result<()> {
         self.check(at, len)?;
         let first = at - at % PAGE;
         let end = (at + len).div_ceil(PAGE) * PAGE;
         self.host.commit(first, end - first)
+    }
+
+    /// How many bytes of the pool the host keeps ready, touched or not. The process that made
+    /// the pool knows.
+    #[cfg(windows)]
+    pub fn committed(&self) -> u64 {
+        self.host.committed()
+    }
+
+    /// Has the page that holds the byte at `address` be there after the host refused a read or
+    /// a write of it. `true` when it is there now and the same read or write is to be done
+    /// again; `false` when it was refused for another reason, or the address is not the pool's.
+    #[cfg(windows)]
+    pub fn touched(&self, address: u64) -> bool {
+        address
+            .checked_sub(self.host.base() as u64)
+            .is_some_and(|at| at < self.len && self.host.touched(at))
     }
 
     /// Lets code in the committed pages that hold `len` bytes from `at` run in this process.

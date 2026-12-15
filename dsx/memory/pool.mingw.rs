@@ -1,5 +1,7 @@
 //! A pool on Windows: a section of the paging file, reserved for its whole length and
-//! committed page by page. Committing a page through one view commits it for every view.
+//! committed part by part. Committing a page through one view commits it for every view. The
+//! host counts what is committed against all it can ever give, also what nobody touched, so a
+//! pool commits only what is used.
 //!
 //! A pool with room for files is a placeholder of both lengths: the section's view takes the
 //! first part, and the rest is cut into pieces as files are shown there. A view can only be
@@ -11,29 +13,38 @@
 use crate::{PAGE, VIEW};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_ADDRESS, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile, MapViewOfFile3, UnmapViewOfFile,
-    UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualUnlock,
-    FILE_MAP_ALL_ACCESS, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE,
-    MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
-    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READWRITE,
-    PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, SEC_RESERVE,
+    UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery,
+    VirtualUnlock, FILE_MAP_ALL_ACCESS, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE,
+    MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER,
+    MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER,
+    PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, SEC_RESERVE,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// Joins the placeholders of a range into one (`MEM_COALESCE_PLACEHOLDERS`).
 const COALESCE: u32 = 0x1;
 
+/// How much is committed at a time. A call of the host takes about as long for this much as for
+/// one page.
+const PART: u64 = 64 * 1024;
+
 pub(crate) struct Section {
     section: HANDLE,
     view: *mut u8,
     // Whether this view may hold code: the maker's does.
     code: bool,
-    // Held while pages have another access for a moment.
+    len: u64,
+    // Which parts are committed, a bit each. Only the maker commits, so only it knows.
+    ready: Option<Vec<AtomicU64>>,
+    // Held while parts are committed, and while pages have another access for a moment.
     access: Mutex<()>,
     room: Option<Room>,
 }
@@ -128,6 +139,8 @@ impl Section {
             section,
             view: base,
             code: true,
+            len: len as u64,
+            ready: Some(no_parts(len as u64)),
             access: Mutex::default(),
             room: Some(room),
         })
@@ -184,6 +197,8 @@ impl Section {
             section,
             view: view.Value.cast(),
             code,
+            len,
+            ready: code.then(|| no_parts(len)),
             access: Mutex::default(),
             room: None,
         })
@@ -198,6 +213,56 @@ impl Section {
     }
 
     pub(crate) fn commit(&self, at: u64, len: u64) -> Result<()> {
+        let Some(ready) = &self.ready else {
+            return self.commit_pages(at, len);
+        };
+        let parts = at / PART..(at + len).div_ceil(PART);
+        if parts.clone().all(|part| is_ready(ready, part)) {
+            return Ok(());
+        }
+        let _access = self.access.lock().unwrap_or_else(|held| held.into_inner());
+        // What is committed already may have been given another access, which committing it once
+        // more would take away.
+        for run in runs(parts, |part| !is_ready(ready, part)) {
+            let at = run.start * PART;
+            self.commit_pages(at, (run.end * PART).min(self.len) - at)?;
+            for part in run {
+                ready[(part / 64) as usize].fetch_or(1 << (part % 64), Ordering::Release);
+            }
+        }
+        Ok(())
+    }
+
+    /// How many bytes are committed, for the maker.
+    pub(crate) fn committed(&self) -> u64 {
+        let parts = self.ready.iter().flatten();
+        let parts: u32 = parts
+            .map(|it| it.load(Ordering::Acquire).count_ones())
+            .sum();
+        (u64::from(parts) * PART).min(self.len)
+    }
+
+    /// Whether a read or a write of the byte at `at`, which the host refused, can be done now.
+    pub(crate) fn touched(&self, at: u64) -> bool {
+        if self.commit(at - at % PAGE, PAGE).is_err() {
+            return false;
+        }
+        // Another thread may have committed it since, or the page is shut.
+        let _access = self.access.lock().unwrap_or_else(|held| held.into_inner());
+        // SAFETY: zeros are a value of the type, and the call fills it.
+        let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the address is inside the view, as `Pool` checked, and is only asked about.
+        let told = unsafe {
+            VirtualQuery(
+                self.view.add(at as usize).cast(),
+                &mut about,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        told != 0 && about.State == MEM_COMMIT && about.Protect != PAGE_NOACCESS
+    }
+
+    fn commit_pages(&self, at: u64, len: u64) -> Result<()> {
         // SAFETY: the range is inside the view, as `Pool` checked.
         let committed = unsafe {
             VirtualAlloc(
@@ -240,6 +305,7 @@ impl Section {
     }
 
     pub(crate) fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {
+        self.commit(at, len)?;
         let _access = self.access.lock().unwrap_or_else(|held| held.into_inner());
         let access = if shut { PAGE_NOACCESS } else { PAGE_READWRITE };
         self.protect(at, len, access).map(drop)
@@ -267,6 +333,21 @@ impl Section {
 
     /// `behind` says whether the view goes on after these pages.
     pub(crate) fn discard(&self, at: u64, len: u64, behind: bool) -> Result<()> {
+        let Some(ready) = &self.ready else {
+            return self.discard_run(at, len, behind);
+        };
+        // What was never committed has no memory to give back.
+        let parts = at / PART..(at + len).div_ceil(PART);
+        for run in runs(parts, |part| is_ready(ready, part)) {
+            let from = at.max(run.start * PART);
+            let to = (at + len).min(run.end * PART);
+            let behind = to < self.len && is_ready(ready, to / PART);
+            self.discard_run(from, to - from, behind)?;
+        }
+        Ok(())
+    }
+
+    fn discard_run(&self, at: u64, len: u64, behind: bool) -> Result<()> {
         let _access = self.access.lock().unwrap_or_else(|held| held.into_inner());
         // The system looks at every committed page from these on that has the same access before
         // it discards any: a gibibyte of them takes 11 ms. So the page behind gets another
@@ -302,6 +383,27 @@ impl Section {
         // keep their contents.
         unsafe { VirtualUnlock(self.view.add(at as usize).cast(), len as usize) };
     }
+}
+
+fn no_parts(len: u64) -> Vec<AtomicU64> {
+    let words = len.div_ceil(PART).div_ceil(64);
+    (0..words).map(|_| AtomicU64::new(0)).collect()
+}
+
+fn is_ready(ready: &[AtomicU64], part: u64) -> bool {
+    ready[(part / 64) as usize].load(Ordering::Acquire) & 1 << (part % 64) != 0
+}
+
+/// The parts of `parts` that `wanted` says yes to, those that lie together as one range.
+fn runs(parts: Range<u64>, wanted: impl Fn(u64) -> bool) -> Vec<Range<u64>> {
+    let mut runs: Vec<Range<u64>> = Vec::new();
+    for part in parts.filter(|&part| wanted(part)) {
+        match runs.last_mut() {
+            Some(run) if run.end == part => run.end += 1,
+            _ => runs.push(part..part + 1),
+        }
+    }
+    runs
 }
 
 /// Makes the first `len` bytes of the placeholder at `at` a placeholder of their own.

@@ -52,6 +52,14 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             &mut *(*exception).ContextRecord,
         )
     };
+    // The processor says whether it was a read (0), a write (1) or code (8).
+    if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+        && record.NumberParameters >= 2
+        && record.ExceptionInformation[0] <= 1
+        && crate::start::touched(record.ExceptionInformation[1] as u64)
+    {
+        return CONTINUE_EXECUTION;
+    }
     let touched = || (record.NumberParameters >= 2).then(|| record.ExceptionInformation[1] as u64);
     let (kind, address) = match record.ExceptionCode {
         EXCEPTION_ACCESS_VIOLATION | EXCEPTION_IN_PAGE_ERROR => (FaultKind::Access, touched()),
