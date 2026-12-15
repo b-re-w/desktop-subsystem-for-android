@@ -65,9 +65,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, IsIconic,
     IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW,
-    RegisterWindowMessageW, SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow,
+    RegisterWindowMessageW, SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, GWL_EXSTYLE, HTCLIENT, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENWSE,
-    MA_NOACTIVATE, MSG, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_KEYDOWN, WM_KEYUP,
+    MA_NOACTIVATE, MSG, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
     WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK,
@@ -568,6 +568,11 @@ pub fn toggle_editor(window: isize) {
     });
 }
 
+thread_local! {
+    /// The first half of a character a name's WM_CHAR pair carries.
+    static HIGH_SURROGATE: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+}
+
 /// Takes a key or mouse button message of a task window before it is translated or
 /// dispatched, when the map is the window's: true when the message is taken, and must go no
 /// further.
@@ -589,6 +594,12 @@ pub unsafe fn intercept(message: &MSG) -> bool {
     match message.message {
         WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let down = matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+            // While the editor types a control's name, the key also makes its character,
+            // which comes back as WM_CHAR.
+            if down && with_state(|state| state.host.naming(hwnd as isize)).unwrap_or(false) {
+                // SAFETY: `message` is this thread's, as the caller says.
+                unsafe { TranslateMessage(message) };
+            }
             key_message(hwnd, message.wParam, message.lParam, down)
         }
         // The left button works a control only while the mouse view has the mouse; the map
@@ -609,6 +620,26 @@ pub unsafe fn intercept(message: &MSG) -> bool {
                 8
             };
             mouse_message(hwnd, button, message.message != WM_XBUTTONUP)
+        }
+        // The characters of a control's name being typed in the editor.
+        WM_CHAR if with_state(|state| state.host.naming(hwnd as isize)).unwrap_or(false) => {
+            let unit = message.wParam as u16;
+            let text = HIGH_SURROGATE.with(|high| {
+                if (0xd800..0xdc00).contains(&unit) {
+                    high.set(unit);
+                    return String::new();
+                }
+                let units = match high.replace(0) {
+                    0 => vec![unit],
+                    first => vec![first, unit],
+                };
+                String::from_utf16_lossy(&units)
+            });
+            with_state(|state| {
+                let out = state.host.editor_text(hwnd as isize, &text);
+                state.apply(out);
+            });
+            true
         }
         // A held skill, a floating joystick and an open skill wheel follow the pointer; the
         // move still goes on to the app.

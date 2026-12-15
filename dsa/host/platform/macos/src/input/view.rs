@@ -707,6 +707,11 @@ unsafe extern "C-unwind" fn key_down(this: &AnyObject, _: Sel, event: *mut AnyOb
     let code: u16 = msg_send![event, keyCode];
     let flags = modifier_flags(event);
     let time = event_time_ms(event);
+    // While the key map's editor types a control's name, the key's characters go into it.
+    if let Some(task_id) = task_of(this).filter(|task_id| key_map::naming(*task_id)) {
+        let characters: *mut AnyObject = msg_send![event, characters];
+        key_map::typed(task_id, &crate::objc::string_of(characters));
+    }
     // The app's key map comes before the input method: a key it takes never makes text.
     if guest_key(code).is_some_and(|key_code| mapped_key(this, key_code, true, flags)) {
         return;

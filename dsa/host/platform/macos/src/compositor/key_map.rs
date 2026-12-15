@@ -580,6 +580,16 @@ pub fn editing(task_id: i32) -> bool {
     with_state(|state| state.host.editing(task_id)).unwrap_or(false)
 }
 
+/// Whether the editor over task `task_id`'s window is typing a control's name.
+pub fn naming(task_id: i32) -> bool {
+    with_state(|state| state.host.naming(task_id)).unwrap_or(false)
+}
+
+/// `text` a key made while the editor over task `task_id`'s window types a control's name.
+pub fn typed(task_id: i32, text: &str) {
+    call(|host, _| host.editor_text(task_id, text));
+}
+
 /// The modifiers `flags` (an event's `modifierFlags`) hold.
 fn modifiers(flags: u64) -> Modifiers {
     Modifiers {

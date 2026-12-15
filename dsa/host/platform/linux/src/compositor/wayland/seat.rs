@@ -666,6 +666,12 @@ impl State {
         }
         // A key the app's key map takes (or a shortcut of the map, or any key while its editor
         // is open) never types or reaches the app, and is not repeated.
+        // While the key map's editor types a control's name, the key's text goes into it.
+        if down && self.key_map_naming(task_id) {
+            if let Some(Typed::Text(text)) = self.xkb.as_mut().map(|xkb| xkb.press(code)) {
+                self.key_map_typed(task_id, &text);
+            }
+        }
         if let Some(key_code) = guest_key(code) {
             if self.key_map_key(task_id, key_code, down) {
                 if repeated == Some(code) {

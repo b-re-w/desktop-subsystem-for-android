@@ -462,6 +462,17 @@ impl State {
 
     /// A key of task `task_id`'s window (the guest's key code) went down or up: whether the
     /// map took it.
+    /// Whether task `task_id`'s key map editor is typing a control's name.
+    pub(crate) fn key_map_naming(&self, task_id: i32) -> bool {
+        self.key_maps.host.naming(task_id)
+    }
+
+    /// `text` a key made while task `task_id`'s editor types a control's name.
+    pub(crate) fn key_map_typed(&mut self, task_id: i32, text: &str) {
+        let out = self.key_maps.host.editor_text(task_id, text);
+        self.key_map_apply(out);
+    }
+
     pub(crate) fn key_map_key(&mut self, task_id: i32, code: u32, down: bool) -> bool {
         let held = match self.xkb.as_ref() {
             Some(xkb) => Modifiers {
