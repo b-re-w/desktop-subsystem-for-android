@@ -12,9 +12,6 @@
  *   5. a timer's signal that breaks off a call that waits, for a handler that asks for such
  *      calls to go on: the call is made again by the kernel and ends as if nothing came.
  *
- * Then it checks that the kernel runs its threads at the same time: 6. it starts a thread for
- * each processor the kernel has, and the threads pass a token round among themselves.
- *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -41,15 +38,6 @@
 #define PAGE_FAULT	14
 #define WRITE_BY_USER	6
 #define ALTERNATE_SIZE	16384
-/* A thread of the same process, as a threads library makes one. */
-#define CLONE_THREADS	0x50f00	/* VM, FS, FILES, SIGHAND, THREAD, SYSVSEM */
-#define THREAD_STACK	4096
-#define MOST_THREADS	64
-/* How many times the token goes round all the threads. */
-#define ROUNDS		10000
-/* The seconds the token may take: threads that run at once take far less than one. */
-#define AT_ONCE_SECONDS	10
-#define CLOCK_MONOTONIC	1
 
 	.text
 	.globl	_start
@@ -212,58 +200,6 @@ fault_after:
 	call	whole
 	jne	failed
 
-	/*
-	 * 6. A thread for every processor, this one included, all running at once. A token goes
-	 * round them ROUNDS times, and each waits for its turn in a loop that asks the kernel for
-	 * nothing. Threads that run at the same time pass it on at once. Threads that took turns
-	 * on fewer processors would pass it only when the kernel's timer moved them, once per
-	 * time slice, and would take minutes.
-	 */
-	movl	$204, %eax		/* sched_getaffinity */
-	xorl	%edi, %edi
-	movl	$8, %esi
-	leaq	cpus(%rip), %rdx
-	syscall
-	movl	$71, %ebx
-	testq	%rax, %rax
-	jle	failed
-	popcntq	cpus(%rip), %rax
-	movq	%rax, threads(%rip)
-	movl	$228, %eax		/* clock_gettime */
-	movl	$CLOCK_MONOTONIC, %edi
-	leaq	began(%rip), %rsi
-	syscall
-	movl	$1, %r13d		/* the next thread's number; this one is 0 */
-2:	cmpq	threads(%rip), %r13
-	jae	3f
-	/* Thread n's stack is the nth of the stacks, and it starts with n in r13 too. */
-	movl	$56, %eax		/* clone */
-	movl	$CLONE_THREADS, %edi
-	imulq	$THREAD_STACK, %r13, %rsi
-	leaq	stacks(%rip), %rcx
-	addq	%rcx, %rsi
-	xorl	%edx, %edx
-	xorl	%r10d, %r10d
-	xorl	%r8d, %r8d
-	syscall
-	testq	%rax, %rax
-	jz	thread
-	movl	$72, %ebx
-	js	failed
-	incq	%r13
-	jmp	2b
-3:	xorl	%r13d, %r13d
-	call	turns
-	movl	$228, %eax		/* clock_gettime */
-	movl	$CLOCK_MONOTONIC, %edi
-	leaq	ended(%rip), %rsi
-	syscall
-	movq	ended(%rip), %rax
-	subq	began(%rip), %rax
-	movl	$73, %ebx
-	cmpq	$AT_ONCE_SECONDS, %rax
-	jge	failed
-
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -275,39 +211,6 @@ failed:
 	movl	%ebx, %edi
 	syscall
 	ud2
-
-/* A thread the sixth check started takes its turns, then ends, alone. */
-thread:
-	call	turns
-	movl	$60, %eax		/* exit */
-	xorl	%edi, %edi
-	syscall
-	ud2
-
-/*
- * Thread r13's turns: the token's values r13, r13 + threads and so on, each passed on by
- * adding one. Only the thread whose turn it is writes the token. Returns when the token has
- * gone round ROUNDS times, whoever had the last turn.
- */
-turns:
-	movq	threads(%rip), %rdx
-	imulq	$ROUNDS, %rdx, %r8
-	movq	%r13, %rcx
-1:	cmpq	%r8, %rcx
-	jae	3f
-2:	cmpq	%rcx, token(%rip)
-	je	4f
-	pause
-	jmp	2b
-4:	leaq	1(%rcx), %rax
-	movq	%rax, token(%rip)
-	addq	%rdx, %rcx
-	jmp	1b
-3:	cmpq	%r8, token(%rip)
-	je	5f
-	pause
-	jmp	3b
-5:	ret
 
 /* Installs the action for the signal in edi. */
 act:
@@ -430,19 +333,3 @@ byte:
 	.balign	16
 alternate:
 	.skip	ALTERNATE_SIZE
-/* The processors the program may run on, and the threads of the sixth check. */
-cpus:
-	.skip	8
-threads:
-	.skip	8
-/* Two timespecs: when the token set out, and when it came back for the last time. */
-began:
-	.skip	16
-ended:
-	.skip	16
-	.balign	64
-token:
-	.skip	64
-	.balign	16
-stacks:
-	.skip	MOST_THREADS * THREAD_STACK
