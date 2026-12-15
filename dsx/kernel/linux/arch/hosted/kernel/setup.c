@@ -160,8 +160,10 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	hosted_host = host;
 	hosted_memory_base = host->memory_base;
 	hosted_vmemmap_start = host->vmalloc_start;
+	/* Records for all of physical memory and for the pages of files that follow it. */
 	hosted_vmalloc_start = host->vmalloc_start +
-			       ALIGN(PHYS_PFN(ALIGN(host->memory_size, 1UL << SECTION_SIZE_BITS)) *
+			       ALIGN(PHYS_PFN(ALIGN(host->memory_size + host->file_room,
+						    1UL << SECTION_SIZE_BITS)) *
 				     sizeof(struct page), PMD_SIZE);
 	hosted_vmalloc_end = host->vmalloc_end;
 	hosted_irq_pending = host->pending;

@@ -30,6 +30,8 @@ fn main() -> ExitCode {
     let options = Options {
         memory: 64 << 20,
         map_range: 1 << 30,
+        // It is there to run programs, and none runs here.
+        file_room: 0,
         command_line,
         // As many processors as the host has, each a thread of this process.
         processors: std::thread::available_parallelism().map_or(1, |count| count.get()),

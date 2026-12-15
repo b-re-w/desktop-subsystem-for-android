@@ -12,11 +12,14 @@
  * translation cache.
  */
 
+#include <linux/gfp.h>
 #include <linux/init.h>
+#include <linux/list.h>
 #include <linux/mm.h>
 #include <linux/minmax.h>
 #include <linux/panic.h>
 #include <linux/pgtable.h>
+#include <linux/vmalloc.h>
 
 #include <asm/cacheflush.h>
 #include <asm/host.h>
@@ -139,6 +142,29 @@ int __meminit vmemmap_populate(unsigned long start, unsigned long end, int node,
 	if (!error)
 		kernel_sync(start, end, true);
 	return error;
+}
+
+/*
+ * Takes away the memory behind the records of some pages. What populating these addresses did
+ * not get to, when memory ran out, is not there.
+ */
+void __ref vmemmap_free(unsigned long start, unsigned long end, struct vmem_altmap *altmap)
+{
+	unsigned long address;
+	struct page *page, *next;
+	LIST_HEAD(gone);
+
+	for (address = start; address < end; address += PAGE_SIZE) {
+		page = vmalloc_to_page((void *)address);
+		if (!page)
+			continue;
+		pte_clear(&init_mm, address, virt_to_kpte(address));
+		list_add(&page->lru, &gone);
+	}
+	/* The host shows them no more before they are used for something else. */
+	kernel_sync(start, end, false);
+	list_for_each_entry_safe(page, next, &gone, lru)
+		__free_page(page);
 }
 
 void flush_cache_vmap(unsigned long start, unsigned long end)

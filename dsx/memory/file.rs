@@ -5,15 +5,12 @@
 //! memory beyond that cache. The kernel's process opens the file and gives each guest process
 //! that maps it a handle of its own ([`crate::Peer::give`]).
 
-use crate::PAGE;
+use crate::{PAGE, VIEW};
 use std::fs::File;
 use std::io::Result;
 
 #[path = "file.mingw.rs"]
 mod host;
-
-/// How much of a file one view shows, and one piece of a pool's room for files. The host places a view only at a multiple of it.
-pub const VIEW: u64 = 64 << 10;
 
 /// A file that can be attached as memory.
 ///

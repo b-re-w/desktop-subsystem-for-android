@@ -277,6 +277,11 @@ struct hosted_host {
 	 * the file that long if it is shorter.
 	 */
 	long (*file_reserve)(unsigned long open, unsigned long at, unsigned long length);
+	/*
+	 * How many bytes of addresses follow physical memory, for the pages of files that
+	 * programs map. Nothing is there until the host is asked to show a part of a file.
+	 */
+	unsigned long file_room;
 };
 
 #define HOSTED_ACCESS_READ	1U
