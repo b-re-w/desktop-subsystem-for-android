@@ -32,6 +32,10 @@
  * registers and memory as they were, each changes the memory without the other seeing it, and
  * the program waits for the child's end and status.
  *
+ * Then it checks what a debugger does: 12. it traces a child, reads and writes the child's
+ * registers and memory while the child is stopped, has it run one instruction, and stops it
+ * at a breakpoint it puts in the child's code.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -88,6 +92,24 @@
 /* The eleventh check: what the child ends with, and a control word no thread starts with. */
 #define CHILD_STATUS	42
 #define ROUND_DOWN	0x3f80
+/* The twelfth check: what a debugger asks, and what it waits for. */
+#define SIGSTOP		19
+#define TRACEME		0
+#define POKETEXT	4
+#define POKEUSR		6
+#define CONT		7
+#define SINGLESTEP	9
+#define GETREGS		12
+#define SETREGS		13
+#define GETFPREGS	14
+#define SETFPREGS	15
+#define STOPPED_BY_STOP	0x137f	/* SIGSTOP */
+#define STOPPED_BY_TRAP	0x057f	/* SIGTRAP */
+/* Where a debugger's registers have r12, the call's number and rip, and the first vector. */
+#define REG_R12		24
+#define REG_CALL	120
+#define REG_RIP		128
+#define FP_XMM0		160
 
 	.text
 	.globl	_start
@@ -605,6 +627,112 @@ fault_after:
 	cmpl	$2, own(%rip)
 	jne	failed
 
+	/* 12. The child stops itself, in the call that sends it the signal. */
+	movabsq	$VALUE, %rax
+	movq	%rax, %xmm0
+	movq	%rax, %r12
+	movl	$57, %eax		/* fork */
+	syscall
+	testq	%rax, %rax
+	jz	tracee
+	movl	$141, %ebx
+	js	failed
+	movq	%rax, %r14
+	call	await
+	movl	$142, %ebx
+	cmpl	$STOPPED_BY_STOP, %eax
+	jne	failed
+	call	look
+	movl	$143, %ebx
+	jnz	failed
+	movl	$144, %ebx
+	cmpq	$62, seen_regs + REG_CALL(%rip)
+	jne	failed
+	movl	$145, %ebx
+	movabsq	$VALUE, %rax
+	cmpq	%rax, seen_regs + REG_R12(%rip)
+	jne	failed
+	movl	$GETFPREGS, %edi
+	leaq	seen_fp(%rip), %r10
+	call	ask
+	movl	$146, %ebx
+	jnz	failed
+	movl	$147, %ebx
+	movabsq	$VALUE, %rax
+	cmpq	%rax, seen_fp + FP_XMM0(%rip)
+	jne	failed
+	/* One instruction: the one behind the call. */
+	movl	$SINGLESTEP, %edi
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$148, %ebx
+	jnz	failed
+	call	await
+	movl	$149, %ebx
+	cmpl	$STOPPED_BY_TRAP, %eax
+	jne	failed
+	call	look
+	movl	$150, %ebx
+	leaq	stepped(%rip), %rax
+	cmpq	%rax, seen_regs + REG_RIP(%rip)
+	jne	failed
+	movl	$151, %ebx
+	cmpq	$1, seen_regs + REG_R12(%rip)
+	jne	failed
+	/* A breakpoint over the next instruction but one, and another value in r12. */
+	movq	break_at(%rip), %r10
+	movb	$0xcc, %r10b
+	movl	$POKETEXT, %edi
+	leaq	break_at(%rip), %rdx
+	call	ask
+	movl	$152, %ebx
+	jnz	failed
+	movq	$2, seen_regs + REG_R12(%rip)
+	movl	$SETREGS, %edi
+	leaq	seen_regs(%rip), %r10
+	call	ask
+	movl	$153, %ebx
+	jnz	failed
+	movl	$CONT, %edi
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$154, %ebx
+	jnz	failed
+	call	await
+	movl	$155, %ebx
+	cmpl	$STOPPED_BY_TRAP, %eax
+	jne	failed
+	call	look
+	movl	$156, %ebx
+	leaq	break_at + 1(%rip), %rax
+	cmpq	%rax, seen_regs + REG_RIP(%rip)
+	jne	failed
+	movl	$157, %ebx
+	cmpq	$2, seen_regs + REG_R12(%rip)
+	jne	failed
+	/* The child ends with the sum of these two. */
+	movq	$2, seen_fp + FP_XMM0(%rip)
+	movl	$SETFPREGS, %edi
+	leaq	seen_fp(%rip), %r10
+	call	ask
+	movl	$158, %ebx
+	jnz	failed
+	movl	$POKEUSR, %edi
+	movl	$REG_R12, %edx
+	movl	$(CHILD_STATUS - 2), %r10d
+	call	ask
+	movl	$159, %ebx
+	jnz	failed
+	movl	$CONT, %edi
+	xorl	%r10d, %r10d
+	call	ask
+	movl	$160, %ebx
+	jnz	failed
+	call	await
+	movl	$161, %ebx
+	cmpl	$(CHILD_STATUS << 8), %eax
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -624,6 +752,52 @@ thread:
 	xorl	%edi, %edi
 	syscall
 	ud2
+
+/* Waits for process r14 to stop or end; its status goes to eax. */
+await:
+	movl	$61, %eax		/* wait4 */
+	movq	%r14, %rdi
+	leaq	child_status(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	syscall
+	movl	child_status(%rip), %eax
+	ret
+
+/* Reads the registers of process r14. */
+look:
+	movl	$GETREGS, %edi
+	leaq	seen_regs(%rip), %r10
+/* Asks edi of process r14 with rdx and r10. Zero when it was done. */
+ask:
+	movl	$101, %eax		/* ptrace */
+	movq	%r14, %rsi
+	syscall
+	testq	%rax, %rax
+	ret
+
+/* The process the twelfth check traces. */
+tracee:
+	movl	$101, %eax		/* ptrace */
+	movl	$TRACEME, %edi
+	syscall
+	movl	$171, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$39, %eax		/* getpid */
+	syscall
+	movl	%eax, %edi
+	movl	$62, %eax		/* kill */
+	movl	$SIGSTOP, %esi
+	syscall
+	movl	$1, %r12d
+stepped:
+	nop
+break_at:
+	nop
+	movq	%xmm0, %rbx
+	addl	%r12d, %ebx
+	jmp	failed
 
 /* The process the eleventh check made. */
 child:
@@ -936,6 +1110,13 @@ child_status:
 	.skip	4
 control:
 	.skip	4
+/* The twelfth check: the child's registers and its floating point state as it read them. */
+	.balign	16
+seen_regs:
+	.skip	27 * 8
+	.balign	16
+seen_fp:
+	.skip	512
 /* The tenth check: the word its first thread sleeps on, the sum, and the threads' ids. */
 gate:
 	.skip	4
