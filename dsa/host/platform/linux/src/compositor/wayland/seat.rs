@@ -1079,6 +1079,7 @@ impl Dispatch<WlPointer, ()> for State {
                     if state.key_map_holds_mouse(task_id) {
                         state.key_map_ended(task_id, MapEnd::MouseLost);
                     }
+                    state.key_map_pointer_at(task_id, None);
                     if let Some(window) = state.windows.get_mut(&task_id) {
                         let caption = window.hover(None);
                         let back = window.title_bar.hover_back(false);
@@ -1115,6 +1116,8 @@ impl Dispatch<WlPointer, ()> for State {
                 let offset = state.seat_state.offset;
                 state.seat_state.position = (surface_x + offset.0, surface_y + offset.1);
                 if let Some(task_id) = state.seat_state.pointer_focus {
+                    let position = state.seat_state.position;
+                    state.key_map_pointer_at(task_id, Some(position));
                     state.pointer_moved(task_id);
                 }
             }

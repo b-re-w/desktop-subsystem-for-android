@@ -283,6 +283,26 @@ impl State {
         self.key_map_apply(out);
     }
 
+    /// The pointer moved on task `task_id`'s window to `position` (the window's logical
+    /// units), or left it (`None`): a held skill, a floating joystick and an open skill wheel
+    /// follow it.
+    pub(crate) fn key_map_pointer_at(&mut self, task_id: i32, position: Option<(f64, f64)>) {
+        let point = match position {
+            Some(position) => match self.windows.get(&task_id) {
+                Some(window) => {
+                    let (x, y) = window.model.point_to_pixels(position);
+                    Some((x as f32, y as f32))
+                }
+                None => return,
+            },
+            None => None,
+        };
+        let windows = &self.windows;
+        let frame = |task_id: i32| frame_of(windows, task_id);
+        let out = self.key_maps.host.pointer_at(task_id, point, &frame);
+        self.key_map_apply(out);
+    }
+
     /// Task `task_id`'s pointer lock took the mouse's motion from the mouse view (an app took
     /// pointer capture): the view's touch lifts, and the view stays on.
     pub(crate) fn key_map_view_lost(&mut self, task_id: i32) {

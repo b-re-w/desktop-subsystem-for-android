@@ -577,6 +577,11 @@ unsafe extern "C-unwind" fn mouse_moved(this: &AnyObject, _: Sel, event: *mut An
         key_map::editor_pointer(task_id, EditorPointer::Moved, point, this, event);
         return;
     }
+    // A held skill, a floating joystick and an open skill wheel follow the pointer; the move
+    // still goes on to the app.
+    if let Some(task_id) = task_of(this) {
+        key_map::pointer_at(task_id, Some((position.0 as f32, position.1 as f32)));
+    }
     if is_pen(event) {
         let pressure: f32 = msg_send![event, pressure];
         let pressed: usize = {
@@ -640,6 +645,9 @@ unsafe extern "C-unwind" fn mouse_exited(this: &AnyObject, _: Sel, _event: *mut 
     // A locked pointer never left; its hover ended when the lock began.
     if locked(this) {
         return;
+    }
+    if let Some(task_id) = task_of(this) {
+        key_map::pointer_at(task_id, None);
     }
     pointer(this, WindowInput::MouseLeave);
 }

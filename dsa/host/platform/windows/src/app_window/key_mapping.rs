@@ -610,6 +610,18 @@ pub unsafe fn intercept(message: &MSG) -> bool {
             };
             mouse_message(hwnd, button, message.message != WM_XBUTTONUP)
         }
+        // A held skill, a floating joystick and an open skill wheel follow the pointer; the
+        // move still goes on to the app.
+        WM_MOUSEMOVE => {
+            let point = point_of(message.lParam);
+            with_state(|state| {
+                let frame_of = state.frame_of;
+                let frame = |hwnd: isize| frame_of(hwnd as HWND);
+                let out = state.host.pointer_at(hwnd as isize, Some(point), &frame);
+                state.apply(out);
+            });
+            false
+        }
         // The wheel works a control bound to it; in the editor it is the selected control's.
         WM_MOUSEWHEEL => {
             let delta = ((message.wParam >> 16) & 0xffff) as u16 as i16;
