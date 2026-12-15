@@ -377,6 +377,8 @@ fn fr29_room_is_kept_for_a_file() {
         Err(errno::ENOSPC)
     );
     assert_eq!(folders.about(open).unwrap().size, 10 + (1 << 20));
+    // Other programs use the disk meanwhile, so it is only told from one that was filled.
+    assert!(folders.space(0).unwrap().1 > free / 2, "the room is back");
 }
 
 /// A link to the folder `to`. On Windows a junction, which needs no right of its own.
