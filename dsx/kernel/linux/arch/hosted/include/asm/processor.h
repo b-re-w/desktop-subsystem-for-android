@@ -47,6 +47,12 @@ struct thread_struct {
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/*
+	 * The pages that hold the extended state a new thread starts with, its maker's, and its
+	 * length there. 0 once the thread has it.
+	 */
+	unsigned long extended;
+	unsigned long extended_length;
+	/*
 	 * The thread's last exception, as x86-64 numbers it and as a signal's frame shows it:
 	 * the vector, the error code, and for a page fault the address.
 	 */
@@ -54,6 +60,10 @@ struct thread_struct {
 	unsigned long error_code;
 	unsigned long cr2;
 };
+
+/* The pages the host writes a thread's extended state into: more than any area takes. */
+#define HOSTED_EXTENDED_ORDER	1
+#define HOSTED_EXTENDED_MOST	(PAGE_SIZE << HOSTED_EXTENDED_ORDER)
 
 struct ksignal;
 /* Makes the thread go on in the signal's handler. 0, or why the frame could not be made. */

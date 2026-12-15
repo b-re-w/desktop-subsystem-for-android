@@ -3,6 +3,9 @@
  * Tasks: starting one, switching between two, and what a task shows of itself.
  */
 
+#include <linux/errno.h>
+#include <linux/gfp.h>
+#include <linux/mm.h>
 #include <linux/printk.h>
 #include <linux/ptrace.h>
 #include <linux/sched.h>
@@ -15,6 +18,29 @@
 #include <asm/current.h>
 #include <asm/processor.h>
 #include <asm/switch_to.h>
+
+/*
+ * A new thread of a guest process starts with its maker's floating point and vector registers
+ * and their control words, as with its other registers. The host's thread for it is made when
+ * it first runs, and takes them then.
+ */
+static int copy_extended(struct thread_struct *thread)
+{
+	unsigned long area = __get_free_pages(GFP_KERNEL, HOSTED_EXTENDED_ORDER);
+	unsigned long length, parts;
+
+	if (!area)
+		return -ENOMEM;
+	length = hosted_host->guest_extended(current->thread.guest, __pa(area),
+					     HOSTED_EXTENDED_MOST, &parts);
+	if (!length) {
+		free_pages(area, HOSTED_EXTENDED_ORDER);
+		return -EAGAIN;
+	}
+	thread->extended = area;
+	thread->extended_length = length;
+	return 0;
+}
 
 /*
  * A new task starts as if it had been switched away from: a frame on top of its own kernel
@@ -66,7 +92,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->in_syscall = false;
 	}
 	thread->sp = (unsigned long)frame;
-	return 0;
+	return args->fn ? 0 : copy_extended(thread);
 }
 
 /*
@@ -105,6 +131,10 @@ void exit_thread(struct task_struct *task)
 	if (task->thread.guest)
 		hosted_host->guest_close(task->thread.guest);
 	task->thread.guest = 0;
+	/* A task that ends before it ran still has what it was to start with. */
+	if (task->thread.extended)
+		free_pages(task->thread.extended, HOSTED_EXTENDED_ORDER);
+	task->thread.extended = 0;
 }
 
 /* The registers a new program begins with: its entry, its stack, and nothing else. */

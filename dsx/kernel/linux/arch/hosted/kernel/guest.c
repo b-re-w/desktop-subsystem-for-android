@@ -5,6 +5,8 @@
  */
 
 #include <linux/build_bug.h>
+#include <linux/gfp.h>
+#include <linux/mm.h>
 #include <linux/nospec.h>
 #include <linux/printk.h>
 #include <linux/ptrace.h>
@@ -230,6 +232,20 @@ static void guest_fault(struct pt_regs *regs, unsigned long vector)
 	}
 }
 
+/* Give the host's new thread the extended state its maker left for it. */
+static bool take_extended(struct thread_struct *thread)
+{
+	bool taken;
+
+	if (!thread->extended)
+		return true;
+	taken = hosted_host->guest_set_extended(thread->guest, __pa(thread->extended),
+						thread->extended_length);
+	free_pages(thread->extended, HOSTED_EXTENDED_ORDER);
+	thread->extended = 0;
+	return taken;
+}
+
 void hosted_guest(void)
 {
 	struct thread_struct *thread = &current->thread;
@@ -249,7 +265,7 @@ void hosted_guest(void)
 		 */
 		if (!thread->guest) {
 			thread->guest = hosted_host->guest_open(current->mm->context.space);
-			if (!thread->guest) {
+			if (!thread->guest || !take_extended(thread)) {
 				pr_err("hosted: the host cannot run a thread of this process\n");
 				do_group_exit(SIGKILL);
 			}
