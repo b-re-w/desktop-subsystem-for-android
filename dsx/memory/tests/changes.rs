@@ -10,6 +10,14 @@ fn change(number: u64) -> Change {
             guest: number * PAGE,
             pages: number + 1,
         }
+    } else if number % 5 == 0 {
+        Change::MapFile {
+            guest: number * PAGE,
+            pages: number + 1,
+            file: 0xF000_0000 | number as u32,
+            at: number << 33,
+            access: Access::READ,
+        }
     } else {
         Change::Map {
             guest: number * PAGE,

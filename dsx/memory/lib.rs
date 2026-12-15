@@ -9,6 +9,7 @@
 //! compartment at the address the kernel chose.
 //!
 //! - [`changes`]: the queue that carries the kernel's changes to a process.
+//! - [`file`]: a host file as memory, for a process that maps the file.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
 //! - [`peer`]: a process the kernel's process started, to hand it what both share.
 //! - [`pool`]: the pool, and a process's view of it.
@@ -18,6 +19,8 @@
 mod access;
 #[cfg(windows)]
 pub mod changes;
+#[cfg(windows)]
+pub mod file;
 pub mod host_facts;
 #[cfg(windows)]
 pub mod peer;
@@ -31,6 +34,8 @@ pub mod window;
 pub use access::Access;
 #[cfg(windows)]
 pub use changes::Changes;
+#[cfg(windows)]
+pub use file::FileMemory;
 #[cfg(windows)]
 pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux"))]

@@ -9,14 +9,20 @@
 //! expensive call (it grows with the range), so an [`AddressSpace`] remembers what is attached
 //! and detaches only that. It also leaves alone what a change finds as it should be: the kernel
 //! tells of whole ranges when one page in them changed, as it does of a process that forked.
+//!
+//! Pages of a host file are attached from views of the file that the address space makes when
+//! it needs them and lets go of with their last attached page.
 
+use crate::file::{View, VIEW};
 use crate::{Access, Pool, PAGE};
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// What a compartment does for an address space.
 pub trait Attach {
-    type Error;
+    /// What a call fails with. A view of a file that the host refuses becomes one too.
+    type Error: From<std::io::Error>;
 
     /// Attaches `len` bytes of host memory at `guest`, for the code to use as `access` says.
     /// Whatever was attached there before is replaced.
@@ -48,15 +54,49 @@ pub enum Change {
         at: u64,
         access: Access,
     },
+    /// `pages` pages of a host file from byte `at` appear at `guest`, replacing what was there.
+    /// `file` is this process's handle of the file's memory ([`crate::FileMemory`]).
+    MapFile {
+        guest: u64,
+        pages: u64,
+        file: u32,
+        at: u64,
+        access: Access,
+    },
     /// Nothing is at `guest` for `pages` pages any more.
     Unmap { guest: u64, pages: u64 },
+}
+
+/// What an attached page is a page of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Pool,
+    File(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Run {
     pages: u64,
+    from: Source,
     at: u64,
     access: Access,
+}
+
+/// Which view of a file: the file, where the view begins in it, and whether it may be written.
+type ViewKey = (u32, u64, bool);
+
+/// The parts of a file's pages that are each in one view: the view, where the part begins in
+/// the file, and its bytes.
+fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
+    let end = run.at + run.pages * PAGE;
+    let mut at = run.at;
+    std::iter::from_fn(move || {
+        let view = at - at % VIEW;
+        let part = (view + VIEW).min(end) - at;
+        let here = (at < end).then_some(((file, view, run.access.write), at, part));
+        at += part;
+        here
+    })
 }
 
 /// What is attached to one compartment, and from where.
@@ -64,6 +104,8 @@ pub struct AddressSpace {
     pool: Arc<Pool>,
     // By guest address, the ranges that are attached now.
     runs: BTreeMap<u64, Run>,
+    // The views of files that pages are attached from, each with how many.
+    views: BTreeMap<ViewKey, (View, u64)>,
 }
 
 impl AddressSpace {
@@ -72,10 +114,12 @@ impl AddressSpace {
         Self {
             pool,
             runs: BTreeMap::new(),
+            views: BTreeMap::new(),
         }
     }
 
-    /// The pool page and the access at `guest`, if a page is there.
+    /// Where the page at `guest` is in what it comes from (the pool, or a file), and the access,
+    /// if a page is there.
     pub fn lookup(&self, guest: u64) -> Option<(u64, Access)> {
         let page = guest - guest % PAGE;
         let (&start, run) = self.runs.range(..=page).next_back()?;
@@ -114,26 +158,41 @@ impl AddressSpace {
                     let end = pages.checked_mul(PAGE).and_then(|len| at.checked_add(len));
                     assert!(end.is_some_and(|end| end <= self.pool.len()));
                     assert!(guest.checked_add(pages * PAGE).is_some());
-                    for (start, run) in self.differing(guest, Run { pages, at, access }) {
-                        // What is attached there goes first. A hypervisor may keep both when
-                        // pages are attached over attached ones, and a later detach then takes
-                        // only one of them away (Windows Server 2025's does; Windows 11 build
-                        // 26300 replaces).
-                        for (start, pages) in self.forget(start, run.pages) {
-                            to.detach(start, (pages * PAGE) as usize)?;
-                        }
-                        // SAFETY: the pages are inside the pool, which this address space
-                        // keeps alive, and the pool's view does not move.
-                        unsafe {
-                            to.attach(
-                                start,
-                                self.pool.address(run.at),
-                                (run.pages * PAGE) as usize,
-                                run.access,
-                            )?;
-                        }
-                        self.runs.insert(start, run);
-                    }
+                    let from = Source::Pool;
+                    self.put(
+                        to,
+                        guest,
+                        Run {
+                            pages,
+                            from,
+                            at,
+                            access,
+                        },
+                    )?;
+                }
+                Change::MapFile {
+                    guest,
+                    pages,
+                    file,
+                    at,
+                    access,
+                } => {
+                    assert!(guest % PAGE == 0 && at % PAGE == 0 && pages > 0);
+                    let len = pages.checked_mul(PAGE);
+                    assert!(len.is_some_and(|len| {
+                        at.checked_add(len).is_some() && guest.checked_add(len).is_some()
+                    }));
+                    let from = Source::File(file);
+                    self.put(
+                        to,
+                        guest,
+                        Run {
+                            pages,
+                            from,
+                            at,
+                            access,
+                        },
+                    )?;
                 }
                 Change::Unmap { guest, pages } => {
                     assert!(guest % PAGE == 0 && pages > 0);
@@ -141,8 +200,59 @@ impl AddressSpace {
                         .checked_mul(PAGE)
                         .and_then(|len| guest.checked_add(len))
                         .is_some());
-                    for (start, pages) in self.forget(guest, pages) {
-                        to.detach(start, (pages * PAGE) as usize)?;
+                    self.take(to, guest, pages)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Attaches what of `wanted` is not at `guest` yet.
+    fn put<T: Attach>(&mut self, to: &T, guest: u64, wanted: Run) -> Result<(), T::Error> {
+        for (start, run) in self.differing(guest, wanted) {
+            // What is attached there goes first. A hypervisor may keep both when pages are
+            // attached over attached ones, and a later detach then takes only one of them away
+            // (Windows Server 2025's does; Windows 11 build 26300 replaces).
+            self.take(to, start, run.pages)?;
+            match run.from {
+                // SAFETY: the pages are inside the pool, which this address space keeps alive,
+                // and the pool's view does not move.
+                Source::Pool => unsafe {
+                    to.attach(
+                        start,
+                        self.pool.address(run.at),
+                        (run.pages * PAGE) as usize,
+                        run.access,
+                    )?;
+                },
+                Source::File(file) => {
+                    for (key, at, len) in parts(file, run) {
+                        let memory = self.view(key, at - key.1, len)?;
+                        // SAFETY: the bytes are inside the view, which is kept until its last
+                        // page is detached.
+                        unsafe {
+                            to.attach(start + (at - run.at), memory, len as usize, run.access)?
+                        };
+                    }
+                }
+            }
+            self.runs.insert(start, run);
+        }
+        Ok(())
+    }
+
+    /// Detaches what is attached in `pages` pages from `guest`.
+    fn take<T: Attach>(&mut self, to: &T, guest: u64, pages: u64) -> Result<(), T::Error> {
+        for (start, run) in self.forget(guest, pages) {
+            to.detach(start, (run.pages * PAGE) as usize)?;
+            let Source::File(file) = run.from else {
+                continue;
+            };
+            for (key, _, len) in parts(file, run) {
+                if let Entry::Occupied(mut view) = self.views.entry(key) {
+                    view.get_mut().1 -= len / PAGE;
+                    if view.get().1 == 0 {
+                        view.remove();
                     }
                 }
             }
@@ -150,8 +260,43 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Where the `len` bytes at `at` of a view are in this process, counted as attached.
+    fn view(&mut self, key: ViewKey, at: u64, len: u64) -> std::io::Result<*mut u8> {
+        let inside = |view: &View| {
+            if at + len <= view.len() {
+                return Ok(());
+            }
+            Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the pages are past the end of the file",
+            ))
+        };
+        // A view is kept only with a page attached from it: it keeps the host from shortening
+        // the file.
+        let (view, pages) = match self.views.entry(key) {
+            Entry::Occupied(view) => {
+                inside(&view.get().0)?;
+                view.into_mut()
+            }
+            Entry::Vacant(place) => {
+                let view = View::of(key.0, key.1, key.2)?;
+                inside(&view)?;
+                place.insert((view, 0))
+            }
+        };
+        *pages += len / PAGE;
+        // SAFETY: the bytes are inside the view, as checked above.
+        Ok(unsafe { view.base().add(at as usize) })
+    }
+
     /// Detaches everything from the compartment `to`.
     pub fn clear<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
+        self.detach_all(to)?;
+        self.views.clear();
+        Ok(())
+    }
+
+    fn detach_all<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
         let mut runs = std::mem::take(&mut self.runs)
             .into_iter()
             .map(|(start, run)| (start, start + run.pages * PAGE));
@@ -181,7 +326,7 @@ impl AddressSpace {
             let run = Run {
                 pages: (to - from) / PAGE,
                 at: wanted.at + (from - guest),
-                access: wanted.access,
+                ..wanted
             };
             (from, run)
         };
@@ -190,7 +335,7 @@ impl AddressSpace {
         for (&start, run) in self.runs.range(first..end) {
             let (same_from, same_to) = (start.max(guest), (start + run.pages * PAGE).min(end));
             let same = same_from < same_to
-                && run.access == wanted.access
+                && (run.from, run.access) == (wanted.from, wanted.access)
                 && run.at + (same_from - start) == wanted.at + (same_from - guest);
             if same {
                 if from < same_from {
@@ -206,8 +351,8 @@ impl AddressSpace {
     }
 
     /// Forgets what is attached in `pages` pages from `guest`, and returns the pieces that
-    /// were: each a start and a number of pages.
-    fn forget(&mut self, guest: u64, pages: u64) -> Vec<(u64, u64)> {
+    /// were, each with where it starts.
+    fn forget(&mut self, guest: u64, pages: u64) -> Vec<(u64, Run)> {
         let end = guest + pages * PAGE;
         let first = self
             .runs
@@ -235,12 +380,17 @@ impl AddressSpace {
                 let right = Run {
                     pages: (run_end - end) / PAGE,
                     at: run.at + (end - start),
-                    access: run.access,
+                    ..run
                 };
                 self.runs.insert(end, right);
             }
             let (from, to) = (start.max(guest), run_end.min(end));
-            pieces.push((from, (to - from) / PAGE));
+            let piece = Run {
+                pages: (to - from) / PAGE,
+                at: run.at + (from - start),
+                ..run
+            };
+            pieces.push((from, piece));
         }
         pieces
     }
