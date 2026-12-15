@@ -338,6 +338,13 @@ struct hosted_host {
 	struct hosted_owner *page_owners;
 	void (*page_bring)(unsigned long at, unsigned long thread);
 	void (*page_drop)(unsigned long at, unsigned long pages);
+	/*
+	 * The first files of the guest, which the kernel unpacks beside those it carries inside
+	 * itself: an archive in its memory at physical address `first_files`, where a page begins,
+	 * of so many bytes. 0 bytes when there are none.
+	 */
+	unsigned long first_files;
+	unsigned long first_files_size;
 };
 
 #define HOSTED_ACCESS_READ	1U

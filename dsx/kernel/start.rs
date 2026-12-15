@@ -169,6 +169,10 @@ pub struct HostTable {
     page_owners: u64,
     page_bring: unsafe extern "sysv64" fn(at: u64, thread: u64),
     page_drop: unsafe extern "sysv64" fn(at: u64, pages: u64),
+    /// The guest's first files ([`Options::first_files`]): where they are in the kernel's
+    /// memory, and how many bytes. 0 bytes when there are none.
+    first_files: u64,
+    first_files_size: u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -208,6 +212,10 @@ pub struct Options {
     pub processors: usize,
     /// The host's folders the kernel can mount: what it calls each, and where it is.
     pub folders: Vec<(String, PathBuf)>,
+    /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
+    /// another, each compressed or not). They are put at the end of its memory, which it has
+    /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
+    pub first_files: Vec<u8>,
 }
 
 /// How a kernel that was entered came to an end.
@@ -225,7 +233,7 @@ pub enum StartError {
     Image(ImageError),
     /// The host did not give the memory, or would not hand over the kernel's faults.
     Memory(io::Error),
-    /// The kernel's image does not fit in the physical memory asked for.
+    /// The kernel's image and the first files do not fit in the physical memory asked for.
     TooLittleMemory {
         image: usize,
         memory: usize,
@@ -247,7 +255,8 @@ impl fmt::Display for StartError {
             }
             StartError::TooLittleMemory { image, memory } => write!(
                 f,
-                "the kernel's image takes {image} bytes and its memory is only {memory}"
+                "the kernel's image and its first files take {image} bytes and its memory is only \
+                 {memory}"
             ),
             StartError::Folders(why) => {
                 write!(f, "a folder for the kernel could not be opened: {why}")
@@ -1252,9 +1261,12 @@ pub fn run_with(
     spaces: &dyn Spaces,
 ) -> Result<Ended, StartError> {
     let image = Image::parse(file)?;
-    if image.span() >= options.memory {
+    let first_files = options.first_files.len();
+    let first_files_room = first_files.next_multiple_of(dsx_memory::PAGE as usize);
+    let needed = image.span().saturating_add(first_files_room);
+    if needed >= options.memory {
         return Err(StartError::TooLittleMemory {
-            image: image.span(),
+            image: needed,
             memory: options.memory,
         });
     }
@@ -1272,6 +1284,13 @@ pub fn run_with(
     memory
         .commit(0, image.span() as u64)
         .map_err(StartError::Memory)?;
+    let first_files_at = (options.memory - first_files_room) as u64;
+    if first_files > 0 {
+        memory
+            .commit(first_files_at, first_files as u64)
+            .and_then(|()| memory.write(first_files_at, &options.first_files))
+            .map_err(StartError::Memory)?;
+    }
     let mapped = Mapped {
         window: Window::reserve(options.map_range as u64).map_err(StartError::Memory)?,
         memory: Arc::clone(&memory),
@@ -1386,6 +1405,8 @@ pub fn run_with(
         page_owners: spaces.owners().map_or(0, |owners| owners.address()),
         page_bring: table_page_bring,
         page_drop: table_page_drop,
+        first_files: first_files_at,
+        first_files_size: first_files as u64,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

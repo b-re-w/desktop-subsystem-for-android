@@ -7,6 +7,7 @@
 #include <linux/console.h>
 #include <linux/cpumask.h>
 #include <linux/init.h>
+#include <linux/initrd.h>
 #include <linux/linkage.h>
 #include <linux/memblock.h>
 #include <linux/panic.h>
@@ -122,6 +123,11 @@ void __init setup_arch(char **command_line)
 	 * own code and data are pages of the memory it manages and must never be handed out.
 	 */
 	memblock_reserve(0, PAGE_ALIGN((unsigned long)_end - hosted_memory_base));
+
+	/* The guest's first files are in memory as well, until the kernel has unpacked them. */
+	phys_initrd_start = hosted_host->first_files;
+	phys_initrd_size = hosted_host->first_files_size;
+	reserve_initrd_mem();
 
 	/* The processors the host gives, each a thread of it that the kernel starts. */
 	for (cpu = 0; cpu < processors; cpu++) {

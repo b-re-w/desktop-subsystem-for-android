@@ -98,6 +98,9 @@
  * Then it checks the Internet's protocols: 27. it turns the guest's own network device on, and
  * reads from a connection what it wrote to the other end, once at 127.0.0.1 and once at ::1.
  *
+ * Then it checks the first files the host gave: 28. it finds one among its own, and says so.
+ * Without them it passes over the check.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -2058,6 +2061,25 @@ fault_after:
 	leaq	at_six(%rip), %r15
 	call	connected
 
+	/* 28. */
+	leaq	first_path(%rip), %rdi
+	call	read_whole
+	js	1f
+	movl	$69, %ebx
+	cmpq	$(word_end - word), %r15
+	jne	failed
+	leaq	word(%rip), %rsi
+	movl	$(word_end - word), %edx
+	call	count
+	cmpq	$1, %rax
+	jne	failed
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	first_line(%rip), %rsi
+	movl	$(first_line_end - first_line), %edx
+	syscall
+1:
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2762,6 +2784,12 @@ once_soon:
 	.quad	0, 0, 0, 1000000
 when_read:
 	.long	1, 0x64, 0
+/* The twenty-eighth check: a file the host gave, and what is said of it. */
+first_path:
+	.asciz	"/first.txt"
+first_line:
+	.ascii	"init: the host's first files are here\n"
+first_line_end:
 /* The twenty-seventh check: the guest's own network device, to be turned on, and two addresses. */
 	.balign	8
 loopback:

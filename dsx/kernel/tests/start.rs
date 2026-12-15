@@ -76,6 +76,7 @@ fn options() -> Options {
         command_line: "quiet loglevel=0".into(),
         processors: 1,
         folders: Vec::new(),
+        first_files: Vec::new(),
     }
 }
 
@@ -379,6 +380,35 @@ fn fr48_the_kernels_random_numbers_begin_with_the_hosts() {
     assert_eq!(ended, Ended::Halted(1));
 }
 
+#[test]
+fn fr48_the_kernel_finds_the_guests_first_files_in_its_memory() {
+    let _alone = alone();
+    // Prints the bytes the table says are the first files, and halts with 7.
+    let code = [
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x8b, 0x3b, // mov rdi, [rbx]: where the kernel's memory is
+        0x48, 0x03, 0xbb, 0xd8, 0x01, 0x00, 0x00, // add rdi, [rbx + 472]: first_files
+        0x48, 0x8b, 0xb3, 0xe0, 0x01, 0x00, 0x00, // mov rsi, [rbx + 480]: first_files_size
+        0xff, 0x53, 0x28, // call [rbx + 40]: print
+        0xbf, 0x07, 0x00, 0x00, 0x00, // mov edi, 7
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    // More than a page, and not a whole number of them.
+    let files: Vec<u8> = (0..5000u32).map(|at| (at % 251) as u8).collect();
+    let options = Options {
+        first_files: files.clone(),
+        ..options()
+    };
+    let mut printed = Vec::new();
+    let ended = run(&image_of(&code), &options, &mut |text| {
+        printed.extend_from_slice(text)
+    });
+    assert_eq!(ended.unwrap(), Ended::Halted(7));
+    assert!(printed == files, "the files are in the kernel's memory");
+}
+
 /// Opens an address space, maps two pages at 0x400000 from 0x3000 to read and write, unmaps
 /// the second, closes the space if `close`, and halts with the space's number.
 fn space_user(close: bool) -> Vec<u8> {
@@ -622,8 +652,17 @@ fn nfr5_a_kernel_that_cannot_be_started_is_an_error_with_the_reason() {
     };
     assert_eq!(
         run(&image, &small, &mut nothing).unwrap_err().to_string(),
-        "the kernel's image takes 4096 bytes and its memory is only 4096"
+        "the kernel's image and its first files take 4096 bytes and its memory is only 4096"
     );
+
+    let full = Options {
+        first_files: vec![0; (1 << 20) - 4096],
+        ..options()
+    };
+    assert!(matches!(
+        run(&image, &full, &mut nothing),
+        Err(StartError::TooLittleMemory { .. })
+    ));
 
     let split = Options {
         command_line: "a\0b".into(),
