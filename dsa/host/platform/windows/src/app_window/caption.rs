@@ -1176,7 +1176,12 @@ impl CaptionWindow {
         let key_map = if self.app_drawn.get() {
             None
         } else {
-            super::key_mapping::caption_cells(hwnd as isize, &layout, dpi)
+            let look = dsa_host_core::key_map_hud::TitleBarLook::of(
+                self.shown(),
+                self.active.get(),
+                self.fill(),
+            );
+            super::key_mapping::caption_cells(hwnd as isize, &layout, dpi, &look)
         };
         let now = Some((
             layout,

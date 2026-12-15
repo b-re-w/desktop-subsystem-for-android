@@ -2628,6 +2628,123 @@ impl TitleStyle {
     };
 }
 
+/// The title bar the key map cells sit on now: its color, whether its own name and glyphs are
+/// light (over a dark bar) or dark, and whether its window is the active one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TitleBarLook {
+    pub bar: Color,
+    pub light_ink: bool,
+    pub active: bool,
+}
+
+impl TitleBarLook {
+    /// The look of a title bar whose glyphs are in `tone`, over `fill` (0xAARRGGBB) when the
+    /// band has one, else the system's bar of that tone.
+    pub fn of(
+        tone: crate::compositor::caption::CaptionTone,
+        active: bool,
+        fill: Option<u32>,
+    ) -> TitleBarLook {
+        let light_ink = tone == crate::compositor::caption::CaptionTone::LightGlyphs;
+        let bar = match fill.filter(|f| f >> 24 != 0) {
+            Some(f) => rgb(f & 0xff_ffff, 1.0),
+            None if light_ink => rgb(0x202020, 1.0),
+            None => rgb(0xf3f3f3, 1.0),
+        };
+        TitleBarLook {
+            bar,
+            light_ink,
+            active,
+        }
+    }
+
+    /// The active dark bar a platform's style is drawn on by default.
+    pub fn of_style(style: &TitleStyle) -> TitleBarLook {
+        TitleBarLook {
+            bar: style.bar,
+            light_ink: crate::key_map_theme::luminance(style.bar) < 0.18,
+            active: true,
+        }
+    }
+}
+
+/// The colors the title bar's key map cells are drawn in on a bar, each opaque and chosen
+/// for contrast with the bar: words at least 4.5 to 1, lines and shapes at least 3 to 1.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TitleColors {
+    /// The words, the icons and the chips' words and lines: the title's own ink, dimmed a
+    /// little while the window is not the active one.
+    pub ink: Color,
+    /// The eye's icon and words while the hints are off.
+    pub quiet: Color,
+    /// The switch's track while on, the pencil and the eye's line: the app's color, else
+    /// the system's accent, made to stand out from the bar.
+    pub accent: Color,
+    /// The switch's knob while on: white on a dark accent, black on a light one.
+    pub knob_on: Color,
+    /// The chips' fill: a faint tint of the ink.
+    pub chip_fill: Color,
+}
+
+/// `over` laid at `alpha` on `under`, as one opaque color.
+fn over(over: Color, alpha: f32, under: Color) -> Color {
+    let a = alpha.clamp(0.0, 1.0);
+    (
+        over.0 * a + under.0 * (1.0 - a),
+        over.1 * a + under.1 * (1.0 - a),
+        over.2 * a + under.2 * (1.0 - a),
+        1.0,
+    )
+}
+
+/// `ink` on `bar` at `alpha`, or as little less dim as keeps it `least` to 1 against the bar.
+fn dimmed(ink: Color, alpha: f32, bar: Color, least: f32) -> Color {
+    use crate::key_map_theme::contrast;
+    let mut a = alpha;
+    while a < 1.0 && contrast(over(ink, a, bar), bar) < least {
+        a = (a + 0.05).min(1.0);
+    }
+    over(ink, a, bar)
+}
+
+/// The colors of the title bar's key map cells on `look`, with the app's color `app_color`
+/// (0xAARRGGBB, 0 for none) and the platform's accent from `style`.
+pub fn title_colors(look: &TitleBarLook, style: &TitleStyle, app_color: u32) -> TitleColors {
+    use crate::key_map_theme::{contrast, title_accent};
+    let base = if look.light_ink {
+        (1.0, 1.0, 1.0, 1.0)
+    } else {
+        (0.0, 0.0, 0.0, 1.0)
+    };
+    // Inactive, the words dim as the title does, but never below 4.5 to 1.
+    let ink = if look.active {
+        base
+    } else {
+        dimmed(base, 0.72, look.bar, 4.5)
+    };
+    let quiet = dimmed(base, 0.6, look.bar, 4.5);
+    let app = (app_color >> 24 != 0).then(|| rgb(app_color & 0xff_ffff, 1.0));
+    let mut accent = title_accent(Some(app.unwrap_or(style.accent)), style.accent, look.bar);
+    if contrast(accent, look.bar) < 3.0 {
+        // Neither the app's color nor the system's accent stands out: the ink does.
+        accent = ink;
+    }
+    let white = (1.0, 1.0, 1.0, 1.0);
+    let black = (0.0, 0.0, 0.0, 1.0);
+    let knob_on = if contrast(white, accent) >= contrast(black, accent) {
+        white
+    } else {
+        black
+    };
+    TitleColors {
+        ink,
+        quiet,
+        accent,
+        knob_on,
+        chip_fill: over(ink, 0.08, look.bar),
+    }
+}
+
 /// What a title bar too narrow for every part of the buttons leaves out, in order: first the
 /// shortcut chips, then the words of the switch and the eye, then the pencil's words. A
 /// button whose words are left out keeps its icon, and its name stays its accessible name.
@@ -2747,7 +2864,16 @@ impl KeyMapCells {
     /// icons, the switch, an eye that is lit while the hints show, the pencil in the app's
     /// accent, and the help. The icons are the host's own ([`Prim::Icon`]).
     pub fn prims(&self, state: &CaptionKeyMap) -> Vec<Prim> {
-        use crate::key_map_theme::{title_accent, PILL};
+        match self.style {
+            Some(style) => self.prims_on(state, &TitleBarLook::of_style(&style)),
+            None => Vec::new(),
+        }
+    }
+
+    /// The cells as drawn on the title bar `look`: every color is the bar's own ink or
+    /// accent, so they read on light and dark bars, active or not ([`title_colors`]).
+    pub fn prims_on(&self, state: &CaptionKeyMap, look: &TitleBarLook) -> Vec<Prim> {
+        use crate::key_map_theme::PILL;
         let Some(style) = self.style else {
             return Vec::new();
         };
@@ -2758,12 +2884,9 @@ impl KeyMapCells {
             .map_or(1.0, |(_, r)| r.3 as f32 / style.height)
             .max(0.5);
         let line = k.max(1.0);
-        let app = (state.app_color >> 24 != 0).then(|| {
-            let c = state.app_color;
-            rgb(c & 0xff_ffff, 1.0)
-        });
-        let accent = title_accent(app, style.accent, style.bar);
-        let white = (1.0, 1.0, 1.0, 1.0);
+        let colors = title_colors(look, &style, state.app_color);
+        let accent = colors.accent;
+        let white = colors.ink;
         let mix = |c: Color, a: f32| (c.0, c.1, c.2, a);
         let chips = state.hints && self.fold == Fold::Whole;
         let words = self.fold < Fold::NoLabels;
@@ -2792,10 +2915,12 @@ impl KeyMapCells {
                     });
                     let (tw, th) = (style.track.0 * k, style.track.1 * k);
                     let track = [at, centre_y - th / 2.0, at + tw, centre_y + th / 2.0];
+                    // As Windows 11 draws a switch: off, an outline and a knob in the ink;
+                    // on, a track of the accent and a knob that stands out from it.
                     out.push(Prim::Polygon {
                         points: shape::rounded(track, th / 2.0),
-                        fill: Some(if state.on { accent } else { mix(white, 0.0) }),
-                        stroke: Some((if state.on { accent } else { style.off }, line)),
+                        fill: state.on.then_some(accent),
+                        stroke: Some((if state.on { accent } else { white }, line)),
                     });
                     let knob = style.knob * k;
                     let travel = tw - knob - (th - knob);
@@ -2803,7 +2928,7 @@ impl KeyMapCells {
                     out.push(Prim::Circle {
                         centre: (kx + knob / 2.0, centre_y),
                         radius: knob / 2.0,
-                        fill: Some(if state.on { white } else { style.off }),
+                        fill: Some(if state.on { colors.knob_on } else { white }),
                         stroke: None,
                         dashed: false,
                     });
@@ -2832,7 +2957,7 @@ impl KeyMapCells {
                             });
                         }
                     }
-                    let ink = if state.hints { white } else { mix(white, 0.55) };
+                    let ink = if state.hints { white } else { colors.quiet };
                     out.push(Prim::Icon {
                         rect: [
                             at,
@@ -2932,17 +3057,10 @@ impl KeyMapCells {
                 };
                 out.push(Prim::Polygon {
                     points: shape::rounded(chip, r),
-                    fill: None,
-                    stroke: Some((mix(white, 0.22), line)),
+                    fill: Some(colors.chip_fill),
+                    stroke: Some((white, line)),
                 });
-                out.push(text(
-                    chip,
-                    &state.chips[n],
-                    px,
-                    false,
-                    mix(white, 0.62),
-                    Align::Center,
-                ));
+                out.push(text(chip, &state.chips[n], px, false, white, Align::Center));
             }
         }
         out
@@ -3672,6 +3790,43 @@ mod tests {
             Some(KeyMapCell::Switch)
         );
         assert!(!cells.prims(&state).is_empty());
+    }
+
+    #[test]
+    fn fr44_the_title_bar_switch_and_chips_stand_out_on_light_and_dark_bars() {
+        use crate::compositor::caption::CaptionTone;
+        use crate::key_map_theme::contrast;
+        let layout = CaptionLayout::new(1600, 32, 96, 4);
+        for style in [TitleStyle::WINDOWS, TitleStyle::MACOS, TitleStyle::GNOME] {
+            for tone in [CaptionTone::LightGlyphs, CaptionTone::DarkGlyphs] {
+                for active in [true, false] {
+                    for app in [0, 0xffff_ee00, 0xff00_1040, 0xff4c_c2ff] {
+                        let look = TitleBarLook::of(tone, active, None);
+                        let c = title_colors(&look, &style, app);
+                        let what = format!("{tone:?}, active {active}, app {app:08x}");
+                        assert!(contrast(c.ink, look.bar) >= 4.5, "words, {what}");
+                        assert!(contrast(c.ink, c.chip_fill) >= 4.5, "chip words, {what}");
+                        assert!(contrast(c.quiet, look.bar) >= 4.5, "quiet eye, {what}");
+                        assert!(contrast(c.accent, look.bar) >= 3.0, "track on, {what}");
+                        assert!(contrast(c.knob_on, c.accent) >= 3.0, "knob on, {what}");
+                        // Off, the switch is an outline and a knob in the ink.
+                        let mut state = caption_state();
+                        state.on = false;
+                        state.app_color = app;
+                        let cells = KeyMapCells::of(&layout, 96, &state, &style);
+                        let drawn = cells.prims_on(&state, &look);
+                        assert!(drawn.iter().any(|p| matches!(
+                            p,
+                            Prim::Polygon { fill: None, stroke: Some((ink, _)), .. } if *ink == c.ink
+                        )));
+                        assert!(drawn.iter().any(|p| matches!(
+                            p,
+                            Prim::Text { text, color, .. } if text == "Ctrl+Shift+K" && *color == c.ink
+                        )));
+                    }
+                }
+            }
+        }
     }
 
     fn caption_state() -> CaptionKeyMap {
