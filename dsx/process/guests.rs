@@ -214,10 +214,9 @@ impl Spaces for Guests {
     fn thread_open(&self, space: u64) -> Option<u64> {
         let mut held = self.held();
         let memory = held.memory.clone()?;
-        let others = held.threads.values().any(|thread| thread.space == space);
         let known = held.spaces.get_mut(&space)?;
-        let (guest, channel) = match (&known.guest, others) {
-            (None, _) => {
+        let (guest, channel) = match &known.guest {
+            None => {
                 let guest =
                     Guest::start(&self.program, &memory, known.queue_at, known.queue_pages).ok()?;
                 known.queue = Some(Changes::new(memory, known.queue_at, known.queue_pages));
@@ -226,9 +225,9 @@ impl Spaces for Guests {
                 let channel = guest.channel.clone();
                 (guest, channel)
             }
-            (Some(guest), true) => (guest.clone(), guest.thread().ok()?),
-            // A process whose every thread ended runs no more: it has ended itself.
-            (Some(_), false) => return None,
+            // Also when every thread of it has ended: the kernel starts a thread here when
+            // it first runs it, and those before it may have ended by then.
+            Some(guest) => (guest.clone(), guest.thread().ok()?),
         };
         let Some(Request::Start { place }) = channel.next() else {
             return None;

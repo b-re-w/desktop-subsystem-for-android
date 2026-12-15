@@ -41,7 +41,10 @@
  * Then it checks what the kernel tells of itself: 14. the functions the program's own task is
  * in, and an event of the kernel that the program turned on.
  *
- * Then it says what two things cost: 15. a system call that does next to nothing, and a page
+ * Then it checks that a process is its last thread's: 15. a child starts a thread that has
+ * not run yet when the child's first thread ends, and the new thread ends the child.
+ *
+ * Then it says what two things cost: 16. a system call that does next to nothing, and a page
  * of memory that is mapped, written once and taken away again.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
@@ -122,7 +125,7 @@
 #define SOCK_STREAM	1
 /* The fourteenth check: the fewest functions a task that reads its own stack is in. */
 #define LEAST_DEPTH	4
-/* The fifteenth check: how often each thing is done to say what one time costs. */
+/* The sixteenth check: how often each thing is done to say what one time costs. */
 #define CALLS		20000
 #define MAPPINGS	2000
 #define PAGE		4096
@@ -849,7 +852,24 @@ fault_after:
 	testq	%rax, %rax
 	jz	failed
 
-	/* 15. */
+	/* 15. A few times, as the two threads might still run in the other order. */
+	movl	$4, %r12d
+1:	movl	$57, %eax		/* fork */
+	syscall
+	movl	$201, %ebx
+	testq	%rax, %rax
+	js	failed
+	jz	leaver
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$202, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	decl	%r12d
+	jnz	1b
+
+	/* 16. */
 	leaq	began(%rip), %rsi
 	call	now
 	movl	$CALLS, %r12d
@@ -925,6 +945,39 @@ await:
 	syscall
 	movl	child_status(%rip), %eax
 	ret
+
+/*
+ * The process of the fifteenth check: on one processor only, where the thread it starts waits
+ * until its first thread has ended. The new thread ends the process, with status 7.
+ */
+leaver:
+	movl	$203, %eax		/* sched_setaffinity */
+	xorl	%edi, %edi
+	movl	$8, %esi
+	leaq	one_processor(%rip), %rdx
+	syscall
+	movl	$203, %ebx
+	testq	%rax, %rax
+	js	failed
+	movl	$56, %eax		/* clone */
+	movl	$CLONE_THREADS, %edi
+	leaq	stacks + THREAD_STACK(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	movl	$204, %ebx
+	testq	%rax, %rax
+	js	failed
+	jz	1f
+	movl	$60, %eax		/* exit: this thread alone */
+	movl	$5, %edi
+	syscall
+	ud2
+1:	movl	$231, %eax		/* exit_group */
+	movl	$7, %edi
+	syscall
+	ud2
 
 /* Reads the registers of process r14. */
 look:
@@ -1307,6 +1360,10 @@ unlocked:
 	.long	0
 round_down:
 	.long	ROUND_DOWN
+
+	.balign	8
+one_processor:
+	.quad	1
 
 	.data
 call_cost:
