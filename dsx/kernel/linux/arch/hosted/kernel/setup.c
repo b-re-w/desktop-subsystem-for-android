@@ -168,6 +168,7 @@ void machine_power_off(void)
 asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 {
 	static const char here[] = "hosted: the kernel is in the host process\n";
+	static const char cut[] = "hosted: the command line is too long, and its end is lost\n";
 
 	hosted_host = host;
 	hosted_memory_base = host->memory_base;
@@ -188,7 +189,8 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 	host->fault_continue((unsigned long)hosted_try_begin, (unsigned long)hosted_try_end,
 			     (unsigned long)hosted_try_failed);
 
-	strscpy(boot_command_line, host->command_line, COMMAND_LINE_SIZE);
+	if (strscpy(boot_command_line, host->command_line, COMMAND_LINE_SIZE) < 0)
+		host->print(cut, sizeof(cut) - 1);
 
 	start_kernel();
 }
