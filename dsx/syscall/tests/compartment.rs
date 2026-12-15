@@ -581,3 +581,59 @@ fn fr54_cpuid_in_a_compartment_gives_the_host_processors_own_values() {
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
 }
+
+// nop; inc eax; mov eax, 39; syscall; int3; nop; syscall
+const STEPS: &[u8] = &[
+    0x90, 0xFF, 0xC0, 0xB8, 39, 0, 0, 0, 0x0F, 0x05, 0xCC, 0x90, 0x0F, 0x05,
+];
+
+#[test]
+fn fr48_a_breakpoint_leaves_the_thread_behind_it() {
+    let Some(_turn) = hypervisor() else { return };
+    for trap in [SyscallTrap::Target, SyscallTrap::Undefined] {
+        let (compartment, _text, _page) = with_code(trap, STEPS, Access::READ_WRITE);
+        let mut thread = compartment
+            .thread(CODE_AT, DATA_AT + 0x1000)
+            .expect("a thread");
+        assert_eq!(thread.run().unwrap(), Exit::Syscall, "{trap:?}");
+        assert_eq!(thread.run().unwrap(), Exit::Fault { vector: 3 }, "{trap:?}");
+        assert_eq!(
+            thread.frame().unwrap()[x86_64::FRAME_RIP],
+            CODE_AT + 11,
+            "{trap:?}"
+        );
+        // Run again, the code goes on rather than meeting the breakpoint for ever.
+        assert_eq!(thread.run().unwrap(), Exit::Syscall, "{trap:?}");
+    }
+}
+
+#[test]
+fn fr48_a_thread_with_the_trap_flag_leaves_after_each_instruction() {
+    let Some(_turn) = hypervisor() else { return };
+    const TRAP_FLAG: u64 = 0x100;
+    for trap in [SyscallTrap::Target, SyscallTrap::Undefined] {
+        let (compartment, _text, _page) = with_code(trap, STEPS, Access::READ_WRITE);
+        let mut thread = compartment
+            .thread(CODE_AT, DATA_AT + 0x1000)
+            .expect("a thread");
+        let step = Exit::Fault { vector: 1 };
+        // A step over a system call is told as the call, with the thread behind it.
+        for (exit, behind) in [
+            (step, 1),
+            (step, 3),
+            (step, 8),
+            (Exit::Syscall, 10),
+            (Exit::Fault { vector: 3 }, 11),
+            (step, 12),
+        ] {
+            let mut frame = thread.frame().unwrap();
+            frame[x86_64::FRAME_RFLAGS] |= TRAP_FLAG;
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), exit, "{trap:?} to +{behind}");
+            let frame = thread.frame().unwrap();
+            assert_eq!(frame[x86_64::FRAME_RIP], CODE_AT + behind, "{trap:?}");
+            // What the kernel reads are the code's own flags and the one it asked for.
+            assert_eq!(frame[x86_64::FRAME_RFLAGS] & !0xFF, TRAP_FLAG, "{trap:?}");
+        }
+    }
+}

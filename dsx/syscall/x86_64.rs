@@ -253,6 +253,10 @@ pub fn user_start(
 
 /// The two bytes of the `syscall` instruction.
 pub const SYSCALL_INSTRUCTION: [u8; 2] = [0x0F, 0x05];
+/// The one byte of the breakpoint instruction. The other form, `int 3`, has two.
+pub const BREAKPOINT: u8 = 0xCC;
+/// The flag that keeps an instruction from raising a debug exception twice.
+pub const RESUME_FLAG: u64 = 1 << 16;
 
 #[cfg(test)]
 mod tests {
