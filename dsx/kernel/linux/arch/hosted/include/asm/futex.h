@@ -8,7 +8,7 @@
 /*
  * Changes to a word of the current process that its threads change too, each done as one step.
  * The kernel calls both with page faults off: -EFAULT when the page is not at hand, and the
- * kernel then brings it and asks again.
+ * kernel then brings it and asks again; -EIO when the host cannot read it.
  */
 
 /* Put `newval` in the word if it holds `oldval`; what it held goes to `uval`. */

@@ -26,8 +26,13 @@ unsigned long __must_check __clear_user(void __user *to, unsigned long count);
  */
 int hosted_user_fault(unsigned long address, unsigned int access);
 
+/* Whether the page at `address`, which the process has in its tables, can be read. */
+bool hosted_page_readable(unsigned long address);
+
 /* Copies memory of the kernel that may not be there: 0, or -EFAULT (mm/maccess.S). */
 int hosted_try_copy(void *to, const void *from, unsigned long count);
+/* Puts `new` in the word if it holds `*old`; what it held goes to `*old`. 0, or -EFAULT. */
+int hosted_try_cmpxchg(u32 *word, u32 *old, u32 new);
 extern const char hosted_try_begin[], hosted_try_end[], hosted_try_failed[];
 
 /*

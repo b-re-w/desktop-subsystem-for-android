@@ -2,6 +2,8 @@
 #ifndef _ASM_HOSTED_CACHEFLUSH_H
 #define _ASM_HOSTED_CACHEFLUSH_H
 
+#include <linux/types.h>
+
 /*
  * There is no cache to flush. The kernel calls flush_cache_vmap once it has written a new
  * mapping of its own into its page tables, which is when the host process has to learn of
@@ -9,6 +11,17 @@
  */
 void flush_cache_vmap(unsigned long start, unsigned long end);
 #define flush_cache_vmap flush_cache_vmap
+
+/*
+ * A debugger's reads and writes of another process's page. The page may be a host file's that
+ * the host cannot read any more. These have no way to fail, so the kernel's log says that the
+ * bytes are not there, and what is read is zeros.
+ */
+void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool read);
+#define copy_to_user_page(vma, page, address, to, from, count)		\
+	hosted_copy_for_other(to, from, count, false)
+#define copy_from_user_page(vma, page, address, to, from, count)	\
+	hosted_copy_for_other(to, from, count, true)
 
 #include <asm-generic/cacheflush.h>
 

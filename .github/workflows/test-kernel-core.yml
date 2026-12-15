@@ -273,15 +273,16 @@ jobs:
       - name: Run the kernel's first program in a guest process
         working-directory: dsx
         run: |
-          cargo build -q -p dsx-process
+          cargo build -q -p dsx-process --bins --example lose
           # A folder of the host with a file and a folder, which the program mounts.
           mkdir -p "$RUNNER_TEMP/shared/inner"
           printf 'from the host\n' > "$RUNNER_TEMP/shared/word.txt"
           cargo test -q -p dsx-files --test folder
           status=0
           # The program reads a line from its console: the host process is given it on its
-          # own input, which it passes to the kernel.
-          printf 'dsx\n' | timeout 120 target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          # own input, which it passes to the kernel. A file in the folder is lost while the
+          # program has it mapped.
+          printf 'dsx\n' | timeout 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           tail -n 16 "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
@@ -291,6 +292,10 @@ jobs:
           # What the program wrote to its output came out of the host process.
           if ! grep -q "init: a guest program runs" "$RUNNER_TEMP/guest.txt"; then
             echo "the line the kernel's first program wrote was not shown" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the pages of a lost file are told as lost" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program was not told that the file it had mapped was lost" >&2
             exit 1
           fi
           if ! grep -q "Free page reporting enabled" "$RUNNER_TEMP/guest.txt"; then

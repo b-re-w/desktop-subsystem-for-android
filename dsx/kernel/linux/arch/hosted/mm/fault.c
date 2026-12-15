@@ -16,7 +16,7 @@ int hosted_user_fault(unsigned long address, unsigned int access)
 	unsigned int flags = FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
 	vm_flags_t needs = VM_READ | VM_WRITE | VM_EXEC;
 	struct vm_area_struct *vma;
-	bool unused;
+	bool unused, attached;
 	vm_fault_t fault;
 	int error = -EFAULT;
 
@@ -46,6 +46,7 @@ int hosted_user_fault(unsigned long address, unsigned int access)
 		if (!(vma->vm_flags & needs))
 			break;
 		unused = hosted_page_unused(mm, address);
+		attached = hosted_page_attached(mm, address, access);
 		fault = handle_mm_fault(vma, address, flags, NULL);
 		if (fault & VM_FAULT_COMPLETED)
 			return 0;
@@ -75,7 +76,12 @@ int hosted_user_fault(unsigned long address, unsigned int access)
 		else
 			hosted_space_sync(mm, address, address + PAGE_SIZE);
 		mmap_read_unlock(mm);
-		return 0;
+		/*
+		 * A page that was attached already is touched in vain when another thread had
+		 * it attached just now, and also when the host cannot read it: it is a file's,
+		 * and the disk is gone. Then it would be touched in vain for ever.
+		 */
+		return attached && !hosted_page_readable(address) ? -EIO : 0;
 	}
 	mmap_read_unlock(mm);
 	return error;

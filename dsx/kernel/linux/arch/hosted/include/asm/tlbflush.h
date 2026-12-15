@@ -25,6 +25,9 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 /* Whether the tables hold a page at `address` that this process has not used yet. */
 bool hosted_page_unused(struct mm_struct *mm, unsigned long address);
 
+/* Whether the tables hold a page at `address` attached for `access` (HOSTED_ACCESS_*). */
+bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access);
+
 /*
  * The process used the page at `address`, which the tables already held: attach it, and with
  * it the pages around it that the tables hold too.
