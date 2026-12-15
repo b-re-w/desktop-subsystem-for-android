@@ -7,6 +7,7 @@
 #include <linux/hw_random.h>
 #include <linux/init.h>
 #include <linux/minmax.h>
+#include <linux/string.h>
 
 #include <asm/archrandom.h>
 

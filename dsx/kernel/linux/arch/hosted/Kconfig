@@ -7,6 +7,10 @@
 # When the machine sleeps is the host's to say, so the kernel has no way to put it to sleep.
 # HIBERNATE_CALLBACKS turns on what belongs to sleep without one: counting what asks the
 # machine to stay awake, and the events the tracer's power file takes for granted.
+#
+# Programs for BPF run in the kernel's interpreter: no compiler for them is here yet, and the
+# kernel's own stand-in for one leaves each program as it was. HAVE_EBPF_JIT is so that a guest
+# finds the switch for the compiler, which Android's loader turns on before it loads anything.
 
 config HOSTED
 	def_bool y
@@ -21,6 +25,7 @@ config HOSTED
 	select HAVE_ARCH_MMAP_RND_BITS
 	select HAVE_ARCH_SECCOMP_FILTER
 	select HAVE_ARCH_TRACEHOOK
+	select HAVE_EBPF_JIT
 	select HAVE_EXIT_THREAD
 	select HAVE_PAGE_SIZE_4KB
 	select HIBERNATE_CALLBACKS
