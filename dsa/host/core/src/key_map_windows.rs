@@ -431,9 +431,14 @@ pub fn editor_menu_entries(
         command: EditorCommand::SaveClose,
         label: text.save_close.to_string(),
         checked: false,
+        shortcut: Some("Ctrl+S"),
+    });
+    entries.push(EditorMenuEntry::Item {
+        command: EditorCommand::Discard,
+        label: text.discard.to_string(),
+        checked: false,
         shortcut: Some("Esc"),
     });
-    entries.push(item(EditorCommand::Discard, text.discard, false));
     entries
 }
 
@@ -1090,9 +1095,20 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         };
         if let Some(editor) = mapped.editor.as_mut() {
             // Every key is the editor's while it is open, and none reaches the app.
+            // While a list of the header is open, Esc closes only that list.
+            if down
+                && code == crate::keys::keycode::ESCAPE
+                && (mapped.menu || mapped.list.is_some())
+            {
+                mapped.menu = false;
+                mapped.list = None;
+                out.redraw(window);
+                return (true, out);
+            }
             if down {
                 match editor.key_held(code, held) {
-                    EditorKey::Close => out = self.toggle_editor(window, true, frame, now),
+                    EditorKey::Cancel => out = self.toggle_editor(window, false, frame, now),
+                    EditorKey::Save => out = self.toggle_editor(window, true, frame, now),
                     EditorKey::Changed => {
                         mapped.warning = None;
                         out.redraw(window);
@@ -1600,6 +1616,8 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 ("Del".to_string(), words.delete.to_string()),
                 (format!("{modifier}+D"), words.duplicate.to_string()),
                 (format!("{modifier}+Z"), self.words.undo.to_string()),
+                (format!("{modifier}+S"), self.words.save.to_string()),
+                ("Esc".to_string(), words.cancel_edits.to_string()),
                 (
                     MapShortcut::Edit.keys_in(style).to_string(),
                     words.close_editor.to_string(),
@@ -2418,6 +2436,17 @@ mod tests {
         KeyMapWindows::new(ShortcutStyle::Control, key_map_text(UiLanguage::English))
     }
 
+    fn ctrl() -> Modifiers {
+        Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        }
+    }
+
+    fn save_key() -> u32 {
+        keycode::letter('s').unwrap()
+    }
+
     fn ctrl_shift() -> Modifiers {
         Modifiers {
             ctrl: true,
@@ -2623,7 +2652,7 @@ mod tests {
     }
 
     #[test]
-    fn fr44_the_editor_opens_takes_every_key_and_saves_what_it_made_on_esc() {
+    fn fr44_the_editor_opens_takes_every_key_and_saves_what_it_made_on_ctrl_s() {
         let mut windows = host();
         windows.window_opened(1, GAME, 7);
         let now = Instant::now();
@@ -2645,11 +2674,80 @@ mod tests {
         let scene = windows.scene(1, &frame, now).unwrap();
         assert!(scene.editing && scene.instructions.is_some());
         assert_eq!(scene.marks.len(), 1);
-        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        let (_, out) = windows.key(1, save_key(), true, ctrl(), &frame, now);
         let saved = out.save.expect("the map is kept");
         assert_eq!(saved.controls[0].keys, vec![keycode::SPACE]);
         assert!(!saved.on, "a new map stays off until the user turns it on");
         assert!(!windows.editing(1));
+    }
+
+    #[test]
+    fn fr44_esc_drops_the_edits_and_closes_the_editor() {
+        // The owner decided on 2026-12-15 that Esc cancels the edits and closes the editor.
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        windows.set_maps(&[space_tap(true)], &frame);
+        let now = Instant::now();
+        let e = keycode::letter('e').unwrap();
+        windows.key(1, e, true, ctrl_shift(), &frame, now);
+        let menu = windows.editor_menu(1, (100.0, 100.0), &frame).unwrap();
+        windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Tap), &frame, now);
+        windows.key(1, keycode::ENTER, true, Modifiers::default(), &frame, now);
+        assert_eq!(windows.scene(1, &frame, now).unwrap().marks.len(), 2);
+        let (taken, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        assert!(taken && !windows.editing(1));
+        assert_eq!(out.save, None);
+        assert_eq!(windows.map(GAME).controls.len(), 1);
+        // The legend names both keys.
+        windows.key(1, e, true, ctrl_shift(), &frame, now);
+        let legend = windows.scene(1, &frame, now).unwrap().legend;
+        assert!(legend.iter().any(|(keys, _)| keys == "Esc"));
+        assert!(legend.iter().any(|(keys, _)| keys == "Ctrl+S"));
+    }
+
+    #[test]
+    fn fr44_esc_closes_only_an_open_list_or_a_waiting_key() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        windows.set_maps(&[space_tap(true)], &frame);
+        let now = Instant::now();
+        let e = keycode::letter('e').unwrap();
+        windows.key(1, e, true, ctrl_shift(), &frame, now);
+        // A list of the header is open: Esc closes the list, not the editor.
+        windows.hud_button(1, HudButton::ProfileList, &frame, now);
+        assert!(windows
+            .scene(1, &frame, now)
+            .unwrap()
+            .editor
+            .unwrap()
+            .list
+            .is_some());
+        windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        assert!(windows.editing(1));
+        assert!(windows
+            .scene(1, &frame, now)
+            .unwrap()
+            .editor
+            .unwrap()
+            .list
+            .is_none());
+        windows.hud_button(1, HudButton::ThemeMenu, &frame, now);
+        windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        assert!(windows.editing(1));
+        assert!(windows
+            .scene(1, &frame, now)
+            .unwrap()
+            .editor
+            .unwrap()
+            .menu
+            .is_none());
+        // A macro step waiting for its key: Esc cancels only that.
+        let mut editor = KeyMapEditor::new(space_tap(true));
+        editor.selected = Some(0);
+        editor.recording_step = true;
+        assert_eq!(editor.key(keycode::ESCAPE), EditorKey::Changed);
+        assert!(!editor.recording_step);
+        assert_eq!(editor.key(keycode::ESCAPE), EditorKey::Cancel);
     }
 
     #[test]
@@ -2664,7 +2762,7 @@ mod tests {
         let menu = windows.editor_menu(1, (100.0, 100.0), &frame).unwrap();
         windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Hold), &frame, now);
         assert_eq!(windows.scene(1, &frame, now).unwrap().marks.len(), 2);
-        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        let (_, out) = windows.key(1, save_key(), true, ctrl(), &frame, now);
         assert!(!windows.editing(1));
         // The map stays as it was: nothing to save, and the window keeps only the tap.
         assert_eq!(out.save, None);
@@ -2946,7 +3044,7 @@ mod tests {
         windows.editor_command(1, &menu, EditorCommand::LeftButton, &frame, now);
         let scene = windows.scene(1, &frame, now).unwrap();
         assert_eq!(scene.marks[0].label, "LMB");
-        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        let (_, out) = windows.key(1, save_key(), true, ctrl(), &frame, now);
         let saved = out.save.expect("the map is kept");
         assert_eq!(saved.controls[0].mouse_button, key_map::LEFT_BUTTON);
         assert!(saved.controls[0].keys.is_empty());
@@ -3027,8 +3125,8 @@ mod tests {
         let scene = windows.scene(1, &frame, now).unwrap();
         assert_eq!(scene.marks[0].label, "Ctrl+Shift+M");
         assert_eq!(scene.marks[0].radius, 0.3 * 500.0);
-        // Esc keeps it, with no key.
-        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        // Ctrl+S keeps it, with no key.
+        let (_, out) = windows.key(1, save_key(), true, ctrl(), &frame, now);
         let saved = out.save.expect("the mouse view is kept");
         assert_eq!(saved.controls[0].kind, ControlKind::MouseView);
         assert_eq!(saved.controls[0].sensitivity, 2.0);
@@ -3208,7 +3306,7 @@ mod tests {
         windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Hold), &frame, now);
         windows.key(1, keycode::SPACE, true, Modifiers::default(), &frame, now);
         // The first try to save warns and keeps the editor open.
-        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        let (_, out) = windows.key(1, save_key(), true, ctrl(), &frame, now);
         assert_eq!(out.save, None);
         assert!(windows.editing(1));
         let warning = windows
@@ -3216,7 +3314,7 @@ mod tests {
             .and_then(|scene| scene.warning);
         assert!(warning.is_some_and(|words| words.contains('2')));
         // The next keeps the map, and the first control takes the key.
-        let (_, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
+        let (_, out) = windows.key(1, save_key(), true, ctrl(), &frame, now);
         let saved = out.save.expect("the map is kept");
         assert_eq!(saved.conflicts(), vec![0, 1]);
         assert_eq!(saved.control_of(Trigger::Key(keycode::SPACE)), Some(0));
