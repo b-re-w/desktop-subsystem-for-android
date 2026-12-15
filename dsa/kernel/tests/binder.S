@@ -6,11 +6,13 @@
  * written by the kernel into pages of the other process, which that process only reads, so
  * every answer shows that the pages the kernel put there are the ones it sees. Then it hands
  * the child an open file, the end of a pipe that the child never had, and the child answers
- * with what it reads from it. Last it has the child end in the middle of a call and is told
+ * with what it reads from it. It hands the child an object of its own, and the child calls that
+ * object before it answers, so the program is called while it waits for its own call. It tells
+ * the child a number without waiting for it, and asks for it later. Last it has the child end in the middle of a call and is told
  * that the one it called is dead.
  *
  * It writes how long a call and its answer took, and ends with status 7. Any other status
- * names the check that failed: 1 to 19 are the program's, 31 to 39 the child's.
+ * names the check that failed: 1 to 24 are the program's, 31 to 43 the child's.
  */
 #define VALUE		0x1122334455667788
 #define ROUNDS		5000
@@ -27,10 +29,16 @@
 #define CONTEXT_MGR	0x4018620d	/* BINDER_SET_CONTEXT_MGR_EXT */
 #define ACCEPTS_FDS	0x100		/* FLAT_BINDER_FLAG_ACCEPTS_FDS */
 #define TYPE_BINDER	0x73622a85	/* BINDER_TYPE_BINDER */
+#define TYPE_HANDLE	0x73682a85	/* BINDER_TYPE_HANDLE */
 #define TYPE_FD		0x66642a85	/* BINDER_TYPE_FD */
+#define ONE_WAY		1		/* TF_ONE_WAY */
+/* What the program knows its object by: binder hands both back when the object is called. */
+#define OBJECT		0x1000
+#define COOKIE		0x2000
 /* An object in a message: its size, and where a file's number is in it. */
 #define OBJECT_SIZE	24
 #define OBJECT_FD	8
+#define OBJECT_HANDLE	8
 #define VERSION		0xc0046209	/* BINDER_VERSION */
 #define THIS_VERSION	8
 #define BC_TRANSACTION	0x40406300
@@ -40,19 +48,30 @@
 #define BR_TRANSACTION	0x80407202
 #define BR_REPLY	0x80407203
 #define BR_DEAD_REPLY	0x7205
+/* What binder says of the references others hold to an object of this process: two words. */
+#define BR_INCREFS	0x80107207
+#define BR_DECREFS	0x8010720a
 #define BR_COMPLETE	0x7206		/* BR_TRANSACTION_COMPLETE */
 #define BR_NOOP		0x720c
 /* In struct binder_transaction_data: the code, the sender, the data's size and place. */
+#define TARGET_COOKIE	8
 #define CODE		16
+#define FLAGS		20
 #define SENDER		24
 #define DATA_SIZE	32
 #define OBJECTS_SIZE	40
 #define DATA_AT		48
 #define OBJECTS_AT	56
-/* What the program asks of the child: an answer, its end, or an answer from a file. */
+/*
+ * What the program asks of the child: an answer, its end, an answer from a file, the answer of
+ * the object it hands over, to remember a number, or the one it remembers.
+ */
 #define ANSWER		1
 #define END		2
 #define GIVE		3
+#define CALL_BACK	4
+#define REMEMBER	5
+#define RECALL		6
 
 	.text
 	.globl	_start
@@ -184,7 +203,77 @@ _start:
 	movl	$17, %ebx
 	cmpq	%r13, (%rax)
 	jne	blame
+
+	/* The message holds an object of this process, which the child calls before it answers. */
+	leaq	object(%rip), %rax
+	movq	%rax, data + DATA_AT(%rip)
+	movl	$CALL_BACK, data + CODE(%rip)
+	leaq	commands(%rip), %rsi
+	call	talk
+	movl	$18, %ebx
+	cmpl	$BR_TRANSACTION, told(%rip)
+	jne	blame
+	movl	$19, %ebx
+	cmpq	$OBJECT, (%rax)
+	jne	blame
+	cmpq	$COOKIE, TARGET_COOKIE(%rax)
+	jne	blame
+	cmpl	%r14d, SENDER(%rax)
+	jne	blame
+	movq	%r13, message(%rip)
+	leaq	message(%rip), %rcx
+	movq	%rcx, data + DATA_AT(%rip)
+	movq	$8, data + DATA_SIZE(%rip)
 	movq	$0, data + OBJECTS_SIZE(%rip)
+	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
+	movl	$BC_REPLY, command(%rip)
+	leaq	commands(%rip), %rsi
+	call	talk
+	movl	$20, %ebx
+	cmpl	$BR_REPLY, told(%rip)
+	jne	blame
+	/* The child's answer is the one after what the object said. */
+	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
+	incq	%r13
+	movl	$21, %ebx
+	cmpq	%r13, (%rax)
+	jne	blame
+
+	/* A number the child only gets: this process does not wait for it to be read. */
+	movl	$BC_TRANSACTION, command(%rip)
+	movl	$REMEMBER, data + CODE(%rip)
+	movl	$ONE_WAY, data + FLAGS(%rip)
+	movq	%r13, message(%rip)
+	movq	$(data_end - commands), exchange(%rip)
+	leaq	commands(%rip), %rax
+	movq	%rax, exchange + 16(%rip)
+	movq	$0, exchange + 8(%rip)
+	movq	$0, exchange + 24(%rip)
+	movq	$0, exchange + 32(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r15, %rdi
+	movl	$WRITE_READ, %esi
+	leaq	exchange(%rip), %rdx
+	syscall
+	movl	$22, %ebx
+	testq	%rax, %rax
+	jnz	blame
+	movl	$0, data + FLAGS(%rip)
+	movl	$RECALL, data + CODE(%rip)
+	movq	$0, message(%rip)
+	leaq	command(%rip), %rsi
+	call	talk
+	movl	$23, %ebx
+	cmpl	$BR_REPLY, told(%rip)
+	jne	blame
+	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
+	incq	%r13
+	movl	$24, %ebx
+	cmpq	%r13, (%rax)
+	jne	blame
 
 	/* A call that is never answered: the one called ends first. */
 	movl	$END, data + CODE(%rip)
@@ -274,6 +363,8 @@ manager:
 	movl	$CHILD_STATUS, %ebx
 	cmpl	$END, CODE(%rax)
 	je	failed
+	cmpl	$REMEMBER, CODE(%rax)
+	je	5f
 	/* The program that calls is the kernel's first process. */
 	movl	$35, %ebx
 	cmpl	$1, SENDER(%rax)
@@ -281,11 +372,16 @@ manager:
 	movl	$36, %ebx
 	cmpl	$GIVE, CODE(%rax)
 	je	3f
+	cmpl	$CALL_BACK, CODE(%rax)
+	je	4f
 	cmpq	$8, DATA_SIZE(%rax)
 	jne	failed
+	cmpl	$RECALL, CODE(%rax)
 	movq	DATA_AT(%rax), %rax
 	movq	%rax, used(%rip)
 	movq	(%rax), %rcx
+	jne	2f
+	movq	remembered(%rip), %rcx
 2:	incq	%rcx
 	movq	%rcx, message(%rip)
 	movl	$BC_REPLY, command(%rip)
@@ -310,6 +406,42 @@ manager:
 	jne	failed
 	movq	message(%rip), %rcx
 	jmp	2b
+	/*
+	 * The message holds an object of the program: here it is a handle, good for as long as
+	 * the message is not given back.
+	 */
+4:	movl	$39, %ebx
+	cmpq	$OBJECT_SIZE, DATA_SIZE(%rax)
+	jne	failed
+	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
+	movl	$40, %ebx
+	cmpl	$TYPE_HANDLE, (%rax)
+	jne	failed
+	movl	OBJECT_HANDLE(%rax), %ecx
+	movl	%ecx, data(%rip)
+	movl	$BC_TRANSACTION, command(%rip)
+	leaq	command(%rip), %rsi
+	call	talk
+	movl	$41, %ebx
+	cmpl	$BR_REPLY, told(%rip)
+	jne	failed
+	movl	$42, %ebx
+	cmpq	$8, DATA_SIZE(%rax)
+	jne	failed
+	/* This one message is never given back: it ends with the process. */
+	movq	DATA_AT(%rax), %rax
+	movq	(%rax), %rcx
+	jmp	2b
+	/* Nobody waits for an answer to this one. Its message is not given back either. */
+5:	movl	$43, %ebx
+	cmpl	$ONE_WAY, FLAGS(%rax)
+	jne	failed
+	movq	DATA_AT(%rax), %rax
+	movq	(%rax), %rax
+	movq	%rax, remembered(%rip)
+	leaq	data_end(%rip), %rsi
+	jmp	1b
 
 /* Opens the device into r15 and maps it. Negative when either fails. */
 open_binder:
@@ -370,7 +502,14 @@ talk:
 	je	2b
 	cmpl	$BR_COMPLETE, %ecx
 	je	2b
-	movl	%ecx, told(%rip)
+	/* The four that come with two words: the others' references to this process's object. */
+	movl	%ecx, %edx
+	subl	$BR_INCREFS, %edx
+	cmpl	$(BR_DECREFS - BR_INCREFS), %edx
+	ja	5f
+	addq	$16, %rax
+	jmp	2b
+5:	movl	%ecx, told(%rip)
 3:	ret
 	/* Nothing more to give it, only to wait. */
 4:	movq	$0, exchange(%rip)
@@ -424,6 +563,10 @@ line_end:
 file:
 	.long	TYPE_FD, 0
 	.quad	0, 0
+/* The message that hands over an object of the program's own. */
+object:
+	.long	TYPE_BINDER, 0
+	.quad	OBJECT, COOKIE
 
 	.balign	16
 	.skip	4
@@ -457,6 +600,8 @@ ended:
 ready:
 	.skip	8
 handed:
+	.skip	8
+remembered:
 	.skip	8
 version:
 	.skip	4
