@@ -2503,7 +2503,7 @@ filter_at:
 	.section .rodata
 /* The twenty-fifth check: a timer that goes off once, in a millisecond, and what is told. */
 	.balign	8
-soon:
+once_soon:
 	.quad	0, 0, 0, 1000000
 when_read:
 	.long	1, 0x64, 0
@@ -2567,7 +2567,7 @@ far_places:
 	.quad	0x10000, 0x8000000000, 0x555555555000, 0x7fff00000000, 0
 
 /* An itimerval: no interval, and 20 ms until it fires. */
-once_soon:
+soon:
 	.quad	0, 0, 0, 20000
 /* A timespec far longer than the test may take. */
 long_sleep:
