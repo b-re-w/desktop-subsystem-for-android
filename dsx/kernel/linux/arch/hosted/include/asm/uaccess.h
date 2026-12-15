@@ -19,15 +19,20 @@ unsigned long __must_check raw_copy_to_user(void __user *to, const void *from,
 unsigned long __must_check __clear_user(void __user *to, unsigned long count);
 
 /*
- * The current process used `address`, to write if `write`, and the page was not there for
- * that: have the kernel bring it, and attach it. 0 when it is there now; -EFAULT when the
- * process has no memory there, -EACCES when it may not use it so, -EIO when what backs the
- * memory could not give the page, -ENOMEM when the kernel had no memory for it.
+ * The current process used `address` in the way `access` says (HOSTED_ACCESS_*), and the page
+ * was not there for that: have the kernel bring it, and attach it. 0 when it is there now;
+ * -EFAULT when the process has no memory there, -EACCES when it may not use it so, -EIO when
+ * what backs the memory could not give the page, -ENOMEM when the kernel had no memory for it.
  */
-int hosted_user_fault(unsigned long address, bool write);
+int hosted_user_fault(unsigned long address, unsigned int access);
+
+/* Whether the page at `address`, which the process has in its tables, can be read. */
+bool hosted_page_readable(unsigned long address);
 
 /* Copies memory of the kernel that may not be there: 0, or -EFAULT (mm/maccess.S). */
 int hosted_try_copy(void *to, const void *from, unsigned long count);
+/* Puts `new` in the word if it holds `*old`; what it held goes to `*old`. 0, or -EFAULT. */
+int hosted_try_cmpxchg(u32 *word, u32 *old, u32 new);
 extern const char hosted_try_begin[], hosted_try_end[], hosted_try_failed[];
 
 /*

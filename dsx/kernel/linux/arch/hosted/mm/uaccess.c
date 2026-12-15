@@ -7,10 +7,12 @@
 #include <linux/irqflags.h>
 #include <linux/mm.h>
 #include <linux/pgtable.h>
+#include <linux/printk.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
 
+#include <asm/cacheflush.h>
 #include <asm/futex.h>
 #include <asm/host.h>
 
@@ -112,17 +114,47 @@ bool copy_from_kernel_nofault_allowed(const void *from, size_t size)
 		size <= hosted_host->vmalloc_end - start);
 }
 
-/*
- * Copies between the kernel and a process's page at `user`. The page may be a host file's,
- * which is behind the kernel's memory: the host reads it from the disk then, and cannot when
- * the disk is gone.
- */
-static bool copied(void *to, const void *from, unsigned long count, const void *user)
+/* Whether `at` is in a page of a host file. Those are behind the kernel's memory. */
+static bool of_file(const void *at)
 {
-	if ((unsigned long)user - hosted_host->memory_base >= hosted_host->memory_size)
+	return (unsigned long)at - hosted_host->memory_base - hosted_host->memory_size <
+	       hosted_host->file_room;
+}
+
+/*
+ * Copies between the kernel and a process's page. Either may be in a page of a host file, the
+ * kernel's too when it copies from one process to another or out of a pipe. The host reads
+ * such a page from the disk when it is touched, and cannot when the disk is gone.
+ */
+static bool copied(void *to, const void *from, unsigned long count)
+{
+	if (of_file(to) || of_file(from))
 		return !hosted_try_copy(to, from, count);
 	memcpy(to, from, count);
 	return true;
+}
+
+bool hosted_page_readable(unsigned long address)
+{
+	struct held page;
+	bool readable;
+	char byte;
+
+	/* Taken away meanwhile: the process touches it again. */
+	if (!hold_page(&page, address, false))
+		return true;
+	readable = copied(&byte, page.at, 1);
+	let_go(&page);
+	return readable;
+}
+
+void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool read)
+{
+	if (copied(to, from, count))
+		return;
+	pr_warn_ratelimited("hosted: the host cannot read a page of a file it showed\n");
+	if (read)
+		memset(to, 0, count);
 }
 
 /* Returns how many bytes were not done. */
@@ -138,16 +170,17 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done;
 
 		if (!hold_page(&page, address, write)) {
-			if (hosted_user_fault(address, write))
+			if (hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
+							       HOSTED_ACCESS_READ))
 				break;
 			continue;
 		}
 		if (what == FROM_USER)
-			done = copied(kernel, page.at + offset, now, page.at);
+			done = copied(kernel, page.at + offset, now);
 		else if (what == TO_USER)
-			done = copied(page.at + offset, kernel, now, page.at);
+			done = copied(page.at + offset, kernel, now);
 		else
-			done = copied(page.at + offset, page_address(ZERO_PAGE(0)), now, page.at);
+			done = copied(page.at + offset, page_address(ZERO_PAGE(0)), now);
 		let_go(&page);
 		if (!done)
 			break;
@@ -175,49 +208,64 @@ unsigned long __clear_user(void __user *to, unsigned long count)
 
 /*
  * Atomic against the process's own threads too: the kernel and the process reach the same
- * memory, each through its own address for it, and a locked instruction holds for both.
+ * memory, each through its own address for it, and a locked instruction holds for both. A page
+ * the host cannot read is -EIO: at -EFAULT the kernel would bring the page and ask again, for
+ * ever.
  */
 int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 newval)
 {
 	unsigned long address = (unsigned long)uaddr;
 	struct held page;
+	int error = 0;
 
 	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true))
 		return -EFAULT;
-	*uval = cmpxchg((u32 *)(page.at + offset_in_page(address)), oldval, newval);
+	if (hosted_try_cmpxchg(page.at + offset_in_page(address), &oldval, newval))
+		error = -EIO;
 	let_go(&page);
-	return 0;
+	*uval = oldval;
+	return error;
+}
+
+static int futex_result(int op, u32 old, u32 oparg, u32 *new)
+{
+	switch (op) {
+	case FUTEX_OP_SET:
+		*new = oparg;
+		return 0;
+	case FUTEX_OP_ADD:
+		*new = old + oparg;
+		return 0;
+	case FUTEX_OP_OR:
+		*new = old | oparg;
+		return 0;
+	case FUTEX_OP_ANDN:
+		*new = old & ~oparg;
+		return 0;
+	case FUTEX_OP_XOR:
+		*new = old ^ oparg;
+		return 0;
+	}
+	return -ENOSYS;
 }
 
 int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 {
 	unsigned long address = (unsigned long)uaddr;
+	u32 held = 0, expected, new;
 	struct held page;
-	int error = 0;
-	u32 *word;
+	int error;
 
 	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true))
 		return -EFAULT;
-	word = page.at + offset_in_page(address);
-	switch (op) {
-	case FUTEX_OP_SET:
-		*oval = __atomic_exchange_n(word, oparg, __ATOMIC_SEQ_CST);
-		break;
-	case FUTEX_OP_ADD:
-		*oval = __atomic_fetch_add(word, oparg, __ATOMIC_SEQ_CST);
-		break;
-	case FUTEX_OP_OR:
-		*oval = __atomic_fetch_or(word, oparg, __ATOMIC_SEQ_CST);
-		break;
-	case FUTEX_OP_ANDN:
-		*oval = __atomic_fetch_and(word, ~oparg, __ATOMIC_SEQ_CST);
-		break;
-	case FUTEX_OP_XOR:
-		*oval = __atomic_fetch_xor(word, oparg, __ATOMIC_SEQ_CST);
-		break;
-	default:
-		error = -ENOSYS;
-	}
+	/* The first try is right only for a word of 0, and says what the word holds. */
+	do {
+		expected = held;
+		error = futex_result(op, expected, oparg, &new);
+		if (!error && hosted_try_cmpxchg(page.at + offset_in_page(address), &held, new))
+			error = -EIO;
+	} while (!error && held != expected);
 	let_go(&page);
+	*oval = held;
 	return error;
 }

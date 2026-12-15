@@ -42,5 +42,11 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# The test of the container tries the user's settings from inside it.
-windows-sys = { version = "0.61", features = ["Win32_System_Registry"] }
+# The test of the container tries the user's settings from inside it. The example `lose` has the
+# host ask for a file's contents and gives none.
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_CloudFilters",
+    "Win32_System_CorrelationVector",
+    "Win32_System_IO",
+    "Win32_System_Registry",
+] }

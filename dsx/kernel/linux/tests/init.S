@@ -65,6 +65,15 @@
  * while it is mapped, and the memory is the file again as it is by then. It maps a file of 40
  * MiB, writes a byte in each 64 KiB, and says what that costs.
  *
+ * Then it checks that memory which holds no code is not run: 20. a child goes on in its data, and
+ * ends with SIGSEGV.
+ *
+ * Then it checks a file whose disk is gone: 21. it maps one, asks for it to be lost, and waits
+ * until it is. A child that reads a page of it and one that writes a page of its own of it end
+ * with SIGBUS, and a call that has the kernel copy from the page or change a word of it fails.
+ * The host process is run by the example `lose` for this; without it the file is not there, and
+ * the check is passed over.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -182,6 +191,12 @@
 #define PIECE		(64 << 10)
 #define LONG_ROUNDS	2
 #define MAP_OWN		0x22		/* MAP_PRIVATE, MAP_ANONYMOUS */
+/* The twenty-first check: what it maps, and how often it looks whether the file is lost. */
+#define LOST		(6 * PIECE)
+#define LOOKS_LOST	500
+#define SIGBUS		7
+#define EIO		5
+#define EFAULT		14
 
 	.text
 	.globl	_start
@@ -1457,6 +1472,106 @@ fault_after:
 	leaq	piece_digits_end(%rip), %rdi
 	call	say_cost
 
+	/* The twentieth check. */
+	leaq	jumper(%rip), %rbx
+	call	forked
+	movl	$10, %ebx
+	cmpl	$SIGSEGV, %eax
+	jne	failed
+
+	/* The twenty-first check: r12 is the file, r13 and r15 where it is mapped. */
+	movl	$2, %eax		/* open */
+	leaq	lost_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	xorl	%edx, %edx
+	syscall
+	cmpq	$-ENOENT, %rax
+	je	3f
+	movl	$11, %ebx
+	movq	%rax, %r12
+	testq	%rax, %rax
+	js	failed
+	movl	$LOST, %esi
+	movl	$MAP_PRIVATE, %r10d
+	call	map_file
+	movl	$12, %ebx
+	js	failed
+	movq	%rax, %r15
+	movl	$LOST, %esi
+	movl	$MAP_SHARED, %r10d
+	call	map_file
+	js	failed
+	movq	%rax, %r13
+	movl	$13, %ebx
+	cmpb	$'d', (%r13)
+	jne	failed
+	leaq	lose_path(%rip), %rdi
+	movq	%r12, %r14
+	call	open_new
+	movq	%r14, %r12
+	movl	$14, %ebx
+	js	failed
+	movl	$LOOKS_LOST, %r14d
+1:	movl	$21, %eax		/* access */
+	leaq	gone_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	jz	2f
+	movl	$35, %eax		/* nanosleep */
+	leaq	short_sleep(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	decl	%r14d
+	jnz	1b
+	movl	$15, %ebx
+	jmp	failed
+2:	leaq	lost_reader(%rip), %rbx
+	call	forked
+	movl	$16, %ebx
+	cmpl	$SIGBUS, %eax
+	jne	failed
+	leaq	lost_writer(%rip), %rbx
+	call	forked
+	movl	$17, %ebx
+	cmpl	$SIGBUS, %eax
+	jne	failed
+	/* The kernel copies from the page as its own. */
+	movl	$39, %eax		/* getpid */
+	syscall
+	movl	%eax, %edi
+	leaq	text(%rip), %rax
+	movq	%rax, lost_to(%rip)
+	leaq	(3 * PIECE)(%r13), %rax
+	movq	%rax, lost_from(%rip)
+	movl	$310, %eax		/* process_vm_readv */
+	leaq	lost_to(%rip), %rsi
+	movl	$1, %edx
+	leaq	lost_from(%rip), %r10
+	movl	$1, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	movl	$18, %ebx
+	cmpq	$-EFAULT, %rax
+	jne	failed
+	/* And changes a word of it. */
+	movl	$202, %eax		/* futex */
+	leaq	nobody(%rip), %rdi
+	movl	$FUTEX_WAKE_OP, %esi
+	movl	$1, %edx
+	movl	$1, %r10d
+	leaq	(4 * PIECE)(%r13), %r8
+	xorl	%r9d, %r9d		/* put 0 in it */
+	syscall
+	movl	$19, %ebx
+	cmpq	$-EIO, %rax
+	jne	failed
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	lost_line(%rip), %rsi
+	movl	$(lost_line_end - lost_line), %edx
+	syscall
+3:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -1476,6 +1591,41 @@ mapper:
 	jne	failed
 	movb	$'R', 1(%r13)
 	movl	$7, %ebx
+	jmp	failed
+
+/* A child runs what is at rbx. How it ended goes to eax. */
+forked:
+	movl	$57, %eax		/* fork */
+	syscall
+	testq	%rax, %rax
+	js	1f
+	jz	2f
+	movq	%rax, %r14
+	jmp	await
+1:	ret
+2:	jmp	*%rbx
+
+/* The twentieth check's child goes on in memory that holds no code. */
+jumper:
+	movl	$13, %eax		/* rt_sigaction: the default */
+	movl	$SIGSEGV, %edi
+	leaq	no_action(%rip), %rsi
+	xorl	%edx, %edx
+	movl	$8, %r10d
+	syscall
+	movl	$20, %ebx
+	leaq	text(%rip), %rax
+	movw	$0xfeeb, (%rax)		/* if it did: for ever */
+	jmp	*%rax
+
+/* The twenty-first check's children read the lost file, and write a page of their own of it. */
+lost_reader:
+	movl	$20, %ebx
+	movb	PIECE(%r13), %al
+	jmp	failed
+lost_writer:
+	movl	$20, %ebx
+	movb	$1, (2 * PIECE)(%r15)
 	jmp	failed
 
 /* Opens the file named at rdi, new and empty, as r12. */
@@ -1955,6 +2105,18 @@ mapped_path:
 	.asciz	"/host/mapped.txt"
 long_path:
 	.asciz	"/host/long"
+lost_path:
+	.asciz	"/host/lost/page.bin"
+lose_path:
+	.asciz	"/host/lost/lose"
+gone_path:
+	.asciz	"/host/lost/gone"
+	.balign	8
+no_action:
+	.quad	0, 0, 0, 0
+lost_line:
+	.ascii	"init: the pages of a lost file are told as lost\n"
+lost_line_end:
 box_path:
 	.asciz	"/host/box"
 word:
@@ -2044,6 +2206,14 @@ one_processor:
 	.quad	1
 
 	.data
+	.balign	8
+/* Two iovecs: the twenty-first check copies from the lost file to text. */
+lost_to:
+	.quad	0, 8
+lost_from:
+	.quad	0, 8
+nobody:
+	.long	0
 call_cost:
 	.ascii	"init: a system call took            "
 call_digits_end:

@@ -201,6 +201,14 @@ bool hosted_page_unused(struct mm_struct *mm, unsigned long address)
 	return pmd && unused(ptep_get(pte_offset_kernel(pmd, address)));
 }
 
+bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access)
+{
+	pmd_t *pmd = table_of(mm, address);
+
+	access |= HOSTED_ACCESS_READ;
+	return pmd && !(access & ~access_of(ptep_get(pte_offset_kernel(pmd, address))));
+}
+
 /* As many bytes as the kernel maps around a page of a file that a process touches. */
 #define AROUND	(64UL << 10)
 
