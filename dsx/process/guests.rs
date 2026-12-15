@@ -214,14 +214,9 @@ impl Spaces for Guests {
     fn thread_open(&self, space: u64) -> Option<u64> {
         let mut held = self.held();
         let memory = held.memory.clone()?;
-        // Another thread of the process, if it has one: the one that is told to start this.
-        let other = held
-            .threads
-            .values()
-            .find(|thread| thread.space == space)
-            .map(|thread| thread.channel.clone());
+        let others = held.threads.values().any(|thread| thread.space == space);
         let known = held.spaces.get_mut(&space)?;
-        let (guest, channel) = match (&known.guest, other) {
+        let (guest, channel) = match (&known.guest, others) {
             (None, _) => {
                 let guest =
                     Guest::start(&self.program, &memory, known.queue_at, known.queue_pages).ok()?;
@@ -231,17 +226,9 @@ impl Spaces for Guests {
                 let channel = guest.channel.clone();
                 (guest, channel)
             }
-            (Some(guest), Some(other)) => {
-                let (channel, spawn) = guest.thread().ok()?;
-                other.reply(spawn);
-                if other.next() != Some(Request::Spawned) {
-                    return None;
-                }
-                (guest.clone(), channel)
-            }
-            // A process whose every thread ended runs no more: there is no thread left to
-            // start another.
-            (Some(_), None) => return None,
+            (Some(guest), true) => (guest.clone(), guest.thread().ok()?),
+            // A process whose every thread ended runs no more: it has ended itself.
+            (Some(_), false) => return None,
         };
         let Some(Request::Start { place }) = channel.next() else {
             return None;

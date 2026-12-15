@@ -56,9 +56,7 @@ fn two_threads() -> (Guest, Arc<dsx_syscall::Channel>, Arc<Pool>) {
     // The first thread asks for a second one. The kernel makes its channel, the process
     // starts the thread, and the thread asks for its registers on its own channel.
     assert_eq!(number_and_first(channel.next()).0, CLONE);
-    let (second, spawn) = guest.thread().unwrap();
-    channel.reply(spawn);
-    assert_eq!(channel.next(), Some(Request::Spawned));
+    let second = guest.thread().unwrap();
     started(second.next());
     let mut frame = entry();
     frame[FRAME_RIP] = SECOND_AT;
@@ -116,6 +114,40 @@ fn number_and_first(request: Option<Request>) -> (u64, u64) {
         Some(Request::Syscall(call)) => (call.number, call.arguments[0]),
         other => panic!("a system call was expected, not {other:?}"),
     }
+}
+
+#[test]
+fn fr48_a_thread_starts_while_every_other_thread_of_the_process_runs_its_code() {
+    if !hypervisor() {
+        return;
+    }
+    // jmp $: the first thread runs its code and never asks the kernel for anything, as a
+    // thread on another processor does.
+    let spin = [0xEB, 0xFE];
+    // mov edi, 5; mov eax, 231; syscall
+    let second = [
+        0xBF, 0x05, 0x00, 0x00, 0x00, 0xB8, 0xE7, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    ];
+    let (queue, text) = (0, 2 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 3 * PAGE).unwrap();
+    pool.write(text, &spin).unwrap();
+    pool.write(text + (SECOND_AT - CODE_AT), &second).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let channel = guest.channel.clone();
+    started(channel.next());
+    assert!(guest.changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    channel.reply(Reply::SetFrame(entry()));
+
+    // No thread of the process waits in the kernel, and a second one starts all the same.
+    let second = guest.thread().unwrap();
+    started(second.next());
+    let mut frame = entry();
+    frame[FRAME_RIP] = SECOND_AT;
+    second.reply(Reply::SetFrame(frame));
+    assert_eq!(number_and_first(second.next()), (EXIT_GROUP, 5));
+    second.reply(Reply::Exit(5));
+    assert_eq!(guest.wait().unwrap().code(), Some(5));
 }
 
 #[test]
