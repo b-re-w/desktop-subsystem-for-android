@@ -289,6 +289,22 @@ jobs:
             exit 1
           fi
 
+      # The same, with the kernel's process and the guest processes in the host's container,
+      # which refuses them the user's files. What goes in and comes out is as before.
+      - name: Run the kernel's first program in the host's container
+        working-directory: dsx
+        run: |
+          status=0
+          printf 'dsx\n' | timeout 120 target/debug/dsx-process-kernel.exe --inside dsx.test.kernel ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
+          tail -n 12 "$RUNNER_TEMP/inside.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/inside.txt"; then
+              echo "the kernel's first program did not run to its end in the container" >&2
+              exit 1
+            fi
+          done
+
       # Two guest processes call one another through binder. The host process is built as it
       # is shipped, since the program says how long a call took.
       - name: Call another guest process through binder

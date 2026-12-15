@@ -1,9 +1,43 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
-//! `dsx-process-kernel <kernel image> [command line]`. The process ends with the code the
-//! kernel halted with, or with 3 when its code faulted, after saying where.
+//! `dsx-process-kernel [--inside <container>] <kernel image> [command line]`. The process ends
+//! with the code the kernel halted with, or with 3 when its code faulted, after saying where.
+//!
+//! With `--inside` it starts itself again in the host's container of that name, which lets
+//! the kernel and its guest processes read the folders of this program and of the image and
+//! nothing else of the user's. It waits for that run and ends with its code.
 
 use std::process::ExitCode;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn inside(name: &str, image: &std::path::Path, rest: &[String]) -> std::io::Result<u32> {
+    use dsx_process::contain::Container;
+
+    let own = std::env::current_exe()?;
+    let image = std::path::absolute(image)?;
+    let folders: Vec<_> = [own.parent(), image.parent()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let container = Container::open(name)?;
+    let mut arguments = vec![image.to_string_lossy().into_owned()];
+    arguments.extend_from_slice(rest);
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let ended = folders
+        .iter()
+        .try_for_each(|folder| container.admit(folder))
+        .and_then(|()| container.start(&own, &arguments)?.wait());
+    // The folders and the host are left as they were, however the run went.
+    let dismissed: std::io::Result<Vec<()>> = folders
+        .iter()
+        .map(|folder| container.dismiss(folder))
+        .collect();
+    let removed = Container::remove(name);
+    let ended = ended?;
+    dismissed?;
+    removed?;
+    Ok(ended)
+}
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn main() -> ExitCode {
@@ -12,10 +46,27 @@ fn main() -> ExitCode {
     use std::io::Write;
 
     let mut arguments = std::env::args_os().skip(1);
+    let usage = "usage: dsx-process-kernel [--inside <container>] <kernel image> [command line]";
     let Some(path) = arguments.next() else {
-        eprintln!("usage: dsx-process-kernel <kernel image> [command line]");
+        eprintln!("{usage}");
         return ExitCode::from(2);
     };
+    if path == "--inside" {
+        let (Some(name), Some(image)) = (arguments.next(), arguments.next()) else {
+            eprintln!("{usage}");
+            return ExitCode::from(2);
+        };
+        let rest: Vec<String> = arguments
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        return match inside(&name.to_string_lossy(), image.as_ref(), &rest) {
+            Ok(code) => ExitCode::from(code as u8),
+            Err(why) => {
+                eprintln!("the kernel could not be run in the container: {why}");
+                ExitCode::from(2)
+            }
+        };
+    }
     let command_line = arguments
         .next()
         .map(|line| line.to_string_lossy().into_owned())

@@ -8,7 +8,7 @@
 
 #[cfg(windows)]
 #[path = "tie.mingw.rs"]
-mod host;
+pub(crate) mod host;
 
 use std::io::Result;
 use std::process::Child;

@@ -1,14 +1,15 @@
 //! A container on Windows: an app container with the capability that lets a program reach the
 //! hypervisor. Without the capability no program inside could make a compartment.
 
+use crate::tie::host::Tie;
 use std::ffi::c_void;
 use std::io::{Error, ErrorKind, Result};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ,
-    HANDLE, WAIT_OBJECT_0,
+    CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS,
+    ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W,
@@ -22,11 +23,15 @@ use windows_sys::Win32::Security::{
     DeriveCapabilitySidsFromName, FreeSid, ACL, DACL_SECURITY_INFORMATION, PSID,
     SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTUPINFOEXW,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 /// The capability the hypervisor's device admits.
@@ -182,16 +187,24 @@ impl Container {
             CapabilityCount: 1,
             Reserved: 0,
         };
+        let streams = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(Stream::of);
+        // Only handles that exist may be in the list, and an empty list is refused.
+        let handed: Vec<HANDLE> = streams
+            .iter()
+            .map(|stream| stream.0)
+            .filter(|handle| !handle.is_null())
+            .collect();
+        let count = if handed.is_empty() { 1 } else { 2 };
         let mut size = 0;
-        // SAFETY: with no list the call only says how large a list of one attribute is.
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size) };
+        // SAFETY: with no list the call only says how large a list of that many is.
+        unsafe { InitializeProcThreadAttributeList(null_mut(), count, 0, &mut size) };
         // Words, so that the list is aligned as its pointers need.
         let mut list = vec![0usize; size.div_ceil(size_of::<usize>())];
         let attributes = list.as_mut_ptr() as LPPROC_THREAD_ATTRIBUTE_LIST;
-        // SAFETY: the buffer is at least `size` bytes, and `container` and what it points to
-        // outlive the list.
+        // SAFETY: the buffer is at least `size` bytes, and `container`, what it points to and
+        // `handed` outlive the list.
         let listed = unsafe {
-            InitializeProcThreadAttributeList(attributes, 1, 0, &mut size) != 0
+            InitializeProcThreadAttributeList(attributes, count, 0, &mut size) != 0
                 && UpdateProcThreadAttribute(
                     attributes,
                     0,
@@ -201,24 +214,38 @@ impl Container {
                     null_mut(),
                     null(),
                 ) != 0
+                && (handed.is_empty()
+                    || UpdateProcThreadAttribute(
+                        attributes,
+                        0,
+                        PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                        handed.as_ptr().cast(),
+                        size_of_val(handed.as_slice()),
+                        null_mut(),
+                        null(),
+                    ) != 0)
         };
         if !listed {
             return Err(Error::last_os_error());
         }
         let mut start = STARTUPINFOEXW::default();
         start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        start.StartupInfo.hStdInput = streams[0].0;
+        start.StartupInfo.hStdOutput = streams[1].0;
+        start.StartupInfo.hStdError = streams[2].0;
         start.lpAttributeList = attributes;
         let mut made = PROCESS_INFORMATION::default();
         // SAFETY: the line ends with a zero and may be written to, the start information is
-        // the extended one the flag announces, and no handle is inherited.
+        // the extended one the flag announces, and only the handles in its list are inherited.
         let started = unsafe {
             CreateProcessW(
                 null(),
                 line.as_mut_ptr(),
                 null(),
                 null(),
-                0,
-                EXTENDED_STARTUPINFO_PRESENT,
+                i32::from(!handed.is_empty()),
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
                 null(),
                 null(),
                 &start.StartupInfo,
@@ -231,9 +258,59 @@ impl Container {
         if started == 0 {
             return Err(error);
         }
-        // SAFETY: the thread's handle is this function's own and not needed.
-        unsafe { CloseHandle(made.hThread) };
-        Ok(Contained(made.hProcess))
+        // It runs nothing before it is tied, so that it cannot outlive this process.
+        // SAFETY: both handles are this function's own, with every right, and open.
+        let tied = unsafe { Tie::of_process(made.hProcess) }.and_then(|tie| {
+            // SAFETY: as above.
+            match unsafe { ResumeThread(made.hThread) } {
+                u32::MAX => Err(Error::last_os_error()),
+                _ => Ok(tie),
+            }
+        });
+        // SAFETY: the thread's handle is not needed any more. A process that could not be tied
+        // or started has run nothing, and nothing else holds its handle.
+        unsafe {
+            CloseHandle(made.hThread);
+            if tied.is_err() {
+                TerminateProcess(made.hProcess, 1);
+                CloseHandle(made.hProcess);
+            }
+        }
+        Ok(Contained {
+            process: made.hProcess,
+            _tie: tied?,
+        })
+    }
+}
+
+/// A copy of one of this process's input and outputs that a new process may inherit, or null
+/// when this process has none.
+struct Stream(HANDLE);
+
+impl Stream {
+    fn of(which: u32) -> Self {
+        let mut copy = null_mut();
+        // SAFETY: the handle is this process's, and the copy is made into this process too.
+        unsafe {
+            let own = GetStdHandle(which);
+            if own.is_null() || own == INVALID_HANDLE_VALUE {
+                return Self(null_mut());
+            }
+            let this = GetCurrentProcess();
+            if DuplicateHandle(this, own, this, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS) == 0 {
+                return Self(null_mut());
+            }
+        }
+        Self(copy)
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: the handle is this value's own.
+            unsafe { CloseHandle(self.0) };
+        }
     }
 }
 
@@ -304,7 +381,10 @@ fn quoted(text: &str) -> Result<String> {
     Ok(format!("\"{text}{}\"", "\\".repeat(ending)))
 }
 
-pub(crate) struct Contained(HANDLE);
+pub(crate) struct Contained {
+    process: HANDLE,
+    _tie: Tie,
+}
 
 // SAFETY: the handle is of a kernel object any thread may use.
 unsafe impl Send for Contained {}
@@ -314,8 +394,8 @@ impl Contained {
         let mut code = 0;
         // SAFETY: the handle is this value's own and open.
         let ended = unsafe {
-            WaitForSingleObject(self.0, INFINITE) == WAIT_OBJECT_0
-                && GetExitCodeProcess(self.0, &mut code) != 0
+            WaitForSingleObject(self.process, INFINITE) == WAIT_OBJECT_0
+                && GetExitCodeProcess(self.process, &mut code) != 0
         };
         if ended {
             Ok(code)
@@ -328,6 +408,6 @@ impl Contained {
 impl Drop for Contained {
     fn drop(&mut self) {
         // SAFETY: the handle is this value's own.
-        unsafe { CloseHandle(self.0) };
+        unsafe { CloseHandle(self.process) };
     }
 }
