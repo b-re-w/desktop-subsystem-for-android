@@ -20,9 +20,19 @@ extern unsigned long hosted_memory_base;
 #define __va(physical)		((void *)((unsigned long)(physical) + PAGE_OFFSET))
 
 #define clear_page(page)	memset((page), 0, PAGE_SIZE)
-#define copy_page(to, from)	memcpy((to), (from), PAGE_SIZE)
+/* A page of a process may be in that process's own memory: see mm/own.c. */
+void hosted_page_here(const void *page);
+void hosted_clear_user_page(void *page);
 
-#define clear_user_page(page, address, pg)	clear_page(page)
+#define copy_page(to, from)						\
+({									\
+	const void *__from = (from);					\
+									\
+	hosted_page_here(__from);					\
+	memcpy((to), __from, PAGE_SIZE);				\
+})
+
+#define clear_user_page(page, address, pg)	hosted_clear_user_page(page)
 #define copy_user_page(to, from, address, pg)	copy_page(to, from)
 
 typedef struct { unsigned long pte; } pte_t;
@@ -31,6 +41,9 @@ typedef struct { unsigned long pud; } pud_t;
 typedef struct { unsigned long pgd; } pgd_t;
 typedef struct { unsigned long pgprot; } pgprot_t;
 typedef struct page *pgtable_t;
+
+#define HAVE_ARCH_FREE_PAGE
+void arch_free_page(struct page *page, int order);
 
 #define pte_val(x)	((x).pte)
 #define pmd_val(x)	((x).pmd)

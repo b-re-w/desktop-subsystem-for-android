@@ -3,6 +3,7 @@
 #define _ASM_HOSTED_MMU_H
 
 #include <linux/spinlock_types.h>
+#include <linux/types.h>
 
 /*
  * What the host keeps for one address space of guest processes: the memory attached to
@@ -19,6 +20,8 @@ typedef struct {
 	unsigned long space;
 	/* The pages the kernel gave the host with the space, to free when the space ends. */
 	unsigned long queue;
+	/* Whether a process was made by fork from this one, and may share pages with it. */
+	bool forked;
 } mm_context_t;
 
 /* The pages of memory a space is given for the host's use: 2 to this power. */

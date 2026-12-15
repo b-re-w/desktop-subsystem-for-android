@@ -233,6 +233,19 @@ impl Pool {
         self.host.let_go(at, len);
     }
 
+    /// Has this process not reach the whole committed pages from `at` for `len` bytes, or reach
+    /// them again to read and write. What is in them stays, and other processes' views are as
+    /// they were. A touch meanwhile is a fault, which is how a debug build finds code that
+    /// reads a page whose bytes are elsewhere.
+    #[cfg(windows)]
+    pub fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {
+        self.check(at, len)?;
+        if at % PAGE != 0 || len % PAGE != 0 {
+            return Err(Error::new(ErrorKind::InvalidInput, "pages are shut whole"));
+        }
+        self.host.shut(at, len, shut)
+    }
+
     /// Where the page at `at` is in this process.
     ///
     /// The address stays valid for as long as the pool lives. Reading or writing through it

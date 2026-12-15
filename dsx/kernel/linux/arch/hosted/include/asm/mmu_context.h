@@ -27,7 +27,23 @@ static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 #define activate_mm hosted_activate_mm
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next);
 
-#include <asm-generic/mm_hooks.h>
+/* The pages of `oldmm` are `mm`'s as well now, until either writes to them. */
+static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
+{
+	oldmm->context.forked = true;
+	return 0;
+}
+
+static inline void arch_exit_mmap(struct mm_struct *mm)
+{
+}
+
+static inline bool arch_vma_access_permitted(struct vm_area_struct *vma, bool write,
+					     bool execute, bool foreign)
+{
+	return true;
+}
+
 #include <asm-generic/mmu_context.h>
 
 #endif

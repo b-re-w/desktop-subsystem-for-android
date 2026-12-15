@@ -235,6 +235,24 @@ impl Section {
         Ok(())
     }
 
+    pub(crate) fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {
+        let (access, mut before) = (if shut { PAGE_NOACCESS } else { PAGE_READWRITE }, 0);
+        // SAFETY: the range is inside the view and committed, as `Pool` and its caller answer
+        // for; the pages keep their contents.
+        let done = unsafe {
+            VirtualProtect(
+                self.view.add(at as usize).cast(),
+                len as usize,
+                access,
+                &mut before,
+            )
+        };
+        if done == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
         // A view of a section cannot be decommitted, and resetting or offering it leaves both
         // its contents and its memory where they are. Discarding is what gives the memory back.

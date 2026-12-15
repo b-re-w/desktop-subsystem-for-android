@@ -22,6 +22,7 @@
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
 	spin_lock_init(&mm->context.lock);
+	mm->context.forked = false;
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
 		return -ENOMEM;
@@ -39,7 +40,7 @@ void destroy_context(struct mm_struct *mm)
 	if (!mm->context.space)
 		return;
 	/* The host lets go of the pages before the kernel has them back. */
-	hosted_host->space_close(mm->context.space);
+	hosted_host->space_close(mm->context.space, mm->context.forked);
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
 	mm->context.space = 0;
 	mm->context.queue = 0;
@@ -50,10 +51,14 @@ void destroy_context(struct mm_struct *mm)
  * nobody else lives in the old address space: a process made by vfork shares its maker's. The
  * caller still holds the old space, so its count is 1 then. A kernel thread that becomes a
  * process has no thread on the host, and `prev` is not its own.
+ *
+ * Nor can it when a process that was forked from the old program may still use pages that are
+ * in the host process's memory: they go when it runs the new one.
  */
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
-	if (current->thread.guest && prev->context.space && atomic_read(&prev->mm_users) == 1)
+	if (current->thread.guest && prev->context.space && !prev->context.forked &&
+	    atomic_read(&prev->mm_users) == 1)
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
 }

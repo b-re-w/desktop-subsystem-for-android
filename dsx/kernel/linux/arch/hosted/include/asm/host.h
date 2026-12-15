@@ -62,6 +62,19 @@ struct hosted_name {
 	char name[];
 };
 
+/*
+ * Where the bytes of one page of the kernel's memory are. `space` is 0 when they are there, or
+ * the host's number for the address space whose process has them in its own memory, or
+ * HOSTED_PAGE_NEW when they are zeros that nobody has written anywhere. The kernel writes only
+ * the last, for a page it has just taken for a process; `guest` is the host's to use.
+ */
+struct hosted_owner {
+	unsigned long space;
+	unsigned long guest;
+};
+
+#define HOSTED_PAGE_NEW		(~0UL)
+
 /* struct pt_regs, then the FS base and the GS base. */
 #define HOSTED_REGISTERS	23
 
@@ -110,9 +123,12 @@ struct hosted_host {
 	 * puts `pages` pages of the kernel's physical memory from byte `at` at the address
 	 * `guest`, in place of whatever was there, for the process to use as `access` says
 	 * (HOSTED_ACCESS_*). space_unmap leaves nothing at `guest` for `pages` pages.
+	 *
+	 * With `shared`, space_close ends a space whose pages another one may have: those whose
+	 * bytes are in the process's own memory (page_owners) are brought first.
 	 */
 	unsigned long (*space_open)(unsigned long queue_at, unsigned long queue_pages);
-	void (*space_close)(unsigned long space);
+	void (*space_close)(unsigned long space, unsigned long shared);
 	void (*space_map)(unsigned long space, unsigned long guest, unsigned long pages,
 			  unsigned long at, unsigned int access);
 	void (*space_unmap)(unsigned long space, unsigned long guest, unsigned long pages);
@@ -308,6 +324,18 @@ struct hosted_host {
 	 * them. Returns 0, with nothing said of what is in `words`, when the host has none.
 	 */
 	unsigned long (*random)(unsigned long *words, unsigned long count);
+	/*
+	 * An entry for each page of the kernel's memory, or NULL on a host that keeps all of
+	 * them there. The host may put a page that is HOSTED_PAGE_NEW into the memory of the
+	 * process it is mapped for.
+	 *
+	 * page_bring returns when the bytes of the page at `at` are in the kernel's memory, and
+	 * they stay there. It may be called with any lock held. page_drop says that the `pages`
+	 * pages from `at` are free: no address space has them, and their bytes are lost.
+	 */
+	struct hosted_owner *page_owners;
+	void (*page_bring)(unsigned long at);
+	void (*page_drop)(unsigned long at, unsigned long pages);
 };
 
 #define HOSTED_ACCESS_READ	1U
