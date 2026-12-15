@@ -25,4 +25,10 @@ impl Peer {
     pub fn give(&self, handle: usize) -> Result<usize> {
         self.0.give(handle)
     }
+
+    /// Closes the peer's own `handle`, which [`Peer::give`] returned and which nothing in the
+    /// peer uses any more. A peer that has ended has none.
+    pub fn take(&self, handle: usize) {
+        self.0.take(handle)
+    }
 }

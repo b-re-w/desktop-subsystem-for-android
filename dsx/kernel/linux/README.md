@@ -50,8 +50,12 @@ mounts the folder the host process calls `<name>`. Each look at a file, each rea
 list of names is a call to the host, which answers with its own file calls, so the host's cache
 of a file is the only one. Writes are the host's the same way, unless the folder is mounted
 with `ro`. Whose the files are is what the mount says (`uid=`, `gid=`), and of a file's mode the
-host keeps only whether it may be written. Files cannot be mapped yet, so a program in such a
-folder cannot be run.
+host keeps only whether it may be written. A file that a program
+maps is the host's own cache of it too (`fs/pages.c`): the host shows 64 KiB of the file at a
+time behind the kernel's memory, and each process that maps it attaches the same pages. The host
+shortens no file that is shown, so the kernel takes the pages from every process before it cuts
+or syncs the file, and gives the file back when its last mapping goes. No file in such a folder
+may be run as a program: the host has no permission for that to tell the guest of.
 
 On Windows its own rules hold too: a name is found by any spelling in large and small letters, a
 folder cannot be renamed while something in it is open, and a file that a program opened without

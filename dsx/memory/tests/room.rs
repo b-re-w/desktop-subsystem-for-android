@@ -66,6 +66,14 @@ fn fr51_a_files_pages_follow_the_pools_and_are_the_hosts_own() {
     assert_eq!(peek(&pool, LEN - 1), 7, "the pool's last byte is its own");
     assert_eq!(peek(&pool, LEN), 16);
     assert_eq!(peek(&pool, LEN + VIEW + 3 * PAGE), 3);
+    let shown = |at| {
+        pool.file_at(at)
+            .map(|(found, from)| (found == file.handle(), from))
+    };
+    assert_eq!(shown(LEN + 5), Some((true, VIEW + 5)));
+    assert_eq!(shown(LEN + VIEW + 3 * PAGE), Some((true, 3 * PAGE)));
+    assert_eq!(shown(LEN + 2 * VIEW), None);
+    assert_eq!(shown(0), None, "the pool's own pages are no file's");
 
     // SAFETY: the page is shown for writing.
     unsafe { pool.address(LEN + 5).write_volatile(200) };
@@ -107,6 +115,7 @@ fn fr51_the_last_piece_of_a_file_is_as_long_as_the_file_and_its_place_is_used_ag
         pool.hide_file(LEN + piece * VIEW).unwrap();
     }
     pool.hide_file(LEN).unwrap();
+    assert_eq!(pool.file_at(LEN), None);
     on_disk.file.set_len(PAGE).unwrap();
     assert_eq!(on_disk.byte(0), 0);
 }

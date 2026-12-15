@@ -59,6 +59,12 @@
  * moves it to another folder over what was there, where the host finds it. It makes and removes
  * a folder, and says what a file that is made, written and removed costs.
  *
+ * Then it checks that the host's files are memory: 19. it maps one, and what it, a process it
+ * made and a write to the file put there each finds at once in the memory and in the file. A
+ * mapping of its own changes without the file. The file goes to the disk and is cut to nothing
+ * while it is mapped, and the memory is the file again as it is by then. It maps a file of 40
+ * MiB, writes a byte in each 64 KiB, and says what that costs.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -169,6 +175,12 @@
 #define OWNER		1000
 /* A word and a half: what is left of the file that is made. */
 #define CUT		21
+#define MAP_SHARED	0x1
+#define MAP_PRIVATE	0x2
+/* The nineteenth check's long file, how much of it the host shows at once, and its rounds. */
+#define LONG		(40 << 20)
+#define PIECE		(64 << 10)
+#define LONG_ROUNDS	2
 #define MAP_OWN		0x22		/* MAP_PRIVATE, MAP_ANONYMOUS */
 
 	.text
@@ -1288,6 +1300,163 @@ fault_after:
 	leaq	made_digits_end(%rip), %rdi
 	call	say_cost
 
+	/* The nineteenth check: r12 is the file, r13 where it is mapped. */
+	leaq	mapped_path(%rip), %rdi
+	call	open_new
+	movl	$226, %ebx
+	js	failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	word(%rip), %rsi
+	movl	$(word_end - word), %edx
+	syscall
+	cmpq	$(word_end - word), %rax
+	jne	failed
+	movl	$PAGE, %esi
+	movl	$MAP_SHARED, %r10d
+	call	map_file
+	movl	$227, %ebx
+	js	failed
+	movq	%rax, %r13
+	cmpb	$'f', (%r13)
+	jne	failed
+	movb	$'F', (%r13)
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$228, %ebx
+	testq	%rax, %rax
+	js	failed
+	jz	mapper
+	movq	%rax, %r14
+	call	await
+	movl	$228, %ebx
+	cmpl	$(7 << 8), %eax
+	jne	failed
+	cmpb	$'R', 1(%r13)
+	jne	failed
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$2, %edx
+	xorl	%r10d, %r10d
+	syscall
+	movl	$229, %ebx
+	cmpw	$('F' | 'R' << 8), text(%rip)
+	jne	failed
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	leaq	mapped_path(%rip), %rsi
+	movl	$1, %edx
+	movl	$2, %r10d
+	syscall
+	movl	$230, %ebx
+	cmpb	$'/', 2(%r13)
+	jne	failed
+	movl	$PAGE, %esi		/* one of its own */
+	movl	$MAP_PRIVATE, %r10d
+	call	map_file
+	movl	$205, %ebx
+	js	failed
+	movb	$'x', (%rax)
+	cmpb	$'R', 1(%rax)
+	jne	failed
+	cmpb	$'F', (%r13)
+	jne	failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	syscall
+	movl	$206, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	cmpb	$'F', (%r13)
+	jne	failed
+	movl	$77, %eax		/* ftruncate */
+	movq	%r12, %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$207, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	leaq	word(%rip), %rsi
+	movl	$(word_end - word), %edx
+	xorl	%r10d, %r10d
+	syscall
+	cmpq	$(word_end - word), %rax
+	jne	failed
+	cmpb	$'f', (%r13)
+	jne	failed
+	movb	$'F', (%r13)
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$PAGE, %esi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	leaq	long_path(%rip), %rdi
+	call	open_new
+	movl	$208, %ebx
+	js	failed
+	movl	$77, %eax		/* ftruncate */
+	movq	%r12, %rdi
+	movl	$LONG, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$LONG_ROUNDS, %r15d
+1:	movl	$LONG, %esi
+	movl	$MAP_SHARED, %r10d
+	call	map_file
+	movl	$208, %ebx
+	js	failed
+	movl	$(LONG / PIECE), %ecx
+	movq	%rax, %rdi
+2:	incb	(%rdi)
+	addq	$PIECE, %rdi
+	decl	%ecx
+	jnz	2b
+	movq	%rax, %rdi
+	movl	$11, %eax		/* munmap */
+	movl	$LONG, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	decl	%r15d
+	jnz	1b
+	movl	$17, %eax		/* pread64, of the last byte that was written */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$1, %edx
+	movl	$(LONG - PIECE), %r10d
+	syscall
+	movl	$209, %ebx
+	cmpb	$LONG_ROUNDS, text(%rip)
+	jne	failed
+	movl	$77, %eax		/* ftruncate */
+	movq	%r12, %rdi
+	xorl	%esi, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$87, %eax		/* unlink */
+	leaq	long_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$(LONG / PIECE * LONG_ROUNDS), %ecx
+	leaq	piece_cost(%rip), %rsi
+	movl	$(piece_cost_end - piece_cost), %edx
+	leaq	piece_digits_end(%rip), %rdi
+	call	say_cost
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -1299,6 +1468,36 @@ failed:
 	movl	%ebx, %edi
 	syscall
 	ud2
+
+/* The nineteenth check's child: it has its maker's mapping of the file at r13. */
+mapper:
+	movl	$210, %ebx
+	cmpb	$'F', (%r13)
+	jne	failed
+	movb	$'R', 1(%r13)
+	movl	$7, %ebx
+	jmp	failed
+
+/* Opens the file named at rdi, new and empty, as r12. */
+open_new:
+	movl	$2, %eax		/* open */
+	movl	$(O_RDWR | O_CREAT | O_TRUNC), %esi
+	movl	$0600, %edx
+	syscall
+	movq	%rax, %r12
+	testq	%rax, %rax
+	ret
+
+/* Maps the first rsi bytes of file r12, to be read and written, as r10 says. */
+map_file:
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$3, %edx
+	movq	%r12, %r8
+	xorl	%r9d, %r9d
+	syscall
+	testq	%rax, %rax
+	ret
 
 /* The seventeenth check's child: the pages at r13 are its maker's. */
 heir:
@@ -1752,6 +1951,10 @@ made_path:
 	.asciz	"/host/made.txt"
 moved_path:
 	.asciz	"/host/inner/moved.txt"
+mapped_path:
+	.asciz	"/host/mapped.txt"
+long_path:
+	.asciz	"/host/long"
 box_path:
 	.asciz	"/host/box"
 word:
@@ -1881,6 +2084,11 @@ made_cost:
 made_digits_end:
 	.ascii	" ns\n"
 made_cost_end:
+piece_cost:
+	.ascii	"init: 64 KiB of a file of the host mapped and written took            "
+piece_digits_end:
+	.ascii	" ns\n"
+piece_cost_end:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0

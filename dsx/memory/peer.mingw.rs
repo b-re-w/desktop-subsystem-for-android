@@ -4,7 +4,9 @@
 use std::io::{Error, Result};
 use std::os::windows::io::AsRawHandle;
 use std::process::Child;
-use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, DuplicateHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, HANDLE,
+};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 pub(crate) struct Peer {
@@ -49,6 +51,22 @@ impl Peer {
 
     pub(crate) fn give(&self, handle: usize) -> Result<usize> {
         Ok(duplicate(handle as HANDLE, self.process)? as usize)
+    }
+
+    pub(crate) fn take(&self, handle: usize) {
+        // SAFETY: the call takes handles by value, and with no process to give a duplicate to
+        // it makes none. The caller answers for the peer not using the handle.
+        unsafe {
+            DuplicateHandle(
+                self.process,
+                handle as HANDLE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                0,
+                DUPLICATE_CLOSE_SOURCE,
+            )
+        };
     }
 }
 

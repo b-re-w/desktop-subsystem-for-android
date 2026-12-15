@@ -6,7 +6,11 @@
 //! guest that uses little costs the host little.
 
 use crate::PAGE;
+#[cfg(windows)]
+use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
+#[cfg(windows)]
+use std::sync::{Mutex, MutexGuard};
 
 #[cfg_attr(windows, path = "pool.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "pool.linux.rs")]
@@ -18,6 +22,10 @@ pub struct Pool {
     len: u64,
     // How many bytes of addresses follow the pages, for pages of files.
     room: u64,
+    // By its place in the room, what each piece shows: the file's handle, and where in it the
+    // piece begins.
+    #[cfg(windows)]
+    files: Mutex<BTreeMap<u64, (u32, u64)>>,
 }
 
 impl Pool {
@@ -53,6 +61,8 @@ impl Pool {
             host: host::Section::create(len, room)?,
             len,
             room,
+            #[cfg(windows)]
+            files: Mutex::default(),
         })
     }
 
@@ -74,6 +84,8 @@ impl Pool {
             host: unsafe { host::Section::open(handle, len)? },
             len,
             room: 0,
+            #[cfg(windows)]
+            files: Mutex::default(),
         })
     }
 
@@ -115,8 +127,11 @@ impl Pool {
             ));
         }
         let len = (file.len() - from).min(crate::VIEW);
+        let mut files = self.files();
+        files.remove(&piece);
         self.host
             .show_file(piece, file.handle(), from, len, write)?;
+        files.insert(piece, (file.handle(), from));
         Ok(len.div_ceil(PAGE) * PAGE)
     }
 
@@ -124,7 +139,26 @@ impl Pool {
     /// stays so.
     #[cfg(windows)]
     pub fn hide_file(&self, at: u64) -> Result<()> {
-        self.host.hide_file(self.piece(at)?)
+        let piece = self.piece(at)?;
+        let mut files = self.files();
+        files.remove(&piece);
+        self.host.hide_file(piece)
+    }
+
+    /// What is shown at `at`, which is in the room: the file's handle in this process
+    /// ([`crate::FileMemory::handle`]), and which of its bytes. `None` where nothing is.
+    #[cfg(windows)]
+    pub fn file_at(&self, at: u64) -> Option<(u32, u64)> {
+        let inside = at % crate::VIEW;
+        let piece = self.piece(at - inside).ok()?;
+        self.files()
+            .get(&piece)
+            .map(|(file, from)| (*file, from + inside))
+    }
+
+    #[cfg(windows)]
+    fn files(&self) -> MutexGuard<'_, BTreeMap<u64, (u32, u64)>> {
+        self.files.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// Where in the room the piece at `at` is.

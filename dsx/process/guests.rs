@@ -12,9 +12,10 @@
 
 use crate::kernel::Guest;
 use dsx_kernel::spaces::{self, Left, Registers, Spaces};
-use dsx_memory::{Access, Change, Changes, Pool, PAGE};
+use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_syscall::x86_64::{self, FRAME as GUEST_FRAME};
 use dsx_syscall::{Channel, Frame, Reply, Request};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,14 +72,18 @@ enum Owed {
 }
 
 struct Space {
+    memory: Arc<Pool>,
     queue_at: u64,
     queue_pages: u64,
     /// The process's queue of changes, once the process exists.
     queue: Option<Changes>,
     /// The changes that found the queue full or the process not there yet, oldest first.
-    /// They go into the queue, in order, before a thread of the process runs.
+    /// They go into the queue, in order, before a thread of the process runs. A page of a file
+    /// is here as the page of the kernel's that it is ([`Space::for_process`]).
     late: VecDeque<Change>,
     guest: Option<Arc<Guest>>,
+    /// The files whose pages the process may have: the handle here, and the process's own.
+    files: BTreeMap<u32, u32>,
 }
 
 struct Thread {
@@ -129,22 +134,58 @@ impl Guests {
 impl Space {
     /// Queues a change behind every change before it.
     fn change(&mut self, change: Change) {
-        let queued = match &self.queue {
-            Some(queue) if self.late.is_empty() => queue.push(change),
-            _ => false,
-        };
-        if !queued {
+        if !self.late.is_empty() || !self.queue(change) {
             self.late.push_back(change);
         }
     }
 
+    /// Puts a change into the queue. `false` when that has no room or is not there yet.
+    fn queue(&mut self, change: Change) -> bool {
+        if self.queue.is_none() {
+            return false;
+        }
+        // A page that shows nothing any more was taken away by a change behind this one.
+        let Some(change) = self.for_process(change) else {
+            return true;
+        };
+        self.queue.as_ref().is_some_and(|queue| queue.push(change))
+    }
+
+    /// The change as the process takes it. To the kernel a page of a file is one of its own, in
+    /// the room behind its memory. The process has no such room: it attaches the page from the
+    /// file itself, of which it is given a handle when it gets the first page.
+    fn for_process(&mut self, change: Change) -> Option<Change> {
+        let Change::Map {
+            guest,
+            pages,
+            at,
+            access,
+        } = change
+        else {
+            return Some(change);
+        };
+        if at < self.memory.len() {
+            return Some(change);
+        }
+        let (file, at) = self.memory.file_at(at)?;
+        let file = match self.files.entry(file) {
+            Entry::Occupied(given) => *given.get(),
+            // It fails for a process that has ended, which needs no page.
+            Entry::Vacant(place) => *place.insert(self.guest.as_ref()?.give_file(file).ok()?),
+        };
+        Some(Change::MapFile {
+            guest,
+            pages,
+            file,
+            at,
+            access,
+        })
+    }
+
     /// Moves late changes into the queue while it has room. `true` when none is left.
     fn queue_late(&mut self) -> bool {
-        let Some(queue) = &self.queue else {
-            return self.late.is_empty();
-        };
         while let Some(&change) = self.late.front() {
-            if !queue.push(change) {
+            if !self.queue(change) {
                 return false;
             }
             self.late.pop_front();
@@ -180,6 +221,7 @@ impl Spaces for Guests {
 
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
         let mut held = self.held();
+        let memory = held.memory.clone()?;
         held.made += 1;
         let space = held.made;
         // The process starts with the space's first thread: a space the kernel makes and
@@ -187,11 +229,13 @@ impl Spaces for Guests {
         held.spaces.insert(
             space,
             Space {
+                memory,
                 queue_at,
                 queue_pages,
                 queue: None,
                 late: VecDeque::new(),
                 guest: None,
+                files: BTreeMap::new(),
             },
         );
         Some(space)
@@ -205,13 +249,25 @@ impl Spaces for Guests {
     }
 
     fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {
-        if let Some(space) = self.held().spaces.get_mut(&space) {
+        let mut held = self.held();
+        let Some(space) = held.spaces.get_mut(&space) else {
+            return;
+        };
+        let end = at + pages * PAGE;
+        let mut from = at;
+        while from < end {
+            // Pieces side by side in the room may be of different files.
+            let to = match from < space.memory.len() {
+                true => end,
+                false => (from - from % VIEW + VIEW).min(end),
+            };
             space.change(Change::Map {
-                guest,
-                pages,
-                at,
+                guest: guest + (from - at),
+                pages: (to - from) / PAGE,
+                at: from,
                 access,
             });
+            from = to;
         }
     }
 
@@ -247,6 +303,33 @@ impl Spaces for Guests {
         }
     }
 
+    fn forget_file(&self, file: u32) {
+        let had: Vec<(u64, Arc<Guest>, u32)> = self
+            .held()
+            .spaces
+            .iter_mut()
+            .filter_map(|(&number, space)| {
+                let theirs = space.files.remove(&file)?;
+                Some((number, space.guest.clone()?, theirs))
+            })
+            .collect();
+        for (space, guest, theirs) in had {
+            // Also a process none of whose threads runs holds the file until it has applied the
+            // changes that took the pages away.
+            loop {
+                let queued = self
+                    .held()
+                    .spaces
+                    .get_mut(&space)
+                    .is_none_or(Space::queue_late);
+                if !guest.settle() || queued {
+                    break;
+                }
+            }
+            guest.take_file(theirs);
+        }
+    }
+
     fn pass(&self, from: u64, to: u64, thread: u64) {
         let mut held = self.held();
         let Held {
@@ -275,13 +358,14 @@ impl Spaces for Guests {
             return;
         }
         known.space = to;
-        let guest = spaces.get_mut(&from).and_then(|old| {
+        let (guest, files) = spaces.get_mut(&from).map_or_else(Default::default, |old| {
             old.queue = None;
-            old.guest.take()
+            (old.guest.take(), std::mem::take(&mut old.files))
         });
         if let Some(next) = spaces.get_mut(&to) {
             next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
             next.guest = guest;
+            next.files = files;
         }
     }
 

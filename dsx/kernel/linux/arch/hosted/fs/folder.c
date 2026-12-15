@@ -14,7 +14,7 @@
  * A write is the host's write in the same way: nothing waits here to be written later. Whose a
  * file is and its mode are the mount's, except that the host knows whether it may be written.
  *
- * Files are not mapped yet.
+ * Files in a process's memory are in pages.c.
  */
 
 #include <linux/cred.h>
@@ -36,6 +36,8 @@
 #include <linux/uio.h>
 
 #include <asm/host.h>
+
+#include "folder.h"
 
 #define FOLDER_MAGIC	0x44535846	/* "DSXF" */
 
@@ -180,6 +182,7 @@ static struct inode *inode_for(struct super_block *sb, struct hosted_about *abou
 		return ERR_PTR(-ENOMEM);
 	learn(inode, about);
 	if (inode->i_state & I_NEW) {
+		inode->i_mapping->a_ops = &folder_pages_operations;
 		inode->i_uid = folder_of(sb)->uid;
 		inode->i_gid = folder_of(sb)->gid;
 		if (S_ISDIR(inode->i_mode)) {
@@ -355,7 +358,7 @@ static ssize_t file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 }
 
 /* Asks the host what an open file is now, which it knows also when the file's name is gone. */
-static int refresh(struct file *file)
+int folder_refresh(struct file *file)
 {
 	struct hosted_about about;
 	long answer = hosted_host->file_about((unsigned long)file->private_data, &about);
@@ -379,7 +382,7 @@ static ssize_t file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 	inode_lock(inode);
 	/* Another program of the host may have moved the end, which the limits count from. */
 	if (at_end)
-		answer = refresh(file);
+		answer = folder_refresh(file);
 	if (!answer)
 		answer = generic_write_checks(iocb, from);
 	if (answer <= 0)
@@ -413,7 +416,7 @@ static ssize_t file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 			break;
 	}
 	/* Where the end is now, the host knows: it put the bytes there. */
-	if (done && at_end && !refresh(file)) {
+	if (done && at_end && !folder_refresh(file)) {
 		iocb->ki_pos = i_size_read(inode);
 	} else if (done && iocb->ki_pos > i_size_read(inode)) {
 		spin_lock(&inode->i_lock);
@@ -439,21 +442,30 @@ static long file_fallocate(struct file *file, int mode, loff_t offset, loff_t le
 		answer = hosted_host->file_reserve((unsigned long)file->private_data, offset,
 						   length);
 	if (!answer)
-		answer = refresh(file);
+		answer = folder_refresh(file);
 	inode_unlock(inode);
 	return answer;
 }
 
 static int host_fsync(struct file *file, loff_t from, loff_t to, int datasync)
 {
-	return hosted_host->file_sync((unsigned long)file->private_data);
+	struct inode *inode = file_inode(file);
+	int error = 0;
+
+	/* The host learns which pages programs wrote when they have them no more. */
+	if (READ_ONCE(folder_inode(inode)->written)) {
+		filemap_invalidate_lock(inode->i_mapping);
+		error = folder_let_go(inode, true);
+		filemap_invalidate_unlock(inode->i_mapping);
+	}
+	return error ?: hosted_host->file_sync((unsigned long)file->private_data);
 }
 
 /* Where the file ends is the host's to say, and another program may have moved it. */
 static loff_t file_llseek(struct file *file, loff_t offset, int whence)
 {
 	if (whence != SEEK_SET && whence != SEEK_CUR) {
-		int answer = refresh(file);
+		int answer = folder_refresh(file);
 
 		if (answer)
 			return answer;
@@ -586,13 +598,18 @@ static int folder_rename(struct mnt_idmap *idmap, struct inode *old_dir, struct 
 	return answer;
 }
 
-static int resize(struct dentry *dentry, const struct iattr *change)
+/* The caller has the mapping's invalidate lock: no page of the file comes back meanwhile. */
+static int resize_locked(struct dentry *dentry, const struct iattr *change)
 {
 	struct inode *inode = d_inode(dentry);
 	struct file *file = change->ia_valid & ATTR_FILE ? change->ia_file : NULL;
 	unsigned long open;
 	long answer;
 
+	/* The host shortens no file that programs have pages of. */
+	answer = folder_let_go(inode, true);
+	if (answer)
+		return answer;
 	if (file && (file->f_mode & FMODE_WRITE)) {
 		answer = hosted_host->file_resize((unsigned long)file->private_data,
 						  change->ia_size);
@@ -607,7 +624,20 @@ static int resize(struct dentry *dentry, const struct iattr *change)
 		spin_lock(&inode->i_lock);
 		i_size_write(inode, change->ia_size);
 		spin_unlock(&inode->i_lock);
+		/* A process's own copies of pages go too, where the file ends before them. */
+		truncate_pagecache(inode, change->ia_size);
 	}
+	return answer;
+}
+
+static int resize(struct dentry *dentry, const struct iattr *change)
+{
+	struct address_space *mapping = d_inode(dentry)->i_mapping;
+	int answer;
+
+	filemap_invalidate_lock(mapping);
+	answer = resize_locked(dentry, change);
+	filemap_invalidate_unlock(mapping);
 	return answer;
 }
 
@@ -720,6 +750,7 @@ static const struct file_operations file_operations = {
 	.release	= host_release,
 	.read_iter	= file_read_iter,
 	.write_iter	= file_write_iter,
+	.mmap		= folder_mmap,
 	.fallocate	= file_fallocate,
 	.fsync		= host_fsync,
 	.splice_read	= copy_splice_read,
@@ -727,7 +758,43 @@ static const struct file_operations file_operations = {
 	.llseek		= file_llseek,
 };
 
+static struct kmem_cache *folder_inodes;
+
+static void folder_inode_once(void *made)
+{
+	struct folder_inode *folder = made;
+
+	inode_init_once(&folder->inode);
+	xa_init(&folder->pieces);
+	mutex_init(&folder->showing);
+}
+
+static struct inode *folder_alloc_inode(struct super_block *sb)
+{
+	struct folder_inode *folder = alloc_inode_sb(sb, folder_inodes, GFP_KERNEL);
+
+	if (!folder)
+		return NULL;
+	folder->written = false;
+	return &folder->inode;
+}
+
+static void folder_free_inode(struct inode *inode)
+{
+	kmem_cache_free(folder_inodes, folder_inode(inode));
+}
+
+static void folder_evict_inode(struct inode *inode)
+{
+	truncate_inode_pages_final(inode->i_mapping);
+	folder_let_go_at_end(inode);
+	clear_inode(inode);
+}
+
 static const struct super_operations folder_super_operations = {
+	.alloc_inode	= folder_alloc_inode,
+	.free_inode	= folder_free_inode,
+	.evict_inode	= folder_evict_inode,
 	.statfs		= folder_statfs,
 	.show_options	= folder_show_options,
 };
@@ -838,6 +905,10 @@ static struct file_system_type folder_type = {
 
 static int __init folder_init(void)
 {
+	folder_inodes = kmem_cache_create("folder_inode", sizeof(struct folder_inode), 0,
+					  SLAB_RECLAIM_ACCOUNT | SLAB_ACCOUNT, folder_inode_once);
+	if (!folder_inodes)
+		return -ENOMEM;
 	return register_filesystem(&folder_type);
 }
 fs_initcall(folder_init);

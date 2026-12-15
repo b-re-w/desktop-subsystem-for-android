@@ -1,2 +1,2 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
-obj-y := folder.o
+obj-y := folder.o pages.o
