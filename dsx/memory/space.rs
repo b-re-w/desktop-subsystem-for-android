@@ -12,11 +12,14 @@
 //!
 //! Pages of a host file are attached from views of the file that the address space makes when
 //! it needs them and lets go of with their last attached page.
+//!
+//! A compartment may have room for fewer regions than a process has memory in. Then one that
+//! was attached gives way to the one that is needed, and comes back when the code touches it.
 
 use crate::file::View;
-use crate::{Access, Pool, PAGE, VIEW};
+use crate::{Access, Pool, PAGE, REGION, VIEW};
 use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// What a compartment does for an address space.
@@ -41,6 +44,18 @@ pub trait Attach {
     /// Detaches the `len` bytes at `guest`, all of which are attached. They may be part of
     /// what one call attached, or what several did.
     fn detach(&self, guest: u64, len: usize) -> Result<(), Self::Error>;
+
+    /// Whether `error` is an attach's that found no room for one more [`REGION`]. A compartment
+    /// may hold fewer of them at a time than a process has addresses for.
+    fn is_full(_error: &Self::Error) -> bool {
+        false
+    }
+
+    /// The regions that begin at `regions` have nothing attached any more, and their room may
+    /// go to others.
+    fn vacate(&self, _regions: &[u64]) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// One change the kernel makes to a process's address space.
@@ -99,6 +114,23 @@ fn parts(file: u32, run: Run) -> impl Iterator<Item = (ViewKey, u64, u64)> {
     })
 }
 
+/// The parts of `run` at `guest` that are each in one region.
+fn regions(guest: u64, run: Run) -> impl Iterator<Item = (u64, Run)> {
+    let end = guest + run.pages * PAGE;
+    let mut from = guest;
+    std::iter::from_fn(move || {
+        let to = (from - from % REGION + REGION).min(end);
+        let part = Run {
+            pages: (to - from) / PAGE,
+            at: run.at + (from - guest),
+            ..run
+        };
+        let here = (from < end).then_some((from, part));
+        from = to;
+        here
+    })
+}
+
 /// What is attached to one compartment, and from where.
 pub struct AddressSpace {
     pool: Arc<Pool>,
@@ -106,6 +138,12 @@ pub struct AddressSpace {
     runs: BTreeMap<u64, Run>,
     // The views of files that pages are attached from, each with how many.
     views: BTreeMap<ViewKey, (View, u64)>,
+    // Where the regions begin that the compartment holds a room for.
+    housed: BTreeSet<u64>,
+    // The regions whose pages gave way to others: `runs` has the pages, the compartment none.
+    away: BTreeSet<u64>,
+    // The region that gave way last. The next one is the next in order.
+    gave_way: u64,
 }
 
 impl AddressSpace {
@@ -115,7 +153,119 @@ impl AddressSpace {
             pool,
             runs: BTreeMap::new(),
             views: BTreeMap::new(),
+            housed: BTreeSet::new(),
+            away: BTreeSet::new(),
+            gave_way: 0,
         }
+    }
+
+    /// Brings back the region of `address` if its pages gave way to others. The code's touch
+    /// of one is then no fault of the kernel's to settle: the code touches it again.
+    pub fn bring_back<T: Attach>(&mut self, to: &T, address: u64) -> Result<bool, T::Error> {
+        let region = address - address % REGION;
+        if !self.away.remove(&region) {
+            return Ok(false);
+        }
+        for (start, run) in self.within(region) {
+            self.house(to, start, run)?;
+        }
+        Ok(true)
+    }
+
+    /// What is in the region that begins at `region`, cut at its ends.
+    fn within(&self, region: u64) -> Vec<(u64, Run)> {
+        let first = self.runs.range(..=region).next_back();
+        let first = first.map_or(region, |(&start, _)| start);
+        self.runs
+            .range(first..region.saturating_add(REGION))
+            .flat_map(|(&start, &run)| regions(start, run))
+            .filter(|(start, _)| start - start % REGION == region)
+            .collect()
+    }
+
+    /// Attaches `run`, which is in one region and whose views are there, and makes room for
+    /// its region when the compartment has none left.
+    fn house<T: Attach>(&mut self, to: &T, start: u64, run: Run) -> Result<(), T::Error> {
+        let region = start - start % REGION;
+        if let Err(error) = self.attach(to, start, run) {
+            if !T::is_full(&error) || !self.make_room(to, region)? {
+                return Err(error);
+            }
+            self.attach(to, start, run)?;
+        }
+        self.housed.insert(region);
+        Ok(())
+    }
+
+    fn attach<T: Attach>(&self, to: &T, start: u64, run: Run) -> Result<(), T::Error> {
+        match run.from {
+            // SAFETY: the pages are inside the pool, which this address space keeps alive,
+            // and the pool's view does not move.
+            Source::Pool => unsafe {
+                let len = (run.pages * PAGE) as usize;
+                to.attach(start, self.pool.address(run.at), len, run.access)
+            },
+            Source::File(file) => {
+                for (key, at, len) in parts(file, run) {
+                    let view = &self.views[&key].0;
+                    // SAFETY: the bytes are inside the view, which was checked when its pages
+                    // were counted, and which is kept until its last page is detached.
+                    unsafe {
+                        let memory = view.base().add((at - key.1) as usize);
+                        to.attach(start + (at - run.at), memory, len as usize, run.access)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Has regions of the compartment give up their room: those with no page left, or else
+    /// the next in order that is not `needed`. Says whether one did.
+    fn make_room<T: Attach>(&mut self, to: &T, needed: u64) -> Result<bool, T::Error> {
+        let housed = self
+            .housed
+            .iter()
+            .copied()
+            .filter(|&region| region != needed);
+        let mut leaving: Vec<u64> = housed
+            .clone()
+            .filter(|&region| self.within(region).is_empty())
+            .collect();
+        if leaving.is_empty() {
+            let next = housed.clone().find(|&region| region > self.gave_way);
+            let Some(region) = next.or_else(|| housed.clone().next()) else {
+                return Ok(false);
+            };
+            for (start, run) in self.within(region) {
+                to.detach(start, (run.pages * PAGE) as usize)?;
+            }
+            self.away.insert(region);
+            self.gave_way = region;
+            leaving.push(region);
+        }
+        to.vacate(&leaving)?;
+        for region in leaving {
+            self.housed.remove(&region);
+        }
+        Ok(true)
+    }
+
+    /// Detaches `len` bytes from `start`, without what is away.
+    fn detach<T: Attach>(&self, to: &T, start: u64, len: u64) -> Result<(), T::Error> {
+        if self.away.is_empty() {
+            return to.detach(start, len as usize);
+        }
+        let mut from = start;
+        while from < start + len {
+            let region = from - from % REGION;
+            let end = (region + REGION).min(start + len);
+            if !self.away.contains(&region) {
+                to.detach(from, (end - from) as usize)?;
+            }
+            from = end;
+        }
+        Ok(())
     }
 
     /// Where the page at `guest` is in what it comes from (the pool, or a file), and the access,
@@ -214,29 +364,17 @@ impl AddressSpace {
             // attached over attached ones, and a later detach then takes only one of them away
             // (Windows Server 2025's does; Windows 11 build 26300 replaces).
             self.take(to, start, run.pages)?;
-            match run.from {
-                // SAFETY: the pages are inside the pool, which this address space keeps alive,
-                // and the pool's view does not move.
-                Source::Pool => unsafe {
-                    to.attach(
-                        start,
-                        self.pool.address(run.at),
-                        (run.pages * PAGE) as usize,
-                        run.access,
-                    )?;
-                },
-                Source::File(file) => {
-                    for (key, at, len) in parts(file, run) {
-                        let memory = self.view(key, at - key.1, len)?;
-                        // SAFETY: the bytes are inside the view, which is kept until its last
-                        // page is detached.
-                        unsafe {
-                            to.attach(start + (at - run.at), memory, len as usize, run.access)?
-                        };
-                    }
+            if let Source::File(file) = run.from {
+                for (key, at, len) in parts(file, run) {
+                    self.view(key, at - key.1, len)?;
                 }
             }
-            self.runs.insert(start, run);
+            for (start, part) in regions(start, run) {
+                self.bring_back(to, start)?;
+                self.house(to, start, part)?;
+                // Known as each is attached: the next one may need this one's room.
+                self.runs.insert(start, part);
+            }
         }
         Ok(())
     }
@@ -244,7 +382,7 @@ impl AddressSpace {
     /// Detaches what is attached in `pages` pages from `guest`.
     fn take<T: Attach>(&mut self, to: &T, guest: u64, pages: u64) -> Result<(), T::Error> {
         for (start, run) in self.forget(guest, pages) {
-            to.detach(start, (run.pages * PAGE) as usize)?;
+            self.detach(to, start, run.pages * PAGE)?;
             let Source::File(file) = run.from else {
                 self.pool.let_go(run.at, run.pages * PAGE);
                 continue;
@@ -261,8 +399,9 @@ impl AddressSpace {
         Ok(())
     }
 
-    /// Where the `len` bytes at `at` of a view are in this process, counted as attached.
-    fn view(&mut self, key: ViewKey, at: u64, len: u64) -> std::io::Result<*mut u8> {
+    /// Counts the `len` bytes at `at` of a view as attached, and makes the view if it is the
+    /// first to need it.
+    fn view(&mut self, key: ViewKey, at: u64, len: u64) -> std::io::Result<()> {
         let inside = |view: &View| {
             if at + len <= view.len() {
                 return Ok(());
@@ -274,20 +413,19 @@ impl AddressSpace {
         };
         // A view is kept only with a page attached from it: it keeps the host from shortening
         // the file.
-        let (view, pages) = match self.views.entry(key) {
+        let pages = match self.views.entry(key) {
             Entry::Occupied(view) => {
                 inside(&view.get().0)?;
-                view.into_mut()
+                &mut view.into_mut().1
             }
             Entry::Vacant(place) => {
                 let view = View::of(key.0, key.1, key.2)?;
                 inside(&view)?;
-                place.insert((view, 0))
+                &mut place.insert((view, 0)).1
             }
         };
         *pages += len / PAGE;
-        // SAFETY: the bytes are inside the view, as checked above.
-        Ok(unsafe { view.base().add(at as usize) })
+        Ok(())
     }
 
     /// Detaches everything from the compartment `to`.
@@ -308,12 +446,13 @@ impl AddressSpace {
         // Ranges that touch go in one call: each call costs much more than its pages do.
         for (next, next_end) in runs {
             if next != end {
-                to.detach(start, (end - start) as usize)?;
+                self.detach(to, start, end - start)?;
                 start = next;
             }
             end = next_end;
         }
-        to.detach(start, (end - start) as usize)?;
+        self.detach(to, start, end - start)?;
+        self.away.clear();
         for run in attached.values().filter(|run| run.from == Source::Pool) {
             self.pool.let_go(run.at, run.pages * PAGE);
         }

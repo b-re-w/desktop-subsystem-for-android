@@ -4,11 +4,14 @@
 //! page tables and a system call target before it runs 64-bit code in ring 3, so the
 //! compartment gets the smallest ones that work, and they are the same under every hypervisor:
 //!
-//! - Page tables that map every user address to itself. The guest's kernel decides which pages
-//!   a process has; the host carries that out by attaching and detaching memory, so the second
-//!   level translation the hypervisor keeps is the process's real page table and these tables
-//!   never change. The first 2 MiB are left unmapped: the fixed pages sit there, where user
-//!   code cannot reach them, and a null pointer faults as it should.
+//! - Page tables that say where in the compartment each 1 GiB of the process's addresses is.
+//!   A process has the whole range of addresses a host program has, which is wider than the
+//!   compartment's own (a processor may have no more than 39 bits of those), so a part of it
+//!   gets a place when the process first has memory there. The guest's kernel decides which
+//!   pages a process has; the host carries that out by attaching and detaching memory, so the
+//!   second level translation the hypervisor keeps is the process's real page table, and no
+//!   page the kernel maps costs a write to these tables. The first place holds the fixed
+//!   pages, which no user address leads to.
 //! - A system call target: two instructions in ring 0, `hlt` and `sysretq`. `hlt` leaves the
 //!   compartment, which is how the call reaches the host, and `sysretq` goes back to the
 //!   caller when the host resumes the thread.
@@ -113,25 +116,31 @@ pub enum Value {
 /// The size of a page.
 pub const PAGE: u64 = 0x1000;
 
-/// Where the fixed pages sit: the top level page table, the table of 1 GiB pages for user
-/// code, the same for ring 0, the table of 2 MiB pages for the first gigabyte, and the system
-/// call target. Page 0 is never attached.
+/// Where the fixed pages sit: the top level page table, the table of 1 GiB pages for ring 0,
+/// and the system call target. Page 0 is never attached.
 pub const TOP_TABLE: u64 = 0x1000;
-pub const USER_TABLE: u64 = 0x2000;
-pub const RING0_TABLE: u64 = 0x3000;
-pub const FIRST_GIB_TABLE: u64 = 0x4000;
-pub const ENTRY_PAGE: u64 = 0x5000;
+pub const RING0_TABLE: u64 = 0x2000;
+pub const ENTRY_PAGE: u64 = 0x3000;
 /// The length of the fixed pages together, from address 0.
-pub const FIXED_LEN: u64 = 0x6000;
+pub const FIXED_LEN: u64 = 0x4000;
 /// The page tables among the fixed pages: where they start and how long they are. The
 /// processor writes to them (it treats every use of a page table as a write under second level
 /// translation), so they are attached for reading and writing.
 pub const TABLES: (u64, u64) = (TOP_TABLE, ENTRY_PAGE - TOP_TABLE);
 
-/// The lowest address user code can use: the first 2 MiB are not mapped.
-pub const USER_START: u64 = 2 << 20;
-// The fixed pages fit below it.
-const _: () = assert!(FIXED_LEN <= USER_START);
+/// What one entry of a user table maps: the size of a place in the compartment.
+pub const REGION: u64 = 1 << 30;
+/// Where the user tables sit: one page for each 512 GiB of user addresses that has memory.
+pub const USER_TABLES: u64 = 1 << 20;
+/// How many there can be, which is all the top level has for user addresses.
+pub const USER_TABLES_MOST: usize = 256;
+// They are in the first place, behind the fixed pages.
+const _: () = assert!(FIXED_LEN <= USER_TABLES);
+const _: () = assert!(USER_TABLES + USER_TABLES_MOST as u64 * PAGE <= REGION);
+
+/// The lowest address user code can use. Which of the first ones a process may have is the
+/// guest kernel's rule (its `mmap_min_addr`), and a null pointer faults as long as it has none.
+pub const USER_START: u64 = 0;
 
 /// The address ring 0 reaches the fixed pages at: the last 512 GiB of the address space, one
 /// 1 GiB page onto address 0.
@@ -142,9 +151,9 @@ pub const SYSCALL_ENTRY: u64 = RING0_BASE + ENTRY_PAGE;
 /// Where a thread stands after the target's `hlt`: the address of its `sysretq`.
 pub const SYSCALL_RETURN: u64 = SYSCALL_ENTRY + 1;
 
-/// The highest address user code can use, exclusive: 512 GiB, what one top level entry of
-/// 1 GiB pages maps.
-pub const USER_END: u64 = 512 << 30;
+/// The highest address user code can use, exclusive: 47 bits without the last page, as a
+/// process on this processor has.
+pub const USER_END: u64 = 0x7FFF_FFFF_F000;
 
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
@@ -169,31 +178,38 @@ pub fn fixed_pages() -> Vec<u8> {
         let at = at as usize;
         pages[at..at + 8].copy_from_slice(&value.to_le_bytes());
     };
-    put(TOP_TABLE, USER_TABLE | PRESENT | WRITABLE | USER | ACCESSED);
     put(
         TOP_TABLE + 511 * 8,
         RING0_TABLE | PRESENT | WRITABLE | ACCESSED,
     );
-    put(
-        USER_TABLE,
-        FIRST_GIB_TABLE | PRESENT | WRITABLE | USER | ACCESSED,
-    );
-    for gib in 1..512u64 {
-        put(
-            USER_TABLE + gib * 8,
-            (gib << 30) | PRESENT | WRITABLE | USER | ACCESSED | DIRTY | LARGE,
-        );
-    }
-    for piece in 1..512u64 {
-        put(
-            FIRST_GIB_TABLE + piece * 8,
-            (piece << 21) | PRESENT | WRITABLE | USER | ACCESSED | DIRTY | LARGE,
-        );
-    }
     put(RING0_TABLE, PRESENT | ACCESSED | DIRTY | LARGE);
     // hlt; sysretq
     pages[ENTRY_PAGE as usize..ENTRY_PAGE as usize + 4].copy_from_slice(&[0xF4, 0x48, 0x0F, 0x07]);
     pages
+}
+
+/// Where the top level's entry for the user table of `address` is among the fixed pages, and
+/// what it holds. The table sits where [`user_table_at`] says.
+pub fn top_entry(address: u64) -> (u64, u64) {
+    (
+        TOP_TABLE + (address >> 39) * 8,
+        user_table_at(address) | PRESENT | WRITABLE | USER | ACCESSED,
+    )
+}
+
+/// Where the user table of `address` sits in the compartment.
+pub fn user_table_at(address: u64) -> u64 {
+    USER_TABLES + (address >> 39) * PAGE
+}
+
+/// Where the entry of `address` is in its user table, and what it holds when the region's
+/// place in the compartment is `place`.
+pub fn region_entry(address: u64, place: u64) -> (usize, u64) {
+    assert!(place % REGION == 0);
+    (
+        (address >> 30) as usize % 512 * 8,
+        place | PRESENT | WRITABLE | USER | ACCESSED | DIRTY | LARGE,
+    )
 }
 
 /// The registers a thread starts with so that it runs 64-bit code in ring 3 at `entry` with its
@@ -263,30 +279,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr48_the_fixed_tables_map_every_user_address_to_itself() {
-        let pages = fixed_pages();
-        let entry =
-            |at: u64| u64::from_le_bytes(pages[at as usize..at as usize + 8].try_into().unwrap());
-        assert_eq!(entry(TOP_TABLE) & !0xFFF, USER_TABLE);
-        assert_eq!(entry(USER_TABLE) & !0xFFF, FIRST_GIB_TABLE);
-        for gib in [1u64, 255, 511] {
-            let e = entry(USER_TABLE + gib * 8);
-            assert_eq!(e & !0xFFF, gib << 30);
-            assert_eq!(e & (USER | LARGE | PRESENT), USER | LARGE | PRESENT);
+    fn fr54_every_user_address_has_an_entry_of_its_own_in_the_tables() {
+        let mut seen = std::collections::HashSet::new();
+        for address in [USER_START, REGION, 511 * REGION, 512 * REGION, USER_END - 1] {
+            let (top, table) = top_entry(address);
+            assert!((TOP_TABLE..TOP_TABLE + 256 * 8).contains(&top));
+            assert_eq!(table & !0xFFF, user_table_at(address));
+            let (at, entry) = region_entry(address, 7 * REGION);
+            assert_eq!(entry & !0xFFF, 7 * REGION);
+            assert_eq!(entry & (USER | LARGE | PRESENT), USER | LARGE | PRESENT);
+            assert!(seen.insert((user_table_at(address), at)));
         }
-        for piece in [1u64, 2, 511] {
-            let e = entry(FIRST_GIB_TABLE + piece * 8);
-            assert_eq!(e & !0xFFF, piece << 21);
-            assert_eq!(e & (USER | LARGE | PRESENT), USER | LARGE | PRESENT);
-        }
+        assert_eq!(
+            user_table_at(USER_END - 1),
+            USER_TABLES + (USER_TABLES_MOST as u64 - 1) * PAGE
+        );
     }
 
     #[test]
-    fn fr52_user_code_has_no_mapping_of_the_first_2_mib_where_the_fixed_pages_sit() {
+    fn fr52_no_user_address_leads_anywhere_before_the_process_has_memory() {
         let pages = fixed_pages();
-        let entry =
-            |at: u64| u64::from_le_bytes(pages[at as usize..at as usize + 8].try_into().unwrap());
-        assert_eq!(entry(FIRST_GIB_TABLE), 0);
+        let user = &pages[TOP_TABLE as usize..(TOP_TABLE + 256 * 8) as usize];
+        assert!(user.iter().all(|&byte| byte == 0));
     }
 
     #[test]

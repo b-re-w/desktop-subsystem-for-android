@@ -70,6 +70,13 @@ impl Process {
         let (space, changes) = &mut *memory;
         Ok(space.apply(&self.compartment, &changes.take())?)
     }
+
+    /// Whether `address` is in a part of the address space that had given way to another and
+    /// is back now: the code touches it again, and the kernel need not hear of it.
+    fn bring_back(&self, address: u64) -> Result<bool, Failure> {
+        let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+        Ok(memory.0.bring_back(&self.compartment, address)?)
+    }
 }
 
 /// More than any processor's XSAVE area: a longer one is not an area.
@@ -240,7 +247,11 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::End => return Ok(None),
             Reply::Exit(status) => return Ok(Some(status)),
         }
-        request = match thread.run()? {
+        let mut left = thread.run()?;
+        while matches!(left, Exit::Memory { address, .. } if process.bring_back(address)?) {
+            left = thread.run()?;
+        }
+        request = match left {
             Exit::Syscall => {
                 let registers = thread.get(&x86_64::SYSCALL)?;
                 Request::Syscall(Call {

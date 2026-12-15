@@ -8,9 +8,11 @@
 //! leaves the compartment and [`Thread::run`] returns what happened.
 
 use crate::extended::{self, Layout};
+use crate::regions::{Owners, Regions, Table};
 use crate::x86_64::{self, Reg, Value};
 pub use dsx_memory::Access;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
@@ -79,16 +81,39 @@ impl From<std::io::Error> for Error {
     }
 }
 
+/// What an attach fails with when the compartment has no room for one more region of the
+/// process's addresses, until [`Compartment::vacate`] makes some.
+const FULL: Error = Error {
+    call: "making room for more of a process's addresses",
+    code: 0,
+};
+
+/// The most regions a compartment has room for. A processor may have addresses for far more,
+/// and the record of them is memory of every process.
+const ROOM_MOST: usize = 4095;
+
+/// How many regions this computer's compartments have room for: what the processor's own
+/// addresses can tell apart, without the one the fixed pages are in.
+fn room() -> usize {
+    // Leaf 0x8000_0008 says in its low byte how many bits a physical address has.
+    let bits = core::arch::x86_64::__cpuid(0x8000_0008).eax & 0xFF;
+    let regions = 1usize << bits.clamp(36, 48).saturating_sub(30);
+    (regions - 1).min(ROOM_MOST)
+}
+
 /// One guest process's isolation compartment.
 pub struct Compartment {
     host: host::Compartment,
+    // Which region of the process's addresses is where.
+    regions: Mutex<Regions>,
+    owners: Owners,
     trap: SyscallTrap,
     layout: Layout,
     // The parts the hypervisor keeps in a thread's extended state: the second word of the
     // area's header, which is the same for every thread.
     blank: OnceLock<Vec<u8>>,
     // The fixed pages, kept for as long as they are attached.
-    _fixed: Pages,
+    fixed: Pages,
 }
 
 impl Compartment {
@@ -104,6 +129,13 @@ impl Compartment {
     /// of its own. Windows refuses memory for a second one in the same process (measured on
     /// Windows 11 build 26300: the first attach fails with 0xC0370008).
     pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
+        Self::with_room(trap, room())
+    }
+
+    /// A compartment with room for `regions` regions of 1 GiB at a time, which is no more than
+    /// the computer's processors have addresses for.
+    pub fn with_room(trap: SyscallTrap, regions: usize) -> Result<Self, Error> {
+        let (regions, owners) = Regions::new(regions);
         let host = host::Compartment::new(trap)?;
         let mut fixed = Pages::new(x86_64::FIXED_LEN as usize);
         fixed.bytes_mut().copy_from_slice(&x86_64::fixed_pages());
@@ -127,10 +159,12 @@ impl Compartment {
         }
         Ok(Compartment {
             host,
+            regions: Mutex::new(regions),
+            owners,
             trap,
             layout: Layout::of_this_processor(),
             blank: OnceLock::new(),
-            _fixed: fixed,
+            fixed,
         })
     }
 
@@ -146,13 +180,55 @@ impl Compartment {
         len: usize,
         access: Access,
     ) -> Result<(), Error> {
-        debug_assert!(guest >= x86_64::USER_START && guest + len as u64 <= x86_64::USER_END);
-        self.host.attach(guest, memory, len, access)
+        debug_assert!(guest + len as u64 <= x86_64::USER_END);
+        for (guest, offset, len) in pieces(guest, len) {
+            let at = self.place(guest)?;
+            self.host.attach(at, memory.add(offset), len, access)?;
+        }
+        Ok(())
+    }
+
+    /// Where `guest` is in the compartment, with a place given to its region if it has none.
+    fn place(&self, guest: u64) -> Result<u64, Error> {
+        let lead = |table: Table| -> Result<(), Error> {
+            let (at, entry) = table.entry;
+            // SAFETY: the table is a page that lives as long as the compartment. The entry is
+            // inside the fixed pages, which only processors read besides.
+            unsafe {
+                let len = x86_64::PAGE as usize;
+                self.host
+                    .attach(table.at, table.memory, len, Access::READ_WRITE)?;
+                let entry_at = self.fixed.bytes().as_ptr().add(at as usize) as *mut u64;
+                AtomicU64::from_ptr(entry_at).store(entry, Ordering::SeqCst);
+            }
+            Ok(())
+        };
+        self.regions().place(&self.owners, guest, lead)?.ok_or(FULL)
+    }
+
+    fn regions(&self) -> MutexGuard<'_, Regions> {
+        self.regions.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// Detaches what is attached in `len` bytes from `guest`.
     pub fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
-        self.host.detach(guest, len)
+        for (guest, _, len) in pieces(guest, len) {
+            let at = self.regions().find(guest);
+            if let Some(at) = at {
+                self.host.detach(at, len)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes the room of the regions that begin at `regions` back, for others to have. Nothing
+    /// is attached in them. Threads that run their code are taken out and go on, so that none
+    /// still knows the way to a place that becomes another's.
+    pub fn vacate(&self, regions: &[u64]) -> Result<(), Error> {
+        let places = self.regions().close(regions);
+        self.host.forget_ways()?;
+        self.regions().release(places);
+        Ok(())
     }
 
     /// Asks the thread in `place` (its [`Thread::place`]) to leave the compartment, from any
@@ -191,6 +267,7 @@ impl Compartment {
         let thread = Thread {
             host,
             layout: &self.layout,
+            owners: &self.owners,
             features: held & extended::USER,
             trap: self.trap,
             in_target: false,
@@ -223,6 +300,7 @@ impl Compartment {
 pub struct Thread<'a> {
     host: host::Thread<'a>,
     layout: &'a Layout,
+    owners: &'a Owners,
     // The parts of the extended state the thread's code may use: its XCR0.
     features: u64,
     trap: SyscallTrap,
@@ -258,7 +336,7 @@ impl Thread<'_> {
             return Ok(Exit::Stopped);
         }
         self.in_target = false;
-        match self.host.run()? {
+        match self.host.run(self.owners)? {
             host::Left::Halted { at }
                 if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
             {
@@ -287,7 +365,7 @@ impl Thread<'_> {
                 ])?;
                 Ok(Exit::Syscall)
             }
-            // A page fault: the address has no mapping at all (the first 2 MiB), or ring 3
+            // A page fault: the process has no memory in the address's whole region, or ring 3
             // reached for ring 0's. The error code says what the code was doing.
             host::Left::Exception {
                 vector: 14,
@@ -436,6 +514,19 @@ impl Thread<'_> {
     }
 }
 
+/// The parts of `len` bytes at `guest` that are each in one region: where each begins, how far
+/// into the bytes that is, and its length.
+fn pieces(guest: u64, len: usize) -> impl Iterator<Item = (u64, usize, usize)> {
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        let at = guest + offset as u64;
+        let here = (len - offset).min((x86_64::REGION - at % x86_64::REGION) as usize);
+        let piece = (offset < len).then_some((at, offset, here));
+        offset += here;
+        piece
+    })
+}
+
 /// Page aligned host memory, zeroed, for attaching to a compartment.
 pub struct Pages {
     start: *mut u8,
@@ -504,5 +595,13 @@ impl dsx_memory::Attach for Compartment {
 
     fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
         Compartment::detach(self, guest, len)
+    }
+
+    fn is_full(error: &Error) -> bool {
+        *error == FULL
+    }
+
+    fn vacate(&self, regions: &[u64]) -> Result<(), Error> {
+        Compartment::vacate(self, regions)
     }
 }

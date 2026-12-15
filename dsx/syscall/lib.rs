@@ -23,6 +23,8 @@ pub mod channel;
 pub mod compartment;
 pub mod extended;
 #[cfg(windows)]
+mod regions;
+#[cfg(windows)]
 pub mod stop;
 pub mod x86_64;
 
