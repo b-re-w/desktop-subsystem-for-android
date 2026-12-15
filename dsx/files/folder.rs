@@ -257,7 +257,7 @@ impl Folders {
     }
 
     /// Keeps room on the disk for the `length` bytes from `at` on, and makes the file that long
-    /// if it is shorter.
+    /// if it is shorter. The file is as long as before when there is not that much room.
     pub fn reserve(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
         host::reserve(&self.known(open)?.file, at, length).map_err(number_of)
     }

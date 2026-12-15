@@ -104,7 +104,15 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
         return Err(Error::from_raw_os_error(libc::EFBIG));
     };
     // SAFETY: an open file.
-    said(unsafe { libc::fallocate(file.as_raw_fd(), 0, at, length) })
+    let fallocate = |how| said(unsafe { libc::fallocate(file.as_raw_fd(), how, at, length) });
+    // When the disk fills up halfway, the host keeps what it has got so far, and the file has
+    // grown by it. So the room comes first and the file grows once all of it is there.
+    if let Err(why) = fallocate(libc::FALLOC_FL_KEEP_SIZE) {
+        // Setting the size a file has gives back the room past its end.
+        file.set_len(file.metadata()?.len())?;
+        return Err(why);
+    }
+    fallocate(0)
 }
 
 fn said(answer: libc::c_int) -> Result<()> {
