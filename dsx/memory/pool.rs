@@ -208,7 +208,8 @@ impl Pool {
     ///
     /// The host keeps a page's memory for as long as any process still holds the page, through
     /// its own view of the pool or attached to a compartment. So the pages are detached from
-    /// every address space first, which is the order a kernel frees memory in anyway.
+    /// every address space first, which is the order a kernel frees memory in anyway, and an
+    /// address space lets go of what it detaches ([`Pool::let_go`]).
     pub fn discard(&self, at: u64, len: u64) -> Result<()> {
         self.check(at, len)?;
         if at % PAGE != 0 || len % PAGE != 0 {
@@ -221,6 +222,15 @@ impl Pool {
             return Ok(());
         }
         self.host.discard(at, len)
+    }
+
+    /// Has this process no longer hold the whole pages from `at` for `len` bytes. They keep
+    /// what is in them, and this process has them again when it next touches them. A process
+    /// that attached a page holds it from then on, and so would keep its memory from the host
+    /// after the kernel freed it.
+    pub(crate) fn let_go(&self, at: u64, len: u64) {
+        debug_assert!(self.check(at, len).is_ok() && at % PAGE == 0 && len % PAGE == 0);
+        self.host.let_go(at, len);
     }
 
     /// Where the page at `at` is in this process.

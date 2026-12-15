@@ -305,6 +305,30 @@ fn nfr5_a_fault_on_a_stack_of_the_kernels_own_is_still_reported() {
     assert_eq!(ended, Ended::Halted(7));
 }
 
+#[test]
+fn nfr1_memory_the_kernel_frees_goes_back_to_the_host() {
+    let _alone = alone();
+    // Writes 8 at 0x80000 of its memory and at 0x90000, frees 64 KiB from the first, and halts
+    // with the answer, 1, and what it then reads at both: 1 + 0 + 8.
+    let code = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x4c, 0x8b, 0x23, // mov r12, [rbx]: where its memory is
+        0x41, 0xc6, 0x84, 0x24, 0x00, 0x00, 0x08, 0x00, 8, // mov byte [r12 + 0x80000], 8
+        0x41, 0xc6, 0x84, 0x24, 0x00, 0x00, 0x09, 0x00, 8, // mov byte [r12 + 0x90000], 8
+        0xbf, 0x00, 0x00, 0x08, 0x00, // mov edi, 0x80000
+        0xbe, 0x00, 0x00, 0x01, 0x00, // mov esi, 0x10000
+        0xff, 0x93, 0xb0, 0x01, 0x00, 0x00, // call [rbx + 432]: memory_free
+        0x41, 0x02, 0x84, 0x24, 0x00, 0x00, 0x08, 0x00, // add al, [r12 + 0x80000]
+        0x41, 0x02, 0x84, 0x24, 0x00, 0x00, 0x09, 0x00, // add al, [r12 + 0x90000]
+        0x0f, 0xb6, 0xf8, // movzx edi, al
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(9));
+}
+
 /// Opens an address space, maps two pages at 0x400000 from 0x3000 to read and write, unmaps
 /// the second, closes the space if `close`, and halts with the space's number.
 fn space_user(close: bool) -> Vec<u8> {

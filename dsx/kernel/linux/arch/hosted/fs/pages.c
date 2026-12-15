@@ -127,27 +127,44 @@ static long place_take(void)
 	return index * CHUNK_PIECES + place;
 }
 
-/* Gives back the records of the chunks that nothing is in, but for one to use next. */
+/* The last chunk that nothing is in, out of reach of place_take, or NULL if it is the only one. */
+static struct chunk *chunk_spare(unsigned long *index)
+{
+	struct chunk *chunk, *spare = NULL;
+	unsigned long at, empty = 0;
+
+	mutex_lock(&chunks_lock);
+	xa_for_each_marked(&chunks, at, chunk, HAS_PLACE) {
+		if (chunk->count)
+			continue;
+		empty++;
+		spare = chunk;
+		*index = at;
+	}
+	if (empty < 2)
+		spare = NULL;
+	else
+		xa_clear_mark(&chunks, *index, HAS_PLACE);
+	mutex_unlock(&chunks_lock);
+	return spare;
+}
+
+/*
+ * Gives back the records of the chunks that nothing is in, but for one to use next. Each takes
+ * tens of milliseconds, so nobody who needs a place is kept waiting for it: the chunk keeps its
+ * number until its records are gone, and no other is made where it is.
+ */
 static void chunks_shrink(struct work_struct *work)
 {
 	unsigned int flags = memalloc_nofs_save();
 	struct chunk *chunk;
-	unsigned long index;
-	bool kept = false;
+	unsigned long index = 0;
 
-	mutex_lock(&chunks_lock);
-	xa_for_each(&chunks, index, chunk) {
-		if (chunk->count)
-			continue;
-		if (!kept) {
-			kept = true;
-			continue;
-		}
-		xa_erase(&chunks, index);
+	while ((chunk = chunk_spare(&index))) {
 		memunmap_pages(&chunk->pages);
+		xa_erase(&chunks, index);
 		kfree(chunk);
 	}
-	mutex_unlock(&chunks_lock);
 	memalloc_nofs_restore(flags);
 }
 static DECLARE_WORK(shrink, chunks_shrink);

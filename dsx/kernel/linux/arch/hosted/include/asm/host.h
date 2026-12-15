@@ -296,6 +296,13 @@ struct hosted_host {
 	long (*file_show)(unsigned long open, unsigned long file, unsigned long from,
 			  unsigned long at, unsigned long write);
 	void (*file_hide)(unsigned long at);
+	/*
+	 * The kernel has no use for `length` bytes of its memory from byte `at` now, whole pages
+	 * that no address space has any more. What is in them is lost, and the host uses their
+	 * memory for something else until the kernel touches them again: they are zeroes then.
+	 * Returns 0 when the host kept them.
+	 */
+	unsigned long (*memory_free)(unsigned long at, unsigned long length);
 };
 
 #define HOSTED_ACCESS_READ	1U

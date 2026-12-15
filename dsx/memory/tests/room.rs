@@ -120,6 +120,43 @@ fn fr51_the_last_piece_of_a_file_is_as_long_as_the_file_and_its_place_is_used_ag
     assert_eq!(on_disk.byte(0), 0);
 }
 
+/// Where the host's record of the addresses at `at` begins, and how many bytes it is of.
+fn record(pool: &Pool, at: u64) -> (u64, u64) {
+    use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION};
+    // SAFETY: the structure is plain data, and zero is a valid value of it.
+    let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&about);
+    // SAFETY: the call writes `about`, of the size given.
+    let written = unsafe { VirtualQuery(pool.address(at).cast(), &mut about, size) };
+    assert_eq!(written, size);
+    let start = about.AllocationBase as u64 - pool.address(0) as u64;
+    (start, about.RegionSize as u64)
+}
+
+#[test]
+fn nfr1_places_that_show_nothing_any_more_cost_the_host_one_record() {
+    let on_disk = Temporary::new("record", 34, 100);
+    let pool = Pool::with_room(LEN, ROOM).unwrap();
+    let file = FileMemory::of(&on_disk.file, false).unwrap();
+    let show = |piece: u64| {
+        // Every third piece is the file's last, which is short.
+        let from = piece % 3 * VIEW;
+        pool.show_file(LEN + piece * VIEW, &file, from, false)
+            .unwrap();
+    };
+    let hide = |piece: u64| pool.hide_file(LEN + piece * VIEW).unwrap();
+    (0..ROOM / VIEW).for_each(show);
+    [5, 3, 4].into_iter().for_each(hide);
+    assert_eq!(record(&pool, LEN + 3 * VIEW), (LEN + 3 * VIEW, 3 * VIEW));
+    // The pieces around are shown still, and one in the middle can be again.
+    assert_eq!(peek(&pool, LEN + 2 * VIEW), 32);
+    assert_eq!(peek(&pool, LEN + 6 * VIEW), 0);
+    show(4);
+    assert_eq!(peek(&pool, LEN + 4 * VIEW), 16);
+    [4, 0, 7, 1, 6, 2].into_iter().for_each(hide);
+    assert_eq!(record(&pool, LEN), (LEN, ROOM));
+}
+
 #[test]
 fn fr51_a_pool_with_room_for_files_is_the_same_pool() {
     let pool = Pool::with_room(LEN, ROOM).unwrap();
