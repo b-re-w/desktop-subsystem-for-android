@@ -106,7 +106,9 @@ impl Compartment {
                     code: E_NOTIMPL,
                 });
             }
-            compartment.property(WHvPartitionPropertyCodeExtendedVmExits, &4u64)?;
+            // Bit 0 asks for `cpuid` to leave the compartment, so the code gets the host
+            // processor's own answers rather than the hypervisor's.
+            compartment.property(WHvPartitionPropertyCodeExtendedVmExits, &5u64)?;
             compartment.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)?;
             check("WHvSetupPartition", WHvSetupPartition(partition))?;
             Ok(compartment)
@@ -333,6 +335,12 @@ impl Thread<'_> {
                     size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
                 )
             })?;
+            if context.ExitReason == WHvRunVpExitReasonX64Cpuid {
+                // SAFETY: a `cpuid` exit fills the CPUID member of the union.
+                let asked = unsafe { &context.Anonymous.CpuidAccess };
+                self.answer_cpuid(asked.Rax as u32, asked.Rcx as u32, &context.VpContext)?;
+                continue;
+            }
             // A cancel without its mark was for a thread that held this place before, or is
             // the second of two that one stop already answered: the code runs on.
             if context.ExitReason != WHvRunVpExitReasonCanceled
@@ -370,6 +378,23 @@ impl Thread<'_> {
                 reason => Left::Broken { reason },
             }
         })
+    }
+
+    /// Answers the code's `cpuid` with what this host processor tells a host program, and
+    /// moves the code past the instruction. The thread that runs the code is the one asking,
+    /// so the values that differ from processor to processor are those of the processor the
+    /// code runs on.
+    fn answer_cpuid(&self, leaf: u32, subleaf: u32, at: &WHV_VP_EXIT_CONTEXT) -> Result<(), Error> {
+        let host = core::arch::x86_64::__cpuid_count(leaf, subleaf);
+        // The low four bits are the length of the instruction that left.
+        let length = u64::from(at._bitfield & 0xF);
+        self.set(&[
+            (Reg::Rax, Value::Word(host.eax.into())),
+            (Reg::Rbx, Value::Word(host.ebx.into())),
+            (Reg::Rcx, Value::Word(host.ecx.into())),
+            (Reg::Rdx, Value::Word(host.edx.into())),
+            (Reg::Rip, Value::Word(at.Rip + length)),
+        ])
     }
 
     pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
