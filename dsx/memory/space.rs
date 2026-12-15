@@ -246,6 +246,7 @@ impl AddressSpace {
         for (start, run) in self.forget(guest, pages) {
             to.detach(start, (run.pages * PAGE) as usize)?;
             let Source::File(file) = run.from else {
+                self.pool.let_go(run.at, run.pages * PAGE);
                 continue;
             };
             for (key, _, len) in parts(file, run) {
@@ -297,9 +298,10 @@ impl AddressSpace {
     }
 
     fn detach_all<T: Attach>(&mut self, to: &T) -> Result<(), T::Error> {
-        let mut runs = std::mem::take(&mut self.runs)
-            .into_iter()
-            .map(|(start, run)| (start, start + run.pages * PAGE));
+        let attached = std::mem::take(&mut self.runs);
+        let mut runs = attached
+            .iter()
+            .map(|(&start, run)| (start, start + run.pages * PAGE));
         let Some((mut start, mut end)) = runs.next() else {
             return Ok(());
         };
@@ -311,7 +313,11 @@ impl AddressSpace {
             }
             end = next_end;
         }
-        to.detach(start, (end - start) as usize)
+        to.detach(start, (end - start) as usize)?;
+        for run in attached.values().filter(|run| run.from == Source::Pool) {
+            self.pool.let_go(run.at, run.pages * PAGE);
+        }
+        Ok(())
     }
 
     /// The parts of `wanted` at `guest` that are not attached just so already.

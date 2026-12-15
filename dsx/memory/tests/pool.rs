@@ -1,7 +1,8 @@
 //! Who gets to hold a pool, and what the host keeps for it.
 #![cfg(windows)]
 
-use dsx_memory::{Pool, PAGE};
+use dsx_memory::{Access, AddressSpace, Attach, Change, Pool, PAGE};
+use std::sync::Arc;
 use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::System::ProcessStatus::{
     QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
@@ -55,6 +56,69 @@ fn nfr1_the_memory_of_discarded_pages_goes_back_to_the_host() {
     let mut byte = [0];
     pool.read(0, &mut byte).unwrap();
     assert_eq!(byte, [7]);
+}
+
+/// A compartment that has this process touch what is attached, as a hypervisor does.
+struct Touches;
+
+impl Attach for Touches {
+    type Error = std::io::Error;
+
+    unsafe fn attach(
+        &self,
+        _guest: u64,
+        memory: *mut u8,
+        len: usize,
+        _access: Access,
+    ) -> std::io::Result<()> {
+        for at in (0..len).step_by(PAGE as usize) {
+            // SAFETY: the caller attaches `len` bytes of committed memory.
+            unsafe { memory.add(at).read_volatile() };
+        }
+        Ok(())
+    }
+
+    fn detach(&self, _guest: u64, _len: usize) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn nfr1_an_address_space_lets_go_of_the_pages_it_no_longer_has() {
+    const GUEST: u64 = 0x40_0000;
+    let pool = Arc::new(Pool::create(64 * PAGE).unwrap());
+    pool.commit(0, 64 * PAGE).unwrap();
+    for page in 0..32 {
+        pool.write(page * PAGE, &[page as u8 + 1]).unwrap();
+    }
+    let mut space = AddressSpace::new(Arc::clone(&pool));
+    let map = |at: u64, pages: u64| Change::Map {
+        guest: GUEST,
+        pages,
+        at: at * PAGE,
+        access: Access::READ_WRITE,
+    };
+    let unmap = |from: u64, pages: u64| Change::Unmap {
+        guest: GUEST + from * PAGE,
+        pages,
+    };
+    space.apply(&Touches, &[map(0, 16), unmap(4, 12)]).unwrap();
+    assert_eq!(held(&pool, 0, 4), 4, "what is attached stays");
+    assert_eq!(held(&pool, 4 * PAGE, 12), 0, "what was unmapped does not");
+    space.apply(&Touches, &[map(16, 4)]).unwrap();
+    assert_eq!(held(&pool, 0, 4), 0, "nor what another page replaced");
+    space.clear(&Touches).unwrap();
+    assert_eq!(
+        held(&pool, 16 * PAGE, 4),
+        0,
+        "nor anything of a space that ended"
+    );
+    // They are the kernel's to give back or to use again, so nothing in them changed.
+    for page in 0..32 {
+        let mut byte = [0];
+        pool.read(page * PAGE, &mut byte).unwrap();
+        assert_eq!(byte, [page as u8 + 1]);
+    }
 }
 
 #[test]

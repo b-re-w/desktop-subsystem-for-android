@@ -30,7 +30,8 @@ process. A signal's handler is entered with x86-64's frame, the thread's extende
 it (the host writes it into the kernel's pages: `guest_extended`), and `rt_sigreturn` puts
 back what the frame holds. `/dev/console` is a terminal whose output the host process shows
 beside the kernel's own messages (`kernel/console.c`); nothing can be read from it yet. The kernel's own mappings (`vmalloc`) are told to the host, which shows the same pages of the
-kernel's memory at the same addresses of the host process (`mm/vmap.c`, `kernel_map`). The parts still missing (telling every processor of a change to
+kernel's memory at the same addresses of the host process (`mm/vmap.c`, `kernel_map`). Memory the kernel frees goes
+back to the host until the kernel uses it again (`mm/report.c`, `memory_free`). The parts still missing (telling every processor of a change to
 the kernel's own page tables at once: `flush_tlb_all`) stop the kernel and name themselves
 through the host's `print` (`hosted_not_yet`) instead of returning as if they had worked. The
 kernel takes an interrupt only where it turns interrupts on, not in the middle of running code.

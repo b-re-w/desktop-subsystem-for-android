@@ -17,7 +17,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile, MapViewOfFile3, UnmapViewOfFile,
-    UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect,
+    UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualUnlock,
     FILE_MAP_ALL_ACCESS, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE,
     MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
     MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READWRITE,
@@ -246,6 +246,14 @@ impl Section {
             return Err(Error::from_raw_os_error(error as i32));
         }
         Ok(())
+    }
+
+    pub(crate) fn let_go(&self, at: u64, len: u64) {
+        // Unlocking pages that are not locked takes them out of the process's working set. The
+        // call then says they were not locked, which is no failure here.
+        // SAFETY: the range is inside the view, as `Pool` checked; the pages stay readable and
+        // keep their contents.
+        unsafe { VirtualUnlock(self.view.add(at as usize).cast(), len as usize) };
     }
 }
 
