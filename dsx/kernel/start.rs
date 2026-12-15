@@ -216,6 +216,11 @@ pub struct Options {
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
     pub first_files: Vec<u8>,
+    /// Called once when the kernel's code faults, on the thread of the processor that did. The
+    /// kernel's other processors go on without that one, and may wait for ever for what it
+    /// held, so [`run_with`] may never return: a process that is there only for the kernel
+    /// says what happened and ends itself here.
+    pub on_fault: Option<fn(Fault)>,
 }
 
 /// How a kernel that was entered came to an end.
@@ -982,6 +987,19 @@ extern "sysv64" fn processor_stop() -> ! {
     unsafe { kernel_leave(STOPPED, entered_from()) }
 }
 
+/// Who hears of a fault in the kernel's code ([`Options::on_fault`]), until it is told.
+static ON_FAULT: Mutex<Option<fn(Fault)>> = Mutex::new(None);
+
+/// Tells of the kernel's fault, if that is why the calling thread left the kernel.
+fn tell_fault() {
+    if let Some(fault) = crate::fault::taken() {
+        let told = (ON_FAULT.lock().unwrap_or_else(|held| held.into_inner())).take();
+        if let Some(told) = told {
+            told(fault);
+        }
+    }
+}
+
 extern "sysv64" fn processor_start(processor: u64, entry: u64) -> u64 {
     let table = TABLE.load(Ordering::Acquire) as usize;
     let count = time().map_or(0, Shared::processors);
@@ -995,6 +1013,7 @@ extern "sysv64" fn processor_start(processor: u64, entry: u64) -> u64 {
             // SAFETY: `entry` is the kernel's, and the table and all it points at live until
             // `run` has waited for this thread.
             unsafe { kernel_enter(entry, table as *const HostTable) };
+            tell_fault();
         });
     match spawned {
         Ok(thread) => {
@@ -1422,6 +1441,7 @@ pub fn run_with(
     // until
     // the kernel has halted and this returns.
     HALTED.store(0, Ordering::Release);
+    *ON_FAULT.lock().unwrap_or_else(|held| held.into_inner()) = options.on_fault;
     TABLE.store(std::ptr::from_ref(&table).cast_mut(), Ordering::Release);
     // Bytes given before the kernel started are waiting already: it hears of them at once.
     {
@@ -1436,6 +1456,7 @@ pub fn run_with(
         }
     }
     let first = unsafe { kernel_enter(placed.entry, &table) };
+    tell_fault();
     // The kernel ends on every processor before anything it uses goes: a processor that
     // halts the kernel has stopped the others, and their threads leave it.
     loop {
@@ -1455,7 +1476,7 @@ pub fn run_with(
     } else {
         first
     };
-    let fault = watch.taken();
+    let fault = crate::fault::taken();
     drop(watch);
     SPACES.store(std::ptr::null_mut(), Ordering::Release);
     MAPPED.store(std::ptr::null_mut(), Ordering::Release);

@@ -174,6 +174,11 @@ fn main() -> ExitCode {
         processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
         folders,
         first_files,
+        // Its other processors may wait for ever for the one that is gone.
+        on_fault: Some(|fault| {
+            eprintln!("{fault}");
+            std::process::exit(3)
+        }),
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.
