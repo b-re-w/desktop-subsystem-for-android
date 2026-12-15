@@ -124,7 +124,7 @@ jobs:
           fi
           # Told to start a program it does not have, the kernel goes through its whole
           # start, finds no first program and panics, and halts with the code of a panic.
-          if ! grep -q "Kernel panic - not syncing: No working init found" "$RUNNER_TEMP/kernel.txt"; then
+          if ! grep -q "Kernel panic - not syncing: VFS: Unable to mount root fs" "$RUNNER_TEMP/kernel.txt"; then
             echo "the kernel did not get as far as looking for its first program" >&2
             exit 1
           fi
@@ -243,7 +243,7 @@ jobs:
             echo "the kernel did not print its first line" >&2
             exit 1
           fi
-          if ! grep -q "Kernel panic - not syncing: No working init found" "$RUNNER_TEMP/kernel.txt"; then
+          if ! grep -q "Kernel panic - not syncing: VFS: Unable to mount root fs" "$RUNNER_TEMP/kernel.txt"; then
             echo "the kernel did not get as far as looking for its first program" >&2
             exit 1
           fi
