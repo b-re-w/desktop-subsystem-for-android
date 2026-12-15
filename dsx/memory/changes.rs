@@ -20,6 +20,10 @@ const EXECUTE: u64 = 1 << 2;
 const MAP: u64 = 1 << 8;
 // The pages are a file's, whose handle is in the upper half of the flags.
 const FILE: u64 = 1 << 9;
+// The pages are the process's own.
+const OWN: u64 = 1 << 10;
+const BRING: u64 = 1 << 11;
+const DROP: u64 = 1 << 12;
 
 fn bits(access: Access) -> u64 {
     (if access.read { READ } else { 0 })
@@ -96,7 +100,15 @@ impl Changes {
                 at,
                 MAP | FILE | bits(access) | (file as u64) << 32,
             ),
+            Change::MapOwn {
+                guest,
+                pages,
+                at,
+                access,
+            } => (guest, pages, at, MAP | OWN | bits(access)),
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
+            Change::Bring { guest, pages, at } => (guest, pages, at, BRING),
+            Change::Drop { pages, at } => (0, pages, at, DROP),
         };
         for (field, value) in [guest, pages, at, flags].into_iter().enumerate() {
             self.record(written, field as u64)
@@ -135,6 +147,13 @@ impl Changes {
                     at,
                     access,
                 }
+            } else if flags & MAP != 0 && flags & OWN != 0 {
+                Change::MapOwn {
+                    guest,
+                    pages,
+                    at,
+                    access,
+                }
             } else if flags & MAP != 0 {
                 Change::Map {
                     guest,
@@ -142,6 +161,10 @@ impl Changes {
                     at,
                     access,
                 }
+            } else if flags & BRING != 0 {
+                Change::Bring { guest, pages, at }
+            } else if flags & DROP != 0 {
+                Change::Drop { pages, at }
             } else {
                 Change::Unmap { guest, pages }
             });

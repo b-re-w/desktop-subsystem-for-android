@@ -11,6 +11,7 @@
 //! - [`changes`]: the queue that carries the kernel's changes to a process.
 //! - [`file`]: a host file as memory, for a process that maps the file.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
+//! - `own`: the pages of a guest process that live in its own host process.
 //! - [`peer`]: a process the kernel's process started, to hand it what both share.
 //! - [`pool`]: the pool, and a process's view of it.
 //! - [`space`]: an address space, the changes the kernel sends for it, and what a compartment
@@ -22,6 +23,8 @@ pub mod changes;
 #[cfg(windows)]
 pub mod file;
 pub mod host_facts;
+#[cfg(windows)]
+mod own;
 #[cfg(windows)]
 pub mod peer;
 #[cfg(any(windows, target_os = "linux"))]
