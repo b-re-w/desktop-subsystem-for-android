@@ -97,6 +97,21 @@ static void let_go(struct held *held)
 
 enum { FROM_USER, TO_USER, CLEAR_USER };
 
+/*
+ * The kernel reads an address it is not sure of only in the memory it has: anything else in
+ * the host process is the host's.
+ */
+bool copy_from_kernel_nofault_allowed(const void *from, size_t size)
+{
+	unsigned long start = (unsigned long)from;
+	unsigned long memory = hosted_host->memory_base;
+
+	return (start >= memory && start - memory < hosted_host->memory_size &&
+		size <= hosted_host->memory_size - (start - memory)) ||
+	       (start >= hosted_host->vmalloc_start && start < hosted_host->vmalloc_end &&
+		size <= hosted_host->vmalloc_end - start);
+}
+
 /* Returns how many bytes were not done. */
 static unsigned long user_bytes(unsigned long address, void *kernel, unsigned long count,
 				int what)

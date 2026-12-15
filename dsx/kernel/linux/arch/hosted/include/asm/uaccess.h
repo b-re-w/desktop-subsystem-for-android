@@ -26,6 +26,26 @@ unsigned long __must_check __clear_user(void __user *to, unsigned long count);
  */
 int hosted_user_fault(unsigned long address, bool write);
 
+/* Copies memory of the kernel that may not be there: 0, or -EFAULT (mm/maccess.S). */
+int hosted_try_copy(void *to, const void *from, unsigned long count);
+extern const char hosted_try_begin[], hosted_try_end[], hosted_try_failed[];
+
+/*
+ * The kernel's own memory is not a process's: without these two, the kernel would look for
+ * its own address in the current process's tables.
+ */
+#define __get_kernel_nofault(to, from, type, failed)			\
+do {									\
+	if (hosted_try_copy((to), (from), sizeof(type)))		\
+		goto failed;						\
+} while (0)
+
+#define __put_kernel_nofault(to, from, type, failed)			\
+do {									\
+	if (hosted_try_copy((to), (from), sizeof(type)))		\
+		goto failed;						\
+} while (0)
+
 #include <asm-generic/uaccess.h>
 
 #endif

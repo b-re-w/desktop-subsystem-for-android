@@ -224,6 +224,12 @@ struct hosted_host {
 			  unsigned long length);
 	long (*file_list)(unsigned long open, unsigned long from, char *names,
 			  unsigned long room);
+	/*
+	 * When an instruction from `from` up to `to` touches memory that is not there, the
+	 * processor goes on at `at`, with what it had in its registers except for rsi. Any other
+	 * such touch by the kernel's code ends the kernel. The kernel says it once.
+	 */
+	void (*fault_continue)(unsigned long from, unsigned long to, unsigned long at);
 };
 
 #define HOSTED_ACCESS_READ	1U
