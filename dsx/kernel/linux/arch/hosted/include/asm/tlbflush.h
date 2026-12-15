@@ -8,6 +8,8 @@
  * to a compartment, so "flush" here means "detach what the tables no longer say".
  */
 
+#include <linux/types.h>
+
 struct mm_struct;
 struct vm_area_struct;
 
@@ -20,6 +22,14 @@ struct vm_area_struct;
  */
 void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long end);
 
+/* Whether the tables hold a page at `address` that this process has not used yet. */
+bool hosted_page_unused(struct mm_struct *mm, unsigned long address);
+
+/*
+ * The process used the page at `address`, which the tables already held: attach it, and with
+ * it the pages around it that the tables hold too.
+ */
+void hosted_space_around(struct vm_area_struct *vma, unsigned long address);
 
 void flush_tlb_all(void);
 void flush_tlb_mm(struct mm_struct *mm);

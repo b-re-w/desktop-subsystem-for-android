@@ -15,6 +15,7 @@ int hosted_user_fault(unsigned long address, bool write)
 	unsigned int flags = FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
 	struct vm_area_struct *vma;
 	vm_fault_t fault;
+	bool unused;
 	int error = -EFAULT;
 
 	if (!mm || faulthandler_disabled())
@@ -37,6 +38,7 @@ int hosted_user_fault(unsigned long address, bool write)
 		error = -EACCES;
 		if (!(vma->vm_flags & (write ? VM_WRITE : VM_READ | VM_WRITE | VM_EXEC)))
 			break;
+		unused = hosted_page_unused(mm, address);
 		fault = handle_mm_fault(vma, address, flags, NULL);
 		if (fault & VM_FAULT_COMPLETED)
 			return 0;
@@ -61,7 +63,10 @@ int hosted_user_fault(unsigned long address, bool write)
 		 * The kernel does nothing more for a page its tables already held, so what is
 		 * attached is brought in step here whatever it did.
 		 */
-		hosted_space_sync(mm, address, address + PAGE_SIZE);
+		if (unused)
+			hosted_space_around(vma, address);
+		else
+			hosted_space_sync(mm, address, address + PAGE_SIZE);
 		mmap_read_unlock(mm);
 		return 0;
 	}
