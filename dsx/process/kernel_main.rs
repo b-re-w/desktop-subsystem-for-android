@@ -1,11 +1,15 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
-//! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... <kernel image>
-//! [command line]`. The process ends with the code the kernel halted with, or with 3 when its
+//! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... [--memory <MiB>]
+//! [--first-files <archive>] <kernel image> [command line]`. The process ends with the code the kernel halted with, or with 3 when its
 //! code faulted, after saying where.
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
 //! (`mount -t hosted <name> <where>`).
+//!
+//! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
+//! gives a page when it is first used. `--first-files` names an archive of the guest's first
+//! files, which the kernel unpacks before it starts its first program.
 //!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program and of the image, read
@@ -17,7 +21,9 @@ use std::process::ExitCode;
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn inside(
     name: &str,
+    memory: usize,
     shared: &[(String, std::path::PathBuf)],
+    first_files: Option<&std::path::Path>,
     image: &std::path::Path,
     rest: &[String],
 ) -> std::io::Result<u32> {
@@ -25,7 +31,20 @@ fn inside(
 
     let own = std::env::current_exe()?;
     let image = std::path::absolute(image)?;
-    let programs = [own.parent(), image.parent()].into_iter().flatten();
+    let first_files = first_files.map(std::path::absolute).transpose()?;
+    let mut read: Vec<_> = [
+        Some(own.as_path()),
+        Some(image.as_path()),
+        first_files.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(std::path::Path::parent)
+    .collect();
+    // Each folder once: what is let in is taken back the same number of times.
+    read.sort();
+    read.dedup();
+    let programs = read.into_iter();
     let shared_paths = shared.iter().map(|(_, path)| path.as_path());
     let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
     let container = Container::open(name)?;
@@ -34,6 +53,12 @@ fn inside(
         arguments.push("--folder".to_owned());
         arguments.push(format!("{name}={}", path.display()));
     }
+    if let Some(files) = &first_files {
+        arguments.push("--first-files".to_owned());
+        arguments.push(files.to_string_lossy().into_owned());
+    }
+    arguments.push("--memory".to_owned());
+    arguments.push(memory.to_string());
     arguments.push(image.to_string_lossy().into_owned());
     arguments.extend_from_slice(rest);
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
@@ -66,13 +91,21 @@ fn main() -> ExitCode {
 
     let mut arguments = std::env::args_os().skip(1);
     let usage = "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
-                 <kernel image> [command line]";
+                 [--memory <MiB>] [--first-files <archive>] <kernel image> [command line]";
     let mut container = None;
     let mut folders = Vec::new();
+    let mut memory: usize = 64;
+    let mut first_files = None;
     let path = loop {
         let next = arguments.next();
         let known = match next.as_deref().and_then(|next| next.to_str()) {
             Some("--inside") => arguments.next().map(|name| container = Some(name)),
+            Some("--memory") => arguments
+                .next()
+                .and_then(|size| size.to_str()?.parse().ok())
+                .filter(|size| (1..=1 << 20).contains(size))
+                .map(|size| memory = size),
+            Some("--first-files") => arguments.next().map(|file| first_files = Some(file)),
             Some("--folder") => arguments
                 .next()
                 .as_deref()
@@ -97,7 +130,14 @@ fn main() -> ExitCode {
         let rest: Vec<String> = arguments
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
-        return match inside(&name.to_string_lossy(), &folders, image.as_ref(), &rest) {
+        return match inside(
+            &name.to_string_lossy(),
+            memory,
+            &folders,
+            first_files.as_deref().map(std::path::Path::new),
+            image.as_ref(),
+            &rest,
+        ) {
             Ok(code) => ExitCode::from(code as u8),
             Err(why) => {
                 eprintln!("the kernel could not be run in the container: {why}");
@@ -109,20 +149,23 @@ fn main() -> ExitCode {
         .next()
         .map(|line| line.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let read = std::fs::read(&path).map_err(|why| format!("{}: {why}", path.to_string_lossy()));
+    let read = |path: &std::ffi::OsStr| {
+        std::fs::read(path).map_err(|why| format!("{}: {why}", path.to_string_lossy()))
+    };
+    let files = first_files.as_deref().map_or(Ok(Vec::new()), read);
     // The host process of a guest process is the program beside this one.
     let program = std::env::current_exe()
         .map(|own| own.with_file_name("dsx-process-host.exe"))
         .map_err(|why| format!("this program cannot find itself: {why}"));
-    let (file, program) = match (read, program) {
-        (Ok(file), Ok(program)) => (file, program),
-        (Err(why), _) | (_, Err(why)) => {
+    let (file, first_files, program) = match (read(&path), files, program) {
+        (Ok(file), Ok(files), Ok(program)) => (file, files, program),
+        (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => {
             eprintln!("{why}");
             return ExitCode::from(2);
         }
     };
     let options = Options {
-        memory: 64 << 20,
+        memory: memory << 20,
         map_range: 1 << 30,
         // The kernel's records of so many pages take a quarter of the range above.
         file_room: 16 << 30,
@@ -130,6 +173,7 @@ fn main() -> ExitCode {
         // As many processors as the host has, each a thread of this process.
         processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
         folders,
+        first_files,
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.

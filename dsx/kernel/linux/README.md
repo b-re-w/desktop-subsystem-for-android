@@ -14,8 +14,8 @@ The kernel starts: `build.sh vmlinux` makes an ELF of the real kernel with this 
 from `tinyconfig` and `configs/hosted.config`, and a host process (`dsx/kernel/`, the `enter`
 example) places it in its own memory and runs it. On one processor it goes through the whole
 of `start_kernel`, starts its kernel threads, switches between them, keeps time by the host's
-clock and timer, and panics with "No working init found", because there are no programs for
-it yet. The "Core kernel test" requires exactly that.
+clock and timer, and panics with "Unable to mount root fs" when it is given no first program. The
+"Core kernel test" requires exactly that.
 
 It runs a guest process: with the test's `/init` built into the image
 (`DSX_KERNEL_TEST_INIT=1`), it loads the program, opens an address space in the host for it,
@@ -70,6 +70,10 @@ reads its own records through the kernel's cache. With the mount option `dax` it
 host's own pages of the disk's file, as those of a shared folder are, and programs may be run from
 them. For that an EROFS image is not compressed, its blocks are 4096 bytes, and the end of each file
 is in a block of its own (`mkfs.erofs -b4096 -Enoinline_data`, as `tests/disk.sh` makes one).
+
+The guest's first files can come from the host too (`first_files` in `asm/host.h`): an archive at the
+end of the kernel's memory, which the kernel unpacks beside the files it carries inside itself, as
+it does with a boot loader's. `dsx-process-kernel --first-files` gives one.
 
 ## Building
 
