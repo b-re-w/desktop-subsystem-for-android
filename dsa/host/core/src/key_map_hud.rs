@@ -1034,8 +1034,10 @@ pub fn mark_prims(
             let half = mark.radius.max(sizes::MARK_MIN * scale);
             let rest = [cx - half, cy - half, cx + half, cy + half];
             let rect = scaled(rest, grow);
-            if lit || glow > 0.0 {
-                let strength = if lit { 1.0f32.max(glow) } else { glow };
+            // A design whose held look is a glow (or a press effect that glows) rings the
+            // control; one that fills it shows the pressed fill and the lit outline alone.
+            if glow > 0.0 {
+                let strength = glow;
                 let g = (p.glow.0, p.glow.1, p.glow.2, p.glow.3 * strength.min(1.0));
                 let ring = [rect[0] - 2.0, rect[1] - 2.0, rect[2] + 2.0, rect[3] + 2.0];
                 out.push(if t.round(kind) {
@@ -3701,7 +3703,11 @@ mod tests {
             }),
         };
         let mut shown = scene(Vec::new(), Some(view));
-        shown.instructions = Some(text.instructions.to_string());
+        // The editor's keys go along the bottom in the legend.
+        shown.legend = vec![
+            ("Del".into(), "Delete".into()),
+            ("Ctrl+Shift+E".into(), "Close editor".into()),
+        ];
         for (size, scale) in [
             ((800.0, 600.0), 1.0),
             ((1280.0, 720.0), 1.5),
@@ -3718,12 +3724,12 @@ mod tests {
                     );
                 }
             }
-            // The help along the bottom holds all its lines inside the overlay.
+            // The legend along the bottom stays inside the overlay.
             let help = drawn
                 .prims
                 .iter()
                 .find_map(|prim| match prim {
-                    Prim::Text { rect, text, .. } if text.contains("Esc") => Some(*rect),
+                    Prim::Text { rect, text, .. } if text.contains("Close editor") => Some(*rect),
                     _ => None,
                 })
                 .unwrap();
@@ -4078,8 +4084,25 @@ mod tests {
             ThemeId::Sf.theme(),
             None,
         );
-        assert!(!quiet.iter().any(|prim| matches!(prim, Prim::Rect { stroke: Some((color, _)), .. } if *color == colors::GLOW)));
-        assert!(lit.iter().any(|prim| matches!(prim, Prim::Rect { stroke: Some((color, _)), .. } if *color == colors::GLOW)));
+        // SF's held look fills the control and lights its outline.
+        let p = &ThemeId::Sf.theme().palette;
+        let held = |prims: &[Prim]| {
+            prims.iter().any(|prim| match prim {
+                Prim::Rect {
+                    fill: Some(fill),
+                    stroke: Some((line, _)),
+                    ..
+                }
+                | Prim::Polygon {
+                    fill: Some(fill),
+                    stroke: Some((line, _)),
+                    ..
+                } => *fill == p.pressed && *line == p.lit,
+                _ => false,
+            })
+        };
+        assert!(!held(&quiet));
+        assert!(held(&lit));
     }
 
     #[test]
@@ -4113,11 +4136,11 @@ mod tests {
             .collect();
         assert_eq!(wedges.len(), 1);
         assert!(wedges[0].abs() < 1e-5);
-        // The D letter is drawn white and bold; the others are not.
+        // The D letter is drawn white; the others are not. SF writes every letter bold.
         assert!(drawn.iter().any(|prim| matches!(prim, Prim::Text { text, bold: true, color, .. } if text == "D" && *color == colors::WHITE)));
         assert!(drawn
             .iter()
-            .any(|prim| matches!(prim, Prim::Text { text, bold: false, .. } if text == "W")));
+            .any(|prim| matches!(prim, Prim::Text { text, color, .. } if text == "W" && *color != colors::WHITE)));
         // The knob stands right of the centre.
         let knob = drawn.iter().rev().find_map(|prim| match prim {
             Prim::Circle {
