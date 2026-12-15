@@ -35,6 +35,36 @@ fn held(pool: &Pool, at: u64, pages: u64) -> usize {
         .count()
 }
 
+/// What a discard costs does not depend on how large the pool is. Were it to, each of these
+/// would take some 10 ms, and all of them more than half a second.
+#[test]
+fn nfr1_giving_pages_back_costs_the_same_in_a_large_pool() {
+    const CHUNK: u64 = 64 << 10;
+    let pool = Pool::create(1 << 30).unwrap();
+    pool.commit(0, pool.len()).unwrap();
+    let chunks: Vec<u64> = (0..64).map(|chunk| chunk * (16 << 20)).collect();
+    for &at in &chunks {
+        pool.write(at, &[7; CHUNK as usize]).unwrap();
+        pool.write(at + CHUNK, &[8]).unwrap();
+    }
+    let began = std::time::Instant::now();
+    for &at in &chunks {
+        pool.discard(at, CHUNK).unwrap();
+    }
+    let took = began.elapsed();
+    assert!(took < std::time::Duration::from_millis(200), "{took:?}");
+    for &at in &chunks {
+        let mut there = [1; CHUNK as usize + 1];
+        pool.read(at, &mut there).unwrap();
+        assert!(there[..CHUNK as usize].iter().all(|&byte| byte == 0));
+        assert_eq!(there[CHUNK as usize], 8, "the page behind is as it was");
+        // Reading, writing and no more.
+        pool.write(at + CHUNK, &[9]).unwrap();
+    }
+    // The pool's last pages have none behind them.
+    pool.discard(pool.len() - CHUNK, CHUNK).unwrap();
+}
+
 #[test]
 fn nfr1_the_memory_of_discarded_pages_goes_back_to_the_host() {
     const PAGES: u64 = 256;

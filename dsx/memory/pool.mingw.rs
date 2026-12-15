@@ -33,6 +33,8 @@ pub(crate) struct Section {
     view: *mut u8,
     // Whether this view may hold code: the maker's does.
     code: bool,
+    // Held while pages have another access for a moment.
+    access: Mutex<()>,
     room: Option<Room>,
 }
 
@@ -126,6 +128,7 @@ impl Section {
             section,
             view: base,
             code: true,
+            access: Mutex::default(),
             room: Some(room),
         })
     }
@@ -181,6 +184,7 @@ impl Section {
             section,
             view: view.Value.cast(),
             code,
+            access: Mutex::default(),
             room: None,
         })
     }
@@ -236,9 +240,17 @@ impl Section {
     }
 
     pub(crate) fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {
-        let (access, mut before) = (if shut { PAGE_NOACCESS } else { PAGE_READWRITE }, 0);
-        // SAFETY: the range is inside the view and committed, as `Pool` and its caller answer
-        // for; the pages keep their contents.
+        let _access = self.access.lock().unwrap_or_else(|held| held.into_inner());
+        let access = if shut { PAGE_NOACCESS } else { PAGE_READWRITE };
+        self.protect(at, len, access).map(drop)
+    }
+
+    /// Gives committed pages another access, and returns the first one's access before. They
+    /// keep their contents.
+    fn protect(&self, at: u64, len: u64, access: u32) -> Result<u32> {
+        let mut before = 0;
+        // SAFETY: the range is inside the view, as the callers checked. A touch that the new
+        // access does not allow is a fault, which is the callers' to answer for.
         let done = unsafe {
             VirtualProtect(
                 self.view.add(at as usize).cast(),
@@ -250,10 +262,27 @@ impl Section {
         if done == 0 {
             return Err(Error::last_os_error());
         }
-        Ok(())
+        Ok(before)
     }
 
-    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
+    /// `behind` says whether the view goes on after these pages.
+    pub(crate) fn discard(&self, at: u64, len: u64, behind: bool) -> Result<()> {
+        let _access = self.access.lock().unwrap_or_else(|held| held.into_inner());
+        // The system looks at every committed page from these on that has the same access before
+        // it discards any: a gibibyte of them takes 11 ms. So the page behind gets another
+        // access for as long as the call takes. Whoever reads or writes it meanwhile still can.
+        let apart = match behind {
+            true => self.protect(at + len, PAGE, PAGE_EXECUTE_READWRITE).ok(),
+            false => None,
+        };
+        let discarded = self.discard_pages(at, len);
+        if let Some(before) = apart {
+            self.protect(at + len, PAGE, before)?;
+        }
+        discarded
+    }
+
+    fn discard_pages(&self, at: u64, len: u64) -> Result<()> {
         // A view of a section cannot be decommitted, and resetting or offering it leaves both
         // its contents and its memory where they are. Discarding is what gives the memory back.
         // SAFETY: the range is inside the view and committed, as `Pool` and its caller answer

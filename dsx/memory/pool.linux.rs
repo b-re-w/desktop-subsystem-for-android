@@ -126,7 +126,7 @@ impl Section {
     // Punching a hole takes the pages out of every process's mapping, so none has to let go.
     pub(crate) fn let_go(&self, _at: u64, _len: u64) {}
 
-    pub(crate) fn discard(&self, at: u64, len: u64) -> Result<()> {
+    pub(crate) fn discard(&self, at: u64, len: u64, _behind: bool) -> Result<()> {
         // SAFETY: the range is inside the file, as `Pool` checked; the call drops the pages'
         // contents in every mapping and nothing else.
         let done = unsafe {
