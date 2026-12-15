@@ -15,6 +15,9 @@
  * Then it checks that the kernel runs its threads at the same time: 6. it starts a thread for
  * each processor the kernel has, and the threads pass a token round among themselves.
  *
+ * Then it checks that the processor it sees is the host's own: 7. /proc/cpuinfo names a
+ * processor for each one the kernel has, each under the name the program's own cpuid gives.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -50,6 +53,8 @@
 /* The seconds the token may take: threads that run at once take far less than one. */
 #define AT_ONCE_SECONDS	10
 #define CLOCK_MONOTONIC	1
+/* Room for all of /proc/cpuinfo. */
+#define TEXT_SIZE	65536
 
 	.text
 	.globl	_start
@@ -264,6 +269,90 @@ fault_after:
 	cmpq	$AT_ONCE_SECONDS, %rax
 	jge	failed
 
+	/*
+	 * 7. /proc/cpuinfo, read whole: one processor line for each thread of the sixth check, and
+	 * as many times the name cpuid gives, without the spaces around it.
+	 */
+	movl	$165, %eax		/* mount */
+	leaq	proc_name(%rip), %rdi
+	leaq	proc_dir(%rip), %rsi
+	leaq	proc_name(%rip), %rdx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	movl	$81, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open, to read */
+	leaq	cpuinfo_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$82, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r14
+	xorl	%r15d, %r15d		/* the bytes read so far */
+4:	xorl	%eax, %eax		/* read */
+	movq	%r14, %rdi
+	leaq	text(%rip), %rsi
+	addq	%r15, %rsi
+	movl	$TEXT_SIZE, %edx
+	subq	%r15, %rdx
+	syscall
+	movl	$83, %ebx
+	testq	%rax, %rax
+	js	failed
+	jz	5f
+	addq	%rax, %r15
+	movl	$84, %ebx
+	cmpq	$TEXT_SIZE, %r15
+	jae	failed
+	jmp	4b
+5:	leaq	processor_line(%rip), %rsi
+	movl	$(processor_line_end - processor_line), %edx
+	call	count
+	movl	$85, %ebx
+	cmpq	threads(%rip), %rax
+	jne	failed
+	/* The name: leaves 0x80000002 to 0x80000004, 16 bytes each. */
+	leaq	brand(%rip), %rdi
+	movl	$0x80000002, %esi
+6:	movl	%esi, %eax
+	xorl	%ecx, %ecx
+	cpuid
+	movl	%eax, (%rdi)
+	movl	%ebx, 4(%rdi)
+	movl	%ecx, 8(%rdi)
+	movl	%edx, 12(%rdi)
+	addq	$16, %rdi
+	incl	%esi
+	cmpl	$0x80000005, %esi
+	jb	6b
+	/* Without the spaces before it, and the spaces and the end's zeros after it. */
+	leaq	brand(%rip), %rsi
+7:	cmpb	$' ', (%rsi)
+	jne	8f
+	incq	%rsi
+	jmp	7b
+8:	leaq	brand + 48(%rip), %rdx
+9:	cmpq	%rsi, %rdx
+	jbe	10f
+	movzbl	-1(%rdx), %eax
+	testl	%eax, %eax
+	jz	11f
+	cmpl	$' ', %eax
+	jne	10f
+11:	decq	%rdx
+	jmp	9b
+10:	subq	%rsi, %rdx
+	movl	$86, %ebx
+	jz	failed
+	call	count
+	movl	$87, %ebx
+	cmpq	threads(%rip), %rax
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -399,6 +488,27 @@ restorer:
 	syscall
 	ud2
 
+/* How many times the rdx bytes at rsi are in the r15 bytes read into text. */
+count:
+	xorl	%eax, %eax
+	leaq	text(%rip), %rdi
+	leaq	(%rdi,%r15), %r8
+	subq	%rdx, %r8		/* the last place a match can start */
+1:	cmpq	%r8, %rdi
+	ja	4f
+	xorl	%ecx, %ecx
+2:	cmpq	%rdx, %rcx
+	je	3f
+	movb	(%rdi,%rcx), %r9b
+	cmpb	(%rsi,%rcx), %r9b
+	jne	5f
+	incq	%rcx
+	jmp	2b
+3:	incq	%rax
+5:	incq	%rdi
+	jmp	1b
+4:	ret
+
 	.section .rodata
 line:
 	.ascii	"init: a guest program runs\n"
@@ -412,6 +522,15 @@ soon:
 /* A timespec far longer than the test may take. */
 long_sleep:
 	.quad	60, 0
+proc_name:
+	.asciz	"proc"
+proc_dir:
+	.asciz	"/proc"
+cpuinfo_path:
+	.asciz	"/proc/cpuinfo"
+processor_line:
+	.ascii	"processor\t: "
+processor_line_end:
 
 	.bss
 	.balign	8
@@ -446,3 +565,8 @@ token:
 	.balign	16
 stacks:
 	.skip	MOST_THREADS * THREAD_STACK
+/* What the seventh check read, and the name cpuid gives with a zero after it. */
+text:
+	.skip	TEXT_SIZE
+brand:
+	.skip	52
