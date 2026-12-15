@@ -138,17 +138,27 @@ impl Space {
         }
     }
 
-    /// Gets every late change into the queue through `channel`, on which a thread of the
-    /// process waits for the kernel's answer. `false` when the process is gone.
-    fn catch_up(&mut self, channel: &Channel) -> bool {
+    /// Moves late changes into the queue while it has room. `true` when none is left.
+    fn queue_late(&mut self) -> bool {
         let Some(queue) = &self.queue else {
             return self.late.is_empty();
         };
         while let Some(&change) = self.late.front() {
-            if queue.push(change) {
-                self.late.pop_front();
-                continue;
+            if !queue.push(change) {
+                return false;
             }
+            self.late.pop_front();
+        }
+        true
+    }
+
+    /// Gets every late change into the queue through `channel`, on which a thread of the
+    /// process waits for the kernel's answer. `false` when the process is gone.
+    fn catch_up(&mut self, channel: &Channel) -> bool {
+        if self.queue.is_none() {
+            return self.late.is_empty();
+        }
+        while !self.queue_late() {
             // The queue is full: the process applies what is queued and says so.
             channel.reply(Reply::Apply);
             if channel.next() != Some(Request::Applied) {
@@ -208,6 +218,32 @@ impl Spaces for Guests {
     fn unmap(&self, space: u64, guest: u64, pages: u64) {
         if let Some(space) = self.held().spaces.get_mut(&space) {
             space.change(Change::Unmap { guest, pages });
+        }
+    }
+
+    fn settle(&self, space: u64) {
+        loop {
+            // A thread that is not in its code has the changes before it runs on, so only a
+            // process with one that runs is asked. A thread that starts to run meanwhile is
+            // put in `running` before it looks for changes: either it is seen here, or it
+            // sees the changes.
+            let (guest, settled) = {
+                let mut held = self.held();
+                let Some(space) = held.spaces.get_mut(&space) else {
+                    return;
+                };
+                let Some(guest) = space.guest.clone() else {
+                    return;
+                };
+                let runs = |(running, _): &(Arc<Guest>, u32)| Arc::ptr_eq(running, &guest);
+                if !self.running().values().any(runs) {
+                    return;
+                }
+                (guest, space.queue_late())
+            };
+            if !guest.settle() || settled {
+                return;
+            }
         }
     }
 
@@ -299,7 +335,7 @@ impl Spaces for Guests {
         set: bool,
         waiting: &AtomicU64,
     ) -> Left {
-        let (guest, channel, place) = {
+        let channel = {
             let mut held = self.held();
             let Held {
                 spaces, threads, ..
@@ -313,17 +349,21 @@ impl Spaces for Guests {
             } else if matches!(known.owed, Owed::Result) {
                 known.owed = Owed::Returned(registers[spaces::AX]);
             }
+            // Before it looks for changes, for `settle`. From here an interrupt takes the
+            // thread out of its code, too.
+            self.running()
+                .insert(processor, (known.guest.clone(), known.place));
             let caught_up = spaces
                 .get_mut(&known.space)
                 .is_some_and(|space| space.catch_up(&known.channel));
             if !caught_up {
+                self.running().remove(&processor);
                 return Left::Gone;
             }
-            (known.guest.clone(), known.channel.clone(), known.place)
+            known.channel.clone()
         };
-        // From here an interrupt takes the thread out of its code. One that waits already
-        // is seen now, and the thread keeps what it is owed for its next run.
-        self.running().insert(processor, (guest, place));
+        // An interrupt that waits already is seen now, and the thread keeps what it is owed
+        // for its next run.
         if waiting.load(Ordering::Acquire) != 0 {
             self.running().remove(&processor);
             return Left::Interrupt;

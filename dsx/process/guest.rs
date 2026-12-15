@@ -63,6 +63,15 @@ struct Process {
     pool: Arc<Pool>,
 }
 
+impl Process {
+    /// Applies the changes the kernel queued.
+    fn apply(&self) -> Result<(), Failure> {
+        let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
+        let (space, changes) = &mut *memory;
+        Ok(space.apply(&self.compartment, &changes.take())?)
+    }
+}
+
 /// More than any processor's XSAVE area: a longer one is not an area.
 const EXTENDED_MOST: u64 = 64 << 10;
 
@@ -106,6 +115,11 @@ fn run(start: Start) -> Result<i32, Failure> {
         .spawn(move || loop {
             let started = match control.request(Request::Spawned) {
                 Some(Reply::Spawn(handles)) => spawn(&starts, handles),
+                // The kernel took something away while a thread of the process runs its code.
+                // The hypervisor detaches the pages under the running thread.
+                Some(Reply::Apply) => starts.apply().map(|()| {
+                    control.request(Request::Applied);
+                }),
                 Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
                 // The kernel's process is gone: there is nothing this process can do alone.
                 None => std::process::exit(FAILED),
@@ -170,14 +184,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
         };
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
-        {
-            let mut memory = process
-                .memory
-                .lock()
-                .unwrap_or_else(|held| held.into_inner());
-            let (space, changes) = &mut *memory;
-            space.apply(compartment, &changes.take())?;
-        }
+        process.apply()?;
         match reply {
             Reply::Return(result) => thread.set(&[(Reg::Rax, Value::Word(result))])?,
             Reply::Resume => {}

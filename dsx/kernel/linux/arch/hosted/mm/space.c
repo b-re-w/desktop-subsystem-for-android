@@ -11,6 +11,7 @@
 #include <linux/mm_types.h>
 #include <linux/pgtable.h>
 #include <linux/sched.h>
+#include <linux/spinlock.h>
 
 #include <asm/host.h>
 #include <asm/mmu_context.h>
@@ -20,6 +21,7 @@
 
 int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
+	spin_lock_init(&mm->context.lock);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
 		return -ENOMEM;
@@ -151,8 +153,16 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 				if (!pmd_none(*pmd)) {
 					pte_t *pte = pte_offset_kernel(pmd, address);
 
+					spin_lock(&mm->context.lock);
 					for (; address < next; address += PAGE_SIZE, pte++)
 						run_page(&run, address, ptep_get(pte));
+					/*
+					 * Absent pages may be told of later: a page that came
+					 * meanwhile is attached again at its next use.
+					 */
+					if (run.access)
+						run_end(&run);
+					spin_unlock(&mm->context.lock);
 					continue;
 				}
 			}
@@ -169,6 +179,17 @@ void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 	hosted_space_sync(vma->vm_mm, address, address + ((unsigned long)count << PAGE_SHIFT));
 }
 
+/*
+ * The tables hold less than before. The caller uses the pages for something else next, so no
+ * thread of the process may still have them, wherever it runs.
+ */
+static void take_away(struct mm_struct *mm, unsigned long start, unsigned long end)
+{
+	hosted_space_sync(mm, start, end);
+	if (mm->context.space)
+		hosted_host->space_settle(mm->context.space);
+}
+
 void flush_tlb_all(void)
 {
 	hosted_not_yet("flush_tlb_all");
@@ -176,15 +197,15 @@ void flush_tlb_all(void)
 
 void flush_tlb_mm(struct mm_struct *mm)
 {
-	hosted_space_sync(mm, 0, TASK_SIZE);
+	take_away(mm, 0, TASK_SIZE);
 }
 
 void flush_tlb_page(struct vm_area_struct *vma, unsigned long address)
 {
-	hosted_space_sync(vma->vm_mm, address, address + PAGE_SIZE);
+	take_away(vma->vm_mm, address, address + PAGE_SIZE);
 }
 
 void flush_tlb_range(struct vm_area_struct *vma, unsigned long start, unsigned long end)
 {
-	hosted_space_sync(vma->vm_mm, start, end);
+	take_away(vma->vm_mm, start, end);
 }
