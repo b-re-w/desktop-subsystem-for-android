@@ -8,8 +8,9 @@
 //! (`mount -t hosted <name> <where>`).
 //!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
-//! the kernel and its guest processes read the folders of this program and of the image, the
-//! folders given with `--folder`, and nothing else of the user's. It waits for that run and ends with its code.
+//! the kernel and its guest processes read the folders of this program and of the image, read
+//! and write the folders given with `--folder`, and reach nothing else of the user's. It waits
+//! for that run and ends with its code.
 
 use std::process::ExitCode;
 
@@ -24,11 +25,9 @@ fn inside(
 
     let own = std::env::current_exe()?;
     let image = std::path::absolute(image)?;
-    let folders: Vec<_> = [own.parent(), image.parent()]
-        .into_iter()
-        .flatten()
-        .chain(shared.iter().map(|(_, path)| path.as_path()))
-        .collect();
+    let programs = [own.parent(), image.parent()].into_iter().flatten();
+    let shared_paths = shared.iter().map(|(_, path)| path.as_path());
+    let folders: Vec<_> = programs.clone().chain(shared_paths.clone()).collect();
     let container = Container::open(name)?;
     let mut arguments = Vec::new();
     for (name, path) in shared {
@@ -38,9 +37,14 @@ fn inside(
     arguments.push(image.to_string_lossy().into_owned());
     arguments.extend_from_slice(rest);
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    let ended = folders
-        .iter()
+    let ended = programs
+        .clone()
         .try_for_each(|folder| container.admit(folder))
+        .and_then(|()| {
+            shared_paths
+                .clone()
+                .try_for_each(|folder| container.admit_writing(folder))
+        })
         .and_then(|()| container.start(&own, &arguments)?.wait());
     // The folders and the host are left as they were, however the run went.
     let dismissed: std::io::Result<Vec<()>> = folders

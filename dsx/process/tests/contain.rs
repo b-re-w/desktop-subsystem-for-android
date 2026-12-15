@@ -22,6 +22,8 @@ const HOST: &str = env!("CARGO_BIN_EXE_dsx-process-host");
 const TEST: &str = "fr52_a_guest_process_in_the_container_runs_code_and_is_refused_the_users_files";
 /// Set for the run of this test that is inside the container.
 const INSIDE: &str = "DSX_TEST_INSIDE_THE_CONTAINER";
+/// The folder that the run inside may write in.
+const SHARED: &str = "DSX_TEST_SHARED_FOLDER";
 const CODE_AT: u64 = 0x40_0000;
 const GETPID: u64 = 39;
 
@@ -40,19 +42,32 @@ fn fr52_a_guest_process_in_the_container_runs_code_and_is_refused_the_users_file
     // The test program and the guest process's program are both below this folder.
     let programs = Path::new(HOST).parent().unwrap();
     let container = Container::open(&name).unwrap();
-    let admitted = container.admit(programs);
+    let shared = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(shared.join("inner")).unwrap();
+    std::fs::write(shared.join("inner/old"), "old").unwrap();
+    let admitted = container
+        .admit(programs)
+        .and_then(|()| container.admit_writing(&shared));
     // The only test of this program, so nothing else reads the environment meanwhile.
     std::env::set_var(INSIDE, "1");
+    std::env::set_var(SHARED, &shared);
     let ended = admitted.and_then(|()| {
         container
             .start(&std::env::current_exe().unwrap(), &["--exact", TEST])?
             .wait()
     });
-    let dismissed = container.dismiss(programs);
+    let dismissed = container
+        .dismiss(programs)
+        .and_then(|()| container.dismiss(&shared));
+    let written = std::fs::read(shared.join("moved"));
+    let gone = !shared.join("inner").exists();
+    std::fs::remove_dir_all(&shared).unwrap();
     let removed = Container::remove(&name);
     assert_eq!(ended.unwrap(), 0, "the run inside the container failed");
     dismissed.unwrap();
     removed.unwrap();
+    assert_eq!(written.unwrap(), b"new", "what was written inside");
+    assert!(gone, "what was removed inside");
 }
 
 /// Opens the user's software settings to write and says how that went.
@@ -79,6 +94,13 @@ fn inside() {
         let refused = std::fs::write(folder.join("dsx.test.contain"), "x").unwrap_err();
         assert_eq!(refused.kind(), ErrorKind::PermissionDenied, "{folder:?}");
     }
+    // In the folder it was let write in, it makes, writes, moves and removes files.
+    let shared = std::path::PathBuf::from(std::env::var_os(SHARED).unwrap());
+    std::fs::write(shared.join("inner/made"), "made").unwrap();
+    std::fs::write(shared.join("inner/old"), "new").unwrap();
+    std::fs::rename(shared.join("inner/old"), shared.join("moved")).unwrap();
+    std::fs::remove_file(shared.join("inner/made")).unwrap();
+    std::fs::remove_dir(shared.join("inner")).unwrap();
     assert_eq!(write_to_the_users_registry(), ERROR_ACCESS_DENIED);
     assert!(
         Compartment::available(),

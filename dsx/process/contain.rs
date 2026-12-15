@@ -32,12 +32,18 @@ impl Container {
     /// Lets programs inside read and run what is in `folder` and below it, which is where the
     /// programs themselves are.
     pub fn admit(&self, folder: &Path) -> Result<()> {
-        self.0.admit(folder, true)
+        self.0.admit(folder, host::Right::Read)
     }
 
-    /// Takes back what [`Container::admit`] gave for `folder`.
+    /// Lets programs inside also make, write and remove what is below `folder`, but not remove
+    /// the folder itself.
+    pub fn admit_writing(&self, folder: &Path) -> Result<()> {
+        self.0.admit(folder, host::Right::Write)
+    }
+
+    /// Takes back what [`Container::admit`] or [`Container::admit_writing`] gave for `folder`.
     pub fn dismiss(&self, folder: &Path) -> Result<()> {
-        self.0.admit(folder, false)
+        self.0.admit(folder, host::Right::None)
     }
 
     /// Starts `program` inside with `arguments`. It is given this process's environment, its
