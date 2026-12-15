@@ -18,10 +18,13 @@ dsx-transport.workspace = true
 [target.'cfg(windows)'.dependencies]
 # The user's known folders, their token, and file access as that user.
 windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_IO",
     "Win32_System_Threading",
     "Win32_UI_Shell",
 ] }

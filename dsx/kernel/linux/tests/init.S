@@ -55,6 +55,9 @@
  * Then it checks a folder of the host: 18. it mounts the one the host process calls "shared",
  * finds a file there with its size and owner, reads it, is refused writing it, lists the
  * folder, finds no file that is not there, and says what looking at a file and reading it cost.
+ * It mounts the folder again to be written, makes a file there, writes it, makes it shorter and
+ * moves it to another folder over what was there, where the host finds it. It makes and removes
+ * a folder, and says what a file that is made, written and removed costs.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -153,12 +156,19 @@
 #define O_DIRECTORY	0x10000
 #define ENOENT		2
 #define EROFS		30
+#define O_CREAT		0x40
+#define O_TRUNC		0x200
+#define O_APPEND	0x400
+#define MS_RDONLY	1
+#define MS_REMOUNT	32
 #define STAT_MODE	24
 #define STAT_UID	28
 #define STAT_SIZE	48
 #define STAT_ROOM	144
 #define FILE_MODE	0100660
 #define OWNER		1000
+/* A word and a half: what is left of the file that is made. */
+#define CUT		21
 #define MAP_OWN		0x22		/* MAP_PRIVATE, MAP_ANONYMOUS */
 
 	.text
@@ -1055,7 +1065,7 @@ fault_after:
 	leaq	shared_name(%rip), %rdi
 	leaq	shared_dir(%rip), %rsi
 	leaq	shared_type(%rip), %rdx
-	xorl	%r10d, %r10d
+	movl	$MS_RDONLY, %r10d
 	leaq	shared_options(%rip), %r8
 	syscall
 	movl	$231, %ebx
@@ -1164,6 +1174,102 @@ fault_after:
 	leaq	read_cost(%rip), %rsi
 	movl	$(read_cost_end - read_cost), %edx
 	leaq	read_digits_end(%rip), %rdi
+	call	say_cost
+	movl	$165, %eax		/* mount, to be written from now on */
+	leaq	shared_name(%rip), %rdi
+	leaq	shared_dir(%rip), %rsi
+	leaq	shared_type(%rip), %rdx
+	movl	$MS_REMOUNT, %r10d
+	leaq	shared_options(%rip), %r8
+	syscall
+	movl	$246, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	/* The word twice, the second time at the end, then cut to one and a half. */
+	movl	$247, %ebx
+	call	write_made
+	js	failed
+	movq	%rax, %r14
+	movl	$1, %eax		/* write */
+	movq	%r14, %rdi
+	leaq	word(%rip), %rsi
+	movl	$(word_end - word), %edx
+	syscall
+	movl	$248, %ebx
+	cmpq	$(word_end - word), %rax
+	jne	failed
+	movl	$77, %eax		/* ftruncate */
+	movq	%r14, %rdi
+	movl	$CUT, %esi
+	syscall
+	movl	$249, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$74, %eax		/* fsync */
+	movq	%r14, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$3, %eax		/* close */
+	movq	%r14, %rdi
+	syscall
+	movl	$82, %eax		/* rename */
+	leaq	made_path(%rip), %rdi
+	leaq	moved_path(%rip), %rsi
+	syscall
+	movl	$250, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open, by the name it had */
+	leaq	made_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$251, %ebx
+	cmpq	$-ENOENT, %rax
+	jne	failed
+	leaq	moved_path(%rip), %rdi
+	call	read_whole
+	movl	$252, %ebx
+	js	failed
+	cmpq	$CUT, %r15
+	jne	failed
+	leaq	word(%rip), %rsi
+	movl	$(word_end - word), %edx
+	call	count
+	cmpq	$1, %rax
+	jne	failed
+	movl	$83, %eax		/* mkdir */
+	leaq	box_path(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	movl	$253, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$84, %eax		/* rmdir */
+	leaq	box_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$LOOKS, %r12d
+1:	movl	$254, %ebx
+	call	write_made
+	js	failed
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	movl	$87, %eax		/* unlink */
+	leaq	made_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	decl	%r12d
+	jnz	1b
+	movl	$LOOKS, %ecx
+	leaq	made_cost(%rip), %rsi
+	movl	$(made_cost_end - made_cost), %edx
+	leaq	made_digits_end(%rip), %rdi
 	call	say_cost
 
 	movl	$1, %eax		/* write */
@@ -1488,6 +1594,31 @@ restorer:
 	ud2
 
 /* Asks the kernel for the file of the eighteenth check. */
+/*
+ * Makes the file at made_path, or empties it, and writes the word there. The open file's number
+ * is in rax, and the sign flag is set when something failed.
+ */
+write_made:
+	movl	$2, %eax		/* open */
+	leaq	made_path(%rip), %rdi
+	movl	$(O_RDWR | O_CREAT | O_TRUNC | O_APPEND), %esi
+	movl	$0600, %edx
+	syscall
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, %r8
+	movl	$1, %eax		/* write */
+	movq	%r8, %rdi
+	leaq	word(%rip), %rsi
+	movl	$(word_end - word), %edx
+	syscall
+	cmpq	$(word_end - word), %rax
+	movq	$-1, %rax
+	jne	1f
+	movq	%r8, %rax
+1:	testq	%rax, %rax
+	ret
+
 look_at_word:
 	movl	$4, %eax		/* stat */
 	leaq	word_path(%rip), %rdi
@@ -1601,6 +1732,12 @@ word_path:
 	.asciz	"/host/word.txt"
 absent_path:
 	.asciz	"/host/inner/word.txt"
+made_path:
+	.asciz	"/host/made.txt"
+moved_path:
+	.asciz	"/host/inner/moved.txt"
+box_path:
+	.asciz	"/host/box"
 word:
 	.ascii	"from the host\n"
 word_end:
@@ -1723,6 +1860,11 @@ read_cost:
 read_digits_end:
 	.ascii	" ns\n"
 read_cost_end:
+made_cost:
+	.ascii	"init: a file of the host made, written and removed took            "
+made_digits_end:
+	.ascii	" ns\n"
+made_cost_end:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0

@@ -25,7 +25,10 @@ struct hosted_left {
 /* The host cannot run the thread any more. */
 #define HOSTED_LEFT_GONE	5UL
 
-/* What the host says of a file. The id and the moment it was made name it while it exists. */
+/*
+ * What the host says of a file. The id and the moment it was made name it while it exists. A
+ * host that never gives an id twice says 0 for the moment.
+ */
 struct hosted_about {
 	unsigned long id;
 	/* When it was made, read and changed, in nanoseconds since 1970. */
@@ -43,6 +46,13 @@ struct hosted_about {
 
 #define HOSTED_FILE	1U
 #define HOSTED_FOLDER	2U
+
+/* What a file is opened to do (file_open), either or both, and the place of its end. */
+#define HOSTED_READ	1UL
+#define HOSTED_WRITE	2UL
+#define HOSTED_END	(~0UL)
+/* A time that is to stay as it is (file_set_times). */
+#define HOSTED_STAYS	LONG_MIN
 
 /* A name in a folder (file_list). The next one begins at the multiple of 8 after it. */
 struct hosted_name {
@@ -202,7 +212,7 @@ struct hosted_host {
 	 *
 	 * folder_find gives the number of the folder called `name`. A path is the names from
 	 * that folder, each after a '/', and '/' is the folder itself. file_look says what is at
-	 * a path, and file_open opens it to be read as well, and writes a number for the open
+	 * a path, and file_open opens it as well to do `how` with it, and writes a number for the open
 	 * file to `open`, which holds until file_close. file_about says what the host knows of
 	 * an open file now, also when its name is gone.
 	 *
@@ -217,7 +227,7 @@ struct hosted_host {
 	long (*file_look)(unsigned long folder, const char *path, unsigned long length,
 			  struct hosted_about *about);
 	long (*file_open)(unsigned long folder, const char *path, unsigned long length,
-			  struct hosted_about *about, unsigned long *open);
+			  unsigned long how, struct hosted_about *about, unsigned long *open);
 	void (*file_close)(unsigned long open);
 	long (*file_about)(unsigned long open, struct hosted_about *about);
 	long (*file_read)(unsigned long open, unsigned long at, char *bytes,
@@ -230,6 +240,37 @@ struct hosted_host {
 	 * such touch by the kernel's code ends the kernel. The kernel says it once.
 	 */
 	void (*fault_continue)(unsigned long from, unsigned long to, unsigned long at);
+	/*
+	 * Changes to the host's files, which fail as the calls above do.
+	 *
+	 * file_write writes at byte `at`, or after the last byte of the file when that is
+	 * HOSTED_END, and returns how many bytes were written: fewer when the disk is full.
+	 * file_resize makes an open file `size` bytes long, and file_sync returns when an open
+	 * file, or the names of an open folder, are on the disk.
+	 *
+	 * file_make makes an empty file or a folder where nothing is. file_remove takes a file's
+	 * name away, or an empty folder. file_rename gives what is at `from` the name `to`, and
+	 * fails when something has that name already unless `replace`.
+	 *
+	 * file_set_times sets when a file was read and changed, and file_set_read_only whether
+	 * the host lets nobody write it. file_is_spelled returns 1 when the last name of the path
+	 * is spelled as the host keeps it, and 0 when the host finds a file by it all the same.
+	 */
+	long (*file_write)(unsigned long open, unsigned long at, const char *bytes,
+			   unsigned long length);
+	long (*file_resize)(unsigned long open, unsigned long size);
+	long (*file_sync)(unsigned long open);
+	long (*file_make)(unsigned long folder, const char *path, unsigned long length,
+			  unsigned long kind, struct hosted_about *about);
+	long (*file_remove)(unsigned long folder, const char *path, unsigned long length,
+			    unsigned long kind);
+	long (*file_rename)(unsigned long folder, const char *from, unsigned long from_length,
+			    const char *to, unsigned long to_length, unsigned long replace);
+	long (*file_set_times)(unsigned long folder, const char *path, unsigned long length,
+			       long read, long changed);
+	long (*file_set_read_only)(unsigned long folder, const char *path, unsigned long length,
+				   unsigned long on);
+	long (*file_is_spelled)(unsigned long folder, const char *path, unsigned long length);
 };
 
 #define HOSTED_ACCESS_READ	1U

@@ -48,7 +48,14 @@ those differ from x86-64's; each is to be replaced before any program runs.
 It shows folders of the host as file systems (`fs/folder.c`): `mount -t hosted <name> <where>`
 mounts the folder the host process calls `<name>`. Each look at a file, each read and each
 list of names is a call to the host, which answers with its own file calls, so the host's cache
-of a file is the only one. Files are read only so far: they cannot be written or mapped.
+of a file is the only one. Writes are the host's the same way, unless the folder is mounted
+with `ro`. Whose the files are is what the mount says (`uid=`, `gid=`), and of a file's mode the
+host keeps only whether it may be written. Files cannot be mapped yet, so a program in such a
+folder cannot be run.
+
+On Windows its own rules hold too: a name is found by any spelling in large and small letters, a
+folder cannot be renamed while something in it is open, and a file that a program opened without
+sharing it cannot be opened (`EBUSY`).
 
 ## Building
 

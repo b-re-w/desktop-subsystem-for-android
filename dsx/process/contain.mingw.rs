@@ -9,7 +9,8 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS,
-    ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W,
@@ -23,6 +24,7 @@ use windows_sys::Win32::Security::{
     DeriveCapabilitySidsFromName, FreeSid, ACL, DACL_SECURITY_INFORMATION, PSID,
     SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
+use windows_sys::Win32::Storage::FileSystem::FILE_DELETE_CHILD;
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
@@ -38,6 +40,14 @@ use windows_sys::Win32::System::Threading::{
 const HYPERVISOR: &str = "hypervisorPlatform";
 /// The attribute of a capability that is in force (`SE_GROUP_ENABLED`).
 const ENABLED: u32 = 4;
+
+/// What programs inside may do in a folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Right {
+    None,
+    Read,
+    Write,
+}
 
 pub(crate) struct Container {
     /// The container's identifier, freed with `FreeSid`.
@@ -105,7 +115,7 @@ impl Container {
         }
     }
 
-    pub(crate) fn admit(&self, folder: &Path, admitted: bool) -> Result<()> {
+    pub(crate) fn admit(&self, folder: &Path, right: Right) -> Result<()> {
         let folder = wide(folder.as_os_str());
         let mut list: *mut ACL = null_mut();
         let mut descriptor: *mut c_void = null_mut();
@@ -126,11 +136,14 @@ impl Container {
             return Err(Error::from_raw_os_error(read as i32));
         }
         let entry = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: GENERIC_READ | GENERIC_EXECUTE,
-            grfAccessMode: if admitted {
-                GRANT_ACCESS
-            } else {
+            grfAccessPermissions: match right {
+                Right::Write => GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | FILE_DELETE_CHILD,
+                _ => GENERIC_READ | GENERIC_EXECUTE,
+            },
+            grfAccessMode: if right == Right::None {
                 REVOKE_ACCESS
+            } else {
+                GRANT_ACCESS
             },
             grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
             Trustee: TRUSTEE_W {

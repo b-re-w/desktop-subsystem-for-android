@@ -101,6 +101,7 @@ pub struct HostTable {
         folder: u64,
         path: *const u8,
         length: u64,
+        how: u64,
         about: *mut About,
         open: *mut u64,
     ) -> i64,
@@ -111,6 +112,37 @@ pub struct HostTable {
     /// Where the kernel goes on when its code from `from` up to `to` touches memory that is
     /// not there.
     fault_continue: unsafe extern "sysv64" fn(from: u64, to: u64, at: u64),
+    /// Changes to the files of the host's folders, which answer as the calls above do.
+    file_write: unsafe extern "sysv64" fn(open: u64, at: u64, bytes: *const u8, length: u64) -> i64,
+    file_resize: unsafe extern "sysv64" fn(open: u64, size: u64) -> i64,
+    file_sync: unsafe extern "sysv64" fn(open: u64) -> i64,
+    file_make: unsafe extern "sysv64" fn(
+        folder: u64,
+        path: *const u8,
+        length: u64,
+        kind: u64,
+        about: *mut About,
+    ) -> i64,
+    file_remove:
+        unsafe extern "sysv64" fn(folder: u64, path: *const u8, length: u64, kind: u64) -> i64,
+    file_rename: unsafe extern "sysv64" fn(
+        folder: u64,
+        from: *const u8,
+        from_length: u64,
+        to: *const u8,
+        to_length: u64,
+        replace: u64,
+    ) -> i64,
+    file_set_times: unsafe extern "sysv64" fn(
+        folder: u64,
+        path: *const u8,
+        length: u64,
+        read: i64,
+        changed: i64,
+    ) -> i64,
+    file_set_read_only:
+        unsafe extern "sysv64" fn(folder: u64, path: *const u8, length: u64, on: u64) -> i64,
+    file_is_spelled: unsafe extern "sysv64" fn(folder: u64, path: *const u8, length: u64) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -402,12 +434,14 @@ extern "sysv64" fn file_open(
     folder: u64,
     path: *const u8,
     length: u64,
+    how: u64,
     about: *mut About,
     open: *mut u64,
 ) -> i64 {
     with_folders(|folders| {
         // SAFETY: the kernel passes bytes it keeps until this returns.
-        let (number, found) = folders.open(folder as usize, unsafe { given(path, length) })?;
+        let path = unsafe { given(path, length) };
+        let (number, found) = folders.open(folder as usize, path, how as u32)?;
         // SAFETY: the kernel passes a structure and a word of its own to be written.
         unsafe {
             *about = found;
@@ -446,6 +480,102 @@ extern "sysv64" fn file_list(open: u64, from: u64, names: *mut u8, length: u64) 
         // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
         let written = folders.list(open, from, unsafe { room(names, length) })?;
         Ok(written as u64)
+    })
+}
+
+extern "sysv64" fn file_write(open: u64, at: u64, bytes: *const u8, length: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let written = folders.write(open, at, unsafe { given(bytes, length) })?;
+        Ok(written as u64)
+    })
+}
+
+extern "sysv64" fn file_resize(open: u64, size: u64) -> i64 {
+    with_folders(|folders| folders.resize(open, size).map(|()| 0))
+}
+
+extern "sysv64" fn file_sync(open: u64) -> i64 {
+    with_folders(|folders| folders.sync(open).map(|()| 0))
+}
+
+extern "sysv64" fn file_make(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    kind: u64,
+    about: *mut About,
+) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let path = unsafe { given(path, length) };
+        let made = folders.make(folder as usize, path, kind as u32)?;
+        // SAFETY: the kernel passes a structure of its own to be written.
+        unsafe { *about = made };
+        Ok(0)
+    })
+}
+
+extern "sysv64" fn file_remove(folder: u64, path: *const u8, length: u64, kind: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let path = unsafe { given(path, length) };
+        folders
+            .remove(folder as usize, path, kind as u32)
+            .map(|()| 0)
+    })
+}
+
+extern "sysv64" fn file_rename(
+    folder: u64,
+    from: *const u8,
+    from_length: u64,
+    to: *const u8,
+    to_length: u64,
+    replace: u64,
+) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let (from, to) = unsafe { (given(from, from_length), given(to, to_length)) };
+        folders
+            .rename(folder as usize, from, to, replace != 0)
+            .map(|()| 0)
+    })
+}
+
+extern "sysv64" fn file_set_times(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    read: i64,
+    changed: i64,
+) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let path = unsafe { given(path, length) };
+        // The least number says that the time is to stay.
+        let [read, changed] = [read, changed].map(|time| (time != i64::MIN).then_some(time));
+        folders
+            .set_times(folder as usize, path, read, changed)
+            .map(|()| 0)
+    })
+}
+
+extern "sysv64" fn file_set_read_only(folder: u64, path: *const u8, length: u64, on: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let path = unsafe { given(path, length) };
+        folders
+            .set_read_only(folder as usize, path, on != 0)
+            .map(|()| 0)
+    })
+}
+
+extern "sysv64" fn file_is_spelled(folder: u64, path: *const u8, length: u64) -> i64 {
+    with_folders(|folders| {
+        // SAFETY: the kernel passes bytes it keeps until this returns.
+        let path = unsafe { given(path, length) };
+        folders.is_spelled(folder as usize, path).map(u64::from)
     })
 }
 
@@ -825,6 +955,15 @@ on_the_hosts_stack! {
     table_file_read => file_read;
     table_file_list => file_list;
     table_fault_continue => fault_continue;
+    table_file_write => file_write;
+    table_file_resize => file_resize;
+    table_file_sync => file_sync;
+    table_file_make => file_make;
+    table_file_remove => file_remove;
+    table_file_rename => file_rename;
+    table_file_set_times => file_set_times;
+    table_file_set_read_only => file_set_read_only;
+    table_file_is_spelled => file_is_spelled;
 }
 
 extern "sysv64" {
@@ -856,6 +995,7 @@ extern "sysv64" {
         folder: u64,
         path: *const u8,
         length: u64,
+        how: u64,
         about: *mut About,
         open: *mut u64,
     ) -> i64;
@@ -864,6 +1004,34 @@ extern "sysv64" {
     fn table_file_read(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64;
     fn table_file_list(open: u64, from: u64, names: *mut u8, room: u64) -> i64;
     fn table_fault_continue(from: u64, to: u64, at: u64);
+    fn table_file_write(open: u64, at: u64, bytes: *const u8, length: u64) -> i64;
+    fn table_file_resize(open: u64, size: u64) -> i64;
+    fn table_file_sync(open: u64) -> i64;
+    fn table_file_make(
+        folder: u64,
+        path: *const u8,
+        length: u64,
+        kind: u64,
+        about: *mut About,
+    ) -> i64;
+    fn table_file_remove(folder: u64, path: *const u8, length: u64, kind: u64) -> i64;
+    fn table_file_rename(
+        folder: u64,
+        from: *const u8,
+        from_length: u64,
+        to: *const u8,
+        to_length: u64,
+        replace: u64,
+    ) -> i64;
+    fn table_file_set_times(
+        folder: u64,
+        path: *const u8,
+        length: u64,
+        read: i64,
+        changed: i64,
+    ) -> i64;
+    fn table_file_set_read_only(folder: u64, path: *const u8, length: u64, on: u64) -> i64;
+    fn table_file_is_spelled(folder: u64, path: *const u8, length: u64) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1041,6 +1209,15 @@ pub fn run_with(
         file_read: table_file_read,
         file_list: table_file_list,
         fault_continue: table_fault_continue,
+        file_write: table_file_write,
+        file_resize: table_file_resize,
+        file_sync: table_file_sync,
+        file_make: table_file_make,
+        file_remove: table_file_remove,
+        file_rename: table_file_rename,
+        file_set_times: table_file_set_times,
+        file_set_read_only: table_file_set_read_only,
+        file_is_spelled: table_file_is_spelled,
     };
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);
