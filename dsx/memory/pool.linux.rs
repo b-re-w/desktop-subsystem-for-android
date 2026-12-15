@@ -19,7 +19,7 @@ unsafe impl Send for Section {}
 unsafe impl Sync for Section {}
 
 impl Section {
-    pub(crate) fn create(len: u64) -> Result<Self> {
+    pub(crate) fn create(len: u64, _room: u64) -> Result<Self> {
         // No name in any file system, and closed in a program this process starts: a guest
         // process is given a descriptor of its own.
         let name = c"pool".as_ptr();

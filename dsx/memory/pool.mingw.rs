@@ -1,22 +1,49 @@
 //! A pool on Windows: a section of the paging file, reserved for its whole length and
 //! committed page by page. Committing a page through one view commits it for every view.
 //!
+//! A pool with room for files is a placeholder of both lengths: the section's view takes the
+//! first part, and the rest is cut into pieces as files are shown there. A view can only be
+//! taken away whole, so the pages of files never are where the section's view is.
+//!
 //! The section allows code, and only the view of the process that made it does: a process
 //! that opens the pool maps it for reading and writing alone.
 
+use crate::file::VIEW;
+use crate::PAGE;
+use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile, UnmapViewOfFile, VirtualAlloc,
-    VirtualProtect, FILE_MAP_ALL_ACCESS, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE,
-    MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, SEC_RESERVE,
+use std::sync::Mutex;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_INVALID_ADDRESS, HANDLE, INVALID_HANDLE_VALUE,
 };
+use windows_sys::Win32::System::Memory::{
+    CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile, MapViewOfFile3, UnmapViewOfFile,
+    UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect,
+    FILE_MAP_ALL_ACCESS, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE,
+    MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
+    MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READWRITE,
+    PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, SEC_RESERVE,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+/// Joins the placeholders of a range into one (`MEM_COALESCE_PLACEHOLDERS`).
+const COALESCE: u32 = 0x1;
 
 pub(crate) struct Section {
     section: HANDLE,
     view: *mut u8,
     // Whether this view may hold code: the maker's does.
     code: bool,
+    room: Option<Room>,
+}
+
+/// The addresses after a pool's view, for pages of files.
+struct Room {
+    base: *mut u8,
+    len: usize,
+    // How many bytes of pages each piece shows, by where the piece is in the room. A piece that is not
+    // here is a placeholder, of its own or as part of a larger one.
+    shown: Mutex<BTreeMap<u64, usize>>,
 }
 
 // SAFETY: the view is raw memory reached through pointers the callers answer for, and the
@@ -26,7 +53,7 @@ unsafe impl Send for Section {}
 unsafe impl Sync for Section {}
 
 impl Section {
-    pub(crate) fn create(len: u64) -> Result<Self> {
+    pub(crate) fn create(len: u64, room: u64) -> Result<Self> {
         // No name that another program could open, and not inherited: a guest process is
         // given a handle of its own.
         // SAFETY: the call takes plain values; no attributes and no name are passed.
@@ -43,8 +70,85 @@ impl Section {
         if section.is_null() {
             return Err(Error::last_os_error());
         }
-        // SAFETY: the handle was made above and is owned by the result.
-        unsafe { Self::map(section, len, true) }
+        if room == 0 {
+            // SAFETY: the handle was made above and is owned by the result.
+            return unsafe { Self::map(section, len, true) };
+        }
+        match Self::place(section, len as usize, room as usize) {
+            Ok(made) => Ok(made),
+            Err(error) => {
+                // SAFETY: the handle is this function's to close on failure.
+                unsafe { CloseHandle(section) };
+                Err(error)
+            }
+        }
+    }
+
+    /// The view of `section` with `room` bytes of addresses after it. The result owns the
+    /// handle; after a failure the caller still does.
+    fn place(section: HANDLE, len: usize, room: usize) -> Result<Self> {
+        // SAFETY: a new range anywhere the system chooses; nothing of this process is touched.
+        let base: *mut u8 = unsafe {
+            VirtualAlloc2(
+                GetCurrentProcess(),
+                std::ptr::null(),
+                len + room,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                PAGE_NOACCESS,
+                std::ptr::null_mut(),
+                0,
+            )
+        }
+        .cast();
+        if base.is_null() {
+            return Err(Error::last_os_error());
+        }
+        if let Err(error) = split(base, len) {
+            // SAFETY: the range was made above, and is still one placeholder.
+            unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
+            return Err(error);
+        }
+        let room = Room {
+            // SAFETY: inside the range made above.
+            base: unsafe { base.add(len) },
+            len: room,
+            shown: Mutex::new(BTreeMap::new()),
+        };
+        // SAFETY: the first `len` bytes are a placeholder of exactly that size, and the section
+        // is as long.
+        let shown = unsafe { replace(section, base, 0, len, PAGE_EXECUTE_READWRITE) };
+        if let Err(error) = shown {
+            // SAFETY: the placeholder that was to become the view. `room` releases the other.
+            unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
+            return Err(error);
+        }
+        Ok(Self {
+            section,
+            view: base,
+            code: true,
+            room: Some(room),
+        })
+    }
+
+    pub(crate) fn show_file(
+        &self,
+        piece: u64,
+        file: u32,
+        from: u64,
+        len: u64,
+        write: bool,
+    ) -> Result<()> {
+        self.room()?.show(piece, file, from, len as usize, write)
+    }
+
+    pub(crate) fn hide_file(&self, piece: u64) -> Result<()> {
+        self.room()?.hide(piece)
+    }
+
+    fn room(&self) -> Result<&Room> {
+        self.room
+            .as_ref()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "the pool has no room for files"))
     }
 
     /// # Safety
@@ -77,6 +181,7 @@ impl Section {
             section,
             view: view.Value.cast(),
             code,
+            room: None,
         })
     }
 
@@ -141,6 +246,138 @@ impl Section {
             return Err(Error::from_raw_os_error(error as i32));
         }
         Ok(())
+    }
+}
+
+/// Makes the first `len` bytes of the placeholder at `at` a placeholder of their own.
+fn split(at: *mut u8, len: usize) -> Result<()> {
+    // SAFETY: the call changes placeholders only, and fails for anything else.
+    let done = unsafe { VirtualFree(at.cast(), len, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) };
+    if done == 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Puts a view of `section` in place of the placeholder at `at`, which is exactly the whole
+/// pages that `len` bytes take. The host refuses a length past the end of the section, also
+/// within the last page, so the last bytes of a file are asked for as they are.
+///
+/// # Safety
+///
+/// `section` is a handle of a section. Nobody uses the addresses for anything else.
+unsafe fn replace(section: HANDLE, at: *mut u8, from: u64, len: usize, access: u32) -> Result<()> {
+    // SAFETY: the caller's contract; the call fails where there is no such placeholder.
+    let view = unsafe {
+        MapViewOfFile3(
+            section,
+            GetCurrentProcess(),
+            at.cast(),
+            from,
+            len,
+            MEM_REPLACE_PLACEHOLDER,
+            access,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if view.Value.is_null() {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+// SAFETY: the room is raw addresses reached through pointers the callers answer for, and what
+// is shown there is changed under the lock.
+unsafe impl Send for Room {}
+// SAFETY: as above.
+unsafe impl Sync for Room {}
+
+impl Room {
+    fn show(&self, piece: u64, file: u32, from: u64, len: usize, write: bool) -> Result<()> {
+        let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
+        self.clear(&mut shown, piece)?;
+        // SAFETY: the piece is inside the room, as `Pool` checked.
+        let at = unsafe { self.base.add(piece as usize) };
+        let pages = len.next_multiple_of(PAGE as usize);
+        // The view needs a placeholder of exactly its own size: the piece's, or the part of it
+        // that the file has.
+        match split(at, VIEW as usize) {
+            // It is exactly a piece already: it was shown before, or is all that is left.
+            Err(error) if error.raw_os_error() == Some(ERROR_INVALID_ADDRESS as i32) => {}
+            done => done?,
+        }
+        if pages != VIEW as usize {
+            split(at, pages)?;
+        }
+        let access = if write { PAGE_READWRITE } else { PAGE_READONLY };
+        // SAFETY: `file` is the handle of a file's memory, which `Pool` was given.
+        if let Err(error) = unsafe { replace(file as usize as HANDLE, at, from, len, access) } {
+            self.join(at, pages)?;
+            return Err(error);
+        }
+        shown.insert(piece, pages);
+        Ok(())
+    }
+
+    fn hide(&self, piece: u64) -> Result<()> {
+        let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
+        self.clear(&mut shown, piece)
+    }
+
+    /// Takes away the view at `piece`, if there is one.
+    fn clear(&self, shown: &mut BTreeMap<u64, usize>, piece: u64) -> Result<()> {
+        let Some(&len) = shown.get(&piece) else {
+            return Ok(());
+        };
+        // SAFETY: the piece is inside the room, and a view of this room begins there.
+        let at = unsafe { self.base.add(piece as usize) };
+        // SAFETY: as above.
+        let done = unsafe {
+            UnmapViewOfFile2(
+                GetCurrentProcess(),
+                MEMORY_MAPPED_VIEW_ADDRESS { Value: at.cast() },
+                MEM_PRESERVE_PLACEHOLDER,
+            )
+        };
+        if done == 0 {
+            return Err(Error::last_os_error());
+        }
+        shown.remove(&piece);
+        self.join(at, len)
+    }
+
+    /// Makes the piece at `at`, which has no view any more, one placeholder again. A view that
+    /// was shorter than the piece, with its `len` bytes of pages, left two.
+    fn join(&self, at: *mut u8, len: usize) -> Result<()> {
+        if len == VIEW as usize {
+            return Ok(());
+        }
+        // SAFETY: the piece is this room's, and only placeholders are in it now.
+        let done = unsafe { VirtualFree(at.cast(), VIEW as usize, MEM_RELEASE | COALESCE) };
+        if done == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Room {
+    fn drop(&mut self) {
+        let shown = self
+            .shown
+            .get_mut()
+            .unwrap_or_else(|held| held.into_inner());
+        let pieces: Vec<u64> = shown.keys().copied().collect();
+        let mut shown = std::mem::take(shown);
+        for piece in pieces {
+            let _ = self.clear(&mut shown, piece);
+        }
+        // SAFETY: the range is this value's own: placeholders only, joined and then released.
+        unsafe {
+            VirtualFree(self.base.cast(), self.len, MEM_RELEASE | COALESCE);
+            VirtualFree(self.base.cast(), 0, MEM_RELEASE);
+        }
     }
 }
 

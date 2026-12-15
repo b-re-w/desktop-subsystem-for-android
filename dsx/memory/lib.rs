@@ -35,7 +35,7 @@ pub use access::Access;
 #[cfg(windows)]
 pub use changes::Changes;
 #[cfg(windows)]
-pub use file::FileMemory;
+pub use file::{FileMemory, VIEW};
 #[cfg(windows)]
 pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux"))]
