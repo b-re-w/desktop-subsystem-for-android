@@ -258,7 +258,9 @@ fn fr29_names_are_made_moved_and_taken_away() {
 
     // A name goes at once, also while the file is open, and can be had again.
     let (open, _) = folders.open(0, b"/box/OLD", READ | WRITE).unwrap();
-    folders.set_read_only(0, b"/box/OLD", true).unwrap();
+    folders
+        .set_read_only(0, b"/box/OLD", word.id, true)
+        .unwrap();
     folders.remove(0, b"/box/OLD", FILE).unwrap();
     assert_eq!(folders.look(0, b"/box/OLD"), Err(errno::ENOENT));
     folders.make(0, b"/box/OLD", FILE).unwrap();
@@ -287,10 +289,13 @@ fn fr29_nothing_is_changed_outside_the_folder() {
         refused
     );
     assert_eq!(
-        folders.set_times(0, b"/out/secret.txt", Some(0), Some(0)),
+        folders.set_times(0, b"/out/secret.txt", 1, Some(0), Some(0)),
         refused
     );
-    assert_eq!(folders.set_read_only(0, b"/out/secret.txt", true), refused);
+    assert_eq!(
+        folders.set_read_only(0, b"/out/secret.txt", 1, true),
+        refused
+    );
     assert_eq!(
         folders.open(0, b"/out/secret.txt", WRITE).err(),
         Some(errno::EACCES)
@@ -308,10 +313,12 @@ fn fr29_the_guest_sets_a_files_times_and_whether_it_may_be_written() {
     const BEFORE: i64 = -1_000_000_000;
     let scratch = Scratch::new("times");
     let folders = scratch.folders();
+    let word = folders.look(0, b"/word.txt").unwrap().id;
+    let inner = folders.look(0, b"/inner").unwrap().id;
     let (open, _) = folders.open(0, b"/word.txt", WRITE).unwrap();
     folders.write(open, 0, b"F").unwrap();
     folders
-        .set_times(0, b"/word.txt", Some(BEFORE), Some(THEN))
+        .set_times(0, b"/word.txt", word, Some(BEFORE), Some(THEN))
         .unwrap();
     // As `cp -p` does it: the file that was written is closed after its time was set.
     folders.close(open);
@@ -321,21 +328,55 @@ fn fr29_the_guest_sets_a_files_times_and_whether_it_may_be_written() {
     // A write after that is noted as any other.
     let (open, _) = folders.open(0, b"/word.txt", WRITE).unwrap();
     folders
-        .set_times(0, b"/word.txt", None, Some(THEN))
+        .set_times(0, b"/word.txt", word, None, Some(THEN))
         .unwrap();
     folders.write(open, 0, b"f").unwrap();
     folders.close(open);
     assert!(folders.look(0, b"/word.txt").unwrap().changed > THEN);
     folders
-        .set_times(0, b"/inner", Some(THEN), Some(THEN))
+        .set_times(0, b"/inner", inner, Some(THEN), Some(THEN))
         .unwrap();
     assert_eq!(folders.look(0, b"/inner").unwrap().changed, THEN);
 
-    folders.set_read_only(0, b"/word.txt", true).unwrap();
+    folders.set_read_only(0, b"/word.txt", word, true).unwrap();
     assert_eq!(folders.look(0, b"/word.txt").unwrap().read_only, 1);
-    folders.set_read_only(0, b"/word.txt", false).unwrap();
+    folders.set_read_only(0, b"/word.txt", word, false).unwrap();
     assert_eq!(folders.look(0, b"/word.txt").unwrap().read_only, 0);
-    folders.open(0, b"/word.txt", WRITE).unwrap();
+    let (open, _) = folders.open(0, b"/word.txt", WRITE).unwrap();
+
+    // Another file has the name now. It is left alone, and the one that is open is changed.
+    folders.remove(0, b"/word.txt", FILE).unwrap();
+    let next = folders.make(0, b"/word.txt", FILE).unwrap();
+    folders
+        .set_times(0, b"/word.txt", word, None, Some(THEN))
+        .unwrap();
+    folders.set_read_only(0, b"/word.txt", word, true).unwrap();
+    let about = folders.about(open).unwrap();
+    assert_eq!((about.changed, about.read_only), (THEN, 1));
+    assert_eq!(folders.look(0, b"/word.txt").unwrap(), next);
+    folders.close(open);
+    let set = folders.set_times(0, b"/word.txt", word, None, Some(THEN));
+    assert_eq!(set, Err(errno::ENOENT));
+}
+
+#[test]
+fn fr29_room_is_kept_for_a_file() {
+    let scratch = Scratch::new("room");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    folders.reserve(open, 0, 5).unwrap();
+    assert_eq!(folders.about(open).unwrap().size, 14, "it is not cut");
+    folders.reserve(open, 10, 1 << 20).unwrap();
+    assert_eq!(folders.about(open).unwrap().size, 10 + (1 << 20));
+    let mut bytes = [1; 20];
+    assert_eq!(folders.read(open, 0, &mut bytes), Ok(20));
+    assert_eq!(&bytes, b"from the host\n\0\0\0\0\0\0");
+    let (_, free) = folders.space(0).unwrap();
+    assert_eq!(
+        folders.reserve(open, 0, free + (1 << 40)),
+        Err(errno::ENOSPC)
+    );
+    assert_eq!(folders.about(open).unwrap().size, 10 + (1 << 20));
 }
 
 /// A link to the folder `to`. On Windows a junction, which needs no right of its own.

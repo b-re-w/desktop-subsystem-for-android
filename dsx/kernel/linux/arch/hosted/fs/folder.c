@@ -426,6 +426,24 @@ out:
 	return done ? generic_write_sync(iocb, done) : answer;
 }
 
+static long file_fallocate(struct file *file, int mode, loff_t offset, loff_t length)
+{
+	struct inode *inode = file_inode(file);
+	long answer;
+
+	if (mode)
+		return -EOPNOTSUPP;
+	inode_lock(inode);
+	answer = inode_newsize_ok(inode, offset + length);
+	if (!answer)
+		answer = hosted_host->file_reserve((unsigned long)file->private_data, offset,
+						   length);
+	if (!answer)
+		answer = refresh(file);
+	inode_unlock(inode);
+	return answer;
+}
+
 static int host_fsync(struct file *file, loff_t from, loff_t to, int datasync)
 {
 	return hosted_host->file_sync((unsigned long)file->private_data);
@@ -620,17 +638,26 @@ static int host_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct i
 			read = timespec64_to_ns(&change->ia_atime);
 		if (valid & ATTR_MTIME)
 			changed = timespec64_to_ns(&change->ia_mtime);
-		ASK(answer, dentry, file_set_times(folder, path, length, read, changed));
+		ASK(answer, dentry, file_set_times(folder, path, length, inode->i_ino, read, changed));
 		if (answer)
 			return answer;
+		/* Also for a file without a name, which the host is not asked about below. */
+		if (valid & ATTR_ATIME)
+			inode_set_atime_to_ts(inode, change->ia_atime);
+		if (valid & ATTR_MTIME)
+			inode_set_mtime_to_ts(inode, change->ia_mtime);
 	}
 	/* Of the mode, the host keeps whether a file may be written. */
 	if ((valid & ATTR_MODE) && S_ISREG(inode->i_mode) &&
 	    !(change->ia_mode & 0222) != !(inode->i_mode & 0222)) {
 		ASK(answer, dentry,
-		    file_set_read_only(folder, path, length, !(change->ia_mode & 0222)));
+		    file_set_read_only(folder, path, length, inode->i_ino,
+				       !(change->ia_mode & 0222)));
 		if (answer)
 			return answer;
+		spin_lock(&inode->i_lock);
+		inode->i_mode ^= 0220;
+		spin_unlock(&inode->i_lock);
 	}
 	if ((valid & (ATTR_ATIME | ATTR_MTIME | ATTR_MODE)) && !ask(dentry, &about) &&
 	    is_same(inode, &about))
@@ -693,6 +720,7 @@ static const struct file_operations file_operations = {
 	.release	= host_release,
 	.read_iter	= file_read_iter,
 	.write_iter	= file_write_iter,
+	.fallocate	= file_fallocate,
 	.fsync		= host_fsync,
 	.splice_read	= copy_splice_read,
 	.splice_write	= iter_file_splice_write,
