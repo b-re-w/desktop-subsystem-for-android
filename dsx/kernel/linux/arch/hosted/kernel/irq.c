@@ -47,6 +47,8 @@ void hosted_irq_deliver_pending(void)
 			scheduler_ipi();
 		if (waiting & HOSTED_IRQ_CALL)
 			generic_smp_call_function_interrupt();
+		if (waiting & HOSTED_IRQ_INPUT)
+			hosted_console_input();
 
 		set_irq_regs(before);
 		irq_exit();

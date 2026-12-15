@@ -244,7 +244,9 @@ jobs:
         run: |
           cargo build -q -p dsx-process
           status=0
-          timeout 120 target/debug/dsx-process-kernel.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          # The program reads a line from its console: the host process is given it on its
+          # own input, which it passes to the kernel.
+          printf 'dsx\n' | timeout 120 target/debug/dsx-process-kernel.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           tail -n 12 "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then

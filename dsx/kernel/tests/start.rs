@@ -5,7 +5,7 @@
 use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
 use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, ORIG_AX, WHOLE};
-use dsx_kernel::start::{run, run_with, Ended, Options, StartError};
+use dsx_kernel::start::{give_input, run, run_with, Ended, Options, StartError};
 use dsx_memory::Access;
 use dsx_memory::Pool;
 use std::sync::atomic::AtomicU64;
@@ -551,4 +551,49 @@ fn fr48_a_second_kernel_in_the_same_process_is_refused_while_one_runs() {
     .unwrap();
     assert_eq!(ended, Ended::Halted(7));
     assert!(matches!(refused, Some(Err(StartError::AlreadyRunning))));
+}
+
+#[test]
+fn fr46_bytes_the_host_gives_the_console_reach_the_kernel_through_an_interrupt() {
+    let _alone = alone();
+    // The kernel prints "ready", then waits for an interrupt, takes what input waits, and
+    // waits again while none does. It prints what it took and halts with 7. The bytes are
+    // given while it runs, from its output, so the kernel can only print them if the host
+    // woke it for them.
+    let mut code: Vec<u8> = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x83, 0xec, 0x20, // sub rsp, 32
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + ready]
+        0xbe, 6, 0, 0, 0, // mov esi, 6
+        0xff, 0x53, 0x28, // call [rbx + 40]: print
+        // again:
+        0xff, 0x53, 0x50, // call [rbx + 80]: idle
+        0x48, 0x8b, 0x43, 0x38, // mov rax, [rbx + 56]: the words of waiting interrupts
+        0x48, 0xc7, 0x00, 0, 0, 0, 0, // mov qword [rax], 0: taken
+        0x48, 0x89, 0xe7, // mov rdi, rsp
+        0xbe, 32, 0, 0, 0, // mov esi, 32
+        0xff, 0x93, 232, 0, 0, 0, // call [rbx + 232]: input
+        0x48, 0x85, 0xc0, // test rax, rax
+        0x74, 0xdf, // jz again
+        0x48, 0x89, 0xe7, // mov rdi, rsp
+        0x48, 0x89, 0xc6, // mov rsi, rax
+        0xff, 0x53, 0x28, // call [rbx + 40]: print
+        0xbf, 7, 0, 0, 0, // mov edi, 7
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let ready = code.len() as i32 - 15;
+    code[11..15].copy_from_slice(&ready.to_le_bytes());
+    code.extend(b"ready\n");
+    let mut shown = Vec::new();
+    let ended = run(&image_of(&code), &options(), &mut |text| {
+        shown.extend_from_slice(text);
+        if shown.ends_with(b"ready\n") {
+            give_input(b"typed");
+        }
+    })
+    .unwrap();
+    assert_eq!(ended, Ended::Halted(7));
+    assert_eq!(shown, b"ready\ntyped");
 }

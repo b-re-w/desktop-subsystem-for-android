@@ -187,6 +187,11 @@ impl Time {
     pub(crate) fn shared(&self) -> &Shared {
         &self.shared
     }
+
+    /// The same time, for a thread that may outlive this value's borrow.
+    pub(crate) fn share(&self) -> Arc<Shared> {
+        Arc::clone(&self.shared)
+    }
 }
 
 impl Drop for Time {
