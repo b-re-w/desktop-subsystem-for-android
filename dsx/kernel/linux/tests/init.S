@@ -65,6 +65,9 @@
  * while it is mapped, and the memory is the file again as it is by then. It maps a file of 40
  * MiB, writes a byte in each 64 KiB, and says what that costs.
  *
+ * Then it checks that memory which holds no code is not run: 20. a child goes on in its data, and
+ * ends with SIGSEGV.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -1457,6 +1460,13 @@ fault_after:
 	leaq	piece_digits_end(%rip), %rdi
 	call	say_cost
 
+	/* The twentieth check. */
+	leaq	jumper(%rip), %rbx
+	call	forked
+	movl	$10, %ebx
+	cmpl	$SIGSEGV, %eax
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -1477,6 +1487,31 @@ mapper:
 	movb	$'R', 1(%r13)
 	movl	$7, %ebx
 	jmp	failed
+
+/* A child runs what is at rbx. How it ended goes to eax. */
+forked:
+	movl	$57, %eax		/* fork */
+	syscall
+	testq	%rax, %rax
+	js	1f
+	jz	2f
+	movq	%rax, %r14
+	jmp	await
+1:	ret
+2:	jmp	*%rbx
+
+/* The twentieth check's child goes on in memory that holds no code. */
+jumper:
+	movl	$13, %eax		/* rt_sigaction: the default */
+	movl	$SIGSEGV, %edi
+	leaq	no_action(%rip), %rsi
+	xorl	%edx, %edx
+	movl	$8, %r10d
+	syscall
+	movl	$20, %ebx
+	leaq	text(%rip), %rax
+	movw	$0xfeeb, (%rax)		/* if it did: for ever */
+	jmp	*%rax
 
 /* Opens the file named at rdi, new and empty, as r12. */
 open_new:
@@ -1955,6 +1990,9 @@ mapped_path:
 	.asciz	"/host/mapped.txt"
 long_path:
 	.asciz	"/host/long"
+	.balign	8
+no_action:
+	.quad	0, 0, 0, 0
 box_path:
 	.asciz	"/host/box"
 word:

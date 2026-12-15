@@ -180,7 +180,7 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 
 	/* Outside the addresses a process has, there is nothing the kernel could bring. */
 	if (left->address >= hosted_user_start && left->address < hosted_user_end)
-		error = hosted_user_fault(left->address, left->detail & HOSTED_ACCESS_WRITE);
+		error = hosted_user_fault(left->address, left->detail);
 	/* What a handler reads of the fault: a page fault of user code, and how it touched. */
 	thread->trap_nr = HOSTED_PAGE_FAULT;
 	thread->cr2 = left->address;

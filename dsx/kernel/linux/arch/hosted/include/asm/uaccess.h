@@ -19,12 +19,12 @@ unsigned long __must_check raw_copy_to_user(void __user *to, const void *from,
 unsigned long __must_check __clear_user(void __user *to, unsigned long count);
 
 /*
- * The current process used `address`, to write if `write`, and the page was not there for
- * that: have the kernel bring it, and attach it. 0 when it is there now; -EFAULT when the
- * process has no memory there, -EACCES when it may not use it so, -EIO when what backs the
- * memory could not give the page, -ENOMEM when the kernel had no memory for it.
+ * The current process used `address` in the way `access` says (HOSTED_ACCESS_*), and the page
+ * was not there for that: have the kernel bring it, and attach it. 0 when it is there now;
+ * -EFAULT when the process has no memory there, -EACCES when it may not use it so, -EIO when
+ * what backs the memory could not give the page, -ENOMEM when the kernel had no memory for it.
  */
-int hosted_user_fault(unsigned long address, bool write);
+int hosted_user_fault(unsigned long address, unsigned int access);
 
 /* Copies memory of the kernel that may not be there: 0, or -EFAULT (mm/maccess.S). */
 int hosted_try_copy(void *to, const void *from, unsigned long count);

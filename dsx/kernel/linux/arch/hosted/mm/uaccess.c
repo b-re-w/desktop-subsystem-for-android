@@ -138,7 +138,8 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		bool done;
 
 		if (!hold_page(&page, address, write)) {
-			if (hosted_user_fault(address, write))
+			if (hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
+							       HOSTED_ACCESS_READ))
 				break;
 			continue;
 		}
