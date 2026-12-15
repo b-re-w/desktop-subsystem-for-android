@@ -51,7 +51,8 @@ It shows folders of the host as file systems (`fs/folder.c`): `mount -t hosted <
 mounts the folder the host process calls `<name>`. Each look at a file, each read and each
 list of names is a call to the host, which answers with its own file calls, so the host's cache
 of a file is the only one. Writes are the host's the same way, unless the folder is mounted
-with `ro`. Whose the files are is what the mount says (`uid=`, `gid=`), and of a file's mode the
+with `ro`. A folder mounted in a second place is the same file system there, as a disk is, unless
+that mount gives the files to another owner. Whose the files are is what the mount says (`uid=`, `gid=`), and of a file's mode the
 host keeps only whether it may be written. A file that a program
 maps is the host's own cache of it too (`fs/pages.c`): the host shows 64 KiB of the file at a
 time behind the kernel's memory, and each process that maps it attaches the same pages. The host

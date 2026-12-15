@@ -806,13 +806,6 @@ static int folder_fill_super(struct super_block *sb, struct fs_context *fc)
 	struct inode *inode;
 	long answer;
 
-	if (!fc->source)
-		return invalf(fc, "the name of the host's folder is missing");
-	answer = hosted_host->folder_find(fc->source, strlen(fc->source));
-	if (answer < 0)
-		return answer;
-	folder->number = answer;
-
 	sb->s_magic = FOLDER_MAGIC;
 	sb->s_maxbytes = MAX_LFS_FILESIZE;
 	sb->s_blocksize = PAGE_SIZE;
@@ -859,9 +852,49 @@ static int folder_parse_param(struct fs_context *fc, struct fs_parameter *param)
 	return 0;
 }
 
+static int folder_is_same(struct super_block *sb, struct fs_context *fc)
+{
+	struct folder *have = folder_of(sb), *want = fc->s_fs_info;
+
+	return have->number == want->number && uid_eq(have->uid, want->uid) &&
+	       gid_eq(have->gid, want->gid);
+}
+
+/*
+ * A folder that is mounted already is the same file system in its second place, as a disk is:
+ * each file is one inode, so the kernel knows every mapping of it when it cuts the file. Only a
+ * mount that gives the files to someone else is a file system of its own.
+ */
 static int folder_get_tree(struct fs_context *fc)
 {
-	return get_tree_nodev(fc, folder_fill_super);
+	struct folder *folder = fc->s_fs_info;
+	struct super_block *sb;
+	long answer;
+	int error;
+
+	if (!fc->source)
+		return invalf(fc, "the name of the host's folder is missing");
+	answer = hosted_host->folder_find(fc->source, strlen(fc->source));
+	if (answer < 0)
+		return answer;
+	folder->number = answer;
+
+	sb = sget_fc(fc, folder_is_same, set_anon_super_fc);
+	if (IS_ERR(sb))
+		return PTR_ERR(sb);
+	if (!sb->s_root) {
+		error = folder_fill_super(sb, fc);
+		if (error) {
+			deactivate_locked_super(sb);
+			return error;
+		}
+		sb->s_flags |= SB_ACTIVE;
+	} else if (sb_rdonly(sb) && !(fc->sb_flags & SB_RDONLY)) {
+		/* The place it had before stays one to read from: its own mount says so. */
+		WRITE_ONCE(sb->s_flags, sb->s_flags & ~SB_RDONLY);
+	}
+	fc->root = dget(sb->s_root);
+	return 0;
 }
 
 static void folder_free_context(struct fs_context *fc)
