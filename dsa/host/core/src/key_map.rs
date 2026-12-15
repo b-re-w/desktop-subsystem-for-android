@@ -4276,6 +4276,10 @@ impl KeyMapEditor {
     /// user was told so ([`SaveCheck::Conflicts`]) and asked to save again with the same
     /// conflicts.
     pub fn save_check(&mut self) -> SaveCheck {
+        // A name still being typed ends here, with what the input method was composing in it.
+        if self.naming() {
+            self.end_naming();
+        }
         let conflicts = self.map.conflicts();
         if conflicts.is_empty() || self.warned.as_ref() == Some(&conflicts) {
             return SaveCheck::Ready;

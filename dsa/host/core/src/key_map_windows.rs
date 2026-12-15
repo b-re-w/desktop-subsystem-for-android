@@ -2955,6 +2955,31 @@ mod tests {
     }
 
     #[test]
+    fn fr44_saving_while_a_name_is_composed_keeps_the_composition() {
+        let mut windows = host();
+        windows.window_opened(1, GAME, 7);
+        let now = Instant::now();
+        let e = keycode::letter('e').unwrap();
+        windows.key(1, e, true, ctrl_shift(), &frame, now);
+        let menu = windows.editor_menu(1, (100.0, 100.0), &frame).unwrap();
+        windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Tap), &frame, now);
+        windows.hud_button(1, HudButton::Capture(0), &frame, now);
+        windows.key(1, keycode::SPACE, true, Modifiers::default(), &frame, now);
+        windows.hud_button(1, HudButton::Name, &frame, now);
+        windows.name_ime(
+            1,
+            &ImeEvent::Composition {
+                task_id: 7,
+                text: "점".into(),
+                cursor: 1,
+            },
+        );
+        // No Enter: Ctrl+S ends the name itself.
+        let (_, out) = windows.key(1, save_key(), true, ctrl(), &frame, now);
+        assert_eq!(out.save.expect("the map is kept").controls[0].name, "점");
+    }
+
+    #[test]
     fn fr44_the_editor_opens_takes_every_key_and_saves_what_it_made_on_ctrl_s() {
         let mut windows = host();
         windows.window_opened(1, GAME, 7);
