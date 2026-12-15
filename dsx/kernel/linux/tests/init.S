@@ -44,8 +44,9 @@
  * Then it checks that a process is its last thread's: 15. a child starts a thread that has
  * not run yet when the child's first thread ends, and the new thread ends the child.
  *
- * Then it says what two things cost: 16. a system call that does next to nothing, and a page
- * of memory that is mapped, written once and taken away again.
+ * Then it says what four things cost: 16. a system call that does next to nothing, a page of
+ * memory that is mapped, written once and taken away again, a process that is made, ends and
+ * is waited for, and one that runs this program from its file before it ends.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -128,6 +129,9 @@
 /* The sixteenth check: how often each thing is done to say what one time costs. */
 #define CALLS		20000
 #define MAPPINGS	2000
+#define PROCESSES	50
+/* The one letter that tells this program it was run again. */
+#define AGAIN		'='
 #define PAGE		4096
 #define READ_WRITE	3
 #define MAP_OWN		0x22		/* MAP_PRIVATE, MAP_ANONYMOUS */
@@ -135,6 +139,17 @@
 	.text
 	.globl	_start
 _start:
+	/* Run again by its own sixteenth check: there is nothing to do but to end. */
+	cmpq	$2, (%rsp)
+	jne	1f
+	movq	16(%rsp), %rax
+	cmpb	$AGAIN, (%rax)
+	jne	1f
+	movl	$231, %eax		/* exit_group */
+	movl	$7, %edi
+	syscall
+	ud2
+1:
 	/* The handler, with the way back from it that x86-64 requires a program to name. */
 	leaq	handler(%rip), %rax
 	movq	%rax, action(%rip)
@@ -914,6 +929,65 @@ fault_after:
 	movl	$(page_cost_end - page_cost), %edx
 	leaq	page_digits_end(%rip), %rdi
 	call	say_cost
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$PROCESSES, %r12d
+3:	movl	$57, %eax		/* fork */
+	syscall
+	movl	$214, %ebx
+	testq	%rax, %rax
+	js	failed
+	jnz	4f
+	movl	$231, %eax		/* exit_group */
+	movl	$7, %edi
+	syscall
+	ud2
+4:	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$215, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	decl	%r12d
+	jnz	3b
+	movl	$PROCESSES, %ecx
+	leaq	fork_cost(%rip), %rsi
+	movl	$(fork_cost_end - fork_cost), %edx
+	leaq	fork_digits_end(%rip), %rdi
+	call	say_cost
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$PROCESSES, %r12d
+	leaq	own_path(%rip), %rax
+	movq	%rax, own_arguments(%rip)
+	leaq	again(%rip), %rax
+	movq	%rax, own_arguments + 8(%rip)
+5:	movl	$57, %eax		/* fork */
+	syscall
+	movl	$216, %ebx
+	testq	%rax, %rax
+	js	failed
+	jnz	6f
+	movl	$59, %eax		/* execve */
+	leaq	own_path(%rip), %rdi
+	leaq	own_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$217, %ebx
+	jmp	failed
+6:	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$218, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	decl	%r12d
+	jnz	5b
+	movl	$PROCESSES, %ecx
+	leaq	exec_cost(%rip), %rsi
+	movl	$(exec_cost_end - exec_cost), %edx
+	leaq	exec_digits_end(%rip), %rdi
+	call	say_cost
 
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
@@ -1361,6 +1435,10 @@ unlocked:
 round_down:
 	.long	ROUND_DOWN
 
+own_path:
+	.asciz	"/init"
+again:
+	.byte	AGAIN, 0
 	.balign	8
 one_processor:
 	.quad	1
@@ -1376,6 +1454,19 @@ page_cost:
 page_digits_end:
 	.ascii	" ns\n"
 page_cost_end:
+fork_cost:
+	.ascii	"init: a process made, ended and waited for took            "
+fork_digits_end:
+	.ascii	" ns\n"
+fork_cost_end:
+exec_cost:
+	.ascii	"init: the same with a program run in it took            "
+exec_digits_end:
+	.ascii	" ns\n"
+exec_cost_end:
+	.balign	8
+own_arguments:
+	.quad	0, 0, 0
 
 	.bss
 	.balign	8
