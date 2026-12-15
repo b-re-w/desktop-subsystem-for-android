@@ -24,6 +24,7 @@
 #include <linux/err.h>
 #include <linux/init.h>
 #include <linux/mutex.h>
+#include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/xarray.h>
@@ -163,7 +164,7 @@ static int __init file_find(const char *path, struct hosted_about *about, unsign
 	return 0;
 }
 
-static int __init disk_add(const char *name, const char *path)
+static int __init disk_add(struct device *parent, const char *name, const char *path)
 {
 	struct queue_limits limits = {
 		.physical_block_size	= PAGE_SIZE,
@@ -208,7 +209,7 @@ static int __init disk_add(const char *name, const char *path)
 		if (error)
 			goto put;
 	}
-	error = add_disk(gendisk);
+	error = device_add_disk(parent, gendisk, NULL);
 	if (!error)
 		return 0;
 	if (dax)
@@ -244,15 +245,22 @@ __setup("hosted_disk=", disk_ask);
 
 static int __init disks_init(void)
 {
+	struct platform_device *parent;
 	unsigned int number;
 
+	if (!asked_count)
+		return 0;
+	/* The device all of them are under: a guest can tell the host's disks by it. */
+	parent = platform_device_register_simple("hosted", PLATFORM_DEVID_NONE, NULL, 0);
+	if (IS_ERR(parent))
+		return PTR_ERR(parent);
 	for (number = 0; number < asked_count; number++) {
 		char *path = asked[number];
 		char *name = strsep(&path, "=");
 		int error = -EINVAL;
 
 		if (path && *name && strlen(name) < DISK_NAME_LEN && !strchr(name, '/'))
-			error = disk_add(name, path);
+			error = disk_add(&parent->dev, name, path);
 		if (error)
 			pr_err("%s: no disk of %s: %d\n", name, path ?: "nothing", error);
 	}
