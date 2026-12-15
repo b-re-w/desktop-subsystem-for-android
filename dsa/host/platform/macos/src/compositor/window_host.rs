@@ -285,6 +285,8 @@ impl WindowEvents for Events {
     }
 
     fn caption(&mut self, band: CaptionBand) {
+        // The key map's HUD starts below the band, so it moves when the band changes.
+        super::key_map::window_changed(self.task_id);
         report(
             &self.reports,
             FromHost::Caption {

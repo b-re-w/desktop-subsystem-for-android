@@ -64,6 +64,9 @@ pub const NOTE_TIME: Duration = Duration::from_millis(1500);
 pub struct TaskFrame {
     pub task_size: (u32, u32),
     pub in_client: (f32, f32, f32, f32),
+    /// The height of the title bar the host draws over the top of the client area now, in
+    /// client pixels; 0 while it is hidden (full screen).
+    pub title_bar: f32,
 }
 
 impl TaskFrame {
@@ -254,6 +257,9 @@ pub struct Scene {
     /// The help panel the title bar's help button opens: its title, and its lines as words,
     /// keys and whether the line heads a group.
     pub help: Option<key_map_hud::HelpLines>,
+    /// Where the window's content starts, in client pixels: the title bar the host draws in
+    /// the client area is above it, and the HUD leaves it alone. Zero in full screen.
+    pub top: f32,
 }
 
 /// What a command of the editor's menu does.
@@ -1787,6 +1793,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             reduced_motion: reduced,
             legend: if editing || hints { legend } else { Vec::new() },
             help,
+            top: frame.in_client.1.max(frame.title_bar).max(0.0),
         })
     }
 
@@ -2331,6 +2338,7 @@ mod tests {
         Some(TaskFrame {
             task_size: (1000, 500),
             in_client: (0.0, 0.0, 1000.0, 500.0),
+            title_bar: 0.0,
         })
     }
 
@@ -2636,6 +2644,7 @@ mod tests {
         let frame = TaskFrame {
             task_size: (1000, 500),
             in_client: (100.0, 50.0, 1000.0, 500.0),
+            title_bar: 0.0,
         };
         assert_eq!(
             frame.in_frame((600.0, 300.0)),

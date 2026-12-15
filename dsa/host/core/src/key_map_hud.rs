@@ -2346,9 +2346,12 @@ pub fn hud(
     };
     let t = scene.theme.theme();
     let scale = scale.max(0.5);
+    // The window's own title bar sits above `top`: nothing is drawn over it, so its buttons
+    // stay visible and take the pointer.
+    let top = scene.top.clamp(0.0, (size.1 - 1.0).max(0.0));
     if scene.editing {
         out.prims.push(Prim::Rect {
-            rect: [0.0, 0.0, size.0, size.1],
+            rect: [0.0, top, size.0, size.1],
             fill: Some(t.palette.dim),
             stroke: None,
             dashed: false,
@@ -2357,14 +2360,14 @@ pub fn hud(
         let mut x = step;
         while x < size.0 {
             out.prims.push(Prim::Line {
-                from: (x, 0.0),
+                from: (x, top),
                 to: (x, size.1),
                 color: t.palette.grid,
                 width: sizes::LINE * scale,
             });
             x += step;
         }
-        let mut y = step;
+        let mut y = top + step;
         while y < size.1 {
             out.prims.push(Prim::Line {
                 from: (0.0, y),
@@ -2409,18 +2412,25 @@ pub fn hud(
             press.as_ref(),
         ));
     }
+    // The panels, the legend and the banners are laid out in the area below the title bar,
+    // then moved down onto it.
+    let mut chrome = Hud {
+        theme: scene.theme,
+        ..Hud::default()
+    };
+    let size = (size.0, size.1 - top);
     if let Some(view) = &scene.editor {
-        let panels = editor_panels(view, size, scale, text_of, words, &mut out, measure);
-        out.panels = panels;
+        let panels = editor_panels(view, size, scale, text_of, words, &mut chrome, measure);
+        chrome.panels = panels;
     }
-    legend(&mut out, measure, &scene.legend, size, scale);
+    legend(&mut chrome, measure, &scene.legend, size, scale);
     if let Some((title, rows)) = &scene.help {
-        help_panel(&mut out, measure, title, rows, size, scale);
+        help_panel(&mut chrome, measure, title, rows, size, scale);
     }
     let bottom = size.1 - sizes::MARGIN * scale;
     if let Some(warning) = &scene.warning {
         banner(
-            &mut out,
+            &mut chrome,
             measure,
             warning,
             size.0,
@@ -2432,7 +2442,7 @@ pub fn hud(
     }
     if let Some(note) = &scene.note {
         banner(
-            &mut out,
+            &mut chrome,
             measure,
             note,
             size.0,
@@ -2442,6 +2452,17 @@ pub fn hud(
             None,
         );
     }
+    let down = |r: [f32; 4]| [r[0], r[1] + top, r[2], r[3] + top];
+    out.prims.extend(shifted(chrome.prims, (0.0, top)));
+    out.buttons
+        .extend(chrome.buttons.into_iter().map(|(b, r)| (b, down(r))));
+    out.panels.extend(chrome.panels.into_iter().map(down));
+    out.scrolls.extend(
+        chrome
+            .scrolls
+            .into_iter()
+            .map(|(p, r, reach)| (p, down(r), reach)),
+    );
     let shift = t.face.ink_shift();
     if shift != 0.0 {
         for prim in &mut out.prims {
@@ -3131,6 +3152,71 @@ mod tests {
             reduced_motion: false,
             legend: Vec::new(),
             help: None,
+            top: 0.0,
+        }
+    }
+
+    /// The highest point `prim` reaches.
+    fn top_of(prim: &Prim) -> f32 {
+        match prim {
+            Prim::Rect { rect, .. } | Prim::Icon { rect, .. } | Prim::Text { rect, .. } => rect[1],
+            Prim::Circle { centre, radius, .. } => centre.1 - radius,
+            Prim::Line { from, to, .. } => from.1.min(to.1),
+            Prim::Wedge { centre, outer, .. } => centre.1 - outer,
+            Prim::Triangle { points, .. } => points.iter().map(|p| p.1).fold(f32::MAX, f32::min),
+            Prim::Polygon { points, .. } => points.iter().map(|p| p.1).fold(f32::MAX, f32::min),
+            #[allow(unreachable_patterns)]
+            _ => f32::MAX,
+        }
+    }
+
+    #[test]
+    fn fr44_the_hud_never_draws_over_the_title_bar() {
+        let text = key_map_text(UiLanguage::Korean);
+        let words = hud_text(UiLanguage::Korean);
+        let view = EditorView {
+            tab: EditorTab::Keyboard,
+            design: "SF".into(),
+            menu: Some(vec![(None, "SF".into(), true)]),
+            bar: BarWords::default(),
+            can_undo: true,
+            can_redo: true,
+            profile: "Default".into(),
+            profiles: 2,
+            recording: false,
+            folded: Folded::default(),
+            scroll: Scroll::default(),
+            selected: None,
+        };
+        let bar = 60.0;
+        for theme in ThemeId::ALL {
+            for editing in [true, false] {
+                let mut shown = scene(Vec::new(), editing.then(|| view.clone()));
+                shown.theme = theme;
+                shown.top = bar;
+                shown.warning = Some("warning".into());
+                shown.note = Some("note".into());
+                shown.legend = vec![("Ctrl+Shift+K".into(), "key map".into())];
+                shown.help = Some(("help".into(), vec![("w".into(), "k".into(), false)]));
+                let drawn = hud(&shown, (1920.0, 1080.0), 1.5, &text, &words, &FakeMeasure);
+                assert!(!drawn.prims.is_empty());
+                for prim in &drawn.prims {
+                    assert!(
+                        top_of(prim) >= bar,
+                        "{theme:?} draws over the title bar: {prim:?}"
+                    );
+                }
+                for (_, rect) in &drawn.buttons {
+                    assert!(rect[1] >= bar, "{theme:?} has a button over the title bar");
+                }
+                for rect in drawn
+                    .panels
+                    .iter()
+                    .chain(drawn.scrolls.iter().map(|s| &s.1))
+                {
+                    assert!(rect[1] >= bar, "{theme:?} has a panel over the title bar");
+                }
+            }
         }
     }
 
