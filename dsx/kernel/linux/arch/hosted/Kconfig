@@ -35,6 +35,13 @@ config 64BIT
 config MMU
 	def_bool y
 
+# The kernel's records of its pages are at addresses of their own, and memory is put behind
+# them a part at a time. So memory that comes later, as the pages of a host file do, brings its
+# records with it and costs nothing before.
+config ARCH_SPARSEMEM_ENABLE
+	def_bool y
+	select SPARSEMEM_VMEMMAP_ENABLE
+
 config GENERIC_CALIBRATE_DELAY
 	def_bool y
 

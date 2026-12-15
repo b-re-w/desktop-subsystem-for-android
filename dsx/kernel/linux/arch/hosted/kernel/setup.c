@@ -9,9 +9,11 @@
 #include <linux/init.h>
 #include <linux/linkage.h>
 #include <linux/memblock.h>
+#include <linux/panic.h>
 #include <linux/pfn.h>
 #include <linux/reboot.h>
 #include <linux/mm.h>
+#include <linux/mmzone.h>
 #include <linux/notifier.h>
 #include <linux/panic_notifier.h>
 #include <linux/sched.h>
@@ -27,6 +29,7 @@
 const struct hosted_host *hosted_host;
 
 unsigned long hosted_memory_base;
+unsigned long hosted_vmemmap_start;
 unsigned long hosted_vmalloc_start;
 unsigned long hosted_vmalloc_end;
 unsigned long hosted_user_start;
@@ -119,6 +122,12 @@ void __init setup_arch(char **command_line)
 		set_cpu_present(cpu, true);
 	}
 
+	if (hosted_vmalloc_start >= hosted_vmalloc_end)
+		panic("hosted: the host's range for the kernel's mappings is too small");
+
+	/* The records of the pages, before anything looks at one. */
+	sparse_init();
+
 	/* One zone: no device here needs its memory below some address. */
 	max_zone_pfn[ZONE_NORMAL] = max_low_pfn;
 	free_area_init(max_zone_pfn);
@@ -149,7 +158,10 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 
 	hosted_host = host;
 	hosted_memory_base = host->memory_base;
-	hosted_vmalloc_start = host->vmalloc_start;
+	hosted_vmemmap_start = host->vmalloc_start;
+	hosted_vmalloc_start = host->vmalloc_start +
+			       ALIGN(PHYS_PFN(ALIGN(host->memory_size, 1UL << SECTION_SIZE_BITS)) *
+				     sizeof(struct page), PMD_SIZE);
 	hosted_vmalloc_end = host->vmalloc_end;
 	hosted_irq_pending = host->pending;
 	hosted_user_start = host->user_start;
