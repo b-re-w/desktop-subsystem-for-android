@@ -647,6 +647,14 @@ Never introduce anything that violates these. If a task seems to require it, sto
   declares, a folder only Android 17's system has). Check what a change names against each
   release, give the image tests each release's case, say so in every brief that touches the
   image, and run the Image test with `android: all` before a release.
+- **Every processor the image is made for, not only the one that boots in CI.** A change to
+  what goes into the image is checked for x86_64 and for arm64, on each Android release. A
+  file built once and used for both has a test showing it holds no native code, or takes its
+  native code from a build for that processor. A pull request names each processor it did not
+  check, and one that changes the image goes into no release before the Image test passes with
+  `android: all`. The reason: 1.1.1's arm64 image of Android 17 carried a Bluetooth app built
+  only for x86_64 and could not start. The pull request that added it said it had been neither
+  built nor tested and never mentioned arm64, and it was merged all the same.
 - A milestone is complete only when its SPEC acceptance criteria pass. Report failures with
   actual output; do not mark items `Done` on assumption.
 - Manual checks (SPEC §6) run on an installed build on real Windows hardware, and the result
