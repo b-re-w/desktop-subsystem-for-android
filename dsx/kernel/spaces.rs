@@ -40,6 +40,13 @@ pub trait Spaces: Sync {
     /// Nothing is at `guest` for `pages` pages any more.
     fn unmap(&self, space: u64, guest: u64, pages: u64);
 
+    /// The kernel took pages away from the space, or some of what a process may do with them,
+    /// and needs it to be so now: it uses the pages for something else next. When this
+    /// returns, every change before it holds for every thread of the space, also for one
+    /// whose code runs on another processor. Without this call such a thread has the changes
+    /// when it next leaves its code.
+    fn settle(&self, space: u64);
+
     /// The process whose only thread is `thread` leaves the space `from` for `to`, in which
     /// nothing has run: it runs another program. The host may go on with what it has for the
     /// process instead of making it anew. Nothing of `from` is in `to`, and the kernel closes
@@ -170,6 +177,8 @@ impl Spaces for NoSpaces {
 
     fn unmap(&self, _space: u64, _guest: u64, _pages: u64) {}
 
+    fn settle(&self, _space: u64) {}
+
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None
     }
@@ -295,6 +304,8 @@ impl Spaces for Recorded {
     }
 
     // A record runs no code.
+    fn settle(&self, _space: u64) {}
+
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None
     }

@@ -213,6 +213,12 @@ void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 #define update_mmu_cache(vma, address, ptep) \
 	update_mmu_cache_range(NULL, vma, address, ptep, 1)
 
+/*
+ * A fault on a page the tables already hold takes nothing away: whoever handles the fault
+ * brings the host in step with the tables.
+ */
+#define flush_tlb_fix_spurious_fault(vma, address, ptep) do { } while (0)
+
 #endif /* __ASSEMBLER__ */
 
 #endif

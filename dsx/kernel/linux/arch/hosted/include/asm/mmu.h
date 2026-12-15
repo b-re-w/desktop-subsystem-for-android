@@ -2,11 +2,19 @@
 #ifndef _ASM_HOSTED_MMU_H
 #define _ASM_HOSTED_MMU_H
 
+#include <linux/spinlock_types.h>
+
 /*
  * What the host keeps for one address space of guest processes: the memory attached to
  * their compartments. The kernel only holds it and hands it back to the host's calls.
  */
 typedef struct {
+	/*
+	 * Held from reading the tables to telling the host of what they say. Without it a
+	 * processor could tell of a page it read just before another took it away and said so,
+	 * and the host would attach a page the kernel has given to something else.
+	 */
+	spinlock_t lock;
 	/* The host's name for the address space; 0 for one that holds no guest process. */
 	unsigned long space;
 	/* The pages the kernel gave the host with the space, to free when the space ends. */

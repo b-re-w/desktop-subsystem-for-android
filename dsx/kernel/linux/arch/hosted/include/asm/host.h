@@ -158,6 +158,13 @@ struct hosted_host {
 	 * the process. The kernel still closes the thread and `from`.
 	 */
 	void (*space_pass)(unsigned long from, unsigned long to, unsigned long thread);
+	/*
+	 * Return when every change of `space` before this call holds for all its threads, also
+	 * for one whose code runs on another processor. Without it such a thread has the changes
+	 * when it next leaves its code. The kernel calls it before it uses pages it took away
+	 * for something else.
+	 */
+	void (*space_settle)(unsigned long space);
 };
 
 #define HOSTED_ACCESS_READ	1U

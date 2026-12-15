@@ -87,7 +87,8 @@ pub enum Reply {
     /// Run on as the thread stands: after a fault the kernel mended.
     Resume,
     /// Apply the queued changes now and say [`Request::Applied`]: the kernel needs room in
-    /// the queue before it can go on with the same call.
+    /// the queue before it can go on with the same call. Also sent on a process's control
+    /// channel, when what is queued must hold for a thread whose code runs meanwhile.
     Apply,
     /// Send the thread's frame.
     WantFrame,

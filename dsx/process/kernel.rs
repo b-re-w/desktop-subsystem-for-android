@@ -3,7 +3,7 @@
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool};
-use dsx_syscall::{Channel, Reply, Stops};
+use dsx_syscall::{Channel, Reply, Request, Stops};
 use std::io::{Result, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -22,7 +22,8 @@ pub struct Guest {
     /// the kernel's process ends, however that happens.
     _tie: Tie,
     /// The process's control channel: one thread of the process waits on it, apart from the
-    /// guest's threads, and starts a thread when the kernel's side asks. One caller at a time.
+    /// guest's threads. It starts a thread, or applies the queued changes, when the kernel's
+    /// side asks. One caller at a time.
     control: Mutex<Arc<Channel>>,
     /// The process's line of stops.
     stops: Stops,
@@ -136,6 +137,22 @@ impl Guest {
         }
         control.reply(Reply::Spawn(handles));
         Ok(channel)
+    }
+
+    /// Has the process apply what is queued in [`Guest::changes`] and returns when it did:
+    /// the changes then hold for all its threads, also for those whose code runs, which go on
+    /// running. `false` when the process is gone, and with it whatever its threads had.
+    pub fn settle(&self) -> bool {
+        let control = self.control.lock().unwrap_or_else(|held| held.into_inner());
+        if control.next() != Some(Request::Spawned) {
+            return false;
+        }
+        control.reply(Reply::Apply);
+        if control.next() != Some(Request::Applied) {
+            return false;
+        }
+        control.reply(Reply::Resume);
+        true
     }
 
     /// Waits for the process to end and returns how it ended.
