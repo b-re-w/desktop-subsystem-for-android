@@ -90,6 +90,13 @@ config NR_CPUS
 	help
 	  Each processor of the kernel is one thread of the host process.
 
+config HOSTED_DISK
+	bool "Disks that are files of the host"
+	depends on BLOCK && FS_DAX
+	help
+	  Files in the folders the host shares can be disks to read only, named on the kernel's
+	  command line. A file system on one uses the host's own pages of the file.
+
 source "kernel/Kconfig.hz"
 
 # Where PM_SLEEP is, which HIBERNATE_CALLBACKS turns on.

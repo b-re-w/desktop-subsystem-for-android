@@ -33,7 +33,9 @@ void hosted_clear_user_page(void *page);
 })
 
 #define clear_user_page(page, address, pg)	hosted_clear_user_page(page)
-#define copy_user_page(to, from, address, pg)	copy_page(to, from)
+/* The page that is copied may be one of a host file: see mm/uaccess.c. */
+void hosted_copy_user_page(void *to, const void *from);
+#define copy_user_page(to, from, address, pg)	hosted_copy_user_page(to, from)
 
 typedef struct { unsigned long pte; } pte_t;
 typedef struct { unsigned long pmd; } pmd_t;

@@ -30,7 +30,7 @@ jobs:
       - name: Install the build tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev erofs-utils
 
       - name: Take the kernel's source from the cache
         id: source
@@ -96,6 +96,9 @@ jobs:
           echo "relocations for the host process to apply: $(llvm-readelf -r "$kernel" | grep -c R_X86_64_)"
           llvm-readelf -r "$kernel" | grep -o "R_X86_64_[A-Z0-9_]*" | sort | uniq -c
           llvm-size "$kernel"
+
+      - name: Make the disk the first program mounts
+        run: bash dsx/kernel/linux/tests/disk.sh "$DSX_KERNEL_OUT/test-init/init" "$DSX_KERNEL_OUT/disk.erofs"
 
       # The host process places the kernel in its own memory and calls it.
       - name: Enter the kernel in a host process
@@ -196,7 +199,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: core-kernel-image
-          path: .scratch/kernel-core/out/vmlinux
+          path: |
+            .scratch/kernel-core/out/vmlinux
+            .scratch/kernel-core/out/disk.erofs
           if-no-files-found: error
           retention-days: 3
 
@@ -277,12 +282,14 @@ jobs:
           # A folder of the host with a file and a folder, which the program mounts.
           mkdir -p "$RUNNER_TEMP/shared/inner"
           printf 'from the host\n' > "$RUNNER_TEMP/shared/word.txt"
+          # And the disk it mounts, which the kernel finds in that folder.
+          cp ../.scratch/kernel-core/out/disk.erofs "$RUNNER_TEMP/shared/"
           cargo test -q -p dsx-files --test folder
           status=0
           # The program reads a line from its console: the host process is given it on its
           # own input, which it passes to the kernel. A file in the folder is lost while the
           # program has it mapped.
-          printf 'dsx\n' | timeout 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          printf 'dsx\n' | timeout 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           tail -n 16 "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
@@ -296,6 +303,10 @@ jobs:
           fi
           if ! grep -q "init: the pages of a lost file are told as lost" "$RUNNER_TEMP/guest.txt"; then
             echo "the program was not told that the file it had mapped was lost" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a process with a program from a disk run in it took" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program did not use the disk it was given" >&2
             exit 1
           fi
           if ! grep -q "Free page reporting enabled" "$RUNNER_TEMP/guest.txt"; then
@@ -319,7 +330,7 @@ jobs:
         working-directory: dsx
         run: |
           status=0
-          printf 'dsx\n' | timeout 120 target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --folder "shared=$RUNNER_TEMP/shared" ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
+          printf 'dsx\n' | timeout 120 target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --folder "shared=$RUNNER_TEMP/shared" ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           tail -n 16 "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs"; do

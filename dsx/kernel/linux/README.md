@@ -64,6 +64,13 @@ On Windows its own rules hold too: a name is found by any spelling in large and 
 folder cannot be renamed while something in it is open, and a file that a program opened without
 sharing it cannot be opened (`EBUSY`).
 
+A file in such a folder can also be a disk (`fs/disk.c`): `hosted_disk=<name>=<folder>/<path>` on
+the kernel's command line makes it the block device `<name>`, to be read only. A file system on it
+reads its own records through the kernel's cache. With the mount option `dax` its files are the
+host's own pages of the disk's file, as those of a shared folder are, and programs may be run from
+them. For that an EROFS image is not compressed, its blocks are 4096 bytes, and the end of each file
+is in a block of its own (`mkfs.erofs -b4096 -Enoinline_data`, as `tests/disk.sh` makes one).
+
 ## Building
 
 On Linux, with clang, lld, flex, bison and bc:

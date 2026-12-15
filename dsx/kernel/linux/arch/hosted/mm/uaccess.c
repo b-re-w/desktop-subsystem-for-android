@@ -8,6 +8,7 @@
 #include <linux/mm.h>
 #include <linux/pgtable.h>
 #include <linux/printk.h>
+#include <linux/sched/signal.h>
 #include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
@@ -156,6 +157,20 @@ void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool
 	pr_warn_ratelimited("hosted: the host cannot read a page of a file it showed\n");
 	if (read)
 		memset(to, 0, count);
+}
+
+/*
+ * A page of its own for the calling process, which writes to one it shares. When the host
+ * cannot read that one, nobody asks whether this worked: the process is told, as it is when it
+ * reads such a page.
+ */
+void hosted_copy_user_page(void *to, const void *from)
+{
+	hosted_page_here(from);
+	if (copied(to, from, PAGE_SIZE))
+		return;
+	clear_page(to);
+	force_sig(SIGBUS);
 }
 
 /* Returns how many bytes were not done. */

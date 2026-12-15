@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
+/*
+ * Disks that are files of the host, to be read only.
+ *
+ * Each is a file in one of the folders the host shares, named on the kernel's command line:
+ *
+ *   hosted_disk=<name>=<folder>/<path of the file in it>
+ *
+ * and is the block device <name>. What a file system reads to know its files goes through the
+ * kernel's cache, as for any disk. The files themselves need not: the disk gives a file system
+ * that asks (DAX) the host's own pages of the file, so a program that maps or reads one uses
+ * the one copy that the host's cache has, as with the files of a shared folder.
+ *
+ * The host shows the pages 64 KiB at a time, when the first of them is asked for, and they stay
+ * shown: nobody says when the last use of one is over, and the memory is the host's cache, which
+ * it takes back without asking. What stays is the records of the pages.
+ */
+
+#define pr_fmt(fmt) "hosted_disk: " fmt
+
+#include <linux/bio.h>
+#include <linux/blkdev.h>
+#include <linux/dax.h>
+#include <linux/err.h>
+#include <linux/init.h>
+#include <linux/mutex.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/xarray.h>
+
+#include <asm/host.h>
+
+#include "places.h"
+
+struct disk {
+	/* The host's number for the open file, and how many whole pages the file has. */
+	unsigned long open;
+	unsigned long pages;
+	/* The place of each piece that is shown, by the piece's number in the file. */
+	struct xarray pieces;
+	struct mutex showing;
+};
+
+/* Has the host show piece `number`, and returns its place, or an error. */
+static long piece_show(struct disk *disk, unsigned long number)
+{
+	long place = place_take();
+	long shown;
+	int error;
+
+	if (place < 0)
+		return place;
+	shown = hosted_host->file_show(disk->open, (unsigned long)disk, number << PIECE_SHIFT,
+				       place_at(place), false);
+	if (shown <= 0) {
+		place_give(place);
+		return shown ?: -EIO;
+	}
+	error = -EIO;
+	/* Less than the file had when the kernel started: somebody else made it shorter. */
+	if (shown >> PAGE_SHIFT >= min(PIECE_PAGES, disk->pages - number * PIECE_PAGES))
+		error = xa_err(xa_store(&disk->pieces, number, xa_mk_value(place), GFP_NOFS));
+	if (error) {
+		hosted_host->file_hide(place_at(place));
+		place_give(place);
+		return error;
+	}
+	return place;
+}
+
+static long piece_place(struct disk *disk, unsigned long number)
+{
+	void *entry = xa_load(&disk->pieces, number);
+	long place;
+
+	if (entry)
+		return xa_to_value(entry);
+	mutex_lock(&disk->showing);
+	entry = xa_load(&disk->pieces, number);
+	place = entry ? xa_to_value(entry) : piece_show(disk, number);
+	mutex_unlock(&disk->showing);
+	return place;
+}
+
+static long disk_direct_access(struct dax_device *dax, pgoff_t page, long count,
+			       enum dax_access_mode mode, void **address, unsigned long *pfn)
+{
+	struct disk *disk = dax_get_private(dax);
+	unsigned long within = page % PIECE_PAGES;
+	unsigned long at;
+	long place;
+
+	if (!disk)
+		return -ENXIO;
+	if (page >= disk->pages)
+		return -ERANGE;
+	place = piece_place(disk, page / PIECE_PAGES);
+	if (place < 0)
+		return place;
+	at = place_at(place) + (within << PAGE_SHIFT);
+	if (address)
+		*address = __va(at);
+	if (pfn)
+		*pfn = at >> PAGE_SHIFT;
+	return min(PIECE_PAGES - within, disk->pages - page);
+}
+
+static int disk_zero_page_range(struct dax_device *dax, pgoff_t page, size_t count)
+{
+	return -EROFS;
+}
+
+static const struct dax_operations disk_dax_operations = {
+	.direct_access		= disk_direct_access,
+	.zero_page_range	= disk_zero_page_range,
+};
+
+static void disk_submit(struct bio *bio)
+{
+	struct disk *disk = bio->bi_bdev->bd_disk->private_data;
+	unsigned long at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
+	struct bvec_iter iter;
+	struct bio_vec part;
+
+	if (bio_op(bio) != REQ_OP_READ) {
+		bio_io_error(bio);
+		return;
+	}
+	bio_for_each_bvec(part, bio, iter) {
+		long read = hosted_host->file_read(disk->open, at, bvec_virt(&part), part.bv_len);
+
+		if (read != part.bv_len) {
+			bio_io_error(bio);
+			return;
+		}
+		at += part.bv_len;
+	}
+	bio_endio(bio);
+}
+
+static const struct block_device_operations disk_operations = {
+	.submit_bio	= disk_submit,
+};
+
+/* Opens the file that `path` names: a folder, a '/' and the file's path in it. */
+static int __init file_find(const char *path, struct hosted_about *about, unsigned long *open)
+{
+	const char *inside = strchr(path, '/');
+	long answer;
+
+	if (!inside)
+		return -EINVAL;
+	answer = hosted_host->folder_find(path, inside - path);
+	if (answer < 0)
+		return answer;
+	answer = hosted_host->file_open(answer, inside, strlen(inside), HOSTED_READ, about, open);
+	if (answer)
+		return answer;
+	if (about->kind != HOSTED_FILE || about->size < PAGE_SIZE) {
+		hosted_host->file_close(*open);
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static int __init disk_add(const char *name, const char *path)
+{
+	struct queue_limits limits = {
+		.physical_block_size	= PAGE_SIZE,
+		.features		= BLK_FEAT_SYNCHRONOUS,
+	};
+	struct dax_device *dax = NULL;
+	struct hosted_about about;
+	struct gendisk *gendisk;
+	struct disk *disk;
+	int error;
+
+	disk = kzalloc(sizeof(*disk), GFP_KERNEL);
+	if (!disk)
+		return -ENOMEM;
+	xa_init(&disk->pieces);
+	mutex_init(&disk->showing);
+	error = file_find(path, &about, &disk->open);
+	if (error)
+		goto free;
+	disk->pages = about.size >> PAGE_SHIFT;
+	if (places_exist()) {
+		dax = alloc_dax(disk, &disk_dax_operations);
+		if (IS_ERR(dax)) {
+			error = PTR_ERR(dax);
+			goto close;
+		}
+		limits.features |= BLK_FEAT_DAX;
+	}
+	gendisk = blk_alloc_disk(&limits, NUMA_NO_NODE);
+	if (IS_ERR(gendisk)) {
+		error = PTR_ERR(gendisk);
+		goto undax;
+	}
+	gendisk->fops = &disk_operations;
+	gendisk->private_data = disk;
+	strscpy(gendisk->disk_name, name, DISK_NAME_LEN);
+	/* What is left after the last whole page is no part of the disk. */
+	set_capacity(gendisk, disk->pages << (PAGE_SHIFT - SECTOR_SHIFT));
+	set_disk_ro(gendisk, true);
+	if (dax) {
+		error = dax_add_host(dax, gendisk);
+		if (error)
+			goto put;
+	}
+	error = add_disk(gendisk);
+	if (!error)
+		return 0;
+	if (dax)
+		dax_remove_host(gendisk);
+put:
+	put_disk(gendisk);
+undax:
+	if (dax) {
+		kill_dax(dax);
+		put_dax(dax);
+	}
+close:
+	hosted_host->file_close(disk->open);
+free:
+	kfree(disk);
+	return error;
+}
+
+/* What the command line asks for. It is kept as long as the kernel runs. */
+#define MOST_DISKS	32
+static char *asked[MOST_DISKS] __initdata;
+static unsigned int asked_count __initdata;
+
+static int __init disk_ask(char *text)
+{
+	if (asked_count == MOST_DISKS)
+		pr_err("%s: there are %u disks already\n", text, MOST_DISKS);
+	else
+		asked[asked_count++] = text;
+	return 1;
+}
+__setup("hosted_disk=", disk_ask);
+
+static int __init disks_init(void)
+{
+	unsigned int number;
+
+	for (number = 0; number < asked_count; number++) {
+		char *path = asked[number];
+		char *name = strsep(&path, "=");
+		int error = -EINVAL;
+
+		if (path && *name && strlen(name) < DISK_NAME_LEN && !strchr(name, '/'))
+			error = disk_add(name, path);
+		if (error)
+			pr_err("%s: no disk of %s: %d\n", name, path ?: "nothing", error);
+	}
+	return 0;
+}
+device_initcall(disks_init);

@@ -89,6 +89,12 @@
  * through epoll, a child finds and changes what it wrote to a file that is memory, and memory it
  * says it does not need any more reads as zeros.
  *
+ * Then it checks a disk that is a file of the host: 26. it mounts the file system on it, whose
+ * files are to be the host's own pages, finds the right number at the start of each page of a
+ * long file there, reads the file, writes to its own mapping of it without changing it, runs a
+ * program from it, and says what a page and such a program cost. tests/disk.sh makes the disk.
+ * A kernel that was given none passes over the check.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -224,6 +230,12 @@
 #define SECCOMP_KILL	0x80000000
 #define REFUSED		99
 #define X86_64_CALLS	0xc000003e
+/* The twenty-sixth check: the first disk there is, its long file, and a place in that. */
+#define A_DISK		0060600
+#define FIRST_DISK	0x10300		/* 259:0 */
+#define ENXIO		6
+#define NUMBERS		(80 * PAGE)
+#define IN_NUMBERS	217096
 
 	.text
 	.globl	_start
@@ -1896,6 +1908,123 @@ fault_after:
 	jnz	failed
 	cmpb	$0, (%r13)
 	jne	failed
+
+	/* 26. */
+	movl	$133, %eax		/* mknod */
+	leaq	disk_path(%rip), %rdi
+	movl	$A_DISK, %esi
+	movl	$FIRST_DISK, %edx
+	syscall
+	movl	$45, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$83, %eax		/* mkdir */
+	leaq	image_dir(%rip), %rdi
+	movl	$0755, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$165, %eax		/* mount */
+	leaq	disk_path(%rip), %rdi
+	leaq	image_dir(%rip), %rsi
+	leaq	image_type(%rip), %rdx
+	movl	$MS_RDONLY, %r10d
+	leaq	image_options(%rip), %r8
+	syscall
+	cmpq	$-ENXIO, %rax
+	je	5f
+	movl	$46, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	/* The option goes when the disk cannot do it. */
+	leaq	mounts_path(%rip), %rdi
+	call	read_whole
+	movl	$47, %ebx
+	js	failed
+	leaq	image_options(%rip), %rsi
+	movl	$(image_options_end - image_options), %edx
+	call	count
+	cmpq	$1, %rax
+	jne	failed
+	movl	$2, %eax		/* open, to read */
+	leaq	numbers_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$48, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$NUMBERS, %esi
+	movl	$MAP_PRIVATE, %r10d
+	call	map_file
+	js	failed
+	movq	%rax, %r13
+	leaq	began(%rip), %rsi
+	call	now
+	/* A line of the file is its own number in seven digits: 512 lines are in a page. */
+	movl	$49, %ebx
+	xorl	%r8d, %r8d
+1:	movq	%r8, %rsi
+	shlq	$12, %rsi
+	addq	%r13, %rsi
+	xorl	%eax, %eax
+	movl	$7, %ecx
+2:	movzbl	(%rsi), %edx
+	imull	$10, %eax, %eax
+	leal	-'0'(%rax,%rdx), %eax
+	incq	%rsi
+	decl	%ecx
+	jnz	2b
+	movl	%r8d, %edx
+	shll	$9, %edx
+	cmpl	%edx, %eax
+	jne	failed
+	incl	%r8d
+	cmpl	$(NUMBERS / PAGE), %r8d
+	jne	1b
+	pushq	%r12
+	pushq	%r13
+	movl	$(NUMBERS / PAGE), %ecx
+	leaq	disk_cost(%rip), %rsi
+	movl	$(disk_cost_end - disk_cost), %edx
+	leaq	disk_digits_end(%rip), %rdi
+	call	say_cost
+	popq	%r13
+	popq	%r12
+	movb	$'x', IN_NUMBERS(%r13)
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	movl	$IN_NUMBERS, %r10d
+	syscall
+	movl	$50, %ebx
+	cmpq	$8, %rax
+	jne	failed
+	movq	number_there(%rip), %rax
+	cmpq	%rax, text(%rip)
+	jne	failed
+	movb	$'x', %al
+	cmpq	%rax, IN_NUMBERS(%r13)
+	jne	failed
+	leaq	again(%rip), %rax
+	movq	%rax, own_arguments + 8(%rip)
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$PROCESSES, %r12d
+3:	leaq	from_disk(%rip), %rbx
+	call	forked
+	movl	$55, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	decl	%r12d
+	jnz	3b
+	movl	$PROCESSES, %ecx
+	leaq	ran_cost(%rip), %rsi
+	movl	$(ran_cost_end - ran_cost), %edx
+	leaq	ran_digits_end(%rip), %rdi
+	call	say_cost
+5:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -1925,6 +2054,16 @@ teller:
 	xorl	%edx, %edx
 	syscall
 	movl	$200, %ebx
+	jmp	failed
+
+/* The twenty-sixth check's child runs this program again, from the disk. */
+from_disk:
+	movl	$59, %eax		/* execve */
+	leaq	image_program(%rip), %rdi
+	leaq	own_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$56, %ebx
 	jmp	failed
 
 /* A child runs what is at rbx. How it ended goes to eax. */
@@ -2507,6 +2646,25 @@ once_soon:
 	.quad	0, 0, 0, 1000000
 when_read:
 	.long	1, 0x64, 0
+/* The twenty-sixth check's disk, and the line of its long file that it reads. */
+number_there:
+	.ascii	"0027137\n"
+disk_path:
+	.asciz	"/disk"
+image_dir:
+	.asciz	"/image"
+image_type:
+	.asciz	"erofs"
+image_options:
+	.ascii	"dax=always"
+image_options_end:
+	.byte	0
+mounts_path:
+	.asciz	"/proc/mounts"
+numbers_path:
+	.asciz	"/image/numbers.txt"
+image_program:
+	.asciz	"/image/init"
 /* What the host process is given for the eighteenth check. */
 shared_name:
 	.asciz	"shared"
@@ -2697,6 +2855,16 @@ piece_cost:
 piece_digits_end:
 	.ascii	" ns\n"
 piece_cost_end:
+disk_cost:
+	.ascii	"init: a page of a file on a disk that a program read took            "
+disk_digits_end:
+	.ascii	" ns\n"
+disk_cost_end:
+ran_cost:
+	.ascii	"init: a process with a program from a disk run in it took            "
+ran_digits_end:
+	.ascii	" ns\n"
+ran_cost_end:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
