@@ -39,11 +39,16 @@ pub struct KindText {
     pub fire_slot: &'static str,
     /// What Esc does to a waiting key cell.
     pub esc_cancels: &'static str,
+    /// The property panel's name, kind and opacity rows, and its hint switch.
+    pub name: &'static str,
+    pub kind: &'static str,
+    pub opacity: &'static str,
+    pub show_hint: &'static str,
     /// What each kind does, by [`ControlKind::ALL`]'s order.
     descriptions: [&'static str; 12],
 }
 
-const ROWS: [(UiLanguage, [&str; 39]); 14] = [
+const ROWS: [(UiLanguage, [&str; 43]); 14] = [
     (
         UiLanguage::English,
         [
@@ -86,6 +91,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Holding the key opens a four-way skill wheel. Letting go presses the option the pointer points at.",
             "Presses the recorded keys in order at the set intervals.",
             "Esc cancels",
+            "Name",
+            "Kind",
+            "Opacity",
+            "Show the hint while playing",
         ],
     ),
     (
@@ -130,6 +139,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "키를 누르고 있으면 네 방향 스킬 휠을 펼치고, 떼면 포인터가 가리키는 항목을 누릅니다.",
             "기록한 키를 정한 간격으로 차례대로 누릅니다.",
             "Esc 취소",
+            "이름",
+            "종류",
+            "불투명도",
+            "게임 중 힌트 표시",
         ],
     ),
     (
@@ -174,6 +187,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "キーを押している間 4 方向のスキルホイールを開き、離すとポインターが指す項目を押します。",
             "記録したキーを設定した間隔で順に押します。",
             "Esc で取り消し",
+            "名前",
+            "種類",
+            "不透明度",
+            "プレイ中にヒントを表示",
         ],
     ),
     (
@@ -218,6 +235,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "按住按键时展开四向技能轮盘，松开时按下指针所指的选项。",
             "按设定的间隔依次按下录制的按键。",
             "Esc 取消",
+            "名称",
+            "类型",
+            "不透明度",
+            "游戏中显示提示",
         ],
     ),
     (
@@ -262,6 +283,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "按住按鍵時展開四向技能輪盤，放開時按下指標所指的選項。",
             "依設定的間隔依序按下錄製的按鍵。",
             "Esc 取消",
+            "名稱",
+            "類型",
+            "不透明度",
+            "遊戲中顯示提示",
         ],
     ),
     (
@@ -306,6 +331,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Mantener la tecla abre una rueda de cuatro direcciones; al soltarla pulsa la opción a la que apunta el puntero.",
             "Pulsa las teclas grabadas en orden al intervalo fijado.",
             "Esc cancela",
+            "Nombre",
+            "Tipo",
+            "Opacidad",
+            "Mostrar la pista al jugar",
         ],
     ),
     (
@@ -350,6 +379,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Maintenir la touche ouvre une roue à quatre directions ; la relâcher appuie sur l'option visée par le pointeur.",
             "Appuie dans l'ordre sur les touches enregistrées à l'intervalle choisi.",
             "Échap annule",
+            "Nom",
+            "Type",
+            "Opacité",
+            "Afficher l’indice en jeu",
         ],
     ),
     (
@@ -394,6 +427,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Gedrückt gehalten öffnet die Taste ein Rad mit vier Richtungen; Loslassen drückt die Option, auf die der Zeiger zeigt.",
             "Drückt die aufgezeichneten Tasten der Reihe nach im eingestellten Abstand.",
             "Esc bricht ab",
+            "Name",
+            "Art",
+            "Deckkraft",
+            "Hinweis beim Spielen zeigen",
         ],
     ),
     (
@@ -438,6 +475,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Segurar a tecla abre uma roda de quatro direções; soltar pressiona a opção para onde o ponteiro aponta.",
             "Pressiona as teclas gravadas em ordem no intervalo definido.",
             "Esc cancela",
+            "Nome",
+            "Tipo",
+            "Opacidade",
+            "Mostrar a dica durante o jogo",
         ],
     ),
     (
@@ -482,6 +523,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Удержание клавиши открывает колесо из четырёх направлений; отпускание нажимает вариант, на который указывает указатель.",
             "Нажимает записанные клавиши по порядку с заданным интервалом.",
             "Esc отменяет",
+            "Название",
+            "Тип",
+            "Непрозрачность",
+            "Показывать подсказку в игре",
         ],
     ),
     (
@@ -526,6 +571,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Tenere premuto il tasto apre una ruota a quattro direzioni; rilasciarlo preme l'opzione indicata dal puntatore.",
             "Preme i tasti registrati in ordine all'intervallo scelto.",
             "Esc annulla",
+            "Nome",
+            "Tipo",
+            "Opacità",
+            "Mostra il suggerimento in gioco",
         ],
     ),
     (
@@ -570,6 +619,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Giữ phím sẽ mở vòng kỹ năng bốn hướng; nhả ra sẽ nhấn mục con trỏ đang chỉ.",
             "Nhấn lần lượt các phím đã ghi theo khoảng thời gian đã đặt.",
             "Esc để hủy",
+            "Tên",
+            "Loại",
+            "Độ mờ đục",
+            "Hiện gợi ý khi chơi",
         ],
     ),
     (
@@ -614,6 +667,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Menahan tombol membuka roda empat arah; melepasnya menekan pilihan yang ditunjuk penunjuk.",
             "Menekan tombol yang direkam secara berurutan dengan jeda yang diatur.",
             "Esc membatalkan",
+            "Nama",
+            "Jenis",
+            "Opasitas",
+            "Tampilkan petunjuk saat bermain",
         ],
     ),
     (
@@ -658,6 +715,10 @@ const ROWS: [(UiLanguage, [&str; 39]); 14] = [
             "Tuşu basılı tutmak dört yönlü bir çark açar; bırakmak işaretçinin gösterdiği seçeneğe basar.",
             "Kaydedilen tuşlara ayarlanan aralıkla sırayla basar.",
             "Esc iptal eder",
+            "Ad",
+            "Tür",
+            "Opaklık",
+            "Oyunda ipucunu göster",
         ],
     ),
 ];
@@ -696,6 +757,10 @@ pub fn kind_text(language: UiLanguage) -> KindText {
         tilt_right: row[24],
         fire_slot: row[25],
         esc_cancels: row[38],
+        name: row[39],
+        kind: row[40],
+        opacity: row[41],
+        show_hint: row[42],
         descriptions: [
             row[26], row[27], row[29], row[33], row[28], row[30], row[37], row[31], row[32],
             row[34], row[35], row[36],

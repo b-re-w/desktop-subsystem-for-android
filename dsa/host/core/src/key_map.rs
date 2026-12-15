@@ -416,7 +416,22 @@ pub struct KeyControl {
     /// kinds.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub mode: u32,
+    /// The name the user gave it, shown in its caption and the editor; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// How opaque it is drawn while playing, in percent ([`MIN_OPACITY`] to 100); 0 for fully.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub opacity: u32,
+    /// Its hint is not drawn while playing; it still works.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hint_hidden: bool,
 }
+
+/// The faintest a control may be drawn while playing, in percent.
+pub const MIN_OPACITY: u32 = 20;
+
+/// The longest name a control may have, in characters.
+pub const MAX_NAME: usize = 32;
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -483,6 +498,9 @@ impl KeyControl {
             },
             placed: false,
             mode: 0,
+            name: String::new(),
+            opacity: 0,
+            hint_hidden: false,
         }
     }
 
@@ -521,6 +539,17 @@ impl KeyControl {
     }
 
     fn checked(&self) -> Result<(), String> {
+        if self.name.chars().count() > MAX_NAME {
+            return Err(format!(
+                "a control's name is longer than {MAX_NAME} characters"
+            ));
+        }
+        if self.opacity != 0 && !(MIN_OPACITY..=100).contains(&self.opacity) {
+            return Err(format!(
+                "a control's opacity of {}% is not between {MIN_OPACITY}% and 100%",
+                self.opacity
+            ));
+        }
         if self.kind == ControlKind::MouseView {
             if !self.keys.is_empty() || self.mouse_button != 0 || !self.pad_buttons.is_empty() {
                 return Err(
@@ -700,6 +729,9 @@ impl KeyControl {
             steps: control.steps.iter().map(MacroStep::from_wire).collect(),
             placed: control.placed,
             mode: control.mode,
+            name: control.name.clone(),
+            opacity: control.opacity,
+            hint_hidden: control.hint_hidden,
         })
     }
 
@@ -720,6 +752,9 @@ impl KeyControl {
             steps: self.steps.iter().map(|step| step.to_wire()).collect(),
             placed: self.placed,
             mode: self.mode,
+            name: self.name.clone(),
+            opacity: self.opacity,
+            hint_hidden: self.hint_hidden,
         }
     }
 }
@@ -3253,6 +3288,11 @@ pub struct Mark {
     /// Whether a skill wheel is open (its key is down), and the option the pointer picks.
     pub wheel_open: bool,
     pub wheel_pick: Option<usize>,
+    /// The name the user gave the control, its opacity ([`KeyControl::opacity`]), and whether
+    /// its hint is hidden while playing.
+    pub name: String,
+    pub opacity: u32,
+    pub hint_hidden: bool,
 }
 
 /// What a mark says below its key ([`Mark::detail`]).
@@ -3323,6 +3363,9 @@ pub fn marks(
             control_mode: control.mode,
             wheel_open: false,
             wheel_pick: None,
+            name: control.name.clone(),
+            opacity: control.opacity,
+            hint_hidden: control.hint_hidden,
         })
         .collect()
 }
@@ -3397,6 +3440,8 @@ pub struct KeyMapEditor {
     /// joystick's up, left, down or right; a scroll's or tilt's first or second way; 0 for the
     /// others). Keys go to a control only through a cell the user clicked.
     capturing: Option<(usize, usize)>,
+    /// The control whose name is being typed.
+    naming: Option<usize>,
     drag: Option<(usize, EditorPart, KeyControl, (f32, f32))>,
     /// The map as it was before each change, the latest last.
     undo: Vec<(KeyMap, Option<usize>)>,
@@ -3416,6 +3461,7 @@ impl KeyMapEditor {
             tab: EditorTab::Keyboard,
             recording_step: false,
             capturing: None,
+            naming: None,
             drag: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -3763,10 +3809,109 @@ impl KeyMapEditor {
         })
     }
 
+    /// Whether the selected control's name is being typed.
+    pub fn naming(&self) -> bool {
+        self.naming.is_some() && self.naming == self.selected
+    }
+
+    /// Starts typing the selected control's name, or stops when it was under way. The name's
+    /// change is one step to undo however many characters it took.
+    pub fn name(&mut self) -> bool {
+        if self.naming() {
+            self.naming = None;
+            return true;
+        }
+        let Some(index) = self.selected else {
+            return false;
+        };
+        if index >= self.map.controls.len() {
+            return false;
+        }
+        self.capturing = None;
+        self.recording_step = false;
+        self.changing();
+        self.naming = Some(index);
+        true
+    }
+
+    /// `text` typed into the name being typed: control characters are left out, and the name
+    /// stops at [`MAX_NAME`] characters. False when no name is being typed.
+    pub fn typed(&mut self, text: &str) -> bool {
+        let Some(index) = self.naming.filter(|_| self.naming()) else {
+            return false;
+        };
+        let Some(control) = self.map.controls.get_mut(index) else {
+            return false;
+        };
+        let before = control.name.clone();
+        for c in text.chars().filter(|c| !c.is_control()) {
+            if control.name.chars().count() >= MAX_NAME {
+                break;
+            }
+            control.name.push(c);
+        }
+        control.name != before
+    }
+
+    /// Control `index` turned into a control of `kind` where it is: it keeps its place, size,
+    /// name, opacity and hint, and the keys the new kind has cells for. False when `kind` is a
+    /// view and the map has a view already.
+    pub fn set_kind(&mut self, index: usize, kind: ControlKind) -> bool {
+        let Some(control) = self.map.controls.get(index) else {
+            return false;
+        };
+        if control.kind == kind {
+            return false;
+        }
+        if kind.is_view()
+            && self
+                .map
+                .controls
+                .iter()
+                .enumerate()
+                .any(|(at, other)| at != index && other.kind.is_view())
+        {
+            return false;
+        }
+        let mut next = KeyControl::new(kind, control.x, control.y);
+        next.name = control.name.clone();
+        next.opacity = control.opacity;
+        next.hint_hidden = control.hint_hidden;
+        next.placed = control.placed;
+        if !kind.is_view() && kind != ControlKind::Joystick {
+            next.keys = control.keys.iter().copied().take(key_slots(kind)).collect();
+            next.mouse_button = control.mouse_button;
+            next.pad_buttons = control.pad_buttons.clone();
+        }
+        self.capturing = None;
+        self.naming = None;
+        self.change(index, |control| *control = next)
+    }
+
+    /// Makes control `index` more (`steps` above 0) or less opaque by a tenth for each step,
+    /// from [`MIN_OPACITY`] to fully.
+    pub fn opacity_by(&mut self, index: usize, steps: i32) -> bool {
+        self.change(index, |control| {
+            let now = if control.opacity == 0 {
+                100
+            } else {
+                control.opacity
+            } as i32;
+            let next = (now + 10 * steps).clamp(MIN_OPACITY as i32, 100) as u32;
+            control.opacity = if next == 100 { 0 } else { next };
+        })
+    }
+
+    /// Shows control `index`'s hint while playing, or hides it.
+    pub fn toggle_hint(&mut self, index: usize) -> bool {
+        self.change(index, |control| control.hint_hidden = !control.hint_hidden)
+    }
+
     /// Stops editing the selected control: nothing is selected after.
     pub fn deselect(&mut self) -> bool {
         let was = self.selected.is_some();
         self.selected = None;
+        self.naming = None;
         self.capturing = None;
         self.recording_step = false;
         was
@@ -3975,6 +4120,23 @@ impl KeyMapEditor {
 
     /// [`KeyMapEditor::key`] with the modifiers held, for undo and redo.
     pub fn key_held(&mut self, key: u32, held: Modifiers) -> EditorKey {
+        // While a name is typed, its text comes through `typed`; Esc and Enter end it and
+        // Backspace takes its last character.
+        if self.naming() {
+            if key == keycode::ESCAPE || key == keycode::ENTER {
+                self.naming = None;
+                return EditorKey::Changed;
+            }
+            if key == keycode::DEL {
+                if let Some(control) = self.selected.and_then(|at| self.map.controls.get_mut(at)) {
+                    control.name.pop();
+                }
+                return EditorKey::Changed;
+            }
+            if !held.ctrl && !held.meta {
+                return EditorKey::Nothing;
+            }
+        }
         if key == keycode::ESCAPE {
             if self.recording_step {
                 self.recording_step = false;
@@ -5025,6 +5187,70 @@ mod tests {
         );
         let last = out.last().unwrap();
         assert!((last.y - 250.0).abs() < 1e-3, "{out:?}");
+    }
+
+    #[test]
+    fn fr44_a_control_is_named_turned_into_another_kind_faded_and_its_hint_hidden() {
+        let size = (1000.0, 500.0);
+        let mut editor = KeyMapEditor::new(KeyMap::empty("com.example.game"));
+        assert!(editor.add(ControlKind::Tap, (500.0, 250.0), size));
+        editor.capture(0);
+        editor.key(SPACE);
+        // The name is typed in place: Backspace takes a character and Enter ends it.
+        assert!(editor.name());
+        assert!(editor.naming());
+        assert!(editor.typed("Jumpx\u{7}"));
+        assert_eq!(editor.key(keycode::DEL), EditorKey::Changed);
+        assert_eq!(
+            editor.key(SPACE),
+            EditorKey::Nothing,
+            "a key types no key while naming"
+        );
+        assert_eq!(editor.key(keycode::ENTER), EditorKey::Changed);
+        assert!(!editor.naming());
+        assert_eq!(editor.map.controls[0].name, "Jump");
+        assert_eq!(editor.map.controls[0].keys, vec![SPACE]);
+        assert!(!editor.typed("more"));
+        // A name is one step to undo.
+        assert!(editor.undo());
+        assert_eq!(editor.map.controls[0].name, "");
+        assert!(editor.redo());
+        // Turned into a hold where it is, it keeps its name and its key.
+        let x = editor.map.controls[0].x;
+        assert!(editor.set_kind(0, ControlKind::Hold));
+        let control = &editor.map.controls[0];
+        assert_eq!(
+            (control.kind, control.x, control.name.as_str()),
+            (ControlKind::Hold, x, "Jump")
+        );
+        assert_eq!(control.keys, vec![SPACE]);
+        // A view only when the map has none.
+        assert!(editor.add(ControlKind::MouseView, (200.0, 200.0), size));
+        assert!(!editor.set_kind(0, ControlKind::Fire));
+        // Opacity in tenths, never under the floor, full kept as 0.
+        assert!(editor.opacity_by(0, -3));
+        assert_eq!(editor.map.controls[0].opacity, 70);
+        editor.opacity_by(0, -20);
+        assert_eq!(editor.map.controls[0].opacity, MIN_OPACITY);
+        editor.opacity_by(0, 20);
+        assert_eq!(editor.map.controls[0].opacity, 0);
+        editor.opacity_by(0, -5);
+        // The hint hidden, and all of it crosses the wire and is checked.
+        assert!(editor.toggle_hint(0));
+        let map = editor.map.clone();
+        assert!(map.clone().checked().is_ok());
+        assert_eq!(KeyMap::from_wire(&map.to_wire()), map);
+        let mark = &marks(&map, (0.0, 0.0), size, None)[0];
+        assert_eq!(
+            (mark.name.as_str(), mark.opacity, mark.hint_hidden),
+            ("Jump", 50, true)
+        );
+        let mut faint = map.clone();
+        faint.controls[0].opacity = 10;
+        assert!(faint.checked().is_err());
+        let mut long = map;
+        long.controls[0].name = "x".repeat(MAX_NAME + 1);
+        assert!(long.checked().is_err());
     }
 
     #[test]

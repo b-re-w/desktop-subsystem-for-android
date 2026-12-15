@@ -2108,6 +2108,26 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             HudButton::Resize(steps) => editor
                 .selected
                 .is_some_and(|index| editor.resize_by(index, steps)),
+            HudButton::Name => editor.name(),
+            HudButton::Kind(step) => editor.selected.is_some_and(|index| {
+                let kinds = ControlKind::ALL;
+                let at = kinds
+                    .iter()
+                    .position(|kind| *kind == editor.map.controls[index].kind)
+                    .unwrap_or(0) as i32;
+                // The next kind that way the control can turn into (a view only when the map
+                // has none).
+                (1..kinds.len() as i32).any(|turn| {
+                    let to = (at + step.signum() * turn).rem_euclid(kinds.len() as i32);
+                    editor.set_kind(index, kinds[to as usize])
+                })
+            }),
+            HudButton::Opacity(steps) => editor
+                .selected
+                .is_some_and(|index| editor.opacity_by(index, steps)),
+            HudButton::Hint => editor
+                .selected
+                .is_some_and(|index| editor.toggle_hint(index)),
             HudButton::Duplicate => editor.duplicate(),
             HudButton::Done => editor.deselect(),
             HudButton::Delete => match editor.selected {
@@ -2155,6 +2175,30 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
         if changed {
             mapped.warning = None;
             out.redraw(window);
+        }
+        out
+    }
+
+    /// Whether the window's editor is typing a control's name: the host then also gives it
+    /// the text its keys make ([`KeyMapWindows::editor_text`]).
+    pub fn naming(&self, window: W) -> bool {
+        self.windows
+            .get(&window)
+            .and_then(|mapped| mapped.editor.as_ref())
+            .is_some_and(|editor| editor.naming())
+    }
+
+    /// `text` the keys made while the window's editor types a control's name.
+    pub fn editor_text(&mut self, window: W, text: &str) -> Effects<W> {
+        let mut out = Effects::default();
+        if let Some(editor) = self
+            .windows
+            .get_mut(&window)
+            .and_then(|mapped| mapped.editor.as_mut())
+        {
+            if editor.typed(text) {
+                out.redraw(window);
+            }
         }
         out
     }
@@ -2486,6 +2530,14 @@ fn editor_view(
             cells: cells_of(index, control),
             capturing: editor.capturing(),
             mode: control.mode,
+            name: control.name.clone(),
+            naming: editor.naming(),
+            opacity: if control.opacity == 0 {
+                100
+            } else {
+                control.opacity
+            },
+            hint_hidden: control.hint_hidden,
             size: (control.radius / key_map::KeyControl::new(control.kind, 0.0, 0.0).radius * 100.0)
                 .round() as u32,
             kind: control.kind,
