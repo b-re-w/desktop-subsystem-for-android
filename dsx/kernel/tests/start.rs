@@ -329,6 +329,33 @@ fn nfr1_memory_the_kernel_frees_goes_back_to_the_host() {
     assert_eq!(ended, Ended::Halted(9));
 }
 
+#[test]
+fn fr48_the_kernels_random_numbers_begin_with_the_hosts() {
+    let _alone = alone();
+    // Asks for two words on its stack, and halts with 1 if it got them and they differ from
+    // each other and from what was there.
+    let code = [
+        0x48, 0x83, 0xec, 0x18, // sub rsp, 24
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0xc7, 0x04, 0x24, 0x00, 0x00, 0x00, 0x00, // mov qword [rsp], 0
+        0x48, 0xc7, 0x44, 0x24, 0x08, 0x00, 0x00, 0x00, 0x00, // mov qword [rsp + 8], 0
+        0x48, 0x89, 0xe7, // mov rdi, rsp
+        0xbe, 0x02, 0x00, 0x00, 0x00, // mov esi, 2
+        0xff, 0x93, 0xb8, 0x01, 0x00, 0x00, // call [rbx + 440]: random
+        0x31, 0xff, // xor edi, edi
+        0x48, 0x8b, 0x0c, 0x24, // mov rcx, [rsp]
+        0x48, 0x85, 0xc9, // test rcx, rcx
+        0x74, 0x09, // jz out
+        0x48, 0x3b, 0x4c, 0x24, 0x08, // cmp rcx, [rsp + 8]
+        0x74, 0x02, // jz out
+        0x89, 0xc7, // mov edi, eax
+        0xff, 0x53, 0x30, // out: call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(1));
+}
+
 /// Opens an address space, maps two pages at 0x400000 from 0x3000 to read and write, unmaps
 /// the second, closes the space if `close`, and halts with the space's number.
 fn space_user(close: bool) -> Vec<u8> {

@@ -303,6 +303,11 @@ struct hosted_host {
 	 * Returns 0 when the host kept them.
 	 */
 	unsigned long (*memory_free)(unsigned long at, unsigned long length);
+	/*
+	 * Writes `count` words that nobody can foresee to `words`, from the host's own source of
+	 * them. Returns 0, with nothing said of what is in `words`, when the host has none.
+	 */
+	unsigned long (*random)(unsigned long *words, unsigned long count);
 };
 
 #define HOSTED_ACCESS_READ	1U

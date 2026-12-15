@@ -161,6 +161,8 @@ pub struct HostTable {
     file_hide: unsafe extern "sysv64" fn(at: u64),
     /// The kernel has no use for part of its memory now. 0 when the host kept it.
     memory_free: unsafe extern "sysv64" fn(at: u64, len: u64) -> u64,
+    /// `count` words nobody can foresee. 0 when the host has none.
+    random: unsafe extern "sysv64" fn(words: *mut u64, count: u64) -> u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -696,6 +698,20 @@ extern "sysv64" fn memory_free(at: u64, len: u64) -> u64 {
     u64::from(mapped().is_some_and(|mapped| mapped.memory.discard(at, len).is_ok()))
 }
 
+/// 1 when the host's own source of random bytes filled `words`.
+extern "sysv64" fn random(words: *mut u64, count: u64) -> u64 {
+    let Some(len) = usize::try_from(count)
+        .ok()
+        .and_then(|count| count.checked_mul(size_of::<u64>()))
+    else {
+        return 0;
+    };
+    // SAFETY: the kernel gives `count` words of its own memory that nothing else uses during
+    // the call, and any bytes are a word.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(words.cast::<u8>(), len) };
+    u64::from(getrandom::getrandom(bytes).is_ok())
+}
+
 extern "sysv64" fn kernel_unmap(address: u64, pages: u64) {
     let Some(mapped) = mapped() else {
         return;
@@ -1046,6 +1062,7 @@ on_the_hosts_stack! {
     table_file_show => file_show;
     table_file_hide => file_hide;
     table_memory_free => memory_free;
+    table_random => random;
 }
 
 extern "sysv64" {
@@ -1120,6 +1137,7 @@ extern "sysv64" {
     fn table_file_show(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64;
     fn table_file_hide(at: u64);
     fn table_memory_free(at: u64, len: u64) -> u64;
+    fn table_random(words: *mut u64, count: u64) -> u64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1314,6 +1332,7 @@ pub fn run_with(
         file_show: table_file_show,
         file_hide: table_file_hide,
         memory_free: table_memory_free,
+        random: table_random,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());
