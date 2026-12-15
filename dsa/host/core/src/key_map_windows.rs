@@ -2908,6 +2908,9 @@ mod tests {
         windows.key(1, e, true, ctrl_shift(), &frame, now);
         let menu = windows.editor_menu(1, (100.0, 100.0), &frame).unwrap();
         windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Tap), &frame, now);
+        // It has a key: a control with none does nothing, so it is not kept.
+        windows.hud_button(1, HudButton::Capture(0), &frame, now);
+        windows.key(1, keycode::SPACE, true, Modifiers::default(), &frame, now);
         let composing = |text: &str| ImeEvent::Composition {
             task_id: 7,
             text: text.into(),
