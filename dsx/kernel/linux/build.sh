@@ -46,17 +46,28 @@ mkdir -p "$out"
 flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-linux-gnu "-j$(nproc)")
 # The smallest configuration, and on top of it what this kernel needs to be worked on.
 make -s "${flags[@]}" tinyconfig hosted.config
+# An option whose needs are not met is dropped without a word.
+check_kept() {
+    local option
+    while read -r option; do
+        case "$option" in
+            CONFIG_*) grep -qxF "$option" "$out/.config" && continue ;;
+            # One that cannot be on is not named at all.
+            *) option="${option#\# }"
+               option="${option%% *}"
+               grep -q "^$option=" "$out/.config" || continue
+               option="$option off" ;;
+        esac
+        echo "the kernel's configuration did not keep $option" >&2
+        exit 1
+    done < <(grep -E '^(CONFIG_|# CONFIG_.* is not set$)' <(tr -d '\r' < "$1"))
+}
+check_kept "$here/arch/hosted/configs/hosted.config"
 if [[ -n "${DSX_KERNEL_CONFIG:-}" ]]; then
     # An option given twice takes its last value.
     cat "$DSX_KERNEL_CONFIG" >> "$out/.config"
     make -s "${flags[@]}" olddefconfig
-    # An option whose needs are not met is dropped without a word.
-    while read -r option; do
-        if ! grep -qxF "$option" "$out/.config"; then
-            echo "the kernel's configuration did not keep $option" >&2
-            exit 1
-        fi
-    done < <(grep -E '^(CONFIG_|# CONFIG_.* is not set$)' "$DSX_KERNEL_CONFIG" | tr -d '\r')
+    check_kept "$DSX_KERNEL_CONFIG"
 fi
 if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     # A kernel carries its first files inside itself. The test kernel's are one program.
