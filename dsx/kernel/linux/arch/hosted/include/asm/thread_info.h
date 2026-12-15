@@ -12,6 +12,12 @@ struct thread_info {
 	int preempt_count;
 	/* The processor the task runs on, or ran on last. */
 	unsigned int cpu;
+	/*
+	 * The file of the host (its inode) that the path of the system call the task is in ended
+	 * at, when the host has just said what that file is and nobody has used it yet. NULL
+	 * when a system call begins.
+	 */
+	const void *told;
 };
 
 #define INIT_THREAD_INFO(task)			\

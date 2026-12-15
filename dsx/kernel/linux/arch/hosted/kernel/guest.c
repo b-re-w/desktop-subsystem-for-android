@@ -89,6 +89,7 @@ static void guest_syscall(struct pt_regs *regs)
 			return;
 		number = regs->orig_ax;
 	}
+	current_thread_info()->told = NULL;
 	if (number < hosted_syscall_count) {
 		number = array_index_nospec(number, hosted_syscall_count);
 		regs->ax = hosted_syscalls[number](regs->di, regs->si, regs->dx,
