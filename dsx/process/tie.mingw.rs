@@ -20,6 +20,14 @@ unsafe impl Sync for Tie {}
 
 impl Tie {
     pub(crate) fn of(child: &Child) -> Result<Self> {
+        // SAFETY: the handle is open for as long as `child` lives.
+        unsafe { Self::of_process(child.as_raw_handle() as HANDLE) }
+    }
+
+    /// # Safety
+    ///
+    /// `process` is an open handle of a process, with every right over it.
+    pub(crate) unsafe fn of_process(process: HANDLE) -> Result<Self> {
         // No name another program could open, and not inherited.
         // SAFETY: the call takes no attributes and no name.
         let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -30,7 +38,7 @@ impl Tie {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         // SAFETY: the buffer is the structure the information class takes, of the size given,
-        // and the process handle is open for as long as `child` lives.
+        // and the caller keeps the process handle open.
         let done = unsafe {
             SetInformationJobObject(
                 job,
@@ -38,7 +46,7 @@ impl Tie {
                 (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             ) != 0
-                && AssignProcessToJobObject(job, child.as_raw_handle() as HANDLE) != 0
+                && AssignProcessToJobObject(job, process) != 0
         };
         if done {
             Ok(tie)

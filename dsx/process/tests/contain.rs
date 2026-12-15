@@ -1,5 +1,5 @@
 //! A guest's processes inside the host's container: they make compartments and run code
-//! there, and the host refuses them the user's files.
+//! there, and the host refuses them the user's files and settings.
 //!
 //! This needs the computer's hypervisor. Where it is off, the test says so and passes without
 //! running.
@@ -13,6 +13,10 @@ use dsx_syscall::{Compartment, Frame, Reply, Request};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
+use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, HKEY_CURRENT_USER, KEY_SET_VALUE,
+};
 
 const HOST: &str = env!("CARGO_BIN_EXE_dsx-process-host");
 const TEST: &str = "fr52_a_guest_process_in_the_container_runs_code_and_is_refused_the_users_files";
@@ -30,6 +34,8 @@ fn fr52_a_guest_process_in_the_container_runs_code_and_is_refused_the_users_file
         eprintln!("skipped: this computer's hypervisor is off");
         return;
     }
+    // What is refused inside is the user's own to do outside, or the refusals say nothing.
+    assert_eq!(write_to_the_users_registry(), 0);
     let name = format!("dsx.test.contain.{}", std::process::id());
     // The test program and the guest process's program are both below this folder.
     let programs = Path::new(HOST).parent().unwrap();
@@ -49,11 +55,31 @@ fn fr52_a_guest_process_in_the_container_runs_code_and_is_refused_the_users_file
     removed.unwrap();
 }
 
+/// Opens the user's software settings to write and says how that went.
+fn write_to_the_users_registry() -> u32 {
+    let name: Vec<u16> = "Software\0".encode_utf16().collect();
+    let mut key = std::ptr::null_mut();
+    // SAFETY: the name ends with a zero, and the key is written to a place of this function's.
+    let opened =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_SET_VALUE, &mut key) };
+    if opened == 0 {
+        // SAFETY: the key was opened above.
+        unsafe { RegCloseKey(key) };
+    }
+    opened
+}
+
 /// What the test checks from inside the container.
 fn inside() {
     let home = std::env::var_os("USERPROFILE").expect("the user's folder is named");
     let refused = std::fs::read_dir(&home).map(|_| ()).unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+    // Nor does it write there, or where its own programs are, which it only reads.
+    for folder in [Path::new(&home), Path::new(HOST).parent().unwrap()] {
+        let refused = std::fs::write(folder.join("dsx.test.contain"), "x").unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::PermissionDenied, "{folder:?}");
+    }
+    assert_eq!(write_to_the_users_registry(), ERROR_ACCESS_DENIED);
     assert!(
         Compartment::available(),
         "the hypervisor cannot be reached from inside the container"

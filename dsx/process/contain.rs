@@ -40,8 +40,9 @@ impl Container {
         self.0.admit(folder, false)
     }
 
-    /// Starts `program` inside with `arguments`. It is given this process's environment and
-    /// none of its handles.
+    /// Starts `program` inside with `arguments`. It is given this process's environment, its
+    /// input and its two outputs, and no other handle. The host ends it when this process ends
+    /// or lets go of what is returned.
     pub fn start(&self, program: &Path, arguments: &[&str]) -> Result<Contained> {
         self.0.start(program, arguments).map(Contained)
     }
