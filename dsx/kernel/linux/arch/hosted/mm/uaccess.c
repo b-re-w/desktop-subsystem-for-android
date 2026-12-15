@@ -3,47 +3,96 @@
  * Access to a guest process's memory, through the pages the kernel's tables record for it.
  */
 
+#include <linux/futex.h>
+#include <linux/irqflags.h>
 #include <linux/mm.h>
 #include <linux/pgtable.h>
+#include <linux/spinlock.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
 
+#include <asm/futex.h>
 #include <asm/host.h>
 
+/* A page of the current process, held for the kernel to use: see hold_page(). */
+struct held {
+	void *at;
+	spinlock_t *lock;
+	unsigned long interrupts;
+};
+
 /*
- * Where in the kernel's own memory the page at `address` of the current process is, when the
- * tables hold it for what is about to be done with it: used already to read it, written
- * already to write it, as a guest process finds it attached. NULL sends the caller to
- * hosted_user_fault(), so the kernel's own use of a page is recorded as a process's is.
- * Nothing else of the kernel runs between this and the copy that follows it.
+ * Find where in the kernel's own memory the page at `address` of the current process is, and
+ * hold it there. False when the tables do not hold it for what is about to be done with it:
+ * used already to read it, written already to write it, as a guest process finds it attached.
+ * That sends the caller to hosted_user_fault(), so the kernel's own use of a page is recorded
+ * as a process's is.
+ *
+ * The process's other threads run on other processors meanwhile, and may unmap the page. The
+ * lock of the table that names it keeps it: whoever takes a page out of a table, or takes the
+ * right to write it, has that lock. The tables on the way there are freed only after every
+ * processor has had its interrupts on, so they are off here.
+ *
+ * A caller that may not wait for a fault may have the lock already, so it only tries for it.
+ * A special page (the zero page, or memory that is not the kernel's to count) is left to its
+ * owner and needs no lock: the kernel copies such a page for a process with the lock held.
  */
-static void *user_page(unsigned long address, bool write)
+static bool hold_page(struct held *held, unsigned long address, bool write)
 {
 	struct mm_struct *mm = current->mm;
 	p4d_t *p4d;
 	pud_t *pud;
 	pmd_t *pmd;
+	pte_t *entry;
 	pte_t pte;
 
+	held->lock = NULL;
 	if (!mm)
-		return NULL;
+		return false;
+	local_irq_save(held->interrupts);
 	p4d = p4d_offset(pgd_offset(mm, address), address);
 	if (p4d_none(*p4d))
-		return NULL;
+		goto absent;
 	pud = pud_offset(p4d, address);
 	if (pud_none(*pud))
-		return NULL;
+		goto absent;
 	pmd = pmd_offset(pud, address);
 	if (pmd_none(*pmd))
-		return NULL;
-	pte = ptep_get(pte_offset_kernel(pmd, address));
+		goto absent;
+	entry = pte_offset_kernel(pmd, address);
+	pte = ptep_get(entry);
+	if (!(pte_val(pte) & _PAGE_PRESENT))
+		goto absent;
+	if (!pte_special(pte)) {
+		spinlock_t *lock = pte_lockptr(mm, pmd);
+
+		if (!faulthandler_disabled())
+			spin_lock(lock);
+		else if (!spin_trylock(lock))
+			goto absent;
+		held->lock = lock;
+		pte = ptep_get(entry);
+	}
 	if (!(pte_val(pte) & _PAGE_PRESENT) || !pte_young(pte))
-		return NULL;
+		goto absent;
 	if (write && !(pte_write(pte) && pte_dirty(pte)))
-		return NULL;
+		goto absent;
 	if (!pfn_valid(pte_pfn(pte)))
-		return NULL;
-	return pfn_to_virt(pte_pfn(pte));
+		goto absent;
+	held->at = pfn_to_virt(pte_pfn(pte));
+	return true;
+absent:
+	if (held->lock)
+		spin_unlock(held->lock);
+	local_irq_restore(held->interrupts);
+	return false;
+}
+
+static void let_go(struct held *held)
+{
+	if (held->lock)
+		spin_unlock(held->lock);
+	local_irq_restore(held->interrupts);
 }
 
 enum { FROM_USER, TO_USER, CLEAR_USER };
@@ -57,19 +106,20 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 	while (count) {
 		unsigned long offset = offset_in_page(address);
 		unsigned long now = min(count, PAGE_SIZE - offset);
-		void *page = user_page(address, write);
+		struct held page;
 
-		if (!page) {
+		if (!hold_page(&page, address, write)) {
 			if (hosted_user_fault(address, write))
 				break;
 			continue;
 		}
 		if (what == FROM_USER)
-			memcpy(kernel, page + offset, now);
+			memcpy(kernel, page.at + offset, now);
 		else if (what == TO_USER)
-			memcpy(page + offset, kernel, now);
+			memcpy(page.at + offset, kernel, now);
 		else
-			memset(page + offset, 0, now);
+			memset(page.at + offset, 0, now);
+		let_go(&page);
 		address += now;
 		kernel += now;
 		count -= now;
@@ -90,4 +140,53 @@ unsigned long raw_copy_to_user(void __user *to, const void *from, unsigned long 
 unsigned long __clear_user(void __user *to, unsigned long count)
 {
 	return user_bytes((unsigned long)to, NULL, count, CLEAR_USER);
+}
+
+/*
+ * Atomic against the process's own threads too: the kernel and the process reach the same
+ * memory, each through its own address for it, and a locked instruction holds for both.
+ */
+int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 newval)
+{
+	unsigned long address = (unsigned long)uaddr;
+	struct held page;
+
+	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true))
+		return -EFAULT;
+	*uval = cmpxchg((u32 *)(page.at + offset_in_page(address)), oldval, newval);
+	let_go(&page);
+	return 0;
+}
+
+int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
+{
+	unsigned long address = (unsigned long)uaddr;
+	struct held page;
+	int error = 0;
+	u32 *word;
+
+	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true))
+		return -EFAULT;
+	word = page.at + offset_in_page(address);
+	switch (op) {
+	case FUTEX_OP_SET:
+		*oval = __atomic_exchange_n(word, oparg, __ATOMIC_SEQ_CST);
+		break;
+	case FUTEX_OP_ADD:
+		*oval = __atomic_fetch_add(word, oparg, __ATOMIC_SEQ_CST);
+		break;
+	case FUTEX_OP_OR:
+		*oval = __atomic_fetch_or(word, oparg, __ATOMIC_SEQ_CST);
+		break;
+	case FUTEX_OP_ANDN:
+		*oval = __atomic_fetch_and(word, ~oparg, __ATOMIC_SEQ_CST);
+		break;
+	case FUTEX_OP_XOR:
+		*oval = __atomic_fetch_xor(word, oparg, __ATOMIC_SEQ_CST);
+		break;
+	default:
+		error = -ENOSYS;
+	}
+	let_go(&page);
+	return error;
 }
