@@ -48,6 +48,10 @@
  * memory that is mapped, written once and taken away again, a process that is made, ends and
  * is waited for, and one that runs this program from its file before it ends.
  *
+ * Then it checks that a process finds its maker's memory without asking for each page: 17. a
+ * child reads many pages the program wrote, finds what was written in each, takes far fewer
+ * faults than there are pages, and says what one page cost.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -133,6 +137,12 @@
 /* The one letter that tells this program it was run again. */
 #define AGAIN		'='
 #define PAGE		4096
+/* The seventeenth check: the pages a child inherits, and the most faults it may take. */
+#define INHERITED	1024
+#define MOST_FAULTS	(INHERITED / 4)
+/* Where a process's own count of faults is in what getrusage writes. */
+#define USAGE_FAULTS	64
+#define USAGE_SIZE	144
 #define READ_WRITE	3
 #define MAP_OWN		0x22		/* MAP_PRIVATE, MAP_ANONYMOUS */
 
@@ -989,6 +999,42 @@ fault_after:
 	leaq	exec_digits_end(%rip), %rdi
 	call	say_cost
 
+	/* 17. Each page holds its number, counted down to 1. */
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$(INHERITED * PAGE), %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$221, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r13
+	movl	$INHERITED, %ecx
+1:	movq	%rcx, (%rax)
+	addq	$PAGE, %rax
+	decl	%ecx
+	jnz	1b
+	movl	$57, %eax		/* fork */
+	syscall
+	movl	$222, %ebx
+	testq	%rax, %rax
+	js	failed
+	jz	heir
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	%eax, %ebx
+	shrl	$8, %ebx		/* a child that failed says where */
+	cmpl	$0x700, %eax
+	jne	failed
+	/* What the child changed is its own. */
+	movl	$223, %ebx
+	cmpq	$INHERITED, (%r13)
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -1000,6 +1046,43 @@ failed:
 	movl	%ebx, %edi
 	syscall
 	ud2
+
+/* The seventeenth check's child: the pages at r13 are its maker's. */
+heir:
+	call	faults
+	movq	%r12, %r15
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$224, %ebx
+	movq	%r13, %rax
+	movl	$INHERITED, %ecx
+1:	cmpq	%rcx, (%rax)
+	jne	failed
+	addq	$PAGE, %rax
+	decl	%ecx
+	jnz	1b
+	movq	$0, (%r13)
+	call	faults
+	subq	%r15, %r12
+	movl	$225, %ebx
+	cmpq	$MOST_FAULTS, %r12
+	ja	failed
+	movl	$INHERITED, %ecx
+	leaq	heir_cost(%rip), %rsi
+	movl	$(heir_cost_end - heir_cost), %edx
+	leaq	heir_digits_end(%rip), %rdi
+	call	say_cost
+	movl	$7, %ebx
+	jmp	failed
+
+/* The faults this process took so far, to r12. */
+faults:
+	movl	$98, %eax		/* getrusage */
+	xorl	%edi, %edi
+	leaq	usage(%rip), %rsi
+	syscall
+	movq	usage + USAGE_FAULTS(%rip), %r12
+	ret
 
 /* A thread the sixth check started takes its turns, then ends, alone. */
 thread:
@@ -1464,12 +1547,19 @@ exec_cost:
 exec_digits_end:
 	.ascii	" ns\n"
 exec_cost_end:
+heir_cost:
+	.ascii	"init: a page of its maker's that a process read took            "
+heir_digits_end:
+	.ascii	" ns\n"
+heir_cost_end:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
 
 	.bss
 	.balign	8
+usage:
+	.skip	USAGE_SIZE
 seen:
 	.long	0
 	.balign	8

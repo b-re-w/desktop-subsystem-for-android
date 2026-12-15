@@ -173,6 +173,66 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 	run_end(&run);
 }
 
+/* The table that holds the entry of `address`, or NULL when there is none. */
+static pmd_t *table_of(struct mm_struct *mm, unsigned long address)
+{
+	p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
+	pud_t *pud;
+	pmd_t *pmd;
+
+	if (p4d_none(*p4d))
+		return NULL;
+	pud = pud_offset(p4d, address);
+	if (pud_none(*pud))
+		return NULL;
+	pmd = pmd_offset(pud, address);
+	return pmd_none(*pmd) ? NULL : pmd;
+}
+
+static bool unused(pte_t pte)
+{
+	return (pte_val(pte) & _PAGE_PRESENT) && !pte_young(pte);
+}
+
+bool hosted_page_unused(struct mm_struct *mm, unsigned long address)
+{
+	pmd_t *pmd = table_of(mm, address);
+
+	return pmd && unused(ptep_get(pte_offset_kernel(pmd, address)));
+}
+
+/* As many bytes as the kernel maps around a page of a file that a process touches. */
+#define AROUND	(64UL << 10)
+
+/*
+ * A process made by fork has its maker's pages in its tables, each marked as not used by it,
+ * so each would come to the kernel as a fault of its own. One fault costs far more than
+ * attaching a page with another, so the pages around the one it used count as used too, as
+ * they do when a process touches a page of a file. When memory runs short, the kernel may
+ * therefore take such a page for one in use once, until it looks again.
+ */
+void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
+{
+	unsigned long start = max(ALIGN_DOWN(address, AROUND), vma->vm_start);
+	unsigned long end = min(ALIGN_DOWN(address, AROUND) + AROUND, vma->vm_end);
+	struct mm_struct *mm = vma->vm_mm;
+	pmd_t *pmd = table_of(mm, address);
+	pte_t *first, *pte;
+	spinlock_t *lock;
+
+	/* The bytes are in one table: they are aligned, and a table holds a multiple of them. */
+	first = pmd ? pte_offset_map_lock(mm, pmd, start, &lock) : NULL;
+	if (first) {
+		unsigned long at = start;
+
+		for (pte = first; at < end; at += PAGE_SIZE, pte++)
+			if (unused(ptep_get(pte)))
+				set_pte(pte, pte_mkyoung(ptep_get(pte)));
+		pte_unmap_unlock(first, lock);
+	}
+	hosted_space_sync(mm, start, end);
+}
+
 void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 			    unsigned long address, pte_t *ptep, unsigned int count)
 {
