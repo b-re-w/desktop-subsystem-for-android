@@ -19,8 +19,19 @@ const COALESCE: u32 = 0x1;
 pub(crate) struct Range {
     base: *mut u8,
     len: usize,
+    shown: Mutex<Shown>,
+}
+
+struct Shown {
     // Which pages are views now, a bit each. A page that is not a view is a placeholder.
-    shown: Mutex<Vec<u64>>,
+    views: Vec<u64>,
+    // What each page that is a view shows (`what`). Memory comes only for the pages that were.
+    of: Vec<u64>,
+}
+
+/// A page of a section and how it may be used, as one number. A handle fits in 32 bits.
+fn what(pool: usize, from: u64, write: bool) -> u64 {
+    (pool as u64) << 32 | (from / PAGE) << 1 | u64::from(write)
 }
 
 // SAFETY: the range is raw addresses reached through pointers the callers answer for, and
@@ -49,7 +60,10 @@ impl Range {
         Ok(Self {
             base: base.cast(),
             len: len as usize,
-            shown: Mutex::new(vec![0; (len / PAGE).div_ceil(64) as usize]),
+            shown: Mutex::new(Shown {
+                views: vec![0; (len / PAGE).div_ceil(64) as usize],
+                of: vec![0; (len / PAGE) as usize],
+            }),
         })
     }
 
@@ -67,13 +81,19 @@ impl Range {
     ) -> Result<()> {
         let access = if write { PAGE_READWRITE } else { PAGE_READONLY };
         let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
+        let Shown { views, of } = &mut *shown;
         for page in 0..len / PAGE {
             let index = (at / PAGE + page) as usize;
             // SAFETY: the page is inside this window, as `Window` checked.
             let address = unsafe { self.base.add(index * PAGE as usize) };
-            if shown[index / 64] & 1 << (index % 64) != 0 {
+            let what = what(pool, from + page * PAGE, write);
+            if views[index / 64] & 1 << (index % 64) != 0 {
+                // Another thread may be using a page that stays: it must not go for a moment.
+                if of[index] == what {
+                    continue;
+                }
                 self.unmap(address)?;
-                shown[index / 64] &= !(1 << (index % 64));
+                views[index / 64] &= !(1 << (index % 64));
             } else {
                 // The page gets a placeholder of its own. One that is already exactly a page
                 // (it was shown before) is refused as an address that cannot be split.
@@ -108,13 +128,15 @@ impl Range {
             if view.Value.is_null() {
                 return Err(Error::last_os_error());
             }
-            shown[index / 64] |= 1 << (index % 64);
+            views[index / 64] |= 1 << (index % 64);
+            of[index] = what;
         }
         Ok(())
     }
 
     pub(crate) fn hide(&self, at: u64, len: u64) -> Result<()> {
         let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
+        let shown = &mut shown.views;
         let (first, end) = ((at / PAGE) as usize, ((at + len) / PAGE) as usize);
         let mut index = first;
         while index < end {
