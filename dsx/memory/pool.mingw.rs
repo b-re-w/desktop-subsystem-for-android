@@ -40,8 +40,9 @@ pub(crate) struct Section {
 struct Room {
     base: *mut u8,
     len: usize,
-    // How many bytes of pages each piece shows, by where the piece is in the room. A piece that is not
-    // here is a placeholder, of its own or as part of a larger one.
+    // How many bytes of pages each piece shows, by where the piece is in the room. What is
+    // between two of them is one placeholder, however often pieces of it were shown: the host
+    // keeps a record of each, in memory it cannot page out.
     shown: Mutex<BTreeMap<u64, usize>>,
 }
 
@@ -312,7 +313,7 @@ impl Room {
         let access = if write { PAGE_READWRITE } else { PAGE_READONLY };
         // SAFETY: `file` is the handle of a file's memory, which `Pool` was given.
         if let Err(error) = unsafe { replace(file as usize as HANDLE, at, from, len, access) } {
-            self.join(at, pages)?;
+            self.join(&shown, piece, pages)?;
             return Err(error);
         }
         shown.insert(piece, pages);
@@ -343,17 +344,23 @@ impl Room {
             return Err(Error::last_os_error());
         }
         shown.remove(&piece);
-        self.join(at, len)
+        self.join(shown, piece, len)
     }
 
-    /// Makes the piece at `at`, which has no view any more, one placeholder again. A view that
-    /// was shorter than the piece, with its `len` bytes of pages, left two.
-    fn join(&self, at: *mut u8, len: usize) -> Result<()> {
-        if len == VIEW as usize {
+    /// Makes `piece`, which has no view any more, one placeholder with what is free around it.
+    /// A view that was shorter than the piece, with its `len` bytes of pages, left two of it.
+    fn join(&self, shown: &BTreeMap<u64, usize>, piece: u64, len: usize) -> Result<()> {
+        let before = shown.range(..piece).next_back();
+        let from = before.map_or(0, |(&other, _)| other + VIEW);
+        let after = shown.range(piece..).next();
+        let to = after.map_or(self.len as u64, |(&other, _)| other);
+        if to - from == VIEW && len == VIEW as usize {
             return Ok(());
         }
-        // SAFETY: the piece is this room's, and only placeholders are in it now.
-        let done = unsafe { VirtualFree(at.cast(), VIEW as usize, MEM_RELEASE | COALESCE) };
+        // SAFETY: the range is this room's, and begins and ends where a piece does, or the room.
+        let at = unsafe { self.base.add(from as usize) };
+        // SAFETY: only placeholders are in the range.
+        let done = unsafe { VirtualFree(at.cast(), (to - from) as usize, MEM_RELEASE | COALESCE) };
         if done == 0 {
             return Err(Error::last_os_error());
         }
