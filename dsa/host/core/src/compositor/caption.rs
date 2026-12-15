@@ -3506,6 +3506,8 @@ mod tests {
             profile: "Default".into(),
             labels: Default::default(),
             chips: Default::default(),
+            label_ems: Default::default(),
+            chip_ems: Default::default(),
             app_color: 0,
         };
         let map = KeyMapCells::of(
