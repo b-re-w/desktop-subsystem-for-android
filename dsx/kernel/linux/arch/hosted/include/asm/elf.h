@@ -15,6 +15,12 @@
 #define ELF_EXEC_PAGESIZE	4096
 #define ELF_ET_DYN_BASE		(TASK_SIZE / 3 * 2)
 
+/*
+ * How many pages below the top of the addresses a stack may begin: anywhere in 16 GiB, as for
+ * any x86-64 process.
+ */
+#define STACK_RND_MASK		0x3fffffUL
+
 #define ELF_HWCAP		0
 #define ELF_PLATFORM		"x86_64"
 

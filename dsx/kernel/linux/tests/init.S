@@ -77,6 +77,10 @@
  * Then it checks that it has every address a program of the host has: 22. it maps a page at the
  * lowest of them, one in the middle and one near the top, and runs code in each.
  *
+ * Then it checks that nobody can foresee where a program's memory is: 23. it asks for the most
+ * bits chosen at random that x86-64 has, and runs itself again and again, each time with its
+ * stack and its first mapping far from where they were.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -161,6 +165,10 @@
 #define PROCESSES	50
 /* The one letter that tells this program it was run again. */
 #define AGAIN		'='
+/* And for saying where its memory is, to an open file of this number. */
+#define PLACES		'?'
+#define PLACES_FILE	100
+#define PLACES_RUNS	8
 #define PAGE		4096
 /* The seventeenth check: the pages a child inherits, and the most faults it may take. */
 #define INHERITED	1024
@@ -214,6 +222,30 @@ _start:
 	movl	$7, %edi
 	syscall
 	ud2
+1:
+	/* Run again by its twenty-third check: it says where a new mapping and its stack are. */
+	cmpq	$2, (%rsp)
+	jne	1f
+	movq	16(%rsp), %rax
+	cmpb	$PLACES, (%rax)
+	jne	1f
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$4096, %esi
+	movl	$1, %edx		/* to read */
+	movl	$0x22, %r10d		/* PRIVATE, ANONYMOUS */
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movq	%rax, places(%rip)
+	movq	%rsp, places + 8(%rip)
+	movl	$1, %eax		/* write */
+	movl	$PLACES_FILE, %edi
+	leaq	places(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	movl	$7, %ebx
+	jmp	failed
 1:
 	/* The handler, with the way back from it that x86-64 requires a program to name. */
 	leaq	handler(%rip), %rax
@@ -1599,6 +1631,78 @@ fault_after:
 	addq	$8, %r12
 	jmp	4b
 5:
+	/*
+	 * 23. Each run's places are held against the first run's: r13 and r15 gather the bits in
+	 * which a mapping and a stack were ever elsewhere. A bit that is never among them in
+	 * seven runs is one that is not chosen at random, but for one time in 128, so what is
+	 * asked for is one of several bits.
+	 */
+	movl	$2, %eax		/* open, to write */
+	leaq	random_path(%rip), %rdi
+	movl	$1, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$185, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %rdi
+	movl	$1, %eax		/* write */
+	leaq	most_random(%rip), %rsi
+	movl	$2, %edx
+	syscall
+	movl	$186, %ebx
+	cmpq	$2, %rax
+	jne	failed
+	movl	$22, %eax		/* pipe */
+	leaq	places_pipe(%rip), %rdi
+	syscall
+	movl	$187, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$33, %eax		/* dup2 */
+	movl	places_pipe + 4(%rip), %edi
+	movl	$PLACES_FILE, %esi
+	syscall
+	cmpq	$PLACES_FILE, %rax
+	jne	failed
+	leaq	own_path(%rip), %rax
+	movq	%rax, own_arguments(%rip)
+	leaq	tell_places(%rip), %rax
+	movq	%rax, own_arguments + 8(%rip)
+	xorl	%r13d, %r13d
+	xorl	%r15d, %r15d
+	movl	$PLACES_RUNS, %r12d
+1:	leaq	teller(%rip), %rbx
+	call	forked
+	movl	$188, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	xorl	%eax, %eax		/* read */
+	movl	places_pipe(%rip), %edi
+	leaq	places(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	movl	$189, %ebx
+	cmpq	$16, %rax
+	jne	failed
+	movq	places(%rip), %rax
+	movq	places + 8(%rip), %rcx
+	cmpl	$PLACES_RUNS, %r12d
+	jne	2f
+	movq	%rax, first_places(%rip)
+	movq	%rcx, first_places + 8(%rip)
+2:	xorq	first_places(%rip), %rax
+	orq	%rax, %r13
+	xorq	first_places + 8(%rip), %rcx
+	orq	%rcx, %r15
+	decl	%r12d
+	jnz	1b
+	movl	$190, %ebx
+	shrq	$40, %r13		/* only with more than 28 bits */
+	jz	failed
+	movl	$199, %ebx
+	shrq	$26, %r15
+	jz	failed
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -1618,6 +1722,16 @@ mapper:
 	jne	failed
 	movb	$'R', 1(%r13)
 	movl	$7, %ebx
+	jmp	failed
+
+/* The twenty-third check's child runs this program again, to say where its memory is. */
+teller:
+	movl	$59, %eax		/* execve */
+	leaq	own_path(%rip), %rdi
+	leaq	own_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$200, %ebx
 	jmp	failed
 
 /* A child runs what is at rbx. How it ended goes to eax. */
@@ -2233,6 +2347,12 @@ own_path:
 	.asciz	"/init"
 again:
 	.byte	AGAIN, 0
+tell_places:
+	.byte	PLACES, 0
+random_path:
+	.asciz	"/proc/sys/vm/mmap_rnd_bits"
+most_random:
+	.ascii	"32"
 	.balign	8
 one_processor:
 	.quad	1
@@ -2297,6 +2417,12 @@ own_arguments:
 
 	.bss
 	.balign	8
+places:
+	.skip	16
+first_places:
+	.skip	16
+places_pipe:
+	.skip	8
 about_file:
 	.skip	STAT_ROOM
 usage:

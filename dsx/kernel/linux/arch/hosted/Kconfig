@@ -14,9 +14,11 @@ config HOSTED
 	select ARCH_ENABLE_MEMORY_HOTREMOVE
 	select ARCH_HAS_PTE_SPECIAL
 	select ARCH_STACKWALK
+	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
 	select ARCH_WANT_FRAME_POINTERS
 	select GENERIC_CPU_DEVICES
 	select GENERIC_IRQ_SHOW
+	select HAVE_ARCH_MMAP_RND_BITS
 	select HAVE_ARCH_TRACEHOOK
 	select HAVE_EXIT_THREAD
 	select HAVE_PAGE_SIZE_4KB
@@ -36,6 +38,14 @@ config 64BIT
 
 config MMU
 	def_bool y
+
+# How many bits of a process's addresses are chosen at random, as for any x86-64 process: a
+# guest's first program may ask for the most, and not start without them.
+config ARCH_MMAP_RND_BITS_MIN
+	default 28
+
+config ARCH_MMAP_RND_BITS_MAX
+	default 32
 
 # The kernel's records of its pages are at addresses of their own, and memory is put behind
 # them a part at a time. So memory that comes later, as the pages of a host file do, brings its

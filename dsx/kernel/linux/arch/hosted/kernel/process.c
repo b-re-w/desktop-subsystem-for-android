@@ -6,8 +6,10 @@
 #include <linux/errno.h>
 #include <linux/gfp.h>
 #include <linux/mm.h>
+#include <linux/personality.h>
 #include <linux/printk.h>
 #include <linux/ptrace.h>
+#include <linux/random.h>
 #include <linux/sched.h>
 #include <linux/sched/debug.h>
 #include <linux/sched/task.h>
@@ -16,6 +18,7 @@
 
 #include <asm/host.h>
 #include <asm/current.h>
+#include <asm/exec.h>
 #include <asm/processor.h>
 #include <asm/switch_to.h>
 
@@ -136,6 +139,14 @@ void exit_thread(struct task_struct *task)
 	if (task->thread.extended)
 		free_pages(task->thread.extended, HOSTED_EXTENDED_ORDER);
 	task->thread.extended = 0;
+}
+
+/* No two programs have their stack at the same place in a page. It is aligned to 16 bytes. */
+unsigned long arch_align_stack(unsigned long sp)
+{
+	if (randomize_va_space && !(current->personality & ADDR_NO_RANDOMIZE))
+		sp -= get_random_u32_below(2 * PAGE_SIZE);
+	return ALIGN_DOWN(sp, 16);
 }
 
 /* The registers a new program begins with: its entry, its stack, and nothing else. */
