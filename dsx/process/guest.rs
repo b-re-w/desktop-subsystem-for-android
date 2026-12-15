@@ -15,7 +15,6 @@ use dsx_memory::{AddressSpace, Changes, Pool};
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The status of a guest process whose host process could not run it: the kernel's process
@@ -62,8 +61,6 @@ struct Process {
     memory: Mutex<(AddressSpace, Changes)>,
     /// The kernel's memory, where it has a thread's extended state written and read.
     pool: Arc<Pool>,
-    /// The guest threads that have not ended.
-    live: AtomicUsize,
 }
 
 /// More than any processor's XSAVE area: a longer one is not an area.
@@ -85,7 +82,6 @@ fn run(start: Start) -> Result<i32, Failure> {
         compartment: Compartment::new(SyscallTrap::Target)?,
         memory: Mutex::new((AddressSpace::new(pool.clone()), changes)),
         pool,
-        live: AtomicUsize::new(1),
     });
     // The thread lives as long as the process: it has no end of its own to wait for.
     let asked = process.clone();
@@ -119,10 +115,10 @@ fn run(start: Start) -> Result<i32, Failure> {
                 std::process::exit(FAILED)
             }
         })?;
-    // The process ends when the kernel says so, on whichever thread it says it. Until then
-    // the first thread is a thread like the others, and may end before them; this thread
-    // then waits for the end, which comes by std::process::exit.
-    end_with(&process, thread(&process, channel));
+    // The process ends when the kernel says so, on whichever thread it says it, or lets go of
+    // it. Until then the first thread is a thread like the others, and may end before them;
+    // this thread then waits for the end.
+    end_with(thread(&process, channel));
     loop {
         std::thread::park();
     }
@@ -133,23 +129,21 @@ fn spawn(process: &Arc<Process>, handles: [usize; 3]) -> Result<(), Failure> {
     // SAFETY: the kernel's process made these handles for this process's new thread, and
     // nothing else here uses them.
     let channel = unsafe { Channel::open(handles, Channel::SPIN)? };
-    process.live.fetch_add(1, Ordering::AcqRel);
     let process = process.clone();
     std::thread::Builder::new()
         .stack_size(HOST_STACK)
-        .spawn(move || end_with(&process, thread(&process, channel)))?;
+        .spawn(move || end_with(thread(&process, channel)))?;
     Ok(())
 }
 
 /// Ends the process if that is how a thread's loop ended; returns when only the thread ended.
-fn end_with(process: &Process, ended: Result<Option<i32>, Failure>) {
+///
+/// A process none of whose threads runs is not over: the kernel may have made another that it
+/// has not started here yet. The kernel lets go of the process when it is over, and this
+/// process ends with that.
+fn end_with(ended: Result<Option<i32>, Failure>) {
     match ended {
-        // Every thread ended and the kernel never ended the process: it is gone.
-        Ok(None) => {
-            if process.live.fetch_sub(1, Ordering::AcqRel) == 1 {
-                std::process::exit(FAILED)
-            }
-        }
+        Ok(None) => {}
         // The other threads stop here with the process, wherever they are: that is what the
         // kernel decided, or there is nothing they could go on with.
         Ok(Some(status)) => std::process::exit(status),

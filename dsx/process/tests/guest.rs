@@ -293,6 +293,27 @@ fn fr48_a_guest_process_runs_a_second_thread_and_outlives_it() {
 }
 
 #[test]
+fn fr48_a_thread_starts_in_a_process_whose_other_threads_have_all_ended() {
+    if !hypervisor() {
+        return;
+    }
+    let (guest, second, _pool) = two_threads();
+    // Both end. The kernel made a third before that, and starts it here only now.
+    guest.channel.reply(Reply::End);
+    second.reply(Reply::End);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let third = guest.thread().unwrap();
+    started(third.next());
+    let mut frame = entry();
+    frame[FRAME_RIP] = SECOND_AT;
+    frame[FRAME_FS_BASE] = DATA_AT;
+    third.reply(Reply::SetFrame(frame));
+    assert_eq!(number_and_first(third.next()), (GETTID, MARK));
+    third.reply(Reply::Exit(4));
+    assert_eq!(guest.wait().unwrap().code(), Some(4));
+}
+
+#[test]
 fn fr48_a_guest_process_ends_when_one_thread_is_told_so_whatever_the_others_do() {
     if !hypervisor() {
         return;
