@@ -17,6 +17,8 @@ use std::thread::JoinHandle;
 
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
+#[cfg(windows)]
+use crate::shown::Shown;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
@@ -152,6 +154,11 @@ pub struct HostTable {
     file_reserve: unsafe extern "sysv64" fn(open: u64, at: u64, length: u64) -> i64,
     /// How many bytes of addresses follow the kernel's physical memory, for pages of files.
     file_room: u64,
+    /// Pages of files there ([`crate::shown`]). `file_show` returns how many bytes it shows, or
+    /// fails as the calls above do.
+    file_show:
+        unsafe extern "sysv64" fn(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64,
+    file_hide: unsafe extern "sysv64" fn(at: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -603,6 +610,46 @@ extern "sysv64" fn file_reserve(open: u64, at: u64, length: u64) -> i64 {
     with_folders(|folders| folders.reserve(open, at, length).map(|()| 0))
 }
 
+/// The pages of files the kernel in this process has, found the same way as its output.
+#[cfg(windows)]
+static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
+
+#[cfg(windows)]
+fn shown() -> Option<&'static Shown> {
+    // SAFETY: `SHOWN` points at the value that the `run_with` the calling thread is inside
+    // keeps until the kernel has halted.
+    unsafe { SHOWN.load(Ordering::Acquire).as_ref() }
+}
+
+#[cfg(windows)]
+extern "sysv64" fn file_show(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64 {
+    with_folders(|folders| {
+        folders.with_file(open, |file| match shown() {
+            Some(shown) => shown.show(name, file, from, at, write != 0),
+            None => Err(io::ErrorKind::Unsupported.into()),
+        })
+    })
+}
+
+#[cfg(windows)]
+extern "sysv64" fn file_hide(at: u64) {
+    if let (Some(shown), Some(spaces)) = (shown(), spaces()) {
+        // The host takes a view of its own away whenever it is asked. Should it not, showing
+        // the next file in this place fails for the same reason, and the kernel hears that.
+        let _ = shown.hide(at, spaces);
+    }
+}
+
+// A host without room for files is not asked: `file_room` is 0.
+#[cfg(not(windows))]
+extern "sysv64" fn file_show(_open: u64, _name: u64, _from: u64, _at: u64, _write: u64) -> i64 {
+    const ENODEV: i64 = 19;
+    -ENODEV
+}
+
+#[cfg(not(windows))]
+extern "sysv64" fn file_hide(_at: u64) {}
+
 extern "sysv64" fn fault_continue(from: u64, to: u64, at: u64) {
     crate::fault::go_on(from, to, at);
 }
@@ -989,6 +1036,8 @@ on_the_hosts_stack! {
     table_file_set_read_only => file_set_read_only;
     table_file_is_spelled => file_is_spelled;
     table_file_reserve => file_reserve;
+    table_file_show => file_show;
+    table_file_hide => file_hide;
 }
 
 extern "sysv64" {
@@ -1060,6 +1109,8 @@ extern "sysv64" {
         -> i64;
     fn table_file_is_spelled(folder: u64, path: *const u8, length: u64) -> i64;
     fn table_file_reserve(open: u64, at: u64, length: u64) -> i64;
+    fn table_file_show(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64;
+    fn table_file_hide(at: u64);
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1251,7 +1302,16 @@ pub fn run_with(
         file_is_spelled: table_file_is_spelled,
         file_reserve: table_file_reserve,
         file_room: memory.room(),
+        file_show: table_file_show,
+        file_hide: table_file_hide,
     };
+    #[cfg(windows)]
+    let pages_of_files = Shown::new(memory.clone());
+    #[cfg(windows)]
+    SHOWN.store(
+        std::ptr::from_ref(&pages_of_files).cast_mut(),
+        Ordering::Release,
+    );
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
@@ -1297,6 +1357,8 @@ pub fn run_with(
     SPACES.store(std::ptr::null_mut(), Ordering::Release);
     MAPPED.store(std::ptr::null_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::null_mut(), Ordering::Release);
+    #[cfg(windows)]
+    SHOWN.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
     drop(time);
     OUTPUT.store(std::ptr::null_mut(), Ordering::Release);

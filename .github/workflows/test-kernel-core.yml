@@ -298,6 +298,11 @@ jobs:
             echo "the file the program made is not in the host's folder as it wrote it" >&2
             exit 1
           fi
+          # And one it wrote as memory.
+          if [ "$(cat "$RUNNER_TEMP/shared/mapped.txt")" != "From the host" ]; then
+            echo "the file the program mapped is not in the host's folder as it wrote it" >&2
+            exit 1
+          fi
 
       # The same, with the kernel's process and the guest processes in the host's container,
       # which refuses them the user's files. What goes in and comes out is as before.

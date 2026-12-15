@@ -112,6 +112,19 @@ bool copy_from_kernel_nofault_allowed(const void *from, size_t size)
 		size <= hosted_host->vmalloc_end - start);
 }
 
+/*
+ * Copies between the kernel and a process's page at `user`. The page may be a host file's,
+ * which is behind the kernel's memory: the host reads it from the disk then, and cannot when
+ * the disk is gone.
+ */
+static bool copied(void *to, const void *from, unsigned long count, const void *user)
+{
+	if ((unsigned long)user - hosted_host->memory_base >= hosted_host->memory_size)
+		return !hosted_try_copy(to, from, count);
+	memcpy(to, from, count);
+	return true;
+}
+
 /* Returns how many bytes were not done. */
 static unsigned long user_bytes(unsigned long address, void *kernel, unsigned long count,
 				int what)
@@ -122,6 +135,7 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		unsigned long offset = offset_in_page(address);
 		unsigned long now = min(count, PAGE_SIZE - offset);
 		struct held page;
+		bool done;
 
 		if (!hold_page(&page, address, write)) {
 			if (hosted_user_fault(address, write))
@@ -129,12 +143,14 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 			continue;
 		}
 		if (what == FROM_USER)
-			memcpy(kernel, page.at + offset, now);
+			done = copied(kernel, page.at + offset, now, page.at);
 		else if (what == TO_USER)
-			memcpy(page.at + offset, kernel, now);
+			done = copied(page.at + offset, kernel, now, page.at);
 		else
-			memset(page.at + offset, 0, now);
+			done = copied(page.at + offset, page_address(ZERO_PAGE(0)), now, page.at);
 		let_go(&page);
+		if (!done)
+			break;
 		address += now;
 		kernel += now;
 		count -= now;

@@ -282,6 +282,20 @@ struct hosted_host {
 	 * programs map. Nothing is there until the host is asked to show a part of a file.
 	 */
 	unsigned long file_room;
+	/*
+	 * Shows 64 KiB of an open file from byte `from` at `at`, which counts from the start of
+	 * physical memory and is behind it, where nothing is shown: the pages are the host's own
+	 * of the file. `file` is any number that is this file's and no other's while some of it
+	 * is shown. With `write` the pages may be written, and the file is open for that. Returns
+	 * how many bytes are shown, whole pages, fewer where the file ends, and fails as the
+	 * calls above do.
+	 *
+	 * file_hide shows nothing at `at` any more. No address space has a page of it by then.
+	 * The host refuses to shorten a file that some of is shown.
+	 */
+	long (*file_show)(unsigned long open, unsigned long file, unsigned long from,
+			  unsigned long at, unsigned long write);
+	void (*file_hide)(unsigned long at);
 };
 
 #define HOSTED_ACCESS_READ	1U

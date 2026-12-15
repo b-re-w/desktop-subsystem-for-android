@@ -31,6 +31,17 @@ int hosted_try_copy(void *to, const void *from, unsigned long count);
 extern const char hosted_try_begin[], hosted_try_end[], hosted_try_failed[];
 
 /*
+ * The kernel copies a page for a process that writes it with this. The page may be a host
+ * file's, which the host reads from the disk then, and cannot when the disk is gone.
+ */
+static inline unsigned long __must_check copy_mc_to_kernel(void *to, const void *from,
+							   size_t count)
+{
+	return hosted_try_copy(to, from, count) ? count : 0;
+}
+#define copy_mc_to_kernel copy_mc_to_kernel
+
+/*
  * The kernel's own memory is not a process's: without these two, the kernel would look for
  * its own address in the current process's tables.
  */

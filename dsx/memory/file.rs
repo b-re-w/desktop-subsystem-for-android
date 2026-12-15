@@ -19,6 +19,7 @@ mod host;
 pub struct FileMemory {
     section: host::Section,
     len: u64,
+    write: bool,
 }
 
 impl FileMemory {
@@ -28,6 +29,7 @@ impl FileMemory {
         Ok(Self {
             section: host::Section::of(file, write)?,
             len: file.metadata()?.len(),
+            write,
         })
     }
 
@@ -40,6 +42,11 @@ impl FileMemory {
     /// Whether the file had no bytes. The host makes no memory of such a file.
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// Whether it is for writing too.
+    pub fn is_writable(&self) -> bool {
+        self.write
     }
 
     /// This process's handle of it, which [`crate::Change::MapFile`] names.

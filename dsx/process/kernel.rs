@@ -155,6 +155,19 @@ impl Guest {
         true
     }
 
+    /// Gives the process a handle of its own to the file that this process's `file` names
+    /// ([`dsx_memory::FileMemory::handle`]), and returns its value there.
+    pub fn give_file(&self, file: u32) -> Result<u32> {
+        // Only the low half of a handle means anything, in a program of either width.
+        Ok(self.peer.give(file as usize)? as u32)
+    }
+
+    /// Takes back what [`Guest::give_file`] gave. The process applied the changes
+    /// ([`Guest::settle`]) that detach the last page of the file.
+    pub fn take_file(&self, file: u32) {
+        self.peer.take(file as usize);
+    }
+
     /// Waits for the process to end and returns how it ended.
     pub fn wait(self) -> Result<ExitStatus> {
         self.ended

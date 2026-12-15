@@ -5,8 +5,9 @@
 //! running.
 #![cfg(windows)]
 
+use dsx_kernel::shown::Shown;
 use dsx_kernel::spaces::{Left, Registers, Spaces, FLAGS, IP, REGISTERS};
-use dsx_memory::{Access, Pool, PAGE};
+use dsx_memory::{Access, Pool, PAGE, VIEW};
 use dsx_process::guests::Guests;
 use dsx_syscall::Compartment;
 use std::sync::atomic::AtomicU64;
@@ -90,6 +91,88 @@ fn a_page_taken_away_is_gone(others: u64) {
         );
     });
     guests.close(space);
+}
+
+/// Two processes add to a word of a file that both map, and the file has what they wrote. Then
+/// the kernel takes the pages away while both wait in it, and the host may shorten the file.
+#[test]
+fn fr51_processes_write_a_mapped_file_and_let_go_of_it_while_they_wait() {
+    if !Compartment::available() {
+        eprintln!("skipped: this computer's hypervisor is off");
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("dsx-mapped-{}", std::process::id()));
+    std::fs::write(&path, vec![0; (VIEW + PAGE) as usize]).unwrap();
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let word = || std::fs::read(&path).unwrap()[VIEW as usize];
+    // again: inc qword [DATA_AT]; syscall; jmp again
+    let code = [
+        0x48, 0xFF, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x0F, 0x05, 0xEB, 0xF4,
+    ];
+    let pool = Arc::new(Pool::with_room(VIEW, 2 * VIEW).unwrap());
+    pool.commit(0, VIEW).unwrap();
+    let code_page = 2 * QUEUE_PAGES * PAGE;
+    pool.write(code_page, &code).unwrap();
+    let shown = Shown::new(pool.clone());
+    let guests = Guests::new(HOST.into());
+    guests.begin(&pool);
+    let nothing = AtomicU64::new(0);
+
+    // The file's second piece, which has one page, in the room's second place.
+    let piece = 2 * VIEW;
+    assert_eq!(shown.show(1, &file, VIEW, piece, true).unwrap(), PAGE);
+    let mut registers: Registers = [0; REGISTERS];
+    registers[IP] = CODE_AT;
+    registers[FLAGS] = 0x202;
+    let made: Vec<(u64, u64)> = (0..2)
+        .map(|index| {
+            let space = guests
+                .open(index * QUEUE_PAGES * PAGE, QUEUE_PAGES)
+                .unwrap();
+            guests.map(space, CODE_AT, 1, code_page, Access::READ_EXECUTE);
+            guests.map(space, DATA_AT, 1, piece, Access::READ_WRITE);
+            (space, guests.thread_open(space).unwrap())
+        })
+        .collect();
+    for (index, (_, thread)) in made.iter().enumerate() {
+        let left = guests.run(0, *thread, &mut registers.clone(), true, &nothing);
+        assert_eq!(left, Left::Syscall);
+        assert_eq!(usize::from(word()), index + 1);
+    }
+
+    for (space, _) in &made {
+        guests.unmap(*space, DATA_AT, 1);
+    }
+    assert!(file.set_len(1).is_err(), "the file is held");
+    shown.hide(piece, &guests).unwrap();
+    file.set_len(1).unwrap();
+
+    // The page is not there now, and the file can be mapped again as it is by then.
+    let (space, thread) = made[0];
+    let left = guests.run(0, thread, &mut registers.clone(), false, &nothing);
+    assert!(matches!(
+        left,
+        Left::Memory {
+            address: DATA_AT,
+            ..
+        }
+    ));
+    assert_eq!(shown.show(1, &file, 0, VIEW, true).unwrap(), PAGE);
+    guests.map(space, DATA_AT, 1, VIEW, Access::READ_WRITE);
+    let left = guests.run(0, thread, &mut registers.clone(), false, &nothing);
+    assert_eq!(left, Left::Syscall);
+    assert_eq!(std::fs::read(&path).unwrap(), [1]);
+
+    guests.unmap(space, DATA_AT, 1);
+    shown.hide(VIEW, &guests).unwrap();
+    for (space, _) in made {
+        guests.close(space);
+    }
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]

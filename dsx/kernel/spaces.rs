@@ -47,6 +47,12 @@ pub trait Spaces: Sync {
     /// when it next leaves its code.
     fn settle(&self, space: u64);
 
+    /// The host is about to let go of a file whose pages it showed the kernel: the one with the
+    /// handle `file` in this process ([`Pool::file_at`]). No space has a page of it any more,
+    /// and when this returns no guest process holds it, whether its threads run or not: the
+    /// host shortens no file that a process holds.
+    fn forget_file(&self, file: u32);
+
     /// The process whose only thread is `thread` leaves the space `from` for `to`, in which
     /// nothing has run: it runs another program. The host may go on with what it has for the
     /// process instead of making it anew. Nothing of `from` is in `to`, and the kernel closes
@@ -179,6 +185,8 @@ impl Spaces for NoSpaces {
 
     fn settle(&self, _space: u64) {}
 
+    fn forget_file(&self, _file: u32) {}
+
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None
     }
@@ -305,6 +313,8 @@ impl Spaces for Recorded {
 
     // A record runs no code.
     fn settle(&self, _space: u64) {}
+
+    fn forget_file(&self, _file: u32) {}
 
     fn thread_open(&self, _space: u64) -> Option<u64> {
         None

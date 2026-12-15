@@ -217,6 +217,15 @@ impl Folders {
         Ok(done)
     }
 
+    /// The host's own open file behind `open`, for what is done with it as memory.
+    pub fn with_file<T>(
+        &self,
+        open: u64,
+        call: impl FnOnce(&File) -> io::Result<T>,
+    ) -> Result<T, Errno> {
+        call(&self.known(open)?.file).map_err(number_of)
+    }
+
     /// Makes an open file `size` bytes long.
     pub fn resize(&self, open: u64, size: u64) -> Result<(), Errno> {
         self.known(open)?.file.set_len(size).map_err(number_of)

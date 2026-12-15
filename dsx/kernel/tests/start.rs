@@ -435,6 +435,8 @@ impl Spaces for OneCall {
         self.spaces.unmap(space, guest, pages)
     }
     fn settle(&self, _space: u64) {}
+    fn forget_file(&self, _file: u32) {}
+
     fn thread_open(&self, space: u64) -> Option<u64> {
         self.saw(format!("open in {space}"));
         Some(0)
