@@ -12,6 +12,8 @@ kernel, and the user's WSL kernel is not touched.
 | `dxg.config` | Hyper-V's paravirtualized GPU driver (dxgkrnl, `/dev/dxg`), merged last for both architectures. It is idle unless the host gives the VM a GPU (experimental, off by default) |
 | `android-debug.config` | Memory debugging (`CONFIG_DEBUG_VM`, `CONFIG_KFENCE`, `CONFIG_PAGE_OWNER`, `CONFIG_DEBUG_LIST`), merged only by `build.sh --debug`, never into the shipped kernel |
 | `android-memory-profile.config` | Memory allocation profiling (`CONFIG_MEM_ALLOC_PROFILING`, `/proc/allocinfo`), merged only by `build.sh --memory-profile`, never into the shipped kernel |
+| `hosted.config` | Not for the VM's kernel: the options Android adds to the core's kernel in `dsx/kernel/linux/`, which runs as a host process and is not shipped yet |
+| `tests/binder.S` | The first program of a test build of that kernel: two processes call one another through binder, and it says how long a call took |
 | `patches/` | Small patches applied to the pinned source before configuration, the same for both architectures |
 | `apply-patches.sh` | Leaves a checkout of the tag with the whole patch series applied, however often it runs; the patches stack (several change `mm/page_reporting.c`), so it checks the series as a whole, not one patch at a time |
 | `build.sh` | Fetches the source into `.scratch/`, merges the configuration, checks it and builds `bzImage` (x86_64) or `Image` (arm64) |

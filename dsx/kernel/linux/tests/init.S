@@ -41,6 +41,9 @@
  * Then it checks what the kernel tells of itself: 14. the functions the program's own task is
  * in, and an event of the kernel that the program turned on.
  *
+ * Then it says what two things cost: 15. a system call that does next to nothing, and a page
+ * of memory that is mapped, written once and taken away again.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -119,6 +122,12 @@
 #define SOCK_STREAM	1
 /* The fourteenth check: the fewest functions a task that reads its own stack is in. */
 #define LEAST_DEPTH	4
+/* The fifteenth check: how often each thing is done to say what one time costs. */
+#define CALLS		20000
+#define MAPPINGS	2000
+#define PAGE		4096
+#define READ_WRITE	3
+#define MAP_OWN		0x22		/* MAP_PRIVATE, MAP_ANONYMOUS */
 
 	.text
 	.globl	_start
@@ -840,6 +849,52 @@ fault_after:
 	testq	%rax, %rax
 	jz	failed
 
+	/* 15. */
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$CALLS, %r12d
+1:	movl	$110, %eax		/* getppid */
+	syscall
+	decl	%r12d
+	jnz	1b
+	movl	$CALLS, %ecx
+	leaq	call_cost(%rip), %rsi
+	movl	$(call_cost_end - call_cost), %edx
+	leaq	call_digits_end(%rip), %rdi
+	call	say_cost
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$MAPPINGS, %r12d
+2:	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$PAGE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$211, %ebx
+	testq	%rax, %rax
+	js	failed
+	movl	$212, %ebx
+	cmpq	$0, (%rax)
+	jne	failed
+	movq	%rax, (%rax)
+	movq	%rax, %rdi
+	movl	$11, %eax		/* munmap */
+	movl	$PAGE, %esi
+	syscall
+	movl	$213, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	decl	%r12d
+	jnz	2b
+	movl	$MAPPINGS, %ecx
+	leaq	page_cost(%rip), %rsi
+	movl	$(page_cost_end - page_cost), %edx
+	leaq	page_digits_end(%rip), %rdi
+	call	say_cost
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -1091,6 +1146,46 @@ restorer:
 	syscall
 	ud2
 
+/* The time now, to the timespec at rsi. */
+now:
+	movl	$228, %eax		/* clock_gettime */
+	movl	$CLOCK_MONOTONIC, %edi
+	syscall
+	ret
+
+/*
+ * Writes the rdx bytes at rsi, with the nanoseconds since `began` over rcx in the digits that
+ * end at rdi.
+ */
+say_cost:
+	movq	%rsi, %r13
+	movq	%rdx, %r14
+	movq	%rdi, %r15
+	movq	%rcx, %r12
+	leaq	ended(%rip), %rsi
+	call	now
+	movq	ended(%rip), %rax
+	subq	began(%rip), %rax
+	imulq	$1000000000, %rax, %rax
+	addq	ended + 8(%rip), %rax
+	subq	began + 8(%rip), %rax
+	xorl	%edx, %edx
+	divq	%r12
+	movl	$10, %ecx
+1:	xorl	%edx, %edx
+	divq	%rcx
+	addl	$'0', %edx
+	decq	%r15
+	movb	%dl, (%r15)
+	testq	%rax, %rax
+	jnz	1b
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	movq	%r13, %rsi
+	movq	%r14, %rdx
+	syscall
+	ret
+
 /*
  * Reads the file named at rdi into text, as far as that has room, and leaves the number of
  * bytes in r15. Negative when the file could not be read.
@@ -1212,6 +1307,18 @@ unlocked:
 	.long	0
 round_down:
 	.long	ROUND_DOWN
+
+	.data
+call_cost:
+	.ascii	"init: a system call took            "
+call_digits_end:
+	.ascii	" ns\n"
+call_cost_end:
+page_cost:
+	.ascii	"init: a page mapped, written and taken away took            "
+page_digits_end:
+	.ascii	" ns\n"
+page_cost_end:
 
 	.bss
 	.balign	8

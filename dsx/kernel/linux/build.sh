@@ -8,7 +8,9 @@
 #
 # DSX_KERNEL_SRC names a checkout to use as it is (nothing is fetched, and only arch/hosted
 # in it is replaced). DSX_KERNEL_OUT names the output folder. DSX_KERNEL_TEST_INIT=1 puts the
-# test program tests/init.S into the kernel as its first program, /init.
+# test program tests/init.S into the kernel as its first program, /init, and the name of
+# another such file puts that one in. DSX_KERNEL_CONFIG names a file of options that one guest
+# needs on top of the ones every guest has.
 set -euo pipefail
 
 stage="${1:-vmlinux}"
@@ -44,11 +46,25 @@ mkdir -p "$out"
 flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-linux-gnu "-j$(nproc)")
 # The smallest configuration, and on top of it what this kernel needs to be worked on.
 make -s "${flags[@]}" tinyconfig hosted.config
+if [[ -n "${DSX_KERNEL_CONFIG:-}" ]]; then
+    # An option given twice takes its last value.
+    cat "$DSX_KERNEL_CONFIG" >> "$out/.config"
+    make -s "${flags[@]}" olddefconfig
+    # An option whose needs are not met is dropped without a word.
+    while read -r option; do
+        if ! grep -qxF "$option" "$out/.config"; then
+            echo "the kernel's configuration did not keep $option" >&2
+            exit 1
+        fi
+    done < <(grep -E '^(CONFIG_|# CONFIG_.* is not set$)' "$DSX_KERNEL_CONFIG" | tr -d '\r')
+fi
 if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     # A kernel carries its first files inside itself. The test kernel's are one program.
+    program="$DSX_KERNEL_TEST_INIT"
+    [[ "$program" == 1 ]] && program="$here/tests/init.S"
     mkdir -p "$out/test-init"
     clang --target=x86_64-linux-gnu -nostdlib -static -fuse-ld=lld \
-        -o "$out/test-init/init" "$here/tests/init.S"
+        -o "$out/test-init/init" "$program"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.
     printf 'dir /dev 0755 0 0\ndir /proc 0755 0 0\ndir /dev/pts 0755 0 0\nnod /dev/console 0600 0 0 c 5 1\nfile /init %s 0755 0 0\n' \
