@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
 /*
  * The first program of a test kernel with Android's options: a static x86-64 program with no
- * library. It mounts binderfs and makes a child that becomes binder's context manager, as
+ * library. It finds that SELinux is in the kernel. It mounts binderfs and makes a child that becomes binder's context manager, as
  * Android's servicemanager is. The program calls the child ROUNDS times. Each message is
  * written by the kernel into pages of the other process, which that process only reads, so
  * every answer shows that the pages the kernel put there are the ones it sees. Then it hands
@@ -14,7 +14,7 @@
  * is told that the one it called is dead.
  *
  * It writes how long a call and its answer took, and ends with status 7. Any other status
- * names the check that failed: 1 to 28 are the program's, 31 to 50 the child's.
+ * names the check that failed: 1 to 29 are the program's, 31 to 50 the child's.
  */
 #define VALUE		0x1122334455667788
 #define ROUNDS		5000
@@ -89,6 +89,22 @@
 	.text
 	.globl	_start
 _start:
+	movl	$83, %eax		/* mkdir */
+	leaq	selinux_dir(%rip), %rdi
+	movl	$0755, %esi
+	syscall
+	movl	$29, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$165, %eax		/* mount */
+	leaq	selinux_type(%rip), %rdi
+	leaq	selinux_dir(%rip), %rsi
+	movq	%rdi, %rdx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	failed
 	movl	$83, %eax		/* mkdir */
 	leaq	directory(%rip), %rdi
 	movl	$0755, %esi
@@ -726,6 +742,10 @@ directory:
 	.asciz	"/dev/binderfs"
 binder_path:
 	.asciz	"/dev/binderfs/binder"
+selinux_dir:
+	.asciz	"/selinux"
+selinux_type:
+	.asciz	"selinuxfs"
 binder_name:
 	.asciz	"binder"
 	.balign	8
