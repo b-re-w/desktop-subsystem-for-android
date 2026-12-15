@@ -16,11 +16,32 @@ mod host;
 pub struct Pool {
     host: host::Section,
     len: u64,
+    // How many bytes of addresses follow the pages, for pages of files.
+    room: u64,
 }
 
 impl Pool {
     /// A pool of up to `len` bytes, a whole number of pages. No page of it is committed yet.
     pub fn create(len: u64) -> Result<Self> {
+        Self::make(len, 0)
+    }
+
+    /// A pool as [`Pool::create`] makes it, with `room` bytes of addresses right after its
+    /// pages, in this process only. Pages of host files are shown there ([`Pool::show_file`]),
+    /// so a kernel reaches them at addresses that follow its memory's. The room takes no
+    /// memory. It is a whole number of pieces of [`crate::VIEW`] bytes, and so is `len`.
+    #[cfg(windows)]
+    pub fn with_room(len: u64, room: u64) -> Result<Self> {
+        if len % crate::VIEW != 0 || room % crate::VIEW != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "a pool with room for files is whole pieces, and so is the room",
+            ));
+        }
+        Self::make(len, room)
+    }
+
+    fn make(len: u64, room: u64) -> Result<Self> {
         if len == 0 || len % PAGE != 0 {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -28,8 +49,9 @@ impl Pool {
             ));
         }
         Ok(Self {
-            host: host::Section::create(len)?,
+            host: host::Section::create(len, room)?,
             len,
+            room,
         })
     }
 
@@ -50,6 +72,7 @@ impl Pool {
             // SAFETY: the caller's contract.
             host: unsafe { host::Section::open(handle, len)? },
             len,
+            room: 0,
         })
     }
 
@@ -61,6 +84,58 @@ impl Pool {
     /// Whether the pool has no pages. It never has none.
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// How many bytes of addresses follow the pages, for pages of files.
+    pub fn room(&self) -> u64 {
+        self.room
+    }
+
+    /// Shows a piece of `file`, the [`crate::VIEW`] bytes from byte `from`, at `at`, which is
+    /// in the room and counts from the pool's first page as every place does. Both are
+    /// multiples of [`crate::VIEW`]. What was shown there is not any more. Returns how many
+    /// bytes are shown: whole pages, fewer than a piece where the file ends. The addresses
+    /// after them cannot be read.
+    ///
+    /// The bytes are the host's own cache of the file, as [`crate::FileMemory`] says.
+    #[cfg(windows)]
+    pub fn show_file(
+        &self,
+        at: u64,
+        file: &crate::FileMemory,
+        from: u64,
+        write: bool,
+    ) -> Result<u64> {
+        let piece = self.piece(at)?;
+        if from % crate::VIEW != 0 || from >= file.len() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the bytes are not a piece of the file",
+            ));
+        }
+        let len = (file.len() - from).min(crate::VIEW);
+        self.host
+            .show_file(piece, file.handle(), from, len, write)?;
+        Ok(len.div_ceil(PAGE) * PAGE)
+    }
+
+    /// Shows nothing any more in the piece of the room at `at`. A piece that showed nothing
+    /// stays so.
+    #[cfg(windows)]
+    pub fn hide_file(&self, at: u64) -> Result<()> {
+        self.host.hide_file(self.piece(at)?)
+    }
+
+    /// Where in the room the piece at `at` is.
+    #[cfg(windows)]
+    fn piece(&self, at: u64) -> Result<u64> {
+        match at.checked_sub(self.len) {
+            Some(piece) if piece < self.room && piece % crate::VIEW == 0 => Ok(piece),
+            _ => Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the place is not a piece of the pool's room for files",
+            )),
+        }
     }
 
     fn check(&self, at: u64, len: u64) -> Result<()> {
@@ -116,10 +191,14 @@ impl Pool {
     /// Where the page at `at` is in this process.
     ///
     /// The address stays valid for as long as the pool lives. Reading or writing through it
-    /// is sound only for committed pages, and races with whatever guest code runs on them.
+    /// is sound only for committed pages and for what is shown of a file, and races with
+    /// whatever guest code runs on them.
     pub fn address(&self, at: u64) -> *mut u8 {
-        assert!(at < self.len, "the page is not inside the pool");
-        // SAFETY: `at` is inside the view, which is `len` bytes long.
+        assert!(
+            at < self.len + self.room,
+            "the page is not inside the pool or its room"
+        );
+        // SAFETY: `at` is inside the view or the room that follows it.
         unsafe { self.host.base().add(at as usize) }
     }
 

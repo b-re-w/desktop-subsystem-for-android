@@ -12,25 +12,42 @@ use std::io::Result;
 #[path = "file.mingw.rs"]
 mod host;
 
-/// How much of a file one view shows. The host places a view only at a multiple of it.
-pub(crate) const VIEW: u64 = 64 << 10;
+/// How much of a file one view shows, and one piece of a pool's room for files. The host places a view only at a multiple of it.
+pub const VIEW: u64 = 64 << 10;
 
 /// A file that can be attached as memory.
 ///
 /// The host refuses to shorten the file while this, a handle given of it or a view of it is
 /// there.
-pub struct FileMemory(host::Section);
+pub struct FileMemory {
+    section: host::Section,
+    len: u64,
+}
 
 impl FileMemory {
     /// The memory of `file` as long as it is now, for writing too when `write` says so. The
     /// file is open for that, and has at least one byte.
     pub fn of(file: &File, write: bool) -> Result<Self> {
-        host::Section::of(file, write).map(Self)
+        Ok(Self {
+            section: host::Section::of(file, write)?,
+            len: file.metadata()?.len(),
+        })
+    }
+
+    /// How many bytes the file had when this was made. A file that has grown since needs a new
+    /// one for what it grew by.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Whether the file had no bytes. The host makes no memory of such a file.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     /// This process's handle of it, which [`crate::Change::MapFile`] names.
     pub fn handle(&self) -> u32 {
-        self.0.handle()
+        self.section.handle()
     }
 }
 
