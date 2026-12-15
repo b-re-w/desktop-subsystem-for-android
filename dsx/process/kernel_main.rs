@@ -46,6 +46,18 @@ fn main() -> ExitCode {
         let _ = out.write_all(text);
         let _ = out.flush();
     };
+    // What is typed for this process goes to the kernel's console, as it comes. The thread
+    // waits in the read and ends with the input; the process does not wait for it.
+    std::thread::Builder::new()
+        .name("kernel console input".into())
+        .spawn(|| {
+            use std::io::Read;
+            let mut bytes = [0u8; 256];
+            while let Ok(read @ 1..) = std::io::stdin().lock().read(&mut bytes) {
+                dsx_kernel::start::give_input(&bytes[..read]);
+            }
+        })
+        .ok();
     let guests = Guests::new(program);
     match run_with(&file, &options, &mut show, &guests) {
         Ok(Ended::Halted(code)) => ExitCode::from(code as u8),

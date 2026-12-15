@@ -6,6 +6,7 @@
 //! by calling the table's `halt`, and that puts the host's thread back where it entered.
 
 use std::arch::global_asm;
+use std::collections::VecDeque;
 use std::ffi::CString;
 use std::fmt;
 use std::io;
@@ -77,6 +78,9 @@ pub struct HostTable {
     /// Sets `interrupts` in the word of waiting interrupts of `processor`, and brings it to
     /// them: out of its idle wait, or out of the code of a guest thread it runs.
     interrupt_send: unsafe extern "sysv64" fn(processor: u64, interrupts: u64),
+    /// Up to `capacity` of the bytes typed for the kernel's console into `buffer`, in order;
+    /// how many. 0 when none waits ([`give_input`]).
+    input: unsafe extern "sysv64" fn(buffer: *mut u8, capacity: u64) -> u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -209,6 +213,53 @@ extern "sysv64" fn print(text: *const u8, length: u64) {
 
 /// The time of the kernel in this process, found the same way as its output.
 static TIME: AtomicPtr<Shared> = AtomicPtr::new(std::ptr::null_mut());
+
+/// The interrupt that tells the kernel bytes for its console wait. Its first processor
+/// takes it.
+const IRQ_INPUT: u64 = 16;
+
+/// The bytes typed for the kernel's console that it has not taken yet.
+static INPUT: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
+
+/// The time of the running kernel, for a thread that is not one of its own: [`give_input`]
+/// is called from anywhere, and holds this while it raises the interrupt, so the kernel's
+/// time cannot end under it.
+static INPUT_TIME: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
+
+/// Gives the kernel's console `bytes`, as if they were typed on it. They wait in this
+/// process until the kernel takes them: the kernel that runs now is told at once, and one
+/// that starts later is told when it starts. Any thread may call it, as bytes come.
+pub fn give_input(bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    INPUT
+        .lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .extend(bytes);
+    if let Some(time) = INPUT_TIME
+        .lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .as_ref()
+    {
+        time.raise(0, IRQ_INPUT);
+    }
+}
+
+extern "sysv64" fn input(buffer: *mut u8, capacity: u64) -> u64 {
+    if buffer.is_null() {
+        return 0;
+    }
+    let mut waiting = INPUT.lock().unwrap_or_else(|held| held.into_inner());
+    let length = waiting.len().min(capacity as usize);
+    // SAFETY: the kernel passes `capacity` bytes of its own that it keeps until this
+    // returns.
+    let buffer = unsafe { std::slice::from_raw_parts_mut(buffer, length) };
+    for (slot, byte) in buffer.iter_mut().zip(waiting.drain(..length)) {
+        *slot = byte;
+    }
+    length as u64
+}
 
 fn time() -> Option<&'static Shared> {
     // SAFETY: `TIME` points at the `Shared` of the `run` that the calling thread is inside,
@@ -584,6 +635,7 @@ on_the_hosts_stack! {
     table_kernel_unmap => kernel_unmap;
     table_processor_start => processor_start;
     table_interrupt_send => interrupt_send;
+    table_input => input;
 }
 
 extern "sysv64" {
@@ -605,6 +657,7 @@ extern "sysv64" {
     fn table_kernel_unmap(address: u64, pages: u64);
     fn table_processor_start(processor: u64, entry: u64) -> u64;
     fn table_interrupt_send(processor: u64, interrupts: u64);
+    fn table_input(buffer: *mut u8, capacity: u64) -> u64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -769,6 +822,7 @@ pub fn run_with(
         processor_start: table_processor_start,
         processor_stop,
         interrupt_send: table_interrupt_send,
+        input: table_input,
     };
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
@@ -777,6 +831,18 @@ pub fn run_with(
     // the kernel has halted and this returns.
     HALTED.store(0, Ordering::Release);
     TABLE.store(std::ptr::from_ref(&table).cast_mut(), Ordering::Release);
+    // Bytes given before the kernel started are waiting already: it hears of them at once.
+    {
+        let mut input_time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+        *input_time = Some(time.share());
+        if !INPUT
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .is_empty()
+        {
+            time.shared().raise(0, IRQ_INPUT);
+        }
+    }
     let first = unsafe { kernel_enter(placed.entry, &table) };
     // The kernel ends on every processor before anything it uses goes: a processor that
     // halts the kernel has stopped the others, and their threads leave it.
@@ -790,6 +856,7 @@ pub fn run_with(
         }
     }
     TABLE.store(std::ptr::null_mut(), Ordering::Release);
+    *INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner()) = None;
     let halted = HALTED.swap(0, Ordering::AcqRel);
     let code = if halted & HALT_SAID != 0 {
         halted as u32 as i32

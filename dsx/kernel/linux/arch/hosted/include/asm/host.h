@@ -145,6 +145,13 @@ struct hosted_host {
 	 * that processor to them: out of its idle wait, or out of the code of a guest thread.
 	 */
 	void (*interrupt_send)(unsigned long processor, unsigned long interrupts);
+	/*
+	 * Bytes typed for the kernel's console, in the order they came: up to `capacity` of them
+	 * into `buffer`. Returns how many, 0 when none waits. The host sets HOSTED_IRQ_INPUT in
+	 * the first processor's word when bytes come, and when the kernel starts with bytes
+	 * already waiting.
+	 */
+	unsigned long (*input)(char *buffer, unsigned long capacity);
 };
 
 #define HOSTED_ACCESS_READ	1U
@@ -156,6 +163,8 @@ struct hosted_host {
 #define HOSTED_IRQ_RESCHEDULE	2UL
 #define HOSTED_IRQ_CALL		4UL
 #define HOSTED_IRQ_STOP		8UL
+/* Bytes for the console wait at the host (input). Only the first processor gets it. */
+#define HOSTED_IRQ_INPUT	16UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -185,5 +194,14 @@ struct tty_driver;
 
 /* The terminal behind the kernel's console, for /dev/console. NULL until it is made. */
 struct tty_driver *hosted_console_device(struct console *console, int *index);
+
+/* Takes the bytes the host has for the console into its terminal (HOSTED_IRQ_INPUT). */
+#ifdef CONFIG_TTY
+void hosted_console_input(void);
+#else
+static inline void hosted_console_input(void)
+{
+}
+#endif
 
 #endif

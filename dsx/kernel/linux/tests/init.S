@@ -18,6 +18,9 @@
  * Then it checks that the processor it sees is the host's own: 7. /proc/cpuinfo names a
  * processor for each one the kernel has, each under the name the program's own cpuid gives.
  *
+ * Then it checks that what is typed reaches it: 8. it reads a line from its console, the one
+ * the host process is given on its own input ("dsx").
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -353,6 +356,23 @@ fault_after:
 	cmpq	threads(%rip), %rax
 	jne	failed
 
+	/*
+	 * 8. The line typed for the console: the host process passes what it is given on its
+	 * input to the kernel, and the console hands the program the line.
+	 */
+	xorl	%eax, %eax		/* read */
+	xorl	%edi, %edi
+	leaq	typed(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	movl	$91, %ebx
+	cmpq	$(expected_end - expected), %rax
+	jne	failed
+	movl	typed(%rip), %eax
+	movl	$92, %ebx
+	cmpl	expected(%rip), %eax
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -531,6 +551,10 @@ cpuinfo_path:
 processor_line:
 	.ascii	"processor\t: "
 processor_line_end:
+/* The line the eighth check is typed. */
+expected:
+	.ascii	"dsx\n"
+expected_end:
 
 	.bss
 	.balign	8
@@ -570,3 +594,6 @@ text:
 	.skip	TEXT_SIZE
 brand:
 	.skip	52
+/* The line the eighth check read. */
+typed:
+	.skip	16

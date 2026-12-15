@@ -4,11 +4,15 @@
  * process shows the kernel's own messages. The kernel opens it for its first program, as the
  * program's input, output and errors.
  *
- * Nothing can be read from it yet: the host hands the kernel no input, so a read waits.
+ * What is typed for it comes from the host: the host keeps the bytes and raises an interrupt,
+ * and the kernel takes them into the terminal, which hands them to whoever reads it. Bytes
+ * that come before the terminal is open wait at the host until it opens.
  */
 
 #include <linux/console.h>
 #include <linux/init.h>
+#include <linux/spinlock.h>
+#include <linux/tty_flip.h>
 #include <linux/tty.h>
 #include <linux/tty_driver.h>
 #include <linux/tty_port.h>
@@ -20,14 +24,35 @@
 
 static struct tty_driver *hosted_tty_driver;
 static struct tty_port hosted_tty_port;
+/* The interrupt and the terminal's opening both take bytes in; one at a time does. */
+static DEFINE_SPINLOCK(hosted_input_lock);
 
 /* The port is no hardware: there is nothing to turn on, to turn off or to wait for. */
 static const struct tty_port_operations hosted_tty_port_ops = {
 };
 
+void hosted_console_input(void)
+{
+	u8 bytes[64];
+	unsigned long length, flags;
+
+	if (!tty_port_initialized(&hosted_tty_port))
+		return;
+	spin_lock_irqsave(&hosted_input_lock, flags);
+	while ((length = hosted_host->input((char *)bytes, sizeof(bytes))) != 0)
+		tty_insert_flip_string(&hosted_tty_port, bytes, length);
+	spin_unlock_irqrestore(&hosted_input_lock, flags);
+	tty_flip_buffer_push(&hosted_tty_port);
+}
+
 static int hosted_tty_open(struct tty_struct *tty, struct file *file)
 {
-	return tty_port_open(&hosted_tty_port, tty, file);
+	int error = tty_port_open(&hosted_tty_port, tty, file);
+
+	/* What was typed before the terminal opened. */
+	if (!error)
+		hosted_console_input();
+	return error;
 }
 
 static void hosted_tty_close(struct tty_struct *tty, struct file *file)
