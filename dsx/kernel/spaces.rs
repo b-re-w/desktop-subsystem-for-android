@@ -7,6 +7,7 @@
 //! run a thread of a space and hears why the thread left its code. [`Spaces`] is what a host
 //! answers those calls with.
 
+use crate::owners::Owners;
 use dsx_memory::{Access, Pool};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
@@ -30,8 +31,23 @@ pub trait Spaces: Sync {
     /// which are the host's to use until the space is closed.
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64>;
 
-    /// The kernel has no use for the space any more. Nothing of it is named again.
-    fn close(&self, space: u64);
+    /// Where the bytes of each page of the kernel's memory are, on a host that puts some into
+    /// the memory of the process that uses them. `None` when all stay in the kernel's.
+    fn owners(&self) -> Option<&Owners> {
+        None
+    }
+
+    /// The kernel is about to touch what is in the page at `at` of its memory. When this
+    /// returns, the bytes are there, and they stay there.
+    fn bring(&self, _at: u64) {}
+
+    /// The `pages` pages from `at` are free: no space has them, and their bytes are lost.
+    fn drop_pages(&self, _at: u64, _pages: u64) {}
+
+    /// The kernel has no use for the space any more. Nothing of it is named again. With
+    /// `shared`, another space may have pages that this one had, and the bytes of those are
+    /// brought into the kernel's memory first.
+    fn close(&self, space: u64, shared: bool);
 
     /// `pages` pages of the kernel's physical memory from byte `at` appear at the address
     /// `guest`, replacing whatever was there, for the process to use as `access` says.
@@ -177,7 +193,7 @@ impl Spaces for NoSpaces {
         None
     }
 
-    fn close(&self, _space: u64) {}
+    fn close(&self, _space: u64, _shared: bool) {}
 
     fn map(&self, _space: u64, _guest: u64, _pages: u64, _at: u64, _access: Access) {}
 
@@ -285,7 +301,7 @@ impl Spaces for Recorded {
         Some(space)
     }
 
-    fn close(&self, space: u64) {
+    fn close(&self, space: u64, _shared: bool) {
         self.record().open.remove(&space);
     }
 

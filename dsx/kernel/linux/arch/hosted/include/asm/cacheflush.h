@@ -23,6 +23,15 @@ void hosted_copy_for_other(void *to, const void *from, unsigned long count, bool
 #define copy_from_user_page(vma, page, address, to, from, count)	\
 	hosted_copy_for_other(to, from, count, true)
 
+/*
+ * The kernel took hold of a page of a process, to read or write it itself. Nothing is flushed:
+ * the page comes into the kernel's memory if it is in the process's.
+ */
+struct vm_area_struct;
+struct page;
+#define ARCH_HAS_FLUSH_ANON_PAGE
+void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long address);
+
 #include <asm-generic/cacheflush.h>
 
 #endif

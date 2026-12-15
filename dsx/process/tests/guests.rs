@@ -5,6 +5,7 @@
 //! running.
 #![cfg(windows)]
 
+use dsx_kernel::owners::Owner;
 use dsx_kernel::shown::Shown;
 use dsx_kernel::spaces::{Left, Registers, Spaces, FLAGS, IP, REGISTERS};
 use dsx_memory::{Access, Pool, PAGE, VIEW};
@@ -90,7 +91,7 @@ fn a_page_taken_away_is_gone(others: u64) {
             })
         );
     });
-    guests.close(space);
+    guests.close(space, false);
 }
 
 /// Two processes add to a word of a file that both map, and the file has what they wrote. Then
@@ -170,7 +171,7 @@ fn fr51_processes_write_a_mapped_file_and_let_go_of_it_while_they_wait() {
     guests.unmap(space, DATA_AT, 1);
     shown.hide(VIEW, &guests).unwrap();
     for (space, _) in made {
-        guests.close(space);
+        guests.close(space, false);
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -183,4 +184,148 @@ fn fr48_a_page_taken_away_is_gone_for_a_thread_that_runs_meanwhile() {
 #[test]
 fn fr48_a_page_taken_away_is_gone_when_more_changes_wait_than_the_queue_holds() {
     a_page_taken_away_is_gone(600);
+}
+
+/// A guest whose processes each add to the word at `DATA_AT` and ask the kernel something, over
+/// and over.
+struct Adders {
+    pool: Arc<Pool>,
+    guests: Guests,
+}
+
+/// The kernel's page that a test hands out. Those before it are the queues' and the code's.
+const PAGE_AT: u64 = 9 * PAGE;
+
+impl Adders {
+    fn new() -> Option<Self> {
+        if !Compartment::available() {
+            eprintln!("skipped: this computer's hypervisor is off");
+            return None;
+        }
+        // again: inc qword [DATA_AT]; syscall; jmp again
+        let code = [
+            0x48, 0xFF, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x0F, 0x05, 0xEB, 0xF4,
+        ];
+        let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+        pool.commit(0, pool.len()).unwrap();
+        pool.write(8 * PAGE, &code).unwrap();
+        let guests = Guests::new(HOST.into());
+        guests.begin(&pool);
+        Some(Self { pool, guests })
+    }
+
+    fn process(&self, number: u64) -> (u64, u64) {
+        let space = self.guests.open(number * 2 * PAGE, QUEUE_PAGES).unwrap();
+        self.guests
+            .map(space, CODE_AT, 1, 8 * PAGE, Access::READ_EXECUTE);
+        (space, self.guests.thread_open(space).unwrap())
+    }
+
+    /// Runs the thread from its code's beginning until it leaves it.
+    fn add(&self, thread: u64) -> Left {
+        let mut registers: Registers = [0; REGISTERS];
+        registers[IP] = CODE_AT;
+        registers[FLAGS] = 0x202;
+        self.guests
+            .run(0, thread, &mut registers, true, &AtomicU64::new(0))
+    }
+
+    /// The kernel takes the page for a process, as zeros. What is in it is from before.
+    fn hand_out(&self, space: u64) {
+        self.pool.write(PAGE_AT, &[0xEE; 64]).unwrap();
+        self.guests.owners().unwrap().set(PAGE_AT, Owner::New);
+        self.guests
+            .map(space, DATA_AT, 1, PAGE_AT, Access::READ_WRITE);
+    }
+
+    fn owner(&self) -> Owner {
+        self.guests.owners().unwrap().of(PAGE_AT)
+    }
+
+    /// The word in the kernel's memory, after the kernel asked for it.
+    fn word(&self) -> u64 {
+        self.guests.bring(PAGE_AT);
+        assert_eq!(self.owner(), Owner::Kernel);
+        let mut bytes = [0; 8];
+        self.pool.read(PAGE_AT, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    }
+}
+
+#[test]
+fn fr44_a_new_page_is_the_processs_own_until_the_kernel_touches_it() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    let own = Owner::Space {
+        space,
+        guest: DATA_AT,
+    };
+    assert_eq!(guest.owner(), own);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.owner(), own);
+    assert_eq!(guest.word(), 2);
+    // From now on both have the same page.
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.word(), 3);
+    guest.guests.close(space, false);
+}
+
+#[test]
+fn fr44_a_page_another_process_has_too_is_the_same_page_for_both() {
+    let Some(guest) = Adders::new() else { return };
+    let ((maker, first), (made, second)) = (guest.process(0), guest.process(1));
+    guest.hand_out(maker);
+    assert_eq!(guest.add(first), Left::Syscall);
+    guest
+        .guests
+        .map(made, DATA_AT, 1, PAGE_AT, Access::READ_WRITE);
+    assert_eq!(guest.owner(), Owner::Kernel);
+    assert_eq!(guest.add(second), Left::Syscall);
+    assert_eq!(guest.add(first), Left::Syscall);
+    assert_eq!(guest.word(), 3);
+    guest.guests.close(maker, true);
+    guest.guests.close(made, false);
+}
+
+#[test]
+fn fr44_what_a_process_wrote_outlives_it_when_another_has_the_page() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    guest.guests.unmap(space, DATA_AT, 1);
+    guest.guests.thread_close(thread);
+    guest.guests.close(space, true);
+    assert_eq!(guest.word(), 1);
+}
+
+#[test]
+fn fr44_a_freed_page_holds_nothing_of_the_process_that_had_it() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    for _ in 0..3 {
+        guest.hand_out(space);
+        assert_eq!(guest.add(thread), Left::Syscall);
+        guest.guests.unmap(space, DATA_AT, 1);
+        guest.guests.drop_pages(PAGE_AT, 1);
+        assert_eq!(guest.owner(), Owner::Kernel);
+    }
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    assert_eq!(guest.word(), 1);
+    guest.guests.close(space, false);
+}
+
+#[test]
+fn fr44_a_new_page_for_a_program_that_does_not_run_yet_is_zeros_in_the_kernels_memory() {
+    let Some(guest) = Adders::new() else { return };
+    let space = guest.guests.open(0, QUEUE_PAGES).unwrap();
+    guest.hand_out(space);
+    assert_eq!(guest.owner(), Owner::Kernel);
+    let mut there = [1; 64];
+    guest.pool.read(PAGE_AT, &mut there).unwrap();
+    assert_eq!(there, [0; 64]);
+    guest.guests.close(space, false);
 }

@@ -48,7 +48,7 @@ pub struct HostTable {
     /// The address spaces of the guest's processes ([`Spaces`]). A space is a number that
     /// is never 0; 0 from `space_open` says the host has no room for one.
     space_open: unsafe extern "sysv64" fn(queue_at: u64, queue_pages: u64) -> u64,
-    space_close: unsafe extern "sysv64" fn(space: u64),
+    space_close: unsafe extern "sysv64" fn(space: u64, shared: u64),
     space_map: unsafe extern "sysv64" fn(space: u64, guest: u64, pages: u64, at: u64, access: u32),
     space_unmap: unsafe extern "sysv64" fn(space: u64, guest: u64, pages: u64),
     /// The threads that run the code of the guest's processes ([`Spaces`]). A thread is a
@@ -163,6 +163,12 @@ pub struct HostTable {
     memory_free: unsafe extern "sysv64" fn(at: u64, len: u64) -> u64,
     /// `count` words nobody can foresee. 0 when the host has none.
     random: unsafe extern "sysv64" fn(words: *mut u64, count: u64) -> u64,
+    /// Where the bytes of each page are ([`crate::owners::Owners::address`]), 0 when all are in
+    /// the kernel's memory. The kernel has them there ([`Spaces::bring`]) before it touches
+    /// them, and says when pages are free ([`Spaces::drop_pages`]).
+    page_owners: u64,
+    page_bring: unsafe extern "sysv64" fn(at: u64),
+    page_drop: unsafe extern "sysv64" fn(at: u64, pages: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -733,9 +739,21 @@ extern "sysv64" fn space_open(queue_at: u64, queue_pages: u64) -> u64 {
         .unwrap_or(0)
 }
 
-extern "sysv64" fn space_close(space: u64) {
+extern "sysv64" fn space_close(space: u64, shared: u64) {
     if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
-        spaces.close(space);
+        spaces.close(space, shared != 0);
+    }
+}
+
+extern "sysv64" fn page_bring(at: u64) {
+    if let Some(spaces) = spaces() {
+        spaces.bring(at);
+    }
+}
+
+extern "sysv64" fn page_drop(at: u64, pages: u64) {
+    if let Some(spaces) = spaces() {
+        spaces.drop_pages(at, pages);
     }
 }
 
@@ -1063,6 +1081,8 @@ on_the_hosts_stack! {
     table_file_hide => file_hide;
     table_memory_free => memory_free;
     table_random => random;
+    table_page_bring => page_bring;
+    table_page_drop => page_drop;
 }
 
 extern "sysv64" {
@@ -1071,7 +1091,7 @@ extern "sysv64" {
     fn table_timer(nanoseconds: u64);
     fn table_idle();
     fn table_space_open(queue_at: u64, queue_pages: u64) -> u64;
-    fn table_space_close(space: u64);
+    fn table_space_close(space: u64, shared: u64);
     fn table_space_map(space: u64, guest: u64, pages: u64, at: u64, access: u32);
     fn table_space_unmap(space: u64, guest: u64, pages: u64);
     fn table_guest_open(space: u64) -> u64;
@@ -1138,6 +1158,8 @@ extern "sysv64" {
     fn table_file_hide(at: u64);
     fn table_memory_free(at: u64, len: u64) -> u64;
     fn table_random(words: *mut u64, count: u64) -> u64;
+    fn table_page_bring(at: u64);
+    fn table_page_drop(at: u64, pages: u64);
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1333,6 +1355,9 @@ pub fn run_with(
         file_hide: table_file_hide,
         memory_free: table_memory_free,
         random: table_random,
+        page_owners: spaces.owners().map_or(0, |owners| owners.address()),
+        page_bring: table_page_bring,
+        page_drop: table_page_drop,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

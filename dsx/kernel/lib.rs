@@ -7,6 +7,7 @@
 //!
 //! - [`image`]: reading the kernel's image and placing it in memory.
 //! - [`fault`]: a fault in the kernel's code, taken and reported instead of ending the process.
+//! - [`owners`]: which of the kernel's pages live in the memory of a guest process.
 //! - `shown`: the pages of host files that the kernel has among its own.
 //! - `time`: the clock, the timer and the waiting that the host gives the kernel.
 //! - [`spaces`]: the address spaces of the guest's processes, as the kernel's host keeps them.
@@ -18,6 +19,8 @@
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod fault;
 pub mod image;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub mod owners;
 #[cfg(all(target_arch = "x86_64", windows))]
 pub mod shown;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]

@@ -82,6 +82,7 @@ static bool hold_page(struct held *held, unsigned long address, bool write)
 	if (!pfn_valid(pte_pfn(pte)))
 		goto absent;
 	held->at = pfn_to_virt(pte_pfn(pte));
+	hosted_page_here(held->at);
 	return true;
 absent:
 	if (held->lock)
