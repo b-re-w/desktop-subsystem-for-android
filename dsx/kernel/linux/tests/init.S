@@ -36,6 +36,9 @@
  * registers and memory while the child is stopped, has it run one instruction, and stops it
  * at a breakpoint it puts in the child's code.
  *
+ * Then it checks what the kernel tells of itself: 14. the functions the program's own task is
+ * in, and an event of the kernel that the program turned on.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -110,6 +113,8 @@
 #define REG_CALL	120
 #define REG_RIP		128
 #define FP_XMM0		160
+/* The fourteenth check: the fewest functions a task that reads its own stack is in. */
+#define LEAST_DEPTH	4
 
 	.text
 	.globl	_start
@@ -733,6 +738,72 @@ fault_after:
 	cmpl	$(CHILD_STATUS << 8), %eax
 	jne	failed
 
+	/* 14. One line for each function between this program and the read itself. */
+	leaq	stack_path(%rip), %rdi
+	call	read_whole
+	movl	$191, %ebx
+	js	failed
+	leaq	stack_entry(%rip), %rsi
+	movl	$(stack_entry_end - stack_entry), %edx
+	call	count
+	movl	$192, %ebx
+	cmpq	$LEAST_DEPTH, %rax
+	jb	failed
+	/* The event of a processor going from one task to another, which a sleep makes happen. */
+	movl	$83, %eax		/* mkdir */
+	leaq	tracing_dir(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	movl	$165, %eax		/* mount */
+	leaq	tracefs_name(%rip), %rdi
+	leaq	tracing_dir(%rip), %rsi
+	leaq	tracefs_name(%rip), %rdx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	movl	$193, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	event_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$194, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r14
+	movl	$1, %eax		/* write */
+	movq	%r14, %rdi
+	leaq	event_on(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	movl	$195, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	movl	$35, %eax		/* nanosleep */
+	leaq	short_sleep(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$1, %eax		/* write */
+	movq	%r14, %rdi
+	leaq	event_off(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	movl	$196, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	leaq	trace_path(%rip), %rdi
+	call	read_whole
+	movl	$197, %ebx
+	js	failed
+	leaq	event_name(%rip), %rsi
+	movl	$(event_name_end - event_name), %edx
+	call	count
+	movl	$198, %ebx
+	testq	%rax, %rax
+	jz	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -984,6 +1055,37 @@ restorer:
 	syscall
 	ud2
 
+/*
+ * Reads the file named at rdi into text, as far as that has room, and leaves the number of
+ * bytes in r15. Negative when the file could not be read.
+ */
+read_whole:
+	movl	$2, %eax		/* open, to read */
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	2f
+	movq	%rax, %r8
+	xorl	%r15d, %r15d
+1:	xorl	%eax, %eax		/* read */
+	movq	%r8, %rdi
+	leaq	text(%rip), %rsi
+	addq	%r15, %rsi
+	movl	$TEXT_SIZE, %edx
+	subq	%r15, %rdx
+	syscall
+	testq	%rax, %rax
+	js	2f
+	jz	3f
+	addq	%rax, %r15
+	jmp	1b
+3:	movl	$3, %eax		/* close */
+	movq	%r8, %rdi
+	syscall
+	testq	%rax, %rax
+2:	ret
+
 /* How many times the rdx bytes at rsi are in the r15 bytes read into text. */
 count:
 	xorl	%eax, %eax
@@ -1018,6 +1120,8 @@ soon:
 /* A timespec far longer than the test may take. */
 long_sleep:
 	.quad	60, 0
+short_sleep:
+	.quad	0, 20000000
 proc_name:
 	.asciz	"proc"
 proc_dir:
@@ -1046,6 +1150,26 @@ pts0_path:
 pty_line:
 	.ascii	"pty\n"
 pty_line_end:
+stack_path:
+	.asciz	"/proc/self/stack"
+stack_entry:
+	.ascii	"[<0>]"
+stack_entry_end:
+tracefs_name:
+	.asciz	"tracefs"
+tracing_dir:
+	.asciz	"/tracing"
+event_path:
+	.asciz	"/tracing/events/sched/sched_switch/enable"
+event_on:
+	.ascii	"1"
+event_off:
+	.ascii	"0"
+trace_path:
+	.asciz	"/tracing/trace"
+event_name:
+	.ascii	"sched_switch: "
+event_name_end:
 	.balign	4
 /* 0: the other end of a pseudo terminal is unlocked. */
 unlocked:
