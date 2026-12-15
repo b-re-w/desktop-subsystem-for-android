@@ -4152,6 +4152,15 @@ pub struct KeyControl {
     /// 1 a drag. 0 for the other kinds.
     #[prost(uint32, tag = "15")]
     pub mode: u32,
+    /// The name the user gave the control, shown in its caption and the editor; empty for none.
+    #[prost(string, tag = "16")]
+    pub name: ::prost::alloc::string::String,
+    /// How opaque the control is drawn while playing, in percent (20 to 100); 0 for fully.
+    #[prost(uint32, tag = "17")]
+    pub opacity: u32,
+    /// True when the control's hint is not drawn while playing; it still works.
+    #[prost(bool, tag = "18")]
+    pub hint_hidden: bool,
 }
 /// A named key map of an app besides the one in use: its controls, kept as KeyMap keeps the
 /// current one.

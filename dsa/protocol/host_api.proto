@@ -3718,6 +3718,12 @@ message KeyControl {
   // that is inside its circle), 2 in eight directions only. How a SCROLL works: 0 a pinch,
   // 1 a drag. 0 for the other kinds.
   uint32 mode = 15;
+  // The name the user gave the control, shown in its caption and the editor; empty for none.
+  string name = 16;
+  // How opaque the control is drawn while playing, in percent (20 to 100); 0 for fully.
+  uint32 opacity = 17;
+  // True when the control's hint is not drawn while playing; it still works.
+  bool hint_hidden = 18;
 }
 
 // A named key map of an app besides the one in use: its controls, kept as KeyMap keeps the
