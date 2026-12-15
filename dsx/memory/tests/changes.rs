@@ -18,6 +18,24 @@ fn change(number: u64) -> Change {
             at: number << 33,
             access: Access::READ,
         }
+    } else if number % 7 == 0 {
+        Change::MapOwn {
+            guest: number * PAGE,
+            pages: number + 1,
+            at: number << 33,
+            access: Access::READ_WRITE,
+        }
+    } else if number % 11 == 0 {
+        Change::Bring {
+            guest: number * PAGE,
+            pages: number + 1,
+            at: number << 33,
+        }
+    } else if number % 13 == 0 {
+        Change::Drop {
+            pages: number + 1,
+            at: number << 33,
+        }
     } else {
         Change::Map {
             guest: number * PAGE,

@@ -212,6 +212,53 @@ fn fr48_a_guest_process_runs_code_whose_calls_and_faults_reach_the_kernel_proces
 }
 
 #[test]
+fn fr44_a_process_writes_to_a_page_of_its_own_and_the_kernel_has_it_brought() {
+    if !hypervisor() {
+        return;
+    }
+    // mov eax, 39; syscall; mov [DATA_AT], eax; mov edi, [DATA_AT]; mov eax, 60; syscall
+    let code = [
+        0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x89, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x8B,
+        0x3C, 0x25, 0x00, 0x00, 0x60, 0x00, 0xB8, 0x3C, 0x00, 0x00, 0x00, 0x0F, 0x05,
+    ];
+    let (queue, text, data) = (0, 2 * PAGE, 3 * PAGE);
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 4 * PAGE).unwrap();
+    pool.write(text, &code).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, queue, 2).unwrap();
+    let (channel, changes) = (guest.channel.clone(), &guest.changes);
+    started(channel.next());
+    assert!(changes.push(map(CODE_AT, text, Access::READ_EXECUTE)));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()), (GETPID, 0));
+    channel.reply(Reply::Return(1234));
+    assert!(matches!(channel.next(), Some(Request::Memory { .. })));
+    assert!(changes.push(Change::MapOwn {
+        guest: DATA_AT,
+        pages: 1,
+        at: data,
+        access: Access::READ_WRITE,
+    }));
+    channel.reply(Reply::Resume);
+    assert_eq!(number_and_first(channel.next()), (EXIT, 1234));
+    let mut there = [0; 4];
+    pool.read(data, &mut there).unwrap();
+    assert_eq!(there, [0; 4], "the pool has nothing of the page");
+
+    // No thread of the process has to wait in the kernel for it.
+    assert!(changes.push(Change::Bring {
+        guest: DATA_AT,
+        pages: 1,
+        at: data,
+    }));
+    assert!(guest.settle());
+    pool.read(data, &mut there).unwrap();
+    assert_eq!(there, 1234u32.to_le_bytes());
+    channel.reply(Reply::Exit(0));
+    assert_eq!(guest.wait().unwrap().code(), Some(0));
+}
+
+#[test]
 fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
     if !hypervisor() {
         return;
