@@ -16,7 +16,7 @@ struct Recorder {
 }
 
 impl Attach for Recorder {
-    type Error = ();
+    type Error = std::io::Error;
 
     unsafe fn attach(
         &self,
@@ -24,7 +24,7 @@ impl Attach for Recorder {
         memory: *mut u8,
         len: usize,
         access: Access,
-    ) -> Result<(), ()> {
+    ) -> std::io::Result<()> {
         let kind = match (access.write, access.execute) {
             (true, _) => "rw",
             (false, true) => "rx",
@@ -39,7 +39,7 @@ impl Attach for Recorder {
         Ok(())
     }
 
-    fn detach(&self, guest: u64, len: usize) -> Result<(), ()> {
+    fn detach(&self, guest: u64, len: usize) -> std::io::Result<()> {
         self.calls
             .borrow_mut()
             .push(format!("detach {:#x}+{}", guest, len as u64 / PAGE));

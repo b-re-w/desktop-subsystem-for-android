@@ -69,6 +69,16 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// What the host says when it does not give a part of a file to attach.
+impl From<std::io::Error> for Error {
+    fn from(error: std::io::Error) -> Self {
+        Self {
+            call: "showing a part of a file",
+            code: error.raw_os_error().unwrap_or(0),
+        }
+    }
+}
+
 /// One guest process's isolation compartment.
 pub struct Compartment {
     host: host::Compartment,

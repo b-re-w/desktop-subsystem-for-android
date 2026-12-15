@@ -18,6 +18,14 @@ const READ: u64 = 1;
 const WRITE: u64 = 1 << 1;
 const EXECUTE: u64 = 1 << 2;
 const MAP: u64 = 1 << 8;
+// The pages are a file's, whose handle is in the upper half of the flags.
+const FILE: u64 = 1 << 9;
+
+fn bits(access: Access) -> u64 {
+    (if access.read { READ } else { 0 })
+        | (if access.write { WRITE } else { 0 })
+        | (if access.execute { EXECUTE } else { 0 })
+}
 
 /// One end of a process's queue of changes.
 pub struct Changes {
@@ -75,13 +83,18 @@ impl Changes {
                 pages,
                 at,
                 access,
+            } => (guest, pages, at, MAP | bits(access)),
+            Change::MapFile {
+                guest,
+                pages,
+                file,
+                at,
+                access,
             } => (
                 guest,
                 pages,
                 at,
-                MAP | if access.read { READ } else { 0 }
-                    | if access.write { WRITE } else { 0 }
-                    | if access.execute { EXECUTE } else { 0 },
+                MAP | FILE | bits(access) | (file as u64) << 32,
             ),
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
         };
@@ -109,16 +122,25 @@ impl Changes {
         while read != written && (changes.len() as u64) < self.capacity {
             let field = |field| self.record(read, field).load(Ordering::Relaxed);
             let (guest, pages, at, flags) = (field(0), field(1), field(2), field(3));
-            changes.push(if flags & MAP != 0 {
+            let access = Access {
+                read: flags & READ != 0,
+                write: flags & WRITE != 0,
+                execute: flags & EXECUTE != 0,
+            };
+            changes.push(if flags & MAP != 0 && flags & FILE != 0 {
+                Change::MapFile {
+                    guest,
+                    pages,
+                    file: (flags >> 32) as u32,
+                    at,
+                    access,
+                }
+            } else if flags & MAP != 0 {
                 Change::Map {
                     guest,
                     pages,
                     at,
-                    access: Access {
-                        read: flags & READ != 0,
-                        write: flags & WRITE != 0,
-                        execute: flags & EXECUTE != 0,
-                    },
+                    access,
                 }
             } else {
                 Change::Unmap { guest, pages }
