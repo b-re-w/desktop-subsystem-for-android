@@ -74,6 +74,7 @@ fn options() -> Options {
         map_range: 1 << 20,
         command_line: "quiet loglevel=0".into(),
         processors: 1,
+        folders: Vec::new(),
     }
 }
 

@@ -819,7 +819,7 @@ fn seconds_of(time: Option<SystemTime>) -> (u64, u64) {
 }
 
 /// The Linux error number for a host error, from what kind of error it is.
-fn errno_of(error: io::Error) -> Errno {
+pub(crate) fn errno_of(error: io::Error) -> Errno {
     use io::ErrorKind as Kind;
     match error.kind() {
         Kind::NotFound => errno::ENOENT,

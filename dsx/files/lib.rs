@@ -5,12 +5,16 @@
 //! - [`file_write`]: writing a file so that a reader never sees half of it.
 //! - [`file_share`]: the user's host folders in the guest's shared storage, served over 9P,
 //!   and each host's way of finding those folders and acting as their user.
+//! - [`folder`] (Windows and Linux): the same folders as a file system of the guest's kernel,
+//!   which runs as a host process and calls the host for each file.
 //! - `safe_fs` (Windows): file operations a service running as SYSTEM makes in a folder its
 //!   user can change, and [`safe_paths`], the path comparisons they check with and the names no
 //!   file can take on some hosts.
 
 pub mod file_share;
 pub mod file_write;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod folder;
 pub mod paths;
 #[cfg(windows)]
 #[path = "safe_fs.mingw.rs"]

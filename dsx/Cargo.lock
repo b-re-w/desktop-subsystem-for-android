@@ -429,6 +429,7 @@ dependencies = [
 name = "dsx-kernel"
 version = "0.1.0"
 dependencies = [
+ "dsx-files",
  "dsx-memory",
  "libc",
  "windows-sys 0.61.2",

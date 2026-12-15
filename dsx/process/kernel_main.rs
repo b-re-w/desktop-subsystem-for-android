@@ -1,16 +1,25 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
-//! `dsx-process-kernel [--inside <container>] <kernel image> [command line]`. The process ends
-//! with the code the kernel halted with, or with 3 when its code faulted, after saying where.
+//! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... <kernel image>
+//! [command line]`. The process ends with the code the kernel halted with, or with 3 when its
+//! code faulted, after saying where.
+//!
+//! `--folder` gives the kernel a folder of the host, which it mounts by that name
+//! (`mount -t hosted <name> <where>`).
 //!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
-//! the kernel and its guest processes read the folders of this program and of the image and
-//! nothing else of the user's. It waits for that run and ends with its code.
+//! the kernel and its guest processes read the folders of this program and of the image, the
+//! folders given with `--folder`, and nothing else of the user's. It waits for that run and ends with its code.
 
 use std::process::ExitCode;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-fn inside(name: &str, image: &std::path::Path, rest: &[String]) -> std::io::Result<u32> {
+fn inside(
+    name: &str,
+    shared: &[(String, std::path::PathBuf)],
+    image: &std::path::Path,
+    rest: &[String],
+) -> std::io::Result<u32> {
     use dsx_process::contain::Container;
 
     let own = std::env::current_exe()?;
@@ -18,9 +27,15 @@ fn inside(name: &str, image: &std::path::Path, rest: &[String]) -> std::io::Resu
     let folders: Vec<_> = [own.parent(), image.parent()]
         .into_iter()
         .flatten()
+        .chain(shared.iter().map(|(_, path)| path.as_path()))
         .collect();
     let container = Container::open(name)?;
-    let mut arguments = vec![image.to_string_lossy().into_owned()];
+    let mut arguments = Vec::new();
+    for (name, path) in shared {
+        arguments.push("--folder".to_owned());
+        arguments.push(format!("{name}={}", path.display()));
+    }
+    arguments.push(image.to_string_lossy().into_owned());
     arguments.extend_from_slice(rest);
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let ended = folders
@@ -46,20 +61,39 @@ fn main() -> ExitCode {
     use std::io::Write;
 
     let mut arguments = std::env::args_os().skip(1);
-    let usage = "usage: dsx-process-kernel [--inside <container>] <kernel image> [command line]";
-    let Some(path) = arguments.next() else {
-        eprintln!("{usage}");
-        return ExitCode::from(2);
-    };
-    if path == "--inside" {
-        let (Some(name), Some(image)) = (arguments.next(), arguments.next()) else {
+    let usage = "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
+                 <kernel image> [command line]";
+    let mut container = None;
+    let mut folders = Vec::new();
+    let path = loop {
+        let next = arguments.next();
+        let known = match next.as_deref().and_then(|next| next.to_str()) {
+            Some("--inside") => arguments.next().map(|name| container = Some(name)),
+            Some("--folder") => arguments
+                .next()
+                .as_deref()
+                .and_then(|folder| folder.to_str()?.split_once('='))
+                .and_then(|(name, path)| {
+                    let path = std::path::absolute(path).ok()?;
+                    folders.push((name.to_owned(), path));
+                    Some(())
+                }),
+            _ => match next {
+                Some(path) => break path,
+                None => None,
+            },
+        };
+        if known.is_none() {
             eprintln!("{usage}");
             return ExitCode::from(2);
-        };
+        }
+    };
+    if let Some(name) = container {
+        let image = path;
         let rest: Vec<String> = arguments
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
-        return match inside(&name.to_string_lossy(), image.as_ref(), &rest) {
+        return match inside(&name.to_string_lossy(), &folders, image.as_ref(), &rest) {
             Ok(code) => ExitCode::from(code as u8),
             Err(why) => {
                 eprintln!("the kernel could not be run in the container: {why}");
@@ -89,6 +123,7 @@ fn main() -> ExitCode {
         command_line,
         // As many processors as the host has, each a thread of this process.
         processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
+        folders,
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.

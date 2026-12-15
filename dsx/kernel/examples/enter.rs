@@ -33,6 +33,7 @@ fn main() -> ExitCode {
         command_line,
         // As many processors as the host has, each a thread of this process.
         processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
+        folders: Vec::new(),
     };
     // Each piece is written through at once, so what the kernel said last is not lost if it
     // takes the process down.

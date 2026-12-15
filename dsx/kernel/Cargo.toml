@@ -13,6 +13,8 @@ path = "lib.rs"
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 # The kernel's physical memory is a pool, so a guest process can be given its pages.
 dsx-memory = { path = "../memory" }
+# The host's folders that the kernel shows as a file system.
+dsx-files.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The memory the kernel's image and its physical memory are placed in.

@@ -52,6 +52,10 @@
  * child reads many pages the program wrote, finds what was written in each, takes far fewer
  * faults than there are pages, and says what one page cost.
  *
+ * Then it checks a folder of the host: 18. it mounts the one the host process calls "shared",
+ * finds a file there with its size and owner, reads it, is refused writing it, lists the
+ * folder, finds no file that is not there, and says what looking at a file and reading it cost.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -144,6 +148,17 @@
 #define USAGE_FAULTS	64
 #define USAGE_SIZE	144
 #define READ_WRITE	3
+/* The eighteenth check: how often each thing is done, and where struct stat has what. */
+#define LOOKS		500
+#define O_DIRECTORY	0x10000
+#define ENOENT		2
+#define EROFS		30
+#define STAT_MODE	24
+#define STAT_UID	28
+#define STAT_SIZE	48
+#define STAT_ROOM	144
+#define FILE_MODE	0100660
+#define OWNER		1000
 #define MAP_OWN		0x22		/* MAP_PRIVATE, MAP_ANONYMOUS */
 
 	.text
@@ -1035,6 +1050,122 @@ fault_after:
 	cmpq	$INHERITED, (%r13)
 	jne	failed
 
+	/* 18. */
+	movl	$165, %eax		/* mount */
+	leaq	shared_name(%rip), %rdi
+	leaq	shared_dir(%rip), %rsi
+	leaq	shared_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	shared_options(%rip), %r8
+	syscall
+	movl	$231, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	call	look_at_word
+	movl	$232, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$233, %ebx
+	cmpq	$(word_end - word), about_file + STAT_SIZE(%rip)
+	jne	failed
+	cmpl	$OWNER, about_file + STAT_UID(%rip)
+	jne	failed
+	cmpl	$FILE_MODE, about_file + STAT_MODE(%rip)
+	jne	failed
+	leaq	word_path(%rip), %rdi
+	call	read_whole
+	movl	$234, %ebx
+	js	failed
+	movl	$235, %ebx
+	cmpq	$(word_end - word), %r15
+	jne	failed
+	leaq	word(%rip), %rsi
+	movl	$(word_end - word), %edx
+	call	count
+	movl	$236, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	movl	$2, %eax		/* open, to write */
+	leaq	word_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$237, %ebx
+	cmpq	$-EROFS, %rax
+	jne	failed
+	movl	$2, %eax		/* open */
+	leaq	absent_path(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$238, %ebx
+	cmpq	$-ENOENT, %rax
+	jne	failed
+	/* The folder's names: both are there, once each. */
+	movl	$2, %eax		/* open */
+	leaq	shared_dir(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	syscall
+	movl	$239, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r14
+	movl	$217, %eax		/* getdents64 */
+	movq	%r14, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	movl	$240, %ebx
+	testq	%rax, %rax
+	jle	failed
+	movq	%rax, %r15
+	leaq	word_name(%rip), %rsi
+	movl	$(word_name_end - word_name), %edx
+	call	count
+	movl	$241, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	leaq	inner_name(%rip), %rsi
+	movl	$(inner_name_end - inner_name), %edx
+	call	count
+	movl	$242, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	movl	$217, %eax		/* getdents64, past the last name */
+	movq	%r14, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	movl	$243, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$LOOKS, %r12d
+1:	call	look_at_word
+	movl	$244, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	decl	%r12d
+	jnz	1b
+	movl	$LOOKS, %ecx
+	leaq	look_cost(%rip), %rsi
+	movl	$(look_cost_end - look_cost), %edx
+	leaq	look_digits_end(%rip), %rdi
+	call	say_cost
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$LOOKS, %r12d
+1:	leaq	word_path(%rip), %rdi
+	call	read_whole
+	movl	$245, %ebx
+	js	failed
+	decl	%r12d
+	jnz	1b
+	movl	$LOOKS, %ecx
+	leaq	read_cost(%rip), %rsi
+	movl	$(read_cost_end - read_cost), %edx
+	leaq	read_digits_end(%rip), %rdi
+	call	say_cost
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -1356,6 +1487,14 @@ restorer:
 	syscall
 	ud2
 
+/* Asks the kernel for the file of the eighteenth check. */
+look_at_word:
+	movl	$4, %eax		/* stat */
+	leaq	word_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	ret
+
 /* The time now, to the timespec at rsi. */
 now:
 	movl	$228, %eax		/* clock_gettime */
@@ -1449,6 +1588,28 @@ count:
 4:	ret
 
 	.section .rodata
+/* What the host process is given for the eighteenth check. */
+shared_name:
+	.asciz	"shared"
+shared_dir:
+	.asciz	"/host"
+shared_type:
+	.asciz	"hosted"
+shared_options:
+	.asciz	"uid=1000,gid=1000"
+word_path:
+	.asciz	"/host/word.txt"
+absent_path:
+	.asciz	"/host/inner/word.txt"
+word:
+	.ascii	"from the host\n"
+word_end:
+word_name:
+	.ascii	"word.txt"
+word_name_end:
+inner_name:
+	.ascii	"inner"
+inner_name_end:
 line:
 	.ascii	"init: a guest program runs\n"
 line_end:
@@ -1552,12 +1713,24 @@ heir_cost:
 heir_digits_end:
 	.ascii	" ns\n"
 heir_cost_end:
+look_cost:
+	.ascii	"init: a look at a file of the host took            "
+look_digits_end:
+	.ascii	" ns\n"
+look_cost_end:
+read_cost:
+	.ascii	"init: a file of the host opened, read and closed took            "
+read_digits_end:
+	.ascii	" ns\n"
+read_cost_end:
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
 
 	.bss
 	.balign	8
+about_file:
+	.skip	STAT_ROOM
 usage:
 	.skip	USAGE_SIZE
 seen:
