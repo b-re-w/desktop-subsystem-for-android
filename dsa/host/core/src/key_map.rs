@@ -2823,6 +2823,9 @@ pub struct Mark {
     /// What the mark says below its key: the controller's buttons or stick, a repeat's
     /// interval, a macro's step count.
     pub detail: String,
+    /// How a joystick works, as its caption names it after its kind ("Fixed"); empty for
+    /// the other kinds and until the window names it.
+    pub mode: String,
 }
 
 /// What a mark says below its key ([`Mark::detail`]).
@@ -2886,6 +2889,7 @@ pub fn marks(
             pressed_sides: [false; 4],
             knob: (0.0, 0.0),
             detail: mark_detail(control),
+            mode: String::new(),
         })
         .collect()
 }

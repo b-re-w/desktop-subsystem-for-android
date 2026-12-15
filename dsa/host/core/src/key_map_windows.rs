@@ -1729,6 +1729,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             .mapper
             .set_size(frame.task_size.0 as f32, frame.task_size.1 as f32);
         let joy = &theme.theme().joy;
+        let fixed = self.theme_text.fixed;
         let mut marks = match &mapped.editor {
             Some(editor) => marks(&editor.map, (left, top), (width, height), editor.selected),
             None if hints && mapped.mapper.active() => {
@@ -1780,6 +1781,12 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 Vec::new()
             }
         };
+        // A joystick's caption says how it works: every joystick stays where it is put.
+        for mark in &mut marks {
+            if mark.kind == ControlKind::Joystick {
+                mark.mode = fixed.to_string();
+            }
+        }
         let length = key_map_theme::press_length(theme.theme(), reduced);
         mapped
             .presses

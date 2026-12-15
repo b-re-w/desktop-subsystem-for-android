@@ -978,6 +978,36 @@ pub fn mark_prims(
                     Align::Center,
                 ));
             }
+            // The caption under the ring: the kind and how it works, on its own backing.
+            if !mark.mode.is_empty() {
+                let small = sizes::SMALL_TEXT * scale;
+                let under = format!(
+                    "{} \u{b7} {}",
+                    kind_word(text_of, hud, ControlKind::Joystick),
+                    mark.mode
+                );
+                let below = cy + radius + 4.0 * scale;
+                let backing = drawn_width(measure, &under, small, t.caption_bold) + 8.0 * scale;
+                let caption = [
+                    cx - backing / 2.0,
+                    below,
+                    cx + backing / 2.0,
+                    below + small * LINE_HEIGHT,
+                ];
+                out.push(Prim::Polygon {
+                    points: shape::rounded(caption, t.radii.caption * scale),
+                    fill: Some(p.caption_bg),
+                    stroke: None,
+                });
+                out.push(text(
+                    caption,
+                    &under,
+                    small,
+                    t.caption_bold,
+                    p.caption_text,
+                    Align::Center,
+                ));
+            }
         }
         ControlKind::MouseView => {
             out.push(Prim::Circle {
@@ -1133,7 +1163,7 @@ pub fn mark_prims(
             let under = if mark.detail.is_empty() {
                 kind_word(text_of, hud, kind)
             } else {
-                format!("{} {}", kind_word(text_of, hud, kind), mark.detail)
+                format!("{} \u{b7} {}", kind_word(text_of, hud, kind), mark.detail)
             };
             // The caption sits below the control, on its own backing.
             let below = rest[3] + 3.0 * scale;
@@ -4103,6 +4133,31 @@ mod tests {
         };
         assert!(!held(&quiet));
         assert!(held(&lit));
+    }
+
+    #[test]
+    fn fr44_a_joystick_says_how_it_works_under_its_ring() {
+        let text = key_map_text(UiLanguage::English);
+        let words = hud_text(UiLanguage::English);
+        let mut marks = marks(&game(), (0.0, 0.0), (1000.0, 500.0), None);
+        let joystick = &mut marks[1];
+        joystick.mode = "Fixed".into();
+        let drawn = mark_prims(
+            joystick,
+            true,
+            1.0,
+            &text,
+            &words,
+            &MonospaceEstimate,
+            ThemeId::Sf.theme(),
+            None,
+        );
+        let caption = format!("{} \u{b7} Fixed", text.joystick);
+        let under = drawn.iter().find_map(|prim| match prim {
+            Prim::Text { rect, text, .. } if *text == caption => Some(*rect),
+            _ => None,
+        });
+        assert!(under.expect("the caption")[1] > joystick.centre.1 + joystick.radius);
     }
 
     #[test]
