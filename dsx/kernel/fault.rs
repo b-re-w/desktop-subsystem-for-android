@@ -4,7 +4,8 @@
 //! or runs an instruction that cannot run, the host tells the process. While a kernel is
 //! running, a [`Watch`] takes what the host says. If the instruction is one of the kernel's,
 //! the fault is written down and the thread is sent out of the kernel the way a halt sends
-//! it. A fault anywhere else is not the kernel's and is left to whoever had it before.
+//! it. The kernel may name one stretch of its code that goes on elsewhere after such a touch
+//! of memory ([`go_on`]). A fault anywhere else is not the kernel's and is left to whoever had it before.
 
 use std::fmt;
 use std::io;
@@ -63,6 +64,18 @@ static KIND: AtomicU32 = AtomicU32::new(0);
 static AT: AtomicU64 = AtomicU64::new(0);
 static ADDRESS: AtomicU64 = AtomicU64::new(0);
 const NO_ADDRESS: u64 = u64::MAX;
+// The code that may touch memory that is not there, and where it goes on when it did.
+static MAY_START: AtomicU64 = AtomicU64::new(0);
+static MAY_END: AtomicU64 = AtomicU64::new(0);
+static GO_ON: AtomicU64 = AtomicU64::new(0);
+
+/// A touch of memory that is not there, by an instruction from `start` up to `end`, has the
+/// thread go on at `at` from now on. Until a kernel says so there is no such code.
+pub(crate) fn go_on(start: u64, end: u64, at: u64) {
+    GO_ON.store(at, Ordering::Release);
+    MAY_END.store(end, Ordering::Release);
+    MAY_START.store(start, Ordering::Release);
+}
 
 /// Faults in the kernel's code are taken for as long as this lives.
 pub(crate) struct Watch {
@@ -73,6 +86,7 @@ impl Watch {
     /// Takes faults of code between `start` and `end`, and sends the thread to `leave`.
     pub(crate) fn new(start: u64, end: u64, leave: u64) -> io::Result<Watch> {
         KIND.store(0, Ordering::Release);
+        go_on(0, 0, 0);
         LEAVE.store(leave, Ordering::Release);
         IMAGE_END.store(end, Ordering::Release);
         IMAGE_START.store(start, Ordering::Release);
@@ -116,6 +130,12 @@ fn note(instruction: u64, kind: FaultKind, address: Option<u64>) -> Option<u64> 
     let end = IMAGE_END.load(Ordering::Acquire);
     if instruction < start || instruction >= end {
         return None;
+    }
+    if matches!(kind, FaultKind::Access)
+        && instruction >= MAY_START.load(Ordering::Acquire)
+        && instruction < MAY_END.load(Ordering::Acquire)
+    {
+        return Some(GO_ON.load(Ordering::Acquire));
     }
     AT.store(instruction - start, Ordering::Release);
     ADDRESS.store(address.unwrap_or(NO_ADDRESS), Ordering::Release);

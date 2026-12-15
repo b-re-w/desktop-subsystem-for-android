@@ -232,6 +232,37 @@ fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
     assert_eq!(printed, [MESSAGE.to_vec(), b"quiet".to_vec()]);
 }
 
+#[test]
+fn nfr5_a_kernel_goes_on_after_a_touch_it_said_may_fail() {
+    let _alone = alone();
+    let code = [
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x8d, 0x3d, 20, 0, 0, 0, // lea rdi, [rip + touch]
+        0x48, 0x8d, 0x35, 20, 0, 0, 0, // lea rsi, [rip + after]
+        0x48, 0x8d, 0x15, 21, 0, 0, 0, // lea rdx, [rip + failed]
+        0xff, 0x93, 64, 1, 0, 0, // call [rbx + 320]: fault_continue
+        0x8b, 0x04, 0x25, 0x00, 0x10, 0x00, 0x00, // touch: mov eax, [0x1000]
+        0xbf, 98, 0, 0, 0, // after: mov edi, 98
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0xbf, 8, 0, 0, 0, // failed: mov edi, 8
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(8));
+
+    // The same touch outside of what the kernel named is a fault, also in the next kernel.
+    let mut outside = code;
+    outside[14] = 13; // `after` is `touch` itself: the stretch is empty
+    for code in [&outside[..], &code[31..]] {
+        let Ended::Faulted(fault) = run(&image_of(code), &options(), &mut |_| {}).unwrap() else {
+            panic!("the kernel faulted");
+        };
+        assert_eq!(fault.kind, FaultKind::Access);
+    }
+}
+
 /// Room after the code for a stack of the image's own.
 const OWN_STACK: usize = 65536;
 

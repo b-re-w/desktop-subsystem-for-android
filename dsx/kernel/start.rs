@@ -108,6 +108,9 @@ pub struct HostTable {
     file_about: unsafe extern "sysv64" fn(open: u64, about: *mut About) -> i64,
     file_read: unsafe extern "sysv64" fn(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64,
     file_list: unsafe extern "sysv64" fn(open: u64, from: u64, names: *mut u8, room: u64) -> i64,
+    /// Where the kernel goes on when its code from `from` up to `to` touches memory that is
+    /// not there.
+    fault_continue: unsafe extern "sysv64" fn(from: u64, to: u64, at: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -444,6 +447,10 @@ extern "sysv64" fn file_list(open: u64, from: u64, names: *mut u8, length: u64) 
         let written = folders.list(open, from, unsafe { room(names, length) })?;
         Ok(written as u64)
     })
+}
+
+extern "sysv64" fn fault_continue(from: u64, to: u64, at: u64) {
+    crate::fault::go_on(from, to, at);
 }
 
 /// The range of addresses the kernel maps its own memory in a second time, and the memory.
@@ -817,6 +824,7 @@ on_the_hosts_stack! {
     table_file_about => file_about;
     table_file_read => file_read;
     table_file_list => file_list;
+    table_fault_continue => fault_continue;
 }
 
 extern "sysv64" {
@@ -855,6 +863,7 @@ extern "sysv64" {
     fn table_file_about(open: u64, about: *mut About) -> i64;
     fn table_file_read(open: u64, at: u64, bytes: *mut u8, length: u64) -> i64;
     fn table_file_list(open: u64, from: u64, names: *mut u8, room: u64) -> i64;
+    fn table_fault_continue(from: u64, to: u64, at: u64);
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1031,6 +1040,7 @@ pub fn run_with(
         file_about: table_file_about,
         file_read: table_file_read,
         file_list: table_file_list,
+        fault_continue: table_fault_continue,
     };
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);

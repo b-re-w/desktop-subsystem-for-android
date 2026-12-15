@@ -20,6 +20,7 @@
 #include <linux/smp.h>
 #include <linux/start_kernel.h>
 #include <linux/string.h>
+#include <linux/uaccess.h>
 
 #include <asm/host.h>
 #include <asm/pgtable.h>
@@ -169,6 +170,9 @@ asmlinkage __visible void __init hosted_begin(const struct hosted_host *host)
 
 	/* The first sign of life, before anything of the kernel proper has run. */
 	host->print(here, sizeof(here) - 1);
+
+	host->fault_continue((unsigned long)hosted_try_begin, (unsigned long)hosted_try_end,
+			     (unsigned long)hosted_try_failed);
 
 	strscpy(boot_command_line, host->command_line, COMMAND_LINE_SIZE);
 
