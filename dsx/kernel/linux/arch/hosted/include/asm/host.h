@@ -253,7 +253,8 @@ struct hosted_host {
 	 * fails when something has that name already unless `replace`.
 	 *
 	 * file_set_times sets when a file was read and changed, and file_set_read_only whether
-	 * the host lets nobody write it. file_is_spelled returns 1 when the last name of the path
+	 * the host lets nobody write it. Both are for the file `id`: when another one has the
+	 * name, or none, it is the one that is open to be written. file_is_spelled returns 1 when the last name of the path
 	 * is spelled as the host keeps it, and 0 when the host finds a file by it all the same.
 	 */
 	long (*file_write)(unsigned long open, unsigned long at, const char *bytes,
@@ -267,10 +268,15 @@ struct hosted_host {
 	long (*file_rename)(unsigned long folder, const char *from, unsigned long from_length,
 			    const char *to, unsigned long to_length, unsigned long replace);
 	long (*file_set_times)(unsigned long folder, const char *path, unsigned long length,
-			       long read, long changed);
+			       unsigned long id, long read, long changed);
 	long (*file_set_read_only)(unsigned long folder, const char *path, unsigned long length,
-				   unsigned long on);
+				   unsigned long id, unsigned long on);
 	long (*file_is_spelled)(unsigned long folder, const char *path, unsigned long length);
+	/*
+	 * Keeps room on the disk for `length` bytes of an open file from byte `at` on, and makes
+	 * the file that long if it is shorter.
+	 */
+	long (*file_reserve)(unsigned long open, unsigned long at, unsigned long length);
 };
 
 #define HOSTED_ACCESS_READ	1U

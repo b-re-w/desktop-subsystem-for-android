@@ -1198,6 +1198,22 @@ fault_after:
 	movl	$248, %ebx
 	cmpq	$(word_end - word), %rax
 	jne	failed
+	movl	$285, %eax		/* fallocate */
+	movq	%r14, %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	movl	$PAGE, %r10d
+	syscall
+	movl	$255, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$8, %eax		/* lseek, to its end */
+	movq	%r14, %rdi
+	xorl	%esi, %esi
+	movl	$2, %edx
+	syscall
+	cmpq	$PAGE, %rax
+	jne	failed
 	movl	$77, %eax		/* ftruncate */
 	movq	%r14, %rdi
 	movl	$CUT, %esi

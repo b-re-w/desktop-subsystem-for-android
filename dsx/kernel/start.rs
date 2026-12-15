@@ -137,12 +137,19 @@ pub struct HostTable {
         folder: u64,
         path: *const u8,
         length: u64,
+        id: u64,
         read: i64,
         changed: i64,
     ) -> i64,
-    file_set_read_only:
-        unsafe extern "sysv64" fn(folder: u64, path: *const u8, length: u64, on: u64) -> i64,
+    file_set_read_only: unsafe extern "sysv64" fn(
+        folder: u64,
+        path: *const u8,
+        length: u64,
+        id: u64,
+        on: u64,
+    ) -> i64,
     file_is_spelled: unsafe extern "sysv64" fn(folder: u64, path: *const u8, length: u64) -> i64,
+    file_reserve: unsafe extern "sysv64" fn(open: u64, at: u64, length: u64) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -547,6 +554,7 @@ extern "sysv64" fn file_set_times(
     folder: u64,
     path: *const u8,
     length: u64,
+    id: u64,
     read: i64,
     changed: i64,
 ) -> i64 {
@@ -556,17 +564,23 @@ extern "sysv64" fn file_set_times(
         // The least number says that the time is to stay.
         let [read, changed] = [read, changed].map(|time| (time != i64::MIN).then_some(time));
         folders
-            .set_times(folder as usize, path, read, changed)
+            .set_times(folder as usize, path, id, read, changed)
             .map(|()| 0)
     })
 }
 
-extern "sysv64" fn file_set_read_only(folder: u64, path: *const u8, length: u64, on: u64) -> i64 {
+extern "sysv64" fn file_set_read_only(
+    folder: u64,
+    path: *const u8,
+    length: u64,
+    id: u64,
+    on: u64,
+) -> i64 {
     with_folders(|folders| {
         // SAFETY: the kernel passes bytes it keeps until this returns.
         let path = unsafe { given(path, length) };
         folders
-            .set_read_only(folder as usize, path, on != 0)
+            .set_read_only(folder as usize, path, id, on != 0)
             .map(|()| 0)
     })
 }
@@ -577,6 +591,10 @@ extern "sysv64" fn file_is_spelled(folder: u64, path: *const u8, length: u64) ->
         let path = unsafe { given(path, length) };
         folders.is_spelled(folder as usize, path).map(u64::from)
     })
+}
+
+extern "sysv64" fn file_reserve(open: u64, at: u64, length: u64) -> i64 {
+    with_folders(|folders| folders.reserve(open, at, length).map(|()| 0))
 }
 
 extern "sysv64" fn fault_continue(from: u64, to: u64, at: u64) {
@@ -964,6 +982,7 @@ on_the_hosts_stack! {
     table_file_set_times => file_set_times;
     table_file_set_read_only => file_set_read_only;
     table_file_is_spelled => file_is_spelled;
+    table_file_reserve => file_reserve;
 }
 
 extern "sysv64" {
@@ -1027,11 +1046,14 @@ extern "sysv64" {
         folder: u64,
         path: *const u8,
         length: u64,
+        id: u64,
         read: i64,
         changed: i64,
     ) -> i64;
-    fn table_file_set_read_only(folder: u64, path: *const u8, length: u64, on: u64) -> i64;
+    fn table_file_set_read_only(folder: u64, path: *const u8, length: u64, id: u64, on: u64)
+        -> i64;
     fn table_file_is_spelled(folder: u64, path: *const u8, length: u64) -> i64;
+    fn table_file_reserve(open: u64, at: u64, length: u64) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1218,6 +1240,7 @@ pub fn run_with(
         file_set_times: table_file_set_times,
         file_set_read_only: table_file_set_read_only,
         file_is_spelled: table_file_is_spelled,
+        file_reserve: table_file_reserve,
     };
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);

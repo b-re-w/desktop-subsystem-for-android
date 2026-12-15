@@ -24,14 +24,15 @@ use windows_sys::Win32::Foundation::{
     GENERIC_WRITE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FindClose,
-    FindFirstFileW, GetDiskFreeSpaceExW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, DELETE,
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_DISPOSITION_FLAG_DELETE,
-    FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED,
-    FILE_READ_ATTRIBUTES, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileAllocationInfo, FileBasicInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+    FileStandardInfo, FindClose, FindFirstFileW, GetDiskFreeSpaceExW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SetFileInformationByHandle,
+    BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ALLOCATION_INFO, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -142,6 +143,48 @@ pub(super) fn sync(file: &File) -> Result<()> {
     // The host flushes only what is open to be written, and a folder by the right to add to it.
     // No name at all is the open file itself.
     opened(file, "", FILE_OPEN, 0, FILE_WRITE_DATA)?.sync_all()
+}
+
+pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
+    let end = at
+        .checked_add(length)
+        .and_then(|end| i64::try_from(end).ok());
+    let end = end.ok_or_else(|| Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32))?;
+    let mut now = FILE_STANDARD_INFO::default();
+    // SAFETY: an open handle and a structure of the size given, which the call fills.
+    let known = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut now).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    if known == 0 {
+        return Err(Error::last_os_error());
+    }
+    // Less room than the file has would cut it.
+    if end > now.AllocationSize {
+        let room = FILE_ALLOCATION_INFO {
+            AllocationSize: end,
+        };
+        // SAFETY: an open handle and a structure of the size given.
+        let done = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileAllocationInfo,
+                (&raw const room).cast(),
+                size_of::<FILE_ALLOCATION_INFO>() as u32,
+            )
+        };
+        if done == 0 {
+            return Err(Error::last_os_error());
+        }
+    }
+    if end > now.EndOfFile {
+        file.set_len(end as u64)?;
+    }
+    Ok(())
 }
 
 /// Opens the one name `name` in the open folder `parent`, or makes it.

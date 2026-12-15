@@ -99,6 +99,14 @@ pub(super) fn sync(file: &File) -> Result<()> {
     file.sync_all()
 }
 
+pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
+    let [Ok(at), Ok(length)] = [at, length].map(libc::off_t::try_from) else {
+        return Err(Error::from_raw_os_error(libc::EFBIG));
+    };
+    // SAFETY: an open file.
+    said(unsafe { libc::fallocate(file.as_raw_fd(), 0, at, length) })
+}
+
 fn said(answer: libc::c_int) -> Result<()> {
     if answer < 0 {
         return Err(Error::last_os_error());

@@ -256,25 +256,32 @@ impl Folders {
         host::rename(&old, old_name, &new, new_name, replace).map_err(number_of)
     }
 
-    /// Sets when the file at `path` was last read and changed, each if given.
+    /// Keeps room on the disk for the `length` bytes from `at` on, and makes the file that long
+    /// if it is shorter.
+    pub fn reserve(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
+        host::reserve(&self.known(open)?.file, at, length).map_err(number_of)
+    }
+
+    /// Sets when the file `id` was last read and changed, each if given. `path` is where it is,
+    /// or was: another file may have that name by now, and a file without a name is found when
+    /// it is open to be written.
     pub fn set_times(
         &self,
         folder: usize,
         path: &[u8],
+        id: u64,
         read: Option<i64>,
         changed: Option<i64>,
     ) -> Result<(), Errno> {
-        let path = self.below(folder, path)?;
-        let (file, about) = self.at(folder, &path, host::For::Changing)?;
-        host::set_times(&file, read, changed).map_err(number_of)?;
+        let named = self.named(folder, path, id);
+        let writers = self.writers(folder, id);
+        match named {
+            Ok(file) => host::set_times(&file, read, changed).map_err(number_of)?,
+            Err(why) if writers.is_empty() => return Err(why),
+            Err(_) => {}
+        }
         // A host may note the last write only when the file it was made through is closed, and
         // would put that over the time set here unless it was set through the same one.
-        let writers: Vec<_> = self
-            .files()
-            .values()
-            .filter(|open| open.folder == folder && open.written == Some(about.id))
-            .cloned()
-            .collect();
         for open in writers {
             host::set_times(&open.file, read, changed).map_err(number_of)?;
             open.timed.store(true, Ordering::Relaxed);
@@ -282,11 +289,42 @@ impl Folders {
         Ok(())
     }
 
-    /// Has the host let nobody write the file at `path`, or let its owner again.
-    pub fn set_read_only(&self, folder: usize, path: &[u8], on: bool) -> Result<(), Errno> {
+    /// Has the host let nobody write the file `id`, or let its owner again. `path` is as for
+    /// [`Folders::set_times`].
+    pub fn set_read_only(
+        &self,
+        folder: usize,
+        path: &[u8],
+        id: u64,
+        on: bool,
+    ) -> Result<(), Errno> {
+        match self.named(folder, path, id) {
+            Ok(file) => host::set_read_only(&file, on).map_err(number_of),
+            Err(why) => {
+                let writers = self.writers(folder, id);
+                let open = writers.first().ok_or(why)?;
+                host::set_read_only(&open.file, on).map_err(number_of)
+            }
+        }
+    }
+
+    /// The file at `path`, open to be changed, when it is the one with `id`.
+    fn named(&self, folder: usize, path: &[u8], id: u64) -> Result<File, Errno> {
         let path = self.below(folder, path)?;
-        let (file, _) = self.at(folder, &path, host::For::Changing)?;
-        host::set_read_only(&file, on).map_err(number_of)
+        let (file, about) = self.at(folder, &path, host::For::Changing)?;
+        if about.id != id {
+            return Err(errno::ENOENT);
+        }
+        Ok(file)
+    }
+
+    /// Where the file `id` is open to be written.
+    fn writers(&self, folder: usize, id: u64) -> Vec<Arc<Open>> {
+        self.files()
+            .values()
+            .filter(|open| open.folder == folder && open.written == Some(id))
+            .cloned()
+            .collect()
     }
 
     /// Writes the names of an open folder from number `from` on into `into`, as many as fit,

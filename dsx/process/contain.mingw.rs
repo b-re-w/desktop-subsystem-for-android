@@ -21,10 +21,10 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, FreeSid, ACL, DACL_SECURITY_INFORMATION, PSID,
+    DeriveCapabilitySidsFromName, FreeSid, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, PSID,
     SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
-use windows_sys::Win32::Storage::FileSystem::FILE_DELETE_CHILD;
+use windows_sys::Win32::Storage::FileSystem::DELETE;
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
@@ -135,17 +135,15 @@ impl Container {
         if read != ERROR_SUCCESS {
             return Err(Error::from_raw_os_error(read as i32));
         }
-        let entry = EXPLICIT_ACCESS_W {
-            grfAccessPermissions: match right {
-                Right::Write => GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | FILE_DELETE_CHILD,
-                _ => GENERIC_READ | GENERIC_EXECUTE,
-            },
+        let reads = GENERIC_READ | GENERIC_EXECUTE;
+        let entry = |rights, inheritance| EXPLICIT_ACCESS_W {
+            grfAccessPermissions: rights,
             grfAccessMode: if right == Right::None {
                 REVOKE_ACCESS
             } else {
                 GRANT_ACCESS
             },
-            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            grfInheritance: inheritance,
             Trustee: TRUSTEE_W {
                 pMultipleTrustee: null_mut(),
                 MultipleTrusteeOperation: NO_MULTIPLE_TRUSTEE,
@@ -154,9 +152,21 @@ impl Container {
                 ptstrName: self.this.cast(),
             },
         };
+        let below = SUB_CONTAINERS_AND_OBJECTS_INHERIT;
+        // What is below the folder may be removed, and the folder itself not. The host asks for
+        // a right both of the user and of the container, and a user who may change a folder may
+        // remove what is in it by a right to each file, not by one to the folder.
+        let entries = match right {
+            Right::Write => &[
+                entry(reads | GENERIC_WRITE, below),
+                entry(DELETE, below | INHERIT_ONLY_ACE),
+            ][..],
+            _ => &[entry(reads, below)],
+        };
         let mut changed: *mut ACL = null_mut();
-        // SAFETY: one entry is given, and `list` is the folder's list read above.
-        let mut done = unsafe { SetEntriesInAclW(1, &entry, list, &mut changed) };
+        // SAFETY: as many entries are given as said, and `list` is the folder's list read above.
+        let mut done =
+            unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), list, &mut changed) };
         if done == ERROR_SUCCESS {
             // SAFETY: the path ends with a zero and `changed` is the list made above.
             done = unsafe {

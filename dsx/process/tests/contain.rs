@@ -43,6 +43,16 @@ fn fr52_a_guest_process_in_the_container_runs_code_and_is_refused_the_users_file
     let programs = Path::new(HOST).parent().unwrap();
     let container = Container::open(&name).unwrap();
     let shared = std::env::temp_dir().join(&name);
+    std::fs::create_dir_all(&shared).unwrap();
+    // The user may change this folder and what is below it, and has no right beyond that, as on
+    // a disk other than the host's own.
+    let user = std::env::var("USERNAME").unwrap();
+    let limited = std::process::Command::new("icacls")
+        .arg(&shared)
+        .args(["/inheritance:r", "/grant", &format!("{user}:(OI)(CI)M")])
+        .output()
+        .unwrap();
+    assert!(limited.status.success(), "{limited:?}");
     std::fs::create_dir_all(shared.join("inner")).unwrap();
     std::fs::write(shared.join("inner/old"), "old").unwrap();
     let admitted = container
@@ -100,6 +110,7 @@ fn inside() {
     std::fs::write(shared.join("inner/old"), "new").unwrap();
     std::fs::rename(shared.join("inner/old"), shared.join("moved")).unwrap();
     std::fs::remove_file(shared.join("inner/made")).unwrap();
+    assert!(std::fs::rename(&shared, shared.with_extension("gone")).is_err());
     std::fs::remove_dir(shared.join("inner")).unwrap();
     assert_eq!(write_to_the_users_registry(), ERROR_ACCESS_DENIED);
     assert!(
