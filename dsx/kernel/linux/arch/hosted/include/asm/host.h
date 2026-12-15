@@ -152,6 +152,12 @@ struct hosted_host {
 	 * already waiting.
 	 */
 	unsigned long (*input)(char *buffer, unsigned long capacity);
+	/*
+	 * The process whose only thread is `thread` leaves the space `from` for `to`, in which
+	 * nothing has run yet: it runs another program. The host may go on with what it has for
+	 * the process. The kernel still closes the thread and `from`.
+	 */
+	void (*space_pass)(unsigned long from, unsigned long to, unsigned long thread);
 };
 
 #define HOSTED_ACCESS_READ	1U

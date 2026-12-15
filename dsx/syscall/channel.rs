@@ -66,6 +66,9 @@ pub enum Request {
     /// Whether the thread took the extended state the kernel gave. It does not when the area
     /// is not one the thread can have, and is then as it was.
     ExtendedSet { taken: bool },
+    /// The process has nothing in its address space any more and takes its changes from the
+    /// queue that [`Reply::Renew`] named.
+    Renewed,
     /// The kernel asked the thread to stop, and it left its code between two instructions.
     ///
     /// A stop that meets a thread on its way to the kernel for another reason is not lost:
@@ -97,6 +100,11 @@ pub enum Reply {
     /// Replace the thread's extended state with the `len` bytes of a standard XSAVE area in
     /// the pool at `at`, and say [`Request::ExtendedSet`]: a signal's handler returned.
     SetExtended { at: u64, len: u64 },
+    /// The process runs another program from here on, in an address space of its own: let go
+    /// of everything attached, take changes from the empty queue in `changes_pages` pages of
+    /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
+    /// only one.
+    Renew { changes_at: u64, changes_pages: u64 },
     /// Start another thread of the process on the channel these handles open (the process's
     /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the
     /// process's control channel only, which then says [`Request::Spawned`] again. The new
@@ -118,6 +126,7 @@ const SPAWNED: u32 = 7;
 const STOPPED: u32 = 8;
 const EXTENDED: u32 = 9;
 const EXTENDED_SET: u32 = 10;
+const RENEWED: u32 = 11;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -129,6 +138,7 @@ const SPAWN: u32 = 7;
 const END: u32 = 8;
 const WANT_EXTENDED: u32 = 9;
 const SET_EXTENDED: u32 = 10;
+const RENEW: u32 = 11;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -236,6 +246,7 @@ impl Channel {
             Request::Frame(frame) => self.put(FRAME_SENT, &frame[..]),
             Request::Spawned => self.put(SPAWNED, &[]),
             Request::Stopped => self.put(STOPPED, &[]),
+            Request::Renewed => self.put(RENEWED, &[]),
             Request::Extended { len, features } => self.put(EXTENDED, &[*len, *features]),
             Request::ExtendedSet { taken } => self.put(EXTENDED_SET, &[*taken as u64]),
         }
@@ -262,6 +273,10 @@ impl Channel {
             SET_EXTENDED => Reply::SetExtended {
                 at: self.word(0),
                 len: self.word(1),
+            },
+            RENEW => Reply::Renew {
+                changes_at: self.word(0),
+                changes_pages: self.word(1),
             },
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
@@ -299,6 +314,7 @@ impl Channel {
             FRAME_SENT => Request::Frame(self.frame()),
             SPAWNED => Request::Spawned,
             STOPPED => Request::Stopped,
+            RENEWED => Request::Renewed,
             EXTENDED => Request::Extended {
                 len: self.word(0),
                 features: self.word(1),
@@ -328,6 +344,10 @@ impl Channel {
             Reply::End => self.put(END, &[]),
             Reply::WantExtended { at, len } => self.put(WANT_EXTENDED, &[*at, *len]),
             Reply::SetExtended { at, len } => self.put(SET_EXTENDED, &[*at, *len]),
+            Reply::Renew {
+                changes_at,
+                changes_pages,
+            } => self.put(RENEW, &[*changes_at, *changes_pages]),
         }
         if self
             .slot()

@@ -40,6 +40,12 @@ pub trait Spaces: Sync {
     /// Nothing is at `guest` for `pages` pages any more.
     fn unmap(&self, space: u64, guest: u64, pages: u64);
 
+    /// The process whose only thread is `thread` leaves the space `from` for `to`, in which
+    /// nothing has run: it runs another program. The host may go on with what it has for the
+    /// process instead of making it anew. Nothing of `from` is in `to`, and the kernel closes
+    /// `from` and the thread as it does in any case.
+    fn pass(&self, _from: u64, _to: u64, _thread: u64) {}
+
     /// A new thread to run code in `space`. `None` when the host cannot run one, which ends
     /// the process that asked.
     fn thread_open(&self, space: u64) -> Option<u64>;

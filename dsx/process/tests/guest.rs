@@ -314,6 +314,64 @@ fn fr48_a_thread_starts_in_a_process_whose_other_threads_have_all_ended() {
 }
 
 #[test]
+fn fr48_a_guest_process_runs_another_program_with_nothing_of_the_first_left() {
+    if !hypervisor() {
+        return;
+    }
+    // mov eax, 39; syscall
+    let first = [0xB8, 0x27, 0x00, 0x00, 0x00, 0x0F, 0x05];
+    // mov eax, 186; syscall; mov al, [DATA_AT]
+    let second = [
+        0xB8, 0xBA, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x8A, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00,
+    ];
+    let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
+    pool.commit(0, 8 * PAGE).unwrap();
+    pool.write(2 * PAGE, &first).unwrap();
+    pool.write(4 * PAGE, &second).unwrap();
+    let guest = Guest::start(Path::new(HOST), &pool, 0, 2).unwrap();
+    let channel = guest.channel.clone();
+    started(channel.next());
+    // Three pages side by side, each from elsewhere: they go together.
+    for (page, at) in [(0, 2), (1, 5), (2, 3)] {
+        let change = map(CODE_AT + page * PAGE, at * PAGE, Access::READ_EXECUTE);
+        assert!(guest.changes.push(change));
+    }
+    assert!(guest
+        .changes
+        .push(map(DATA_AT, 3 * PAGE, Access::READ_WRITE)));
+    channel.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(channel.next()).0, GETPID);
+
+    // The call brings another program, whose changes come through a queue of its own. The
+    // old queue's pages are something else by then.
+    channel.reply(Reply::Renew {
+        changes_at: 6 * PAGE,
+        changes_pages: 2,
+    });
+    assert_eq!(channel.next(), Some(Request::Renewed));
+    pool.write(0, &[0xFF; 64]).unwrap();
+    let changes = dsx_memory::Changes::new(pool.clone(), 6 * PAGE, 2);
+    channel.reply(Reply::End);
+    let thread = guest.thread().unwrap();
+    started(thread.next());
+    assert!(changes.push(map(CODE_AT, 4 * PAGE, Access::READ_EXECUTE)));
+    thread.reply(Reply::SetFrame(entry()));
+    assert_eq!(number_and_first(thread.next()).0, GETTID);
+    thread.reply(Reply::Return(0));
+    // The first program's data is not there for the second.
+    assert_eq!(
+        thread.next(),
+        Some(Request::Memory {
+            address: DATA_AT,
+            write: false,
+            execute: false
+        })
+    );
+    thread.reply(Reply::Exit(6));
+    assert_eq!(guest.wait().unwrap().code(), Some(6));
+}
+
+#[test]
 fn fr48_a_guest_process_ends_when_one_thread_is_told_so_whatever_the_others_do() {
     if !hypervisor() {
         return;
