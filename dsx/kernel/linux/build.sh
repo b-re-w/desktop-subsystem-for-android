@@ -48,7 +48,7 @@ flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-li
 make -s "${flags[@]}" tinyconfig hosted.config
 # An option whose needs are not met is dropped without a word.
 check_kept() {
-    local option
+    local option missed=0
     while read -r option; do
         case "$option" in
             CONFIG_*) grep -qxF "$option" "$out/.config" && continue ;;
@@ -59,8 +59,9 @@ check_kept() {
                option="$option off" ;;
         esac
         echo "the kernel's configuration did not keep $option" >&2
-        exit 1
+        missed=1
     done < <(grep -E '^(CONFIG_|# CONFIG_.* is not set$)' <(tr -d '\r' < "$1"))
+    [[ "$missed" == 0 ]] || exit 1
 }
 check_kept "$here/arch/hosted/configs/hosted.config"
 if [[ -n "${DSX_KERNEL_CONFIG:-}" ]]; then
