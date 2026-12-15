@@ -62,7 +62,8 @@ impl Window {
 
     /// Shows the `len` bytes of `pool` from `from` at `at` in the window, for reading, and for
     /// writing when `write` says so. All three are whole pages. Whatever those addresses
-    /// showed before, they show these pages now. The pool's pages are committed ones, and the
+    /// showed before, they show these pages now. One that already showed its page that way is
+    /// left as it is, so a thread may go on using it meanwhile. The pool's pages are committed ones, and the
     /// pool outlives what is shown of it.
     pub fn show(&self, at: u64, pool: &Pool, from: u64, len: u64, write: bool) -> Result<()> {
         self.check(at, len)?;

@@ -98,23 +98,23 @@ impl Watch {
             }
         }
     }
+}
 
-    /// The fault that was taken, if one was.
-    pub(crate) fn taken(&self) -> Option<Fault> {
-        let kind = match KIND.load(Ordering::Acquire) {
-            0 => return None,
-            1 => FaultKind::Access,
-            2 => FaultKind::Instruction,
-            3 => FaultKind::Arithmetic,
-            _ => FaultKind::Other,
-        };
-        let address = ADDRESS.load(Ordering::Acquire);
-        Some(Fault {
-            kind,
-            at: AT.load(Ordering::Acquire),
-            address: (address != NO_ADDRESS).then_some(address),
-        })
-    }
+/// The fault that was taken since the last [`Watch`] began, if one was.
+pub(crate) fn taken() -> Option<Fault> {
+    let kind = match KIND.load(Ordering::Acquire) {
+        0 => return None,
+        1 => FaultKind::Access,
+        2 => FaultKind::Instruction,
+        3 => FaultKind::Arithmetic,
+        _ => FaultKind::Other,
+    };
+    let address = ADDRESS.load(Ordering::Acquire);
+    Some(Fault {
+        kind,
+        at: AT.load(Ordering::Acquire),
+        address: (address != NO_ADDRESS).then_some(address),
+    })
 }
 
 impl Drop for Watch {

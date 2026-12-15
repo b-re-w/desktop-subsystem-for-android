@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
- * Disks that are files of the host, to be read only.
+ * Disks that are files of the host.
  *
  * Each is a file in one of the folders the host shares, named on the kernel's command line:
  *
  *   hosted_disk=<name>=<folder>/<path of the file in it>
  *
- * and is the block device <name>. What a file system reads to know its files goes through the
+ * and is the block device <name>, to be read only. What a file system reads to know its files goes through the
  * kernel's cache, as for any disk. The files themselves need not: the disk gives a file system
  * that asks (DAX) the host's own pages of the file, so a program that maps or reads one uses
  * the one copy that the host's cache has, as with the files of a shared folder.
@@ -14,6 +14,9 @@
  * The host shows the pages 64 KiB at a time, when the first of them is asked for, and they stay
  * shown: nobody says when the last use of one is over, and the memory is the host's cache, which
  * it takes back without asking. What stays is the records of the pages.
+ *
+ * A disk the guest may write is named with hosted_disk_writable= in the same way. It has no DAX:
+ * what is written goes to the host's file, and has reached the host's disk when a flush returns.
  */
 
 #define pr_fmt(fmt) "hosted_disk: " fmt
@@ -116,27 +119,51 @@ static const struct dax_operations disk_dax_operations = {
 	.zero_page_range	= disk_zero_page_range,
 };
 
-static void disk_submit(struct bio *bio)
+/* Moves the bytes of `bio` between its pages and the disk's file. */
+static bool disk_transfer(struct disk *disk, struct bio *bio, bool write)
 {
-	struct disk *disk = bio->bi_bdev->bd_disk->private_data;
 	unsigned long at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
 	struct bvec_iter iter;
 	struct bio_vec part;
 
-	if (bio_op(bio) != REQ_OP_READ) {
-		bio_io_error(bio);
-		return;
-	}
 	bio_for_each_bvec(part, bio, iter) {
-		long read = hosted_host->file_read(disk->open, at, bvec_virt(&part), part.bv_len);
+		char *bytes = bvec_virt(&part);
+		long moved;
 
-		if (read != part.bv_len) {
-			bio_io_error(bio);
-			return;
-		}
+		if (write)
+			moved = hosted_host->file_write(disk->open, at, bytes, part.bv_len);
+		else
+			moved = hosted_host->file_read(disk->open, at, bytes, part.bv_len);
+		if (moved != part.bv_len)
+			return false;
 		at += part.bv_len;
 	}
-	bio_endio(bio);
+	return true;
+}
+
+static void disk_submit(struct bio *bio)
+{
+	struct disk *disk = bio->bi_bdev->bd_disk->private_data;
+	bool done;
+
+	switch (bio_op(bio)) {
+	case REQ_OP_READ:
+		done = disk_transfer(disk, bio, false);
+		break;
+	case REQ_OP_WRITE:
+		/* What was written before this is to be on the disk first, when it says so. */
+		done = (!(bio->bi_opf & REQ_PREFLUSH) ||
+			!hosted_host->file_sync(disk->open)) &&
+		       disk_transfer(disk, bio, true) &&
+		       (!(bio->bi_opf & REQ_FUA) || !hosted_host->file_sync(disk->open));
+		break;
+	default:
+		done = false;
+	}
+	if (done)
+		bio_endio(bio);
+	else
+		bio_io_error(bio);
 }
 
 static const struct block_device_operations disk_operations = {
@@ -144,7 +171,8 @@ static const struct block_device_operations disk_operations = {
 };
 
 /* Opens the file that `path` names: a folder, a '/' and the file's path in it. */
-static int __init file_find(const char *path, struct hosted_about *about, unsigned long *open)
+static int __init file_find(const char *path, unsigned long how, struct hosted_about *about,
+			    unsigned long *open)
 {
 	const char *inside = strchr(path, '/');
 	long answer;
@@ -154,7 +182,7 @@ static int __init file_find(const char *path, struct hosted_about *about, unsign
 	answer = hosted_host->folder_find(path, inside - path);
 	if (answer < 0)
 		return answer;
-	answer = hosted_host->file_open(answer, inside, strlen(inside), HOSTED_READ, about, open);
+	answer = hosted_host->file_open(answer, inside, strlen(inside), how, about, open);
 	if (answer)
 		return answer;
 	if (about->kind != HOSTED_FILE || about->size < PAGE_SIZE) {
@@ -164,7 +192,8 @@ static int __init file_find(const char *path, struct hosted_about *about, unsign
 	return 0;
 }
 
-static int __init disk_add(struct device *parent, const char *name, const char *path)
+static int __init disk_add(struct device *parent, const char *name, const char *path,
+			   bool writable)
 {
 	struct queue_limits limits = {
 		.physical_block_size	= PAGE_SIZE,
@@ -181,11 +210,14 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 		return -ENOMEM;
 	xa_init(&disk->pieces);
 	mutex_init(&disk->showing);
-	error = file_find(path, &about, &disk->open);
+	error = file_find(path, writable ? HOSTED_READ | HOSTED_WRITE : HOSTED_READ, &about,
+			  &disk->open);
 	if (error)
 		goto free;
 	disk->pages = about.size >> PAGE_SHIFT;
-	if (places_exist()) {
+	if (writable) {
+		limits.features |= BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
+	} else if (places_exist()) {
 		dax = alloc_dax(disk, &disk_dax_operations);
 		if (IS_ERR(dax)) {
 			error = PTR_ERR(dax);
@@ -203,7 +235,7 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	strscpy(gendisk->disk_name, name, DISK_NAME_LEN);
 	/* What is left after the last whole page is no part of the disk. */
 	set_capacity(gendisk, disk->pages << (PAGE_SHIFT - SECTOR_SHIFT));
-	set_disk_ro(gendisk, true);
+	set_disk_ro(gendisk, !writable);
 	if (dax) {
 		error = dax_add_host(dax, gendisk);
 		if (error)
@@ -230,18 +262,35 @@ free:
 
 /* What the command line asks for. It is kept as long as the kernel runs. */
 #define MOST_DISKS	32
-static char *asked[MOST_DISKS] __initdata;
+static struct {
+	char *text;
+	bool writable;
+} asked[MOST_DISKS] __initdata;
 static unsigned int asked_count __initdata;
+
+static void __init ask(char *text, bool writable)
+{
+	if (asked_count == MOST_DISKS) {
+		pr_err("%s: there are %u disks already\n", text, MOST_DISKS);
+		return;
+	}
+	asked[asked_count].text = text;
+	asked[asked_count++].writable = writable;
+}
 
 static int __init disk_ask(char *text)
 {
-	if (asked_count == MOST_DISKS)
-		pr_err("%s: there are %u disks already\n", text, MOST_DISKS);
-	else
-		asked[asked_count++] = text;
+	ask(text, false);
 	return 1;
 }
 __setup("hosted_disk=", disk_ask);
+
+static int __init writable_ask(char *text)
+{
+	ask(text, true);
+	return 1;
+}
+__setup("hosted_disk_writable=", writable_ask);
 
 static int __init disks_init(void)
 {
@@ -255,12 +304,12 @@ static int __init disks_init(void)
 	if (IS_ERR(parent))
 		return PTR_ERR(parent);
 	for (number = 0; number < asked_count; number++) {
-		char *path = asked[number];
+		char *path = asked[number].text;
 		char *name = strsep(&path, "=");
 		int error = -EINVAL;
 
 		if (path && *name && strlen(name) < DISK_NAME_LEN && !strchr(name, '/'))
-			error = disk_add(&parent->dev, name, path);
+			error = disk_add(&parent->dev, name, path, asked[number].writable);
 		if (error)
 			pr_err("%s: no disk of %s: %d\n", name, path ?: "nothing", error);
 	}

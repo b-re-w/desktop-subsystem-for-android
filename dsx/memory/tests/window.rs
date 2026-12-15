@@ -2,6 +2,7 @@
 #![cfg(any(windows, target_os = "linux"))]
 
 use dsx_memory::{Pool, Window, PAGE};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn pool() -> Pool {
     let pool = Pool::create(64 * PAGE).unwrap();
@@ -73,6 +74,38 @@ fn fr48_a_run_of_pages_is_shown_and_an_address_shows_another_page_when_asked() {
         .show(100 * PAGE, &pool, 10 * PAGE, PAGE, true)
         .unwrap();
     assert_eq!(peek(&window, 100 * PAGE), 12);
+}
+
+#[test]
+fn fr48_a_page_stays_there_for_a_thread_that_uses_it_while_it_is_shown_again() {
+    let pool = pool();
+    let window = Window::reserve(256 * PAGE).unwrap();
+    pool.write(8 * PAGE, &[42]).unwrap();
+    window
+        .show(100 * PAGE, &pool, 8 * PAGE, PAGE, true)
+        .unwrap();
+    let over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // A page that went for a moment ends the test's process here.
+        let reader = scope.spawn(|| {
+            let mut reads = 0u64;
+            while !over.load(Ordering::Relaxed) {
+                assert_eq!(peek(&window, 100 * PAGE), 42);
+                reads += 1;
+            }
+            reads
+        });
+        // The run grows by a page each time, and what was there is told again with it.
+        for pages in 1..=50 {
+            for _ in 0..100 {
+                window
+                    .show(100 * PAGE, &pool, 8 * PAGE, pages * PAGE, true)
+                    .unwrap();
+            }
+        }
+        over.store(true, Ordering::Relaxed);
+        assert!(reader.join().unwrap() > 0);
+    });
 }
 
 #[test]

@@ -70,6 +70,8 @@ reads its own records through the kernel's cache. With the mount option `dax` it
 host's own pages of the disk's file, as those of a shared folder are, and programs may be run from
 them. For that an EROFS image is not compressed, its blocks are 4096 bytes, and the end of each file
 is in a block of its own (`mkfs.erofs -b4096 -Enoinline_data`, as `tests/disk.sh` makes one).
+`hosted_disk_writable=` names a disk the guest may write in the same way. It has no `dax`, and what
+was written is on the host's disk once the guest flushed it.
 
 The guest's first files can come from the host too (`first_files` in `asm/host.h`): an archive at the
 end of the kernel's memory, which the kernel unpacks beside the files it carries inside itself, as

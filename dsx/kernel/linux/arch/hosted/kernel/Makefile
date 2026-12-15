@@ -6,6 +6,7 @@ obj-y := setup.o process.o switch.o time.o irq.o ptrace.o stacktrace.o \
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_PROC_FS) += cpuinfo.o capflags.o
+obj-$(CONFIG_HW_RANDOM) += hwrng.o
 
 # The names /proc/cpuinfo gives the processor's features are x86's: its own script makes them
 # from its own list, in the pinned kernel, as x86's build does. Both files take the list's

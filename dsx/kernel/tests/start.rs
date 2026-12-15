@@ -77,6 +77,7 @@ fn options() -> Options {
         processors: 1,
         folders: Vec::new(),
         first_files: Vec::new(),
+        on_fault: None,
     }
 }
 
@@ -232,6 +233,45 @@ fn nfr5_a_fault_in_the_kernels_code_is_reported_and_the_host_process_goes_on() {
     let ended = run(&sample(), &options(), &mut output).unwrap();
     assert_eq!(ended, Ended::Halted(7));
     assert_eq!(printed, [MESSAGE.to_vec(), b"quiet".to_vec()]);
+}
+
+#[test]
+fn nfr5_a_fault_on_one_processor_is_told_at_once_while_another_waits() {
+    let _alone = alone();
+    // The first processor starts the second at `second` and waits for an interrupt, which the
+    // second never sends: its first instruction cannot run. Here the one that is told of the
+    // fault wakes the first, which halts.
+    let mut code: Vec<u8> = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x8d, 0x35, 0, 0, 0, 0, // lea rsi, [rip + second]
+        0xbf, 1, 0, 0, 0, // mov edi, 1
+        0xff, 0x93, 208, 0, 0, 0, // call [rbx + 208]: processor_start
+        0xff, 0x53, 0x50, // call [rbx + 80]: idle
+        0x31, 0xff, // xor edi, edi
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let second = code.len();
+    code[7..11].copy_from_slice(&(second as i32 - 11).to_le_bytes());
+    code.extend([0x0f, 0x0b]); // ud2
+
+    static TOLD: std::sync::Mutex<Vec<dsx_kernel::fault::Fault>> =
+        std::sync::Mutex::new(Vec::new());
+    let two = Options {
+        processors: 2,
+        on_fault: Some(|fault| {
+            TOLD.lock().unwrap().push(fault);
+            give_input(b"wake");
+        }),
+        ..options()
+    };
+    let Ended::Faulted(fault) = run(&image_of(&code), &two, &mut |_| {}).unwrap() else {
+        panic!("the kernel faulted");
+    };
+    assert_eq!(fault.kind, FaultKind::Instruction);
+    assert_eq!(fault.at, CODE + second as u64);
+    assert_eq!(*TOLD.lock().unwrap(), [fault], "told once");
 }
 
 #[test]
