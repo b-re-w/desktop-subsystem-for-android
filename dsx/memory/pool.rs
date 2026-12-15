@@ -221,7 +221,7 @@ impl Pool {
         if len == 0 {
             return Ok(());
         }
-        self.host.discard(at, len)
+        self.host.discard(at, len, at + len < self.len)
     }
 
     /// Has this process no longer hold the whole pages from `at` for `len` bytes. They keep
