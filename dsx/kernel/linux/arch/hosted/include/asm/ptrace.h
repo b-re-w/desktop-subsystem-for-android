@@ -59,6 +59,9 @@ static inline unsigned long regs_return_value(struct pt_regs *regs)
 
 #define current_pt_regs()	task_pt_regs(current)
 
+/* The trap flag makes a guest process's code leave after each instruction. */
+#define arch_has_single_step()	(1)
+
 #endif /* __ASSEMBLY__ */
 
 #endif

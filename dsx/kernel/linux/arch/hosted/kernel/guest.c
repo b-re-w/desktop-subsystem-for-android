@@ -77,11 +77,12 @@ static bool needs_registers(unsigned long number)
 static void guest_syscall(struct pt_regs *regs)
 {
 	bool traced = test_thread_flag(TIF_SYSCALL_TRACE);
+	bool step = test_thread_flag(TIF_SINGLESTEP);
 	unsigned long number = regs->orig_ax;
 
 	current->thread.in_syscall = true;
 	regs->ax = -ENOSYS;
-	if (traced || needs_registers(number))
+	if (traced || step || needs_registers(number))
 		hosted_regs_whole(current);
 	if (traced) {
 		if (ptrace_report_syscall_entry(regs))
@@ -93,8 +94,9 @@ static void guest_syscall(struct pt_regs *regs)
 		regs->ax = hosted_syscalls[number](regs->di, regs->si, regs->dx,
 						   regs->r10, regs->r8, regs->r9);
 	}
-	if (traced)
-		ptrace_report_syscall_exit(regs, 0);
+	/* The call was the one instruction of a step: that ends here, before the next one. */
+	if (traced || step)
+		ptrace_report_syscall_exit(regs, step);
 }
 
 /* The length of the instruction that makes a system call, to run it once more. */
@@ -104,9 +106,16 @@ static void guest_signals(struct pt_regs *regs)
 {
 	struct thread_struct *thread = &current->thread;
 	struct ksignal signal;
+	bool handled;
 
 	hosted_regs_whole(current);
-	if (get_signal(&signal)) {
+	handled = get_signal(&signal);
+	/* A debugger that gave the thread other registers says so here: no call is made again. */
+	if ((int)regs->orig_ax == -1)
+		thread->in_syscall = false;
+	if (handled) {
+		bool step = test_thread_flag(TIF_SINGLESTEP);
+
 		/* A handler runs: the call it broke off fails, or is made again after it. */
 		if (thread->in_syscall) {
 			switch ((long)regs->ax) {
@@ -127,7 +136,10 @@ static void guest_signals(struct pt_regs *regs)
 			}
 			thread->in_syscall = false;
 		}
-		signal_setup_done(hosted_signal_frame(&signal, regs), &signal, 0);
+		/* The handler's frame has the program's own flags, and a step ends at its entry. */
+		if (step)
+			user_disable_single_step(current);
+		signal_setup_done(hosted_signal_frame(&signal, regs), &signal, step);
 		thread->changed = true;
 		return;
 	}
@@ -212,7 +224,8 @@ static void guest_fault(struct pt_regs *regs, unsigned long vector)
 		force_sig_fault(SIGTRAP, TRAP_TRACE, at);
 		break;
 	case 3:
-		force_sig_fault(SIGTRAP, TRAP_BRKPT, at);
+		/* Without a place or a kind, as x86-64 reports a breakpoint. */
+		force_sig(SIGTRAP);
 		break;
 	case 6:
 		force_sig_fault(SIGILL, ILL_ILLOPN, at);
@@ -296,6 +309,9 @@ void hosted_guest(void)
 		thread->changed = false;
 		local_irq_enable();
 
+		/* No system call: what reads the registers finds that in the call's number. */
+		if (left.reason != HOSTED_LEFT_SYSCALL)
+			regs->orig_ax = -1;
 		switch (left.reason) {
 		case HOSTED_LEFT_SYSCALL:
 			guest_syscall(regs);

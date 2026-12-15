@@ -40,8 +40,9 @@ pub enum Exit {
         execute: bool,
     },
     /// The processor raised an exception: a division by zero, an instruction it does not have,
-    /// a breakpoint. The compartment has no handlers of its own, so every exception leaves it
-    /// and the guest's kernel decides what the process gets for it.
+    /// a breakpoint (the thread then stands behind it, as a handler finds it). The compartment
+    /// has no handlers of its own, so every exception leaves it and the guest's kernel decides
+    /// what the process gets for it.
     Fault { vector: u8 },
     /// The host asked the thread to stop running, with [`Compartment::stop`].
     Stopped,
@@ -264,12 +265,14 @@ impl Thread<'_> {
                 && instruction == x86_64::SYSCALL_INSTRUCTION =>
             {
                 // The processor did not take the instruction, so the host does what it would
-                // have done to the registers the kernel reads and steps over it.
-                let flags = self.get(&[Reg::Rflags])?[0];
+                // have done to the registers the kernel reads and steps over it. The resume
+                // flag is the exception's, which the code never sees.
+                let flags = self.get(&[Reg::Rflags])?[0] & !x86_64::RESUME_FLAG;
                 let next = at + x86_64::SYSCALL_INSTRUCTION.len() as u64;
                 self.set(&[
                     (Reg::Rcx, Value::Word(next)),
                     (Reg::R11, Value::Word(flags)),
+                    (Reg::Rflags, Value::Word(flags)),
                     (Reg::Rip, Value::Word(next)),
                 ])?;
                 Ok(Exit::Syscall)
@@ -286,6 +289,22 @@ impl Thread<'_> {
                 write: code & 0x2 != 0,
                 execute: code & 0x10 != 0,
             }),
+            // The hypervisor leaves the thread at a breakpoint's instruction, where running it
+            // again would only meet it again. The processor puts a handler behind it.
+            host::Left::Exception {
+                vector: 3,
+                at,
+                instruction,
+                ..
+            } => {
+                let length = if instruction[0] == x86_64::BREAKPOINT {
+                    1
+                } else {
+                    2
+                };
+                self.set(&[(Reg::Rip, Value::Word(at + length))])?;
+                Ok(Exit::Fault { vector: 3 })
+            }
             host::Left::Exception { vector, .. } => Ok(Exit::Fault { vector }),
             host::Left::Memory {
                 address,
