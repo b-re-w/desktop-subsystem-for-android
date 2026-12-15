@@ -8,11 +8,13 @@
  * the child an open file, the end of a pipe that the child never had, and the child answers
  * with what it reads from it. It hands the child an object of its own, and the child calls that
  * object before it answers, so the program is called while it waits for its own call. It tells
- * the child a number without waiting for it, and asks for it later. Last it has the child end in the middle of a call and is told
- * that the one it called is dead.
+ * the child a number without waiting for it, and asks for it later. Then the child starts a
+ * second thread, and the program sends two calls that are answered only once both are held at
+ * the same time, which takes two threads. Last it has the child end in the middle of a call and
+ * is told that the one it called is dead.
  *
  * It writes how long a call and its answer took, and ends with status 7. Any other status
- * names the check that failed: 1 to 24 are the program's, 31 to 43 the child's.
+ * names the check that failed: 1 to 28 are the program's, 31 to 50 the child's.
  */
 #define VALUE		0x1122334455667788
 #define ROUNDS		5000
@@ -39,6 +41,7 @@
 #define OBJECT_SIZE	24
 #define OBJECT_FD	8
 #define OBJECT_HANDLE	8
+#define THREAD_EXIT	0x40046208	/* BINDER_THREAD_EXIT */
 #define VERSION		0xc0046209	/* BINDER_VERSION */
 #define THIS_VERSION	8
 #define BC_TRANSACTION	0x40406300
@@ -64,7 +67,8 @@
 #define OBJECTS_AT	56
 /*
  * What the program asks of the child: an answer, its end, an answer from a file, the answer of
- * the object it hands over, to remember a number, or the one it remembers.
+ * the object it hands over, to remember a number, the one it remembers, to start a second
+ * thread, or an answer once two of these are held at the same time.
  */
 #define ANSWER		1
 #define END		2
@@ -72,6 +76,15 @@
 #define CALL_BACK	4
 #define REMEMBER	5
 #define RECALL		6
+#define START		7
+#define MEET		8
+
+/* CLONE_VM, CLONE_FS, CLONE_FILES, CLONE_SIGHAND, CLONE_THREAD and CLONE_SYSVSEM */
+#define A_THREAD	0x50f00
+#define STACK_SIZE	4096
+#define FUTEX_WAIT	128		/* FUTEX_WAIT_PRIVATE */
+#define FUTEX_WAKE	129		/* FUTEX_WAKE_PRIVATE */
+#define TIMED_OUT	-110
 
 	.text
 	.globl	_start
@@ -246,17 +259,7 @@ _start:
 	movl	$REMEMBER, data + CODE(%rip)
 	movl	$ONE_WAY, data + FLAGS(%rip)
 	movq	%r13, message(%rip)
-	movq	$(data_end - commands), exchange(%rip)
-	leaq	commands(%rip), %rax
-	movq	%rax, exchange + 16(%rip)
-	movq	$0, exchange + 8(%rip)
-	movq	$0, exchange + 24(%rip)
-	movq	$0, exchange + 32(%rip)
-	movl	$16, %eax		/* ioctl */
-	movq	%r15, %rdi
-	movl	$WRITE_READ, %esi
-	leaq	exchange(%rip), %rdx
-	syscall
+	call	tell
 	movl	$22, %ebx
 	testq	%rax, %rax
 	jnz	blame
@@ -272,6 +275,38 @@ _start:
 	movq	%rax, used(%rip)
 	incq	%r13
 	movl	$24, %ebx
+	cmpq	%r13, (%rax)
+	jne	blame
+
+	/*
+	 * Two calls for two threads of the child: one that this process does not wait for, and one
+	 * that it does. Each is held until the other is there too.
+	 */
+	movl	$START, data + CODE(%rip)
+	movq	%r13, message(%rip)
+	leaq	commands(%rip), %rsi
+	call	talk
+	movl	$25, %ebx
+	cmpl	$BR_REPLY, told(%rip)
+	jne	blame
+	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
+	movl	$MEET, data + CODE(%rip)
+	movl	$ONE_WAY, data + FLAGS(%rip)
+	call	tell
+	movl	$26, %ebx
+	testq	%rax, %rax
+	jnz	blame
+	movl	$0, data + FLAGS(%rip)
+	leaq	command(%rip), %rsi
+	call	talk
+	movl	$27, %ebx
+	cmpl	$BR_REPLY, told(%rip)
+	jne	blame
+	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
+	incq	%r13
+	movl	$28, %ebx
 	cmpq	%r13, (%rax)
 	jne	blame
 
@@ -365,6 +400,8 @@ manager:
 	je	failed
 	cmpl	$REMEMBER, CODE(%rax)
 	je	5f
+	cmpl	$MEET, CODE(%rax)
+	je	6f
 	/* The program that calls is the kernel's first process. */
 	movl	$35, %ebx
 	cmpl	$1, SENDER(%rax)
@@ -376,12 +413,14 @@ manager:
 	je	4f
 	cmpq	$8, DATA_SIZE(%rax)
 	jne	failed
-	cmpl	$RECALL, CODE(%rax)
+	movl	CODE(%rax), %edx
+	cmpl	$RECALL, %edx
 	movq	DATA_AT(%rax), %rax
 	movq	%rax, used(%rip)
 	movq	(%rax), %rcx
-	jne	2f
-	movq	remembered(%rip), %rcx
+	je	7f
+	cmpl	$START, %edx
+	je	8f
 2:	incq	%rcx
 	movq	%rcx, message(%rip)
 	movl	$BC_REPLY, command(%rip)
@@ -433,15 +472,147 @@ manager:
 	movq	DATA_AT(%rax), %rax
 	movq	(%rax), %rcx
 	jmp	2b
-	/* Nobody waits for an answer to this one. Its message is not given back either. */
+	/*
+	 * Nobody waits for an answer to this one. Its message is given back at once: binder holds
+	 * the next such call to the same object until it is.
+	 */
 5:	movl	$43, %ebx
 	cmpl	$ONE_WAY, FLAGS(%rax)
 	jne	failed
 	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
 	movq	(%rax), %rax
 	movq	%rax, remembered(%rip)
+	movl	$(command - commands), %eax
+	call	give
+	movl	$44, %ebx
+	testq	%rax, %rax
+	jnz	failed
 	leaq	data_end(%rip), %rsi
 	jmp	1b
+	/* Held until the other thread holds the other one. */
+6:	call	meet
+	leaq	data_end(%rip), %rsi
+	testl	$ONE_WAY, FLAGS(%rax)
+	jnz	1b
+	movq	DATA_AT(%rax), %rax
+	movq	%rax, used(%rip)
+	movq	(%rax), %rcx
+	jmp	2b
+7:	movq	remembered(%rip), %rcx
+	jmp	2b
+8:	movl	$56, %eax		/* clone */
+	movl	$A_THREAD, %edi
+	leaq	stack_end(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jz	second
+	movl	$45, %ebx
+	js	failed
+	movq	used(%rip), %rax
+	movq	(%rax), %rcx
+	jmp	2b
+
+/*
+ * The child's second thread. It has what it gives to binder and what it is told for itself,
+ * holds one of the two calls, answers it when the program waits for that, and ends.
+ */
+second:
+	movq	$4, second_exchange(%rip)
+	leaq	enter(%rip), %rax
+	movq	%rax, second_exchange + 16(%rip)
+1:	movq	$(second_answers_end - second_answers), second_exchange + 24(%rip)
+	movq	$0, second_exchange + 32(%rip)
+	leaq	second_answers(%rip), %rax
+	movq	%rax, second_exchange + 40(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r15, %rdi
+	movl	$WRITE_READ, %esi
+	leaq	second_exchange(%rip), %rdx
+	syscall
+	movl	$46, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movq	$0, second_exchange(%rip)
+	movq	$0, second_exchange + 8(%rip)
+	leaq	second_answers(%rip), %rax
+	movq	%rax, %r8
+	addq	second_exchange + 32(%rip), %r8
+2:	cmpq	%r8, %rax
+	jae	1b
+	movl	(%rax), %ecx
+	addq	$4, %rax
+	cmpl	$BR_NOOP, %ecx
+	je	2b
+	movl	$47, %ebx
+	cmpl	$BR_TRANSACTION, %ecx
+	jne	failed
+	cmpl	$MEET, CODE(%rax)
+	jne	failed
+	call	meet
+	testl	$ONE_WAY, FLAGS(%rax)
+	jnz	3f
+	movq	DATA_AT(%rax), %rax
+	movq	(%rax), %rcx
+	incq	%rcx
+	movq	%rcx, second_message(%rip)
+	leaq	second_message(%rip), %rax
+	movq	%rax, second_data + DATA_AT(%rip)
+	movq	$(second_data_end - second_command), second_exchange(%rip)
+	leaq	second_command(%rip), %rax
+	movq	%rax, second_exchange + 16(%rip)
+	movq	$0, second_exchange + 24(%rip)
+	movq	$0, second_exchange + 32(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r15, %rdi
+	movl	$WRITE_READ, %esi
+	leaq	second_exchange(%rip), %rdx
+	syscall
+	movl	$48, %ebx
+	testq	%rax, %rax
+	jnz	failed
+3:	movl	$16, %eax		/* ioctl */
+	movq	%r15, %rdi
+	movl	$THREAD_EXIT, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$49, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$60, %eax		/* exit */
+	xorl	%edi, %edi
+	syscall
+	ud2
+
+/*
+ * Returns once two threads are here. One alone gives up after ten seconds, so that a call that
+ * never reaches the other thread fails instead of stopping the test. Keeps rax.
+ */
+meet:
+	pushq	%rax
+	lock	incl	met(%rip)
+	movl	$202, %eax		/* futex */
+	leaq	met(%rip), %rdi
+	movl	$FUTEX_WAKE, %esi
+	movl	$1, %edx
+	syscall
+1:	cmpl	$2, met(%rip)
+	je	2f
+	movl	$202, %eax		/* futex */
+	leaq	met(%rip), %rdi
+	movl	$FUTEX_WAIT, %esi
+	movl	$1, %edx
+	leaq	ten_seconds(%rip), %r10
+	syscall
+	movl	$50, %ebx
+	cmpq	$TIMED_OUT, %rax
+	jne	1b
+	jmp	failed
+2:	popq	%rax
+	ret
 
 /* Opens the device into r15 and maps it. Negative when either fails. */
 open_binder:
@@ -467,6 +638,23 @@ open_binder:
 	movq	$8, data + DATA_SIZE(%rip)
 	testq	%rax, %rax
 1:	ret
+
+/* Gives binder all of the commands, or the first eax bytes of them, and waits for nothing. */
+tell:
+	movl	$(data_end - commands), %eax
+give:
+	movq	%rax, exchange(%rip)
+	leaq	commands(%rip), %rax
+	movq	%rax, exchange + 16(%rip)
+	movq	$0, exchange + 8(%rip)
+	movq	$0, exchange + 24(%rip)
+	movq	$0, exchange + 32(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r15, %rdi
+	movl	$WRITE_READ, %esi
+	leaq	exchange(%rip), %rdx
+	syscall
+	ret
 
 /*
  * Gives binder the commands from rsi to the end of the transaction, and waits until it tells
@@ -548,6 +736,11 @@ manager_object:
 /* Where the object is in the message that hands a file over. */
 file_at:
 	.quad	0
+ten_seconds:
+	.quad	10, 0
+/* What the second thread says first. */
+enter:
+	.long	BC_ENTER_LOOPER
 
 	.data
 line:
@@ -580,6 +773,16 @@ command:
 data:
 	.skip	64
 data_end:
+/* The second thread's answer. */
+	.balign	8
+	.skip	4
+second_command:
+	.long	BC_REPLY
+second_data:
+	.skip	DATA_SIZE
+	.quad	8
+	.skip	24
+second_data_end:
 
 	.bss
 	.balign	8
@@ -589,6 +792,13 @@ exchange:
 answers:
 	.skip	256
 answers_end:
+second_exchange:
+	.skip	48
+second_answers:
+	.skip	256
+second_answers_end:
+second_message:
+	.skip	8
 message:
 	.skip	8
 mapping:
@@ -609,5 +819,11 @@ told:
 	.skip	4
 child_status:
 	.skip	4
+/* How many threads hold a call that waits for the other. */
+met:
+	.skip	4
 byte:
 	.skip	1
+	.balign	16
+	.skip	STACK_SIZE
+stack_end:
