@@ -481,6 +481,16 @@ pub enum HudButton {
     /// Takes every key and button from the selected control.
     ClearKeys,
     Delete,
+    /// A key cell of the selected control: it waits for a key, or stops waiting.
+    Capture(usize),
+    /// How the selected control works.
+    Mode(u32),
+    /// Makes the selected control larger (above 0) or smaller by a tenth for each step.
+    Resize(i32),
+    /// A copy of the selected control.
+    Duplicate,
+    /// Stops editing the selected control.
+    Done,
     Interval(u32),
     Sensitivity(u32),
     /// Gives the selected control the controller button, or takes it away.
@@ -581,16 +591,7 @@ fn text(rect: [f32; 4], words: &str, px: f32, bold: bool, color: Color, align: A
 }
 
 fn kind_word(text: &KeyMapText, hud: &HudText, kind: ControlKind) -> String {
-    match kind {
-        ControlKind::Tap => text.tap,
-        ControlKind::Hold => text.hold,
-        ControlKind::Joystick => text.joystick,
-        ControlKind::Swipe => text.swipe,
-        ControlKind::Repeat => text.repeat,
-        ControlKind::MouseView => text.mouse_view,
-        ControlKind::Macro => hud.macro_kind,
-    }
-    .to_uppercase()
+    crate::key_map_windows::kind_label(text, hud, kind).to_uppercase()
 }
 
 /// A filled and outlined shape: a rectangle's outline in `theme`'s body for a square control,
@@ -776,7 +777,7 @@ pub fn mark_prims(
         }
         glow = glow.max(press.glow);
     }
-    if let Some(end) = mark.swipe_end {
+    if let (ControlKind::Swipe, Some(end)) = (mark.kind, mark.swipe_end) {
         out.push(Prim::Line {
             from: mark.centre,
             to: end,
@@ -1009,7 +1010,26 @@ pub fn mark_prims(
                 ));
             }
         }
-        ControlKind::MouseView => {
+        ControlKind::MouseView | ControlKind::Fire => {
+            if let (ControlKind::Fire, Some(fire)) = (mark.kind, mark.swipe_end) {
+                // The fire button, with its glyph, where the fire key presses.
+                let r = 18.0 * scale;
+                out.push(Prim::Circle {
+                    centre: fire,
+                    radius: r,
+                    fill: Some(if mark.lit { p.pressed } else { p.control }),
+                    stroke: Some((if mark.lit { p.lit } else { outline }, line)),
+                    dashed: false,
+                });
+                out.push(text(
+                    [fire.0 - r, fire.1 - r, fire.0 + r, fire.1 + r],
+                    "\u{2295}",
+                    sizes::KEY_TEXT * 1.4 * scale,
+                    true,
+                    p.key_text,
+                    Align::Center,
+                ));
+            }
             out.push(Prim::Circle {
                 centre: mark.centre,
                 radius: mark.radius,
@@ -1053,7 +1073,15 @@ pub fn mark_prims(
                     cx + mark.radius,
                     cy + arm + 2.0 + px * LINE_HEIGHT + small * LINE_HEIGHT,
                 ],
-                &format!("{} {}", kind_word(text_of, hud, mark.kind), mark.detail),
+                &if mark.detail.is_empty() {
+                    kind_word(text_of, hud, mark.kind)
+                } else {
+                    format!(
+                        "{} \u{b7} {}",
+                        kind_word(text_of, hud, mark.kind),
+                        mark.detail
+                    )
+                },
                 small,
                 t.caption_bold,
                 p.accent_light,
@@ -1061,7 +1089,38 @@ pub fn mark_prims(
             ));
         }
         kind => {
-            let half = mark.radius.max(sizes::MARK_MIN * scale);
+            // A skill's reach and a skill wheel's options lie around its button.
+            let reaches = matches!(kind, ControlKind::Skill | ControlKind::Wheel);
+            if reaches {
+                out.push(Prim::Circle {
+                    centre: mark.centre,
+                    radius: mark.radius,
+                    fill: None,
+                    stroke: Some((p.accent_dim, line)),
+                    dashed: true,
+                });
+            }
+            if kind == ControlKind::Wheel && (mark.wheel_open || editing) {
+                for (slot, (ux, uy)) in [(0.0, -1.0), (-1.0, 0.0), (0.0, 1.0), (1.0, 0.0)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let picked = mark.wheel_pick == Some(slot) && mark.wheel_open;
+                    out.push(Prim::Circle {
+                        centre: (cx + ux * mark.radius, cy + uy * mark.radius),
+                        radius: 12.0 * scale,
+                        fill: Some(if picked { p.pressed } else { p.control }),
+                        stroke: Some((if picked { p.lit } else { outline }, line)),
+                        dashed: false,
+                    });
+                }
+            }
+            let half = if reaches {
+                mark.radius * 0.35
+            } else {
+                mark.radius
+            }
+            .max(sizes::MARK_MIN * scale);
             let rest = [cx - half, cy - half, cx + half, cy + half];
             let rect = scaled(rest, grow);
             // A design whose held look is a glow (or a press effect that glows) rings the
@@ -1299,6 +1358,9 @@ pub struct BarWords {
     pub basic: String,
     pub move_and_view: String,
     pub actions: String,
+    /// A joystick's fixed mode, and the foot's duplicate.
+    pub fixed: &'static str,
+    pub duplicate: String,
 }
 
 /// The selected control, as the property panel shows it.
@@ -1314,6 +1376,15 @@ pub struct SelectedView {
     pub sensitivity: u32,
     /// A macro's steps, as the panel writes them.
     pub steps: Vec<String>,
+    /// Its key cells: each cell's name (empty when the control has one cell), its key as
+    /// written on a key cap (empty when it has none), and whether another control shares it.
+    pub cells: Vec<(String, String, bool)>,
+    /// The cell that waits for a key, if one does.
+    pub capturing: Option<usize>,
+    /// How it works ([`crate::key_map::KeyControl::mode`]).
+    pub mode: u32,
+    /// Its size, in percent of a new control's.
+    pub size: u32,
 }
 
 /// One row-wide button of a panel, as drawn: its frame, its words, and whether it is on.
@@ -1680,16 +1751,7 @@ fn header_part(
 
 /// A kind of control's name in the editor's palette.
 fn kind_name(text: &KeyMapText, hud: &HudText, kind: ControlKind) -> String {
-    match kind {
-        ControlKind::Tap => text.tap,
-        ControlKind::Hold => text.hold,
-        ControlKind::Joystick => text.joystick,
-        ControlKind::Swipe => text.swipe,
-        ControlKind::Repeat => text.repeat,
-        ControlKind::MouseView => text.mouse_view,
-        ControlKind::Macro => hud.macro_kind,
-    }
-    .to_string()
+    crate::key_map_windows::kind_label(text, hud, kind).to_string()
 }
 
 /// A kind of control's glyph in the editor's palette.
@@ -1702,6 +1764,11 @@ fn kind_glyph(kind: ControlKind) -> &'static str {
         ControlKind::MouseView => "\u{2316}",
         ControlKind::Swipe => "\u{2192}",
         ControlKind::Macro => "\u{25b6}",
+        ControlKind::Fire => "\u{2295}",
+        ControlKind::Skill => "\u{2197}",
+        ControlKind::Scroll => "\u{21d5}",
+        ControlKind::Tilt => "\u{27f2}",
+        ControlKind::Wheel => "\u{2726}",
     }
 }
 
@@ -1969,9 +2036,23 @@ pub fn editor_panels(
         ),
         (
             &view.bar.move_and_view,
-            &[ControlKind::Joystick, ControlKind::MouseView],
+            &[
+                ControlKind::Joystick,
+                ControlKind::MouseView,
+                ControlKind::Fire,
+            ],
         ),
-        (&view.bar.actions, &[ControlKind::Swipe, ControlKind::Macro]),
+        (
+            &view.bar.actions,
+            &[
+                ControlKind::Skill,
+                ControlKind::Swipe,
+                ControlKind::Scroll,
+                ControlKind::Tilt,
+                ControlKind::Wheel,
+                ControlKind::Macro,
+            ],
+        ),
     ];
     let small = sizes::GROUP_TEXT * scale;
     let item = sizes::PALETTE_ROW * scale;
@@ -2091,6 +2172,52 @@ pub fn editor_panels(
             }
         }
     }
+    // While a key cell waits, a bar along the bottom says what it takes and how to leave it.
+    if view
+        .selected
+        .as_ref()
+        .is_some_and(|selected| selected.capturing.is_some())
+    {
+        let parts = [
+            words.kinds.press_a_key.to_string(),
+            words.kinds.mouse_too.to_string(),
+            words.kinds.esc_cancels.to_string(),
+            words.kinds.backspace_clears.to_string(),
+        ];
+        let gap = 14.0 * scale;
+        let widths: Vec<f32> = parts
+            .iter()
+            .enumerate()
+            .map(|(at, words)| drawn_width(measure, words, px, at == 0))
+            .collect();
+        let width = widths.iter().sum::<f32>() + gap * (parts.len() as f32 + 1.0);
+        let height = row + 8.0 * scale;
+        let left = ((size.0 - width) / 2.0).max(m);
+        let bar = [
+            left,
+            size.1 - m - height,
+            (left + width).min(size.0 - m),
+            size.1 - m,
+        ];
+        panel(hud, measure, bar, "", None, scale);
+        covered.push(bar);
+        let mut x = bar[0] + gap;
+        for (at, (part, w)) in parts.iter().zip(&widths).enumerate() {
+            hud.prims.push(text(
+                [x, bar[1], x + w + 1.0, bar[3]],
+                part,
+                px,
+                at == 0,
+                if at == 0 {
+                    t.palette.accent_light
+                } else {
+                    t.palette.text_2
+                },
+                Align::Left,
+            ));
+            x += w + gap;
+        }
+    }
     // The property panel.
     let Some(selected) = &view.selected else {
         return finish_panels(hud, &deferred_menu, covered, scale);
@@ -2107,37 +2234,79 @@ pub fn editor_panels(
     let note = |rows: &Vec<Vec<(HudButton, String, bool, bool)>>| rows.len();
     match view.tab {
         EditorTab::Keyboard => {
-            if selected.kind != ControlKind::MouseView {
-                let keys = if selected.keys.is_empty() {
-                    "-".to_string()
-                } else {
-                    selected.keys.join(" ")
-                };
+            // What the control does, then its key cells: each waits for a key once clicked.
+            lines.push((
+                note(&rows),
+                words.kinds.description(selected.kind).to_string(),
+                t.palette.text_2,
+            ));
+            if !selected.cells.is_empty() {
                 lines.push((
                     note(&rows),
-                    format!("{}: {keys}", words.keys),
-                    t.palette.text,
+                    format!(
+                        "{}  \u{b7}  {}",
+                        words.kinds.assign_key, words.kinds.cell_hint
+                    ),
+                    t.palette.text_3,
                 ));
-                lines.push((
-                    note(&rows),
-                    if view.recording {
-                        words.press_step.to_string()
-                    } else {
-                        words.press_key.to_string()
-                    },
-                    if view.recording {
-                        t.palette.warn
-                    } else {
-                        t.palette.text_3
-                    },
-                ));
-                rows.push(vec![(
-                    HudButton::ClearKeys,
-                    words.clear.to_string(),
-                    false,
-                    true,
-                )]);
+                for chunk in selected.cells.chunks(2).enumerate() {
+                    let (row_at, cells) = chunk;
+                    rows.push(
+                        cells
+                            .iter()
+                            .enumerate()
+                            .map(|(at, (name, key, _))| {
+                                let slot = row_at * 2 + at;
+                                let waiting = selected.capturing == Some(slot);
+                                let key = if waiting {
+                                    words.kinds.press_a_key.to_string()
+                                } else if key.is_empty() {
+                                    "-".to_string()
+                                } else {
+                                    key.clone()
+                                };
+                                let label = if name.is_empty() {
+                                    key
+                                } else {
+                                    format!("{name}  {key}")
+                                };
+                                (HudButton::Capture(slot), label, waiting, true)
+                            })
+                            .collect(),
+                    );
+                }
             }
+            if view.recording {
+                lines.push((note(&rows), words.press_step.to_string(), t.palette.warn));
+            }
+            // How it works, for a kind that works more than one way.
+            let modes = words.kinds.modes(selected.kind, view.bar.fixed);
+            if !modes.is_empty() {
+                lines.push((note(&rows), words.kinds.mode.to_string(), t.palette.text));
+                rows.push(
+                    modes
+                        .iter()
+                        .enumerate()
+                        .map(|(mode, name)| {
+                            (
+                                HudButton::Mode(mode as u32),
+                                name.to_string(),
+                                selected.mode == mode as u32,
+                                true,
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            lines.push((
+                note(&rows),
+                format!("{} {}%", words.kinds.size, selected.size),
+                t.palette.text,
+            ));
+            rows.push(vec![
+                (HudButton::Resize(-1), "\u{2212}".to_string(), false, true),
+                (HudButton::Resize(1), "+".to_string(), false, true),
+            ]);
         }
         EditorTab::Gamepad => {
             if matches!(
@@ -2260,12 +2429,17 @@ pub fn editor_panels(
         }
         _ => {}
     }
-    rows.push(vec![(
-        HudButton::Delete,
-        words.delete.to_string(),
-        false,
-        true,
-    )]);
+    // The foot: duplicate, delete, and done.
+    rows.push(vec![
+        (
+            HudButton::Duplicate,
+            view.bar.duplicate.clone(),
+            false,
+            !selected.kind.is_view(),
+        ),
+        (HudButton::Delete, words.delete.to_string(), false, true),
+        (HudButton::Done, words.kinds.done.to_string(), true, true),
+    ]);
     let folded = view.folded.properties;
     let title = kind_word(text_of, words, selected.kind);
     let properties_title = title_height(hud.theme.theme(), measure, &title, width, scale);
@@ -3723,6 +3897,10 @@ mod tests {
             folded: Folded::default(),
             scroll: Scroll::default(),
             selected: Some(SelectedView {
+                cells: Vec::new(),
+                capturing: None,
+                mode: 0,
+                size: 100,
                 kind: ControlKind::Joystick,
                 keys: vec!["W".into(), "A".into(), "S".into(), "D".into()],
                 pad_buttons: Vec::new(),
@@ -3887,6 +4065,10 @@ mod tests {
             folded,
             scroll: Scroll::default(),
             selected: Some(SelectedView {
+                cells: Vec::new(),
+                capturing: None,
+                mode: 0,
+                size: 100,
                 kind: ControlKind::Tap,
                 keys: vec!["Q".into()],
                 pad_buttons: Vec::new(),
@@ -3959,6 +4141,10 @@ mod tests {
             profiles: 1,
             recording: false,
             selected: Some(SelectedView {
+                cells: Vec::new(),
+                capturing: None,
+                mode: 0,
+                size: 100,
                 kind: ControlKind::Macro,
                 keys: vec!["Q".into()],
                 pad_buttons: Vec::new(),
@@ -4227,6 +4413,10 @@ mod tests {
             folded: Folded::default(),
             scroll: Scroll::default(),
             selected: Some(SelectedView {
+                cells: Vec::new(),
+                capturing: None,
+                mode: 0,
+                size: 100,
                 kind: ControlKind::Macro,
                 keys: vec!["Q".into()],
                 pad_buttons: Vec::new(),

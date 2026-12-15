@@ -452,6 +452,11 @@ pub fn kind_label(text: &KeyMapText, words: &HudText, kind: ControlKind) -> &'st
         ControlKind::Repeat => text.repeat,
         ControlKind::MouseView => text.mouse_view,
         ControlKind::Macro => words.macro_kind,
+        ControlKind::Fire => words.kinds.fire,
+        ControlKind::Skill => words.kinds.skill,
+        ControlKind::Scroll => words.kinds.scroll,
+        ControlKind::Tilt => words.kinds.tilt,
+        ControlKind::Wheel => words.kinds.wheel,
     }
 }
 
@@ -900,6 +905,52 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 task_size(frame, window),
                 &touches,
             ));
+        }
+        out
+    }
+
+    /// The pointer moved to `point` of the window's client area, or left it (`None`): a held
+    /// skill follows it, a floating joystick starts where it is, and an open skill wheel picks
+    /// the option it points at. Every host calls it for each move over a window with a map;
+    /// the move still goes to the app as before.
+    pub fn pointer_at(
+        &mut self,
+        window: W,
+        point: Option<(f32, f32)>,
+        frame: FrameOf<'_, W>,
+    ) -> Effects<W> {
+        let mut out = Effects::default();
+        let Some(task) = frame(window) else {
+            return out;
+        };
+        let Some(mapped) = self.windows.get_mut(&window) else {
+            return out;
+        };
+        if mapped.editor.is_some() {
+            return out;
+        }
+        let (width, height) = (task.task_size.0 as f32, task.task_size.1 as f32);
+        mapped.mapper.set_size(width, height);
+        // The task's own pixels, as the mapper's touches are.
+        let at = point.map(|(x, y)| {
+            let (left, top, shown_width, shown_height) = task.in_client;
+            (
+                (x - left) * width / shown_width.max(1.0),
+                (y - top) * height / shown_height.max(1.0),
+            )
+        });
+        let wheels: Vec<Option<usize>> = (0..mapped.mapper.map().controls.len())
+            .map(|index| mapped.mapper.wheel_pick(index))
+            .collect();
+        let touches = mapped.mapper.pointer_at(at);
+        let open = (0..wheels.len()).any(|index| mapped.mapper.wheel_open(index));
+        let picks_moved =
+            (0..wheels.len()).any(|index| mapped.mapper.wheel_pick(index) != wheels[index]);
+        let task_id = mapped.task_id;
+        out.input
+            .extend(pointer_events(task_id, task.task_size, &touches));
+        if open && picks_moved {
+            out.redraw(window);
         }
         out
     }
@@ -1717,6 +1768,8 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             basic: self.theme_text.basic.to_string(),
             move_and_view: self.theme_text.move_and_view.to_string(),
             actions: self.theme_text.actions.to_string(),
+            fixed: self.theme_text.fixed,
+            duplicate: self.theme_text.duplicate.to_string(),
         };
         let mapped = self.windows.get_mut(&window)?;
         if mapped.note.as_ref().is_some_and(|(_, until)| now >= *until) {
@@ -1750,6 +1803,8 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                     }
                     let (sides, push) = mapped.mapper.joystick_state(mark.index);
                     mark.pressed_sides = sides;
+                    mark.wheel_open = mapped.mapper.wheel_open(mark.index);
+                    mark.wheel_pick = mapped.mapper.wheel_pick(mark.index);
                     if mark.kind == ControlKind::Joystick {
                         // The knob springs toward where the keys push it, frame by frame,
                         // and rests once it is there.
@@ -1781,10 +1836,14 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 Vec::new()
             }
         };
-        // A joystick's caption says how it works: every joystick stays where it is put.
+        // A joystick's caption says how it works: fixed, floating or in eight directions.
         for mark in &mut marks {
             if mark.kind == ControlKind::Joystick {
-                mark.mode = fixed.to_string();
+                let modes = self.words.kinds.modes(ControlKind::Joystick, fixed);
+                mark.mode = modes
+                    .get(mark.control_mode as usize)
+                    .unwrap_or(&fixed)
+                    .to_string();
             }
         }
         let length = key_map_theme::press_length(theme.theme(), reduced);
@@ -2042,6 +2101,15 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
                 editor.new_profile(preset, key_map_hud::preset_name(&words, preset))
             }
             HudButton::ClearKeys => editor.clear_keys(),
+            HudButton::Capture(slot) => editor.capture(slot),
+            HudButton::Mode(mode) => editor
+                .selected
+                .is_some_and(|index| editor.set_mode(index, mode)),
+            HudButton::Resize(steps) => editor
+                .selected
+                .is_some_and(|index| editor.resize_by(index, steps)),
+            HudButton::Duplicate => editor.duplicate(),
+            HudButton::Done => editor.deselect(),
             HudButton::Delete => match editor.selected {
                 Some(index) => {
                     editor.delete(index);
@@ -2273,7 +2341,7 @@ impl<W: Copy + Eq + Hash> KeyMapWindows<W> {
             .windows
             .get_mut(&window)
             .and_then(|mapped| mapped.editor.as_mut())
-            .is_some_and(|editor| editor.assign(Trigger::Mouse(button)));
+            .is_some_and(|editor| editor.captured(Trigger::Mouse(button)));
         if assigned {
             out.redraw(window);
         }
@@ -2359,10 +2427,67 @@ fn editor_view(
     folded: Folded,
     scroll: Scroll,
 ) -> EditorView {
+    let cells_of = |index: usize, control: &key_map::KeyControl| -> Vec<(String, String, bool)> {
+        // A trigger another control has too.
+        let shared = |trigger: Trigger| {
+            editor
+                .map
+                .controls
+                .iter()
+                .enumerate()
+                .any(|(other, known)| other != index && known.takes(trigger))
+        };
+        let slots = key_map::key_slots(control.kind);
+        if slots == 1 {
+            let triggers: Vec<Trigger> = control
+                .triggers()
+                .into_iter()
+                .filter(|trigger| !matches!(trigger, Trigger::Pad(_)))
+                .collect();
+            let name = words.kinds.slot(control.kind, 0).unwrap_or("").to_string();
+            let label = triggers
+                .iter()
+                .map(|trigger| key_map::trigger_label(*trigger))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            return vec![(name, label, triggers.into_iter().any(shared))];
+        }
+        (0..slots)
+            .map(|slot| {
+                let trigger = match control.keys.get(slot) {
+                    Some(key) => Some(Trigger::Key(*key)),
+                    None if slot == 0 && control.mouse_button != 0 => {
+                        Some(Trigger::Mouse(control.mouse_button))
+                    }
+                    None => None,
+                };
+                (
+                    words
+                        .kinds
+                        .slot(control.kind, slot)
+                        .unwrap_or("")
+                        .to_string(),
+                    trigger.map(key_map::trigger_label).unwrap_or_default(),
+                    trigger.is_some_and(shared),
+                )
+            })
+            .collect()
+    };
     let selected = editor
         .selected
-        .and_then(|index| editor.map.controls.get(index))
-        .map(|control| SelectedView {
+        .and_then(|index| {
+            editor
+                .map
+                .controls
+                .get(index)
+                .map(|control| (index, control))
+        })
+        .map(|(index, control)| SelectedView {
+            cells: cells_of(index, control),
+            capturing: editor.capturing(),
+            mode: control.mode,
+            size: (control.radius / key_map::KeyControl::new(control.kind, 0.0, 0.0).radius * 100.0)
+                .round() as u32,
             kind: control.kind,
             keys: control
                 .triggers()
@@ -2676,6 +2801,7 @@ mod tests {
             }
         )));
         windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Tap), &frame, now);
+        windows.hud_button(1, HudButton::Capture(0), &frame, now);
         let (taken, _) = windows.key(1, keycode::SPACE, true, Modifiers::default(), &frame, now);
         assert!(taken, "the key is the editor's");
         let scene = windows.scene(1, &frame, now).unwrap();
@@ -2699,6 +2825,7 @@ mod tests {
         windows.key(1, e, true, ctrl_shift(), &frame, now);
         let menu = windows.editor_menu(1, (100.0, 100.0), &frame).unwrap();
         windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Tap), &frame, now);
+        windows.hud_button(1, HudButton::Capture(0), &frame, now);
         windows.key(1, keycode::ENTER, true, Modifiers::default(), &frame, now);
         assert_eq!(windows.scene(1, &frame, now).unwrap().marks.len(), 2);
         let (taken, out) = windows.key(1, keycode::ESCAPE, true, Modifiers::default(), &frame, now);
@@ -3311,6 +3438,7 @@ mod tests {
         // A second control takes Space too.
         let menu = windows.editor_menu(1, (100.0, 100.0), &frame).unwrap();
         windows.editor_command(1, &menu, EditorCommand::Add(ControlKind::Hold), &frame, now);
+        windows.hud_button(1, HudButton::Capture(0), &frame, now);
         windows.key(1, keycode::SPACE, true, Modifiers::default(), &frame, now);
         // The first try to save warns and keeps the editor open.
         let (_, out) = windows.key(1, save_key(), true, ctrl(), &frame, now);
