@@ -21,6 +21,9 @@
  * Then it checks that what is typed reaches it: 8. it reads a line from its console, the one
  * the host process is given on its own input ("dsx").
  *
+ * Then it checks the terminals a shell runs on: 9. it opens a pseudo terminal, writes a
+ * line to its master end and reads it from the other.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -58,6 +61,11 @@
 #define CLOCK_MONOTONIC	1
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
+#define O_RDWR		2
+#define O_NOCTTY	0x100
+/* Unlock a pseudo terminal's other end, and ask for its number. */
+#define TIOCSPTLCK	0x40045431
+#define TIOCGPTN	0x80045430
 
 	.text
 	.globl	_start
@@ -373,6 +381,79 @@ fault_after:
 	cmpl	expected(%rip), %eax
 	jne	failed
 
+	/*
+	 * 9. A pseudo terminal: mount /dev/pts, open its master end, unlock the other end and
+	 * open it by its number, write a line to the master and read it from the other end.
+	 */
+	movl	$165, %eax		/* mount */
+	leaq	devpts_name(%rip), %rdi
+	leaq	pts_dir(%rip), %rsi
+	leaq	devpts_name(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	devpts_options(%rip), %r8
+	syscall
+	movl	$101, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	ptmx_path(%rip), %rdi
+	movl	$(O_RDWR | O_NOCTTY), %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$102, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r14		/* the master end */
+	movl	$16, %eax		/* ioctl */
+	movq	%r14, %rdi
+	movl	$TIOCSPTLCK, %esi
+	leaq	unlocked(%rip), %rdx
+	syscall
+	movl	$103, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$16, %eax		/* ioctl */
+	movq	%r14, %rdi
+	movl	$TIOCGPTN, %esi
+	leaq	pty_number(%rip), %rdx
+	syscall
+	movl	$104, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	/* The first pseudo terminal is number 0, /dev/pts/0. */
+	movl	$105, %ebx
+	cmpl	$0, pty_number(%rip)
+	jne	failed
+	movl	$2, %eax		/* open */
+	leaq	pts0_path(%rip), %rdi
+	movl	$(O_RDWR | O_NOCTTY), %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$106, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r15		/* the other end */
+	movl	$1, %eax		/* write */
+	movq	%r14, %rdi
+	leaq	pty_line(%rip), %rsi
+	movl	$(pty_line_end - pty_line), %edx
+	syscall
+	movl	$107, %ebx
+	cmpq	$(pty_line_end - pty_line), %rax
+	jne	failed
+	xorl	%eax, %eax		/* read */
+	movq	%r15, %rdi
+	leaq	typed(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	movl	$108, %ebx
+	cmpq	$(pty_line_end - pty_line), %rax
+	jne	failed
+	movl	typed(%rip), %eax
+	movl	$109, %ebx
+	cmpl	pty_line(%rip), %eax
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -555,6 +636,25 @@ processor_line_end:
 expected:
 	.ascii	"dsx\n"
 expected_end:
+devpts_name:
+	.asciz	"devpts"
+pts_dir:
+	.asciz	"/dev/pts"
+/* The master end opens through /dev/pts/ptmx, which this lets anyone open. */
+devpts_options:
+	.asciz	"ptmxmode=0666"
+ptmx_path:
+	.asciz	"/dev/pts/ptmx"
+pts0_path:
+	.asciz	"/dev/pts/0"
+/* The line the ninth check writes through a pseudo terminal. */
+pty_line:
+	.ascii	"pty\n"
+pty_line_end:
+	.balign	4
+/* 0: the other end of a pseudo terminal is unlocked. */
+unlocked:
+	.long	0
 
 	.bss
 	.balign	8
@@ -594,6 +694,9 @@ text:
 	.skip	TEXT_SIZE
 brand:
 	.skip	52
-/* The line the eighth check read. */
+/* The line the eighth check read, and then the ninth. */
 typed:
 	.skip	16
+/* The number of the ninth check's pseudo terminal. */
+pty_number:
+	.skip	4
