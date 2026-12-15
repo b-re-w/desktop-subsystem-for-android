@@ -71,8 +71,17 @@ extern unsigned long empty_zero_page[PAGE_SIZE / sizeof(unsigned long)];
 #define ZERO_PAGE(address)	virt_to_page(empty_zero_page)
 
 /*
- * Where the kernel maps memory that is not its physical memory in order. The host process
- * chooses the range when it starts, as it chooses where physical memory is.
+ * Where the kernel's records of its pages are: the record of page 0 first, and so on. They are
+ * at the start of the range the host gave for the kernel's own mappings.
+ */
+extern unsigned long hosted_vmemmap_start;
+
+#define vmemmap			((struct page *)hosted_vmemmap_start)
+
+/*
+ * Where the kernel maps memory that is not its physical memory in order: the rest of that
+ * range. The host process chooses the range when it starts, as it chooses where physical
+ * memory is.
  */
 extern unsigned long hosted_vmalloc_start;
 extern unsigned long hosted_vmalloc_end;

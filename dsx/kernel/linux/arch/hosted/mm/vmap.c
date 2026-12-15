@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
- * The kernel's own mappings (vmalloc, vmap), kept in step with the host process.
+ * The kernel's own mappings (vmalloc, vmap, and the records of its pages), kept in step with
+ * the host process.
  *
  * The kernel's code runs as code of the host process and reads an address it mapped
  * directly. So what the kernel's page tables say about the range the host gave for these
@@ -11,6 +12,7 @@
  * translation cache.
  */
 
+#include <linux/init.h>
 #include <linux/mm.h>
 #include <linux/minmax.h>
 #include <linux/panic.h>
@@ -82,7 +84,7 @@ static void span_page(struct span *span, unsigned long address, pte_t pte)
 static void kernel_sync(unsigned long start, unsigned long end, bool present)
 {
 	struct span span = { 0 };
-	unsigned long address = max(start & PAGE_MASK, VMALLOC_START);
+	unsigned long address = max(start & PAGE_MASK, hosted_vmemmap_start);
 	unsigned long next;
 
 	end = min(PAGE_ALIGN(end), VMALLOC_END);
@@ -123,6 +125,20 @@ static void kernel_sync(unsigned long start, unsigned long end, bool present)
 		address = next;
 	}
 	span_end(&span);
+}
+
+/*
+ * Puts memory behind the records of some pages, from address `start` to `end`. Nothing flushes
+ * after the tables are written here, so the host is told at once.
+ */
+int __meminit vmemmap_populate(unsigned long start, unsigned long end, int node,
+			       struct vmem_altmap *altmap)
+{
+	int error = vmemmap_populate_basepages(start, end, node, altmap);
+
+	if (!error)
+		kernel_sync(start, end, true);
+	return error;
 }
 
 void flush_cache_vmap(unsigned long start, unsigned long end)

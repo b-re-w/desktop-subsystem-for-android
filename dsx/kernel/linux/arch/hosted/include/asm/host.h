@@ -32,7 +32,10 @@ struct hosted_host {
 	/* The kernel's physical memory: where it begins in the host process, and its size. */
 	unsigned long memory_base;
 	unsigned long memory_size;
-	/* The range of addresses the kernel may map other memory in. */
+	/*
+	 * The range of addresses the kernel may map other memory in. The records it keeps of
+	 * its pages are there too.
+	 */
 	unsigned long vmalloc_start;
 	unsigned long vmalloc_end;
 	/* The kernel's command line. */
