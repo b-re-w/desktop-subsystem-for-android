@@ -241,6 +241,7 @@ impl Guests {
                     owners.set(at, Owner::Kernel);
                 }
                 Owner::Space { space, guest } => {
+                    self.ready(at, PAGE);
                     self.shut(at, 1, false);
                     match runs.last_mut() {
                         Some((whose, from, pages, first))
@@ -278,10 +279,19 @@ impl Guests {
 
     /// Writes zeros to the page at `at` in the kernel's memory.
     fn zero(&self, at: u64) {
+        self.ready(at, PAGE);
         if let Some(memory) = self.held().memory.clone() {
-            // SAFETY: the page is one of the kernel's, which are all committed, and nobody has
-            // its bytes yet.
+            // SAFETY: the page is one of the kernel's, was just committed, and nobody has its
+            // bytes yet.
             unsafe { memory.address(at).write_bytes(0, PAGE as usize) };
+        }
+    }
+
+    /// Has the `len` bytes from `at` be there for a process, whose touch of them nobody answers.
+    fn ready(&self, at: u64, len: u64) {
+        if let Some(memory) = self.held().memory.clone().filter(|it| at < it.len()) {
+            // A host that has no more to give refuses the process's touch, which ends it.
+            let _ = memory.commit(at, len.min(memory.len() - at));
         }
     }
 
@@ -475,6 +485,9 @@ impl Spaces for Guests {
             // Held until the changes are queued: the page is then where its entry says.
             let _moving = self.moving();
             let runs = self.placed(space, guest, pages, at);
+            for &(from, pages, _) in runs.iter().filter(|(.., own)| !own) {
+                self.ready(from, pages * PAGE);
+            }
             let mut held = self.held();
             let Some(space) = held.spaces.get_mut(&space) else {
                 return;
@@ -762,6 +775,7 @@ impl Spaces for Guests {
     }
 
     fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
+        self.ready(at, capacity);
         let held = self.held();
         let known = held.threads.get(&thread)?;
         known

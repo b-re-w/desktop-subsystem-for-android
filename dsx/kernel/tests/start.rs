@@ -330,6 +330,29 @@ fn nfr1_memory_the_kernel_frees_goes_back_to_the_host() {
 }
 
 #[test]
+fn nfr1_the_host_writes_to_memory_the_kernel_has_not_touched() {
+    let _alone = alone();
+    // Has the host fill 256 KiB at 0x40000 of its memory with random bytes, which nobody has
+    // touched, and halts with 1 if the host did and the last 8 are not zeros.
+    let code = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x4c, 0x8b, 0x23, // mov r12, [rbx]: where its memory is
+        0x49, 0x8d, 0xbc, 0x24, 0x00, 0x00, 0x04, 0x00, // lea rdi, [r12 + 0x40000]
+        0xbe, 0x00, 0x80, 0x00, 0x00, // mov esi, 0x8000
+        0xff, 0x93, 0xb8, 0x01, 0x00, 0x00, // call [rbx + 440]: random
+        0x31, 0xff, // xor edi, edi
+        0x49, 0x83, 0xbc, 0x24, 0xf8, 0xff, 0x07, 0x00, 0x00, // cmp qword [r12 + 0x7fff8], 0
+        0x40, 0x0f, 0x95, 0xc7, // setne dil
+        0x21, 0xc7, // and edi, eax
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(1));
+}
+
+#[test]
 fn fr48_the_kernels_random_numbers_begin_with_the_hosts() {
     let _alone = alone();
     // Asks for two words on its stack, and halts with 1 if it got them and they differ from

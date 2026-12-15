@@ -206,8 +206,8 @@ impl Adders {
         let code = [
             0x48, 0xFF, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x0F, 0x05, 0xEB, 0xF4,
         ];
-        let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
-        pool.commit(0, pool.len()).unwrap();
+        let pool = Arc::new(Pool::create(48 * PAGE).unwrap());
+        pool.commit(0, 16 * PAGE).unwrap();
         pool.write(8 * PAGE, &code).unwrap();
         let guests = Guests::new(HOST.into());
         guests.begin(&pool);
@@ -295,6 +295,29 @@ fn fr44_the_thread_that_waits_in_the_kernel_brings_its_processs_page() {
     assert_eq!(guest.add(thread), Left::Syscall);
     guest.guests.bring(PAGE_AT, Some(other));
     assert_eq!(guest.word(), 1);
+}
+
+/// The kernel's memory is committed when it is first touched. A process touches it through a view
+/// of its own, where nobody answers.
+#[test]
+fn nfr1_a_process_has_pages_of_memory_the_kernel_never_touched() {
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    let read = |at: u64| {
+        let mut bytes = [0; 8];
+        guest.pool.read(at, &mut bytes).unwrap();
+        u64::from_le_bytes(bytes)
+    };
+    // One the process writes in its own memory, which comes to the kernel's, and one that is
+    // the kernel's from the start.
+    for (at, owner) in [(20 * PAGE, Owner::New), (40 * PAGE, Owner::Kernel)] {
+        guest.guests.owners().unwrap().set(at, owner);
+        guest.guests.map(space, DATA_AT, 1, at, Access::READ_WRITE);
+        assert_eq!(guest.add(thread), Left::Syscall);
+        guest.guests.bring(at, None);
+        assert_eq!(read(at), 1);
+        guest.guests.unmap(space, DATA_AT, 1);
+    }
 }
 
 #[test]

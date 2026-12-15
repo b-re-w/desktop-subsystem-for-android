@@ -35,6 +35,39 @@ fn held(pool: &Pool, at: u64, pages: u64) -> usize {
         .count()
 }
 
+/// The host counts what is committed against all it can ever give, so a pool takes only what is
+/// used, and gives back what there is of a range that is there only in part.
+#[test]
+fn nfr1_a_pool_commits_only_what_is_used() {
+    const PART: u64 = 64 << 10;
+    let pool = Pool::create(64 << 30).unwrap();
+    assert_eq!(pool.committed(), 0);
+    pool.commit(5 * PART + 10, 1).unwrap();
+    pool.commit(5 * PART, PART).unwrap();
+    assert_eq!(pool.committed(), PART);
+
+    let place = |at: u64| pool.address(at) as u64;
+    assert!(pool.touched(place(8 * PART + 9)));
+    assert!(pool.touched(place(8 * PART + 9)), "it is there already");
+    assert!(pool.touched(place(pool.len() - 1)));
+    assert!(!pool.touched(place(0) - 1), "not the pool's");
+    assert!(!pool.touched(place(0) + pool.len()), "not the pool's");
+    pool.shut(8 * PART, PAGE, true).unwrap();
+    assert!(!pool.touched(place(8 * PART)), "refused, but there");
+    pool.shut(8 * PART, PAGE, false).unwrap();
+    assert_eq!(pool.committed(), 3 * PART);
+
+    pool.write(5 * PART, &[7; PART as usize]).unwrap();
+    pool.write(8 * PART, &[8; PART as usize]).unwrap();
+    pool.discard(0, 8 * PART + PAGE).unwrap();
+    assert_eq!(pool.committed(), 3 * PART, "nothing more is there for it");
+    let mut there = [1; PART as usize];
+    pool.read(5 * PART, &mut there).unwrap();
+    assert!(there.iter().all(|&byte| byte == 0));
+    pool.read(8 * PART, &mut there).unwrap();
+    assert_eq!((there[0], there[PAGE as usize]), (0, 8));
+}
+
 /// What a discard costs does not depend on how large the pool is. Were it to, each of these
 /// would take some 10 ms, and all of them more than half a second.
 #[test]

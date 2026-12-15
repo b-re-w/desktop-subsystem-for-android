@@ -353,7 +353,7 @@ extern "sysv64" fn input(buffer: *mut u8, capacity: u64) -> u64 {
     let length = waiting.len().min(capacity as usize);
     // SAFETY: the kernel passes `capacity` bytes of its own that it keeps until this
     // returns.
-    let buffer = unsafe { std::slice::from_raw_parts_mut(buffer, length) };
+    let buffer = unsafe { room(buffer, length as u64) };
     for (slot, byte) in buffer.iter_mut().zip(waiting.drain(..length)) {
         *slot = byte;
     }
@@ -408,12 +408,36 @@ fn with_folders(call: impl FnOnce(&Folders) -> Result<u64, Errno>) -> i64 {
     }
 }
 
+/// Has `length` bytes from `at` be there, if they are the kernel's memory. This process's code
+/// need not ask: its touch is answered by [`touched`]. A call of the host fails instead.
+fn ready(at: *const u8, length: u64) {
+    if let Some(mapped) = mapped() {
+        if let Some(at) = (at as u64).checked_sub(mapped.memory.address(0) as u64) {
+            // Outside of the memory there is nothing to do, and a host that has no more to give
+            // refuses the call these bytes are for.
+            let _ = mapped.memory.commit(at, length);
+        }
+    }
+}
+
+/// Whether a read or a write at `address` that the host refused can be done now, as the kernel's
+/// memory is committed when it is first touched.
+///
+/// The host reports the touch on the stack of the thread, so a stack must be there before a
+/// thread runs on it. It is: a stack lies within one of the parts the pool commits at a time,
+/// and the kernel writes to a new stack before it goes there.
+#[cfg(windows)]
+pub(crate) fn touched(address: u64) -> bool {
+    mapped().is_some_and(|mapped| mapped.memory.touched(address))
+}
+
 /// The `length` bytes of the kernel's own at `at`, for as long as its call lasts.
 ///
 /// # Safety
 ///
 /// The kernel keeps them and does not write them until its call returns.
 unsafe fn given<'a>(at: *const u8, length: u64) -> &'a [u8] {
+    ready(at, length);
     // SAFETY: the caller's contract.
     unsafe { std::slice::from_raw_parts(at, length as usize) }
 }
@@ -424,6 +448,7 @@ unsafe fn given<'a>(at: *const u8, length: u64) -> &'a [u8] {
 ///
 /// The kernel keeps them and does not use them until its call returns.
 unsafe fn room<'a>(at: *mut u8, length: u64) -> &'a mut [u8] {
+    ready(at, length);
     // SAFETY: the caller's contract.
     unsafe { std::slice::from_raw_parts_mut(at, length as usize) }
 }
@@ -691,10 +716,12 @@ extern "sysv64" fn kernel_map(address: u64, pages: u64, at: u64, access: u32) ->
         .checked_sub(mapped.window.address() as u64)
         .zip(pages.checked_mul(dsx_memory::PAGE))
         .is_some_and(|(place, len)| {
-            mapped
-                .window
-                .show(place, &mapped.memory, at, len, access & ACCESS_WRITE != 0)
-                .is_ok()
+            let write = access & ACCESS_WRITE != 0;
+            // A touch through the window is not one the pool hears of.
+            mapped.memory.commit(at, len).is_ok()
+                && (mapped.window)
+                    .show(place, &mapped.memory, at, len, write)
+                    .is_ok()
         });
     u64::from(shown)
 }
@@ -714,7 +741,7 @@ extern "sysv64" fn random(words: *mut u64, count: u64) -> u64 {
     };
     // SAFETY: the kernel gives `count` words of its own memory that nothing else uses during
     // the call, and any bytes are a word.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(words.cast::<u8>(), len) };
+    let bytes = unsafe { room(words.cast::<u8>(), len as u64) };
     u64::from(getrandom::getrandom(bytes).is_ok())
 }
 
@@ -1241,18 +1268,19 @@ pub fn run_with(
         Pool::with_room(options.memory as u64, options.file_room as u64)
             .map_err(StartError::Memory)?,
     );
+    // The rest of the memory is committed when it is first touched.
     memory
-        .commit(0, options.memory as u64)
+        .commit(0, image.span() as u64)
         .map_err(StartError::Memory)?;
     let mapped = Mapped {
         window: Window::reserve(options.map_range as u64).map_err(StartError::Memory)?,
         memory: Arc::clone(&memory),
     };
     let address = memory.address(0) as u64;
-    // SAFETY: the pool's view is `options.memory` committed bytes that nothing else uses
-    // until the kernel is entered.
+    // SAFETY: the pool's view begins with `image.span()` committed bytes, fewer than the pool
+    // has, that nothing else uses until the kernel is entered.
     let placed = image.place(
-        unsafe { std::slice::from_raw_parts_mut(memory.address(0), options.memory) },
+        unsafe { std::slice::from_raw_parts_mut(memory.address(0), image.span()) },
         address,
     )?;
     memory
