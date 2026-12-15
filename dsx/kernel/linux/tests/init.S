@@ -28,6 +28,10 @@
  * it, threads on every processor change one word at once, half of the changes made by the
  * kernel, and the end of each thread is waited for, as a threads library joins one.
  *
+ * Then it checks that a process can make another: 11. it forks, the child finds its maker's
+ * registers and memory as they were, each changes the memory without the other seeing it, and
+ * the program waits for the child's end and status.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -81,6 +85,9 @@
 #define CLONE_JOINABLE	(CLONE_THREADS | 0x300000)	/* PARENT_SETTID, CHILD_CLEARTID */
 /* How many times each thread adds to the sum by itself, and as many through the kernel. */
 #define ADDS		2000
+/* The eleventh check: what the child ends with, and a control word no thread starts with. */
+#define CHILD_STATUS	42
+#define ROUND_DOWN	0x3f80
 
 	.text
 	.globl	_start
@@ -546,6 +553,58 @@ fault_after:
 	cmpl	%ecx, sum(%rip)
 	jne	failed
 
+	/*
+	 * 11. The child waits at a pipe until the program has changed the word both had when
+	 * it was made, so it can only find the old value in memory of its own.
+	 */
+	movl	$22, %eax		/* pipe */
+	leaq	family(%rip), %rdi
+	syscall
+	movl	$121, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$1, own(%rip)
+	ldmxcsr	round_down(%rip)
+	movabsq	$VALUE, %rax
+	movq	%rax, %xmm0
+	movq	%rax, %r12
+	movl	$57, %eax		/* fork */
+	syscall
+	testq	%rax, %rax
+	jz	child
+	movl	$122, %ebx
+	js	failed
+	movq	%rax, %r14
+	movl	$2, own(%rip)
+	movl	$1, %eax		/* write */
+	movl	family + 4(%rip), %edi
+	leaq	line(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	movl	$123, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	movl	$61, %eax		/* wait4 */
+	movq	%r14, %rdi
+	leaq	child_status(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	syscall
+	movl	$124, %ebx
+	cmpq	%r14, %rax
+	jne	failed
+	/* A check of the child's that failed is the program's status too. */
+	movl	child_status(%rip), %ebx
+	cmpl	$(CHILD_STATUS << 8), %ebx
+	je	1f
+	shrl	$8, %ebx
+	jnz	failed
+	movl	$125, %ebx
+	jmp	failed
+1:	movl	$126, %ebx
+	cmpl	$2, own(%rip)
+	jne	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -565,6 +624,38 @@ thread:
 	xorl	%edi, %edi
 	syscall
 	ud2
+
+/* The process the eleventh check made. */
+child:
+	call	whole
+	movl	$131, %ebx
+	jne	failed
+	stmxcsr	control(%rip)
+	movl	$132, %ebx
+	cmpl	$ROUND_DOWN, control(%rip)
+	jne	failed
+	xorl	%eax, %eax		/* read */
+	movl	family(%rip), %edi
+	leaq	byte(%rip), %rsi
+	movl	$1, %edx
+	syscall
+	movl	$133, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	movl	$134, %ebx
+	cmpl	$1, own(%rip)
+	jne	failed
+	movl	$3, own(%rip)
+	movl	$110, %eax		/* getppid */
+	syscall
+	movl	$135, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	movl	$136, %ebx
+	cmpl	$3, own(%rip)
+	jne	failed
+	movl	$CHILD_STATUS, %ebx
+	jmp	failed
 
 /* A thread the tenth check started. The first one sleeps until it is woken. */
 adder:
@@ -785,6 +876,8 @@ pty_line_end:
 /* 0: the other end of a pseudo terminal is unlocked. */
 unlocked:
 	.long	0
+round_down:
+	.long	ROUND_DOWN
 
 	.bss
 	.balign	8
@@ -830,8 +923,20 @@ typed:
 /* The number of the ninth check's pseudo terminal. */
 pty_number:
 	.skip	4
-/* The tenth check: the word its first thread sleeps on, the sum, and the threads' ids. */
 	.balign	4
+/*
+ * The eleventh check: its pipe's two ends, the word the two processes each change, the
+ * child's status, and the control word the child finds.
+ */
+family:
+	.skip	8
+own:
+	.skip	4
+child_status:
+	.skip	4
+control:
+	.skip	4
+/* The tenth check: the word its first thread sleeps on, the sum, and the threads' ids. */
 gate:
 	.skip	4
 sum:

@@ -36,9 +36,6 @@ struct rt_sigframe {
 /* The stack below the stack pointer that x86-64 code may use without moving the pointer. */
 #define RED_ZONE		128
 
-/* The pages the host writes a thread's extended state into: more than any area takes. */
-#define EXTENDED_ORDER		1
-#define EXTENDED_MOST		(PAGE_SIZE << EXTENDED_ORDER)
 /* An area's first part (what fxsave writes) and its header. */
 #define EXTENDED_LEGACY		sizeof(struct _fpstate_64)
 #define EXTENDED_HEADER		sizeof(struct _header)
@@ -73,13 +70,14 @@ int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs)
 	if (!(signal->ka.sa.sa_flags & SA_RESTORER))
 		return -EFAULT;
 
-	area = __get_free_pages(GFP_KERNEL, EXTENDED_ORDER);
+	area = __get_free_pages(GFP_KERNEL, HOSTED_EXTENDED_ORDER);
 	if (!area)
 		return -ENOMEM;
 	length = hosted_host->guest_extended(thread->guest, __pa(area),
-					     EXTENDED_MOST - FP_XSTATE_MAGIC2_SIZE, &features);
+					     HOSTED_EXTENDED_MOST - FP_XSTATE_MAGIC2_SIZE,
+					     &features);
 	if (length < EXTENDED_LEGACY + EXTENDED_HEADER ||
-	    length > EXTENDED_MOST - FP_XSTATE_MAGIC2_SIZE)
+	    length > HOSTED_EXTENDED_MOST - FP_XSTATE_MAGIC2_SIZE)
 		goto out;
 	said = said_of(area);
 	memset(said, 0, sizeof(*said));
@@ -153,7 +151,7 @@ int hosted_signal_frame(struct ksignal *signal, struct pt_regs *regs)
 	regs->flags &= ~(X86_EFLAGS_DF | X86_EFLAGS_RF | X86_EFLAGS_TF);
 	error = 0;
 out:
-	free_pages(area, EXTENDED_ORDER);
+	free_pages(area, HOSTED_EXTENDED_ORDER);
 	return error;
 }
 
@@ -170,7 +168,7 @@ static bool extended_back(unsigned long from)
 	struct _fpx_sw_bytes *said;
 	bool taken = false;
 
-	area = __get_free_pages(GFP_KERNEL | __GFP_ZERO, EXTENDED_ORDER);
+	area = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_EXTENDED_ORDER);
 	if (!area)
 		return false;
 	if (extended) {
@@ -179,7 +177,7 @@ static bool extended_back(unsigned long from)
 		said = said_of(area);
 		if (said->magic1 == FP_XSTATE_MAGIC1 &&
 		    said->xstate_size >= EXTENDED_LEGACY + EXTENDED_HEADER &&
-		    said->xstate_size <= EXTENDED_MOST - FP_XSTATE_MAGIC2_SIZE &&
+		    said->xstate_size <= HOSTED_EXTENDED_MOST - FP_XSTATE_MAGIC2_SIZE &&
 		    said->extended_size >= said->xstate_size + FP_XSTATE_MAGIC2_SIZE) {
 			length = said->xstate_size;
 			if (copy_from_user((void *)(area + EXTENDED_LEGACY),
@@ -194,7 +192,7 @@ static bool extended_back(unsigned long from)
 	}
 	taken = hosted_host->guest_set_extended(thread->guest, __pa(area), length);
 out:
-	free_pages(area, EXTENDED_ORDER);
+	free_pages(area, HOSTED_EXTENDED_ORDER);
 	return taken;
 }
 
