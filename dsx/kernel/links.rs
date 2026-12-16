@@ -18,7 +18,7 @@ use crate::listens::Listens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem::MaybeUninit;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -89,6 +89,22 @@ pub enum Setting {
     Reset,
     /// Datagrams go as they are or not at all, and never in pieces.
     Whole(bool),
+    /// Datagrams may go to everybody on a network at once.
+    Broadcast(bool),
+    /// How datagrams to a group go.
+    Group(Group),
+}
+
+/// How datagrams to the groups of one kind of addresses go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Group {
+    pub ipv6: bool,
+    /// The host's number for the network they go out on, 0 for the one it chooses.
+    pub network: u32,
+    /// How many networks they cross at most.
+    pub hops: u8,
+    /// Whether the members on this computer get them too.
+    pub here: bool,
 }
 
 /// Who runs a program of the host that the guest reaches. Anyone may have taken its place, so the
@@ -593,6 +609,12 @@ impl Links {
     /// it does.
     pub fn send(&self, link: u64, to: Option<SocketAddr>, bytes: &[u8]) -> Result<(), i32> {
         self.datagrams.send(link, to, bytes)
+    }
+
+    /// The socket for datagrams hears what is sent to `group` on the host's network of that number
+    /// from here on, or not any more.
+    pub fn group(&self, link: u64, group: IpAddr, network: u32, join: bool) -> Result<(), i32> {
+        self.datagrams.group(link, group, network, join)
     }
 
     /// Takes the next datagram: how long it is and whose. [`crate::datagrams::AGAIN`] when there

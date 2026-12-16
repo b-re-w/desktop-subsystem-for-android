@@ -79,6 +79,18 @@ static const struct proto_ops *own(struct socket *sock)
 	return sock->ops->family == PF_INET6 ? &inet6_stream_ops : &inet_stream_ops;
 }
 
+/*
+ * Whether datagrams of the socket to a group go out on the host's networks: not when it is bound
+ * to a device of the guest's, or sends to groups on one. `number` is the one it goes to, if any.
+ */
+static bool group_leaves(struct sock *sk, int number, int groups_on)
+{
+	if (sk->sk_protocol != IPPROTO_UDP)
+		return false;
+	number = number ?: READ_ONCE(sk->sk_bound_dev_if) ?: groups_on;
+	return !number || hosted_network_index(number);
+}
+
 bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		   struct hosted_address *to)
 {
@@ -103,11 +115,18 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		to->port = ntohs(v6->sin6_port);
 		kind = ipv6_addr_type(&v6->sin6_addr);
 		if (kind != IPV6_ADDR_MAPPED) {
+			to->ipv6 = 1;
+			memcpy(to->bytes, &v6->sin6_addr, sizeof(v6->sin6_addr));
+			if (kind & IPV6_ADDR_MULTICAST) {
+				number = length >= (int)sizeof(*v6) ? v6->sin6_scope_id : 0;
+				to->scope = hosted_network_index(number);
+				return !(kind & IPV6_ADDR_LOOPBACK) &&
+				       group_leaves(sk, number,
+						    READ_ONCE(inet6_sk(sk)->mcast_oif));
+			}
 			if (!(kind & IPV6_ADDR_UNICAST) || (kind & IPV6_ADDR_LOOPBACK) ||
 			    ipv6_chk_addr(net, &v6->sin6_addr, NULL, 0))
 				return false;
-			to->ipv6 = 1;
-			memcpy(to->bytes, &v6->sin6_addr, sizeof(v6->sin6_addr));
 			if (!(kind & IPV6_ADDR_LINKLOCAL))
 				return true;
 			/* On the network that is said, or the socket's own. The host knows its own. */
@@ -122,6 +141,8 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		address = v6->sin6_addr.s6_addr32[3];
 	}
 	memcpy(to->bytes, &address, sizeof(address));
+	if (ipv4_is_multicast(address) || ipv4_is_lbcast(address))
+		return group_leaves(sk, 0, READ_ONCE(inet_sk(sk)->mc_index));
 	return !ipv4_is_zeronet(address) && inet_addr_type(net, address) == RTN_UNICAST;
 }
 

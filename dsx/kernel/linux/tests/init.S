@@ -252,6 +252,7 @@
 #define NLMSG_ERROR	2
 #define NLMSG_DONE	3
 #define IFA_LOCAL	2
+#define IP_ADD_MEMBERSHIP	35
 #define HOSTS_NETWORKS	0x100000	/* the numbers above are those of the host's networks */
 #define SIOCGIFNAME	0x8910
 #define SIOCGIFFLAGS	0x8913
@@ -3771,6 +3772,70 @@ see_networks:
 	syscall
 	testq	%rax, %rax
 	jnz	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	/*
+	 * A group on that network, as programs find other devices by: what is sent to it comes to
+	 * its members, and this one is of them.
+	 */
+	movb	$'8', %r15b
+	call	for_datagrams
+	movl	$54, %eax		/* setsockopt */
+	movq	%r12, %rdi
+	xorl	%esi, %esi		/* SOL_IP */
+	movl	$IP_ADD_MEMBERSHIP, %edx
+	leaq	group + 4(%rip), %r10
+	movl	$8, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movb	$'9', %r15b
+	movq	$0, address(%rip)
+	movw	$AF_INET, address(%rip)
+	movl	$49, %eax		/* bind */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$16, address_length(%rip)
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	movw	address + 2(%rip), %ax
+	movw	%ax, group + 2(%rip)
+	movb	$'0', %r15b
+	movl	$0x5a5a5a5a, text(%rip)
+	leaq	group(%rip), %r8
+	call	send_word
+	jne	not_outside
+	movl	$0, text(%rip)
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$10000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	call	take_word
+	jne	not_outside
+	cmpl	$0x5a5a5a5a, text(%rip)
+	jne	not_outside
+	movl	hosts_address(%rip), %eax
+	cmpl	%eax, address + 4(%rip)
+	jne	not_outside
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	group_line(%rip), %rsi
+	movl	$(group_line_end - group_line), %edx
+	syscall
 8:	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	syscall
@@ -5053,7 +5118,15 @@ names_line_end:
 networks_line:
 	.ascii	"init: the guest knows the host's addresses\n"
 networks_line_end:
+group_line:
+	.ascii	"init: what was sent to a group came to its member\n"
+group_line_end:
 	.balign	4
+/* struct sockaddr_in, and from its address on struct ip_mreq: 239.255.77.77, on any network. */
+group:
+	.short	AF_INET, 0
+	.byte	239, 255, 77, 77
+	.quad	0
 /* RTM_GETADDR for all there are, of every kind. */
 which_addresses:
 	.long	24

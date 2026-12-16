@@ -30,6 +30,15 @@ static inline unsigned int hosted_network_index(int number)
 int hosted_network_bind(struct socket *sock, const struct proto_ops *ops,
 			struct sockaddr *uaddr, int length);
 
+/*
+ * The host's network that has the address, or the one it would rather reach the internet by for 0.
+ * 0: there is none.
+ */
+unsigned int hosted_network_at(__be32 address);
+
+/* Whether the host has a network of that index. */
+bool hosted_network_is(unsigned int index);
+
 /* What is asked of a network by its name or number. -ENOIOCTLCMD: it is not about the host's. */
 int hosted_network_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg);
 

@@ -8,7 +8,7 @@
 
 use crate::links::{Setting, Shared, BROKEN, ENDED, MADE, SPACE};
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 #[cfg(windows)]
@@ -17,7 +17,7 @@ mod host;
 #[cfg(not(windows))]
 mod host {
     //! No guest process runs on these hosts yet, so there is no socket of one.
-    use super::{Place, Setting, SocketAddr};
+    use super::{IpAddr, Place, Setting, SocketAddr};
     use std::sync::Arc;
 
     pub(super) enum Socket {}
@@ -48,6 +48,9 @@ mod host {
             match *self {}
         }
         pub(super) fn set(&self, _: Setting) {
+            match *self {}
+        }
+        pub(super) fn group(&self, _: IpAddr, _: u32, _: bool) -> Result<(), i32> {
             match *self {}
         }
         pub(super) fn abandon(&self) {
@@ -230,6 +233,19 @@ impl Datagrams {
         if let Some(place) = self.place(number) {
             place.socket.set(setting);
         }
+    }
+
+    pub(crate) fn group(
+        &self,
+        number: u64,
+        group: IpAddr,
+        network: u32,
+        join: bool,
+    ) -> Result<(), i32> {
+        self.place(number)
+            .ok_or(GONE)?
+            .socket
+            .group(group, network, join)
     }
 
     pub(crate) fn close(&self, number: u64) {

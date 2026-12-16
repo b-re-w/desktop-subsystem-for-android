@@ -33,6 +33,7 @@
 
 #include <asm/host.h>
 
+#include "groups.h"
 #include "link.h"
 #include "network.h"
 
@@ -45,6 +46,7 @@ struct beside {
 	unsigned long link;	/* the host's number for its socket, 0 for none */
 	bool connected;		/* to somewhere outside */
 	bool whole;		/* what the host was told of HOSTED_SOCKET_WHOLE */
+	struct hosted_groups groups;
 	unsigned long listed;	/* bit 0: it is in `came` */
 	struct llist_node node;
 	struct sock *sk;
@@ -270,6 +272,7 @@ static int reach_out(struct sock *sk)
 		return error;
 	}
 	WRITE_ONCE(beside(sk)->link, link);
+	hosted_groups_join(&beside(sk)->groups, link);
 	/* The host tells of what comes once it was asked in vain. */
 	list_again(sk);
 	return 0;
@@ -329,6 +332,7 @@ static int send_out(struct sock *sk, struct msghdr *msg, size_t size,
 	if (error)
 		goto release;
 	pass_whole(sk);
+	hosted_groups_pass(sk, &beside(sk)->groups, link_of(sk));
 	timeo = sock_sndtimeo(sk, msg->msg_flags & MSG_DONTWAIT);
 	done = 0;
 	do {
@@ -504,12 +508,15 @@ static int datagram_release(struct socket *sock)
 	struct sock *sk = sock->sk;
 	unsigned long link;
 
-	if (sk && link_of(sk)) {
+	if (sk) {
 		lock_sock(sk);
+		hosted_groups_forget(sk, &beside(sk)->groups);
 		link = link_of(sk);
-		hosted_link_leave(link);
-		WRITE_ONCE(beside(sk)->link, 0);
-		hosted_host->link_close(link);
+		if (link) {
+			hosted_link_leave(link);
+			WRITE_ONCE(beside(sk)->link, 0);
+			hosted_host->link_close(link);
+		}
 		release_sock(sk);
 	}
 	return own(sock)->release(sock);
@@ -534,6 +541,12 @@ static int datagram_setsockopt(struct socket *sock, int level, int name, sockptr
 	/* The host's socket beside it does not change. */
 	if (level == SOL_IPV6 && name == IPV6_ADDRFORM && link_of(sock->sk))
 		return -EBUSY;
+	lock_sock(sock->sk);
+	error = hosted_groups_set(sock->sk, &beside(sock->sk)->groups, link_of(sock->sk), level,
+				  name, value, length);
+	release_sock(sock->sk);
+	if (error != -ENOIOCTLCMD)
+		return error;
 	error = own(sock)->setsockopt(sock, level, name, value, length);
 	if (sock->ops == &inet_dgram_ops)
 		WRITE_ONCE(sock->ops, &datagram_ops[0]);
