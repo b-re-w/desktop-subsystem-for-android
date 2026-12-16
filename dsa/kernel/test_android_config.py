@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 CONFIG = Path(__file__).with_name("android.config")
+HOSTED_CONFIG = Path(__file__).with_name("hosted.config")
 ARM64_CONFIG = Path(__file__).with_name("android-arm64.config")
 VIRTIO_CONFIG = Path(__file__).with_name("virtio.config")
 DXG_CONFIG = Path(__file__).with_name("dxg.config")
@@ -25,6 +26,14 @@ def fragment_lines(path):
 
 
 class AndroidKernelConfigTests(unittest.TestCase):
+    def test_fr28_the_kernel_that_is_a_host_process_makes_no_network_device_by_itself(self):
+        options = fragment_lines(HOSTED_CONFIG)
+        # An app's VPN is the one thing that needs a device, and makes it when it is turned on.
+        self.assertIn("CONFIG_TUN=y", options)
+        for device in ["DUMMY", "IFB", "VETH", "NET_IPVTI", "IPV6_VTI", "IPV6_SIT", "NET_IPIP", "IPV6_TUNNEL",
+                       "VIRT_WIFI", "VIRTIO_NET", "HYPERV_NET"]:
+            self.assertNotIn(f"CONFIG_{device}=y", options)
+
     def test_nfr5_the_debug_fragment_has_the_memory_checks_and_only_an_opt_in_merges_it(self):
         debug = fragment_lines(DEBUG_CONFIG)
         for option in ["CONFIG_DEBUG_VM=y", "CONFIG_KFENCE=y", "CONFIG_PAGE_OWNER=y", "CONFIG_DEBUG_LIST=y",

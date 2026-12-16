@@ -29,6 +29,23 @@ def lines_of(text):
 
 
 class LostRendererPatchTests(unittest.TestCase):
+    def test_nfr5_renderengine_asks_for_its_display_anew_before_it_initializes_it(self):
+        # ANGLE remembers the loss in an object that only eglGetDisplay replaces, and only while
+        # the display is terminated.
+        for android in VERSIONS:
+            added, _ = lines_of(patch(android, "0001"))
+            joined = "\n".join(added)
+            rebuild = joined[joined.index("bool SkiaGLRenderEngine::rebuildBackend()"):]
+            steps = [
+                "eglTerminate(mEGLDisplay);",
+                "eglReleaseThread();",
+                "eglGetDisplay(EGL_DEFAULT_DISPLAY);",
+                "eglInitialize(mEGLDisplay, nullptr, nullptr)",
+                "createEglContext(",
+            ]
+            places = [rebuild.index(step) for step in steps]
+            self.assertEqual(places, sorted(places), android)
+
     def test_nfr5_the_egl_cache_does_not_take_the_length_of_a_missing_extension_string(self):
         for android, (_, number) in VERSIONS.items():
             text = patch(android, number)

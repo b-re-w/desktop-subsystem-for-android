@@ -7,8 +7,8 @@ SurfaceFlinger.
 
 Before each use RenderEngine now checks for a lost device (Skia's context, or the EGL display
 for GL). On a loss it drops its textures and Skia contexts while the old display still exists,
-terminates and initializes the EGL display again (or makes new Vulkan devices), creates the
-contexts again, waiting with backoff while the host GPU does not answer yet, and imports again
+terminates the EGL display, asks for it anew and initializes it again (or makes new Vulkan
+devices), creates the contexts again, waiting with backoff while the host GPU does not answer yet, and imports again
 every buffer SurfaceFlinger has mapped. A frame drawn on a lost device reports DEAD_OBJECT
 instead of a fence. getDeviceResetCount() and a listener tell SurfaceFlinger.
 
@@ -213,7 +213,7 @@ index 291177d..18bde2e 100644
  
  SkiaGLRenderEngine::~SkiaGLRenderEngine() {
      finishRenderingAndAbandonContexts();
-@@ -553,6 +556,95 @@ int SkiaGLRenderEngine::getContextPriority() {
+@@ -553,6 +556,100 @@ int SkiaGLRenderEngine::getContextPriority() {
      return value;
  }
  
@@ -248,6 +248,11 @@ index 291177d..18bde2e 100644
 +    // mProtectedEGLContext keeps its old value until a new one is made: other threads ask whether
 +    // protected content is supported, and the answer does not change.
 +
++    // ANGLE keeps its Vulkan renderer, and with it that the device was lost, when a display is
++    // terminated and initialized again: every context then failed with EGL_BAD_DISPLAY on a device
++    // that works. Asking for a display that is not initialized is what gives it a new renderer.
++    // The handle stays the same.
++    eglGetDisplay(EGL_DEFAULT_DISPLAY);
 +    if (!eglInitialize(mEGLDisplay, nullptr, nullptr)) {
 +        return false;
 +    }
