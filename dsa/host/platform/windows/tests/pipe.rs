@@ -179,8 +179,9 @@ mod link {
     #[test]
     fn pr1_no_other_process_listens_as_the_service() {
         // The kernel tells the service's pipe from another process's by whose it is.
+        // An administrator's elevated program may name any owner, and may change the service too.
         let system = "S-1-5-18";
-        if current_user_sid().unwrap() == system {
+        if dsa_host_windows::vulkan_driver::runs_elevated() {
             return;
         }
         let listener = LinkListener::bind(&fresh_name(), system, None, LinkForm::Messages);
