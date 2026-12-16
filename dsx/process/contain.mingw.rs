@@ -223,8 +223,11 @@ impl Container {
             return Self::open(name);
         }
         let user = User::signed_in(user)?;
-        // The host keeps containers for each user apart.
-        let mut container = user.act(|| Self::open(name))??;
+        // The host keeps containers for each user apart. A start finds the container among those
+        // of the user who starts the program, and the program's own folders are in the one of
+        // the user it runs as.
+        user.act(|| Self::open(name))??;
+        let mut container = Self::open(name)?;
         container.user = Some(user);
         Ok(container)
     }
