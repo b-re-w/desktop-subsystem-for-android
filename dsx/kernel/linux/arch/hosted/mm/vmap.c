@@ -19,6 +19,7 @@
 #include <linux/minmax.h>
 #include <linux/panic.h>
 #include <linux/pgtable.h>
+#include <linux/spinlock.h>
 #include <linux/vmalloc.h>
 
 #include <asm/cacheflush.h>
@@ -26,11 +27,11 @@
 #include <asm/pgtable.h>
 #include <asm/tlbflush.h>
 
-/* Pages that follow one another in the range and are to be mapped or unmapped together. */
+/* Pages that follow one another in the range and are to be mapped together. */
 struct span {
 	unsigned long address;
 	unsigned long pages;
-	/* Where the pages are in the kernel's memory, when they are mapped. */
+	/* Where the pages are in the kernel's memory. */
 	unsigned long at;
 	unsigned int access;
 };
@@ -39,24 +40,9 @@ static void span_end(struct span *span)
 {
 	if (!span->pages)
 		return;
-	if (!span->access)
-		hosted_host->kernel_unmap(span->address, span->pages);
-	else if (!hosted_host->kernel_map(span->address, span->pages, span->at, span->access))
+	if (!hosted_host->kernel_map(span->address, span->pages, span->at, span->access))
 		panic("hosted: the host cannot map the kernel's pages at %lx", span->address);
 	span->pages = 0;
-}
-
-static void span_absent(struct span *span, unsigned long address, unsigned long pages)
-{
-	if (span->pages && !span->access &&
-	    span->address + (span->pages << PAGE_SHIFT) == address) {
-		span->pages += pages;
-		return;
-	}
-	span_end(span);
-	span->address = address;
-	span->pages = pages;
-	span->access = 0;
 }
 
 static void span_page(struct span *span, unsigned long address, pte_t pte)
@@ -82,52 +68,91 @@ static void span_page(struct span *span, unsigned long address, pte_t pte)
 }
 
 /*
+ * Held from reading that nothing is mapped at some addresses until the host shows nothing
+ * there. The addresses the kernel names when it drops what it remembers go from the first to
+ * the last it took away, and between them are some that another processor may be given and map
+ * at that moment. Its pages would be hidden as soon as they are shown.
+ *
+ * So whoever mapped something takes the lock once before the host is told: every look at the
+ * tables that found them empty has been acted on by then, and a later one finds the mapping.
+ */
+static DEFINE_RAW_SPINLOCK(hiding);
+
+/* How many pages are looked at and hidden while the lock is held once. */
+#define HIDE_PAGES	64UL
+
+/* Has the host hide the pages from `address` to `end`, in one table, that are not mapped. */
+static void hide(unsigned long address, unsigned long end, pte_t *ptep)
+{
+	while (address < end) {
+		unsigned long stop = min(end, address + (HIDE_PAGES << PAGE_SHIFT));
+		unsigned long pages = 0;
+		unsigned long flags;
+
+		raw_spin_lock_irqsave(&hiding, flags);
+		for (; address < stop; address += PAGE_SIZE, ptep++) {
+			if (!(pte_val(ptep_get(ptep)) & _PAGE_PRESENT)) {
+				pages++;
+				continue;
+			}
+			if (pages)
+				hosted_host->kernel_unmap(address - (pages << PAGE_SHIFT), pages);
+			pages = 0;
+		}
+		if (pages)
+			hosted_host->kernel_unmap(address - (pages << PAGE_SHIFT), pages);
+		raw_spin_unlock_irqrestore(&hiding, flags);
+	}
+}
+
+/*
  * Tells the host of the kernel's mappings from `start` to `end`: the ones that are there
  * when `present`, the ones that are gone otherwise. The two are told at different moments
- * (see the top of this file), so each call leaves the other kind alone.
+ * (see the top of this file), so each call leaves the other kind alone. The tables themselves
+ * stay once they are made, so where there is none the host never showed anything.
  */
 static void kernel_sync(unsigned long start, unsigned long end, bool present)
 {
 	struct span span = { 0 };
 	unsigned long address = max(start & PAGE_MASK, hosted_vmemmap_start);
 	unsigned long next;
+	unsigned long flags;
 
+	if (present) {
+		raw_spin_lock_irqsave(&hiding, flags);
+		raw_spin_unlock_irqrestore(&hiding, flags);
+	}
 	end = min(PAGE_ALIGN(end), VMALLOC_END);
-	while (address < end) {
+	for (; address < end; address = next) {
 		p4d_t *p4d = p4d_offset(pgd_offset_k(address), address);
+		pud_t *pud;
+		pmd_t *pmd;
+		pte_t *ptep;
 
 		next = pgd_addr_end(address, end);
-		if (!p4d_none(*p4d)) {
-			pud_t *pud = pud_offset(p4d, address);
-
-			next = pud_addr_end(address, end);
-			if (!pud_none(*pud)) {
-				pmd_t *pmd = pmd_offset(pud, address);
-
-				next = pmd_addr_end(address, end);
-				if (!pmd_none(*pmd)) {
-					pte_t *ptep = pte_offset_kernel(pmd, address);
-
-					for (; address < next; address += PAGE_SIZE, ptep++) {
-						pte_t pte = ptep_get(ptep);
-						bool there = pte_val(pte) & _PAGE_PRESENT;
-
-						if (there && present)
-							span_page(&span, address, pte);
-						else if (!there && !present)
-							span_absent(&span, address, 1);
-						else
-							span_end(&span);
-					}
-					continue;
-				}
-			}
+		if (p4d_none(*p4d))
+			continue;
+		pud = pud_offset(p4d, address);
+		next = pud_addr_end(address, end);
+		if (pud_none(*pud))
+			continue;
+		pmd = pmd_offset(pud, address);
+		next = pmd_addr_end(address, end);
+		if (pmd_none(*pmd))
+			continue;
+		ptep = pte_offset_kernel(pmd, address);
+		if (!present) {
+			hide(address, next, ptep);
+			continue;
 		}
-		if (present)
-			span_end(&span);
-		else
-			span_absent(&span, address, (next - address) >> PAGE_SHIFT);
-		address = next;
+		for (; address < next; address += PAGE_SIZE, ptep++) {
+			pte_t pte = ptep_get(ptep);
+
+			if (pte_val(pte) & _PAGE_PRESENT)
+				span_page(&span, address, pte);
+			else
+				span_end(&span);
+		}
 	}
 	span_end(&span);
 }
