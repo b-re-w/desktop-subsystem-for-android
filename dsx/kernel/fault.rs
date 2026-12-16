@@ -3,13 +3,15 @@
 //! The kernel runs as code of the host process, so when it touches memory that is not there
 //! or runs an instruction that cannot run, the host tells the process. While a kernel is
 //! running, a [`Watch`] takes what the host says. If the instruction is one of the kernel's,
+//! in its image or in code that it made as it ran,
 //! the fault is written down and the thread is sent out of the kernel the way a halt sends
 //! it. The kernel may name one stretch of its code that goes on elsewhere after such a touch
 //! of memory ([`go_on`]). A fault anywhere else is not the kernel's and is left to whoever had it before.
 
 use std::fmt;
 use std::io;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[cfg_attr(windows, path = "fault.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "fault.linux.rs")]
@@ -33,8 +35,10 @@ pub enum FaultKind {
 pub struct Fault {
     pub kind: FaultKind,
     /// Where the instruction is, counted from the start of the kernel's image: the address
-    /// the image's own symbols give it.
+    /// the image's own symbols give it. Counted from the start of the kernel's own mappings
+    /// when it is in code that the kernel made there (`made`).
     pub at: u64,
+    pub made: bool,
     /// The address it touched, when the host says.
     pub address: Option<u64>,
 }
@@ -47,7 +51,10 @@ impl fmt::Display for Fault {
             FaultKind::Arithmetic => "made an error of arithmetic",
             FaultKind::Other => "faulted",
         };
-        write!(f, "the kernel {what} at image offset {:#x}", self.at)?;
+        match self.made {
+            false => write!(f, "the kernel {what} at image offset {:#x}", self.at)?,
+            true => write!(f, "code the kernel made {what}, at offset {:#x}", self.at)?,
+        }
         if let Some(address) = self.address {
             write!(f, " (address {address:#x})")?;
         }
@@ -59,6 +66,10 @@ impl fmt::Display for Fault {
 // so the image's place and the fault are words that call can read and write.
 static IMAGE_START: AtomicU64 = AtomicU64::new(0);
 static IMAGE_END: AtomicU64 = AtomicU64::new(0);
+// Where the kernel maps memory again, the code it makes as it runs included.
+static MAPS_START: AtomicU64 = AtomicU64::new(0);
+static MAPS_END: AtomicU64 = AtomicU64::new(0);
+static MADE: AtomicBool = AtomicBool::new(false);
 static LEAVE: AtomicU64 = AtomicU64::new(0);
 static KIND: AtomicU32 = AtomicU32::new(0);
 static AT: AtomicU64 = AtomicU64::new(0);
@@ -83,17 +94,21 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// Takes faults of code between `start` and `end`, and sends the thread to `leave`.
-    pub(crate) fn new(start: u64, end: u64, leave: u64) -> io::Result<Watch> {
+    /// Takes faults of code in the kernel's `image` and in the range it maps memory in, and
+    /// sends the thread to `leave`.
+    pub(crate) fn new(image: Range<u64>, maps: Range<u64>, leave: u64) -> io::Result<Watch> {
         KIND.store(0, Ordering::Release);
         go_on(0, 0, 0);
         LEAVE.store(leave, Ordering::Release);
-        IMAGE_END.store(end, Ordering::Release);
-        IMAGE_START.store(start, Ordering::Release);
+        MAPS_END.store(maps.end, Ordering::Release);
+        MAPS_START.store(maps.start, Ordering::Release);
+        IMAGE_END.store(image.end, Ordering::Release);
+        IMAGE_START.store(image.start, Ordering::Release);
         match host::Installed::new() {
             Ok(host) => Ok(Watch { _host: host }),
             Err(why) => {
                 IMAGE_END.store(0, Ordering::Release);
+                MAPS_END.store(0, Ordering::Release);
                 Err(why)
             }
         }
@@ -113,6 +128,7 @@ pub(crate) fn taken() -> Option<Fault> {
     Some(Fault {
         kind,
         at: AT.load(Ordering::Acquire),
+        made: MADE.load(Ordering::Acquire),
         address: (address != NO_ADDRESS).then_some(address),
     })
 }
@@ -120,24 +136,31 @@ pub(crate) fn taken() -> Option<Fault> {
 impl Drop for Watch {
     fn drop(&mut self) {
         IMAGE_END.store(0, Ordering::Release);
+        MAPS_END.store(0, Ordering::Release);
     }
 }
 
 /// Called by the host's handler. If `instruction` is the kernel's, the fault is written down
 /// and the address to continue the thread at is returned.
 fn note(instruction: u64, kind: FaultKind, address: Option<u64>) -> Option<u64> {
-    let start = IMAGE_START.load(Ordering::Acquire);
-    let end = IMAGE_END.load(Ordering::Acquire);
-    if instruction < start || instruction >= end {
-        return None;
-    }
+    let within = |start: &AtomicU64, end: &AtomicU64| {
+        let start = start.load(Ordering::Acquire);
+        (start..end.load(Ordering::Acquire))
+            .contains(&instruction)
+            .then(|| instruction - start)
+    };
+    let (at, made) = match within(&IMAGE_START, &IMAGE_END) {
+        Some(at) => (at, false),
+        None => (within(&MAPS_START, &MAPS_END)?, true),
+    };
     if matches!(kind, FaultKind::Access)
         && instruction >= MAY_START.load(Ordering::Acquire)
         && instruction < MAY_END.load(Ordering::Acquire)
     {
         return Some(GO_ON.load(Ordering::Acquire));
     }
-    AT.store(instruction - start, Ordering::Release);
+    AT.store(at, Ordering::Release);
+    MADE.store(made, Ordering::Release);
     ADDRESS.store(address.unwrap_or(NO_ADDRESS), Ordering::Release);
     KIND.store(
         match kind {

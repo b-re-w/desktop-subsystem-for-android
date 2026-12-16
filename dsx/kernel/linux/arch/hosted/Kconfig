@@ -7,10 +7,6 @@
 # When the machine sleeps is the host's to say, so the kernel has no way to put it to sleep.
 # HIBERNATE_CALLBACKS turns on what belongs to sleep without one: counting what asks the
 # machine to stay awake, and the events the tracer's power file takes for granted.
-#
-# Programs for BPF run in the kernel's interpreter: no compiler for them is here yet, and the
-# kernel's own stand-in for one leaves each program as it was. HAVE_EBPF_JIT is so that a guest
-# finds the switch for the compiler, which Android's loader turns on before it loads anything.
 
 config HOSTED
 	def_bool y
@@ -18,6 +14,7 @@ config HOSTED
 	select ARCH_ENABLE_MEMORY_HOTREMOVE
 	select ARCH_HAS_PTE_SPECIAL
 	select ARCH_STACKWALK
+	select ARCH_WANT_DEFAULT_BPF_JIT
 	select ARCH_WANT_DEFAULT_TOPDOWN_MMAP_LAYOUT
 	select ARCH_WANT_FRAME_POINTERS
 	select GENERIC_CPU_DEVICES
@@ -101,6 +98,13 @@ config HOSTED_DISK
 	help
 	  Files in the folders the host shares can be disks to read only, named on the kernel's
 	  command line. A file system on one uses the host's own pages of the file.
+
+config HOSTED_TEST_BPF
+	bool "Test what runs BPF's programs as the kernel starts"
+	depends on BPF_JIT && NET
+	help
+	  The kernel's own tests (lib/test_bpf.c), which it offers as a module only. For a
+	  kernel that is made to be tested.
 
 source "kernel/Kconfig.hz"
 

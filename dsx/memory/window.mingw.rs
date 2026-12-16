@@ -2,14 +2,15 @@
 //! replaced by a view of that page of the pool's section. A view is one page, so that any
 //! page of the pool can follow any other; hiding a page puts its placeholder back.
 
-use crate::PAGE;
+use crate::{Access, PAGE};
 use std::io::{Error, Result};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_INVALID_ADDRESS, HANDLE};
 use windows_sys::Win32::System::Memory::{
     MapViewOfFile3, UnmapViewOfFile2, VirtualAlloc2, VirtualFree, MEMORY_MAPPED_VIEW_ADDRESS,
     MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE,
-    MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+    MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS,
+    PAGE_READONLY, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -30,8 +31,11 @@ struct Shown {
 }
 
 /// A page of a section and how it may be used, as one number. A handle fits in 32 bits.
-fn what(pool: usize, from: u64, write: bool) -> u64 {
-    (pool as u64) << 32 | (from / PAGE) << 1 | u64::from(write)
+fn what(pool: usize, from: u64, access: Access) -> u64 {
+    (pool as u64) << 32
+        | (from / PAGE) << 2
+        | u64::from(access.execute) << 1
+        | u64::from(access.write)
 }
 
 // SAFETY: the range is raw addresses reached through pointers the callers answer for, and
@@ -77,16 +81,21 @@ impl Range {
         pool: usize,
         from: u64,
         len: u64,
-        write: bool,
+        access: Access,
     ) -> Result<()> {
-        let access = if write { PAGE_READWRITE } else { PAGE_READONLY };
+        let protection = match (access.write, access.execute) {
+            (false, false) => PAGE_READONLY,
+            (true, false) => PAGE_READWRITE,
+            (false, true) => PAGE_EXECUTE_READ,
+            (true, true) => PAGE_EXECUTE_READWRITE,
+        };
         let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
         let Shown { views, of } = &mut *shown;
         for page in 0..len / PAGE {
             let index = (at / PAGE + page) as usize;
             // SAFETY: the page is inside this window, as `Window` checked.
             let address = unsafe { self.base.add(index * PAGE as usize) };
-            let what = what(pool, from + page * PAGE, write);
+            let what = what(pool, from + page * PAGE, access);
             if views[index / 64] & 1 << (index % 64) != 0 {
                 // Another thread may be using a page that stays: it must not go for a moment.
                 if of[index] == what {
@@ -120,7 +129,7 @@ impl Range {
                     from + page * PAGE,
                     PAGE as usize,
                     MEM_REPLACE_PLACEHOLDER,
-                    access,
+                    protection,
                     std::ptr::null_mut(),
                     0,
                 )

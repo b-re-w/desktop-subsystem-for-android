@@ -6,7 +6,7 @@
 //! range: the kernel picks an address in it, and the host shows the page there as well. Both
 //! addresses are the same memory.
 
-use crate::{Pool, PAGE};
+use crate::{Access, Pool, PAGE};
 use std::io::{Error, ErrorKind, Result};
 
 #[cfg_attr(windows, path = "window.mingw.rs")]
@@ -60,12 +60,12 @@ impl Window {
         }
     }
 
-    /// Shows the `len` bytes of `pool` from `from` at `at` in the window, for reading, and for
-    /// writing when `write` says so. All three are whole pages. Whatever those addresses
+    /// Shows the `len` bytes of `pool` from `from` at `at` in the window, for what
+    /// `access` says. All three are whole pages. Whatever those addresses
     /// showed before, they show these pages now. One that already showed its page that way is
     /// left as it is, so a thread may go on using it meanwhile. The pool's pages are committed ones, and the
     /// pool outlives what is shown of it.
-    pub fn show(&self, at: u64, pool: &Pool, from: u64, len: u64, write: bool) -> Result<()> {
+    pub fn show(&self, at: u64, pool: &Pool, from: u64, len: u64, access: Access) -> Result<()> {
         self.check(at, len)?;
         match from.checked_add(len) {
             Some(end) if end <= pool.len() && from % PAGE == 0 => {}
@@ -76,7 +76,7 @@ impl Window {
                 ))
             }
         }
-        self.host.show(at, pool.handle(), from, len, write)
+        self.host.show(at, pool.handle(), from, len, access)
     }
 
     /// Makes the `len` bytes of addresses from `at` show nothing again. Addresses that showed

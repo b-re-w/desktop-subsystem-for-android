@@ -1,7 +1,7 @@
 //! A window shows pages of a pool at addresses of the kernel's choosing.
 #![cfg(any(windows, target_os = "linux"))]
 
-use dsx_memory::{Pool, Window, PAGE};
+use dsx_memory::{Access, Pool, Window, PAGE};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn pool() -> Pool {
@@ -22,9 +22,15 @@ fn fr48_a_page_shown_in_a_window_is_the_pools_own_page() {
     let window = Window::reserve(256 * PAGE).unwrap();
     // Pages of the pool out of order, side by side, at an address that is no multiple of
     // 64 KiB.
-    window.show(3 * PAGE, &pool, 40 * PAGE, PAGE, true).unwrap();
-    window.show(4 * PAGE, &pool, 5 * PAGE, PAGE, true).unwrap();
-    window.show(5 * PAGE, &pool, 17 * PAGE, PAGE, true).unwrap();
+    window
+        .show(3 * PAGE, &pool, 40 * PAGE, PAGE, Access::READ_WRITE)
+        .unwrap();
+    window
+        .show(4 * PAGE, &pool, 5 * PAGE, PAGE, Access::READ_WRITE)
+        .unwrap();
+    window
+        .show(5 * PAGE, &pool, 17 * PAGE, PAGE, Access::READ_WRITE)
+        .unwrap();
     pool.write(40 * PAGE, &[1]).unwrap();
     pool.write(5 * PAGE + 8, &[2]).unwrap();
     pool.write(17 * PAGE, &[3]).unwrap();
@@ -57,21 +63,21 @@ fn fr48_a_run_of_pages_is_shown_and_an_address_shows_another_page_when_asked() {
         pool.write((8 + page) * PAGE, &[10 + page as u8]).unwrap();
     }
     window
-        .show(100 * PAGE, &pool, 8 * PAGE, 4 * PAGE, false)
+        .show(100 * PAGE, &pool, 8 * PAGE, 4 * PAGE, Access::READ)
         .unwrap();
     for page in 0..4 {
         assert_eq!(peek(&window, (100 + page) * PAGE), 10 + page as u8);
     }
     // Shown again, the address shows what is asked now.
     window
-        .show(101 * PAGE, &pool, 11 * PAGE, PAGE, true)
+        .show(101 * PAGE, &pool, 11 * PAGE, PAGE, Access::READ_WRITE)
         .unwrap();
     assert_eq!(peek(&window, 101 * PAGE), 13);
     // Hidden and shown again.
     window.hide(100 * PAGE, 4 * PAGE).unwrap();
     window.hide(0, 256 * PAGE).unwrap();
     window
-        .show(100 * PAGE, &pool, 10 * PAGE, PAGE, true)
+        .show(100 * PAGE, &pool, 10 * PAGE, PAGE, Access::READ_WRITE)
         .unwrap();
     assert_eq!(peek(&window, 100 * PAGE), 12);
 }
@@ -82,7 +88,7 @@ fn fr48_a_page_stays_there_for_a_thread_that_uses_it_while_it_is_shown_again() {
     let window = Window::reserve(256 * PAGE).unwrap();
     pool.write(8 * PAGE, &[42]).unwrap();
     window
-        .show(100 * PAGE, &pool, 8 * PAGE, PAGE, true)
+        .show(100 * PAGE, &pool, 8 * PAGE, PAGE, Access::READ_WRITE)
         .unwrap();
     let over = AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -99,7 +105,13 @@ fn fr48_a_page_stays_there_for_a_thread_that_uses_it_while_it_is_shown_again() {
         for pages in 1..=50 {
             for _ in 0..100 {
                 window
-                    .show(100 * PAGE, &pool, 8 * PAGE, pages * PAGE, true)
+                    .show(
+                        100 * PAGE,
+                        &pool,
+                        8 * PAGE,
+                        pages * PAGE,
+                        Access::READ_WRITE,
+                    )
                     .unwrap();
             }
         }
@@ -108,14 +120,37 @@ fn fr48_a_page_stays_there_for_a_thread_that_uses_it_while_it_is_shown_again() {
     });
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn fr48_code_in_a_page_shown_to_be_run_runs_and_is_written_at_the_pools_own_address() {
+    let pool = pool();
+    let window = Window::reserve(256 * PAGE).unwrap();
+    window
+        .show(7 * PAGE, &pool, 9 * PAGE, PAGE, Access::READ_EXECUTE)
+        .unwrap();
+    for answer in [42u8, 7] {
+        // mov $answer, %eax; ret
+        pool.write(9 * PAGE, &[0xb8, answer, 0, 0, 0, 0xc3])
+            .unwrap();
+        // SAFETY: the page holds a whole function without arguments, and may be run.
+        let function: extern "sysv64" fn() -> u32 =
+            unsafe { std::mem::transmute(window.address().add(7 * PAGE as usize)) };
+        assert_eq!(function(), u32::from(answer));
+    }
+}
+
 #[test]
 fn fr48_a_window_refuses_what_is_not_whole_pages_inside_it_or_inside_the_pool() {
     let pool = pool();
     let window = Window::reserve(16 * PAGE).unwrap();
     assert!(Window::reserve(100).is_err());
-    assert!(window.show(16 * PAGE, &pool, 0, PAGE, true).is_err());
-    assert!(window.show(8, &pool, 0, PAGE, true).is_err());
-    assert!(window.show(0, &pool, 64 * PAGE, PAGE, true).is_err());
-    assert!(window.show(0, &pool, 8, PAGE, true).is_err());
+    assert!(window
+        .show(16 * PAGE, &pool, 0, PAGE, Access::READ_WRITE)
+        .is_err());
+    assert!(window.show(8, &pool, 0, PAGE, Access::READ_WRITE).is_err());
+    assert!(window
+        .show(0, &pool, 64 * PAGE, PAGE, Access::READ_WRITE)
+        .is_err());
+    assert!(window.show(0, &pool, 8, PAGE, Access::READ_WRITE).is_err());
     assert!(window.hide(15 * PAGE, 2 * PAGE).is_err());
 }

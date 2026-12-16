@@ -1,6 +1,7 @@
 //! A window on Linux: addresses from `mmap` with nothing behind them, over which a part of
 //! the pool's file is mapped where the kernel asks.
 
+use crate::Access;
 use std::io::{Error, Result};
 
 pub(crate) struct Range {
@@ -45,20 +46,22 @@ impl Range {
         pool: usize,
         from: u64,
         len: u64,
-        write: bool,
+        access: Access,
     ) -> Result<()> {
-        let access = if write {
-            libc::PROT_READ | libc::PROT_WRITE
-        } else {
-            libc::PROT_READ
-        };
+        let mut protection = libc::PROT_READ;
+        if access.write {
+            protection |= libc::PROT_WRITE;
+        }
+        if access.execute {
+            protection |= libc::PROT_EXEC;
+        }
         // SAFETY: the range is inside this window, as `Window` checked, so the mapping
         // replaces only what the window had there.
         let shown = unsafe {
             libc::mmap(
                 self.base.add(at as usize).cast(),
                 len as usize,
-                access,
+                protection,
                 libc::MAP_SHARED | libc::MAP_FIXED,
                 pool as libc::c_int,
                 from as libc::off_t,
