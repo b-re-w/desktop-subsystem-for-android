@@ -717,6 +717,10 @@ fn serve_android(
             let links = dsa_host_core::adb_links::AdbLinks::start(Box::new(listener))
                 .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
             session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
+            // Its apps' connections are this computer's own, so Android shows them the same one.
+            if let Err(why) = session.follow_host_connection() {
+                eprintln!("{sid}: Android cannot show this computer's connection: {why}");
+            }
         }
         None => reach_into_vm(&session, &guest, sid),
     }
