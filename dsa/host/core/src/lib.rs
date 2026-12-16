@@ -7,7 +7,8 @@
 //! - [`session`]: one guest's life from start to stop.
 //! - [`adb_bridge`]: developer mode's loopback port, whose connections go to the guest's
 //!   adbd, and [`adb_discovery`]: how adb on this computer finds that port by itself
-//!   (auto-connect to the user's adb server, and the port's mDNS advertisement).
+//!   (auto-connect to the user's adb server, and the port's mDNS advertisement), and
+//!   [`adb_links`]: how the bridge reaches an adbd that only the guest can open a way to.
 //! - [`accessibility`]: the accessibility tree of a task window, for host accessibility
 //!   clients such as screen readers.
 //! - [`audio`]: the guest's sound, played on the host's default output device, and
@@ -219,6 +220,7 @@ pub mod accessibility;
 pub mod adb_bridge;
 pub mod adb_discovery;
 pub mod adb_keys;
+pub mod adb_links;
 pub mod addon_disk;
 pub mod alt_stores;
 pub mod android_api;

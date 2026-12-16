@@ -13,6 +13,7 @@
 #include <linux/memblock.h>
 #include <linux/panic.h>
 #include <linux/pfn.h>
+#include <linux/pm.h>
 #include <linux/reboot.h>
 #include <linux/sizes.h>
 #include <linux/mm.h>
@@ -109,6 +110,9 @@ void __init setup_arch(char **command_line)
 	/* First, so that everything the kernel has said and says from here on is seen. */
 	register_console(&hosted_console);
 	atomic_notifier_chain_register(&panic_notifier_list, &hosted_panic_block);
+
+	/* The kernel only halts for a program that asks for power off where nothing says it can. */
+	pm_power_off = machine_power_off;
 
 	/* A process is given no address below the first one its compartment has. */
 	if (dac_mmap_min_addr < hosted_user_start)
