@@ -124,6 +124,11 @@
  *
  * Then it checks whose time is counted: 34. some of it is the program's own code's.
  *
+ * Then it checks connections to programs of the host: 35. one sends back what it is sent. The
+ * program sends it much at once and has it all back, says what a word there and back costs,
+ * and finds the connection ended when it ended it. Where the host gave no such program it
+ * passes over the check.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -182,6 +187,7 @@
 #define JUST_NOW	120
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
+#define HOSTED_LINK_CONNECT	0x48d0	/* asm/hosted_link.h */
 #define O_RDWR		2
 #define O_NOCTTY	0x100
 /* Unlock a pseudo terminal's other end, and ask for its number. */
@@ -245,6 +251,7 @@
 #define LOOKS		500
 #define O_DIRECTORY	0x10000
 #define ENOENT		2
+#define EPIPE		32
 #define EROFS		30
 #define O_CREAT		0x40
 #define O_TRUNC		0x200
@@ -2488,6 +2495,159 @@ probed_fault_after:
 	movl	$176, %ebx
 	jz	failed
 
+	/*
+	 * 35. The number of the device for the host's program is in /proc/misc, one to a line
+	 * before its name. The program sends back what it is sent.
+	 */
+	leaq	misc_path(%rip), %rdi
+	call	read_whole
+	movl	$177, %ebx
+	js	failed
+	leaq	text(%rip), %rdi
+	addq	%rdi, %r15		/* where what was read ends */
+1:	xorl	%edx, %edx
+2:	cmpq	%r15, %rdi
+	jae	9f			/* the host gave no such program */
+	movzbl	(%rdi), %eax
+	incq	%rdi
+	cmpb	$'\n', %al
+	je	1b
+	subl	$'0', %eax
+	cmpl	$9, %eax
+	ja	3f
+	imull	$10, %edx, %edx
+	addl	%eax, %edx
+	jmp	2b
+3:	cmpl	$0x74736f68, (%rdi)	/* "host" */
+	jne	2b
+	cmpl	$0x6863652d, 4(%rdi)	/* "-ech" */
+	jne	2b
+	cmpb	$'o', 8(%rdi)
+	jne	2b
+	movl	%edx, %eax		/* the minor number, in two parts */
+	andl	$0xff, %eax
+	andl	$~0xff, %edx
+	shll	$12, %edx
+	leal	(10 << 8)(%rax,%rdx), %edx
+	movl	$133, %eax		/* mknod */
+	leaq	link_path(%rip), %rdi
+	movl	$(0020000 | 0600), %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	link_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %rdi
+	movl	$178, %ebx
+	movl	$16, %eax		/* ioctl */
+	movl	$HOSTED_LINK_CONNECT, %esi
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+
+	/* Nothing came yet, and there is room to send. */
+	movl	$182, %ebx
+	movl	%r12d, link_wait(%rip)
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	xorl	%edx, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	failed
+	cmpw	$4, link_wait + 6(%rip)	/* POLLOUT */
+	jne	failed
+
+	/* As much as waits on its way at most, and half of that back. */
+	leaq	text(%rip), %rdi
+	xorl	%eax, %eax
+1:	movl	%eax, (%rdi,%rax,4)
+	incl	%eax
+	cmpl	$(TEXT_SIZE / 8), %eax
+	jb	1b
+	movl	$179, %ebx
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$(TEXT_SIZE / 2), %edx
+	movl	$0x4000, %r10d		/* MSG_NOSIGNAL */
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$(TEXT_SIZE / 2), %rax
+	jne	failed
+	movl	$180, %ebx
+	movl	$45, %eax		/* recvfrom */
+	leaq	text + TEXT_SIZE / 2(%rip), %rsi
+	movl	$0x100, %r10d		/* MSG_WAITALL */
+	syscall
+	cmpq	$(TEXT_SIZE / 2), %rax
+	jne	failed
+	movl	$181, %ebx
+	leaq	text(%rip), %rdi
+	xorl	%eax, %eax
+1:	cmpl	%eax, TEXT_SIZE / 2(%rdi,%rax,4)
+	jne	failed
+	incl	%eax
+	cmpl	$(TEXT_SIZE / 8), %eax
+	jb	1b
+
+	/* A word there and back, again and again. */
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$1000, %r13d
+1:	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	movl	$179, %ebx
+	cmpq	$8, %rax
+	jne	failed
+	xorl	%eax, %eax		/* read */
+	syscall
+	movl	$180, %ebx
+	cmpq	$8, %rax
+	jne	failed
+	decl	%r13d
+	jnz	1b
+	movq	%r12, %rbx
+	leaq	link_cost(%rip), %rsi
+	movl	$(link_cost_end - link_cost), %edx
+	leaq	link_digits_end(%rip), %rdi
+	movl	$1000, %ecx
+	call	say_cost
+
+	/* This side is done: nothing is read any more, and nothing can be sent. */
+	movl	$48, %eax		/* shutdown */
+	movq	%rbx, %rdi
+	movl	$2, %esi
+	syscall
+	movl	$183, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	xorl	%eax, %eax		/* read */
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$44, %eax		/* sendto */
+	movl	$0x4000, %r10d
+	syscall
+	cmpq	$-EPIPE, %rax
+	jne	failed
+	movl	$3, %eax		/* close */
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+9:
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -3445,6 +3605,10 @@ moved_path:
 	.balign	8
 spare_range:
 	.quad	2 * PAGE, PAGE
+misc_path:
+	.asciz	"/proc/misc"
+link_path:
+	.asciz	"/to-host"
 spare_path:
 	.asciz	"/spare"
 spare_file:
@@ -3631,6 +3795,16 @@ ran_cost:
 ran_digits_end:
 	.ascii	" ns\n"
 ran_cost_end:
+link_cost:
+	.ascii	"init: a word to a program of the host and back took            "
+link_digits_end:
+	.ascii	" ns\n"
+link_cost_end:
+	.balign	4
+/* The connection, to be read and to be written. */
+link_wait:
+	.long	0
+	.short	1 | 4, 0
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0

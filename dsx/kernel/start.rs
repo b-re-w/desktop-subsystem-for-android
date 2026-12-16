@@ -17,6 +17,7 @@ use std::thread::JoinHandle;
 
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
+use crate::links::Links;
 #[cfg(windows)]
 use crate::shown::Shown;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
@@ -179,6 +180,17 @@ pub struct HostTable {
     /// of it always is.
     memory_ready: u64,
     memory_commit: unsafe extern "sysv64" fn(at: u64, length: u64),
+    /// Connections to programs of the host ([`Links`]).
+    link_name: unsafe extern "sysv64" fn(index: u64, name: *mut u8, capacity: u64) -> u64,
+    link_open: unsafe extern "sysv64" fn(name: *const u8, length: u64) -> i64,
+    link_state: unsafe extern "sysv64" fn(link: u64) -> u64,
+    link_space: unsafe extern "sysv64" fn(link: u64, length: *mut u64) -> *mut u8,
+    link_sent: unsafe extern "sysv64" fn(link: u64, length: u64),
+    link_waiting: unsafe extern "sysv64" fn(link: u64, length: *mut u64) -> *const u8,
+    link_taken: unsafe extern "sysv64" fn(link: u64, length: u64),
+    link_end: unsafe extern "sysv64" fn(link: u64),
+    link_close: unsafe extern "sysv64" fn(link: u64),
+    link_news: unsafe extern "sysv64" fn(links: *mut u64, capacity: u64) -> u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -218,6 +230,9 @@ pub struct Options {
     pub processors: usize,
     /// The host's folders the kernel can mount: what it calls each, and where it is.
     pub folders: Vec<(String, PathBuf)>,
+    /// The host's programs the guest can connect to: what it calls each, and where it answers
+    /// (a named pipe's whole name on Windows).
+    pub links: Vec<(String, String)>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
@@ -378,6 +393,89 @@ extern "sysv64" fn input(buffer: *mut u8, capacity: u64) -> u64 {
         *slot = byte;
     }
     length as u64
+}
+
+/// The interrupt that tells the kernel to look at connections again ([`Links::news`]). Its first
+/// processor takes it.
+const IRQ_LINK: u64 = 64;
+
+/// The connections of the kernel in this process, found the same way as its output.
+static LINKS: AtomicPtr<Links> = AtomicPtr::new(std::ptr::null_mut());
+
+fn links() -> Option<&'static Links> {
+    // SAFETY: `LINKS` points at the `Links` of the `run` that the calling thread is inside, which
+    // outlives the kernel's call.
+    unsafe { LINKS.load(Ordering::Acquire).as_ref() }
+}
+
+extern "sysv64" fn link_name(index: u64, name: *mut u8, capacity: u64) -> u64 {
+    let Some(known) = links().and_then(|links| links.name(index as usize)) else {
+        return 0;
+    };
+    let length = known.len().min(capacity as usize);
+    // SAFETY: the kernel has room for so many bytes there, which are nobody else's.
+    unsafe { name.copy_from_nonoverlapping(known.as_ptr(), length) };
+    length as u64
+}
+
+extern "sysv64" fn link_open(name: *const u8, length: u64) -> i64 {
+    // SAFETY: the kernel passes bytes it keeps until this returns.
+    let opened = links().map(|links| links.open(unsafe { given(name, length) }));
+    match opened {
+        Some(Ok(link)) => link as i64,
+        // ENOENT: no program of the host has this name.
+        _ => -2,
+    }
+}
+
+extern "sysv64" fn link_state(link: u64) -> u64 {
+    links().map_or(crate::links::ENDED | crate::links::BROKEN, |links| {
+        links.state(link)
+    })
+}
+
+extern "sysv64" fn link_space(link: u64, length: *mut u64) -> *mut u8 {
+    let (at, room) = links().map_or((std::ptr::null_mut(), 0), |links| links.space(link));
+    // SAFETY: the kernel passes a word of its own to be written.
+    unsafe { *length = room as u64 };
+    at
+}
+
+extern "sysv64" fn link_sent(link: u64, length: u64) {
+    if let Some(links) = links() {
+        links.sent(link, length as usize);
+    }
+}
+
+extern "sysv64" fn link_waiting(link: u64, length: *mut u64) -> *const u8 {
+    let (at, waits) = links().map_or((std::ptr::null(), 0), |links| links.waiting(link));
+    // SAFETY: as above.
+    unsafe { *length = waits as u64 };
+    at
+}
+
+extern "sysv64" fn link_taken(link: u64, length: u64) {
+    if let Some(links) = links() {
+        links.taken(link, length as usize);
+    }
+}
+
+extern "sysv64" fn link_end(link: u64) {
+    if let Some(links) = links() {
+        links.end(link);
+    }
+}
+
+extern "sysv64" fn link_close(link: u64) {
+    if let Some(links) = links() {
+        links.close(link);
+    }
+}
+
+extern "sysv64" fn link_news(numbers: *mut u64, capacity: u64) -> u64 {
+    // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+    let numbers = unsafe { std::slice::from_raw_parts_mut(numbers, capacity as usize) };
+    links().map_or(0, |links| links.news(numbers) as u64)
 }
 
 fn time() -> Option<&'static Shared> {
@@ -1190,6 +1288,16 @@ on_the_hosts_stack! {
     table_random => random;
     table_page_bring => page_bring;
     table_page_drop => page_drop;
+    table_link_name => link_name;
+    table_link_open => link_open;
+    table_link_state => link_state;
+    table_link_space => link_space;
+    table_link_sent => link_sent;
+    table_link_waiting => link_waiting;
+    table_link_taken => link_taken;
+    table_link_end => link_end;
+    table_link_close => link_close;
+    table_link_news => link_news;
 }
 
 extern "sysv64" {
@@ -1270,6 +1378,16 @@ extern "sysv64" {
     fn table_random(words: *mut u64, count: u64) -> u64;
     fn table_page_bring(at: u64, thread: u64);
     fn table_page_drop(at: u64, pages: u64);
+    fn table_link_name(index: u64, name: *mut u8, capacity: u64) -> u64;
+    fn table_link_open(name: *const u8, length: u64) -> i64;
+    fn table_link_state(link: u64) -> u64;
+    fn table_link_space(link: u64, length: *mut u64) -> *mut u8;
+    fn table_link_sent(link: u64, length: u64);
+    fn table_link_waiting(link: u64, length: *mut u64) -> *const u8;
+    fn table_link_taken(link: u64, length: u64);
+    fn table_link_end(link: u64);
+    fn table_link_close(link: u64);
+    fn table_link_news(links: *mut u64, capacity: u64) -> u64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1486,6 +1604,16 @@ pub fn run_with(
         wall_clock: table_wall_clock,
         memory_ready: memory.parts() as u64,
         memory_commit: table_memory_commit,
+        link_name: table_link_name,
+        link_open: table_link_open,
+        link_state: table_link_state,
+        link_space: table_link_space,
+        link_sent: table_link_sent,
+        link_waiting: table_link_waiting,
+        link_taken: table_link_taken,
+        link_end: table_link_end,
+        link_close: table_link_close,
+        link_news: table_link_news,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());
@@ -1496,6 +1624,11 @@ pub fn run_with(
     );
     MAPPED.store(std::ptr::from_ref(&mapped).cast_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::from_ref(&folders).cast_mut(), Ordering::Release);
+    let links = Links::new(&options.links, {
+        let time = time.share();
+        move || time.raise(0, IRQ_LINK)
+    });
+    LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the memory, `time` and `output` live
     // until
@@ -1546,6 +1679,7 @@ pub fn run_with(
     SPACES.store(std::ptr::null_mut(), Ordering::Release);
     MAPPED.store(std::ptr::null_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::null_mut(), Ordering::Release);
+    LINKS.store(std::ptr::null_mut(), Ordering::Release);
     #[cfg(windows)]
     SHOWN.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);

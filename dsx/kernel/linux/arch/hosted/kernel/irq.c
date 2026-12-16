@@ -56,6 +56,8 @@ void hosted_irq_deliver_pending(void)
 			hosted_console_input();
 		if (waiting & HOSTED_IRQ_WORK)
 			irq_work_run();
+		if (waiting & HOSTED_IRQ_LINK)
+			hosted_link_interrupt();
 
 		set_irq_regs(before);
 		irq_exit();

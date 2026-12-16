@@ -1,11 +1,15 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
-//! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... [--memory <MiB>]
-//! [--first-files <archive>] <kernel image> [command line]`. The process ends with the code the kernel halted with, or with 3 when its
+//! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]...
+//! [--link <name>=<place>]... [--memory <MiB>] [--first-files <archive>] <kernel image>
+//! [command line]`. The process ends with the code the kernel halted with, or with 3 when its
 //! code faulted, after saying where.
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
 //! (`mount -t hosted <name> <where>`).
+//!
+//! `--link` gives the guest a program of the host to connect to by that name: the one behind the
+//! named pipe at that place.
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
 //! gives a page when it is first used. `--first-files` names an archive of the guest's first
@@ -23,6 +27,7 @@ fn inside(
     name: &str,
     memory: usize,
     shared: &[(String, std::path::PathBuf)],
+    links: &[(String, String)],
     first_files: Option<&std::path::Path>,
     image: &std::path::Path,
     rest: &[String],
@@ -52,6 +57,10 @@ fn inside(
     for (name, path) in shared {
         arguments.push("--folder".to_owned());
         arguments.push(format!("{name}={}", path.display()));
+    }
+    for (name, place) in links {
+        arguments.push("--link".to_owned());
+        arguments.push(format!("{name}={place}"));
     }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
@@ -91,9 +100,10 @@ fn main() -> ExitCode {
 
     let mut arguments = std::env::args_os().skip(1);
     let usage = "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
-                 [--memory <MiB>] [--first-files <archive>] <kernel image> [command line]";
+                 [--link <name>=<place>]... [--memory <MiB>] [--first-files <archive>] <kernel image> [command line]";
     let mut container = None;
     let mut folders = Vec::new();
+    let mut links = Vec::new();
     let mut memory: usize = 64;
     let mut first_files = None;
     let path = loop {
@@ -106,6 +116,12 @@ fn main() -> ExitCode {
                 .filter(|size| (1..=1 << 20).contains(size))
                 .map(|size| memory = size),
             Some("--first-files") => arguments.next().map(|file| first_files = Some(file)),
+            Some("--link") => arguments
+                .next()
+                .as_deref()
+                .and_then(|link| link.to_str()?.split_once('='))
+                .filter(|(name, _)| (1..=64).contains(&name.len()) && !name.contains('/'))
+                .map(|(name, place)| links.push((name.to_owned(), place.to_owned()))),
             Some("--folder") => arguments
                 .next()
                 .as_deref()
@@ -134,6 +150,7 @@ fn main() -> ExitCode {
             &name.to_string_lossy(),
             memory,
             &folders,
+            &links,
             first_files.as_deref().map(std::path::Path::new),
             image.as_ref(),
             &rest,
@@ -173,6 +190,7 @@ fn main() -> ExitCode {
         // As many processors as the host has, each a thread of this process.
         processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
         folders,
+        links,
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {

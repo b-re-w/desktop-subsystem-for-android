@@ -321,8 +321,10 @@ jobs:
       # program ends with status 7, which the kernel reports as the end of its first program.
       - name: Run the kernel's first program in a guest process
         working-directory: dsx
+        env:
+          ECHO_PIPE: '\\.\pipe\dsx.test.echo'
         run: |
-          cargo build -q -p dsx-process --bins --example lose
+          cargo build -q -p dsx-process --bins --example lose --example echo
           # A folder of the host with a file and a folder, which the program mounts.
           mkdir -p "$RUNNER_TEMP/shared/inner"
           printf 'from the host\n' > "$RUNNER_TEMP/shared/word.txt"
@@ -335,7 +337,7 @@ jobs:
           # The program reads a line from its console: the host process is given it on its
           # own input, which it passes to the kernel. A file in the folder is lost while the
           # program has it mapped.
-          printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
@@ -357,6 +359,10 @@ jobs:
           fi
           if ! grep -q "init: the host's first files are here" "$RUNNER_TEMP/guest.txt"; then
             echo "the program did not find the first files the host gave" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a word to a program of the host and back took" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program did not reach the program of the host it was to have" >&2
             exit 1
           fi
           if ! grep -q "Free page reporting enabled" "$RUNNER_TEMP/guest.txt"; then
@@ -384,12 +390,14 @@ jobs:
       # The memory is as much as a whole system is given, so what grows with it is seen too.
       - name: Run the kernel's first program in the host's container
         working-directory: dsx
+        env:
+          ECHO_PIPE: '\\.\pipe\dsx.test.echo'
         run: |
           status=0
-          printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
+          printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs"; do
+          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took"; do
             if ! grep -q "$line" "$RUNNER_TEMP/inside.txt"; then
               echo "the kernel's first program did not run to its end in the container" >&2
               exit 1

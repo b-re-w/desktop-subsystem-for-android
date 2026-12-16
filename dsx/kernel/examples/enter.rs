@@ -37,6 +37,7 @@ fn main() -> ExitCode {
         processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
         folders: Vec::new(),
         first_files: Vec::new(),
+        links: Vec::new(),
         on_fault: Some(|fault| {
             eprintln!("{fault}");
             std::process::exit(3)

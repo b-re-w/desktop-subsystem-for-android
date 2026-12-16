@@ -77,6 +77,7 @@ fn options() -> Options {
         processors: 1,
         folders: Vec::new(),
         first_files: Vec::new(),
+        links: Vec::new(),
         on_fault: None,
     }
 }
@@ -526,6 +527,7 @@ fn fr48_the_kernel_finds_the_guests_first_files_in_its_memory() {
     let files: Vec<u8> = (0..5000u32).map(|at| (at % 251) as u8).collect();
     let options = Options {
         first_files: files.clone(),
+        links: Vec::new(),
         ..options()
     };
     let mut printed = Vec::new();
@@ -784,6 +786,7 @@ fn nfr5_a_kernel_that_cannot_be_started_is_an_error_with_the_reason() {
 
     let full = Options {
         first_files: vec![0; (1 << 20) - 4096],
+        links: Vec::new(),
         ..options()
     };
     assert!(matches!(
