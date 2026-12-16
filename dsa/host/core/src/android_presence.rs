@@ -15,7 +15,8 @@
 //!   ([`Presence::rest_without_renderer`]), it also ends once Android has rested for
 //!   [`REST_LINGER`]: dozing or frozen with its screen off, so with no window, and nothing in
 //!   the guest has asked for graphics meanwhile ([`Presence::guest_asked`]). It starts again
-//!   with the first such connection or as Android leaves its rest, whichever comes first.
+//!   when the user opens an app ([`SharedPresence::task_event`]), with the first such
+//!   connection, or as Android leaves its rest, whichever comes first.
 //! - Once Android has been stopped that long, what was held for it is released, once per stop
 //!   ([`Presence::release_due`]).
 //! - A state that cannot be read (the service restarting, a call that failed) changes nothing:
@@ -38,6 +39,7 @@ use dsa_transport::Stop;
 
 use crate::host_api::{HostApiClient, StatusNews};
 use crate::session::SessionState;
+use crate::tasks::TaskEvent;
 
 /// How long Android stays stopped before the renderer ends and what was held for it is
 /// released. A restart of Android stops and starts it within this time.
@@ -331,6 +333,15 @@ impl SharedPresence {
         }
     }
 
+    /// Takes an event of the tasks' watch. An app the user opens draws within the second, and a
+    /// renderer takes most of that to start: it starts while the app does, not once the app
+    /// asks for graphics.
+    pub fn task_event(&self, event: &TaskEvent) {
+        if matches!(event, TaskEvent::Launched { .. }) {
+            self.guest_asked();
+        }
+    }
+
     /// [`Presence::release_at`].
     pub fn release_at(&self) -> Option<Instant> {
         self.lock().release_at()
@@ -549,6 +560,21 @@ mod tests {
         shared.guest_asked();
         bell.wait_until(&mut seen, Some(Instant::now()));
         assert_eq!(seen, 1);
+        assert!(shared.renderer_wanted());
+    }
+
+    #[test]
+    fn nfr4_opening_an_app_starts_the_renderer_before_the_app_asks_for_it() {
+        let shared = SharedPresence::new();
+        shared.rest_without_renderer(true);
+        shared.observe(Some(SessionState::Dozing));
+        let long_ago = Instant::now().checked_sub(REST_LINGER * 2).unwrap();
+        shared.lock().guest_asked(long_ago);
+        shared.task_event(&TaskEvent::Removed { task_id: 7 });
+        assert!(!shared.renderer_wanted());
+        shared.task_event(&TaskEvent::Launched {
+            package_name: "com.example".into(),
+        });
         assert!(shared.renderer_wanted());
     }
 
