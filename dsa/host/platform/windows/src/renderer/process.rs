@@ -305,6 +305,7 @@ fn serve_port(
 /// `None`, and its task windows show no frames. Never returns: the process ends when its window
 /// manager does.
 pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>) -> ! {
+    let began = Instant::now();
     let Some(pipe) = address_from(args) else {
         eprintln!(
             "dsa-gfx is the graphics renderer of Desktop Subsystem for Android; the window \
@@ -365,12 +366,13 @@ pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>)
     // driver the renderer does not render with.
     let mut modules = ModuleWatch::new(loaded_modules());
 
+    let greeted = began.elapsed();
     // Which Vulkan: a native driver, or Dozen from the Compatibility Pack where no GPU has
     // one. What the choice needs of the Vulkan loader goes into this process's environment
     // before gfxstream loads the loader, and nowhere else. The loader is kept to the GPU's own
     // driver where that finds the GPU, so another GPU's driver is never loaded here.
     let vulkan = vulkan_driver_of(&start);
-    let (found, select) = vulkan_driver::look_for(vulkan, &request_of(&start));
+    let (found, select, drivers) = vulkan_driver::look_for(vulkan, &request_of(&start));
     let mut plan = vulkan_driver::plan(vulkan, &found, &request_of(&start));
     if let Some(select) = select.as_deref() {
         if vulkan_driver::keep_only(&mut plan, select) {
@@ -387,6 +389,7 @@ pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>)
         link.note(&line);
     }
     let request = plan.request.clone().unwrap_or_else(|| request_of(&start));
+    let looked = began.elapsed();
     let adapter = Arc::new(match renderer {
         // Nothing to run on: gfxstream would only fail, or settle on a device that cannot
         // take the windows' textures.
@@ -398,9 +401,13 @@ pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>)
             "this dsa-gfx was built without the gfxstream renderer".into(),
         ),
     });
+    // gfxstream has an instance of its own now, which keeps the driver it renders with loaded;
+    // any other driver the look loaded goes.
+    drop(drivers);
     if let Some(line) = modules.note("gfxstream started on its device", loaded_modules()) {
         link.note(&line);
     }
+    let made = began.elapsed();
     let mut started = Started {
         process_id: std::process::id(),
         notes: adapter.notes().to_vec(),
@@ -461,6 +468,7 @@ pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>)
         .unwrap_or_default();
     // What a window manager that takes this renderer over is told it runs on.
     let first_started = started.clone();
+    let ready = began.elapsed();
     if send(&mut *connection, Body::Started(started)).is_err() {
         end_now(6);
     }
@@ -484,7 +492,12 @@ pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>)
     // first idle give-back, and the log says what the renderer holds at rest, by owner.
     crate::compositor::committed::compact_heaps();
     link.note(&format!(
-        "started; {}",
+        "started in {} ms (its window manager answered after {} ms, the Vulkan drivers were \
+         looked at after {} ms, gfxstream had its device after {} ms); {}",
+        ready.as_millis(),
+        greeted.as_millis(),
+        looked.as_millis(),
+        made.as_millis(),
         memory_by_owner(&adapter, &sink, &memory(&adapter))
     ));
 
