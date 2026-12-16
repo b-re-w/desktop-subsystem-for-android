@@ -129,6 +129,12 @@
  * and finds the connection ended when it ended it. Where the host gave no such program it
  * passes over the check.
  *
+ * Then it checks pages that a program brings itself: 36. a page that is not there is waited for
+ * until the program's handler of a signal brings it, and the kernel does not wait for one. The
+ * program asks which of its pages were written since it last asked, and is told of those that it
+ * wrote and that the kernel wrote for it, once. Pages of shared memory that it brings, one of
+ * zeros and one that was there, are the ones that others see.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -295,6 +301,25 @@
 #define ENXIO		6
 #define NUMBERS		(80 * PAGE)
 #define IN_NUMBERS	217096
+/*
+ * The thirty-sixth check: what is asked of a userfaultfd, what it is asked for, and what
+ * /proc/self/pagemap is asked.
+ */
+#define UFFDIO_API		0xc018aa3f
+#define UFFDIO_REGISTER		0xc020aa00
+#define UFFDIO_COPY		0xc028aa03
+#define UFFDIO_ZEROPAGE		0xc020aa04
+#define UFFDIO_WRITEPROTECT	0xc018aa06
+#define UFFDIO_CONTINUE		0xc020aa07
+#define UFFD_FEATURES		0x9420	/* MISSING_SHMEM, MINOR_SHMEM, _SHMEM and _ASYNC of WP */
+#define MODE_MISSING		1
+#define MODE_WP			2
+#define MODE_MINOR		4
+#define USER_MODE_ONLY		0x80001	/* and O_CLOEXEC */
+#define PAGEMAP_SCAN		0xc0606610
+#define SCAN_AND_PROTECT	3
+#define IS_WRITTEN		2
+#define BROUGHT			0x62726f74
 /* The twenty-seventh check. */
 #define AF_INET		2
 #define AF_INET6	10
@@ -2647,7 +2672,18 @@ probed_fault_after:
 	testq	%rax, %rax
 	jnz	failed
 9:
-
+	/* 36. In a child, so that what it has mapped goes with it. */
+	leaq	bringer(%rip), %rbx
+	call	forked
+	movl	%eax, %ebx
+	shrl	$8, %ebx		/* the status it ended with names the check */
+	cmpl	$0x700, %eax
+	je	1f
+	testl	%ebx, %ebx
+	jnz	failed
+	movl	$95, %ebx
+	jmp	failed
+1:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2878,6 +2914,243 @@ forked:
 	jmp	await
 1:	ret
 2:	jmp	*%rbx
+
+/*
+ * The process of the thirty-sixth check. r12 is its userfaultfd, r13 the pages, and r14 the
+ * file that says which were written.
+ */
+bringer:
+	movl	$323, %eax		/* userfaultfd */
+	movl	$USER_MODE_ONLY, %edi
+	syscall
+	movl	$96, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$0xaa, %edi
+	movl	$UFFD_FEATURES, %edx
+	xorl	%ecx, %ecx
+	movl	$UFFDIO_API, %esi
+	call	ask_uffd
+	movl	$97, %ebx
+	jnz	failed
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$(4 * PAGE), %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$98, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r13
+	movq	%r13, %rdi
+	movl	$(4 * PAGE), %edx
+	movl	$(MODE_MISSING | MODE_WP), %ecx
+	movl	$UFFDIO_REGISTER, %esi
+	call	ask_uffd
+	movl	$99, %ebx
+	jnz	failed
+	/* The kernel has nothing to write to there, and does not wait until it has. */
+	movl	$63, %eax		/* uname */
+	leaq	PAGE(%r13), %rdi
+	syscall
+	movl	$100, %ebx
+	cmpq	$-EFAULT, %rax
+	jne	failed
+	/* The program's own code waits. The timer's handler brings the page meanwhile. */
+	movl	$BROUGHT, text(%rip)
+	leaq	bring_handler(%rip), %rax
+	movq	%rax, action(%rip)
+	movq	$(SA_SIGINFO | SA_RESTORER), action + 8(%rip)
+	leaq	restorer(%rip), %rax
+	movq	%rax, action + 16(%rip)
+	movl	$SIGALRM, %edi
+	call	act
+	movl	$110, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$0, seen(%rip)
+	call	timer
+	testq	%rax, %rax
+	jnz	failed
+	movl	$118, %ebx
+	cmpl	$BROUGHT, (%r13)
+	jne	failed
+	movl	$119, %ebx
+	cmpl	$SIGALRM, seen(%rip)
+	jne	failed
+
+	/* The other three are brought as zeros. Two are written before anybody asks. */
+	leaq	PAGE(%r13), %rdi
+	movl	$(3 * PAGE), %edx
+	xorl	%ecx, %ecx
+	movl	$UFFDIO_ZEROPAGE, %esi
+	call	ask_uffd
+	movl	$120, %ebx
+	jnz	failed
+	movl	$1, (2 * PAGE)(%r13)
+	movl	$1, (3 * PAGE)(%r13)
+	movq	%r13, %rdi
+	movl	$(4 * PAGE), %edx
+	movl	$1, %ecx		/* to hear of the next write */
+	movl	$UFFDIO_WRITEPROTECT, %esi
+	call	ask_uffd
+	movl	$127, %ebx
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	pagemap_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$128, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r14
+	/* Written by its own code. */
+	movl	$2, (2 * PAGE)(%r13)
+	call	written
+	movl	$129, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	leaq	(2 * PAGE)(%r13), %rax
+	cmpq	%rax, regions(%rip)
+	jne	failed
+	addq	$PAGE, %rax
+	cmpq	%rax, regions + 8(%rip)
+	jne	failed
+	/* It is told once. */
+	call	written
+	movl	$130, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	/* Written by the kernel, which then waits for nobody. */
+	movl	$63, %eax		/* uname */
+	leaq	PAGE(%r13), %rdi
+	syscall
+	movl	$137, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	call	written
+	cmpq	$1, %rax
+	jne	failed
+	leaq	PAGE(%r13), %rax
+	cmpq	%rax, regions(%rip)
+	jne	failed
+
+	/* Shared memory: the file is r15. Its first page is not there, and its second is. */
+	movl	$319, %eax		/* memfd_create */
+	leaq	pagemap_name(%rip), %rdi	/* any name */
+	xorl	%esi, %esi
+	syscall
+	movl	$138, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r15
+	movl	$77, %eax		/* ftruncate */
+	movq	%r15, %rdi
+	movl	$(2 * PAGE), %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r15, %rdi
+	leaq	text(%rip), %rsi
+	movl	$4, %edx
+	movl	$PAGE, %r10d
+	syscall
+	cmpq	$4, %rax
+	jne	failed
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$(2 * PAGE), %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_SHARED, %r10d
+	movq	%r15, %r8
+	xorl	%r9d, %r9d
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r13
+	movq	%r13, %rdi
+	movl	$(2 * PAGE), %edx
+	movl	$(MODE_MISSING | MODE_MINOR), %ecx
+	movl	$UFFDIO_REGISTER, %esi
+	call	ask_uffd
+	jnz	failed
+	/* What the program writes to the page of zeros is what is read from the file. */
+	movq	%r13, %rdi
+	movl	$PAGE, %edx
+	xorl	%ecx, %ecx
+	movl	$UFFDIO_ZEROPAGE, %esi
+	call	ask_uffd
+	movl	$139, %ebx
+	jnz	failed
+	cmpl	$0, (%r13)
+	jne	failed
+	movl	$BROUGHT, 8(%r13)
+	movl	$17, %eax		/* pread64 */
+	movq	%r15, %rdi
+	leaq	text + 64(%rip), %rsi
+	movl	$16, %edx
+	xorl	%r10d, %r10d
+	syscall
+	cmpq	$16, %rax
+	jne	failed
+	cmpl	$BROUGHT, text + 64 + 8(%rip)
+	jne	failed
+	leaq	PAGE(%r13), %rdi
+	movl	$PAGE, %edx
+	xorl	%ecx, %ecx
+	movl	$UFFDIO_CONTINUE, %esi
+	call	ask_uffd
+	movl	$140, %ebx
+	jnz	failed
+	cmpl	$BROUGHT, PAGE(%r13)
+	jne	failed
+	movl	$7, %ebx
+	jmp	failed
+
+/* The handler that brings the page the code waits for. */
+bring_handler:
+	movl	%edi, seen(%rip)
+	movq	%r13, %rdi
+	leaq	text(%rip), %rdx
+	movl	$PAGE, %ecx
+	movl	$UFFDIO_COPY, %esi
+	/* falls through */
+/* Asks userfaultfd r12 for esi, with rdi, rdx, rcx and two zeros. Zero when it was done. */
+ask_uffd:
+	movq	%rdi, asked(%rip)
+	movq	%rdx, asked + 8(%rip)
+	movq	%rcx, asked + 16(%rip)
+	movq	$0, asked + 24(%rip)
+	movq	$0, asked + 32(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	leaq	asked(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	ret
+
+/*
+ * How many parts of the four pages at r13 were written since this was last asked, to rax, and
+ * the parts to regions. The kernel is to say so of the next write as well.
+ */
+written:
+	movq	%r13, scan + 16(%rip)
+	leaq	(4 * PAGE)(%r13), %rax
+	movq	%rax, scan + 24(%rip)
+	leaq	regions(%rip), %rax
+	movq	%rax, scan + 40(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r14, %rdi
+	movl	$PAGEMAP_SCAN, %esi
+	leaq	scan(%rip), %rdx
+	syscall
+	ret
 
 /* The twenty-ninth check's child, which waits until its maker has written the page at r13. */
 not_yet:
@@ -3626,6 +3899,10 @@ lose_path:
 	.asciz	"/host/lost/lose"
 gone_path:
 	.asciz	"/host/lost/gone"
+pagemap_path:
+	.ascii	"/proc/self/"
+pagemap_name:
+	.asciz	"pagemap"
 	.balign	8
 no_action:
 	.quad	0, 0, 0, 0
@@ -3809,6 +4086,13 @@ link_wait:
 own_arguments:
 	.quad	0, 0, 0
 
+	.balign	8
+/*
+ * What /proc/self/pagemap is asked: its size and flags; from where, to where, and how far it
+ * came; where the answer goes and its room; the most pages; and which kind of page.
+ */
+scan:
+	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
 /* Where a fault was, and where the program goes on after it. */
@@ -3906,6 +4190,12 @@ sum:
 	.skip	4
 ids:
 	.skip	MOST_THREADS * 4
+/* The thirty-sixth check: what a userfaultfd is asked, and the parts that were written. */
+	.balign	8
+asked:
+	.skip	5 * 8
+regions:
+	.skip	4 * 3 * 8
 	.balign	16
 adder_stacks:
 	.skip	MOST_THREADS * THREAD_STACK

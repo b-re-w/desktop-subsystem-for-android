@@ -22,7 +22,6 @@ extern unsigned long hosted_memory_base;
 #define clear_page(page)	memset((page), 0, PAGE_SIZE)
 /* A page of a process may be in that process's own memory: see mm/own.c. */
 void hosted_page_here(const void *page);
-void hosted_clear_user_page(void *page);
 
 #define copy_page(to, from)						\
 ({									\
@@ -32,7 +31,11 @@ void hosted_clear_user_page(void *page);
 	memcpy((to), __from, PAGE_SIZE);				\
 })
 
-#define clear_user_page(page, address, pg)	hosted_clear_user_page(page)
+/*
+ * Pages that are cleared for one process alone come from vma_alloc_zeroed_movable_folio(). The
+ * others are shared memory, which has to be in the kernel's.
+ */
+#define clear_user_page(page, address, pg)	clear_page(page)
 /* The page that is copied may be one of a host file: see mm/uaccess.c. */
 void hosted_copy_user_page(void *to, const void *from);
 #define copy_user_page(to, from, address, pg)	hosted_copy_user_page(to, from)

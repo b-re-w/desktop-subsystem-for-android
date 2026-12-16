@@ -21,10 +21,10 @@
 #include <asm/host.h>
 
 /*
- * These read a process's pages in ways of their own: swap when it writes one out, KSM when it
- * compares two, and userfaultfd when it makes one of zeros for shared memory.
+ * These read a process's pages in ways of their own: swap when it writes one out, and KSM when
+ * it compares two.
  */
-#if defined(CONFIG_SWAP) || defined(CONFIG_KSM) || defined(CONFIG_USERFAULTFD)
+#if defined(CONFIG_SWAP) || defined(CONFIG_KSM)
 #error "this does not ask for the bytes of a process's page yet"
 #endif
 
@@ -37,7 +37,7 @@ static struct hosted_owner *owner_of(unsigned long at)
 }
 
 /* A new page for a process. It reads as zeros, and takes no memory before it is used. */
-void hosted_clear_user_page(void *page)
+static void clear_for_one(void *page)
 {
 	struct hosted_owner *owner = owner_of(__pa(page));
 
@@ -101,7 +101,7 @@ struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma, unsigne
 	folio = vma_alloc_folio(GFP_HIGHUSER_MOVABLE | __GFP_CMA, 0, vma, address);
 	current->thread.leaves_page = false;
 	if (folio)
-		clear_user_highpage(&folio->page, address);
+		clear_for_one(folio_address(folio));
 	return folio;
 }
 

@@ -23,8 +23,12 @@ unsigned long __must_check __clear_user(void __user *to, unsigned long count);
  * was not there for that: have the kernel bring it, and attach it. 0 when it is there now;
  * -EFAULT when the process has no memory there, -EACCES when it may not use it so, -EIO when
  * what backs the memory could not give the page, -ENOMEM when the kernel had no memory for it.
+ *
+ * `own` says that the process's own code used it, not the kernel on its behalf. A wait for the
+ * page then ends when the process has a signal to take, with 0 as if the page had come: the
+ * code uses it once more after the signal's handler.
  */
-int hosted_user_fault(unsigned long address, unsigned int access);
+int hosted_user_fault(unsigned long address, unsigned int access, bool own);
 
 /* Whether the page at `address`, which the process has in its tables, can be read. */
 bool hosted_page_readable(unsigned long address);
