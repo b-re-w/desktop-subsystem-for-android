@@ -89,6 +89,26 @@ impl Pool {
         })
     }
 
+    /// Gives up this process's view of the pool until [`Pool::come_back`]. The host keeps page
+    /// tables for a view, about 2 MiB of memory where pages all over a pool are used, and
+    /// counts a 512th of its length as memory the process may need. The pages stay as they
+    /// are, and the view's addresses stay set aside.
+    ///
+    /// # Safety
+    ///
+    /// The pool was opened ([`Pool::open`]), and until it is back nobody reaches its pages in
+    /// this process, be it through the pool or through a compartment.
+    #[cfg(windows)]
+    pub unsafe fn leave(&self) -> Result<()> {
+        self.host.leave()
+    }
+
+    /// Has the view be there again, at the same addresses, if it is not.
+    #[cfg(windows)]
+    pub fn come_back(&self) -> Result<()> {
+        self.host.come_back()
+    }
+
     /// The pool's length in bytes.
     pub fn len(&self) -> u64 {
         self.len
