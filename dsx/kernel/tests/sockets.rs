@@ -1,5 +1,5 @@
 //! A connection that leaves the computer, over a socket of the host's.
-#![cfg(all(windows, target_arch = "x86_64"))]
+#![cfg(windows)]
 
 use dsx_kernel::links::{Links, Setting, BROKEN, BYTES, ENDED, MADE, SPACE};
 use std::io::{Read, Write};

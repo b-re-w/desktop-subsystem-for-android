@@ -209,8 +209,10 @@ jobs:
       fail-fast: false
       matrix:
         # windows-11-arm builds and tests the host for aarch64-pc-windows-msvc, the target
-        # of ARM64 Windows PCs, next to the x64 build on windows-latest.
-        os: [ubuntu-latest, windows-latest, windows-11-arm]
+        # of ARM64 Windows PCs, next to the x64 build on windows-latest, and ubuntu-24.04-arm
+        # does it for the ARM64 Linux packages. Neither ARM64 runner can run a virtual machine
+        # or a compartment (no hypervisor is below them), so what needs one runs on x64 only.
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
