@@ -389,7 +389,8 @@ fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
     let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
     folders.write(open, 0, &vec![7; LONG as usize]).unwrap();
     folders.sync(open).unwrap();
-    assert!(on_disk(&scratch.0.join("shared/word.txt")) >= LONG);
+    let before = on_disk(&scratch.0.join("shared/word.txt"));
+    assert!(before >= LONG, "{before} bytes of the disk");
     folders.clear(open, 100, LONG - 200).unwrap();
     assert_eq!(folders.about(open).unwrap().size, LONG, "it is as long");
     for (at, value) in [
@@ -403,7 +404,8 @@ fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
         assert_eq!(folders.read(open, at, &mut byte), Ok(1));
         assert_eq!(byte[0], value, "at {at}");
     }
-    assert!(on_disk(&scratch.0.join("shared/word.txt")) <= 256 << 10);
+    let after = on_disk(&scratch.0.join("shared/word.txt"));
+    assert!(after <= 256 << 10, "{after} bytes of the disk");
     let (reader, _) = folders.open(0, b"/word.txt", READ).unwrap();
     assert!(folders.clear(reader, 0, 1).is_err(), "only to be read");
 }
