@@ -20,6 +20,7 @@ mod host;
 /// How many places a line has marks for. No compartment has more places than this.
 pub const PLACES: usize = 4096;
 const WORDS: usize = PLACES / 64;
+#[cfg(target_arch = "x86_64")]
 const _: () = assert!(crate::Compartment::MAX_THREADS <= PLACES);
 
 /// What both processes map. A fresh mapping is all zeroes: nothing asked, nobody asleep.

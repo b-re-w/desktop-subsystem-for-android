@@ -1739,9 +1739,9 @@ fn fr44_nfr3_an_idle_controllers_battery_is_read_again_on_a_word_or_when_the_gam
     let host = HeardPads::start(&pads, &connector, true);
     host.ear.arrived();
     let page = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
-    let (_, mut changes) = page.watch_gamepad_list().unwrap();
-    let battery = |changes: &mut dsa_host_core::host_api::GamepadListStream, percent: u8| loop {
-        let list = changes.changed().unwrap();
+    // The controller may be in the list the page is given first, or come after it.
+    let (mut list, mut changes) = page.watch_gamepad_list().unwrap();
+    let mut battery = |percent: u8| loop {
         let now = list
             .controllers
             .first()
@@ -1749,8 +1749,9 @@ fn fr44_nfr3_an_idle_controllers_battery_is_read_again_on_a_word_or_when_the_gam
         if list.watched && now == Some(percent) {
             return;
         }
+        list = changes.changed().unwrap();
     };
-    battery(&mut changes, 80);
+    battery(80);
     thread::sleep(QUIET);
 
     // The battery runs down while the controller lies idle: nothing reads it on a timer.
@@ -1762,13 +1763,13 @@ fn fr44_nfr3_an_idle_controllers_battery_is_read_again_on_a_word_or_when_the_gam
     // The Games page opens again: the window manager reads the battery, and the page shows it.
     let again = HostApiClient::connect(&mut connector, "settings", WAIT).unwrap();
     let (_, _again_changes) = again.watch_gamepad_list().unwrap();
-    battery(&mut changes, 40);
+    battery(40);
 
     // The host says a battery may have changed (a battery's report, or a controller's own
     // report of its charge): it is read again, without any input.
     *pads.battery.lock().unwrap() = Some(20);
     host.ear.battery();
-    battery(&mut changes, 20);
+    battery(20);
     host.end();
 }
 

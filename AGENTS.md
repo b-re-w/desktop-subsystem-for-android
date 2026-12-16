@@ -664,6 +664,16 @@ Never introduce anything that violates these. If a task seems to require it, sto
   `android: all`. The reason: 1.1.1's arm64 image of Android 17 carried a Bluetooth app built
   only for x86_64 and could not start. The pull request that added it said it had been neither
   built nor tested and never mentioned arm64, and it was merged all the same.
+- **A change to what a shared value means is followed into every processor's own code.** When a
+  change gives a pointer, a field, a structure or a default another meaning, or relies on a
+  feature the platform has, look for its users in the code only x86_64 and only arm64 compile
+  (`#ifdef CONFIG_ARM64`, `arch/arm64/`, `target_arch`), in our code and in the upstream source
+  it touches, and change them in the same pull request. If the feature is off on one processor,
+  the change makes it work there too. What can be caught by a build or a test gets one that
+  runs on both processors: a note in the pull request stops nothing. The reason: on an ARM64 PC
+  7 of 15 boots panicked because a patch to neutral VMBus code changed a parent pointer that
+  only the arm64 PCI code reads as another type, and memory never grew there because arm64
+  turned the hot-add it relied on off.
 - A milestone is complete only when its SPEC acceptance criteria pass. Report failures with
   actual output; do not mark items `Done` on assumption.
 - Manual checks (SPEC §6) run on an installed build on real Windows hardware, and the result
