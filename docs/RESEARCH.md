@@ -6801,7 +6801,7 @@ Linux의 FUSE는 커널 문서를 읽지 못해(404) 확인하지 않았다.
 | 장치와 옵션 | `/dev/hw_random`, 쓸 수 있는 디스크, cgroup v1 cpuset 등 | PR 1722 |
 | `bpfloader` 1 | 컴파일된 BPF가 아니면 부팅을 멈춘다("Kernel eBPF JIT failure"). 해석기로는 안 된다 | x86-64 컴파일러, PR 1724 |
 | `bpfloader` 2 | 커널이 정렬되지 않은 패킷 읽기를 거부했다(`HAVE_EFFICIENT_UNALIGNED_ACCESS`가 없었다, dfe6c57a4부터) | PR 1726 |
-| 그래픽 메모리 할당기 | DRM 카드(`/dev/dri`)가 없다 | vgem을 켰다, PR 1729, 1730 |
+| 그래픽 메모리 할당기 | DRM 카드(`/dev/dri`)가 없다 | 커널 메모리로만 된 카드(`DRM_VKMS`)를 켰다, PR 1729, 1730 |
 | 시각 | 게스트 시각이 1970년에서 시작해 인증서와 로그가 어긋난다 | 호스트 시각에서 시작한다, PR 1732 |
 | BPF `ENOMEM` | 커널이 미룬 일(`irq_work`)을 다음 틱에야 해서 할당이 따라오지 못했다 | 바로 한다, PR 1732 |
 | 여러 프로세스가 함께 느려짐 | 쪽마다 하이퍼바이저에 따로 붙였다 | 페이지 표, R132 |
