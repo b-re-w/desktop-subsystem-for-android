@@ -10,7 +10,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, LocalFree, ERROR_PRIVILEGE_NOT_HELD, HANDLE, HLOCAL,
 };
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
-use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, PSID, TOKEN_QUERY, TOKEN_USER};
 use windows_sys::Win32::System::RemoteDesktop::{
     WTSActive, WTSConnected, WTSDisconnected, WTSEnumerateSessionsW, WTSFreeMemory,
     WTSQueryUserToken, WTS_SESSION_INFOW,
@@ -73,9 +73,17 @@ pub fn sid_of_token(token: HANDLE) -> io::Result<String> {
         return Err(last_error());
     }
     // SAFETY: the buffer holds a TOKEN_USER.
-    let sid = unsafe { (*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+    unsafe { text_of_sid((*(buffer.as_ptr() as *const TOKEN_USER)).User.Sid) }
+}
+
+/// A SID in its text form.
+///
+/// # Safety
+///
+/// `sid` is a valid SID.
+pub unsafe fn text_of_sid(sid: PSID) -> io::Result<String> {
     let mut text: *mut u16 = std::ptr::null_mut();
-    // SAFETY: a valid SID; the string is freed below.
+    // SAFETY: the caller gives a valid SID; the string is freed below.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
         return Err(last_error());
     }
