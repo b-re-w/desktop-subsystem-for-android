@@ -71,6 +71,21 @@ mod network {
         back(&there)
     }
 
+    /// A port for both. Windows keeps some ports for itself in one of the two only, so the first
+    /// port it gives for TCP may be refused for UDP.
+    fn both(here: IpAddr) -> Result<(TcpListener, UdpSocket)> {
+        // Held until the end, so that the host gives another port each time.
+        let mut refused = Vec::new();
+        loop {
+            let listener = TcpListener::bind((here, 0))?;
+            match UdpSocket::bind(listener.local_addr()?) {
+                Ok(datagrams) => return Ok((listener, datagrams)),
+                Err(error) if refused.len() == 1000 => return Err(error),
+                Err(_) => refused.push(listener),
+            }
+        }
+    }
+
     /// Sends everybody back what they send, and says where in `file`.
     pub fn serve(file: &Path) -> Result<()> {
         // No packet leaves for this: the host only says from where one would. The address is one
@@ -79,9 +94,8 @@ mod network {
         ask.connect("192.0.2.1:9")?;
         let here = ask.local_addr()?.ip();
         let nobody = TcpListener::bind((here, 0))?.local_addr()?;
-        let listener = TcpListener::bind((here, 0))?;
+        let (listener, datagrams) = both(here)?;
         let place = listener.local_addr()?;
-        let datagrams = UdpSocket::bind(place)?;
         let caller = TcpListener::bind((here, 0))?;
         let places = [bytes(place), bytes(nobody), bytes(caller.local_addr()?)];
         std::fs::write(file, places.concat())?;
