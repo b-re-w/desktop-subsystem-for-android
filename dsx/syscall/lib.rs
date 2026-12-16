@@ -18,22 +18,24 @@
 // A compartment exists on the hosts whose hypervisor this package drives so far, and for x86-64
 // processors: one of ARM64 starts, traps and describes itself otherwise. A Linux host
 // needs none: there the guest's kernel checks each call and passes it to the host's kernel.
+// The channel and the line of stops are memory two processes share, the same on every processor,
+// so they are built and tested on ARM64 too, which orders what others see of it less strictly.
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod blocks;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(windows)]
 pub mod channel;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod compartment;
 pub mod extended;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(windows)]
 pub mod stop;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod tables;
 pub mod x86_64;
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(windows)]
 pub use channel::{Call, Channel, Frame, Reply, Request};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use compartment::{Access, Compartment, Error, Exit, Pages, SyscallTrap, Thread};
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(windows)]
 pub use stop::Stops;
