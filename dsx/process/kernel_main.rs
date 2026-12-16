@@ -1,8 +1,8 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
 //! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]...
-//! [--link <name>=<place>]... [--service-link <name>=<place>]... [--memory <MiB>] [--first-files <archive>] <kernel image>
-//! [command line]`. The process ends with the code the kernel halted with, or with 3 when its
+//! [--link <name>=<place>]... [--service-link <name>=<place>]... [--memory <MiB>] [--power-button]
+//! [--first-files <archive>] <kernel image> [command line]`. The process ends with the code the kernel halted with, or with 3 when its
 //! code faulted, after saying where.
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
@@ -17,6 +17,10 @@
 //! gives a page when it is first used. `--first-files` names an archive of the guest's first
 //! files, which the kernel unpacks before it starts its first program.
 //!
+//! With `--power-button` the end of this program's input is the machine's power button: the
+//! kernel is asked to power off, which ends the guest's programs and writes what is not on its
+//! disks yet.
+//!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program and of the image, read
 //! and write the folders given with `--folder`, and reach nothing else of the user's. It waits
@@ -27,7 +31,7 @@ use std::process::ExitCode;
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn inside(
     name: &str,
-    memory: usize,
+    machine: &[String],
     shared: &[(String, std::path::PathBuf)],
     links: &[dsx_kernel::links::Program],
     first_files: Option<&std::path::Path>,
@@ -72,8 +76,7 @@ fn inside(
         arguments.push("--first-files".to_owned());
         arguments.push(files.to_string_lossy().into_owned());
     }
-    arguments.push("--memory".to_owned());
-    arguments.push(memory.to_string());
+    arguments.extend_from_slice(machine);
     arguments.push(image.to_string_lossy().into_owned());
     arguments.extend_from_slice(rest);
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
@@ -108,11 +111,12 @@ fn main() -> ExitCode {
     let mut arguments = std::env::args_os().skip(1);
     let usage = "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
                  [--link <name>=<place>]... [--service-link <name>=<place>]... \
-                 [--memory <MiB>] [--first-files <archive>] <kernel image> [command line]";
+                 [--memory <MiB>] [--power-button] [--first-files <archive>] <kernel image> [command line]";
     let mut container = None;
     let mut folders = Vec::new();
     let mut links = Vec::new();
     let mut memory: usize = 64;
+    let mut power_button = false;
     let mut first_files = None;
     let path = loop {
         let next = arguments.next();
@@ -123,6 +127,10 @@ fn main() -> ExitCode {
                 .and_then(|size| size.to_str()?.parse().ok())
                 .filter(|size| (1..=1 << 20).contains(size))
                 .map(|size| memory = size),
+            Some("--power-button") => {
+                power_button = true;
+                Some(())
+            }
             Some("--first-files") => arguments.next().map(|file| first_files = Some(file)),
             Some(kind @ ("--link" | "--service-link")) => arguments
                 .next()
@@ -163,9 +171,13 @@ fn main() -> ExitCode {
         let rest: Vec<String> = arguments
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
+        let mut machine = vec!["--memory".to_owned(), memory.to_string()];
+        if power_button {
+            machine.push("--power-button".to_owned());
+        }
         return match inside(
             &name.to_string_lossy(),
-            memory,
+            &machine,
             &folders,
             &links,
             first_files.as_deref().map(std::path::Path::new),
@@ -226,11 +238,14 @@ fn main() -> ExitCode {
     // waits in the read and ends with the input; the process does not wait for it.
     std::thread::Builder::new()
         .name("kernel console input".into())
-        .spawn(|| {
+        .spawn(move || {
             use std::io::Read;
             let mut bytes = [0u8; 256];
             while let Ok(read @ 1..) = std::io::stdin().lock().read(&mut bytes) {
                 dsx_kernel::start::give_input(&bytes[..read]);
+            }
+            if power_button {
+                dsx_kernel::start::ask_power_off();
             }
         })
         .ok();

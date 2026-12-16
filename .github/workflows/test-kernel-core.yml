@@ -304,6 +304,20 @@ jobs:
             exit 1
           fi
 
+      # Its input is over as it starts, so the kernel is asked to power off before it looks for a
+      # program, where it would panic. Nothing of the guest's shuts down for it.
+      - name: Ask the kernel to power off
+        working-directory: dsx
+        run: |
+          cargo build -q -p dsx-process
+          status=0
+          ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --power-button ../.scratch/kernel-core/out/vmlinux "rdinit=/none rootwait root=/dev/none" < /dev/null > "$RUNNER_TEMP/off.txt" 2>&1 || status=$?
+          tail -n 12 "$RUNNER_TEMP/off.txt"
+          if [ "$status" != 0 ] || ! grep -q "reboot: Power down" "$RUNNER_TEMP/off.txt"; then
+            echo "the kernel did not power off when it was asked to (it ended with $status)" >&2
+            exit 1
+          fi
+
       - name: Start the kernel's first program
         working-directory: dsx
         run: |

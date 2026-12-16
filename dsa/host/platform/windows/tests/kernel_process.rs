@@ -55,7 +55,7 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
         assert_eq!(guest.get(), None);
         assert_eq!(launcher.exited(), None);
         let said = launcher.diagnostics().unwrap();
-        assert!(said.contains("memory"), "{said}");
+        assert!(said.contains("Unrecognized option"), "{said}");
         // Nothing of the boot's secret stays.
         assert_eq!(std::fs::read_dir(&boots).unwrap().count(), 0);
     }

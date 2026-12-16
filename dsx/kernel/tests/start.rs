@@ -5,7 +5,7 @@
 use dsx_kernel::fault::FaultKind;
 use dsx_kernel::image::ImageError;
 use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, ORIG_AX, WHOLE};
-use dsx_kernel::start::{give_input, run, run_with, Ended, Options, StartError};
+use dsx_kernel::start::{ask_power_off, give_input, run, run_with, Ended, Options, StartError};
 use dsx_memory::Access;
 use dsx_memory::Pool;
 use std::sync::atomic::AtomicU64;
@@ -875,4 +875,42 @@ fn fr46_bytes_the_host_gives_the_console_reach_the_kernel_through_an_interrupt()
     .unwrap();
     assert_eq!(ended, Ended::Halted(7));
     assert_eq!(shown, b"ready\ntyped");
+}
+
+/// A machine's power button reaches a kernel that has nothing to do, and one that has not
+/// started when it is pressed.
+#[test]
+fn fr2_a_kernel_hears_that_it_is_to_power_off() {
+    let _alone = alone();
+    let mut code = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi: the table
+        0x48, 0x83, 0xec, 0x20, // sub rsp, 32
+        0x48, 0x8d, 0x3d, 0, 0, 0, 0, // lea rdi, [rip + ready]
+        0xbe, 6, 0, 0, 0, // mov esi, 6
+        0xff, 0x53, 0x28, // call [rbx + 40]: print
+        // again:
+        0xff, 0x53, 0x50, // call [rbx + 80]: idle
+        0x48, 0x8b, 0x43, 0x38, // mov rax, [rbx + 56]: the words of waiting interrupts
+        0xf7, 0x00, 0x80, 0, 0, 0, // test dword [rax], 128
+        0x74, 0xf1, // jz again
+        0xbf, 7, 0, 0, 0, // mov edi, 7
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let ready = code.len() as i32 - 15;
+    code[11..15].copy_from_slice(&ready.to_le_bytes());
+    code.extend(b"ready\n");
+    for before in [false, true] {
+        if before {
+            ask_power_off();
+        }
+        let ended = run(&image_of(&code), &options(), &mut |_| {
+            if !before {
+                ask_power_off();
+            }
+        })
+        .unwrap();
+        assert_eq!(ended, Ended::Halted(7));
+    }
 }

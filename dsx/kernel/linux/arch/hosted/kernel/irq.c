@@ -9,6 +9,7 @@
 #include <linux/irq.h>
 #include <linux/irq_work.h>
 #include <linux/irqflags.h>
+#include <linux/reboot.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
 
@@ -58,6 +59,13 @@ void hosted_irq_deliver_pending(void)
 			irq_work_run();
 		if (waiting & HOSTED_IRQ_LINK)
 			hosted_link_interrupt();
+		/*
+		 * As a machine's power button: the guest's own program for it ends the programs
+		 * and writes what is not on the disks yet. Where there is none, the kernel
+		 * writes what it can and powers off.
+		 */
+		if (waiting & HOSTED_IRQ_POWER)
+			orderly_poweroff(true);
 
 		set_irq_regs(before);
 		irq_exit();

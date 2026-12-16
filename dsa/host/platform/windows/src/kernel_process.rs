@@ -72,6 +72,8 @@ pub struct KernelLauncher {
 }
 
 struct Running {
+    /// What the kernel reads: its end is the machine's power button.
+    power_button: Option<File>,
     kernel: Arc<Contained>,
     watch: Arc<Watch>,
     console: Arc<Mutex<ConsoleLog>>,
@@ -151,7 +153,7 @@ impl Drop for BootFolder {
 }
 
 /// The two ends of a pipe, to read from and to write to.
-fn output_pipe() -> io::Result<(File, File)> {
+fn pipe() -> io::Result<(File, File)> {
     let (mut read, mut write) = (std::ptr::null_mut(), std::ptr::null_mut());
     // SAFETY: places of this function's for two handles, which no child inherits.
     if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 64 * 1024) } == 0 {
@@ -181,7 +183,11 @@ fn new_id() -> Result<Guid, String> {
 
 /// The kernel program's arguments for one start.
 fn arguments(vm: &AndroidVmConfig, id: Guid, first_files: &Path, disks: &Path) -> Vec<String> {
-    let mut arguments = vec!["--memory".to_owned(), vm.memory_mb.to_string()];
+    let mut arguments = vec![
+        "--power-button".to_owned(),
+        "--memory".to_owned(),
+        vm.memory_mb.to_string(),
+    ];
     let mut option = |name: &str, value: String| arguments.extend([name.to_owned(), value]);
     option("--first-files", first_files.display().to_string());
     option("--folder", format!("{DISKS}={}", disks.display()));
@@ -273,17 +279,18 @@ impl KernelLauncher {
             &self.console_log,
             &header,
         )));
-        let (mut printed, output) = output_pipe()
-            .map_err(|why| format!("the kernel's console could not be made: {why}"))?;
+        let no_pipe = |why| format!("the kernel's console could not be made: {why}");
+        let (mut printed, output) = pipe().map_err(no_pipe)?;
+        let (input, power_button) = pipe().map_err(no_pipe)?;
         // The programs that listen for the guest do so before it looks for them.
         self.slot.set(Some(GuestAddress::Kernel(id)));
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let kernel = admitted
             .container
-            .start_into(&self.program, &words, &output)
+            .start_into(&self.program, &words, &input, &output)
             .map_err(|why| format!("{} could not be started: {why}", self.program.display()))?;
         // The kernel's end is the only one left to write with, so reading ends when it does.
-        drop(output);
+        drop((input, output));
         let kernel = Arc::new(kernel);
         let watch = Arc::new(Watch::default());
         let reader = {
@@ -318,6 +325,7 @@ impl KernelLauncher {
             .spawn(reader)
             .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
         Ok(Running {
+            power_button: Some(power_button),
             kernel,
             watch,
             console,
@@ -375,6 +383,13 @@ impl GuestLauncher for KernelLauncher {
 
     fn can_power_off(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// The kernel has the image shut Android down, as a VM's shutdown driver does.
+    fn ask_power_off(&mut self, _within: Duration) -> Result<(), String> {
+        let running = self.running.as_mut().ok_or("no kernel runs")?;
+        running.power_button = None;
+        Ok(())
     }
 
     fn exited(&mut self) -> Option<String> {
