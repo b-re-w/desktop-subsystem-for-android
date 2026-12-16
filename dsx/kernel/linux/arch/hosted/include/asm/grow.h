@@ -10,4 +10,7 @@
 unsigned long hosted_memory_first(unsigned long size, unsigned long files_end);
 void hosted_memory_used(void);
 
+/* How much more is kept free, in KiB: see mm/spare.c. */
+void hosted_spare_set(int kbytes);
+
 #endif

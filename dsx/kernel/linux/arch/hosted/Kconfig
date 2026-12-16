@@ -112,7 +112,7 @@ config HOSTED_TEST_BPF
 
 config HOSTED_TEST_MEMORY
 	bool "Test that the kernel takes up memory as it needs it"
-	depends on MEMORY_HOTPLUG
+	depends on MEMORY_HOTPLUG && TRACEPOINTS
 	help
 	  Uses more memory than the kernel starts with, once, as it starts. For a kernel that is
 	  made to be tested, with at least 3 GiB of memory.
