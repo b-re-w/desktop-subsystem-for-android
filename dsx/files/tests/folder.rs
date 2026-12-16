@@ -4,20 +4,41 @@
 use dsx_files::file_share::ninep::errno;
 use dsx_files::folder::{Folders, END, FILE, FOLDER, READ, WRITE};
 use std::path::{Path, PathBuf};
+use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// A folder of the test's own, gone when it ends. It has a file, a folder with a file, and
 /// beside it there is a file that is not in it.
-struct Scratch(PathBuf);
+struct Scratch(PathBuf, #[allow(dead_code)] Disk);
+
+/// The tests' use of the disk: together, or alone for the one that fills it.
+#[allow(dead_code)]
+enum Disk {
+    Shared(RwLockReadGuard<'static, ()>),
+    Alone(RwLockWriteGuard<'static, ()>),
+}
+
+static DISK: RwLock<()> = RwLock::new(());
 
 impl Scratch {
     fn new(name: &str) -> Self {
+        let disk = DISK.read().unwrap_or_else(|held| held.into_inner());
+        Self::with(name, Disk::Shared(disk))
+    }
+
+    /// With no other test beside it, which would find the disk full for a moment.
+    fn alone(name: &str) -> Self {
+        let disk = DISK.write().unwrap_or_else(|held| held.into_inner());
+        Self::with(name, Disk::Alone(disk))
+    }
+
+    fn with(name: &str, disk: Disk) -> Self {
         let own = std::env::temp_dir().join(format!("dsx-folder-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&own);
         std::fs::create_dir_all(own.join("shared/inner")).unwrap();
         std::fs::write(own.join("shared/word.txt"), b"from the host\n").unwrap();
         std::fs::write(own.join("shared/inner/deep.txt"), b"deep").unwrap();
         std::fs::write(own.join("secret.txt"), b"not shared").unwrap();
-        Self(own)
+        Self(own, disk)
     }
 
     fn folders(&self) -> Folders {
@@ -361,7 +382,7 @@ fn fr29_the_guest_sets_a_files_times_and_whether_it_may_be_written() {
 
 #[test]
 fn fr29_room_is_kept_for_a_file() {
-    let scratch = Scratch::new("room");
+    let scratch = Scratch::alone("room");
     let folders = scratch.folders();
     let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
     folders.reserve(open, 0, 5).unwrap();
@@ -387,7 +408,8 @@ fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
     let scratch = Scratch::new("clear");
     let folders = scratch.folders();
     let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
-    folders.write(open, 0, &vec![7; LONG as usize]).unwrap();
+    let written = folders.write(open, 0, &vec![7; LONG as usize]);
+    assert_eq!(written, Ok(LONG as usize));
     folders.sync(open).unwrap();
     let before = on_disk(&scratch.0.join("shared/word.txt"));
     assert!(before >= LONG, "{before} bytes of the disk");

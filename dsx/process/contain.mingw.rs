@@ -1,5 +1,7 @@
-//! A container on Windows: an app container with the capability that lets a program reach the
-//! hypervisor. Without the capability no program inside could make a compartment.
+//! A container on Windows: an app container with the capabilities that let a program reach the
+//! hypervisor and the network. Without the first no program inside could make a compartment, and
+//! without the others the guest's programs would reach nobody. Who of the guest may use the
+//! network is for the guest's kernel to say.
 
 use crate::tie::host::Tie;
 use dsx_base::user::{current_user_sid, text_of_sid, user_token, OwnedHandle};
@@ -45,8 +47,14 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
-/// The capability the hypervisor's device admits.
-const HYPERVISOR: &str = "hypervisorPlatform";
+/// The capabilities of the programs inside: the one the hypervisor's device admits, and those
+/// for connections out, for connections in, and for either with the local network.
+const CAPABILITIES: [&str; 4] = [
+    "hypervisorPlatform",
+    "internetClient",
+    "internetClientServer",
+    "privateNetworkClientServer",
+];
 /// The attribute of a capability that is in force (`SE_GROUP_ENABLED`).
 const ENABLED: u32 = 4;
 
@@ -61,8 +69,7 @@ pub(crate) enum Right {
 pub(crate) struct Container {
     /// The container's identifier, freed with `FreeSid`.
     this: PSID,
-    /// The capability's identifier, freed with `LocalFree`.
-    hypervisor: PSID,
+    granted: Vec<Capability>,
     /// Who programs inside run as, where that is not this process's user.
     user: Option<User>,
 }
@@ -203,19 +210,15 @@ impl Drop for Turn {
 
 impl Container {
     pub(crate) fn open(name: &str) -> Result<Self> {
-        let this = Self::profile(name)?;
-        match hypervisor() {
-            Ok(hypervisor) => Ok(Self {
-                this,
-                hypervisor,
-                user: None,
-            }),
-            Err(error) => {
-                // SAFETY: the identifier was made above and nothing else holds it.
-                unsafe { FreeSid(this) };
-                Err(error)
-            }
-        }
+        let granted = CAPABILITIES
+            .into_iter()
+            .map(Capability::named)
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            this: Self::profile(name)?,
+            granted,
+            user: None,
+        })
     }
 
     pub(crate) fn open_for(name: &str, user: &str) -> Result<Self> {
@@ -381,14 +384,16 @@ impl Container {
             line.push_str(&quoted(argument)?);
         }
         let mut line = wide(line.as_ref());
-        let mut granted = [SID_AND_ATTRIBUTES {
-            Sid: self.hypervisor,
-            Attributes: ENABLED,
-        }];
+        let mut granted: Vec<_> = (self.granted.iter())
+            .map(|capability| SID_AND_ATTRIBUTES {
+                Sid: capability.0,
+                Attributes: ENABLED,
+            })
+            .collect();
         let container = SECURITY_CAPABILITIES {
             AppContainerSid: self.this,
             Capabilities: granted.as_mut_ptr(),
-            CapabilityCount: 1,
+            CapabilityCount: granted.len() as u32,
             Reserved: 0,
         };
         let streams = match told {
@@ -552,56 +557,64 @@ impl Drop for Stream {
 
 impl Drop for Container {
     fn drop(&mut self) {
-        // SAFETY: both identifiers are this value's own, each freed the way its maker says.
-        unsafe {
-            FreeSid(self.this);
-            LocalFree(self.hypervisor);
-        }
+        // SAFETY: the identifier is this value's own, freed the way its maker says.
+        unsafe { FreeSid(self.this) };
     }
 }
 
-/// The identifier of the capability that lets a program reach the hypervisor.
-fn hypervisor() -> Result<PSID> {
-    let name = wide(HYPERVISOR.as_ref());
-    let (mut groups, mut group_count) = (null_mut::<PSID>(), 0);
-    let (mut capabilities, mut count) = (null_mut::<PSID>(), 0);
-    // SAFETY: the name ends with a zero, and the four results are this function's to free.
-    let derived = unsafe {
-        DeriveCapabilitySidsFromName(
-            name.as_ptr(),
-            &mut groups,
-            &mut group_count,
-            &mut capabilities,
-            &mut count,
-        )
-    };
-    if derived == 0 {
-        return Err(Error::last_os_error());
-    }
-    let mut found = null_mut();
-    // SAFETY: each array holds as many identifiers as its count says, and each identifier and
-    // each array was allocated for this function. The first capability is kept.
-    unsafe {
-        for index in 0..group_count as usize {
-            LocalFree(*groups.add(index));
+/// The identifier of a capability, freed with `LocalFree`.
+struct Capability(PSID);
+
+impl Capability {
+    fn named(name: &str) -> Result<Self> {
+        let name = wide(name.as_ref());
+        let (mut groups, mut group_count) = (null_mut::<PSID>(), 0);
+        let (mut capabilities, mut count) = (null_mut::<PSID>(), 0);
+        // SAFETY: the name ends with a zero, and the four results are this function's to free.
+        let derived = unsafe {
+            DeriveCapabilitySidsFromName(
+                name.as_ptr(),
+                &mut groups,
+                &mut group_count,
+                &mut capabilities,
+                &mut count,
+            )
+        };
+        if derived == 0 {
+            return Err(Error::last_os_error());
         }
-        for index in 0..count as usize {
-            if index == 0 {
-                found = *capabilities;
-            } else {
-                LocalFree(*capabilities.add(index));
+        let mut found = null_mut();
+        // SAFETY: each array holds as many identifiers as its count says, and each identifier and
+        // each array was allocated for this function. The first capability is kept.
+        unsafe {
+            for index in 0..group_count as usize {
+                LocalFree(*groups.add(index));
             }
+            for index in 0..count as usize {
+                if index == 0 {
+                    found = *capabilities;
+                } else {
+                    LocalFree(*capabilities.add(index));
+                }
+            }
+            LocalFree(groups.cast());
+            LocalFree(capabilities.cast());
         }
-        LocalFree(groups.cast());
-        LocalFree(capabilities.cast());
+        if found.is_null() {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                "the host knows no such capability",
+            ));
+        }
+        Ok(Self(found))
     }
-    if found.is_null() {
-        return Err(Error::new(
-            ErrorKind::NotFound,
-            "the host knows no such capability",
-        ));
+}
+
+impl Drop for Capability {
+    fn drop(&mut self) {
+        // SAFETY: the identifier is this value's own.
+        unsafe { LocalFree(self.0) };
     }
-    Ok(found)
 }
 
 /// `text` as one argument of a command line.

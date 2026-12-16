@@ -53,6 +53,26 @@ impl Peer {
         Ok(duplicate(handle as HANDLE, self.process)? as usize)
     }
 
+    pub(crate) fn fetch(&self, handle: usize) -> Result<usize> {
+        let mut made: HANDLE = std::ptr::null_mut();
+        // SAFETY: as in `duplicate`, the other way round.
+        let done = unsafe {
+            DuplicateHandle(
+                self.process,
+                handle as HANDLE,
+                GetCurrentProcess(),
+                &mut made,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        if done == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(made as usize)
+    }
+
     pub(crate) fn take(&self, handle: usize) {
         // SAFETY: the call takes handles by value, and with no process to give a duplicate to
         // it makes none. The caller answers for the peer not using the handle.

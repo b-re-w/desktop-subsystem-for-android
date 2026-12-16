@@ -26,13 +26,18 @@
 #include <asm/host.h>
 #include <asm/hosted_link.h>
 
+#include "link.h"
+
 struct link_sock {
 	struct sock sk;		/* the first field, as the networking code has it */
 	unsigned long link;	/* the host's number for it */
 };
 
-/* The sockets by the host's numbers, for the interrupt. A socket is freed after it is out. */
-static DEFINE_XARRAY(links);
+/*
+ * The sockets by the host's numbers. The interrupt holds its lock while it looks at one, so a
+ * socket that is out is not looked at any more.
+ */
+static DEFINE_XARRAY_FLAGS(links, XA_FLAGS_LOCK_IRQ);
 
 static struct proto link_proto = {
 	.name		= "HOST",
@@ -46,9 +51,56 @@ static unsigned long link_of(struct sock *sk)
 }
 
 /* Whether the connection is in one of `states` now (HOSTED_LINK_*). */
-static bool link_is(struct sock *sk, unsigned long states)
+static bool link_is(unsigned long link, unsigned long states)
 {
-	return hosted_host->link_state(link_of(sk)) & states;
+	return hosted_host->link_state(link) & states;
+}
+
+int hosted_link_join(struct sock *sk, unsigned long link)
+{
+	return xa_err(xa_store_irq(&links, link, sk, GFP_KERNEL));
+}
+
+void hosted_link_leave(unsigned long link)
+{
+	xa_erase_irq(&links, link);
+}
+
+/*
+ * The host says once why a connection ended. Under the lock, so that whoever sees the end sees
+ * the reason too, and does not look while another has it and has not noted it yet.
+ */
+static void link_learn(struct sock *sk, unsigned long link)
+{
+	long error = hosted_host->link_error(link);
+
+	if (error)
+		WRITE_ONCE(sk->sk_err, error);
+}
+
+int hosted_link_error(struct sock *sk, unsigned long link)
+{
+	unsigned long flags;
+
+	xa_lock_irqsave(&links, flags);
+	link_learn(sk, link);
+	xa_unlock_irqrestore(&links, flags);
+	return sock_error(sk);
+}
+
+/* Wakes who waits to read or to write, whatever else the socket has waiting. */
+static void link_wake(struct sock *sk)
+{
+	struct socket_wq *wq;
+
+	rcu_read_lock();
+	wq = rcu_dereference(sk->sk_wq);
+	if (skwq_has_sleeper(wq))
+		wake_up_interruptible_poll(&wq->wait, EPOLLIN | EPOLLRDNORM | EPOLLOUT |
+						      EPOLLWRNORM | EPOLLWRBAND);
+	sk_wake_async_rcu(sk, SOCK_WAKE_WAITD, POLL_IN);
+	sk_wake_async_rcu(sk, SOCK_WAKE_SPACE, POLL_OUT);
+	rcu_read_unlock();
 }
 
 void hosted_link_interrupt(void)
@@ -59,31 +111,30 @@ void hosted_link_interrupt(void)
 	do {
 		count = hosted_host->link_news(numbers, ARRAY_SIZE(numbers));
 		for (i = 0; i < count; i++) {
-			rcu_read_lock();
+			xa_lock(&links);
 			sk = xa_load(&links, numbers[i]);
 			if (sk) {
-				sk->sk_data_ready(sk);
-				sk->sk_write_space(sk);
-				if (link_is(sk, HOSTED_LINK_ENDED | HOSTED_LINK_BROKEN))
+				if (sk->sk_protocol == IPPROTO_UDP && sk->sk_family != PF_UNSPEC)
+					hosted_datagrams_came(sk);
+				else
+					link_learn(sk, numbers[i]);
+				link_wake(sk);
+				if (link_is(numbers[i], HOSTED_LINK_ENDED | HOSTED_LINK_BROKEN))
 					sk->sk_state_change(sk);
 			}
-			rcu_read_unlock();
+			xa_unlock(&links);
 		}
 	} while (count == ARRAY_SIZE(numbers));
 }
 
-/*
- * Sleeps until the connection is in one of `states` or this side was shut down in one of the
- * ways `shut`. Called with the socket locked, which is let go meanwhile. An error when
- * `*timeo` is over or a signal came.
- */
-static int link_wait(struct sock *sk, long *timeo, unsigned long states, int shut)
+int hosted_link_wait(struct sock *sk, unsigned long link, long *timeo, unsigned long states,
+		     int shut)
 {
 	DEFINE_WAIT_FUNC(wait, woken_wake_function);
 	int error = 0;
 
 	add_wait_queue(sk_sleep(sk), &wait);
-	while (!link_is(sk, states) && !(sk->sk_shutdown & shut)) {
+	while (!link_is(link, states) && !(sk->sk_shutdown & shut)) {
 		if (!*timeo) {
 			error = -EAGAIN;
 			break;
@@ -92,15 +143,15 @@ static int link_wait(struct sock *sk, long *timeo, unsigned long states, int shu
 			error = sock_intr_errno(*timeo);
 			break;
 		}
-		sk_wait_event(sk, timeo, link_is(sk, states) || (sk->sk_shutdown & shut), &wait);
+		sk_wait_event(sk, timeo, link_is(link, states) || (sk->sk_shutdown & shut),
+			      &wait);
 	}
 	remove_wait_queue(sk_sleep(sk), &wait);
 	return error;
 }
 
-static int link_sendmsg(struct socket *sock, struct msghdr *msg, size_t size)
+int hosted_link_send(struct sock *sk, unsigned long link, struct msghdr *msg)
 {
-	struct sock *sk = sock->sk;
 	unsigned long room;
 	size_t copied, done = 0;
 	int error = 0;
@@ -112,22 +163,21 @@ static int link_sendmsg(struct socket *sock, struct msghdr *msg, size_t size)
 	lock_sock(sk);
 	timeo = sock_sndtimeo(sk, msg->msg_flags & MSG_DONTWAIT);
 	while (msg_data_left(msg)) {
-		if ((sk->sk_shutdown & SEND_SHUTDOWN) || link_is(sk, HOSTED_LINK_BROKEN)) {
-			error = -EPIPE;
+		if ((sk->sk_shutdown & SEND_SHUTDOWN) || link_is(link, HOSTED_LINK_BROKEN)) {
+			error = hosted_link_error(sk, link) ?: -EPIPE;
 			break;
 		}
-		to = hosted_host->link_space(link_of(sk), &room);
+		to = hosted_host->link_space(link, &room);
 		if (!room) {
-			error = link_wait(sk, &timeo, HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN,
-					  SEND_SHUTDOWN);
+			error = hosted_link_wait(sk, link, &timeo,
+					  HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN, SEND_SHUTDOWN);
 			if (error)
 				break;
 			continue;
 		}
 		room = min_t(size_t, room, msg_data_left(msg));
 		copied = copy_from_iter(to, room, &msg->msg_iter);
-		if (copied)
-			hosted_host->link_sent(link_of(sk), copied);
+		hosted_host->link_sent(link, copied);
 		done += copied;
 		if (copied < room) {
 			error = -EFAULT;
@@ -142,31 +192,33 @@ static int link_sendmsg(struct socket *sock, struct msghdr *msg, size_t size)
 	return error;
 }
 
-static int link_recvmsg(struct socket *sock, struct msghdr *msg, size_t size, int flags)
+int hosted_link_receive(struct sock *sk, unsigned long link, struct msghdr *msg, size_t size,
+			int flags)
 {
-	struct sock *sk = sock->sk;
 	unsigned long length;
 	size_t least, copied, done = 0;
 	const void *from;
 	int error = 0;
 	long timeo;
 
-	if (flags & (MSG_OOB | MSG_TRUNC | MSG_ERRQUEUE))
+	if (flags & (MSG_OOB | MSG_ERRQUEUE))
 		return -EOPNOTSUPP;
 	lock_sock(sk);
 	timeo = sock_rcvtimeo(sk, flags & MSG_DONTWAIT);
 	least = sock_rcvlowat(sk, flags & MSG_WAITALL, size);
 	while (done < size && !(sk->sk_shutdown & RCV_SHUTDOWN)) {
-		from = hosted_host->link_waiting(link_of(sk), &length);
+		from = hosted_host->link_waiting(link, &length);
 		if (length) {
 			length = min_t(size_t, length, size - done);
-			copied = copy_to_iter(from, length, &msg->msg_iter);
+			/* Asked for, bytes are dropped instead of copied, as TCP does. */
+			copied = flags & MSG_TRUNC ? length :
+						     copy_to_iter(from, length, &msg->msg_iter);
 			done += copied;
 			if (copied < length)
 				error = -EFAULT;
 			if (flags & MSG_PEEK)
 				break;
-			hosted_host->link_taken(link_of(sk), copied);
+			hosted_host->link_taken(link, copied);
 			if (error)
 				break;
 			continue;
@@ -174,10 +226,14 @@ static int link_recvmsg(struct socket *sock, struct msghdr *msg, size_t size, in
 		if (done >= least)
 			break;
 		/* Asked together: what comes before the end is not missed. */
-		if ((hosted_host->link_state(link_of(sk)) &
-		     (HOSTED_LINK_BYTES | HOSTED_LINK_ENDED)) == HOSTED_LINK_ENDED)
+		if ((hosted_host->link_state(link) &
+		     (HOSTED_LINK_BYTES | HOSTED_LINK_ENDED)) == HOSTED_LINK_ENDED) {
+			if (!done)
+				error = hosted_link_error(sk, link);
 			break;
-		error = link_wait(sk, &timeo, HOSTED_LINK_BYTES | HOSTED_LINK_ENDED, RCV_SHUTDOWN);
+		}
+		error = hosted_link_wait(sk, link, &timeo, HOSTED_LINK_BYTES | HOSTED_LINK_ENDED,
+				  RCV_SHUTDOWN);
 		if (error)
 			break;
 	}
@@ -185,25 +241,53 @@ static int link_recvmsg(struct socket *sock, struct msghdr *msg, size_t size, in
 	return done ? done : error;
 }
 
-static __poll_t link_poll(struct file *file, struct socket *sock, poll_table *wait)
+/* The caller said first that it waits for the socket. */
+__poll_t hosted_link_poll(struct sock *sk, unsigned long link)
 {
-	struct sock *sk = sock->sk;
-	unsigned long state;
+	unsigned long state = hosted_host->link_state(link), flags;
 	__poll_t mask = 0;
 	int shut;
 
-	sock_poll_wait(file, sock, wait);
-	state = hosted_host->link_state(link_of(sk));
+	if (!(state & (HOSTED_LINK_MADE | HOSTED_LINK_ENDED)))
+		return 0;
+	if (state & HOSTED_LINK_BROKEN) {
+		xa_lock_irqsave(&links, flags);
+		link_learn(sk, link);
+		xa_unlock_irqrestore(&links, flags);
+	}
 	shut = READ_ONCE(sk->sk_shutdown);
+	/* The other side's end is an end of receiving. */
+	if (state & HOSTED_LINK_ENDED)
+		shut |= RCV_SHUTDOWN;
 	if (state & HOSTED_LINK_BYTES)
 		mask |= EPOLLIN | EPOLLRDNORM;
-	if ((state & HOSTED_LINK_ENDED) || (shut & RCV_SHUTDOWN))
+	if (shut & RCV_SHUTDOWN)
 		mask |= EPOLLIN | EPOLLRDNORM | EPOLLRDHUP;
 	if ((state & (HOSTED_LINK_SPACE | HOSTED_LINK_BROKEN)) || (shut & SEND_SHUTDOWN))
 		mask |= EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND;
 	if ((state & HOSTED_LINK_BROKEN) || shut == SHUTDOWN_MASK)
 		mask |= EPOLLHUP;
+	if (READ_ONCE(sk->sk_err))
+		mask |= EPOLLERR;
 	return mask;
+}
+
+static int link_sendmsg(struct socket *sock, struct msghdr *msg, size_t size)
+{
+	return hosted_link_send(sock->sk, link_of(sock->sk), msg);
+}
+
+static int link_recvmsg(struct socket *sock, struct msghdr *msg, size_t size, int flags)
+{
+	if (flags & MSG_TRUNC)
+		return -EOPNOTSUPP;
+	return hosted_link_receive(sock->sk, link_of(sock->sk), msg, size, flags);
+}
+
+static __poll_t link_poll(struct file *file, struct socket *sock, poll_table *wait)
+{
+	sock_poll_wait(file, sock, wait);
+	return hosted_link_poll(sock->sk, link_of(sock->sk));
 }
 
 /*
@@ -232,7 +316,7 @@ static int link_release(struct socket *sock)
 	if (!sk)
 		return 0;
 	if (link_of(sk)) {
-		xa_erase(&links, link_of(sk));
+		hosted_link_leave(link_of(sk));
 		hosted_host->link_close(link_of(sk));
 	}
 	lock_sock(sk);
@@ -286,8 +370,6 @@ static int link_connect(const char *name, struct socket **made)
 	if (!sk)
 		goto fail;
 	sock_init_data(sock, sk);
-	/* The interrupt may have found it just before it is taken out. */
-	sock_set_flag(sk, SOCK_RCU_FREE);
 	error = security_socket_post_create(sock, PF_UNIX, SOCK_STREAM, 0, 0);
 	if (error)
 		goto fail;
@@ -297,13 +379,13 @@ static int link_connect(const char *name, struct socket **made)
 		goto fail;
 	}
 	container_of(sk, struct link_sock, sk)->link = link;
-	error = xa_err(xa_store(&links, link, sk, GFP_KERNEL));
+	error = hosted_link_join(sk, link);
 	if (error)
 		goto fail;
 	sock->state = SS_CONNECTED;
 	lock_sock(sk);
-	error = link_wait(sk, &timeo, HOSTED_LINK_MADE | HOSTED_LINK_ENDED, 0);
-	if (!error && !link_is(sk, HOSTED_LINK_MADE))
+	error = hosted_link_wait(sk, link, &timeo, HOSTED_LINK_MADE | HOSTED_LINK_ENDED, 0);
+	if (!error && !link_is(link, HOSTED_LINK_MADE))
 		error = -ECONNREFUSED;
 	release_sock(sk);
 	if (error)

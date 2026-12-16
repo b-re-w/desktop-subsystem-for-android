@@ -3,6 +3,7 @@
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool};
+use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Reply, Request, Stops};
 use std::io::{Result, Write};
 use std::path::Path;
@@ -166,6 +167,17 @@ impl Guest {
     /// ([`Guest::settle`]) that detach the last page of the file.
     pub fn take_file(&self, file: u32) {
         self.peer.take(file as usize);
+    }
+
+    /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's
+    /// answer, and returns a handle of this process's own to it. The thread waits again then.
+    pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
+        channel.reply(Reply::Socket(kind));
+        match channel.next() {
+            Some(Request::Socket(Ok(socket))) => self.peer.fetch(socket),
+            Some(Request::Socket(Err(error))) => Err(std::io::Error::from_raw_os_error(error)),
+            _ => Err(std::io::ErrorKind::BrokenPipe.into()),
+        }
     }
 
     /// Waits for the process to end and returns how it ended.

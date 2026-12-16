@@ -30,6 +30,8 @@ pub mod guests;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod kernel;
 pub mod session;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod socket;
 mod start;
 #[cfg(windows)]
 pub mod tie;

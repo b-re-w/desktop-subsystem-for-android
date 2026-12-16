@@ -17,6 +17,7 @@ use crate::kernel::Guest;
 use dsx_kernel::owners::{Owner, Owners};
 use dsx_kernel::spaces::{self, Left, Registers, Spaces};
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
+use dsx_syscall::channel::Socket;
 use dsx_syscall::x86_64::{self, FRAME as GUEST_FRAME};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
@@ -458,6 +459,13 @@ impl Spaces for Guests {
             let _moving = self.moving();
             self.bring_pages(owners, &[at], thread);
         }
+    }
+
+    fn socket(&self, thread: u64, ipv6: bool, datagrams: bool) -> std::io::Result<usize> {
+        let (_, known) = (self.thread(thread)).ok_or(std::io::ErrorKind::NotFound)?;
+        let known = locked(&known);
+        let kind = Socket { ipv6, datagrams };
+        known.guest.socket(&known.channel, kind)
     }
 
     fn drop_pages(&self, at: u64, pages: u64) {

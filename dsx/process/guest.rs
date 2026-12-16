@@ -10,6 +10,7 @@
 //! a thread out of its compartment, and one on the process's control channel, to start the
 //! threads the kernel asks for.
 
+use crate::socket::HostSocket;
 use crate::Start;
 use dsx_memory::{AddressSpace, Changes, Pool};
 use dsx_syscall::x86_64::{self, Reg, Value};
@@ -177,11 +178,14 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
     let mut request = Request::Start {
         place: thread.place() as u32,
     };
+    // The socket the kernel takes a handle of before it answers.
+    let mut _made = None;
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
         let Some(reply) = channel.request(request) else {
             return Ok(Some(FAILED));
         };
+        _made = None;
         // Whatever comes next, the code must not run on an address space the kernel has
         // already changed.
         process.apply()?;
@@ -233,6 +237,17 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 // The old queue's pages are the kernel's again once this is answered.
                 memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
                 request = Request::Renewed;
+                continue;
+            }
+            Reply::Socket(kind) => {
+                request = Request::Socket(match HostSocket::new(kind) {
+                    Ok(socket) => {
+                        let handle = socket.handle();
+                        _made = Some(socket);
+                        Ok(handle)
+                    }
+                    Err(error) => Err(error.raw_os_error().unwrap_or_default()),
+                });
                 continue;
             }
             // Threads start through the control channel, never through a thread's own.

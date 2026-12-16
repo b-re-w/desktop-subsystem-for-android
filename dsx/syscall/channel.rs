@@ -72,6 +72,9 @@ pub enum Request {
     /// The process has nothing in its address space any more and takes its changes from the
     /// queue that [`Reply::Renew`] named.
     Renewed,
+    /// The socket the kernel asked for, as a handle of the process, or the host's error number
+    /// when it has none. The process closes its handle when it has the next reply.
+    Socket(Result<usize, i32>),
     /// The kernel asked the thread to stop, and it left its code between two instructions.
     ///
     /// A stop that meets a thread on its way to the kernel for another reason is not lost:
@@ -114,10 +117,21 @@ pub enum Reply {
     /// process's control channel only, which then says [`Request::Spawned`] again. The new
     /// thread asks for its registers with [`Request::Start`].
     Spawn([usize; 3]),
+    /// Make a socket of the host's and say [`Request::Socket`]. To the host it is this process
+    /// that reaches the network with it, whoever uses it then.
+    Socket(Socket),
     /// The thread ends. The process and its other threads go on.
     End,
     /// The process ends with this status, whatever its other threads are doing.
     Exit(i32),
+}
+
+/// What a socket of the host's is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Socket {
+    pub ipv6: bool,
+    /// UDP, not TCP.
+    pub datagrams: bool,
 }
 
 const START: u32 = 1;
@@ -131,6 +145,8 @@ const STOPPED: u32 = 8;
 const EXTENDED: u32 = 9;
 const EXTENDED_SET: u32 = 10;
 const RENEWED: u32 = 11;
+const SOCKET_MADE: u32 = 12;
+const NO_SOCKET: u32 = 13;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -143,6 +159,7 @@ const END: u32 = 8;
 const WANT_EXTENDED: u32 = 9;
 const SET_EXTENDED: u32 = 10;
 const RENEW: u32 = 11;
+const SOCKET: u32 = 12;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -254,6 +271,8 @@ impl Channel {
             Request::Renewed => self.put(RENEWED, &[]),
             Request::Extended { len, features } => self.put(EXTENDED, &[*len, *features]),
             Request::ExtendedSet { taken } => self.put(EXTENDED_SET, &[*taken as u64]),
+            Request::Socket(Ok(socket)) => self.put(SOCKET_MADE, &[*socket as u64]),
+            Request::Socket(Err(error)) => self.put(NO_SOCKET, &[*error as u32 as u64]),
         }
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
@@ -283,6 +302,10 @@ impl Channel {
                 changes_at: self.word(0),
                 changes_pages: self.word(1),
             },
+            SOCKET => Reply::Socket(Socket {
+                ipv6: self.word(0) != 0,
+                datagrams: self.word(1) != 0,
+            }),
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
         };
@@ -328,6 +351,8 @@ impl Channel {
             EXTENDED_SET => Request::ExtendedSet {
                 taken: self.word(0) != 0,
             },
+            SOCKET_MADE => Request::Socket(Ok(self.word(0) as usize)),
+            NO_SOCKET => Request::Socket(Err(self.word(0) as i32)),
             // A guest process writes what it likes into its own channel: what is no request
             // is treated as the fault it is.
             FAULT => Request::Fault {
@@ -348,6 +373,9 @@ impl Channel {
             Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
             Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
             Reply::End => self.put(END, &[]),
+            Reply::Socket(socket) => {
+                self.put(SOCKET, &[socket.ipv6 as u64, socket.datagrams as u64]);
+            }
             Reply::WantExtended { at, len } => self.put(WANT_EXTENDED, &[*at, *len]),
             Reply::SetExtended { at, len } => self.put(SET_EXTENDED, &[*at, *len]),
             Reply::Renew {

@@ -75,6 +75,14 @@ struct hosted_owner {
 
 #define HOSTED_PAGE_NEW		(~0UL)
 
+/* An address of the network: four bytes of an IPv4 address, or sixteen. */
+struct hosted_address {
+	unsigned char bytes[16];
+	unsigned int scope;
+	unsigned short port;
+	unsigned short ipv6;
+};
+
 /* struct pt_regs, then the FS base and the GS base. */
 #define HOSTED_REGISTERS	23
 
@@ -388,6 +396,62 @@ struct hosted_host {
 	void (*link_end)(unsigned long link);
 	void (*link_close)(unsigned long link);
 	unsigned long (*link_news)(unsigned long *links, unsigned long capacity);
+	/*
+	 * Connections that leave the computer. socket_connect begins a TCP connection to `to`, from
+	 * the address `from` unless that is NULL, and returns its number as link_open does, or a
+	 * negative error number. The socket is the host's own and one of the process of the guest
+	 * thread `thread`, which waits for the calling task: to the host that process reaches the
+	 * network with it. socket_here writes this side's address once the connection is made.
+	 *
+	 * link_error says why a connection ended that did not end well, as a positive error number,
+	 * and 0 from then on. link_counts says how many bytes came and were not taken, and how many
+	 * were sent and have not gone. link_finish has the other side see the end after what was
+	 * sent, and bytes still come. link_set sets one of HOSTED_SOCKET_*. None of these waits,
+	 * but for the host to make the socket.
+	 */
+	long (*socket_connect)(unsigned long thread, const struct hosted_address *from,
+			       const struct hosted_address *to);
+	long (*socket_here)(unsigned long link, struct hosted_address *here);
+	long (*link_error)(unsigned long link);
+	void (*link_counts)(unsigned long link, unsigned long *came, unsigned long *waits);
+	void (*link_finish)(unsigned long link);
+	void (*link_set)(unsigned long link, unsigned long which, unsigned long value);
+	/*
+	 * Datagrams that leave the computer. datagram_open gets a socket as socket_connect does,
+	 * at the address `at`, and returns a number as for a connection, or a negative error
+	 * number. The host chooses the port when `at` has none. `wanted` is of HOSTED_DATAGRAM_*.
+	 * socket_here says its address, link_state says HOSTED_LINK_SPACE while the host takes datagrams, link_set and
+	 * link_close are as for a connection, and the same interrupt tells of news.
+	 *
+	 * datagram_peer has datagrams come from one address alone and go there, or from anyone
+	 * again with NULL. datagram_send sends one, to the peer when `to` is NULL; -EAGAIN while
+	 * the host takes none. datagram_receive takes the next and returns its length, or a negative
+	 * error number. Only a call that returned -EAGAIN has the interrupt tell of the next one.
+	 */
+	long (*datagram_open)(unsigned long thread, const struct hosted_address *at,
+			      unsigned long wanted);
+	long (*datagram_peer)(unsigned long link, const struct hosted_address *to);
+	long (*datagram_send)(unsigned long link, const struct hosted_address *to,
+			      const void *bytes, unsigned long length);
+	long (*datagram_receive)(unsigned long link, void *to, unsigned long room,
+				 struct hosted_address *from);
+	/*
+	 * Connections that come in. socket_bind takes the address `at` of the host for a socket of
+	 * the process as socket_connect does, with a port the host chooses when it has none, and
+	 * returns a number as for a connection, or a negative error number. With `ipv6_alone` the
+	 * address that stands for all is not for IPv4 as well. socket_here says the address.
+	 * socket_listen lets others connect to it, and the host keeps so many of them.
+	 *
+	 * link_state says HOSTED_LINK_BYTES while one waits, and the interrupt tells of it.
+	 * socket_accept returns its number, a connection's like any other, and writes whose it is.
+	 * -EAGAIN when there is none, and -ECONNABORTED when it left again. link_close gives
+	 * the address up.
+	 */
+	long (*socket_bind)(unsigned long thread, const struct hosted_address *at,
+			    unsigned long ipv6_alone);
+	long (*socket_listen)(unsigned long thread, unsigned long place, unsigned long backlog);
+	long (*socket_accept)(unsigned long thread, unsigned long place,
+			      struct hosted_address *from);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */
@@ -395,6 +459,17 @@ struct hosted_host {
 #define HOSTED_LINK_MADE	4UL	/* the program answered */
 #define HOSTED_LINK_ENDED	8UL	/* no more come than wait */
 #define HOSTED_LINK_BROKEN	16UL	/* what is sent goes nowhere */
+
+/* How a socket for datagrams is to have its address. */
+#define HOSTED_DATAGRAM_EXACT	1	/* with that port, or not at all */
+#define HOSTED_DATAGRAM_SHARED	2	/* others that want it so too may have the same */
+#define HOSTED_DATAGRAM_V6ONLY	4	/* one for IPv6 is not for IPv4 as well */
+
+/* What can be set of a connection that leaves the computer. */
+#define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */
+#define HOSTED_SOCKET_KEEPALIVE	2UL	/* after so many quiet seconds, or 0 for never */
+#define HOSTED_SOCKET_RESET	3UL	/* closing it breaks the connection off */
+#define HOSTED_SOCKET_WHOLE	4UL	/* 1 never sends a datagram in pieces */
 
 #define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
 

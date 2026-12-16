@@ -26,6 +26,13 @@ impl Peer {
         self.0.give(handle)
     }
 
+    /// Makes a handle of this process's own to what the peer's `handle` names, with the same
+    /// rights, and returns it. The peer keeps its own. The value is the peer's word: it may name
+    /// anything the peer has, or nothing.
+    pub fn fetch(&self, handle: usize) -> Result<usize> {
+        self.0.fetch(handle)
+    }
+
     /// Closes the peer's own `handle`, which [`Peer::give`] returned and which nothing in the
     /// peer uses any more. A peer that has ended has none.
     pub fn take(&self, handle: usize) {
