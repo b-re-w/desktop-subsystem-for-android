@@ -141,6 +141,13 @@ jobs:
             echo "the kernel did not end after its panic" >&2
             exit 1
           fi
+          # Told to have fewer processors than the host gives, the kernel has that many.
+          timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
+          if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
+            tail -n 20 "$RUNNER_TEMP/kernel.txt"
+            echo "the kernel did not start with the two processors it was told to have" >&2
+            exit 1
+          fi
 
       # The same kernel with nothing said starts its own /init. The architecture cannot run a
       # guest process yet, so what is required is that the kernel gets to starting it; the
@@ -266,7 +273,7 @@ jobs:
           cargo test -q -p dsx-kernel
           cargo build -q -p dsx-kernel --example enter
           status=0
-          timeout 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
+          ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/kernel.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if [ "$(head -n 1 "$RUNNER_TEMP/kernel.txt" | tr -d '\r')" != "hosted: the kernel is in the host process" ]; then
@@ -289,12 +296,19 @@ jobs:
             echo "the kernel did not end after its panic" >&2
             exit 1
           fi
+          # Told to have fewer processors than the host gives, the kernel has that many.
+          ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
+          if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
+            tail -n 20 "$RUNNER_TEMP/kernel.txt"
+            echo "the kernel did not start with the two processors it was told to have" >&2
+            exit 1
+          fi
 
       - name: Start the kernel's first program
         working-directory: dsx
         run: |
           status=0
-          timeout 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/init.txt" 2>&1 || status=$?
+          ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux > "$RUNNER_TEMP/init.txt" 2>&1 || status=$?
           tail -n 12 "$RUNNER_TEMP/init.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Run /init as init process" "$RUNNER_TEMP/init.txt"; then
@@ -321,7 +335,7 @@ jobs:
           # The program reads a line from its console: the host process is given it on its
           # own input, which it passes to the kernel. A file in the folder is lost while the
           # program has it mapped.
-          printf 'dsx\n' | timeout 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           tail -n 16 "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
@@ -371,7 +385,7 @@ jobs:
         working-directory: dsx
         run: |
           status=0
-          printf 'dsx\n' | timeout 120 target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
+          printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           tail -n 16 "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs"; do
@@ -389,7 +403,7 @@ jobs:
         run: |
           cargo build -q -p dsx-process
           status=0
-          timeout 240 target/debug/dsx-process-kernel.exe --memory 256 ../.scratch/kernel-core/out-tests/vmlinux "rdinit=/none test_vmalloc.nr_threads=4 test_vmalloc.test_loop_count=1000 test_vmalloc.run_test_mask=1977" < /dev/null > "$RUNNER_TEMP/tests.txt" 2>&1 || status=$?
+          ../.github/scripts/kernel/timed.sh 240 target/debug/dsx-process-kernel.exe --memory 256 ../.scratch/kernel-core/out-tests/vmlinux "rdinit=/none test_vmalloc.nr_threads=4 test_vmalloc.test_loop_count=1000 test_vmalloc.run_test_mask=1977" < /dev/null > "$RUNNER_TEMP/tests.txt" 2>&1 || status=$?
           grep -a "FAIL\|jited:0\|bpf_test:.*Summary\|Summary:.*failed: [^0]" "$RUNNER_TEMP/tests.txt" | head -n 60 || true
           echo "the host process ended with $status (124: it was still running after four minutes)"
           for tests in "bpf_test: Summary" "test_tail_calls: Summary"; do
@@ -414,7 +428,7 @@ jobs:
         run: |
           cargo build -q --release -p dsx-process
           status=0
-          timeout 120 target/release/dsx-process-kernel.exe ../.scratch/kernel-core/out-android/vmlinux < /dev/null > "$RUNNER_TEMP/binder.txt" 2>&1 || status=$?
+          ../.github/scripts/kernel/timed.sh 120 target/release/dsx-process-kernel.exe ../.scratch/kernel-core/out-android/vmlinux < /dev/null > "$RUNNER_TEMP/binder.txt" 2>&1 || status=$?
           tail -n 24 "$RUNNER_TEMP/binder.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/binder.txt"; then
