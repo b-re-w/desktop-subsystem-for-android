@@ -46,11 +46,12 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
-# The test of the container tries the user's settings from inside it. The example `lose` has the
+# The test of what a guest process loads lists its libraries. The test of the container tries the user's settings from inside it. The example `lose` has the
 # host ask for a file's contents and gives none, and the example `echo` is a program behind a pipe.
 windows-sys = { version = "0.61", features = [
     "Win32_Storage_CloudFilters",
     "Win32_System_CorrelationVector",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_Registry",
