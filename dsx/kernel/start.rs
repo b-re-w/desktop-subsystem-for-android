@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
-use crate::links::Links;
+use crate::links::{Links, Program};
 #[cfg(windows)]
 use crate::shown::Shown;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
@@ -232,7 +232,7 @@ pub struct Options {
     pub folders: Vec<(String, PathBuf)>,
     /// The host's programs the guest can connect to: what it calls each, and where it answers
     /// (a named pipe's whole name on Windows).
-    pub links: Vec<(String, String)>,
+    pub links: Vec<Program>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put at the end of its memory, which it has
     /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.

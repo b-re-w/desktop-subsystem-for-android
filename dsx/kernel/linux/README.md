@@ -78,7 +78,9 @@ there any more.
 
 A program of the guest reaches one of the host through the device `/dev/host-<name>`
 (`net/link.c`), which is there for each name the host process was given
-(`dsx-process-kernel --link <name>=<place>`, a named pipe's whole name on Windows). The device's
+(`dsx-process-kernel --link <name>=<place>`, a named pipe's whole name on Windows). The host's own
+word on whose the pipe is decides whether the guest gets the connection: with `--link` it is this
+process's user's, and with `--service-link` the host's service's. The device's
 owner and mode, and its label, say who may. The program opens it and asks for a connection with the
 `ioctl` in `asm/hosted_link.h`, and has the file of a connected stream socket. Its bytes are copied
 once between the program and the host process, and no packet is made of them.

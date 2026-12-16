@@ -1,7 +1,7 @@
 //! The kernel's process: enters the kernel in a file and runs the guest's processes.
 //!
 //! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]...
-//! [--link <name>=<place>]... [--memory <MiB>] [--first-files <archive>] <kernel image>
+//! [--link <name>=<place>]... [--service-link <name>=<place>]... [--memory <MiB>] [--first-files <archive>] <kernel image>
 //! [command line]`. The process ends with the code the kernel halted with, or with 3 when its
 //! code faulted, after saying where.
 //!
@@ -9,7 +9,9 @@
 //! (`mount -t hosted <name> <where>`).
 //!
 //! `--link` gives the guest a program of the host to connect to by that name: the one behind the
-//! named pipe at that place.
+//! named pipe at that place. The pipe has to belong to this program's user, and with
+//! `--service-link` to the host's own service (SYSTEM): a pipe somebody else made there is closed
+//! again and the guest has no connection.
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
 //! gives a page when it is first used. `--first-files` names an archive of the guest's first
@@ -27,11 +29,12 @@ fn inside(
     name: &str,
     memory: usize,
     shared: &[(String, std::path::PathBuf)],
-    links: &[(String, String)],
+    links: &[dsx_kernel::links::Program],
     first_files: Option<&std::path::Path>,
     image: &std::path::Path,
     rest: &[String],
 ) -> std::io::Result<u32> {
+    use dsx_kernel::links::Keeper;
     use dsx_process::contain::Container;
 
     let own = std::env::current_exe()?;
@@ -58,9 +61,12 @@ fn inside(
         arguments.push("--folder".to_owned());
         arguments.push(format!("{name}={}", path.display()));
     }
-    for (name, place) in links {
-        arguments.push("--link".to_owned());
-        arguments.push(format!("{name}={place}"));
+    for program in links {
+        arguments.push(match program.keeper {
+            Keeper::User => "--link".to_owned(),
+            Keeper::Service => "--service-link".to_owned(),
+        });
+        arguments.push(format!("{}={}", program.name, program.place));
     }
     if let Some(files) = &first_files {
         arguments.push("--first-files".to_owned());
@@ -94,13 +100,15 @@ fn inside(
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn main() -> ExitCode {
+    use dsx_kernel::links::{Keeper, Program};
     use dsx_kernel::start::{run_with, Ended, Options};
     use dsx_process::guests::Guests;
     use std::io::Write;
 
     let mut arguments = std::env::args_os().skip(1);
     let usage = "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
-                 [--link <name>=<place>]... [--memory <MiB>] [--first-files <archive>] <kernel image> [command line]";
+                 [--link <name>=<place>]... [--service-link <name>=<place>]... \
+                 [--memory <MiB>] [--first-files <archive>] <kernel image> [command line]";
     let mut container = None;
     let mut folders = Vec::new();
     let mut links = Vec::new();
@@ -116,12 +124,21 @@ fn main() -> ExitCode {
                 .filter(|size| (1..=1 << 20).contains(size))
                 .map(|size| memory = size),
             Some("--first-files") => arguments.next().map(|file| first_files = Some(file)),
-            Some("--link") => arguments
+            Some(kind @ ("--link" | "--service-link")) => arguments
                 .next()
                 .as_deref()
                 .and_then(|link| link.to_str()?.split_once('='))
                 .filter(|(name, _)| (1..=64).contains(&name.len()) && !name.contains('/'))
-                .map(|(name, place)| links.push((name.to_owned(), place.to_owned()))),
+                .map(|(name, place)| {
+                    links.push(Program {
+                        name: name.to_owned(),
+                        place: place.to_owned(),
+                        keeper: match kind {
+                            "--service-link" => Keeper::Service,
+                            _ => Keeper::User,
+                        },
+                    })
+                }),
             Some("--folder") => arguments
                 .next()
                 .as_deref()

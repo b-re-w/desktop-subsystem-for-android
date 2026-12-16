@@ -1,7 +1,7 @@
 //! A program of the host that the guest reaches by name.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use dsx_kernel::links::{Links, BROKEN, BYTES, ENDED, MADE, ROOM, SPACE};
+use dsx_kernel::links::{Keeper, Links, Program, BROKEN, BYTES, ENDED, MADE, ROOM, SPACE};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::windows::io::FromRawHandle;
@@ -23,9 +23,18 @@ struct Guest {
 
 impl Guest {
     fn new(name: &str, place: &str) -> Self {
+        Self::of(name, place, Keeper::User)
+    }
+
+    fn of(name: &str, place: &str, keeper: Keeper) -> Self {
         let (raise, raised) = channel();
         let raise = std::sync::Mutex::new(raise);
-        let links = Links::new(&[(name.to_owned(), place.to_owned())], move || {
+        let program = Program {
+            name: name.to_owned(),
+            place: place.to_owned(),
+            keeper,
+        };
+        let links = Links::new(&[program], move || {
             let _ = raise.lock().unwrap().send(());
         });
         Self { links, raised }
@@ -178,6 +187,15 @@ fn nfr5_a_program_that_is_not_there_refuses() {
     assert_eq!(guest.wait(link, MADE | ENDED) & (MADE | ENDED), ENDED);
     guest.links.close(link);
     assert!(guest.links.open(b"unknown").is_err());
+}
+
+#[test]
+fn pr1_a_program_that_took_the_services_place_has_no_connection() {
+    let place = place("service");
+    let _answer = pipe(&place);
+    let guest = Guest::of("service", &place, Keeper::Service);
+    let link = guest.links.open(b"service").unwrap();
+    assert_eq!(guest.wait(link, MADE | ENDED) & (MADE | ENDED), ENDED);
 }
 
 #[test]

@@ -20,10 +20,10 @@ mod host;
 #[cfg(not(windows))]
 mod host {
     //! No guest process runs on these hosts yet, so nothing asks for a connection.
-    use super::Link;
+    use super::{Link, Program};
     use std::sync::Arc;
 
-    pub(super) fn carry(link: &Arc<Link>, _: &str) {
+    pub(super) fn carry(link: &Arc<Link>, _: &Program) {
         link.refused();
     }
 }
@@ -41,6 +41,26 @@ pub const MADE: u64 = 4;
 pub const ENDED: u64 = 8;
 /// What is sent goes nowhere.
 pub const BROKEN: u64 = 16;
+
+/// Who runs a program of the host that the guest reaches. Anyone may have taken its place, so the
+/// host is asked whose the place is before the guest has the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keeper {
+    /// The user this process runs for.
+    User,
+    /// The host's own service, as whom no user's program can run.
+    Service,
+}
+
+/// A program of the host that the guest can reach.
+#[derive(Debug, Clone)]
+pub struct Program {
+    /// What the guest calls it.
+    pub name: String,
+    /// Where it answers: on Windows, the whole name of a named pipe.
+    pub place: String,
+    pub keeper: Keeper,
+}
 
 /// Takes the bytes of one connection between this process's memory and the host. Each call
 /// starts something and returns whether it was started; [`Link::came`] or [`Link::went`] then
@@ -233,16 +253,15 @@ impl Shared {
 
 /// The connections of one kernel.
 pub struct Links {
-    /// What the guest calls each of the host's programs, and where it answers.
-    places: Vec<(String, String)>,
+    programs: Vec<Program>,
     shared: Arc<Shared>,
 }
 
 impl Links {
     /// `raise` is called, on any thread, when [`Links::news`] has something.
-    pub fn new(places: &[(String, String)], raise: impl Fn() + Send + Sync + 'static) -> Self {
+    pub fn new(programs: &[Program], raise: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
-            places: places.to_vec(),
+            programs: programs.to_vec(),
             shared: Arc::new(Shared {
                 open: Mutex::default(),
                 news: Mutex::default(),
@@ -253,15 +272,14 @@ impl Links {
 
     /// What the guest calls the host's program `index`, counted from 0.
     pub fn name(&self, index: usize) -> Option<&str> {
-        self.places.get(index).map(|(name, _)| name.as_str())
+        (self.programs.get(index)).map(|program| program.name.as_str())
     }
 
     /// Begins a connection to the host's program of that name, and returns its number. Its state
     /// says [`MADE`] when the program answered, and [`ENDED`] without it when none did.
     pub fn open(&self, name: &[u8]) -> io::Result<u64> {
-        let place = (self.places.iter())
-            .find(|(known, _)| known.as_bytes() == name)
-            .map(|(_, place)| place)
+        let program = (self.programs.iter())
+            .find(|known| known.name.as_bytes() == name)
             .ok_or(io::ErrorKind::NotFound)?;
         let link = {
             let mut open = self.shared.open();
@@ -285,7 +303,7 @@ impl Links {
             open.1.insert(link.number, link.clone());
             link
         };
-        host::carry(&link, place);
+        host::carry(&link, program);
         Ok(link.number)
     }
 
