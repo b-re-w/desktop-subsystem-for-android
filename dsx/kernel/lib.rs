@@ -17,7 +17,6 @@
 //! The kernel is x86-64 code that runs as it is, so entering it is for x86-64 hosts. A host
 //! with another processor needs a compartment for the kernel too, which is not written.
 
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod datagrams;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod fault;
