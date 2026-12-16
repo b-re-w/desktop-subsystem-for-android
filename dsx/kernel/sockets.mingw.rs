@@ -13,8 +13,8 @@ use windows_sys::Win32::Networking::WinSock::{
     IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, LINGER, LPFN_CONNECTEX, SD_SEND,
     SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_IN6_0,
     SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_KEEPALIVE, SO_LINGER,
-    SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPIDLE, TCP_NODELAY, WSABUF, WSADATA, WSAEACCES,
-    WSAID_CONNECTEX,
+    SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPCNT, TCP_KEEPIDLE, TCP_KEEPINTVL, TCP_NODELAY, WSABUF,
+    WSADATA, WSAEACCES, WSAID_CONNECTEX,
 };
 
 /// The version of the host's sockets this asks for: 2.2.
@@ -320,11 +320,13 @@ impl Carrier for Stream {
                     set(socket, SOL_SOCKET, SO_LINGER, &at_once);
                 }
                 Setting::Whole(_) | Setting::Broadcast(_) | Setting::Group(_) => {}
-                Setting::KeepAlive(seconds) => {
-                    if seconds != 0 {
-                        set(socket, IPPROTO_TCP, TCP_KEEPIDLE, &seconds);
+                Setting::KeepAlive(asks) => {
+                    if let Some(asks) = asks {
+                        set(socket, IPPROTO_TCP, TCP_KEEPIDLE, &asks.quiet);
+                        set(socket, IPPROTO_TCP, TCP_KEEPINTVL, &asks.again);
+                        set(socket, IPPROTO_TCP, TCP_KEEPCNT, &asks.questions);
                     }
-                    set(socket, SOL_SOCKET, SO_KEEPALIVE, &u32::from(seconds != 0));
+                    set(socket, SOL_SOCKET, SO_KEEPALIVE, &u32::from(asks.is_some()));
                 }
             };
         });

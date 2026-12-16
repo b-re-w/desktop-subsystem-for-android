@@ -66,6 +66,20 @@ void hosted_link_leave(unsigned long link)
 	xa_erase_irq(&links, link);
 }
 
+struct sock *hosted_link_after(unsigned long *link)
+{
+	struct sock *sk;
+
+	xa_lock_irq(&links);
+	do {
+		sk = xa_find_after(&links, link, ULONG_MAX, XA_PRESENT);
+	} while (sk && (sk->sk_protocol != IPPROTO_TCP || sk->sk_family == PF_UNSPEC));
+	if (sk)
+		sock_hold(sk);
+	xa_unlock_irq(&links);
+	return sk;
+}
+
 /*
  * The host says once why a connection ended. Under the lock, so that whoever sees the end sees
  * the reason too, and does not look while another has it and has not noted it yet.
@@ -237,6 +251,9 @@ int hosted_link_receive(struct sock *sk, unsigned long link, struct msghdr *msg,
 		if (error)
 			break;
 	}
+	/* Somebody else may have ended the connection meanwhile. */
+	if (!done && !error)
+		error = sock_error(sk);
 	release_sock(sk);
 	return done ? done : error;
 }

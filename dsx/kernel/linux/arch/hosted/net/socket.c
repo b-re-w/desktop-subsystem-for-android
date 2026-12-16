@@ -4,10 +4,11 @@
  *
  * A program asks this kernel for a socket and for a connection as ever, and everything that
  * decides whether it may has its say here: the security policy, the programs of its control
- * group, the rights of its user. A connection to an address that is not the guest's own is then
- * one of the host's: the program's host process makes a socket, and the host connects it. The
- * guest has no network device for it and makes no packet, and to the host it is the program that
- * reaches the network.
+ * group, the rights of its user. A connection to an address that is not the guest's own, and that
+ * the guest has no route of its own to, is then one of the host's: the program's host process
+ * makes a socket, and the host connects it. The guest has no network device for it and makes no
+ * packet, and to the host it is the program that reaches the network. A route of the guest's own is
+ * a program's VPN, or a rule that forbids the way.
  *
  * A program that takes a port for others to connect to takes it of the host as well, in its host
  * process, unless it is for the guest alone (127.0.0.1). It so learns at once when a program of
@@ -34,6 +35,8 @@
 #include <net/inet_common.h>
 #include <net/inet_hashtables.h>
 #include <net/ip.h>
+#include <net/ip6_route.h>
+#include <net/ip_fib.h>
 #include <net/ipv6.h>
 #include <net/sock.h>
 #include <net/tcp.h>
@@ -91,6 +94,46 @@ static bool group_leaves(struct sock *sk, int number, int groups_on)
 	return !number || hosted_network_index(number);
 }
 
+/*
+ * Whether the guest has nothing to say about the way there. It has when one of its own devices
+ * leads there, as a program's VPN does (TUN), or when its rules forbid it, as they do for a program
+ * that may reach nothing but through a VPN: the kernel then takes it there, or says no. The host is
+ * the way to everywhere else, which the guest has no route for.
+ */
+static bool no_way_here(struct sock *sk, const struct hosted_address *to)
+{
+	struct net *net = sock_net(sk);
+	int device = READ_ONCE(sk->sk_bound_dev_if);
+	struct dst_entry *way;
+	struct fib_result found;
+	struct flowi4 v4 = {
+		.flowi4_iif = LOOPBACK_IFINDEX,
+		.flowi4_mark = READ_ONCE(sk->sk_mark),
+		.flowi4_proto = sk->sk_protocol,
+		.flowi4_uid = sk_uid(sk),
+		.fl4_dport = htons(to->port),
+	};
+	struct flowi6 v6 = {
+		.flowi6_mark = READ_ONCE(sk->sk_mark),
+		.flowi6_proto = sk->sk_protocol,
+		.flowi6_uid = sk_uid(sk),
+		.fl6_dport = htons(to->port),
+	};
+	int error;
+
+	if (device)
+		return hosted_network_index(device);
+	if (!to->ipv6) {
+		memcpy(&v4.daddr, to->bytes, sizeof(v4.daddr));
+		return fib_lookup(net, &v4, &found, 0) == -ENETUNREACH;
+	}
+	memcpy(&v6.daddr, to->bytes, sizeof(v6.daddr));
+	way = ip6_route_output(net, sk, &v6);
+	error = way->error;
+	dst_release(way);
+	return error == -ENETUNREACH;
+}
+
 bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		   struct hosted_address *to)
 {
@@ -128,7 +171,7 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 			    ipv6_chk_addr(net, &v6->sin6_addr, NULL, 0))
 				return false;
 			if (!(kind & IPV6_ADDR_LINKLOCAL))
-				return true;
+				return no_way_here(sk, to);
 			/* On the network that is said, or the socket's own. The host knows its own. */
 			number = length >= (int)sizeof(*v6) ? v6->sin6_scope_id : 0;
 			if (!number)
@@ -143,7 +186,8 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 	memcpy(to->bytes, &address, sizeof(address));
 	if (ipv4_is_multicast(address) || ipv4_is_lbcast(address))
 		return group_leaves(sk, 0, READ_ONCE(inet_sk(sk)->mc_index));
-	return !ipv4_is_zeronet(address) && inet_addr_type(net, address) == RTN_UNICAST;
+	return !ipv4_is_zeronet(address) && inet_addr_type(net, address) == RTN_UNICAST &&
+	       no_way_here(sk, to);
 }
 
 bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
@@ -198,13 +242,21 @@ static void leave_place(struct sock *sk)
 	hosted_host->link_close(place);
 }
 
+static unsigned long keepalive_of(const struct sock *sk)
+{
+	const struct tcp_sock *tcp = tcp_sk(sk);
+
+	return HOSTED_KEEPALIVE(max(keepalive_time_when(tcp) / HZ, 1),
+				max(keepalive_intvl_when(tcp) / HZ, 1), keepalive_probes(tcp));
+}
+
 /* What a program may have set before the connection was made, and after. */
 static void pass_settings(struct sock *sk, unsigned long link)
 {
 	hosted_host->link_set(link, HOSTED_SOCKET_NODELAY,
 			      !!(tcp_sk(sk)->nonagle & TCP_NAGLE_OFF));
-	hosted_host->link_set(link, HOSTED_SOCKET_KEEPALIVE, sock_flag(sk, SOCK_KEEPOPEN) ?
-			      max(keepalive_time_when(tcp_sk(sk)) / HZ, 1) : 0);
+	hosted_host->link_set(link, HOSTED_SOCKET_KEEPALIVE,
+			      sock_flag(sk, SOCK_KEEPOPEN) ? keepalive_of(sk) : 0);
 }
 
 void hosted_note_peer(struct sock *sk, const struct hosted_address *to)
@@ -285,6 +337,28 @@ static int disconnect(struct socket *sock, int flags)
 	return error;
 }
 
+/* Ends the connection for who may end another's. The program hears of `error`. */
+static int outside_abort(struct sock *sk, int error)
+{
+	unsigned long link;
+
+	/* A program of BPF's finds only the kernel's own, and has it locked. */
+	if (has_current_bpf_ctx() || !link_of(sk))
+		return tcp_abort(sk, error);
+	lock_sock(sk);
+	link = link_of(sk);
+	if (link) {
+		hosted_host->link_set(link, HOSTED_SOCKET_RESET, 1);
+		let_go(sk);
+		WRITE_ONCE(sk->sk_err, error);
+		WRITE_ONCE(sk->sk_shutdown, SHUTDOWN_MASK);
+		sk_error_report(sk);
+		sk->sk_state_change(sk);
+	}
+	release_sock(sk);
+	return link ? 0 : -ENOENT;
+}
+
 static int begin(struct socket *sock, const struct hosted_address *to)
 {
 	struct hosted_address from = { .ipv6 = to->ipv6 }, at;
@@ -322,12 +396,13 @@ static int await(struct socket *sock, int flags, int busy)
 	long timeo = sock_sndtimeo(sk, flags & O_NONBLOCK);
 	int error;
 
-	error = hosted_link_wait(sk, link, &timeo, HOSTED_LINK_MADE | HOSTED_LINK_ENDED, 0);
+	error = hosted_link_wait(sk, link, &timeo, HOSTED_LINK_MADE | HOSTED_LINK_ENDED,
+				 SHUTDOWN_MASK);
 	if (error)
 		return error == -EAGAIN ? busy : error;
-	/* Another thread may have disconnected the socket meanwhile. */
+	/* Another thread may have disconnected the socket meanwhile, or somebody ended it. */
 	if (link != link_of(sk))
-		return -EPIPE;
+		return sock_error(sk) ?: -EPIPE;
 	if (made(sock, link))
 		return 0;
 	error = hosted_link_error(sk, link) ?: -ECONNABORTED;
@@ -679,32 +754,38 @@ static int outside_setsockopt(struct socket *sock, int level, int name, sockptr_
 	return error;
 }
 
+int hosted_connection_state(struct sock *sk)
+{
+	unsigned long link = link_of(sk), state;
+
+	if (!link)
+		return 0;
+	state = hosted_host->link_state(link);
+	if (state & HOSTED_LINK_BROKEN)
+		return TCP_CLOSE;
+	if (!(state & HOSTED_LINK_MADE))
+		return TCP_SYN_SENT;
+	if (READ_ONCE(sk->sk_shutdown) & SEND_SHUTDOWN)
+		return state & HOSTED_LINK_ENDED ? TCP_CLOSE : TCP_FIN_WAIT2;
+	return state & HOSTED_LINK_ENDED ? TCP_CLOSE_WAIT : TCP_ESTABLISHED;
+}
+
 /* The kernel would say of every one that it is closed. */
 static int outside_getsockopt(struct socket *sock, int level, int name, char __user *value,
 			      int __user *length)
 {
-	unsigned long link = link_of(sock->sk), state;
+	int state = hosted_connection_state(sock->sk);
 	int error = own(sock)->getsockopt(sock, level, name, value, length);
 	int given;
-	u8 says;
 
-	if (error || !link || level != SOL_TCP || name != TCP_INFO)
+	if (error || !state || level != SOL_TCP || name != TCP_INFO)
 		return error;
 	if (get_user(given, length))
 		return -EFAULT;
 	if (given < 1)
 		return 0;
 	BUILD_BUG_ON(offsetofend(struct tcp_info, tcpi_state) != 1);
-	state = hosted_host->link_state(link);
-	if (state & HOSTED_LINK_BROKEN)
-		says = TCP_CLOSE;
-	else if (!(state & HOSTED_LINK_MADE))
-		says = TCP_SYN_SENT;
-	else if (READ_ONCE(sock->sk->sk_shutdown) & SEND_SHUTDOWN)
-		says = state & HOSTED_LINK_ENDED ? TCP_CLOSE : TCP_FIN_WAIT2;
-	else
-		says = state & HOSTED_LINK_ENDED ? TCP_CLOSE_WAIT : TCP_ESTABLISHED;
-	return put_user(says, (u8 __user *)value);
+	return put_user((u8)state, (u8 __user *)value);
 }
 
 static int outside_sendmsg(struct socket *sock, struct msghdr *msg, size_t size)
@@ -760,8 +841,8 @@ static int outside_mmap(struct file *file, struct socket *sock, struct vm_area_s
 static void outside_keepalive(struct sock *sk, int on)
 {
 	if (link_of(sk))
-		hosted_host->link_set(link_of(sk), HOSTED_SOCKET_KEEPALIVE, on ?
-				      max(keepalive_time_when(tcp_sk(sk)) / HZ, 1) : 0);
+		hosted_host->link_set(link_of(sk), HOSTED_SOCKET_KEEPALIVE,
+				      on ? keepalive_of(sk) : 0);
 	else
 		tcp_set_keepalive(sk, on);
 }
@@ -805,6 +886,7 @@ static void __init take(int which, struct proto *proto, const struct proto_ops *
 	kernel_init[which] = proto->init;
 	proto->init = init;
 	proto->keepalive = outside_keepalive;
+	proto->diag_destroy = outside_abort;
 	proto->obj_size = OUTSIDE_AT + sizeof(struct outside);
 }
 

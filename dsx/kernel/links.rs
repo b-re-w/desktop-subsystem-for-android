@@ -82,9 +82,8 @@ const UNREACHABLE: i32 = 101;
 pub enum Setting {
     /// Send small pieces at once, and do not wait to send them together.
     NoDelay(bool),
-    /// Ask now and then whether the other side is still there, when nothing was heard of it for
-    /// so many seconds. 0 asks never.
-    KeepAlive(u32),
+    /// Ask now and then whether the other side is still there, or never.
+    KeepAlive(Option<KeepAlive>),
     /// Closing it breaks the connection off, and the other side sees it as broken.
     Reset,
     /// Datagrams go as they are or not at all, and never in pieces.
@@ -93,6 +92,17 @@ pub enum Setting {
     Broadcast(bool),
     /// How datagrams to a group go.
     Group(Group),
+}
+
+/// When the other side of a quiet connection is asked whether it is still there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepAlive {
+    /// After so many seconds in which nothing was heard of it.
+    pub quiet: u32,
+    /// Again after so many seconds without an answer.
+    pub again: u32,
+    /// It is gone when so many questions had no answer.
+    pub questions: u32,
 }
 
 /// How datagrams to the groups of one kind of addresses go.
