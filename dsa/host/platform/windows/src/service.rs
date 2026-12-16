@@ -1485,22 +1485,26 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         }
     }));
     // Android's files at the address Explorer's navigation pane keeps: open for as long as the
-    // service runs, whether or not anyone's Android is.
-    let _files_door = match dsa_host_core::files_door::FilesDoor::start(
-        dsa_host_core::files_door::DOOR_PORT,
-        Arc::new(crate::android_files::owner_of_key),
-        androids.clone(),
-        dsa_host_core::files_door::START_WAIT,
-    ) {
-        Ok(door) => Some(door),
-        Err(why) => {
+    // service runs, whether or not anyone's Android is. A guest whose kernel is a program of this
+    // host has no such door: the host opens its files as files, and the port is the
+    // installation's.
+    let _files_door = if beside_installation {
+        None
+    } else {
+        dsa_host_core::files_door::FilesDoor::start(
+            dsa_host_core::files_door::DOOR_PORT,
+            Arc::new(crate::android_files::owner_of_key),
+            androids.clone(),
+            dsa_host_core::files_door::START_WAIT,
+        )
+        .inspect_err(|why| {
             eprintln!(
                 "{build}: Android's files cannot be shown in Explorer's navigation pane: \
                  loopback port {} is taken: {why}",
                 dsa_host_core::files_door::DOOR_PORT
             );
-            None
-        }
+        })
+        .ok()
     };
     if !beside_installation {
         take_old_trace_markers(&config, &*store, build);
