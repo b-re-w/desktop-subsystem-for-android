@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 obj-$(CONFIG_NET) += link.o
+obj-$(CONFIG_INET) += socket.o datagram.o
 obj-$(CONFIG_BPF_JIT) += bpf_jit.o
 obj-$(CONFIG_HOSTED_TEST_BPF) += bpf_test.o

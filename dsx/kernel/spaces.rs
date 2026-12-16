@@ -42,6 +42,14 @@ pub trait Spaces: Sync {
     /// and no other processor runs it, so the host may have it do what is to be done.
     fn bring(&self, _at: u64, _thread: Option<u64>) {}
 
+    /// A socket of the host's, for TCP or for UDP (`datagrams`), that the process of `thread`
+    /// made: to the host, what is done with it is done by that process. `thread` waits for the
+    /// kernel. The handle is this process's own, and the caller's to close. A guest process may
+    /// have given any handle that it has.
+    fn socket(&self, _thread: u64, _ipv6: bool, _datagrams: bool) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// The `pages` pages from `at` are free: no space has them, and their bytes are lost.
     fn drop_pages(&self, _at: u64, _pages: u64) {}
 

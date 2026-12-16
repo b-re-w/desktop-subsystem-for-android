@@ -5,6 +5,12 @@
 //!
 //! While the command runs, whoever opens the named pipe `\\.\pipe\<pipe>` hears itself, one at
 //! a time. Programs in a container may open it too. Ends with the command's status.
+//!
+//! With `PEER_ADDRESS` in the environment, the same is to be had over TCP and UDP at an address this
+//! computer has in its network. The file of that name gets the address, one where nobody listens
+//! and one that calls back, each as a program of the guest hands it to its kernel. Whoever sends
+//! the last one the numbers of two ports is connected to at the first, hears `calling` and then
+//! itself there, and gets `calling` as a datagram at the second.
 
 #[cfg(windows)]
 fn main() {
@@ -19,6 +25,9 @@ fn main() {
     std::thread::spawn(move || loop {
         pipe.serve();
     });
+    if let Some(file) = std::env::var_os("PEER_ADDRESS") {
+        network::serve(file.as_ref()).expect("nothing can listen on the network");
+    }
     let status = Command::new(command).args(arguments).status().unwrap();
     exit(status.code().unwrap_or(1));
 }
@@ -26,6 +35,91 @@ fn main() {
 #[cfg(not(windows))]
 fn main() {
     eprintln!("only a guest on Windows reaches programs of the host so far");
+}
+
+#[cfg(windows)]
+mod network {
+    use std::io::{copy, Read, Result, Write};
+    use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+    use std::path::Path;
+
+    /// `struct sockaddr_in`.
+    fn bytes(address: SocketAddr) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[0] = 2;
+        bytes[2..4].copy_from_slice(&address.port().to_be_bytes());
+        if let IpAddr::V4(ip) = address.ip() {
+            bytes[4..8].copy_from_slice(&ip.octets());
+        }
+        bytes
+    }
+
+    fn back(stream: &TcpStream) -> Result<u64> {
+        stream.set_nodelay(true)?;
+        copy(&mut &*stream, &mut &*stream)
+    }
+
+    fn call(mut who: TcpStream) -> Result<u64> {
+        let mut ports = [0; 4];
+        who.read_exact(&mut ports)?;
+        let [a, b, c, d] = ports;
+        let ip = who.peer_addr()?.ip();
+        let datagrams = UdpSocket::bind((who.local_addr()?.ip(), 0))?;
+        datagrams.send_to(b"calling\n", (ip, u16::from_be_bytes([c, d])))?;
+        let mut there = TcpStream::connect((ip, u16::from_be_bytes([a, b])))?;
+        there.write_all(b"calling\n")?;
+        back(&there)
+    }
+
+    /// A port for both. Windows keeps some ports for itself in one of the two only, so the first
+    /// port it gives for TCP may be refused for UDP.
+    fn both(here: IpAddr) -> Result<(TcpListener, UdpSocket)> {
+        // Held until the end, so that the host gives another port each time.
+        let mut refused = Vec::new();
+        loop {
+            let listener = TcpListener::bind((here, 0))?;
+            match UdpSocket::bind(listener.local_addr()?) {
+                Ok(datagrams) => return Ok((listener, datagrams)),
+                Err(error) if refused.len() == 1000 => return Err(error),
+                Err(_) => refused.push(listener),
+            }
+        }
+    }
+
+    /// Sends everybody back what they send, and says where in `file`.
+    pub fn serve(file: &Path) -> Result<()> {
+        // No packet leaves for this: the host only says from where one would. The address is one
+        // for documents.
+        let ask = UdpSocket::bind("0.0.0.0:0")?;
+        ask.connect("192.0.2.1:9")?;
+        let here = ask.local_addr()?.ip();
+        let nobody = TcpListener::bind((here, 0))?.local_addr()?;
+        let (listener, datagrams) = both(here)?;
+        let place = listener.local_addr()?;
+        let caller = TcpListener::bind((here, 0))?;
+        let places = [bytes(place), bytes(nobody), bytes(caller.local_addr()?)];
+        std::fs::write(file, places.concat())?;
+        std::thread::spawn(move || {
+            for who in caller.incoming().flatten() {
+                std::thread::spawn(move || call(who));
+            }
+        });
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || back(&stream));
+            }
+        });
+        std::thread::spawn(move || {
+            let mut bytes = vec![0; 65535];
+            loop {
+                // One who is gone already is told of as an error, which is nobody's here.
+                if let Ok((count, from)) = datagrams.recv_from(&mut bytes) {
+                    let _ = datagrams.send_to(&bytes[..count], from);
+                }
+            }
+        });
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
