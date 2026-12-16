@@ -24,12 +24,11 @@ use std::time::Duration;
 pub const FAILED: i32 = 125;
 
 /// A host thread runs a guest thread's code in the compartment and waits; what it needs of
-/// its own stack is small and does not grow with the guest's.
+/// its own stack is small and does not grow with the guest's. The threads that sleep on the
+/// line of stops and on the control channel have the same: they reach the compartment too, and
+/// the one who reaches a compartment that rests makes it again, which takes the host about
+/// 70 KiB of the stack. What a thread does not use is address space and no memory.
 const HOST_STACK: usize = 256 << 10;
-
-/// The threads that sleep on the line of stops and on the control channel call the host and
-/// start threads, and nothing else.
-const STOPS_STACK: usize = 64 << 10;
 
 /// How long all threads of the process wait before it gives up its compartment and its view of
 /// the pool. The two are a few MiB of the computer's memory. To make them again takes about
@@ -106,7 +105,7 @@ fn run(start: Start) -> Result<i32, Failure> {
     let asked = process.clone();
     std::thread::Builder::new()
         .name("stops".into())
-        .stack_size(STOPS_STACK)
+        .stack_size(HOST_STACK)
         .spawn(move || loop {
             for place in stops.next() {
                 if let Err(error) = asked.compartment.stop(place) {
@@ -121,7 +120,7 @@ fn run(start: Start) -> Result<i32, Failure> {
     let starts = process.clone();
     std::thread::Builder::new()
         .name("threads".into())
-        .stack_size(STOPS_STACK)
+        .stack_size(HOST_STACK)
         .spawn(move || loop {
             let started = match control.request(Request::Spawned) {
                 Some(Reply::Spawn(handles)) => spawn(&starts, handles),
