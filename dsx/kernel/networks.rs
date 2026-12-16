@@ -63,6 +63,8 @@ pub struct Network {
     /// The longest packet, in bytes.
     pub mtu: u32,
     pub kind: Kind,
+    /// What the network's way to everywhere else begins with, when it has one.
+    pub gateway: Option<IpAddr>,
     /// The host made the address up for a while, so that nobody knows it again by it.
     pub temporary: bool,
     /// No new connection is to be made from it.

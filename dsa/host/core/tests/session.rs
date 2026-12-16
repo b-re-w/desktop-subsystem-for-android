@@ -3331,6 +3331,40 @@ fn fr10_the_hosts_power_reaches_the_guest_when_it_connects_and_when_it_changes()
     assert!(on_battery(15).to_control().power_saver);
 }
 
+#[test]
+fn fr28_the_hosts_connection_reaches_the_guest_when_it_connects_and_when_it_changes() {
+    use dsa_host_core::connection::{to_control, Address, Carrier, Connection};
+    let home = |bars| Connection {
+        carrier: Carrier::Wifi,
+        ssid: Some("home".into()),
+        bars: Some(bars),
+        metered: true,
+        roaming: false,
+        addresses: vec![Address {
+            address: "192.0.2.7".parse().unwrap(),
+            prefix: 24,
+            gateway: "192.0.2.1".parse().ok(),
+        }],
+        mtu: Some(1500),
+    };
+    let told = |it: Option<Connection>| Body::HostConnection(to_control(it.as_ref()));
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    // Known before the guest runs: told as soon as the agent connects.
+    session.set_connection(Some(home(3)));
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    assert_eq!(next_body(&mut agent), told(Some(home(3))));
+    // The same again is not news; a change is, and so is having none.
+    session.set_connection(Some(home(3)));
+    session.set_connection(Some(home(4)));
+    assert_eq!(next_body(&mut agent), told(Some(home(4))));
+    session.set_connection(None);
+    assert_eq!(next_body(&mut agent), told(None));
+}
+
 fn display_refresh(hz: u32) -> Body {
     Body::DisplayRefresh(dsa_protocol::control::DisplayRefresh { hz })
 }

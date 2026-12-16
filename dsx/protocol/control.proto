@@ -1118,6 +1118,49 @@ message PowerState {
   bool power_saver = 5;
 }
 
+// What carries the host's connection.
+enum ConnectionCarrier {
+  // The host has no connection.
+  CONNECTION_CARRIER_NONE = 0;
+  CONNECTION_CARRIER_WIRED = 1;
+  CONNECTION_CARRIER_WIFI = 2;
+  CONNECTION_CARRIER_CELLULAR = 3;
+}
+
+// An address of the host's on its network.
+message ConnectionAddress {
+  // 4 bytes for IPv4, 16 for IPv6.
+  bytes address = 1;
+  // How many of its bits its neighbours share.
+  uint32 prefix = 2;
+  // What the network's way to everywhere else begins with, as `address`; empty when there is
+  // none.
+  bytes gateway = 3;
+}
+
+// Host to guest: what the host is on the internet by. The guest has no network device, its
+// programs' connections are the host's own, and the agent shows Android the host's connection
+// as the device's: Ethernet, Wi-Fi or mobile, metered as on the host. Sent once after the agent
+// connects and on each change. A guest with a network of its own is never sent it, and leaves
+// its network as it is.
+message HostConnection {
+  ConnectionCarrier carrier = 1;
+  // The name of the Wi-Fi network; empty when there is none or the host does not tell it.
+  string ssid = 2;
+  // How well the signal is heard, from 0 to 5, when `signal_known`.
+  uint32 bars = 3;
+  // The user pays by how much is sent, or said to be sparing with it.
+  bool metered = 4;
+  // It is another provider's network.
+  bool roaming = 5;
+  // Whether there is a signal and the host tells how well it is heard.
+  bool signal_known = 6;
+  // The host's addresses on this network.
+  repeated ConnectionAddress addresses = 7;
+  // The longest packet, in bytes; 0 when the host does not tell it.
+  uint32 mtu = 8;
+}
+
 // Host to guest: the refresh rate the guest's display runs at, in hertz. It is the user's
 // fastest monitor, lowered to one of the rates the guest's display offers, and at most 60
 // while the host's battery saver is on (a monitor at 60 Hz or slower is never changed). The
@@ -4551,6 +4594,7 @@ message Envelope {
     ScreenState screen_state = 40;
     TasksShown tasks_shown = 46;
     PowerState power_state = 41;
+    HostConnection host_connection = 48;
     DisplayRefresh display_refresh = 407;
     DisplaySize display_size = 416;
     PowerHint power_hint = 110;

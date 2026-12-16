@@ -51,6 +51,8 @@ pub(super) struct HostServices {
     host_certificates: Vec<FoundCertificate>,
     /// Whether the user turned off Android's trust in them. On unless they did.
     host_certificates_off: bool,
+    /// Tells the session what the host is on the internet by.
+    connection: Option<dsx_hal::connection::Follow>,
 }
 
 /// How the KeyMint root key is protected, and why the latest start of Android got none.
@@ -232,6 +234,17 @@ impl Session {
                 }
             },
         );
+    }
+
+    /// Shows Android what the host is on the internet by ([`Session::set_connection`]), now and
+    /// each time it changes, for as long as this session is there.
+    pub fn follow_host_connection(&self) -> std::io::Result<()> {
+        let commands = self.commands.clone();
+        let follow = dsx_hal::connection::Follow::new(move |connection| {
+            let _ = commands.send(Command::Connection(connection));
+        })?;
+        self.shared.services().connection = Some(follow);
+        Ok(())
     }
 
     /// Lets Android trust the root certificates added on the host (`on`, the default), or

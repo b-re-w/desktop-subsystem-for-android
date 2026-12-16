@@ -133,6 +133,7 @@ class AgentApplication : Application() {
             ),
             diagnostics = AndroidDiagnostics(this),
             wifi = AndroidWifi(this),
+            deviceNetwork = AndroidDeviceNetwork(this, mainLooper),
             privateDns = AndroidPrivateDns(this),
             dragCatcher = dragCatcher,
             backupManager = AndroidBackupManager(this, log),

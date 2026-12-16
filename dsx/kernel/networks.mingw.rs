@@ -17,6 +17,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{
     IpDadStateDeprecated, IpDadStatePreferred, IpSuffixOriginRandom, AF_UNSPEC, SOCKADDR_STORAGE,
+    SOCKET_ADDRESS,
 };
 
 type Changed = Box<dyn Fn() + Send + Sync>;
@@ -140,6 +141,37 @@ fn kind(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Kind {
     }
 }
 
+/// The address the host keeps at `at`.
+unsafe fn read(at: &SOCKET_ADDRESS) -> Option<IpAddr> {
+    // SAFETY: zeros are no address.
+    let mut place: SOCKADDR_STORAGE = unsafe { std::mem::zeroed() };
+    let length = (at.iSockaddrLength as usize).min(size_of_val(&place));
+    // SAFETY: the host's list has an address so long there, and the room is not shorter.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            at.lpSockaddr.cast::<u8>(),
+            (&raw mut place).cast::<u8>(),
+            length,
+        );
+    }
+    Some(address(&place)?.ip())
+}
+
+/// The gateway of the addresses of the same kind as `of`.
+unsafe fn gateway(adapter: &IP_ADAPTER_ADDRESSES_LH, of: IpAddr) -> Option<IpAddr> {
+    let mut next = adapter.FirstGatewayAddress.cast_const();
+    // SAFETY: the host's list ends with no address.
+    while let Some(at) = unsafe { next.as_ref() } {
+        next = at.Next;
+        // SAFETY: an address of the list's.
+        let found = unsafe { read(&at.Address) };
+        if found.is_some_and(|it| it.is_ipv4() == of.is_ipv4()) {
+            return found;
+        }
+    }
+    None
+}
+
 /// The address at `at` with what is known of it, when programs can use it.
 unsafe fn network(
     adapter: &IP_ADAPTER_ADDRESSES_LH,
@@ -148,18 +180,8 @@ unsafe fn network(
     if at.DadState != IpDadStatePreferred && at.DadState != IpDadStateDeprecated {
         return None;
     }
-    // SAFETY: zeros are no address.
-    let mut place: SOCKADDR_STORAGE = unsafe { std::mem::zeroed() };
-    let length = (at.Address.iSockaddrLength as usize).min(size_of_val(&place));
-    // SAFETY: the host's list has an address so long there, and the room is not shorter.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            at.Address.lpSockaddr.cast::<u8>(),
-            (&raw mut place).cast::<u8>(),
-            length,
-        );
-    }
-    let address = address(&place)?.ip();
+    // SAFETY: an address of the list's.
+    let address = unsafe { read(&at.Address) }?;
     Some(Network {
         address,
         prefix: at.OnLinkPrefixLength,
@@ -170,6 +192,8 @@ unsafe fn network(
         },
         mtu: adapter.Mtu,
         kind: kind(adapter),
+        // SAFETY: the adapter is the list's.
+        gateway: unsafe { gateway(adapter, address) },
         temporary: address.is_ipv6() && at.SuffixOrigin == IpSuffixOriginRandom,
         deprecated: at.DadState == IpDadStateDeprecated,
     })

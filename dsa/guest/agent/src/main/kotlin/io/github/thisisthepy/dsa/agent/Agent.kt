@@ -252,6 +252,9 @@ class Agent(
     systemSettings: SystemSettingsPort = SystemSettingsPort.NONE,
     deviceName: DeviceNamePort = DeviceNamePort.NONE,
     wifi: WifiPort = WifiPort.NONE,
+    /** Where the host's connection becomes the device's, for a guest without a network of its own. */
+    deviceNetwork: io.github.thisisthepy.dsa.agent.network.DeviceNetworkPort =
+        io.github.thisisthepy.dsa.agent.network.DeviceNetworkPort.NONE,
     privateDns: PrivateDnsPort = PrivateDnsPort.NONE,
     dragCatcher: DragCatcher = DragCatcher.NONE,
     dragRunner: ((Runnable) -> Unit)? = null,
@@ -295,6 +298,7 @@ class Agent(
         io.github.thisisthepy.dsa.agent.lock.LockCalls.NONE,
 ) {
     private val network = NetworkSetup(wifi, log, privateDns)
+    private val hostConnection = io.github.thisisthepy.dsa.agent.network.HostConnection(deviceNetwork, log)
     private val channel = ChannelClient(
         locator = locator,
         scheduler = scheduler,
@@ -1450,6 +1454,7 @@ class Agent(
         if (envelope.bodyCase == Envelope.BodyCase.SCREEN_STATE) widgetManager.screen(envelope.screenState.on)
         appMemoryFrame(envelope)
         if (lifecycle.handle(envelope)) return true
+        if (hostConnection.handle(envelope)) return true
         try {
             if (widgetManager.handle(envelope)) return true
         } catch (e: Exception) {
