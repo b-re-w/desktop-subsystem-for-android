@@ -800,6 +800,39 @@ fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
 }
 
 #[test]
+fn fr48_a_stop_after_a_rest_finds_a_thread_whose_processor_another_one_had() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, TWO_CALLS, Access::READ_WRITE);
+    let some = || -> Vec<_> {
+        (0..8)
+            .map(|_| {
+                let mut thread = compartment
+                    .thread(CODE_AT, DATA_AT + 0x1000)
+                    .expect("a thread");
+                assert_eq!(thread.run().unwrap(), Exit::Syscall);
+                thread
+            })
+            .collect()
+    };
+    // Each in quick turns, so with a processor each. The later ones take those of the first.
+    let mut first = some();
+    assert!(compartment.processors() > 1);
+    std::thread::sleep(A_WHILE);
+    let mut later = some();
+
+    assert!(compartment.rest(Duration::ZERO).unwrap());
+    assert_eq!(later[0].run().unwrap(), Exit::Syscall);
+    assert_eq!(compartment.processors(), 1);
+    for thread in &first {
+        compartment.stop(thread.place()).unwrap();
+    }
+    for thread in &mut first {
+        assert_eq!(thread.run().unwrap(), Exit::Stopped);
+        assert_eq!(thread.run().unwrap(), Exit::Syscall);
+    }
+}
+
+#[test]
 fn nfr1_what_changes_while_a_compartment_rests_is_so_when_it_runs_again() {
     let Some(_turn) = hypervisor() else { return };
     // syscall; mov rax, [rdi]; syscall

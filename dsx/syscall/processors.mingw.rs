@@ -348,8 +348,12 @@ impl Processors {
             };
             let registers = Registers::of(self.partition, index)?;
             owner.kept().registers = Some(Box::new(registers));
-            owner.at.store(NOBODY, Ordering::SeqCst);
             processor.holder.store(NOBODY, Ordering::SeqCst);
+        }
+        // Also one whose processor another thread had taken still names it, and the next
+        // partition may have none with that index to stop.
+        for seat in seats.places().seats.iter().flatten() {
+            seat.at.store(NOBODY, Ordering::SeqCst);
         }
         Ok(())
     }
