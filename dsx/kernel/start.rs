@@ -174,6 +174,7 @@ pub struct HostTable {
     first_files: u64,
     first_files_size: u64,
     file_clear: unsafe extern "sysv64" fn(open: u64, at: u64, length: u64) -> i64,
+    wall_clock: unsafe extern "sysv64" fn() -> u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -383,6 +384,15 @@ fn time() -> Option<&'static Shared> {
 
 extern "sysv64" fn clock() -> u64 {
     time().map_or(0, Shared::clock)
+}
+
+/// Nanoseconds since 1970 began by the host's own clock, 0 when it is set before then.
+extern "sysv64" fn wall_clock() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_nanos()).ok())
+        .unwrap_or(0)
 }
 
 extern "sysv64" fn timer(nanoseconds: u64) {
@@ -1103,6 +1113,7 @@ macro_rules! on_the_hosts_stack {
 on_the_hosts_stack! {
     table_print => print;
     table_clock => clock;
+    table_wall_clock => wall_clock;
     table_timer => timer;
     table_idle => idle;
     table_space_open => space_open;
@@ -1153,6 +1164,7 @@ on_the_hosts_stack! {
 extern "sysv64" {
     fn table_print(text: *const u8, length: u64);
     fn table_clock() -> u64;
+    fn table_wall_clock() -> u64;
     fn table_timer(nanoseconds: u64);
     fn table_idle();
     fn table_space_open(queue_at: u64, queue_pages: u64) -> u64;
@@ -1439,6 +1451,7 @@ pub fn run_with(
         first_files: first_files_at,
         first_files_size: first_files as u64,
         file_clear: table_file_clear,
+        wall_clock: table_wall_clock,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

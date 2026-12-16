@@ -57,7 +57,8 @@
  * folder, finds no file that is not there, and says what looking at a file and reading it cost.
  * It mounts the folder again to be written, makes a file there, writes it, makes it shorter and
  * moves it to another folder over what was there, where the host finds it. It makes and removes
- * a folder, and says what a file that is made, written and removed costs.
+ * a folder, and says what a file that is made, written and removed costs. The time the host
+ * gave a file just written is the time of day here as well.
  *
  * Then it checks that the host's files are memory: 19. it maps one, and what it, a process it
  * made and a write to the file put there each finds at once in the memory and in the file. A
@@ -148,7 +149,10 @@
 #define ROUNDS		10000
 /* The seconds the token may take: threads that run at once take far less than one. */
 #define AT_ONCE_SECONDS	10
+#define CLOCK_REALTIME	0
 #define CLOCK_MONOTONIC	1
+/* The seconds that may pass between a file's last change and a look at the clock. */
+#define JUST_NOW	120
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
 #define O_RDWR		2
@@ -223,6 +227,7 @@
 #define STAT_MODE	24
 #define STAT_UID	28
 #define STAT_SIZE	48
+#define STAT_CHANGED	88
 #define STAT_ROOM	144
 #define FILE_MODE	0100660
 #define OWNER		1000
@@ -1368,6 +1373,22 @@ fault_after:
 	call	count
 	cmpq	$1, %rax
 	jne	failed
+	movl	$4, %eax		/* stat */
+	leaq	moved_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	movl	$93, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$228, %eax		/* clock_gettime */
+	movl	$CLOCK_REALTIME, %edi
+	leaq	ended(%rip), %rsi
+	syscall
+	movq	ended(%rip), %rax
+	subq	about_file + STAT_CHANGED(%rip), %rax
+	addq	$JUST_NOW, %rax		/* either clock may be a little ahead */
+	cmpq	$(2 * JUST_NOW), %rax
+	ja	failed
 	movl	$83, %eax		/* mkdir */
 	leaq	box_path(%rip), %rdi
 	movl	$0700, %esi

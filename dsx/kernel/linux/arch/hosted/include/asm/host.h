@@ -351,6 +351,11 @@ struct hosted_host {
 	 * pieces of its own size, 64 KiB at most.
 	 */
 	long (*file_clear)(unsigned long open, unsigned long at, unsigned long length);
+	/*
+	 * Nanoseconds since 1970 began, in UTC, by the clock the host shows its user, or 0 when
+	 * that is set before then. Unlike `clock` it moves when the host's clock is set.
+	 */
+	unsigned long (*wall_clock)(void);
 };
 
 #define HOSTED_ACCESS_READ	1U
