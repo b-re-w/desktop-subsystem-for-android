@@ -4,7 +4,7 @@
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
 
-use super::{Access, Error, Owners, SyscallTrap};
+use super::{Error, SyscallTrap};
 use crate::x86_64::{Reg, Value, TOP_TABLE};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -145,42 +145,35 @@ impl Compartment {
 
     pub unsafe fn attach(
         &self,
-        guest: u64,
+        at: u64,
         memory: *mut u8,
         len: usize,
-        access: Access,
+        write: bool,
     ) -> Result<(), Error> {
-        let mut flags = WHvMapGpaRangeFlagNone;
-        if access.read {
-            flags |= WHvMapGpaRangeFlagRead;
-        }
-        if access.write {
+        // What the code may do with each page is in the page tables.
+        let mut flags = WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagExecute;
+        if write {
             flags |= WHvMapGpaRangeFlagWrite;
-        }
-        if access.execute {
-            flags |= WHvMapGpaRangeFlagExecute;
         }
         check(
             "WHvMapGpaRange",
             WHvMapGpaRange(
                 self.partition,
                 memory as *const c_void,
-                guest,
+                at,
                 len as u64,
                 flags,
             ),
-        )?;
-        self.fill(guest, len as u64, access.write);
-        Ok(())
+        )
     }
 
-    /// Has the hypervisor take up the pages just attached, in one call. Otherwise it does so
-    /// for each page when the code first touches it, which takes about 12 us a page; here it
+    /// Has the hypervisor take up pages the code was just given, in one call. Otherwise it does
+    /// so for each page when the code first touches it, which takes about 12 us a page; here it
     /// takes less than 1 us (measured on Windows 11 build 26300).
     ///
     /// Pages the host wrote to its disk are left for the code's touch: it may never come.
     /// That touch settles whatever is left out here, so a failure of the call changes nothing.
-    fn fill(&self, guest: u64, len: u64, write: bool) {
+    pub fn fill(&self, at: u64, len: u64, write: bool) {
         const AVOID_HARD_FAULTS: u32 = 1 << 1;
         static ADVISE: OnceLock<Option<Advise>> = OnceLock::new();
         let advise = ADVISE.get_or_init(|| {
@@ -192,7 +185,7 @@ impl Compartment {
         });
         let Some(advise) = advise else { return };
         let range = WHV_MEMORY_RANGE_ENTRY {
-            GuestAddress: guest,
+            GuestAddress: at,
             SizeInBytes: len,
         };
         let how = WHV_ADVISE_GPA_RANGE_POPULATE {
@@ -218,10 +211,10 @@ impl Compartment {
         }
     }
 
-    pub fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
+    pub fn detach(&self, at: u64, len: u64) -> Result<(), Error> {
         // SAFETY: the call takes plain values.
         check("WHvUnmapGpaRange", unsafe {
-            WHvUnmapGpaRange(self.partition, guest, len as u64)
+            WHvUnmapGpaRange(self.partition, at, len)
         })
     }
 
@@ -234,6 +227,7 @@ impl Compartment {
             let thread = Thread {
                 compartment: self,
                 index,
+                outdated: false,
             };
             return Ok(thread);
         }
@@ -252,6 +246,7 @@ impl Compartment {
         Ok(Thread {
             compartment: self,
             index,
+            outdated: false,
         })
     }
 }
@@ -329,6 +324,8 @@ unsafe impl Sync for Compartment {}
 pub struct Thread<'a> {
     compartment: &'a Compartment,
     index: u32,
+    /// The processor remembers a way that its page tables do not have any more.
+    outdated: bool,
 }
 
 pub enum Left {
@@ -342,10 +339,10 @@ pub enum Left {
         code: u32,
         address: u64,
     },
+    /// The page tables led to `at`, where the host has no memory.
     Memory {
-        address: u64,
-        write: bool,
-        execute: bool,
+        at: u64,
+        reason: i32,
     },
     Stopped {
         at: u64,
@@ -419,14 +416,13 @@ impl Thread<'_> {
         self.index as usize
     }
 
-    /// Runs the thread's code until it leaves the compartment for a reason of its own. What
-    /// it left for is said in the process's addresses, which `owners` knows.
-    pub fn run(&mut self, owners: &Owners) -> Result<Left, Error> {
+    /// Runs the thread's code until it leaves the compartment for a reason of its own.
+    pub fn run(&mut self) -> Result<Left, Error> {
         let compartment = self.compartment;
         let inside = &compartment.inside[self.index as usize];
         let forgot = &compartment.forgot[self.index as usize];
         inside.store(true, Ordering::SeqCst);
-        let left = self.run_inside(owners);
+        let left = self.run_inside();
         inside.store(false, Ordering::SeqCst);
         if compartment.forgets.load(Ordering::SeqCst) != forgot.load(Ordering::Relaxed) {
             compartment.moved();
@@ -435,19 +431,20 @@ impl Thread<'_> {
     }
 
     /// Follows the last telling to forget where the page tables led, if it has not yet.
-    fn follow(&self) -> Result<(), Error> {
+    fn follow(&mut self) -> Result<(), Error> {
         let forgot = &self.compartment.forgot[self.index as usize];
         let told = self.compartment.forgets.load(Ordering::SeqCst);
-        if forgot.load(Ordering::Relaxed) != told {
+        if self.outdated || forgot.load(Ordering::Relaxed) != told {
             // Giving a processor its top table is what makes it forget, as on real hardware.
             self.set(&[(Reg::Cr3, Value::Word(TOP_TABLE))])?;
+            self.outdated = false;
             forgot.store(told, Ordering::SeqCst);
             self.compartment.moved();
         }
         Ok(())
     }
 
-    fn run_inside(&mut self, owners: &Owners) -> Result<Left, Error> {
+    fn run_inside(&mut self) -> Result<Left, Error> {
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
         loop {
             self.follow()?;
@@ -475,6 +472,14 @@ impl Thread<'_> {
             }
         }
         let at = context.VpContext.Rip;
+        if context.ExitReason == WHvRunVpExitReasonException {
+            // SAFETY: an exception's exit fills this member of the union.
+            let exception = unsafe { &context.Anonymous.VpException };
+            // A page fault on an entry that is there. The tables may allow more by now than the
+            // processor remembers, and an exception that leaves the compartment does not have
+            // it look again.
+            self.outdated = exception.ExceptionType == 14 && exception.ErrorCode & 1 != 0;
+        }
         // SAFETY: each arm reads the member of the union its exit reason fills.
         Ok(unsafe {
             match context.ExitReason {
@@ -490,13 +495,11 @@ impl Thread<'_> {
                     }
                 }
                 WHvRunVpExitReasonMemoryAccess => {
-                    let access = &context.Anonymous.MemoryAccess;
-                    // The low two bits of the access info are the kind: read, write, execute.
-                    let kind = access.AccessInfo.AsUINT32 & 3;
+                    // The page tables lead to a page the host has nothing for (any more). The
+                    // code's own address is known on Intel's processors only.
                     Left::Memory {
-                        address: owners.address(access.Gpa),
-                        write: kind == 1,
-                        execute: kind == 2,
+                        at: context.Anonymous.MemoryAccess.Gpa,
+                        reason: context.ExitReason,
                     }
                 }
                 WHvRunVpExitReasonCanceled => Left::Stopped { at },
@@ -698,7 +701,7 @@ impl Drop for Thread<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Exit, Pages};
+    use crate::{Access, Exit, Pages};
 
     impl Thread<'_> {
         /// How often the thread stopped because the hypervisor had no page for what its code

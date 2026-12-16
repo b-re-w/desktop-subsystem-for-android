@@ -4,17 +4,17 @@
 //! page tables and a system call target before it runs 64-bit code in ring 3, so the
 //! compartment gets the smallest ones that work, and they are the same under every hypervisor:
 //!
-//! - Page tables that say where in the compartment each 1 GiB of the process's addresses is.
-//!   A process has the whole range of addresses a host program has, which is wider than the
-//!   compartment's own (a processor may have no more than 39 bits of those), so a part of it
-//!   gets a place when the process first has memory there. The guest's kernel decides which
-//!   pages a process has; the host carries that out by attaching and detaching memory, so the
-//!   second level translation the hypervisor keeps is the process's real page table, and no
-//!   page the kernel maps costs a write to these tables. The first place holds the fixed
-//!   pages, which no user address leads to.
+//! - Page tables for the process's addresses. The guest's kernel decides which pages a process
+//!   has, and the host writes an entry for each ([`crate::tables`]). A process has the whole
+//!   range of addresses a host program has, which is wider than the compartment's own (a
+//!   processor may have no more than 39 bits of those), and the entries lead from any of them
+//!   to where the page is in the compartment. No user address leads to the tables themselves
+//!   or to the fixed pages.
 //! - A system call target: two instructions in ring 0, `hlt` and `sysretq`. `hlt` leaves the
 //!   compartment, which is how the call reaches the host, and `sysretq` goes back to the
 //!   caller when the host resumes the thread.
+
+use dsx_memory::Access;
 
 /// A register of an x86-64 processor, by the name every hypervisor's interface maps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,15 +130,11 @@ pub const FIXED_LEN: u64 = 0x4000;
 /// translation), so they are attached for reading and writing.
 pub const TABLES: (u64, u64) = (TOP_TABLE, ENTRY_PAGE - TOP_TABLE);
 
-/// What one entry of a user table maps: the size of a place in the compartment.
-pub const REGION: u64 = 1 << 30;
-/// Where the user tables sit: one page for each 512 GiB of user addresses that has memory.
-pub const USER_TABLES: u64 = 1 << 20;
-/// How many there can be, which is all the top level has for user addresses.
-pub const USER_TABLES_MOST: usize = 256;
-// They are in the first place, behind the fixed pages.
-const _: () = assert!(FIXED_LEN <= USER_TABLES);
-const _: () = assert!(USER_TABLES + USER_TABLES_MOST as u64 * PAGE <= REGION);
+/// Where the page tables for the process's addresses sit, and where the room for them ends.
+pub const TABLES_AT: u64 = 1 << 30;
+pub const TABLES_END: u64 = 2 << 30;
+// They are behind the fixed pages, where no entry of ring 0's leads either.
+const _: () = assert!(FIXED_LEN <= TABLES_AT);
 
 /// The lowest address user code can use. Which of the first ones a process may have is the
 /// guest kernel's rule (its `mmap_min_addr`), and a null pointer faults as long as it has none.
@@ -163,6 +159,8 @@ const USER: u64 = 1 << 2;
 const ACCESSED: u64 = 1 << 5;
 const DIRTY: u64 = 1 << 6;
 const LARGE: u64 = 1 << 7;
+const NO_EXECUTE: u64 = 1 << 63;
+const ADDRESS: u64 = 0x000F_FFFF_FFFF_F000;
 
 const SELECTOR_RING0_CODE: u16 = 0x08;
 const SELECTOR_USER_DATA: u16 = 0x1B;
@@ -190,28 +188,34 @@ pub fn fixed_pages() -> Vec<u8> {
     pages
 }
 
-/// Where the top level's entry for the user table of `address` is among the fixed pages, and
-/// what it holds. The table sits where [`user_table_at`] says.
-pub fn top_entry(address: u64) -> (u64, u64) {
-    (
-        TOP_TABLE + (address >> 39) * 8,
-        user_table_at(address) | PRESENT | WRITABLE | USER | ACCESSED,
-    )
+/// The entry of a table above the last one that leads to the table at `table`. What the code may
+/// do is in the last one's entries.
+pub fn table_entry(table: u64) -> u64 {
+    table | PRESENT | WRITABLE | USER | ACCESSED
 }
 
-/// Where the user table of `address` sits in the compartment.
-pub fn user_table_at(address: u64) -> u64 {
-    USER_TABLES + (address >> 39) * PAGE
+/// The entry of a last table for the page at `page` of the compartment, which the code may use as
+/// `access` says. A processor has no pages that can be written or run and not read.
+pub fn page_entry(page: u64, access: Access) -> u64 {
+    let mut entry = page | PRESENT | USER | ACCESSED | DIRTY;
+    if access.write {
+        entry |= WRITABLE;
+    }
+    if !access.execute {
+        entry |= NO_EXECUTE;
+    }
+    entry
 }
 
-/// Where the entry of `address` is in its user table, and what it holds when the region's
-/// place in the compartment is `place`.
-pub fn region_entry(address: u64, place: u64) -> (usize, u64) {
-    assert!(place % REGION == 0);
-    (
-        (address >> 30) as usize % 512 * 8,
-        place | PRESENT | WRITABLE | USER | ACCESSED | DIRTY | LARGE,
-    )
+/// The page or the table `entry` leads to.
+pub fn leads_to(entry: u64) -> u64 {
+    entry & ADDRESS
+}
+
+/// Whether code that still goes by `before` reaches what it may not by `now`.
+pub fn takes_away(before: u64, now: u64) -> bool {
+    let moved = now & PRESENT == 0 || leads_to(before) != leads_to(now);
+    moved || before & !now & WRITABLE != 0 || now & !before & NO_EXECUTE != 0
 }
 
 /// The registers a thread starts with so that it runs 64-bit code in ring 3 at `entry` with its
@@ -281,21 +285,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr54_every_user_address_has_an_entry_of_its_own_in_the_tables() {
-        let mut seen = std::collections::HashSet::new();
-        for address in [USER_START, REGION, 511 * REGION, 512 * REGION, USER_END - 1] {
-            let (top, table) = top_entry(address);
-            assert!((TOP_TABLE..TOP_TABLE + 256 * 8).contains(&top));
-            assert_eq!(table & !0xFFF, user_table_at(address));
-            let (at, entry) = region_entry(address, 7 * REGION);
-            assert_eq!(entry & !0xFFF, 7 * REGION);
-            assert_eq!(entry & (USER | LARGE | PRESENT), USER | LARGE | PRESENT);
-            assert!(seen.insert((user_table_at(address), at)));
+    fn fr52_an_entry_allows_what_the_kernel_allows_and_no_more() {
+        let page = 0x12_3456_7000;
+        let read = page_entry(page, Access::READ);
+        let write = page_entry(page, Access::READ_WRITE);
+        let execute = page_entry(page, Access::READ_EXECUTE);
+        for entry in [read, write, execute] {
+            assert_eq!(leads_to(entry), page);
+            assert_eq!(entry & (PRESENT | USER), PRESENT | USER);
         }
-        assert_eq!(
-            user_table_at(USER_END - 1),
-            USER_TABLES + (USER_TABLES_MOST as u64 - 1) * PAGE
-        );
+        assert_eq!(read & (WRITABLE | NO_EXECUTE), NO_EXECUTE);
+        assert_eq!(write & (WRITABLE | NO_EXECUTE), WRITABLE | NO_EXECUTE);
+        assert_eq!(execute & (WRITABLE | NO_EXECUTE), 0);
+        // More of the same page takes nothing away; less of it, another page or none does.
+        assert!(!takes_away(read, write) && !takes_away(read, execute));
+        assert!(takes_away(write, read) && takes_away(execute, read));
+        assert!(takes_away(read, page_entry(page + PAGE, Access::READ)));
+        assert!(takes_away(read, 0));
     }
 
     #[test]

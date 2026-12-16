@@ -18,14 +18,16 @@
 // A compartment exists on the hosts whose hypervisor this package drives so far. A Linux host
 // needs none: there the guest's kernel checks each call and passes it to the host's kernel.
 #[cfg(windows)]
+mod blocks;
+#[cfg(windows)]
 pub mod channel;
 #[cfg(windows)]
 pub mod compartment;
 pub mod extended;
 #[cfg(windows)]
-mod regions;
-#[cfg(windows)]
 pub mod stop;
+#[cfg(windows)]
+mod tables;
 pub mod x86_64;
 
 #[cfg(windows)]

@@ -70,13 +70,6 @@ impl Process {
         let (space, changes) = &mut *memory;
         Ok(space.apply(&self.compartment, &changes.take())?)
     }
-
-    /// Whether `address` is in a part of the address space that had given way to another and
-    /// is back now: the code touches it again, and the kernel need not hear of it.
-    fn bring_back(&self, address: u64) -> Result<bool, Failure> {
-        let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
-        Ok(memory.0.bring_back(&self.compartment, address)?)
-    }
 }
 
 /// More than any processor's XSAVE area: a longer one is not an area.
@@ -123,7 +116,7 @@ fn run(start: Start) -> Result<i32, Failure> {
             let started = match control.request(Request::Spawned) {
                 Some(Reply::Spawn(handles)) => spawn(&starts, handles),
                 // The kernel took something away while a thread of the process runs its code.
-                // The hypervisor detaches the pages under the running thread.
+                // The thread is taken out of the compartment to forget it, and goes on.
                 Some(Reply::Apply) => starts.apply().map(|()| {
                     control.request(Request::Applied);
                 }),
@@ -247,11 +240,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::End => return Ok(None),
             Reply::Exit(status) => return Ok(Some(status)),
         }
-        let mut left = thread.run()?;
-        while matches!(left, Exit::Memory { address, .. } if process.bring_back(address)?) {
-            left = thread.run()?;
-        }
-        request = match left {
+        request = match thread.run()? {
             Exit::Syscall => {
                 let registers = thread.get(&x86_64::SYSCALL)?;
                 Request::Syscall(Call {

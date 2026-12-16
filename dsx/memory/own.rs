@@ -9,6 +9,7 @@
 //! and the page that the kernel calls the one at byte `at` of the pool is at byte `at` of them.
 //! So nobody keeps a table of where the pages are. The addresses take no memory.
 
+use crate::space::Memory;
 use crate::PAGE;
 use std::io::Result;
 
@@ -40,6 +41,15 @@ impl Own {
         assert!(at < self.len, "the page is not one of the pool's");
         // SAFETY: inside the addresses, which are `len` bytes.
         unsafe { self.host.base().add(at as usize) }
+    }
+
+    /// All the addresses.
+    pub(crate) fn memory(&self) -> Memory {
+        Memory {
+            base: self.host.base(),
+            len: self.len,
+            write: true,
+        }
     }
 
     /// Has the pages from `at` for `len` bytes be there. One that was not reads as zeros; one

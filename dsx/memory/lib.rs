@@ -44,7 +44,7 @@ pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux"))]
 pub use pool::Pool;
 #[cfg(windows)]
-pub use space::{AddressSpace, Attach, Change};
+pub use space::{AddressSpace, Attach, Change, Memory};
 #[cfg(any(windows, target_os = "linux"))]
 pub use window::Window;
 
@@ -54,7 +54,3 @@ pub const PAGE: u64 = 4096;
 /// How much of a file one view shows, and one piece of a pool's room for files. The host places
 /// a view only at a multiple of it.
 pub const VIEW: u64 = 64 << 10;
-
-/// The size of the parts a process's addresses are taken in when a compartment makes room for
-/// them: what one entry of an x86-64 processor's third level page table maps.
-pub const REGION: u64 = 1 << 30;

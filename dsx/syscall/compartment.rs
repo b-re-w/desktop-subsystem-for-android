@@ -7,11 +7,11 @@
 //! kernel: a system call, a touch of memory that is not attached, a fault. Then the thread
 //! leaves the compartment and [`Thread::run`] returns what happened.
 
+use crate::blocks::{Blocks, BLOCK};
 use crate::extended::{self, Layout};
-use crate::regions::{Owners, Regions, Table};
+use crate::tables::Tables;
 use crate::x86_64::{self, Reg, Value};
-pub use dsx_memory::Access;
-use std::sync::atomic::{AtomicU64, Ordering};
+pub use dsx_memory::{Access, Memory};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 #[cfg(windows)]
@@ -81,39 +81,49 @@ impl From<std::io::Error> for Error {
     }
 }
 
-/// What an attach fails with when the compartment has no room for one more region of the
-/// process's addresses, until [`Compartment::vacate`] makes some.
+/// What an attach fails with when the compartment has no addresses left.
 const FULL: Error = Error {
-    call: "making room for more of a process's addresses",
+    call: "making room for more of a process's memory",
     code: 0,
 };
 
-/// The most regions a compartment has room for. A processor may have addresses for far more,
-/// and the record of them is memory of every process.
-const ROOM_MOST: usize = 4095;
-
-/// How many regions this computer's compartments have room for: what the processor's own
-/// addresses can tell apart, without the one the fixed pages are in.
-fn room() -> usize {
+/// Where the room for the process's memory ends: what every processor of this computer can
+/// address, and no more than 4 TiB.
+fn end() -> u64 {
     // Leaf 0x8000_0008 says in its low byte how many bits a physical address has.
     let bits = core::arch::x86_64::__cpuid(0x8000_0008).eax & 0xFF;
-    let regions = 1usize << bits.clamp(36, 48).saturating_sub(30);
-    (regions - 1).min(ROOM_MOST)
+    1 << bits.clamp(36, 42)
+}
+
+/// The ways from the process's addresses to its memory.
+struct Ways {
+    tables: Tables,
+    blocks: Blocks,
+    /// A processor may remember a way that is not there any more.
+    stale: bool,
+    /// Entries that are out of the tables while a thread finds which of them it used.
+    hidden: Vec<(u64, u64)>,
+}
+
+impl Ways {
+    /// Has the hidden entries be there again. A thread that did not use them yet hides them
+    /// once more.
+    fn show(&mut self) {
+        for (guest, entry) in self.hidden.drain(..) {
+            self.tables.show(guest, entry);
+        }
+    }
 }
 
 /// One guest process's isolation compartment.
 pub struct Compartment {
     host: host::Compartment,
-    // Which region of the process's addresses is where.
-    regions: Mutex<Regions>,
-    owners: Owners,
+    ways: Mutex<Ways>,
     trap: SyscallTrap,
     layout: Layout,
     // The parts the hypervisor keeps in a thread's extended state: the second word of the
     // area's header, which is the same for every thread.
     blank: OnceLock<Vec<u8>>,
-    // The fixed pages, kept for as long as they are attached.
-    fixed: Pages,
 }
 
 impl Compartment {
@@ -129,50 +139,37 @@ impl Compartment {
     /// of its own. Windows refuses memory for a second one in the same process (measured on
     /// Windows 11 build 26300: the first attach fails with 0xC0370008).
     pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
-        Self::with_room(trap, room())
-    }
-
-    /// A compartment with room for `regions` regions of 1 GiB at a time, which is no more than
-    /// the computer's processors have addresses for.
-    pub fn with_room(trap: SyscallTrap, regions: usize) -> Result<Self, Error> {
-        let (regions, owners) = Regions::new(regions);
         let host = host::Compartment::new(trap)?;
-        let mut fixed = Pages::new(x86_64::FIXED_LEN as usize);
-        fixed.bytes_mut().copy_from_slice(&x86_64::fixed_pages());
-        // SAFETY: `fixed` lives as long as the compartment, which detaches nothing before it
-        // is dropped, and the drop order below releases the compartment first.
+        let mut tables = Tables::new();
+        // SAFETY: the fixed pages live as long as `tables`, which the drop order of the fields
+        // releases after the compartment.
         unsafe {
-            let start = fixed.bytes_mut().as_mut_ptr();
-            let (tables, tables_len) = x86_64::TABLES;
-            host.attach(
-                tables,
-                start.add(tables as usize),
-                tables_len as usize,
-                Access::READ_WRITE,
-            )?;
-            host.attach(
-                x86_64::ENTRY_PAGE,
-                start.add(x86_64::ENTRY_PAGE as usize),
-                x86_64::PAGE as usize,
-                Access::READ_EXECUTE,
-            )?;
+            let (at, len) = x86_64::TABLES;
+            host.attach(at, tables.fixed(at), len as usize, true)?;
+            let at = x86_64::ENTRY_PAGE;
+            host.attach(at, tables.fixed(at), x86_64::PAGE as usize, false)?;
         }
         Ok(Compartment {
             host,
-            regions: Mutex::new(regions),
-            owners,
+            ways: Mutex::new(Ways {
+                tables,
+                blocks: Blocks::new(x86_64::TABLES_END, end()),
+                stale: false,
+                hidden: Vec::new(),
+            }),
             trap,
             layout: Layout::of_this_processor(),
             blank: OnceLock::new(),
-            fixed,
         })
     }
 
     /// Attaches `len` bytes of host memory at `guest`, for the code to use as `access` says.
+    /// What was attached there is not any more.
     ///
     /// # Safety
-    /// `memory` must be page aligned and stay valid until it is detached or the compartment is
-    /// dropped. Code in the compartment reads and writes it at any time.
+    /// `memory` must be page aligned and stay valid until it is released
+    /// ([`Compartment::release`]) or the compartment is dropped. Code in the compartment reads
+    /// and writes it at any time while it is attached.
     pub unsafe fn attach(
         &self,
         guest: u64,
@@ -180,54 +177,117 @@ impl Compartment {
         len: usize,
         access: Access,
     ) -> Result<(), Error> {
-        debug_assert!(guest + len as u64 <= x86_64::USER_END);
-        for (guest, offset, len) in pieces(guest, len) {
-            let at = self.place(guest)?;
-            self.host.attach(at, memory.add(offset), len, access)?;
+        let whole = Memory {
+            base: memory,
+            len: len as u64,
+            write: true,
+        };
+        self.attach_part(guest, whole, 0, len as u64, access)?;
+        self.settle()
+    }
+
+    /// Attaches the `len` bytes at `at` of `memory` at `guest`. What was attached there is not
+    /// any more; a thread may reach it until [`Compartment::settle`].
+    ///
+    /// # Safety
+    /// As [`Compartment::attach`], for the whole of `memory`.
+    unsafe fn attach_part(
+        &self,
+        guest: u64,
+        memory: Memory,
+        at: u64,
+        len: u64,
+        access: Access,
+    ) -> Result<(), Error> {
+        debug_assert!(guest + len <= x86_64::USER_END && at + len <= memory.len);
+        let mut ways = self.ways();
+        ways.show();
+        let Ways {
+            tables,
+            blocks,
+            stale,
+            ..
+        } = &mut *ways;
+        let mut done = 0;
+        while done < len {
+            let from = at + done;
+            let (index, within) = (from / BLOCK, from % BLOCK);
+            let here = (BLOCK - within).min(len - done);
+            let whole = (memory.len - index * BLOCK).min(BLOCK);
+            let base = memory.base as usize;
+            let (place, new) = blocks.place(base, index, whole).ok_or(FULL)?;
+            if new {
+                let start = memory.base.add((index * BLOCK) as usize);
+                self.host
+                    .attach(place, start, whole as usize, memory.write)?;
+            }
+            let first = place + within;
+            let table = |at, table, len| {
+                if at + len as u64 > x86_64::TABLES_END {
+                    return Err(FULL);
+                }
+                // SAFETY: a table's memory lives as long as `tables`, as the fixed pages do.
+                unsafe { self.host.attach(at, table, len, true) }
+            };
+            let mut kept = 0;
+            tables.put(
+                guest + done,
+                here / x86_64::PAGE,
+                |page| x86_64::page_entry(first + page * x86_64::PAGE, access),
+                table,
+                |before, now| {
+                    *stale |= x86_64::takes_away(before, now);
+                    kept += u64::from(x86_64::leads_to(before) == x86_64::leads_to(now));
+                },
+            )?;
+            // Pages that were there already, with another access, were taken up then.
+            if kept * x86_64::PAGE < here {
+                self.host.fill(first, here, access.write);
+            }
+            done += here;
         }
         Ok(())
     }
 
-    /// Where `guest` is in the compartment, with a place given to its region if it has none.
-    fn place(&self, guest: u64) -> Result<u64, Error> {
-        let lead = |table: Table| -> Result<(), Error> {
-            let (at, entry) = table.entry;
-            // SAFETY: the table is a page that lives as long as the compartment. The entry is
-            // inside the fixed pages, which only processors read besides.
-            unsafe {
-                let len = x86_64::PAGE as usize;
-                self.host
-                    .attach(table.at, table.memory, len, Access::READ_WRITE)?;
-                let entry_at = self.fixed.bytes().as_ptr().add(at as usize) as *mut u64;
-                AtomicU64::from_ptr(entry_at).store(entry, Ordering::SeqCst);
-            }
-            Ok(())
-        };
-        self.regions().place(&self.owners, guest, lead)?.ok_or(FULL)
-    }
-
-    fn regions(&self) -> MutexGuard<'_, Regions> {
-        self.regions.lock().unwrap_or_else(|held| held.into_inner())
+    fn ways(&self) -> MutexGuard<'_, Ways> {
+        self.ways.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// Detaches what is attached in `len` bytes from `guest`.
     pub fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
-        for (guest, _, len) in pieces(guest, len) {
-            let at = self.regions().find(guest);
-            if let Some(at) = at {
-                self.host.detach(at, len)?;
-            }
+        self.detach_part(guest, len as u64);
+        self.settle()
+    }
+
+    fn detach_part(&self, guest: u64, len: u64) {
+        let mut ways = self.ways();
+        ways.show();
+        let Ways { tables, stale, .. } = &mut *ways;
+        tables.take(guest, guest + len, |_| *stale = true);
+    }
+
+    /// Returns once no thread reaches what was detached or replaced before. One that runs its
+    /// code is taken out for it, and goes on.
+    fn settle(&self) -> Result<(), Error> {
+        let mut ways = self.ways();
+        if std::mem::take(&mut ways.stale) {
+            self.host.forget_ways()?;
+            ways.tables.forgotten();
+            ways.blocks.forgotten();
         }
         Ok(())
     }
 
-    /// Takes the room of the regions that begin at `regions` back, for others to have. Nothing
-    /// is attached in them. Threads that run their code are taken out and go on, so that none
-    /// still knows the way to a place that becomes another's.
-    pub fn vacate(&self, regions: &[u64]) -> Result<(), Error> {
-        let places = self.regions().close(regions);
-        self.host.forget_ways()?;
-        self.regions().release(places);
+    /// Lets go of host memory that nothing is attached from any more. It need not stay valid
+    /// after this.
+    pub fn release(&self, memory: Memory) -> Result<(), Error> {
+        let mut ways = self.ways();
+        let blocks = memory.len.div_ceil(BLOCK);
+        for (place, len) in ways.blocks.release(memory.base as usize, blocks) {
+            self.host.detach(place, len)?;
+            // Its place is another's only after the processors forgot it.
+            ways.stale = true;
+        }
         Ok(())
     }
 
@@ -266,8 +326,7 @@ impl Compartment {
         let (_, held) = extended::header(blank).expect("an area has its header");
         let thread = Thread {
             host,
-            layout: &self.layout,
-            owners: &self.owners,
+            compartment: self,
             features: held & extended::USER,
             trap: self.trap,
             in_target: false,
@@ -299,8 +358,7 @@ impl Compartment {
 /// A thread of a guest process, which runs in the process's compartment.
 pub struct Thread<'a> {
     host: host::Thread<'a>,
-    layout: &'a Layout,
-    owners: &'a Owners,
+    compartment: &'a Compartment,
     // The parts of the extended state the thread's code may use: its XCR0.
     features: u64,
     trap: SyscallTrap,
@@ -336,7 +394,7 @@ impl Thread<'_> {
             return Ok(Exit::Stopped);
         }
         self.in_target = false;
-        match self.host.run(self.owners)? {
+        match self.run_code()? {
             host::Left::Halted { at }
                 if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
             {
@@ -365,8 +423,8 @@ impl Thread<'_> {
                 ])?;
                 Ok(Exit::Syscall)
             }
-            // A page fault: the process has no memory in the address's whole region, or ring 3
-            // reached for ring 0's. The error code says what the code was doing.
+            // A page fault: no entry for the address allows it. The error code says what the
+            // code was doing.
             host::Left::Exception {
                 vector: 14,
                 code,
@@ -394,15 +452,6 @@ impl Thread<'_> {
                 Ok(Exit::Fault { vector: 3 })
             }
             host::Left::Exception { vector, .. } => Ok(Exit::Fault { vector }),
-            host::Left::Memory {
-                address,
-                write,
-                execute,
-            } => Ok(Exit::Memory {
-                address,
-                write,
-                execute,
-            }),
             host::Left::Stopped { at }
                 if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
             {
@@ -419,8 +468,37 @@ impl Thread<'_> {
                 Ok(Exit::Syscall)
             }
             host::Left::Stopped { .. } => Ok(Exit::Stopped),
-            host::Left::Broken { reason } => Ok(Exit::Broken { reason }),
+            // The tables themselves are not there.
+            host::Left::Memory { reason, .. } | host::Left::Broken { reason } => {
+                Ok(Exit::Broken { reason })
+            }
         }
+    }
+
+    /// Runs the thread until it leaves for a reason the kernel can be told.
+    ///
+    /// Where the host has no memory for a page the code reached for, the kernel is to know
+    /// which address of the process's that was. More than one may lead to the page, and AMD's
+    /// processors do not say which the code used. So the instruction runs again with no entry
+    /// that leads to the page, for which every processor says the address.
+    fn run_code(&mut self) -> Result<host::Left, Error> {
+        let mut hid = false;
+        let left = loop {
+            match self.host.run() {
+                Ok(host::Left::Memory { at, .. }) if at >= x86_64::TABLES_END => {
+                    let mut ways = self.compartment.ways();
+                    let hidden = ways.tables.hide(at);
+                    ways.hidden.extend(hidden);
+                    hid = true;
+                    self.compartment.host.forget_ways()?;
+                }
+                left => break left,
+            }
+        };
+        if hid {
+            self.compartment.ways().show();
+        }
+        left
     }
 
     /// The values of `registers`, in their order.
@@ -445,6 +523,7 @@ impl Thread<'_> {
     pub fn extended(&self) -> Result<Vec<u8>, Error> {
         let area = self.host.area()?;
         Ok(self
+            .compartment
             .layout
             .to_standard(&area, self.features)
             .expect("the hypervisor's area is a whole compacted one"))
@@ -463,6 +542,7 @@ impl Thread<'_> {
         // The processor's own word for the bits of MXCSR it knows, beside MXCSR.
         let mxcsr_mask = u32::from_le_bytes(area[28..32].try_into().expect("four bytes"));
         if !self
+            .compartment
             .layout
             .into_compacted(standard, self.features, mxcsr_mask, &mut area)
         {
@@ -512,19 +592,6 @@ impl Thread<'_> {
         self.in_target = false;
         Ok(())
     }
-}
-
-/// The parts of `len` bytes at `guest` that are each in one region: where each begins, how far
-/// into the bytes that is, and its length.
-fn pieces(guest: u64, len: usize) -> impl Iterator<Item = (u64, usize, usize)> {
-    let mut offset = 0;
-    std::iter::from_fn(move || {
-        let at = guest + offset as u64;
-        let here = (len - offset).min((x86_64::REGION - at % x86_64::REGION) as usize);
-        let piece = (offset < len).then_some((at, offset, here));
-        offset += here;
-        piece
-    })
 }
 
 /// Page aligned host memory, zeroed, for attaching to a compartment.
@@ -585,23 +652,25 @@ impl dsx_memory::Attach for Compartment {
     unsafe fn attach(
         &self,
         guest: u64,
-        memory: *mut u8,
-        len: usize,
+        memory: Memory,
+        at: u64,
+        len: u64,
         access: Access,
     ) -> Result<(), Error> {
         // SAFETY: the caller's contract is this method's own.
-        unsafe { Compartment::attach(self, guest, memory, len, access) }
+        unsafe { self.attach_part(guest, memory, at, len, access) }
     }
 
-    fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
-        Compartment::detach(self, guest, len)
+    fn detach(&self, guest: u64, len: u64) -> Result<(), Error> {
+        self.detach_part(guest, len);
+        Ok(())
     }
 
-    fn is_full(error: &Error) -> bool {
-        *error == FULL
+    fn settle(&self) -> Result<(), Error> {
+        Compartment::settle(self)
     }
 
-    fn vacate(&self, regions: &[u64]) -> Result<(), Error> {
-        Compartment::vacate(self, regions)
+    fn release(&self, memory: Memory) -> Result<(), Error> {
+        Compartment::release(self, memory)
     }
 }
