@@ -51,6 +51,50 @@ mod host_api {
     dsa_host_core::android_api_conformance!(pipe_local_pair());
 }
 
+/// Where the guest's kernel is a program of this host, its connections come over a pipe.
+mod link {
+    use super::*;
+    use dsa_host_windows::pipe::{current_user_sid, LinkForm, LinkListener};
+
+    fn link_pair() -> (Box<dyn Listener>, Box<dyn Connector>) {
+        let name = fresh_name();
+        let user = current_user_sid().unwrap();
+        let listener = LinkListener::bind(&name, &user, LinkForm::Messages).unwrap();
+        (Box::new(listener), Box::new(NamedPipeConnector { name }))
+    }
+
+    dsa_transport::transport_conformance!(link_pair());
+
+    #[test]
+    fn pr1_bytes_come_as_the_guest_wrote_them() {
+        use std::io::Write;
+        let name = fresh_name();
+        let user = current_user_sid().unwrap();
+        let mut listener = LinkListener::bind(&name, &user, LinkForm::Bytes).unwrap();
+        let mut guest = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(format!(r"\\.\pipe\{name}"))
+            .unwrap();
+        guest.write_all(b"stream").unwrap();
+        let mut host = listener.accept(Some(Duration::from_secs(10))).unwrap();
+        let mut bytes = [0; 16];
+        let read = host.recv_into(&mut bytes).unwrap().unwrap();
+        assert_eq!(&bytes[..read], b"stream");
+    }
+
+    #[test]
+    fn pr1_no_other_process_listens_as_the_service() {
+        // The kernel tells the service's pipe from another process's by whose it is.
+        let system = "S-1-5-18";
+        if current_user_sid().unwrap() == system {
+            return;
+        }
+        let listener = LinkListener::bind(&fresh_name(), system, LinkForm::Messages);
+        assert!(listener.is_err());
+    }
+}
+
 #[test]
 fn pr5_the_service_learns_the_clients_user_from_windows() {
     let name = fresh_name();
