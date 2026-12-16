@@ -2,6 +2,7 @@
 //! hypervisor. Without the capability no program inside could make a compartment.
 
 use crate::tie::host::Tie;
+use dsx_base::user::text_of_sid;
 use std::ffi::c_void;
 use std::io::{Error, ErrorKind, Result};
 use std::os::windows::ffi::OsStrExt;
@@ -143,6 +144,22 @@ impl Container {
                 unsafe { FreeSid(this) };
                 Err(error)
             }
+        }
+    }
+
+    pub(crate) fn identity(name: &str) -> Result<String> {
+        let name = wide(name.as_ref());
+        let mut this: PSID = null_mut();
+        // SAFETY: the name ends with a zero.
+        match unsafe { DeriveAppContainerSidFromAppContainerName(name.as_ptr(), &mut this) } {
+            0 => {}
+            result => return Err(failed(result)),
+        }
+        // SAFETY: the identifier was made above, nothing else holds it, and it is freed once.
+        unsafe {
+            let text = text_of_sid(this);
+            FreeSid(this);
+            text
         }
     }
 

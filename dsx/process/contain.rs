@@ -29,6 +29,12 @@ impl Container {
         host::Container::remove(name)
     }
 
+    /// What the host calls the container `name` where it says who may reach something, such as
+    /// the owner of a named pipe. It is the same whether or not the container was made yet.
+    pub fn identity(name: &str) -> Result<String> {
+        host::Container::identity(name)
+    }
+
     /// Lets programs inside read and run what is in `folder` and below it, which is where the
     /// programs themselves are.
     pub fn admit(&self, folder: &Path) -> Result<()> {

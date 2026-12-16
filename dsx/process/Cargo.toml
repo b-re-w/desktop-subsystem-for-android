@@ -31,6 +31,7 @@ dsx-transport.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # The job that ends a guest process with the kernel's process, and the container they run in.
+dsx-base.workspace = true
 windows-sys = { version = "0.61", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
