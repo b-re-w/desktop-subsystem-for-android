@@ -170,6 +170,9 @@ REMOVED_APEXES = [
     "com.android.hardware.threadnetwork",
     "com.google.cf.nfc",
     "com.google.cf.rild",
+    # The lights (com.google.cf.light): a phone's notification light, which Cuttlefish shows on its
+    # host over vsock. The HAL aborts where there is no vsock.
+    "com.google.cf.light",
 ] + [
     # Cuttlefish's example HALs for devices a desktop VM does not have. Each ran as a process
     # of its own from boot (about 1 MiB of PSS, plus its page tables, kernel stacks and binder
@@ -606,8 +609,10 @@ ADB_PROPS = {
     "service.adb.listen_addrs": f"vsock:{ADB_VSOCK_PORT}",
     "persist.sys.usb.config": "none",
 }
-# Cuttlefish's product properties make adbd listen on TCP port 5555 as well; that goes.
-DROPPED_PROPS = {"persist.adb.tcp.port", "service.adb.tcp.port"}
+# Cuttlefish's product properties make adbd listen on TCP port 5555 as well; that goes. So does the
+# vsock port the trace service takes for virtual machines that Android would run: there are none,
+# and without vsock the service ends at each start because of it.
+DROPPED_PROPS = {"persist.adb.tcp.port", "service.adb.tcp.port", "traced.relay_producer_port"}
 
 # Shared memory goes through memfd: libcutils falls back to /dev/ashmem unless this is
 # set, and DSA's kernel has no ashmem driver (its memfds answer the ashmem ioctls).
@@ -10639,10 +10644,6 @@ def kernel_cmdline(partition_cmdline, hwcomposer=False, arch=DEFAULT_ARCH, camer
         # init_graphics.vendor.rc copies it to ro.opengles.version, which the build.prop files
         # have already claimed with the same value (OPENGLES_VERSION).
         f"androidboot.opengles.version={OPENGLES_VERSION}",
-        # The Cuttlefish lights HAL listens on this vsock port for a host client; without
-        # one it binds port 0, which only privileged processes may, and aborts. No host
-        # client connects; DSA's own ports are 5000-5001, 5555 (adb) and 5566-5567.
-        "androidboot.vsock_lights_port=6900",
         # setup_wifi makes wlan0's MAC address from this number and exits without it.
         f"androidboot.wifi_mac_prefix={WIFI_MAC_PREFIX}",
         *(f"androidboot.vendor.apex.{module}={apex}"
