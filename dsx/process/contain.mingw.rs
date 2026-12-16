@@ -10,7 +10,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_ALREADY_EXISTS,
     ERROR_SUCCESS, GENERIC_EXECUTE, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0,
+    WAIT_ABANDONED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     GetNamedSecurityInfoW, SetEntriesInAclW, SetNamedSecurityInfoW, EXPLICIT_ACCESS_W,
@@ -29,11 +29,12 @@ use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, CREATE_SUSPENDED, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
+    GetExitCodeProcess, InitializeProcThreadAttributeList, ReleaseMutex, ResumeThread,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 /// The capability the hypervisor's device admits.
@@ -68,6 +69,45 @@ fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
 /// An error of a call that answers with an `HRESULT`.
 fn failed(result: i32) -> Error {
     Error::from_raw_os_error(result)
+}
+
+/// One program at a time changes who may use a folder, for as long as this is held. The host has
+/// no call that adds to a folder's list or takes from it: the list is read, changed and written
+/// whole. Two kernels that start or end at once, each in a container of its own, share the folder
+/// their programs are in, and one would write the list back without what the other had changed.
+struct Turn(HANDLE);
+
+impl Turn {
+    fn take() -> Result<Self> {
+        let name = wide("Local\\dsx.rights-to-folders".as_ref());
+        // SAFETY: the name ends with a zero, and no attributes are given.
+        let turn = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+        if turn.is_null() {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: the handle was made above. One that a program left as it ended is free too, and
+        // the list it may have left is whole.
+        match unsafe { WaitForSingleObject(turn, INFINITE) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(turn)),
+            _ => {
+                let why = Error::last_os_error();
+                // SAFETY: the handle is this function's own.
+                unsafe { CloseHandle(turn) };
+                Err(why)
+            }
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this value's own, and this thread took the turn: the value is
+        // never sent to another.
+        unsafe {
+            ReleaseMutex(self.0);
+            CloseHandle(self.0);
+        }
+    }
 }
 
 impl Container {
@@ -117,6 +157,7 @@ impl Container {
 
     pub(crate) fn admit(&self, folder: &Path, right: Right) -> Result<()> {
         let folder = wide(folder.as_os_str());
+        let _turn = Turn::take()?;
         let mut list: *mut ACL = null_mut();
         let mut descriptor: *mut c_void = null_mut();
         // SAFETY: the path ends with a zero, and only the access list is asked for.

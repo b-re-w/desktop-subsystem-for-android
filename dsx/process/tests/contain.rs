@@ -142,3 +142,45 @@ fn inside() {
         other => panic!("the code's system call was expected, not {other:?}"),
     }
 }
+
+/// Kernels that start and end at the same time change who may use the folder of their programs
+/// at the same time, and none of them undoes what another did.
+#[test]
+fn fr52_containers_are_let_into_one_folder_at_the_same_time() {
+    const CONTAINERS: usize = 8;
+    let folder = std::env::temp_dir().join(format!("dsx-rights-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let rights = || {
+        let told = std::process::Command::new("icacls").arg(&folder).output();
+        told.unwrap().stdout.iter().filter(|&&b| b == b'\n').count()
+    };
+    let before = rights();
+    // One for the folder and one for what is below it.
+    const EACH: usize = 2;
+    let names: Vec<String> = (0..CONTAINERS)
+        .map(|number| format!("dsx.test.rights{number}"))
+        .collect();
+    let containers: Vec<Container> = names
+        .iter()
+        .map(|name| Container::open(name).unwrap())
+        .collect();
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        for let_in in [true, false] {
+            std::thread::scope(|threads| {
+                for container in &containers {
+                    threads.spawn(|| match let_in {
+                        true => container.admit(&folder).unwrap(),
+                        false => container.dismiss(&folder).unwrap(),
+                    });
+                }
+            });
+            seen.push((rights() - before) / EACH);
+        }
+    }
+    for name in &names {
+        Container::remove(name).unwrap();
+    }
+    std::fs::remove_dir(&folder).unwrap();
+    assert_eq!(seen, [CONTAINERS, 0].repeat(20));
+}
