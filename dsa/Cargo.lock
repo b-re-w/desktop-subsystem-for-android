@@ -696,6 +696,7 @@ dependencies = [
  "dsx-base",
  "dsx-kernel",
  "dsx-memory",
+ "dsx-names",
  "dsx-process",
  "dsx-protocol",
  "dsx-transport",
@@ -728,6 +729,14 @@ dependencies = [
 
 [[package]]
 name = "dsx-memory"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-names"
 version = "0.1.0"
 dependencies = [
  "libc",

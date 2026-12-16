@@ -1,24 +1,20 @@
-//! The host's resolver on Linux, which answers the guest's DNS queries ([`crate::dns`]):
-//! `getaddrinfo` through the name service switch, and `res_query` from libc (glibc 2.34 and
-//! later) or libresolv. What their answers become is [`crate::dns::system`]'s.
+//! The host's resolver on macOS, which answers the guest's DNS queries ([`crate`]):
+//! `getaddrinfo` through mDNSResponder, and `res_query` from libresolv. What their answers
+//! become is [`crate::system`]'s.
 
 use std::ffi::{c_int, CStr};
 use std::net::IpAddr;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
-use crate::dns::system::{self, Entry, Lookup, ResQuery, SystemCalls};
-use crate::dns::wire::{Question, CLASS_IN};
-use crate::dns::{HostResolver, Resolution};
+use crate::system::{self, Entry, Lookup, ResQuery, SystemCalls};
+use crate::wire::{Question, CLASS_IN};
+use crate::{HostResolver, Resolution};
 
-/// The names `res_query` goes by in glibc.
-const NAMES: [&CStr; 2] = [c"res_query", c"__res_query"];
+/// The names `res_query` goes by in libresolv, whose header renames it `res_9_query`.
+const NAMES: [&CStr; 2] = [c"res_query", c"res_9_query"];
 
-/// The library that holds `res_query` before glibc 2.34.
-const LIBRARIES: [&CStr; 1] = [c"libresolv.so.2"];
-
-/// glibc's code for a name that has addresses, but none of the family asked for. The libc
-/// crate does not export it, so its value comes from glibc's `netdb.h`; musl gives no -9.
-const EAI_ADDRFAMILY: c_int = -9;
+/// The library that holds `res_query`, by its name and by its path.
+const LIBRARIES: [&CStr; 2] = [c"libresolv.9.dylib", c"/usr/lib/libresolv.9.dylib"];
 
 fn res_query_fn() -> Option<ResQuery> {
     static FOUND: OnceLock<Option<usize>> = OnceLock::new();
@@ -37,6 +33,9 @@ fn res_query_fn() -> Option<ResQuery> {
     // SAFETY: the address of res_query, whose signature resolv.h gives and ResQuery repeats.
     address.map(|address| unsafe { std::mem::transmute::<usize, ResQuery>(address) })
 }
+
+/// macOS's `res_query` keeps its state in one global, so its calls take turns here.
+static RES_QUERY_TURN: Mutex<()> = Mutex::new(());
 
 /// One entry of `getaddrinfo`'s list.
 fn entry_of(entry: &libc::addrinfo) -> Entry {
@@ -74,6 +73,7 @@ impl SystemCalls for SystemResolver {
 
     fn res_query(&self, name: &CStr, qtype: u16, answer: &mut [u8]) -> Option<c_int> {
         let query = res_query_fn()?;
+        let _turn = RES_QUERY_TURN.lock().unwrap_or_else(|e| e.into_inner());
         // SAFETY: a NUL-terminated name and a buffer of the length given.
         Some(unsafe {
             query(
@@ -98,7 +98,6 @@ impl SystemCalls for SystemResolver {
         match code {
             0 => {}
             libc::EAI_NONAME => return Lookup::NoName,
-            libc::EAI_NODATA | EAI_ADDRFAMILY => return Lookup::NoData,
             other => {
                 // SAFETY: gai_strerror gives a static string for any code.
                 let why = unsafe { CStr::from_ptr(libc::gai_strerror(other)) };

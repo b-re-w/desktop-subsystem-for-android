@@ -12,6 +12,7 @@ path = "lib.rs"
 
 [dependencies]
 dsx-base.workspace = true
+dsx-names.workspace = true
 # The addresses of the networks the host is on.
 dsx-kernel.workspace = true
 # The session's states, whose changes are moments when the host's memory is read.
@@ -31,8 +32,7 @@ serde_json = "1"
 [target.'cfg(windows)'.dependencies]
 # The computer's physical memory, which the power follow reads when Windows says to.
 dsx-memory.workspace = true
-# The system's resolver (`DnsQueryEx`, `DnsQueryRaw`), its certificate stores in the
-# registry, and the display configuration the built-in screen's rotation is read from. The
+# The system's certificate stores in the registry, and the display configuration the built-in screen's rotation is read from. The
 # game controllers through XInput, and their raw input (each controller's HID reports and
 # arrivals, read through hid.dll's parser) on a message-only window. The power status and
 # the memory resource notifications. The notifications of the Wi-Fi's signal.
@@ -42,7 +42,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     # The message-only window raw input comes to: its class names a brush.
     "Win32_Graphics_Gdi",
-    "Win32_NetworkManagement_Dns",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WiFi",
@@ -121,8 +120,8 @@ windows-collections = "0.3"
 windows-future = "0.3"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-# Linux: the system's resolver and inotify on the certificate folders.
-# macOS: the system's resolver and the kernel's memory pressure level.
+# Linux: inotify on the certificate folders.
+# macOS: the kernel's memory pressure level.
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
