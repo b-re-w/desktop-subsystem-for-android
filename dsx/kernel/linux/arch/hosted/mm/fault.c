@@ -10,7 +10,7 @@
 #include <asm/host.h>
 #include <asm/tlbflush.h>
 
-int hosted_user_fault(unsigned long address, unsigned int access)
+int hosted_user_fault(unsigned long address, unsigned int access, bool own)
 {
 	struct mm_struct *mm = current->mm;
 	unsigned int flags = FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_KILLABLE;
@@ -22,6 +22,8 @@ int hosted_user_fault(unsigned long address, unsigned int access)
 
 	if (!mm || faulthandler_disabled())
 		return -EFAULT;
+	if (own)
+		flags |= FAULT_FLAG_USER | FAULT_FLAG_INTERRUPTIBLE;
 	if (access & HOSTED_ACCESS_WRITE) {
 		flags |= FAULT_FLAG_WRITE;
 		needs = VM_WRITE;
@@ -54,6 +56,8 @@ int hosted_user_fault(unsigned long address, unsigned int access)
 			/* The lock is gone; the page is asked for once more. */
 			if (fatal_signal_pending(current))
 				return -EFAULT;
+			if (own && signal_pending(current))
+				return 0;
 			flags |= FAULT_FLAG_TRIED;
 			error = -EFAULT;
 			continue;
