@@ -75,6 +75,14 @@ struct hosted_owner {
 
 #define HOSTED_PAGE_NEW		(~0UL)
 
+/* An address of the network: four bytes of an IPv4 address, or sixteen. */
+struct hosted_address {
+	unsigned char bytes[16];
+	unsigned int scope;
+	unsigned short port;
+	unsigned short ipv6;
+};
+
 /* struct pt_regs, then the FS base and the GS base. */
 #define HOSTED_REGISTERS	23
 
@@ -388,6 +396,26 @@ struct hosted_host {
 	void (*link_end)(unsigned long link);
 	void (*link_close)(unsigned long link);
 	unsigned long (*link_news)(unsigned long *links, unsigned long capacity);
+	/*
+	 * Connections that leave the computer. socket_connect begins a TCP connection to `to`, from
+	 * the address `from` unless that is NULL, and returns its number as link_open does, or a
+	 * negative error number. The socket is the host's own and one of the process of the guest
+	 * thread `thread`, which waits for the calling task: to the host that process reaches the
+	 * network with it. socket_here writes this side's address once the connection is made.
+	 *
+	 * link_error says why a connection ended that did not end well, as a positive error number,
+	 * and 0 from then on. link_counts says how many bytes came and were not taken, and how many
+	 * were sent and have not gone. link_finish has the other side see the end after what was
+	 * sent, and bytes still come. link_set sets one of HOSTED_SOCKET_*. None of these waits,
+	 * but for the host to make the socket.
+	 */
+	long (*socket_connect)(unsigned long thread, const struct hosted_address *from,
+			       const struct hosted_address *to);
+	long (*socket_here)(unsigned long link, struct hosted_address *here);
+	long (*link_error)(unsigned long link);
+	void (*link_counts)(unsigned long link, unsigned long *came, unsigned long *waits);
+	void (*link_finish)(unsigned long link);
+	void (*link_set)(unsigned long link, unsigned long which, unsigned long value);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */
@@ -395,6 +423,11 @@ struct hosted_host {
 #define HOSTED_LINK_MADE	4UL	/* the program answered */
 #define HOSTED_LINK_ENDED	8UL	/* no more come than wait */
 #define HOSTED_LINK_BROKEN	16UL	/* what is sent goes nowhere */
+
+/* What can be set of a connection that leaves the computer. */
+#define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */
+#define HOSTED_SOCKET_KEEPALIVE	2UL	/* after so many quiet seconds, or 0 for never */
+#define HOSTED_SOCKET_RESET	3UL	/* closing it breaks the connection off */
 
 #define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
 

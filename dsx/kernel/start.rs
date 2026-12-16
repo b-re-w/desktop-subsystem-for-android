@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::ffi::CString;
 use std::fmt;
 use std::io;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV6};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,7 +18,7 @@ use std::thread::JoinHandle;
 
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
-use crate::links::{Links, Program};
+use crate::links::{Links, Program, Setting};
 #[cfg(windows)]
 use crate::shown::Shown;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
@@ -191,6 +192,13 @@ pub struct HostTable {
     link_end: unsafe extern "sysv64" fn(link: u64),
     link_close: unsafe extern "sysv64" fn(link: u64),
     link_news: unsafe extern "sysv64" fn(links: *mut u64, capacity: u64) -> u64,
+    socket_connect:
+        unsafe extern "sysv64" fn(thread: u64, from: *const Address, to: *const Address) -> i64,
+    socket_here: unsafe extern "sysv64" fn(link: u64, here: *mut Address) -> i64,
+    link_error: unsafe extern "sysv64" fn(link: u64) -> i64,
+    link_counts: unsafe extern "sysv64" fn(link: u64, came: *mut u64, waits: *mut u64),
+    link_finish: unsafe extern "sysv64" fn(link: u64),
+    link_set: unsafe extern "sysv64" fn(link: u64, which: u64, value: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -493,6 +501,105 @@ extern "sysv64" fn link_news(numbers: *mut u64, capacity: u64) -> u64 {
     // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
     let numbers = unsafe { std::slice::from_raw_parts_mut(numbers, capacity as usize) };
     links().map_or(0, |links| links.news(numbers) as u64)
+}
+
+/// An address of the network, as `struct hosted_address` has it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Address {
+    bytes: [u8; 16],
+    scope: u32,
+    port: u16,
+    ipv6: u16,
+}
+
+impl Address {
+    fn get(&self) -> SocketAddr {
+        if self.ipv6 != 0 {
+            SocketAddrV6::new(self.bytes.into(), self.port, 0, self.scope).into()
+        } else {
+            let [a, b, c, d, ..] = self.bytes;
+            (Ipv4Addr::new(a, b, c, d), self.port).into()
+        }
+    }
+
+    fn of(address: SocketAddr) -> Self {
+        let mut bytes = [0; 16];
+        let mut scope = 0;
+        match address {
+            SocketAddr::V4(it) => bytes[..4].copy_from_slice(&it.ip().octets()),
+            SocketAddr::V6(it) => {
+                bytes = it.ip().octets();
+                scope = it.scope_id();
+            }
+        }
+        Self {
+            bytes,
+            scope,
+            port: address.port(),
+            ipv6: address.is_ipv6().into(),
+        }
+    }
+}
+
+/// EACCES, for a process the host gives no socket.
+const NO_SOCKET: i64 = -13;
+
+extern "sysv64" fn socket_connect(thread: u64, from: *const Address, to: *const Address) -> i64 {
+    // SAFETY: the kernel passes addresses it keeps until this returns, and null for none.
+    let (from, to) = unsafe { (from.as_ref(), (*to).get()) };
+    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
+    else {
+        return NO_SOCKET;
+    };
+    let Ok(socket) = spaces.socket(thread, to.is_ipv6(), false) else {
+        return NO_SOCKET;
+    };
+    match links.connect(socket, from.map(Address::get), to) {
+        Ok(link) => link as i64,
+        Err(error) => -i64::from(error),
+    }
+}
+
+/// This side's address. -ENOTCONN while there is none.
+extern "sysv64" fn socket_here(link: u64, here: *mut Address) -> i64 {
+    let Some(known) = links().and_then(|links| links.here(link)) else {
+        return -107;
+    };
+    // SAFETY: the kernel passes room of its own to be written.
+    unsafe { *here = Address::of(known) };
+    0
+}
+
+extern "sysv64" fn link_error(link: u64) -> i64 {
+    links().map_or(0, |links| links.error(link).into())
+}
+
+extern "sysv64" fn link_counts(link: u64, came: *mut u64, waits: *mut u64) {
+    let counts = links().map_or((0, 0), |links| links.counts(link));
+    // SAFETY: the kernel passes words of its own to be written.
+    unsafe {
+        *came = counts.0 as u64;
+        *waits = counts.1 as u64;
+    }
+}
+
+extern "sysv64" fn link_finish(link: u64) {
+    if let Some(links) = links() {
+        links.finish(link);
+    }
+}
+
+extern "sysv64" fn link_set(link: u64, which: u64, value: u64) {
+    let setting = match which {
+        1 => Setting::NoDelay(value != 0),
+        2 => Setting::KeepAlive(value.try_into().unwrap_or(u32::MAX)),
+        3 => Setting::Reset,
+        _ => return,
+    };
+    if let Some(links) = links() {
+        links.set(link, setting);
+    }
 }
 
 fn time() -> Option<&'static Shared> {
@@ -1315,6 +1422,12 @@ on_the_hosts_stack! {
     table_link_end => link_end;
     table_link_close => link_close;
     table_link_news => link_news;
+    table_socket_connect => socket_connect;
+    table_socket_here => socket_here;
+    table_link_error => link_error;
+    table_link_counts => link_counts;
+    table_link_finish => link_finish;
+    table_link_set => link_set;
 }
 
 extern "sysv64" {
@@ -1405,6 +1518,12 @@ extern "sysv64" {
     fn table_link_end(link: u64);
     fn table_link_close(link: u64);
     fn table_link_news(links: *mut u64, capacity: u64) -> u64;
+    fn table_socket_connect(thread: u64, from: *const Address, to: *const Address) -> i64;
+    fn table_socket_here(link: u64, here: *mut Address) -> i64;
+    fn table_link_error(link: u64) -> i64;
+    fn table_link_counts(link: u64, came: *mut u64, waits: *mut u64);
+    fn table_link_finish(link: u64);
+    fn table_link_set(link: u64, which: u64, value: u64);
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1631,6 +1750,12 @@ pub fn run_with(
         link_end: table_link_end,
         link_close: table_link_close,
         link_news: table_link_news,
+        socket_connect: table_socket_connect,
+        socket_here: table_socket_here,
+        link_error: table_link_error,
+        link_counts: table_link_counts,
+        link_finish: table_link_finish,
+        link_set: table_link_set,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

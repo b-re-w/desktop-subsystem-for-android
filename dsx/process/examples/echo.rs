@@ -5,6 +5,10 @@
 //!
 //! While the command runs, whoever opens the named pipe `\\.\pipe\<pipe>` hears itself, one at
 //! a time. Programs in a container may open it too. Ends with the command's status.
+//!
+//! With `PEER_ADDRESS` in the environment, the same is to be had over TCP at an address this
+//! computer has in its network. The file of that name gets the address and one where nobody
+//! listens, each as a program of the guest hands it to its kernel.
 
 #[cfg(windows)]
 fn main() {
@@ -19,6 +23,9 @@ fn main() {
     std::thread::spawn(move || loop {
         pipe.serve();
     });
+    if let Some(file) = std::env::var_os("PEER_ADDRESS") {
+        network::serve(file.as_ref()).expect("nothing can listen on the network");
+    }
     let status = Command::new(command).args(arguments).status().unwrap();
     exit(status.code().unwrap_or(1));
 }
@@ -26,6 +33,46 @@ fn main() {
 #[cfg(not(windows))]
 fn main() {
     eprintln!("only a guest on Windows reaches programs of the host so far");
+}
+
+#[cfg(windows)]
+mod network {
+    use std::io::{copy, Result};
+    use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
+    use std::path::Path;
+
+    /// `struct sockaddr_in`.
+    fn bytes(address: SocketAddr) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[0] = 2;
+        bytes[2..4].copy_from_slice(&address.port().to_be_bytes());
+        if let IpAddr::V4(ip) = address.ip() {
+            bytes[4..8].copy_from_slice(&ip.octets());
+        }
+        bytes
+    }
+
+    /// Sends everybody back what they send, and says where in `file`.
+    pub fn serve(file: &Path) -> Result<()> {
+        // No packet leaves for this: the host only says from where one would. The address is one
+        // for documents.
+        let ask = UdpSocket::bind("0.0.0.0:0")?;
+        ask.connect("192.0.2.1:9")?;
+        let here = ask.local_addr()?.ip();
+        let nobody = TcpListener::bind((here, 0))?.local_addr()?;
+        let listener = TcpListener::bind((here, 0))?;
+        let place = listener.local_addr()?;
+        std::fs::write(file, [bytes(place), bytes(nobody)].concat())?;
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = stream.set_nodelay(true);
+                    let _ = copy(&mut &stream, &mut &stream);
+                });
+            }
+        });
+        Ok(())
+    }
 }
 
 #[cfg(windows)]

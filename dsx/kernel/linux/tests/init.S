@@ -135,6 +135,12 @@
  * wrote and that the kernel wrote for it, once. Pages of shared memory that it brings, one of
  * zeros and one that was there, are the ones that others see.
  *
+ * Then it checks connections that leave the computer, where the host gave it the address of a
+ * program that sends back what it is sent: 37. one is made, waited for or not, carries much at
+ * once and one word, and ends in one direction and then the other. Where nobody takes a
+ * connection the program hears so. Where the host gave the address of another computer, that one
+ * answers.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -194,6 +200,13 @@
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
 #define HOSTED_LINK_CONNECT	0x48d0	/* asm/hosted_link.h */
+/* The thirty-seventh check. */
+#define AF_INET6	10
+#define O_NONBLOCK	0x800
+#define SO_ERROR	4
+#define EISCONN		106
+#define ECONNREFUSED	111
+#define EINPROGRESS	115
 #define O_RDWR		2
 #define O_NOCTTY	0x100
 /* Unlock a pseudo terminal's other end, and ask for its number. */
@@ -2684,6 +2697,12 @@ probed_fault_after:
 	movl	$95, %ebx
 	jmp	failed
 1:
+	/* 37. In a child as well: it is that one's host process that reaches the network. */
+	leaq	outsider(%rip), %rbx
+	call	forked
+	movl	$70, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2914,6 +2933,346 @@ forked:
 	jmp	await
 1:	ret
 2:	jmp	*%rbx
+
+/*
+ * The process of the thirty-seventh check. r12 is its socket and r15b the step it is at, which
+ * it says when that one fails.
+ */
+outsider:
+	leaq	peer_path(%rip), %rdi
+	call	read_whole
+	js	far_away			/* the host gave no such address */
+	cmpq	$32, %r15
+	movb	$'a', %r15b
+	jne	not_outside
+	leaq	text(%rip), %rsi
+	leaq	peer(%rip), %rdi
+	movl	$32, %ecx
+	rep movsb
+
+	/* Connected, with the other side's address and one of this side. */
+	movb	$'b', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movl	$42, %eax		/* connect */
+	movq	%r12, %rdi
+	leaq	peer(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movb	$'c', %r15b
+	movl	$32, address_length(%rip)
+	movl	$52, %eax		/* getpeername */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movq	address(%rip), %rax
+	cmpq	peer(%rip), %rax
+	jne	not_outside
+	movb	$'d', %r15b
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	cmpw	$0, address + 2(%rip)
+	je	not_outside
+	cmpl	$0, address + 4(%rip)
+	je	not_outside
+	movb	$'e', %r15b
+	movl	$42, %eax		/* connect */
+	movq	%r12, %rdi
+	leaq	peer(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	cmpq	$-EISCONN, %rax
+	jne	not_outside
+
+	/* Much at once, and all of it back. */
+	leaq	text(%rip), %rdi
+	xorl	%eax, %eax
+1:	movl	%eax, (%rdi,%rax,4)
+	incl	%eax
+	cmpl	$(TEXT_SIZE / 8), %eax
+	jb	1b
+	movb	$'f', %r15b
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$(TEXT_SIZE / 2), %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$(TEXT_SIZE / 2), %rax
+	jne	not_outside
+	movb	$'g', %r15b
+	movl	$45, %eax		/* recvfrom */
+	movq	%r12, %rdi
+	leaq	text + TEXT_SIZE / 2(%rip), %rsi
+	movl	$(TEXT_SIZE / 2), %edx
+	movl	$0x100, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$(TEXT_SIZE / 2), %rax
+	jne	not_outside
+	leaq	text(%rip), %rdi
+	xorl	%eax, %eax
+1:	cmpl	%eax, TEXT_SIZE / 2(%rdi,%rax,4)
+	jne	not_outside
+	incl	%eax
+	cmpl	$(TEXT_SIZE / 8), %eax
+	jb	1b
+
+	/* A word there and back, again and again, each sent at once. */
+	movb	$'h', %r15b
+	movl	$54, %eax		/* setsockopt */
+	movq	%r12, %rdi
+	movl	$6, %esi
+	movl	$1, %edx
+	leaq	probe_one(%rip), %r10
+	movl	$4, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$1000, %r13d
+1:
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	cmpq	$8, %rax
+	jne	not_outside
+	movl	$0, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	cmpq	$8, %rax
+	jne	not_outside
+	decl	%r13d
+	jnz	1b
+	movq	%r12, %rbx
+	leaq	outside_cost(%rip), %rsi
+	movl	$(outside_cost_end - outside_cost), %edx
+	leaq	outside_digits_end(%rip), %rdi
+	movl	$1000, %ecx
+	call	say_cost
+	movq	%rbx, %r12
+
+	/* This side sends no more, and what the other side sends still comes, to its end. */
+	movb	$'i', %r15b
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$8, %rax
+	jne	not_outside
+	movl	$48, %eax		/* shutdown */
+	movq	%r12, %rdi
+	movl	$1, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$45, %eax		/* recvfrom */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$16, %edx
+	movl	$0x100, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$8, %rax
+	jne	not_outside
+	movb	$'j', %r15b
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	movl	$0x4000, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$-EPIPE, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+
+	/* A socket for both kinds of addresses, which does not wait for the connection. */
+	movb	$'k', %r15b
+	movw	$AF_INET6, mapped(%rip)
+	movw	peer + 2(%rip), %ax
+	movw	%ax, mapped + 2(%rip)
+	movw	$0xffff, mapped + 18(%rip)
+	movl	peer + 4(%rip), %eax
+	movl	%eax, mapped + 20(%rip)
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET6, %edi
+	movl	$(SOCK_STREAM | O_NONBLOCK), %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movl	$42, %eax		/* connect */
+	movq	%r12, %rdi
+	leaq	mapped(%rip), %rsi
+	movl	$28, %edx
+	syscall
+	cmpq	$-EINPROGRESS, %rax
+	jne	not_outside
+	movb	$'l', %r15b
+	movl	%r12d, link_wait(%rip)
+	movw	$4, link_wait + 4(%rip)	/* POLLOUT */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$10000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	cmpw	$4, link_wait + 6(%rip)
+	jne	not_outside
+	movb	$'m', %r15b
+	movl	$4, address_length(%rip)
+	movl	$55, %eax		/* getsockopt */
+	movq	%r12, %rdi
+	movl	$1, %esi
+	movl	$SO_ERROR, %edx
+	leaq	address(%rip), %r10
+	leaq	address_length(%rip), %r8
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	cmpl	$0, address(%rip)
+	jne	not_outside
+	movl	$45, %eax		/* recvfrom */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$-EAGAIN, %rax
+	jne	not_outside
+	movb	$'n', %r15b
+	movl	$32, address_length(%rip)
+	movl	$52, %eax		/* getpeername */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movq	address + 16(%rip), %rax
+	cmpq	mapped + 16(%rip), %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+
+	/* Nobody is at the second address, and the socket is as good as new after that. */
+	movb	$'o', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	movl	$42, %eax		/* connect */
+	movq	%r12, %rdi
+	leaq	peer + 16(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	cmpq	$-ECONNREFUSED, %rax
+	jne	not_outside
+	movb	$'p', %r15b
+	movl	$42, %eax		/* connect */
+	movq	%r12, %rdi
+	leaq	peer(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+
+	/* Another computer, for a host whose container keeps its programs from each other. */
+far_away:
+	leaq	far_path(%rip), %rdi
+	call	read_whole
+	js	1f
+	movb	$'q', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	movl	$42, %eax		/* connect */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	far_line(%rip), %rsi
+	movl	$(far_line_end - far_line), %edx
+	syscall
+1:	movl	$7, %ebx
+	jmp	failed
+not_outside:
+	movb	%r15b, step_failed(%rip)
+	negq	%rax			/* the error number, if it was one, in two digits */
+	movl	$100, %ecx
+	xorl	%edx, %edx
+	divq	%rcx
+	movl	%edx, %eax
+	movl	$10, %ecx
+	xorl	%edx, %edx
+	divl	%ecx
+	addl	$'0', %eax
+	addl	$'0', %edx
+	movb	%al, error_failed(%rip)
+	movb	%dl, error_failed + 1(%rip)
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	step_line(%rip), %rsi
+	movl	$(step_line_end - step_line), %edx
+	syscall
+	movl	$70, %ebx
+	jmp	failed
 
 /*
  * The process of the thirty-sixth check. r12 is its userfaultfd, r13 the pages, and r14 the
@@ -3882,6 +4241,16 @@ misc_path:
 	.asciz	"/proc/misc"
 link_path:
 	.asciz	"/to-host"
+peer_path:
+	.asciz	"/host/peer.addr"
+far_path:
+	.asciz	"/host/far.addr"
+far_line:
+	.ascii	"init: another computer answered\n"
+far_line_end:
+	.balign	4
+probe_one:
+	.long	1
 spare_path:
 	.asciz	"/spare"
 spare_file:
@@ -4077,6 +4446,18 @@ link_cost:
 link_digits_end:
 	.ascii	" ns\n"
 link_cost_end:
+outside_cost:
+	.ascii	"init: a word over the network and back took            "
+outside_digits_end:
+	.ascii	" ns\n"
+outside_cost_end:
+step_line:
+	.ascii	"init: outside, this step failed: "
+step_failed:
+	.ascii	"?, "
+error_failed:
+	.ascii	"00\n"
+step_line_end:
 	.balign	4
 /* The connection, to be read and to be written. */
 link_wait:
@@ -4155,6 +4536,16 @@ stacks:
 /* What the seventh check read, and the name cpuid gives with a zero after it. */
 text:
 	.skip	TEXT_SIZE
+/* The thirty-seventh check: the two addresses it is given, and others. */
+peer:
+	.skip	32
+address:
+	.skip	32
+mapped:
+	.skip	32
+address_length:
+	.skip	4
+	.balign	8
 brand:
 	.skip	52
 /* The line the eighth check read, and then the ninth. */

@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::io;
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::{
     EqualSid, GetKernelObjectSecurity, GetSecurityDescriptorOwner, GetTokenInformation,
@@ -126,24 +126,164 @@ fn is_this_user(owner: PSID) -> bool {
     same
 }
 
+/// How something that was started ended: the host's error number, 0 for none, and how many bytes
+/// it was.
+pub(super) type Ended = fn(&Arc<Link>, u32, usize);
+
 /// One read or write under way. The host hands back the first field's address.
 #[repr(C)]
 struct Under {
     overlapped: OVERLAPPED,
     link: Arc<Link>,
-    reads: bool,
+    ended: Ended,
 }
 
-struct Pipe {
-    /// The pipe, until it is closed.
+/// An open pipe or socket, and what is under way on it.
+pub(super) struct Busy {
+    /// The handle, until it is closed.
     handle: Mutex<Option<HANDLE>>,
     io: PTP_IO,
+    /// How the host closes such a handle.
+    shut: unsafe fn(HANDLE),
 }
 
-// SAFETY: both are the host's, for any thread to use.
-unsafe impl Send for Pipe {}
+// SAFETY: the handles are the host's, for any thread to use.
+unsafe impl Send for Busy {}
 // SAFETY: as above.
-unsafe impl Sync for Pipe {}
+unsafe impl Sync for Busy {}
+
+impl Busy {
+    /// # Safety
+    ///
+    /// `handle` is open for such use and the caller's, who gives it away: `shut` closes it, also
+    /// when this fails.
+    pub(super) unsafe fn new(handle: HANDLE, shut: unsafe fn(HANDLE)) -> io::Result<Self> {
+        // SAFETY: the caller's contract.
+        let io = unsafe {
+            CreateThreadpoolIo(handle, Some(done), std::ptr::null_mut(), std::ptr::null())
+        };
+        if io == 0 {
+            let error = io::Error::last_os_error();
+            // SAFETY: as above.
+            unsafe { shut(handle) };
+            return Err(error);
+        }
+        Ok(Self {
+            handle: Mutex::new(Some(handle)),
+            io,
+            shut,
+        })
+    }
+
+    pub(super) fn handle(&self) -> Option<HANDLE> {
+        *self.handle.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// Starts something with `begin`, which says as the host's calls do whether it did. `ended`
+    /// is called once then.
+    pub(super) fn start(
+        &self,
+        link: &Arc<Link>,
+        ended: Ended,
+        begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
+    ) -> io::Result<()> {
+        let handle = self.handle().ok_or(io::ErrorKind::NotConnected)?;
+        let under = Box::into_raw(Box::new(Under {
+            // SAFETY: zeros are a fresh one.
+            overlapped: unsafe { std::mem::zeroed() },
+            link: link.clone(),
+            ended,
+        }));
+        // SAFETY: the pool is told before each one that it is to hear of, and told otherwise
+        // when there is none after all.
+        unsafe { StartThreadpoolIo(self.io) };
+        if begin(handle, under.cast()) != 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_IO_PENDING as i32) {
+            return Ok(());
+        }
+        // SAFETY: the host did not take it, so it is this function's again.
+        unsafe {
+            CancelThreadpoolIo(self.io);
+            drop(Box::from_raw(under));
+        }
+        Err(error)
+    }
+
+    pub(super) fn read(
+        &self,
+        link: &Arc<Link>,
+        ended: Ended,
+        to: *mut u8,
+        room: usize,
+    ) -> io::Result<()> {
+        // SAFETY: the memory is the link's, which what is under way keeps.
+        self.start(link, ended, |handle, under| unsafe {
+            ReadFile(handle, to, room as u32, std::ptr::null_mut(), under)
+        })
+    }
+
+    pub(super) fn write(
+        &self,
+        link: &Arc<Link>,
+        ended: Ended,
+        from: *const u8,
+        length: usize,
+    ) -> io::Result<()> {
+        // SAFETY: as above.
+        self.start(link, ended, |handle, under| unsafe {
+            WriteFile(handle, from, length as u32, std::ptr::null_mut(), under)
+        })
+    }
+
+    pub(super) fn cancel(&self) {
+        if let Some(handle) = self.handle() {
+            // SAFETY: the handle is open.
+            unsafe { CancelIoEx(handle, std::ptr::null()) };
+        }
+    }
+
+    pub(super) fn close(&self) {
+        let open = (self.handle.lock())
+            .unwrap_or_else(|held| held.into_inner())
+            .take();
+        if let Some(handle) = open {
+            // SAFETY: the one owner closes it, when nothing is under way.
+            unsafe {
+                (self.shut)(handle);
+                CloseThreadpoolIo(self.io);
+            }
+        }
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+unsafe extern "system" fn done(
+    _: PTP_CALLBACK_INSTANCE,
+    _: *mut c_void,
+    overlapped: *mut c_void,
+    result: u32,
+    count: usize,
+    _: PTP_IO,
+) {
+    // SAFETY: what `start` handed over, once.
+    let under = unsafe { Box::from_raw(overlapped.cast::<Under>()) };
+    (under.ended)(&under.link, result, count);
+}
+
+unsafe fn close_pipe(pipe: HANDLE) {
+    // SAFETY: the caller's contract.
+    unsafe { CloseHandle(pipe) };
+}
+
+struct Pipe(Busy);
 
 impl Pipe {
     fn open(place: &[u16], keeper: Keeper) -> io::Result<Self> {
@@ -177,112 +317,34 @@ impl Pipe {
             unsafe { CloseHandle(handle) };
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        // SAFETY: the handle was just opened for such use, and is closed when this fails.
-        let io = unsafe {
-            CreateThreadpoolIo(handle, Some(done), std::ptr::null_mut(), std::ptr::null())
-        };
-        if io == 0 {
-            let error = io::Error::last_os_error();
-            // SAFETY: as above.
-            unsafe { CloseHandle(handle) };
-            return Err(error);
-        }
-        Ok(Self {
-            handle: Mutex::new(Some(handle)),
-            io,
-        })
-    }
-
-    fn handle(&self) -> Option<HANDLE> {
-        *self.handle.lock().unwrap_or_else(|held| held.into_inner())
-    }
-
-    fn start(
-        &self,
-        link: &Arc<Link>,
-        reads: bool,
-        begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
-    ) -> bool {
-        let Some(handle) = self.handle() else {
-            return false;
-        };
-        let under = Box::into_raw(Box::new(Under {
-            // SAFETY: zeros are a fresh one.
-            overlapped: unsafe { std::mem::zeroed() },
-            link: link.clone(),
-            reads,
-        }));
-        // SAFETY: the pool is told before each one that it is to hear of, and told otherwise
-        // when there is none after all.
-        unsafe { StartThreadpoolIo(self.io) };
-        if begin(handle, under.cast()) != 0 || unsafe { GetLastError() } == ERROR_IO_PENDING {
-            return true;
-        }
-        // SAFETY: the host did not take it, so it is this function's again.
-        unsafe {
-            CancelThreadpoolIo(self.io);
-            drop(Box::from_raw(under));
-        }
-        false
+        // SAFETY: the handle was just opened for such use, and nobody else has it.
+        unsafe { Busy::new(handle, close_pipe) }.map(Self)
     }
 }
 
-unsafe extern "system" fn done(
-    _: PTP_CALLBACK_INSTANCE,
-    _: *mut c_void,
-    overlapped: *mut c_void,
-    result: u32,
-    count: usize,
-    _: PTP_IO,
-) {
-    // SAFETY: what `start` handed over, once.
-    let under = unsafe { Box::from_raw(overlapped.cast::<Under>()) };
-    let count = if result == 0 { count } else { 0 };
-    if under.reads {
-        under.link.came(count);
-    } else {
-        under.link.went(count);
-    }
+// A pipe that is gone tells it as an end: the host's program is done.
+fn came(link: &Arc<Link>, result: u32, count: usize) {
+    link.came(if result == 0 { count } else { 0 });
+}
+
+fn went(link: &Arc<Link>, result: u32, count: usize) {
+    link.went(if result == 0 { count } else { 0 });
 }
 
 impl Carrier for Pipe {
-    fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> bool {
-        // SAFETY: the memory is the link's, which what is under way keeps.
-        self.start(link, true, |handle, under| unsafe {
-            ReadFile(handle, to, room as u32, std::ptr::null_mut(), under)
-        })
+    fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
+        self.0.read(link, came, to, room).map_err(|_| 0)
     }
 
-    fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> bool {
-        // SAFETY: as above.
-        self.start(link, false, |handle, under| unsafe {
-            WriteFile(handle, from, length as u32, std::ptr::null_mut(), under)
-        })
+    fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32> {
+        self.0.write(link, went, from, length).map_err(|_| 0)
     }
 
     fn cancel(&self) {
-        if let Some(handle) = self.handle() {
-            // SAFETY: the handle is open.
-            unsafe { CancelIoEx(handle, std::ptr::null()) };
-        }
+        self.0.cancel();
     }
 
     fn close(&self) {
-        let open = (self.handle.lock())
-            .unwrap_or_else(|held| held.into_inner())
-            .take();
-        if let Some(handle) = open {
-            // SAFETY: the one owner closes it, when nothing is under way.
-            unsafe {
-                CloseHandle(handle);
-                CloseThreadpoolIo(self.io);
-            }
-        }
-    }
-}
-
-impl Drop for Pipe {
-    fn drop(&mut self) {
-        self.close();
+        self.0.close();
     }
 }

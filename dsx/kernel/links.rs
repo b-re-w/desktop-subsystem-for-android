@@ -7,16 +7,39 @@
 //! connection it does in its own time, and the kernel is told by an interrupt that there is
 //! something to look at.
 //!
-//! How the host carries the bytes is its own (`links.mingw.rs`: a named pipe).
+//! A connection that leaves the computer is the same thing over a socket of the host's. The
+//! guest's kernel has made no packet of it: the host's own network does all of that.
+//!
+//! How the host carries the bytes is its own (`links.mingw.rs`: a named pipe, and
+//! `sockets.mingw.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::net::SocketAddr;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 #[cfg(windows)]
 #[path = "links.mingw.rs"]
 mod host;
+#[cfg(windows)]
+#[path = "sockets.mingw.rs"]
+mod sockets;
+#[cfg(not(windows))]
+mod sockets {
+    //! No guest process runs on these hosts yet, so there is no socket of one.
+    use super::{Link, SocketAddr, UNREACHABLE};
+    use std::sync::Arc;
+
+    pub(super) fn connect(
+        _: &Arc<Link>,
+        _: usize,
+        _: Option<SocketAddr>,
+        _: SocketAddr,
+    ) -> Result<(), i32> {
+        Err(UNREACHABLE)
+    }
+}
 #[cfg(not(windows))]
 mod host {
     //! No guest process runs on these hosts yet, so nothing asks for a connection.
@@ -42,6 +65,23 @@ pub const ENDED: u64 = 8;
 /// What is sent goes nowhere.
 pub const BROKEN: u64 = 16;
 
+/// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
+#[cfg_attr(windows, expect(dead_code, reason = "Windows says why itself"))]
+const UNREACHABLE: i32 = 101;
+
+/// What can be set of a connection that leaves the computer, as the kernel numbers it
+/// (`HOSTED_SOCKET_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    /// Send small pieces at once, and do not wait to send them together.
+    NoDelay(bool),
+    /// Ask now and then whether the other side is still there, when nothing was heard of it for
+    /// so many seconds. 0 asks never.
+    KeepAlive(u32),
+    /// Closing it breaks the connection off, and the other side sees it as broken.
+    Reset,
+}
+
 /// Who runs a program of the host that the guest reaches. Anyone may have taken its place, so the
 /// host is asked whose the place is before the guest has the connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,14 +103,25 @@ pub struct Program {
 }
 
 /// Takes the bytes of one connection between this process's memory and the host. Each call
-/// starts something and returns whether it was started; [`Link::came`] or [`Link::went`] then
+/// starts something, or says why not as the kernel's error number, 0 for none; [`Link::came`] or [`Link::went`] then
 /// says once how it ended, from a thread of the host's, never from inside the call. The memory is
 /// the connection's, which the carrier keeps until then.
 trait Carrier: Send + Sync {
-    fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> bool;
-    fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> bool;
+    fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32>;
+    fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32>;
     /// Has what was started end soon.
     fn cancel(&self);
+    /// Whether the other side may still take bytes when none come from it any more.
+    fn one_way(&self) -> bool {
+        false
+    }
+    /// Nothing more is written. Only for a carrier that goes on [`Carrier::one_way`].
+    fn finish(&self) {}
+    fn set(&self, _: Setting) {}
+    /// The socket it is carried by, if it is one.
+    fn socket(&self) -> Option<usize> {
+        None
+    }
     /// The other side sees the end. Nothing that was started goes on.
     fn close(&self);
 }
@@ -126,11 +177,30 @@ struct State {
     reading: bool,
     writing: bool,
     made: bool,
+    /// The guest's side sends nothing more.
+    finish: bool,
+    finished: bool,
+    /// Why it ended, as the kernel's error number, when it did not end well. 0 when it did, or
+    /// when the kernel has been told.
+    error: i32,
+    /// This side's address, of a connection that leaves the computer.
+    here: Option<SocketAddr>,
     /// The guest's side is done: it ends once what it sent is on its way.
     over: bool,
     ended: bool,
     broken: bool,
     closed: bool,
+}
+
+impl State {
+    /// Nothing sent goes anywhere any more.
+    fn fail(&mut self, error: i32) {
+        // What was cancelled because the guest is done is nobody's news.
+        if !self.over && !self.broken {
+            self.error = error;
+        }
+        self.broken = true;
+    }
 }
 
 /// One connection.
@@ -153,8 +223,15 @@ impl Link {
     /// The host's program answered.
     fn answered(self: &Arc<Self>, carrier: Box<dyn Carrier>) {
         let _ = self.carrier.set(carrier);
+        self.reached(None);
+    }
+
+    /// The other side answered, and this side's address is `here`.
+    fn reached(self: &Arc<Self>, here: Option<SocketAddr>) {
         let mut state = self.state();
         state.made = true;
+        state.writing = false;
+        state.here = here;
         self.go_on(&mut state);
         drop(state);
         self.tell();
@@ -169,6 +246,38 @@ impl Link {
         self.tell();
     }
 
+    /// The other side of a connection that leaves the computer did not answer.
+    fn unreached(self: &Arc<Self>, error: i32) {
+        let mut state = self.state();
+        state.writing = false;
+        state.ended = true;
+        state.broken = true;
+        state.error = error;
+        self.go_on(&mut state);
+        drop(state);
+        self.tell();
+    }
+
+    /// What [`Carrier::read`] or [`Carrier::write`] started did not end well, and nothing goes
+    /// either way any more.
+    fn failed(self: &Arc<Self>, reads: bool, error: i32) {
+        let mut state = self.state();
+        if reads {
+            state.reading = false;
+        } else {
+            state.writing = false;
+        }
+        state.fail(error);
+        let other = if reads { state.writing } else { state.reading };
+        state.ended = true;
+        if let Some(carrier) = self.carrier.get().filter(|_| other) {
+            carrier.cancel();
+        }
+        self.go_on(&mut state);
+        drop(state);
+        self.tell();
+    }
+
     /// What [`Carrier::read`] started ended: so many bytes are there, 0 for the stream's end.
     fn came(self: &Arc<Self>, count: usize) {
         let mut state = self.state();
@@ -176,7 +285,7 @@ impl Link {
         state.back.put(count);
         if count == 0 {
             state.ended = true;
-            state.broken = true;
+            state.broken |= !(self.carrier.get()).is_some_and(|carrier| carrier.one_way());
         }
         self.go_on(&mut state);
         drop(state);
@@ -205,10 +314,19 @@ impl Link {
         let Some(carrier) = self.carrier.get() else {
             return;
         };
+        // Nothing is carried yet, and to write is to wait for the other side's answer.
+        if !state.made && !state.broken {
+            if state.over {
+                carrier.cancel();
+            }
+            return;
+        }
         if !state.broken && !state.writing && state.out.length > 0 {
             let (from, length) = state.out.waiting();
-            state.writing = carrier.write(self, from, length);
-            state.broken |= !state.writing;
+            match carrier.write(self, from, length) {
+                Ok(()) => state.writing = true,
+                Err(error) => state.fail(error),
+            }
         }
         let all_went = !state.writing && (state.broken || state.out.length == 0);
         if state.over && all_went && !(state.ended && state.broken) {
@@ -216,12 +334,18 @@ impl Link {
             state.broken = true;
             carrier.cancel();
         }
+        if state.finish && all_went && !state.broken && !state.finished {
+            state.finished = true;
+            carrier.finish();
+        }
         if !state.ended && !state.reading && state.back.length < ROOM {
             let (to, room) = state.back.space();
-            state.reading = carrier.read(self, to, room);
-            if !state.reading {
-                state.ended = true;
-                state.broken = true;
+            match carrier.read(self, to, room) {
+                Ok(()) => state.reading = true,
+                Err(error) => {
+                    state.ended = true;
+                    state.fail(error);
+                }
             }
         }
         if state.ended && state.broken && !state.reading && !state.writing && !state.closed {
@@ -285,30 +409,90 @@ impl Links {
         let program = (self.programs.iter())
             .find(|known| known.name.as_bytes() == name)
             .ok_or(io::ErrorKind::NotFound)?;
-        let link = {
-            let mut open = self.shared.open();
-            open.0 += 1;
-            let link = Arc::new(Link {
-                number: open.0,
-                links: Arc::downgrade(&self.shared),
-                carrier: std::sync::OnceLock::new(),
-                state: Mutex::new(State {
-                    out: Ring::new(),
-                    back: Ring::new(),
-                    reading: false,
-                    writing: false,
-                    made: false,
-                    over: false,
-                    ended: false,
-                    broken: false,
-                    closed: false,
-                }),
-            });
-            open.1.insert(link.number, link.clone());
-            link
-        };
+        let link = self.begin();
         host::carry(&link, program);
         Ok(link.number)
+    }
+
+    fn begin(&self) -> Arc<Link> {
+        let mut open = self.shared.open();
+        open.0 += 1;
+        let link = Arc::new(Link {
+            number: open.0,
+            links: Arc::downgrade(&self.shared),
+            carrier: std::sync::OnceLock::new(),
+            state: Mutex::new(State {
+                out: Ring::new(),
+                back: Ring::new(),
+                reading: false,
+                writing: false,
+                made: false,
+                finish: false,
+                finished: false,
+                error: 0,
+                here: None,
+                over: false,
+                ended: false,
+                broken: false,
+                closed: false,
+            }),
+        });
+        open.1.insert(link.number, link.clone());
+        link
+    }
+
+    /// Begins a TCP connection to `to`, from the address `from` if one is asked for, with the
+    /// host's `socket`, and returns its number, or the kernel's error number. The socket is this
+    /// function's to close. The state says [`MADE`] when the other side answered, and [`ENDED`]
+    /// without it when it did not, with [`Links::error`].
+    pub fn connect(
+        &self,
+        socket: usize,
+        from: Option<SocketAddr>,
+        to: SocketAddr,
+    ) -> Result<u64, i32> {
+        let link = self.begin();
+        sockets::connect(&link, socket, from, to)
+            .map(|()| link.number)
+            .inspect_err(|_| {
+                self.shared.open().1.remove(&link.number);
+            })
+    }
+
+    /// Why the connection ended when it did not end well, as the kernel's error number, and 0
+    /// from then on.
+    pub fn error(&self, link: u64) -> i32 {
+        self.link(link)
+            .map_or(0, |link| std::mem::take(&mut link.state().error))
+    }
+
+    /// This side's address of a connection that leaves the computer, once it is made.
+    pub fn here(&self, link: u64) -> Option<SocketAddr> {
+        self.link(link)?.state().here
+    }
+
+    /// How many bytes came and were not taken, and how many were sent and have not gone.
+    pub fn counts(&self, link: u64) -> (usize, usize) {
+        self.link(link).map_or((0, 0), |link| {
+            let state = link.state();
+            (state.back.length, state.out.length)
+        })
+    }
+
+    pub fn set(&self, link: u64, setting: Setting) {
+        if let Some(carrier) = self.link(link).as_ref().and_then(|link| link.carrier.get()) {
+            carrier.set(setting);
+        }
+    }
+
+    /// The guest's side sends nothing more, and still takes what comes. The other side sees the
+    /// end after what was sent.
+    pub fn finish(&self, link: u64) {
+        if let Some(link) = self.link(link) {
+            let mut state = link.state();
+            state.finish = true;
+            link.go_on(&mut state);
+        }
     }
 
     fn link(&self, link: u64) -> Option<Arc<Link>> {
