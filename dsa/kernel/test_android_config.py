@@ -1173,6 +1173,16 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+\tvmbus_adev = ACPI_COMPANION(hdev->device.parent);\n"
                       "+\thbus->sysdata.parent = vmbus_adev ? &vmbus_adev->dev : NULL;\n", patch)
 
+    def test_fr27_an_arm64_guest_can_be_given_memory_while_it_runs(self):
+        # The balloon driver refuses hot-add on arm64 for the sake of NUMA node numbers, so the
+        # VM kept the 1.5 GiB it starts with. A kernel without NUMA has one node.
+        patch = (PATCHES / "arm64-hot-add.patch").read_text()
+        self.assertIn("+++ b/drivers/hv/hv_balloon.c", patch)
+        self.assertIn("-\tif (IS_ENABLED(CONFIG_ARM64)) {\n"
+                      "+\tif (IS_ENABLED(CONFIG_ARM64) && IS_ENABLED(CONFIG_NUMA)) {\n", patch)
+        self.assertIn("# CONFIG_NUMA is not set", fragment_lines(CONFIG))
+        self.assertIn("CONFIG_MEMORY_HOTPLUG=y", fragment_lines(ARM64_CONFIG))
+
     def test_fr1_command_line_partitions_find_the_disk_by_its_gpt_guid(self):
         # Hyper-V names disks sda, sdb, ... in probe order, which changes when the host
         # attaches another disk. The image names the system disk by the GUID in its GPT.
