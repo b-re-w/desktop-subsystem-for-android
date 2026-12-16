@@ -1530,6 +1530,11 @@ pub fn run_with(
     }
     TABLE.store(std::ptr::null_mut(), Ordering::Release);
     *INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner()) = None;
+    // What was typed for this kernel is not for one that starts later.
+    INPUT
+        .lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .clear();
     let halted = HALTED.swap(0, Ordering::AcqRel);
     let code = if halted & HALT_SAID != 0 {
         halted as u32 as i32
