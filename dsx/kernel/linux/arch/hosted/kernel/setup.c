@@ -27,6 +27,7 @@
 #include <linux/uaccess.h>
 
 #include <asm/archrandom.h>
+#include <asm/grow.h>
 #include <asm/host.h>
 #include <asm/pgtable.h>
 #include <asm/sections.h>
@@ -102,6 +103,7 @@ size_t hosted_random(unsigned long *words, size_t count)
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
+	unsigned long memory = hosted_host->memory_size;
 	unsigned long processors;
 	unsigned int cpu;
 
@@ -118,10 +120,17 @@ void __init setup_arch(char **command_line)
 	if (dac_mmap_min_addr < hosted_user_start)
 		dac_mmap_min_addr = hosted_user_start;
 
-	/* Physical memory is the one range the host process gave, from address 0. */
-	memblock_add(0, hosted_host->memory_size);
+	/*
+	 * Physical memory is the one range the host process gave, from address 0. The kernel may
+	 * start with the first part of it and take up the rest as it needs it.
+	 */
+	high_memory = (void *)(hosted_memory_base + memory);
+	if (IS_ENABLED(CONFIG_MEMORY_HOTPLUG))
+		memory = hosted_memory_first(memory, hosted_host->first_files +
+						     hosted_host->first_files_size);
+	memblock_add(0, memory);
 	min_low_pfn = 0;
-	max_low_pfn = PFN_DOWN(hosted_host->memory_size);
+	max_low_pfn = PFN_DOWN(memory);
 	max_pfn = max_low_pfn;
 
 	/*
@@ -145,9 +154,8 @@ void __init setup_arch(char **command_line)
 	if (hosted_host->memory_ready) {
 		unsigned long image = PAGE_ALIGN((unsigned long)_end - hosted_memory_base);
 
-		hosted_host->memory_commit(image, min(hosted_host->memory_size - image,
-						      hosted_host->memory_size / 64 +
-						      hosted_host->memory_size / 256 + SZ_8M));
+		hosted_host->memory_commit(image, min(memory - image,
+						      memory / 64 + memory / 256 + SZ_8M));
 	}
 
 	/*

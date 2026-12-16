@@ -110,6 +110,13 @@ config HOSTED_TEST_BPF
 	  The kernel's own tests (lib/test_bpf.c), which it offers as a module only. For a
 	  kernel that is made to be tested.
 
+config HOSTED_TEST_MEMORY
+	bool "Test that the kernel takes up memory as it needs it"
+	depends on MEMORY_HOTPLUG
+	help
+	  Uses more memory than the kernel starts with, once, as it starts. For a kernel that is
+	  made to be tested, with at least 3 GiB of memory.
+
 source "kernel/Kconfig.hz"
 
 # Where PM_SLEEP is, which HIBERNATE_CALLBACKS turns on.

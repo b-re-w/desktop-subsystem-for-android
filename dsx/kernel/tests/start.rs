@@ -538,6 +538,37 @@ fn fr48_the_kernel_finds_the_guests_first_files_in_its_memory() {
     assert!(printed == files, "the files are in the kernel's memory");
 }
 
+#[test]
+fn nfr1_the_first_files_are_in_the_memory_a_kernel_starts_with() {
+    let _alone = alone();
+    // Prints the table's word that says where the first files are, and halts with 7.
+    let code = [
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x48, 0x8d, 0xbb, 0xd8, 0x01, 0x00, 0x00, // lea rdi, [rbx + 472]: first_files
+        0xbe, 0x08, 0x00, 0x00, 0x00, // mov esi, 8
+        0xff, 0x53, 0x28, // call [rbx + 40]: print
+        0xbf, 0x07, 0x00, 0x00, 0x00, // mov edi, 7
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    // Of more memory, the kernel takes up what follows the first GiB later.
+    for (memory, end) in [(4usize << 30, 1u64 << 30), (1 << 29, 1 << 29)] {
+        let options = Options {
+            memory,
+            first_files: vec![1; 5000],
+            links: Vec::new(),
+            ..options()
+        };
+        let mut printed = Vec::new();
+        let ended = run(&image_of(&code), &options, &mut |text| {
+            printed.extend_from_slice(text)
+        });
+        assert_eq!(ended.unwrap(), Ended::Halted(7));
+        assert_eq!(printed, (end - 8192).to_le_bytes());
+    }
+}
+
 /// Opens an address space, maps two pages at 0x400000 from 0x3000 to read and write, unmaps
 /// the second, closes the space if `close`, and halts with the space's number.
 fn space_user(close: bool) -> Vec<u8> {
