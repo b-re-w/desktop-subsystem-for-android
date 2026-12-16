@@ -56,6 +56,10 @@ mod host {
     pub(super) fn carry(link: &Arc<Link>, _: &Program) {
         link.refused();
     }
+
+    pub(super) fn over(_: usize) -> std::io::Result<Box<dyn super::Carrier>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
 }
 
 /// How many bytes wait in each direction at most.
@@ -233,6 +237,9 @@ struct State {
     /// The kernel has a place in `out` that it is putting bytes to.
     putting: bool,
     made: bool,
+    /// What goes are messages behind their length in two bytes, over something that has no end for
+    /// one direction alone: a message of no length says it ([`Links::finish`]).
+    messages: bool,
     /// The guest's side sends nothing more.
     finish: bool,
     finished: bool,
@@ -519,6 +526,17 @@ impl Links {
         Ok(link.number)
     }
 
+    /// A connection to whoever has the other end of the host's `pipe`, which is this function's to
+    /// close. It is [`MADE`] already. What goes over it are messages behind their length in two
+    /// bytes, and one of no length is the last.
+    pub fn over(&self, pipe: usize) -> io::Result<u64> {
+        let carrier = host::over(pipe)?;
+        let link = self.begin();
+        link.state().messages = true;
+        link.answered(carrier);
+        Ok(link.number)
+    }
+
     fn begin(&self) -> Arc<Link> {
         let link = Arc::new(Link {
             number: self.shared.number(),
@@ -531,6 +549,7 @@ impl Links {
                 writing: false,
                 putting: false,
                 made: false,
+                messages: false,
                 finish: false,
                 finished: false,
                 error: 0,
@@ -672,6 +691,14 @@ impl Links {
     pub fn finish(&self, link: u64) {
         if let Some(link) = self.link(link) {
             let mut state = link.state();
+            if state.messages && !state.finish && state.out.length + 2 <= ROOM {
+                for _ in 0..2 {
+                    let (end, _) = state.out.space();
+                    // SAFETY: there is room for it, and only this puts bytes now.
+                    unsafe { end.write(0) };
+                    state.out.put(1);
+                }
+            }
             state.finish = true;
             link.go_on(&mut state);
         }

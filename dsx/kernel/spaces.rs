@@ -50,6 +50,15 @@ pub trait Spaces: Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// The process of `thread` answers the names that a program of the guest asks for, with the
+    /// host's resolver: to the host it is that process that asks. Returns one end of a pipe, this
+    /// process's own and the caller's to close, which a DNS message goes over behind its length in
+    /// two bytes, and each answer back so. With `datagrams`, an answer is one that the program takes
+    /// in a datagram. `thread` may be any thread, also one that runs.
+    fn names(&self, _thread: u64, _datagrams: bool) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// The `pages` pages from `at` are free: no space has them, and their bytes are lost.
     fn drop_pages(&self, _at: u64, _pages: u64) {}
 

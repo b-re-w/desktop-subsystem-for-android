@@ -22,6 +22,7 @@ use dsx_syscall::x86_64::{self, FRAME as GUEST_FRAME};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::os::windows::io::IntoRawHandle;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -466,6 +467,16 @@ impl Spaces for Guests {
         let known = locked(&known);
         let kind = Socket { ipv6, datagrams };
         known.guest.socket(&known.channel, kind)
+    }
+
+    fn names(&self, thread: u64, datagrams: bool) -> std::io::Result<usize> {
+        let gone = std::io::ErrorKind::NotFound;
+        let space = self.held().threads.get(&thread).map(|(space, _)| *space);
+        let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
+        // The thread may be one that runs now, so it is not asked.
+        let guest = locked(&space).guest.clone().ok_or(gone)?;
+        let pipe = guest.names(datagrams)?;
+        Ok(pipe.into_raw_handle() as usize)
     }
 
     fn drop_pages(&self, at: u64, pages: u64) {
