@@ -57,6 +57,15 @@ static inline unsigned long regs_return_value(struct pt_regs *regs)
 	return regs->ax;
 }
 
+/* The register a name says, as its place in struct pt_regs, and what is at such a place. */
+int regs_query_register_offset(const char *name);
+static inline unsigned long regs_get_register(struct pt_regs *regs, unsigned int offset)
+{
+	if (offset > sizeof(*regs) - sizeof(unsigned long))
+		return 0;
+	return *(unsigned long *)((char *)regs + offset);
+}
+
 #define current_pt_regs()	task_pt_regs(current)
 
 /* The trap flag makes a guest process's code leave after each instruction. */

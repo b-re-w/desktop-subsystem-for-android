@@ -38,17 +38,20 @@ static bool on_stack(struct task_struct *task, unsigned long address, unsigned l
 }
 
 /*
- * The only registers the kernel ever has at hand are a guest process's: no exception and no
- * interrupt enters the kernel from its own code. They are no place on a kernel stack.
+ * No exception and no interrupt enters the kernel from its own code, so the registers are a guest
+ * process's, which are no place on a kernel stack, or say which record to begin with.
  */
 noinline void arch_stack_walk(stack_trace_consume_fn consume, void *cookie,
 			      struct task_struct *task, struct pt_regs *regs)
 {
 	unsigned long at;
 
-	if (regs)
+	if (regs && user_mode(regs))
 		return;
-	if (!task || task == current) {
+	if (regs && regs->bp) {
+		task = current;
+		at = regs->bp;
+	} else if (!task || task == current) {
 		task = current;
 		at = (unsigned long)__builtin_frame_address(0);
 	} else {
