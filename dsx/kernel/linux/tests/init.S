@@ -140,7 +140,9 @@
  * once and one word, and ends in one direction and then the other. Where nobody takes a
  * connection the program hears so. Where the host gave the address of another computer, that one
  * answers. It also listens itself, and is told of who comes from elsewhere as of who comes from
- * within.
+ * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
+ * that says there is no way there is the program's answer, and one over a device gives the socket
+ * the address that the route names.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -249,6 +251,8 @@
 #define AF_NETLINK	16
 #define SOCK_RAW	3
 #define RTM_NEWADDR	20
+#define RTM_NEWROUTE	24
+#define EHOSTUNREACH	113
 #define NLMSG_ERROR	2
 #define NLMSG_DONE	3
 #define IFA_LOCAL	2
@@ -3605,6 +3609,7 @@ outsider:
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
 	call	see_networks
+	call	see_routes
 	leaq	far_path(%rip), %rdi
 	call	read_whole
 	js	1f
@@ -3843,6 +3848,112 @@ see_networks:
 	movl	$1, %edi
 	leaq	networks_line(%rip), %rsi
 	movl	$(networks_line_end - networks_line), %edx
+	syscall
+	ret
+
+/*
+ * Routes of the guest's own, to addresses that are nobody's: there is no way to the first and to
+ * the third, and the second one's is the loopback device, with 127.0.0.1 as this side's address.
+ */
+see_routes:
+	movb	$'r', %r15b
+	leaq	route_closed(%rip), %rsi
+	movl	$(route_closed_end - route_closed), %edx
+	call	add_route
+	leaq	route_open(%rip), %rsi
+	movl	$(route_open_end - route_open), %edx
+	call	add_route
+	leaq	route_closed6(%rip), %rsi
+	movl	$(route_closed6_end - route_closed6), %edx
+	call	add_route
+	movb	$'s', %r15b
+	call	for_datagrams
+	leaq	closed(%rip), %rsi
+	call	connect_datagrams
+	cmpq	$-EHOSTUNREACH, %rax
+	jne	not_outside
+	movb	$'t', %r15b
+	leaq	open(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$16, address_length(%rip)
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	cmpl	$0x0100007f, address + 4(%rip)	/* 127.0.0.1 */
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movb	$'u', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	leaq	closed(%rip), %rsi
+	call	connect_datagrams
+	cmpq	$-EHOSTUNREACH, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movb	$'v', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET6, %edi
+	movl	$SOCK_DGRAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	movl	$42, %eax		/* connect */
+	movq	%r12, %rdi
+	leaq	closed6(%rip), %rsi
+	movl	$28, %edx
+	syscall
+	cmpq	$-EHOSTUNREACH, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	routes_line(%rip), %rsi
+	movl	$(routes_line_end - routes_line), %edx
+	syscall
+	ret
+
+/* Has the kernel take the route that the rdx bytes at rsi ask for. */
+add_route:
+	movq	%rsi, %r13
+	movl	%edx, %r14d
+	movl	$41, %eax		/* socket */
+	movl	$AF_NETLINK, %edi
+	movl	$SOCK_RAW, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	movq	%r13, %rsi
+	movl	%r14d, %edx
+	syscall
+	cmpq	%r14, %rax
+	jne	not_outside
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	movslq	text + 16(%rip), %rax
+	cmpw	$NLMSG_ERROR, text + 4(%rip)
+	jne	not_outside
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
 	syscall
 	ret
 
@@ -5121,6 +5232,9 @@ networks_line_end:
 group_line:
 	.ascii	"init: what was sent to a group came to its member\n"
 group_line_end:
+routes_line:
+	.ascii	"init: the guest's own routes come before the host\n"
+routes_line_end:
 	.balign	4
 /* struct sockaddr_in, and from its address on struct ip_mreq: 239.255.77.77, on any network. */
 group:
@@ -5132,6 +5246,59 @@ which_addresses:
 	.long	24
 	.short	22, 0x301
 	.long	1, 0, 0, 0
+/*
+ * RTM_NEWROUTE, with an answer, into the main table. Each is for a block that no network has: it is
+ * kept for documents.
+ */
+route_closed:
+	.long	route_closed_end - route_closed
+	.short	RTM_NEWROUTE, 0x405
+	.long	1, 0
+	.byte	AF_INET, 24, 0, 0, 254, 4, 0, 7	/* RTN_UNREACHABLE */
+	.long	0
+	.short	8, 1			/* RTA_DST */
+	.byte	198, 51, 100, 0
+route_closed_end:
+route_open:
+	.long	route_open_end - route_open
+	.short	RTM_NEWROUTE, 0x405
+	.long	1, 0
+	.byte	AF_INET, 24, 0, 0, 254, 4, 253, 1	/* on the device, RTN_UNICAST */
+	.long	0
+	.short	8, 1			/* RTA_DST */
+	.byte	203, 0, 113, 0
+	.short	8, 4			/* RTA_OIF */
+	.long	1
+	.short	8, 7			/* RTA_PREFSRC */
+	.byte	127, 0, 0, 1
+route_open_end:
+route_closed6:
+	.long	route_closed6_end - route_closed6
+	.short	RTM_NEWROUTE, 0x405
+	.long	1, 0
+	.byte	AF_INET6, 32, 0, 0, 254, 4, 0, 7
+	.long	0
+	.short	20, 1			/* RTA_DST */
+	.byte	0x20, 0x01, 0x0d, 0xb8
+	.quad	0
+	.long	0
+route_closed6_end:
+/* struct sockaddr_in and sockaddr_in6: an address each of them is for, and the port 9. */
+closed:
+	.short	AF_INET, 0x0900
+	.byte	198, 51, 100, 7
+	.quad	0
+open:
+	.short	AF_INET, 0x0900
+	.byte	203, 0, 113, 7
+	.quad	0
+closed6:
+	.short	AF_INET6, 0x0900
+	.long	0
+	.byte	0x20, 0x01, 0x0d, 0xb8
+	.quad	0
+	.byte	0, 0, 0, 7
+	.long	0
 /* The names at the top, as the protocol for names asks for them. */
 question:
 	.byte	0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1

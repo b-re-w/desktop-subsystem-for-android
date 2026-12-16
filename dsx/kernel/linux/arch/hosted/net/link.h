@@ -34,7 +34,8 @@ int hosted_link_wait(struct sock *sk, unsigned long link, long *timeo, unsigned 
 
 /*
  * The address `uaddr` as the host has it, when it is for the host to reach: neither one of the
- * guest's own nor one that the kernel has something to say about first (socket.c).
+ * guest's own, nor one it has a route to or forbids, nor one that the kernel has something to say
+ * about first (socket.c).
  */
 bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		   struct hosted_address *to);

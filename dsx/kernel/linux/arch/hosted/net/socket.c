@@ -4,10 +4,11 @@
  *
  * A program asks this kernel for a socket and for a connection as ever, and everything that
  * decides whether it may has its say here: the security policy, the programs of its control
- * group, the rights of its user. A connection to an address that is not the guest's own is then
- * one of the host's: the program's host process makes a socket, and the host connects it. The
- * guest has no network device for it and makes no packet, and to the host it is the program that
- * reaches the network.
+ * group, the rights of its user. A connection to an address that is not the guest's own, and that
+ * the guest has no route of its own to, is then one of the host's: the program's host process
+ * makes a socket, and the host connects it. The guest has no network device for it and makes no
+ * packet, and to the host it is the program that reaches the network. A route of the guest's own is
+ * a program's VPN, or a rule that forbids the way.
  *
  * A program that takes a port for others to connect to takes it of the host as well, in its host
  * process, unless it is for the guest alone (127.0.0.1). It so learns at once when a program of
@@ -34,6 +35,8 @@
 #include <net/inet_common.h>
 #include <net/inet_hashtables.h>
 #include <net/ip.h>
+#include <net/ip6_route.h>
+#include <net/ip_fib.h>
 #include <net/ipv6.h>
 #include <net/sock.h>
 #include <net/tcp.h>
@@ -91,6 +94,46 @@ static bool group_leaves(struct sock *sk, int number, int groups_on)
 	return !number || hosted_network_index(number);
 }
 
+/*
+ * Whether the guest has nothing to say about the way there. It has when one of its own devices
+ * leads there, as a program's VPN does (TUN), or when its rules forbid it, as they do for a program
+ * that may reach nothing but through a VPN: the kernel then takes it there, or says no. The host is
+ * the way to everywhere else, which the guest has no route for.
+ */
+static bool no_way_here(struct sock *sk, const struct hosted_address *to)
+{
+	struct net *net = sock_net(sk);
+	int device = READ_ONCE(sk->sk_bound_dev_if);
+	struct dst_entry *way;
+	struct fib_result found;
+	struct flowi4 v4 = {
+		.flowi4_iif = LOOPBACK_IFINDEX,
+		.flowi4_mark = READ_ONCE(sk->sk_mark),
+		.flowi4_proto = sk->sk_protocol,
+		.flowi4_uid = sk_uid(sk),
+		.fl4_dport = htons(to->port),
+	};
+	struct flowi6 v6 = {
+		.flowi6_mark = READ_ONCE(sk->sk_mark),
+		.flowi6_proto = sk->sk_protocol,
+		.flowi6_uid = sk_uid(sk),
+		.fl6_dport = htons(to->port),
+	};
+	int error;
+
+	if (device)
+		return hosted_network_index(device);
+	if (!to->ipv6) {
+		memcpy(&v4.daddr, to->bytes, sizeof(v4.daddr));
+		return fib_lookup(net, &v4, &found, 0) == -ENETUNREACH;
+	}
+	memcpy(&v6.daddr, to->bytes, sizeof(v6.daddr));
+	way = ip6_route_output(net, sk, &v6);
+	error = way->error;
+	dst_release(way);
+	return error == -ENETUNREACH;
+}
+
 bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		   struct hosted_address *to)
 {
@@ -128,7 +171,7 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 			    ipv6_chk_addr(net, &v6->sin6_addr, NULL, 0))
 				return false;
 			if (!(kind & IPV6_ADDR_LINKLOCAL))
-				return true;
+				return no_way_here(sk, to);
 			/* On the network that is said, or the socket's own. The host knows its own. */
 			number = length >= (int)sizeof(*v6) ? v6->sin6_scope_id : 0;
 			if (!number)
@@ -143,7 +186,8 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 	memcpy(to->bytes, &address, sizeof(address));
 	if (ipv4_is_multicast(address) || ipv4_is_lbcast(address))
 		return group_leaves(sk, 0, READ_ONCE(inet_sk(sk)->mc_index));
-	return !ipv4_is_zeronet(address) && inet_addr_type(net, address) == RTN_UNICAST;
+	return !ipv4_is_zeronet(address) && inet_addr_type(net, address) == RTN_UNICAST &&
+	       no_way_here(sk, to);
 }
 
 bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
