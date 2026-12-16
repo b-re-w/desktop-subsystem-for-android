@@ -3144,9 +3144,11 @@ outsider:
 	leaq	mapped(%rip), %rsi
 	movl	$28, %edx
 	syscall
+	testq	%rax, %rax		/* the other side may have answered already */
+	jz	1f
 	cmpq	$-EINPROGRESS, %rax
 	jne	not_outside
-	movb	$'l', %r15b
+1:	movb	$'l', %r15b
 	movl	%r12d, link_wait(%rip)
 	movw	$4, link_wait + 4(%rip)	/* POLLOUT */
 	movl	$7, %eax		/* poll */
