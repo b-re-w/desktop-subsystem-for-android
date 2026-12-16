@@ -50,6 +50,11 @@
 // device's GPU memory does for its gralloc buffers, and frees it when the app frees the
 // buffer or ends.
 //
+// A renderer that started again knows none of this. The caller then says so (startOver), and each
+// reference counts as not open with the host until the next import opens it again. Its holders
+// stay counted: the Vulkan objects of the lost device are still destroyed one by one, and each
+// drops the reference it held.
+//
 // The caller keeps these references behind one lock, held from the decision to open or close
 // a reference until the host has been sent the open or the close (MinigbmGralloc).
 
@@ -131,7 +136,17 @@ class ColorBufferRefs {
     // The host handle this process has open for the buffer, or 0.
     uint32_t find(uint32_t bufferId) const {
         auto it = refs_.find(bufferId);
-        return it == refs_.end() ? 0 : it->second.hostHandle;
+        return it == refs_.end() || !it->second.open ? 0 : it->second.hostHandle;
+    }
+
+    // The process talks to the host in `generation` now. When that is not the one the references
+    // were opened in, the host that had them is gone: none is open any more, and this returns
+    // true, for the caller to forget what else it thinks the host has.
+    bool startOver(uint32_t generation) {
+        if (generation == generation_) return false;
+        generation_ = generation;
+        for (auto& [id, ref] : refs_) ref.open = false;
+        return true;
     }
 
     // The buffer whose reference has this host handle, or 0.
@@ -143,10 +158,15 @@ class ColorBufferRefs {
     }
 
     // The process opened `hostHandle` for the buffer, whose handle has `fds`. False when it
-    // already had a reference: the caller closes the one it opened, so the process keeps one.
+    // already had one open: the caller closes the one it opened, so the process keeps one.
     bool opened(uint32_t bufferId, uint32_t hostHandle, const int* fds, size_t fdCount) {
-        auto [it, added] = refs_.emplace(bufferId, Ref{hostHandle, 0, {}});
-        remember(it->second, fds, fdCount);
+        Ref& ref = refs_[bufferId];
+        const bool added = !ref.open;
+        if (added) {
+            ref.hostHandle = hostHandle;
+            ref.open = true;
+        }
+        remember(ref, fds, fdCount);
         return added;
     }
 
@@ -172,7 +192,7 @@ class ColorBufferRefs {
             std::vector<FileId> open;
             if (!list_(&open) || stillOpen(it->second, open)) return {};
         }
-        const Closed closed{bufferId, it->second.hostHandle};
+        const Closed closed{bufferId, it->second.open ? it->second.hostHandle : 0};
         refs_.erase(it);
         return closed;
     }
@@ -200,7 +220,7 @@ class ColorBufferRefs {
         for (uint32_t id : candidates) {
             auto it = refs_.find(id);
             if (it == refs_.end() || stillOpen(it->second, open)) continue;
-            closed.push_back(Closed{id, it->second.hostHandle});
+            if (it->second.open) closed.push_back(Closed{id, it->second.hostHandle});
             refs_.erase(it);
         }
         return closed;
@@ -222,6 +242,8 @@ class ColorBufferRefs {
 
     struct Ref {
         uint32_t hostHandle = 0;
+        // Whether the host has it open for this process.
+        bool open = false;
         // The Vulkan objects on the buffer: the device memory that imported it, each window
         // image made on it.
         uint32_t holders = 0;
@@ -270,6 +292,8 @@ class ColorBufferRefs {
     ListFiles list_;
     std::unordered_map<uint32_t, Ref> refs_;
     uint64_t lastSweepNs_ = 0;
+    // The generation of the host the references were opened in (dsa_lost_stream.h).
+    uint32_t generation_ = 0;
 };
 
 }  // namespace dsa

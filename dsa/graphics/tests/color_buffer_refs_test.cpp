@@ -294,6 +294,38 @@ static void nfr1_the_real_check_follows_a_file_the_process_opens_dups_and_closes
     EXPECT(!files.empty());
 }
 
+static void nfr5_a_renderer_that_started_again_is_asked_to_open_every_buffer() {
+    reset({{40, {kDmaBufDevice, 9001}}, {41, {kDmaBufDevice, 9002}}});
+    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    const int one[] = {40};
+    const int two[] = {41};
+    EXPECT(refs.opened(kBuffer, kHost, one, 1));
+    EXPECT(refs.hold(kBuffer, kHost, one, 1));
+    EXPECT(refs.opened(kBuffer + 1, kHost + 1, two, 1));
+    EXPECT(!refs.startOver(0));
+    EXPECT(refs.find(kBuffer) == kHost);
+
+    EXPECT(refs.startOver(1));
+    EXPECT(!refs.startOver(1));
+    EXPECT(refs.find(kBuffer) == 0);
+    // A buffer let go of meanwhile has nothing to close with the new renderer.
+    openFiles.erase(41);
+    EXPECT(refs.sweep().empty());
+    EXPECT(refs.size() == 1);
+
+    // The next import opens it again. The lost device's object still holds it: when that object
+    // is destroyed, the reference the new one holds stays.
+    EXPECT(refs.opened(kBuffer, kHost, one, 1));
+    EXPECT(refs.find(kBuffer) == kHost);
+    EXPECT(refs.hold(kBuffer, kHost, one, 1));
+    EXPECT(refs.holders(kBuffer) == 2);
+    openFiles.clear();
+    EXPECT(refs.drop(kBuffer).hostHandle == 0);
+    EXPECT(refs.find(kBuffer) == kHost);
+    EXPECT(refs.drop(kBuffer).hostHandle == kHost);
+    EXPECT(refs.size() == 0);
+}
+
 int main() {
     pr3_a_buffer_the_gpu_filled_keeps_its_color_buffer_between_two_imports();
     pr3_a_buffer_the_process_has_under_other_descriptors_keeps_its_color_buffer();
@@ -309,6 +341,7 @@ int main() {
     nfr1_a_second_open_of_one_buffer_keeps_one_reference();
     nfr1_a_sweep_is_due_at_most_once_a_second();
     nfr1_the_real_check_follows_a_file_the_process_opens_dups_and_closes();
+    nfr5_a_renderer_that_started_again_is_asked_to_open_every_buffer();
     if (failures != 0) {
         std::fprintf(stderr, "%d failure(s)\n", failures);
         return 1;
