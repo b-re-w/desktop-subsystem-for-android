@@ -60,16 +60,17 @@ impl Container {
         self.0.start(program, arguments, None).map(Contained)
     }
 
-    /// [`Container::start`] for a program that no one types for and whose two outputs go to
+    /// [`Container::start`] for a program that reads `input` and whose two outputs go to
     /// `output`.
     pub fn start_into(
         &self,
         program: &Path,
         arguments: &[&str],
+        input: &File,
         output: &File,
     ) -> Result<Contained> {
         self.0
-            .start(program, arguments, Some(output))
+            .start(program, arguments, Some((input, output)))
             .map(Contained)
     }
 }

@@ -11,7 +11,7 @@ use std::ffi::CString;
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -377,6 +377,23 @@ pub fn give_input(bytes: &[u8]) {
         .as_ref()
     {
         time.raise(0, IRQ_INPUT);
+    }
+}
+
+/// The interrupt that asks the kernel to power off. Its first processor takes it.
+const IRQ_POWER: u64 = 128;
+
+/// Whether the kernel of this process was asked to power off, for one that has not started yet.
+static POWER: AtomicBool = AtomicBool::new(false);
+
+/// Asks the kernel to power off, as pressing a machine's power button does: the guest ends its
+/// programs and writes what is not on its disks yet, and [`run`] returns once it has. One that
+/// has not started yet is asked when it starts. Any thread may call it.
+pub fn ask_power_off() {
+    let time = INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner());
+    POWER.store(true, Ordering::Release);
+    if let Some(time) = time.as_ref() {
+        time.raise(0, IRQ_POWER);
     }
 }
 
@@ -1647,6 +1664,9 @@ pub fn run_with(
         {
             time.shared().raise(0, IRQ_INPUT);
         }
+        if POWER.load(Ordering::Acquire) {
+            time.shared().raise(0, IRQ_POWER);
+        }
     }
     let first = unsafe { kernel_enter(placed.entry, &table) };
     tell_fault();
@@ -1663,7 +1683,8 @@ pub fn run_with(
     }
     TABLE.store(std::ptr::null_mut(), Ordering::Release);
     *INPUT_TIME.lock().unwrap_or_else(|held| held.into_inner()) = None;
-    // What was typed for this kernel is not for one that starts later.
+    // What was typed for this kernel, or asked of it, is not for one that starts later.
+    POWER.store(false, Ordering::Release);
     INPUT
         .lock()
         .unwrap_or_else(|held| held.into_inner())

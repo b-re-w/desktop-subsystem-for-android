@@ -257,7 +257,7 @@ impl Container {
         &self,
         program: &Path,
         arguments: &[&str],
-        told: Option<&File>,
+        told: Option<(&File, &File)>,
     ) -> Result<Contained> {
         let mut line = quoted(&program.to_string_lossy())?;
         for argument in arguments {
@@ -277,10 +277,10 @@ impl Container {
         };
         let streams = match told {
             None => [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(Stream::of),
-            Some(output) => {
+            Some((input, output)) => {
                 let output = output.as_raw_handle().cast();
                 [
-                    Stream(null_mut()),
+                    Stream::copy(input.as_raw_handle().cast()),
                     Stream::copy(output),
                     Stream::copy(output),
                 ]
