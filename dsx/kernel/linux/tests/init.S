@@ -139,7 +139,8 @@
  * program that sends back what it is sent: 37. one is made, waited for or not, carries much at
  * once and one word, and ends in one direction and then the other. Where nobody takes a
  * connection the program hears so. Where the host gave the address of another computer, that one
- * answers. It also listens itself, and is told of who comes from elsewhere as of who comes from
+ * answers. It finds a connection among those the kernel tells of, and ends it as one program may
+ * another's. It also listens itself, and is told of who comes from elsewhere as of who comes from
  * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
  * that says there is no way there is the program's answer, and one over a device gives the socket
  * the address that the route names.
@@ -253,6 +254,9 @@
 #define RTM_NEWADDR	20
 #define RTM_NEWROUTE	24
 #define EHOSTUNREACH	113
+#define ECONNABORTED	103
+#define SOCK_DIAG_BY_FAMILY	20
+#define SOCK_DESTROY	21
 #define NLMSG_ERROR	2
 #define NLMSG_DONE	3
 #define IFA_LOCAL	2
@@ -3606,6 +3610,62 @@ outsider:
 	movl	$(called_line_end - called_line), %edx
 	syscall
 
+	/* One more connection, which is then ended by who is told of it. */
+	movb	$'w', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	leaq	peer(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	call	ask_connections
+	leaq	text(%rip), %rbx
+1:	movb	$'x', %r15b
+	cmpw	$SOCK_DIAG_BY_FAMILY, 4(%rbx)
+	jne	not_outside
+	cmpb	$1, 17(%rbx)		/* established */
+	jne	not_outside
+	movw	22(%rbx), %ax		/* the other side's port */
+	cmpw	%ax, peer + 2(%rip)
+	je	2f
+	movl	(%rbx), %eax
+	addq	%rax, %rbx
+	subq	%rax, %r14
+	ja	1b
+	jmp	not_outside
+2:	leaq	20(%rbx), %rsi
+	leaq	connections + 24(%rip), %rdi
+	movl	$48, %ecx
+	rep movsb
+	movw	$SOCK_DESTROY, connections + 4(%rip)
+	movw	$5, connections + 6(%rip)	/* with an answer */
+	call	ask_connections
+	movb	$'y', %r15b
+	movslq	text + 16(%rip), %rax
+	cmpw	$NLMSG_ERROR, text + 4(%rip)
+	jne	not_outside
+	testq	%rax, %rax
+	jnz	not_outside
+	movb	$'z', %r15b
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	cmpq	$-ECONNABORTED, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	ended_line(%rip), %rsi
+	movl	$(ended_line_end - ended_line), %edx
+	syscall
+
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
 	call	see_networks
@@ -3922,6 +3982,34 @@ see_routes:
 	movl	$1, %edi
 	leaq	routes_line(%rip), %rsi
 	movl	$(routes_line_end - routes_line), %edx
+	syscall
+	ret
+
+/* Asks what `connections` says. The answer goes to `text`, and its length to r14. */
+ask_connections:
+	movl	$41, %eax		/* socket */
+	movl	$AF_NETLINK, %edi
+	movl	$SOCK_RAW, %esi
+	movl	$4, %edx		/* NETLINK_SOCK_DIAG */
+	syscall
+	movq	%rax, %r13
+	movl	$1, %eax		/* write */
+	movq	%r13, %rdi
+	leaq	connections(%rip), %rsi
+	movl	$72, %edx
+	syscall
+	cmpq	$72, %rax
+	jne	not_outside
+	xorl	%eax, %eax		/* read */
+	movq	%r13, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	testq	%rax, %rax
+	jle	not_outside
+	movq	%rax, %r14
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
 	syscall
 	ret
 
@@ -5232,6 +5320,9 @@ networks_line_end:
 group_line:
 	.ascii	"init: what was sent to a group came to its member\n"
 group_line_end:
+ended_line:
+	.ascii	"init: a connection ended when another program ended it\n"
+ended_line_end:
 routes_line:
 	.ascii	"init: the guest's own routes come before the host\n"
 routes_line_end:
@@ -5246,6 +5337,14 @@ which_addresses:
 	.long	24
 	.short	22, 0x301
 	.long	1, 0, 0, 0
+/* All TCP connections of IPv4 that are established. */
+connections:
+	.long	72
+	.short	SOCK_DIAG_BY_FAMILY, 0x301
+	.long	1, 0
+	.byte	AF_INET, 6, 0, 0
+	.long	1 << 1
+	.skip	48
 /*
  * RTM_NEWROUTE, with an answer, into the main table. Each is for a block that no network has: it is
  * kept for documents.

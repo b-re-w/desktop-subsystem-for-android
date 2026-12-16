@@ -329,6 +329,28 @@ static int disconnect(struct socket *sock, int flags)
 	return error;
 }
 
+/* Ends the connection for who may end another's. The program hears of `error`. */
+static int outside_abort(struct sock *sk, int error)
+{
+	unsigned long link;
+
+	/* A program of BPF's finds only the kernel's own, and has it locked. */
+	if (has_current_bpf_ctx() || !link_of(sk))
+		return tcp_abort(sk, error);
+	lock_sock(sk);
+	link = link_of(sk);
+	if (link) {
+		hosted_host->link_set(link, HOSTED_SOCKET_RESET, 1);
+		let_go(sk);
+		WRITE_ONCE(sk->sk_err, error);
+		WRITE_ONCE(sk->sk_shutdown, SHUTDOWN_MASK);
+		sk_error_report(sk);
+		sk->sk_state_change(sk);
+	}
+	release_sock(sk);
+	return link ? 0 : -ENOENT;
+}
+
 static int begin(struct socket *sock, const struct hosted_address *to)
 {
 	struct hosted_address from = { .ipv6 = to->ipv6 }, at;
@@ -366,12 +388,13 @@ static int await(struct socket *sock, int flags, int busy)
 	long timeo = sock_sndtimeo(sk, flags & O_NONBLOCK);
 	int error;
 
-	error = hosted_link_wait(sk, link, &timeo, HOSTED_LINK_MADE | HOSTED_LINK_ENDED, 0);
+	error = hosted_link_wait(sk, link, &timeo, HOSTED_LINK_MADE | HOSTED_LINK_ENDED,
+				 SHUTDOWN_MASK);
 	if (error)
 		return error == -EAGAIN ? busy : error;
-	/* Another thread may have disconnected the socket meanwhile. */
+	/* Another thread may have disconnected the socket meanwhile, or somebody ended it. */
 	if (link != link_of(sk))
-		return -EPIPE;
+		return sock_error(sk) ?: -EPIPE;
 	if (made(sock, link))
 		return 0;
 	error = hosted_link_error(sk, link) ?: -ECONNABORTED;
@@ -723,32 +746,38 @@ static int outside_setsockopt(struct socket *sock, int level, int name, sockptr_
 	return error;
 }
 
+int hosted_connection_state(struct sock *sk)
+{
+	unsigned long link = link_of(sk), state;
+
+	if (!link)
+		return 0;
+	state = hosted_host->link_state(link);
+	if (state & HOSTED_LINK_BROKEN)
+		return TCP_CLOSE;
+	if (!(state & HOSTED_LINK_MADE))
+		return TCP_SYN_SENT;
+	if (READ_ONCE(sk->sk_shutdown) & SEND_SHUTDOWN)
+		return state & HOSTED_LINK_ENDED ? TCP_CLOSE : TCP_FIN_WAIT2;
+	return state & HOSTED_LINK_ENDED ? TCP_CLOSE_WAIT : TCP_ESTABLISHED;
+}
+
 /* The kernel would say of every one that it is closed. */
 static int outside_getsockopt(struct socket *sock, int level, int name, char __user *value,
 			      int __user *length)
 {
-	unsigned long link = link_of(sock->sk), state;
+	int state = hosted_connection_state(sock->sk);
 	int error = own(sock)->getsockopt(sock, level, name, value, length);
 	int given;
-	u8 says;
 
-	if (error || !link || level != SOL_TCP || name != TCP_INFO)
+	if (error || !state || level != SOL_TCP || name != TCP_INFO)
 		return error;
 	if (get_user(given, length))
 		return -EFAULT;
 	if (given < 1)
 		return 0;
 	BUILD_BUG_ON(offsetofend(struct tcp_info, tcpi_state) != 1);
-	state = hosted_host->link_state(link);
-	if (state & HOSTED_LINK_BROKEN)
-		says = TCP_CLOSE;
-	else if (!(state & HOSTED_LINK_MADE))
-		says = TCP_SYN_SENT;
-	else if (READ_ONCE(sock->sk->sk_shutdown) & SEND_SHUTDOWN)
-		says = state & HOSTED_LINK_ENDED ? TCP_CLOSE : TCP_FIN_WAIT2;
-	else
-		says = state & HOSTED_LINK_ENDED ? TCP_CLOSE_WAIT : TCP_ESTABLISHED;
-	return put_user(says, (u8 __user *)value);
+	return put_user((u8)state, (u8 __user *)value);
 }
 
 static int outside_sendmsg(struct socket *sock, struct msghdr *msg, size_t size)
@@ -849,6 +878,7 @@ static void __init take(int which, struct proto *proto, const struct proto_ops *
 	kernel_init[which] = proto->init;
 	proto->init = init;
 	proto->keepalive = outside_keepalive;
+	proto->diag_destroy = outside_abort;
 	proto->obj_size = OUTSIDE_AT + sizeof(struct outside);
 }
 

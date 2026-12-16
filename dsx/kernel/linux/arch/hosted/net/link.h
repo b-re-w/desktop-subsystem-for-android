@@ -19,6 +19,15 @@
 int hosted_link_join(struct sock *sk, unsigned long link);
 void hosted_link_leave(unsigned long link);
 
+/*
+ * The TCP socket with the next link after `*link`, which becomes it, or NULL. The caller lets go
+ * of the socket with sock_put().
+ */
+struct sock *hosted_link_after(unsigned long *link);
+
+/* What state TCP would have a connection of the host's in, or 0 for a socket that has none. */
+int hosted_connection_state(struct sock *sk);
+
 int hosted_link_send(struct sock *sk, unsigned long link, struct msghdr *msg);
 int hosted_link_receive(struct sock *sk, unsigned long link, struct msghdr *msg, size_t size,
 			int flags);
