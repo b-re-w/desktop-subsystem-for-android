@@ -6789,7 +6789,7 @@ Linux의 FUSE는 커널 문서를 읽지 못해(404) 확인하지 않았다.
 
 질문: 고른 옵션(R130)과 호스트 파일 디스크로 Android 17 이미지를 띄우면 어디까지 가는가.
 
-답: **`init`이 모든 단계를 지나고, APEX, `bpfloader`, `netd`, zygote, `surfaceflinger`, `system_server`까지 뜬다. `system_server`는 BPF tracepoint 프로그램을 싣지 못해 다시 시작하기를 되풀이한다(커널에 perf 이벤트가 없다). 부팅 완료에는 아직 닿지 않았다.**
+답: **부팅을 끝까지 마친다. `sys.boot_completed=1`이 커널 시작 37.0초 뒤에 나왔다(프로세서 12개, 한 번 잰 값). 화면은 아직 없다: 이미지의 그래픽 프로그램이 vsock으로 호스트의 렌더러를 찾는데 새 구조에는 vsock이 없다.**
 
 **방법:** CI가 만든 Android용 커널(`core-kernel-android-image`)을 소유자 PC(Core Ultra 7 155H, Windows 11 26300)에서 `dsx-process-kernel`로 띄웠다. 이미지는 배포하는 Android 17 x86_64 시스템 이미지의 사본이고 커널 메모리 8 GiB, 프로세서 4~12개다. 사본에서 바꾼 것: dm-verity 확인을 끄고, 서비스가 죽을 때 다른 서비스를 다시 켜는 줄(`onrestart`)을 주석으로 막고, 조명 HAL을 숨기고, Vulkan은 이미지에 든 CPU 구현을 쓴다. `/data`는 호스트의 파일 하나에 든 ext4다. 제품의 모양이 아니다(`/data`의 모양은 PROJECT Q21).
 
@@ -6805,7 +6805,8 @@ Linux의 FUSE는 커널 문서를 읽지 못해(404) 확인하지 않았다.
 | 시각 | 게스트 시각이 1970년에서 시작해 인증서와 로그가 어긋난다 | 호스트 시각에서 시작한다, PR 1732 |
 | BPF `ENOMEM` | 커널이 미룬 일(`irq_work`)을 다음 틱에야 해서 할당이 따라오지 못했다 | 바로 한다, PR 1732 |
 | 여러 프로세스가 함께 느려짐 | 쪽마다 하이퍼바이저에 따로 붙였다 | 페이지 표, R132 |
-| `system_server`의 재시작 | BPF tracepoint 프로그램이 실리지 않는다 | perf 이벤트, 아직 병합 전 |
+| `system_server`의 재시작 | BPF tracepoint 프로그램이 실리지 않는다 | perf 이벤트와 uprobe, @GL@ |
+| 부팅 뒤 `system_server`가 계속 느림 | 게스트 프로세스 하나를 기다리는 동안 다른 프로세스가 멈췄다 | 잠금을 나눴다, R132, @GL@ |
 
 - **큰 예약과 커널 메모리:** `dex2oat64`는 주소 1 GiB를 한 번에 예약한다. 커널은 제 메모리 전체보다 큰 예약을 거절하므로 커널 메모리를 1 GiB로 두면 실패한다. 풀은 만질 때만 호스트 메모리를 쓰므로 8 GiB로 두어도 그만큼 쓰지 않는다. 게스트에 얼마를 줄지 정할 때 이것을 따른다.
 - **첫 부팅의 컴파일:** `odsign` 단계에서 ART가 시스템 코드를 컴파일한다. 첫 부팅에 317초, 두 번째부터 1.3초다. `/data`의 파일은 6 GiB로 보이지만 첫 포맷 뒤 호스트 디스크를 77 MiB만 쓴다.
@@ -6816,7 +6817,9 @@ Linux의 FUSE는 커널 문서를 읽지 못해(404) 확인하지 않았다.
 - **컨테이너 여럿:** 공유 폴더를 쓸 수 있는 목록을 통째로 읽고 쓰므로, 커널 둘이 동시에 시작하거나 끝나면 서로의 것을 지웠다(f8c0b8cfa부터, PR 1732에서 차례대로 하게 했다).
 - **토큰 시험의 10초 초과:** CI에서 300번에 한 번쯤 나왔다. 커널은 스레드 넷을 줄곧 함께 돌리고 있었고, 호스트의 프로세서가 모자라 토큰 한 번 넘기는 데 약 1 ms가 걸렸다. 커널의 결함이 아니므로 시험의 바퀴 수를 1만에서 1천으로 줄였다.
 - **이미지에서 바꿀 것:** `dsa-hwcomposer`와 `dsa_channeld`는 vsock으로 호스트를 찾는다. 새 구조에는 vsock이 없으므로 5초마다 다시 시작한다. 조명 HAL, `traced`의 중계, adb의 vsock도 같다. 새 구조의 전송(SPEC PR-1)과 함께 바꾼다.
-- **남은 것:** perf 이벤트와 uprobe, FUSE BPF, incremental-fs, multicast routing은 커널에 넣는 중이다. 커널 BTF(`dmabufIter`), `/sys/kernel/mm/cma`, cpufreq의 `time_in_state`는 없다.
+- **`dsa-hostd`가 띄운 부팅:** 설정에 `kernel_process`를 적으면 서비스가 VM 대신 커널 프로세스를 컨테이너 안에 띄운다. 같은 이미지가 같은 PC에서 부팅을 끝냈고(59.6초), 로컬 API로 끄면 커널 프로세스가 끝난다. 앞의 37.0초와의 차이 가운데 24초는 이미지의 제어 데몬이 vsock으로 KeyMint 루트 키를 기다리다 포기한 시간이다. 새 전송을 쓰는 이미지에서 다시 잰다.
+- **화면 말고 남은 오류:** `OomConnection`(memevents)과 `UprobeStatsBpfLoad`의 초기화 실패, `gpu_mem_total` tracepoint 없음, wlan 없음, `/proc/kallsyms` 없음, io_uring 실패, KeyguardDrawn과 WebView relro의 시간 초과.
+- **남은 것:** perf 이벤트와 uprobe, FUSE BPF, incremental-fs, multicast routing은 커널에 들어갔다(@GL@). 커널 BTF(`dmabufIter`), `/sys/kernel/mm/cma`, cpufreq의 `time_in_state`는 없다.
 
 ## R132. 쪽마다 하이퍼바이저에 붙이면 프로세스가 클수록 느려지고, 페이지 표로 두면 일정하다 (2026-12-16)
 
@@ -6839,4 +6842,4 @@ Linux의 FUSE는 커널 문서를 읽지 못해(404) 확인하지 않았다.
 - **바꾸기와 거두기:** 쪽은 한 번의 쓰기로 바뀌므로 다른 스레드가 빈 순간을 보지 않는다. 거둔 쪽은 변경 한 묶음에 한 번, 도는 스레드에게 잊게 한 뒤에야 다른 데 쓴다.
 - **언제부터:** 격리 칸의 주소 공간이 쪽을 하나씩 붙이기 시작했을 때부터다. 쪽이 적은 시험 프로그램에서는 드러나지 않았다.
 - **잠금:** 커널 쪽의 잠금 하나가 모든 게스트 프로세스를 함께 세우기도 했다. 프로세스 하나를 만드는 동안(약 20 ms) 다른 프로세스가 돌지 못했다: 프로세스 셋을 만드는 동안 다른 프로세스의 호출이 2번만 끝났다(cbb57fbe2부터). 공간과 스레드마다 잠금을 나누자 같은 시험이 300번을 넘긴다. Android에서 `surfaceflinger`가 시작되는 시각은 10.4초에서 6.9초가 됐다(각각 한 번).
-- 병합: @PT@, @GL@.
+- 병합: PR 1733, @GL@.
