@@ -34,6 +34,7 @@
 #include <asm/host.h>
 
 #include "link.h"
+#include "network.h"
 
 /* The longest datagram there is, and how many one socket has at a time. */
 #define LONGEST		65535
@@ -97,6 +98,8 @@ static struct sk_buff *as_packet(struct sock *sk, const struct hosted_address *f
 		v6->hop_limit = 64;
 		memcpy(&v6->saddr, from->bytes, sizeof(v6->saddr));
 		v6->daddr = inet6_sk(sk)->saddr;
+		/* Whoever reads it is told the network of an address that needs one. */
+		IP6CB(skb)->iif = hosted_network_number(from->scope);
 	} else {
 		v4 = skb_put_zero(skb, sizeof(*v4));
 		v4->version = 4;
@@ -472,7 +475,7 @@ static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length
 	int error, tries = HOSTED_PORTS_TRIED;
 
 	do {
-		error = own(sock)->bind(sock, uaddr, length);
+		error = hosted_network_bind(sock, own(sock), uaddr, length);
 		if (error)
 			return error;
 		lock_sock(sk);
@@ -487,6 +490,13 @@ static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length
 	} while (error == -EADDRINUSE &&
 		 !((struct sockaddr_in *)uaddr)->sin_port && --tries);
 	return error;
+}
+
+static int datagram_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
+{
+	int error = hosted_network_ioctl(sock, cmd, arg);
+
+	return error != -ENOIOCTLCMD ? error : own(sock)->ioctl(sock, cmd, arg);
 }
 
 static int datagram_release(struct socket *sock)
@@ -554,6 +564,7 @@ static void __init take(int which, struct proto *proto, const struct proto_ops *
 	made->bind = datagram_bind;
 	made->connect = datagram_connect;
 	made->poll = datagram_poll_both;
+	made->ioctl = datagram_ioctl;
 	made->setsockopt = datagram_setsockopt;
 	made->sendmsg = datagram_sendmsg;
 	kernel_init[which] = proto->init;

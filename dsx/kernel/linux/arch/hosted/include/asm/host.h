@@ -83,6 +83,23 @@ struct hosted_address {
 	unsigned short ipv6;
 };
 
+/*
+ * An address of the host's on one of its networks. The network has the number `index` with the
+ * host and is called `name` in the guest.
+ */
+struct hosted_network {
+	unsigned char bytes[16];
+	unsigned int index;
+	unsigned int mtu;
+	unsigned char prefix;	/* how many bits of it its neighbours share */
+	unsigned char ipv6;
+	unsigned short flags;	/* HOSTED_NETWORK_* */
+	char name[16];
+};
+
+#define HOSTED_NETWORK_TEMPORARY	1	/* made up for a while */
+#define HOSTED_NETWORK_DEPRECATED	2	/* not for new connections */
+
 /* struct pt_regs, then the FS base and the GS base. */
 #define HOSTED_REGISTERS	23
 
@@ -452,6 +469,12 @@ struct hosted_host {
 	long (*socket_listen)(unsigned long thread, unsigned long place, unsigned long backlog);
 	long (*socket_accept)(unsigned long thread, unsigned long place,
 			      struct hosted_address *from);
+	/*
+	 * The addresses of the host, those it would rather reach the internet by first: as many as
+	 * there is `room` for in `to`. Returns how many there are. The host sets HOSTED_IRQ_NETWORK
+	 * in the first processor's word when there are others. It does not wait.
+	 */
+	unsigned long (*networks)(struct hosted_network *to, unsigned long room);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */
@@ -490,6 +513,8 @@ struct hosted_host {
 #define HOSTED_IRQ_LINK		64UL
 /* The host asks the kernel to power off. Only the first processor gets it. */
 #define HOSTED_IRQ_POWER	128UL
+/* The host has other addresses (networks). Only the first processor gets it. */
+#define HOSTED_IRQ_NETWORK	256UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -525,6 +550,15 @@ struct tty_driver *hosted_console_device(struct console *console, int *index);
 void hosted_link_interrupt(void);
 #else
 static inline void hosted_link_interrupt(void)
+{
+}
+#endif
+
+/* Has the host asked for its addresses again (HOSTED_IRQ_NETWORK). */
+#ifdef CONFIG_INET
+void hosted_network_interrupt(void);
+#else
+static inline void hosted_network_interrupt(void)
 {
 }
 #endif

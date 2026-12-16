@@ -84,6 +84,8 @@ void hosted_irq_deliver_pending(void)
 			irq_work_run();
 		if (waiting & HOSTED_IRQ_LINK)
 			hosted_link_interrupt();
+		if (waiting & HOSTED_IRQ_NETWORK)
+			hosted_network_interrupt();
 		if (waiting & HOSTED_IRQ_POWER)
 			hosted_power_button();
 
