@@ -29,9 +29,10 @@ others=$(tasklist //FI "IMAGENAME eq dsx-process-kernel.exe" //FO CSV //NH 2> /d
 echo "still running after $seconds seconds"
 for process in $(printf '%s\n' "$of" "$others" | sort -u); do
   echo "== the threads of process $process"
-  MSYS_NO_PATHCONV=1 timeout 60 "$debugger" -pv -p "$process" -c \
-    "~*e .echo == thread; r; !vprot @rip; k 20; dps @rsp L100; .echo; q" < /dev/null 2>&1 \
-    | head -n 3000 || true
+  # What is to be done for each thread takes the rest of its line, so quitting is a line of
+  # its own: after it on the same line it would end the look with the first thread.
+  printf '%s\nq\n' '~*e .echo == thread; r; !vprot @rip; k 20; dps @rsp L100; .echo' \
+    | MSYS_NO_PATHCONV=1 timeout 60 "$debugger" -pv -p "$process" 2>&1 | head -n 3000 || true
 done
 taskkill //F //T //PID "$of" > /dev/null 2>&1 || true
 wait "$child" 2> /dev/null

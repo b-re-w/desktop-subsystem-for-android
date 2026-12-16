@@ -336,7 +336,7 @@ jobs:
           # own input, which it passes to the kernel. A file in the folder is lost while the
           # program has it mapped.
           printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/dsx-process-kernel.exe --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
-          tail -n 16 "$RUNNER_TEMP/guest.txt"
+          cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
             echo "the kernel's first program did not run to its end in a guest process" >&2
@@ -386,7 +386,7 @@ jobs:
         run: |
           status=0
           printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
-          tail -n 16 "$RUNNER_TEMP/inside.txt"
+          cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs"; do
             if ! grep -q "$line" "$RUNNER_TEMP/inside.txt"; then
