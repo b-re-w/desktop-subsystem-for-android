@@ -4,8 +4,6 @@
 #include "host_stream.h"
 
 #include <sys/socket.h>
-// After sys/socket.h, which defines the struct sockaddr it uses.
-#include <linux/vm_sockets.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -13,12 +11,13 @@
 #include <cstring>
 
 #include "dsa_spare_pages.h"
+#include "host_socket.h"
 #include "log.h"
 
 namespace dsa::hwc {
 
-HostStream::HostStream(size_t bufferSize, uint32_t port)
-    : IOStream(bufferSize), mPort(port), mBufferSize(bufferSize) {}
+HostStream::HostStream(size_t bufferSize, const char* name, uint32_t port)
+    : IOStream(bufferSize), mName(name), mPort(port), mBufferSize(bufferSize) {}
 
 HostStream::~HostStream() {
     if (mFd >= 0) {
@@ -28,18 +27,10 @@ HostStream::~HostStream() {
 }
 
 bool HostStream::open() {
-    const int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const int fd = device_ports::connectToHost(mName, mPort);
     if (fd < 0) {
-        HWC_LOGE("cannot create a vsock socket for the host renderer: %s", strerror(errno));
-        return false;
-    }
-    sockaddr_vm address{};
-    address.svm_family = AF_VSOCK;
-    address.svm_port = mPort;
-    address.svm_cid = VMADDR_CID_HOST;
-    if (::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0) {
-        HWC_LOGW("cannot reach the host renderer on vsock port %u: %s", mPort, strerror(errno));
-        close(fd);
+        HWC_LOGW("cannot reach the host renderer (%s, port %u): %s", mName, mPort,
+                 strerror(errno));
         return false;
     }
     mFd = fd;

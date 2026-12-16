@@ -1980,7 +1980,8 @@ class ImageLayoutTests(unittest.TestCase):
                 for name in names:
                     if name.endswith(".rc"):
                         self.assertNotIn("/system/bin/logcat", archive.read(name).decode(), name)
-                self.assertEqual(archive.read("VENDOR/etc/ueventd.rc").decode(), ueventd_text)
+                self.assertEqual(archive.read("VENDOR/etc/ueventd.rc").decode(),
+                                 make_image.add_host_program_ueventd_rules(ueventd_text))
                 console = archive.read("SYSTEM/etc/init/dsa-console.rc").decode()
                 self.assertIn("on property:sys.boot_completed=1", console)
                 self.assertIn("write /proc/sys/kernel/printk 1", console)
@@ -12552,6 +12553,48 @@ class SharedPictureMemoryTests(unittest.TestCase):
         self.assertIn("    chmod 0666 /dev/dsa_graphics_memory\n", self.RC.replace("\r\n", "\n"))
 
 
+class HostProgramDeviceTests(unittest.TestCase):
+    """The devices the kernel has for the host's programs, where it is one of them itself. Every type
+    and domain the rules name is in Android 16's and 17's policy alike, or DSA's own."""
+
+    SEPOLICY = Path(__file__).parent / "sepolicy"
+    GUEST = Path(__file__).parent.parent
+
+    def test_fr52_each_service_opens_the_device_of_its_own_program_only(self):
+        policy = "".join(path.read_text() for path in sorted(self.SEPOLICY.glob("*.cil")))
+        openers = re.findall(r"\(allow\s+(\S+)\s+(dsa_host_\w+_device)\s+\(\s*chr_file", policy)
+        self.assertEqual(sorted(openers), [
+            ("dsa_channeld", "dsa_host_control_device"),
+            ("dsa_keymint_key", "dsa_host_keymint_device"),
+            ("hal_audio_server", "dsa_host_audio_device"),
+            ("hal_camera_server", "dsa_host_camera_device"),
+            ("hal_sensors_server", "dsa_host_sensors_device"),
+            ("mediacodec", "dsa_host_video_device"),
+        ])
+        for label in {label for _, label in openers}:
+            self.assertIn(f"(typeattributeset dev_type ({label}))", self.SEPOLICY.joinpath("memory.cil").read_text())
+
+    def test_fr52_an_app_reaches_the_renderer_and_no_other_program_of_the_host(self):
+        contexts = make_image.update_vendor_file_contexts("").splitlines()
+        rules = make_image.add_host_program_ueventd_rules("/dev/host-audio 0666 root root\n").splitlines()
+        self.assertEqual(len(rules), len(make_image.HOST_PROGRAM_DEVICES))
+        for name in make_image.HOST_PROGRAM_DEVICES:
+            [context] = [line for line in contexts if line.split()[0] == f"/dev/host-{name}"]
+            [rule] = [line for line in rules if line.split()[0] == f"/dev/host-{name}"]
+            drawing = name in ("graphics", "graphics-process")
+            self.assertEqual(context.endswith("u:object_r:gpu_device:s0"), drawing, name)
+            self.assertEqual(rule.split()[1], "0666" if drawing else "0600", name)
+
+    def test_pr1_every_program_the_guest_asks_for_has_a_device(self):
+        asked = set()
+        for path in [*self.GUEST.glob("*/src/*.cpp"), self.GUEST / "channeld/src/main.rs"]:
+            text = path.read_text(encoding="utf-8")
+            asked |= set(re.findall(r'connectToHost\("([^"]+)"', text))
+            asked |= set(re.findall(r'HostStream>\([^,]+, "([^"]+)"', text))
+            asked |= set(re.findall(r'HostConnector \{\s*name: "([^"]+)"', text))
+        self.assertEqual(asked, set(make_image.HOST_PROGRAM_DEVICES))
+
+
 class SharedPrintDocumentMemoryTests(unittest.TestCase):
     """The memory the host shares for the PDFs apps print: dsa-channeld sets where it is, init
     hands it to the kernel's driver, and only the agent's domain may map the driver's device. Every
@@ -12728,7 +12771,7 @@ class DxgDriverTests(unittest.TestCase):
             archive.writestr("VENDOR/etc/selinux/vendor_file_contexts",
                              "/(vendor|system/vendor)/bin/sh u:object_r:vendor_shell_exec:s0\n")
             if ueventd is not None:
-                archive.writestr(make_image.DXG_UEVENTD, ueventd)
+                archive.writestr(make_image.VENDOR_UEVENTD, ueventd)
         modified = root / "modified.zip"
         make_image.modify(source, modified, dxg_drivers=dxg_drivers)
         return zipfile.ZipFile(modified)
@@ -12739,7 +12782,9 @@ class DxgDriverTests(unittest.TestCase):
                 names = set(archive.namelist())
                 product = archive.read("PRODUCT/etc/build.prop").decode()
                 contexts = archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode()
-        for target in [*make_image.DXG_DRIVER_FILES.values(), *make_image.DXG_PROPS, make_image.DXG_UEVENTD]:
+                ueventd = archive.read(make_image.VENDOR_UEVENTD).decode()
+        self.assertNotIn("/dev/dxg", ueventd)
+        for target in [*make_image.DXG_DRIVER_FILES.values(), *make_image.DXG_PROPS]:
             self.assertNotIn(target, names)
         for line in make_image.DXG_IMPORTS:
             self.assertNotIn(line, product)
@@ -12758,7 +12803,7 @@ class DxgDriverTests(unittest.TestCase):
                 contexts = archive.read("VENDOR/etc/selinux/vendor_file_contexts").decode().splitlines()
                 vendor_fs = archive.read("META/vendor_filesystem_config.txt").decode().splitlines()
                 system_fs = archive.read("META/filesystem_config.txt").decode().splitlines()
-                ueventd = archive.read(make_image.DXG_UEVENTD).decode().splitlines()
+                ueventd = archive.read(make_image.VENDOR_UEVENTD).decode().splitlines()
                 props = {name: archive.read(name).decode() for name in make_image.DXG_PROPS}
                 vulkan = archive.read("VENDOR/lib64/hw/vulkan.dxg.so")
                 glapi = archive.read("VENDOR/lib64/libglapi.so")
@@ -12795,8 +12840,8 @@ class DxgDriverTests(unittest.TestCase):
             root = Path(tmp)
             own = "/dev/dri/* 0666 system graphics\n/dev/dxg 0600 root root\n"
             with self._modify(root, dxg_drivers=self._drivers(root), ueventd=own) as archive:
-                rules = archive.read(make_image.DXG_UEVENTD).decode().splitlines()
-                self.assertEqual(archive.namelist().count(make_image.DXG_UEVENTD), 1)
+                rules = archive.read(make_image.VENDOR_UEVENTD).decode().splitlines()
+                self.assertEqual(archive.namelist().count(make_image.VENDOR_UEVENTD), 1)
         self.assertIn("/dev/dri/* 0666 system graphics", rules)
         self.assertEqual([rule for rule in rules if rule.startswith("/dev/dxg")], ["/dev/dxg 0666 system graphics"])
 

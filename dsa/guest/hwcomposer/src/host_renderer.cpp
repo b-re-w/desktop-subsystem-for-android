@@ -61,7 +61,7 @@ HostRenderer::~HostRenderer() = default;
 HostRenderer::ConnectionPtr HostRenderer::open() {
     ConnectionPtr connection(new Connection());
 
-    connection->processPipe = std::make_unique<HostStream>(4096, kProcessPipePort);
+    connection->processPipe = std::make_unique<HostStream>(4096, "graphics-process", kProcessPipePort);
     if (!connection->processPipe->open()) {
         return nullptr;
     }
@@ -72,7 +72,7 @@ HostRenderer::ConnectionPtr HostRenderer::open() {
         return nullptr;
     }
 
-    connection->stream = std::make_unique<HostStream>(kStreamBufferSize, kStreamPort);
+    connection->stream = std::make_unique<HostStream>(kStreamBufferSize, "graphics", kStreamPort);
     if (!connection->stream->open()) {
         return nullptr;
     }

@@ -6,8 +6,6 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
-// After sys/socket.h, which defines what it uses.
-#include <linux/vm_sockets.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -17,6 +15,7 @@
 #include <vector>
 
 #include "audio_messages.h"
+#include "host_socket.h"
 #include "log.h"
 #include "socket_io.h"
 
@@ -30,19 +29,7 @@ constexpr size_t kOutboundLimit = 48000 * 4 / 5 + 4096;
 }  // namespace
 
 int connectToHost() {
-    const int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        return -1;
-    }
-    sockaddr_vm address{};
-    address.svm_family = AF_VSOCK;
-    address.svm_cid = VMADDR_CID_HOST;
-    address.svm_port = kAudioPort;
-    if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
-        close(fd);
-        return -1;
-    }
-    return fd;
+    return device_ports::connectToHost("audio", kAudioPort);
 }
 
 HostLink::HostLink(std::string name, uint32_t framesPerBurst, std::function<int()> connect,

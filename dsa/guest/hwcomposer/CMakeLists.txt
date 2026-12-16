@@ -106,6 +106,7 @@ add_executable(dsa-hwcomposer
 target_include_directories(dsa-hwcomposer PRIVATE
     src
     ${REPO_DIR}/dsa/guest/channel_link
+    ${REPO_DIR}/dsa/guest/device_ports
     ${REPO_DIR}/dsa/graphics/include
 )
 # Fetched and generated headers, whose warnings are not ours to fix.

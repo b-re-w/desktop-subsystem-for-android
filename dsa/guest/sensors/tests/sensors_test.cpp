@@ -22,6 +22,7 @@
 #include "event_queue.h"
 #include "fake_port_news.h"
 #include "host_link.h"
+#include "host_socket.h"
 #include "sensor_messages.h"
 #include "sensor_table.h"
 #include "test_main.h"
@@ -556,6 +557,15 @@ TEST(fr26_the_wake_lock_goes_a_second_after_the_last_wake_up_event_the_framework
     count.written(1, 7'000'000'000);
     EXPECT_TRUE(count.handled(1));
     EXPECT_TRUE(!count.expire(9'000'000'000));
+}
+
+TEST(pr1_a_device_that_is_not_there_is_told_from_one_that_gives_no_connection) {
+    // Not there: the guest is a VM, and the host's program has a vsock port.
+    EXPECT_EQ(dsa::device_ports::connectToDevice("/dev/host-of-nobody"), -1);
+    EXPECT_EQ(errno, ENOENT);
+    // There, and no socket from it: an error, not a VM.
+    EXPECT_EQ(dsa::device_ports::connectToDevice("/dev/null"), -1);
+    EXPECT_EQ(errno, ENOTTY);
 }
 
 TEST(fr26_a_wait_on_the_wake_lock_queue_ends_at_its_deadline) {

@@ -4,8 +4,6 @@
 #include "host_link.h"
 
 #include <sys/socket.h>
-// After sys/socket.h, which defines what it uses.
-#include <linux/vm_sockets.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -15,6 +13,7 @@
 #include <string>
 #include <utility>
 
+#include "host_socket.h"
 #include "log.h"
 
 namespace dsa::sensors {
@@ -108,20 +107,7 @@ bool HostLink::send(const std::vector<uint8_t>& frame) {
 }
 
 int connectSensorPort() {
-    const int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        SENSORS_LOGE("cannot make a vsock socket (errno %d)", errno);
-        return -1;
-    }
-    sockaddr_vm address{};
-    address.svm_family = AF_VSOCK;
-    address.svm_cid = VMADDR_CID_HOST;
-    address.svm_port = kSensorPort;
-    if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
-        ::close(fd);
-        return -1;
-    }
-    return fd;
+    return device_ports::connectToHost("sensors", kSensorPort);
 }
 
 // Connects to the sensor port, does the handshake and reads the sensor list. Returns the

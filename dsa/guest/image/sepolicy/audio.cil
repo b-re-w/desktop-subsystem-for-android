@@ -3,4 +3,6 @@
 ; stream's sound to the host's audio port over AF_VSOCK. Its stream threads raise their own
 ; priority, as the platform's audio HAL does.
 (allow hal_audio_server self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
+; The same where the kernel has a device for it (memory.cil).
+(allow hal_audio_server dsa_host_audio_device (chr_file (open read write ioctl getattr)))
 (allow hal_audio_server self (capability (sys_nice)))

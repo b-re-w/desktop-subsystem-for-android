@@ -8,5 +8,7 @@
 ; cameraserver, which the apps reach it through, keeps Android's camera permission.
 
 (allow hal_camera_server self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
+; The same where the kernel has a device for it (memory.cil).
+(allow hal_camera_server dsa_host_camera_device (chr_file (open read write ioctl getattr)))
 (allow hal_camera_server gpu_device (dir (search)))
 (allow hal_camera_server gpu_device (chr_file (open read write ioctl getattr map)))

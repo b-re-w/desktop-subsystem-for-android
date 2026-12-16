@@ -4,13 +4,12 @@
 #include "host_link.h"
 
 #include <sys/socket.h>
-// After sys/socket.h, which defines what it uses.
-#include <linux/vm_sockets.h>
 #include <sys/time.h>
 #include <unistd.h>
 
 #include <cerrno>
 
+#include "host_socket.h"
 #include "list_follower.h"
 #include "log.h"
 
@@ -40,18 +39,9 @@ void setTimeout(int fd, int seconds) {
 // Connects to the camera port and does the handshake. Returns the socket, with the host's
 // camera list next on it, or -1 with the reason in `error`.
 int connectAndGreet(std::string* error) {
-    const int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const int fd = device_ports::connectToHost("camera", kCameraPort);
     if (fd < 0) {
-        *error = "cannot make a vsock socket";
-        return -1;
-    }
-    sockaddr_vm address{};
-    address.svm_family = AF_VSOCK;
-    address.svm_cid = VMADDR_CID_HOST;
-    address.svm_port = kCameraPort;
-    if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0) {
         *error = "the host's camera port is not open (is the DSA window manager running?)";
-        ::close(fd);
         return -1;
     }
     setTimeout(fd, 5);
