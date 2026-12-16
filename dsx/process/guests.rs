@@ -6,9 +6,8 @@
 //! process's queue, and a thread the kernel runs is a thread of that process, run until its
 //! code needs the kernel.
 //!
-//! The kernel runs on one host thread. While its code runs, no thread of a guest process
-//! does: each waits for the kernel's answer. So whatever the kernel asks of a process can be
-//! said to any of the process's threads.
+//! Each of the kernel's processors is a host thread, and they call at the same time. What one
+//! process is asked, only the callers that want something of that process wait for.
 //!
 //! A page that the kernel hands a process as zeros goes into that process's own memory, where
 //! the host counts it as the process's. It comes into the kernel's memory, once and for good,
@@ -92,23 +91,33 @@ struct Space {
 }
 
 struct Thread {
-    space: u64,
     guest: Arc<Guest>,
     channel: Arc<Channel>,
     place: u32,
     owed: Owed,
 }
 
+/// The spaces and the threads there are. It is never locked while a process is waited for, and
+/// nothing else is locked under it.
 #[derive(Default)]
 struct Held {
-    memory: Option<Arc<Pool>>,
-    spaces: BTreeMap<u64, Space>,
-    threads: BTreeMap<u64, Thread>,
+    spaces: BTreeMap<u64, Arc<Mutex<Space>>>,
+    /// Each with the space it is of.
+    threads: BTreeMap<u64, (u64, Arc<Mutex<Thread>>)>,
     made: u64,
 }
 
+fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
+    it.lock().unwrap_or_else(|held| held.into_inner())
+}
+
 /// The guest's processes on this host. One of these answers one kernel.
+///
+/// A thread is locked before its space. Each is locked for as long as something is asked of its
+/// process, so others go on meanwhile.
 pub struct Guests {
+    /// The kernel's memory.
+    memory: OnceLock<Arc<Pool>>,
     /// The program that is the host process of a guest process.
     program: PathBuf,
     held: Mutex<Held>,
@@ -117,7 +126,7 @@ pub struct Guests {
     running: Mutex<BTreeMap<usize, (Arc<Guest>, u32)>>,
     /// Where the bytes of each of the kernel's pages are.
     owners: OnceLock<Owners>,
-    /// Held while a page goes to a process or comes back. Taken before `held`.
+    /// Held while a page goes to a process or comes back. Taken before a space.
     moving: Mutex<()>,
 }
 
@@ -125,6 +134,7 @@ impl Guests {
     /// Guest processes that are each a run of `program`.
     pub fn new(program: PathBuf) -> Self {
         Self {
+            memory: OnceLock::new(),
             program,
             held: Mutex::default(),
             running: Mutex::default(),
@@ -134,25 +144,34 @@ impl Guests {
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(|held| held.into_inner())
+        locked(&self.held)
+    }
+
+    fn space(&self, space: u64) -> Option<Arc<Mutex<Space>>> {
+        self.held().spaces.get(&space).cloned()
+    }
+
+    /// The thread, and the space it is of.
+    fn thread(&self, thread: u64) -> Option<(u64, Arc<Mutex<Thread>>)> {
+        self.held().threads.get(&thread).cloned()
     }
 
     fn running(&self) -> MutexGuard<'_, BTreeMap<usize, (Arc<Guest>, u32)>> {
-        self.running.lock().unwrap_or_else(|held| held.into_inner())
+        locked(&self.running)
     }
 
     fn moving(&self) -> MutexGuard<'_, ()> {
-        self.moving.lock().unwrap_or_else(|held| held.into_inner())
+        locked(&self.moving)
     }
 
     /// Has the process of `space` apply every change queued for it. `false` when it is gone.
     fn applied(&self, space: u64) -> bool {
+        let Some(space) = self.space(space) else {
+            return false;
+        };
         loop {
             let (guest, queued) = {
-                let mut held = self.held();
-                let Some(space) = held.spaces.get_mut(&space) else {
-                    return false;
-                };
+                let mut space = locked(&space);
                 let Some(guest) = space.guest.clone() else {
                     return false;
                 };
@@ -170,16 +189,12 @@ impl Guests {
     /// As [`Guests::applied`], by `thread`, which waits in the kernel. `false` when the thread is
     /// not the space's, or is gone.
     fn applied_by(&self, thread: u64, space: u64) -> bool {
-        let mut held = self.held();
-        let Held {
-            spaces, threads, ..
-        } = &mut *held;
-        let Some(known) = threads.get(&thread).filter(|it| it.space == space) else {
+        let Some((_, known)) = self.thread(thread).filter(|&(whose, _)| whose == space) else {
             return false;
         };
-        let caught_up = spaces
-            .get_mut(&space)
-            .is_some_and(|space| space.catch_up(&known.channel));
+        let known = locked(&known);
+        let caught_up =
+            (self.space(space)).is_some_and(|space| locked(&space).catch_up(&known.channel));
         if !caught_up {
             return false;
         }
@@ -196,7 +211,7 @@ impl Guests {
         };
         // A space with no process yet has nowhere to put a page: what the kernel writes for a
         // program before it runs stays in the kernel's memory.
-        let has_process = (self.held().spaces.get(&space)).is_some_and(|it| it.guest.is_some());
+        let has_process = (self.space(space)).is_some_and(|it| locked(&it).guest.is_some());
         let here: Vec<u64> = (0..pages)
             .map(|page| at + page * PAGE)
             .filter(|&at| match owners.of(at) {
@@ -258,8 +273,8 @@ impl Guests {
             }
         }
         for (space, guest, pages, at) in runs {
-            if let Some(space) = self.held().spaces.get_mut(&space) {
-                space.change(Change::Bring { guest, pages, at });
+            if let Some(space) = self.space(space) {
+                locked(&space).change(Change::Bring { guest, pages, at });
             }
         }
         let asked: BTreeSet<u64> = coming.iter().map(|&(_, space)| space).collect();
@@ -280,7 +295,7 @@ impl Guests {
     /// Writes zeros to the page at `at` in the kernel's memory.
     fn zero(&self, at: u64) {
         self.ready(at, PAGE);
-        if let Some(memory) = self.held().memory.clone() {
+        if let Some(memory) = self.memory.get() {
             // SAFETY: the page is one of the kernel's, was just committed, and nobody has its
             // bytes yet.
             unsafe { memory.address(at).write_bytes(0, PAGE as usize) };
@@ -289,7 +304,7 @@ impl Guests {
 
     /// Has the `len` bytes from `at` be there for a process, whose touch of them nobody answers.
     fn ready(&self, at: u64, len: u64) {
-        if let Some(memory) = self.held().memory.clone().filter(|it| at < it.len()) {
+        if let Some(memory) = self.memory.get().filter(|it| at < it.len()) {
             // A host that has no more to give refuses the process's touch, which ends it.
             let _ = memory.commit(at, len.min(memory.len() - at));
         }
@@ -301,7 +316,7 @@ impl Guests {
         if !cfg!(debug_assertions) {
             return;
         }
-        if let Some(memory) = self.held().memory.clone() {
+        if let Some(memory) = self.memory.get() {
             memory
                 .shut(at, pages * PAGE, shut)
                 .expect("the host changes the access of a page of the kernel's memory");
@@ -404,7 +419,7 @@ impl Space {
 
 impl Spaces for Guests {
     fn begin(&self, memory: &Arc<Pool>) {
-        self.held().memory = Some(memory.clone());
+        let _ = self.memory.set(memory.clone());
         let _ = self.owners.set(Owners::new(memory.len()));
     }
 
@@ -413,15 +428,15 @@ impl Spaces for Guests {
     }
 
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
+        let memory = self.memory.get()?.clone();
         let mut held = self.held();
-        let memory = held.memory.clone()?;
         held.made += 1;
         let space = held.made;
         // The process starts with the space's first thread: a space the kernel makes and
         // never runs costs no host process.
         held.spaces.insert(
             space,
-            Space {
+            Arc::new(Mutex::new(Space {
                 memory,
                 queue_at,
                 queue_pages,
@@ -429,7 +444,7 @@ impl Spaces for Guests {
                 late: VecDeque::new(),
                 guest: None,
                 files: BTreeMap::new(),
-            },
+            })),
         );
         Some(space)
     }
@@ -457,7 +472,8 @@ impl Spaces for Guests {
                 self.shut(at, 1, false);
                 // A space whose process went on with another program, or that is closed, has
                 // none of its pages any more.
-                if let Some(space) = self.held().spaces.get_mut(&space) {
+                if let Some(space) = self.space(space) {
+                    let mut space = locked(&space);
                     if space.guest.is_some() {
                         space.change(Change::Drop { pages: 1, at });
                     }
@@ -471,14 +487,20 @@ impl Spaces for Guests {
             let _moving = self.moving();
             self.bring_pages(owners, &owners.held_by(space), None);
         }
-        let mut held = self.held();
-        // The process ends when the last hold on it goes: its threads' and this one.
-        held.threads.retain(|_, thread| thread.space != space);
-        held.spaces.remove(&space);
+        // The process ends when the last hold on it goes: its threads' and this one. That is
+        // after the others can go on.
+        let gone = {
+            let mut held = self.held();
+            let (gone, left) = (std::mem::take(&mut held.threads).into_iter())
+                .partition::<BTreeMap<_, _>, _>(|(_, (whose, _))| *whose == space);
+            held.threads = left;
+            (gone, held.spaces.remove(&space))
+        };
+        drop(gone);
     }
 
     fn map(&self, space: u64, guest: u64, pages: u64, at: u64, access: Access) {
-        let Some(memory) = self.held().memory.clone() else {
+        let Some(memory) = self.memory.get() else {
             return;
         };
         if at < memory.len() {
@@ -488,10 +510,10 @@ impl Spaces for Guests {
             for &(from, pages, _) in runs.iter().filter(|(.., own)| !own) {
                 self.ready(from, pages * PAGE);
             }
-            let mut held = self.held();
-            let Some(space) = held.spaces.get_mut(&space) else {
+            let Some(space) = self.space(space) else {
                 return;
             };
+            let mut space = locked(&space);
             for (from, pages, own) in runs {
                 let guest = guest + (from - at);
                 space.change(if own {
@@ -512,10 +534,10 @@ impl Spaces for Guests {
             }
             return;
         }
-        let mut held = self.held();
-        let Some(space) = held.spaces.get_mut(&space) else {
+        let Some(space) = self.space(space) else {
             return;
         };
+        let mut space = locked(&space);
         let end = at + pages * PAGE;
         let mut from = at;
         while from < end {
@@ -532,22 +554,22 @@ impl Spaces for Guests {
     }
 
     fn unmap(&self, space: u64, guest: u64, pages: u64) {
-        if let Some(space) = self.held().spaces.get_mut(&space) {
-            space.change(Change::Unmap { guest, pages });
+        if let Some(space) = self.space(space) {
+            locked(&space).change(Change::Unmap { guest, pages });
         }
     }
 
     fn settle(&self, space: u64) {
+        let Some(space) = self.space(space) else {
+            return;
+        };
         loop {
             // A thread that is not in its code has the changes before it runs on, so only a
             // process with one that runs is asked. A thread that starts to run meanwhile is
             // put in `running` before it looks for changes: either it is seen here, or it
             // sees the changes.
             let (guest, settled) = {
-                let mut held = self.held();
-                let Some(space) = held.spaces.get_mut(&space) else {
-                    return;
-                };
+                let mut space = locked(&space);
                 let Some(guest) = space.guest.clone() else {
                     return;
                 };
@@ -564,11 +586,12 @@ impl Spaces for Guests {
     }
 
     fn forget_file(&self, file: u32) {
-        let had: Vec<(u64, Arc<Guest>, u32)> = self
-            .held()
-            .spaces
-            .iter_mut()
-            .filter_map(|(&number, space)| {
+        let spaces: Vec<(u64, Arc<Mutex<Space>>)> = (self.held().spaces.iter())
+            .map(|(&number, space)| (number, space.clone()))
+            .collect();
+        let had: Vec<(u64, Arc<Guest>, u32)> = (spaces.into_iter())
+            .filter_map(|(number, space)| {
+                let mut space = locked(&space);
                 let theirs = space.files.remove(&file)?;
                 Some((number, space.guest.clone()?, theirs))
             })
@@ -582,23 +605,28 @@ impl Spaces for Guests {
     }
 
     fn pass(&self, from: u64, to: u64, thread: u64) {
-        let mut held = self.held();
-        let Held {
-            memory,
-            spaces,
-            threads,
-            ..
-        } = &mut *held;
-        let Some(memory) = memory else { return };
-        if threads.values().filter(|known| known.space == from).count() != 1 {
+        let Some(memory) = self.memory.get() else {
+            return;
+        };
+        let (known, old, next) = {
+            let held = self.held();
+            let mut theirs = held.threads.iter().filter(|(_, (space, _))| *space == from);
+            let (Some((&only, (_, known))), None) = (theirs.next(), theirs.next()) else {
+                return;
+            };
+            let (Some(old), Some(next)) = (held.spaces.get(&from), held.spaces.get(&to)) else {
+                return;
+            };
+            if only != thread {
+                return;
+            }
+            (known.clone(), old.clone(), next.clone())
+        };
+        let known = locked(&known);
+        let (mut old, mut next) = (locked(&old), locked(&next));
+        if next.guest.is_some() {
             return;
         }
-        let Some(known) = threads.get_mut(&thread).filter(|it| it.space == from) else {
-            return;
-        };
-        let Some(next) = spaces.get(&to).filter(|next| next.guest.is_none()) else {
-            return;
-        };
         let (changes_at, changes_pages) = (next.queue_at, next.queue_pages);
         // The thread waits in the kernel, in the call that brings the new program.
         known.channel.reply(Reply::Renew {
@@ -608,22 +636,19 @@ impl Spaces for Guests {
         if known.channel.next() != Some(Request::Renewed) {
             return;
         }
-        known.space = to;
-        let (guest, files) = spaces.get_mut(&from).map_or_else(Default::default, |old| {
-            old.queue = None;
-            (old.guest.take(), std::mem::take(&mut old.files))
-        });
-        if let Some(next) = spaces.get_mut(&to) {
-            next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
-            next.guest = guest;
-            next.files = files;
+        old.queue = None;
+        next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
+        next.guest = old.guest.take();
+        next.files = std::mem::take(&mut old.files);
+        if let Some((space, _)) = self.held().threads.get_mut(&thread) {
+            *space = to;
         }
     }
 
     fn thread_open(&self, space: u64) -> Option<u64> {
-        let mut held = self.held();
-        let memory = held.memory.clone()?;
-        let known = held.spaces.get_mut(&space)?;
+        let memory = self.memory.get()?.clone();
+        let its_space = self.space(space)?;
+        let mut known = locked(&its_space);
         let (guest, channel) = match &known.guest {
             None => {
                 let guest =
@@ -638,27 +663,28 @@ impl Spaces for Guests {
             // it first runs it, and those before it may have ended by then.
             Some(guest) => (guest.clone(), guest.thread().ok()?),
         };
+        drop(known);
         let Some(Request::Start { place }) = channel.next() else {
             return None;
         };
+        let mut held = self.held();
         held.made += 1;
         let thread = held.made;
-        held.threads.insert(
-            thread,
-            Thread {
-                space,
-                guest,
-                channel,
-                place,
-                owed: Owed::Nothing,
-            },
-        );
+        let made = Thread {
+            guest,
+            channel,
+            place,
+            owed: Owed::Nothing,
+        };
+        held.threads
+            .insert(thread, (space, Arc::new(Mutex::new(made))));
         Some(thread)
     }
 
     fn thread_close(&self, thread: u64) {
-        if let Some(thread) = self.held().threads.remove(&thread) {
-            thread.channel.reply(Reply::End);
+        let gone = self.held().threads.remove(&thread);
+        if let Some((_, thread)) = gone {
+            locked(&thread).channel.reply(Reply::End);
         }
     }
 
@@ -670,49 +696,40 @@ impl Spaces for Guests {
         set: bool,
         waiting: &AtomicU64,
     ) -> Left {
-        let channel = {
-            let mut held = self.held();
-            let Held {
-                spaces, threads, ..
-            } = &mut *held;
-            let Some(known) = threads.get_mut(&thread) else {
-                return Left::Gone;
-            };
-            // The kernel's newest word about the registers replaces an answer not yet had.
-            if set {
-                known.owed = Owed::Frame(to_frame(registers));
-            } else if matches!(known.owed, Owed::Result) {
-                known.owed = Owed::Returned(registers[spaces::AX]);
-            }
-            // Before it looks for changes, for `settle`. From here an interrupt takes the
-            // thread out of its code, too.
-            self.running()
-                .insert(processor, (known.guest.clone(), known.place));
-            let caught_up = spaces
-                .get_mut(&known.space)
-                .is_some_and(|space| space.catch_up(&known.channel));
-            if !caught_up {
-                self.running().remove(&processor);
-                return Left::Gone;
-            }
-            known.channel.clone()
+        let Some((space, known)) = self.thread(thread) else {
+            return Left::Gone;
         };
+        // The thread is this processor's until it is back: nobody else has a word for it.
+        let mut known = locked(&known);
+        // The kernel's newest word about the registers replaces an answer not yet had.
+        if set {
+            known.owed = Owed::Frame(to_frame(registers));
+        } else if matches!(known.owed, Owed::Result) {
+            known.owed = Owed::Returned(registers[spaces::AX]);
+        }
+        // Before it looks for changes, for `settle`. From here an interrupt takes the
+        // thread out of its code, too.
+        self.running()
+            .insert(processor, (known.guest.clone(), known.place));
+        let caught_up =
+            (self.space(space)).is_some_and(|space| locked(&space).catch_up(&known.channel));
+        if !caught_up {
+            self.running().remove(&processor);
+            return Left::Gone;
+        }
         // An interrupt that waits already is seen now, and the thread keeps what it is owed
         // for its next run.
         if waiting.load(Ordering::Acquire) != 0 {
             self.running().remove(&processor);
             return Left::Interrupt;
         }
-        let owed = match self.held().threads.get_mut(&thread) {
-            Some(known) => std::mem::replace(&mut known.owed, Owed::Nothing),
-            None => Owed::Nothing,
-        };
-        channel.reply(match owed {
+        let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
+        known.channel.reply(match owed {
             Owed::Frame(frame) => Reply::SetFrame(frame),
             Owed::Returned(result) => Reply::Return(result),
             Owed::Nothing | Owed::Result => Reply::Resume,
         });
-        let request = channel.next();
+        let request = known.channel.next();
         self.running().remove(&processor);
         match request {
             Some(Request::Syscall(call)) => {
@@ -721,9 +738,7 @@ impl Spaces for Guests {
                     registers[place] = argument;
                 }
                 registers[spaces::IP] = call.next;
-                if let Some(known) = self.held().threads.get_mut(&thread) {
-                    known.owed = Owed::Result;
-                }
+                known.owed = Owed::Result;
                 Left::Syscall
             }
             Some(Request::Memory {
@@ -755,10 +770,10 @@ impl Spaces for Guests {
     }
 
     fn registers(&self, thread: u64, registers: &mut Registers) -> bool {
-        let mut held = self.held();
-        let Some(known) = held.threads.get_mut(&thread) else {
+        let Some((_, known)) = self.thread(thread) else {
             return false;
         };
+        let known = locked(&known);
         // A frame the thread has not had yet is what its registers are.
         if let Owed::Frame(frame) = &known.owed {
             from_frame(frame, registers);
@@ -777,8 +792,8 @@ impl Spaces for Guests {
 
     fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
         self.ready(at, capacity);
-        let held = self.held();
-        let known = held.threads.get(&thread)?;
+        let (_, known) = self.thread(thread)?;
+        let known = locked(&known);
         known
             .channel
             .reply(Reply::WantExtended { at, len: capacity });
@@ -789,10 +804,10 @@ impl Spaces for Guests {
     }
 
     fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool {
-        let held = self.held();
-        let Some(known) = held.threads.get(&thread) else {
+        let Some((_, known)) = self.thread(thread) else {
             return false;
         };
+        let known = locked(&known);
         known.channel.reply(Reply::SetExtended { at, len });
         known.channel.next() == Some(Request::ExtendedSet { taken: true })
     }
