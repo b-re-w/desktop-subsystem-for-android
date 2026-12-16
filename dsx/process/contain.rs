@@ -11,6 +11,7 @@
 #[path = "contain.mingw.rs"]
 mod host;
 
+use std::fs::File;
 use std::io::Result;
 use std::path::Path;
 
@@ -24,9 +25,22 @@ impl Container {
         host::Container::open(name).map(Self)
     }
 
+    /// The container `name` of the user the host knows as `user`, who is signed in. Programs
+    /// started inside run as that user, where this process does: a service can, for one of the
+    /// users it serves. For this process's own user it is [`Container::open`].
+    pub fn open_for(name: &str, user: &str) -> Result<Self> {
+        host::Container::open_for(name, user).map(Self)
+    }
+
     /// Has the host forget the container `name`. Programs still running inside go on.
     pub fn remove(name: &str) -> Result<()> {
         host::Container::remove(name)
+    }
+
+    /// What the host calls the container `name` where it says who may reach something, such as
+    /// the owner of a named pipe. It is the same whether or not the container was made yet.
+    pub fn identity(name: &str) -> Result<String> {
+        host::Container::identity(name)
     }
 
     /// Lets programs inside read and run what is in `folder` and below it, which is where the
@@ -50,7 +64,21 @@ impl Container {
     /// input and its two outputs, and no other handle. The host ends it when this process ends
     /// or lets go of what is returned.
     pub fn start(&self, program: &Path, arguments: &[&str]) -> Result<Contained> {
-        self.0.start(program, arguments).map(Contained)
+        self.0.start(program, arguments, None).map(Contained)
+    }
+
+    /// [`Container::start`] for a program that reads `input` and whose two outputs go to
+    /// `output`.
+    pub fn start_into(
+        &self,
+        program: &Path,
+        arguments: &[&str],
+        input: &File,
+        output: &File,
+    ) -> Result<Contained> {
+        self.0
+            .start(program, arguments, Some((input, output)))
+            .map(Contained)
     }
 }
 
@@ -59,7 +87,19 @@ pub struct Contained(host::Contained);
 
 impl Contained {
     /// Waits for the program to end and gives the code it ended with.
-    pub fn wait(self) -> Result<u32> {
+    pub fn wait(&self) -> Result<u32> {
         self.0.wait()
+    }
+
+    /// The number the host knows the program's process by. No other process has it while this
+    /// is kept, also once the program has ended.
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Ends the program where it is, and the programs it started with it. [`Contained::wait`]
+    /// says when it has ended.
+    pub fn end(&self) -> Result<()> {
+        self.0.end()
     }
 }

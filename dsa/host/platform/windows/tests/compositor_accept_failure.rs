@@ -16,6 +16,7 @@ use dsa_host_core::keys::KeyEvent;
 use dsa_host_core::session::SessionState;
 use dsa_host_core::tasks::TaskRequestError;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
+use dsa_host_windows::guest_address::GuestAddress;
 use dsa_host_windows::guid::Guid;
 use dsa_host_windows::vm_listener::BindFn;
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};
@@ -95,7 +96,7 @@ impl UserAndroid for FakeAndroid {
 
 /// A bind that always fails, as binding a Hyper-V socket for a VM that cannot be listened for
 /// does, and says each time it was asked, for which stream and which VM.
-fn failing_bind(stream: &'static str, asked: mpsc::Sender<(&'static str, Guid)>) -> BindFn {
+fn failing_bind(stream: &'static str, asked: mpsc::Sender<(&'static str, GuestAddress)>) -> BindFn {
     Box::new(move |vm| {
         let _ = asked.send((stream, vm));
         Err(TransportError::Io {
@@ -106,7 +107,10 @@ fn failing_bind(stream: &'static str, asked: mpsc::Sender<(&'static str, Guid)>)
 }
 
 /// The binds asked for within `within`, sorted.
-fn binds_within(asked: &mpsc::Receiver<(&'static str, Guid)>, within: Duration) -> Vec<String> {
+fn binds_within(
+    asked: &mpsc::Receiver<(&'static str, GuestAddress)>,
+    within: Duration,
+) -> Vec<String> {
     let mut seen = Vec::new();
     while let Ok((stream, vm)) = asked.recv_timeout(within) {
         seen.push(format!("{stream} {vm}"));

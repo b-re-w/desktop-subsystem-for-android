@@ -54,16 +54,17 @@ use dsa_host_core::update::service::{
     UpdatingAndroid, WAITING_IMAGE_CHECK,
 };
 use dsa_host_core::update::store::ImageStore;
+use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_transport::{Listener, Stop};
 
 use crate::android_vm::AndroidVmLauncher;
 use crate::compositor::log::PerformanceCounterClock;
+use crate::guest_address::{self, GuestAddress};
 use crate::guid::Guid;
 use crate::host_config::{local_app_data, HostConfig};
 use crate::host_memory::WindowsHostMemory;
 use crate::https::{UrlFetch, WinHttpFetch};
-use crate::hvsocket::HvSocketListener;
 use crate::monitors::{recorded_density, recorded_display};
 use crate::pipe::{NamedPipeListener, DEFAULT_PIPE_SDDL};
 use crate::render_gpu::previous_render_gpu;
@@ -334,6 +335,16 @@ pub fn create_user_android(
     power: Option<&PowerHub>,
     direct_mapped: Option<&Arc<DirectMappedImages>>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
+    if let Some(process) = &config.kernel_process {
+        let host = Host {
+            config,
+            build,
+            sid,
+            updates,
+            power,
+        };
+        return create_kernel_android(host, process);
+    }
     let user = config.user_vm(sid).map_err(|e| e.to_string())?;
     // The folder the user's Android disk is in, when it is the user's own: every file the
     // service touches there is checked and its folders held (see `crate::safe_fs`).
@@ -548,48 +559,129 @@ pub fn create_user_android(
     // carries it.
     let boot_signs = Arc::new(Mutex::new(BootSigns::default()));
     let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
-    let service = Guid::vsock_service(config.control_port);
-    let listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            HvSocketListener::bind(vm_id, service).map(|l| Box::new(l) as Box<dyn Listener>)
+    let guest = launcher.vm_id_slot();
+    serve_android(
+        Host {
+            config,
+            build,
+            sid,
+            updates,
+            power,
+        },
+        launcher,
+        guest,
+        boot_signs,
+        boot_identity,
+        trace_on,
+    )
+}
+
+/// What [`serve_android`] serves a user's Android with.
+struct Host<'a> {
+    config: &'a HostConfig,
+    build: &'a str,
+    sid: &'a str,
+    updates: Option<&'a Updates>,
+    power: Option<&'a PowerHub>,
+}
+
+/// One user's Android whose kernel is a program of this host ([`HostConfig::kernel_process`]).
+fn create_kernel_android(
+    host: Host<'_>,
+    process: &crate::host_config::KernelProcess,
+) -> Result<Arc<dyn UserAndroid>, String> {
+    let (config, sid) = (host.config, host.sid);
+    let user = config.user_vm(sid).map_err(|e| e.to_string())?;
+    let (base, owner) = (user.config, sid.to_string());
+    let (store, key_owner) = (settings_store(config), sid.to_string());
+    let launcher = crate::kernel_process::KernelLauncher::new(
+        &user.vm_name,
+        sid,
+        process,
+        user.console_log,
+        config.machine_root().tmp(),
+        Box::new(move || {
+            let mut guest = base.clone();
+            follow_monitors(&mut guest, &owner);
+            Ok(guest)
+        }),
+        Box::new(move |guest: &AndroidVmConfig| {
+            dsa_host_core::bootconfig::for_boot(
+                &*store,
+                &key_owner,
+                guest.initrd.as_deref().and_then(std::path::Path::parent),
+                &[],
+                &crate::power::ComputerFacts,
+                Some(u64::from(guest.memory_mb)),
+            ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
         }),
     );
-    let log_service = Guid::vsock_service(config.log_port);
-    let log_listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            HvSocketListener::bind(vm_id, log_service).map(|l| Box::new(l) as Box<dyn Listener>)
-        }),
+    let guest = launcher.vm_id_slot();
+    let identity = BootIdentity::new(
+        Arc::new(FileDeviceIdentities::new(config.settings_dir())),
+        sid,
+        Arc::new(crate::computer_identity::read),
     );
+    serve_android(
+        host,
+        launcher,
+        guest,
+        Arc::default(),
+        identity,
+        Arc::default(),
+    )
+}
+
+/// Runs a user's Android, which `launcher` starts and which is at `guest` while it runs, with
+/// everything the service does for it.
+fn serve_android(
+    host: Host<'_>,
+    launcher: impl dsa_host_core::session::GuestLauncher,
+    guest: crate::vm_listener::VmIdSlot,
+    boot_signs: Arc<Mutex<BootSigns>>,
+    boot_identity: Arc<BootIdentity>,
+    trace_on: Arc<AtomicBool>,
+) -> Result<Arc<dyn UserAndroid>, String> {
+    let Host {
+        config,
+        build,
+        sid,
+        updates,
+        power,
+    } = host;
+    // What the guest asks the service itself for, in the protocol's messages.
+    let served = |port: u32, device: &'static str| {
+        let (slot, user) = (guest.clone(), sid.to_owned());
+        VmBoundListener::new(
+            guest.clone(),
+            Box::new(move |guest| {
+                let form = guest_address::Form::Messages;
+                guest_address::listen_as_service(&slot, &user, guest, port, device, form)
+            }),
+        )
+    };
+    let listener = served(config.control_port, device::CONTROL);
+    let log_listener = served(config.log_port, device::LOG);
     // The file server of the user's shared folders: a plain byte stream, which the guest's
     // kernel speaks 9P on.
     let share_service = Guid::vsock_service(dsa_host_core::file_share::SHARE_PORT);
     let share_listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            crate::hvsocket::RawHvSocketListener::bind(vm_id, share_service)
-                .map(|l| Box::new(l) as Box<dyn Listener>)
+        guest.clone(),
+        Box::new(move |guest| match guest {
+            GuestAddress::Vm(vm) => crate::hvsocket::RawHvSocketListener::bind(vm, share_service)
+                .map(|l| Box::new(l) as Box<dyn Listener>),
+            // Its kernel mounts the folders themselves.
+            GuestAddress::Kernel(_) => {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+            }
         }),
     );
     // The port the guest's control daemon asks for KeyMint's root key on, each boot.
-    let keymint_service = Guid::vsock_service(dsa_host_core::keymint_root::KEYMINT_PORT);
-    let keymint_listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            HvSocketListener::bind(vm_id, keymint_service).map(|l| Box::new(l) as Box<dyn Listener>)
-        }),
-    );
+    let keymint_listener = served(dsa_host_core::keymint_root::KEYMINT_PORT, device::KEYMINT);
     // The port the guest's control daemon hands its DNS queries to, which Windows' DNS client
     // answers, so the hosts file, the NRPT, a VPN's split DNS and DNS filters apply to
     // Android's apps. It serves the NAT network and advanced networking alike.
-    let dns_service = Guid::vsock_service(dsa_host_core::dns::DNS_PORT);
-    let dns_listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            HvSocketListener::bind(vm_id, dns_service).map(|l| Box::new(l) as Box<dyn Listener>)
-        }),
-    );
+    let dns_listener = served(dsa_host_core::dns::DNS_PORT, device::DNS);
     let session_config = config.session_config();
     let handshake = ControlHandshake::new(build, session_config.connect_timeout);
     let session = Session::new(launcher, Box::new(listener), handshake, session_config);
@@ -1149,8 +1241,17 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     for note in &config.package_notes {
         eprintln!("{build}: {note}");
     }
-    move_user_data_folders(&config, build);
-    prepare_machine_tmp(&config, build);
+    // Run by hand beside an installation, as the user: the users' folders and disks are the
+    // installation's, and the folder for a start's files is this user's to write.
+    let beside_installation = config.kernel_process.is_some();
+    if beside_installation {
+        for why in crate::paths::clear_tmp(&config.machine_root().tmp()) {
+            eprintln!("{build}: {why}");
+        }
+    } else {
+        move_user_data_folders(&config, build);
+        prepare_machine_tmp(&config, build);
+    }
     let store = service_settings_store(&config, build);
     // Group Policy wins over what users choose, and is followed without a restart.
     let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(
@@ -1398,8 +1499,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             None
         }
     };
-    take_old_trace_markers(&config, &*store, build);
-    move_user_disks(&config, build);
+    if !beside_installation {
+        take_old_trace_markers(&config, &*store, build);
+        move_user_disks(&config, build);
+    }
     let host_memory: Arc<dyn HostMemory> = Arc::new(WindowsHostMemory);
     let mut service = dsa_host_core::android_api::service(androids.clone(), build)
         .with_data_reset(Arc::new(crate::data_reset::windows_data_reset(

@@ -98,15 +98,15 @@ mod windows_host {
     use dsa_host_core::host_config::HostConfigFile;
     use dsa_host_core::power::PowerHub;
     use dsa_host_core::session::{Session, SessionState};
+    use dsa_host_core::vsock_ports::device;
     use dsa_host_windows::account::current_user_sid;
     use dsa_host_windows::android_vm::AndroidVmLauncher;
     use dsa_host_windows::disk_return::DiskCheck;
-    use dsa_host_windows::guid::Guid;
+    use dsa_host_windows::guest_address;
     use dsa_host_windows::host_config::{expand_locations, HostConfig};
-    use dsa_host_windows::hvsocket::HvSocketListener;
+
     use dsa_host_windows::vm_listener::VmBoundListener;
     use dsa_host_windows::{scm, service};
-    use dsa_transport::Listener;
 
     const USAGE: &str = "usage: dsa-hostd [serve | service] <config.json> | \
                          dsa-hostd disk-check <android.vhdx> [--release | --compact] | \
@@ -577,18 +577,23 @@ mod windows_host {
         let traces_input =
             dsa_host_core::input_trace::guest_traces_input(&vm.full_kernel_cmdline());
         let launcher = AndroidVmLauncher::new(&config.vm_name, vm).with_console_log(console_log);
-        let service = Guid::vsock_service(config.control_port);
+        let control_port = config.control_port;
         let listener = VmBoundListener::new(
             launcher.vm_id_slot(),
-            Box::new(move |vm_id| {
-                HvSocketListener::bind(vm_id, service).map(|l| Box::new(l) as Box<dyn Listener>)
+            Box::new(move |guest| {
+                guest_address::listen(
+                    guest,
+                    control_port,
+                    device::CONTROL,
+                    guest_address::Form::Messages,
+                )
             }),
         );
-        let log_service = Guid::vsock_service(config.log_port);
+        let log_port = config.log_port;
         let log_listener = VmBoundListener::new(
             launcher.vm_id_slot(),
-            Box::new(move |vm_id| {
-                HvSocketListener::bind(vm_id, log_service).map(|l| Box::new(l) as Box<dyn Listener>)
+            Box::new(move |guest| {
+                guest_address::listen(guest, log_port, device::LOG, guest_address::Form::Messages)
             }),
         );
         let session_config = config.session_config();

@@ -51,6 +51,144 @@ mod host_api {
     dsa_host_core::android_api_conformance!(pipe_local_pair());
 }
 
+/// Where the guest's kernel is a program of this host, its connections come over a pipe.
+mod link {
+    use super::*;
+    use dsa_host_windows::pipe::{current_user_sid, LinkForm, LinkListener};
+
+    fn link_pair() -> (Box<dyn Listener>, Box<dyn Connector>) {
+        let name = fresh_name();
+        let user = current_user_sid().unwrap();
+        let listener = LinkListener::bind(&name, &user, None, LinkForm::Messages).unwrap();
+        (Box::new(listener), Box::new(NamedPipeConnector { name }))
+    }
+
+    dsa_transport::transport_conformance!(link_pair());
+
+    #[test]
+    fn pr1_bytes_come_as_the_guest_wrote_them() {
+        use std::io::Write;
+        let name = fresh_name();
+        let user = current_user_sid().unwrap();
+        let mut listener = LinkListener::bind(&name, &user, None, LinkForm::Bytes).unwrap();
+        let mut guest = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(format!(r"\\.\pipe\{name}"))
+            .unwrap();
+        guest.write_all(b"stream").unwrap();
+        let mut host = listener.accept(Some(Duration::from_secs(10))).unwrap();
+        let mut bytes = [0; 16];
+        let read = host.recv_into(&mut bytes).unwrap().unwrap();
+        assert_eq!(&bytes[..read], b"stream");
+    }
+
+    #[test]
+    fn pr1_the_services_pipe_lets_in_the_kernels_process_alone() {
+        use dsa_host_windows::guest_address::{listen_as_service, pipe_name, Form, GuestAddress};
+        use dsa_host_windows::guid::Guid;
+        use dsa_host_windows::vm_listener::VmIdSlot;
+        use std::io::{Read, Write};
+        let user = current_user_sid().unwrap();
+        let kernel = Guid::new(std::process::id(), 1, 2, [3; 8]);
+        let guest = GuestAddress::Kernel(kernel);
+        let slot = VmIdSlot::with(Some(guest));
+        let mut listener =
+            listen_as_service(&slot, &user, guest, 1, "control", Form::Bytes).unwrap();
+        let connect = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\{}", pipe_name(kernel, "control")))
+                .unwrap()
+        };
+        // Another process of the same user is let go of, and nothing is taken from it.
+        slot.set_process(std::process::id() + 1);
+        let mut other = connect();
+        let refused = listener.accept(Some(Duration::from_millis(300)));
+        assert!(matches!(
+            refused,
+            Err(dsa_transport::TransportError::Timeout)
+        ));
+        assert!(!matches!(other.read(&mut [0]), Ok(1..)));
+        // The kernel may be there before it is known which process it is.
+        slot.set(None);
+        slot.set(Some(guest));
+        let mut guest = connect();
+        guest.write_all(b"kernel").unwrap();
+        let later = slot.clone();
+        let told = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            later.set_process(std::process::id());
+        });
+        let mut host = listener.accept(Some(Duration::from_secs(10))).unwrap();
+        told.join().unwrap();
+        let mut bytes = [0; 16];
+        let read = host.recv_into(&mut bytes).unwrap().unwrap();
+        assert_eq!(&bytes[..read], b"kernel");
+    }
+
+    /// Set for the run of the test below that is in the container.
+    const PIPE: &str = "DSA_TEST_PIPE_FROM_THE_CONTAINER";
+
+    #[test]
+    fn fr52_only_the_kernels_container_is_let_into_the_pipe() {
+        use dsx_process::contain::Container;
+        use std::io::{ErrorKind, Write};
+        let open = |name: &str| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\{name}"))
+        };
+        if let Ok(names) = std::env::var(PIPE) {
+            let (for_it, for_the_user) = names.split_once(' ').unwrap();
+            open(for_it).unwrap().write_all(b"inside").unwrap();
+            let refused = open(for_the_user).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+            return;
+        }
+        let container_name = format!("dsa.test.link.{}", std::process::id());
+        let container = Container::open(&container_name).unwrap();
+        let user = current_user_sid().unwrap();
+        let sid = Container::identity(&container_name).unwrap();
+        let (name, other) = (fresh_name(), fresh_name());
+        let mut listener = LinkListener::bind(&name, &user, Some(&sid), LinkForm::Bytes).unwrap();
+        let _other = LinkListener::bind(&other, &user, None, LinkForm::Bytes).unwrap();
+        let program = std::env::current_exe().unwrap();
+        let folder = program.parent().unwrap();
+        container.admit(folder).unwrap();
+        std::env::set_var(PIPE, format!("{name} {other}"));
+        let test = "link::fr52_only_the_kernels_container_is_let_into_the_pipe";
+        let started = container.start(&program, &["--exact", test]);
+        std::env::remove_var(PIPE);
+        let heard = listener
+            .accept(Some(Duration::from_secs(30)))
+            .and_then(|mut host| {
+                let mut bytes = [0; 16];
+                let read = host.recv_into(&mut bytes).unwrap()?;
+                Ok(bytes[..read].to_vec())
+            });
+        let ended = started.and_then(|inside| inside.wait());
+        container.dismiss(folder).unwrap();
+        Container::remove(&container_name).unwrap();
+        assert_eq!(ended.unwrap(), 0, "the run inside the container failed");
+        assert_eq!(heard.unwrap(), b"inside");
+    }
+
+    #[test]
+    fn pr1_no_other_process_listens_as_the_service() {
+        // The kernel tells the service's pipe from another process's by whose it is.
+        // An administrator's elevated program may name any owner, and may change the service too.
+        let system = "S-1-5-18";
+        if dsa_host_windows::vulkan_driver::runs_elevated() {
+            return;
+        }
+        let listener = LinkListener::bind(&fresh_name(), system, None, LinkForm::Messages);
+        assert!(listener.is_err());
+    }
+}
+
 #[test]
 fn pr5_the_service_learns_the_clients_user_from_windows() {
     let name = fresh_name();

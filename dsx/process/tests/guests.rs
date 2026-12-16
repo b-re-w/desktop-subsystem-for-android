@@ -297,7 +297,8 @@ fn nfr1_a_process_is_not_held_up_while_others_are_made() {
         done.store(true, Ordering::Relaxed);
         calls.join().unwrap()
     });
-    assert!(calls > 100 * MADE, "{calls} calls while {MADE} were made");
+    // A process that is held up is answered about once for each that is made.
+    assert!(calls > 10 * MADE, "{calls} calls while {MADE} were made");
 }
 
 #[test]

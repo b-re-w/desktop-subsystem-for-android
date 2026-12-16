@@ -413,6 +413,8 @@ struct hosted_host {
 #define HOSTED_IRQ_WORK		32UL
 /* Connections are in another state (link_news). Only the first processor gets it. */
 #define HOSTED_IRQ_LINK		64UL
+/* The host asks the kernel to power off. Only the first processor gets it. */
+#define HOSTED_IRQ_POWER	128UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2

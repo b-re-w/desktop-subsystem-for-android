@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::session::{GuestLauncher, Session, SessionConfig, SessionState};
+use dsa_host_windows::guest_address::GuestAddress;
 use dsa_host_windows::guid::Guid;
 use dsa_host_windows::vm_listener::{VmBoundListener, VmIdSlot};
 use dsa_protocol::auth::BootSecret;
@@ -16,6 +17,11 @@ use dsa_transport::memory::{self, MemoryConnector};
 use dsa_transport::{Connection, Connector, Listener};
 
 const WAIT: Duration = Duration::from_secs(10);
+
+/// Where the VM of start `start` is.
+fn address(start: u32) -> GuestAddress {
+    GuestAddress::Vm(Guid::new(start, 0, 0, [0; 8]))
+}
 
 /// A VM that gets a fresh ID each time it starts.
 struct FakeVm {
@@ -29,7 +35,7 @@ impl GuestLauncher for FakeVm {
     fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
         *self.secret.lock().unwrap() = Some(secret.clone());
         self.starts += 1;
-        self.slot.set(Some(Guid::new(self.starts, 0, 0, [0; 8])));
+        self.slot.set(Some(address(self.starts)));
         Ok(())
     }
     fn stop(&mut self, _timeout: Duration) -> Result<(), String> {
@@ -42,7 +48,7 @@ impl GuestLauncher for FakeVm {
 /// most recent start handed it.
 #[derive(Clone, Default)]
 struct Bindings {
-    connectors: Arc<Mutex<Vec<(Guid, MemoryConnector)>>>,
+    connectors: Arc<Mutex<Vec<(GuestAddress, MemoryConnector)>>>,
     secret: Arc<Mutex<Option<BootSecret>>>,
     /// Rung after each binding is recorded.
     bound: dsa_host_core::queue::Bell,
@@ -82,7 +88,7 @@ fn host() -> (Session, VmIdSlot, Bindings) {
 
 /// Connects as the guest's channel daemon, to the VM's current binding.
 fn guest(bindings: &Bindings, vm: u32) -> Box<dyn Connection> {
-    let expected = Guid::new(vm, 0, 0, [0; 8]);
+    let expected = address(vm);
     let deadline = std::time::Instant::now() + WAIT;
     // Looked at again as each binding is made.
     let mut seen = 0;
@@ -144,14 +150,14 @@ fn fr2_after_a_restart_the_host_listens_on_the_new_vm() {
     session.start();
     let _second = guest(&bindings, 2);
     assert!(session.wait_for(SessionState::Active, WAIT));
-    let ids: Vec<u32> = bindings
+    let ids: Vec<GuestAddress> = bindings
         .connectors
         .lock()
         .unwrap()
         .iter()
-        .map(|(id, _)| id.data1)
+        .map(|(id, _)| *id)
         .collect();
-    assert_eq!(ids, [1, 2]);
+    assert_eq!(ids, [address(1), address(2)]);
 }
 
 #[test]

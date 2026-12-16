@@ -141,6 +141,10 @@ struct Link {
     state: Mutex<State>,
 }
 
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only a host that carries bytes says how it went")
+)]
 impl Link {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|held| held.into_inner())

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dsa_transport::local::{LocalListener, Peer};
-use dsa_transport::stream::{FramedConnection, StreamSocket};
-use dsa_transport::{Closer, Connection, Connector, TransportError};
+use dsa_transport::stream::{FramedConnection, RawStreamConnection, StreamSocket};
+use dsa_transport::{Closer, Connection, Connector, Listener, TransportError};
 
 use crate::stop_event::{StopEvent, Woken};
 pub use dsx_base::user::current_user_sid;
@@ -102,6 +102,17 @@ fn closed_by_closer() -> io::Error {
 }
 
 impl PipeStream {
+    /// The process at the other end, which opened the pipe.
+    fn client_process(&self) -> io::Result<u32> {
+        let handle = self.handle.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        let mut process = 0;
+        // SAFETY: a connected instance and an out pointer.
+        if unsafe { GetNamedPipeClientProcessId(handle.0, &mut process) } == 0 {
+            return Err(last_error());
+        }
+        Ok(process)
+    }
+
     pub(crate) fn new(handle: OwnedHandle) -> io::Result<PipeStream> {
         PipeStream::with_stop(handle, StopEvent::new()?)
     }
@@ -601,11 +612,12 @@ impl dsa_host_core::follower::ServiceStarts for PipeStarts {
     }
 }
 
-impl LocalListener for NamedPipeListener {
-    fn accept(
+impl NamedPipeListener {
+    /// [`LocalListener::accept`], with the pipe itself.
+    fn accept_pipe(
         &mut self,
         timeout: Option<Duration>,
-    ) -> Result<(Box<dyn Connection>, Peer), TransportError> {
+    ) -> Result<(PipeStream, Peer), TransportError> {
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
         loop {
             if self.stop.is_set() {
@@ -692,9 +704,8 @@ impl LocalListener for NamedPipeListener {
                     continue;
                 }
             };
-            let stream = PipeStream::new(instance)?;
             return Ok((
-                Box::new(FramedConnection::new(stream)),
+                PipeStream::new(instance)?,
                 Peer {
                     user: sid,
                     administrator,
@@ -702,9 +713,141 @@ impl LocalListener for NamedPipeListener {
             ));
         }
     }
+}
+
+impl LocalListener for NamedPipeListener {
+    fn accept(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<(Box<dyn Connection>, Peer), TransportError> {
+        let (pipe, peer) = self.accept_pipe(timeout)?;
+        Ok((Box::new(FramedConnection::new(pipe)), peer))
+    }
 
     fn closer(&self) -> Closer {
         self.stop.closer()
+    }
+}
+
+/// What a guest's connections carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkForm {
+    /// The messages of the protocol, each a frame.
+    Messages,
+    /// Bytes as they are, such as a graphics stream's.
+    Bytes,
+}
+
+/// Says whether the process with that number may connect.
+pub type OnlyProcess = Box<dyn FnMut(u32) -> bool + Send>;
+
+/// Reading from a pipe and writing to it (`FILE_GENERIC_READ | FILE_GENERIC_WRITE`), without the
+/// right to serve it too (`FILE_CREATE_PIPE_INSTANCE`).
+const USE_PIPE: u32 = 0x12_019b;
+
+/// Takes the guest's connections where the guest's kernel is a program of this host: the kernel
+/// opens the pipe for a program of the guest, and what that program writes comes out here. Only
+/// the user the listener is for may open the pipe, which Windows sees to, and the pipe is that
+/// user's, which the kernel checks before it hands a connection to the guest.
+pub struct LinkListener {
+    pipe: NamedPipeListener,
+    /// Says of a process whether it may connect, where not every one of the user's may.
+    only: Option<OnlyProcess>,
+    user: String,
+    form: LinkForm,
+}
+
+impl LinkListener {
+    /// Listens on `\\.\pipe\<name>` for the kernel `user` (a SID) runs, or that the service runs
+    /// for nobody but itself: `S-1-5-18`, SYSTEM. A kernel in a container of the host is let in
+    /// with `container`, the container's SID.
+    pub fn bind(
+        name: &str,
+        user: &str,
+        container: Option<&str>,
+        form: LinkForm,
+    ) -> Result<LinkListener, TransportError> {
+        Self::bind_as(name, user, user, container, form)
+    }
+
+    /// Listens as `own`, this process's user, for the one process of the user `user` that `only`
+    /// says yes to: the kernel, which runs in `container`.
+    pub fn bind_for_process(
+        name: &str,
+        own: &str,
+        user: &str,
+        container: &str,
+        form: LinkForm,
+        only: OnlyProcess,
+    ) -> Result<LinkListener, TransportError> {
+        let mut listener = Self::bind_as(name, own, user, Some(container), form)?;
+        listener.only = Some(only);
+        Ok(listener)
+    }
+
+    fn bind_as(
+        name: &str,
+        own: &str,
+        user: &str,
+        container: Option<&str>,
+        form: LinkForm,
+    ) -> Result<LinkListener, TransportError> {
+        let mut who = format!("O:{own}D:P(A;;GA;;;{own})");
+        // Of a program in a container Windows asks both: that its user may, and that its
+        // container may. So this lets in no other user.
+        let others = (Some(user).filter(|user| *user != own))
+            .into_iter()
+            .chain(container);
+        for other in others {
+            who.push_str(&format!("(A;;{USE_PIPE:#x};;;{other})"));
+        }
+        Ok(LinkListener {
+            pipe: NamedPipeListener::bind(name, &who)?,
+            only: None,
+            user: user.to_owned(),
+            form,
+        })
+    }
+}
+
+impl Listener for LinkListener {
+    fn accept(&mut self, timeout: Option<Duration>) -> Result<Box<dyn Connection>, TransportError> {
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        loop {
+            let left = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+            let (pipe, peer) = self.pipe.accept_pipe(left)?;
+            // The descriptor lets in nobody else. An administrator could change it.
+            if peer.user != self.user {
+                eprintln!(
+                    "a pipe client was turned away: it is {peer}, not {}",
+                    self.user
+                );
+                continue;
+            }
+            if let Some(only) = &mut self.only {
+                let process = match pipe.client_process() {
+                    Ok(process) => process,
+                    Err(why) => {
+                        eprintln!("a pipe client was turned away: which it is is unknown ({why})");
+                        continue;
+                    }
+                };
+                if !only(process) {
+                    eprintln!(
+                        "a pipe client was turned away: process {process} is not Android's kernel"
+                    );
+                    continue;
+                }
+            }
+            return Ok(match self.form {
+                LinkForm::Messages => Box::new(FramedConnection::new(pipe)),
+                LinkForm::Bytes => Box::new(RawStreamConnection::new(pipe)),
+            });
+        }
+    }
+
+    fn closer(&self) -> Closer {
+        LocalListener::closer(&self.pipe)
     }
 }
 

@@ -14,6 +14,9 @@
 //! own connections ends, for a failure that came from handles or memory running out, which
 //! another VM does not end.
 //!
+//! A guest whose kernel is a program of this host has an ID of the same kind for each start
+//! ([`GuestAddress`]), so everything here holds for it too.
+//!
 //! The binding itself is a function, so this logic is tested on every platform with the
 //! in-memory transport; on Windows the function binds an `HvSocketListener`.
 
@@ -23,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use dsa_transport::{AcceptAgain, AcceptWatch, Closer, Connection, Listener, TransportError};
 
-use crate::guid::Guid;
+use crate::guest_address::GuestAddress;
 
 /// Where the launcher publishes the running VM's ID, and clears it when the VM stops. Clones
 /// share it. Whoever waits for it is woken when it changes.
@@ -40,7 +43,9 @@ struct SlotInner {
 
 #[derive(Default)]
 struct SlotState {
-    id: Option<Guid>,
+    id: Option<GuestAddress>,
+    /// The kernel's process, where the guest has one, once it was started.
+    process: Option<u32>,
     next: u64,
     /// Used when the ID changes: the closers of listeners bound to the ID before.
     on_change: Vec<(u64, Closer)>,
@@ -53,7 +58,7 @@ type Watcher = Arc<dyn Fn() + Send + Sync>;
 
 impl VmIdSlot {
     /// A slot that already holds `id`.
-    pub fn with(id: Option<Guid>) -> VmIdSlot {
+    pub fn with(id: Option<GuestAddress>) -> VmIdSlot {
         let slot = VmIdSlot::default();
         slot.set(id);
         slot
@@ -64,18 +69,21 @@ impl VmIdSlot {
     }
 
     /// The ID published now.
-    pub fn get(&self) -> Option<Guid> {
+    pub fn get(&self) -> Option<GuestAddress> {
         self.lock().id
     }
 
     /// Publishes `id` (or withdraws it with `None`) and wakes whoever waits on the slot. A
     /// listener bound to the ID before is ended, so its accept returns at once.
-    pub fn set(&self, id: Option<Guid>) {
+    pub fn set(&self, id: Option<GuestAddress>) {
         self.update(|_| id);
     }
 
     /// Replaces the ID with what `update` makes of it, as one step.
-    pub fn update(&self, update: impl FnOnce(Option<Guid>) -> Option<Guid>) -> Option<Guid> {
+    pub fn update(
+        &self,
+        update: impl FnOnce(Option<GuestAddress>) -> Option<GuestAddress>,
+    ) -> Option<GuestAddress> {
         let (id, ended, watchers) = {
             let mut state = self.lock();
             let id = update(state.id);
@@ -83,6 +91,7 @@ impl VmIdSlot {
                 return id;
             }
             state.id = id;
+            state.process = None;
             (
                 id,
                 std::mem::take(&mut state.on_change),
@@ -99,6 +108,26 @@ impl VmIdSlot {
         id
     }
 
+    /// Says that the process `process` is the kernel of the guest published now. Whoever keeps
+    /// the slot keeps the process's handle too, so no other process has that number meanwhile.
+    pub fn set_process(&self, process: u32) {
+        self.lock().process = Some(process);
+        self.inner.changed.notify_all();
+    }
+
+    /// Whether the process `process` is the kernel of the guest at `id`. The kernel may connect
+    /// before it is known which process it is: that is waited for, as long as the guest is there.
+    pub fn is_kernel(&self, id: GuestAddress, process: u32) -> bool {
+        let state = self
+            .inner
+            .changed
+            .wait_while(self.lock(), |state| {
+                state.id == Some(id) && state.process.is_none()
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        state.id == Some(id) && state.process == Some(process)
+    }
+
     /// Calls `watch` after every change of the ID, on the thread that made it and outside the
     /// slot's lock, so `watch` may read the slot. Nothing calls it while the ID stays: whoever
     /// follows the VM sleeps until it changes.
@@ -107,7 +136,7 @@ impl VmIdSlot {
     }
 
     /// Uses `closer` when the ID changes from `id` (at once, when it already has).
-    fn close_on_change(&self, id: Guid, closer: Closer) -> Option<u64> {
+    fn close_on_change(&self, id: GuestAddress, closer: Closer) -> Option<u64> {
         let mut state = self.lock();
         if state.id != Some(id) {
             drop(state);
@@ -134,11 +163,11 @@ impl VmIdSlot {
 }
 
 /// Makes the listener for one VM ID.
-pub type BindFn = Box<dyn FnMut(Guid) -> Result<Box<dyn Listener>, TransportError> + Send>;
+pub type BindFn = Box<dyn FnMut(GuestAddress) -> Result<Box<dyn Listener>, TransportError> + Send>;
 
 /// The listener bound now, its VM, and its registration with the slot.
 struct Bound {
-    id: Guid,
+    id: GuestAddress,
     listener: Box<dyn Listener>,
     registration: Option<u64>,
 }
@@ -162,7 +191,7 @@ pub struct VmBoundListener {
     /// The VM the last accept failed for: its bind failed, or the listener bound for it did.
     /// Counted against the VM the accept bound for, not the one the slot held when it began, so
     /// an accept that first waited for a VM is not tried again for the VM it then failed for.
-    failed: Option<Guid>,
+    failed: Option<GuestAddress>,
 }
 
 impl VmBoundListener {
@@ -191,7 +220,7 @@ impl VmBoundListener {
     }
 
     /// Waits until the slot holds an ID, the closer is used or `deadline` passes.
-    fn wait_for_id(&self, deadline: Option<Instant>) -> Result<Guid, TransportError> {
+    fn wait_for_id(&self, deadline: Option<Instant>) -> Result<GuestAddress, TransportError> {
         let mut state = self.slot.lock();
         loop {
             if self.closed() {
@@ -299,7 +328,7 @@ impl VmBoundListener {
     fn accept_for_the_vm(
         &mut self,
         timeout: Option<Duration>,
-    ) -> Result<Box<dyn Connection>, (Option<Guid>, TransportError)> {
+    ) -> Result<Box<dyn Connection>, (Option<GuestAddress>, TransportError)> {
         let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
         loop {
             if self.closed() {
@@ -360,8 +389,8 @@ mod tests {
     /// compositor's 50 ms) to have tried again.
     const QUIET: Duration = Duration::from_millis(700);
 
-    fn id(n: u32) -> Guid {
-        Guid::new(n, 0, 0, [0; 8])
+    fn id(n: u32) -> GuestAddress {
+        GuestAddress::Vm(crate::guid::Guid::new(n, 0, 0, [0; 8]))
     }
 
     fn failure() -> TransportError {
@@ -376,7 +405,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Binds {
         failed: Arc<AtomicUsize>,
-        made: Arc<Mutex<Vec<(Guid, memory::MemoryConnector)>>>,
+        made: Arc<Mutex<Vec<(GuestAddress, memory::MemoryConnector)>>>,
     }
 
     impl Binds {
@@ -438,7 +467,7 @@ mod tests {
     }
 
     /// The connector of the first listener `binds` made, once it is made.
-    fn first_made(binds: &Binds) -> (Guid, memory::MemoryConnector) {
+    fn first_made(binds: &Binds) -> (GuestAddress, memory::MemoryConnector) {
         let deadline = Instant::now() + WAIT;
         loop {
             if let Some(made) = binds.made.lock().unwrap().first() {

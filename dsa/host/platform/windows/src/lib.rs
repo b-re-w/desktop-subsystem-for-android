@@ -127,6 +127,7 @@ pub mod foreground;
 #[cfg(windows)]
 pub mod graphics_device;
 pub mod graphics_region;
+pub mod guest_address;
 pub mod guest_performance;
 pub mod guid;
 #[cfg(windows)]
@@ -151,6 +152,8 @@ pub mod installed_apps;
 pub mod installer_actions;
 #[cfg(windows)]
 pub mod jump_list;
+#[cfg(windows)]
+pub mod kernel_process;
 #[cfg(windows)]
 pub mod locked_disk;
 #[cfg(windows)]

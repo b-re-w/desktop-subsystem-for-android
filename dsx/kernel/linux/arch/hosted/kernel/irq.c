@@ -9,6 +9,7 @@
 #include <linux/irq.h>
 #include <linux/irq_work.h>
 #include <linux/irqflags.h>
+#include <linux/reboot.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
 
@@ -25,6 +26,31 @@ static unsigned long hosted_irq_none;
 unsigned long *hosted_irq_pending = &hosted_irq_none;
 
 struct pt_regs hosted_kernel_regs;
+
+/*
+ * As a machine's power button: the guest's own program for it ends the programs and writes what
+ * is not on the disks yet. Where there is none, the kernel writes what it can and powers off.
+ *
+ * That takes devices away, which the kernel can do only once it has all of its own, so a press
+ * before then counts then.
+ */
+#define HOSTED_POWER_PRESSED	1
+#define HOSTED_POWER_READY	2
+static atomic_t hosted_power;
+
+static void hosted_power_button(void)
+{
+	if (atomic_fetch_or(HOSTED_POWER_PRESSED, &hosted_power) & HOSTED_POWER_READY)
+		orderly_poweroff(true);
+}
+
+static int __init hosted_power_ready(void)
+{
+	if (atomic_fetch_or(HOSTED_POWER_READY, &hosted_power) & HOSTED_POWER_PRESSED)
+		orderly_poweroff(true);
+	return 0;
+}
+late_initcall_sync(hosted_power_ready);
 
 /*
  * Called when the processor takes interrupts again and some wait. Each is handled as on any
@@ -58,6 +84,8 @@ void hosted_irq_deliver_pending(void)
 			irq_work_run();
 		if (waiting & HOSTED_IRQ_LINK)
 			hosted_link_interrupt();
+		if (waiting & HOSTED_IRQ_POWER)
+			hosted_power_button();
 
 		set_irq_regs(before);
 		irq_exit();
