@@ -1,6 +1,11 @@
 //! A compartment on Windows: a partition of the Windows Hypervisor Platform with nothing in it
 //! but the memory attached to it, and virtual processors for the threads that run
 //! ([`processors`]).
+//!
+//! A partition takes about 2 MiB of the computer's memory while it exists, and most processes
+//! wait nearly all the time. So it can go while no thread uses it ([`Compartment::rest`]). What
+//! is attached is remembered beside it, and the first thread that runs again makes another, to
+//! which each piece of memory is attached when the code first reaches for it.
 
 // The platform's constants keep the names its headers give them.
 #![allow(non_upper_case_globals)]
@@ -10,10 +15,11 @@ mod processors;
 
 use super::{Error, SyscallTrap};
 use crate::x86_64::{Reg, Value, TOP_TABLE};
-use processors::{Held, Processors, Seat};
+use processors::{Processor, Processors, Seat, Seats};
+use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use windows_sys::Win32::System::Hypervisor::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
@@ -41,12 +47,62 @@ pub fn available() -> bool {
 }
 
 pub struct Compartment {
-    partition: WHV_PARTITION_HANDLE,
-    processors: Processors,
+    trap: SyscallTrap,
+    /// `None` while the compartment rests. Whoever uses the partition holds this for reading,
+    /// also for as long as a thread's code runs.
+    partition: RwLock<Option<Partition>>,
+    /// Held by whoever makes the partition again. Without it a second one would wait to write
+    /// until the first one's code leaves, and nobody could stop that code meanwhile.
+    waking: Mutex<()>,
+    /// The memory that is attached, by where it is in the compartment.
+    regions: Mutex<BTreeMap<u64, Region>>,
+    seats: Seats,
     /// How often the processors were told to forget the ways their page tables led.
     forgets: AtomicU64,
     /// Where the one who tells waits for the threads that were inside.
     followed: (Mutex<()>, Condvar),
+}
+
+/// The hypervisor's part of a compartment.
+struct Partition {
+    handle: WHV_PARTITION_HANDLE,
+    processors: Processors,
+}
+
+/// Host memory that is attached to a compartment.
+struct Region {
+    memory: *mut u8,
+    len: u64,
+    write: bool,
+    /// Whether the partition has it already.
+    there: bool,
+}
+
+// SAFETY: an address that only the hypervisor is given.
+unsafe impl Send for Region {}
+
+/// A processor while a thread uses it, and the partition with it.
+struct Held<'a> {
+    partition: RwLockReadGuard<'a, Option<Partition>>,
+    index: u32,
+    place: usize,
+}
+
+impl Held<'_> {
+    fn partition(&self) -> &Partition {
+        let partition = self.partition.as_ref();
+        partition.expect("a thread on a processor has a partition")
+    }
+
+    fn processor(&self) -> &Processor {
+        self.partition().processors.processor(self.index)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.partition().processors.rest(self.index, self.place);
+    }
 }
 
 /// How many threads one compartment can have: the places a line of stops has marks for.
@@ -57,19 +113,17 @@ const INVALID_OPCODE: u64 = 6;
 const EXCEPTIONS: u64 = 0xFFFF_FFFB;
 const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
 
-impl Compartment {
-    pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
-        let mut partition: WHV_PARTITION_HANDLE = 0;
+impl Partition {
+    fn new(trap: SyscallTrap) -> Result<Self, Error> {
+        let mut handle: WHV_PARTITION_HANDLE = 0;
         // SAFETY: the calls take the handle and plain values that live across each call.
         unsafe {
-            check("WHvCreatePartition", WHvCreatePartition(&mut partition))?;
-            let compartment = Compartment {
-                partition,
-                processors: Processors::new(partition),
-                forgets: AtomicU64::new(0),
-                followed: (Mutex::new(()), Condvar::new()),
+            check("WHvCreatePartition", WHvCreatePartition(&mut handle))?;
+            let made = Partition {
+                handle,
+                processors: Processors::new(handle),
             };
-            compartment.property(WHvPartitionPropertyCodeProcessorCount, &processors::MOST)?;
+            made.property(WHvPartitionPropertyCodeProcessorCount, &processors::MOST)?;
             // Every exception leaves the compartment: there is no handler inside it. Bit 2 of
             // the extended exits asks for that, for the exceptions the bitmap names. The
             // invalid opcode exception must be among them when `syscall` is left undefined.
@@ -93,10 +147,10 @@ impl Compartment {
             }
             // Bit 0 asks for `cpuid` to leave the compartment, so the code gets the host
             // processor's own answers rather than the hypervisor's.
-            compartment.property(WHvPartitionPropertyCodeExtendedVmExits, &5u64)?;
-            compartment.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)?;
-            check("WHvSetupPartition", WHvSetupPartition(partition))?;
-            Ok(compartment)
+            made.property(WHvPartitionPropertyCodeExtendedVmExits, &5u64)?;
+            made.property(WHvPartitionPropertyCodeExceptionExitBitmap, &exceptions)?;
+            check("WHvSetupPartition", WHvSetupPartition(handle))?;
+            Ok(made)
         }
     }
 
@@ -108,7 +162,7 @@ impl Compartment {
         check(
             "WHvSetPartitionProperty",
             WHvSetPartitionProperty(
-                self.partition,
+                self.handle,
                 code,
                 (value as *const T).cast(),
                 size_of::<T>() as u32,
@@ -116,6 +170,99 @@ impl Compartment {
         )
     }
 
+    /// Attaches a region at `at`.
+    fn map(&self, at: u64, region: &mut Region) -> Result<(), Error> {
+        // What the code may do with each page is in the page tables.
+        let mut flags = WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagExecute;
+        if region.write {
+            flags |= WHvMapGpaRangeFlagWrite;
+        }
+        // SAFETY: whoever attached the memory keeps it valid until it is detached.
+        check("WHvMapGpaRange", unsafe {
+            WHvMapGpaRange(
+                self.handle,
+                region.memory as *const c_void,
+                at,
+                region.len,
+                flags,
+            )
+        })?;
+        region.there = true;
+        Ok(())
+    }
+}
+
+impl Drop for Partition {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this partition's own and is not used again.
+        unsafe {
+            WHvDeletePartition(self.handle);
+        }
+    }
+}
+
+impl Compartment {
+    pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
+        Ok(Compartment {
+            trap,
+            partition: RwLock::new(Some(Partition::new(trap)?)),
+            waking: Mutex::default(),
+            regions: Mutex::default(),
+            seats: Seats::default(),
+            forgets: AtomicU64::new(0),
+            followed: (Mutex::new(()), Condvar::new()),
+        })
+    }
+
+    /// The partition, or `None` while the compartment rests.
+    fn partition(&self) -> RwLockReadGuard<'_, Option<Partition>> {
+        self.partition
+            .read()
+            .unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// The partition, made again if the compartment rested.
+    fn standing(&self) -> Result<RwLockReadGuard<'_, Option<Partition>>, Error> {
+        loop {
+            let held = self.partition();
+            if held.is_some() {
+                return Ok(held);
+            }
+            drop(held);
+            let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
+            if self.rests() {
+                let made = Partition::new(self.trap)?;
+                *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
+            }
+        }
+    }
+
+    /// Taken after the partition, never before it.
+    fn regions(&self) -> MutexGuard<'_, BTreeMap<u64, Region>> {
+        self.regions.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    pub fn rest(&self) -> Result<bool, Error> {
+        let Ok(mut held) = self.partition.try_write() else {
+            return Ok(false);
+        };
+        let Some(partition) = held.as_ref() else {
+            return Ok(false);
+        };
+        partition.processors.clear(&self.seats)?;
+        for region in self.regions().values_mut() {
+            region.there = false;
+        }
+        *held = None;
+        Ok(true)
+    }
+
+    pub fn rests(&self) -> bool {
+        self.partition().is_none()
+    }
+
+    /// # Safety
+    /// The `len` bytes at `memory` stay valid until they are detached.
     pub unsafe fn attach(
         &self,
         at: u64,
@@ -123,21 +270,36 @@ impl Compartment {
         len: usize,
         write: bool,
     ) -> Result<(), Error> {
-        // What the code may do with each page is in the page tables.
-        let mut flags = WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagExecute;
-        if write {
-            flags |= WHvMapGpaRangeFlagWrite;
+        let mut region = Region {
+            memory,
+            len: len as u64,
+            write,
+            there: false,
+        };
+        let partition = self.partition();
+        let mut regions = self.regions();
+        if let Some(partition) = &*partition {
+            partition.map(at, &mut region)?;
         }
-        check(
-            "WHvMapGpaRange",
-            WHvMapGpaRange(
-                self.partition,
-                memory as *const c_void,
-                at,
-                len as u64,
-                flags,
-            ),
-        )
+        regions.insert(at, region);
+        Ok(())
+    }
+
+    /// Attaches the region `at` is in, if the partition does not have it yet. `None` when there
+    /// is no such region, and `false` when the partition has it.
+    fn attach_late(&self, partition: &Partition, at: u64) -> Result<Option<bool>, Error> {
+        let mut regions = self.regions();
+        let Some((&start, region)) = regions.range_mut(..=at).next_back() else {
+            return Ok(None);
+        };
+        if at - start >= region.len {
+            return Ok(None);
+        }
+        if region.there {
+            return Ok(Some(false));
+        }
+        partition.map(start, region)?;
+        Ok(Some(true))
     }
 
     /// Has the hypervisor take up pages the code was just given, in one call. Otherwise it does
@@ -157,6 +319,8 @@ impl Compartment {
             })
         });
         let Some(advise) = advise else { return };
+        let partition = self.partition();
+        let Some(partition) = &*partition else { return };
         let range = WHV_MEMORY_RANGE_ENTRY {
             GuestAddress: at,
             SizeInBytes: len,
@@ -174,7 +338,7 @@ impl Compartment {
         // SAFETY: the range and the buffer live across the call, which takes their sizes.
         unsafe {
             advise(
-                self.partition,
+                partition.handle,
                 &range,
                 1,
                 WHvAdviseGpaRangeCodePopulate,
@@ -185,42 +349,63 @@ impl Compartment {
     }
 
     pub fn detach(&self, at: u64, len: u64) -> Result<(), Error> {
-        // SAFETY: the call takes plain values.
-        check("WHvUnmapGpaRange", unsafe {
-            WHvUnmapGpaRange(self.partition, at, len)
-        })
+        let partition = self.partition();
+        let region = self.regions().remove(&at);
+        match &*partition {
+            // SAFETY: the call takes plain values.
+            Some(partition) if region.is_some_and(|region| region.there) => {
+                check("WHvUnmapGpaRange", unsafe {
+                    WHvUnmapGpaRange(partition.handle, at, len)
+                })
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn thread(&self) -> Result<Thread<'_>, Error> {
         Ok(Thread {
             compartment: self,
-            seat: self.processors.seat()?,
+            seat: self.seats.seat()?,
         })
     }
 
     /// How many processors the compartment has.
     pub fn processors(&self) -> usize {
-        self.processors.made()
+        let partition = self.partition();
+        partition.as_ref().map_or(0, |one| one.processors.made())
     }
 
     pub fn stop(&self, place: usize) -> Result<(), Error> {
-        self.processors.stop(place)
+        let partition = self.partition();
+        let Some(seat) = self.seats.at(place) else {
+            return Ok(());
+        };
+        match (seat.ask_stop(), &*partition) {
+            (Some(index), Some(partition)) => partition.processors.cancel(index),
+            _ => Ok(()),
+        }
     }
 
     /// Returns once no processor of the compartment remembers where its page tables led
     /// before this call. A thread that runs its code leaves for it and goes on by itself.
     pub fn forget_ways(&self) -> Result<(), Error> {
         let told = self.forgets.fetch_add(1, Ordering::SeqCst) + 1;
+        let partition = self.partition();
+        // The processors that a resting compartment gets next have nothing to forget.
+        let Some(partition) = &*partition else {
+            return Ok(());
+        };
+        let processors = &partition.processors;
         // A thread says it is inside before it looks for a telling, so one that is not seen
         // inside here follows this one before its code runs again.
-        for (index, one) in (0..).zip(self.processors.all()) {
+        for (index, one) in (0..).zip(processors.all()) {
             if one.behind(told) {
-                self.processors.cancel(index)?;
+                processors.cancel(index)?;
             }
         }
         let (lock, left) = &self.followed;
         let mut held = lock.lock().unwrap_or_else(|held| held.into_inner());
-        while self.processors.all().any(|one| one.behind(told)) {
+        while processors.all().any(|one| one.behind(told)) {
             held = left.wait(held).unwrap_or_else(|held| held.into_inner());
         }
         Ok(())
@@ -233,19 +418,6 @@ impl Compartment {
         left.notify_all();
     }
 }
-
-impl Drop for Compartment {
-    fn drop(&mut self) {
-        // SAFETY: the handle is this compartment's own and is not used again.
-        unsafe {
-            WHvDeletePartition(self.partition);
-        }
-    }
-}
-
-// SAFETY: a partition handle may be used from any thread.
-unsafe impl Send for Compartment {}
-unsafe impl Sync for Compartment {}
 
 pub struct Thread<'a> {
     compartment: &'a Compartment,
@@ -343,7 +515,15 @@ impl Thread<'_> {
 
     /// Puts the thread on a processor until the result goes.
     fn sit(&self) -> Result<Held<'_>, Error> {
-        self.compartment.processors.take(&self.seat)
+        let compartment = self.compartment;
+        let partition = compartment.standing()?;
+        let one = partition.as_ref().expect("it stands");
+        let index = one.processors.take(&compartment.seats, &self.seat)?;
+        Ok(Held {
+            partition,
+            index,
+            place: self.seat.place(),
+        })
     }
 
     /// Runs the thread's code until it leaves the compartment for a reason of its own.
@@ -369,7 +549,7 @@ impl Thread<'_> {
             || processor.forgot.load(Ordering::Relaxed) != told
         {
             // Giving a processor its top table is what makes it forget, as on real hardware.
-            self.set_on(held.index(), &[(Reg::Cr3, Value::Word(TOP_TABLE))])?;
+            self.set_on(held, &[(Reg::Cr3, Value::Word(TOP_TABLE))])?;
             processor.outdated.store(false, Ordering::Relaxed);
             processor.forgot.store(told, Ordering::SeqCst);
             self.compartment.moved();
@@ -379,19 +559,20 @@ impl Thread<'_> {
 
     fn run_inside(&self, held: &Held) -> Result<Left, Error> {
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
+        let mut tried = None;
         loop {
             self.follow(held)?;
             // The cancel of a stop asked before the thread came to this processor is on
             // another one. That of a stop asked from here on is on this one.
             if self.seat.take_stop() {
-                let at = self.get_on(held.index(), &[Reg::Rip])?[0];
+                let at = self.get_on(held, &[Reg::Rip])?[0];
                 return Ok(Left::Stopped { at });
             }
             // SAFETY: the buffer is the exit context the call fills, of the size given.
             check("WHvRunVirtualProcessor", unsafe {
                 WHvRunVirtualProcessor(
-                    self.compartment.partition,
-                    held.index(),
+                    held.partition().handle,
+                    held.index,
                     (&mut context as *mut WHV_RUN_VP_EXIT_CONTEXT).cast(),
                     size_of::<WHV_RUN_VP_EXIT_CONTEXT>() as u32,
                 )
@@ -402,6 +583,17 @@ impl Thread<'_> {
                 let (leaf, subleaf) = (asked.Rax as u32, asked.Rcx as u32);
                 self.answer_cpuid(held, leaf, subleaf, &context.VpContext)?;
                 continue;
+            }
+            if context.ExitReason == WHvRunVpExitReasonMemoryAccess {
+                // SAFETY: a memory access's exit fills this member of the union.
+                let at = unsafe { context.Anonymous.MemoryAccess.Gpa };
+                match self.compartment.attach_late(held.partition(), at)? {
+                    Some(true) => continue,
+                    // Another thread may have attached it since this one left. If not, the
+                    // code leaves again for the same address.
+                    Some(false) if tried.replace(at) != Some(at) => continue,
+                    _ => {}
+                }
             }
             // A cancel without its mark was for a thread that was on this processor before, or
             // is the second of two that one stop already answered: the code runs on.
@@ -463,7 +655,7 @@ impl Thread<'_> {
         // The low four bits are the length of the instruction that left.
         let length = u64::from(at._bitfield & 0xF);
         self.set_on(
-            held.index(),
+            held,
             &[
                 (Reg::Rax, Value::Word(host.eax.into())),
                 (Reg::Rbx, Value::Word(host.ebx.into())),
@@ -475,14 +667,14 @@ impl Thread<'_> {
     }
 
     pub fn get(&self, registers: &[Reg]) -> Result<Vec<u64>, Error> {
-        self.get_on(self.sit()?.index(), registers)
+        self.get_on(&self.sit()?, registers)
     }
 
     pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
-        self.set_on(self.sit()?.index(), registers)
+        self.set_on(&self.sit()?, registers)
     }
 
-    fn get_on(&self, index: u32, registers: &[Reg]) -> Result<Vec<u64>, Error> {
+    fn get_on(&self, held: &Held, registers: &[Reg]) -> Result<Vec<u64>, Error> {
         assert!(registers.len() <= MOST);
         let mut names = [0 as WHV_REGISTER_NAME; MOST];
         for (slot, register) in names.iter_mut().zip(registers) {
@@ -492,8 +684,8 @@ impl Thread<'_> {
         // SAFETY: both arrays hold at least `registers.len()` entries.
         check("WHvGetVirtualProcessorRegisters", unsafe {
             WHvGetVirtualProcessorRegisters(
-                self.compartment.partition,
-                index,
+                held.partition().handle,
+                held.index,
                 names.as_ptr(),
                 registers.len() as u32,
                 values.0.as_mut_ptr(),
@@ -514,7 +706,7 @@ impl Thread<'_> {
             .collect())
     }
 
-    fn set_on(&self, index: u32, registers: &[(Reg, Value)]) -> Result<(), Error> {
+    fn set_on(&self, held: &Held, registers: &[(Reg, Value)]) -> Result<(), Error> {
         assert!(registers.len() <= MOST);
         let mut names = [0 as WHV_REGISTER_NAME; MOST];
         let mut values = Values::new();
@@ -547,8 +739,8 @@ impl Thread<'_> {
         // SAFETY: both arrays hold at least `registers.len()` entries.
         check("WHvSetVirtualProcessorRegisters", unsafe {
             WHvSetVirtualProcessorRegisters(
-                self.compartment.partition,
-                index,
+                held.partition().handle,
+                held.index,
                 names.as_ptr(),
                 registers.len() as u32,
                 values.0.as_ptr(),
@@ -605,12 +797,14 @@ type SetArea = unsafe extern "system" fn(
 impl Thread<'_> {
     /// The thread's XSAVE area, in the compacted form.
     pub fn area(&self) -> Result<Vec<u8>, Error> {
-        area(self.compartment.partition, self.sit()?.index())
+        let held = self.sit()?;
+        area(held.partition().handle, held.index)
     }
 
     /// Replaces the thread's XSAVE area with one in the compacted form.
     pub fn set_area(&self, area: &[u8]) -> Result<(), Error> {
-        set_area(self.compartment.partition, self.sit()?.index(), area)
+        let held = self.sit()?;
+        set_area(held.partition().handle, held.index, area)
     }
 }
 
@@ -648,7 +842,9 @@ fn set_area(partition: WHV_PARTITION_HANDLE, index: u32, area: &[u8]) -> Result<
 
 impl Drop for Thread<'_> {
     fn drop(&mut self) {
-        self.compartment.processors.leave(&self.seat);
+        let partition = self.compartment.partition();
+        let processors = partition.as_ref().map(|one| &one.processors);
+        self.compartment.seats.leave(&self.seat, processors);
     }
 }
 
@@ -663,11 +859,12 @@ mod tests {
         fn pages_missed(&self) -> u64 {
             let mut counters = WHV_PROCESSOR_INTERCEPT_COUNTERS::default();
             let mut written = 0u32;
+            let held = self.sit().unwrap();
             // SAFETY: the buffer is the structure this set of counters fills.
             let code = unsafe {
                 WHvGetVirtualProcessorCounters(
-                    self.compartment.partition,
-                    self.sit().unwrap().index(),
+                    held.partition().handle,
+                    held.index,
                     WHvProcessorCounterSetIntercepts,
                     (&mut counters as *mut WHV_PROCESSOR_INTERCEPT_COUNTERS).cast(),
                     size_of::<WHV_PROCESSOR_INTERCEPT_COUNTERS>() as u32,

@@ -5,7 +5,8 @@
 //! time. So a thread has a processor only while it uses it. It leaves its registers there when
 //! it stops, and finds them when it comes back, which costs it nothing. A thread that has no
 //! processor takes one that rested for a while, and keeps the registers it finds there for the
-//! thread they are of; that one gets them back on whichever processor it takes next.
+//! thread they are of; that one gets them back on whichever processor it takes next. The same
+//! happens to all of them when the partition goes ([`Processors::clear`]).
 
 use super::{area, check, set_area, Error};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -69,6 +70,10 @@ const REGISTERS: [WHV_REGISTER_NAME; 30] = [
 /// alignment (8) does not promise.
 #[repr(C, align(16))]
 struct Values([WHV_REGISTER_VALUE; REGISTERS.len()]);
+
+/// One value, aligned as [`Values`].
+#[repr(C, align(16))]
+struct Aligned(WHV_REGISTER_VALUE);
 
 /// A thread's registers, as the hypervisor gives them.
 struct Registers {
@@ -144,6 +149,14 @@ impl Seat {
         self.place as usize
     }
 
+    /// Asks the thread to stop, and returns the processor it may be running on.
+    pub fn ask_stop(&self) -> Option<u32> {
+        // The mark first: a thread that a cancel takes out must find it. A thread says which
+        // processor it is on before it looks for the mark, so one that missed it is there.
+        self.asked.store(true, Ordering::SeqCst);
+        Some(self.at.load(Ordering::SeqCst)).filter(|&at| at != NOBODY)
+    }
+
     /// Whether the thread was asked to stop. It is told by this, once.
     pub fn take_stop(&self) -> bool {
         self.asked.load(Ordering::SeqCst) && self.asked.swap(false, Ordering::SeqCst)
@@ -182,16 +195,72 @@ impl Processor {
     }
 }
 
-/// The threads of the compartment, each at its place until it ends.
-struct Seats {
+/// The threads of the compartment, each at its place until it ends. They outlive the partition.
+#[derive(Default)]
+pub struct Seats(Mutex<Places>);
+
+#[derive(Default)]
+struct Places {
     seats: Vec<Option<Arc<Seat>>>,
     free: Vec<u32>,
+}
+
+impl Seats {
+    fn places(&self) -> MutexGuard<'_, Places> {
+        self.0.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// A seat for a new thread. It has no registers until it sets them.
+    pub fn seat(&self) -> Result<Arc<Seat>, Error> {
+        let mut places = self.places();
+        let place = match places.free.pop() {
+            Some(place) => place,
+            None if places.seats.len() == super::MAX_THREADS => {
+                return Err(Error {
+                    call: "making room for one more thread",
+                    code: NO_PLACE_LEFT,
+                })
+            }
+            None => {
+                places.seats.push(None);
+                places.seats.len() as u32 - 1
+            }
+        };
+        let seat = Arc::new(Seat {
+            place,
+            at: AtomicU32::new(NOBODY),
+            kept: Mutex::new(Kept::default()),
+            asked: AtomicBool::new(false),
+        });
+        places.seats[place as usize] = Some(seat.clone());
+        Ok(seat)
+    }
+
+    /// The thread in `place`, if there is one.
+    pub fn at(&self, place: usize) -> Option<Arc<Seat>> {
+        self.places().seats.get(place)?.clone()
+    }
+
+    /// The thread ended: its place, and its processor if it has one of `processors`, are for
+    /// others.
+    pub fn leave(&self, seat: &Seat, processors: Option<&Processors>) {
+        // Whoever was taking its processor is done with it after this.
+        *seat.kept() = Kept {
+            registers: None,
+            ended: true,
+        };
+        if let Some(processors) = processors {
+            processors.give_up(seat);
+        }
+        let mut places = self.places();
+        places.seats[seat.place()] = None;
+        places.free.push(seat.place);
+    }
 }
 
 pub struct Processors {
     partition: WHV_PARTITION_HANDLE,
     start: Instant,
-    seats: Mutex<Seats>,
     /// The processors that were made, from the lowest index up.
     made: [OnceLock<Box<Processor>>; MOST as usize],
     count: AtomicU32,
@@ -202,42 +271,11 @@ pub struct Processors {
     rested: Condvar,
 }
 
-/// A processor while a thread uses it.
-pub struct Held<'a> {
-    of: &'a Processors,
-    processor: &'a Processor,
-    index: u32,
-    place: u32,
-}
-
-impl Held<'_> {
-    pub fn index(&self) -> u32 {
-        self.index
-    }
-
-    pub fn processor(&self) -> &Processor {
-        self.processor
-    }
-}
-
-impl Drop for Held<'_> {
-    fn drop(&mut self) {
-        let now = self.of.now();
-        self.processor.since.store(now, Ordering::Relaxed);
-        self.processor.holder.store(self.place, Ordering::SeqCst);
-        self.of.rests();
-    }
-}
-
 impl Processors {
     pub fn new(partition: WHV_PARTITION_HANDLE) -> Self {
         Self {
             partition,
             start: Instant::now(),
-            seats: Mutex::new(Seats {
-                seats: Vec::new(),
-                free: Vec::new(),
-            }),
             made: [const { OnceLock::new() }; MOST as usize],
             count: AtomicU32::new(0),
             looking: Mutex::new(()),
@@ -261,47 +299,19 @@ impl Processors {
         self.start.elapsed().as_nanos() as u64
     }
 
-    fn seats(&self) -> MutexGuard<'_, Seats> {
-        self.seats.lock().unwrap_or_else(|held| held.into_inner())
-    }
-
     fn looking(&self) -> MutexGuard<'_, ()> {
         self.looking.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    /// A seat for a new thread. It has no registers until it sets them.
-    pub fn seat(&self) -> Result<Arc<Seat>, Error> {
-        let mut seats = self.seats();
-        let place = match seats.free.pop() {
-            Some(place) => place,
-            None if seats.seats.len() == super::MAX_THREADS => {
-                return Err(Error {
-                    call: "making room for one more thread",
-                    code: NO_PLACE_LEFT,
-                })
-            }
-            None => {
-                seats.seats.push(None);
-                seats.seats.len() as u32 - 1
-            }
-        };
-        let seat = Arc::new(Seat {
-            place,
-            at: AtomicU32::new(NOBODY),
-            kept: Mutex::new(Kept::default()),
-            asked: AtomicBool::new(false),
-        });
-        seats.seats[place as usize] = Some(seat.clone());
-        Ok(seat)
+    /// The processor with this index, which was made.
+    pub fn processor(&self, index: u32) -> &Processor {
+        self.made[index as usize]
+            .get()
+            .expect("the index is one of a processor that was made")
     }
 
-    /// The thread ended: its place and its processor are for others.
-    pub fn leave(&self, seat: &Seat) {
-        // Whoever was taking its processor is done with it after this.
-        *seat.kept() = Kept {
-            registers: None,
-            ended: true,
-        };
+    /// The thread of `seat` needs its processor no more.
+    fn give_up(&self, seat: &Seat) {
         if let Some(processor) = self.used_by(seat) {
             let _ = processor.holder.compare_exchange(
                 seat.place,
@@ -311,9 +321,31 @@ impl Processors {
             );
             self.rests();
         }
-        let mut seats = self.seats();
-        seats.seats[seat.place()] = None;
-        seats.free.push(seat.place);
+    }
+
+    /// The thread in `place` stops using a processor that [`Processors::take`] gave it.
+    pub fn rest(&self, index: u32, place: usize) {
+        let processor = self.processor(index);
+        processor.since.store(self.now(), Ordering::Relaxed);
+        processor.holder.store(place as u32, Ordering::SeqCst);
+        self.rests();
+    }
+
+    /// Has every thread keep its registers itself, so that the partition can go. No thread uses
+    /// a processor meanwhile.
+    pub fn clear(&self, seats: &Seats) -> Result<(), Error> {
+        for (index, processor) in (0..).zip(self.all()) {
+            let holder = processor.holder.load(Ordering::SeqCst);
+            debug_assert!(holder == NOBODY || holder & USED == 0);
+            let Some(owner) = seats.at(holder as usize) else {
+                continue;
+            };
+            let registers = Registers::of(self.partition, index)?;
+            owner.kept().registers = Some(Box::new(registers));
+            owner.at.store(NOBODY, Ordering::SeqCst);
+            processor.holder.store(NOBODY, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     /// The processor the thread used last.
@@ -337,57 +369,36 @@ impl Processors {
         })
     }
 
-    /// Asks the thread in `place` to stop, if there is one.
-    pub fn stop(&self, place: usize) -> Result<(), Error> {
-        let Some(seat) = self.seats().seats.get(place).cloned().flatten() else {
-            return Ok(());
-        };
-        // The mark first: a thread that the cancel takes out must find it. A thread says which
-        // processor it is on before it looks for the mark, so one that missed it is there.
-        seat.asked.store(true, Ordering::SeqCst);
-        match seat.at.load(Ordering::SeqCst) {
-            NOBODY => Ok(()),
-            at => self.cancel(at),
-        }
-    }
-
-    /// Puts the thread of `seat` on a processor, with its registers.
-    pub fn take(&self, seat: &Seat) -> Result<Held<'_>, Error> {
+    /// Puts the thread of `seat` on a processor, with its registers, and returns its index. The
+    /// thread has it until it says that it rests ([`Processors::rest`]).
+    pub fn take(&self, seats: &Seats, seat: &Seat) -> Result<u32, Error> {
         if let Some(processor) = self.used_by(seat) {
             if processor.claim(seat.place, seat.place) {
-                let index = seat.at.load(Ordering::SeqCst);
-                return Ok(self.held(index, processor, seat));
+                return Ok(seat.at.load(Ordering::SeqCst));
             }
         }
-        let held = self.find(seat)?;
+        let index = self.find(seats, seat)?;
+        seat.at.store(index, Ordering::SeqCst);
         // Whoever took the old processor put the registers here, or holds the lock until then.
         let registers = seat.kept().registers.take();
         if let Some(registers) = registers {
-            registers.put(self.partition, held.index)?;
+            registers
+                .put(self.partition, index)
+                .inspect_err(|_| self.rest(index, seat.place()))?;
         }
-        seat.at.store(held.index, Ordering::SeqCst);
-        Ok(held)
-    }
-
-    fn held<'a>(&'a self, index: u32, processor: &'a Processor, seat: &Seat) -> Held<'a> {
-        Held {
-            of: self,
-            processor,
-            index,
-            place: seat.place,
-        }
+        Ok(index)
     }
 
     /// A processor for a thread that has none.
-    fn find(&self, seat: &Seat) -> Result<Held<'_>, Error> {
+    fn find(&self, seats: &Seats, seat: &Seat) -> Result<u32, Error> {
         let mut looking = self.looking();
         let mut waits = false;
         let found = loop {
             let full = self.made() == MOST as usize;
             let rest = if full { 0 } else { REST.as_nanos() as u64 };
             if let Some((index, processor, holder)) = self.resting(rest) {
-                match self.take_from(index, processor, holder, seat) {
-                    Ok(true) => break Ok(self.held(index, processor, seat)),
+                match self.take_from(index, processor, holder, seats, seat) {
+                    Ok(true) => break Ok(index),
                     Ok(false) => continue,
                     Err(error) => break Err(error),
                 }
@@ -438,12 +449,13 @@ impl Processors {
         index: u32,
         processor: &Processor,
         holder: u32,
+        seats: &Seats,
         seat: &Seat,
     ) -> Result<bool, Error> {
         if holder == NOBODY {
             return Ok(processor.claim(NOBODY, seat.place));
         }
-        let Some(owner) = self.seats().seats[holder as usize].clone() else {
+        let Some(owner) = seats.at(holder as usize) else {
             return Ok(false);
         };
         let mut kept = owner.kept();
@@ -464,13 +476,16 @@ impl Processors {
     }
 
     /// One more processor, for `seat`. Only the one who looks makes one.
-    fn make(&self, seat: &Seat) -> Result<Held<'_>, Error> {
+    fn make(&self, seat: &Seat) -> Result<u32, Error> {
         let index = self.made() as u32;
         // SAFETY: the call takes plain values.
         check("WHvCreateVirtualProcessor", unsafe {
             WHvCreateVirtualProcessor(self.partition, index, 0)
         })?;
-        let processor = self.made[index as usize].get_or_init(|| {
+        if index == 0 {
+            self.set_time_stamp()?;
+        }
+        self.made[index as usize].get_or_init(|| {
             Box::new(Processor {
                 holder: AtomicU32::new(seat.place | USED),
                 since: AtomicU64::new(0),
@@ -480,6 +495,26 @@ impl Processors {
             })
         });
         self.count.store(index + 1, Ordering::SeqCst);
-        Ok(self.held(index, processor, seat))
+        Ok(index)
+    }
+
+    /// Has the time stamp count from the host's, and not from zero. Otherwise a process whose
+    /// partition was made again would see it go back.
+    ///
+    /// It is set on the first processor, and the partition's time starts before there is a
+    /// second: the hypervisor has each one that is made from then on count with the first. Set
+    /// on each of them, they would differ by what the calls take.
+    fn set_time_stamp(&self) -> Result<(), Error> {
+        // SAFETY: the instruction reads a counter and nothing else.
+        let now = unsafe { core::arch::x86_64::_rdtsc() };
+        let value = Aligned(WHV_REGISTER_VALUE { Reg64: now });
+        // SAFETY: one name and one value, as the call is told.
+        check("WHvSetVirtualProcessorRegisters", unsafe {
+            WHvSetVirtualProcessorRegisters(self.partition, 0, &WHvX64RegisterTsc, 1, &value.0)
+        })?;
+        // SAFETY: the call takes the partition's handle.
+        check("WHvResumePartitionTime", unsafe {
+            WHvResumePartitionTime(self.partition)
+        })
     }
 }

@@ -307,6 +307,20 @@ impl Compartment {
     /// this cannot give each of them a place of its own.
     pub const MAX_THREADS: usize = host::MAX_THREADS;
 
+    /// Gives the host back what the hypervisor holds for the compartment, unless a thread uses
+    /// it now. What is attached stays attached and every thread keeps its registers. The next
+    /// thread that runs or is looked at has it all made again, which takes about 10 ms, so this
+    /// is for a process that waits for long. Returns whether the compartment rests now and did
+    /// not before.
+    pub fn rest(&self) -> Result<bool, Error> {
+        self.host.rest()
+    }
+
+    /// Whether the compartment rests ([`Compartment::rest`]).
+    pub fn rests(&self) -> bool {
+        self.host.rests()
+    }
+
     /// How many of the host's virtual processors the compartment has. Each holds memory of the
     /// host's, so there are as many as the threads whose code runs at once need, and not one
     /// for each thread.

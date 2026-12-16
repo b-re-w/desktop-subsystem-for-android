@@ -754,3 +754,179 @@ fn fr54_the_time_stamp_goes_forward_from_one_processor_to_another() {
         }
     }
 }
+
+#[test]
+fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, VECTORS, Access::READ_WRITE);
+    let mut threads: Vec<_> = (0..5)
+        .map(|number| {
+            let mut thread = compartment
+                .thread(CODE_AT, DATA_AT + 0x1000)
+                .expect("a thread");
+            let mut frame = thread.frame().unwrap();
+            frame[x86_64::FRAME_FS_BASE] = DATA_AT + number;
+            frame[15] = number;
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            (number, thread)
+        })
+        .collect();
+    assert!(compartment.rest().unwrap());
+    assert!(compartment.rests());
+    assert_eq!(compartment.processors(), 0);
+    assert!(!compartment.rest().unwrap(), "it rests already");
+
+    // One that ends meanwhile and one that is asked to stop do not wake it.
+    threads.pop();
+    compartment.stop(threads[0].1.place()).unwrap();
+    assert!(compartment.rests());
+    assert_eq!(threads[0].1.run().unwrap(), Exit::Stopped);
+    assert!(!compartment.rests());
+
+    for (number, thread) in &mut threads {
+        assert_eq!(thread.run().unwrap(), Exit::Syscall);
+        let frame = thread.frame().unwrap();
+        assert_eq!(frame[0], 0x42, "thread {number}");
+        assert_eq!(frame[15], *number);
+        assert_eq!(frame[x86_64::FRAME_FS_BASE], DATA_AT + *number);
+    }
+}
+
+#[test]
+fn nfr1_what_changes_while_a_compartment_rests_is_so_when_it_runs_again() {
+    let Some(_turn) = hypervisor() else { return };
+    // syscall; mov rax, [rdi]; syscall
+    let code = [0x0F, 0x05, 0x48, 0x8B, 0x07, 0x0F, 0x05];
+    let (compartment, _text, mut page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
+    page.bytes_mut()[..8].copy_from_slice(&7u64.to_le_bytes());
+    let mut other = Pages::new(1);
+    other.bytes_mut()[..8].copy_from_slice(&8u64.to_le_bytes());
+    const OTHER_AT: u64 = 0x7000_0000;
+
+    let mut threads: Vec<_> = [DATA_AT, OTHER_AT]
+        .map(|at| {
+            let mut thread = compartment
+                .thread(CODE_AT, DATA_AT + 0x1000)
+                .expect("a thread");
+            assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            thread.set(&[(Reg::Rdi, Value::Word(at))]).unwrap();
+            (at, thread)
+        })
+        .into();
+    assert!(compartment.rest().unwrap());
+    compartment.detach(DATA_AT, page.len()).unwrap();
+    // SAFETY: the page outlives the compartment's use of it.
+    unsafe {
+        let start = other.bytes_mut().as_mut_ptr();
+        let attached = compartment.attach(OTHER_AT, start, other.len(), Access::READ_WRITE);
+        attached.expect("attached");
+    }
+    assert!(compartment.rests(), "nobody ran");
+
+    let gone = Exit::Memory {
+        address: DATA_AT,
+        write: false,
+        execute: false,
+    };
+    assert_eq!(threads[0].1.run().unwrap(), gone);
+    assert_eq!(threads[1].1.run().unwrap(), Exit::Syscall);
+    assert_eq!(threads[1].1.get(&[Reg::Rax]).unwrap(), [8]);
+}
+
+#[test]
+fn nfr1_a_compartment_rests_between_the_runs_of_many_threads() {
+    let Some(_turn) = hypervisor() else { return };
+    // again: inc rbx; mov rax, [rdi]; syscall; jmp again
+    let code = [0x48, 0xFF, 0xC3, 0x48, 0x8B, 0x07, 0x0F, 0x05, 0xEB, 0xF6];
+    let (compartment, _text, mut page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
+    page.bytes_mut()[..8].copy_from_slice(&7u64.to_le_bytes());
+    let over = std::sync::atomic::AtomicU32::new(0);
+    let rested = std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let mut thread = compartment
+                    .thread(CODE_AT, DATA_AT + 0x1000)
+                    .expect("a thread");
+                thread.set(&[(Reg::Rdi, Value::Word(DATA_AT))]).unwrap();
+                for round in 1..=40 {
+                    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+                    let now = thread.get(&[Reg::Rbx, Reg::Rax]).unwrap();
+                    assert_eq!(now, [round, 7]);
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                over.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+        let mut rested = 0;
+        while over.load(std::sync::atomic::Ordering::SeqCst) < 8 {
+            rested += u32::from(compartment.rest().unwrap());
+            std::thread::yield_now();
+        }
+        rested
+    });
+    assert!(rested > 5, "it rested {rested} times");
+}
+
+#[test]
+fn fr54_the_time_stamp_is_the_hosts_before_and_after_a_rest() {
+    let Some(_turn) = hypervisor() else { return };
+    // again: rdtsc; syscall; jmp again
+    let code = [0x0F, 0x31, 0x0F, 0x05, 0xEB, 0xFA];
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    // SAFETY: the instruction reads a counter and nothing else.
+    let host = || unsafe { core::arch::x86_64::_rdtsc() };
+    // A few thousandths of a second: what the calls that set the counter may take.
+    const NEAR: u64 = 10_000_000;
+    let mut last = 0;
+    for round in 0..4 {
+        for _ in 0..100 {
+            let before = host();
+            assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            let after = host();
+            let half = thread.get(&[Reg::Rdx, Reg::Rax]).unwrap();
+            let now = half[0] << 32 | half[1];
+            assert!(now > last, "round {round}: {now} after {last}");
+            let near = before - NEAR..=after + NEAR;
+            assert!(near.contains(&now), "round {round}: {before} {now} {after}");
+            last = now;
+        }
+        assert!(compartment.rest().unwrap());
+    }
+}
+
+#[test]
+fn nfr1_threads_that_wake_a_compartment_together_do_not_wait_for_each_other() {
+    let Some(_turn) = hypervisor() else { return };
+    // jmp self
+    let code = [0xEB, 0xFE];
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
+    const THREADS: usize = 4;
+    for _ in 0..20 {
+        assert!(compartment.rest().unwrap());
+        let start = std::sync::Barrier::new(THREADS);
+        let (inside, places) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                let (compartment, start, inside) = (&compartment, &start, inside.clone());
+                scope.spawn(move || {
+                    let mut thread = compartment
+                        .thread(CODE_AT, DATA_AT + 0x1000)
+                        .expect("a thread");
+                    inside.send(thread.place()).unwrap();
+                    start.wait();
+                    assert_eq!(thread.run().unwrap(), Exit::Stopped);
+                });
+            }
+            // Each is stopped while the others still run.
+            for _ in 0..THREADS {
+                let place = places.recv().unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                compartment.stop(place).unwrap();
+            }
+        });
+    }
+}
