@@ -7,6 +7,8 @@
 #include <linux/hardirq.h>
 #include <linux/init.h>
 #include <linux/irq.h>
+#include <linux/irq_work.h>
+#include <linux/irqflags.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
 
@@ -49,11 +51,27 @@ void hosted_irq_deliver_pending(void)
 			generic_smp_call_function_interrupt();
 		if (waiting & HOSTED_IRQ_INPUT)
 			hosted_console_input();
+		if (waiting & HOSTED_IRQ_WORK)
+			irq_work_run();
 
 		set_irq_regs(before);
 		irq_exit();
 		hosted_irqs_on = 1;
 	}
+}
+
+/*
+ * The calling processor has work for when it takes interrupts: at once, if it takes them now,
+ * and as soon as it does again if not. Without it the work would wait for the next tick, and
+ * what it is for, such as the memory BPF's maps take their elements from, would run out.
+ */
+void arch_irq_work_raise(void)
+{
+	unsigned long flags;
+
+	local_irq_save(flags);
+	atomic_long_or(HOSTED_IRQ_WORK, (atomic_long_t *)hosted_irq_mine);
+	local_irq_restore(flags);
 }
 
 /*

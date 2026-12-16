@@ -369,6 +369,8 @@ struct hosted_host {
 #define HOSTED_IRQ_STOP		8UL
 /* Bytes for the console wait at the host (input). Only the first processor gets it. */
 #define HOSTED_IRQ_INPUT	16UL
+/* A processor's own work for when it takes interrupts. It sets the bit itself. */
+#define HOSTED_IRQ_WORK		32UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
