@@ -106,12 +106,12 @@ use self::hosts::{HostLauncher, ManagerEvent, ManagerSetup};
 use self::log::{note, CompositorLogger};
 use self::present::Gpu;
 use self::single_instance::DEFAULT_MUTEX_NAME;
-use crate::guid::Guid;
-use crate::hvsocket::{HvSocketListener, RawHvSocketListener};
+use crate::guest_address::{self, GuestAddress};
 use crate::pipe::{current_user_only_sddl, NamedPipeConnector, NamedPipeListener};
 use crate::start_menu::StartMenuSetup;
 use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
+use dsa_host_core::vsock_ports::device;
 
 /// What Windows' volume mixer shows for the sound of the user's Android: DSA's line for the
 /// shared output, and for each app its name and the icon of its own window program, under
@@ -319,10 +319,9 @@ fn session_host_listener() -> HostListenerFn {
 /// on `pipe_name` each time it is bound, so the guest's HAL for it, which waits for that word
 /// rather than trying the port on a timer, connects now. A service that cannot be told is
 /// logged; the port serves all the same.
-fn bind_device_port(port: u32, pipe_name: String) -> BindFn {
-    Box::new(move |vm_id| {
-        let service_id = Guid::vsock_service(port);
-        let listener = HvSocketListener::bind(vm_id, service_id)?;
+fn bind_device_port(port: u32, device: &'static str, pipe_name: String) -> BindFn {
+    Box::new(move |guest| {
+        let listener = guest_address::listen(guest, port, device, guest_address::Form::Messages)?;
         let mut connector = NamedPipeConnector {
             name: pipe_name.clone(),
         };
@@ -331,7 +330,7 @@ fn bind_device_port(port: u32, pipe_name: String) -> BindFn {
         {
             eprintln!("dsa-wm: {why}");
         }
-        Ok(Box::new(listener) as Box<dyn Listener>)
+        Ok(listener)
     })
 }
 
@@ -348,27 +347,42 @@ impl Compositor {
             })
         });
 
-        let bind_command: BindFn = Box::new(move |vm_id| {
-            let service_id = Guid::vsock_service(cmd_port);
-            RawHvSocketListener::bind(vm_id, service_id).map(|l| Box::new(l) as Box<dyn Listener>)
+        let bind_command: BindFn = Box::new(move |guest| {
+            guest_address::listen(
+                guest,
+                cmd_port,
+                device::GRAPHICS,
+                guest_address::Form::Bytes,
+            )
         });
 
-        let bind_process_pipe: BindFn = Box::new(move |vm_id| {
-            let service_id = Guid::vsock_service(proc_port);
-            RawHvSocketListener::bind(vm_id, service_id).map(|l| Box::new(l) as Box<dyn Listener>)
+        let bind_process_pipe: BindFn = Box::new(move |guest| {
+            guest_address::listen(
+                guest,
+                proc_port,
+                device::GRAPHICS_PROCESS,
+                guest_address::Form::Bytes,
+            )
         });
 
         // The device ports carry framed messages, not a raw stream. Each bind is reported to the
         // service, so a guest HAL that found no host on the port connects now.
-        let bind_audio = bind_device_port(AUDIO_PORT, config.pipe_name.clone());
-        let bind_video =
-            bind_device_port(dsa_host_core::video::VIDEO_PORT, config.pipe_name.clone());
-        let bind_sensors = bind_device_port(
-            dsa_host_core::sensors::SENSOR_PORT,
+        let bind_audio = bind_device_port(AUDIO_PORT, device::AUDIO, config.pipe_name.clone());
+        let bind_video = bind_device_port(
+            dsa_host_core::video::VIDEO_PORT,
+            device::VIDEO,
             config.pipe_name.clone(),
         );
-        let bind_camera =
-            bind_device_port(dsa_host_core::camera::CAMERA_PORT, config.pipe_name.clone());
+        let bind_sensors = bind_device_port(
+            dsa_host_core::sensors::SENSOR_PORT,
+            device::SENSORS,
+            config.pipe_name.clone(),
+        );
+        let bind_camera = bind_device_port(
+            dsa_host_core::camera::CAMERA_PORT,
+            device::CAMERA,
+            config.pipe_name.clone(),
+        );
 
         Compositor {
             renderer,
@@ -721,7 +735,9 @@ impl Compositor {
                             said.set(false);
                             observe(Some(now.state));
                             let new_id = if guest_may_draw(now.state) {
-                                now.vm_id.as_deref().and_then(|id| id.parse::<Guid>().ok())
+                                now.vm_id
+                                    .as_deref()
+                                    .and_then(|id| id.parse::<GuestAddress>().ok())
                             } else {
                                 None
                             };

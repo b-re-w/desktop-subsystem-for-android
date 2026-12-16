@@ -27,6 +27,7 @@ use dsa_host_core::renderer::{spawn_supervisor, RendererHandler, ADDRESS_VARIABL
 use dsa_host_windows::compositor::adapter::{DisplayPresenter, DisplaySink};
 use dsa_host_windows::compositor::log::CompositorLogger;
 use dsa_host_windows::compositor::present::{Gpu, SharedTexture};
+use dsa_host_windows::guest_address::GuestAddress;
 use dsa_host_windows::guid::Guid;
 use dsa_host_windows::hvsocket::connect_stream;
 use dsa_host_windows::render_gpu::GpuRequest;
@@ -218,7 +219,7 @@ impl WindowManager {
         )
         .unwrap();
         // The guest is this computer, over Hyper-V loopback.
-        let vm = VmIdSlot::with(Some(Guid::LOOPBACK));
+        let vm = VmIdSlot::with(Some(GuestAddress::Vm(Guid::LOOPBACK)));
         client.follow_vm(vm);
         WindowManager {
             client,

@@ -29,7 +29,7 @@ use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
 use crate::console_pipe::ConsoleCapture;
-use crate::guid::Guid;
+use crate::guest_address::GuestAddress;
 use crate::hcs::{grant_vm_access, ComputeSystem};
 use crate::vm::{
     gpu_assignment_request, start_dropping_shared_memory, AndroidVmConfig, GuestArch, StartAttempt,
@@ -982,7 +982,7 @@ impl AndroidVmLauncher {
                 ));
             }
         };
-        self.vm_id.set(Some(vm_id));
+        self.vm_id.set(Some(GuestAddress::Vm(vm_id)));
         self.find_picture_region(&system, config);
         // After the pictures', which starts the list afresh.
         self.find_fixed_graphics_regions(&system, config);
@@ -1033,7 +1033,7 @@ impl AndroidVmLauncher {
     }
 
     /// The running VM's ID, which the control channel's Hyper-V sockets are bound to.
-    pub fn runtime_id(&self) -> Result<Guid, String> {
+    pub fn runtime_id(&self) -> Result<GuestAddress, String> {
         self.vm_id
             .get()
             .ok_or_else(|| "the Android VM is not running".to_string())

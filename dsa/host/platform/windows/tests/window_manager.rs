@@ -18,6 +18,7 @@ use dsa_host_windows::compositor::adapter::{DisplayPresenter, DisplaySink, Gfxst
 use dsa_host_windows::compositor::log::CompositorLogger;
 use dsa_host_windows::compositor::single_instance::SingleInstanceMutex;
 use dsa_host_windows::compositor::{Compositor, CompositorConfig};
+use dsa_host_windows::guest_address::GuestAddress;
 use dsa_host_windows::guid::Guid;
 use dsa_host_windows::hvsocket::{HvSocketConnector, HvSocketListener};
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};
@@ -256,8 +257,8 @@ fn accepts_graphics_streams_while(state: SessionState) {
 
 #[test]
 fn fr3_compositor_reconnects_when_vm_restarts() {
-    let vm1_guid = Guid::new(0x11111111, 0xaaaa, 0xbbbb, [1; 8]);
-    let vm2_guid = Guid::new(0x22222222, 0xcccc, 0xdddd, [2; 8]);
+    let vm1_guid = GuestAddress::Vm(Guid::new(0x11111111, 0xaaaa, 0xbbbb, [1; 8]));
+    let vm2_guid = GuestAddress::Vm(Guid::new(0x22222222, 0xcccc, 0xdddd, [2; 8]));
 
     let android = Arc::new(MockAndroid::new(SessionState::Stopped, None));
 
