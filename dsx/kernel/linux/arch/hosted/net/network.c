@@ -318,6 +318,49 @@ int hosted_network_ioctl(struct socket *sock, unsigned int cmd, unsigned long ar
 	return error;
 }
 
+/*
+ * All IPv4 addresses (SIOCGIFCONF): the host's come after the kernel's own. With no room given the
+ * answer is how much they need, and with too little those that fit.
+ */
+int __wrap_dev_ifconf(struct net *net, struct ifconf __user *user)
+{
+	int error, length, room, i = 0, put = 0;
+	const struct networks *list;
+	struct ifconf asks;
+	struct ifreq says;
+
+	if (copy_from_user(&asks, user, sizeof(asks)))
+		return -EFAULT;
+	error = __real_dev_ifconf(net, user);
+	if (error || !net_eq(net, &init_net) || in_compat_syscall())
+		return error;
+	if (get_user(length, &user->ifc_len))
+		return -EFAULT;
+	room = asks.ifc_len - length;
+	for (;; i++) {
+		memset(&says, 0, sizeof(says));
+		rcu_read_lock();
+		list = rcu_dereference(networks);
+		while (list && i < list->count && list->each[i].ipv6)
+			i++;
+		if (!list || i >= list->count) {
+			rcu_read_unlock();
+			break;
+		}
+		strscpy(says.ifr_name, list->each[i].name);
+		answer(SIOCGIFADDR, &says, &list->each[i]);
+		rcu_read_unlock();
+		if (asks.ifc_buf) {
+			if (room - put < (int)sizeof(says))
+				break;
+			if (copy_to_user(asks.ifc_buf + length + put, &says, sizeof(says)))
+				return -EFAULT;
+		}
+		put += sizeof(says);
+	}
+	return put_user(length + put, &user->ifc_len);
+}
+
 /* Whether the host has the address, on its network `index` unless that is 0. */
 static bool is_hosts(const void *bytes, bool ipv6, unsigned int index)
 {

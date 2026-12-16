@@ -263,6 +263,7 @@
 #define IP_ADD_MEMBERSHIP	35
 #define HOSTS_NETWORKS	0x100000	/* the numbers above are those of the host's networks */
 #define SIOCGIFNAME	0x8910
+#define SIOCGIFCONF	0x8912
 #define SIOCGIFFLAGS	0x8913
 #define SIOCGIFADDR	0x8915
 #define SIOCGIFINDEX	0x8933
@@ -3823,6 +3824,25 @@ see_networks:
 	call	ask_network
 	testb	$1, network + 16(%rip)	/* IFF_UP */
 	jz	not_outside
+	movb	$'i', %r15b
+	leaq	text(%rip), %r13
+	movq	$TEXT_SIZE, address(%rip)
+	movq	%r13, address + 8(%rip)
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SIOCGIFCONF, %esi
+	leaq	address(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	hosts_address(%rip), %eax
+9:	subl	$40, address(%rip)
+	js	not_outside
+	cmpl	%eax, 20(%r13)
+	je	9f
+	addq	$40, %r13
+	jmp	9b
+9:
 	cmpw	$0, peer(%rip)
 	je	8f
 	movb	$'7', %r15b
