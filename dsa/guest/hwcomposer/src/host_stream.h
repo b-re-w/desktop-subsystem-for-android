@@ -1,7 +1,7 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// A gfxstream IOStream over a vsock connection to the host renderer. Unlike the stream the
+// A gfxstream IOStream over a connection to the host renderer. Unlike the stream the
 // app drivers use, it remembers that the connection broke, so the hwcomposer can drop it
 // and connect again instead of encoding into a dead socket.
 
@@ -16,7 +16,8 @@ namespace dsa::hwc {
 
 class HostStream final : public gfxstream::guest::IOStream {
    public:
-    HostStream(size_t bufferSize, uint32_t port);
+    // `name` is what the guest calls the host's program, and `port` where it listens for a VM.
+    HostStream(size_t bufferSize, const char* name, uint32_t port);
     ~HostStream() override;
 
     // Connects to the host. Returns false, with the reason logged, if it cannot.
@@ -33,6 +34,7 @@ class HostStream final : public gfxstream::guest::IOStream {
 
    private:
     int mFd = -1;
+    const char* mName;
     uint32_t mPort;
     size_t mBufferSize;
     unsigned char* mBuffer = nullptr;

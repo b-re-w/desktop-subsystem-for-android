@@ -13,6 +13,7 @@ HAL tries its port on a timer, so a HAL whose host is away sleeps until the host
 
 | File | What it is |
 |---|---|
+| `host_socket.h` | The connected socket to one of the host's programs: from the kernel's device `/dev/host-<name>` where the kernel is a program of the host, and from the vsock port in a VM |
 | `port_news.h` | `PortNews`, the count a HAL reads and waits on |
 | `system_port_news.cpp` | The count read from the property, with bionic's `__system_property_wait` |
 | `fake_port_news.h` | A count a test moves by hand, for the HALs' tests off Android |

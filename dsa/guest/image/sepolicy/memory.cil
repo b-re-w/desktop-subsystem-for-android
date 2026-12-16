@@ -394,3 +394,25 @@
 (allow dsa_zram_backing swap_block_device (blk_file (read open getattr)))
 (allow dsa_zram_backing ram_device (blk_file (read open getattr)))
 (allow dsa_zram_backing dsa_sysfs_page_reporting (file (write open getattr)))
+
+; The devices of the host's programs (make-image.py, HOST_PROGRAM_DEVICES), which the kernel has
+; where it is a program of the host itself. Each of these is for one service; the renderer's are
+; labelled gpu_device. The rule that opens a device is with its service's other rules.
+(type dsa_host_control_device)
+(roletype object_r dsa_host_control_device)
+(typeattributeset dev_type (dsa_host_control_device))
+(type dsa_host_keymint_device)
+(roletype object_r dsa_host_keymint_device)
+(typeattributeset dev_type (dsa_host_keymint_device))
+(type dsa_host_audio_device)
+(roletype object_r dsa_host_audio_device)
+(typeattributeset dev_type (dsa_host_audio_device))
+(type dsa_host_camera_device)
+(roletype object_r dsa_host_camera_device)
+(typeattributeset dev_type (dsa_host_camera_device))
+(type dsa_host_video_device)
+(roletype object_r dsa_host_video_device)
+(typeattributeset dev_type (dsa_host_video_device))
+(type dsa_host_sensors_device)
+(roletype object_r dsa_host_sensors_device)
+(typeattributeset dev_type (dsa_host_sensors_device))

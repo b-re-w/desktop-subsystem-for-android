@@ -4791,9 +4791,9 @@ DXG_FS_CONFIG = [f"system/{name[len('SYSTEM/'):]} 0 0 644 capabilities=0x0" for 
 # rule that lets them open it. ueventd makes the node as soon as the kernel's driver starts,
 # GPU or not; it has nothing to drive until the host assigns the VM a GPU.
 DXG_DEVICE_CONTEXT = "/dev/dxg u:object_r:gpu_device:s0"
-DXG_UEVENTD = "VENDOR/etc/ueventd.rc"
+VENDOR_UEVENTD = "VENDOR/etc/ueventd.rc"
 DXG_UEVENTD_RULE = "/dev/dxg 0666 system graphics"
-DXG_UEVENTD_FS_CONFIG = "vendor/etc/ueventd.rc 0 0 644 capabilities=0x0"
+VENDOR_UEVENTD_FS_CONFIG = "vendor/etc/ueventd.rc 0 0 644 capabilities=0x0"
 # What image.json says of an image with the dxg drivers: the value of each boot argument
 # (androidboot.dsa.vulkan, androidboot.dsa.egl) that selects them.
 DXG_MANIFEST = {"vulkan": "dxg", "egl": "dxg"}
@@ -4887,6 +4887,14 @@ def add_dxg_imports(text):
     add_arm_translation_import put theirs after it."""
     lines = [line for line in text.splitlines() if line.strip() not in DXG_IMPORTS]
     return "\n".join(lines + DXG_IMPORTS) + "\n"
+
+
+def add_host_program_ueventd_rules(text):
+    """Returns ueventd.rc with the rules that give the devices of the host's programs to those who
+    may reach them."""
+    devices = {rule.split()[0] for rule in HOST_PROGRAM_UEVENTD_RULES}
+    lines = [line for line in text.splitlines() if not line.split() or line.split()[0] not in devices]
+    return "\n".join(lines + HOST_PROGRAM_UEVENTD_RULES) + "\n"
 
 
 def add_dxg_ueventd_rule(text):
@@ -5689,6 +5697,26 @@ GRAPHICS_MEMORY_DEVICE_CONTEXT = "/dev/dsa_graphics_memory u:object_r:gpu_device
 # exports its Vulkan fences as sync files it makes there. A type of its own would need rules for
 # each of those domains, and the platform's neverallows keep untrusted apps to the devices it
 # names, gpu_device among them, on Android 16 and 17 alike.
+# Where the kernel is a program of the host, it has a device for each of the host's programs the
+# guest connects to (/dev/host-<name>; device_ports/host_socket.h, transport/src/host.rs). Each has
+# the label of those who may reach that program, and ueventd's rule with the same owner; a VM's
+# kernel has none of them. Every process that draws reaches the renderer, as it opens the GPU. The
+# others' types are in memory.cil, which every image carries, so the labels are too.
+HOST_PROGRAM_DEVICES = {
+    "graphics": ("gpu_device", "0666 system graphics"),
+    "graphics-process": ("gpu_device", "0666 system graphics"),
+    "control": ("dsa_host_control_device", "0600 system system"),
+    "log": ("dsa_host_control_device", "0600 system system"),
+    "dns": ("dsa_host_control_device", "0600 system system"),
+    "keymint": ("dsa_host_keymint_device", "0600 nobody nobody"),
+    "audio": ("dsa_host_audio_device", "0600 audioserver audio"),
+    "camera": ("dsa_host_camera_device", "0600 cameraserver camera"),
+    "video": ("dsa_host_video_device", "0600 mediacodec mediacodec"),
+    "sensors": ("dsa_host_sensors_device", "0600 system system"),
+}
+HOST_PROGRAM_CONTEXTS = [f"/dev/host-{name} u:object_r:{label}:s0"
+                         for name, (label, _) in HOST_PROGRAM_DEVICES.items()]
+HOST_PROGRAM_UEVENTD_RULES = [f"/dev/host-{name} {who}" for name, (_, who) in HOST_PROGRAM_DEVICES.items()]
 SYNC_DEVICE_CONTEXT = "/dev/dsa_sync u:object_r:gpu_device:s0"
 # Text the guest Vulkan driver carries only when it has the two fixes app processes need: it
 # opens its own /proc/self/pagemap while the app is not dumpable (dsa_dirty_pages.h), and it says
@@ -7217,6 +7245,8 @@ def update_vendor_file_contexts(fc_text, channeld=False, hwcomposer=False, power
     entries.append((r"/dev/dsa_sync", SYNC_DEVICE_CONTEXT))
     # The kernel's shared print documents: the agent alone may open it.
     entries.append((r"/dev/dsa_print_documents", PRINT_DOCUMENTS_DEVICE_CONTEXT))
+    # The kernel's devices for the host's programs: each for those who may reach that program.
+    entries += [(context.split()[0] + " ", context) for context in HOST_PROGRAM_CONTEXTS]
     if dxg:
         entries += dxg_vendor_file_contexts(dxg)
     # Usually there already, as /(vendor|system/vendor)/overlay(/.*)?.
@@ -8379,8 +8409,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                     data = edit_preloaded_classes(stock).encode()
                     print(f"{name}: the zygote preloads {preload_count(data.decode())} of the build's "
                           f"{preload_count(stock)} classes", flush=True)
-                elif name == DXG_UEVENTD and dxg_payloads is not None:
-                    data = add_dxg_ueventd_rule(data.decode()).encode()
+                elif name == VENDOR_UEVENTD:
+                    text = add_host_program_ueventd_rules(data.decode())
+                    data = (add_dxg_ueventd_rule(text) if dxg_payloads is not None else text).encode()
                 elif name.endswith(SETTINGS_APK):
                     data = edit_settings_apk(data, name, bluetooth=has_bluetooth)
                 elif name.endswith(tuple(BOOT_RECEIVER_FREE_APKS)):
@@ -8472,8 +8503,8 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                         for overlay_name in design_payloads:
                             text = add_filesystem_config(text, overlay_fs_config(overlay_name))
                         if dxg_payloads is not None:
-                            text = add_filesystem_config(text, dxg_vendor_fs_config(dxg_payloads)
-                                                         + [DXG_UEVENTD_FS_CONFIG])
+                            text = add_filesystem_config(text, dxg_vendor_fs_config(dxg_payloads))
+                        text = add_filesystem_config(text, [VENDOR_UEVENTD_FS_CONFIG])
                         if otatools is not None and channeld_payload is not None:
                             text = add_filesystem_config(text, [DATA_TEMPLATE_FS_CONFIG])
                     data = text.encode()
@@ -8588,8 +8619,9 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
                 zout.writestr(name, payload)
             for target, source_file in DXG_PROPS.items():
                 zout.writestr(target, source_file.read_bytes())
-            if DXG_UEVENTD not in names:
-                zout.writestr(DXG_UEVENTD, add_dxg_ueventd_rule(""))
+        if VENDOR_UEVENTD not in names:
+            rules = add_host_program_ueventd_rules("")
+            zout.writestr(VENDOR_UEVENTD, add_dxg_ueventd_rule(rules) if dxg_payloads is not None else rules)
         if has_keymint:
             # The files the build has under the same name (libssl, should a build carry it) were
             # replaced above; the rest are added.

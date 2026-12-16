@@ -101,6 +101,7 @@ add_library(vulkan.ranchu SHARED ${VK_RANCHU_SOURCES})
 
 target_include_directories(vulkan.ranchu PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../guest/device_ports
     ${MESA_GUEST}/vulkan
     ${MESA_GUEST}/vulkan_enc
     ${MESA_GUEST}/android

@@ -33,6 +33,8 @@
 
 ; The control channel.
 (allow dsa_channeld self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
+; The same where the kernel has a device for it (memory.cil).
+(allow dsa_channeld dsa_host_control_device (chr_file (open read write ioctl getattr)))
 
 ; The binder service the agent and the hwcomposer reach the daemon through,
 ; io.github.thisisthepy.dsa.channel.IChannel/default on /dev/binder, which
@@ -379,6 +381,8 @@
 (allow dsa_keymint_key kmsg_debug_device (chr_file (write append getattr)))
 (allow dsa_keymint_key proc_bootconfig (file (read open getattr)))
 (allow dsa_keymint_key self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
+; The same where the kernel has a device for it (memory.cil).
+(allow dsa_keymint_key dsa_host_keymint_device (chr_file (open read write ioctl getattr)))
 
 (type dsa_keymint_key_file)
 (roletype object_r dsa_keymint_key_file)

@@ -6,6 +6,8 @@
 ; connection.
 
 (allow hal_sensors_server self (vsock_socket (create connect read write getattr setopt getopt shutdown)))
+; The same where the kernel has a device for it (memory.cil).
+(allow hal_sensors_server dsa_host_sensors_device (chr_file (open read write ioctl getattr)))
 
 ; The framework's sensor service, in system_server, makes the HAL's event queue and its wake
 ; lock queue as memfds (system_server_tmpfs) and hands them over in ISensors.initialize. The

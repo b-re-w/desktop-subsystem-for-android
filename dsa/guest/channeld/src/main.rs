@@ -72,7 +72,8 @@ mod daemon {
     use dsa_guest_channeld::router::{Peer, Router};
     use dsa_guest_channeld::su_relay::{ConfigApplier, SuRelay};
     use dsa_guest_channeld::{ChannelEvent, Credentials, RetryPolicy};
-    use dsa_guest_transport::vsock::{VsockConnector, VMADDR_CID_HOST};
+    use dsa_guest_transport::host::HostConnector;
+    use dsa_guest_transport::vsock::VMADDR_CID_HOST;
     use dsa_protocol::auth::{secret_from_bootconfig, BOOTCONFIG_KEY};
     #[cfg(target_os = "android")]
     use dsa_protocol::control::MemoryReportReason;
@@ -1817,7 +1818,8 @@ mod daemon {
             Role::Guest,
             concat!("dsa-channeld ", env!("CARGO_PKG_VERSION"), " (keymint)"),
         );
-        let mut connector = VsockConnector {
+        let mut connector = HostConnector {
+            name: "keymint",
             cid: VMADDR_CID_HOST,
             port: keymint_key::PORT,
         };
@@ -1864,7 +1866,8 @@ mod daemon {
         };
         let credentials = credentials.clone();
         let connect: Box<dns_stub::DnsConnector> = Box::new(move || {
-            let mut connection = VsockConnector {
+            let mut connection = HostConnector {
+                name: "dns",
                 cid,
                 port: dns_stub::PORT,
             }
@@ -2065,7 +2068,8 @@ mod daemon {
             ),
             secret,
         };
-        let mut connector = VsockConnector {
+        let mut connector = HostConnector {
+            name: "control",
             cid: options.cid,
             port: options.port,
         };
@@ -2171,9 +2175,13 @@ mod daemon {
         let connect_log: Arc<PortConnector> = {
             let (credentials, cid, port) = (credentials.clone(), options.cid, options.log_port);
             Arc::new(move || {
-                let mut connection = VsockConnector { cid, port }
-                    .connect(std::time::Duration::from_secs(10))
-                    .map_err(|e| e.to_string())?;
+                let mut connection = HostConnector {
+                    name: "log",
+                    cid,
+                    port,
+                }
+                .connect(std::time::Duration::from_secs(10))
+                .map_err(|e| e.to_string())?;
                 guest_connect(
                     connection.as_mut(),
                     &credentials.hello,
