@@ -1312,8 +1312,9 @@ mod probe {
         const ADAPTER_KEY: u32 = 1;
         /// `D3DDDI_QUERYREGISTRY_FLAGS::TranslatePath`: a DriverStore path as a full path.
         const TRANSLATE_PATH: u32 = 1;
-        /// `REG_MULTI_SZ`.
-        const MULTI_SZ: u32 = 7;
+        /// `REG_MULTI_SZ` and `REG_SZ`. A driver registers one manifest or a list of them, and
+        /// Windows refuses a question that names the other type.
+        const VALUE_TYPES: [u32; 2] = [7, 1];
         /// `D3DDDI_QUERYREGISTRY_STATUS`.
         const STATUS_SUCCESS: u32 = 0;
         const STATUS_BUFFER_OVERFLOW: u32 = 1;
@@ -1405,26 +1406,31 @@ mod probe {
             for (i, unit) in VALUE_NAME.encode_utf16().enumerate() {
                 view[NAME_AT + i * 2..NAME_AT + i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
             }
-            put(view, VALUE_TYPE_AT, MULTI_SZ);
         }
         let mut manifests = Vec::new();
-        if ask(&mut head) == Some(STATUS_BUFFER_OVERFLOW) {
+        for value_type in VALUE_TYPES {
+            put(bytes_mut(&mut head), VALUE_TYPE_AT, value_type);
+            if ask(&mut head) != Some(STATUS_BUFFER_OVERFLOW) {
+                continue;
+            }
             let wanted = get(bytes(&head), OUTPUT_SIZE_AT) as usize;
-            if wanted > 0 && wanted <= 64 * 1024 {
-                let mut full = head.clone();
-                full.resize((HEAD + wanted).div_ceil(8), 0);
-                if ask(&mut full) == Some(STATUS_SUCCESS) {
-                    let view = bytes(&full);
-                    let units: Vec<u16> = view[OUTPUT_AT..(OUTPUT_AT + wanted).min(view.len())]
-                        .chunks_exact(2)
-                        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-                        .collect();
-                    manifests = units
-                        .split(|&unit| unit == 0)
-                        .filter(|path| !path.is_empty())
-                        .map(String::from_utf16_lossy)
-                        .collect();
-                }
+            if wanted == 0 || wanted > 64 * 1024 {
+                continue;
+            }
+            let mut full = head.clone();
+            full.resize((HEAD + wanted).div_ceil(8), 0);
+            if ask(&mut full) == Some(STATUS_SUCCESS) {
+                let view = bytes(&full);
+                let units: Vec<u16> = view[OUTPUT_AT..(OUTPUT_AT + wanted).min(view.len())]
+                    .chunks_exact(2)
+                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                    .collect();
+                manifests = units
+                    .split(|&unit| unit == 0)
+                    .filter(|path| !path.is_empty())
+                    .map(String::from_utf16_lossy)
+                    .collect();
+                break;
             }
         }
         let closing = CloseAdapter {
@@ -1501,6 +1507,22 @@ mod tests {
             .iter()
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    /// A GPU whose driver the Vulkan loader finds has registered that driver with Windows. A
+    /// computer with no such GPU, as CI's are, has nothing to check.
+    #[cfg(windows)]
+    #[test]
+    fn nfr1_the_display_drivers_of_this_computer_name_their_manifests() {
+        for device in look().devices.iter().filter(|device| device.is_native()) {
+            let Some(luid) = device.luid else { continue };
+            let manifests = adapter_driver_manifests(luid);
+            assert!(
+                !manifests.is_empty() && manifests.iter().all(|path| path.ends_with(".json")),
+                "{} names {manifests:?}",
+                device.describe()
+            );
+        }
     }
 
     #[test]
