@@ -8,17 +8,17 @@
 //! process and back, which is what it costs when the guest's kernel is another process: once
 //! with two events, and once through a channel, whose sides stay awake between close calls.
 
-#[cfg(not(windows))]
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 fn main() {
     eprintln!("this host has no compartment to measure");
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 fn main() {
     windows::main()
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
     use dsx_syscall::x86_64::{Reg, Value};
     use dsx_syscall::{Access, Call, Channel, Compartment, Exit, Pages, Request, SyscallTrap};

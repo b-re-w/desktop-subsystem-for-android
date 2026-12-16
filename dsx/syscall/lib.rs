@@ -15,24 +15,25 @@
 //! - [`x86_64`]: what an x86-64 processor needs before it runs 64-bit user code with no
 //!   kernel beside it, the same under every hypervisor.
 
-// A compartment exists on the hosts whose hypervisor this package drives so far. A Linux host
+// A compartment exists on the hosts whose hypervisor this package drives so far, and for x86-64
+// processors: one of ARM64 starts, traps and describes itself otherwise. A Linux host
 // needs none: there the guest's kernel checks each call and passes it to the host's kernel.
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod blocks;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod channel;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod compartment;
 pub mod extended;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod stop;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod tables;
 pub mod x86_64;
 
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub use channel::{Call, Channel, Frame, Reply, Request};
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub use compartment::{Access, Compartment, Error, Exit, Pages, SyscallTrap, Thread};
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub use stop::Stops;

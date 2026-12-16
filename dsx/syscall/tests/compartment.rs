@@ -3,7 +3,7 @@
 //!
 //! These need the computer's hypervisor. Where it is off (most hosted CI runners), each test
 //! says so and passes without running.
-#![cfg(windows)]
+#![cfg(all(windows, target_arch = "x86_64"))]
 
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};

@@ -3,7 +3,7 @@
 //!
 //! This needs the computer's hypervisor. Where it is off, the tests say so and pass without
 //! running.
-#![cfg(windows)]
+#![cfg(all(windows, target_arch = "x86_64"))]
 
 use dsx_memory::{AddressSpace, Change, Pool, PAGE};
 use dsx_syscall::x86_64::{self, Reg, Value};

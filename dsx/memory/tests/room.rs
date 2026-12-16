@@ -163,12 +163,15 @@ fn fr51_a_pool_with_room_for_files_is_the_same_pool() {
     assert_eq!((pool.len(), pool.room()), (LEN, ROOM));
     pool.commit(0, 2 * PAGE).unwrap();
     pool.write(PAGE, &[1, 2]).unwrap();
-    // mov eax, 42; ret
-    pool.write(0, &[0xB8, 42, 0, 0, 0, 0xC3]).unwrap();
-    pool.allow_code(0, PAGE).unwrap();
-    // SAFETY: the bytes are a function that takes nothing and returns a number in eax.
-    let code: extern "sysv64" fn() -> u32 = unsafe { std::mem::transmute(pool.address(0)) };
-    assert_eq!(code(), 42);
+    #[cfg(target_arch = "x86_64")]
+    {
+        // mov eax, 42; ret
+        pool.write(0, &[0xB8, 42, 0, 0, 0, 0xC3]).unwrap();
+        pool.allow_code(0, PAGE).unwrap();
+        // SAFETY: the bytes are a function that takes nothing and returns a number in eax.
+        let code: extern "sysv64" fn() -> u32 = unsafe { std::mem::transmute(pool.address(0)) };
+        assert_eq!(code(), 42);
+    }
     pool.discard(PAGE, PAGE).unwrap();
     assert_eq!(peek(&pool, PAGE), 0);
     // The room is not part of the pool's memory.

@@ -265,6 +265,14 @@ jobs:
           name: core-kernel-tests-image
           path: .scratch/kernel-core/out-tests
 
+      # Guests run on x86-64 so far, and every program of the host's is made for Windows on ARM64
+      # too, with this code in it.
+      - name: Compile the code for Windows on ARM64
+        working-directory: dsx
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo check -q --workspace --all-targets --target aarch64-pc-windows-msvc
+
       # The kernel is the image the build job made, not one built here: the same bytes start
       # on every host, and only the host process around them differs.
       - name: Enter the kernel in a host process

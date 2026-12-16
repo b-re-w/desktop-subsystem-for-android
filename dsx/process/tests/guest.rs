@@ -4,7 +4,7 @@
 //!
 //! These need the computer's hypervisor. Where it is off, each test says so and passes without
 //! running.
-#![cfg(windows)]
+#![cfg(all(windows, target_arch = "x86_64"))]
 
 use dsx_memory::{Access, Change, Pool, PAGE};
 use dsx_process::kernel::Guest;
