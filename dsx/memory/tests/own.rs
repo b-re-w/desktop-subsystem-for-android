@@ -2,8 +2,8 @@
 //! they move into the pool, and that the host has them back.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Pool, PAGE};
-use std::cell::RefCell;
+use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, PAGE};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{Error, Result};
 use std::sync::Arc;
@@ -11,25 +11,55 @@ use std::sync::Arc;
 const AT: u64 = 0x40_0000;
 const PAGES: u64 = 64;
 
-/// A compartment that has, for each page of the guest, the host memory behind it.
+/// A compartment that has, for each page of the guest, the host memory behind it. A thread still
+/// knows its way to what was taken away, by the address it had, until it is told to forget.
 #[derive(Default)]
-struct Pages(RefCell<BTreeMap<u64, (usize, Access)>>);
+struct Pages(
+    RefCell<BTreeMap<u64, (usize, Access)>>,
+    RefCell<Vec<usize>>,
+    Cell<u32>,
+);
 
 impl Attach for Pages {
     type Error = Error;
 
-    unsafe fn attach(&self, guest: u64, memory: *mut u8, len: usize, access: Access) -> Result<()> {
-        for at in (0..len as u64).step_by(PAGE as usize) {
-            let there = (memory as usize + at as usize, access);
-            assert_eq!(self.0.borrow_mut().insert(guest + at, there), None);
+    unsafe fn attach(
+        &self,
+        guest: u64,
+        memory: Memory,
+        at: u64,
+        len: u64,
+        access: Access,
+    ) -> Result<()> {
+        assert!(at + len <= memory.len);
+        for page in (0..len).step_by(PAGE as usize) {
+            let there = (memory.base as usize + (at + page) as usize, access);
+            assert!(
+                !self.1.borrow().contains(&there.0),
+                "a thread still knows the way to what was here before"
+            );
+            if let Some((was, _)) = self.0.borrow_mut().insert(guest + page, there) {
+                self.1.borrow_mut().push(was);
+            }
         }
         Ok(())
     }
 
-    fn detach(&self, guest: u64, len: usize) -> Result<()> {
-        for at in (0..len as u64).step_by(PAGE as usize) {
-            assert!(self.0.borrow_mut().remove(&(guest + at)).is_some());
+    fn detach(&self, guest: u64, len: u64) -> Result<()> {
+        for at in (0..len).step_by(PAGE as usize) {
+            let (was, _) = self.0.borrow_mut().remove(&(guest + at)).unwrap();
+            self.1.borrow_mut().push(was);
         }
+        Ok(())
+    }
+
+    fn settle(&self) -> Result<()> {
+        self.1.borrow_mut().clear();
+        self.2.set(self.2.get() + 1);
+        Ok(())
+    }
+
+    fn release(&self, _memory: Memory) -> Result<()> {
         Ok(())
     }
 }
@@ -180,4 +210,32 @@ fn fr44_a_process_that_has_no_pages_of_its_own_brings_none() {
     let mut there = [0];
     pool.read(5 * PAGE, &mut there).unwrap();
     assert_eq!(there, [7]);
+}
+
+#[test]
+fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
+    let (_pool, mut space, code) = space();
+    let unmap = |pages| Change::Unmap { guest: AT, pages };
+    let drop = |pages| Change::Drop {
+        pages,
+        at: 5 * PAGE,
+    };
+    space
+        .apply(&code, &[own(AT, 8, 5, Access::READ_WRITE)])
+        .unwrap();
+    // All in one go: the new page is at the place in the host that the first one had.
+    let before = code.2.get();
+    let again = own(AT + 20 * PAGE, 1, 5, Access::READ_WRITE);
+    space.apply(&code, &[unmap(1), drop(1), again]).unwrap();
+    assert_eq!(code.2.get() - before, 2);
+    // Telling the threads is dear while they run: many changes are told once.
+    let before = code.2.get();
+    let changes: Vec<Change> = (1..8)
+        .map(|page| Change::Unmap {
+            guest: AT + page * PAGE,
+            pages: 1,
+        })
+        .collect();
+    space.apply(&code, &changes).unwrap();
+    assert_eq!(code.2.get() - before, 1);
 }

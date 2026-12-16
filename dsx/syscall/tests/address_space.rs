@@ -113,7 +113,7 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
         let (mut copy, mut shared) = ([0], [0]);
         pool.read(COPY, &mut copy).unwrap();
         pool.read(SHARED, &mut shared).unwrap();
-        let second = Attach::detach(&compartment, DATA_AT, PAGE as usize).is_ok();
+        let second = Attach::detach(&compartment, DATA_AT, PAGE).is_ok();
         // A process has one compartment at a time, so this one ends before the cases start.
         drop(again);
         drop(thread);
@@ -282,7 +282,7 @@ fn after_unmap_how(how: How) -> String {
     let mut first_again = String::new();
     match how {
         How::UnmappedTwice => {
-            let second = Attach::detach(&compartment, DATA_AT, PAGE as usize);
+            let second = Attach::detach(&compartment, DATA_AT, PAGE);
             first_again = format!(" (the second detach: {second:?})");
         }
         How::FirstRunsAgain => {

@@ -1,7 +1,7 @@
 //! Who gets to hold a pool, and what the host keeps for it.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Pool, PAGE};
+use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, PAGE};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::System::ProcessStatus::{
@@ -130,18 +130,27 @@ impl Attach for Touches {
     unsafe fn attach(
         &self,
         _guest: u64,
-        memory: *mut u8,
-        len: usize,
+        memory: Memory,
+        at: u64,
+        len: u64,
         _access: Access,
     ) -> std::io::Result<()> {
-        for at in (0..len).step_by(PAGE as usize) {
+        for page in (0..len).step_by(PAGE as usize) {
             // SAFETY: the caller attaches `len` bytes of committed memory.
-            unsafe { memory.add(at).read_volatile() };
+            unsafe { memory.base.add((at + page) as usize).read_volatile() };
         }
         Ok(())
     }
 
-    fn detach(&self, _guest: u64, _len: usize) -> std::io::Result<()> {
+    fn detach(&self, _guest: u64, _len: u64) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn settle(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn release(&self, _memory: Memory) -> std::io::Result<()> {
         Ok(())
     }
 }

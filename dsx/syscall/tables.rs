@@ -1,0 +1,296 @@
+//! The page tables of one guest process, as the processor reads them in its compartment.
+//!
+//! The guest's kernel keeps the process's page tables, and the host is told of every entry it
+//! writes. The host writes the same here, so what the code can reach is decided by the page: by
+//! an entry for each page the process has, and by nothing for every other address. The code runs
+//! in ring 3 and no address of its leads to a table, so it cannot change them.
+//!
+//! The host could also leave this to the hypervisor and attach every page for itself. A
+//! hypervisor keeps what is attached as a list of ranges, though, and goes through it for each
+//! one more: with 50,000 of them one page takes 2 ms (measured on Windows 11 build 26300). An
+//! entry here takes the same few instructions however many there are.
+
+use crate::compartment::Pages;
+use crate::x86_64::{self, PAGE, TABLES_AT};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const ENTRIES: u64 = PAGE / 8;
+/// How many tables are made at once: their memory is attached in one piece.
+const CHUNK: usize = 16;
+/// What one entry covers, in the tables from the top one down to the last one.
+const COVERS: [u32; 4] = [39, 30, 21, 12];
+
+/// One table, by its number. The top one is among the fixed pages and has none.
+type Table = Option<u32>;
+
+pub struct Tables {
+    /// The fixed pages, with the top table. Kept for as long as they are attached.
+    fixed: Pages,
+    chunks: Vec<Pages>,
+    /// How many entries each table has.
+    live: Vec<u16>,
+    /// Tables with no entry that no processor remembers.
+    free: Vec<u32>,
+    /// Tables with no entry that a processor may still remember the way to.
+    left: Vec<u32>,
+}
+
+impl Tables {
+    /// The fixed pages and no table but the top one.
+    pub fn new() -> Self {
+        let mut fixed = Pages::new(x86_64::FIXED_LEN as usize);
+        fixed.bytes_mut().copy_from_slice(&x86_64::fixed_pages());
+        Self {
+            fixed,
+            chunks: Vec::new(),
+            live: Vec::new(),
+            free: Vec::new(),
+            left: Vec::new(),
+        }
+    }
+
+    /// Where the fixed page at `at` of the compartment is in the host.
+    pub fn fixed(&mut self, at: u64) -> *mut u8 {
+        self.fixed.bytes_mut()[at as usize..].as_mut_ptr()
+    }
+
+    /// The entry for `guest` in `table`, whose entries cover `1 << covers` bytes each.
+    fn entry(&self, table: Table, guest: u64, covers: u32) -> &AtomicU64 {
+        let index = ((guest >> covers) % ENTRIES) as usize * 8;
+        let page = PAGE as usize;
+        let (pages, at) = match table {
+            None => (&self.fixed, x86_64::TOP_TABLE as usize),
+            Some(number) => {
+                let number = number as usize;
+                (&self.chunks[number / CHUNK], number % CHUNK * page)
+            }
+        };
+        let bytes = &pages.bytes()[at + index..at + index + 8];
+        // SAFETY: the entry is eight aligned bytes of a table, which has no Rust reader or writer
+        // but this, and an atomic word is what a processor that walks the table expects.
+        unsafe { AtomicU64::from_ptr(bytes.as_ptr() as *mut u64) }
+    }
+
+    /// The table an entry of a table above the last one leads to.
+    fn below(entry: u64) -> Table {
+        (entry != 0).then(|| ((x86_64::leads_to(entry) - TABLES_AT) / PAGE) as u32)
+    }
+
+    /// The tables on the way to the entry of `guest`, from the top one, as far as they are there.
+    fn way(&self, guest: u64) -> [Option<Table>; 4] {
+        let mut way = [None; 4];
+        let mut table = None;
+        for (level, covers) in COVERS.into_iter().enumerate() {
+            way[level] = Some(table);
+            if level == 3 {
+                break;
+            }
+            let entry = self.entry(table, guest, covers).load(Ordering::Relaxed);
+            table = Self::below(entry);
+            if table.is_none() {
+                break;
+            }
+        }
+        way
+    }
+
+    /// The last table for `guest`, with every table missing on the way there made. `attach` puts
+    /// the memory of new tables at their place in the compartment.
+    fn last<E>(
+        &mut self,
+        guest: u64,
+        attach: &mut impl FnMut(u64, *mut u8, usize) -> Result<(), E>,
+    ) -> Result<Table, E> {
+        let mut table = None;
+        for covers in &COVERS[..3] {
+            let entry = self.entry(table, guest, *covers).load(Ordering::Relaxed);
+            table = match Self::below(entry) {
+                Some(below) => Some(below),
+                None => {
+                    let made = self.make(attach)?;
+                    let entry = x86_64::table_entry(TABLES_AT + u64::from(made) * PAGE);
+                    self.entry(table, guest, *covers)
+                        .store(entry, Ordering::SeqCst);
+                    if let Some(above) = table {
+                        self.live[above as usize] += 1;
+                    }
+                    Some(made)
+                }
+            };
+        }
+        Ok(table)
+    }
+
+    fn make<E>(
+        &mut self,
+        attach: &mut impl FnMut(u64, *mut u8, usize) -> Result<(), E>,
+    ) -> Result<u32, E> {
+        if self.free.is_empty() {
+            let mut chunk = Pages::new(CHUNK * PAGE as usize);
+            let first = self.live.len() as u32;
+            let at = TABLES_AT + u64::from(first) * PAGE;
+            attach(at, chunk.bytes_mut().as_mut_ptr(), CHUNK * PAGE as usize)?;
+            self.chunks.push(chunk);
+            self.live.extend([0; CHUNK]);
+            self.free.extend((first..first + CHUNK as u32).rev());
+        }
+        Ok(self.free.pop().expect("a chunk was made"))
+    }
+
+    /// Has `pages` entries from `guest` be what `entry` says for each, by its number. `replaced`
+    /// is given what was there and what is now, where something was.
+    pub fn put<E>(
+        &mut self,
+        guest: u64,
+        pages: u64,
+        entry: impl Fn(u64) -> u64,
+        mut attach: impl FnMut(u64, *mut u8, usize) -> Result<(), E>,
+        mut replaced: impl FnMut(u64, u64),
+    ) -> Result<(), E> {
+        let mut page = 0;
+        while page < pages {
+            let table = self.last(guest + page * PAGE, &mut attach)?;
+            let mut new = 0;
+            loop {
+                let here = guest + page * PAGE;
+                let now = entry(page);
+                let before = self.entry(table, here, 12).swap(now, Ordering::SeqCst);
+                match before {
+                    0 => new += 1,
+                    before => replaced(before, now),
+                }
+                page += 1;
+                if page == pages || (here / PAGE + 1) % ENTRIES == 0 {
+                    break;
+                }
+            }
+            self.live[table.expect("the last table is not the top one") as usize] += new;
+        }
+        Ok(())
+    }
+
+    /// Takes away every entry from `guest` to `end`. `taken` is given each.
+    pub fn take(&mut self, guest: u64, end: u64, mut taken: impl FnMut(u64)) {
+        let mut at = guest;
+        while at < end {
+            let way = self.way(at);
+            let there = way.iter().flatten().count();
+            // Nothing is below an entry that is missing: what it covers is passed over.
+            let Some(Some(table)) = way[3] else {
+                let covers = 1 << COVERS[there - 1];
+                at = (at / covers + 1).saturating_mul(covers);
+                continue;
+            };
+            let mut gone = 0;
+            loop {
+                let before = self.entry(Some(table), at, 12).swap(0, Ordering::SeqCst);
+                if before != 0 {
+                    gone += 1;
+                    taken(before);
+                }
+                at += PAGE;
+                if at >= end || (at / PAGE) % ENTRIES == 0 {
+                    break;
+                }
+            }
+            self.live[table as usize] -= gone;
+            self.prune(at - PAGE, &way);
+        }
+    }
+
+    /// Takes the tables on `way` that have no entry any more out of those above them.
+    fn prune(&mut self, guest: u64, way: &[Option<Table>; 4]) {
+        for level in (1..4).rev() {
+            let (Some(Some(table)), Some(above)) = (way[level], way[level - 1]) else {
+                return;
+            };
+            if self.live[table as usize] != 0 {
+                return;
+            }
+            self.entry(above, guest, COVERS[level - 1])
+                .store(0, Ordering::SeqCst);
+            self.left.push(table);
+            if let Some(above) = above {
+                self.live[above as usize] -= 1;
+            }
+        }
+    }
+
+    /// No processor remembers the way to a table that has no entry any more.
+    pub fn forgotten(&mut self) {
+        self.free.append(&mut self.left);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::x86_64::{leads_to, USER_END};
+
+    const GUEST: u64 = 0x7123_4567_8000;
+
+    fn put(tables: &mut Tables, guest: u64, pages: u64, at: u64) -> Vec<(u64, u64)> {
+        let mut replaced = Vec::new();
+        let attach = |_, _, _| Ok::<(), ()>(());
+        let entry = |page| at + page * PAGE + 1;
+        let told = |before, now| replaced.push((before, now));
+        tables.put(guest, pages, entry, attach, told).unwrap();
+        replaced
+    }
+
+    fn at(tables: &Tables, guest: u64) -> u64 {
+        match tables.way(guest)[3] {
+            Some(table) => tables.entry(table, guest, 12).load(Ordering::SeqCst),
+            None => 0,
+        }
+    }
+
+    fn used(tables: &Tables) -> usize {
+        tables.live.len() - tables.free.len() - tables.left.len()
+    }
+
+    #[test]
+    fn fr48_each_page_has_an_entry_of_its_own_wherever_it_is() {
+        let mut tables = Tables::new();
+        // Over the end of one last table, and at both ends of the addresses.
+        assert_eq!(put(&mut tables, GUEST, 1000, 0x10_0000_0000), []);
+        put(&mut tables, 0, 1, 0x1000);
+        put(&mut tables, USER_END - PAGE, 1, 0x2000);
+        for page in [0, 1, 375, 376, 999] {
+            let entry = 0x10_0000_0000 + page * PAGE + 1;
+            assert_eq!(at(&tables, GUEST + page * PAGE), entry);
+        }
+        assert_eq!(at(&tables, GUEST - PAGE), 0);
+        assert_eq!(at(&tables, GUEST + 1000 * PAGE), 0);
+        assert_eq!((at(&tables, 0), at(&tables, USER_END - PAGE)), (4097, 8193));
+        // What was there is told when another takes its place.
+        let replaced = put(&mut tables, GUEST + PAGE, 1, 0x5000);
+        assert_eq!(replaced, [(0x10_0000_1001, 0x5001)]);
+    }
+
+    #[test]
+    fn nfr1_tables_with_no_entry_are_used_again_once_they_are_forgotten() {
+        let mut tables = Tables::new();
+        put(&mut tables, GUEST, 1000, 0x10_0000_0000);
+        put(&mut tables, GUEST + (1 << 39), 3, 0x20_0000_0000);
+        let mut taken = Vec::new();
+        tables.take(0, GUEST + 999 * PAGE, |entry| taken.push(leads_to(entry)));
+        assert_eq!(taken.len(), 999);
+        assert_eq!(taken[998], 0x10_0000_0000 + 998 * PAGE);
+        assert_eq!(
+            at(&tables, GUEST + 999 * PAGE) & !1,
+            0x10_0000_0000 + 999 * PAGE
+        );
+        tables.take(0, USER_END, |_| {});
+        assert_eq!(used(&tables), 0);
+        assert!(!tables.left.is_empty());
+        let free = tables.free.len();
+        tables.forgotten();
+        assert!(tables.free.len() > free && tables.left.is_empty());
+        assert!(tables
+            .chunks
+            .iter()
+            .all(|it| it.bytes().iter().all(|&byte| byte == 0)));
+        assert_eq!(at(&tables, GUEST), 0);
+    }
+}

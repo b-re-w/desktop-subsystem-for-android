@@ -2,7 +2,7 @@
 //! is the same memory in every view.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Pool, PAGE};
+use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, PAGE};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -21,8 +21,9 @@ impl Attach for Recorder {
     unsafe fn attach(
         &self,
         guest: u64,
-        memory: *mut u8,
-        len: usize,
+        memory: Memory,
+        at: u64,
+        len: u64,
         access: Access,
     ) -> std::io::Result<()> {
         let kind = match (access.write, access.execute) {
@@ -33,16 +34,24 @@ impl Attach for Recorder {
         self.calls.borrow_mut().push(format!(
             "attach {:#x}+{} pool {} {kind}",
             guest,
-            len as u64 / PAGE,
-            (memory as usize - self.pool_base) as u64 / PAGE
+            len / PAGE,
+            ((memory.base as usize - self.pool_base) as u64 + at) / PAGE
         ));
         Ok(())
     }
 
-    fn detach(&self, guest: u64, len: usize) -> std::io::Result<()> {
+    fn detach(&self, guest: u64, len: u64) -> std::io::Result<()> {
         self.calls
             .borrow_mut()
-            .push(format!("detach {:#x}+{}", guest, len as u64 / PAGE));
+            .push(format!("detach {:#x}+{}", guest, len / PAGE));
+        Ok(())
+    }
+
+    fn settle(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn release(&self, _memory: Memory) -> std::io::Result<()> {
         Ok(())
     }
 }
@@ -98,9 +107,8 @@ fn fr48_a_private_copy_of_one_shared_page_leaves_its_neighbours_shared() {
         .unwrap();
     assert_eq!(
         *compartment.calls.borrow(),
-        ["detach 0x402000+1", "attach 0x402000+1 pool 20 rw"],
-        "the shared page is taken away before the copy is attached, so the hypervisor never \
-         holds two mappings of one address, and the neighbours are not touched"
+        ["attach 0x402000+1 pool 20 rw"],
+        "the copy takes the shared page's place in one step, and the neighbours are not touched"
     );
     assert_eq!(space.lookup(AT + PAGE), Some((PAGE, Access::READ)));
     assert_eq!(
@@ -145,9 +153,7 @@ fn fr48_pages_that_are_attached_as_the_kernel_wants_them_are_left_alone() {
     assert_eq!(
         *compartment.calls.borrow(),
         [
-            "detach 0x402000+1",
             "attach 0x402000+1 pool 20 rw",
-            "detach 0x402000+1",
             "attach 0x402000+1 pool 2 rw"
         ]
     );
@@ -156,10 +162,7 @@ fn fr48_pages_that_are_attached_as_the_kernel_wants_them_are_left_alone() {
     space
         .apply(&compartment, &[map(AT, 2, 0, Access::READ)])
         .unwrap();
-    assert_eq!(
-        *compartment.calls.borrow(),
-        ["detach 0x400000+2", "attach 0x400000+2 pool 0 r"]
-    );
+    assert_eq!(*compartment.calls.borrow(), ["attach 0x400000+2 pool 0 r"]);
     assert_eq!(
         space.lookup(AT + 2 * PAGE),
         Some((2 * PAGE, Access::READ_WRITE))
@@ -183,7 +186,11 @@ fn fr48_a_cleared_address_space_has_nothing_attached_and_takes_new_pages() {
     space.clear(&compartment).unwrap();
     assert_eq!(
         *compartment.calls.borrow(),
-        ["detach 0x400000+3", "detach 0x408000+1"]
+        [
+            "detach 0x400000+2",
+            "detach 0x402000+1",
+            "detach 0x408000+1"
+        ]
     );
     assert_eq!(space.pages(), 0);
     compartment.calls.borrow_mut().clear();
