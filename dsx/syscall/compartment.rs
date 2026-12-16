@@ -303,13 +303,20 @@ impl Compartment {
         self.host.stop(place)
     }
 
-    /// The most threads a compartment runs at a time: the host's limit. A guest process with
-    /// more threads than this cannot give each of them a place of its own.
-    pub const MAX_THREADS: usize = host::MAX_THREADS as usize;
+    /// The most threads a compartment has at a time. A guest process with more threads than
+    /// this cannot give each of them a place of its own.
+    pub const MAX_THREADS: usize = host::MAX_THREADS;
+
+    /// How many of the host's virtual processors the compartment has. Each holds memory of the
+    /// host's, so there are as many as the threads whose code runs at once need, and not one
+    /// for each thread.
+    pub fn processors(&self) -> usize {
+        self.host.processors()
+    }
 
     /// A thread that starts at `entry` with its stack at `stack` and every other register its
     /// code sees at zero, the floating point and vector registers among them, whatever ran in
-    /// its place before. It fails when the compartment already runs
+    /// its place before. It fails when the compartment already has
     /// [`Compartment::MAX_THREADS`].
     pub fn thread(&self, entry: u64, stack: u64) -> Result<Thread<'_>, Error> {
         let host = self.host.thread()?;
