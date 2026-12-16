@@ -3,7 +3,8 @@
 
 use super::{Side, Slot};
 use std::io::{Error, Result};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
     MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
@@ -102,9 +103,13 @@ impl Shared {
         unsafe { SetEvent(self.event(side)) };
     }
 
-    pub(crate) fn sleep(&self, side: Side) {
+    /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
+    /// woken.
+    pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {
+        let most = most.map_or(INFINITE, |most| most.as_millis() as u32);
         // SAFETY: the event is open for as long as `self` lives.
-        unsafe { WaitForSingleObject(self.event(side), INFINITE) };
+        let ended = unsafe { WaitForSingleObject(self.event(side), most) };
+        ended != WAIT_TIMEOUT
     }
 }
 

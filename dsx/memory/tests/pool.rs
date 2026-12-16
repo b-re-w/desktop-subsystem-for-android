@@ -221,13 +221,11 @@ fn nfr1_pages_are_given_back_whole_and_only_inside_the_pool() {
     pool.discard(0, 0).unwrap();
 }
 
-#[test]
-fn fr48_a_process_that_opened_a_pool_runs_no_code_in_it() {
+/// Another view of `pool`, as a guest process opens one from a handle it was given.
+fn opened(pool: &Pool) -> Pool {
     use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
-    let pool = Pool::create(16 * PAGE).unwrap();
-    pool.commit(0, PAGE).unwrap();
     let mut own: HANDLE = std::ptr::null_mut();
-    // SAFETY: a second handle of this process to the same pool, as a guest process is given.
+    // SAFETY: a second handle of this process to the same pool.
     let done = unsafe {
         DuplicateHandle(
             GetCurrentProcess(),
@@ -241,7 +239,14 @@ fn fr48_a_process_that_opened_a_pool_runs_no_code_in_it() {
     };
     assert_ne!(done, 0);
     // SAFETY: the handle was made above for this view alone.
-    let opened = unsafe { Pool::open(own as usize, 16 * PAGE) }.unwrap();
+    unsafe { Pool::open(own as usize, pool.len()) }.unwrap()
+}
+
+#[test]
+fn fr48_a_process_that_opened_a_pool_runs_no_code_in_it() {
+    let pool = Pool::create(16 * PAGE).unwrap();
+    pool.commit(0, PAGE).unwrap();
+    let opened = opened(&pool);
     pool.write(0, &[5]).unwrap();
     let mut read = [0u8; 1];
     opened.read(0, &mut read).unwrap();
@@ -264,4 +269,32 @@ fn fr52_a_process_the_owner_starts_does_not_inherit_the_pool() {
         0,
         "a process is given the pool, it does not come with being started"
     );
+}
+
+#[test]
+fn nfr1_a_view_that_left_is_back_at_its_addresses_with_what_others_wrote() {
+    let pool = Pool::create(64 * PAGE).unwrap();
+    pool.commit(0, 2 * PAGE).unwrap();
+    pool.write(8, b"before").unwrap();
+    let there = opened(&pool);
+    let at = there.address(0);
+    for word in [b"first!", b"second"] {
+        // SAFETY: nobody else knows of this view.
+        unsafe {
+            there.leave().unwrap();
+            there.leave().unwrap();
+        }
+        pool.write(8, word).unwrap();
+        there.come_back().unwrap();
+        there.come_back().unwrap();
+        assert_eq!(there.address(0), at);
+        let mut read = [0; 6];
+        there.read(8, &mut read).unwrap();
+        assert_eq!(&read, word);
+        there.write(PAGE, word).unwrap();
+        pool.read(PAGE, &mut read).unwrap();
+        assert_eq!(&read, word);
+    }
+    // SAFETY: as above. One that is away goes too.
+    unsafe { there.leave().unwrap() };
 }

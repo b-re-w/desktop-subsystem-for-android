@@ -17,6 +17,7 @@ use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The status of a guest process whose host process could not run it: the kernel's process
 /// is gone, or the host refused something the process cannot run without.
@@ -29,6 +30,13 @@ const HOST_STACK: usize = 256 << 10;
 /// The threads that sleep on the line of stops and on the control channel call the host and
 /// start threads, and nothing else.
 const STOPS_STACK: usize = 64 << 10;
+
+/// How long all threads of the process wait before it gives up its compartment and its view of
+/// the pool. The two are a few MiB of the computer's memory. To make them again takes about
+/// 10 ms, so a process that works every few seconds keeps them. That a wait is a long one is
+/// nothing that happens: only the time says it, so the wait itself ends once for this, and then
+/// goes on for as long as it takes.
+const LONG: Duration = Duration::from_secs(30);
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -67,6 +75,7 @@ struct Process {
 impl Process {
     /// Applies the changes the kernel queued.
     fn apply(&self) -> Result<(), Failure> {
+        let _awake = self.compartment.awake()?;
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
         let (space, changes) = &mut *memory;
         Ok(space.apply(&self.compartment, &changes.take())?)
@@ -89,7 +98,7 @@ fn run(start: Start) -> Result<i32, Failure> {
     };
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
     let process = Arc::new(Process {
-        compartment: Compartment::new(SyscallTrap::Target)?,
+        compartment: Compartment::over(SyscallTrap::Target, pool.clone())?,
         memory: Mutex::new((AddressSpace::new(pool.clone()), changes)),
         pool,
     });
@@ -175,6 +184,14 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
     let compartment = &process.compartment;
     let mut thread = compartment.thread(x86_64::USER_START, x86_64::USER_START)?;
 
+    // The last thread that began to wait finds that the others wait for as long already. A wait
+    // may end a little early, so this does not ask for all of it.
+    let rest = || {
+        if let Err(error) = compartment.rest(LONG * 9 / 10) {
+            // It is as it was: the process only keeps more than it has to.
+            eprintln!("the guest process cannot rest: {error}");
+        }
+    };
     let mut request = Request::Start {
         place: thread.place() as u32,
     };
@@ -182,7 +199,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
     let mut _made = None;
     loop {
         // The kernel's process is gone: there is nothing this process can do alone.
-        let Some(reply) = channel.request(request) else {
+        let Some(reply) = channel.request_or_after(request, LONG, &rest) else {
             return Ok(Some(FAILED));
         };
         _made = None;
@@ -209,6 +226,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             }
             Reply::WantExtended { at, len } => {
                 let area = thread.extended()?;
+                let _awake = compartment.awake()?;
                 // A place too small, or not in the pool, holds nothing: the kernel hears 0.
                 let fits = area.len() as u64 <= len && process.pool.write(at, &area).is_ok();
                 request = Request::Extended {
@@ -219,6 +237,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             }
             Reply::SetExtended { at, len } => {
                 let mut area = vec![0; len.min(EXTENDED_MOST) as usize];
+                let _awake = compartment.awake()?;
                 let taken = len <= EXTENDED_MOST
                     && process.pool.read(at, &mut area).is_ok()
                     && thread.set_extended(&area)?;
@@ -229,6 +248,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 changes_at,
                 changes_pages,
             } => {
+                let _awake = compartment.awake()?;
                 let mut memory = process
                     .memory
                     .lock()

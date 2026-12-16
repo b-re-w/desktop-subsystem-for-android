@@ -15,14 +15,13 @@ use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_ADDRESS, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile, MapViewOfFile3, UnmapViewOfFile,
-    UnmapViewOfFile2, VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery,
-    VirtualUnlock, FILE_MAP_ALL_ACCESS, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE,
+    CreateFileMappingW, DiscardVirtualMemory, MapViewOfFile3, UnmapViewOfFile, UnmapViewOfFile2,
+    VirtualAlloc, VirtualAlloc2, VirtualFree, VirtualProtect, VirtualQuery, VirtualUnlock,
     MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER,
     MEM_RELEASE, MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER,
     PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, SEC_RESERVE,
@@ -47,6 +46,8 @@ pub(crate) struct Section {
     // Held while parts are committed, and while pages have another access for a moment.
     access: Mutex<()>,
     room: Option<Room>,
+    // Whether the view is not there now, and its addresses are kept for it.
+    away: Mutex<bool>,
 }
 
 /// The addresses after a pool's view, for pages of files.
@@ -143,6 +144,7 @@ impl Section {
             ready: Some(no_parts(len as u64)),
             access: Mutex::default(),
             room: Some(room),
+            away: Mutex::default(),
         })
     }
 
@@ -181,27 +183,91 @@ impl Section {
     /// As [`Section::open`].
     unsafe fn map(section: HANDLE, len: u64, code: bool) -> Result<Self> {
         let access = if code {
-            FILE_MAP_ALL_ACCESS | FILE_MAP_EXECUTE
+            PAGE_EXECUTE_READWRITE
         } else {
-            FILE_MAP_READ | FILE_MAP_WRITE
+            PAGE_READWRITE
         };
-        // SAFETY: `section` is a section handle by the caller's contract.
-        let view = unsafe { MapViewOfFile(section, access, 0, 0, len as usize) };
-        if view.Value.is_null() {
-            let error = Error::last_os_error();
-            // SAFETY: the handle is this function's to close on failure.
-            unsafe { CloseHandle(section) };
-            return Err(error);
+        match Self::view(section, len as usize, access) {
+            Ok(view) => Ok(Self {
+                section,
+                view,
+                code,
+                len,
+                ready: code.then(|| no_parts(len)),
+                access: Mutex::default(),
+                room: None,
+                away: Mutex::default(),
+            }),
+            Err(error) => {
+                // SAFETY: the handle is this function's to close on failure.
+                unsafe { CloseHandle(section) };
+                Err(error)
+            }
         }
-        Ok(Self {
-            section,
-            view: view.Value.cast(),
-            code,
-            len,
-            ready: code.then(|| no_parts(len)),
-            access: Mutex::default(),
-            room: None,
-        })
+    }
+
+    /// A view of `section` in a placeholder, so that its addresses can be kept without it.
+    fn view(section: HANDLE, len: usize, access: u32) -> Result<*mut u8> {
+        // SAFETY: a new range anywhere the system chooses; nothing of this process is touched.
+        let base: *mut u8 = unsafe {
+            VirtualAlloc2(
+                GetCurrentProcess(),
+                std::ptr::null(),
+                len,
+                MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                PAGE_NOACCESS,
+                std::ptr::null_mut(),
+                0,
+            )
+        }
+        .cast();
+        if base.is_null() {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: the placeholder was made above, with the section's length.
+        unsafe { replace(section, base, 0, len, access) }.inspect_err(|_| {
+            // SAFETY: the placeholder is still one, and nobody else knows of it.
+            unsafe { VirtualFree(base.cast(), 0, MEM_RELEASE) };
+        })?;
+        Ok(base)
+    }
+
+    fn away(&self) -> MutexGuard<'_, bool> {
+        self.away.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    pub(crate) fn leave(&self) -> Result<()> {
+        let mut away = self.away();
+        if *away {
+            return Ok(());
+        }
+        let view = MEMORY_MAPPED_VIEW_ADDRESS {
+            Value: self.view.cast(),
+        };
+        // SAFETY: the view is this value's own, and nobody reaches it by the caller's contract.
+        if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } == 0 {
+            return Err(Error::last_os_error());
+        }
+        *away = true;
+        Ok(())
+    }
+
+    pub(crate) fn come_back(&self) -> Result<()> {
+        let mut away = self.away();
+        if *away {
+            // SAFETY: the placeholder is the one the view left, of its length.
+            unsafe {
+                replace(
+                    self.section,
+                    self.view,
+                    0,
+                    self.len as usize,
+                    PAGE_READWRITE,
+                )
+            }?;
+            *away = false;
+        }
+        Ok(())
     }
 
     pub(crate) fn handle(&self) -> usize {
@@ -552,11 +618,16 @@ impl Drop for Room {
 
 impl Drop for Section {
     fn drop(&mut self) {
-        // SAFETY: the view and the handle are this value's own.
+        let away = *self.away();
+        // SAFETY: the view, or the addresses kept for it, and the handle are this value's own.
         unsafe {
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
-                Value: self.view.cast(),
-            });
+            if away {
+                VirtualFree(self.view.cast(), 0, MEM_RELEASE);
+            } else {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.view.cast(),
+                });
+            }
             CloseHandle(self.section);
         }
     }

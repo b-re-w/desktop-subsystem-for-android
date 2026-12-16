@@ -248,6 +248,20 @@ impl Channel {
     /// Tells the kernel's side why the thread left its compartment and waits for what it does
     /// next. `None` when the channel is closed, before or during the wait.
     pub fn request(&self, request: Request) -> Option<Reply> {
+        self.ask(request, None)
+    }
+
+    /// [`Channel::request`] that calls `meanwhile` once if the answer takes longer than `long`.
+    pub fn request_or_after(
+        &self,
+        request: Request,
+        long: Duration,
+        meanwhile: &dyn Fn(),
+    ) -> Option<Reply> {
+        self.ask(request, Some((long, meanwhile)))
+    }
+
+    fn ask(&self, request: Request, late: Option<(Duration, &dyn Fn())>) -> Option<Reply> {
         let slot = self.slot();
         match &request {
             Request::Start { place } => self.put(START, &[*place as u64]),
@@ -278,7 +292,10 @@ impl Channel {
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
             .ok()?;
         self.wake(Side::Kernel);
-        if self.wait(Side::Caller, |state| state == ANSWERED || state == CLOSED) == CLOSED {
+        if self.wait(Side::Caller, late, |state| {
+            state == ANSWERED || state == CLOSED
+        }) == CLOSED
+        {
             return None;
         }
         let reply = match slot.kind.load(Ordering::Relaxed) {
@@ -318,7 +335,10 @@ impl Channel {
     /// Waits for the guest thread's next request. `None` when the channel is closed.
     pub fn next(&self) -> Option<Request> {
         let slot = self.slot();
-        if self.wait(Side::Kernel, |state| state == CALLED || state == CLOSED) == CLOSED {
+        if self.wait(Side::Kernel, None, |state| {
+            state == CALLED || state == CLOSED
+        }) == CLOSED
+        {
             return None;
         }
         // A request is taken once: until it is answered, the next wait is for the one after.
@@ -432,8 +452,14 @@ impl Channel {
         }
     }
 
-    /// Waits as `side` until the state is one `ready` accepts, and returns it.
-    fn wait(&self, side: Side, ready: impl Fn(u32) -> bool) -> u32 {
+    /// Waits as `side` until the state is one `ready` accepts, and returns it. `late` is what to
+    /// do once if that takes longer than the time with it.
+    fn wait(
+        &self,
+        side: Side,
+        mut late: Option<(Duration, &dyn Fn())>,
+        ready: impl Fn(u32) -> bool,
+    ) -> u32 {
         let state = &self.slot().state;
         let now = state.load(Ordering::SeqCst);
         if ready(now) {
@@ -464,7 +490,11 @@ impl Channel {
                 asleep.store(0, Ordering::SeqCst);
                 return now;
             }
-            self.shared.sleep(side);
+            if !self.shared.sleep(side, late.map(|(long, _)| long)) {
+                if let Some((_, meanwhile)) = late.take() {
+                    meanwhile();
+                }
+            }
         }
     }
 }
