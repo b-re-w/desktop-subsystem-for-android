@@ -242,13 +242,21 @@ static void leave_place(struct sock *sk)
 	hosted_host->link_close(place);
 }
 
+static unsigned long keepalive_of(const struct sock *sk)
+{
+	const struct tcp_sock *tcp = tcp_sk(sk);
+
+	return HOSTED_KEEPALIVE(max(keepalive_time_when(tcp) / HZ, 1),
+				max(keepalive_intvl_when(tcp) / HZ, 1), keepalive_probes(tcp));
+}
+
 /* What a program may have set before the connection was made, and after. */
 static void pass_settings(struct sock *sk, unsigned long link)
 {
 	hosted_host->link_set(link, HOSTED_SOCKET_NODELAY,
 			      !!(tcp_sk(sk)->nonagle & TCP_NAGLE_OFF));
-	hosted_host->link_set(link, HOSTED_SOCKET_KEEPALIVE, sock_flag(sk, SOCK_KEEPOPEN) ?
-			      max(keepalive_time_when(tcp_sk(sk)) / HZ, 1) : 0);
+	hosted_host->link_set(link, HOSTED_SOCKET_KEEPALIVE,
+			      sock_flag(sk, SOCK_KEEPOPEN) ? keepalive_of(sk) : 0);
 }
 
 void hosted_note_peer(struct sock *sk, const struct hosted_address *to)
@@ -833,8 +841,8 @@ static int outside_mmap(struct file *file, struct socket *sock, struct vm_area_s
 static void outside_keepalive(struct sock *sk, int on)
 {
 	if (link_of(sk))
-		hosted_host->link_set(link_of(sk), HOSTED_SOCKET_KEEPALIVE, on ?
-				      max(keepalive_time_when(tcp_sk(sk)) / HZ, 1) : 0);
+		hosted_host->link_set(link_of(sk), HOSTED_SOCKET_KEEPALIVE,
+				      on ? keepalive_of(sk) : 0);
 	else
 		tcp_set_keepalive(sk, on);
 }

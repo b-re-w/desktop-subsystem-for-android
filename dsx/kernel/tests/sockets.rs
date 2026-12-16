@@ -1,13 +1,14 @@
 //! A connection that leaves the computer, over a socket of the host's.
 #![cfg(windows)]
 
-use dsx_kernel::links::{Links, Setting, BROKEN, BYTES, ENDED, MADE, SPACE};
+use dsx_kernel::links::{KeepAlive, Links, Setting, BROKEN, BYTES, ENDED, MADE, SPACE};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 use windows_sys::Win32::Networking::WinSock::{
-    WSASocketW, AF_INET, INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, WSA_FLAG_NO_HANDLE_INHERIT,
+    getsockopt, WSASocketW, AF_INET, INVALID_SOCKET, IPPROTO_TCP, SOCK_STREAM, SOL_SOCKET,
+    SO_KEEPALIVE, TCP_KEEPCNT, TCP_KEEPIDLE, TCP_KEEPINTVL, WSA_FLAG_NO_HANDLE_INHERIT,
     WSA_FLAG_OVERLAPPED,
 };
 
@@ -99,7 +100,6 @@ fn fr28_what_is_sent_over_a_socket_of_the_hosts_arrives_and_is_answered() {
     let guest = Guest::new();
     let (link, mut other) = guest.connected();
     guest.links.set(link, Setting::NoDelay(true));
-    guest.links.set(link, Setting::KeepAlive(60));
     let much: Vec<u8> = (0..1 << 20).map(|at: u32| (at % 251) as u8).collect();
     let answer = std::thread::spawn(move || {
         let mut bytes = vec![0; 1 << 20];
@@ -113,6 +113,38 @@ fn fr28_what_is_sent_over_a_socket_of_the_hosts_arrives_and_is_answered() {
     // The other side ended it well: that is no error.
     assert_eq!(guest.receive(link, 1), []);
     assert_eq!(guest.links.error(link), 0);
+    guest.links.close(link);
+}
+
+#[test]
+fn fr28_the_host_asks_after_the_other_side_as_the_program_said() {
+    let guest = Guest::new();
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = socket();
+    let link = (guest.links)
+        .connect(socket, None, other.local_addr().unwrap())
+        .unwrap();
+    assert_eq!(guest.wait(link, MADE | ENDED) & MADE, MADE);
+    let says = |level, name| {
+        let (mut value, mut size) = (0_u32, 4);
+        // SAFETY: the socket is open until the link is closed, and both pointers are to locals of
+        // the sizes the call is told.
+        let error = unsafe { getsockopt(socket, level, name, (&raw mut value).cast(), &mut size) };
+        assert_eq!(error, 0);
+        value
+    };
+    let asks = KeepAlive {
+        quiet: 60,
+        again: 7,
+        questions: 4,
+    };
+    guest.links.set(link, Setting::KeepAlive(Some(asks)));
+    assert_ne!(says(SOL_SOCKET, SO_KEEPALIVE), 0);
+    assert_eq!(says(IPPROTO_TCP, TCP_KEEPIDLE), 60);
+    assert_eq!(says(IPPROTO_TCP, TCP_KEEPINTVL), 7);
+    assert_eq!(says(IPPROTO_TCP, TCP_KEEPCNT), 4);
+    guest.links.set(link, Setting::KeepAlive(None));
+    assert_eq!(says(SOL_SOCKET, SO_KEEPALIVE), 0);
     guest.links.close(link);
 }
 

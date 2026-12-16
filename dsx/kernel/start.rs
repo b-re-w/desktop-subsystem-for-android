@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use crate::datagrams::Wanted;
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
-use crate::links::{Group, Links, Program, Setting, BYTES};
+use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
 use crate::networks::{Network, Networks};
 #[cfg(windows)]
 use crate::shown::Shown;
@@ -804,7 +804,11 @@ extern "sysv64" fn link_finish(link: u64) {
 extern "sysv64" fn link_set(link: u64, which: u64, value: u64) {
     let setting = match which {
         1 => Setting::NoDelay(value != 0),
-        2 => Setting::KeepAlive(value.try_into().unwrap_or(u32::MAX)),
+        2 => Setting::KeepAlive((value != 0).then_some(KeepAlive {
+            quiet: value as u32,
+            again: u32::from((value >> 32) as u16),
+            questions: u32::from((value >> 48) as u8),
+        })),
         3 => Setting::Reset,
         4 => Setting::Whole(value != 0),
         5 => Setting::Broadcast(value != 0),

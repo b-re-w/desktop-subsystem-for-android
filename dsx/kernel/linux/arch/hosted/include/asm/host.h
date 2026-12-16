@@ -497,10 +497,17 @@ struct hosted_host {
 
 /* What can be set of a connection that leaves the computer. */
 #define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */
-#define HOSTED_SOCKET_KEEPALIVE	2UL	/* after so many quiet seconds, or 0 for never */
+#define HOSTED_SOCKET_KEEPALIVE	2UL	/* HOSTED_KEEPALIVE(), or 0 for never */
 #define HOSTED_SOCKET_RESET	3UL	/* closing it breaks the connection off */
 #define HOSTED_SOCKET_WHOLE	4UL	/* 1 never sends a datagram in pieces */
 #define HOSTED_SOCKET_BROADCAST	5UL	/* 1 may send to everybody on a network */
+/*
+ * Asks after so many quiet seconds whether the other side is there, again after `again` seconds
+ * without an answer, and takes it for gone after so many questions.
+ */
+#define HOSTED_KEEPALIVE(quiet, again, questions)	((unsigned long)(u32)(quiet) | \
+	(unsigned long)min_t(u32, again, U16_MAX) << 32 | \
+	(unsigned long)min_t(u32, questions, U8_MAX) << 48)
 /*
  * How datagrams to a group go, for IPv4 and for IPv6: the host's network, 0 for the one it
  * chooses, from bit 32 on how many networks they cross at most, and bit 40 when the members on
