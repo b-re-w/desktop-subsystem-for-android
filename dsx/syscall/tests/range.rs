@@ -167,6 +167,48 @@ fn fr52_code_uses_a_page_only_as_the_kernel_says_and_never_its_neighbour_in_the_
     }
 }
 
+/// Two of the process's addresses lead to one page that the host has no memory for.
+#[test]
+fn fr48_the_kernel_is_told_which_address_had_no_memory_behind_it() {
+    let Some(_alone) = alone() else { return };
+    let pages = 1024;
+    let pool = Arc::new(Pool::create(pages * PAGE).unwrap());
+    pool.commit(0, PAGE).unwrap();
+    // mov rax, [rdx]; syscall; mov [rdx], rax; syscall
+    let code = [0x48, 0x8B, 0x02, 0x0F, 0x05, 0x48, 0x89, 0x02, 0x0F, 0x05];
+    pool.write(0, &code).unwrap();
+    let compartment = Compartment::new(SyscallTrap::Target).unwrap();
+    let mut space = AddressSpace::new(pool.clone());
+    let (code_at, places) = (0x40_0000, [0x60_0000, 0x7F12_3456_7000]);
+    let far = pages - 1;
+    let changes = [map(code_at, 0), map(places[0], far), map(places[1], far)];
+    space.apply(&compartment, &changes).unwrap();
+    let mut thread = compartment.thread(code_at, code_at).unwrap();
+    let mut reach = |address: u64, write: bool| {
+        let start = code_at + if write { 5 } else { 0 };
+        let to = [
+            (Reg::Rdx, Value::Word(address)),
+            (Reg::Rip, Value::Word(start)),
+        ];
+        thread.set(&to).unwrap();
+        thread.run().unwrap()
+    };
+    for (address, write) in [(places[0] + 8, false), (places[1] + 16, true)] {
+        let expected = Exit::Memory {
+            address,
+            write,
+            execute: false,
+        };
+        assert_eq!(reach(address, write), expected);
+    }
+    // Both lead to the page as before once the host has it.
+    pool.commit(far * PAGE, PAGE).unwrap();
+    for address in places {
+        assert_eq!(reach(address, true), Exit::Syscall);
+        assert_eq!(reach(address, false), Exit::Syscall);
+    }
+}
+
 /// The code counts in a page without a pause, while the kernel puts one page after another in
 /// its place. Once a change is made, nothing is counted in the page that went.
 #[test]

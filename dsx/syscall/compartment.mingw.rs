@@ -339,10 +339,10 @@ pub enum Left {
         code: u32,
         address: u64,
     },
+    /// The page tables led to `at`, where the host has no memory.
     Memory {
-        address: u64,
-        write: bool,
-        execute: bool,
+        at: u64,
+        reason: i32,
     },
     Stopped {
         at: u64,
@@ -495,19 +495,11 @@ impl Thread<'_> {
                     }
                 }
                 WHvRunVpExitReasonMemoryAccess => {
-                    // The page tables lead to a page the host has nothing for (any more).
-                    let access = &context.Anonymous.MemoryAccess;
-                    let about = access.AccessInfo.AsUINT32;
-                    // The low two bits are the kind: read, write, execute. The fourth says that
-                    // the code's own address is known, which it is for all but the tables.
-                    if about & 8 == 0 {
-                        let reason = context.ExitReason;
-                        return Ok(Left::Broken { reason });
-                    }
+                    // The page tables lead to a page the host has nothing for (any more). The
+                    // code's own address is known on Intel's processors only.
                     Left::Memory {
-                        address: access.Gva,
-                        write: about & 3 == 1,
-                        execute: about & 3 == 2,
+                        at: context.Anonymous.MemoryAccess.Gpa,
+                        reason: context.ExitReason,
                     }
                 }
                 WHvRunVpExitReasonCanceled => Left::Stopped { at },

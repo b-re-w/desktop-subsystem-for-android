@@ -101,6 +101,18 @@ struct Ways {
     blocks: Blocks,
     /// A processor may remember a way that is not there any more.
     stale: bool,
+    /// Entries that are out of the tables while a thread finds which of them it used.
+    hidden: Vec<(u64, u64)>,
+}
+
+impl Ways {
+    /// Has the hidden entries be there again. A thread that did not use them yet hides them
+    /// once more.
+    fn show(&mut self) {
+        for (guest, entry) in self.hidden.drain(..) {
+            self.tables.show(guest, entry);
+        }
+    }
 }
 
 /// One guest process's isolation compartment.
@@ -143,6 +155,7 @@ impl Compartment {
                 tables,
                 blocks: Blocks::new(x86_64::TABLES_END, end()),
                 stale: false,
+                hidden: Vec::new(),
             }),
             trap,
             layout: Layout::of_this_processor(),
@@ -188,10 +201,12 @@ impl Compartment {
     ) -> Result<(), Error> {
         debug_assert!(guest + len <= x86_64::USER_END && at + len <= memory.len);
         let mut ways = self.ways();
+        ways.show();
         let Ways {
             tables,
             blocks,
             stale,
+            ..
         } = &mut *ways;
         let mut done = 0;
         while done < len {
@@ -245,7 +260,9 @@ impl Compartment {
     }
 
     fn detach_part(&self, guest: u64, len: u64) {
-        let Ways { tables, stale, .. } = &mut *self.ways();
+        let mut ways = self.ways();
+        ways.show();
+        let Ways { tables, stale, .. } = &mut *ways;
         tables.take(guest, guest + len, |_| *stale = true);
     }
 
@@ -309,7 +326,7 @@ impl Compartment {
         let (_, held) = extended::header(blank).expect("an area has its header");
         let thread = Thread {
             host,
-            layout: &self.layout,
+            compartment: self,
             features: held & extended::USER,
             trap: self.trap,
             in_target: false,
@@ -341,7 +358,7 @@ impl Compartment {
 /// A thread of a guest process, which runs in the process's compartment.
 pub struct Thread<'a> {
     host: host::Thread<'a>,
-    layout: &'a Layout,
+    compartment: &'a Compartment,
     // The parts of the extended state the thread's code may use: its XCR0.
     features: u64,
     trap: SyscallTrap,
@@ -377,7 +394,7 @@ impl Thread<'_> {
             return Ok(Exit::Stopped);
         }
         self.in_target = false;
-        match self.host.run()? {
+        match self.run_code()? {
             host::Left::Halted { at }
                 if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
             {
@@ -435,15 +452,6 @@ impl Thread<'_> {
                 Ok(Exit::Fault { vector: 3 })
             }
             host::Left::Exception { vector, .. } => Ok(Exit::Fault { vector }),
-            host::Left::Memory {
-                address,
-                write,
-                execute,
-            } => Ok(Exit::Memory {
-                address,
-                write,
-                execute,
-            }),
             host::Left::Stopped { at }
                 if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
             {
@@ -460,8 +468,37 @@ impl Thread<'_> {
                 Ok(Exit::Syscall)
             }
             host::Left::Stopped { .. } => Ok(Exit::Stopped),
-            host::Left::Broken { reason } => Ok(Exit::Broken { reason }),
+            // The tables themselves are not there.
+            host::Left::Memory { reason, .. } | host::Left::Broken { reason } => {
+                Ok(Exit::Broken { reason })
+            }
         }
+    }
+
+    /// Runs the thread until it leaves for a reason the kernel can be told.
+    ///
+    /// Where the host has no memory for a page the code reached for, the kernel is to know
+    /// which address of the process's that was. More than one may lead to the page, and AMD's
+    /// processors do not say which the code used. So the instruction runs again with no entry
+    /// that leads to the page, for which every processor says the address.
+    fn run_code(&mut self) -> Result<host::Left, Error> {
+        let mut hid = false;
+        let left = loop {
+            match self.host.run() {
+                Ok(host::Left::Memory { at, .. }) if at >= x86_64::TABLES_END => {
+                    let mut ways = self.compartment.ways();
+                    let hidden = ways.tables.hide(at);
+                    ways.hidden.extend(hidden);
+                    hid = true;
+                    self.compartment.host.forget_ways()?;
+                }
+                left => break left,
+            }
+        };
+        if hid {
+            self.compartment.ways().show();
+        }
+        left
     }
 
     /// The values of `registers`, in their order.
@@ -486,6 +523,7 @@ impl Thread<'_> {
     pub fn extended(&self) -> Result<Vec<u8>, Error> {
         let area = self.host.area()?;
         Ok(self
+            .compartment
             .layout
             .to_standard(&area, self.features)
             .expect("the hypervisor's area is a whole compacted one"))
@@ -504,6 +542,7 @@ impl Thread<'_> {
         // The processor's own word for the bits of MXCSR it knows, beside MXCSR.
         let mxcsr_mask = u32::from_le_bytes(area[28..32].try_into().expect("four bytes"));
         if !self
+            .compartment
             .layout
             .into_compacted(standard, self.features, mxcsr_mask, &mut area)
         {

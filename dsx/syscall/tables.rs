@@ -216,6 +216,49 @@ impl Tables {
         }
     }
 
+    /// Takes away every entry that leads to the page at `at`, until they are shown again, and
+    /// gives the address of each with the entry. They still count as their tables' own. This
+    /// goes through all the tables.
+    pub fn hide(&mut self, at: u64) -> Vec<(u64, u64)> {
+        let mut hidden = Vec::new();
+        self.hide_below(None, 0, 0, at - at % PAGE, &mut hidden);
+        hidden
+    }
+
+    fn hide_below(
+        &self,
+        table: Table,
+        level: usize,
+        from: u64,
+        page: u64,
+        hidden: &mut Vec<(u64, u64)>,
+    ) {
+        for index in 0..ENTRIES {
+            let guest = from + (index << COVERS[level]);
+            if guest >= x86_64::USER_END {
+                return;
+            }
+            let slot = self.entry(table, guest, COVERS[level]);
+            let entry = slot.load(Ordering::Relaxed);
+            if entry == 0 {
+                continue;
+            }
+            if level < 3 {
+                self.hide_below(Self::below(entry), level + 1, guest, page, hidden);
+            } else if x86_64::leads_to(entry) == page {
+                slot.store(0, Ordering::SeqCst);
+                hidden.push((guest, entry));
+            }
+        }
+    }
+
+    /// Has the entry for `guest` that [`Tables::hide`] took away be there again. Nothing was put
+    /// or taken in between.
+    pub fn show(&mut self, guest: u64, entry: u64) {
+        let last = self.way(guest)[3].expect("a hidden entry's table stays");
+        self.entry(last, guest, 12).store(entry, Ordering::SeqCst);
+    }
+
     /// No processor remembers the way to a table that has no entry any more.
     pub fn forgotten(&mut self) {
         self.free.append(&mut self.left);
@@ -266,6 +309,27 @@ mod tests {
         // What was there is told when another takes its place.
         let replaced = put(&mut tables, GUEST + PAGE, 1, 0x5000);
         assert_eq!(replaced, [(0x10_0000_1001, 0x5001)]);
+    }
+
+    #[test]
+    fn fr48_hidden_entries_are_all_that_lead_to_a_page_and_come_back() {
+        let mut tables = Tables::new();
+        let page = 0x10_0000_0000;
+        put(&mut tables, GUEST, 3, page - PAGE);
+        put(&mut tables, USER_END - PAGE, 1, page);
+        let hidden = tables.hide(page + 8);
+        let both = [(GUEST + PAGE, page + 1), (USER_END - PAGE, page + 1)];
+        assert_eq!(hidden, both);
+        assert_eq!(
+            (at(&tables, GUEST + PAGE), at(&tables, GUEST)),
+            (0, page - PAGE + 1)
+        );
+        for (guest, entry) in hidden {
+            tables.show(guest, entry);
+        }
+        assert_eq!(at(&tables, GUEST + PAGE), page + 1);
+        assert_eq!(at(&tables, USER_END - PAGE), page + 1);
+        assert_eq!(tables.hide(page + 5 * PAGE), []);
     }
 
     #[test]
