@@ -1516,14 +1516,6 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn("androidboot.hardware.hwcomposer.mode=noop", cmdline)
         self.assertIn("androidboot.hardware.hwcomposer.display_finder_mode=noop", cmdline)
 
-    def test_fr1_lights_hal_listens_on_an_unprivileged_vsock_port(self):
-        # Without a port the Cuttlefish lights HAL binds vsock port 0, which needs
-        # CAP_NET_BIND_SERVICE, and aborts; system_server waits for it and never boots.
-        cmdline = make_image.kernel_cmdline(f"blkdevparts={make_image.SYSTEM_DISK_GUID}:1@0(misc)")
-        port = int(cmdline.split("androidboot.vsock_lights_port=", 1)[1].split()[0])
-        self.assertGreaterEqual(port, 1024)
-        self.assertNotIn(port, {5000, 5566, 5567})
-
     def test_fr1_hals_whose_devices_hyperv_lacks_are_not_in_the_image(self):
         # The oemlock, UWB, Bluetooth and Thread HALs need Cuttlefish's virtio consoles or
         # radios and abort in a loop; system_server waits for the declared oemlock HAL forever.
@@ -1533,6 +1525,7 @@ class ImageLayoutTests(unittest.TestCase):
             removed = [
                 "com.google.cf.oemlock", "com.android.hardware.uwb", "com.google.cf.bt",
                 "com.android.hardware.threadnetwork", "com.google.cf.nfc", "com.google.cf.rild",
+                "com.google.cf.light",
             ]
             with zipfile.ZipFile(source, "w") as archive:
                 for apex in removed + ["com.android.hardware.boot"]:
@@ -3455,7 +3448,7 @@ class ImageLayoutTests(unittest.TestCase):
             listed = f"VENDOR/apex/{module}.apex"
             # A variant no list names, as a later Cuttlefish build may add.
             variant = f"VENDOR/apex/{module}.legacy.apex"
-            unrelated = "VENDOR/apex/com.google.cf.light.apex"
+            unrelated = "VENDOR/apex/com.android.hardware.boot.apex"
             with zipfile.ZipFile(source, "w") as archive:
                 archive.writestr("SYSTEM/etc/selinux/plat_sepolicy.cil", "(type init)\n")
                 archive.writestr("META/vendor_filesystem_config.txt", "vendor/bin/sh 0 2000 755 capabilities=0x0\n")
@@ -3464,10 +3457,10 @@ class ImageLayoutTests(unittest.TestCase):
                 archive.writestr("META/apexkeys.txt",
                                  f'name="{module}.apex" public_key="k"\n'
                                  f'name="{module}.legacy.apex" public_key="k"\n'
-                                 'name="com.google.cf.light.apex" public_key="k"\n')
+                                 'name="com.android.hardware.boot.apex" public_key="k"\n')
                 archive.writestr(listed, self.vendor_apex(module, self.CAMERA_FRAGMENT))
                 archive.writestr(variant, self.vendor_apex(module, self.CAMERA_FRAGMENT))
-                archive.writestr(unrelated, self.vendor_apex("com.google.cf.light"))
+                archive.writestr(unrelated, self.vendor_apex("com.android.hardware.boot"))
             modified = root / "modified.zip"
             make_image.modify(source, modified, camera=camera)
             with zipfile.ZipFile(modified) as archive:
@@ -3477,7 +3470,7 @@ class ImageLayoutTests(unittest.TestCase):
                 self.assertIn(unrelated, names)
                 keys = archive.read("META/apexkeys.txt").decode()
                 self.assertNotIn("emulated.camera", keys)
-                self.assertIn("com.google.cf.light.apex", keys)
+                self.assertIn("com.android.hardware.boot.apex", keys)
 
     def test_fr26_a_hal_instance_declared_twice_is_a_problem(self):
         # The first PC boot: DSA's camera fragment and the emulated cameras' fastscenecycle
@@ -6385,8 +6378,10 @@ class DeveloperModeTests(unittest.TestCase):
     def test_fr20_adbd_listens_on_vsock_only_and_the_usb_configuration_does_not_start_it(self):
         props = make_image.edit_props(
             "persist.adb.tcp.port=5555\nservice.adb.tcp.port=5555\npersist.sys.usb.config=adb\n"
+            "traced.relay_producer_port=vsock://-1:2010\n"
         ).splitlines()
         self.assertIn("service.adb.listen_addrs=vsock:5555", props)
+        self.assertNotIn("traced.relay_producer_port=vsock://-1:2010", props)
         self.assertIn("persist.sys.usb.config=none", props)
         self.assertFalse([p for p in props if p.startswith(("persist.adb.tcp.port=", "service.adb.tcp.port="))])
 
@@ -6401,6 +6396,16 @@ class DeveloperModeTests(unittest.TestCase):
         self.assertIn("(allow dsa_channeld dsa_adb_prop (property_service (set)))", channeld)
         adb = (Path(__file__).parent / "sepolicy/adb.cil").read_text()
         self.assertNotRegex(adb, r"\(allow (?!vendor_init)\S+ dsa_adb_prop \(property_service")
+
+    def test_fr20_without_vsock_adbd_listens_inside_the_guest_and_only_the_daemon_is_let_in(self):
+        rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
+        self.assertIn("on early-init && property:ro.boot.dsa.adb=device\n"
+                      "    setprop service.adb.listen_addrs localabstract:dsa-adb\n", rc)
+        link = (Path(__file__).parent.parent / "channeld/src/adb_link.rs").read_text(encoding="utf-8")
+        self.assertIn('ADBD_SOCKET: &[u8] = b"dsa-adb"', link)
+        policy = "".join(path.read_text() for path in Path(__file__).parent.glob("sepolicy/*.cil"))
+        self.assertEqual(re.findall(r"\(allow (\S+) adbd \(unix_stream_socket \(connectto\)\)\)", policy),
+                         ["dsa_channeld"])
 
     def test_fr29_the_host_folders_are_mounted_and_the_storage_served_through_properties_only_the_daemon_sets(self):
         rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
@@ -12592,6 +12597,7 @@ class HostProgramDeviceTests(unittest.TestCase):
             asked |= set(re.findall(r'connectToHost\("([^"]+)"', text))
             asked |= set(re.findall(r'HostStream>\([^,]+, "([^"]+)"', text))
             asked |= set(re.findall(r'HostConnector \{\s*name: "([^"]+)"', text))
+            asked |= set(re.findall(r'host::link\("([^"]+)"\)', text))
         self.assertEqual(asked, set(make_image.HOST_PROGRAM_DEVICES))
 
 

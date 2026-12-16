@@ -265,6 +265,10 @@
 (allow dsa_channeld logdr_socket (sock_file (write)))
 (allow dsa_channeld logd (unix_stream_socket (connectto)))
 
+; Where the guest's kernel is a program of the host, adbd listens on a socket of the guest
+; (dsa-adb.rc), which dsa-channeld ties to the host's adb.
+(allow dsa_channeld adbd (unix_stream_socket (connectto)))
+
 ; What the kernel kept of the boot before in pstore (/sys/fs/pstore), for the diagnostics the
 ; host asks for. A record the host has is unlinked, which erases it from the pstore disk; the
 ; daemon first makes the folder, which init leaves read only to it, writable to it.

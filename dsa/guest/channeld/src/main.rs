@@ -55,11 +55,17 @@ macro_rules! say {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod daemon {
+    #[cfg(target_os = "android")]
+    use std::os::android::net::SocketAddrExt;
+    #[cfg(target_os = "linux")]
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixStream};
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc;
     use std::sync::Arc;
     use std::thread;
 
+    use dsa_guest_channeld::adb_link::{self, AdbLink};
     use dsa_guest_channeld::arm_translation::{self, ArmTranslation, BootFacts};
     use dsa_guest_channeld::data_disk::DataDisk;
     use dsa_guest_channeld::gamepad::{uinput::Uinput, GamepadDevices};
@@ -462,8 +468,10 @@ mod daemon {
 
     /// Has init start adbd (developer mode on) or stop it (`dsa-channeld.rc`). Only init may
     /// start a service; the daemon sets the property it watches.
+    /// Where the kernel is a program of the host, the way from the host's adb to adbd follows.
     #[cfg(target_os = "android")]
-    fn switch_adb(on: bool) {
+    fn switch_adb(link: &AdbLink, on: bool) {
+        link.switch(on);
         let value = if on { "1" } else { "0" };
         match set_property("vendor.dsa.adb", value) {
             Ok(()) => say!(
@@ -517,7 +525,17 @@ mod daemon {
 
     /// Off Android there is no adbd to switch.
     #[cfg(not(target_os = "android"))]
-    fn switch_adb(_on: bool) {}
+    fn switch_adb(_link: &AdbLink, _on: bool) {}
+
+    /// The way from the host's adb to adbd.
+    fn adb_link() -> AdbLink {
+        AdbLink::new(
+            Box::new(|| Ok(dsa_guest_transport::host::link("adb")?.map(UnixStream::from))),
+            Box::new(|| {
+                UnixStream::connect_addr(&SocketAddr::from_abstract_name(adb_link::ADBD_SOCKET)?)
+            }),
+        )
+    }
 
     #[cfg(target_os = "android")]
     fn switch_su_helper(on: bool) -> Result<(), String> {
@@ -2120,10 +2138,11 @@ mod daemon {
                 None
             }
         };
+        let adb = adb_link();
         let router = Arc::new(
             Router::new(to_host, check_agent)
                 .bluetooth_hal_check(check_bluetooth_hal)
-                .on_developer_mode(switch_adb)
+                .on_developer_mode(move |on| switch_adb(&adb, on))
                 .on_device_port(count_device_port)
                 .on_power_off(power_off)
                 .on_file_sharing(switch_shares)

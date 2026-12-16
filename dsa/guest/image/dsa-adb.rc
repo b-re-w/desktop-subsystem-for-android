@@ -9,6 +9,13 @@
 # A system script, because only init itself may write /data/misc/adb, which is the platform's: a
 # vendor script's commands run as vendor_init. init.rc makes /data/misc/adb at post-fs-data, so a
 # developer mode that is on before then is handled there.
+#
+# A guest whose kernel is a program of the host has no vsock, and no program of the host can open a
+# socket of the guest. The host says so (androidboot.dsa.adb), and adbd then listens on a socket of
+# the guest, which dsa-channeld ties to the host's adb.
+on early-init && property:ro.boot.dsa.adb=device
+    setprop service.adb.listen_addrs localabstract:dsa-adb
+
 on property:vendor.dsa.adb=1
     write /data/misc/adb/adb_keys ${ro.boot.dsa.adb_key}
     chown system shell /data/misc/adb/adb_keys
