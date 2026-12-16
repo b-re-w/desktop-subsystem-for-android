@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 mod host;
 
 /// How many places a line has marks for. No compartment has more places than this.
-pub const PLACES: usize = 256;
+pub const PLACES: usize = 4096;
 const WORDS: usize = PLACES / 64;
 const _: () = assert!(crate::Compartment::MAX_THREADS <= PLACES);
 
@@ -81,7 +81,11 @@ impl Stops {
         let marks = self.shared.marks();
         loop {
             let asked = Places(std::array::from_fn(|word| {
-                marks.asked[word].swap(0, Ordering::SeqCst)
+                // Most words have no mark, and to look costs less than to take.
+                match marks.asked[word].load(Ordering::SeqCst) {
+                    0 => 0,
+                    _ => marks.asked[word].swap(0, Ordering::SeqCst),
+                }
             }));
             if asked.0.iter().any(|&word| word != 0) {
                 return asked;
