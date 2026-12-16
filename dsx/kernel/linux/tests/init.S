@@ -107,6 +107,10 @@
  * Then it checks a disk it may write: 30. it writes a word to one, has it go to the disk, and
  * finds it in the host's file. Without such a disk it passes over the check.
  *
+ * Then it checks what BPF's programs may do: 31. the kernel takes one that reads four bytes of a
+ * packet at an address that is no multiple of four, as x86-64 and arm64 kernels do, and has made
+ * it into the processor's code.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -2169,6 +2173,33 @@ fault_after:
 	jne	failed
 1:
 
+	/* 31. */
+	leaq	packet_program(%rip), %rax
+	movq	%rax, packet_load + 8(%rip)
+	leaq	packet_license(%rip), %rax
+	movq	%rax, packet_load + 16(%rip)
+	movl	$321, %eax		/* bpf */
+	movl	$5, %edi		/* BPF_PROG_LOAD */
+	leaq	packet_load(%rip), %rsi
+	movl	$(packet_load_end - packet_load), %edx
+	syscall
+	movl	$88, %ebx
+	testq	%rax, %rax
+	js	failed
+	movl	%eax, packet_ask(%rip)
+	leaq	packet_told(%rip), %rax
+	movq	%rax, packet_ask + 8(%rip)
+	movl	$321, %eax		/* bpf */
+	movl	$15, %edi		/* BPF_OBJ_GET_INFO_BY_FD */
+	leaq	packet_ask(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	movl	$89, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	cmpl	$0, packet_told + 16(%rip)	/* jited_prog_len */
+	je	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2880,7 +2911,36 @@ filter_length:
 filter_at:
 	.quad	0
 
+/*
+ * The thirty-first check's program, in BPF's instructions: what to do, the registers (the source
+ * in the high half), an offset and a number. Then what the kernel is asked to load, and to tell.
+ */
+	.balign	8
+packet_program:
+	.byte	0x61, 0x12; .short 76; .long 0		/* r2 = where the packet begins */
+	.byte	0x61, 0x13; .short 80; .long 0		/* r3 = where it ends */
+	.byte	0xbf, 0x24; .short 0; .long 0		/* r4 = r2 */
+	.byte	0x07, 0x04; .short 0; .long 34		/* r4 += 34 */
+	.byte	0x2d, 0x34; .short 1; .long 0		/* if r4 > r3, pass over one */
+	.byte	0x61, 0x20; .short 28; .long 0		/* r0 = the four bytes at r2 + 28 */
+	.byte	0xb7, 0x00; .short 0; .long 0		/* r0 = 0 */
+	.byte	0x95, 0x00; .short 0; .long 0		/* the end */
+packet_program_end:
+packet_load:
+	.long	3					/* BPF_PROG_TYPE_SCHED_CLS */
+	.long	(packet_program_end - packet_program) / 8
+	.quad	0, 0					/* the program, its license */
+	.skip	24
+packet_load_end:
+packet_ask:
+	.long	0, 24					/* the program, the length of what is told */
+	.quad	0
+packet_told:
+	.skip	24
+
 	.section .rodata
+packet_license:
+	.asciz	"Apache 2.0"
 /* The twenty-fifth check: a timer that goes off once, in a millisecond, and what is told. */
 	.balign	8
 once_soon:
