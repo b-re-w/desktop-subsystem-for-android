@@ -46,6 +46,13 @@ typedef struct page *pgtable_t;
 
 #define HAVE_ARCH_FREE_PAGE
 void arch_free_page(struct page *page, int order);
+#define HAVE_ARCH_ALLOC_PAGE
+void arch_alloc_page(struct page *page, int order);
+
+struct folio;
+struct vm_area_struct;
+struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma, unsigned long address);
+#define vma_alloc_zeroed_movable_folio vma_alloc_zeroed_movable_folio
 
 #define pte_val(x)	((x).pte)
 #define pmd_val(x)	((x).pmd)

@@ -97,6 +97,10 @@ impl Section {
         self.view
     }
 
+    pub(crate) fn parts(&self) -> *const u64 {
+        std::ptr::null()
+    }
+
     pub(crate) fn commit(&self, _at: u64, _len: u64) -> Result<()> {
         Ok(())
     }

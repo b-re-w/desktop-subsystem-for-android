@@ -14,6 +14,7 @@
 #include <linux/panic.h>
 #include <linux/pfn.h>
 #include <linux/reboot.h>
+#include <linux/sizes.h>
 #include <linux/mm.h>
 #include <linux/mmzone.h>
 #include <linux/notifier.h>
@@ -129,6 +130,21 @@ void __init setup_arch(char **command_line)
 	phys_initrd_start = hosted_host->first_files;
 	phys_initrd_size = hosted_host->first_files_size;
 	reserve_initrd_mem();
+
+	/*
+	 * What is allocated before the page allocator runs comes from right after the image, where
+	 * the host makes enough ready for it: the records of the pages, which are a 64th of the
+	 * memory, the tables that grow with it, which are less than a 256th, and what every kernel
+	 * has. arch_alloc_page() does it for everything after that.
+	 */
+	memblock_set_bottom_up(true);
+	if (hosted_host->memory_ready) {
+		unsigned long image = PAGE_ALIGN((unsigned long)_end - hosted_memory_base);
+
+		hosted_host->memory_commit(image, min(hosted_host->memory_size - image,
+						      hosted_host->memory_size / 64 +
+						      hosted_host->memory_size / 256 + SZ_8M));
+	}
 
 	/*
 	 * What the command line says about the start, which some of what follows depends on. A

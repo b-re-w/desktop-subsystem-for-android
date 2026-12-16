@@ -12,6 +12,7 @@
 #include <linux/math64.h>
 #include <linux/percpu.h>
 #include <linux/time.h>
+#include <linux/timekeeping.h>
 
 #include <asm/host.h>
 #include <asm/processor.h>
@@ -67,6 +68,15 @@ void hosted_timer_start(unsigned int cpu)
 	timer->set_state_shutdown = hosted_timer_off;
 	timer->cpumask = cpumask_of(cpu);
 	clockevents_config_and_register(timer, NSEC_PER_SEC, 1000, LONG_MAX);
+}
+
+/*
+ * The time of day the kernel begins with. A guest process compares it with the times of the
+ * host's files, and with what certificates say.
+ */
+void read_persistent_clock64(struct timespec64 *now)
+{
+	*now = ns_to_timespec64(hosted_host->wall_clock());
 }
 
 void __init time_init(void)

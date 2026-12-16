@@ -233,6 +233,12 @@ impl Section {
         Ok(())
     }
 
+    pub(crate) fn parts(&self) -> *const u64 {
+        self.ready
+            .as_ref()
+            .map_or(std::ptr::null(), |ready| ready.as_ptr().cast())
+    }
+
     /// How many bytes are committed, for the maker.
     pub(crate) fn committed(&self) -> u64 {
         let parts = self.ready.iter().flatten();

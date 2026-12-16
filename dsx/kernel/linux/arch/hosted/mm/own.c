@@ -13,7 +13,9 @@
 #include <linux/cacheflush.h>
 #include <linux/compiler.h>
 #include <linux/gfp.h>
+#include <linux/highmem.h>
 #include <linux/mm.h>
+#include <linux/preempt.h>
 #include <linux/sched.h>
 
 #include <asm/host.h>
@@ -57,6 +59,50 @@ void hosted_page_here(const void *page)
 void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned long address)
 {
 	hosted_page_here(page_to_virt(page));
+}
+
+/*
+ * Has the host make the pages ready before the kernel touches them. The host would do it on the
+ * touch as well, but it reports that on the stack the kernel is on, which has no room for it:
+ * what it writes there is larger than 10 KiB on a processor with large registers.
+ */
+void arch_alloc_page(struct page *page, int order)
+{
+	const unsigned long *ready = hosted_host->memory_ready;
+	unsigned long at = page_to_pfn(page) << PAGE_SHIFT;
+	unsigned long length = PAGE_SIZE << order;
+	unsigned long part;
+
+	if (!ready)
+		return;
+	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */
+	if (in_task() && current->thread.leaves_page && !(current->flags & PF_MEMALLOC))
+		return;
+	for (part = at >> HOSTED_READY_SHIFT; part <= (at + length - 1) >> HOSTED_READY_SHIFT;
+	     part++) {
+		if (!test_bit(part, ready)) {
+			hosted_host->memory_commit(at, length);
+			return;
+		}
+	}
+}
+
+/*
+ * A page for a process alone, which reads as zeros. The kernel does not touch it, so nothing is
+ * made ready for it: its bytes will be in the process's own memory, and the host would count
+ * them twice.
+ */
+struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma, unsigned long address)
+{
+	bool leaves = hosted_host->page_owners;
+	struct folio *folio;
+
+	current->thread.leaves_page = leaves;
+	folio = vma_alloc_folio(GFP_HIGHUSER_MOVABLE | __GFP_CMA, 0, vma, address);
+	current->thread.leaves_page = false;
+	if (folio)
+		clear_user_highpage(&folio->page, address);
+	return folio;
 }
 
 void arch_free_page(struct page *page, int order)

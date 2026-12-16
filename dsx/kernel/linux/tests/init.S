@@ -57,7 +57,8 @@
  * folder, finds no file that is not there, and says what looking at a file and reading it cost.
  * It mounts the folder again to be written, makes a file there, writes it, makes it shorter and
  * moves it to another folder over what was there, where the host finds it. It makes and removes
- * a folder, and says what a file that is made, written and removed costs.
+ * a folder, and says what a file that is made, written and removed costs. The time the host
+ * gave a file just written is the time of day here as well.
  *
  * Then it checks that the host's files are memory: 19. it maps one, and what it, a process it
  * made and a write to the file put there each finds at once in the memory and in the file. A
@@ -112,6 +113,10 @@
  * packet at an address that is no multiple of four, as x86-64 and arm64 kernels do, and has made
  * it into the processor's code.
  *
+ * Then it checks that the kernel's own work does not wait for a tick: 32. it puts many large
+ * elements into a map of BPF's one after another, each of which the kernel takes from a small
+ * store that such work fills up again.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -148,7 +153,13 @@
 #define ROUNDS		10000
 /* The seconds the token may take: threads that run at once take far less than one. */
 #define AT_ONCE_SECONDS	10
+/* The thirty-second check: how many elements the map gets, and the bytes of each. */
+#define LARGE_ELEMENTS	64
+#define LARGE_SIZE	4000
+#define CLOCK_REALTIME	0
 #define CLOCK_MONOTONIC	1
+/* The seconds that may pass between a file's last change and a look at the clock. */
+#define JUST_NOW	120
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
 #define O_RDWR		2
@@ -223,6 +234,7 @@
 #define STAT_MODE	24
 #define STAT_UID	28
 #define STAT_SIZE	48
+#define STAT_CHANGED	88
 #define STAT_ROOM	144
 #define FILE_MODE	0100660
 #define OWNER		1000
@@ -1368,6 +1380,22 @@ fault_after:
 	call	count
 	cmpq	$1, %rax
 	jne	failed
+	movl	$4, %eax		/* stat */
+	leaq	moved_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	movl	$93, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$228, %eax		/* clock_gettime */
+	movl	$CLOCK_REALTIME, %edi
+	leaq	ended(%rip), %rsi
+	syscall
+	movq	ended(%rip), %rax
+	subq	about_file + STAT_CHANGED(%rip), %rax
+	addq	$JUST_NOW, %rax		/* either clock may be a little ahead */
+	cmpq	$(2 * JUST_NOW), %rax
+	ja	failed
 	movl	$83, %eax		/* mkdir */
 	leaq	box_path(%rip), %rdi
 	movl	$0700, %esi
@@ -2215,6 +2243,31 @@ fault_after:
 	cmpl	$0, packet_told + 16(%rip)	/* jited_prog_len */
 	je	failed
 
+	/* 32. */
+	movl	$321, %eax		/* bpf */
+	xorl	%edi, %edi		/* BPF_MAP_CREATE */
+	leaq	large_map(%rip), %rsi
+	movl	$(large_map_end - large_map), %edx
+	syscall
+	movl	$94, %ebx
+	testq	%rax, %rax
+	js	failed
+	movl	%eax, large_put(%rip)
+	leaq	large_key(%rip), %rax
+	movq	%rax, large_put + 8(%rip)
+	leaq	stacks(%rip), %rax	/* any bytes there are do */
+	movq	%rax, large_put + 16(%rip)
+1:	movl	$321, %eax		/* bpf */
+	movl	$2, %edi		/* BPF_MAP_UPDATE_ELEM */
+	leaq	large_put(%rip), %rsi
+	movl	$32, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	incl	large_key(%rip)
+	cmpl	$LARGE_ELEMENTS, large_key(%rip)
+	jb	1b
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2941,6 +2994,22 @@ packet_program:
 	.byte	0xb7, 0x00; .short 0; .long 0		/* r0 = 0 */
 	.byte	0x95, 0x00; .short 0; .long 0		/* the end */
 packet_program_end:
+large_map:
+	.long	1			/* BPF_MAP_TYPE_HASH */
+	.long	4			/* key_size */
+	.long	LARGE_SIZE		/* value_size */
+	.long	LARGE_ELEMENTS		/* max_entries */
+	.long	1			/* BPF_F_NO_PREALLOC */
+large_map_end:
+	.balign	8
+large_put:
+	.quad	0			/* map_fd */
+	.quad	0			/* key */
+	.quad	0			/* value */
+	.quad	0			/* BPF_ANY */
+large_key:
+	.long	0
+	.balign	8
 packet_load:
 	.long	3					/* BPF_PROG_TYPE_SCHED_CLS */
 	.long	(packet_program_end - packet_program) / 8

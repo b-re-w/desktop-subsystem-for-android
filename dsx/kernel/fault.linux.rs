@@ -85,7 +85,7 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
         libc::SIGFPE => (FaultKind::Arithmetic, None),
         _ => (FaultKind::Other, None),
     };
-    match note(instruction, kind, address) {
+    match note(instruction, kind, address, true) {
         Some(leave) => {
             context.uc_mcontext.gregs[libc::REG_RIP as usize] = leave as i64;
             // `leave` returns to where this thread entered the kernel: its second argument.
