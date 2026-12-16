@@ -544,6 +544,28 @@ fn fr48_a_guest_process_ends_when_the_kernel_side_lets_go_of_it() {
 }
 
 #[test]
+fn fr48_a_guest_process_that_rests_goes_on_when_the_kernel_changes_its_memory() {
+    if !hypervisor() {
+        return;
+    }
+    let (guest, second, _pool) = two_threads();
+    // Both threads wait in the kernel for longer than a process keeps its compartment for, and
+    // what is made again to apply a change is made on the thread of the control channel.
+    std::thread::sleep(std::time::Duration::from_secs(35));
+    assert!(guest.changes.push(Change::Unmap {
+        guest: DATA_AT,
+        pages: 1,
+    }));
+    assert!(
+        guest.settle(),
+        "the process ended instead: {:?}",
+        guest.wait()
+    );
+    second.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
+}
+
+#[test]
 fn fr48_a_program_that_cannot_be_started_is_an_error_not_a_wait() {
     let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
     assert!(Guest::start(Path::new("no-such-program.exe"), &pool, 0, 2).is_err());
