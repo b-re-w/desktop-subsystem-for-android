@@ -648,7 +648,7 @@ mod tests {
         wait_until("the user's value to be back", || {
             setting.0.lock().unwrap().value == 1
         });
-        assert_eq!(original.load(), None);
+        wait_until("nothing to be kept", || original.load().is_none());
 
         // Moving from one task window to another leaves them off throughout.
         following.fronts.send(true).unwrap();
