@@ -335,6 +335,16 @@ pub fn create_user_android(
     power: Option<&PowerHub>,
     direct_mapped: Option<&Arc<DirectMappedImages>>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
+    if let Some(process) = &config.kernel_process {
+        let host = Host {
+            config,
+            build,
+            sid,
+            updates,
+            power,
+        };
+        return create_kernel_android(host, process);
+    }
     let user = config.user_vm(sid).map_err(|e| e.to_string())?;
     // The folder the user's Android disk is in, when it is the user's own: every file the
     // service touches there is checked and its folders held (see `crate::safe_fs`).
@@ -549,9 +559,99 @@ pub fn create_user_android(
     // carries it.
     let boot_signs = Arc::new(Mutex::new(BootSigns::default()));
     let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
+    let guest = launcher.vm_id_slot();
+    serve_android(
+        Host {
+            config,
+            build,
+            sid,
+            updates,
+            power,
+        },
+        launcher,
+        guest,
+        boot_signs,
+        boot_identity,
+        trace_on,
+    )
+}
+
+/// What [`serve_android`] serves a user's Android with.
+struct Host<'a> {
+    config: &'a HostConfig,
+    build: &'a str,
+    sid: &'a str,
+    updates: Option<&'a Updates>,
+    power: Option<&'a PowerHub>,
+}
+
+/// One user's Android whose kernel is a program of this host ([`HostConfig::kernel_process`]).
+fn create_kernel_android(
+    host: Host<'_>,
+    process: &crate::host_config::KernelProcess,
+) -> Result<Arc<dyn UserAndroid>, String> {
+    let (config, sid) = (host.config, host.sid);
+    let user = config.user_vm(sid).map_err(|e| e.to_string())?;
+    let (base, owner) = (user.config, sid.to_string());
+    let (store, key_owner) = (settings_store(config), sid.to_string());
+    let launcher = crate::kernel_process::KernelLauncher::new(
+        &user.vm_name,
+        process.program.clone(),
+        process.disks.clone(),
+        user.console_log,
+        config.machine_root().tmp(),
+        Box::new(move || {
+            let mut guest = base.clone();
+            follow_monitors(&mut guest, &owner);
+            Ok(guest)
+        }),
+        Box::new(move |guest: &AndroidVmConfig| {
+            dsa_host_core::bootconfig::for_boot(
+                &*store,
+                &key_owner,
+                guest.initrd.as_deref().and_then(std::path::Path::parent),
+                &[],
+                &crate::power::ComputerFacts,
+                Some(u64::from(guest.memory_mb)),
+            ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
+        }),
+    );
+    let guest = launcher.vm_id_slot();
+    let identity = BootIdentity::new(
+        Arc::new(FileDeviceIdentities::new(config.settings_dir())),
+        sid,
+        Arc::new(crate::computer_identity::read),
+    );
+    serve_android(
+        host,
+        launcher,
+        guest,
+        Arc::default(),
+        identity,
+        Arc::default(),
+    )
+}
+
+/// Runs a user's Android, which `launcher` starts and which is at `guest` while it runs, with
+/// everything the service does for it.
+fn serve_android(
+    host: Host<'_>,
+    launcher: impl dsa_host_core::session::GuestLauncher,
+    guest: crate::vm_listener::VmIdSlot,
+    boot_signs: Arc<Mutex<BootSigns>>,
+    boot_identity: Arc<BootIdentity>,
+    trace_on: Arc<AtomicBool>,
+) -> Result<Arc<dyn UserAndroid>, String> {
+    let Host {
+        config,
+        build,
+        sid,
+        updates,
+        power,
+    } = host;
     let control_port = config.control_port;
     let listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
+        guest.clone(),
         Box::new(move |guest| {
             guest_address::listen(
                 guest,
@@ -563,7 +663,7 @@ pub fn create_user_android(
     );
     let log_port = config.log_port;
     let log_listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
+        guest.clone(),
         Box::new(move |guest| {
             guest_address::listen(guest, log_port, device::LOG, guest_address::Form::Messages)
         }),
@@ -572,7 +672,7 @@ pub fn create_user_android(
     // kernel speaks 9P on.
     let share_service = Guid::vsock_service(dsa_host_core::file_share::SHARE_PORT);
     let share_listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
+        guest.clone(),
         Box::new(move |guest| match guest {
             GuestAddress::Vm(vm) => crate::hvsocket::RawHvSocketListener::bind(vm, share_service)
                 .map(|l| Box::new(l) as Box<dyn Listener>),
@@ -584,7 +684,7 @@ pub fn create_user_android(
     );
     // The port the guest's control daemon asks for KeyMint's root key on, each boot.
     let keymint_listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
+        guest.clone(),
         Box::new(move |guest| {
             guest_address::listen(
                 guest,
@@ -598,7 +698,7 @@ pub fn create_user_android(
     // answers, so the hosts file, the NRPT, a VPN's split DNS and DNS filters apply to
     // Android's apps. It serves the NAT network and advanced networking alike.
     let dns_listener = VmBoundListener::new(
-        launcher.vm_id_slot(),
+        guest.clone(),
         Box::new(move |guest| {
             guest_address::listen(
                 guest,

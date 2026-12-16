@@ -298,6 +298,11 @@ pub struct HostConfig {
     /// without it, which the service logs.
     #[serde(default)]
     pub gpu_paravirtualization: bool,
+    /// Run Android with its kernel as a program of this host instead of in a VM. `kernel` and
+    /// `initrd` are then that kernel's image and first files. No installation sets it yet: the
+    /// images it boots are made by hand.
+    #[serde(default)]
+    pub kernel_process: Option<KernelProcess>,
     /// The machine's DSA folder: the folder the configuration file is in, which `dsa-hostd`
     /// fills in when it reads the file. Not a key of the file.
     #[serde(skip)]
@@ -317,6 +322,16 @@ pub struct HostConfig {
 /// it, so it goes on naming the first installation's image and update lists; this file is
 /// replaced by every installation.
 pub const INSTALLED_PACKAGE_FILE: &str = "installed-package.json";
+
+/// The programs and the disks of an Android whose kernel is a program of this host.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KernelProcess {
+    /// `dsx-process-kernel`, with the program of the guest's processes beside it.
+    pub program: PathBuf,
+    /// The folder of the disks, which the kernel command line names as `image/<file>`.
+    pub disks: PathBuf,
+}
 
 /// What [`INSTALLED_PACKAGE_FILE`] says about the package installed last.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
