@@ -83,6 +83,28 @@ class StreamLossPatchTests(unittest.TestCase):
         self.assertIn('#include "dsa_lost_stream.h"', added)
         self.assertIn("class LostStream {", HEADER.read_text(encoding="utf-8"))
 
+    def test_nfr5_a_buffer_that_finds_no_host_says_the_device_is_lost(self):
+        # renderControl cannot say that its stream ended, so a Vulkan call is sent after it, and
+        # only when the buffer has no ColorBuffer.
+        patch = next((HERE / "patches/guest/mesa").glob("0025-*.patch"))
+        added, _ = file_hunks(patch, "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp")
+        text = "\n".join(added)
+        self.assertLess(text.index("if (result == VK_ERROR_INVALID_EXTERNAL_HANDLE) {"),
+                        text.index("enc->vkEnumerateInstanceVersion(&version,"))
+        self.assertLess(text.index("enc->vkEnumerateInstanceVersion(&version,"),
+                        text.index("if (enc->streamLost()) return VK_ERROR_DEVICE_LOST;"))
+
+    def test_nfr5_a_renderer_that_started_again_is_asked_to_open_every_buffer(self):
+        patch = next((HERE / "patches/guest/mesa").glob("0026-*.patch"))
+        added, _ = file_hunks(patch, "src/gfxstream/guest/android/GrallocMinigbm.cpp")
+        # Every place that takes the references' lock looks first.
+        self.assertEqual([l.strip() for l in added].count("startOverLocked();"), 4)
+        text = "\n".join(added)
+        self.assertIn("mColorBufferRefs.startOver(dsa::StreamGenerations::current())", text)
+        self.assertIn("    mUploads.forgetAll();", added)
+        # An upload to the renderer that ended does not count with the new one.
+        self.assertIn("    if (dsa::StreamGenerations::current() == generation) {", added)
+
     def test_nfr5_fetch_applies_the_guest_patches_after_the_ones_they_build_on(self):
         script = FETCH.read_text(encoding="utf-8")
         self.assertIn('for patch in "$patch_dir"/guest/gfxstream/*.patch; do', script)
