@@ -7,8 +7,9 @@
 //! a time. Programs in a container may open it too. Ends with the command's status.
 //!
 //! With `PEER_ADDRESS` in the environment, the same is to be had over TCP and UDP at an address this
-//! computer has in its network. The file of that name gets the address and one where nobody
-//! listens, each as a program of the guest hands it to its kernel.
+//! computer has in its network. The file of that name gets the address, one where nobody listens
+//! and one that calls back, each as a program of the guest hands it to its kernel. Whoever sends
+//! the last one the number of a port is connected to there, hears `calling` and then itself.
 
 #[cfg(windows)]
 fn main() {
@@ -37,8 +38,8 @@ fn main() {
 
 #[cfg(windows)]
 mod network {
-    use std::io::{copy, Result};
-    use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
+    use std::io::{copy, Read, Result, Write};
+    use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, UdpSocket};
     use std::path::Path;
 
     /// `struct sockaddr_in`.
@@ -52,6 +53,19 @@ mod network {
         bytes
     }
 
+    fn back(stream: &TcpStream) -> Result<u64> {
+        stream.set_nodelay(true)?;
+        copy(&mut &*stream, &mut &*stream)
+    }
+
+    fn call(mut who: TcpStream) -> Result<u64> {
+        let mut port = [0; 2];
+        who.read_exact(&mut port)?;
+        let mut there = TcpStream::connect((who.peer_addr()?.ip(), u16::from_be_bytes(port)))?;
+        there.write_all(b"calling\n")?;
+        back(&there)
+    }
+
     /// Sends everybody back what they send, and says where in `file`.
     pub fn serve(file: &Path) -> Result<()> {
         // No packet leaves for this: the host only says from where one would. The address is one
@@ -63,13 +77,17 @@ mod network {
         let listener = TcpListener::bind((here, 0))?;
         let place = listener.local_addr()?;
         let datagrams = UdpSocket::bind(place)?;
-        std::fs::write(file, [bytes(place), bytes(nobody)].concat())?;
+        let caller = TcpListener::bind((here, 0))?;
+        let places = [bytes(place), bytes(nobody), bytes(caller.local_addr()?)];
+        std::fs::write(file, places.concat())?;
+        std::thread::spawn(move || {
+            for who in caller.incoming().flatten() {
+                std::thread::spawn(move || call(who));
+            }
+        });
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                std::thread::spawn(move || {
-                    let _ = stream.set_nodelay(true);
-                    let _ = copy(&mut &stream, &mut &stream);
-                });
+                std::thread::spawn(move || back(&stream));
             }
         });
         std::thread::spawn(move || {

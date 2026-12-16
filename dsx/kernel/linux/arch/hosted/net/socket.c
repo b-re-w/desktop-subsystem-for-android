@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
- * TCP connections that leave the guest.
+ * TCP connections that leave the guest, and those that come to it from elsewhere.
  *
  * A program asks this kernel for a socket and for a connection as ever, and everything that
  * decides whether it may has its say here: the security policy, the programs of its control
@@ -8,6 +8,11 @@
  * one of the host's: the program's host process makes a socket, and the host connects it. The
  * guest has no network device for it and makes no packet, and to the host it is the program that
  * reaches the network.
+ *
+ * A program that takes a port for others to connect to takes it of the host as well, in its host
+ * process, unless it is for the guest alone (127.0.0.1). It so learns at once when a program of
+ * the host has the port. It is told of both who connects from within the guest, as the kernel's
+ * own TCP has it, and of who connects to the host.
  *
  * Connections within the guest stay this kernel's own, so a socket is the kernel's until it is
  * connected to somewhere else, and again after it is disconnected. The kernel's TCP takes a
@@ -20,12 +25,15 @@
 #include <linux/inetdevice.h>
 #include <linux/net.h>
 #include <linux/sched/signal.h>
+#include <linux/security.h>
 #include <linux/sockios.h>
 #include <linux/splice.h>
 #include <linux/tcp.h>
 #include <linux/uaccess.h>
 #include <net/addrconf.h>
 #include <net/inet_common.h>
+#include <net/inet_hashtables.h>
+#include <net/ip.h>
 #include <net/ipv6.h>
 #include <net/sock.h>
 #include <net/tcp.h>
@@ -39,6 +47,7 @@
 /* What a TCP socket has here after what the kernel's TCP has of it. */
 struct outside {
 	unsigned long link;	/* the host's number for the connection, 0 for none */
+	unsigned long place;	/* and for the address others connect to */
 };
 
 /* The same place whether the socket is one for IPv6 or not: a socket may stop being one. */
@@ -56,6 +65,11 @@ static struct outside *outside(struct sock *sk)
 static unsigned long link_of(struct sock *sk)
 {
 	return READ_ONCE(outside(sk)->link);
+}
+
+static unsigned long place_of(struct sock *sk)
+{
+	return READ_ONCE(outside(sk)->place);
 }
 
 /* What the kernel does with such a socket. */
@@ -103,6 +117,57 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 	}
 	memcpy(to->bytes, &address, sizeof(address));
 	return !ipv4_is_zeronet(address) && inet_addr_type(net, address) == RTN_UNICAST;
+}
+
+/* The address `sk` is bound to, when others than the guest's programs are to connect to it. */
+static bool is_for_others(struct sock *sk, struct hosted_address *at)
+{
+	struct inet_sock *inet = inet_sk(sk);
+
+	memset(at, 0, sizeof(*at));
+	at->port = inet->inet_num;
+	if (!at->port || !current->thread.guest || !net_eq(sock_net(sk), &init_net) ||
+	    sk->sk_bound_dev_if == LOOPBACK_IFINDEX)
+		return false;
+	if (sk->sk_family == PF_INET6 && !ipv6_addr_v4mapped(&sk->sk_v6_rcv_saddr)) {
+		at->ipv6 = 1;
+		memcpy(at->bytes, &sk->sk_v6_rcv_saddr, sizeof(at->bytes));
+		return !ipv6_addr_loopback(&sk->sk_v6_rcv_saddr);
+	}
+	memcpy(at->bytes, &inet->inet_rcv_saddr, sizeof(inet->inet_rcv_saddr));
+	return !ipv4_is_loopback(inet->inet_rcv_saddr);
+}
+
+/* Takes the port the socket has here of the host too, when others are to use it. Locked. */
+static int take_place(struct sock *sk)
+{
+	struct hosted_address at;
+	long place;
+	int error;
+
+	if (place_of(sk) || link_of(sk) || !is_for_others(sk, &at))
+		return 0;
+	place = hosted_host->socket_bind(current->thread.guest, &at, ipv6_only_sock(sk));
+	if (place < 0)
+		return place;
+	error = hosted_link_join(sk, place);
+	if (error) {
+		hosted_host->link_close(place);
+		return error;
+	}
+	WRITE_ONCE(outside(sk)->place, place);
+	return 0;
+}
+
+static void leave_place(struct sock *sk)
+{
+	unsigned long place = place_of(sk);
+
+	if (!place)
+		return;
+	hosted_link_leave(place);
+	WRITE_ONCE(outside(sk)->place, 0);
+	hosted_host->link_close(place);
 }
 
 /* What a program may have set before the connection was made, and after. */
@@ -196,8 +261,10 @@ static int begin(struct socket *sock, const struct hosted_address *to)
 	long link;
 	int error;
 
-	/* A port the program chose is the one the other side is to see. */
-	from.port = sk->sk_userlocks & SOCK_BINDPORT_LOCK ? inet_sk(sk)->inet_num : 0;
+	/* A port the program has is the one the other side is to see. */
+	if (place_of(sk) || (sk->sk_userlocks & SOCK_BINDPORT_LOCK))
+		from.port = inet_sk(sk)->inet_num;
+	leave_place(sk);
 	link = hosted_host->socket_connect(current->thread.guest, from.port ? &from : NULL, to);
 	if (link < 0)
 		return link;
@@ -249,6 +316,9 @@ static int connect_locked(struct socket *sock, struct sockaddr *uaddr, int lengt
 			return -EISCONN;
 		return sock->state == SS_CONNECTING ? await(sock, flags, -EALREADY) : -EINVAL;
 	}
+	/* Nobody connects to it any more. Its port is the host's again when it listens anew. */
+	if (length >= (int)sizeof(uaddr->sa_family) && uaddr->sa_family == AF_UNSPEC)
+		leave_place(sk);
 	/* Nothing of the host's is the kernel's own threads', which have no host process. */
 	if (sock->state != SS_UNCONNECTED || sk->sk_state != TCP_CLOSE ||
 	    !current->thread.guest || !hosted_leaves(sk, uaddr, length, &to))
@@ -275,18 +345,199 @@ static int outside_connect(struct socket *sock, struct sockaddr *uaddr, int leng
 	return error;
 }
 
+/* How many ports the kernel chooses before it is said that none is free. */
+#define PORTS_TRIED	32
+
+/* The socket has no port of the kernel's any more, as before it was bound. Locked. */
+static void unbind(struct sock *sk)
+{
+	inet_put_port(sk);
+	inet_reset_saddr(sk);
+	inet_sk(sk)->inet_sport = 0;
+	sk->sk_userlocks &= ~(SOCK_BINDADDR_LOCK | SOCK_BINDPORT_LOCK);
+}
+
+/*
+ * The kernel has its say first: whether the program may have the port, and whether another of
+ * the guest has it. A port the kernel chose may be one that the host has given away, and then
+ * it chooses another.
+ */
 static int outside_bind(struct socket *sock, struct sockaddr *uaddr, int length)
 {
-	return link_of(sock->sk) ? -EINVAL : own(sock)->bind(sock, uaddr, length);
+	struct sock *sk = sock->sk;
+	int error, tries = PORTS_TRIED;
+
+	if (link_of(sk))
+		return -EINVAL;
+	do {
+		error = own(sock)->bind(sock, uaddr, length);
+		if (error)
+			return error;
+		lock_sock(sk);
+		if (sk->sk_state == TCP_CLOSE) {
+			error = take_place(sk);
+			if (error)
+				unbind(sk);
+		}
+		release_sock(sk);
+		/* The port is at the same place in an address for IPv6. */
+	} while ((error == -EADDRINUSE || error == -EACCES) &&
+		 !((struct sockaddr_in *)uaddr)->sin_port && --tries);
+	return error;
+}
+
+/* The kernel chooses the port when the program has not. Locked. */
+static int place_to_listen(struct sock *sk, int backlog)
+{
+	int error, tries = PORTS_TRIED;
+	bool chosen;
+
+	do {
+		chosen = !inet_sk(sk)->inet_num;
+		if (chosen && sk->sk_prot->get_port(sk, 0))
+			return -EADDRINUSE;
+		error = take_place(sk);
+		if (error && chosen)
+			unbind(sk);
+	} while ((error == -EADDRINUSE || error == -EACCES) && chosen && --tries);
+	if (error || !place_of(sk))
+		return error;
+	return hosted_host->socket_listen(current->thread.guest, place_of(sk), backlog);
+}
+
+static int outside_listen(struct socket *sock, int backlog)
+{
+	struct sock *sk = sock->sk;
+	int error = 0;
+
+	if (link_of(sk))
+		return -EINVAL;
+	lock_sock(sk);
+	if (sock->state == SS_UNCONNECTED && (sk->sk_state == TCP_CLOSE || place_of(sk)))
+		error = place_to_listen(sk, backlog);
+	release_sock(sk);
+	return error ?: own(sock)->listen(sock, backlog);
+}
+
+/* What a connection has of the socket it came to, as the kernel's own TCP gives it. */
+static void take_after(struct sock *sk, const struct sock *from)
+{
+	sk->sk_sndtimeo = from->sk_sndtimeo;
+	sk->sk_rcvtimeo = from->sk_rcvtimeo;
+	sk->sk_rcvlowat = from->sk_rcvlowat;
+	sk->sk_lingertime = from->sk_lingertime;
+	sk->sk_priority = from->sk_priority;
+	sk->sk_mark = from->sk_mark;
+	sk->sk_reuse = from->sk_reuse;
+	sock_valbool_flag(sk, SOCK_LINGER, sock_flag(from, SOCK_LINGER));
+	sock_valbool_flag(sk, SOCK_KEEPOPEN, sock_flag(from, SOCK_KEEPOPEN));
+	tcp_sk(sk)->nonagle = tcp_sk(from)->nonagle;
+	tcp_sk(sk)->keepalive_time = tcp_sk(from)->keepalive_time;
+	tcp_sk(sk)->keepalive_intvl = tcp_sk(from)->keepalive_intvl;
+	tcp_sk(sk)->keepalive_probes = tcp_sk(from)->keepalive_probes;
+	security_sk_clone(from, sk);
+}
+
+/* Has `newsock` be the host's connection `link`, which came to `sock` from `from`. */
+static int welcome(struct socket *sock, struct socket *newsock, unsigned long link,
+		   const struct hosted_address *from)
+{
+	struct socket *made;
+	struct sock *sk;
+	int error;
+
+	/* Nobody is asked whether the program may have one: it may take what comes. */
+	error = sock_create_kern(sock_net(sock->sk), sock->sk->sk_family, SOCK_STREAM,
+				 IPPROTO_TCP, &made);
+	if (error)
+		return error;
+	sk = made->sk;
+	error = hosted_link_join(sk, link);
+	if (error) {
+		sock_release(made);
+		return error;
+	}
+	lock_sock(sk);
+	sk->sk_kern_sock = 0;
+	take_after(sk, sock->sk);
+	sock_graft(sk, newsock);
+	made->sk = NULL;
+	WRITE_ONCE(outside(sk)->link, link);
+	hosted_note_peer(sk, from);
+	hosted_note_here(sk, link);
+	pass_settings(sk, link);
+	newsock->state = SS_CONNECTED;
+	release_sock(sk);
+	sock_release(made);
+	return 0;
+}
+
+/* Whoever came to the host first. -EAGAIN when nobody is there. */
+static int accept_outside(struct socket *sock, struct socket *newsock)
+{
+	struct hosted_address from;
+	unsigned long place;
+	long link;
+	int error;
+
+	do {
+		/* Another thread may stop listening meanwhile. */
+		lock_sock(sock->sk);
+		place = place_of(sock->sk);
+		link = place ? hosted_host->socket_accept(current->thread.guest, place, &from) :
+			       -EAGAIN;
+		release_sock(sock->sk);
+		/* Who left again is nobody's news. */
+	} while (link == -ECONNABORTED);
+	if (link < 0)
+		return link;
+	error = welcome(sock, newsock, link, &from);
+	if (error)
+		hosted_host->link_close(link);
+	return error;
+}
+
+static int outside_accept(struct socket *sock, struct socket *newsock,
+			  struct proto_accept_arg *arg)
+{
+	DEFINE_WAIT_FUNC(wait, woken_wake_function);
+	struct sock *sk = sock->sk;
+	struct proto_accept_arg at_once;
+	long timeo;
+	int error;
+
+	if (!place_of(sk) || !current->thread.guest)
+		return own(sock)->accept(sock, newsock, arg);
+	timeo = sock_rcvtimeo(sk, arg->flags & O_NONBLOCK);
+	/* One of those who wait is woken for each who comes, to either. */
+	add_wait_queue_exclusive(sk_sleep(sk), &wait);
+	for (;;) {
+		at_once = *arg;
+		at_once.flags |= O_NONBLOCK;
+		error = own(sock)->accept(sock, newsock, &at_once);
+		if (error == -EAGAIN)
+			error = accept_outside(sock, newsock);
+		if (error != -EAGAIN || !timeo)
+			break;
+		if (signal_pending(current)) {
+			error = sock_intr_errno(timeo);
+			break;
+		}
+		timeo = wait_woken(&wait, TASK_INTERRUPTIBLE, timeo);
+	}
+	remove_wait_queue(sk_sleep(sk), &wait);
+	arg->is_empty = -1;	/* it is not known whether another waits */
+	return error;
 }
 
 static int outside_release(struct socket *sock)
 {
 	struct sock *sk = sock->sk;
 
-	if (sk && link_of(sk)) {
+	if (sk && (link_of(sk) || place_of(sk))) {
 		lock_sock(sk);
 		let_go(sk);
+		leave_place(sk);
 		release_sock(sk);
 	}
 	return own(sock)->release(sock);
@@ -310,10 +561,16 @@ static int outside_getname(struct socket *sock, struct sockaddr *uaddr, int peer
 
 static __poll_t outside_poll(struct file *file, struct socket *sock, poll_table *wait)
 {
-	unsigned long link = link_of(sock->sk);
+	unsigned long link = link_of(sock->sk), place = place_of(sock->sk);
+	__poll_t mask;
 
-	if (!link)
-		return own(sock)->poll(file, sock, wait);
+	if (!link) {
+		mask = own(sock)->poll(file, sock, wait);
+		/* Asked after it was said that the program waits for the socket. */
+		if (place && (hosted_host->link_state(place) & HOSTED_LINK_BYTES))
+			mask |= EPOLLIN | EPOLLRDNORM;
+		return mask;
+	}
 	sock_poll_wait(file, sock, wait);
 	return hosted_link_poll(sock->sk, link);
 }
@@ -342,8 +599,15 @@ static int outside_shutdown(struct socket *sock, int how)
 	unsigned long link;
 	int error = 0;
 
-	if (!link_of(sk))
-		return own(sock)->shutdown(sock, how);
+	if (!link_of(sk)) {
+		error = own(sock)->shutdown(sock, how);
+		lock_sock(sk);
+		/* That ends the listening, when it is receiving that is shut. */
+		if (sk->sk_state == TCP_CLOSE)
+			leave_place(sk);
+		release_sock(sk);
+		return error;
+	}
 	if (how < SHUT_RD || how > SHUT_RDWR)
 		return -EINVAL;
 	lock_sock(sk);
@@ -487,6 +751,8 @@ static void __init take(int which, struct proto *proto, const struct proto_ops *
 	made->release = outside_release;
 	made->bind = outside_bind;
 	made->connect = outside_connect;
+	made->listen = outside_listen;
+	made->accept = outside_accept;
 	made->getname = outside_getname;
 	made->poll = outside_poll;
 	made->ioctl = outside_ioctl;

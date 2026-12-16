@@ -420,6 +420,10 @@ jobs:
             echo "the program's datagrams did not reach the network" >&2
             exit 1
           fi
+          if ! grep -q "init: somebody elsewhere connected to the guest" "$RUNNER_TEMP/guest.txt"; then
+            echo "nobody could connect to where the guest's program listens" >&2
+            exit 1
+          fi
           if ! grep -q "Free page reporting enabled" "$RUNNER_TEMP/guest.txt"; then
             echo "the kernel does not tell the host of the memory it frees" >&2
             exit 1

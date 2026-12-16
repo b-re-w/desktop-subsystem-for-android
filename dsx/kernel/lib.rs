@@ -8,6 +8,7 @@
 //! - [`image`]: reading the kernel's image and placing it in memory.
 //! - [`fault`]: a fault in the kernel's code, taken and reported instead of ending the process.
 //! - [`links`]: connections between programs of the guest and programs of the host.
+//! - [`listens`]: where others connect to a program of the guest.
 //! - [`owners`]: which of the kernel's pages live in the memory of a guest process.
 //! - `shown`: the pages of host files that the kernel has among its own.
 //! - `time`: the clock, the timer and the waiting that the host gives the kernel.
@@ -22,6 +23,7 @@ pub mod datagrams;
 pub mod fault;
 pub mod image;
 pub mod links;
+pub mod listens;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod owners;
 #[cfg(all(target_arch = "x86_64", windows))]

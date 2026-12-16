@@ -6,6 +6,7 @@
 use super::{Carrier, Keeper, Link, Program};
 use std::ffi::c_void;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, INVALID_HANDLE_VALUE,
@@ -160,6 +161,7 @@ pub(crate) struct Busy {
     /// The handle, until it is closed.
     handle: Mutex<Option<HANDLE>>,
     io: PTP_IO,
+    over: AtomicBool,
     /// How the host closes such a handle.
     shut: unsafe fn(HANDLE),
 }
@@ -188,6 +190,7 @@ impl Busy {
         Ok(Self {
             handle: Mutex::new(Some(handle)),
             io,
+            over: AtomicBool::new(false),
             shut,
         })
     }
@@ -265,16 +268,23 @@ impl Busy {
         }
     }
 
-    pub(crate) fn close(&self) {
+    /// Closes the handle at once, and what is under way on it ends as given up. [`Busy::close`]
+    /// is still to be called when it has.
+    pub(crate) fn abandon(&self) {
         let open = (self.handle.lock())
             .unwrap_or_else(|held| held.into_inner())
             .take();
         if let Some(handle) = open {
-            // SAFETY: the one owner closes it, when nothing is under way.
-            unsafe {
-                (self.shut)(handle);
-                CloseThreadpoolIo(self.io);
-            }
+            // SAFETY: the one owner closes it, once.
+            unsafe { (self.shut)(handle) };
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.abandon();
+        if !self.over.swap(true, Ordering::AcqRel) {
+            // SAFETY: nothing is under way, and it is done once.
+            unsafe { CloseThreadpoolIo(self.io) };
         }
     }
 }

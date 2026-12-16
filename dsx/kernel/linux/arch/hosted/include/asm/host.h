@@ -434,6 +434,23 @@ struct hosted_host {
 			      const void *bytes, unsigned long length);
 	long (*datagram_receive)(unsigned long link, void *to, unsigned long room,
 				 struct hosted_address *from);
+	/*
+	 * Connections that come in. socket_bind takes the address `at` of the host for a socket of
+	 * the process as socket_connect does, with a port the host chooses when it has none, and
+	 * returns a number as for a connection, or a negative error number. With `ipv6_alone` the
+	 * address that stands for all is not for IPv4 as well. socket_here says the address.
+	 * socket_listen lets others connect to it, and the host keeps so many of them.
+	 *
+	 * link_state says HOSTED_LINK_BYTES while one waits, and the interrupt tells of it.
+	 * socket_accept returns its number, a connection's like any other, and writes whose it is.
+	 * -EAGAIN when there is none, and -ECONNABORTED when it left again. link_close gives
+	 * the address up.
+	 */
+	long (*socket_bind)(unsigned long thread, const struct hosted_address *at,
+			    unsigned long ipv6_alone);
+	long (*socket_listen)(unsigned long thread, unsigned long place, unsigned long backlog);
+	long (*socket_accept)(unsigned long thread, unsigned long place,
+			      struct hosted_address *from);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */

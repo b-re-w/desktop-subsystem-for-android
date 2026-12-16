@@ -18,7 +18,7 @@ use std::thread::JoinHandle;
 
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
-use crate::links::{Links, Program, Setting};
+use crate::links::{Links, Program, Setting, BYTES};
 #[cfg(windows)]
 use crate::shown::Shown;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
@@ -209,6 +209,9 @@ pub struct HostTable {
     ) -> i64,
     datagram_receive:
         unsafe extern "sysv64" fn(link: u64, to: *mut u8, room: u64, from: *mut Address) -> i64,
+    socket_bind: unsafe extern "sysv64" fn(thread: u64, at: *const Address, ipv6_alone: u64) -> i64,
+    socket_listen: unsafe extern "sysv64" fn(thread: u64, place: u64, backlog: u64) -> i64,
+    socket_accept: unsafe extern "sysv64" fn(thread: u64, place: u64, from: *mut Address) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -639,6 +642,58 @@ extern "sysv64" fn datagram_receive(link: u64, to: *mut u8, room: u64, from: *mu
         }
         Some(Err(error)) => -i64::from(error),
         None => -i64::from(crate::datagrams::AGAIN),
+    }
+}
+
+extern "sysv64" fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
+    // SAFETY: the kernel passes an address it keeps until this returns.
+    let at = unsafe { (*at).get() };
+    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
+    else {
+        return NO_SOCKET;
+    };
+    let Ok(socket) = spaces.socket(thread, at.is_ipv6(), false) else {
+        return NO_SOCKET;
+    };
+    match links.bind(socket, at, ipv6_alone != 0) {
+        Ok(place) => place as i64,
+        Err(error) => -i64::from(error),
+    }
+}
+
+/// A socket of the guest thread's process for who comes to `place` next.
+fn socket_for(links: &Links, thread: u64, place: u64) -> Option<usize> {
+    let ipv6 = links.ipv6(place)?;
+    spaces()?.socket(thread.checked_sub(1)?, ipv6, false).ok()
+}
+
+extern "sysv64" fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
+    let Some(links) = links() else {
+        return NO_SOCKET;
+    };
+    let Some(socket) = socket_for(links, thread, place) else {
+        return NO_SOCKET;
+    };
+    links
+        .listen(place, socket, backlog.try_into().unwrap_or(i32::MAX))
+        .map_or_else(|error| -i64::from(error), |()| 0)
+}
+
+extern "sysv64" fn socket_accept(thread: u64, place: u64, from: *mut Address) -> i64 {
+    let nobody = -i64::from(crate::listens::AGAIN);
+    let Some(links) = links().filter(|links| links.state(place) & BYTES != 0) else {
+        return nobody;
+    };
+    let Some(socket) = socket_for(links, thread, place) else {
+        return NO_SOCKET;
+    };
+    match links.accept(place, socket) {
+        Ok((link, whose)) => {
+            // SAFETY: the kernel passes room of its own to be written.
+            unsafe { *from = Address::of(whose) };
+            link as i64
+        }
+        Err(error) => -i64::from(error),
     }
 }
 
@@ -1504,6 +1559,9 @@ on_the_hosts_stack! {
     table_datagram_peer => datagram_peer;
     table_datagram_send => datagram_send;
     table_datagram_receive => datagram_receive;
+    table_socket_bind => socket_bind;
+    table_socket_listen => socket_listen;
+    table_socket_accept => socket_accept;
 }
 
 extern "sysv64" {
@@ -1604,6 +1662,9 @@ extern "sysv64" {
     fn table_datagram_peer(link: u64, to: *const Address) -> i64;
     fn table_datagram_send(link: u64, to: *const Address, bytes: *const u8, length: u64) -> i64;
     fn table_datagram_receive(link: u64, to: *mut u8, room: u64, from: *mut Address) -> i64;
+    fn table_socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64;
+    fn table_socket_listen(thread: u64, place: u64, backlog: u64) -> i64;
+    fn table_socket_accept(thread: u64, place: u64, from: *mut Address) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1840,6 +1901,9 @@ pub fn run_with(
         datagram_peer: table_datagram_peer,
         datagram_send: table_datagram_send,
         datagram_receive: table_datagram_receive,
+        socket_bind: table_socket_bind,
+        socket_listen: table_socket_listen,
+        socket_accept: table_socket_accept,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

@@ -176,6 +176,110 @@ fn fr28_a_connection_given_up_before_it_is_made_goes() {
     }
 }
 
+mod listens {
+    use super::{socket, Guest, SOON};
+    use dsx_kernel::links::{BROKEN, BYTES, ENDED, MADE};
+    use dsx_kernel::listens::{AGAIN, WENT};
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+
+    fn listening(guest: &Guest) -> (u64, SocketAddr) {
+        let here = "127.0.0.1:0".parse().unwrap();
+        let place = guest.links.bind(socket(), here, false).unwrap();
+        let here = guest.links.here(place).unwrap();
+        assert_ne!(here.port(), 0);
+        guest.links.listen(place, socket(), 8).unwrap();
+        (place, here)
+    }
+
+    #[test]
+    fn fr28_others_connect_to_where_the_guest_listens() {
+        let guest = Guest::new();
+        let (place, here) = listening(&guest);
+        assert_eq!(guest.links.accept(place, socket()), Err(AGAIN));
+        // More than one, as each needs a socket made for it.
+        let others: Vec<_> = (0..3).map(|_| TcpStream::connect(here).unwrap()).collect();
+        for mut other in others {
+            guest.wait(place, BYTES);
+            let (link, whose) = guest.links.accept(place, socket()).unwrap();
+            assert_eq!(whose, other.local_addr().unwrap());
+            assert_eq!(guest.links.here(link), Some(here));
+            assert_eq!(guest.links.state(link) & (MADE | ENDED | BROKEN), MADE);
+            other.set_read_timeout(Some(SOON)).unwrap();
+            other.write_all(b"hello").unwrap();
+            assert_eq!(guest.receive(link, 5), b"hello");
+            guest.send(link, b"you too");
+            let mut back = [0; 7];
+            other.read_exact(&mut back).unwrap();
+            assert_eq!(&back, b"you too");
+            guest.links.close(link);
+            assert_eq!(other.read(&mut back).unwrap(), 0);
+        }
+        assert_eq!(guest.links.state(place), 0);
+        guest.links.close(place);
+        assert_eq!(guest.links.state(place), ENDED | BROKEN);
+    }
+
+    #[test]
+    fn fr28_the_port_is_the_guests_alone_until_it_gives_it_up() {
+        let guest = Guest::new();
+        let (place, here) = listening(&guest);
+        assert_eq!(guest.links.bind(socket(), here, false), Err(98));
+        assert!(TcpListener::bind(here).is_err());
+        let other = TcpStream::connect(here).unwrap();
+        guest.wait(place, BYTES);
+        // With nobody taken, whoever came sees the end too.
+        guest.links.close(place);
+        other.set_read_timeout(Some(SOON)).unwrap();
+        assert!(!matches!((&other).read(&mut [0; 1]), Ok(1)));
+        drop(other);
+        assert!(TcpStream::connect(here).is_err());
+    }
+
+    /// As when a server is started again.
+    #[test]
+    fn fr28_a_port_is_taken_again_while_its_connections_last() {
+        let guest = Guest::new();
+        let (place, here) = listening(&guest);
+        let mut other = TcpStream::connect(here).unwrap();
+        guest.wait(place, BYTES);
+        let (link, _) = guest.links.accept(place, socket()).unwrap();
+        guest.links.close(place);
+        let place = guest.links.bind(socket(), here, false).unwrap();
+        guest.links.listen(place, socket(), 8).unwrap();
+        let _another = TcpStream::connect(here).unwrap();
+        guest.wait(place, BYTES);
+        other.write_all(b"still").unwrap();
+        assert_eq!(guest.receive(link, 5), b"still");
+        // This side ends it, so that the host keeps the connection for a while.
+        guest.links.close(link);
+        guest.links.close(place);
+        let place = guest.links.bind(socket(), here, false).unwrap();
+        guest.links.close(place);
+    }
+
+    #[test]
+    fn fr28_who_left_before_the_guest_asked_holds_up_nobody() {
+        let guest = Guest::new();
+        let (place, here) = listening(&guest);
+        drop(TcpStream::connect(here).unwrap());
+        let other = TcpStream::connect(here).unwrap();
+        loop {
+            guest.wait(place, BYTES);
+            match guest.links.accept(place, socket()) {
+                Ok((link, whose)) => {
+                    guest.links.close(link);
+                    if whose == other.local_addr().unwrap() {
+                        break;
+                    }
+                }
+                Err(error) => assert_eq!(error, WENT),
+            }
+        }
+        guest.links.close(place);
+    }
+}
+
 mod datagrams {
     use super::{Guest, SOON};
     use dsx_kernel::datagrams::AGAIN;

@@ -139,7 +139,8 @@
  * program that sends back what it is sent: 37. one is made, waited for or not, carries much at
  * once and one word, and ends in one direction and then the other. Where nobody takes a
  * connection the program hears so. Where the host gave the address of another computer, that one
- * answers.
+ * answers. It also listens itself, and is told of who comes from elsewhere as of who comes from
+ * within.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -2943,12 +2944,12 @@ outsider:
 	leaq	peer_path(%rip), %rdi
 	call	read_whole
 	js	far_away			/* the host gave no such address */
-	cmpq	$32, %r15
+	cmpq	$48, %r15
 	movb	$'a', %r15b
 	jne	not_outside
 	leaq	text(%rip), %rsi
 	leaq	peer(%rip), %rdi
-	movl	$32, %ecx
+	movl	$48, %ecx
 	rep movsb
 
 	/* Connected, with the other side's address and one of this side. */
@@ -3308,6 +3309,231 @@ outsider:
 	syscall
 	testq	%rax, %rax
 	jnz	not_outside
+
+	/*
+	 * It listens at a port the kernel chooses, for everybody. r12 is that socket, r13 that of who
+	 * came and r14 that by which it asks to be called.
+	 */
+	movb	$'A', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movq	$0, address(%rip)
+	movq	$0, address + 8(%rip)
+	movw	$AF_INET, address(%rip)
+	movl	$49, %eax		/* bind */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$50, %eax		/* listen */
+	movq	%r12, %rdi
+	movl	$8, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movb	$'B', %r15b
+	movl	$16, address_length(%rip)
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movzwl	address + 2(%rip), %ebp
+	testl	%ebp, %ebp
+	jz	not_outside
+	movb	$'C', %r15b
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+
+	/* The program of the host that calls back is asked twice, and the second one is waited for. */
+	movl	$2, %ebx
+2:
+	movb	$'D', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r14
+	movl	$42, %eax		/* connect */
+	movq	%r14, %rdi
+	leaq	peer + 32(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movw	%bp, text(%rip)
+	movl	$1, %eax		/* write */
+	movq	%r14, %rdi
+	leaq	text(%rip), %rsi
+	movl	$2, %edx
+	syscall
+	cmpq	$2, %rax
+	jne	not_outside
+	movb	$'E', %r15b
+	cmpl	$1, %ebx
+	je	1f
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$10000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	cmpw	$1, link_wait + 6(%rip)
+	jne	not_outside
+1:
+	movb	$'F', %r15b
+	movl	$16, address_length(%rip)
+	movl	$43, %eax		/* accept */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r13
+	movl	address + 4(%rip), %eax
+	cmpl	peer + 4(%rip), %eax
+	jne	not_outside
+	movb	$'G', %r15b
+	movl	$16, address_length(%rip)
+	movl	$51, %eax		/* getsockname */
+	movq	%r13, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	cmpw	%bp, address + 2(%rip)
+	jne	not_outside
+	movb	$'H', %r15b
+	movl	$45, %eax		/* recvfrom */
+	movq	%r13, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	movl	$256, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$8, %rax
+	jne	not_outside
+	movq	called(%rip), %rax
+	cmpq	%rax, text(%rip)
+	jne	not_outside
+	movb	$'I', %r15b
+	movl	$1, %eax		/* write */
+	movq	%r13, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	cmpq	$8, %rax
+	jne	not_outside
+	movl	$45, %eax		/* recvfrom */
+	movq	%r13, %rdi
+	leaq	text + 8(%rip), %rsi
+	movl	$8, %edx
+	movl	$256, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$8, %rax
+	jne	not_outside
+	movq	called(%rip), %rax
+	cmpq	%rax, text + 8(%rip)
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r14, %rdi
+	syscall
+	decl	%ebx
+	jnz	2b
+
+	/* One of its own comes to the same socket, and nobody else is there then. */
+	movb	$'J', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r14
+	movq	$0, address(%rip)
+	movw	$AF_INET, address(%rip)
+	movw	%bp, address + 2(%rip)
+	movl	$0x0100007f, address + 4(%rip)
+	movl	$42, %eax		/* connect */
+	movq	%r14, %rdi
+	leaq	address(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movb	$'K', %r15b
+	movl	$16, address_length(%rip)
+	movl	$43, %eax		/* accept */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r13
+	cmpl	$0x0100007f, address + 4(%rip)
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r14, %rdi
+	syscall
+	movb	$'L', %r15b
+	movl	$72, %eax		/* fcntl: F_SETFL */
+	movq	%r12, %rdi
+	movl	$4, %esi
+	movl	$O_NONBLOCK, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$43, %eax		/* accept */
+	movq	%r12, %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	cmpq	$-EAGAIN, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	called_line(%rip), %rsi
+	movl	$(called_line_end - called_line), %edx
+	syscall
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
@@ -4407,6 +4633,11 @@ peer_path:
 	.asciz	"/host/peer.addr"
 far_path:
 	.asciz	"/host/far.addr"
+called:
+	.ascii	"calling\n"
+called_line:
+	.ascii	"init: somebody elsewhere connected to the guest\n"
+called_line_end:
 far_line:
 	.ascii	"init: another computer answered\n"
 far_line_end:
@@ -4712,7 +4943,7 @@ text:
 	.skip	TEXT_SIZE
 /* The thirty-seventh check: the two addresses it is given, and others. */
 peer:
-	.skip	32
+	.skip	48
 address:
 	.skip	32
 mapped:

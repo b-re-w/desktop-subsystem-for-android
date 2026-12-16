@@ -14,6 +14,7 @@
 //! `sockets.mingw.rs`).
 
 use crate::datagrams::Datagrams;
+use crate::listens::Listens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem::MaybeUninit;
@@ -39,6 +40,10 @@ mod sockets {
         _: Option<SocketAddr>,
         _: SocketAddr,
     ) -> Result<(), i32> {
+        Err(UNREACHABLE)
+    }
+
+    pub(super) fn accepted(_: &Arc<Link>, _: usize) -> Result<SocketAddr, i32> {
         Err(UNREACHABLE)
     }
 }
@@ -133,6 +138,10 @@ trait Carrier: Send + Sync {
     fn finish(&self) {}
     fn set(&self, _: Setting) {}
     /// The socket it is carried by, if it is one.
+    #[cfg_attr(
+        not(windows),
+        expect(dead_code, reason = "only Windows has sockets here")
+    )]
     fn socket(&self) -> Option<usize> {
         None
     }
@@ -450,6 +459,7 @@ pub struct Links {
     programs: Vec<Program>,
     shared: Arc<Shared>,
     datagrams: Datagrams,
+    listens: Listens,
 }
 
 impl Links {
@@ -463,6 +473,7 @@ impl Links {
                 raise: Box::new(raise),
             }),
             datagrams: Datagrams::default(),
+            listens: Listens::default(),
         }
     }
 
@@ -526,6 +537,43 @@ impl Links {
             })
     }
 
+    /// Has the host's `socket` be at `at`, where nobody else is then, and returns a number as for
+    /// a connection. With port 0 the host chooses one; [`Links::here`] says. With `ipv6_alone` an
+    /// address that stands for all is not for IPv4 as well. The socket is this function's to
+    /// close.
+    pub fn bind(&self, socket: usize, at: SocketAddr, ipv6_alone: bool) -> Result<u64, i32> {
+        self.listens.bind(&self.shared, socket, at, ipv6_alone)
+    }
+
+    /// Whether the sockets given to [`Links::listen`] and [`Links::accept`] for `place` are to be
+    /// for IPv6. `None` when there is no such place.
+    pub fn ipv6(&self, place: u64) -> Option<bool> {
+        self.listens.ipv6(place)
+    }
+
+    /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
+    /// gets the host's `socket`, which is this function's to close.
+    pub fn listen(&self, place: u64, socket: usize, backlog: i32) -> Result<(), i32> {
+        let listens = self.listens.listen(place, backlog);
+        // Without a socket given, it is closed.
+        self.listens.provide(place, socket).and(listens)
+    }
+
+    /// The connection of who came to `place`, and whose it is. The next one gets the host's
+    /// `socket`, which is this function's to close. [`crate::listens::AGAIN`] when nobody came,
+    /// which the state says by [`BYTES`], and [`crate::listens::WENT`] when they left again.
+    pub fn accept(&self, place: u64, socket: usize) -> Result<(u64, SocketAddr), i32> {
+        let came = self.listens.take(place);
+        // What is wrong with it is heard of when the next one is asked for.
+        let _ = self.listens.provide(place, socket);
+        let link = self.begin();
+        came.and_then(|came| sockets::accepted(&link, came))
+            .map(|peer| (link.number, peer))
+            .inspect_err(|_| {
+                self.shared.open().1.remove(&link.number);
+            })
+    }
+
     /// Has the host's `socket` send and take datagrams, and returns a number as for a
     /// connection. Its port is `port` if the host has that free; [`Links::here`] says. The
     /// socket is this function's to close.
@@ -563,7 +611,7 @@ impl Links {
     pub fn here(&self, link: u64) -> Option<SocketAddr> {
         match self.link(link) {
             Some(link) => link.state().here,
-            None => self.datagrams.here(link),
+            None => (self.datagrams.here(link)).or_else(|| self.listens.here(link)),
         }
     }
 
@@ -603,7 +651,10 @@ impl Links {
     /// [`BYTES`], [`SPACE`], [`MADE`], [`ENDED`] and [`BROKEN`], those that hold.
     pub fn state(&self, link: u64) -> u64 {
         let Some(link) = self.link(link) else {
-            return self.datagrams.state(link);
+            return match self.listens.ipv6(link) {
+                Some(_) => self.listens.state(link),
+                None => self.datagrams.state(link),
+            };
         };
         let state = link.state();
         [
@@ -670,6 +721,7 @@ impl Links {
     pub fn close(&self, link: u64) {
         self.end(link);
         self.datagrams.close(link);
+        self.listens.close(link);
         self.shared.open().1.remove(&link);
         self.shared.news().remove(&link);
     }

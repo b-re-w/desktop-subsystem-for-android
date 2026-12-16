@@ -8,8 +8,8 @@ use std::sync::{Arc, OnceLock};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{self as win32, HANDLE};
 use windows_sys::Win32::Networking::WinSock::{
-    self as winsock, bind, closesocket, getsockname, ioctlsocket, recv, setsockopt, shutdown,
-    WSAGetLastError, WSAIoctl, WSARecv, WSAStartup, AF_INET, AF_INET6, FIONBIO, IN6_ADDR,
+    self as winsock, bind, closesocket, getpeername, getsockname, ioctlsocket, recv, setsockopt,
+    shutdown, WSAGetLastError, WSAIoctl, WSARecv, WSAStartup, AF_INET, AF_INET6, FIONBIO, IN6_ADDR,
     IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, LINGER, LPFN_CONNECTEX, SD_SEND,
     SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_IN6_0,
     SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_KEEPALIVE, SO_LINGER,
@@ -336,6 +336,29 @@ impl Carrier for Stream {
     fn close(&self) {
         self.0.close();
     }
+}
+
+/// Has `link` be the connection that `socket` is already, and returns whose it is.
+pub(super) fn accepted(link: &Arc<Link>, socket: usize) -> Result<SocketAddr, i32> {
+    // SAFETY: the caller gives the socket away.
+    let busy = unsafe { Busy::new(socket as HANDLE, close_socket) };
+    let busy = busy.map_err(number_of)?;
+    let mut at_once = 1;
+    // SAFETY: a word of this function's.
+    if unsafe { ioctlsocket(socket, FIONBIO, &mut at_once) } != 0 {
+        return Err(last());
+    }
+    // SAFETY: zeros are no address.
+    let mut place: SOCKADDR_STORAGE = unsafe { std::mem::zeroed() };
+    let mut length = size_of_val(&place) as i32;
+    // SAFETY: room of the size given.
+    if unsafe { getpeername(socket, (&raw mut place).cast(), &mut length) } != 0 {
+        return Err(last());
+    }
+    let peer = address(&place).ok_or(0)?;
+    let _ = link.carrier.set(Box::new(Stream(Arc::new(busy))));
+    link.reached(here(socket));
+    Ok(peer)
 }
 
 /// Has `link` be the connection to `to`.
