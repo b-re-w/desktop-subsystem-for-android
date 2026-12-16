@@ -409,6 +409,15 @@ quoted figures from before 1.0 as current, and made issues when asked for pull r
    Say what you will do and wait when the next step is the owner's choice. On 2026-11-23 a
    session started reverting a merged change while the owner's question was still
    unanswered.
+7. **Look for the better way before asking, not after.** A question to the owner comes with
+   the research already done: the other ways to meet the same need, what each costs, which
+   of them keep the SPEC as it is, and which one to take. First look for a way that needs no
+   exception to a requirement; ask for an exception only after showing that no other way
+   works, and say what was checked. Never ask whether to research further: if a better way
+   may exist, look for it, then ask once with the result. When the research leaves one way
+   that fits the SPEC, take it and say so instead of asking. On 2026-12-17 a session asked
+   for an exception to FR-28 (a network device in the guest kernel), and the way that needs
+   no exception was found only after the owner told it to research.
 
 ## When something breaks
 
