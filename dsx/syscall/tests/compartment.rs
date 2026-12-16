@@ -637,3 +637,120 @@ fn fr48_a_thread_with_the_trap_flag_leaves_after_each_instruction() {
         }
     }
 }
+
+/// Longer than a processor rests before another thread may have it.
+const A_WHILE: std::time::Duration = std::time::Duration::from_millis(5);
+
+#[test]
+fn nfr1_threads_that_wait_leave_their_processors_to_others_and_keep_their_registers() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, VECTORS, Access::READ_WRITE);
+    let mut threads: Vec<_> = (0..40)
+        .map(|number| {
+            let mut thread = compartment
+                .thread(CODE_AT, DATA_AT + 0x1000)
+                .expect("a thread");
+            let mut frame = thread.frame().unwrap();
+            frame[x86_64::FRAME_FS_BASE] = DATA_AT + number;
+            frame[15] = number;
+            thread.set_frame(&frame).unwrap();
+            assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            std::thread::sleep(A_WHILE);
+            (number, thread)
+        })
+        .collect();
+    let made = compartment.processors();
+    assert!(made < 8, "{made} processors for threads that only wait");
+
+    for (number, thread) in &mut threads {
+        assert_eq!(thread.get(&[Reg::R15]).unwrap(), [*number]);
+        // The second call reads the vector register the code set before the first.
+        assert_eq!(thread.run().unwrap(), Exit::Syscall);
+        let frame = thread.frame().unwrap();
+        assert_eq!(frame[0], 0x42, "thread {number}");
+        assert_eq!(frame[15], *number);
+        assert_eq!(frame[x86_64::FRAME_FS_BASE], DATA_AT + *number);
+        if thread.features() & AVX != 0 {
+            let area = thread.extended().unwrap();
+            assert_eq!(area[YMM2_UPPER..][..16], [0xFF; 16], "thread {number}");
+        }
+        std::thread::sleep(A_WHILE / 2);
+    }
+}
+
+#[test]
+fn fr48_a_stop_finds_a_thread_whose_processor_another_one_has() {
+    let Some(_turn) = hypervisor() else { return };
+    let (compartment, _text, _page) = with_code(SyscallTrap::Target, TWO_CALLS, Access::READ_WRITE);
+    let mut waits = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    assert_eq!(waits.run().unwrap(), Exit::Syscall);
+    std::thread::sleep(A_WHILE);
+    let mut other = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    assert_eq!(compartment.processors(), 1);
+
+    compartment.stop(waits.place()).unwrap();
+    assert_eq!(other.run().unwrap(), Exit::Syscall);
+    assert_eq!(waits.run().unwrap(), Exit::Stopped);
+    assert_eq!(waits.run().unwrap(), Exit::Syscall);
+}
+
+#[test]
+fn fr48_more_threads_than_the_host_has_processors_for_run_at_once() {
+    let Some(_turn) = hypervisor() else { return };
+    const THREADS: u64 = 300;
+    // again: syscall; jmp again
+    let (compartment, _text, _page) = with_code(
+        SyscallTrap::Target,
+        &[0x0F, 0x05, 0xEB, 0xFC],
+        Access::READ_WRITE,
+    );
+    let ready = std::sync::Barrier::new(THREADS as usize);
+    std::thread::scope(|scope| {
+        for number in 0..THREADS {
+            let (compartment, ready) = (&compartment, &ready);
+            scope.spawn(move || {
+                let mut thread = compartment
+                    .thread(CODE_AT, DATA_AT + 0x1000)
+                    .expect("a thread");
+                thread.set(&[(Reg::R15, Value::Word(number))]).unwrap();
+                ready.wait();
+                for _ in 0..200 {
+                    assert_eq!(thread.run().unwrap(), Exit::Syscall);
+                    assert_eq!(thread.get(&[Reg::R15]).unwrap(), [number]);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn fr54_the_time_stamp_goes_forward_from_one_processor_to_another() {
+    let Some(_turn) = hypervisor() else { return };
+    // again: rdtsc; syscall; jmp again
+    let (compartment, _text, _page) = with_code(
+        SyscallTrap::Target,
+        &[0x0F, 0x31, 0x0F, 0x05, 0xEB, 0xFA],
+        Access::READ_WRITE,
+    );
+    let mut threads: Vec<_> = (0..4)
+        .map(|_| {
+            compartment
+                .thread(CODE_AT, DATA_AT + 0x1000)
+                .expect("a thread")
+        })
+        .collect();
+    let mut last = 0;
+    for _ in 0..1000 {
+        for thread in &mut threads {
+            assert_eq!(thread.run().unwrap(), Exit::Syscall);
+            let half = thread.get(&[Reg::Rdx, Reg::Rax]).unwrap();
+            let now = half[0] << 32 | half[1];
+            assert!(now > last, "{now} after {last}");
+            last = now;
+        }
+    }
+}
