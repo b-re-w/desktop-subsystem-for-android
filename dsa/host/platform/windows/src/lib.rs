@@ -153,6 +153,8 @@ pub mod installer_actions;
 #[cfg(windows)]
 pub mod jump_list;
 #[cfg(windows)]
+pub mod kernel_process;
+#[cfg(windows)]
 pub mod locked_disk;
 #[cfg(windows)]
 pub mod machine_user_folder;

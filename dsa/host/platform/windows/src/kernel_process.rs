@@ -1,0 +1,434 @@
+//! Android with its kernel as a program of this host: the session's guest launcher where there
+//! is no VM.
+//!
+//! A start puts `dsx-process-kernel` in the host's container with the image's kernel, the boot's
+//! first files and the folder of Android's disks, and gives it one named pipe for each program
+//! of the host that Android's services reach. The container is let into those folders and
+//! pipes and nothing else. What the kernel prints goes to the console log, as a VM's does.
+//!
+//! The kernel runs as this process's user, so this serves a host that runs as the user whose
+//! Android it is.
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::windows::io::FromRawHandle;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, SystemTime};
+
+use dsa_host_core::session::{GuestExit, GuestLauncher};
+use dsa_host_core::start_failure::FailureSide;
+use dsa_host_core::vsock_ports::device;
+use dsa_protocol::auth::BootSecret;
+use dsx_process::contain::{Contained, Container};
+use windows_sys::Win32::System::Pipes::CreatePipe;
+
+use crate::android_vm::{write_boot_initrd, BootconfigSource, ConfigSource, TransientFile};
+use crate::console_log::{boot_header, ConsoleLog};
+use crate::guest_address::{pipe_name, GuestAddress, KERNEL_CONTAINER};
+use crate::guid::Guid;
+use crate::vm::AndroidVmConfig;
+use crate::vm_listener::VmIdSlot;
+
+/// The programs of the host that Android's services reach, each as a device of the guest.
+const DEVICES: [&str; 10] = [
+    device::CONTROL,
+    device::LOG,
+    device::KEYMINT,
+    device::DNS,
+    device::GRAPHICS,
+    device::GRAPHICS_PROCESS,
+    device::AUDIO,
+    device::VIDEO,
+    device::CAMERA,
+    device::SENSORS,
+];
+
+/// The name the kernel mounts the folder of Android's disks by, which is also how its command
+/// line names the files in it (`hosted_disk=system=image/system.img`).
+const DISKS: &str = "image";
+
+/// How long the last of the console may take to come once the kernel has ended.
+const CONSOLE_DRAIN: Duration = Duration::from_secs(2);
+
+/// Starts and stops Android's kernel process.
+pub struct KernelLauncher {
+    /// The user's name for it, which the log goes by.
+    id: String,
+    config: ConfigSource,
+    bootconfig: BootconfigSource,
+    /// `dsx-process-kernel`, beside the program of the guest's processes.
+    program: PathBuf,
+    disks: PathBuf,
+    console_log: PathBuf,
+    boot_dir: PathBuf,
+    slot: VmIdSlot,
+    running: Option<Running>,
+    /// What the last finished boot's console says, for a start that failed.
+    report: Option<String>,
+    /// Whether the last start got as far as running the kernel.
+    started: bool,
+}
+
+struct Running {
+    kernel: Arc<Contained>,
+    watch: Arc<Watch>,
+    console: Arc<Mutex<ConsoleLog>>,
+    /// What lets the container into the folders it needs, taken back when this goes.
+    _admitted: Admitted,
+}
+
+/// What the thread that reads the console tells when the kernel has ended.
+#[derive(Default)]
+struct Watch {
+    end: Mutex<End>,
+    ended: Condvar,
+}
+
+#[derive(Default)]
+struct End {
+    /// The code the kernel's process ended with, or why that is not known.
+    code: Option<Result<u32, String>>,
+    tell: Option<GuestExit>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The folders a container was let into, which are closed to it again when this is dropped.
+struct Admitted {
+    container: Container,
+    folders: Vec<PathBuf>,
+}
+
+impl Admitted {
+    fn open(name: &str) -> Result<Admitted, String> {
+        Ok(Admitted {
+            container: Container::open(name)
+                .map_err(|why| format!("the container for Android could not be made: {why}"))?,
+            folders: Vec::new(),
+        })
+    }
+
+    fn admit(&mut self, folder: &Path, writing: bool) -> Result<(), String> {
+        match writing {
+            true => self.container.admit_writing(folder),
+            false => self.container.admit(folder),
+        }
+        .map_err(|why| format!("Android could not be let into {}: {why}", folder.display()))?;
+        self.folders.push(folder.to_path_buf());
+        Ok(())
+    }
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        for folder in &self.folders {
+            match self.container.dismiss(folder) {
+                // The boot's own folder goes as soon as the kernel has read it.
+                Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+                Err(why) => eprintln!("{} stays open to Android: {why}", folder.display()),
+                Ok(()) => {}
+            }
+        }
+    }
+}
+
+/// One boot's first files, in a folder of their own: they hold the boot's secret, and the
+/// container is let into the whole folder.
+struct BootFolder {
+    files: Option<TransientFile>,
+    folder: PathBuf,
+}
+
+impl Drop for BootFolder {
+    fn drop(&mut self) {
+        self.files = None;
+        let _ = std::fs::remove_dir(&self.folder);
+    }
+}
+
+/// The two ends of a pipe, to read from and to write to.
+fn output_pipe() -> io::Result<(File, File)> {
+    let (mut read, mut write) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: places of this function's for two handles, which no child inherits.
+    if unsafe { CreatePipe(&mut read, &mut write, std::ptr::null(), 64 * 1024) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: both handles were just made and nothing else holds them.
+    Ok(unsafe {
+        (
+            File::from_raw_handle(read.cast()),
+            File::from_raw_handle(write.cast()),
+        )
+    })
+}
+
+/// An ID no other start has.
+fn new_id() -> Result<Guid, String> {
+    let mut bytes = [0; 16];
+    getrandom::getrandom(&mut bytes).map_err(|why| format!("no random numbers: {why}"))?;
+    let number = u128::from_ne_bytes(bytes);
+    Ok(Guid::new(
+        number as u32,
+        (number >> 32) as u16,
+        (number >> 48) as u16,
+        ((number >> 64) as u64).to_ne_bytes(),
+    ))
+}
+
+/// The kernel program's arguments for one start.
+fn arguments(vm: &AndroidVmConfig, id: Guid, first_files: &Path, disks: &Path) -> Vec<String> {
+    let mut arguments = vec!["--memory".to_owned(), vm.memory_mb.to_string()];
+    let mut option = |name: &str, value: String| arguments.extend([name.to_owned(), value]);
+    option("--first-files", first_files.display().to_string());
+    option("--folder", format!("{DISKS}={}", disks.display()));
+    for device in DEVICES {
+        let pipe = crate::pipe::pipe_path(&pipe_name(id, device));
+        option("--link", format!("{device}={pipe}"));
+    }
+    arguments.push(vm.kernel.display().to_string());
+    // The boot's secret is in the bootconfig at the end of the first files.
+    arguments.push(format!(
+        "maxcpus={} {} {}",
+        vm.processors,
+        dsa_host_core::bootconfig::CMDLINE_FLAG,
+        vm.kernel_cmdline.trim()
+    ));
+    arguments
+}
+
+impl KernelLauncher {
+    /// Starts Android with `program` (`dsx-process-kernel`) and the disks in the folder `disks`,
+    /// reading the rest from `config` at each start.
+    pub fn new(
+        id: &str,
+        program: PathBuf,
+        disks: PathBuf,
+        console_log: PathBuf,
+        boot_dir: PathBuf,
+        config: ConfigSource,
+        bootconfig: BootconfigSource,
+    ) -> KernelLauncher {
+        KernelLauncher {
+            id: id.to_owned(),
+            config,
+            bootconfig,
+            program,
+            disks,
+            console_log,
+            boot_dir,
+            slot: VmIdSlot::default(),
+            running: None,
+            report: None,
+            started: false,
+        }
+    }
+
+    /// Where the running guest is, for whoever listens for it.
+    pub fn vm_id_slot(&self) -> VmIdSlot {
+        self.slot.clone()
+    }
+
+    fn run(&mut self, secret: &BootSecret) -> Result<Running, String> {
+        let vm = (self.config)()?;
+        let id = new_id()?;
+        let initrd = vm
+            .initrd
+            .clone()
+            .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
+        let mut boot = BootFolder {
+            files: None,
+            folder: self.boot_dir.join(id.to_string()),
+        };
+        let first_files = boot.folder.join("first-files");
+        let more = (self.bootconfig)(&vm);
+        boot.files = Some(write_boot_initrd(
+            &initrd,
+            None,
+            secret,
+            &more,
+            &first_files,
+        )?);
+        let arguments = arguments(&vm, id, &first_files, &self.disks);
+
+        let mut admitted = Admitted::open(KERNEL_CONTAINER)?;
+        for folder in [self.program.parent(), vm.kernel.parent()]
+            .into_iter()
+            .flatten()
+        {
+            admitted.admit(folder, false)?;
+        }
+        admitted.admit(&boot.folder, false)?;
+        admitted.admit(&self.disks, true)?;
+
+        let header = boot_header(
+            SystemTime::now(),
+            vm.image_version.as_deref(),
+            arguments.last().map_or("", String::as_str),
+        );
+        let console = Arc::new(Mutex::new(ConsoleLog::begin_boot(
+            &self.console_log,
+            &header,
+        )));
+        let (mut printed, output) = output_pipe()
+            .map_err(|why| format!("the kernel's console could not be made: {why}"))?;
+        // The programs that listen for the guest do so before it looks for them.
+        self.slot.set(Some(GuestAddress::Kernel(id)));
+        let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let kernel = admitted
+            .container
+            .start_into(&self.program, &words, &output)
+            .map_err(|why| format!("{} could not be started: {why}", self.program.display()))?;
+        // The kernel's end is the only one left to write with, so reading ends when it does.
+        drop(output);
+        let kernel = Arc::new(kernel);
+        let watch = Arc::new(Watch::default());
+        let reader = {
+            let (kernel, watch, console) = (
+                Arc::clone(&kernel),
+                Arc::clone(&watch),
+                Arc::clone(&console),
+            );
+            let mut boot = Some(boot);
+            move || {
+                let mut bytes = vec![0; 16 * 1024];
+                while let Ok(read @ 1..) = printed.read(&mut bytes) {
+                    // It prints once it has read its first files, and needs them no more.
+                    boot = None;
+                    lock(&console).record(&bytes[..read]);
+                }
+                let code = kernel.wait().map_err(|why| why.to_string());
+                drop(boot);
+                let tell = {
+                    let mut end = lock(&watch.end);
+                    end.code = Some(code);
+                    end.tell.take()
+                };
+                watch.ended.notify_all();
+                if let Some(tell) = tell {
+                    tell.ended();
+                }
+            }
+        };
+        thread::Builder::new()
+            .name("dsa-kernel".into())
+            .spawn(reader)
+            .map_err(|why| format!("nothing could read the kernel's console: {why}"))?;
+        Ok(Running {
+            kernel,
+            watch,
+            console,
+            _admitted: admitted,
+        })
+    }
+}
+
+impl GuestLauncher for KernelLauncher {
+    fn start(&mut self, secret: &BootSecret) -> Result<(), String> {
+        if self.running.is_some() {
+            return Err("Android's kernel is already running".into());
+        }
+        (self.report, self.started) = (None, false);
+        match self.run(secret) {
+            Ok(running) => {
+                self.running = Some(running);
+                self.started = true;
+                Ok(())
+            }
+            Err(why) => {
+                self.slot.set(None);
+                Err(why)
+            }
+        }
+    }
+
+    fn stop(&mut self, timeout: Duration) -> Result<(), String> {
+        let Some(running) = &self.running else {
+            return Ok(());
+        };
+        running
+            .kernel
+            .end()
+            .map_err(|why| format!("Android's kernel could not be ended: {why}"))?;
+        let (end, _) = running
+            .watch
+            .ended
+            .wait_timeout_while(
+                lock(&running.watch.end),
+                timeout.max(CONSOLE_DRAIN),
+                |end| end.code.is_none(),
+            )
+            .unwrap_or_else(|e| e.into_inner());
+        let ended = end.code.is_some();
+        drop(end);
+        if !ended {
+            return Err("Android's kernel has not ended yet".into());
+        }
+        self.report = Some(lock(&running.console).failure_report());
+        self.slot.set(None);
+        self.running = None;
+        Ok(())
+    }
+
+    fn can_power_off(&self) -> bool {
+        self.running.is_some()
+    }
+
+    fn exited(&mut self) -> Option<String> {
+        let running = self.running.as_ref()?;
+        let end = lock(&running.watch.end);
+        Some(match end.code.as_ref()? {
+            Ok(code) => format!("Android's kernel ended by itself (code {code})"),
+            Err(why) => format!("Android's kernel ended by itself ({why})"),
+        })
+    }
+
+    fn notify_exit(&mut self, exit: GuestExit) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        let mut end = lock(&running.watch.end);
+        if end.code.is_some() {
+            drop(end);
+            exit.ended();
+        } else {
+            let id = self.id.clone();
+            end.tell = Some(GuestExit::new(move || {
+                eprintln!("{id}: Android's kernel has ended");
+                exit.ended();
+            }));
+        }
+        true
+    }
+
+    fn diagnostics(&mut self) -> Option<String> {
+        self.report.clone().or_else(|| {
+            let running = self.running.as_ref()?;
+            Some(lock(&running.console).failure_report())
+        })
+    }
+
+    fn failure_side(&mut self) -> FailureSide {
+        match self.started {
+            true => FailureSide::Guest,
+            false => FailureSide::Host,
+        }
+    }
+
+    fn vm_id(&self) -> Option<String> {
+        self.slot.get().map(|address| address.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pr1_every_start_has_an_id_of_its_own() {
+        assert_ne!(new_id().unwrap(), new_id().unwrap());
+    }
+}

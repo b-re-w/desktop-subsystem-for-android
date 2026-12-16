@@ -28,6 +28,8 @@ dsa-gfx-sys.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ed25519-dalek = "2"
+# The ID of each start of a kernel process.
+getrandom = "0.2"
 sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
