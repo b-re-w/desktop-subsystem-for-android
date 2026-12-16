@@ -85,14 +85,19 @@ class StreamLossPatchTests(unittest.TestCase):
 
     def test_nfr5_a_buffer_that_finds_no_host_says_the_device_is_lost(self):
         # renderControl cannot say that its stream ended, so a Vulkan call is sent after it, and
-        # only when the buffer has no ColorBuffer.
+        # only when the buffer has no ColorBuffer. The properties are given on an ended stream:
+        # ANGLE drops an error from here, and notes the loss only from the image it makes next.
         patch = next((HERE / "patches/guest/mesa").glob("0025-*.patch"))
         added, _ = file_hunks(patch, "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp")
         text = "\n".join(added)
         self.assertLess(text.index("if (result == VK_ERROR_INVALID_EXTERNAL_HANDLE) {"),
                         text.index("enc->vkEnumerateInstanceVersion(&version,"))
         self.assertLess(text.index("enc->vkEnumerateInstanceVersion(&version,"),
-                        text.index("if (enc->streamLost()) return VK_ERROR_DEVICE_LOST;"))
+                        text.index("if (enc->streamLost()) {"))
+        self.assertNotIn("VK_ERROR_DEVICE_LOST", text)
+        self.assertLess(text.index("if (enc->streamLost()) {"),
+                        text.index("pProperties->allocationSize = mGralloc->getAllocatedSize(buffer);"))
+        self.assertLess(text.index("mGralloc->getAllocatedSize(buffer);"), text.index("return VK_SUCCESS;"))
 
     def test_nfr5_a_renderer_that_started_again_is_asked_to_open_every_buffer(self):
         patch = next((HERE / "patches/guest/mesa").glob("0026-*.patch"))
