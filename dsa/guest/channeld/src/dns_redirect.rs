@@ -9,8 +9,10 @@
 //!
 //! - `on`: a chain of its own in the `nat` table, [`CHAIN`], which `OUTPUT` jumps to, sends
 //!   every UDP and TCP packet a program in the guest sends to port 53 to the stub's port on the
-//!   loopback address (`REDIRECT`), for IPv4 and IPv6. A query to the loopback address itself
-//!   is left alone, so nothing loops.
+//!   loopback address (`REDIRECT`), for IPv4 and IPv6. One to the loopback address itself goes
+//!   there too: that is the DNS server a guest without a network device is told, whose other
+//!   packets leave by the host's sockets and never pass here. Nothing loops, because the stub
+//!   asks the host through the control connection and sends no query of its own.
 //! - `off` (or anything else): the chain is emptied, and queries go to their servers again.
 //!
 //! The chain is the helper's alone, so making it again is the same whether it was there or
@@ -46,9 +48,8 @@ fn step(args: &[&str], may_fail: bool) -> Step {
     }
 }
 
-/// What makes the rules of one family match `on`. `loopback` is the family's loopback
-/// network (`127.0.0.0/8`, `::1/128`).
-pub fn steps(on: bool, loopback: &str) -> Vec<Step> {
+/// What makes the rules of one family match `on`.
+pub fn steps(on: bool) -> Vec<Step> {
     let port = STUB_PORT.to_string();
     let mut steps = vec![
         // -w waits for netd's lock rather than failing while netd changes its rules.
@@ -64,9 +65,6 @@ pub fn steps(on: bool, loopback: &str) -> Vec<Step> {
                     "nat",
                     "-A",
                     CHAIN,
-                    "!",
-                    "-d",
-                    loopback,
                     "-p",
                     protocol,
                     "--dport",
@@ -98,8 +96,8 @@ pub type Runner<'a> = dyn Fn(&str, &[String]) -> Result<(), String> + 'a;
 /// Makes both families' rules match `on`. Returns the problems, empty when all went well.
 pub fn apply(on: bool, run: &Runner) -> Vec<String> {
     let mut problems = Vec::new();
-    for (program, loopback) in [(IPTABLES, "127.0.0.0/8"), (IP6TABLES, "::1/128")] {
-        for step in steps(on, loopback) {
+    for program in [IPTABLES, IP6TABLES] {
+        for step in steps(on) {
             if let Err(why) = run(program, &step.args) {
                 if !step.may_fail {
                     problems.push(format!("{program} {}: {why}", step.args.join(" ")));
