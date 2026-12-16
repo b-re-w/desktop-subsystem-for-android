@@ -25,6 +25,13 @@ impl Container {
         host::Container::open(name).map(Self)
     }
 
+    /// The container `name` of the user the host knows as `user`, who is signed in. Programs
+    /// started inside run as that user, where this process does: a service can, for one of the
+    /// users it serves. For this process's own user it is [`Container::open`].
+    pub fn open_for(name: &str, user: &str) -> Result<Self> {
+        host::Container::open_for(name, user).map(Self)
+    }
+
     /// Has the host forget the container `name`. Programs still running inside go on.
     pub fn remove(name: &str) -> Result<()> {
         host::Container::remove(name)
@@ -82,6 +89,12 @@ impl Contained {
     /// Waits for the program to end and gives the code it ended with.
     pub fn wait(&self) -> Result<u32> {
         self.0.wait()
+    }
+
+    /// The number the host knows the program's process by. No other process has it while this
+    /// is kept, also once the program has ended.
+    pub fn id(&self) -> u32 {
+        self.0.id()
     }
 
     /// Ends the program where it is, and the programs it started with it. [`Contained::wait`]

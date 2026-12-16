@@ -312,6 +312,28 @@ jobs:
             exit 1
           fi
 
+      # The host's service runs as SYSTEM, and starts the kernel as the user whose guest it is.
+      - name: Start a program in the container as another user
+        working-directory: dsx
+        shell: pwsh
+        run: |
+          cargo build -q -p dsx-process --example service
+          $said = Join-Path $env:RUNNER_TEMP 'service.txt'
+          $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $program = (Resolve-Path target/debug/examples/service.exe).Path
+          $action = New-ScheduledTaskAction -Execute $program -Argument "$user `"$said`""
+          Register-ScheduledTask -TaskName dsx-service -Action $action -User SYSTEM | Out-Null
+          Start-ScheduledTask -TaskName dsx-service
+          foreach ($second in 1..60) {
+            if ((Test-Path $said) -and (Select-String -Quiet 'ended with' $said)) { break }
+            Start-Sleep 1
+          }
+          Unregister-ScheduledTask -TaskName dsx-service -Confirm:$false
+          Get-Content $said
+          if (-not (Select-String -Quiet "started by Ok\(`"S-1-5-18`"\); ended with Ok\(0\)" $said)) {
+            throw "SYSTEM did not start a program in the container as the user $user"
+          }
+
       # Its input is over as it starts, so the kernel is asked to power off before it looks for a
       # program, where it would panic. Nothing of the guest's shuts down for it.
       - name: Ask the kernel to power off

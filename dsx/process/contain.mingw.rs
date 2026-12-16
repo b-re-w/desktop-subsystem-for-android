@@ -2,7 +2,7 @@
 //! hypervisor. Without the capability no program inside could make a compartment.
 
 use crate::tie::host::Tie;
-use dsx_base::user::text_of_sid;
+use dsx_base::user::{current_user_sid, text_of_sid, user_token, OwnedHandle};
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
@@ -24,17 +24,22 @@ use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
 };
 use windows_sys::Win32::Security::{
-    DeriveCapabilitySidsFromName, FreeSid, ACL, DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, PSID,
-    SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    DeriveCapabilitySidsFromName, DuplicateTokenEx, FreeSid, ImpersonateLoggedOnUser, RevertToSelf,
+    SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId, ACL,
+    DACL_SECURITY_INFORMATION, INHERIT_ONLY_ACE, PSID, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ALL_ACCESS,
 };
 use windows_sys::Win32::Storage::FileSystem::DELETE;
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
 };
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
-    GetExitCodeProcess, InitializeProcThreadAttributeList, ReleaseMutex, ResumeThread,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED,
+    CreateMutexW, CreateProcessAsUserW, CreateProcessW, DeleteProcThreadAttributeList,
+    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, GetProcessId,
+    InitializeProcThreadAttributeList, ReleaseMutex, ResumeThread, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
     STARTF_USESTDHANDLES, STARTUPINFOEXW,
@@ -58,6 +63,89 @@ pub(crate) struct Container {
     this: PSID,
     /// The capability's identifier, freed with `LocalFree`.
     hypervisor: PSID,
+    /// Who programs inside run as, where that is not this process's user.
+    user: Option<User>,
+}
+
+/// Another user, for this process's own session.
+struct User(OwnedHandle);
+
+impl User {
+    /// The user with the SID `sid`, who is signed in to some session.
+    ///
+    /// A program started with their token runs in the session the token is of, and the host hands
+    /// no handle to a program of another session, so it would have no input and no output. It
+    /// runs in this process's session instead, where the user signing out does not end it either.
+    fn signed_in(sid: &str) -> Result<Self> {
+        let theirs = user_token(sid)?;
+        let mut token = null_mut();
+        let mut session = 0;
+        // SAFETY: an open token, and out pointers that outlive the calls.
+        unsafe {
+            if DuplicateTokenEx(
+                theirs.0,
+                TOKEN_ALL_ACCESS,
+                null(),
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut token,
+            ) == 0
+            {
+                return Err(Error::last_os_error());
+            }
+            let token = OwnedHandle(token);
+            if ProcessIdToSessionId(GetCurrentProcessId(), &mut session) == 0
+                || SetTokenInformation(
+                    token.0,
+                    TokenSessionId,
+                    (&session as *const u32).cast(),
+                    size_of::<u32>() as u32,
+                ) == 0
+            {
+                return Err(Error::last_os_error());
+            }
+            Ok(Self(token))
+        }
+    }
+
+    /// Does `work` as the user, on this thread.
+    fn act<T>(&self, work: impl FnOnce() -> T) -> Result<T> {
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                // SAFETY: this thread took the user's rights below.
+                if unsafe { RevertToSelf() } == 0 {
+                    // Going on as somebody else would give every later call the wrong rights.
+                    std::process::abort();
+                }
+            }
+        }
+        // SAFETY: an open token.
+        if unsafe { ImpersonateLoggedOnUser(self.0 .0) } == 0 {
+            return Err(Error::last_os_error());
+        }
+        let _back = Back;
+        Ok(work())
+    }
+
+    /// The variables programs of this user start with.
+    fn environment(&self) -> Result<Environment> {
+        let mut block = null_mut();
+        // SAFETY: an open token and an out pointer.
+        if unsafe { CreateEnvironmentBlock(&mut block, self.0 .0, 0) } == 0 {
+            return Err(Error::last_os_error());
+        }
+        Ok(Environment(block))
+    }
+}
+
+struct Environment(*mut c_void);
+
+impl Drop for Environment {
+    fn drop(&mut self) {
+        // SAFETY: the host made the block for this value alone.
+        unsafe { DestroyEnvironmentBlock(self.0) };
+    }
 }
 
 // SAFETY: both identifiers are memory this value owns and never changes.
@@ -115,6 +203,34 @@ impl Drop for Turn {
 
 impl Container {
     pub(crate) fn open(name: &str) -> Result<Self> {
+        let this = Self::profile(name)?;
+        match hypervisor() {
+            Ok(hypervisor) => Ok(Self {
+                this,
+                hypervisor,
+                user: None,
+            }),
+            Err(error) => {
+                // SAFETY: the identifier was made above and nothing else holds it.
+                unsafe { FreeSid(this) };
+                Err(error)
+            }
+        }
+    }
+
+    pub(crate) fn open_for(name: &str, user: &str) -> Result<Self> {
+        if current_user_sid()? == user {
+            return Self::open(name);
+        }
+        let user = User::signed_in(user)?;
+        // The host keeps containers for each user apart.
+        let mut container = user.act(|| Self::open(name))??;
+        container.user = Some(user);
+        Ok(container)
+    }
+
+    /// The identifier of the container `name`, which this thread's user has from now on.
+    fn profile(name: &str) -> Result<PSID> {
         let name = wide(name.as_ref());
         let mut this: PSID = null_mut();
         // SAFETY: the name ends with a zero and is given as the display name and the
@@ -139,14 +255,7 @@ impl Container {
         } else if made != 0 {
             return Err(failed(made));
         }
-        match hypervisor() {
-            Ok(hypervisor) => Ok(Self { this, hypervisor }),
-            Err(error) => {
-                // SAFETY: the identifier was made above and nothing else holds it.
-                unsafe { FreeSid(this) };
-                Err(error)
-            }
-        }
+        Ok(this)
     }
 
     pub(crate) fn identity(name: &str) -> Result<String> {
@@ -259,6 +368,10 @@ impl Container {
         arguments: &[&str],
         told: Option<(&File, &File)>,
     ) -> Result<Contained> {
+        let user = match &self.user {
+            Some(user) => Some((user, user.environment()?)),
+            None => None,
+        };
         let mut line = quoted(&program.to_string_lossy())?;
         for argument in arguments {
             line.push(' ');
@@ -334,23 +447,41 @@ impl Container {
         start.StartupInfo.hStdError = streams[2].0;
         start.lpAttributeList = attributes;
         let mut made = PROCESS_INFORMATION::default();
+        let hands = i32::from(!handed.is_empty());
+        let flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
         // SAFETY: the line ends with a zero and may be written to, the start information is
         // the extended one the flag announces, and only the handles in its list are inherited.
-        let started = unsafe {
-            CreateProcessW(
-                null(),
-                line.as_mut_ptr(),
-                null(),
-                null(),
-                i32::from(!handed.is_empty()),
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
-                null(),
-                null(),
-                &start.StartupInfo,
-                &mut made,
-            )
+        // A user's token and variables are open while they are used.
+        let (started, error) = unsafe {
+            let started = match &user {
+                None => CreateProcessW(
+                    null(),
+                    line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    hands,
+                    flags,
+                    null(),
+                    null(),
+                    &start.StartupInfo,
+                    &mut made,
+                ),
+                Some((user, variables)) => CreateProcessAsUserW(
+                    user.0 .0,
+                    null(),
+                    line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    hands,
+                    flags | CREATE_UNICODE_ENVIRONMENT,
+                    variables.0,
+                    null(),
+                    &start.StartupInfo,
+                    &mut made,
+                ),
+            };
+            (started, Error::last_os_error())
         };
-        let error = Error::last_os_error();
         // SAFETY: the list was initialized above.
         unsafe { DeleteProcThreadAttributeList(attributes) };
         if started == 0 {
@@ -494,6 +625,11 @@ unsafe impl Send for Contained {}
 unsafe impl Sync for Contained {}
 
 impl Contained {
+    pub(crate) fn id(&self) -> u32 {
+        // SAFETY: the handle is this value's own and open.
+        unsafe { GetProcessId(self.process) }
+    }
+
     pub(crate) fn end(&self) -> Result<()> {
         // SAFETY: the handle is this value's own and open. Programs it started are tied to it.
         if unsafe { TerminateProcess(self.process, 1) } == 0 {

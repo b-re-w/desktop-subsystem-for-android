@@ -8,8 +8,7 @@ use std::ffi::c_void;
 use std::io;
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE,
-    HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::{
     EqualSid, GetKernelObjectSecurity, GetSecurityDescriptorOwner, GetTokenInformation,
@@ -17,8 +16,8 @@ use windows_sys::Win32::Security::{
     TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, SECURITY_IDENTIFICATION,
-    SECURITY_SQOS_PRESENT,
+    CreateFileW, ReadFile, WriteFile, FILE_APPEND_DATA, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
 use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
 use windows_sys::Win32::System::Threading::{
@@ -26,6 +25,10 @@ use windows_sys::Win32::System::Threading::{
     StartThreadpoolIo, TrySubmitThreadpoolCallback, PTP_CALLBACK_INSTANCE, PTP_IO,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, OVERLAPPED};
+
+/// Reading and writing. All of writing to a file would ask, of a pipe, to serve it too
+/// (`FILE_CREATE_PIPE_INSTANCE`, which is the same bit), and a service gives that to nobody.
+const USE: u32 = (FILE_GENERIC_READ | FILE_GENERIC_WRITE) & !FILE_APPEND_DATA;
 
 /// How long a program that has all its pipes in use may take to have another.
 const BUSY_MS: u32 = 5000;
@@ -150,7 +153,7 @@ impl Pipe {
             let handle = unsafe {
                 CreateFileW(
                     place.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
+                    USE,
                     0,
                     std::ptr::null(),
                     OPEN_EXISTING,
