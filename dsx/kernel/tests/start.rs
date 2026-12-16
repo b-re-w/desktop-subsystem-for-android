@@ -275,6 +275,35 @@ fn nfr5_a_fault_on_one_processor_is_told_at_once_while_another_waits() {
 }
 
 #[test]
+fn nfr5_a_fault_in_code_the_kernel_made_is_reported_too() {
+    let _alone = alone();
+    // Writes an instruction that cannot run into its memory, maps that page to be run where
+    // its own mappings begin, and goes there.
+    let code = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x4c, 0x8b, 0x23, // mov r12, [rbx]: where its memory is
+        0x66, 0x41, 0xc7, 0x84, 0x24, 0x40, 0x00, 0x08, 0x00, 0x0f,
+        0x0b, // mov word [r12 + 0x80040], ud2
+        0x48, 0x8b, 0x7b, 0x10, // mov rdi, [rbx + 16]: map_start
+        0xbe, 1, 0, 0, 0, // mov esi, 1
+        0xba, 0x00, 0x00, 0x08, 0x00, // mov edx, 0x80000
+        0xb9, 5, 0, 0, 0, // mov ecx, 5: to be read and run
+        0xff, 0x93, 184, 0, 0, 0, // call [rbx + 184]: kernel_map
+        0x48, 0x8b, 0x43, 0x10, // mov rax, [rbx + 16]
+        0x48, 0x83, 0xc0, 0x40, // add rax, 0x40
+        0xff, 0xe0, // jmp rax
+    ];
+    let Ended::Faulted(fault) = run(&image_of(&code), &options(), &mut |_| {}).unwrap() else {
+        panic!("the kernel faulted");
+    };
+    assert_eq!(
+        (fault.kind, fault.at, fault.made),
+        (FaultKind::Instruction, 0x40, true)
+    );
+}
+
+#[test]
 fn nfr5_a_kernel_goes_on_after_a_touch_it_said_may_fail() {
     let _alone = alone();
     let code = [

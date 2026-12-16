@@ -66,6 +66,8 @@ static void span_page(struct span *span, unsigned long address, pte_t pte)
 
 	if (pte_write(pte))
 		access |= HOSTED_ACCESS_WRITE;
+	if (pte_exec(pte))
+		access |= HOSTED_ACCESS_EXECUTE;
 	if (span->pages && span->access == access &&
 	    span->address + (span->pages << PAGE_SHIFT) == address &&
 	    span->at + (span->pages << PAGE_SHIFT) == at) {

@@ -730,11 +730,15 @@ extern "sysv64" fn kernel_map(address: u64, pages: u64, at: u64, access: u32) ->
         .checked_sub(mapped.window.address() as u64)
         .zip(pages.checked_mul(dsx_memory::PAGE))
         .is_some_and(|(place, len)| {
-            let write = access & ACCESS_WRITE != 0;
+            let access = Access {
+                read: true,
+                write: access & ACCESS_WRITE != 0,
+                execute: access & ACCESS_EXECUTE != 0,
+            };
             // A touch through the window is not one the pool hears of.
             mapped.memory.commit(at, len).is_ok()
                 && (mapped.window)
-                    .show(place, &mapped.memory, at, len, write)
+                    .show(place, &mapped.memory, at, len, access)
                     .is_ok()
         });
     u64::from(shown)
@@ -1338,11 +1342,12 @@ pub fn run_with(
     {
         return Err(StartError::AlreadyRunning);
     }
+    let map_start = mapped.window.address() as u64;
     // The kernel's first processor is this thread; it starts the others itself.
     let started = Time::new(options.processors.max(1)).and_then(|time| {
         Watch::new(
-            address,
-            address + image.span() as u64,
+            address..address + image.span() as u64,
+            map_start..map_start + mapped.window.len(),
             kernel_leave as *const () as u64,
         )
         .map(|watch| (time, watch))
