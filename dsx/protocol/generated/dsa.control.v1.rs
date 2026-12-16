@@ -1119,6 +1119,51 @@ pub struct PowerState {
     #[prost(bool, tag = "5")]
     pub power_saver: bool,
 }
+/// An address of the host's on its network.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ConnectionAddress {
+    /// 4 bytes for IPv4, 16 for IPv6.
+    #[prost(bytes = "vec", tag = "1")]
+    pub address: ::prost::alloc::vec::Vec<u8>,
+    /// How many of its bits its neighbours share.
+    #[prost(uint32, tag = "2")]
+    pub prefix: u32,
+    /// What the network's way to everywhere else begins with, as `address`; empty when there is
+    /// none.
+    #[prost(bytes = "vec", tag = "3")]
+    pub gateway: ::prost::alloc::vec::Vec<u8>,
+}
+/// Host to guest: what the host is on the internet by. The guest has no network device, its
+/// programs' connections are the host's own, and the agent shows Android the host's connection
+/// as the device's: Ethernet, Wi-Fi or mobile, metered as on the host. Sent once after the agent
+/// connects and on each change. A guest with a network of its own is never sent it, and leaves
+/// its network as it is.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct HostConnection {
+    #[prost(enumeration = "ConnectionCarrier", tag = "1")]
+    pub carrier: i32,
+    /// The name of the Wi-Fi network; empty when there is none or the host does not tell it.
+    #[prost(string, tag = "2")]
+    pub ssid: ::prost::alloc::string::String,
+    /// How well the signal is heard, from 0 to 5, when `signal_known`.
+    #[prost(uint32, tag = "3")]
+    pub bars: u32,
+    /// The user pays by how much is sent, or said to be sparing with it.
+    #[prost(bool, tag = "4")]
+    pub metered: bool,
+    /// It is another provider's network.
+    #[prost(bool, tag = "5")]
+    pub roaming: bool,
+    /// Whether there is a signal and the host tells how well it is heard.
+    #[prost(bool, tag = "6")]
+    pub signal_known: bool,
+    /// The host's addresses on this network.
+    #[prost(message, repeated, tag = "7")]
+    pub addresses: ::prost::alloc::vec::Vec<ConnectionAddress>,
+    /// The longest packet, in bytes; 0 when the host does not tell it.
+    #[prost(uint32, tag = "8")]
+    pub mtu: u32,
+}
 /// Host to guest: the refresh rate the guest's display runs at, in hertz. It is the user's
 /// fastest monitor, lowered to one of the rates the guest's display offers, and at most 60
 /// while the host's battery saver is on (a monitor at 60 Hz or slower is never changed). The
@@ -4849,7 +4894,7 @@ pub struct SpellingResult {
 pub struct Envelope {
     #[prost(
         oneof = "envelope::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 377, 19, 408, 409, 410, 417, 418, 20, 21, 22, 23, 24, 25, 26, 27, 31, 28, 29, 40, 46, 41, 48, 407, 416, 110, 140, 152, 153, 154, 402, 403, 404, 405, 406, 411, 412, 413, 450, 451, 452, 414, 415, 42, 47, 43, 44, 45, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 30, 50, 51, 52, 53, 54, 70, 71, 72, 73, 730, 731, 74, 75, 76, 77, 78, 79, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 80, 81, 82, 83, 84, 85, 100, 101, 102, 103, 104, 105, 106, 107, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 220, 221, 222, 223, 224, 225, 226, 141, 200, 201, 202, 240, 241, 242, 260, 261, 262, 263, 264, 265, 266, 267, 155, 156, 834, 835, 340, 383, 341, 342, 343, 344, 290, 291, 350, 351, 352, 353, 354, 380, 381, 382, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 470, 471, 472, 473, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 680, 681, 682, 683, 684, 690, 691, 710, 715, 716, 740, 741, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 836, 900, 901, 902, 903, 904"
     )]
     pub body: ::core::option::Option<envelope::Body>,
 }
@@ -4935,6 +4980,8 @@ pub mod envelope {
         TasksShown(super::TasksShown),
         #[prost(message, tag = "41")]
         PowerState(super::PowerState),
+        #[prost(message, tag = "48")]
+        HostConnection(super::HostConnection),
         #[prost(message, tag = "407")]
         DisplayRefresh(super::DisplayRefresh),
         #[prost(message, tag = "416")]
@@ -5928,6 +5975,40 @@ impl ImeInputKind {
             "IME_INPUT_KIND_DATE" => Some(Self::Date),
             "IME_INPUT_KIND_TIME" => Some(Self::Time),
             "IME_INPUT_KIND_SEARCH" => Some(Self::Search),
+            _ => None,
+        }
+    }
+}
+/// What carries the host's connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ConnectionCarrier {
+    /// The host has no connection.
+    None = 0,
+    Wired = 1,
+    Wifi = 2,
+    Cellular = 3,
+}
+impl ConnectionCarrier {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::None => "CONNECTION_CARRIER_NONE",
+            Self::Wired => "CONNECTION_CARRIER_WIRED",
+            Self::Wifi => "CONNECTION_CARRIER_WIFI",
+            Self::Cellular => "CONNECTION_CARRIER_CELLULAR",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CONNECTION_CARRIER_NONE" => Some(Self::None),
+            "CONNECTION_CARRIER_WIRED" => Some(Self::Wired),
+            "CONNECTION_CARRIER_WIFI" => Some(Self::Wifi),
+            "CONNECTION_CARRIER_CELLULAR" => Some(Self::Cellular),
             _ => None,
         }
     }

@@ -421,6 +421,21 @@ std::map<std::string, v1::Envelope> Cases() {
     power->set_power_saver(true);
   }
   {
+    v1::HostConnection* connection =
+        cases["host_connection_wifi"].mutable_host_connection();
+    connection->set_carrier(v1::CONNECTION_CARRIER_WIFI);
+    connection->set_ssid("home");
+    connection->set_bars(4);
+    connection->set_metered(true);
+    connection->set_signal_known(true);
+    v1::ConnectionAddress* address = connection->add_addresses();
+    address->set_address(std::string("\x0a\x00\x00\x07", 4));
+    address->set_prefix(24);
+    address->set_gateway(std::string("\x0a\x00\x00\x01", 4));
+    connection->set_mtu(1500);
+  }
+  cases["host_connection_none"].mutable_host_connection();
+  {
     v1::PowerHint* hint = cases["power_hint_launch_mode"].mutable_power_hint();
     hint->set_kind(v1::POWER_HINT_KIND_MODE);
     hint->set_id(5);

@@ -889,6 +889,41 @@ struct PowerStateDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 PowerStateDefaultTypeInternal _PowerState_default_instance_;
+PROTOBUF_CONSTEXPR ConnectionAddress::ConnectionAddress(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.address_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.gateway_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.prefix_)*/0u
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct ConnectionAddressDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR ConnectionAddressDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~ConnectionAddressDefaultTypeInternal() {}
+  union {
+    ConnectionAddress _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 ConnectionAddressDefaultTypeInternal _ConnectionAddress_default_instance_;
+PROTOBUF_CONSTEXPR HostConnection::HostConnection(
+    ::_pbi::ConstantInitialized): _impl_{
+    /*decltype(_impl_.addresses_)*/{}
+  , /*decltype(_impl_.ssid_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
+  , /*decltype(_impl_.carrier_)*/0
+  , /*decltype(_impl_.bars_)*/0u
+  , /*decltype(_impl_.metered_)*/false
+  , /*decltype(_impl_.roaming_)*/false
+  , /*decltype(_impl_.signal_known_)*/false
+  , /*decltype(_impl_.mtu_)*/0u
+  , /*decltype(_impl_._cached_size_)*/{}} {}
+struct HostConnectionDefaultTypeInternal {
+  PROTOBUF_CONSTEXPR HostConnectionDefaultTypeInternal()
+      : _instance(::_pbi::ConstantInitialized{}) {}
+  ~HostConnectionDefaultTypeInternal() {}
+  union {
+    HostConnection _instance;
+  };
+};
+PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 HostConnectionDefaultTypeInternal _HostConnection_default_instance_;
 PROTOBUF_CONSTEXPR DisplayRefresh::DisplayRefresh(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.hz_)*/0u
@@ -5550,6 +5585,65 @@ bool ImeInputKind_Parse(
       ImeInputKind_entries, 13, name, &int_value);
   if (success) {
     *value = static_cast<ImeInputKind>(int_value);
+  }
+  return success;
+}
+bool ConnectionCarrier_IsValid(int value) {
+  switch (value) {
+    case 0:
+    case 1:
+    case 2:
+    case 3:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static ::PROTOBUF_NAMESPACE_ID::internal::ExplicitlyConstructed<std::string> ConnectionCarrier_strings[4] = {};
+
+static const char ConnectionCarrier_names[] =
+  "CONNECTION_CARRIER_CELLULAR"
+  "CONNECTION_CARRIER_NONE"
+  "CONNECTION_CARRIER_WIFI"
+  "CONNECTION_CARRIER_WIRED";
+
+static const ::PROTOBUF_NAMESPACE_ID::internal::EnumEntry ConnectionCarrier_entries[] = {
+  { {ConnectionCarrier_names + 0, 27}, 3 },
+  { {ConnectionCarrier_names + 27, 23}, 0 },
+  { {ConnectionCarrier_names + 50, 23}, 2 },
+  { {ConnectionCarrier_names + 73, 24}, 1 },
+};
+
+static const int ConnectionCarrier_entries_by_number[] = {
+  1, // 0 -> CONNECTION_CARRIER_NONE
+  3, // 1 -> CONNECTION_CARRIER_WIRED
+  2, // 2 -> CONNECTION_CARRIER_WIFI
+  0, // 3 -> CONNECTION_CARRIER_CELLULAR
+};
+
+const std::string& ConnectionCarrier_Name(
+    ConnectionCarrier value) {
+  static const bool dummy =
+      ::PROTOBUF_NAMESPACE_ID::internal::InitializeEnumStrings(
+          ConnectionCarrier_entries,
+          ConnectionCarrier_entries_by_number,
+          4, ConnectionCarrier_strings);
+  (void) dummy;
+  int idx = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumName(
+      ConnectionCarrier_entries,
+      ConnectionCarrier_entries_by_number,
+      4, value);
+  return idx == -1 ? ::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString() :
+                     ConnectionCarrier_strings[idx].get();
+}
+bool ConnectionCarrier_Parse(
+    ::PROTOBUF_NAMESPACE_ID::ConstStringParam name, ConnectionCarrier* value) {
+  int int_value;
+  bool success = ::PROTOBUF_NAMESPACE_ID::internal::LookUpEnumValue(
+      ConnectionCarrier_entries, 4, name, &int_value);
+  if (success) {
+    *value = static_cast<ConnectionCarrier>(int_value);
   }
   return success;
 }
@@ -23385,6 +23479,676 @@ void PowerState::InternalSwap(PowerState* other) {
 
 std::string PowerState::GetTypeName() const {
   return "dsa.control.v1.PowerState";
+}
+
+
+// ===================================================================
+
+class ConnectionAddress::_Internal {
+ public:
+};
+
+ConnectionAddress::ConnectionAddress(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.ConnectionAddress)
+}
+ConnectionAddress::ConnectionAddress(const ConnectionAddress& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  ConnectionAddress* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.address_){}
+    , decltype(_impl_.gateway_){}
+    , decltype(_impl_.prefix_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.address_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.address_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_address().empty()) {
+    _this->_impl_.address_.Set(from._internal_address(), 
+      _this->GetArenaForAllocation());
+  }
+  _impl_.gateway_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.gateway_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_gateway().empty()) {
+    _this->_impl_.gateway_.Set(from._internal_gateway(), 
+      _this->GetArenaForAllocation());
+  }
+  _this->_impl_.prefix_ = from._impl_.prefix_;
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.ConnectionAddress)
+}
+
+inline void ConnectionAddress::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.address_){}
+    , decltype(_impl_.gateway_){}
+    , decltype(_impl_.prefix_){0u}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.address_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.address_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  _impl_.gateway_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.gateway_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+ConnectionAddress::~ConnectionAddress() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.ConnectionAddress)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void ConnectionAddress::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.address_.Destroy();
+  _impl_.gateway_.Destroy();
+}
+
+void ConnectionAddress::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void ConnectionAddress::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.ConnectionAddress)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.address_.ClearToEmpty();
+  _impl_.gateway_.ClearToEmpty();
+  _impl_.prefix_ = 0u;
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* ConnectionAddress::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // bytes address = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 10)) {
+          auto str = _internal_mutable_address();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 prefix = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 16)) {
+          _impl_.prefix_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bytes gateway = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 26)) {
+          auto str = _internal_mutable_gateway();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* ConnectionAddress::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.ConnectionAddress)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // bytes address = 1;
+  if (!this->_internal_address().empty()) {
+    target = stream->WriteBytesMaybeAliased(
+        1, this->_internal_address(), target);
+  }
+
+  // uint32 prefix = 2;
+  if (this->_internal_prefix() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(2, this->_internal_prefix(), target);
+  }
+
+  // bytes gateway = 3;
+  if (!this->_internal_gateway().empty()) {
+    target = stream->WriteBytesMaybeAliased(
+        3, this->_internal_gateway(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.ConnectionAddress)
+  return target;
+}
+
+size_t ConnectionAddress::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.ConnectionAddress)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // bytes address = 1;
+  if (!this->_internal_address().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::BytesSize(
+        this->_internal_address());
+  }
+
+  // bytes gateway = 3;
+  if (!this->_internal_gateway().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::BytesSize(
+        this->_internal_gateway());
+  }
+
+  // uint32 prefix = 2;
+  if (this->_internal_prefix() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_prefix());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void ConnectionAddress::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const ConnectionAddress*>(
+      &from));
+}
+
+void ConnectionAddress::MergeFrom(const ConnectionAddress& from) {
+  ConnectionAddress* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.ConnectionAddress)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  if (!from._internal_address().empty()) {
+    _this->_internal_set_address(from._internal_address());
+  }
+  if (!from._internal_gateway().empty()) {
+    _this->_internal_set_gateway(from._internal_gateway());
+  }
+  if (from._internal_prefix() != 0) {
+    _this->_internal_set_prefix(from._internal_prefix());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void ConnectionAddress::CopyFrom(const ConnectionAddress& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.ConnectionAddress)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool ConnectionAddress::IsInitialized() const {
+  return true;
+}
+
+void ConnectionAddress::InternalSwap(ConnectionAddress* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.address_, lhs_arena,
+      &other->_impl_.address_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.gateway_, lhs_arena,
+      &other->_impl_.gateway_, rhs_arena
+  );
+  swap(_impl_.prefix_, other->_impl_.prefix_);
+}
+
+std::string ConnectionAddress::GetTypeName() const {
+  return "dsa.control.v1.ConnectionAddress";
+}
+
+
+// ===================================================================
+
+class HostConnection::_Internal {
+ public:
+};
+
+HostConnection::HostConnection(::PROTOBUF_NAMESPACE_ID::Arena* arena,
+                         bool is_message_owned)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
+  SharedCtor(arena, is_message_owned);
+  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.HostConnection)
+}
+HostConnection::HostConnection(const HostConnection& from)
+  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
+  HostConnection* const _this = this; (void)_this;
+  new (&_impl_) Impl_{
+      decltype(_impl_.addresses_){from._impl_.addresses_}
+    , decltype(_impl_.ssid_){}
+    , decltype(_impl_.carrier_){}
+    , decltype(_impl_.bars_){}
+    , decltype(_impl_.metered_){}
+    , decltype(_impl_.roaming_){}
+    , decltype(_impl_.signal_known_){}
+    , decltype(_impl_.mtu_){}
+    , /*decltype(_impl_._cached_size_)*/{}};
+
+  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+  _impl_.ssid_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.ssid_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+  if (!from._internal_ssid().empty()) {
+    _this->_impl_.ssid_.Set(from._internal_ssid(), 
+      _this->GetArenaForAllocation());
+  }
+  ::memcpy(&_impl_.carrier_, &from._impl_.carrier_,
+    static_cast<size_t>(reinterpret_cast<char*>(&_impl_.mtu_) -
+    reinterpret_cast<char*>(&_impl_.carrier_)) + sizeof(_impl_.mtu_));
+  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.HostConnection)
+}
+
+inline void HostConnection::SharedCtor(
+    ::_pb::Arena* arena, bool is_message_owned) {
+  (void)arena;
+  (void)is_message_owned;
+  new (&_impl_) Impl_{
+      decltype(_impl_.addresses_){arena}
+    , decltype(_impl_.ssid_){}
+    , decltype(_impl_.carrier_){0}
+    , decltype(_impl_.bars_){0u}
+    , decltype(_impl_.metered_){false}
+    , decltype(_impl_.roaming_){false}
+    , decltype(_impl_.signal_known_){false}
+    , decltype(_impl_.mtu_){0u}
+    , /*decltype(_impl_._cached_size_)*/{}
+  };
+  _impl_.ssid_.InitDefault();
+  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
+    _impl_.ssid_.Set("", GetArenaForAllocation());
+  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
+}
+
+HostConnection::~HostConnection() {
+  // @@protoc_insertion_point(destructor:dsa.control.v1.HostConnection)
+  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
+  (void)arena;
+    return;
+  }
+  SharedDtor();
+}
+
+inline void HostConnection::SharedDtor() {
+  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
+  _impl_.addresses_.~RepeatedPtrField();
+  _impl_.ssid_.Destroy();
+}
+
+void HostConnection::SetCachedSize(int size) const {
+  _impl_._cached_size_.Set(size);
+}
+
+void HostConnection::Clear() {
+// @@protoc_insertion_point(message_clear_start:dsa.control.v1.HostConnection)
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  _impl_.addresses_.Clear();
+  _impl_.ssid_.ClearToEmpty();
+  ::memset(&_impl_.carrier_, 0, static_cast<size_t>(
+      reinterpret_cast<char*>(&_impl_.mtu_) -
+      reinterpret_cast<char*>(&_impl_.carrier_)) + sizeof(_impl_.mtu_));
+  _internal_metadata_.Clear<std::string>();
+}
+
+const char* HostConnection::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
+#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
+  while (!ctx->Done(&ptr)) {
+    uint32_t tag;
+    ptr = ::_pbi::ReadTag(ptr, &tag);
+    switch (tag >> 3) {
+      // .dsa.control.v1.ConnectionCarrier carrier = 1;
+      case 1:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
+          uint64_t val = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+          _internal_set_carrier(static_cast<::dsa::control::v1::ConnectionCarrier>(val));
+        } else
+          goto handle_unusual;
+        continue;
+      // string ssid = 2;
+      case 2:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
+          auto str = _internal_mutable_ssid();
+          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
+          CHK_(ptr);
+          CHK_(::_pbi::VerifyUTF8(str, nullptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 bars = 3;
+      case 3:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 24)) {
+          _impl_.bars_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bool metered = 4;
+      case 4:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 32)) {
+          _impl_.metered_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bool roaming = 5;
+      case 5:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 40)) {
+          _impl_.roaming_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // bool signal_known = 6;
+      case 6:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 48)) {
+          _impl_.signal_known_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // repeated .dsa.control.v1.ConnectionAddress addresses = 7;
+      case 7:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 58)) {
+          ptr -= 1;
+          do {
+            ptr += 1;
+            ptr = ctx->ParseMessage(_internal_add_addresses(), ptr);
+            CHK_(ptr);
+            if (!ctx->DataAvailable(ptr)) break;
+          } while (::PROTOBUF_NAMESPACE_ID::internal::ExpectTag<58>(ptr));
+        } else
+          goto handle_unusual;
+        continue;
+      // uint32 mtu = 8;
+      case 8:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 64)) {
+          _impl_.mtu_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      default:
+        goto handle_unusual;
+    }  // switch
+  handle_unusual:
+    if ((tag == 0) || ((tag & 7) == 4)) {
+      CHK_(ptr);
+      ctx->SetLastTag(tag);
+      goto message_done;
+    }
+    ptr = UnknownFieldParse(
+        tag,
+        _internal_metadata_.mutable_unknown_fields<std::string>(),
+        ptr, ctx);
+    CHK_(ptr != nullptr);
+  }  // while
+message_done:
+  return ptr;
+failure:
+  ptr = nullptr;
+  goto message_done;
+#undef CHK_
+}
+
+uint8_t* HostConnection::_InternalSerialize(
+    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
+  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.HostConnection)
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  // .dsa.control.v1.ConnectionCarrier carrier = 1;
+  if (this->_internal_carrier() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteEnumToArray(
+      1, this->_internal_carrier(), target);
+  }
+
+  // string ssid = 2;
+  if (!this->_internal_ssid().empty()) {
+    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
+      this->_internal_ssid().data(), static_cast<int>(this->_internal_ssid().length()),
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
+      "dsa.control.v1.HostConnection.ssid");
+    target = stream->WriteStringMaybeAliased(
+        2, this->_internal_ssid(), target);
+  }
+
+  // uint32 bars = 3;
+  if (this->_internal_bars() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(3, this->_internal_bars(), target);
+  }
+
+  // bool metered = 4;
+  if (this->_internal_metered() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(4, this->_internal_metered(), target);
+  }
+
+  // bool roaming = 5;
+  if (this->_internal_roaming() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(5, this->_internal_roaming(), target);
+  }
+
+  // bool signal_known = 6;
+  if (this->_internal_signal_known() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(6, this->_internal_signal_known(), target);
+  }
+
+  // repeated .dsa.control.v1.ConnectionAddress addresses = 7;
+  for (unsigned i = 0,
+      n = static_cast<unsigned>(this->_internal_addresses_size()); i < n; i++) {
+    const auto& repfield = this->_internal_addresses(i);
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+        InternalWriteMessage(7, repfield, repfield.GetCachedSize(), target, stream);
+  }
+
+  // uint32 mtu = 8;
+  if (this->_internal_mtu() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(8, this->_internal_mtu(), target);
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
+        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
+  }
+  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.HostConnection)
+  return target;
+}
+
+size_t HostConnection::ByteSizeLong() const {
+// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.HostConnection)
+  size_t total_size = 0;
+
+  uint32_t cached_has_bits = 0;
+  // Prevent compiler warnings about cached_has_bits being unused
+  (void) cached_has_bits;
+
+  // repeated .dsa.control.v1.ConnectionAddress addresses = 7;
+  total_size += 1UL * this->_internal_addresses_size();
+  for (const auto& msg : this->_impl_.addresses_) {
+    total_size +=
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(msg);
+  }
+
+  // string ssid = 2;
+  if (!this->_internal_ssid().empty()) {
+    total_size += 1 +
+      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
+        this->_internal_ssid());
+  }
+
+  // .dsa.control.v1.ConnectionCarrier carrier = 1;
+  if (this->_internal_carrier() != 0) {
+    total_size += 1 +
+      ::_pbi::WireFormatLite::EnumSize(this->_internal_carrier());
+  }
+
+  // uint32 bars = 3;
+  if (this->_internal_bars() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_bars());
+  }
+
+  // bool metered = 4;
+  if (this->_internal_metered() != 0) {
+    total_size += 1 + 1;
+  }
+
+  // bool roaming = 5;
+  if (this->_internal_roaming() != 0) {
+    total_size += 1 + 1;
+  }
+
+  // bool signal_known = 6;
+  if (this->_internal_signal_known() != 0) {
+    total_size += 1 + 1;
+  }
+
+  // uint32 mtu = 8;
+  if (this->_internal_mtu() != 0) {
+    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_mtu());
+  }
+
+  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
+    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
+  }
+  int cached_size = ::_pbi::ToCachedSize(total_size);
+  SetCachedSize(cached_size);
+  return total_size;
+}
+
+void HostConnection::CheckTypeAndMergeFrom(
+    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
+  MergeFrom(*::_pbi::DownCast<const HostConnection*>(
+      &from));
+}
+
+void HostConnection::MergeFrom(const HostConnection& from) {
+  HostConnection* const _this = this;
+  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.HostConnection)
+  GOOGLE_DCHECK_NE(&from, _this);
+  uint32_t cached_has_bits = 0;
+  (void) cached_has_bits;
+
+  _this->_impl_.addresses_.MergeFrom(from._impl_.addresses_);
+  if (!from._internal_ssid().empty()) {
+    _this->_internal_set_ssid(from._internal_ssid());
+  }
+  if (from._internal_carrier() != 0) {
+    _this->_internal_set_carrier(from._internal_carrier());
+  }
+  if (from._internal_bars() != 0) {
+    _this->_internal_set_bars(from._internal_bars());
+  }
+  if (from._internal_metered() != 0) {
+    _this->_internal_set_metered(from._internal_metered());
+  }
+  if (from._internal_roaming() != 0) {
+    _this->_internal_set_roaming(from._internal_roaming());
+  }
+  if (from._internal_signal_known() != 0) {
+    _this->_internal_set_signal_known(from._internal_signal_known());
+  }
+  if (from._internal_mtu() != 0) {
+    _this->_internal_set_mtu(from._internal_mtu());
+  }
+  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
+}
+
+void HostConnection::CopyFrom(const HostConnection& from) {
+// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.HostConnection)
+  if (&from == this) return;
+  Clear();
+  MergeFrom(from);
+}
+
+bool HostConnection::IsInitialized() const {
+  return true;
+}
+
+void HostConnection::InternalSwap(HostConnection* other) {
+  using std::swap;
+  auto* lhs_arena = GetArenaForAllocation();
+  auto* rhs_arena = other->GetArenaForAllocation();
+  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
+  _impl_.addresses_.InternalSwap(&other->_impl_.addresses_);
+  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
+      &_impl_.ssid_, lhs_arena,
+      &other->_impl_.ssid_, rhs_arena
+  );
+  ::PROTOBUF_NAMESPACE_ID::internal::memswap<
+      PROTOBUF_FIELD_OFFSET(HostConnection, _impl_.mtu_)
+      + sizeof(HostConnection::_impl_.mtu_)
+      - PROTOBUF_FIELD_OFFSET(HostConnection, _impl_.carrier_)>(
+          reinterpret_cast<char*>(&_impl_.carrier_),
+          reinterpret_cast<char*>(&other->_impl_.carrier_));
+}
+
+std::string HostConnection::GetTypeName() const {
+  return "dsa.control.v1.HostConnection";
 }
 
 
@@ -91162,6 +91926,7 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::ScreenState& screen_state(const Envelope* msg);
   static const ::dsa::control::v1::TasksShown& tasks_shown(const Envelope* msg);
   static const ::dsa::control::v1::PowerState& power_state(const Envelope* msg);
+  static const ::dsa::control::v1::HostConnection& host_connection(const Envelope* msg);
   static const ::dsa::control::v1::DisplayRefresh& display_refresh(const Envelope* msg);
   static const ::dsa::control::v1::DisplaySize& display_size(const Envelope* msg);
   static const ::dsa::control::v1::PowerHint& power_hint(const Envelope* msg);
@@ -91542,6 +92307,10 @@ Envelope::_Internal::tasks_shown(const Envelope* msg) {
 const ::dsa::control::v1::PowerState&
 Envelope::_Internal::power_state(const Envelope* msg) {
   return *msg->_impl_.body_.power_state_;
+}
+const ::dsa::control::v1::HostConnection&
+Envelope::_Internal::host_connection(const Envelope* msg) {
+  return *msg->_impl_.body_.host_connection_;
 }
 const ::dsa::control::v1::DisplayRefresh&
 Envelope::_Internal::display_refresh(const Envelope* msg) {
@@ -93019,6 +93788,21 @@ void Envelope::set_allocated_power_state(::dsa::control::v1::PowerState* power_s
     _impl_.body_.power_state_ = power_state;
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.power_state)
+}
+void Envelope::set_allocated_host_connection(::dsa::control::v1::HostConnection* host_connection) {
+  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
+  clear_body();
+  if (host_connection) {
+    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
+      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(host_connection);
+    if (message_arena != submessage_arena) {
+      host_connection = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
+          message_arena, host_connection, submessage_arena);
+    }
+    set_has_host_connection();
+    _impl_.body_.host_connection_ = host_connection;
+  }
+  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.host_connection)
 }
 void Envelope::set_allocated_display_refresh(::dsa::control::v1::DisplayRefresh* display_refresh) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
@@ -96577,6 +97361,11 @@ Envelope::Envelope(const Envelope& from)
           from._internal_power_state());
       break;
     }
+    case kHostConnection: {
+      _this->_internal_mutable_host_connection()->::dsa::control::v1::HostConnection::MergeFrom(
+          from._internal_host_connection());
+      break;
+    }
     case kDisplayRefresh: {
       _this->_internal_mutable_display_refresh()->::dsa::control::v1::DisplayRefresh::MergeFrom(
           from._internal_display_refresh());
@@ -97965,6 +98754,12 @@ void Envelope::clear_body() {
     case kPowerState: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.power_state_;
+      }
+      break;
+    }
+    case kHostConnection: {
+      if (GetArenaForAllocation() == nullptr) {
+        delete _impl_.body_.host_connection_;
       }
       break;
     }
@@ -99638,6 +100433,14 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
       case 47:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 122)) {
           ptr = ctx->ParseMessage(_internal_mutable_doze_wake_ended(), ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
+      // .dsa.control.v1.HostConnection host_connection = 48;
+      case 48:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 130)) {
+          ptr = ctx->ParseMessage(_internal_mutable_host_connection(), ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -101728,6 +102531,13 @@ uint8_t* Envelope::_InternalSerialize(
         _Internal::doze_wake_ended(this).GetCachedSize(), target, stream);
   }
 
+  // .dsa.control.v1.HostConnection host_connection = 48;
+  if (_internal_has_host_connection()) {
+    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
+      InternalWriteMessage(48, _Internal::host_connection(this),
+        _Internal::host_connection(this).GetCachedSize(), target, stream);
+  }
+
   // .dsa.control.v1.OpenLink open_link = 50;
   if (_internal_has_open_link()) {
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
@@ -103579,6 +104389,13 @@ size_t Envelope::ByteSizeLong() const {
           *_impl_.body_.power_state_);
       break;
     }
+    // .dsa.control.v1.HostConnection host_connection = 48;
+    case kHostConnection: {
+      total_size += 2 +
+        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
+          *_impl_.body_.host_connection_);
+      break;
+    }
     // .dsa.control.v1.DisplayRefresh display_refresh = 407;
     case kDisplayRefresh: {
       total_size += 2 +
@@ -105361,6 +106178,11 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_power_state());
       break;
     }
+    case kHostConnection: {
+      _this->_internal_mutable_host_connection()->::dsa::control::v1::HostConnection::MergeFrom(
+          from._internal_host_connection());
+      break;
+    }
     case kDisplayRefresh: {
       _this->_internal_mutable_display_refresh()->::dsa::control::v1::DisplayRefresh::MergeFrom(
           from._internal_display_refresh());
@@ -106730,6 +107552,14 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::TasksShown >(Arena* arena) {
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::PowerState*
 Arena::CreateMaybeMessage< ::dsa::control::v1::PowerState >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::PowerState >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::ConnectionAddress*
+Arena::CreateMaybeMessage< ::dsa::control::v1::ConnectionAddress >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::ConnectionAddress >(arena);
+}
+template<> PROTOBUF_NOINLINE ::dsa::control::v1::HostConnection*
+Arena::CreateMaybeMessage< ::dsa::control::v1::HostConnection >(Arena* arena) {
+  return Arena::CreateMessageInternal< ::dsa::control::v1::HostConnection >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::DisplayRefresh*
 Arena::CreateMaybeMessage< ::dsa::control::v1::DisplayRefresh >(Arena* arena) {

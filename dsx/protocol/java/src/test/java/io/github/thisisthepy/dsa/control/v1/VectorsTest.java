@@ -417,6 +417,22 @@ public final class VectorsTest {
                         .setCharging(false)
                         .setPowerSaver(true))
                 .build());
+        cases.put("host_connection_wifi", Envelope.newBuilder()
+                .setHostConnection(HostConnection.newBuilder()
+                        .setCarrier(ConnectionCarrier.CONNECTION_CARRIER_WIFI)
+                        .setSsid("home")
+                        .setBars(4)
+                        .setMetered(true)
+                        .setSignalKnown(true)
+                        .addAddresses(ConnectionAddress.newBuilder()
+                                .setAddress(ByteString.copyFrom(new byte[] {10, 0, 0, 7}))
+                                .setPrefix(24)
+                                .setGateway(ByteString.copyFrom(new byte[] {10, 0, 0, 1})))
+                        .setMtu(1500))
+                .build());
+        cases.put("host_connection_none", Envelope.newBuilder()
+                .setHostConnection(HostConnection.getDefaultInstance())
+                .build());
         cases.put("power_hint_launch_mode", Envelope.newBuilder()
                 .setPowerHint(PowerHint.newBuilder()
                         .setKind(PowerHintKind.POWER_HINT_KIND_MODE)
