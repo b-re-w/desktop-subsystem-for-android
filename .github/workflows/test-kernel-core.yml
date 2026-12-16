@@ -470,12 +470,12 @@ jobs:
       # Every program of the kernel's own tests is made into the processor's code and gives
       # what it should: none is left to the interpreter. Four threads then map and unmap memory of
       # the kernel at once, in the ways the mask names that fit in the memory there is.
-      - name: Run the kernel's own tests of BPF's programs and of its mappings
+      - name: Run the kernel's own tests of BPF's programs, its memory and its mappings
         working-directory: dsx
         run: |
           cargo build -q -p dsx-process
           status=0
-          ../.github/scripts/kernel/timed.sh 240 target/debug/dsx-process-kernel.exe --memory 256 ../.scratch/kernel-core/out-tests/vmlinux "rdinit=/none test_vmalloc.nr_threads=4 test_vmalloc.test_loop_count=1000 test_vmalloc.run_test_mask=1977" < /dev/null > "$RUNNER_TEMP/tests.txt" 2>&1 || status=$?
+          ../.github/scripts/kernel/timed.sh 240 target/debug/dsx-process-kernel.exe --memory 4096 ../.scratch/kernel-core/out-tests/vmlinux "rdinit=/none test_vmalloc.nr_threads=4 test_vmalloc.test_loop_count=1000 test_vmalloc.run_test_mask=1977" < /dev/null > "$RUNNER_TEMP/tests.txt" 2>&1 || status=$?
           grep -a "FAIL\|jited:0\|bpf_test:.*Summary\|Summary:.*failed: [^0]" "$RUNNER_TEMP/tests.txt" | head -n 60 || true
           echo "the host process ended with $status (124: it was still running after four minutes)"
           for tests in "bpf_test: Summary" "test_tail_calls: Summary"; do
@@ -485,6 +485,13 @@ jobs:
               exit 1
             fi
           done
+          # The kernel starts with 1 GiB and takes up the rest as the test uses it.
+          if ! grep -a "hosted_memory: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "the kernel did not take up its memory as it was used" >&2
+            grep -a "hosted_memory\|hosted: no more" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Eight ways for each of the four threads.
           passed=$(grep -ac "Summary: .* passed: 1 failed: 0 xfailed: 0" "$RUNNER_TEMP/tests.txt" || true)
           if [ "$passed" != 32 ]; then
