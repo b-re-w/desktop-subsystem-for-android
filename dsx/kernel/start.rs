@@ -1731,20 +1731,24 @@ pub fn run(
     options: &Options,
     output: &mut dyn FnMut(&[u8]),
 ) -> Result<Ended, StartError> {
-    run_with(file, options, output, &NoSpaces)
+    run_with(file.to_vec(), options.clone(), output, &NoSpaces)
 }
 
 /// As [`run`], on a host that keeps the address spaces of the guest's processes in `spaces`.
+///
+/// The bytes of `file` and of the first files are given up once the kernel's memory holds them,
+/// before it is entered: nothing reads them again, however long the kernel runs.
 pub fn run_with(
-    file: &[u8],
-    options: &Options,
+    file: Vec<u8>,
+    mut options: Options,
     output: &mut dyn FnMut(&[u8]),
     spaces: &dyn Spaces,
 ) -> Result<Ended, StartError> {
-    let image = Image::parse(file)?;
+    let image = Image::parse(&file)?;
+    let span = image.span();
     let first_files = options.first_files.len();
     let first_files_room = first_files.next_multiple_of(dsx_memory::PAGE as usize);
-    let needed = image.span().saturating_add(first_files_room);
+    let needed = span.saturating_add(first_files_room);
     if needed >= options.memory {
         return Err(StartError::TooLittleMemory {
             image: needed,
@@ -1762,9 +1766,7 @@ pub fn run_with(
             .map_err(StartError::Memory)?,
     );
     // The rest of the memory is committed when it is first touched.
-    memory
-        .commit(0, image.span() as u64)
-        .map_err(StartError::Memory)?;
+    memory.commit(0, span as u64).map_err(StartError::Memory)?;
     let first_memory = match options.memory.min(FIRST_MEMORY) {
         first if needed < first => first,
         _ => options.memory,
@@ -1775,20 +1777,22 @@ pub fn run_with(
             .commit(first_files_at, first_files as u64)
             .and_then(|()| memory.write(first_files_at, &options.first_files))
             .map_err(StartError::Memory)?;
+        options.first_files = Vec::new();
     }
     let mapped = Mapped {
         window: Window::reserve(options.map_range as u64).map_err(StartError::Memory)?,
         memory: Arc::clone(&memory),
     };
     let address = memory.address(0) as u64;
-    // SAFETY: the pool's view begins with `image.span()` committed bytes, fewer than the pool
+    // SAFETY: the pool's view begins with `span` committed bytes, fewer than the pool
     // has, that nothing else uses until the kernel is entered.
     let placed = image.place(
-        unsafe { std::slice::from_raw_parts_mut(memory.address(0), image.span()) },
+        unsafe { std::slice::from_raw_parts_mut(memory.address(0), span) },
         address,
     )?;
+    drop(file);
     memory
-        .allow_code(0, image.span() as u64)
+        .allow_code(0, span as u64)
         .map_err(StartError::Memory)?;
 
     let mut output = Output { write: output };
@@ -1808,7 +1812,7 @@ pub fn run_with(
     // The kernel's first processor is this thread; it starts the others itself.
     let started = Time::new(options.processors.max(1)).and_then(|time| {
         Watch::new(
-            address..address + image.span() as u64,
+            address..address + span as u64,
             map_start..map_start + mapped.window.len(),
             kernel_leave as *const () as u64,
         )

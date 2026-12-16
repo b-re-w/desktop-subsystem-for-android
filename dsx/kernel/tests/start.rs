@@ -8,8 +8,32 @@ use dsx_kernel::spaces::{Left, Page, Recorded, Registers, Spaces, ORIG_AX, WHOLE
 use dsx_kernel::start::{ask_power_off, give_input, run, run_with, Ended, Options, StartError};
 use dsx_memory::Access;
 use dsx_memory::Pool;
-use std::sync::atomic::AtomicU64;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+
+/// The heap, and how many bytes of it are taken.
+struct Counted;
+
+static TAKEN: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: the system's own heap does the work; only the sizes are added up beside it.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        TAKEN.fetch_add(layout.size(), Ordering::Relaxed);
+        // SAFETY: the caller's promise is passed on.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        TAKEN.fetch_sub(layout.size(), Ordering::Relaxed);
+        // SAFETY: as above.
+        unsafe { System.dealloc(at, layout) }
+    }
+}
+
+#[global_allocator]
+static HEAP: Counted = Counted;
 
 const HEADER: usize = 64;
 const SEGMENT: usize = 56;
@@ -569,6 +593,34 @@ fn nfr1_the_first_files_are_in_the_memory_a_kernel_starts_with() {
     }
 }
 
+#[test]
+fn nfr1_a_running_kernel_keeps_no_copy_of_the_files_it_started_from() {
+    let _alone = alone();
+    const LARGE: usize = 4 << 20;
+    let before = TAKEN.load(Ordering::Relaxed);
+    let mut file = sample();
+    // As the symbols at the end of a kernel's file: read with it, and not part of the kernel.
+    file.resize(LARGE, 0);
+    let options = Options {
+        memory: 16 << 20,
+        first_files: vec![1; LARGE],
+        ..options()
+    };
+    let mut while_it_ran = None;
+    let ended = run_with(
+        file,
+        options,
+        &mut |_| while_it_ran = Some(TAKEN.load(Ordering::Relaxed)),
+        &Recorded::new(),
+    );
+    assert_eq!(ended.unwrap(), Ended::Halted(7));
+    let kept = while_it_ran.unwrap().saturating_sub(before);
+    assert!(
+        kept < LARGE / 2,
+        "{kept} bytes are kept while the kernel runs"
+    );
+}
+
 /// Opens an address space, maps two pages at 0x400000 from 0x3000 to read and write, unmaps
 /// the second, closes the space if `close`, and halts with the space's number.
 fn space_user(close: bool) -> Vec<u8> {
@@ -607,8 +659,8 @@ fn fr48_the_kernel_tells_its_host_of_an_address_space_and_its_pages() {
     let _alone = alone();
     let spaces = Recorded::new();
     let ended = run_with(
-        &image_of(&space_user(false)),
-        &options(),
+        image_of(&space_user(false)),
+        options(),
         &mut |_| {},
         &spaces,
     );
@@ -632,12 +684,7 @@ fn fr48_the_kernel_tells_its_host_of_an_address_space_and_its_pages() {
     );
 
     // A space the kernel closed is gone, and the next one is another.
-    let ended = run_with(
-        &image_of(&space_user(true)),
-        &options(),
-        &mut |_| {},
-        &spaces,
-    );
+    let ended = run_with(image_of(&space_user(true)), options(), &mut |_| {}, &spaces);
     assert!(matches!(ended.unwrap(), Ended::Halted(code) if code != 0));
     assert_eq!(spaces.open_now(), [space]);
     assert_eq!(spaces.made(), 2);
@@ -761,7 +808,7 @@ fn extended_user() -> Vec<u8> {
 fn fr48_the_kernel_reads_and_replaces_a_threads_extended_state_through_its_host() {
     let _alone = alone();
     let host = OneCall::default();
-    let ended = run_with(&image_of(&extended_user()), &options(), &mut |_| {}, &host);
+    let ended = run_with(image_of(&extended_user()), options(), &mut |_| {}, &host);
     // 40 bytes, taken, parts 3.
     assert_eq!(ended.unwrap(), Ended::Halted(44));
     // The kernel's thread 1 is the host's thread 0.
@@ -778,7 +825,7 @@ fn fr48_the_kernel_reads_and_replaces_a_threads_extended_state_through_its_host(
 fn fr48_the_kernel_has_its_host_run_a_thread_and_hears_why_it_left() {
     let _alone = alone();
     let host = OneCall::default();
-    let ended = run_with(&image_of(&thread_user()), &options(), &mut |_| {}, &host);
+    let ended = run_with(image_of(&thread_user()), options(), &mut |_| {}, &host);
     // 60 for the call, and 1 for "it left for a system call".
     assert_eq!(ended.unwrap(), Ended::Halted(61));
     let space = host.spaces.open_now()[0];
