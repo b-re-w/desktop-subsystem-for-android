@@ -381,6 +381,51 @@ fn fr29_room_is_kept_for_a_file() {
     assert!(folders.space(0).unwrap().1 > free / 2, "the room is back");
 }
 
+#[test]
+fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
+    const LONG: u64 = 8 << 20;
+    let scratch = Scratch::new("clear");
+    let folders = scratch.folders();
+    let (open, _) = folders.open(0, b"/word.txt", READ | WRITE).unwrap();
+    folders.write(open, 0, &vec![7; LONG as usize]).unwrap();
+    folders.sync(open).unwrap();
+    assert!(on_disk(&scratch.0.join("shared/word.txt")) >= LONG);
+    folders.clear(open, 100, LONG - 200).unwrap();
+    assert_eq!(folders.about(open).unwrap().size, LONG, "it is as long");
+    for (at, value) in [
+        (99, 7),
+        (100, 0),
+        (LONG / 2, 0),
+        (LONG - 101, 0),
+        (LONG - 100, 7),
+    ] {
+        let mut byte = [1];
+        assert_eq!(folders.read(open, at, &mut byte), Ok(1));
+        assert_eq!(byte[0], value, "at {at}");
+    }
+    assert!(on_disk(&scratch.0.join("shared/word.txt")) <= 256 << 10);
+    let (reader, _) = folders.open(0, b"/word.txt", READ).unwrap();
+    assert!(folders.clear(reader, 0, 1).is_err(), "only to be read");
+}
+
+/// How many bytes of the disk the file has.
+#[cfg(windows)]
+fn on_disk(path: &Path) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut high = 0;
+    // SAFETY: a path with its zero, and a number the call fills.
+    let low = unsafe { GetCompressedFileSizeW(wide.as_ptr(), &mut high) };
+    u64::from(high) << 32 | u64::from(low)
+}
+
+#[cfg(not(windows))]
+fn on_disk(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    path.metadata().unwrap().blocks() * 512
+}
+
 /// A link to the folder `to`. On Windows a junction, which needs no right of its own.
 fn link(to: &Path, at: &Path) {
     #[cfg(windows)]

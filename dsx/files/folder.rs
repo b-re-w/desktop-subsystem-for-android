@@ -89,6 +89,8 @@ struct Open {
     written: Option<u64>,
     /// The guest set the file's times, and nothing was written since.
     timed: AtomicBool,
+    /// The host was told that the file may have holes.
+    holes: AtomicBool,
     /// A folder's names as they were when the reading of them began.
     entries: Mutex<Vec<Entry>>,
 }
@@ -162,6 +164,7 @@ impl Folders {
             path,
             written: (how & WRITE != 0).then_some(about.id),
             timed: AtomicBool::new(false),
+            holes: AtomicBool::new(false),
             entries: Mutex::new(Vec::new()),
         };
         self.files().insert(number, Arc::new(open));
@@ -269,6 +272,14 @@ impl Folders {
     /// if it is shorter. The file is as long as before when there is not that much room.
     pub fn reserve(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
         host::reserve(&self.known(open)?.file, at, length).map_err(number_of)
+    }
+
+    /// Makes the `length` bytes from `at` on zeros and gives the host the room on its disk back.
+    /// The file is as long as before. How much comes back at a time is the host's to say: what
+    /// is left of it at either end is written over.
+    pub fn clear(&self, open: u64, at: u64, length: u64) -> Result<(), Errno> {
+        let open = self.known(open)?;
+        host::clear(&open.file, &open.holes, at, length).map_err(number_of)
     }
 
     /// Sets when the file `id` was last read and changed, each if given. `path` is where it is,

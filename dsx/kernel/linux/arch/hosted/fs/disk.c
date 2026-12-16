@@ -17,6 +17,8 @@
  *
  * A disk the guest may write is named with hosted_disk_writable= in the same way. It has no DAX:
  * what is written goes to the host's file, and has reached the host's disk when a flush returns.
+ * What the guest says it has no use for any more (a discard) is zeros then, and takes no room on
+ * the host's disk.
  */
 
 #define pr_fmt(fmt) "hosted_disk: " fmt
@@ -28,6 +30,7 @@
 #include <linux/init.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/xarray.h>
@@ -119,8 +122,8 @@ static const struct dax_operations disk_dax_operations = {
 	.zero_page_range	= disk_zero_page_range,
 };
 
-/* Moves the bytes of `bio` between its pages and the disk's file. */
-static bool disk_transfer(struct disk *disk, struct bio *bio, bool write)
+/* Moves the bytes of `bio` between its pages and the disk's file. Returns an error or 0. */
+static int disk_transfer(struct disk *disk, struct bio *bio, bool write)
 {
 	unsigned long at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
 	struct bvec_iter iter;
@@ -135,35 +138,49 @@ static bool disk_transfer(struct disk *disk, struct bio *bio, bool write)
 		else
 			moved = hosted_host->file_read(disk->open, at, bytes, part.bv_len);
 		if (moved != part.bv_len)
-			return false;
+			return moved < 0 ? moved : -EIO;
 		at += part.bv_len;
 	}
-	return true;
+	return 0;
+}
+
+/* Does what `bio` asks of the disk's file. Returns an error or 0. */
+static int disk_change(struct disk *disk, struct bio *bio)
+{
+	if (bio_op(bio) == REQ_OP_WRITE)
+		return disk_transfer(disk, bio, true);
+	if (!bio->bi_iter.bi_size)
+		return 0;
+	return hosted_host->file_clear(disk->open, bio->bi_iter.bi_sector << SECTOR_SHIFT,
+				       bio->bi_iter.bi_size);
 }
 
 static void disk_submit(struct bio *bio)
 {
 	struct disk *disk = bio->bi_bdev->bd_disk->private_data;
-	bool done;
+	int error = 0;
 
 	switch (bio_op(bio)) {
 	case REQ_OP_READ:
-		done = disk_transfer(disk, bio, false);
+		error = disk_transfer(disk, bio, false);
 		break;
 	case REQ_OP_WRITE:
+	case REQ_OP_DISCARD:
+	case REQ_OP_WRITE_ZEROES:
 		/* What was written before this is to be on the disk first, when it says so. */
-		done = (!(bio->bi_opf & REQ_PREFLUSH) ||
-			!hosted_host->file_sync(disk->open)) &&
-		       disk_transfer(disk, bio, true) &&
-		       (!(bio->bi_opf & REQ_FUA) || !hosted_host->file_sync(disk->open));
+		if (bio->bi_opf & REQ_PREFLUSH)
+			error = hosted_host->file_sync(disk->open);
+		if (!error)
+			error = disk_change(disk, bio);
+		if (!error && (bio->bi_opf & REQ_FUA))
+			error = hosted_host->file_sync(disk->open);
 		break;
 	default:
-		done = false;
+		error = -EOPNOTSUPP;
 	}
-	if (done)
-		bio_endio(bio);
-	else
-		bio_io_error(bio);
+	/* A host's disk that is full is told as that, and not as a broken one. */
+	bio->bi_status = errno_to_blk_status(error);
+	bio_endio(bio);
 }
 
 static const struct block_device_operations disk_operations = {
@@ -217,6 +234,10 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 	disk->pages = about.size >> PAGE_SHIFT;
 	if (writable) {
 		limits.features |= BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
+		limits.max_hw_discard_sectors = UINT_MAX >> SECTOR_SHIFT;
+		limits.max_write_zeroes_sectors = UINT_MAX >> SECTOR_SHIFT;
+		/* A file system need not tell of less: a host may keep the room of it. */
+		limits.discard_granularity = SZ_64K;
 	} else if (places_exist()) {
 		dax = alloc_dax(disk, &disk_dax_operations);
 		if (IS_ERR(dax)) {

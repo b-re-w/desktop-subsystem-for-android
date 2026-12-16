@@ -173,6 +173,7 @@ pub struct HostTable {
     /// memory, and how many bytes. 0 bytes when there are none.
     first_files: u64,
     first_files_size: u64,
+    file_clear: unsafe extern "sysv64" fn(open: u64, at: u64, length: u64) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -659,6 +660,10 @@ extern "sysv64" fn file_reserve(open: u64, at: u64, length: u64) -> i64 {
     with_folders(|folders| folders.reserve(open, at, length).map(|()| 0))
 }
 
+extern "sysv64" fn file_clear(open: u64, at: u64, length: u64) -> i64 {
+    with_folders(|folders| folders.clear(open, at, length).map(|()| 0))
+}
+
 /// The pages of files the kernel in this process has, found the same way as its output.
 #[cfg(windows)]
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
@@ -1136,6 +1141,7 @@ on_the_hosts_stack! {
     table_file_set_read_only => file_set_read_only;
     table_file_is_spelled => file_is_spelled;
     table_file_reserve => file_reserve;
+    table_file_clear => file_clear;
     table_file_show => file_show;
     table_file_hide => file_hide;
     table_memory_free => memory_free;
@@ -1213,6 +1219,7 @@ extern "sysv64" {
         -> i64;
     fn table_file_is_spelled(folder: u64, path: *const u8, length: u64) -> i64;
     fn table_file_reserve(open: u64, at: u64, length: u64) -> i64;
+    fn table_file_clear(open: u64, at: u64, length: u64) -> i64;
     fn table_file_show(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64;
     fn table_file_hide(at: u64);
     fn table_memory_free(at: u64, len: u64) -> u64;
@@ -1431,6 +1438,7 @@ pub fn run_with(
         page_drop: table_page_drop,
         first_files: first_files_at,
         first_files_size: first_files as u64,
+        file_clear: table_file_clear,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

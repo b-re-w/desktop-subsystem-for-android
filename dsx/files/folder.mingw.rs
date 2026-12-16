@@ -7,6 +7,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
@@ -35,7 +36,10 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
 };
-use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::Ioctl::{
+    FILE_ZERO_DATA_INFORMATION, FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA,
+};
+use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 
 use super::{About, Errno, FILE, FOLDER};
 use crate::file_share::ninep::errno;
@@ -183,6 +187,46 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
     }
     if end > now.EndOfFile {
         file.set_len(end as u64)?;
+    }
+    Ok(())
+}
+
+pub(super) fn clear(file: &File, holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
+    let end = at.checked_add(length);
+    let (Ok(at), Some(Ok(end))) = (i64::try_from(at), end.map(i64::try_from)) else {
+        return Err(Error::from_raw_os_error(ERROR_INVALID_PARAMETER as i32));
+    };
+    // Zeros are written to a file that may have no holes, and then take as long as any bytes.
+    if !holes.load(Ordering::Relaxed) {
+        control(file, FSCTL_SET_SPARSE, None)?;
+        holes.store(true, Ordering::Relaxed);
+    }
+    let range = FILE_ZERO_DATA_INFORMATION {
+        FileOffset: at,
+        BeyondFinalZero: end,
+    };
+    control(file, FSCTL_SET_ZERO_DATA, Some(&range))
+}
+
+fn control(file: &File, code: u32, range: Option<&FILE_ZERO_DATA_INFORMATION>) -> Result<()> {
+    let size = range.map_or(0, |_| size_of::<FILE_ZERO_DATA_INFORMATION>());
+    let mut told = 0;
+    // SAFETY: an open handle that waits for what it is asked, and a structure of the size given
+    // or none, which the call only reads.
+    let done = unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            code,
+            range.map_or(std::ptr::null(), |range| std::ptr::from_ref(range).cast()),
+            size as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut told,
+            std::ptr::null_mut(),
+        )
+    };
+    if done == 0 {
+        return Err(Error::last_os_error());
     }
     Ok(())
 }
