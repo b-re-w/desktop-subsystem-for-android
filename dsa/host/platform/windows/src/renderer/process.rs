@@ -656,6 +656,9 @@ fn serve_window_manager(
                         }
                     }
                 };
+                if let Some(id) = id {
+                    adapter.serve(id);
+                }
                 vm.set(id);
             }
             Body::ForgetDisplay(forget) => {

@@ -25,6 +25,7 @@ use dsa_host_core::renderer::{device_resets, RendererOwners, RendererProcessMemo
 use dsa_protocol::renderer::types::DeviceState;
 use dsa_transport::{Closer, Connection, FrameSender};
 
+use crate::guest_address::GuestAddress;
 use crate::render_gpu::{GpuRequest, Luid, RendererGpu};
 
 /// Function pointer type for framebuffer post notifications.
@@ -147,6 +148,9 @@ unsafe extern "C" fn display_frame_trampoline(
 
 /// Abstract backend interface to support real native and fake testing backends.
 pub trait GfxBackend: Send + Sync {
+    /// Takes `guest` as the one whose streams come from now on.
+    fn serve(&self, _guest: GuestAddress) {}
+
     /// Serves an accepted command stream (port 5566).
     ///
     /// # Safety
@@ -504,6 +508,10 @@ unsafe extern "C" fn shrink_table(context: *mut c_void, unit: u64, tell: c_int) 
 /// What the renderer holds of the graphics memory the VM shares.
 #[derive(Default)]
 struct SharedGraphics {
+    /// Whether the guest is a VM. Only a VM has such memory, and its sections go by the user's
+    /// name: a renderer of a guest whose kernel is a program of this host would take what the
+    /// same user's VM has.
+    of_a_vm: bool,
     views: Option<Arc<crate::graphics_region::RendererGraphicsMemory>>,
     region_id: Option<u64>,
     /// Views of the boots before, kept (see `share_graphics_memory`).
@@ -557,7 +565,6 @@ impl NativeBackend {
                 entry,
                 shared_graphics: Mutex::new(SharedGraphics::default()),
             };
-            backend.share_graphics_memory();
             Ok((backend, note))
         }
     }
@@ -605,8 +612,8 @@ impl NativeBackend {
     }
 
     /// Hands the renderer the graphics memory the VM shares, when the service made it and it is
-    /// not the one already handed over: at the start, and as each guest process starts, since
-    /// the renderer may start before the VM and outlive a boot (each boot's table has a new id).
+    /// not the one already handed over: once the guest is known to be a VM, and as each guest
+    /// process starts, since the renderer may outlive a boot (each boot's table has a new id).
     /// Why it is not shared is logged once until the reason changes.
     fn share_graphics_memory(&self) {
         let set = self.entry.set_shared_graphics_memory;
@@ -614,6 +621,9 @@ impl NativeBackend {
             .shared_graphics
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if !shared.of_a_vm {
+            return;
+        }
         let current = shared.views.as_ref().and_then(|views| views.region_id());
         if current.is_some() && current == shared.region_id {
             return;
@@ -757,6 +767,14 @@ impl Drop for NativeBackend {
 }
 
 impl GfxBackend for NativeBackend {
+    fn serve(&self, guest: GuestAddress) {
+        self.shared_graphics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .of_a_vm = matches!(guest, GuestAddress::Vm(_));
+        self.share_graphics_memory();
+    }
+
     unsafe fn serve_stream(
         &self,
         read_cb: StreamReadFn,
@@ -1148,6 +1166,13 @@ impl GfxstreamAdapter {
         self.backend
             .as_ref()
             .and_then(|backend| backend.give_back_spare())
+    }
+
+    /// Takes `guest` as the one whose streams come from now on, before any does.
+    pub fn serve(&self, guest: GuestAddress) {
+        if let Some(backend) = &self.backend {
+            backend.serve(guest);
+        }
     }
 
     /// Whether the graphics backend is available and ready to serve streams.
