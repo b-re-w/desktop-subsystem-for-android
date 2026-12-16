@@ -2141,8 +2141,10 @@ struct Starting {
 
 impl Connector for Starting {
     fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
+        // Looked at before the test hears of the try: it has the service come up then.
+        let up = self.up.load(Ordering::SeqCst);
         let _ = self.tried.send(Instant::now());
-        if !self.up.load(Ordering::SeqCst) {
+        if !up {
             return Err(TransportError::Closed);
         }
         self.inner.connect(timeout)
