@@ -14,8 +14,8 @@ use dsa_host_core::renderer::vm_after_asking;
 use dsa_host_core::renderer::{
     adopted_line, adopted_started, adoption_refusal, adoption_wait, describe_exit_code,
     describe_signal, open_renderer, restart_line, spawn_supervisor, spawn_supervisor_for, Given,
-    HeldTargets, Launched, Pending, RendererChild, RendererHandler, RendererLauncher, RendererLink,
-    ServedVm, TextureBook, WindowManagerLeft, WindowManagerLink, ADOPTION_WAIT,
+    GuestStreams, HeldTargets, Launched, Pending, RendererChild, RendererHandler, RendererLauncher,
+    RendererLink, ServedVm, TextureBook, WindowManagerLeft, WindowManagerLink, ADOPTION_WAIT,
 };
 use dsa_host_core::session::SessionState;
 use dsa_protocol::renderer::types::{
@@ -332,7 +332,7 @@ fn nfr1_the_renderer_runs_only_while_android_runs() {
         "a renderer ran while Android was stopped"
     );
     let log = window.log.lock().unwrap().join("\n");
-    assert!(log.contains("stopped while Android is stopped"), "{log}");
+    assert!(log.contains("stopped, with nothing to draw"), "{log}");
 
     // Android starts: a renderer starts at once and frames flow.
     presence.observe(Some(SessionState::Starting));
@@ -574,6 +574,43 @@ fn nfr5_a_texture_crosses_to_the_renderer_once_and_again_after_a_restart() {
     // A new renderer gets every texture again.
     book.clear();
     assert!(matches!(book.give(3, Some(0x11), &[]), Given::New(_)));
+}
+
+#[test]
+fn nfr1_the_guests_connections_wait_for_a_renderer_and_none_is_lost_with_one() {
+    use dsa_host_core::compositor::GraphicsStreamKind::{Command, ProcessPipe};
+    let mut streams = GuestStreams::default();
+    streams.came(ProcessPipe, "a");
+    streams.came(Command, "b");
+    let mut given = Vec::new();
+    streams.give(|held| {
+        given.push((held.stream, held.kind, held.handle));
+        true
+    });
+    assert_eq!(given, [(1, ProcessPipe, "a"), (2, Command, "b")]);
+    streams.give(|_| panic!("each is given once"));
+
+    // The renderer took the first and ended before it took the second.
+    streams.taken(1);
+    streams.came(Command, "c");
+    streams.renderer_ended();
+    let mut tried = Vec::new();
+    streams.give(|held| {
+        tried.push(held.handle);
+        tried.len() < 2
+    });
+    assert_eq!(tried, ["b", "c"], "in the order they came");
+    let mut next = Vec::new();
+    streams.renderer_ended();
+    streams.give(|held| {
+        next.push(held.handle);
+        true
+    });
+    assert_eq!(next, ["b", "c"]);
+
+    streams.renderer_ended();
+    streams.guest_ended();
+    streams.give(|_| panic!("their guest is gone"));
 }
 
 #[test]

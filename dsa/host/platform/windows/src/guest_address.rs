@@ -52,7 +52,7 @@ impl FromStr for GuestAddress {
 }
 
 #[cfg(windows)]
-pub use listen::{listen, listen_as_service, Form};
+pub use listen::{listen, listen_as_service, pass_on, Form};
 
 #[cfg(windows)]
 mod listen {
@@ -63,7 +63,7 @@ mod listen {
     use crate::guid::Guid;
     use crate::hvsocket::{HvSocketListener, RawHvSocketListener};
     pub use crate::pipe::LinkForm as Form;
-    use crate::pipe::{current_user_sid, LinkListener};
+    use crate::pipe::{current_user_sid, LinkListener, OwnedHandle, PassingListener};
     use crate::vm_listener::VmIdSlot;
 
     /// [`listen`] for what only the service may serve and only the guest itself may ask for.
@@ -89,6 +89,22 @@ mod listen {
             form,
             Box::new(move |process| slot.is_kernel(guest, process)),
         )?))
+    }
+
+    /// Takes the connections of the guest behind the kernel process `kernel` to its device
+    /// `device` and passes each to `pass`, for another process to serve.
+    pub fn pass_on(
+        kernel: Guid,
+        device: &str,
+        pass: impl FnMut(OwnedHandle) + Send + 'static,
+    ) -> Result<Box<dyn Listener>, TransportError> {
+        let link = LinkListener::bind(
+            &pipe_name(kernel, device),
+            &current_user_sid()?,
+            Some(&Container::identity(KERNEL_CONTAINER)?),
+            Form::Bytes,
+        )?;
+        Ok(Box::new(PassingListener::new(link, pass)))
     }
 
     /// Listens for the guest at `guest` as this process's user: on the vsock port `port` where

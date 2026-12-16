@@ -28,15 +28,15 @@
 //! How a texture crosses (a Direct3D handle, an IOSurface, a dmabuf) is the platform's, in
 //! its launcher and handler.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_protocol::renderer::types::{
-    envelope::Body, DeviceState, MemoryReport, Note, RendererLog, Role, Start, Started, Stop,
-    Target, TargetRequest,
+    envelope::Body, DeviceState, GuestStreamKind, MemoryReport, Note, RendererLog, Role, Start,
+    Started, Stop, Target, TargetRequest,
 };
 use dsa_protocol::renderer::{
     decode_body, local_hello, renderer_connect, send_on, window_manager_accept,
@@ -44,6 +44,7 @@ use dsa_protocol::renderer::{
 use dsa_transport::{Closer, Connection, FrameSender, Stop as StopSignal, TransportError};
 
 use crate::android_presence::SharedPresence;
+use crate::compositor::GraphicsStreamKind;
 use crate::memory::{floor_line, mib, FloorMemory, HeldMemory, RendererMemory};
 use crate::queue::Bell;
 
@@ -831,7 +832,7 @@ fn reap(child: &mut dyn RendererChild, limit: Duration) -> String {
 enum Ending {
     /// The window manager is stopping.
     Stopping,
-    /// Android stopped: the renderer is not wanted until it starts again.
+    /// Android stopped or rests: the renderer is not wanted now.
     Unwanted,
     /// The renderer ended or broke its connection.
     Ended,
@@ -1109,8 +1110,8 @@ fn supervise_with(
             launched.connection.close();
             let reason = reap(&mut *launched.process, STOP_GRACE);
             handler.log(&format!(
-                "the graphics renderer ({RENDERER_PROGRAM}, pid {process_id}) stopped while \
-                 Android is stopped: {reason}; it starts again with Android"
+                "the graphics renderer ({RENDERER_PROGRAM}, pid {process_id}) stopped, with \
+                 nothing to draw: {reason}; it starts again when Android needs it"
             ));
             // The next start is a fresh one, not a restart after a failure.
             backoff = RestartBackoff::new();
@@ -1207,6 +1208,95 @@ pub fn spawn_supervisor_for(
     thread::Builder::new()
         .name("dsa-wm-renderer".into())
         .spawn(move || supervise_while(&mut *launcher, &handler, &build, &stop, &*presence))
+}
+
+/// What the renderer is told a connection is for.
+pub fn told_kind(kind: GraphicsStreamKind) -> GuestStreamKind {
+    match kind {
+        GraphicsStreamKind::Command => GuestStreamKind::Commands,
+        GraphicsStreamKind::ProcessPipe => GuestStreamKind::Process,
+    }
+}
+
+/// [`told_kind`], read back by the renderer.
+pub fn kind_told(kind: GuestStreamKind) -> GraphicsStreamKind {
+    match kind {
+        GuestStreamKind::Commands => GraphicsStreamKind::Command,
+        GuestStreamKind::Process => GraphicsStreamKind::ProcessPipe,
+    }
+}
+
+/// The guest's graphics connections on their way to the renderer, on the window manager's side,
+/// where the window manager takes them: they wait here while no renderer runs, and one that a
+/// renderer was given but never took goes to the next. `H` is the platform's handle to a
+/// connection, kept until the renderer says it took its own.
+#[derive(Debug)]
+pub struct GuestStreams<H> {
+    next: u64,
+    /// Given to the renderer that runs now, not taken yet.
+    given: Vec<GuestStreamHeld<H>>,
+    waiting: VecDeque<GuestStreamHeld<H>>,
+}
+
+/// One of [`GuestStreams`].
+#[derive(Debug)]
+pub struct GuestStreamHeld<H> {
+    /// Names it between the window manager and the renderer.
+    pub stream: u64,
+    pub kind: GraphicsStreamKind,
+    pub handle: H,
+}
+
+impl<H> Default for GuestStreams<H> {
+    fn default() -> Self {
+        GuestStreams {
+            next: 1,
+            given: Vec::new(),
+            waiting: VecDeque::new(),
+        }
+    }
+}
+
+impl<H> GuestStreams<H> {
+    /// A program of the guest connected.
+    pub fn came(&mut self, kind: GraphicsStreamKind, handle: H) {
+        self.waiting.push_back(GuestStreamHeld {
+            stream: self.next,
+            kind,
+            handle,
+        });
+        self.next += 1;
+    }
+
+    /// Gives what waits to the renderer through `give`, in the order it came, until `give` says
+    /// that the renderer is gone.
+    pub fn give(&mut self, mut give: impl FnMut(&GuestStreamHeld<H>) -> bool) {
+        while let Some(held) = self.waiting.pop_front() {
+            if !give(&held) {
+                self.waiting.push_front(held);
+                return;
+            }
+            self.given.push(held);
+        }
+    }
+
+    /// The renderer took `stream`: the handle here is let go.
+    pub fn taken(&mut self, stream: u64) {
+        self.given.retain(|held| held.stream != stream);
+    }
+
+    /// The renderer ended. What it did not take waits for the next, before what came later.
+    pub fn renderer_ended(&mut self) {
+        while let Some(held) = self.given.pop() {
+            self.waiting.push_front(held);
+        }
+    }
+
+    /// The guest is gone, and its programs with it.
+    pub fn guest_ended(&mut self) {
+        self.given.clear();
+        self.waiting.clear();
+    }
 }
 
 /// How many textures one display keeps on each side: a display may take turns between two

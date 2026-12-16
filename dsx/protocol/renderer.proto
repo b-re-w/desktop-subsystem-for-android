@@ -202,6 +202,31 @@ message GuestVm {
   string vm_id = 1;
 }
 
+// What a program of the guest connected for.
+enum GuestStreamKind {
+  // Its graphics commands.
+  GUEST_STREAM_KIND_COMMANDS = 0;
+  // The pipe it keeps open for as long as it lives.
+  GUEST_STREAM_KIND_PROCESS = 1;
+}
+
+// Window manager to renderer: a program of the guest connected, and the renderer serves it
+// from now on. Where the guest's kernel is a program of the host, the window manager takes
+// these connections, so that they wait for a renderer that is not running.
+message GuestStream {
+  GuestStreamKind kind = 1;
+  // Names the connection in GuestStreamTaken.
+  uint64 stream = 2;
+  // The connection, as a handle in the renderer's process (Windows).
+  uint64 handle = 3;
+}
+
+// Renderer to window manager: the renderer has the connection. One it never says this of goes
+// to the next renderer.
+message GuestStreamTaken {
+  uint64 stream = 1;
+}
+
 // Renderer to window manager: display `display_id` has a new frame in a color buffer of
 // `width` x `height` pixels; where does it go? The renderer waits for the Target with the
 // same `request`.
@@ -359,5 +384,7 @@ message Envelope {
     Note note = 17;
     Stop stop = 18;
     DeviceState device_state = 19;
+    GuestStream guest_stream = 20;
+    GuestStreamTaken guest_stream_taken = 21;
   }
 }

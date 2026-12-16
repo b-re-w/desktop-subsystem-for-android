@@ -54,7 +54,9 @@ mod host_api {
 /// Where the guest's kernel is a program of this host, its connections come over a pipe.
 mod link {
     use super::*;
-    use dsa_host_windows::pipe::{current_user_sid, LinkForm, LinkListener};
+    use dsa_host_windows::pipe::{
+        current_user_sid, given_stream, LinkForm, LinkListener, PassingListener,
+    };
 
     fn link_pair() -> (Box<dyn Listener>, Box<dyn Connector>) {
         let name = fresh_name();
@@ -81,6 +83,36 @@ mod link {
         let mut bytes = [0; 16];
         let read = host.recv_into(&mut bytes).unwrap().unwrap();
         assert_eq!(&bytes[..read], b"stream");
+    }
+
+    #[test]
+    fn nfr1_a_connection_waits_with_what_the_guest_wrote_for_whoever_serves_it() {
+        use std::io::{Read, Write};
+        let name = fresh_name();
+        let user = current_user_sid().unwrap();
+        let link = LinkListener::bind(&name, &user, None, LinkForm::Bytes).unwrap();
+        let (pass, passed) = std::sync::mpsc::channel();
+        let mut listener = PassingListener::new(link, move |handle| pass.send(handle).unwrap());
+        let mut guest = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(format!(r"\\.\pipe\{name}"))
+            .unwrap();
+        guest.write_all(b"stream").unwrap();
+        // The listener itself serves nothing.
+        assert!(matches!(
+            listener.accept(Some(Duration::from_millis(200))),
+            Err(dsa_transport::TransportError::Timeout)
+        ));
+        drop(listener);
+        let mut host = given_stream(passed.try_recv().unwrap()).unwrap();
+        let mut bytes = [0; 16];
+        let read = host.recv_into(&mut bytes).unwrap().unwrap();
+        assert_eq!(&bytes[..read], b"stream");
+        host.send(b"answer").unwrap();
+        let mut answer = [0; 6];
+        guest.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"answer");
     }
 
     #[test]

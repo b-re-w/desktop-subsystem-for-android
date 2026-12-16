@@ -16,17 +16,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use dsa_host_core::accept_wait::accept_until_stopped;
+use dsa_host_core::android_presence::SharedPresence;
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
 use dsa_host_core::renderer::{
-    describe_exit_code, Given, Launched, Pending, RendererChild, RendererHandler, RendererLauncher,
-    RendererLink, RendererProcessMemory, TextureBook, ADDRESS_VARIABLE, HELLO_TIMEOUT,
-    QUESTION_TIMEOUT, WINDOW_MANAGER_ARGUMENT,
+    describe_exit_code, told_kind, Given, GuestStreams, Launched, Pending, RendererChild,
+    RendererHandler, RendererLauncher, RendererLink, RendererProcessMemory, TextureBook,
+    ADDRESS_VARIABLE, HELLO_TIMEOUT, QUESTION_TIMEOUT, WINDOW_MANAGER_ARGUMENT,
 };
+use dsa_host_core::vsock_ports::device;
 use dsa_protocol::renderer::types::{
-    envelope::Body, ForgetDisplay, GuestVm, MemoryReport, MemoryRequest, Start, Started, Target,
+    envelope::Body, ForgetDisplay, GuestStream, GuestVm, MemoryReport, MemoryRequest, Start,
+    Started, Target,
 };
 use dsa_transport::local::LocalListener;
-use dsa_transport::TransportError;
+use dsa_transport::{Stop, TransportError};
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, WAIT_OBJECT_0,
 };
@@ -44,11 +48,11 @@ use super::{
 use crate::background_process::{Background, BackgroundChild};
 use crate::compositor::adapter::{DisplayPresenter, DisplaySink};
 use crate::compositor::log::{note, renderer_line, CompositorLogger};
-use crate::guest_address::GuestAddress;
-use crate::pipe::{current_user_only_sddl, NamedPipeListener, SameUserPipeConnector};
+use crate::guest_address::{pass_on, GuestAddress};
+use crate::pipe::{current_user_only_sddl, NamedPipeListener, OwnedHandle, SameUserPipeConnector};
 use crate::render_gpu::{describe_outcome, GpuRequest};
 use crate::stop_event::CloseOnSignal;
-use crate::vm_listener::VmIdSlot;
+use crate::vm_listener::{VmBoundListener, VmIdSlot};
 use crate::vulkan_driver::VulkanDriverSetting;
 
 pub use dsa_host_core::renderer::describe_device_state;
@@ -135,7 +139,7 @@ impl ProcessHandle {
         };
         if duplicated == 0 {
             return Err(format!(
-                "a texture could not be handed to the renderer: {}",
+                "a handle could not be given to the renderer: {}",
                 std::io::Error::last_os_error()
             ));
         }
@@ -409,6 +413,8 @@ struct State {
     told_vm: Option<Option<GuestAddress>>,
     /// The compositor's VM slot, once [`RendererClient::follow_vm`] follows it.
     vm: Option<VmIdSlot>,
+    /// The guest's connections the renderer has not taken yet, where this process takes them.
+    streams: GuestStreams<OwnedHandle>,
     /// Displays whose texture could not be handed over, logged once each.
     refused: HashSet<u32>,
 }
@@ -574,6 +580,114 @@ impl RendererClient {
         if link.send(Body::GuestVm(GuestVm { vm_id })) {
             state.told_vm = Some(vm);
         }
+        drop(state);
+        self.give_streams();
+    }
+
+    /// Takes the guest's graphics connections in this process, where the guest's kernel is a
+    /// program of this host, and gives each to the renderer. They wait here while no renderer
+    /// runs, so `presence` lets it end while Android rests, and hears of each one that comes.
+    /// Call it once, after [`follow_vm`](Self::follow_vm).
+    pub fn take_streams(self: &Arc<Self>, presence: Arc<SharedPresence>) {
+        let Some(vm) = self.lock().vm.clone() else {
+            return;
+        };
+        // The guest followed below: only one whose connections are named pipes.
+        let kernel = VmIdSlot::default();
+        let follow = {
+            let (client, slot, kernel) = (Arc::downgrade(self), vm.clone(), kernel.clone());
+            let presence = Arc::clone(&presence);
+            move || {
+                // The last guest's go before the next one can connect.
+                if let Some(client) = client.upgrade() {
+                    client.lock().streams.guest_ended();
+                }
+                let guest = kernel.update(|_| {
+                    (slot.get()).filter(|guest| matches!(guest, GuestAddress::Kernel(_)))
+                });
+                presence.rest_without_renderer(guest.is_some());
+            }
+        };
+        follow();
+        vm.watch(follow);
+        for (kind, device) in [
+            (GraphicsStreamKind::Command, device::GRAPHICS),
+            (GraphicsStreamKind::ProcessPipe, device::GRAPHICS_PROCESS),
+        ] {
+            let (client, presence) = (Arc::downgrade(self), Arc::clone(&presence));
+            let mut listener = VmBoundListener::new(
+                kernel.clone(),
+                Box::new(move |guest| {
+                    let GuestAddress::Kernel(kernel) = guest else {
+                        return Err(TransportError::Closed);
+                    };
+                    let (client, presence) = (client.clone(), Arc::clone(&presence));
+                    pass_on(kernel, device, move |handle| {
+                        if let Some(client) = client.upgrade() {
+                            client.lock().streams.came(kind, handle);
+                            client.give_streams();
+                            presence.guest_asked();
+                        }
+                    })
+                }),
+            );
+            let client = Arc::downgrade(self);
+            let listening = std::thread::Builder::new()
+                .name(format!("dsa-wm-{device}"))
+                .spawn(move || {
+                    let failed = |error: &TransportError| {
+                        if let Some(client) = client.upgrade() {
+                            client.log_line(&format!(
+                                "the guest's connections to its device {device} cannot be \
+                                 taken: {error}"
+                            ));
+                        }
+                    };
+                    // Nothing stops it before the process ends.
+                    let _ = accept_until_stopped(&mut listener, &Stop::new(), failed, |_, _| {});
+                });
+            if let Err(why) = listening {
+                self.log_line(&format!(
+                    "the guest's connections to its device {device} have no thread: {why}"
+                ));
+            }
+        }
+    }
+
+    /// Gives the renderer the guest's connections that wait, once it runs and knows the guest.
+    fn give_streams(&self) {
+        let mut refused = None;
+        {
+            let mut state = self.lock();
+            let state = &mut *state;
+            if !matches!(state.told_vm, Some(Some(GuestAddress::Kernel(_)))) {
+                return;
+            }
+            let Some(link) = state.link.clone() else {
+                return;
+            };
+            let process = self.process.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(process) = process.as_ref() else {
+                return;
+            };
+            state.streams.give(|held| {
+                let handle = match process.give(held.handle.0 as isize) {
+                    Ok(handle) => handle,
+                    Err(why) => {
+                        refused = Some(why);
+                        return false;
+                    }
+                };
+                link.send(Body::GuestStream(GuestStream {
+                    kind: told_kind(held.kind) as i32,
+                    stream: held.stream,
+                    handle,
+                }))
+            });
+        }
+        if let Some(why) = refused {
+            self.log_line(&why);
+        }
     }
 
     fn ask_memory(&self, give_back: bool) -> Option<RendererProcessMemory> {
@@ -725,6 +839,7 @@ impl RendererHandler for RendererClient {
                     }
                 }
             }
+            Body::GuestStreamTaken(taken) => self.lock().streams.taken(taken.stream),
             Body::MemoryReport(report) => self.memory.complete(report.request, report),
             Body::DeviceState(state) => {
                 // The window manager's thread is told, looks at this and takes the change as a
@@ -755,6 +870,7 @@ impl RendererHandler for RendererClient {
         let mut state = self.lock();
         state.link = None;
         state.told_vm = None;
+        state.streams.renderer_ended();
         *self.process.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
