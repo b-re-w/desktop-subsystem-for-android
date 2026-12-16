@@ -300,10 +300,12 @@ fn fr28_the_redirect_sends_udp_and_tcp_port_53_to_the_stub_once() {
     let lines: Vec<String> = steps.iter().map(|s| s.args.join(" ")).collect();
     let port = STUB_PORT.to_string();
     for protocol in ["udp", "tcp"] {
-        let rule =
-            format!("-w -t nat -A {CHAIN} -p {protocol} --dport 53 -j REDIRECT --to-ports {port}");
+        let rule = format!(
+            "-w -t nat -A {CHAIN} ! -o tun+ -p {protocol} --dport 53 -j REDIRECT --to-ports {port}"
+        );
         // To any address, the loopback one included: a guest without a network device is told
-        // that one as its DNS server.
+        // that one as its DNS server. Only what goes into an app's VPN goes on to the server
+        // that the VPN names.
         assert!(lines.contains(&rule), "{lines:?}");
     }
     // The chain is emptied before its rules go in, and the jump is removed before it is

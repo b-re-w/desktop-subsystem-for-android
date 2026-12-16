@@ -12,7 +12,9 @@
 //!   loopback address (`REDIRECT`), for IPv4 and IPv6. One to the loopback address itself goes
 //!   there too: that is the DNS server a guest without a network device is told, whose other
 //!   packets leave by the host's sockets and never pass here. Nothing loops, because the stub
-//!   asks the host through the control connection and sends no query of its own.
+//!   asks the host through the control connection and sends no query of its own. A query that
+//!   goes into an app's VPN ([`VPN_DEVICES`]) is left alone: it is for the server that the VPN
+//!   names, which may know names nobody else does, and is nobody else's to see.
 //! - `off` (or anything else): the chain is emptied, and queries go to their servers again.
 //!
 //! The chain is the helper's alone, so making it again is the same whether it was there or
@@ -27,6 +29,10 @@ pub const CHAIN: &str = "dsa_dns";
 /// The packet filter programs, for IPv4 and IPv6.
 pub const IPTABLES: &str = "/system/bin/iptables";
 pub const IP6TABLES: &str = "/system/bin/ip6tables";
+
+/// The devices of apps' VPNs, as the packet filter names them all: Android calls each `tun` and a
+/// number.
+pub const VPN_DEVICES: &str = "tun+";
 
 /// Whether the property says the redirect is on.
 pub fn wanted(value: &str) -> bool {
@@ -65,6 +71,9 @@ pub fn steps(on: bool) -> Vec<Step> {
                     "nat",
                     "-A",
                     CHAIN,
+                    "!",
+                    "-o",
+                    VPN_DEVICES,
                     "-p",
                     protocol,
                     "--dport",
