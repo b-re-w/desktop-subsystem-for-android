@@ -43,6 +43,7 @@
 #include <asm/ioctls.h>
 
 #include "link.h"
+#include "network.h"
 
 /* What a TCP socket has here after what the kernel's TCP has of it. */
 struct outside {
@@ -78,6 +79,18 @@ static const struct proto_ops *own(struct socket *sock)
 	return sock->ops->family == PF_INET6 ? &inet6_stream_ops : &inet_stream_ops;
 }
 
+/*
+ * Whether datagrams of the socket to a group go out on the host's networks: not when it is bound
+ * to a device of the guest's, or sends to groups on one. `number` is the one it goes to, if any.
+ */
+static bool group_leaves(struct sock *sk, int number, int groups_on)
+{
+	if (sk->sk_protocol != IPPROTO_UDP)
+		return false;
+	number = number ?: READ_ONCE(sk->sk_bound_dev_if) ?: groups_on;
+	return !number || hosted_network_index(number);
+}
+
 bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		   struct hosted_address *to)
 {
@@ -85,7 +98,7 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 	struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)uaddr;
 	struct net *net = sock_net(sk);
 	__be32 address;
-	int kind;
+	int kind, number;
 
 	memset(to, 0, sizeof(*to));
 	if (!net_eq(net, &init_net) || length < (int)sizeof(uaddr->sa_family) ||
@@ -102,20 +115,34 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		to->port = ntohs(v6->sin6_port);
 		kind = ipv6_addr_type(&v6->sin6_addr);
 		if (kind != IPV6_ADDR_MAPPED) {
+			to->ipv6 = 1;
+			memcpy(to->bytes, &v6->sin6_addr, sizeof(v6->sin6_addr));
+			if (kind & IPV6_ADDR_MULTICAST) {
+				number = length >= (int)sizeof(*v6) ? v6->sin6_scope_id : 0;
+				to->scope = hosted_network_index(number);
+				return !(kind & IPV6_ADDR_LOOPBACK) &&
+				       group_leaves(sk, number,
+						    READ_ONCE(inet6_sk(sk)->mcast_oif));
+			}
 			if (!(kind & IPV6_ADDR_UNICAST) || (kind & IPV6_ADDR_LOOPBACK) ||
 			    ipv6_chk_addr(net, &v6->sin6_addr, NULL, 0))
 				return false;
-			to->ipv6 = 1;
-			memcpy(to->bytes, &v6->sin6_addr, sizeof(v6->sin6_addr));
-			if (length >= (int)sizeof(*v6))
-				to->scope = v6->sin6_scope_id;
-			return true;
+			if (!(kind & IPV6_ADDR_LINKLOCAL))
+				return true;
+			/* On the network that is said, or the socket's own. The host knows its own. */
+			number = length >= (int)sizeof(*v6) ? v6->sin6_scope_id : 0;
+			if (!number)
+				number = READ_ONCE(sk->sk_bound_dev_if);
+			to->scope = hosted_network_index(number);
+			return !number || to->scope;
 		}
 		if (ipv6_only_sock(sk))
 			return false;
 		address = v6->sin6_addr.s6_addr32[3];
 	}
 	memcpy(to->bytes, &address, sizeof(address));
+	if (ipv4_is_multicast(address) || ipv4_is_lbcast(address))
+		return group_leaves(sk, 0, READ_ONCE(inet_sk(sk)->mc_index));
 	return !ipv4_is_zeronet(address) && inet_addr_type(net, address) == RTN_UNICAST;
 }
 
@@ -131,6 +158,8 @@ bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
 	if (sk->sk_family == PF_INET6 && !ipv6_addr_v4mapped(&sk->sk_v6_rcv_saddr)) {
 		at->ipv6 = 1;
 		memcpy(at->bytes, &sk->sk_v6_rcv_saddr, sizeof(at->bytes));
+		if (ipv6_addr_type(&sk->sk_v6_rcv_saddr) & IPV6_ADDR_LINKLOCAL)
+			at->scope = hosted_network_index(sk->sk_bound_dev_if);
 		return !ipv6_addr_loopback(&sk->sk_v6_rcv_saddr);
 	}
 	memcpy(at->bytes, &inet->inet_rcv_saddr, sizeof(inet->inet_rcv_saddr));
@@ -185,6 +214,9 @@ void hosted_note_peer(struct sock *sk, const struct hosted_address *to)
 	inet_sk(sk)->inet_dport = htons(to->port);
 	if (to->ipv6) {
 		memcpy(&sk->sk_v6_daddr, to->bytes, sizeof(sk->sk_v6_daddr));
+		/* The kernel too has a socket that is connected to such an address on one network. */
+		if (to->scope && (ipv6_addr_type(&sk->sk_v6_daddr) & IPV6_ADDR_LINKLOCAL))
+			WRITE_ONCE(sk->sk_bound_dev_if, hosted_network_number(to->scope));
 		return;
 	}
 	memcpy(&address, to->bytes, sizeof(address));
@@ -255,7 +287,7 @@ static int disconnect(struct socket *sock, int flags)
 
 static int begin(struct socket *sock, const struct hosted_address *to)
 {
-	struct hosted_address from = { .ipv6 = to->ipv6 };
+	struct hosted_address from = { .ipv6 = to->ipv6 }, at;
 	struct sock *sk = sock->sk;
 	long link;
 	int error;
@@ -263,6 +295,9 @@ static int begin(struct socket *sock, const struct hosted_address *to)
 	/* A port the program has is the one the other side is to see. */
 	if (place_of(sk) || (sk->sk_userlocks & SOCK_BINDPORT_LOCK))
 		from.port = inet_sk(sk)->inet_num;
+	/* And so is the address. */
+	if (from.port && hosted_is_for_others(sk, &at) && at.ipv6 == to->ipv6)
+		from = at;
 	leave_place(sk);
 	link = hosted_host->socket_connect(current->thread.guest, from.port ? &from : NULL, to);
 	if (link < 0)
@@ -371,7 +406,7 @@ static int outside_bind(struct socket *sock, struct sockaddr *uaddr, int length)
 	if (link_of(sk))
 		return -EINVAL;
 	do {
-		error = own(sock)->bind(sock, uaddr, length);
+		error = hosted_network_bind(sock, own(sock), uaddr, length);
 		if (error)
 			return error;
 		lock_sock(sk);
@@ -580,6 +615,7 @@ static int outside_ioctl(struct socket *sock, unsigned int cmd, unsigned long ar
 {
 	unsigned long link = link_of(sock->sk), came, waits;
 	int __user *to = (int __user *)arg;
+	int error;
 
 	if (link) {
 		hosted_host->link_counts(link, &came, &waits);
@@ -591,7 +627,8 @@ static int outside_ioctl(struct socket *sock, unsigned int cmd, unsigned long ar
 			return put_user((int)waits, to);
 		}
 	}
-	return own(sock)->ioctl(sock, cmd, arg);
+	error = hosted_network_ioctl(sock, cmd, arg);
+	return error != -ENOIOCTLCMD ? error : own(sock)->ioctl(sock, cmd, arg);
 }
 
 static int outside_shutdown(struct socket *sock, int how)

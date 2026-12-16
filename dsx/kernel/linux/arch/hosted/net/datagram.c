@@ -33,7 +33,9 @@
 
 #include <asm/host.h>
 
+#include "groups.h"
 #include "link.h"
+#include "network.h"
 
 /* The longest datagram there is, and how many one socket has at a time. */
 #define LONGEST		65535
@@ -44,6 +46,7 @@ struct beside {
 	unsigned long link;	/* the host's number for its socket, 0 for none */
 	bool connected;		/* to somewhere outside */
 	bool whole;		/* what the host was told of HOSTED_SOCKET_WHOLE */
+	struct hosted_groups groups;
 	unsigned long listed;	/* bit 0: it is in `came` */
 	struct llist_node node;
 	struct sock *sk;
@@ -97,6 +100,8 @@ static struct sk_buff *as_packet(struct sock *sk, const struct hosted_address *f
 		v6->hop_limit = 64;
 		memcpy(&v6->saddr, from->bytes, sizeof(v6->saddr));
 		v6->daddr = inet6_sk(sk)->saddr;
+		/* Whoever reads it is told the network of an address that needs one. */
+		IP6CB(skb)->iif = hosted_network_number(from->scope);
 	} else {
 		v4 = skb_put_zero(skb, sizeof(*v4));
 		v4->version = 4;
@@ -267,6 +272,7 @@ static int reach_out(struct sock *sk)
 		return error;
 	}
 	WRITE_ONCE(beside(sk)->link, link);
+	hosted_groups_join(&beside(sk)->groups, link);
 	/* The host tells of what comes once it was asked in vain. */
 	list_again(sk);
 	return 0;
@@ -326,6 +332,7 @@ static int send_out(struct sock *sk, struct msghdr *msg, size_t size,
 	if (error)
 		goto release;
 	pass_whole(sk);
+	hosted_groups_pass(sk, &beside(sk)->groups, link_of(sk));
 	timeo = sock_sndtimeo(sk, msg->msg_flags & MSG_DONTWAIT);
 	done = 0;
 	do {
@@ -472,7 +479,7 @@ static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length
 	int error, tries = HOSTED_PORTS_TRIED;
 
 	do {
-		error = own(sock)->bind(sock, uaddr, length);
+		error = hosted_network_bind(sock, own(sock), uaddr, length);
 		if (error)
 			return error;
 		lock_sock(sk);
@@ -489,17 +496,27 @@ static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length
 	return error;
 }
 
+static int datagram_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg)
+{
+	int error = hosted_network_ioctl(sock, cmd, arg);
+
+	return error != -ENOIOCTLCMD ? error : own(sock)->ioctl(sock, cmd, arg);
+}
+
 static int datagram_release(struct socket *sock)
 {
 	struct sock *sk = sock->sk;
 	unsigned long link;
 
-	if (sk && link_of(sk)) {
+	if (sk) {
 		lock_sock(sk);
+		hosted_groups_forget(sk, &beside(sk)->groups);
 		link = link_of(sk);
-		hosted_link_leave(link);
-		WRITE_ONCE(beside(sk)->link, 0);
-		hosted_host->link_close(link);
+		if (link) {
+			hosted_link_leave(link);
+			WRITE_ONCE(beside(sk)->link, 0);
+			hosted_host->link_close(link);
+		}
 		release_sock(sk);
 	}
 	return own(sock)->release(sock);
@@ -524,6 +541,12 @@ static int datagram_setsockopt(struct socket *sock, int level, int name, sockptr
 	/* The host's socket beside it does not change. */
 	if (level == SOL_IPV6 && name == IPV6_ADDRFORM && link_of(sock->sk))
 		return -EBUSY;
+	lock_sock(sock->sk);
+	error = hosted_groups_set(sock->sk, &beside(sock->sk)->groups, link_of(sock->sk), level,
+				  name, value, length);
+	release_sock(sock->sk);
+	if (error != -ENOIOCTLCMD)
+		return error;
 	error = own(sock)->setsockopt(sock, level, name, value, length);
 	if (sock->ops == &inet_dgram_ops)
 		WRITE_ONCE(sock->ops, &datagram_ops[0]);
@@ -554,6 +577,7 @@ static void __init take(int which, struct proto *proto, const struct proto_ops *
 	made->bind = datagram_bind;
 	made->connect = datagram_connect;
 	made->poll = datagram_poll_both;
+	made->ioctl = datagram_ioctl;
 	made->setsockopt = datagram_setsockopt;
 	made->sendmsg = datagram_sendmsg;
 	kernel_init[which] = proto->init;

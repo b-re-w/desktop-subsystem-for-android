@@ -19,7 +19,8 @@ use std::thread::JoinHandle;
 use crate::datagrams::Wanted;
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
-use crate::links::{Links, Program, Setting, BYTES};
+use crate::links::{Group, Links, Program, Setting, BYTES};
+use crate::networks::{Network, Networks};
 #[cfg(windows)]
 use crate::shown::Shown;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
@@ -213,6 +214,9 @@ pub struct HostTable {
     socket_bind: unsafe extern "sysv64" fn(thread: u64, at: *const Address, ipv6_alone: u64) -> i64,
     socket_listen: unsafe extern "sysv64" fn(thread: u64, place: u64, backlog: u64) -> i64,
     socket_accept: unsafe extern "sysv64" fn(thread: u64, place: u64, from: *mut Address) -> i64,
+    /// The host's addresses ([`Networks`]).
+    networks: unsafe extern "sysv64" fn(to: *mut NetworkWords, room: u64) -> u64,
+    datagram_group: unsafe extern "sysv64" fn(link: u64, group: *const Address, join: u64) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -518,6 +522,68 @@ extern "sysv64" fn link_news(numbers: *mut u64, capacity: u64) -> u64 {
     links().map_or(0, |links| links.news(numbers) as u64)
 }
 
+/// The interrupt that tells the kernel to ask for the host's addresses again. Its first processor
+/// takes it.
+const IRQ_NETWORK: u64 = 256;
+
+/// The networks of the kernel in this process, found the same way as its output.
+static NETWORKS: AtomicPtr<Networks> = AtomicPtr::new(std::ptr::null_mut());
+
+/// One of the host's addresses, as `struct hosted_network` has it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NetworkWords {
+    bytes: [u8; 16],
+    index: u32,
+    mtu: u32,
+    prefix: u8,
+    ipv6: u8,
+    flags: u16,
+    name: [u8; 16],
+}
+
+const NETWORK_TEMPORARY: u16 = 1;
+const NETWORK_DEPRECATED: u16 = 2;
+
+impl NetworkWords {
+    fn of(network: &Network, name: &str) -> Self {
+        let mut bytes = [0; 16];
+        match network.address {
+            IpAddr::V4(it) => bytes[..4].copy_from_slice(&it.octets()),
+            IpAddr::V6(it) => bytes = it.octets(),
+        }
+        // A zero ends the name.
+        let mut place = [0; 16];
+        let length = name.len().min(place.len() - 1);
+        place[..length].copy_from_slice(&name.as_bytes()[..length]);
+        let flag = |is: bool, flag| if is { flag } else { 0 };
+        Self {
+            bytes,
+            index: network.index,
+            mtu: network.mtu,
+            prefix: network.prefix,
+            ipv6: network.address.is_ipv6().into(),
+            flags: flag(network.temporary, NETWORK_TEMPORARY)
+                | flag(network.deprecated, NETWORK_DEPRECATED),
+            name: place,
+        }
+    }
+}
+
+/// Writes as many of the host's addresses as there is room for. How many there are.
+extern "sysv64" fn networks(to: *mut NetworkWords, room: u64) -> u64 {
+    // SAFETY: `NETWORKS` points at the `Networks` of the `run` that the calling thread is inside,
+    // which outlives the kernel's call.
+    let found = unsafe { NETWORKS.load(Ordering::Acquire).as_ref() }
+        .map(Networks::now)
+        .unwrap_or_default();
+    for (at, (network, name)) in found.iter().take(room as usize).enumerate() {
+        // SAFETY: the kernel passes room of its own for so many.
+        unsafe { to.add(at).write(NetworkWords::of(network, name)) };
+    }
+    found.len() as u64
+}
+
 /// An address of the network, as `struct hosted_address` has it.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -654,6 +720,16 @@ extern "sysv64" fn datagram_receive(link: u64, to: *mut u8, room: u64, from: *mu
     }
 }
 
+extern "sysv64" fn datagram_group(link: u64, group: *const Address, join: u64) -> i64 {
+    // SAFETY: the kernel passes an address it keeps until this returns.
+    let group = unsafe { *group };
+    links()
+        .map_or(Ok(()), |links| {
+            links.group(link, group.get().ip(), group.scope, join != 0)
+        })
+        .map_or_else(|error| -i64::from(error), |()| 0)
+}
+
 extern "sysv64" fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
     // SAFETY: the kernel passes an address it keeps until this returns.
     let at = unsafe { (*at).get() };
@@ -731,6 +807,13 @@ extern "sysv64" fn link_set(link: u64, which: u64, value: u64) {
         2 => Setting::KeepAlive(value.try_into().unwrap_or(u32::MAX)),
         3 => Setting::Reset,
         4 => Setting::Whole(value != 0),
+        5 => Setting::Broadcast(value != 0),
+        6 | 7 => Setting::Group(Group {
+            ipv6: which == 7,
+            network: value as u32,
+            hops: (value >> 32) as u8,
+            here: value >> 40 != 0,
+        }),
         _ => return,
     };
     if let Some(links) = links() {
@@ -1571,6 +1654,8 @@ on_the_hosts_stack! {
     table_socket_bind => socket_bind;
     table_socket_listen => socket_listen;
     table_socket_accept => socket_accept;
+    table_networks => networks;
+    table_datagram_group => datagram_group;
 }
 
 extern "sysv64" {
@@ -1674,6 +1759,8 @@ extern "sysv64" {
     fn table_socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64;
     fn table_socket_listen(thread: u64, place: u64, backlog: u64) -> i64;
     fn table_socket_accept(thread: u64, place: u64, from: *mut Address) -> i64;
+    fn table_networks(to: *mut NetworkWords, room: u64) -> u64;
+    fn table_datagram_group(link: u64, group: *const Address, join: u64) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1924,6 +2011,8 @@ pub fn run_with(
         socket_bind: table_socket_bind,
         socket_listen: table_socket_listen,
         socket_accept: table_socket_accept,
+        networks: table_networks,
+        datagram_group: table_datagram_group,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());
@@ -1939,6 +2028,11 @@ pub fn run_with(
         move || time.raise(0, IRQ_LINK)
     });
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
+    let networks = Networks::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_NETWORK)
+    });
+    NETWORKS.store(std::ptr::from_ref(&networks).cast_mut(), Ordering::Release);
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the memory, `time` and `output` live
     // until
@@ -1994,6 +2088,7 @@ pub fn run_with(
     MAPPED.store(std::ptr::null_mut(), Ordering::Release);
     FOLDERS.store(std::ptr::null_mut(), Ordering::Release);
     LINKS.store(std::ptr::null_mut(), Ordering::Release);
+    NETWORKS.store(std::ptr::null_mut(), Ordering::Release);
     #[cfg(windows)]
     SHOWN.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);

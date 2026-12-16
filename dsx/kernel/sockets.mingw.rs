@@ -319,7 +319,7 @@ impl Carrier for Stream {
                     };
                     set(socket, SOL_SOCKET, SO_LINGER, &at_once);
                 }
-                Setting::Whole(_) => {}
+                Setting::Whole(_) | Setting::Broadcast(_) | Setting::Group(_) => {}
                 Setting::KeepAlive(seconds) => {
                     if seconds != 0 {
                         set(socket, IPPROTO_TCP, TCP_KEEPIDLE, &seconds);
