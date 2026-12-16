@@ -11,6 +11,7 @@
 #[path = "contain.mingw.rs"]
 mod host;
 
+use std::fs::File;
 use std::io::Result;
 use std::path::Path;
 
@@ -56,7 +57,20 @@ impl Container {
     /// input and its two outputs, and no other handle. The host ends it when this process ends
     /// or lets go of what is returned.
     pub fn start(&self, program: &Path, arguments: &[&str]) -> Result<Contained> {
-        self.0.start(program, arguments).map(Contained)
+        self.0.start(program, arguments, None).map(Contained)
+    }
+
+    /// [`Container::start`] for a program that no one types for and whose two outputs go to
+    /// `output`.
+    pub fn start_into(
+        &self,
+        program: &Path,
+        arguments: &[&str],
+        output: &File,
+    ) -> Result<Contained> {
+        self.0
+            .start(program, arguments, Some(output))
+            .map(Contained)
     }
 }
 
@@ -65,7 +79,13 @@ pub struct Contained(host::Contained);
 
 impl Contained {
     /// Waits for the program to end and gives the code it ended with.
-    pub fn wait(self) -> Result<u32> {
+    pub fn wait(&self) -> Result<u32> {
         self.0.wait()
+    }
+
+    /// Ends the program where it is, and the programs it started with it. [`Contained::wait`]
+    /// says when it has ended.
+    pub fn end(&self) -> Result<()> {
+        self.0.end()
     }
 }

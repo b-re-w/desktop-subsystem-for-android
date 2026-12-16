@@ -4,8 +4,10 @@
 use crate::tie::host::Tie;
 use dsx_base::user::text_of_sid;
 use std::ffi::c_void;
+use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{
@@ -251,7 +253,12 @@ impl Container {
         }
     }
 
-    pub(crate) fn start(&self, program: &Path, arguments: &[&str]) -> Result<Contained> {
+    pub(crate) fn start(
+        &self,
+        program: &Path,
+        arguments: &[&str],
+        told: Option<&File>,
+    ) -> Result<Contained> {
         let mut line = quoted(&program.to_string_lossy())?;
         for argument in arguments {
             line.push(' ');
@@ -268,7 +275,17 @@ impl Container {
             CapabilityCount: 1,
             Reserved: 0,
         };
-        let streams = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(Stream::of);
+        let streams = match told {
+            None => [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(Stream::of),
+            Some(output) => {
+                let output = output.as_raw_handle().cast();
+                [
+                    Stream(null_mut()),
+                    Stream::copy(output),
+                    Stream::copy(output),
+                ]
+            }
+        };
         // Only handles that exist may be in the list, and an empty list is refused.
         let handed: Vec<HANDLE> = streams
             .iter()
@@ -370,13 +387,17 @@ struct Stream(HANDLE);
 
 impl Stream {
     fn of(which: u32) -> Self {
+        // SAFETY: the call only answers which handle that is.
+        Self::copy(unsafe { GetStdHandle(which) })
+    }
+
+    fn copy(own: HANDLE) -> Self {
         let mut copy = null_mut();
+        if own.is_null() || own == INVALID_HANDLE_VALUE {
+            return Self(null_mut());
+        }
         // SAFETY: the handle is this process's, and the copy is made into this process too.
         unsafe {
-            let own = GetStdHandle(which);
-            if own.is_null() || own == INVALID_HANDLE_VALUE {
-                return Self(null_mut());
-            }
             let this = GetCurrentProcess();
             if DuplicateHandle(this, own, this, &mut copy, 0, 1, DUPLICATE_SAME_ACCESS) == 0 {
                 return Self(null_mut());
@@ -469,9 +490,24 @@ pub(crate) struct Contained {
 
 // SAFETY: the handle is of a kernel object any thread may use.
 unsafe impl Send for Contained {}
+// SAFETY: as above.
+unsafe impl Sync for Contained {}
 
 impl Contained {
-    pub(crate) fn wait(self) -> Result<u32> {
+    pub(crate) fn end(&self) -> Result<()> {
+        // SAFETY: the handle is this value's own and open. Programs it started are tied to it.
+        if unsafe { TerminateProcess(self.process, 1) } == 0 {
+            let refused = Error::last_os_error();
+            // One that has ended already is refused too.
+            // SAFETY: as above.
+            if unsafe { WaitForSingleObject(self.process, 0) } != WAIT_OBJECT_0 {
+                return Err(refused);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn wait(&self) -> Result<u32> {
         let mut code = 0;
         // SAFETY: the handle is this value's own and open.
         let ended = unsafe {
