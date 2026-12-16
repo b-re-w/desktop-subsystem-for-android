@@ -739,10 +739,22 @@ pub struct LinkListener {
 
 impl LinkListener {
     /// Listens on `\\.\pipe\<name>` for the kernel `user` (a SID) runs, or that the service runs
-    /// for nobody but itself: `S-1-5-18`, SYSTEM.
-    pub fn bind(name: &str, user: &str, form: LinkForm) -> Result<LinkListener, TransportError> {
+    /// for nobody but itself: `S-1-5-18`, SYSTEM. A kernel in a container of the host is let in
+    /// with `container`, the container's SID.
+    pub fn bind(
+        name: &str,
+        user: &str,
+        container: Option<&str>,
+        form: LinkForm,
+    ) -> Result<LinkListener, TransportError> {
+        let mut who = format!("O:{user}D:P(A;;GA;;;{user})");
+        if let Some(container) = container {
+            // Of a program in a container Windows asks both: that its user may, and that its
+            // container may. So this lets in no other user.
+            who.push_str(&format!("(A;;GRGW;;;{container})"));
+        }
         Ok(LinkListener {
-            pipe: NamedPipeListener::bind(name, &format!("O:{user}D:P(A;;GA;;;{user})"))?,
+            pipe: NamedPipeListener::bind(name, &who)?,
             user: user.to_owned(),
             form,
         })

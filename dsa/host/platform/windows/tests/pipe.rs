@@ -59,7 +59,7 @@ mod link {
     fn link_pair() -> (Box<dyn Listener>, Box<dyn Connector>) {
         let name = fresh_name();
         let user = current_user_sid().unwrap();
-        let listener = LinkListener::bind(&name, &user, LinkForm::Messages).unwrap();
+        let listener = LinkListener::bind(&name, &user, None, LinkForm::Messages).unwrap();
         (Box::new(listener), Box::new(NamedPipeConnector { name }))
     }
 
@@ -70,7 +70,7 @@ mod link {
         use std::io::Write;
         let name = fresh_name();
         let user = current_user_sid().unwrap();
-        let mut listener = LinkListener::bind(&name, &user, LinkForm::Bytes).unwrap();
+        let mut listener = LinkListener::bind(&name, &user, None, LinkForm::Bytes).unwrap();
         let mut guest = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -83,6 +83,54 @@ mod link {
         assert_eq!(&bytes[..read], b"stream");
     }
 
+    /// Set for the run of the test below that is in the container.
+    const PIPE: &str = "DSA_TEST_PIPE_FROM_THE_CONTAINER";
+
+    #[test]
+    fn fr52_only_the_kernels_container_is_let_into_the_pipe() {
+        use dsx_process::contain::Container;
+        use std::io::{ErrorKind, Write};
+        let open = |name: &str| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\{name}"))
+        };
+        if let Ok(names) = std::env::var(PIPE) {
+            let (for_it, for_the_user) = names.split_once(' ').unwrap();
+            open(for_it).unwrap().write_all(b"inside").unwrap();
+            let refused = open(for_the_user).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+            return;
+        }
+        let container_name = format!("dsa.test.link.{}", std::process::id());
+        let container = Container::open(&container_name).unwrap();
+        let user = current_user_sid().unwrap();
+        let sid = Container::identity(&container_name).unwrap();
+        let (name, other) = (fresh_name(), fresh_name());
+        let mut listener = LinkListener::bind(&name, &user, Some(&sid), LinkForm::Bytes).unwrap();
+        let _other = LinkListener::bind(&other, &user, None, LinkForm::Bytes).unwrap();
+        let program = std::env::current_exe().unwrap();
+        let folder = program.parent().unwrap();
+        container.admit(folder).unwrap();
+        std::env::set_var(PIPE, format!("{name} {other}"));
+        let test = "link::fr52_only_the_kernels_container_is_let_into_the_pipe";
+        let started = container.start(&program, &["--exact", test]);
+        std::env::remove_var(PIPE);
+        let heard = listener
+            .accept(Some(Duration::from_secs(30)))
+            .and_then(|mut host| {
+                let mut bytes = [0; 16];
+                let read = host.recv_into(&mut bytes).unwrap()?;
+                Ok(bytes[..read].to_vec())
+            });
+        let ended = started.and_then(|inside| inside.wait());
+        container.dismiss(folder).unwrap();
+        Container::remove(&container_name).unwrap();
+        assert_eq!(ended.unwrap(), 0, "the run inside the container failed");
+        assert_eq!(heard.unwrap(), b"inside");
+    }
+
     #[test]
     fn pr1_no_other_process_listens_as_the_service() {
         // The kernel tells the service's pipe from another process's by whose it is.
@@ -90,7 +138,7 @@ mod link {
         if current_user_sid().unwrap() == system {
             return;
         }
-        let listener = LinkListener::bind(&fresh_name(), system, LinkForm::Messages);
+        let listener = LinkListener::bind(&fresh_name(), system, None, LinkForm::Messages);
         assert!(listener.is_err());
     }
 }

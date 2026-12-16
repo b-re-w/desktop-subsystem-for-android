@@ -44,7 +44,7 @@ use super::{
 use crate::background_process::{Background, BackgroundChild};
 use crate::compositor::adapter::{DisplayPresenter, DisplaySink};
 use crate::compositor::log::{note, renderer_line, CompositorLogger};
-use crate::guid::Guid;
+use crate::guest_address::GuestAddress;
 use crate::pipe::{current_user_only_sddl, NamedPipeListener, SameUserPipeConnector};
 use crate::render_gpu::{describe_outcome, GpuRequest};
 use crate::stop_event::CloseOnSignal;
@@ -406,7 +406,7 @@ struct State {
     starts: u64,
     failures: u64,
     /// The VM the current renderer was last told of; `None` until it is told.
-    told_vm: Option<Option<Guid>>,
+    told_vm: Option<Option<GuestAddress>>,
     /// The compositor's VM slot, once [`RendererClient::follow_vm`] follows it.
     vm: Option<VmIdSlot>,
     /// Displays whose texture could not be handed over, logged once each.

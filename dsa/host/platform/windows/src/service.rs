@@ -54,16 +54,17 @@ use dsa_host_core::update::service::{
     UpdatingAndroid, WAITING_IMAGE_CHECK,
 };
 use dsa_host_core::update::store::ImageStore;
+use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_transport::{Listener, Stop};
 
 use crate::android_vm::AndroidVmLauncher;
 use crate::compositor::log::PerformanceCounterClock;
+use crate::guest_address::{self, GuestAddress};
 use crate::guid::Guid;
 use crate::host_config::{local_app_data, HostConfig};
 use crate::host_memory::WindowsHostMemory;
 use crate::https::{UrlFetch, WinHttpFetch};
-use crate::hvsocket::HvSocketListener;
 use crate::monitors::{recorded_density, recorded_display};
 use crate::pipe::{NamedPipeListener, DEFAULT_PIPE_SDDL};
 use crate::render_gpu::previous_render_gpu;
@@ -548,18 +549,23 @@ pub fn create_user_android(
     // carries it.
     let boot_signs = Arc::new(Mutex::new(BootSigns::default()));
     let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
-    let service = Guid::vsock_service(config.control_port);
+    let control_port = config.control_port;
     let listener = VmBoundListener::new(
         launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            HvSocketListener::bind(vm_id, service).map(|l| Box::new(l) as Box<dyn Listener>)
+        Box::new(move |guest| {
+            guest_address::listen(
+                guest,
+                control_port,
+                device::CONTROL,
+                guest_address::Form::Messages,
+            )
         }),
     );
-    let log_service = Guid::vsock_service(config.log_port);
+    let log_port = config.log_port;
     let log_listener = VmBoundListener::new(
         launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            HvSocketListener::bind(vm_id, log_service).map(|l| Box::new(l) as Box<dyn Listener>)
+        Box::new(move |guest| {
+            guest_address::listen(guest, log_port, device::LOG, guest_address::Form::Messages)
         }),
     );
     // The file server of the user's shared folders: a plain byte stream, which the guest's
@@ -567,27 +573,39 @@ pub fn create_user_android(
     let share_service = Guid::vsock_service(dsa_host_core::file_share::SHARE_PORT);
     let share_listener = VmBoundListener::new(
         launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            crate::hvsocket::RawHvSocketListener::bind(vm_id, share_service)
-                .map(|l| Box::new(l) as Box<dyn Listener>)
+        Box::new(move |guest| match guest {
+            GuestAddress::Vm(vm) => crate::hvsocket::RawHvSocketListener::bind(vm, share_service)
+                .map(|l| Box::new(l) as Box<dyn Listener>),
+            // Its kernel mounts the folders themselves.
+            GuestAddress::Kernel(_) => {
+                Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
+            }
         }),
     );
     // The port the guest's control daemon asks for KeyMint's root key on, each boot.
-    let keymint_service = Guid::vsock_service(dsa_host_core::keymint_root::KEYMINT_PORT);
     let keymint_listener = VmBoundListener::new(
         launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            HvSocketListener::bind(vm_id, keymint_service).map(|l| Box::new(l) as Box<dyn Listener>)
+        Box::new(move |guest| {
+            guest_address::listen(
+                guest,
+                dsa_host_core::keymint_root::KEYMINT_PORT,
+                device::KEYMINT,
+                guest_address::Form::Messages,
+            )
         }),
     );
     // The port the guest's control daemon hands its DNS queries to, which Windows' DNS client
     // answers, so the hosts file, the NRPT, a VPN's split DNS and DNS filters apply to
     // Android's apps. It serves the NAT network and advanced networking alike.
-    let dns_service = Guid::vsock_service(dsa_host_core::dns::DNS_PORT);
     let dns_listener = VmBoundListener::new(
         launcher.vm_id_slot(),
-        Box::new(move |vm_id| {
-            HvSocketListener::bind(vm_id, dns_service).map(|l| Box::new(l) as Box<dyn Listener>)
+        Box::new(move |guest| {
+            guest_address::listen(
+                guest,
+                dsa_host_core::dns::DNS_PORT,
+                device::DNS,
+                guest_address::Form::Messages,
+            )
         }),
     );
     let session_config = config.session_config();

@@ -127,6 +127,7 @@ pub mod foreground;
 #[cfg(windows)]
 pub mod graphics_device;
 pub mod graphics_region;
+pub mod guest_address;
 pub mod guest_performance;
 pub mod guid;
 #[cfg(windows)]

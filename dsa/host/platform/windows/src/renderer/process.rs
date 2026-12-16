@@ -27,10 +27,11 @@ use dsa_host_core::renderer::{
     open_renderer, HeldTargets, RendererProcessMemory, ServedVm, WindowManagerLeft,
     WindowManagerLink, WINDOW_MANAGER_ARGUMENT,
 };
+use dsa_host_core::vsock_ports::device;
 use dsa_protocol::renderer::types::{envelope::Body, FrameDone, FramePath, Note, Start, Started};
 use dsa_protocol::renderer::{decode_body, send};
 use dsa_transport::local::LocalListener;
-use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
+use dsa_transport::{Connection, Connector, Stop, TransportError};
 pub(crate) use dsx_base::loaded_modules::host::loaded as loaded_modules;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::ProcessStatus::{
@@ -41,8 +42,7 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess}
 
 use super::{adoption_pipe, report_gpu, report_vulkan_driver, request_of, vulkan_driver_of};
 use crate::compositor::adapter::{DisplayPresenter, DisplaySink, GfxstreamAdapter};
-use crate::guid::Guid;
-use crate::hvsocket::RawHvSocketListener;
+use crate::guest_address::{self, GuestAddress};
 use crate::pipe::{current_user_only_sddl, NamedPipeListener, SameUserPipeConnector};
 use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use crate::vulkan_driver::{self, DriverOutcome};
@@ -267,11 +267,11 @@ fn serve_port(
     vm: VmIdSlot,
     kind: GraphicsStreamKind,
     port: u32,
+    device: &'static str,
     link: Arc<WindowManagerLink>,
 ) {
-    let bind: BindFn = Box::new(move |vm_id: Guid| {
-        RawHvSocketListener::bind(vm_id, Guid::vsock_service(port))
-            .map(|listener| Box::new(listener) as Box<dyn Listener>)
+    let bind: BindFn = Box::new(move |guest| {
+        guest_address::listen(guest, port, device, guest_address::Form::Bytes)
     });
     let mut listener = VmBoundListener::new(vm, bind);
     let _ = thread::Builder::new()
@@ -490,15 +490,24 @@ pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>)
 
     let vm = VmIdSlot::default();
     let mut served = ServedVm::new();
-    for (kind, port) in [
-        (GraphicsStreamKind::Command, start.command_port),
-        (GraphicsStreamKind::ProcessPipe, start.process_pipe_port),
+    for (kind, port, device) in [
+        (
+            GraphicsStreamKind::Command,
+            start.command_port,
+            device::GRAPHICS,
+        ),
+        (
+            GraphicsStreamKind::ProcessPipe,
+            start.process_pipe_port,
+            device::GRAPHICS_PROCESS,
+        ),
     ] {
         serve_port(
             Arc::clone(&adapter),
             vm.clone(),
             kind,
             port,
+            device,
             Arc::clone(&link),
         );
     }
@@ -639,10 +648,10 @@ fn serve_window_manager(
                 let id = if guest.vm_id.is_empty() {
                     None
                 } else {
-                    match guest.vm_id.parse::<Guid>() {
+                    match guest.vm_id.parse::<GuestAddress>() {
                         Ok(id) => Some(id),
                         Err(_) => {
-                            link.note(&format!("the VM ID {:?} is not a GUID", guest.vm_id));
+                            link.note(&format!("{:?} is not where a guest runs", guest.vm_id));
                             None
                         }
                     }

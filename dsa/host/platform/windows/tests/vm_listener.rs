@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use dsa_host_windows::guest_address::GuestAddress;
 use dsa_host_windows::guid::Guid;
 use dsa_host_windows::vm_listener::{VmBoundListener, VmIdSlot};
 use dsa_transport::memory::{self, MemoryConnector, Wakeups};
@@ -18,7 +19,7 @@ const QUIET: Duration = Duration::from_millis(300);
 
 /// Every binding made so far: the VM ID, the connector that reaches it and the wakeups of the
 /// thread waiting on its listener.
-type Binds = Arc<Mutex<Vec<(Guid, MemoryConnector, Wakeups)>>>;
+type Binds = Arc<Mutex<Vec<(GuestAddress, MemoryConnector, Wakeups)>>>;
 
 /// Rung after each binding is recorded. Shared by the tests of this file, which only makes a
 /// wait look once more than it needs to.
@@ -28,7 +29,7 @@ fn bound() -> &'static dsa_host_core::queue::Bell {
 }
 
 /// The connector of the first binding `pick` takes, once the listener has made it.
-fn connector_of(binds: &Binds, pick: impl Fn(&Guid) -> bool) -> MemoryConnector {
+fn connector_of(binds: &Binds, pick: impl Fn(&GuestAddress) -> bool) -> MemoryConnector {
     let deadline = std::time::Instant::now() + WAIT;
     // A ring counted after the look makes the wait return at once, so nothing is missed.
     let mut seen = 0;
@@ -65,8 +66,8 @@ fn listener() -> (VmBoundListener, VmIdSlot, Binds) {
     (listener, slot, binds)
 }
 
-fn id(n: u32) -> Guid {
-    Guid::new(n, 0, 0, [0; 8])
+fn id(n: u32) -> GuestAddress {
+    GuestAddress::Vm(Guid::new(n, 0, 0, [0; 8]))
 }
 
 /// Runs an accept with no time limit on a thread of its own.
@@ -136,7 +137,7 @@ fn pr1_a_restarted_vm_with_a_new_id_gets_a_new_binding() {
         listener.accept(Some(Duration::from_millis(30))),
         Err(TransportError::Timeout)
     ));
-    let ids: Vec<Guid> = binds.lock().unwrap().iter().map(|(id, _, _)| *id).collect();
+    let ids: Vec<GuestAddress> = binds.lock().unwrap().iter().map(|(id, _, _)| *id).collect();
     assert_eq!(ids, [id(1), id(2)]);
 }
 

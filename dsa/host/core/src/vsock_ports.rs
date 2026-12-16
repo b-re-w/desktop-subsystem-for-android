@@ -15,6 +15,22 @@ use crate::keymint_root::KEYMINT_PORT;
 use crate::sensors::SENSOR_PORT;
 use crate::video::VIDEO_PORT;
 
+/// The names a guest whose kernel is a program of this host finds the same programs of the host
+/// by: each is a device of the guest, `/dev/host-<name>`. The image gives each device its owner
+/// and label, so these are the image's names too.
+pub mod device {
+    pub const CONTROL: &str = "control";
+    pub const LOG: &str = "log";
+    pub const KEYMINT: &str = "keymint";
+    pub const DNS: &str = "dns";
+    pub const GRAPHICS: &str = "graphics";
+    pub const GRAPHICS_PROCESS: &str = "graphics-process";
+    pub const AUDIO: &str = "audio";
+    pub const VIDEO: &str = "video";
+    pub const CAMERA: &str = "camera";
+    pub const SENSORS: &str = "sensors";
+}
+
 /// Who uses one end of a port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortUser {
