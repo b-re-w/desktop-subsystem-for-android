@@ -12,7 +12,7 @@ use crate::extended::{self, Layout};
 use crate::tables::Tables;
 use crate::x86_64::{self, Reg, Value};
 pub use dsx_memory::{Access, Memory};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, MutexGuard, OnceLock};
 
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
@@ -118,7 +118,6 @@ impl Ways {
 /// One guest process's isolation compartment.
 pub struct Compartment {
     host: host::Compartment,
-    ways: Mutex<Ways>,
     trap: SyscallTrap,
     layout: Layout,
     // The parts the hypervisor keeps in a thread's extended state: the second word of the
@@ -150,11 +149,20 @@ impl Compartment {
     }
 
     fn make(trap: SyscallTrap, pool: Option<Arc<dsx_memory::Pool>>) -> Result<Self, Error> {
-        let host = host::Compartment::new(trap, pool)?;
-        let mut tables = Tables::new();
+        let host = host::Compartment::new(
+            trap,
+            pool,
+            Ways {
+                tables: Tables::new(),
+                blocks: Blocks::new(x86_64::TABLES_END, end()),
+                stale: false,
+                hidden: Vec::new(),
+            },
+        )?;
         // SAFETY: the fixed pages live as long as `tables`, which the drop order of the fields
         // releases after the compartment.
         unsafe {
+            let tables = &mut host.ways().tables;
             let (at, len) = x86_64::TABLES;
             host.attach(at, tables.fixed(at), len as usize, true)?;
             let at = x86_64::ENTRY_PAGE;
@@ -162,12 +170,6 @@ impl Compartment {
         }
         Ok(Compartment {
             host,
-            ways: Mutex::new(Ways {
-                tables,
-                blocks: Blocks::new(x86_64::TABLES_END, end()),
-                stale: false,
-                hidden: Vec::new(),
-            }),
             trap,
             layout: Layout::of_this_processor(),
             blank: OnceLock::new(),
@@ -237,7 +239,8 @@ impl Compartment {
                 if at + len as u64 > x86_64::TABLES_END {
                     return Err(FULL);
                 }
-                // SAFETY: a table's memory lives as long as `tables`, as the fixed pages do.
+                // SAFETY: a table's memory lives as long as `tables`, as the fixed pages do, or
+                // until a rest, after which the host is told of the new one.
                 unsafe { self.host.attach(at, table, len, true) }
             };
             let mut kept = 0;
@@ -261,7 +264,7 @@ impl Compartment {
     }
 
     fn ways(&self) -> MutexGuard<'_, Ways> {
-        self.ways.lock().unwrap_or_else(|held| held.into_inner())
+        self.host.ways()
     }
 
     /// Detaches what is attached in `len` bytes from `guest`.
@@ -318,7 +321,8 @@ impl Compartment {
     /// this cannot give each of them a place of its own.
     pub const MAX_THREADS: usize = host::MAX_THREADS;
 
-    /// Gives the host back what the hypervisor holds for the compartment, unless a thread used
+    /// Gives the host back what the hypervisor holds for the compartment and what the page
+    /// tables have room for beside their entries, unless a thread used
     /// it within the last `quiet`. What is attached stays attached and every thread keeps its
     /// registers. The next thread that runs or is looked at has it all made again, which takes
     /// about 10 ms, so this is for a process that waits for long. Returns whether the

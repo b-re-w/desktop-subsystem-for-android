@@ -27,6 +27,8 @@ pub struct Tables {
     /// The fixed pages, with the top table. Kept for as long as they are attached.
     fixed: Pages,
     chunks: Vec<Pages>,
+    /// The entries that the chunks had, while they are folded, and where in them each was.
+    folded: Option<(Vec<u32>, Vec<u64>)>,
     /// How many entries each table has.
     live: Vec<u16>,
     /// Tables with no entry that no processor remembers.
@@ -43,6 +45,7 @@ impl Tables {
         Self {
             fixed,
             chunks: Vec::new(),
+            folded: None,
             live: Vec::new(),
             free: Vec::new(),
             left: Vec::new(),
@@ -52,6 +55,50 @@ impl Tables {
     /// Where the fixed page at `at` of the compartment is in the host.
     pub fn fixed(&mut self, at: u64) -> *mut u8 {
         self.fixed.bytes_mut()[at as usize..].as_mut_ptr()
+    }
+
+    /// Keeps the entries alone and gives the host back the memory of every table but the top
+    /// one. Most tables have few of the 512 entries there is room for. Nothing reads the tables
+    /// until they are unfolded.
+    pub fn fold(&mut self) {
+        if self.folded.is_some() {
+            return;
+        }
+        let (mut places, mut entries) = (Vec::new(), Vec::new());
+        let words = self.chunks.iter().flat_map(|chunk| {
+            let words = chunk.bytes().chunks_exact(8);
+            words.map(|word| u64::from_ne_bytes(word.try_into().expect("eight bytes")))
+        });
+        for (place, entry) in (0..).zip(words).filter(|&(_, entry)| entry != 0) {
+            places.push(place);
+            entries.push(entry);
+        }
+        places.shrink_to_fit();
+        entries.shrink_to_fit();
+        self.chunks = Vec::new();
+        self.folded = Some((places, entries));
+    }
+
+    /// Has the tables be there again, if they are folded. `moved` is given where each piece of
+    /// them is attached and the memory it has now.
+    pub fn unfold(&mut self, mut moved: impl FnMut(u64, *mut u8)) {
+        let Some((places, entries)) = self.folded.take() else {
+            return;
+        };
+        const LEN: usize = CHUNK * PAGE as usize;
+        for first in (0..self.live.len()).step_by(CHUNK) {
+            let mut chunk = Pages::new(LEN);
+            moved(
+                TABLES_AT + first as u64 * PAGE,
+                chunk.bytes_mut().as_mut_ptr(),
+            );
+            self.chunks.push(chunk);
+        }
+        for (place, entry) in places.into_iter().zip(entries) {
+            let at = place as usize * 8;
+            self.chunks[at / LEN].bytes_mut()[at % LEN..][..8]
+                .copy_from_slice(&entry.to_ne_bytes());
+        }
     }
 
     /// The entry for `guest` in `table`, whose entries cover `1 << covers` bytes each.
@@ -309,6 +356,38 @@ mod tests {
         // What was there is told when another takes its place.
         let replaced = put(&mut tables, GUEST + PAGE, 1, 0x5000);
         assert_eq!(replaced, [(0x10_0000_1001, 0x5001)]);
+    }
+
+    #[test]
+    fn nfr1_folded_tables_hold_no_memory_and_unfold_as_they_were() {
+        let mut tables = Tables::new();
+        put(&mut tables, GUEST, 1000, 0x10_0000_0000);
+        for far in 1..20 {
+            put(&mut tables, far << 39, 1, 0x1000);
+        }
+        assert!(tables.chunks.len() > 1);
+        let (pieces, top) = (tables.chunks.len(), tables.fixed.bytes().to_vec());
+        tables.fold();
+        assert!(tables.chunks.is_empty());
+        tables.fold();
+        let mut moved = Vec::new();
+        tables.unfold(|at, memory| moved.push((at, memory)));
+        assert_eq!(moved.len(), pieces);
+        for (index, (at, memory)) in moved.into_iter().enumerate() {
+            assert_eq!(at, TABLES_AT + (index * CHUNK) as u64 * PAGE);
+            assert_eq!(memory.cast_const(), tables.chunks[index].bytes().as_ptr());
+        }
+        tables.unfold(|_, _| panic!("they are there"));
+        assert_eq!(tables.fixed.bytes(), top);
+        for page in 0..1000 {
+            let entry = 0x10_0000_0000 + page * PAGE + 1;
+            assert_eq!(at(&tables, GUEST + page * PAGE), entry);
+        }
+        assert_eq!(at(&tables, GUEST + 1000 * PAGE), 0);
+        assert_eq!(at(&tables, 19 << 39), 0x1001);
+        // They are the same tables for what comes next.
+        tables.take(GUEST, GUEST + 1000 * PAGE, |_| {});
+        assert_eq!(at(&tables, GUEST), 0);
     }
 
     #[test]
