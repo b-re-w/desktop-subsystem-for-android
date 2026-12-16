@@ -4,8 +4,10 @@
 #
 #   download-documentsui.sh <android major> <out folder> [<part>]
 #
-# FRAMEWORK_BRANCH names the branch whose Framework build runs are searched (default
-# develop, where the tests run); a release sets it to preview, where releases are prepared.
+# FRAMEWORK_BRANCH names the branch whose Framework build runs are searched; a release sets it to
+# preview, where releases are prepared. Without it (the tests) that is develop, then preview:
+# develop takes preview's patches in, and the artifact's name holds the version of its sources,
+# so what preview built of them is what develop would build again for three hours.
 #
 # <part> is documentsui (the default) or system-screens: the Framework build keeps the system
 # screens (Settings, PermissionController, PackageInstaller, IntentResolver), which a runner of
@@ -14,7 +16,7 @@
 # DocumentsUI builds only in an Android tree, so the Framework build's services job builds it in
 # the tree it already has for services.jar and keeps it as
 # default-app-documentsui-android<major>-<lock version>. This takes the artifact of that name
-# from the newest Framework build run on that branch that has one unexpired, whether or not the
+# from the newest Framework build run there that has one unexpired, whether or not the
 # run's other jobs passed: only DocumentsUI's own build decides that the artifact exists. Needs
 # GH_TOKEN and GITHUB_REPOSITORY. The APK's record names the patches it was built with, and
 # check-image.py refuses an image whose DocumentsUI was built with other patches than the
@@ -24,14 +26,16 @@ set -euo pipefail
 major="$1"
 out="$2"
 part="${3:-documentsui}"
-branch="${FRAMEWORK_BRANCH:-develop}"
+branches="${FRAMEWORK_BRANCH:-develop preview}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 android="android$major"
 version="$(python3 "$repo_root/dsa/guest/framework/framework_lock.py" version "$android")"
 name="default-app-$part-$android-$version"
 echo "looking for $name"
-for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow framework.yml --branch "$branch" \
-               --limit 30 --json databaseId --jq '.[].databaseId'); do
+for run in $(for branch in $branches; do
+               gh run list --repo "$GITHUB_REPOSITORY" --workflow framework.yml --branch "$branch" \
+                 --limit 30 --json databaseId --jq '.[].databaseId'
+             done); do
   gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=$name" \
     --jq '.artifacts[] | select(.expired | not) | .id' | grep -q . || continue
   echo "run $run has it"
@@ -40,5 +44,5 @@ for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow framework.yml --
   ls -l "$out"
   exit 0
 done
-echo "::error::No Framework build run on $branch has $name, so the image would have no patched $part. Run the Framework build workflow on $branch with android set to $android."
+echo "::error::No Framework build run on ${branches/ / or } has $name, so the image would have no patched $part. Run the Framework build workflow on ${branches%% *} with android set to $android."
 exit 1
