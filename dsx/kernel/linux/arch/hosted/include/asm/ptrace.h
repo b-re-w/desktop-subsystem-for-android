@@ -37,10 +37,10 @@ struct pt_regs {
 /*
  * Kernel code is never interrupted into a pt_regs of its own: only a guest process has one.
  * An interrupt that the kernel takes while running its own code is given this one, which
- * holds nothing and only says "not a guest process".
+ * holds nothing and only says "not a guest process": a guest process always has a code segment.
  */
 extern struct pt_regs hosted_kernel_regs;
-#define user_mode(regs)			((regs) != &hosted_kernel_regs)
+#define user_mode(regs)			((regs)->cs != 0)
 
 #define instruction_pointer(regs)	((regs)->ip)
 #define user_stack_pointer(regs)	((regs)->sp)
@@ -55,6 +55,15 @@ static inline void instruction_pointer_set(struct pt_regs *regs, unsigned long i
 static inline unsigned long regs_return_value(struct pt_regs *regs)
 {
 	return regs->ax;
+}
+
+/* The register a name says, as its place in struct pt_regs, and what is at such a place. */
+int regs_query_register_offset(const char *name);
+static inline unsigned long regs_get_register(struct pt_regs *regs, unsigned int offset)
+{
+	if (offset > sizeof(*regs) - sizeof(unsigned long))
+		return 0;
+	return *(unsigned long *)((char *)regs + offset);
 }
 
 #define current_pt_regs()	task_pt_regs(current)

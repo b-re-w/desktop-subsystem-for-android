@@ -1,0 +1,211 @@
+//! A program of the host that the guest reaches by name.
+#![cfg(all(windows, target_arch = "x86_64"))]
+
+use dsx_kernel::links::{Keeper, Links, Program, BROKEN, BYTES, ENDED, MADE, ROOM, SPACE};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::windows::io::FromRawHandle;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+};
+
+const SOON: Duration = Duration::from_secs(10);
+
+/// The kernel's side, with the host's word that there is something to look at.
+struct Guest {
+    links: Links,
+    raised: Receiver<()>,
+}
+
+impl Guest {
+    fn new(name: &str, place: &str) -> Self {
+        Self::of(name, place, Keeper::User)
+    }
+
+    fn of(name: &str, place: &str, keeper: Keeper) -> Self {
+        let (raise, raised) = channel();
+        let raise = std::sync::Mutex::new(raise);
+        let program = Program {
+            name: name.to_owned(),
+            place: place.to_owned(),
+            keeper,
+        };
+        let links = Links::new(&[program], move || {
+            let _ = raise.lock().unwrap().send(());
+        });
+        Self { links, raised }
+    }
+
+    /// Sleeps, as a thread of the guest does, until the connection is in one of `states`.
+    fn wait(&self, link: u64, states: u64) -> u64 {
+        loop {
+            let state = self.links.state(link);
+            if state & states != 0 {
+                return state;
+            }
+            self.raised.recv_timeout(SOON).expect("nobody was told");
+            let mut news = [0; 4];
+            while self.links.news(&mut news) > 0 {}
+        }
+    }
+
+    fn send(&self, link: u64, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            assert_eq!(self.wait(link, SPACE | BROKEN) & BROKEN, 0);
+            let (to, room) = self.links.space(link);
+            let count = room.min(bytes.len());
+            // SAFETY: the room is this side's until it says `sent`.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, count) };
+            self.links.sent(link, count);
+            bytes = &bytes[count..];
+        }
+    }
+
+    fn receive(&self, link: u64, length: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while bytes.len() < length && self.wait(link, BYTES | ENDED) & BYTES != 0 {
+            let (from, count) = self.links.waiting(link);
+            // SAFETY: the bytes stay until this side says `taken`.
+            bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(from, count) });
+            self.links.taken(link, count);
+        }
+        bytes
+    }
+}
+
+fn place(name: &str) -> String {
+    format!(r"\\.\pipe\dsx-links-{name}-{}", std::process::id())
+}
+
+/// One pipe at `place`. The program behind it answers when it is called.
+fn pipe(place: &str) -> impl FnOnce() -> File {
+    let name: Vec<u16> = place.encode_utf16().chain([0]).collect();
+    // SAFETY: the name ends with a zero.
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX,
+            PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            4,
+            4096,
+            4096,
+            0,
+            std::ptr::null(),
+        )
+    };
+    assert_ne!(pipe, INVALID_HANDLE_VALUE);
+    // SAFETY: the handle is open and this file's alone.
+    let file = unsafe { File::from_raw_handle(pipe) };
+    move || {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: the file's handle.
+        let connected = unsafe { ConnectNamedPipe(file.as_raw_handle(), std::ptr::null_mut()) };
+        // SAFETY: nothing was called since.
+        assert!(connected != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED);
+        file
+    }
+}
+
+fn pattern(length: usize) -> Vec<u8> {
+    (0..length)
+        .map(|at| (at % 251) as u8 ^ (at >> 12) as u8)
+        .collect()
+}
+
+#[test]
+fn pr1_a_program_of_the_guest_and_one_of_the_host_hear_each_other() {
+    let place = place("both");
+    let answer = pipe(&place);
+    let guest = Guest::new("echo", &place);
+    let length = 5 * ROOM + 123;
+    let host = std::thread::spawn(move || {
+        let mut pipe = answer();
+        let mut bytes = vec![0; length];
+        pipe.read_exact(&mut bytes).unwrap();
+        pipe.write_all(&bytes).unwrap();
+        // The guest's end comes after all it sent.
+        assert!(pipe.read(&mut [0]).map_or(true, |count| count == 0));
+    });
+    assert_eq!(guest.links.name(0), Some("echo"));
+    assert_eq!(guest.links.name(1), None);
+    let link = guest.links.open(b"echo").unwrap();
+    assert_eq!(guest.wait(link, MADE | ENDED) & (MADE | ENDED), MADE);
+    let sent = pattern(length);
+    guest.send(link, &sent);
+    assert!(guest.receive(link, length) == sent);
+    guest.links.close(link);
+    host.join().unwrap();
+}
+
+#[test]
+fn pr1_what_either_sent_before_it_ended_arrives() {
+    let place = place("end");
+    let answer = pipe(&place);
+    let guest = Guest::new("word", &place);
+    let host = std::thread::spawn(move || {
+        let mut pipe = answer();
+        pipe.write_all(b"from the host").unwrap();
+        let mut bytes = [0; 14];
+        pipe.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"from the guest");
+    });
+    let link = guest.links.open(b"word").unwrap();
+    guest.send(link, b"from the guest");
+    host.join().unwrap();
+    assert_eq!(guest.receive(link, usize::MAX), b"from the host");
+    assert_eq!(guest.wait(link, BROKEN) & (ENDED | BROKEN), ENDED | BROKEN);
+    guest.links.close(link);
+    // A number that means nothing any more is an ended connection, not a fault.
+    assert_eq!(guest.links.state(link), ENDED | BROKEN);
+    assert_eq!(guest.links.space(link).1, 0);
+}
+
+/// The guest's program ends while the host's takes nothing: what was sent waits for it.
+#[test]
+fn pr1_the_guest_may_go_before_the_host_takes_what_it_sent() {
+    let place = place("late");
+    let answer = pipe(&place);
+    let guest = Guest::new("late", &place);
+    let link = guest.links.open(b"late").unwrap();
+    let mut pipe = answer();
+    let sent = pattern(ROOM);
+    guest.send(link, &sent);
+    guest.links.close(link);
+    let mut bytes = vec![0; ROOM];
+    pipe.read_exact(&mut bytes).unwrap();
+    assert!(bytes == sent);
+}
+
+#[test]
+fn nfr5_a_program_that_is_not_there_refuses() {
+    let guest = Guest::new("nobody", &place("nobody"));
+    let link = guest.links.open(b"nobody").unwrap();
+    assert_eq!(guest.wait(link, MADE | ENDED) & (MADE | ENDED), ENDED);
+    guest.links.close(link);
+    assert!(guest.links.open(b"unknown").is_err());
+}
+
+#[test]
+fn pr1_a_program_that_took_the_services_place_has_no_connection() {
+    let place = place("service");
+    let _answer = pipe(&place);
+    let guest = Guest::of("service", &place, Keeper::Service);
+    let link = guest.links.open(b"service").unwrap();
+    assert_eq!(guest.wait(link, MADE | ENDED) & (MADE | ENDED), ENDED);
+}
+
+#[test]
+fn nfr5_the_kernel_may_go_while_connections_are_open() {
+    let place = place("gone");
+    let answer = pipe(&place);
+    let guest = Guest::new("gone", &place);
+    let link = guest.links.open(b"gone").unwrap();
+    let mut pipe = answer();
+    guest.wait(link, MADE);
+    drop(guest);
+    assert!(pipe.read(&mut [0]).map_or(true, |count| count == 0));
+}

@@ -18,6 +18,7 @@
 #include <linux/signal.h>
 #include <linux/stddef.h>
 #include <linux/uaccess.h>
+#include <linux/uprobes.h>
 
 #include <asm/host.h>
 #include <asm/processor.h>
@@ -218,12 +219,26 @@ static void guest_memory(struct pt_regs *regs, const struct hosted_left *left)
 	}
 }
 
+/* Whether an exception is a probe's: the breakpoint it stands at, or the step past it. */
+static bool of_a_probe(struct pt_regs *regs, unsigned long vector)
+{
+#ifdef CONFIG_UPROBES
+	if (vector == 3)
+		return uprobe_pre_sstep_notifier(regs);
+	if (vector == 1)
+		return hosted_uprobe_repeats(regs) || uprobe_post_sstep_notifier(regs);
+#endif
+	return false;
+}
+
 /* An exception of the processor in the process's code, as the signal x86-64 Linux sends. */
 static void guest_fault(struct pt_regs *regs, unsigned long vector)
 {
 	void __user *at;
 
 	hosted_regs_whole(current);
+	if (of_a_probe(regs, vector))
+		return;
 	current->thread.trap_nr = vector;
 	current->thread.error_code = 0;
 	at = (void __user *)regs->ip;
@@ -301,6 +316,13 @@ void hosted_guest(void)
 			schedule();
 			continue;
 		}
+		/* Before signals: one that came meanwhile is for the thread after the instruction. */
+		if (work & _TIF_UPROBE) {
+			local_irq_enable();
+			hosted_regs_change(current);
+			uprobe_notify_resume(regs);
+			continue;
+		}
 		if (work & (_TIF_SIGPENDING | _TIF_NOTIFY_SIGNAL)) {
 			local_irq_enable();
 			guest_signals(regs);
@@ -318,7 +340,10 @@ void hosted_guest(void)
 				       &left);
 		thread->whole = false;
 		thread->changed = false;
+		/* What waits is handled as interrupts come on again: it finds the process's code. */
+		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT;
 		local_irq_enable();
+		thread->broken_off = false;
 
 		/* No system call: what reads the registers finds that in the call's number. */
 		if (left.reason != HOSTED_LEFT_SYSCALL)

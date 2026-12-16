@@ -34,12 +34,15 @@ struct pt_regs hosted_kernel_regs;
 void hosted_irq_deliver_pending(void)
 {
 	unsigned long waiting;
-	struct pt_regs *before;
+	struct pt_regs *before, *regs = &hosted_kernel_regs;
 
+	/* What a processor was doing is asked when its time is shared out. */
+	if (current->thread.broken_off && !in_interrupt())
+		regs = current_pt_regs();
 	while ((waiting = xchg(hosted_irq_mine, 0)) != 0) {
 		hosted_irqs_on = 0;
 		irq_enter();
-		before = set_irq_regs(&hosted_kernel_regs);
+		before = set_irq_regs(regs);
 
 		if (waiting & HOSTED_IRQ_STOP)
 			hosted_stop_this_cpu();
@@ -53,6 +56,8 @@ void hosted_irq_deliver_pending(void)
 			hosted_console_input();
 		if (waiting & HOSTED_IRQ_WORK)
 			irq_work_run();
+		if (waiting & HOSTED_IRQ_LINK)
+			hosted_link_interrupt();
 
 		set_irq_regs(before);
 		irq_exit();

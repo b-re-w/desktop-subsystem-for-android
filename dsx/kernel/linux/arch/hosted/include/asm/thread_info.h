@@ -39,6 +39,7 @@ struct thread_info {
 #define TIF_RESTORE_SIGMASK	7
 #define TIF_MEMDIE		8
 #define TIF_SINGLESTEP		9
+#define TIF_UPROBE		10
 
 #define _TIF_SIGPENDING		(1UL << TIF_SIGPENDING)
 #define _TIF_NEED_RESCHED	(1UL << TIF_NEED_RESCHED)
@@ -48,5 +49,6 @@ struct thread_info {
 #define _TIF_SYSCALL_AUDIT	(1UL << TIF_SYSCALL_AUDIT)
 #define _TIF_SECCOMP		(1UL << TIF_SECCOMP)
 #define _TIF_SINGLESTEP		(1UL << TIF_SINGLESTEP)
+#define _TIF_UPROBE		(1UL << TIF_UPROBE)
 
 #endif

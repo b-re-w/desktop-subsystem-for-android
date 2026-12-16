@@ -11,7 +11,7 @@ use dsx_kernel::spaces::{Left, Registers, Spaces, FLAGS, IP, REGISTERS};
 use dsx_memory::{Access, Pool, PAGE, VIEW};
 use dsx_process::guests::Guests;
 use dsx_syscall::Compartment;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -270,6 +270,34 @@ fn fr44_a_new_page_is_the_processs_own_until_the_kernel_touches_it() {
     assert_eq!(guest.add(thread), Left::Syscall);
     assert_eq!(guest.word(), 3);
     guest.guests.close(space, false);
+}
+
+/// Making a process takes the host thousands of times as long as a call of another process does.
+/// Those calls are answered meanwhile.
+#[test]
+fn nfr1_a_process_is_not_held_up_while_others_are_made() {
+    const MADE: u64 = 3;
+    let Some(guest) = Adders::new() else { return };
+    let (space, thread) = guest.process(0);
+    guest.hand_out(space);
+    assert_eq!(guest.add(thread), Left::Syscall);
+    let done = AtomicBool::new(false);
+    let calls = std::thread::scope(|scope| {
+        let calls = scope.spawn(|| {
+            let mut calls = 0;
+            while !done.load(Ordering::Relaxed) {
+                assert_eq!(guest.add(thread), Left::Syscall);
+                calls += 1;
+            }
+            calls
+        });
+        for number in 1..=MADE {
+            guest.process(number);
+        }
+        done.store(true, Ordering::Relaxed);
+        calls.join().unwrap()
+    });
+    assert!(calls > 100 * MADE, "{calls} calls while {MADE} were made");
 }
 
 #[test]

@@ -365,7 +365,36 @@ struct hosted_host {
 	 */
 	const unsigned long *memory_ready;
 	void (*memory_commit)(unsigned long at, unsigned long length);
+
+	/*
+	 * Connections to programs of the host. link_name puts what the guest calls program `index`,
+	 * counted from 0, in `name` and returns its length, at most `capacity`, or 0 when there is
+	 * no such program. link_open begins a connection to the one of that name and returns the
+	 * connection's number, or -ENOENT; link_state says what it is in (HOSTED_LINK_*). link_space says where bytes to be sent go and how many, and link_sent
+	 * that so many are there; link_waiting where those that came are, and link_taken that so
+	 * many are not needed any more. One caller at a time does either. link_end has the host's
+	 * program see the end after what was sent, and link_close that and gives up the number. The
+	 * host sets HOSTED_IRQ_LINK in the first processor's word when connections are in another
+	 * state, and link_news takes their numbers, up to `capacity`, and returns how many.
+	 * None of these waits.
+	 */
+	unsigned long (*link_name)(unsigned long index, char *name, unsigned long capacity);
+	long (*link_open)(const char *name, unsigned long length);
+	unsigned long (*link_state)(unsigned long link);
+	void *(*link_space)(unsigned long link, unsigned long *length);
+	void (*link_sent)(unsigned long link, unsigned long length);
+	const void *(*link_waiting)(unsigned long link, unsigned long *length);
+	void (*link_taken)(unsigned long link, unsigned long length);
+	void (*link_end)(unsigned long link);
+	void (*link_close)(unsigned long link);
+	unsigned long (*link_news)(unsigned long *links, unsigned long capacity);
 };
+
+#define HOSTED_LINK_BYTES	1UL	/* some came and wait */
+#define HOSTED_LINK_SPACE	2UL	/* more can be sent */
+#define HOSTED_LINK_MADE	4UL	/* the program answered */
+#define HOSTED_LINK_ENDED	8UL	/* no more come than wait */
+#define HOSTED_LINK_BROKEN	16UL	/* what is sent goes nowhere */
 
 #define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
 
@@ -382,6 +411,8 @@ struct hosted_host {
 #define HOSTED_IRQ_INPUT	16UL
 /* A processor's own work for when it takes interrupts. It sets the bit itself. */
 #define HOSTED_IRQ_WORK		32UL
+/* Connections are in another state (link_news). Only the first processor gets it. */
+#define HOSTED_IRQ_LINK		64UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -411,6 +442,15 @@ struct tty_driver;
 
 /* The terminal behind the kernel's console, for /dev/console. NULL until it is made. */
 struct tty_driver *hosted_console_device(struct console *console, int *index);
+
+/* Wakes those who wait for connections the host has news of (HOSTED_IRQ_LINK). */
+#ifdef CONFIG_NET
+void hosted_link_interrupt(void);
+#else
+static inline void hosted_link_interrupt(void)
+{
+}
+#endif
 
 /* Takes the bytes the host has for the console into its terminal (HOSTED_IRQ_INPUT). */
 #ifdef CONFIG_TTY

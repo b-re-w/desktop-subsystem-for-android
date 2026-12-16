@@ -117,6 +117,18 @@
  * elements into a map of BPF's one after another, each of which the kernel takes from a small
  * store that such work fills up again.
  *
+ * Then it checks probes in programs: 33. it asks for each instruction of a function of its own to
+ * be counted, also one that has a fault, and for the function's return. The function does what it
+ * does without probes and each is counted once, save one that a program of BPF's says no to. A
+ * program on the disk is counted as it begins, and begins and ends as before.
+ *
+ * Then it checks whose time is counted: 34. some of it is the program's own code's.
+ *
+ * Then it checks connections to programs of the host: 35. one sends back what it is sent. The
+ * program sends it much at once and has it all back, says what a word there and back costs,
+ * and finds the connection ended when it ended it. Where the host gave no such program it
+ * passes over the check.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -141,6 +153,15 @@
 #define CONTEXT_CR2	216
 /* What a disk is asked to forget: where it begins, and how many bytes. */
 #define BLKDISCARD	0x1277
+/* The thirty-third check: what a kind of event asks for, and how it is given a BPF program. */
+#define PERF_EVENT_OPEN	298
+/* How many of its instructions have a probe. */
+#define PROBES		18
+#define EVENT_SIZE	72
+#define SET_BPF		0x40042408
+#define BPF_PROBE	2
+#define BPF_EVENT	5
+#define PROBE_VALUE	0x5a6b7c8d
 /* A page fault, and the error code of a write by user code to a page that is not there. */
 #define PAGE_FAULT	14
 #define WRITE_BY_USER	6
@@ -166,6 +187,7 @@
 #define JUST_NOW	120
 /* Room for all of /proc/cpuinfo. */
 #define TEXT_SIZE	65536
+#define HOSTED_LINK_CONNECT	0x48d0	/* asm/hosted_link.h */
 #define O_RDWR		2
 #define O_NOCTTY	0x100
 /* Unlock a pseudo terminal's other end, and ask for its number. */
@@ -229,6 +251,7 @@
 #define LOOKS		500
 #define O_DIRECTORY	0x10000
 #define ENOENT		2
+#define EPIPE		32
 #define EROFS		30
 #define O_CREAT		0x40
 #define O_TRUNC		0x200
@@ -407,6 +430,8 @@ _start:
 	leaq	fault_handler(%rip), %rax
 	movq	%rax, action(%rip)
 	movq	$(SA_SIGINFO | SA_RESTORER | SA_ONSTACK), action + 8(%rip)
+	leaq	fault_after(%rip), %rax
+	movq	%rax, fault_goes_on(%rip)
 	movl	$SIGSEGV, %edi
 	call	act
 	movl	$52, %ebx
@@ -2272,6 +2297,357 @@ fault_after:
 	cmpl	$LARGE_ELEMENTS, large_key(%rip)
 	jb	1b
 
+	/* 33. The kernel's programs for events and for probes are taken. */
+	movl	$BPF_EVENT, %edi
+	call	small_program
+	movl	$162, %ebx
+	testq	%rax, %rax
+	js	failed
+	movl	$BPF_PROBE, %edi
+	call	small_program
+	testq	%rax, %rax
+	js	failed
+	movl	%eax, says_no(%rip)
+
+	/* The number of the kind of event that a probe is. */
+	movl	$83, %eax		/* mkdir */
+	leaq	sysfs_dir(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	movl	$165, %eax		/* mount */
+	leaq	sysfs_name(%rip), %rdi
+	leaq	sysfs_dir(%rip), %rsi
+	leaq	sysfs_name(%rip), %rdx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	leaq	probe_kind_path(%rip), %rdi
+	call	read_whole
+	movl	$163, %ebx
+	js	failed
+	leaq	text(%rip), %rsi
+	xorl	%eax, %eax
+1:	movzbl	(%rsi), %ecx
+	subl	$'0', %ecx
+	cmpl	$9, %ecx
+	ja	2f
+	imull	$10, %eax
+	addl	%ecx, %eax
+	incq	%rsi
+	jmp	1b
+2:	testl	%eax, %eax
+	jz	failed
+	movl	%eax, probe_event(%rip)
+
+	leaq	own_path(%rip), %rax
+	movq	%rax, probe_event + 56(%rip)
+	movl	$164, %ebx
+	xorl	%r12d, %r12d
+	leaq	probed_places(%rip), %r13
+	leaq	probe_files(%rip), %r14
+1:	movq	(%r13,%r12,8), %rdi
+	call	probe_at
+	testq	%rax, %rax
+	js	failed
+	movl	%eax, (%r14,%r12,4)
+	incl	%r12d
+	cmpl	$PROBES, %r12d
+	jb	1b
+	movq	$1, probe_event + 8(%rip)	/* the return of the function there */
+	leaq	probed(%rip), %rdi
+	call	probe_at
+	testq	%rax, %rax
+	js	failed
+	movl	%eax, return_file(%rip)
+	movq	$0, probe_event + 8(%rip)
+	leaq	probed(%rip), %rdi
+	call	probe_at
+	testq	%rax, %rax
+	js	failed
+	movl	%eax, refused_file(%rip)
+	movl	$16, %eax		/* ioctl */
+	movl	refused_file(%rip), %edi
+	movl	$SET_BPF, %esi
+	movl	says_no(%rip), %edx
+	syscall
+	movl	$165, %ebx
+	testq	%rax, %rax
+	jnz	failed
+
+	/* The function finds what it works with, and keeps the registers it does not write. */
+	leaq	probe_text(%rip), %rbp
+	leaq	probe_copy(%rip), %rdi
+	xorl	%r12d, %r12d
+	call	probed
+	movl	$166, %ebx
+	cmpl	$3, %r12d
+	jne	failed
+	leaq	probe_word(%rip), %rax
+	cmpq	%rax, %rdx
+	jne	failed
+	cmpl	$(PROBE_VALUE + 1), probe_word(%rip)
+	jne	failed
+	movq	%xmm1, %rax
+	cmpl	$(PROBE_VALUE + 1), %eax
+	jne	failed
+	leaq	probe_text + 5(%rip), %rax
+	cmpq	%rax, %rsi
+	jne	failed
+	leaq	probe_copy + 5(%rip), %rax
+	cmpq	%rax, %rdi
+	jne	failed
+	cmpb	$'e', probe_copy + 4(%rip)
+	jne	failed
+
+	/* A fault of a probed instruction is the instruction's, at its own place. */
+	leaq	fault_handler(%rip), %rax
+	movq	%rax, action(%rip)
+	movq	$(SA_SIGINFO | SA_RESTORER | SA_ONSTACK), action + 8(%rip)
+	leaq	restorer(%rip), %rax
+	movq	%rax, action + 16(%rip)
+	movl	$SIGSEGV, %edi
+	call	act
+	leaq	probed_fault_after(%rip), %rax
+	movq	%rax, fault_goes_on(%rip)
+	movl	$0, seen(%rip)
+	movabsq	$VALUE, %rax
+	movq	%rax, %xmm0
+	movq	%rax, %r12
+	movl	$NOWHERE, %ecx
+probed_fault:
+	movq	%rax, (%rcx)
+probed_fault_after:
+	movl	$167, %ebx
+	cmpl	$SIGSEGV, seen(%rip)
+	jne	failed
+	call	whole
+	jne	failed
+	leaq	probed_fault(%rip), %rax
+	cmpq	%rax, fault_was_at(%rip)
+	jne	failed
+
+	movl	$168, %ebx
+	xorl	%r12d, %r12d
+1:	movl	(%r14,%r12,4), %edi
+	call	counted
+	cmpq	$1, %rax
+	jne	failed
+	incl	%r12d
+	cmpl	$PROBES, %r12d
+	jb	1b
+	movl	return_file(%rip), %edi
+	call	counted
+	cmpq	$1, %rax
+	jne	failed
+	movl	refused_file(%rip), %edi
+	call	counted
+	testq	%rax, %rax
+	jnz	failed
+	/* Without its probes the function is what it was. */
+	xorl	%r12d, %r12d
+1:	movl	$3, %eax		/* close */
+	movl	(%r14,%r12,4), %edi
+	syscall
+	incl	%r12d
+	cmpl	$(PROBES + 2), %r12d	/* the other two files follow */
+	jb	1b
+	movl	$169, %ebx
+	leaq	probe_text(%rip), %rbp
+	leaq	probe_copy(%rip), %rdi
+	movl	$PROBE_VALUE, probe_word(%rip)
+	xorl	%r12d, %r12d
+	call	probed
+	cmpl	$3, %r12d
+	jne	failed
+	cmpb	$0xcc, probed(%rip)
+	je	failed
+
+	/* The program on the disk, whose pages are the host's, where there is one. */
+	leaq	image_program(%rip), %rax
+	movq	%rax, probe_event + 56(%rip)
+	movq	$2, probe_event + 40(%rip)	/* those this one makes are counted too */
+	leaq	_start(%rip), %rdi
+	call	probe_at
+	cmpq	$-ENOENT, %rax
+	je	2f
+	movl	$170, %ebx
+	testq	%rax, %rax
+	js	failed
+	movl	%eax, return_file(%rip)
+	movl	$2, %r12d
+1:	leaq	from_disk(%rip), %rbx
+	call	forked
+	movl	$174, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	decl	%r12d
+	jnz	1b
+	movl	return_file(%rip), %edi
+	call	counted
+	movl	$175, %ebx
+	cmpq	$2, %rax
+	jne	failed
+2:
+	/* 34. */
+	call	faults
+	movq	usage(%rip), %rax
+	orq	usage + 8(%rip), %rax
+	movl	$176, %ebx
+	jz	failed
+
+	/*
+	 * 35. The number of the device for the host's program is in /proc/misc, one to a line
+	 * before its name. The program sends back what it is sent.
+	 */
+	leaq	misc_path(%rip), %rdi
+	call	read_whole
+	movl	$177, %ebx
+	js	failed
+	leaq	text(%rip), %rdi
+	addq	%rdi, %r15		/* where what was read ends */
+1:	xorl	%edx, %edx
+2:	cmpq	%r15, %rdi
+	jae	9f			/* the host gave no such program */
+	movzbl	(%rdi), %eax
+	incq	%rdi
+	cmpb	$'\n', %al
+	je	1b
+	subl	$'0', %eax
+	cmpl	$9, %eax
+	ja	3f
+	imull	$10, %edx, %edx
+	addl	%eax, %edx
+	jmp	2b
+3:	cmpl	$0x74736f68, (%rdi)	/* "host" */
+	jne	2b
+	cmpl	$0x6863652d, 4(%rdi)	/* "-ech" */
+	jne	2b
+	cmpb	$'o', 8(%rdi)
+	jne	2b
+	movl	%edx, %eax		/* the minor number, in two parts */
+	andl	$0xff, %eax
+	andl	$~0xff, %edx
+	shll	$12, %edx
+	leal	(10 << 8)(%rax,%rdx), %edx
+	movl	$133, %eax		/* mknod */
+	leaq	link_path(%rip), %rdi
+	movl	$(0020000 | 0600), %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	link_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %rdi
+	movl	$178, %ebx
+	movl	$16, %eax		/* ioctl */
+	movl	$HOSTED_LINK_CONNECT, %esi
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+
+	/* Nothing came yet, and there is room to send. */
+	movl	$182, %ebx
+	movl	%r12d, link_wait(%rip)
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	xorl	%edx, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	failed
+	cmpw	$4, link_wait + 6(%rip)	/* POLLOUT */
+	jne	failed
+
+	/* As much as waits on its way at most, and half of that back. */
+	leaq	text(%rip), %rdi
+	xorl	%eax, %eax
+1:	movl	%eax, (%rdi,%rax,4)
+	incl	%eax
+	cmpl	$(TEXT_SIZE / 8), %eax
+	jb	1b
+	movl	$179, %ebx
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$(TEXT_SIZE / 2), %edx
+	movl	$0x4000, %r10d		/* MSG_NOSIGNAL */
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$(TEXT_SIZE / 2), %rax
+	jne	failed
+	movl	$180, %ebx
+	movl	$45, %eax		/* recvfrom */
+	leaq	text + TEXT_SIZE / 2(%rip), %rsi
+	movl	$0x100, %r10d		/* MSG_WAITALL */
+	syscall
+	cmpq	$(TEXT_SIZE / 2), %rax
+	jne	failed
+	movl	$181, %ebx
+	leaq	text(%rip), %rdi
+	xorl	%eax, %eax
+1:	cmpl	%eax, TEXT_SIZE / 2(%rdi,%rax,4)
+	jne	failed
+	incl	%eax
+	cmpl	$(TEXT_SIZE / 8), %eax
+	jb	1b
+
+	/* A word there and back, again and again. */
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$1000, %r13d
+1:	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	movl	$179, %ebx
+	cmpq	$8, %rax
+	jne	failed
+	xorl	%eax, %eax		/* read */
+	syscall
+	movl	$180, %ebx
+	cmpq	$8, %rax
+	jne	failed
+	decl	%r13d
+	jnz	1b
+	movq	%r12, %rbx
+	leaq	link_cost(%rip), %rsi
+	movl	$(link_cost_end - link_cost), %edx
+	leaq	link_digits_end(%rip), %rdi
+	movl	$1000, %ecx
+	call	say_cost
+
+	/* This side is done: nothing is read any more, and nothing can be sent. */
+	movl	$48, %eax		/* shutdown */
+	movq	%rbx, %rdi
+	movl	$2, %esi
+	syscall
+	movl	$183, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	xorl	%eax, %eax		/* read */
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$44, %eax		/* sendto */
+	movl	$0x4000, %r10d
+	syscall
+	cmpq	$-EPIPE, %rax
+	jne	failed
+	movl	$3, %eax		/* close */
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+9:
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -2283,6 +2659,101 @@ failed:
 	movl	%ebx, %edi
 	syscall
 	ud2
+
+/*
+ * The function of the thirty-third check, each instruction with a probe: those the kernel does
+ * itself, those that count from where they are, and those that go elsewhere. rbp has where
+ * it copies from and rdi where to. It counts what it did in r12.
+ */
+probed:
+	nopw	(%rax,%rax)
+at_1:	leaq	probe_word(%rip), %rdx
+at_2:	movl	probe_word(%rip), %esi
+at_3:	cmpl	$PROBE_VALUE, %esi
+at_4:	jne	not_probed
+at_5:	je	at_6
+	ud2
+at_6:	call	probed_inner
+at_7:	call	*probed_to(%rip)
+at_8:	addl	$1, probe_word(%rip)
+at_9:	movups	probe_word(%rip), %xmm1
+at_10:	pushq	%rbp
+at_11:	popq	%rsi
+at_12:	movl	$5, %ecx
+at_13:	rep movsb
+at_14:	jmp	at_15
+	ud2
+at_15:	incl	%r12d
+at_16:	ret
+not_probed:
+	ud2
+/* Called in two ways: it finds its way back where a call leaves it. */
+probed_inner:
+	leaq	at_7(%rip), %rax
+	cmpq	%rax, (%rsp)
+	je	1f
+	leaq	at_8(%rip), %rax
+	cmpq	%rax, (%rsp)
+	jne	not_probed
+1:	incl	%r12d
+	ret
+
+/* Has the kernel take a program of BPF's of kind edi that does nothing and says no. */
+small_program:
+	movl	%edi, small_load(%rip)
+	leaq	packet_program_end - 16(%rip), %rax
+	movq	%rax, small_load + 8(%rip)
+	leaq	packet_license(%rip), %rax
+	movq	%rax, small_load + 16(%rip)
+	movl	$321, %eax		/* bpf */
+	movl	$5, %edi		/* BPF_PROG_LOAD */
+	leaq	small_load(%rip), %rsi
+	movl	$(small_load_end - small_load), %edx
+	syscall
+	ret
+
+/*
+ * Opens a count of how often this program comes to its instruction at rdi, in the file that the
+ * event names. Where the instruction is in the file, the file's own table says.
+ */
+probe_at:
+	leaq	__ehdr_start(%rip), %rdx
+	movq	32(%rdx), %rcx		/* e_phoff */
+	addq	%rdx, %rcx
+	movzwl	56(%rdx), %esi		/* e_phnum */
+1:	cmpl	$1, (%rcx)		/* PT_LOAD */
+	jne	2f
+	movq	%rdi, %rax
+	subq	16(%rcx), %rax		/* p_vaddr */
+	jb	2f
+	cmpq	32(%rcx), %rax		/* p_filesz */
+	jb	3f
+2:	addq	$56, %rcx
+	decl	%esi
+	jnz	1b
+	movq	$-1, %rax
+	ret
+3:	addq	8(%rcx), %rax		/* p_offset */
+	movq	%rax, probe_event + 64(%rip)
+	movl	$PERF_EVENT_OPEN, %eax
+	leaq	probe_event(%rip), %rdi
+	xorl	%esi, %esi		/* this thread, on any processor */
+	movq	$-1, %rdx
+	movq	$-1, %r10
+	xorl	%r8d, %r8d
+	syscall
+	ret
+
+/* What the event of the file edi counted. */
+counted:
+	xorl	%eax, %eax		/* read */
+	leaq	count_read(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	cmpq	$8, %rax
+	movq	$-1, %rax
+	cmoveq	count_read(%rip), %rax
+	ret
 
 /* The nineteenth check's child: it has its maker's mapping of the file at r13. */
 mapper:
@@ -2785,7 +3256,9 @@ handler:
  * sends the code on past the write, so that a wrong frame is a failed check and not a loop.
  */
 fault_handler:
-	leaq	fault_after(%rip), %rax
+	movq	CONTEXT_RIP(%rdx), %rax
+	movq	%rax, fault_was_at(%rip)
+	movq	fault_goes_on(%rip), %rax
 	movq	%rax, CONTEXT_RIP(%rdx)
 	leaq	alternate(%rip), %rax
 	cmpq	%rax, %rsp
@@ -3026,7 +3499,38 @@ packet_ask:
 packet_told:
 	.skip	24
 
+/* The thirty-third check: the event it asks for, what its function works with, and BPF's word. */
+	.balign	8
+probe_event:
+	.long	0, EVENT_SIZE
+	.skip	EVENT_SIZE - 8
+probed_to:
+	.quad	probed_inner
+	.balign	16
+probe_word:
+	.long	PROBE_VALUE, 0, 0, 0
+probe_text:
+	.ascii	"probe"
+probe_copy:
+	.skip	5
+	.balign	8
+small_load:
+	.long	0, 2			/* the kind, and two instructions */
+	.quad	0, 0			/* the program, its license */
+	.skip	24
+small_load_end:
+
 	.section .rodata
+	.balign	8
+probed_places:
+	.quad	probed, at_1, at_2, at_3, at_4, at_5, at_6, at_7, at_8, at_9, at_10, at_11
+	.quad	at_12, at_13, at_14, at_15, at_16, probed_fault
+sysfs_name:
+	.asciz	"sysfs"
+sysfs_dir:
+	.asciz	"/sys"
+probe_kind_path:
+	.asciz	"/sys/bus/event_source/devices/uprobe/type"
 packet_license:
 	.asciz	"Apache 2.0"
 /* The twenty-fifth check: a timer that goes off once, in a millisecond, and what is told. */
@@ -3101,6 +3605,10 @@ moved_path:
 	.balign	8
 spare_range:
 	.quad	2 * PAGE, PAGE
+misc_path:
+	.asciz	"/proc/misc"
+link_path:
+	.asciz	"/to-host"
 spare_path:
 	.asciz	"/spare"
 spare_file:
@@ -3287,11 +3795,37 @@ ran_cost:
 ran_digits_end:
 	.ascii	" ns\n"
 ran_cost_end:
+link_cost:
+	.ascii	"init: a word to a program of the host and back took            "
+link_digits_end:
+	.ascii	" ns\n"
+link_cost_end:
+	.balign	4
+/* The connection, to be read and to be written. */
+link_wait:
+	.long	0
+	.short	1 | 4, 0
 	.balign	8
 own_arguments:
 	.quad	0, 0, 0
 
 	.bss
+	.balign	8
+/* Where a fault was, and where the program goes on after it. */
+fault_was_at:
+	.skip	8
+fault_goes_on:
+	.skip	8
+count_read:
+	.skip	8
+probe_files:
+	.skip	PROBES * 4
+return_file:
+	.skip	4
+refused_file:
+	.skip	4
+says_no:
+	.skip	4
 	.balign	8
 places:
 	.skip	16

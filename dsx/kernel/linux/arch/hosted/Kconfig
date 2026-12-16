@@ -26,6 +26,7 @@ config HOSTED
 	select HAVE_EFFICIENT_UNALIGNED_ACCESS
 	select HAVE_EXIT_THREAD
 	select HAVE_PAGE_SIZE_4KB
+	select HAVE_PERF_EVENTS
 	select HIBERNATE_CALLBACKS
 	select MMU_GATHER_RCU_TABLE_FREE
 	select MODULES_USE_ELF_RELA
@@ -53,6 +54,10 @@ config ARCH_MMAP_RND_BITS_MAX
 config ARCH_SPARSEMEM_ENABLE
 	def_bool y
 	select SPARSEMEM_VMEMMAP_ENABLE
+
+# A program's instruction can be a probe: what it does is told to who asked, and it is done.
+config ARCH_SUPPORTS_UPROBES
+	def_bool y
 
 config GENERIC_CALIBRATE_DELAY
 	def_bool y

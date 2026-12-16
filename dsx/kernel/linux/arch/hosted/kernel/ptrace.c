@@ -5,6 +5,7 @@
  * thread run one instruction at a time.
  */
 
+#include <linux/array_size.h>
 #include <linux/build_bug.h>
 #include <linux/elf.h>
 #include <linux/errno.h>
@@ -263,6 +264,27 @@ const struct user_regset_view *task_user_regset_view(struct task_struct *task)
 		}
 	}
 	return &view;
+}
+
+#define REGISTER(name)	{ #name, offsetof(struct pt_regs, name) }
+static const struct {
+	const char *name;
+	int offset;
+} register_names[] = {
+	REGISTER(r15), REGISTER(r14), REGISTER(r13), REGISTER(r12), REGISTER(bp), REGISTER(bx),
+	REGISTER(r11), REGISTER(r10), REGISTER(r9), REGISTER(r8), REGISTER(ax), REGISTER(cx),
+	REGISTER(dx), REGISTER(si), REGISTER(di), REGISTER(orig_ax), REGISTER(ip), REGISTER(cs),
+	REGISTER(flags), REGISTER(sp), REGISTER(ss),
+};
+
+int regs_query_register_offset(const char *name)
+{
+	unsigned int at;
+
+	for (at = 0; at < ARRAY_SIZE(register_names); at++)
+		if (!strcmp(register_names[at].name, name))
+			return register_names[at].offset;
+	return -EINVAL;
 }
 
 /* The processor raises an exception after each instruction while the trap flag is set. */
