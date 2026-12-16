@@ -2,13 +2,38 @@
 #![cfg(windows)]
 
 use dsx_kernel::networks::Networks;
-use std::net::UdpSocket;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use windows_sys::Win32::Networking::WinSock::{
+    closesocket, connect, getsockname, socket, AF_INET, IN_ADDR, IN_ADDR_0, SOCKADDR_IN, SOCK_DGRAM,
+};
 
-/// The address this computer reaches others from, where it does. Nothing is sent.
-fn own() -> Option<std::net::IpAddr> {
-    let socket = UdpSocket::bind("0.0.0.0:0").unwrap();
-    socket.connect("192.0.2.1:9").ok()?;
-    Some(socket.local_addr().unwrap().ip())
+/// The address this computer reaches others from, where it does. Nothing is sent, and the host
+/// chooses the socket's address, so nobody is asked whether others may reach it.
+fn own() -> Option<IpAddr> {
+    let to = SOCKADDR_IN {
+        sin_family: AF_INET,
+        sin_port: 9u16.to_be(),
+        sin_addr: IN_ADDR {
+            S_un: IN_ADDR_0 {
+                S_addr: u32::from_ne_bytes([192, 0, 2, 1]),
+            },
+        },
+        sin_zero: [0; 8],
+    };
+    let mut here = to;
+    let mut length = size_of_val(&here) as i32;
+    // It has this process ready for sockets.
+    drop(UdpSocket::bind("127.0.0.1:0").unwrap());
+    // SAFETY: addresses as long as is said, and a socket of this function's.
+    let found = unsafe {
+        let socket = socket(AF_INET.into(), SOCK_DGRAM, 0);
+        let found = connect(socket, (&raw const to).cast(), length) == 0
+            && getsockname(socket, (&raw mut here).cast(), &mut length) == 0;
+        closesocket(socket);
+        found
+    };
+    // SAFETY: the host wrote an IPv4 address.
+    found.then(|| Ipv4Addr::from(unsafe { here.sin_addr.S_un.S_addr }.to_ne_bytes()).into())
 }
 
 #[test]
