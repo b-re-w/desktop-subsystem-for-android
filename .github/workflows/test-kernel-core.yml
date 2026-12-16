@@ -141,6 +141,13 @@ jobs:
             echo "the kernel did not end after its panic" >&2
             exit 1
           fi
+          # Told to have fewer processors than the host gives, the kernel has that many.
+          timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
+          if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
+            tail -n 20 "$RUNNER_TEMP/kernel.txt"
+            echo "the kernel did not start with the two processors it was told to have" >&2
+            exit 1
+          fi
 
       # The same kernel with nothing said starts its own /init. The architecture cannot run a
       # guest process yet, so what is required is that the kernel gets to starting it; the
@@ -287,6 +294,13 @@ jobs:
           fi
           if [ "$status" != 2 ]; then
             echo "the kernel did not end after its panic" >&2
+            exit 1
+          fi
+          # Told to have fewer processors than the host gives, the kernel has that many.
+          timeout 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none nr_cpus=2" > "$RUNNER_TEMP/kernel.txt" 2>&1 || true
+          if ! grep -q "smp: Brought up 1 node, 2 CPU" "$RUNNER_TEMP/kernel.txt"; then
+            tail -n 20 "$RUNNER_TEMP/kernel.txt"
+            echo "the kernel did not start with the two processors it was told to have" >&2
             exit 1
           fi
 

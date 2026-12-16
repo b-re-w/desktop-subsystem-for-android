@@ -8,6 +8,7 @@
 #include <linux/cpumask.h>
 #include <linux/init.h>
 #include <linux/initrd.h>
+#include <linux/jump_label.h>
 #include <linux/linkage.h>
 #include <linux/memblock.h>
 #include <linux/panic.h>
@@ -99,7 +100,7 @@ size_t hosted_random(unsigned long *words, size_t count)
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
-	unsigned long processors = min_t(unsigned long, hosted_host->processors, NR_CPUS);
+	unsigned long processors;
 	unsigned int cpu;
 
 	*command_line = boot_command_line;
@@ -129,7 +130,18 @@ void __init setup_arch(char **command_line)
 	phys_initrd_size = hosted_host->first_files_size;
 	reserve_initrd_mem();
 
-	/* The processors the host gives, each a thread of it that the kernel starts. */
+	/*
+	 * What the command line says about the start, which some of what follows depends on. A
+	 * parameter may turn a static key on, so the keys are ready first.
+	 */
+	jump_label_init();
+	parse_early_param();
+
+	/*
+	 * The processors the host gives, each a thread of it that the kernel starts, as far as the
+	 * command line lets the kernel have them (nr_cpus=). Its tables have room for no more.
+	 */
+	processors = min_t(unsigned long, hosted_host->processors, nr_cpu_ids);
 	for (cpu = 0; cpu < processors; cpu++) {
 		set_cpu_possible(cpu, true);
 		set_cpu_present(cpu, true);
