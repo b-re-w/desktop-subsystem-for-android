@@ -104,8 +104,9 @@
  * Then it checks that a process that made another keeps its memory: 29. it writes a page the
  * child has not touched yet, and each finds its own bytes there.
  *
- * Then it checks a disk it may write: 30. it writes a word to one, has it go to the disk, and
- * finds it in the host's file. Without such a disk it passes over the check.
+ * Then it checks a disk it may write: 30. it writes a word to one in two places, has them go to
+ * the disk, says it has no use for the second one any more, and finds only the first in the host's
+ * file. Without such a disk it passes over the check.
  *
  * Then it checks what BPF's programs may do: 31. the kernel takes one that reads four bytes of a
  * packet at an address that is no multiple of four, as x86-64 and arm64 kernels do, and has made
@@ -133,6 +134,8 @@
 #define CONTEXT_ERR	192
 #define CONTEXT_TRAPNO	200
 #define CONTEXT_CR2	216
+/* What a disk is asked to forget: where it begins, and how many bytes. */
+#define BLKDISCARD	0x1277
 /* A page fault, and the error code of a write by user code to a page that is not there. */
 #define PAGE_FAULT	14
 #define WRITE_BY_USER	6
@@ -2157,9 +2160,21 @@ fault_after:
 	movl	$79, %ebx
 	cmpq	$(spare_word_end - spare_word), %rax
 	jne	failed
+	movl	$18, %eax		/* pwrite64 */
+	movl	$(2 * PAGE + 100), %r10d
+	syscall
+	cmpq	$(spare_word_end - spare_word), %rax
+	jne	failed
 	movl	$74, %eax		/* fsync */
 	movq	%r12, %rdi
 	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$16, %eax		/* ioctl */
+	movl	$BLKDISCARD, %esi
+	leaq	spare_range(%rip), %rdx
+	syscall
+	movl	$90, %ebx
 	testq	%rax, %rax
 	jnz	failed
 	leaq	spare_file(%rip), %rdi
@@ -3010,6 +3025,9 @@ made_path:
 	.asciz	"/host/made.txt"
 moved_path:
 	.asciz	"/host/inner/moved.txt"
+	.balign	8
+spare_range:
+	.quad	2 * PAGE, PAGE
 spare_path:
 	.asciz	"/spare"
 spare_file:

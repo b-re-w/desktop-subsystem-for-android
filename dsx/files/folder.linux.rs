@@ -7,6 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use super::{About, Errno, FILE, FOLDER};
 
@@ -113,6 +114,15 @@ pub(super) fn reserve(file: &File, at: u64, length: u64) -> Result<()> {
         return Err(why);
     }
     fallocate(0)
+}
+
+pub(super) fn clear(file: &File, _holes: &AtomicBool, at: u64, length: u64) -> Result<()> {
+    let [Ok(at), Ok(length)] = [at, length].map(libc::off_t::try_from) else {
+        return Err(Error::from_raw_os_error(libc::EFBIG));
+    };
+    let how = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
+    // SAFETY: an open file.
+    said(unsafe { libc::fallocate(file.as_raw_fd(), how, at, length) })
 }
 
 fn said(answer: libc::c_int) -> Result<()> {
