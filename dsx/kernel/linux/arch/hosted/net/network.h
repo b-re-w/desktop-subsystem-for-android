@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+#ifndef _HOSTED_NET_NETWORK_H
+#define _HOSTED_NET_NETWORK_H
+
+/* The host's networks, as programs of the guest see them (network.c). */
+
+#include <linux/in6.h>
+#include <linux/net.h>
+
+/*
+ * The guest's number for the host's network `index`, and back. The guest's own devices are
+ * counted from 1 and never come so far. 0 is no network, and so is what is not one of the host's.
+ */
+#define HOSTED_NETWORK_FIRST	(1U << 20)
+
+static inline int hosted_network_number(unsigned int index)
+{
+	return index ? HOSTED_NETWORK_FIRST + index : 0;
+}
+
+static inline unsigned int hosted_network_index(int number)
+{
+	return number > (int)HOSTED_NETWORK_FIRST ? number - HOSTED_NETWORK_FIRST : 0;
+}
+
+/*
+ * bind() of a socket whose own functions are `ops`, at an address that may be one of the host's,
+ * which the kernel has on no device.
+ */
+int hosted_network_bind(struct socket *sock, const struct proto_ops *ops,
+			struct sockaddr *uaddr, int length);
+
+/* What is asked of a network by its name or number. -ENOIOCTLCMD: it is not about the host's. */
+int hosted_network_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg);
+
+#endif

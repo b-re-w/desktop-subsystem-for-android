@@ -246,6 +246,17 @@
 #define REG_RIP		128
 #define FP_XMM0		160
 #define AF_UNIX		1
+#define AF_NETLINK	16
+#define SOCK_RAW	3
+#define RTM_NEWADDR	20
+#define NLMSG_ERROR	2
+#define NLMSG_DONE	3
+#define IFA_LOCAL	2
+#define HOSTS_NETWORKS	0x100000	/* the numbers above are those of the host's networks */
+#define SIOCGIFNAME	0x8910
+#define SIOCGIFFLAGS	0x8913
+#define SIOCGIFADDR	0x8915
+#define SIOCGIFINDEX	0x8933
 #define SOCK_STREAM	1
 #define SOCK_DGRAM	2
 /* The fourteenth check: the fewest functions a task that reads its own stack is in. */
@@ -3592,6 +3603,7 @@ outsider:
 
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
+	call	see_networks
 	leaq	far_path(%rip), %rdi
 	call	read_whole
 	js	1f
@@ -3647,6 +3659,137 @@ far_away:
 	syscall
 1:	movl	$7, %ebx
 	jmp	failed
+
+/*
+ * Asks for this computer's addresses as a C library does: all there are, and then what the network
+ * of the first one that is the host's is called and what it is like. A host on no network has none,
+ * and nothing is said then. Others are to reach this computer by that address, so a socket can have
+ * it: that is tried only where somebody is there to ask for it.
+ */
+see_networks:
+	movb	$'1', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_NETLINK, %edi
+	movl	$SOCK_RAW, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	which_addresses(%rip), %rsi
+	movl	$24, %edx
+	syscall
+	cmpq	$24, %rax
+	jne	not_outside
+	xorl	%ebx, %ebx
+1:	movb	$'2', %r15b
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	testq	%rax, %rax
+	jle	not_outside
+	movq	%rax, %r14
+	leaq	text(%rip), %r13
+2:	movzwl	4(%r13), %eax		/* what the message is */
+	cmpl	$NLMSG_DONE, %eax
+	je	6f
+	cmpl	$RTM_NEWADDR, %eax
+	jne	not_outside
+	testl	%ebx, %ebx
+	jnz	5f
+	cmpb	$AF_INET, 16(%r13)
+	jne	5f
+	cmpl	$HOSTS_NETWORKS, 20(%r13)
+	jbe	5f
+	movl	20(%r13), %ebx
+	movl	$24, %ecx
+3:	cmpw	$IFA_LOCAL, 2(%r13, %rcx)
+	je	4f
+	movzwl	(%r13, %rcx), %eax
+	addl	$3, %eax
+	andl	$-4, %eax
+	jz	not_outside
+	addl	%eax, %ecx
+	cmpl	(%r13), %ecx
+	jb	3b
+	jmp	not_outside
+4:	movl	4(%r13, %rcx), %eax
+	movl	%eax, hosts_address(%rip)
+5:	movl	(%r13), %eax
+	addl	$3, %eax
+	andl	$-4, %eax
+	addq	%rax, %r13
+	subq	%rax, %r14
+	ja	2b
+	jmp	1b
+6:	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	testl	%ebx, %ebx
+	jnz	7f
+	ret
+
+7:	movb	$'3', %r15b
+	call	for_datagrams
+	movl	%ebx, network + 16(%rip)
+	movl	$SIOCGIFNAME, %esi
+	call	ask_network
+	cmpb	$0, network(%rip)
+	je	not_outside
+	movb	$'4', %r15b
+	movl	$0, network + 16(%rip)
+	movl	$SIOCGIFINDEX, %esi
+	call	ask_network
+	cmpl	%ebx, network + 16(%rip)
+	jne	not_outside
+	movb	$'5', %r15b
+	movl	$SIOCGIFADDR, %esi
+	call	ask_network
+	movl	hosts_address(%rip), %eax
+	cmpl	%eax, network + 20(%rip)
+	jne	not_outside
+	movb	$'6', %r15b
+	movl	$SIOCGIFFLAGS, %esi
+	call	ask_network
+	testb	$1, network + 16(%rip)	/* IFF_UP */
+	jz	not_outside
+	cmpw	$0, peer(%rip)
+	je	8f
+	movb	$'7', %r15b
+	movq	$0, address(%rip)
+	movw	$AF_INET, address(%rip)
+	movl	hosts_address(%rip), %eax
+	movl	%eax, address + 4(%rip)
+	movl	$49, %eax		/* bind */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+8:	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	networks_line(%rip), %rsi
+	movl	$(networks_line_end - networks_line), %edx
+	syscall
+	ret
+
+/* Asks the socket r12 what esi is for, of and to `network`. */
+ask_network:
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	leaq	network(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	ret
 
 /* A socket for datagrams goes to r12. */
 for_datagrams:
@@ -4907,6 +5050,15 @@ datagram_cost_end:
 names_line:
 	.ascii	"init: another computer answered a datagram\n"
 names_line_end:
+networks_line:
+	.ascii	"init: the guest knows the host's addresses\n"
+networks_line_end:
+	.balign	4
+/* RTM_GETADDR for all there are, of every kind. */
+which_addresses:
+	.long	24
+	.short	22, 0x301
+	.long	1, 0, 0, 0
 /* The names at the top, as the protocol for names asks for them. */
 question:
 	.byte	0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1
@@ -5005,6 +5157,11 @@ mapped:
 	.skip	32
 address_length:
 	.skip	4
+hosts_address:
+	.skip	4
+/* struct ifreq */
+network:
+	.skip	40
 called_at:
 	.skip	8
 	.balign	8
