@@ -332,7 +332,7 @@ fn nfr1_the_renderer_runs_only_while_android_runs() {
         "a renderer ran while Android was stopped"
     );
     let log = window.log.lock().unwrap().join("\n");
-    assert!(log.contains("stopped while Android is stopped"), "{log}");
+    assert!(log.contains("stopped, with nothing to draw"), "{log}");
 
     // Android starts: a renderer starts at once and frames flow.
     presence.observe(Some(SessionState::Starting));
