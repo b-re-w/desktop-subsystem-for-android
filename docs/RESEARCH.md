@@ -7033,3 +7033,30 @@ Linux의 FUSE는 커널 문서를 읽지 못해(404) 확인하지 않았다.
 - **다른 멈춤 하나는 원인을 찾았다.** 쉬던 프로세스를 adb로 깨웠을 때 커널이 그 프로세스의 답을 170초 넘게 기다린 일이 한 번 있었다. 그때 기록에 `thread 'threads' has overflowed its stack`이 있다. 커널의 변경을 적용하는 이 스레드의 스택은 64 KiB인데, 쉬던 격리 칸을 다시 만드는 데 release 빌드는 약 48 KiB, debug 빌드는 약 70 KiB를 쓰고 끝의 20 KiB는 쓸 수 없다. 격리 칸을 이 스레드에서도 다시 만들게 한 5ccede053(PR 1747)부터 그랬다.
   - 같은 빌드로 쉬던 Android를 다시 깨우니 두 번 안에 같은 기록이 나왔다. 이때는 그 프로세스가 끝나지 않고 계속 돌았다. 넘침을 누가 받아 넘겼는지는 확인하지 못했다.
   - 스택을 다른 스레드와 같은 256 KiB로 하니, 32~36초씩 쉬게 하고 깨우기를 60번 하는 동안 한 번도 나오지 않았다.
+
+## R140. 새 구조에서 연결 정보 보이기와 앱의 VPN: 커널에 네트워크 장치가 필요한가 (2026-12-17)
+
+소스를 읽어 확인한 것이다. 아직 돌려 보지 않았다. 본 것: `android17-release`의 bionic(`ifaddrs.cpp`, `net_if.cpp`), libcore(`NetworkInterface.java`), netd(`RouteController.cpp`, `PhysicalNetwork.cpp`, `XfrmController.cpp`), `ConnectivityService.java`, `Vpn.java`와 `com_android_server_connectivity_Vpn.cpp`, sepolicy, 고정한 커널의 `rtnetlink.c`, `socket.c`, `af_inet.c`, wireguard-go(`tun_linux.go`)와 wireguard-android(`api-android.go`), gVisor의 hostinet(`stack.go`).
+
+**연결 정보는 장치 없이 보일 수 있다.**
+
+- 앱의 `getifaddrs`와 `NetworkInterface`는 `RTM_GETADDR`과 `AF_INET` 데이터그램 소켓의 `ioctl`(이름, 번호, 상태, MTU)만 묻는다. `RTM_GETLINK`은 SELinux가 앱에 막는다.
+- `AF_UNSPEC`의 `RTM_GETADDR`은 커널이 등록된 프로토콜 계열마다 `dumpit`을 불러 답을 모은다(`rtnl_dump_all`). 쓰지 않는 계열로 우리 `dumpit`을 등록하면 커널 소스를 고치지 않고 호스트의 주소를 답에 넣을 수 있다. `ioctl`은 소켓의 `proto_ops`가 장치 쪽보다 먼저 받으므로 우리 소켓 코드가 답할 수 있다.
+- 연결 종류, SSID, 상태는 에이전트가 프레임워크에 알린다. `ConnectivityService`는 netd가 없는 장치 때문에 실패해도 기록만 하고 계속한다.
+- gVisor의 hostinet도 호스트의 목록을 그때마다 읽어 자기 프로그램에 답한다.
+- 이 길로 보이지 않는 것: `RTM_GETLINK`과 `/sys/class/net`(시스템 프로세스와 루트만 읽는다). 멀티캐스트 가입은 우리 데이터그램 코드가 호스트 소켓에 대신 해야 한다.
+
+**앱의 VPN에는 TUN이 있어야 한다.** 다른 길을 하나씩 보았다.
+
+| 길 | 되지 않는 까닭 |
+|---|---|
+| TUN 대신 소켓 쌍이나 파이프를 앱에 주기 | WireGuard(wireguard-go)는 받은 파일에 `TUNGETIFF`를 묻고 실패하면 시작하지 않는다. sepolicy가 앱에 허락하는 것도 `tun_device`의 이 `ioctl`이다 |
+| 장치(`net_device`) 없이 우리가 만든 `/dev/tun` | 앱의 연결을 IP 패킷으로 만드는 것은 커널의 TCP/IP이고, 커널의 경로는 반드시 장치를 가리킨다(`fib_nh_dev`). 장치가 없으면 TCP/IP를 따로 하나 더 만들어야 한다 |
+| 호스트의 VPN으로 대신하기 | VPN 프로토콜은 앱 안에 있다. 호스트에는 앱이 주는 패킷을 받을 자리가 없고, 만들려면 호스트에 가상 네트워크 드라이버를 깔아야 하며 PC 전체에 걸린다 |
+| IPsec 터널(`vti`) | 안드로이드가 직접 하는 IKEv2 VPN의 것이고 이것도 커널의 네트워크 장치다. `VpnService` 앱은 쓰지 않는다 |
+
+TUN 장치는 앱이 VPN을 켤 때 프레임워크가 `/dev/tun`을 열고 `TUNSETIFF`로 만들며, 파일을 닫으면 없어진다.
+
+**결정(2026-12-17).** 연결 정보는 장치 없이 질문에만 답하는 방법으로 만든다. VPN 앱은 지원하고, FR-28에 TUN 하나만 예외로 적는다(소유자 결정).
+
+**남은 일.** 지금 우리 소켓 코드는 loopback이 아닌 연결을 모두 호스트 소켓으로 보내므로, VPN이 켜져도 앱의 통신이 TUN으로 가지 않는다. 안드로이드의 경로 규칙을 물어 TUN이면 커널의 길로 보내야 한다. `hosted.config`에 함께 켜진 `DUMMY`, `IFB`, `VETH`는 예외에 들지 않으므로, 빼고 안드로이드가 뜨는지 본다.
