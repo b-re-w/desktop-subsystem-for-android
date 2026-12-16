@@ -658,6 +658,7 @@ pub fn pack_loader(root: &Path) -> Option<PathBuf> {
 #[cfg(windows)]
 pub use probe::{
     adapter_driver_manifests, find_compatibility_pack, look, look_for, look_with, runs_elevated,
+    KeptDrivers,
 };
 
 #[cfg(windows)]
@@ -800,9 +801,31 @@ mod probe {
         }
     }
 
+    /// A Vulkan instance a look made, with the drivers it loaded: they stay loaded until this is
+    /// dropped. A driver starts once for a process and serves every instance after that from
+    /// what it read: Intel's reads and unpacks its whole shader cache for the program then
+    /// (23 MiB and 0.35 s on one computer), and would do so again for an instance made after
+    /// the last one is gone.
+    pub struct KeptDrivers {
+        instance: VkInstance,
+        destroy: Option<DestroyInstance>,
+        /// Freed after the instance, whose commands are in it.
+        _library: Library,
+    }
+
+    impl Drop for KeptDrivers {
+        fn drop(&mut self) {
+            if let Some(destroy) = self.destroy {
+                // SAFETY: the instance a look made, destroyed once, with its loader loaded.
+                unsafe { destroy(self.instance, std::ptr::null()) };
+            }
+        }
+    }
+
     /// Lists the devices the Vulkan loader at `loader` (`vulkan-1.dll` on the system's search
-    /// when `None`) sees, with the process environment as it is.
-    fn list(loader: Option<&Path>) -> Result<Vec<VulkanDevice>, String> {
+    /// when `None`) sees, with the process environment as it is, and gives the drivers it
+    /// loaded for that (`None` when there is no driver at all).
+    fn list(loader: Option<&Path>) -> Result<(Vec<VulkanDevice>, Option<KeptDrivers>), String> {
         let name = loader
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| "vulkan-1.dll".to_string());
@@ -874,14 +897,18 @@ mod probe {
         if result != 0 || instance.is_null() {
             // VK_ERROR_INCOMPATIBLE_DRIVER (-9): the loader found no driver at all.
             return if result == -9 {
-                Ok(Vec::new())
+                Ok((Vec::new(), None))
             } else {
                 Err(format!(
                     "the Vulkan loader could not start (VkResult {result})"
                 ))
             };
         }
-        let destroy = proc!(instance, c"vkDestroyInstance", DestroyInstance);
+        let drivers = KeptDrivers {
+            instance,
+            destroy: proc!(instance, c"vkDestroyInstance", DestroyInstance),
+            _library: library,
+        };
         let devices = (|| {
             let enumerate = proc!(
                 instance,
@@ -1020,12 +1047,8 @@ mod probe {
                 devices.push(device);
             }
             Ok::<_, String>(devices)
-        })();
-        if let Some(destroy) = destroy {
-            // SAFETY: the instance this probe made, destroyed once.
-            unsafe { destroy(instance, std::ptr::null()) };
-        }
-        devices
+        })()?;
+        Ok((devices, Some(drivers)))
     }
 
     /// Runs `f` with `name` set to `value` in this process, then puts it back.
@@ -1219,6 +1242,11 @@ mod probe {
 
     /// [`look`] with the pack as found (`None` when it is not installed).
     pub fn look_with(pack: Option<(PathBuf, Option<PackIcd>)>) -> Found {
+        look_and_keep(pack).0
+    }
+
+    /// [`look_with`], and the drivers the loader found itself, still loaded.
+    fn look_and_keep(pack: Option<(PathBuf, Option<PackIcd>)>) -> (Found, Option<KeptDrivers>) {
         let (root, manifest) = match pack {
             Some((root, manifest)) => (Some(root), manifest),
             None => (None, None),
@@ -1251,20 +1279,21 @@ mod probe {
                 loader = Some(in_pack);
             }
         }
-        match system {
-            Ok(devices) => {
+        let kept = match system {
+            Ok((devices, kept)) => {
                 found.system_lists_dozen = devices.iter().any(VulkanDevice::is_dozen);
                 found.devices = devices;
+                kept
             }
             Err(why) => {
                 found.failure = Some(why);
-                return found;
+                return (found, None);
             }
-        }
+        };
         if !found.system_lists_dozen {
             if let Some(manifest) = &manifest {
                 let path = manifest.manifest.display().to_string();
-                if let Ok(with_pack) =
+                if let Ok((with_pack, _)) =
                     with_variable("VK_ADD_DRIVER_FILES", &path, || list(loader.as_deref()))
                 {
                     found
@@ -1274,7 +1303,7 @@ mod probe {
             }
         }
         found.loader = loader;
-        found
+        (found, kept)
     }
 
     /// The Vulkan driver manifests the display driver of the adapter `luid` registers for
@@ -1448,20 +1477,27 @@ mod probe {
     /// that made it is returned for gfxstream's loader too ([`super::keep_only`]). Then no
     /// other GPU's driver is ever loaded into the renderer, not even for the look. Otherwise,
     /// and for the `dozen` setting, every driver is looked at, as before.
-    pub fn look_for(setting: VulkanDriverSetting, request: &GpuRequest) -> (Found, Option<String>) {
+    ///
+    /// The drivers come back still loaded. Whoever makes an instance next keeps them until it
+    /// has, so that they do not start a second time.
+    pub fn look_for(
+        setting: VulkanDriverSetting,
+        request: &GpuRequest,
+    ) -> (Found, Option<String>, Option<KeptDrivers>) {
         let pack = find_compatibility_pack();
         if setting != VulkanDriverSetting::Dozen {
             if let GpuRequest::Luid(luid) = request {
                 if let Some(select) = drivers_select(&adapter_driver_manifests(*luid)) {
-                    let narrowed =
-                        with_variable(DRIVERS_SELECT, &select, || look_with(pack.clone()));
+                    let (narrowed, kept) =
+                        with_variable(DRIVERS_SELECT, &select, || look_and_keep(pack.clone()));
                     if narrowed_look_serves(&narrowed, *luid) {
-                        return (narrowed, Some(select));
+                        return (narrowed, Some(select), kept);
                     }
                 }
             }
         }
-        (look_with(pack), None)
+        let (found, kept) = look_and_keep(pack);
+        (found, None, kept)
     }
 }
 
@@ -1522,6 +1558,20 @@ mod tests {
                 "{} names {manifests:?}",
                 device.describe()
             );
+        }
+    }
+
+    /// Whoever makes the next instance finds the drivers of the look still loaded, so that they
+    /// start once. Without a driver there is nothing to keep.
+    #[cfg(windows)]
+    #[test]
+    fn nfr4_a_look_gives_its_drivers_still_loaded() {
+        let (found, _, kept) = look_for(VulkanDriverSetting::Auto, &GpuRequest::Ranking);
+        if found.devices.iter().any(|device| device.is_native()) {
+            assert!(kept.is_some(), "{:?}", found.devices);
+        }
+        if found.failure.is_some() {
+            assert!(kept.is_none());
         }
     }
 
