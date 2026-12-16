@@ -117,6 +117,8 @@
  * elements into a map of BPF's one after another, each of which the kernel takes from a small
  * store that such work fills up again.
  *
+ * Then it checks whose time is counted: 33. some of it is the program's own code's.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -2271,6 +2273,12 @@ fault_after:
 	incl	large_key(%rip)
 	cmpl	$LARGE_ELEMENTS, large_key(%rip)
 	jb	1b
+	/* 33. */
+	call	faults
+	movq	usage(%rip), %rax
+	orq	usage + 8(%rip), %rax
+	movl	$176, %ebx
+	jz	failed
 
 	movl	$1, %eax		/* write */
 	movl	$1, %edi

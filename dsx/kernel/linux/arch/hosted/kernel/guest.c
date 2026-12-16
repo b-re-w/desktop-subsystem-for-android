@@ -318,7 +318,10 @@ void hosted_guest(void)
 				       &left);
 		thread->whole = false;
 		thread->changed = false;
+		/* What waits is handled as interrupts come on again: it finds the process's code. */
+		thread->broken_off = left.reason == HOSTED_LEFT_INTERRUPT;
 		local_irq_enable();
+		thread->broken_off = false;
 
 		/* No system call: what reads the registers finds that in the call's number. */
 		if (left.reason != HOSTED_LEFT_SYSCALL)

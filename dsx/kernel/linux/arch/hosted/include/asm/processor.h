@@ -48,6 +48,8 @@ struct thread_struct {
 	bool leaves_page;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
+	/* An interrupt broke the thread's own code off, and is being handled. */
+	bool broken_off;
 	/* The trap flag in the registers is a debugger's doing, not the program's. */
 	bool stepped;
 	/*
