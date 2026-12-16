@@ -52,7 +52,7 @@ impl FromStr for GuestAddress {
 }
 
 #[cfg(windows)]
-pub use listen::{listen, Form};
+pub use listen::{listen, listen_as_service, Form};
 
 #[cfg(windows)]
 mod listen {
@@ -64,6 +64,32 @@ mod listen {
     use crate::hvsocket::{HvSocketListener, RawHvSocketListener};
     pub use crate::pipe::LinkForm as Form;
     use crate::pipe::{current_user_sid, LinkListener};
+    use crate::vm_listener::VmIdSlot;
+
+    /// [`listen`] for what only the service may serve and only the guest itself may ask for.
+    /// `slot` is where the guest of the user `user` is published: in a VM no other program can
+    /// connect, and a kernel that is a program of this host is told by its process.
+    pub fn listen_as_service(
+        slot: &VmIdSlot,
+        user: &str,
+        guest: GuestAddress,
+        port: u32,
+        device: &str,
+        form: Form,
+    ) -> Result<Box<dyn Listener>, TransportError> {
+        let GuestAddress::Kernel(kernel) = guest else {
+            return listen(guest, port, device, form);
+        };
+        let slot = slot.clone();
+        Ok(Box::new(LinkListener::bind_for_process(
+            &pipe_name(kernel, device),
+            &current_user_sid()?,
+            user,
+            &Container::identity(KERNEL_CONTAINER)?,
+            form,
+            Box::new(move |process| slot.is_kernel(guest, process)),
+        )?))
+    }
 
     /// Listens for the guest at `guest` as this process's user: on the vsock port `port` where
     /// it is in a VM, and as its device `device` (`/dev/host-<device>`) where its kernel is a

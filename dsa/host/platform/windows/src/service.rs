@@ -596,8 +596,8 @@ fn create_kernel_android(
     let (store, key_owner) = (settings_store(config), sid.to_string());
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.vm_name,
-        process.program.clone(),
-        process.disks.clone(),
+        sid,
+        process,
         user.console_log,
         config.machine_root().tmp(),
         Box::new(move || {
@@ -649,25 +649,19 @@ fn serve_android(
         updates,
         power,
     } = host;
-    let control_port = config.control_port;
-    let listener = VmBoundListener::new(
-        guest.clone(),
-        Box::new(move |guest| {
-            guest_address::listen(
-                guest,
-                control_port,
-                device::CONTROL,
-                guest_address::Form::Messages,
-            )
-        }),
-    );
-    let log_port = config.log_port;
-    let log_listener = VmBoundListener::new(
-        guest.clone(),
-        Box::new(move |guest| {
-            guest_address::listen(guest, log_port, device::LOG, guest_address::Form::Messages)
-        }),
-    );
+    // What the guest asks the service itself for, in the protocol's messages.
+    let served = |port: u32, device: &'static str| {
+        let (slot, user) = (guest.clone(), sid.to_owned());
+        VmBoundListener::new(
+            guest.clone(),
+            Box::new(move |guest| {
+                let form = guest_address::Form::Messages;
+                guest_address::listen_as_service(&slot, &user, guest, port, device, form)
+            }),
+        )
+    };
+    let listener = served(config.control_port, device::CONTROL);
+    let log_listener = served(config.log_port, device::LOG);
     // The file server of the user's shared folders: a plain byte stream, which the guest's
     // kernel speaks 9P on.
     let share_service = Guid::vsock_service(dsa_host_core::file_share::SHARE_PORT);
@@ -683,31 +677,11 @@ fn serve_android(
         }),
     );
     // The port the guest's control daemon asks for KeyMint's root key on, each boot.
-    let keymint_listener = VmBoundListener::new(
-        guest.clone(),
-        Box::new(move |guest| {
-            guest_address::listen(
-                guest,
-                dsa_host_core::keymint_root::KEYMINT_PORT,
-                device::KEYMINT,
-                guest_address::Form::Messages,
-            )
-        }),
-    );
+    let keymint_listener = served(dsa_host_core::keymint_root::KEYMINT_PORT, device::KEYMINT);
     // The port the guest's control daemon hands its DNS queries to, which Windows' DNS client
     // answers, so the hosts file, the NRPT, a VPN's split DNS and DNS filters apply to
     // Android's apps. It serves the NAT network and advanced networking alike.
-    let dns_listener = VmBoundListener::new(
-        guest.clone(),
-        Box::new(move |guest| {
-            guest_address::listen(
-                guest,
-                dsa_host_core::dns::DNS_PORT,
-                device::DNS,
-                guest_address::Form::Messages,
-            )
-        }),
-    );
+    let dns_listener = served(dsa_host_core::dns::DNS_PORT, device::DNS);
     let session_config = config.session_config();
     let handshake = ControlHandshake::new(build, session_config.connect_timeout);
     let session = Session::new(launcher, Box::new(listener), handshake, session_config);

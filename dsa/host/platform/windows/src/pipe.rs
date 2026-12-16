@@ -102,6 +102,17 @@ fn closed_by_closer() -> io::Error {
 }
 
 impl PipeStream {
+    /// The process at the other end, which opened the pipe.
+    fn client_process(&self) -> io::Result<u32> {
+        let handle = self.handle.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        let mut process = 0;
+        // SAFETY: a connected instance and an out pointer.
+        if unsafe { GetNamedPipeClientProcessId(handle.0, &mut process) } == 0 {
+            return Err(last_error());
+        }
+        Ok(process)
+    }
+
     pub(crate) fn new(handle: OwnedHandle) -> io::Result<PipeStream> {
         PipeStream::with_stop(handle, StopEvent::new()?)
     }
@@ -727,12 +738,21 @@ pub enum LinkForm {
     Bytes,
 }
 
+/// Says whether the process with that number may connect.
+pub type OnlyProcess = Box<dyn FnMut(u32) -> bool + Send>;
+
+/// Reading from a pipe and writing to it (`FILE_GENERIC_READ | FILE_GENERIC_WRITE`), without the
+/// right to serve it too (`FILE_CREATE_PIPE_INSTANCE`).
+const USE_PIPE: u32 = 0x12_019b;
+
 /// Takes the guest's connections where the guest's kernel is a program of this host: the kernel
 /// opens the pipe for a program of the guest, and what that program writes comes out here. Only
 /// the user the listener is for may open the pipe, which Windows sees to, and the pipe is that
 /// user's, which the kernel checks before it hands a connection to the guest.
 pub struct LinkListener {
     pipe: NamedPipeListener,
+    /// Says of a process whether it may connect, where not every one of the user's may.
+    only: Option<OnlyProcess>,
     user: String,
     form: LinkForm,
 }
@@ -747,14 +767,43 @@ impl LinkListener {
         container: Option<&str>,
         form: LinkForm,
     ) -> Result<LinkListener, TransportError> {
-        let mut who = format!("O:{user}D:P(A;;GA;;;{user})");
-        if let Some(container) = container {
-            // Of a program in a container Windows asks both: that its user may, and that its
-            // container may. So this lets in no other user.
-            who.push_str(&format!("(A;;GRGW;;;{container})"));
+        Self::bind_as(name, user, user, container, form)
+    }
+
+    /// Listens as `own`, this process's user, for the one process of the user `user` that `only`
+    /// says yes to: the kernel, which runs in `container`.
+    pub fn bind_for_process(
+        name: &str,
+        own: &str,
+        user: &str,
+        container: &str,
+        form: LinkForm,
+        only: OnlyProcess,
+    ) -> Result<LinkListener, TransportError> {
+        let mut listener = Self::bind_as(name, own, user, Some(container), form)?;
+        listener.only = Some(only);
+        Ok(listener)
+    }
+
+    fn bind_as(
+        name: &str,
+        own: &str,
+        user: &str,
+        container: Option<&str>,
+        form: LinkForm,
+    ) -> Result<LinkListener, TransportError> {
+        let mut who = format!("O:{own}D:P(A;;GA;;;{own})");
+        // Of a program in a container Windows asks both: that its user may, and that its
+        // container may. So this lets in no other user.
+        let others = (Some(user).filter(|user| *user != own))
+            .into_iter()
+            .chain(container);
+        for other in others {
+            who.push_str(&format!("(A;;{USE_PIPE:#x};;;{other})"));
         }
         Ok(LinkListener {
             pipe: NamedPipeListener::bind(name, &who)?,
+            only: None,
             user: user.to_owned(),
             form,
         })
@@ -774,6 +823,21 @@ impl Listener for LinkListener {
                     self.user
                 );
                 continue;
+            }
+            if let Some(only) = &mut self.only {
+                let process = match pipe.client_process() {
+                    Ok(process) => process,
+                    Err(why) => {
+                        eprintln!("a pipe client was turned away: which it is is unknown ({why})");
+                        continue;
+                    }
+                };
+                if !only(process) {
+                    eprintln!(
+                        "a pipe client was turned away: process {process} is not Android's kernel"
+                    );
+                    continue;
+                }
             }
             return Ok(match self.form {
                 LinkForm::Messages => Box::new(FramedConnection::new(pipe)),

@@ -6,8 +6,10 @@
 //! of the host that Android's services reach. The container is let into those folders and
 //! pipes and nothing else. What the kernel prints goes to the console log, as a VM's does.
 //!
-//! The kernel runs as this process's user, so this serves a host that runs as the user whose
-//! Android it is.
+//! The kernel runs as the user whose Android it is, so it reaches no more than that user may. The
+//! service, which is not that user, starts it with their rights. What only the service may serve
+//! (Android's control channel, its log, KeyMint's root key) it serves on pipes of its own, which
+//! the kernel checks, and lets in the kernel's process alone.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -28,15 +30,15 @@ use crate::android_vm::{write_boot_initrd, BootconfigSource, ConfigSource, Trans
 use crate::console_log::{boot_header, ConsoleLog};
 use crate::guest_address::{pipe_name, GuestAddress, KERNEL_CONTAINER};
 use crate::guid::Guid;
+use crate::host_config::KernelProcess;
 use crate::vm::AndroidVmConfig;
 use crate::vm_listener::VmIdSlot;
 
-/// The programs of the host that Android's services reach, each as a device of the guest.
-const DEVICES: [&str; 10] = [
-    device::CONTROL,
-    device::LOG,
-    device::KEYMINT,
-    device::DNS,
+/// What the service itself serves, each as a device of the guest.
+const SERVICE_DEVICES: [&str; 4] = [device::CONTROL, device::LOG, device::KEYMINT, device::DNS];
+
+/// What the user's window manager and renderer serve, each as a device of the guest.
+const USER_DEVICES: [&str; 6] = [
     device::GRAPHICS,
     device::GRAPHICS_PROCESS,
     device::AUDIO,
@@ -56,6 +58,8 @@ const CONSOLE_DRAIN: Duration = Duration::from_secs(2);
 pub struct KernelLauncher {
     /// The user's name for it, which the log goes by.
     id: String,
+    /// The SID of the user whose Android it is.
+    user: String,
     config: ConfigSource,
     bootconfig: BootconfigSource,
     /// `dsx-process-kernel`, beside the program of the guest's processes.
@@ -106,9 +110,9 @@ struct Admitted {
 }
 
 impl Admitted {
-    fn open(name: &str) -> Result<Admitted, String> {
+    fn open(name: &str, user: &str) -> Result<Admitted, String> {
         Ok(Admitted {
-            container: Container::open(name)
+            container: Container::open_for(name, user)
                 .map_err(|why| format!("the container for Android could not be made: {why}"))?,
             folders: Vec::new(),
         })
@@ -182,7 +186,13 @@ fn new_id() -> Result<Guid, String> {
 }
 
 /// The kernel program's arguments for one start.
-fn arguments(vm: &AndroidVmConfig, id: Guid, first_files: &Path, disks: &Path) -> Vec<String> {
+fn arguments(
+    vm: &AndroidVmConfig,
+    id: Guid,
+    first_files: &Path,
+    disks: &Path,
+    by_service: bool,
+) -> Vec<String> {
     let mut arguments = vec![
         "--power-button".to_owned(),
         "--memory".to_owned(),
@@ -191,9 +201,17 @@ fn arguments(vm: &AndroidVmConfig, id: Guid, first_files: &Path, disks: &Path) -
     let mut option = |name: &str, value: String| arguments.extend([name.to_owned(), value]);
     option("--first-files", first_files.display().to_string());
     option("--folder", format!("{DISKS}={}", disks.display()));
-    for device in DEVICES {
+    let links = (SERVICE_DEVICES.map(|device| (device, by_service)))
+        .into_iter()
+        .chain(USER_DEVICES.map(|device| (device, false)));
+    for (device, by_service) in links {
         let pipe = crate::pipe::pipe_path(&pipe_name(id, device));
-        option("--link", format!("{device}={pipe}"));
+        let link = if by_service {
+            "--service-link"
+        } else {
+            "--link"
+        };
+        option(link, format!("{device}={pipe}"));
     }
     arguments.push(vm.kernel.display().to_string());
     // The boot's secret is in the bootconfig at the end of the first files.
@@ -207,12 +225,12 @@ fn arguments(vm: &AndroidVmConfig, id: Guid, first_files: &Path, disks: &Path) -
 }
 
 impl KernelLauncher {
-    /// Starts Android with `program` (`dsx-process-kernel`) and the disks in the folder `disks`,
+    /// Starts the Android of the user `user` (a SID) as `process` says,
     /// reading the rest from `config` at each start.
     pub fn new(
         id: &str,
-        program: PathBuf,
-        disks: PathBuf,
+        user: &str,
+        process: &KernelProcess,
         console_log: PathBuf,
         boot_dir: PathBuf,
         config: ConfigSource,
@@ -220,10 +238,11 @@ impl KernelLauncher {
     ) -> KernelLauncher {
         KernelLauncher {
             id: id.to_owned(),
+            user: user.to_owned(),
             config,
             bootconfig,
-            program,
-            disks,
+            program: process.program.clone(),
+            disks: process.disks.clone(),
             console_log,
             boot_dir,
             slot: VmIdSlot::default(),
@@ -245,11 +264,22 @@ impl KernelLauncher {
             .initrd
             .clone()
             .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
+        let own = crate::pipe::current_user_sid().map_err(|why| why.to_string())?;
+        let by_service = own != self.user;
         let mut boot = BootFolder {
             files: None,
             folder: self.boot_dir.join(id.to_string()),
         };
         let first_files = boot.folder.join("first-files");
+        if by_service {
+            // The kernel reads it as the user, whom the service's own folder lets into nothing.
+            std::fs::create_dir_all(&boot.folder)
+                .map_err(|why| format!("creating {}: {why}", boot.folder.display()))?;
+            crate::user_disk::protect_folder_as(
+                &boot.folder,
+                &crate::machine_user_folder::folder_sddl(&self.user),
+            )?;
+        }
         let more = (self.bootconfig)(&vm);
         boot.files = Some(write_boot_initrd(
             &initrd,
@@ -258,9 +288,9 @@ impl KernelLauncher {
             &more,
             &first_files,
         )?);
-        let arguments = arguments(&vm, id, &first_files, &self.disks);
+        let arguments = arguments(&vm, id, &first_files, &self.disks, by_service);
 
-        let mut admitted = Admitted::open(KERNEL_CONTAINER)?;
+        let mut admitted = Admitted::open(KERNEL_CONTAINER, &self.user)?;
         for folder in [self.program.parent(), vm.kernel.parent()]
             .into_iter()
             .flatten()
@@ -289,6 +319,7 @@ impl KernelLauncher {
             .container
             .start_into(&self.program, &words, &input, &output)
             .map_err(|why| format!("{} could not be started: {why}", self.program.display()))?;
+        self.slot.set_process(kernel.id());
         // The kernel's end is the only one left to write with, so reading ends when it does.
         drop((input, output));
         let kernel = Arc::new(kernel);

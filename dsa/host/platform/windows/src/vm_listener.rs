@@ -44,6 +44,8 @@ struct SlotInner {
 #[derive(Default)]
 struct SlotState {
     id: Option<GuestAddress>,
+    /// The kernel's process, where the guest has one, once it was started.
+    process: Option<u32>,
     next: u64,
     /// Used when the ID changes: the closers of listeners bound to the ID before.
     on_change: Vec<(u64, Closer)>,
@@ -89,6 +91,7 @@ impl VmIdSlot {
                 return id;
             }
             state.id = id;
+            state.process = None;
             (
                 id,
                 std::mem::take(&mut state.on_change),
@@ -103,6 +106,26 @@ impl VmIdSlot {
             watcher();
         }
         id
+    }
+
+    /// Says that the process `process` is the kernel of the guest published now. Whoever keeps
+    /// the slot keeps the process's handle too, so no other process has that number meanwhile.
+    pub fn set_process(&self, process: u32) {
+        self.lock().process = Some(process);
+        self.inner.changed.notify_all();
+    }
+
+    /// Whether the process `process` is the kernel of the guest at `id`. The kernel may connect
+    /// before it is known which process it is: that is waited for, as long as the guest is there.
+    pub fn is_kernel(&self, id: GuestAddress, process: u32) -> bool {
+        let state = self
+            .inner
+            .changed
+            .wait_while(self.lock(), |state| {
+                state.id == Some(id) && state.process.is_none()
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        state.id == Some(id) && state.process == Some(process)
     }
 
     /// Calls `watch` after every change of the ID, on the thread that made it and outside the

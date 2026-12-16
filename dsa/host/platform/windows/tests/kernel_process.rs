@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_windows::guest_address::GuestAddress;
-use dsa_host_windows::host_config::HostConfig;
+use dsa_host_windows::host_config::{HostConfig, KernelProcess};
 use dsa_host_windows::kernel_process::KernelLauncher;
 use dsa_protocol::auth::BootSecret;
 
@@ -32,8 +32,11 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
     let console = folder.join("console.log");
     let mut launcher = KernelLauncher::new(
         "test",
-        std::env::current_exe().unwrap(),
-        disks,
+        &dsa_host_windows::pipe::current_user_sid().unwrap(),
+        &KernelProcess {
+            program: std::env::current_exe().unwrap(),
+            disks,
+        },
         console.clone(),
         boots.clone(),
         Box::new(move || Ok(vm.clone())),

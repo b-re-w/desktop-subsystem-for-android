@@ -83,6 +83,51 @@ mod link {
         assert_eq!(&bytes[..read], b"stream");
     }
 
+    #[test]
+    fn pr1_the_services_pipe_lets_in_the_kernels_process_alone() {
+        use dsa_host_windows::guest_address::{listen_as_service, pipe_name, Form, GuestAddress};
+        use dsa_host_windows::guid::Guid;
+        use dsa_host_windows::vm_listener::VmIdSlot;
+        use std::io::{Read, Write};
+        let user = current_user_sid().unwrap();
+        let kernel = Guid::new(std::process::id(), 1, 2, [3; 8]);
+        let guest = GuestAddress::Kernel(kernel);
+        let slot = VmIdSlot::with(Some(guest));
+        let mut listener =
+            listen_as_service(&slot, &user, guest, 1, "control", Form::Bytes).unwrap();
+        let connect = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\{}", pipe_name(kernel, "control")))
+                .unwrap()
+        };
+        // Another process of the same user is let go of, and nothing is taken from it.
+        slot.set_process(std::process::id() + 1);
+        let mut other = connect();
+        let refused = listener.accept(Some(Duration::from_millis(300)));
+        assert!(matches!(
+            refused,
+            Err(dsa_transport::TransportError::Timeout)
+        ));
+        assert!(!matches!(other.read(&mut [0]), Ok(1..)));
+        // The kernel may be there before it is known which process it is.
+        slot.set(None);
+        slot.set(Some(guest));
+        let mut guest = connect();
+        guest.write_all(b"kernel").unwrap();
+        let later = slot.clone();
+        let told = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            later.set_process(std::process::id());
+        });
+        let mut host = listener.accept(Some(Duration::from_secs(10))).unwrap();
+        told.join().unwrap();
+        let mut bytes = [0; 16];
+        let read = host.recv_into(&mut bytes).unwrap().unwrap();
+        assert_eq!(&bytes[..read], b"kernel");
+    }
+
     /// Set for the run of the test below that is in the container.
     const PIPE: &str = "DSA_TEST_PIPE_FROM_THE_CONTAINER";
 
