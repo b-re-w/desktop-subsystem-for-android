@@ -835,14 +835,17 @@ fn serve_android(
             .ok()
             .and_then(|dir| crate::monitors::recorded_monitors(&dir))
     }));
-    // The guest's power HAL: its hints set how hard Windows runs the guest's processors.
-    let hints = session.watch_power_hints();
-    let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
-    if let Err(error) = std::thread::Builder::new()
-        .name("dsa-guest-power".into())
-        .spawn(move || crate::guest_performance::follow(hints, watched, user_name))
-    {
-        eprintln!("{sid}: power: cannot follow Android's power hints: {error}");
+    // The guest's power HAL: its hints set how hard Windows runs the VM's processors. A guest
+    // whose kernel is a program of this host has no processors of its own.
+    if config.kernel_process.is_none() {
+        let hints = session.watch_power_hints();
+        let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
+        if let Err(error) = std::thread::Builder::new()
+            .name("dsa-guest-power".into())
+            .spawn(move || crate::guest_performance::follow(hints, watched, user_name))
+        {
+            eprintln!("{sid}: power: cannot follow Android's power hints: {error}");
+        }
     }
     Ok(match updates {
         None => session as Arc<dyn UserAndroid>,
