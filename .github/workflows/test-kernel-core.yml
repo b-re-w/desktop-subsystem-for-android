@@ -163,24 +163,25 @@ jobs:
             exit 1
           fi
 
-      # The kernel has tests of every instruction BPF's programs have. A kernel of their own
-      # runs them as it starts: only a few files differ from the one above.
-      - name: Build the kernel that tests BPF's programs
+      # The kernel has tests of every instruction BPF's programs have, and of processors that
+      # map and unmap memory at once. A kernel of their own runs them as it starts: only a few
+      # files differ from the one above.
+      - name: Build the kernel that tests itself
         run: |
-          cp -r .scratch/kernel-core/out .scratch/kernel-core/out-bpf
-          export DSX_KERNEL_OUT="$GITHUB_WORKSPACE/.scratch/kernel-core/out-bpf"
-          export DSX_KERNEL_CONFIG="$GITHUB_WORKSPACE/dsx/kernel/linux/tests/bpf.config"
-          if ! dsx/kernel/linux/build.sh vmlinux > "$RUNNER_TEMP/bpf.log" 2>&1; then
-            grep -E "error:|undefined .*symbol|did not keep" "$RUNNER_TEMP/bpf.log" | sort | uniq -c | head -50
-            tail -n 40 "$RUNNER_TEMP/bpf.log"
+          cp -r .scratch/kernel-core/out .scratch/kernel-core/out-tests
+          export DSX_KERNEL_OUT="$GITHUB_WORKSPACE/.scratch/kernel-core/out-tests"
+          export DSX_KERNEL_CONFIG="$GITHUB_WORKSPACE/dsx/kernel/linux/tests/own-tests.config"
+          if ! dsx/kernel/linux/build.sh vmlinux > "$RUNNER_TEMP/tests.log" 2>&1; then
+            grep -E "error:|undefined .*symbol|did not keep" "$RUNNER_TEMP/tests.log" | sort | uniq -c | head -50
+            tail -n 40 "$RUNNER_TEMP/tests.log"
             exit 1
           fi
 
-      - name: Upload the kernel that tests BPF's programs
+      - name: Upload the kernel that tests itself
         uses: actions/upload-artifact@v4
         with:
-          name: core-kernel-bpf-image
-          path: .scratch/kernel-core/out-bpf/vmlinux
+          name: core-kernel-tests-image
+          path: .scratch/kernel-core/out-tests/vmlinux
           if-no-files-found: error
           retention-days: 3
 
@@ -251,11 +252,11 @@ jobs:
           name: core-kernel-android-image
           path: .scratch/kernel-core/out-android
 
-      - name: Download the kernel that tests BPF's programs
+      - name: Download the kernel that tests itself
         uses: actions/download-artifact@v4
         with:
-          name: core-kernel-bpf-image
-          path: .scratch/kernel-core/out-bpf
+          name: core-kernel-tests-image
+          path: .scratch/kernel-core/out-tests
 
       # The kernel is the image the build job made, not one built here: the same bytes start
       # on every host, and only the host process around them differs.
@@ -381,22 +382,30 @@ jobs:
           done
 
       # Every program of the kernel's own tests is made into the processor's code and gives
-      # what it should: none is left to the interpreter.
-      - name: Run the kernel's tests of BPF's programs
+      # what it should: none is left to the interpreter. Four threads then map and unmap memory of
+      # the kernel at once, in the ways the mask names that fit in the memory there is.
+      - name: Run the kernel's own tests of BPF's programs and of its mappings
         working-directory: dsx
         run: |
           cargo build -q -p dsx-process
           status=0
-          timeout 240 target/debug/dsx-process-kernel.exe --memory 256 ../.scratch/kernel-core/out-bpf/vmlinux "rdinit=/none" < /dev/null > "$RUNNER_TEMP/bpf.txt" 2>&1 || status=$?
-          grep -a "FAIL\|jited:0\|bpf_test:.*Summary" "$RUNNER_TEMP/bpf.txt" | head -n 60 || true
+          timeout 240 target/debug/dsx-process-kernel.exe --memory 256 ../.scratch/kernel-core/out-tests/vmlinux "rdinit=/none test_vmalloc.nr_threads=4 test_vmalloc.test_loop_count=1000 test_vmalloc.run_test_mask=1977" < /dev/null > "$RUNNER_TEMP/tests.txt" 2>&1 || status=$?
+          grep -a "FAIL\|jited:0\|bpf_test:.*Summary\|Summary:.*failed: [^0]" "$RUNNER_TEMP/tests.txt" | head -n 60 || true
           echo "the host process ended with $status (124: it was still running after four minutes)"
           for tests in "bpf_test: Summary" "test_tail_calls: Summary"; do
-            if ! grep -aE "$tests: [0-9]+ PASSED, 0 FAILED, \[([0-9]+)/\1 JIT'ed\]" "$RUNNER_TEMP/bpf.txt"; then
+            if ! grep -aE "$tests: [0-9]+ PASSED, 0 FAILED, \[([0-9]+)/\1 JIT'ed\]" "$RUNNER_TEMP/tests.txt"; then
               echo "not every program passed as the processor's own code ($tests)" >&2
-              tail -n 24 "$RUNNER_TEMP/bpf.txt"
+              tail -n 24 "$RUNNER_TEMP/tests.txt"
               exit 1
             fi
           done
+          # Eight ways for each of the four threads.
+          passed=$(grep -ac "Summary: .* passed: 1 failed: 0 xfailed: 0" "$RUNNER_TEMP/tests.txt" || true)
+          if [ "$passed" != 32 ]; then
+            echo "$passed of 32 tests of the kernel's mappings passed" >&2
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
 
       # Two guest processes call one another through binder. The host process is built as it
       # is shipped, since the program says how long a call took.
