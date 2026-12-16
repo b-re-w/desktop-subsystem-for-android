@@ -5708,6 +5708,7 @@ HOST_PROGRAM_DEVICES = {
     "control": ("dsa_host_control_device", "0600 system system"),
     "log": ("dsa_host_control_device", "0600 system system"),
     "dns": ("dsa_host_control_device", "0600 system system"),
+    "adb": ("dsa_host_control_device", "0600 system system"),
     "keymint": ("dsa_host_keymint_device", "0600 nobody nobody"),
     "audio": ("dsa_host_audio_device", "0600 audioserver audio"),
     "camera": ("dsa_host_camera_device", "0600 cameraserver camera"),

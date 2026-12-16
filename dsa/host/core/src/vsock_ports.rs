@@ -23,6 +23,7 @@ pub mod device {
     pub const LOG: &str = "log";
     pub const KEYMINT: &str = "keymint";
     pub const DNS: &str = "dns";
+    pub const ADB: &str = "adb";
     pub const GRAPHICS: &str = "graphics";
     pub const GRAPHICS_PROCESS: &str = "graphics-process";
     pub const AUDIO: &str = "audio";

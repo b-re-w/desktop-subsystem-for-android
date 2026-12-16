@@ -28,6 +28,7 @@
 //! [`logbridge`] sends the guest's log on the log port, only while the host asks for it, and
 //! the guest's diagnostics; [`logd`] reads logd for it.
 //! [`keymint_key`] fetches KeyMint's root key from the host once each boot, for KeyMint alone.
+//! [`adb_link`] ties adbd to the host's adb where the host cannot open a socket of the guest.
 //! [`dns_stub`] answers the guest's DNS queries with the host's resolver, and
 //! [`dns_redirect`] sets the packet filter rules that send those queries to it.
 //! [`memory_report`] says what the guest kernel's own memory is made of, when the shell asks,
@@ -38,6 +39,8 @@
 //! reads the connection, so the answer carries the guest's clock as close to the probe's
 //! arrival as the daemon can read it.
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod adb_link;
 pub mod agent_properties;
 pub mod aidl;
 pub mod android_files;

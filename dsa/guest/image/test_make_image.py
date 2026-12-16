@@ -6402,6 +6402,16 @@ class DeveloperModeTests(unittest.TestCase):
         adb = (Path(__file__).parent / "sepolicy/adb.cil").read_text()
         self.assertNotRegex(adb, r"\(allow (?!vendor_init)\S+ dsa_adb_prop \(property_service")
 
+    def test_fr20_without_vsock_adbd_listens_inside_the_guest_and_only_the_daemon_is_let_in(self):
+        rc = (Path(__file__).with_name("dsa-adb.rc")).read_text()
+        self.assertIn("on early-init && property:ro.boot.dsa.adb=device\n"
+                      "    setprop service.adb.listen_addrs localabstract:dsa-adb\n", rc)
+        link = (Path(__file__).parent.parent / "channeld/src/adb_link.rs").read_text(encoding="utf-8")
+        self.assertIn('ADBD_SOCKET: &[u8] = b"dsa-adb"', link)
+        policy = "".join(path.read_text() for path in Path(__file__).parent.glob("sepolicy/*.cil"))
+        self.assertEqual(re.findall(r"\(allow (\S+) adbd \(unix_stream_socket \(connectto\)\)\)", policy),
+                         ["dsa_channeld"])
+
     def test_fr29_the_host_folders_are_mounted_and_the_storage_served_through_properties_only_the_daemon_sets(self):
         rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
         self.assertIn("on property:vendor.dsa.shares=* && property:sys.boot_completed=1\n    start dsa_sharemount", rc)
@@ -12592,6 +12602,7 @@ class HostProgramDeviceTests(unittest.TestCase):
             asked |= set(re.findall(r'connectToHost\("([^"]+)"', text))
             asked |= set(re.findall(r'HostStream>\([^,]+, "([^"]+)"', text))
             asked |= set(re.findall(r'HostConnector \{\s*name: "([^"]+)"', text))
+            asked |= set(re.findall(r'host::link\("([^"]+)"\)', text))
         self.assertEqual(asked, set(make_image.HOST_PROGRAM_DEVICES))
 
 

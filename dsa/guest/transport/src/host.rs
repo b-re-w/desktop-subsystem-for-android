@@ -49,11 +49,15 @@ fn from_device(path: &Path) -> io::Result<Option<OwnedFd>> {
     }
 }
 
+/// A connection to the host's program `name`, or `None` where the kernel has no device for it.
+pub fn link(name: &str) -> io::Result<Option<OwnedFd>> {
+    from_device(&PathBuf::from(format!("/dev/host-{name}")))
+}
+
 impl Connector for HostConnector {
     fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
         if self.cid == VMADDR_CID_HOST {
-            let path = PathBuf::from(format!("/dev/host-{}", self.name));
-            if let Some(fd) = from_device(&path)? {
+            if let Some(fd) = link(self.name)? {
                 return Ok(Box::new(FramedConnection::new(VsockSocket::from(fd))));
             }
         }

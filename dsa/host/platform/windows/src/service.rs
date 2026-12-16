@@ -56,11 +56,11 @@ use dsa_host_core::update::service::{
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
-use dsa_transport::{Listener, Stop};
+use dsa_transport::Stop;
 
 use crate::android_vm::AndroidVmLauncher;
 use crate::compositor::log::PerformanceCounterClock;
-use crate::guest_address::{self, GuestAddress};
+use crate::guest_address;
 use crate::guid::Guid;
 use crate::host_config::{local_app_data, HostConfig};
 use crate::host_memory::WindowsHostMemory;
@@ -614,6 +614,7 @@ fn create_kernel_android(
                 &crate::power::ComputerFacts,
                 Some(u64::from(guest.memory_mb)),
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
+                + dsa_host_core::adb_links::BOOTCONFIG
         }),
     );
     let guest = launcher.vm_id_slot();
@@ -630,6 +631,40 @@ fn create_kernel_android(
         identity,
         Arc::default(),
     )
+}
+
+/// Has `session` use what only a guest in a VM has: ports of its own that the host connects to,
+/// and the file server of the user's shared folders.
+fn reach_into_vm(session: &Session, guest: &crate::vm_listener::VmIdSlot, sid: &str) {
+    let connect = |port: u32| -> dsa_host_core::session::AdbConnect {
+        Arc::new(move |vm_id: &str| {
+            let vm: Guid = vm_id.parse().map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{vm_id} is not a VM's runtime ID"),
+                )
+            })?;
+            let service = Guid::vsock_service(port);
+            crate::hvsocket::connect_stream(vm, service, Duration::from_secs(5))
+        })
+    };
+    // Developer mode's bridge reaches the guest's adbd.
+    session.set_adb_connect(connect(dsa_host_core::adb_bridge::GUEST_ADB_PORT));
+    // Android's shared storage, which Explorer opens through a loopback port.
+    session.set_android_files_connect(connect(dsa_host_core::file_share::ANDROID_FILES_PORT));
+    // The user's folders, served with the user's own rights as a plain byte stream, which the
+    // guest's kernel speaks 9P on.
+    let (port, device) = (dsa_host_core::file_share::SHARE_PORT, "shares");
+    let shares = VmBoundListener::new(
+        guest.clone(),
+        Box::new(move |guest| {
+            guest_address::listen(guest, port, device, guest_address::Form::Bytes)
+        }),
+    );
+    session.serve_file_shares(
+        Box::new(shares),
+        Arc::new(crate::file_share::UserFolders::new(sid)),
+    );
 }
 
 /// Runs a user's Android, which `launcher` starts and which is at `guest` while it runs, with
@@ -650,32 +685,18 @@ fn serve_android(
         power,
     } = host;
     // What the guest asks the service itself for, in the protocol's messages.
-    let served = |port: u32, device: &'static str| {
+    let served_as = |port: u32, device: &'static str, form: guest_address::Form| {
         let (slot, user) = (guest.clone(), sid.to_owned());
         VmBoundListener::new(
             guest.clone(),
             Box::new(move |guest| {
-                let form = guest_address::Form::Messages;
                 guest_address::listen_as_service(&slot, &user, guest, port, device, form)
             }),
         )
     };
+    let served = |port, device| served_as(port, device, guest_address::Form::Messages);
     let listener = served(config.control_port, device::CONTROL);
     let log_listener = served(config.log_port, device::LOG);
-    // The file server of the user's shared folders: a plain byte stream, which the guest's
-    // kernel speaks 9P on.
-    let share_service = Guid::vsock_service(dsa_host_core::file_share::SHARE_PORT);
-    let share_listener = VmBoundListener::new(
-        guest.clone(),
-        Box::new(move |guest| match guest {
-            GuestAddress::Vm(vm) => crate::hvsocket::RawHvSocketListener::bind(vm, share_service)
-                .map(|l| Box::new(l) as Box<dyn Listener>),
-            // Its kernel mounts the folders themselves.
-            GuestAddress::Kernel(_) => {
-                Err(std::io::Error::from(std::io::ErrorKind::Unsupported).into())
-            }
-        }),
-    );
     // The port the guest's control daemon asks for KeyMint's root key on, each boot.
     let keymint_listener = served(dsa_host_core::keymint_root::KEYMINT_PORT, device::KEYMINT);
     // The port the guest's control daemon hands its DNS queries to, which Windows' DNS client
@@ -687,45 +708,24 @@ fn serve_android(
     let session = Session::new(launcher, Box::new(listener), handshake, session_config);
     // The PC's name becomes the guest's device name.
     session.set_device_name_source(Arc::new(move || boot_identity.device_name()));
-    // Developer mode's bridge reaches the guest's adbd over a Hyper-V socket to its vsock port.
-    session.set_adb_connect(Arc::new(|vm_id: &str| {
-        let vm: Guid = vm_id.parse().map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{vm_id} is not a VM's runtime ID"),
-            )
-        })?;
-        crate::hvsocket::connect_stream(
-            vm,
-            Guid::vsock_service(dsa_host_core::adb_bridge::GUEST_ADB_PORT),
-            Duration::from_secs(5),
-        )
-    }));
+    match config.kernel_process {
+        // The host cannot open a socket of such a guest, and its kernel mounts the shared
+        // folders itself.
+        Some(_) => {
+            let port = dsa_host_core::adb_bridge::GUEST_ADB_PORT;
+            let listener = served_as(port, device::ADB, guest_address::Form::Bytes);
+            let links = dsa_host_core::adb_links::AdbLinks::start(Box::new(listener))
+                .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
+            session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
+        }
+        None => reach_into_vm(&session, &guest, sid),
+    }
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server_of(sid));
     session.set_adb_server_starts(crate::adb_discovery::adb_server_starts_of(sid));
     session.set_adb_advertise(crate::adb_discovery::advertiser());
     session.serve_log_port(Box::new(log_listener), build);
-    // The user's folders, served with the user's own rights.
-    session.serve_file_shares(
-        Box::new(share_listener),
-        Arc::new(crate::file_share::UserFolders::new(sid)),
-    );
-    // Android's shared storage, which Explorer opens through a loopback port.
-    session.set_android_files_connect(Arc::new(|vm_id: &str| {
-        let vm: Guid = vm_id.parse().map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{vm_id} is not a VM's runtime ID"),
-            )
-        })?;
-        crate::hvsocket::connect_stream(
-            vm,
-            Guid::vsock_service(dsa_host_core::file_share::ANDROID_FILES_PORT),
-            Duration::from_secs(5),
-        )
-    }));
     // The clock lines go to the service's log, beside the guest's console log.
     let user_name = sid.to_string();
     session.set_clock_trace(Some(ClockTrace::new(
