@@ -331,6 +331,66 @@ fn fr48_two_guest_processes_share_a_page_until_each_writes_to_it() {
     assert_eq!(byte(shared), 40, "the shared page is as it was");
 }
 
+/// The names of the libraries in the host processes this process started, in lower case.
+fn libraries_of_guests() -> Vec<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
+        MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPPROCESS,
+    };
+    let (mut started, mut libraries) = (Vec::new(), Vec::new());
+    // SAFETY: each entry says its own size, and each list is closed once it was read.
+    unsafe {
+        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        assert_ne!(list, INVALID_HANDLE_VALUE);
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(list, &mut entry);
+        while more != 0 {
+            if entry.th32ParentProcessID == std::process::id() {
+                started.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(list, &mut entry);
+        }
+        CloseHandle(list);
+        for process in started {
+            let list = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, process);
+            // One of another test that begins or ends right now has no list.
+            if list == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            let mut entry: MODULEENTRY32W = std::mem::zeroed();
+            entry.dwSize = size_of::<MODULEENTRY32W>() as u32;
+            let mut more = Module32FirstW(list, &mut entry);
+            while more != 0 {
+                let name = entry.szModule.split(|&unit| unit == 0).next().unwrap();
+                libraries.push(String::from_utf16_lossy(name).to_lowercase());
+                more = Module32NextW(list, &mut entry);
+            }
+            CloseHandle(list);
+        }
+    }
+    libraries
+}
+
+#[test]
+fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
+    if !hypervisor() {
+        return;
+    }
+    let (guest, second, _pool) = two_threads();
+    let has = |library: &str| libraries_of_guests().iter().any(|name| name == library);
+    assert!(has("winhvplatform.dll"), "the process runs its code");
+    assert!(!has("ws2_32.dll"), "it has asked for no socket");
+    let kind = dsx_syscall::channel::Socket {
+        ipv6: false,
+        datagrams: false,
+    };
+    let socket = guest.socket(&second, kind).unwrap();
+    assert_ne!(socket, 0);
+    assert!(has("ws2_32.dll"));
+}
+
 #[test]
 fn fr48_a_guest_process_runs_a_second_thread_and_outlives_it() {
     if !hypervisor() {

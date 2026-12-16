@@ -13,7 +13,7 @@
 #[path = "processors.mingw.rs"]
 mod processors;
 
-use super::{Error, SyscallTrap};
+use super::{Error, SyscallTrap, Ways};
 use crate::x86_64::{Reg, Value, TOP_TABLE};
 use dsx_memory::Pool;
 use processors::{Processor, Processors, Seat, Seats};
@@ -60,6 +60,9 @@ pub struct Compartment {
     pool: Option<Arc<Pool>>,
     /// The memory that is attached, by where it is in the compartment.
     regions: Mutex<BTreeMap<u64, Region>>,
+    /// The page tables, which are folded while the compartment rests. Taken before the
+    /// partition and the regions.
+    ways: Mutex<Ways>,
     seats: Seats,
     /// How often the processors were told to forget the ways their page tables led.
     forgets: AtomicU64,
@@ -209,13 +212,14 @@ impl Drop for Partition {
 }
 
 impl Compartment {
-    pub fn new(trap: SyscallTrap, pool: Option<Arc<Pool>>) -> Result<Self, Error> {
+    pub fn new(trap: SyscallTrap, pool: Option<Arc<Pool>>, ways: Ways) -> Result<Self, Error> {
         Ok(Compartment {
             trap,
             pool,
             partition: RwLock::new(Some(Partition::new(trap)?)),
             waking: Mutex::default(),
             regions: Mutex::default(),
+            ways: Mutex::new(ways),
             seats: Seats::default(),
             forgets: AtomicU64::new(0),
             followed: (Mutex::new(()), Condvar::new()),
@@ -242,10 +246,23 @@ impl Compartment {
                 if let Some(pool) = &self.pool {
                     pool.come_back()?;
                 }
+                drop(self.ways());
                 let made = Partition::new(self.trap)?;
                 *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
             }
         }
+    }
+
+    /// The page tables, unfolded if the compartment rested since they were last used. No
+    /// partition has them while they are folded: the next one is given where they are now.
+    pub fn ways(&self) -> MutexGuard<'_, Ways> {
+        let mut ways = self.ways.lock().unwrap_or_else(|held| held.into_inner());
+        ways.tables.unfold(|at, memory| {
+            if let Some(region) = self.regions().get_mut(&at) {
+                region.memory = memory;
+            }
+        });
+        ways
     }
 
     /// Taken after the partition, never before it.
@@ -254,6 +271,9 @@ impl Compartment {
     }
 
     pub fn rest(&self, quiet: Duration) -> Result<bool, Error> {
+        let Ok(mut ways) = self.ways.try_lock() else {
+            return Ok(false);
+        };
         let Ok(mut held) = self.partition.try_write() else {
             return Ok(false);
         };
@@ -268,6 +288,7 @@ impl Compartment {
             region.there = false;
         }
         *held = None;
+        ways.tables.fold();
         if let Some(pool) = &self.pool {
             // SAFETY: no partition has its pages, and whoever else reaches them holds the
             // partition for reading ([`Compartment::awake`]), which nobody does now.

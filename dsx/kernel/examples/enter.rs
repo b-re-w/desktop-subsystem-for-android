@@ -53,7 +53,7 @@ fn main() -> ExitCode {
     // No guest process runs here yet: the address spaces the kernel makes are kept as a
     // record, so the kernel goes on to where it enters its first program.
     let spaces = Recorded::new();
-    match run_with(&file, &options, &mut show, &spaces) {
+    match run_with(file, options, &mut show, &spaces) {
         Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");

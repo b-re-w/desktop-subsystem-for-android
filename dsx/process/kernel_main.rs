@@ -250,7 +250,7 @@ fn main() -> ExitCode {
         })
         .ok();
     let guests = Guests::new(program);
-    match run_with(&file, &options, &mut show, &guests) {
+    match run_with(file, options, &mut show, &guests) {
         Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");
