@@ -26,6 +26,8 @@ pub enum FaultKind {
     Instruction,
     /// It divided by zero, or a like error of arithmetic.
     Arithmetic,
+    /// It touched something when its stack had no room for what the host writes there then.
+    Stack,
     /// Something else the host reports as a fault.
     Other,
 }
@@ -49,6 +51,7 @@ impl fmt::Display for Fault {
             FaultKind::Access => "touched memory it may not",
             FaultKind::Instruction => "ran an instruction that cannot run",
             FaultKind::Arithmetic => "made an error of arithmetic",
+            FaultKind::Stack => "had no room on its stack for the host's report of a touch",
             FaultKind::Other => "faulted",
         };
         match self.made {
@@ -122,6 +125,7 @@ pub(crate) fn taken() -> Option<Fault> {
         1 => FaultKind::Access,
         2 => FaultKind::Instruction,
         3 => FaultKind::Arithmetic,
+        5 => FaultKind::Stack,
         _ => FaultKind::Other,
     };
     let address = ADDRESS.load(Ordering::Acquire);
@@ -141,8 +145,9 @@ impl Drop for Watch {
 }
 
 /// Called by the host's handler. If `instruction` is the kernel's, the fault is written down
-/// and the address to continue the thread at is returned.
-fn note(instruction: u64, kind: FaultKind, address: Option<u64>) -> Option<u64> {
+/// and the address to continue the thread at is returned. Unless the stack is `whole`, the host
+/// wrote past its end to say so, and the kernel does not go on with what it lost there.
+fn note(instruction: u64, mut kind: FaultKind, address: Option<u64>, whole: bool) -> Option<u64> {
     let within = |start: &AtomicU64, end: &AtomicU64| {
         let start = start.load(Ordering::Acquire);
         (start..end.load(Ordering::Acquire))
@@ -157,7 +162,10 @@ fn note(instruction: u64, kind: FaultKind, address: Option<u64>) -> Option<u64> 
         && instruction >= MAY_START.load(Ordering::Acquire)
         && instruction < MAY_END.load(Ordering::Acquire)
     {
-        return Some(GO_ON.load(Ordering::Acquire));
+        if whole {
+            return Some(GO_ON.load(Ordering::Acquire));
+        }
+        kind = FaultKind::Stack;
     }
     AT.store(at, Ordering::Release);
     MADE.store(made, Ordering::Release);
@@ -168,6 +176,7 @@ fn note(instruction: u64, kind: FaultKind, address: Option<u64>) -> Option<u64> 
             FaultKind::Instruction => 2,
             FaultKind::Arithmetic => 3,
             FaultKind::Other => 4,
+            FaultKind::Stack => 5,
         },
         Ordering::Release,
     );

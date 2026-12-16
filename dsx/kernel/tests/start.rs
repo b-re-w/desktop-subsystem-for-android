@@ -337,6 +337,64 @@ fn nfr5_a_kernel_goes_on_after_a_touch_it_said_may_fail() {
 /// Room after the code for a stack of the image's own.
 const OWN_STACK: usize = 65536;
 
+/// The host writes what it knows of a touch on the stack the touch was made on. A kernel that
+/// went on when that was longer than the stack would have lost what is below it.
+#[cfg(windows)]
+#[test]
+fn nfr5_a_kernel_does_not_go_on_when_the_hosts_report_went_past_its_stack() {
+    let _alone = alone();
+    let ended = |stack: [u8; 2]| {
+        let mut code = vec![
+            0x48, 0x89, 0xfb, // mov rbx, rdi
+            0x48, 0x8b, 0x23, // mov rsp, [rbx]: where its memory is
+            0x48, 0x81, 0xc4, stack[0], stack[1], 0, 0, // add rsp, stack
+            0x48, 0x8d, 0x3d, 20, 0, 0, 0, // lea rdi, [rip + touch]
+            0x48, 0x8d, 0x35, 20, 0, 0, 0, // lea rsi, [rip + after]
+            0x48, 0x8d, 0x15, 21, 0, 0, 0, // lea rdx, [rip + failed]
+            0xff, 0x93, 64, 1, 0, 0, // call [rbx + 320]: fault_continue
+            0x8b, 0x04, 0x25, 0x00, 0x10, 0x00, 0x00, // touch: mov eax, [0x1000]
+            0xbf, 98, 0, 0, 0, // after: mov edi, 98
+            0xff, 0x53, 0x30, // call [rbx + 48]: halt
+            0xbf, 8, 0, 0, 0, // failed: mov edi, 8
+            0xff, 0x53, 0x30, // call [rbx + 48]: halt
+            0x0f, 0x0b, // ud2
+        ];
+        code.resize(OWN_STACK, 0);
+        run(&image_of(&code), &options(), &mut |_| {}).unwrap()
+    };
+    // 2 KiB above the end of a stack, which is less than any report takes, and all 16 above it.
+    let Ended::Faulted(fault) = ended([0x00, 0x88]) else {
+        panic!("the kernel went on");
+    };
+    assert_eq!(fault.kind, FaultKind::Stack);
+    assert_eq!(ended([0xf0, 0xbf]), Ended::Halted(8));
+}
+
+/// What a kernel allocates it has made ready, and its touch then is no fault at all.
+#[cfg(windows)]
+#[test]
+fn nfr1_the_kernel_has_memory_made_ready_and_sees_that_it_is() {
+    let _alone = alone();
+    // Looks at the bit of the part at 0x80000 of its memory, has a page there made ready, and
+    // halts with the bit after, and the bit before in the next byte.
+    let code = [
+        0x48, 0x83, 0xec, 0x08, // sub rsp, 8
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x4c, 0x8b, 0xa3, 0xf8, 0x01, 0, 0, // mov r12, [rbx + 504]: memory_ready
+        0x45, 0x0f, 0xb6, 0x6c, 0x24, 1, // movzx r13d, byte [r12 + 1]: parts 8 to 15
+        0xbf, 0x00, 0x00, 0x08, 0x00, // mov edi, 0x80000
+        0xbe, 0x00, 0x10, 0x00, 0x00, // mov esi, 0x1000
+        0xff, 0x93, 0x00, 0x02, 0, 0, // call [rbx + 512]: memory_commit
+        0x41, 0x0f, 0xb6, 0x7c, 0x24, 1, // movzx edi, byte [r12 + 1]
+        0x41, 0xc1, 0xe5, 8, // shl r13d, 8
+        0x44, 0x09, 0xef, // or edi, r13d
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ];
+    let ended = run(&image_of(&code), &options(), &mut |_| {}).unwrap();
+    assert_eq!(ended, Ended::Halted(1));
+}
+
 #[test]
 fn fr48_a_kernel_on_a_stack_of_its_own_calls_the_host_and_is_left_from_there() {
     let _alone = alone();

@@ -201,6 +201,20 @@ impl Pool {
         self.host.committed()
     }
 
+    /// Where this process keeps which parts of the pool are committed, a bit for each 64 KiB
+    /// in words of 64, for a kernel that asks before it touches them. Null on a host that has
+    /// every page there. The process that made the pool knows.
+    pub fn parts(&self) -> *const u64 {
+        self.host.parts()
+    }
+
+    /// Whether the byte at `address` is one of the pool's, in this process.
+    pub fn holds(&self, address: u64) -> bool {
+        address
+            .checked_sub(self.host.base() as u64)
+            .is_some_and(|at| at < self.len)
+    }
+
     /// Has the page that holds the byte at `address` be there after the host refused a read or
     /// a write of it. `true` when it is there now and the same read or write is to be done
     /// again; `false` when it was refused for another reason, or the address is not the pool's.

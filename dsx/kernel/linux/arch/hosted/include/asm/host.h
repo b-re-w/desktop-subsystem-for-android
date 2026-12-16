@@ -356,7 +356,18 @@ struct hosted_host {
 	 * that is set before then. Unlike `clock` it moves when the host's clock is set.
 	 */
 	unsigned long (*wall_clock)(void);
+	/*
+	 * Which parts of the kernel's memory the host has ready: a bit for each 64 KiB, or NULL on
+	 * a host that has all of it ready. memory_commit has the host make `length` bytes from
+	 * byte `at` ready, and sets their bits. The kernel does so for what it allocates. A touch
+	 * of a part that is not ready works too, but the host reports it on the stack the touch is
+	 * made on, and takes up to 12 KiB there.
+	 */
+	const unsigned long *memory_ready;
+	void (*memory_commit)(unsigned long at, unsigned long length);
 };
+
+#define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
 
 #define HOSTED_ACCESS_READ	1U
 #define HOSTED_ACCESS_WRITE	2U

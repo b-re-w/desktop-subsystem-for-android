@@ -44,6 +44,8 @@ struct thread_struct {
 	bool whole;
 	/* The kernel changed the registers: the thread runs on with exactly them. */
 	bool changed;
+	/* The page the task allocates is for the process alone, and stays out of the kernel's. */
+	bool leaves_page;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/* The trap flag in the registers is a debugger's doing, not the program's. */
@@ -63,8 +65,11 @@ struct thread_struct {
 	unsigned long cr2;
 };
 
-/* The pages the host writes a thread's extended state into: more than any area takes. */
-#define HOSTED_EXTENDED_ORDER	1
+/*
+ * The pages the host writes a thread's extended state into: more than any area takes. The
+ * largest is of a processor that multiplies matrices (AMX), about 11 KiB.
+ */
+#define HOSTED_EXTENDED_ORDER	2
 #define HOSTED_EXTENDED_MOST	(PAGE_SIZE << HOSTED_EXTENDED_ORDER)
 
 struct ksignal;

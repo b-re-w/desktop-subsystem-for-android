@@ -175,6 +175,10 @@ pub struct HostTable {
     first_files_size: u64,
     file_clear: unsafe extern "sysv64" fn(open: u64, at: u64, length: u64) -> i64,
     wall_clock: unsafe extern "sysv64" fn() -> u64,
+    /// Where the host keeps which parts of the memory are ready ([`Pool::parts`]), 0 when all
+    /// of it always is.
+    memory_ready: u64,
+    memory_commit: unsafe extern "sysv64" fn(at: u64, length: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -448,12 +452,30 @@ fn ready(at: *const u8, length: u64) {
 /// Whether a read or a write at `address` that the host refused can be done now, as the kernel's
 /// memory is committed when it is first touched.
 ///
-/// The host reports the touch on the stack of the thread, so a stack must be there before a
-/// thread runs on it. It is: a stack lies within one of the parts the pool commits at a time,
-/// and the kernel writes to a new stack before it goes there.
+/// The host reports the touch on the stack of the thread, at `stack`, and needs more of it than
+/// the kernel's stacks have to spare. So the kernel has its memory committed as it allocates it,
+/// and in a debug build a touch from one of its stacks that comes first is the fault it would
+/// be if the stack had no room.
 #[cfg(windows)]
-pub(crate) fn touched(address: u64) -> bool {
-    mapped().is_some_and(|mapped| mapped.memory.touched(address))
+pub(crate) fn touched(address: u64, stack: u64) -> bool {
+    mapped().is_some_and(|mapped| {
+        let own = mapped.memory.holds(stack);
+        !(own && cfg!(debug_assertions)) && mapped.memory.touched(address)
+    })
+}
+
+/// Whether what the host wrote on the thread's stack when its code was at `stack`, down to `here`,
+/// went past the end of one of the kernel's stacks, into memory that is something else's.
+#[cfg(windows)]
+pub(crate) fn passed_the_stack(stack: u64, here: u64) -> bool {
+    /// A kernel stack is this long, at a multiple of it in the kernel's memory.
+    const STACK: u64 = 16 << 10;
+    /// What the host's handler takes itself below `here`.
+    const HANDLER: u64 = 2 << 10;
+    mapped().is_some_and(|mapped| {
+        let at = stack.wrapping_sub(mapped.memory.address(0) as u64);
+        mapped.memory.holds(stack) && here.saturating_sub(HANDLER) < stack - at % STACK
+    })
 }
 
 /// The `length` bytes of the kernel's own at `at`, for as long as its call lasts.
@@ -762,6 +784,14 @@ extern "sysv64" fn kernel_map(address: u64, pages: u64, at: u64, access: u32) ->
 /// 1 when the host has back the memory of the kernel's `len` bytes from byte `at`.
 extern "sysv64" fn memory_free(at: u64, len: u64) -> u64 {
     u64::from(mapped().is_some_and(|mapped| mapped.memory.discard(at, len).is_ok()))
+}
+
+/// Has `length` bytes of the kernel's memory from byte `at` be there before it touches them.
+extern "sysv64" fn memory_commit(at: u64, length: u64) {
+    if let Some(mapped) = mapped() {
+        // A host that has no more to give refuses the kernel's touch, which ends it.
+        let _ = mapped.memory.commit(at, length);
+    }
 }
 
 /// 1 when the host's own source of random bytes filled `words`.
@@ -1156,6 +1186,7 @@ on_the_hosts_stack! {
     table_file_show => file_show;
     table_file_hide => file_hide;
     table_memory_free => memory_free;
+    table_memory_commit => memory_commit;
     table_random => random;
     table_page_bring => page_bring;
     table_page_drop => page_drop;
@@ -1235,6 +1266,7 @@ extern "sysv64" {
     fn table_file_show(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64;
     fn table_file_hide(at: u64);
     fn table_memory_free(at: u64, len: u64) -> u64;
+    fn table_memory_commit(at: u64, length: u64);
     fn table_random(words: *mut u64, count: u64) -> u64;
     fn table_page_bring(at: u64, thread: u64);
     fn table_page_drop(at: u64, pages: u64);
@@ -1452,6 +1484,8 @@ pub fn run_with(
         first_files_size: first_files as u64,
         file_clear: table_file_clear,
         wall_clock: table_wall_clock,
+        memory_ready: memory.parts() as u64,
+        memory_commit: table_memory_commit,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

@@ -11,7 +11,7 @@ use windows_sys::Win32::Foundation::{
     EXCEPTION_STACK_OVERFLOW,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    AddVectoredExceptionHandler, RemoveVectoredExceptionHandler, EXCEPTION_POINTERS,
+    AddVectoredExceptionHandler, RemoveVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS,
 };
 
 use super::{note, FaultKind};
@@ -52,15 +52,24 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             &mut *(*exception).ContextRecord,
         )
     };
+    let touched = || (record.NumberParameters >= 2).then(|| record.ExceptionInformation[1] as u64);
+    // Whether what is below the thread's stack is as it was.
+    let here = std::ptr::from_ref(&touched) as u64;
+    let whole = !crate::start::passed_the_stack(context.Rsp, here);
     // The processor says whether it was a read (0), a write (1) or code (8).
     if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
         && record.NumberParameters >= 2
         && record.ExceptionInformation[0] <= 1
-        && crate::start::touched(record.ExceptionInformation[1] as u64)
+        && crate::start::touched(record.ExceptionInformation[1] as u64, context.Rsp)
     {
-        return CONTINUE_EXECUTION;
+        if whole {
+            return CONTINUE_EXECUTION;
+        }
+        return leave(
+            note(context.Rip, FaultKind::Stack, touched(), whole),
+            context,
+        );
     }
-    let touched = || (record.NumberParameters >= 2).then(|| record.ExceptionInformation[1] as u64);
     let (kind, address) = match record.ExceptionCode {
         EXCEPTION_ACCESS_VIOLATION | EXCEPTION_IN_PAGE_ERROR => (FaultKind::Access, touched()),
         EXCEPTION_STACK_OVERFLOW => (FaultKind::Access, None),
@@ -72,10 +81,16 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         // exception.
         _ => return CONTINUE_SEARCH,
     };
-    match note(context.Rip, kind, address) {
-        Some(leave) => {
-            context.Rip = leave;
-            // `leave` returns to where this thread entered the kernel: its second argument.
+    leave(note(context.Rip, kind, address, whole), context)
+}
+
+/// Has the thread go on at `to`, if the fault was the kernel's.
+fn leave(to: Option<u64>, context: &mut CONTEXT) -> i32 {
+    match to {
+        Some(to) => {
+            context.Rip = to;
+            // The way out of the kernel returns to where this thread entered it: its second
+            // argument.
             context.Rsi = crate::start::entered_from();
             CONTINUE_EXECUTION
         }
