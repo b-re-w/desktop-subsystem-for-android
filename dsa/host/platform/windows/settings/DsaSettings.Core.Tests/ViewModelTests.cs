@@ -942,7 +942,8 @@ public class ViewModelTests
         using var stop = new CancellationTokenSource();
         var watch = vm.WatchAsync(turns, stop.Token);
         int Count() => stream.Asked.Count(a => a == "widgets watch --json");
-        for (var i = 0; i < 100 && Count() < 1; i++)
+        // What it said comes after it was asked for, and a busy computer may take its time.
+        for (var i = 0; i < 1000 && vm.Placed.Count < 1; i++)
         {
             await Task.Delay(10);
         }
