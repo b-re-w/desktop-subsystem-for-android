@@ -18,9 +18,10 @@
 //! with another processor needs a compartment for the kernel too, which is not written.
 
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+pub mod datagrams;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod fault;
 pub mod image;
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod links;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod owners;

@@ -6,7 +6,7 @@
 //! While the command runs, whoever opens the named pipe `\\.\pipe\<pipe>` hears itself, one at
 //! a time. Programs in a container may open it too. Ends with the command's status.
 //!
-//! With `PEER_ADDRESS` in the environment, the same is to be had over TCP at an address this
+//! With `PEER_ADDRESS` in the environment, the same is to be had over TCP and UDP at an address this
 //! computer has in its network. The file of that name gets the address and one where nobody
 //! listens, each as a program of the guest hands it to its kernel.
 
@@ -62,6 +62,7 @@ mod network {
         let nobody = TcpListener::bind((here, 0))?.local_addr()?;
         let listener = TcpListener::bind((here, 0))?;
         let place = listener.local_addr()?;
+        let datagrams = UdpSocket::bind(place)?;
         std::fs::write(file, [bytes(place), bytes(nobody)].concat())?;
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -69,6 +70,15 @@ mod network {
                     let _ = stream.set_nodelay(true);
                     let _ = copy(&mut &stream, &mut &stream);
                 });
+            }
+        });
+        std::thread::spawn(move || {
+            let mut bytes = vec![0; 65535];
+            loop {
+                // One who is gone already is told of as an error, which is nobody's here.
+                if let Ok((count, from)) = datagrams.recv_from(&mut bytes) {
+                    let _ = datagrams.send_to(&bytes[..count], from);
+                }
             }
         });
         Ok(())

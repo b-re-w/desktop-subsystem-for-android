@@ -416,6 +416,24 @@ struct hosted_host {
 	void (*link_counts)(unsigned long link, unsigned long *came, unsigned long *waits);
 	void (*link_finish)(unsigned long link);
 	void (*link_set)(unsigned long link, unsigned long which, unsigned long value);
+	/*
+	 * Datagrams that leave the computer. datagram_open gets a socket as socket_connect does,
+	 * for IPv6 (and IPv4) or for IPv4 alone, with the port `port` if the host has that free, and
+	 * returns a number as for a connection, or a negative error number. socket_here says its
+	 * address, link_state says HOSTED_LINK_SPACE while the host takes datagrams, link_set and
+	 * link_close are as for a connection, and the same interrupt tells of news.
+	 *
+	 * datagram_peer has datagrams come from one address alone and go there, or from anyone
+	 * again with NULL. datagram_send sends one, to the peer when `to` is NULL; -EAGAIN while
+	 * the host takes none. datagram_receive takes the next and returns its length, or a negative
+	 * error number. Only a call that returned -EAGAIN has the interrupt tell of the next one.
+	 */
+	long (*datagram_open)(unsigned long thread, unsigned long ipv6, unsigned long port);
+	long (*datagram_peer)(unsigned long link, const struct hosted_address *to);
+	long (*datagram_send)(unsigned long link, const struct hosted_address *to,
+			      const void *bytes, unsigned long length);
+	long (*datagram_receive)(unsigned long link, void *to, unsigned long room,
+				 struct hosted_address *from);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */
@@ -428,6 +446,7 @@ struct hosted_host {
 #define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */
 #define HOSTED_SOCKET_KEEPALIVE	2UL	/* after so many quiet seconds, or 0 for never */
 #define HOSTED_SOCKET_RESET	3UL	/* closing it breaks the connection off */
+#define HOSTED_SOCKET_WHOLE	4UL	/* 1 never sends a datagram in pieces */
 
 #define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
 

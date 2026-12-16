@@ -246,6 +246,7 @@
 #define FP_XMM0		160
 #define AF_UNIX		1
 #define SOCK_STREAM	1
+#define SOCK_DGRAM	2
 /* The fourteenth check: the fewest functions a task that reads its own stack is in. */
 #define LEAST_DEPTH	4
 /* The sixteenth check: how often each thing is done to say what one time costs. */
@@ -3226,6 +3227,88 @@ outsider:
 	testq	%rax, %rax
 	jnz	not_outside
 
+	/* A datagram there and back: whose it is, and then one of this socket's own in the guest. */
+	movb	$'r', %r15b
+	call	for_datagrams
+	leaq	peer(%rip), %r8
+	call	send_word
+	jne	not_outside
+	movb	$'s', %r15b
+	call	take_word
+	jne	not_outside
+	movq	address(%rip), %rax
+	cmpq	peer(%rip), %rax
+	jne	not_outside
+	movb	$'t', %r15b
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	cmpw	$0, address + 2(%rip)
+	je	not_outside
+	movl	$0x0100007f, address + 4(%rip)
+	leaq	address(%rip), %r8
+	call	send_word
+	jne	not_outside
+	call	take_word
+	jne	not_outside
+	cmpl	$0x0100007f, address + 4(%rip)
+	jne	not_outside
+
+	/* Connected, so that neither says whom it is for. */
+	movb	$'u', %r15b
+	leaq	peer(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$32, address_length(%rip)
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	cmpl	$0, address + 4(%rip)
+	je	not_outside
+	movb	$'v', %r15b
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$1000, %r13d
+1:	xorl	%r8d, %r8d
+	call	send_word
+	jne	not_outside
+	call	take_word
+	jne	not_outside
+	decl	%r13d
+	jnz	1b
+	movq	%r12, %rbx
+	leaq	datagram_cost(%rip), %rsi
+	movl	$(datagram_cost_end - datagram_cost), %edx
+	leaq	datagram_digits_end(%rip), %rdi
+	movl	$1000, %ecx
+	call	say_cost
+	movq	%rbx, %r12
+
+	/* Nobody is at the second address, which the next call hears. */
+	movb	$'w', %r15b
+	leaq	peer + 16(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	xorl	%r8d, %r8d
+	call	send_word
+	jne	not_outside
+	call	take_word
+	cmpq	$-ECONNREFUSED, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
 	leaq	far_path(%rip), %rdi
@@ -3250,8 +3333,87 @@ far_away:
 	leaq	far_line(%rip), %rsi
 	movl	$(far_line_end - far_line), %edx
 	syscall
+	/* A computer that knows names, asked for those that know them all. Either may get lost. */
+	movb	$'x', %r15b
+	call	for_datagrams
+	movl	$5, %r13d
+2:	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	leaq	question(%rip), %rsi
+	movl	$(question_end - question), %edx
+	xorl	%r10d, %r10d
+	leaq	text + 16(%rip), %r8
+	movl	$16, %r9d
+	syscall
+	cmpq	$(question_end - question), %rax
+	jne	not_outside
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$2000, %edx
+	syscall
+	cmpq	$1, %rax
+	je	3f
+	decl	%r13d
+	jnz	2b
+	jmp	not_outside
+3:	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	names_line(%rip), %rsi
+	movl	$(names_line_end - names_line), %edx
+	syscall
 1:	movl	$7, %ebx
 	jmp	failed
+
+/* A socket for datagrams goes to r12. */
+for_datagrams:
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_DGRAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	ret
+
+/* Connects it to what is at rsi. Not zero: it failed. */
+connect_datagrams:
+	movl	$42, %eax		/* connect */
+	movq	%r12, %rdi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	ret
+
+/* Sends eight bytes to the address at r8, or to the one it is connected to. Equal: it did. */
+send_word:
+	movl	$44, %eax
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	xorl	%r10d, %r10d
+	xorl	%r9d, %r9d
+	testq	%r8, %r8
+	jz	1f
+	movl	$16, %r9d
+1:	syscall
+	cmpq	$8, %rax
+	ret
+
+/* Takes a datagram, whose goes to `address`. Equal: it has eight bytes. */
+take_word:
+	movl	$32, address_length(%rip)
+	movl	$45, %eax		/* recvfrom */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$16, %edx
+	xorl	%r10d, %r10d
+	leaq	address(%rip), %r8
+	leaq	address_length(%rip), %r9
+	syscall
+	cmpq	$8, %rax
+	ret
 not_outside:
 	movb	%r15b, step_failed(%rip)
 	negq	%rax			/* the error number, if it was one, in two digits */
@@ -4451,6 +4613,18 @@ outside_cost:
 outside_digits_end:
 	.ascii	" ns\n"
 outside_cost_end:
+datagram_cost:
+	.ascii	"init: a datagram over the network and back took            "
+datagram_digits_end:
+	.ascii	" ns\n"
+datagram_cost_end:
+names_line:
+	.ascii	"init: another computer answered a datagram\n"
+names_line_end:
+/* The names at the top, as the protocol for names asks for them. */
+question:
+	.byte	0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1
+question_end:
 step_line:
 	.ascii	"init: outside, this step failed: "
 step_failed:

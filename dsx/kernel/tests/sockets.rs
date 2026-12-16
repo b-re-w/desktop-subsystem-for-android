@@ -175,3 +175,138 @@ fn fr28_a_connection_given_up_before_it_is_made_goes() {
         assert_eq!(guest.links.state(link), ENDED | BROKEN);
     }
 }
+
+mod datagrams {
+    use super::{Guest, SOON};
+    use dsx_kernel::datagrams::AGAIN;
+    use dsx_kernel::links::{Setting, MADE, SPACE};
+    use std::net::{SocketAddr, UdpSocket};
+    use std::os::windows::io::IntoRawSocket;
+
+    /// A socket as a guest process makes one.
+    fn socket(ipv6: bool) -> usize {
+        use windows_sys::Win32::Networking::WinSock as winsock;
+        let family = if ipv6 {
+            winsock::AF_INET6
+        } else {
+            winsock::AF_INET
+        };
+        // SAFETY: the call takes values only.
+        unsafe {
+            winsock::WSASocketW(
+                family.into(),
+                winsock::SOCK_DGRAM,
+                winsock::IPPROTO_UDP,
+                std::ptr::null(),
+                0,
+                winsock::WSA_FLAG_OVERLAPPED | winsock::WSA_FLAG_NO_HANDLE_INHERIT,
+            )
+        }
+    }
+
+    impl Guest {
+        fn next(&self, link: u64, room: &mut [u8]) -> Result<(usize, SocketAddr), i32> {
+            loop {
+                match self.links.receive(link, room) {
+                    Err(AGAIN) => {}
+                    said => return said,
+                }
+                loop {
+                    self.raised.recv_timeout(SOON).expect("nobody was told");
+                    let mut news = [0; 4];
+                    let count = self.links.news(&mut news);
+                    if news[..count].contains(&link) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn other() -> UdpSocket {
+        let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+        other.set_read_timeout(Some(SOON)).unwrap();
+        other
+    }
+
+    #[test]
+    fn fr28_datagrams_go_to_whom_they_are_for_and_say_whose_they_are() {
+        let guest = Guest::new();
+        let (first, second) = (other(), other());
+        for ipv6 in [false, true] {
+            let link = guest.links.datagrams(socket(ipv6), ipv6, 0).unwrap();
+            assert_eq!(guest.links.state(link), MADE | SPACE);
+            let port = guest.links.here(link).unwrap().port();
+            let mut room = [0; 100];
+            assert_eq!(guest.links.receive(link, &mut room), Err(AGAIN));
+            for (at, other) in [(1u8, &first), (2, &second)] {
+                let to = other.local_addr().unwrap();
+                guest.links.send(link, Some(to), &[at; 3]).unwrap();
+                let (count, from) = other.recv_from(&mut room).unwrap();
+                assert_eq!((&room[..count], from.port()), (&[at; 3][..], port));
+                // An empty one is one too.
+                other.send_to(&[], from).unwrap();
+                other.send_to(&[at; 5], from).unwrap();
+                for length in [0, 5] {
+                    let (count, from) = guest.next(link, &mut room).unwrap();
+                    assert_eq!(count, length);
+                    assert_eq!(from.ip().to_canonical(), to.ip());
+                    assert_eq!(from.port(), to.port());
+                }
+            }
+            guest.links.close(link);
+        }
+    }
+
+    #[test]
+    fn fr28_a_socket_with_one_other_side_hears_it_alone_and_that_nobody_is_there() {
+        const ECONNREFUSED: i32 = 111;
+        let guest = Guest::new();
+        let (peer, stranger) = (other(), other());
+        let link = guest.links.datagrams(socket(false), false, 0).unwrap();
+        (guest.links.peer(link, Some(peer.local_addr().unwrap()))).unwrap();
+        let here = guest.links.here(link).unwrap();
+        assert_eq!(here.ip().to_string(), "127.0.0.1");
+        stranger.send_to(b"not for it", here).unwrap();
+        guest.links.send(link, None, b"hello").unwrap();
+        let mut room = [0; 100];
+        assert_eq!(peer.recv_from(&mut room).unwrap(), (5, here));
+        peer.send_to(b"answer", here).unwrap();
+        let (count, from) = guest.next(link, &mut room).unwrap();
+        assert_eq!(
+            (&room[..count], from),
+            (&b"answer"[..], peer.local_addr().unwrap())
+        );
+
+        drop(peer);
+        guest.links.send(link, None, b"still there?").unwrap();
+        assert_eq!(guest.next(link, &mut room), Err(ECONNREFUSED));
+
+        // Anyone's again.
+        guest.links.peer(link, None).unwrap();
+        let port = guest.links.here(link).unwrap().port();
+        stranger.send_to(b"for it", ("127.0.0.1", port)).unwrap();
+        assert_eq!(guest.next(link, &mut room).unwrap().0, 6);
+        guest.links.close(link);
+    }
+
+    #[test]
+    fn fr28_a_taken_port_gives_another_and_a_datagram_too_long_is_refused() {
+        const EMSGSIZE: i32 = 90;
+        let guest = Guest::new();
+        let taken = other();
+        let port = taken.local_addr().unwrap().port();
+        let all = UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let taken_everywhere = all.local_addr().unwrap().port();
+        let link = (guest.links)
+            .datagrams(socket(false), false, taken_everywhere)
+            .unwrap();
+        assert_ne!(guest.links.here(link).unwrap().port(), taken_everywhere);
+        guest.links.set(link, Setting::Whole(true));
+        let long = vec![0; 65535];
+        let to = SocketAddr::from(([127, 0, 0, 1], port));
+        assert_eq!(guest.links.send(link, Some(to), &long), Err(EMSGSIZE));
+        guest.links.close(link);
+        let _ = all.into_raw_socket();
+    }
+}

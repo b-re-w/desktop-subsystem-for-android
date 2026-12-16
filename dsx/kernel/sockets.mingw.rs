@@ -21,7 +21,7 @@ const VERSION: u16 = 0x0202;
 
 /// The kernel's error number for what the host says went wrong. The host says the same in two
 /// ways: a call of its sockets in their own numbers, and something under way in the system's.
-fn error_number(error: u32) -> i32 {
+pub(crate) fn error_number(error: u32) -> i32 {
     match error {
         win32::ERROR_CONNECTION_REFUSED => 111,
         win32::ERROR_SEM_TIMEOUT | win32::WAIT_TIMEOUT => 110,
@@ -43,28 +43,45 @@ fn error_number(error: u32) -> i32 {
             winsock::WSAEADDRNOTAVAIL => 99,
             winsock::WSAEAFNOSUPPORT => 97,
             winsock::WSAENOBUFS => 105,
+            winsock::WSAEMSGSIZE => 90,
+            winsock::WSAEINVAL => 22,
             // EIO: the host has a reason that the guest has no word for.
             _ => 5,
         },
     }
 }
 
-fn number_of(error: io::Error) -> i32 {
+pub(crate) fn number_of(error: io::Error) -> i32 {
     error_number(error.raw_os_error().unwrap_or(0) as u32)
 }
 
-fn last() -> i32 {
+pub(crate) fn last() -> i32 {
     number_of(io::Error::last_os_error())
 }
 
+pub(crate) fn last_error() -> i32 {
+    // SAFETY: the call only answers.
+    unsafe { WSAGetLastError() }
+}
+
+/// Has the host ready for calls about sockets.
+pub(crate) fn ready() {
+    static STARTED: OnceLock<i32> = OnceLock::new();
+    // SAFETY: zeros are a fresh one, which the call writes.
+    STARTED.get_or_init(|| unsafe {
+        let mut about: WSADATA = std::mem::zeroed();
+        WSAStartup(VERSION, &mut about)
+    });
+}
+
 /// An address as the host's calls take it.
-enum Place {
+pub(crate) enum Address {
     V4(SOCKADDR_IN),
     V6(SOCKADDR_IN6),
 }
 
-impl Place {
-    fn of(address: SocketAddr) -> Self {
+impl Address {
+    pub(crate) fn of(address: SocketAddr) -> Self {
         match address {
             SocketAddr::V4(it) => Self::V4(SOCKADDR_IN {
                 sin_family: AF_INET,
@@ -92,7 +109,7 @@ impl Place {
         }
     }
 
-    fn at(&self) -> (*const SOCKADDR, i32) {
+    pub(crate) fn at(&self) -> (*const SOCKADDR, i32) {
         match self {
             Self::V4(it) => (std::ptr::from_ref(it).cast(), size_of_val(it) as i32),
             Self::V6(it) => (std::ptr::from_ref(it).cast(), size_of_val(it) as i32),
@@ -101,7 +118,7 @@ impl Place {
 }
 
 /// The socket's own address.
-fn here(socket: SOCKET) -> Option<SocketAddr> {
+pub(crate) fn here(socket: SOCKET) -> Option<SocketAddr> {
     // SAFETY: zeros are no address.
     let mut place: SOCKADDR_STORAGE = unsafe { std::mem::zeroed() };
     let mut length = size_of_val(&place) as i32;
@@ -109,16 +126,21 @@ fn here(socket: SOCKET) -> Option<SocketAddr> {
     if unsafe { getsockname(socket, (&raw mut place).cast(), &mut length) } != 0 {
         return None;
     }
+    address(&place)
+}
+
+/// The address the host wrote to `place`.
+pub(crate) fn address(place: &SOCKADDR_STORAGE) -> Option<SocketAddr> {
     // SAFETY: the host wrote an address of the family it says, and the room holds either.
     unsafe {
         match place.ss_family {
             AF_INET => {
-                let it = &*(&raw const place).cast::<SOCKADDR_IN>();
+                let it = &*(std::ptr::from_ref(place)).cast::<SOCKADDR_IN>();
                 let ip = Ipv4Addr::from(it.sin_addr.S_un.S_addr.to_ne_bytes());
                 Some(SocketAddrV4::new(ip, u16::from_be(it.sin_port)).into())
             }
             AF_INET6 => {
-                let it = &*(&raw const place).cast::<SOCKADDR_IN6>();
+                let it = &*(std::ptr::from_ref(place)).cast::<SOCKADDR_IN6>();
                 let ip = Ipv6Addr::from(it.sin6_addr.u.Byte);
                 let scope = it.Anonymous.sin6_scope_id;
                 Some(SocketAddrV6::new(ip, u16::from_be(it.sin6_port), 0, scope).into())
@@ -128,7 +150,7 @@ fn here(socket: SOCKET) -> Option<SocketAddr> {
     }
 }
 
-fn set<T>(socket: SOCKET, level: i32, which: i32, value: &T) -> bool {
+pub(crate) fn set<T>(socket: SOCKET, level: i32, which: i32, value: &T) -> bool {
     // SAFETY: the value is as long as is said.
     unsafe {
         setsockopt(
@@ -168,7 +190,7 @@ fn connect_ex(socket: SOCKET) -> Option<LPFN_CONNECTEX> {
     (error == 0 && found.is_some()).then(|| *FOUND.get_or_init(|| found))
 }
 
-unsafe fn close_socket(socket: HANDLE) {
+pub(crate) unsafe fn close_socket(socket: HANDLE) {
     // SAFETY: the caller's contract.
     unsafe { closesocket(socket as SOCKET) };
 }
@@ -256,8 +278,7 @@ impl Carrier for Stream {
         let socket = self.0.handle().ok_or(0)? as SOCKET;
         // SAFETY: the memory is the link's, as large as is said.
         match unsafe { recv(socket, to, room as i32, 0) } {
-            // SAFETY: nothing was called since.
-            SOCKET_ERROR => match unsafe { WSAGetLastError() } {
+            SOCKET_ERROR => match last_error() {
                 winsock::WSAEWOULDBLOCK => Ok(None),
                 error => Err(error_number(error as u32)),
             },
@@ -297,6 +318,7 @@ impl Carrier for Stream {
                     };
                     set(socket, SOL_SOCKET, SO_LINGER, &at_once);
                 }
+                Setting::Whole(_) => {}
                 Setting::KeepAlive(seconds) => {
                     if seconds != 0 {
                         set(socket, IPPROTO_TCP, TCP_KEEPIDLE, &seconds);
@@ -323,12 +345,7 @@ pub(super) fn connect(
     from: Option<SocketAddr>,
     to: SocketAddr,
 ) -> Result<(), i32> {
-    static STARTED: OnceLock<i32> = OnceLock::new();
-    // SAFETY: zeros are a fresh one, which the call writes.
-    STARTED.get_or_init(|| unsafe {
-        let mut about: WSADATA = std::mem::zeroed();
-        WSAStartup(VERSION, &mut about)
-    });
+    ready();
     // SAFETY: the caller gives the socket away.
     let busy = unsafe { Busy::new(socket as HANDLE, close_socket) };
     let busy = busy.map_err(number_of)?;
@@ -337,7 +354,7 @@ pub(super) fn connect(
         SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
         SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
     };
-    let from = Place::of(from.unwrap_or_else(anywhere));
+    let from = Address::of(from.unwrap_or_else(anywhere));
     let (at, length) = from.at();
     // SAFETY: an address as long as is said.
     if unsafe { bind(socket, at, length) } != 0 {
@@ -349,7 +366,7 @@ pub(super) fn connect(
         return Err(last());
     }
     let begin = connect_ex(socket).flatten().ok_or_else(last)?;
-    let to = Place::of(to);
+    let to = Address::of(to);
     let (at, length) = to.at();
     // To wait for the answer counts as writing: the socket is not closed meanwhile.
     link.state().writing = true;

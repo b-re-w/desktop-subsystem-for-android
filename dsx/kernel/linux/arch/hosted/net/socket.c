@@ -64,11 +64,8 @@ static const struct proto_ops *own(struct socket *sock)
 	return sock->ops->family == PF_INET6 ? &inet6_stream_ops : &inet_stream_ops;
 }
 
-/*
- * The address `uaddr` as the host has it, when it is for the host to reach: neither one of the
- * guest's own nor one that the kernel has something to say about first.
- */
-static bool leaves(struct sock *sk, struct sockaddr *uaddr, int length, struct hosted_address *to)
+bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
+		   struct hosted_address *to)
 {
 	struct sockaddr_in *v4 = (struct sockaddr_in *)uaddr;
 	struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)uaddr;
@@ -117,8 +114,7 @@ static void pass_settings(struct sock *sk, unsigned long link)
 			      max(keepalive_time_when(tcp_sk(sk)) / HZ, 1) : 0);
 }
 
-/* The other side's address is what getpeername() says from here on. */
-static void note_peer(struct sock *sk, const struct hosted_address *to)
+void hosted_note_peer(struct sock *sk, const struct hosted_address *to)
 {
 	__be32 address;
 
@@ -134,10 +130,10 @@ static void note_peer(struct sock *sk, const struct hosted_address *to)
 }
 
 /*
- * This side's address likewise. The one the socket was bound to stays as it is: the kernel finds
- * by it what it has noted of the port.
+ * The address the socket was bound to stays as it is: the kernel finds by it what it
+ * has noted of the port.
  */
-static void note_here(struct sock *sk, unsigned long link)
+void hosted_note_here(struct sock *sk, unsigned long link)
 {
 	struct hosted_address here;
 	__be32 address;
@@ -160,7 +156,7 @@ static bool made(struct socket *sock, unsigned long link)
 {
 	if (sock->state == SS_CONNECTING && link == link_of(sock->sk) &&
 	    (hosted_host->link_state(link) & HOSTED_LINK_MADE)) {
-		note_here(sock->sk, link);
+		hosted_note_here(sock->sk, link);
 		sock->state = SS_CONNECTED;
 	}
 	return sock->state == SS_CONNECTED;
@@ -211,7 +207,7 @@ static int begin(struct socket *sock, const struct hosted_address *to)
 		return error;
 	}
 	WRITE_ONCE(outside(sk)->link, link);
-	note_peer(sk, to);
+	hosted_note_peer(sk, to);
 	pass_settings(sk, link);
 	sock->state = SS_CONNECTING;
 	return 0;
@@ -255,14 +251,14 @@ static int connect_locked(struct socket *sock, struct sockaddr *uaddr, int lengt
 	}
 	/* Nothing of the host's is the kernel's own threads', which have no host process. */
 	if (sock->state != SS_UNCONNECTED || sk->sk_state != TCP_CLOSE ||
-	    !current->thread.guest || !leaves(sk, uaddr, length, &to))
+	    !current->thread.guest || !hosted_leaves(sk, uaddr, length, &to))
 		return __inet_stream_connect(sock, uaddr, length, flags, 0);
 	if (BPF_CGROUP_PRE_CONNECT_ENABLED(sk)) {
 		error = sk->sk_prot->pre_connect(sk, uaddr, length);
 		if (error)
 			return error;
 		/* Such a program may send it elsewhere, but not back into the guest. */
-		if (!leaves(sk, uaddr, length, &to))
+		if (!hosted_leaves(sk, uaddr, length, &to))
 			return -EADDRNOTAVAIL;
 	}
 	error = begin(sock, &to);
@@ -418,7 +414,7 @@ static int outside_sendmsg(struct socket *sock, struct msghdr *msg, size_t size)
 	if (!link_of(sk)) {
 		/* To connect and send in one: the host's sockets are connected first. */
 		if ((msg->msg_flags & MSG_FASTOPEN) && msg->msg_name &&
-		    leaves(sk, msg->msg_name, msg->msg_namelen, &to))
+		    hosted_leaves(sk, msg->msg_name, msg->msg_namelen, &to))
 			return -EOPNOTSUPP;
 		return own(sock)->sendmsg(sock, msg, size);
 	}

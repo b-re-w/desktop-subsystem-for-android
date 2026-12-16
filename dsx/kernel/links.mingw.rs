@@ -126,20 +126,37 @@ fn is_this_user(owner: PSID) -> bool {
     same
 }
 
-/// How something that was started ended: the host's error number, 0 for none, and how many bytes
-/// it was.
-pub(super) type Ended = fn(&Arc<Link>, u32, usize);
+/// How something that was started for a `T` ended: the host's error number, 0 for none, and how
+/// many bytes it was.
+pub(crate) type Ended<T> = fn(&Arc<T>, u32, usize);
 
-/// One read or write under way. The host hands back the first field's address.
+/// What is under way, as the host hands it back: the first field's address.
 #[repr(C)]
 struct Under {
     overlapped: OVERLAPPED,
-    link: Arc<Link>,
-    ended: Ended,
+    /// Takes the whole, whose beginning this is.
+    done: unsafe fn(*mut Under, u32, usize),
+}
+
+/// One thing under way for a `T`, which it keeps.
+#[repr(C)]
+struct UnderFor<T> {
+    under: Under,
+    whose: Arc<T>,
+    ended: Ended<T>,
+}
+
+/// # Safety
+///
+/// `under` is the beginning of an `UnderFor<T>` that was let go as a box, and is taken once.
+unsafe fn ended<T>(under: *mut Under, result: u32, count: usize) {
+    // SAFETY: the caller's contract.
+    let under = unsafe { Box::from_raw(under.cast::<UnderFor<T>>()) };
+    (under.ended)(&under.whose, result, count);
 }
 
 /// An open pipe or socket, and what is under way on it.
-pub(super) struct Busy {
+pub(crate) struct Busy {
     /// The handle, until it is closed.
     handle: Mutex<Option<HANDLE>>,
     io: PTP_IO,
@@ -157,7 +174,7 @@ impl Busy {
     ///
     /// `handle` is open for such use and the caller's, who gives it away: `shut` closes it, also
     /// when this fails.
-    pub(super) unsafe fn new(handle: HANDLE, shut: unsafe fn(HANDLE)) -> io::Result<Self> {
+    pub(crate) unsafe fn new(handle: HANDLE, shut: unsafe fn(HANDLE)) -> io::Result<Self> {
         // SAFETY: the caller's contract.
         let io = unsafe {
             CreateThreadpoolIo(handle, Some(done), std::ptr::null_mut(), std::ptr::null())
@@ -175,24 +192,27 @@ impl Busy {
         })
     }
 
-    pub(super) fn handle(&self) -> Option<HANDLE> {
+    pub(crate) fn handle(&self) -> Option<HANDLE> {
         *self.handle.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// Starts something with `begin`, which says as the host's calls do whether it did. `ended`
     /// is called once then.
-    pub(super) fn start(
+    pub(crate) fn start<T: Send + Sync + 'static>(
         &self,
-        link: &Arc<Link>,
-        ended: Ended,
+        whose: &Arc<T>,
+        told: Ended<T>,
         begin: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32,
     ) -> io::Result<()> {
         let handle = self.handle().ok_or(io::ErrorKind::NotConnected)?;
-        let under = Box::into_raw(Box::new(Under {
-            // SAFETY: zeros are a fresh one.
-            overlapped: unsafe { std::mem::zeroed() },
-            link: link.clone(),
-            ended,
+        let under = Box::into_raw(Box::new(UnderFor {
+            under: Under {
+                // SAFETY: zeros are a fresh one.
+                overlapped: unsafe { std::mem::zeroed() },
+                done: ended::<T>,
+            },
+            whose: whose.clone(),
+            ended: told,
         }));
         // SAFETY: the pool is told before each one that it is to hear of, and told otherwise
         // when there is none after all.
@@ -215,7 +235,7 @@ impl Busy {
     pub(super) fn read(
         &self,
         link: &Arc<Link>,
-        ended: Ended,
+        ended: Ended<Link>,
         to: *mut u8,
         room: usize,
     ) -> io::Result<()> {
@@ -228,7 +248,7 @@ impl Busy {
     pub(super) fn write(
         &self,
         link: &Arc<Link>,
-        ended: Ended,
+        ended: Ended<Link>,
         from: *const u8,
         length: usize,
     ) -> io::Result<()> {
@@ -238,14 +258,14 @@ impl Busy {
         })
     }
 
-    pub(super) fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         if let Some(handle) = self.handle() {
             // SAFETY: the handle is open.
             unsafe { CancelIoEx(handle, std::ptr::null()) };
         }
     }
 
-    pub(super) fn close(&self) {
+    pub(crate) fn close(&self) {
         let open = (self.handle.lock())
             .unwrap_or_else(|held| held.into_inner())
             .take();
@@ -273,9 +293,9 @@ unsafe extern "system" fn done(
     count: usize,
     _: PTP_IO,
 ) {
+    let under = overlapped.cast::<Under>();
     // SAFETY: what `start` handed over, once.
-    let under = unsafe { Box::from_raw(overlapped.cast::<Under>()) };
-    (under.ended)(&under.link, result, count);
+    unsafe { ((*under).done)(under, result, count) };
 }
 
 unsafe fn close_pipe(pipe: HANDLE) {

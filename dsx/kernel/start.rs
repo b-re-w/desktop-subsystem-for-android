@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::ffi::CString;
 use std::fmt;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -199,6 +199,16 @@ pub struct HostTable {
     link_counts: unsafe extern "sysv64" fn(link: u64, came: *mut u64, waits: *mut u64),
     link_finish: unsafe extern "sysv64" fn(link: u64),
     link_set: unsafe extern "sysv64" fn(link: u64, which: u64, value: u64),
+    datagram_open: unsafe extern "sysv64" fn(thread: u64, ipv6: u64, port: u64) -> i64,
+    datagram_peer: unsafe extern "sysv64" fn(link: u64, to: *const Address) -> i64,
+    datagram_send: unsafe extern "sysv64" fn(
+        link: u64,
+        to: *const Address,
+        bytes: *const u8,
+        length: u64,
+    ) -> i64,
+    datagram_receive:
+        unsafe extern "sysv64" fn(link: u64, to: *mut u8, room: u64, from: *mut Address) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -526,6 +536,12 @@ impl Address {
     fn of(address: SocketAddr) -> Self {
         let mut bytes = [0; 16];
         let mut scope = 0;
+        // A socket for both kinds says the one in terms of the other.
+        let ip = address.ip().to_canonical();
+        let address = match ip {
+            IpAddr::V4(_) => (ip, address.port()).into(),
+            IpAddr::V6(_) => address,
+        };
         match address {
             SocketAddr::V4(it) => bytes[..4].copy_from_slice(&it.ip().octets()),
             SocketAddr::V6(it) => {
@@ -571,6 +587,61 @@ extern "sysv64" fn socket_here(link: u64, here: *mut Address) -> i64 {
     0
 }
 
+extern "sysv64" fn datagram_open(thread: u64, ipv6: u64, port: u64) -> i64 {
+    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
+    else {
+        return NO_SOCKET;
+    };
+    let Ok(socket) = spaces.socket(thread, ipv6 != 0, true) else {
+        return NO_SOCKET;
+    };
+    match links.datagrams(socket, ipv6 != 0, port as u16) {
+        Ok(link) => link as i64,
+        Err(error) => -i64::from(error),
+    }
+}
+
+extern "sysv64" fn datagram_peer(link: u64, to: *const Address) -> i64 {
+    // SAFETY: the kernel passes an address it keeps until this returns, or null for none.
+    let to = unsafe { to.as_ref() }.map(Address::get);
+    links()
+        .map_or(Ok(()), |links| links.peer(link, to))
+        .map_or_else(|error| -i64::from(error), |()| 0)
+}
+
+extern "sysv64" fn datagram_send(
+    link: u64,
+    to: *const Address,
+    bytes: *const u8,
+    length: u64,
+) -> i64 {
+    // SAFETY: the kernel passes an address and bytes it keeps until this returns, and null for
+    // no address.
+    let (to, bytes) = unsafe {
+        (
+            to.as_ref().map(Address::get),
+            std::slice::from_raw_parts(bytes, length as usize),
+        )
+    };
+    links()
+        .map_or(Ok(()), |links| links.send(link, to, bytes))
+        .map_or_else(|error| -i64::from(error), |()| 0)
+}
+
+extern "sysv64" fn datagram_receive(link: u64, to: *mut u8, room: u64, from: *mut Address) -> i64 {
+    // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+    let to = unsafe { std::slice::from_raw_parts_mut(to, room as usize) };
+    match links().map(|links| links.receive(link, to)) {
+        Some(Ok((length, whose))) => {
+            // SAFETY: as above.
+            unsafe { *from = Address::of(whose) };
+            length as i64
+        }
+        Some(Err(error)) => -i64::from(error),
+        None => -i64::from(crate::datagrams::AGAIN),
+    }
+}
+
 extern "sysv64" fn link_error(link: u64) -> i64 {
     links().map_or(0, |links| links.error(link).into())
 }
@@ -595,6 +666,7 @@ extern "sysv64" fn link_set(link: u64, which: u64, value: u64) {
         1 => Setting::NoDelay(value != 0),
         2 => Setting::KeepAlive(value.try_into().unwrap_or(u32::MAX)),
         3 => Setting::Reset,
+        4 => Setting::Whole(value != 0),
         _ => return,
     };
     if let Some(links) = links() {
@@ -1428,6 +1500,10 @@ on_the_hosts_stack! {
     table_link_counts => link_counts;
     table_link_finish => link_finish;
     table_link_set => link_set;
+    table_datagram_open => datagram_open;
+    table_datagram_peer => datagram_peer;
+    table_datagram_send => datagram_send;
+    table_datagram_receive => datagram_receive;
 }
 
 extern "sysv64" {
@@ -1524,6 +1600,10 @@ extern "sysv64" {
     fn table_link_counts(link: u64, came: *mut u64, waits: *mut u64);
     fn table_link_finish(link: u64);
     fn table_link_set(link: u64, which: u64, value: u64);
+    fn table_datagram_open(thread: u64, ipv6: u64, port: u64) -> i64;
+    fn table_datagram_peer(link: u64, to: *const Address) -> i64;
+    fn table_datagram_send(link: u64, to: *const Address, bytes: *const u8, length: u64) -> i64;
+    fn table_datagram_receive(link: u64, to: *mut u8, room: u64, from: *mut Address) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1756,6 +1836,10 @@ pub fn run_with(
         link_counts: table_link_counts,
         link_finish: table_link_finish,
         link_set: table_link_set,
+        datagram_open: table_datagram_open,
+        datagram_peer: table_datagram_peer,
+        datagram_send: table_datagram_send,
+        datagram_receive: table_datagram_receive,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

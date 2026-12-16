@@ -13,6 +13,7 @@
 //! How the host carries the bytes is its own (`links.mingw.rs`: a named pipe, and
 //! `sockets.mingw.rs`).
 
+use crate::datagrams::Datagrams;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem::MaybeUninit;
@@ -22,10 +23,10 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 #[cfg(windows)]
 #[path = "links.mingw.rs"]
-mod host;
+pub(crate) mod host;
 #[cfg(windows)]
 #[path = "sockets.mingw.rs"]
-mod sockets;
+pub(crate) mod sockets;
 #[cfg(not(windows))]
 mod sockets {
     //! No guest process runs on these hosts yet, so there is no socket of one.
@@ -81,6 +82,8 @@ pub enum Setting {
     KeepAlive(u32),
     /// Closing it breaks the connection off, and the other side sees it as broken.
     Reset,
+    /// Datagrams go as they are or not at all, and never in pieces.
+    Whole(bool),
 }
 
 /// Who runs a program of the host that the guest reaches. Anyone may have taken its place, so the
@@ -408,13 +411,12 @@ impl Link {
     /// Has the kernel look at the connection again.
     fn tell(&self) {
         if let Some(links) = self.links.upgrade() {
-            links.news().insert(self.number);
-            (links.raise)();
+            links.tell(self.number);
         }
     }
 }
 
-struct Shared {
+pub(crate) struct Shared {
     open: Mutex<(u64, BTreeMap<u64, Arc<Link>>)>,
     news: Mutex<BTreeSet<u64>>,
     raise: Box<dyn Fn() + Send + Sync>,
@@ -423,6 +425,19 @@ struct Shared {
 impl Shared {
     fn open(&self) -> MutexGuard<'_, (u64, BTreeMap<u64, Arc<Link>>)> {
         self.open.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// A number no connection had.
+    pub(crate) fn number(&self) -> u64 {
+        let mut open = self.open();
+        open.0 += 1;
+        open.0
+    }
+
+    /// Has the kernel look at the connection `number`.
+    pub(crate) fn tell(&self, number: u64) {
+        self.news().insert(number);
+        (self.raise)();
     }
 
     fn news(&self) -> MutexGuard<'_, BTreeSet<u64>> {
@@ -434,6 +449,7 @@ impl Shared {
 pub struct Links {
     programs: Vec<Program>,
     shared: Arc<Shared>,
+    datagrams: Datagrams,
 }
 
 impl Links {
@@ -446,6 +462,7 @@ impl Links {
                 news: Mutex::default(),
                 raise: Box::new(raise),
             }),
+            datagrams: Datagrams::default(),
         }
     }
 
@@ -466,10 +483,8 @@ impl Links {
     }
 
     fn begin(&self) -> Arc<Link> {
-        let mut open = self.shared.open();
-        open.0 += 1;
         let link = Arc::new(Link {
-            number: open.0,
+            number: self.shared.number(),
             links: Arc::downgrade(&self.shared),
             carrier: std::sync::OnceLock::new(),
             state: Mutex::new(State {
@@ -489,7 +504,7 @@ impl Links {
                 closed: false,
             }),
         });
-        open.1.insert(link.number, link.clone());
+        self.shared.open().1.insert(link.number, link.clone());
         link
     }
 
@@ -511,6 +526,32 @@ impl Links {
             })
     }
 
+    /// Has the host's `socket` send and take datagrams, and returns a number as for a
+    /// connection. Its port is `port` if the host has that free; [`Links::here`] says. The
+    /// socket is this function's to close.
+    pub fn datagrams(&self, socket: usize, ipv6: bool, port: u16) -> Result<u64, i32> {
+        self.datagrams.open(&self.shared, socket, ipv6, port)
+    }
+
+    /// Datagrams come from `to` alone and go there when no one else is named. `None`: from
+    /// anyone again.
+    pub fn peer(&self, link: u64, to: Option<SocketAddr>) -> Result<(), i32> {
+        self.datagrams.peer(link, to)
+    }
+
+    /// Sends one datagram, or says why not as the kernel's error number:
+    /// [`crate::datagrams::AGAIN`] while the host takes no more. The state says [`SPACE`] when
+    /// it does.
+    pub fn send(&self, link: u64, to: Option<SocketAddr>, bytes: &[u8]) -> Result<(), i32> {
+        self.datagrams.send(link, to, bytes)
+    }
+
+    /// Takes the next datagram: how long it is and whose. [`crate::datagrams::AGAIN`] when there
+    /// is none. Only who heard that is told of the next.
+    pub fn receive(&self, link: u64, to: &mut [u8]) -> Result<(usize, SocketAddr), i32> {
+        self.datagrams.receive(link, to)
+    }
+
     /// Why the connection ended when it did not end well, as the kernel's error number, and 0
     /// from then on.
     pub fn error(&self, link: u64) -> i32 {
@@ -520,7 +561,10 @@ impl Links {
 
     /// This side's address of a connection that leaves the computer, once it is made.
     pub fn here(&self, link: u64) -> Option<SocketAddr> {
-        self.link(link)?.state().here
+        match self.link(link) {
+            Some(link) => link.state().here,
+            None => self.datagrams.here(link),
+        }
     }
 
     /// How many bytes came and were not taken, and how many were sent and have not gone.
@@ -532,8 +576,13 @@ impl Links {
     }
 
     pub fn set(&self, link: u64, setting: Setting) {
-        if let Some(carrier) = self.link(link).as_ref().and_then(|link| link.carrier.get()) {
-            carrier.set(setting);
+        match self.link(link) {
+            Some(link) => {
+                if let Some(carrier) = link.carrier.get() {
+                    carrier.set(setting);
+                }
+            }
+            None => self.datagrams.set(link, setting),
         }
     }
 
@@ -554,7 +603,7 @@ impl Links {
     /// [`BYTES`], [`SPACE`], [`MADE`], [`ENDED`] and [`BROKEN`], those that hold.
     pub fn state(&self, link: u64) -> u64 {
         let Some(link) = self.link(link) else {
-            return ENDED | BROKEN;
+            return self.datagrams.state(link);
         };
         let state = link.state();
         [
@@ -620,6 +669,7 @@ impl Links {
     /// As [`Links::end`], and the number means nothing any more.
     pub fn close(&self, link: u64) {
         self.end(link);
+        self.datagrams.close(link);
         self.shared.open().1.remove(&link);
         self.shared.news().remove(&link);
     }

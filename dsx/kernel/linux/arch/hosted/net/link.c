@@ -114,7 +114,10 @@ void hosted_link_interrupt(void)
 			xa_lock(&links);
 			sk = xa_load(&links, numbers[i]);
 			if (sk) {
-				link_learn(sk, numbers[i]);
+				if (sk->sk_protocol == IPPROTO_UDP && sk->sk_family != PF_UNSPEC)
+					hosted_datagrams_came(sk);
+				else
+					link_learn(sk, numbers[i]);
 				link_wake(sk);
 				if (link_is(numbers[i], HOSTED_LINK_ENDED | HOSTED_LINK_BROKEN))
 					sk->sk_state_change(sk);

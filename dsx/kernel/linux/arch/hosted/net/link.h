@@ -10,6 +10,8 @@
 #include <linux/net.h>
 #include <net/sock.h>
 
+#include <asm/host.h>
+
 /*
  * The socket hears of the connection from here on, until hosted_link_leave(). What the host says of an
  * end that was no good one is the socket's error then.
@@ -29,6 +31,20 @@ __poll_t hosted_link_poll(struct sock *sk, unsigned long link);
  */
 int hosted_link_wait(struct sock *sk, unsigned long link, long *timeo, unsigned long states,
 		     int shut);
+
+/*
+ * The address `uaddr` as the host has it, when it is for the host to reach: neither one of the
+ * guest's own nor one that the kernel has something to say about first (socket.c).
+ */
+bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
+		   struct hosted_address *to);
+
+/* The other side's address, and this side's as the host has it, are the socket's from here on. */
+void hosted_note_peer(struct sock *sk, const struct hosted_address *to);
+void hosted_note_here(struct sock *sk, unsigned long link);
+
+/* Something came for a UDP socket. Called in an interrupt (datagram.c). */
+void hosted_datagrams_came(struct sock *sk);
 
 /* The socket's error, negative, and none from then on. */
 int hosted_link_error(struct sock *sk, unsigned long link);
