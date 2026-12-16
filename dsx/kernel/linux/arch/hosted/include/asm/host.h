@@ -475,6 +475,13 @@ struct hosted_host {
 	 * in the first processor's word when there are others. It does not wait.
 	 */
 	unsigned long (*networks)(struct hosted_network *to, unsigned long room);
+	/*
+	 * The socket for datagrams hears what is sent to the group at the address `group`, on the
+	 * host's network of its `scope`, or not any more with `join` 0. 0, or a negative error
+	 * number.
+	 */
+	long (*datagram_group)(unsigned long link, const struct hosted_address *group,
+			       unsigned long join);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */
@@ -493,6 +500,16 @@ struct hosted_host {
 #define HOSTED_SOCKET_KEEPALIVE	2UL	/* after so many quiet seconds, or 0 for never */
 #define HOSTED_SOCKET_RESET	3UL	/* closing it breaks the connection off */
 #define HOSTED_SOCKET_WHOLE	4UL	/* 1 never sends a datagram in pieces */
+#define HOSTED_SOCKET_BROADCAST	5UL	/* 1 may send to everybody on a network */
+/*
+ * How datagrams to a group go, for IPv4 and for IPv6: the host's network, 0 for the one it
+ * chooses, from bit 32 on how many networks they cross at most, and bit 40 when the members on
+ * this computer get them too.
+ */
+#define HOSTED_SOCKET_GROUPS4	6UL
+#define HOSTED_SOCKET_GROUPS6	7UL
+#define HOSTED_GROUPS_HOPS	32
+#define HOSTED_GROUPS_HERE	(1UL << 40)
 
 #define HOSTED_READY_SHIFT	16	/* a part of memory_ready */
 

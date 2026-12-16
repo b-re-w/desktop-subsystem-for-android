@@ -3,13 +3,17 @@
 use super::{Place, Setting, Wanted};
 use crate::links::host::Busy;
 use crate::links::sockets::{self, error_number, last, last_error, number_of, Address};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use crate::links::Group;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
     self as winsock, connect, ioctlsocket, recvfrom, sendto, WSAIoctl, WSARecv, WSASendTo, FIONBIO,
-    IPPROTO_IP, IPPROTO_IPV6, IPV6_DONTFRAG, IPV6_V6ONLY, IP_DONTFRAGMENT, MSG_PEEK,
-    SIO_UDP_CONNRESET, SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_RCVBUF, SO_REUSEADDR,
+    IN6_ADDR, IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_IP, IPPROTO_IPV6, IPV6_ADD_MEMBERSHIP,
+    IPV6_DONTFRAG, IPV6_DROP_MEMBERSHIP, IPV6_MREQ, IPV6_MULTICAST_HOPS, IPV6_MULTICAST_IF,
+    IPV6_MULTICAST_LOOP, IPV6_V6ONLY, IP_ADD_MEMBERSHIP, IP_DONTFRAGMENT, IP_DROP_MEMBERSHIP,
+    IP_MREQ, IP_MULTICAST_IF, IP_MULTICAST_LOOP, IP_MULTICAST_TTL, MSG_PEEK, SIO_UDP_CONNRESET,
+    SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_BROADCAST, SO_RCVBUF, SO_REUSEADDR,
     WSABUF,
 };
 
@@ -27,6 +31,17 @@ struct Late {
     place: Arc<Place>,
     bytes: Vec<u8>,
     to: Option<Address>,
+}
+
+/// A network by its number, where the host wants an IPv4 address of it: one that begins with 0.
+fn by_number(network: u32) -> u32 {
+    network.to_be()
+}
+
+fn v4(address: u32) -> IN_ADDR {
+    IN_ADDR {
+        S_un: IN_ADDR_0 { S_addr: address },
+    }
 }
 
 fn anyone(ipv6: bool, port: u16) -> SocketAddr {
@@ -235,12 +250,72 @@ impl Socket {
     }
 
     pub(super) fn set(&self, setting: Setting) {
-        if let (Ok(socket), Setting::Whole(whole)) = (self.socket(), setting) {
-            let whole = u32::from(whole);
-            sockets::set(socket, IPPROTO_IP, IP_DONTFRAGMENT, &whole);
-            if self.ipv6 {
-                sockets::set(socket, IPPROTO_IPV6, IPV6_DONTFRAG, &whole);
+        let Ok(socket) = self.socket() else { return };
+        match setting {
+            Setting::Whole(whole) => {
+                let whole = u32::from(whole);
+                sockets::set(socket, IPPROTO_IP, IP_DONTFRAGMENT, &whole);
+                if self.ipv6 {
+                    sockets::set(socket, IPPROTO_IPV6, IPV6_DONTFRAG, &whole);
+                }
             }
+            Setting::Broadcast(may) => {
+                sockets::set(socket, SOL_SOCKET, SO_BROADCAST, &u32::from(may));
+            }
+            Setting::Group(to) => Self::send_to_groups(socket, to),
+            Setting::NoDelay(_) | Setting::KeepAlive(_) | Setting::Reset => {}
+        }
+    }
+
+    fn send_to_groups(socket: SOCKET, to: Group) {
+        let (hops, here) = (u32::from(to.hops), u32::from(to.here));
+        if to.ipv6 {
+            sockets::set(socket, IPPROTO_IPV6, IPV6_MULTICAST_IF, &to.network);
+            sockets::set(socket, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops);
+            sockets::set(socket, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &here);
+        } else {
+            sockets::set(socket, IPPROTO_IP, IP_MULTICAST_IF, &by_number(to.network));
+            sockets::set(socket, IPPROTO_IP, IP_MULTICAST_TTL, &hops);
+            sockets::set(socket, IPPROTO_IP, IP_MULTICAST_LOOP, &here);
+        }
+    }
+
+    pub(super) fn group(&self, group: IpAddr, network: u32, join: bool) -> Result<(), i32> {
+        let socket = self.socket()?;
+        let done = match group {
+            IpAddr::V4(group) => {
+                let about = IP_MREQ {
+                    imr_multiaddr: v4(u32::from_ne_bytes(group.octets())),
+                    imr_interface: v4(by_number(network)),
+                };
+                let which = if join {
+                    IP_ADD_MEMBERSHIP
+                } else {
+                    IP_DROP_MEMBERSHIP
+                };
+                sockets::set(socket, IPPROTO_IP, which, &about)
+            }
+            IpAddr::V6(group) => {
+                let about = IPV6_MREQ {
+                    ipv6mr_multiaddr: IN6_ADDR {
+                        u: IN6_ADDR_0 {
+                            Byte: group.octets(),
+                        },
+                    },
+                    ipv6mr_interface: network,
+                };
+                let which = if join {
+                    IPV6_ADD_MEMBERSHIP
+                } else {
+                    IPV6_DROP_MEMBERSHIP
+                };
+                sockets::set(socket, IPPROTO_IPV6, which, &about)
+            }
+        };
+        if done {
+            Ok(())
+        } else {
+            Err(last())
         }
     }
 

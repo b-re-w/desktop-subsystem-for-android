@@ -19,7 +19,7 @@ use std::thread::JoinHandle;
 use crate::datagrams::Wanted;
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
-use crate::links::{Links, Program, Setting, BYTES};
+use crate::links::{Group, Links, Program, Setting, BYTES};
 use crate::networks::{Network, Networks};
 #[cfg(windows)]
 use crate::shown::Shown;
@@ -216,6 +216,7 @@ pub struct HostTable {
     socket_accept: unsafe extern "sysv64" fn(thread: u64, place: u64, from: *mut Address) -> i64,
     /// The host's addresses ([`Networks`]).
     networks: unsafe extern "sysv64" fn(to: *mut NetworkWords, room: u64) -> u64,
+    datagram_group: unsafe extern "sysv64" fn(link: u64, group: *const Address, join: u64) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -719,6 +720,16 @@ extern "sysv64" fn datagram_receive(link: u64, to: *mut u8, room: u64, from: *mu
     }
 }
 
+extern "sysv64" fn datagram_group(link: u64, group: *const Address, join: u64) -> i64 {
+    // SAFETY: the kernel passes an address it keeps until this returns.
+    let group = unsafe { *group };
+    links()
+        .map_or(Ok(()), |links| {
+            links.group(link, group.get().ip(), group.scope, join != 0)
+        })
+        .map_or_else(|error| -i64::from(error), |()| 0)
+}
+
 extern "sysv64" fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64) -> i64 {
     // SAFETY: the kernel passes an address it keeps until this returns.
     let at = unsafe { (*at).get() };
@@ -796,6 +807,13 @@ extern "sysv64" fn link_set(link: u64, which: u64, value: u64) {
         2 => Setting::KeepAlive(value.try_into().unwrap_or(u32::MAX)),
         3 => Setting::Reset,
         4 => Setting::Whole(value != 0),
+        5 => Setting::Broadcast(value != 0),
+        6 | 7 => Setting::Group(Group {
+            ipv6: which == 7,
+            network: value as u32,
+            hops: (value >> 32) as u8,
+            here: value >> 40 != 0,
+        }),
         _ => return,
     };
     if let Some(links) = links() {
@@ -1637,6 +1655,7 @@ on_the_hosts_stack! {
     table_socket_listen => socket_listen;
     table_socket_accept => socket_accept;
     table_networks => networks;
+    table_datagram_group => datagram_group;
 }
 
 extern "sysv64" {
@@ -1741,6 +1760,7 @@ extern "sysv64" {
     fn table_socket_listen(thread: u64, place: u64, backlog: u64) -> i64;
     fn table_socket_accept(thread: u64, place: u64, from: *mut Address) -> i64;
     fn table_networks(to: *mut NetworkWords, room: u64) -> u64;
+    fn table_datagram_group(link: u64, group: *const Address, join: u64) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -1992,6 +2012,7 @@ pub fn run_with(
         socket_listen: table_socket_listen,
         socket_accept: table_socket_accept,
         networks: table_networks,
+        datagram_group: table_datagram_group,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

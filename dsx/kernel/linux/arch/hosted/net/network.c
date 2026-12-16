@@ -334,6 +334,30 @@ static bool is_hosts(const void *bytes, bool ipv6, unsigned int index)
 	return found;
 }
 
+unsigned int hosted_network_at(__be32 address)
+{
+	const struct networks *list;
+	unsigned int found = 0, i;
+
+	rcu_read_lock();
+	list = rcu_dereference(networks);
+	for (i = 0; list && i < list->count && !found; i++)
+		if (!address || (!list->each[i].ipv6 && v4_of(&list->each[i]) == address))
+			found = list->each[i].index;
+	rcu_read_unlock();
+	return found;
+}
+
+bool hosted_network_is(unsigned int index)
+{
+	bool found;
+
+	rcu_read_lock();
+	found = index && network(NULL, hosted_network_number(index), false);
+	rcu_read_unlock();
+	return found;
+}
+
 /*
  * The kernel lets a socket have an address that is on no device when the program says so
  * (IP_FREEBIND). Here the kernel says it, for this one call.
