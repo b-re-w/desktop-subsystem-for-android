@@ -387,10 +387,10 @@ jobs:
         run: |
           cargo build -q -p dsx-process
           status=0
-          timeout 240 target/debug/dsx-process-kernel.exe --memory 256 ../.scratch/kernel-core/out-bpf/vmlinux < /dev/null > "$RUNNER_TEMP/bpf.txt" 2>&1 || status=$?
-          grep -a "FAIL\|jited:0\|test_bpf:.*Summary" "$RUNNER_TEMP/bpf.txt" | head -n 60 || true
+          timeout 240 target/debug/dsx-process-kernel.exe --memory 256 ../.scratch/kernel-core/out-bpf/vmlinux "rdinit=/none" < /dev/null > "$RUNNER_TEMP/bpf.txt" 2>&1 || status=$?
+          grep -a "FAIL\|jited:0\|bpf_test:.*Summary" "$RUNNER_TEMP/bpf.txt" | head -n 60 || true
           echo "the host process ended with $status (124: it was still running after four minutes)"
-          for tests in "test_bpf: Summary" "test_tail_calls: Summary"; do
+          for tests in "bpf_test: Summary" "test_tail_calls: Summary"; do
             if ! grep -aE "$tests: [0-9]+ PASSED, 0 FAILED, \[([0-9]+)/\1 JIT'ed\]" "$RUNNER_TEMP/bpf.txt"; then
               echo "not every program passed as the processor's own code ($tests)" >&2
               tail -n 24 "$RUNNER_TEMP/bpf.txt"
