@@ -1,7 +1,7 @@
 //! A system call's way to the kernel's side of a channel and back.
 #![cfg(all(windows, target_arch = "x86_64"))]
 
-use dsx_syscall::{Call, Channel, Request};
+use dsx_syscall::{Call, Channel, Reply, Request};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -107,4 +107,27 @@ fn fr52_a_process_the_owner_starts_does_not_inherit_a_channel() {
             "a process is given its channels, they do not come with being started"
         );
     }
+}
+
+#[test]
+fn nfr1_a_long_wait_is_told_of_once_and_goes_on() {
+    let channel = Arc::new(Channel::create(Duration::ZERO).unwrap());
+    let there = channel.clone();
+    let (told, hears) = std::sync::mpsc::channel();
+    let caller = std::thread::spawn(move || {
+        let told = || told.send(()).unwrap();
+        let quick = Duration::from_secs(60);
+        let first = there.request_or_after(Request::Syscall(call(1)), quick, &told);
+        assert!(matches!(first, Some(Reply::Return(2))));
+        let soon = Duration::from_millis(10);
+        there.request_or_after(Request::Syscall(call(2)), soon, &told)
+    });
+    channel.next().expect("a call");
+    channel.answer(2);
+    channel.next().expect("another call");
+    hears.recv().expect("told of the long wait");
+    std::thread::sleep(Duration::from_millis(50));
+    channel.answer(3);
+    assert!(matches!(caller.join().unwrap(), Some(Reply::Return(3))));
+    assert!(hears.recv().is_err(), "told of more than one long wait");
 }

@@ -7,6 +7,7 @@
 
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};
+use std::time::Duration;
 
 const CODE_AT: u64 = 0x40_0000;
 const DATA_AT: u64 = 0x60_0000;
@@ -316,7 +317,7 @@ fn fr48_a_thread_whose_code_runs_stops_when_the_host_asks() {
             running.wait();
             // The other host thread is in the compartment by now, or about to enter it:
             // both are covered.
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
             compartment.stop(place).unwrap();
         });
         running.wait();
@@ -639,7 +640,7 @@ fn fr48_a_thread_with_the_trap_flag_leaves_after_each_instruction() {
 }
 
 /// Longer than a processor rests before another thread may have it.
-const A_WHILE: std::time::Duration = std::time::Duration::from_millis(5);
+const A_WHILE: std::time::Duration = Duration::from_millis(5);
 
 #[test]
 fn nfr1_threads_that_wait_leave_their_processors_to_others_and_keep_their_registers() {
@@ -772,10 +773,15 @@ fn nfr1_a_compartment_that_rests_goes_on_where_it_was() {
             (number, thread)
         })
         .collect();
-    assert!(compartment.rest().unwrap());
+    let hour = Duration::from_secs(3600);
+    assert!(!compartment.rest(hour).unwrap(), "a thread just ran");
+    assert!(compartment.rest(Duration::ZERO).unwrap());
     assert!(compartment.rests());
     assert_eq!(compartment.processors(), 0);
-    assert!(!compartment.rest().unwrap(), "it rests already");
+    assert!(
+        !compartment.rest(Duration::ZERO).unwrap(),
+        "it rests already"
+    );
 
     // One that ends meanwhile and one that is asked to stop do not wake it.
     threads.pop();
@@ -814,7 +820,7 @@ fn nfr1_what_changes_while_a_compartment_rests_is_so_when_it_runs_again() {
             (at, thread)
         })
         .into();
-    assert!(compartment.rest().unwrap());
+    assert!(compartment.rest(Duration::ZERO).unwrap());
     compartment.detach(DATA_AT, page.len()).unwrap();
     // SAFETY: the page outlives the compartment's use of it.
     unsafe {
@@ -853,14 +859,14 @@ fn nfr1_a_compartment_rests_between_the_runs_of_many_threads() {
                     assert_eq!(thread.run().unwrap(), Exit::Syscall);
                     let now = thread.get(&[Reg::Rbx, Reg::Rax]).unwrap();
                     assert_eq!(now, [round, 7]);
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    std::thread::sleep(Duration::from_millis(2));
                 }
                 over.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             });
         }
         let mut rested = 0;
         while over.load(std::sync::atomic::Ordering::SeqCst) < 8 {
-            rested += u32::from(compartment.rest().unwrap());
+            rested += u32::from(compartment.rest(Duration::ZERO).unwrap());
             std::thread::yield_now();
         }
         rested
@@ -894,7 +900,7 @@ fn fr54_the_time_stamp_is_the_hosts_before_and_after_a_rest() {
             assert!(near.contains(&now), "round {round}: {before} {now} {after}");
             last = now;
         }
-        assert!(compartment.rest().unwrap());
+        assert!(compartment.rest(Duration::ZERO).unwrap());
     }
 }
 
@@ -906,7 +912,7 @@ fn nfr1_threads_that_wake_a_compartment_together_do_not_wait_for_each_other() {
     let (compartment, _text, _page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
     const THREADS: usize = 4;
     for _ in 0..20 {
-        assert!(compartment.rest().unwrap());
+        assert!(compartment.rest(Duration::ZERO).unwrap());
         let start = std::sync::Barrier::new(THREADS);
         let (inside, places) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
@@ -924,9 +930,55 @@ fn nfr1_threads_that_wake_a_compartment_together_do_not_wait_for_each_other() {
             // Each is stopped while the others still run.
             for _ in 0..THREADS {
                 let place = places.recv().unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(5));
                 compartment.stop(place).unwrap();
             }
         });
+    }
+}
+
+#[test]
+fn nfr1_a_compartment_over_a_pool_rests_without_a_view_of_it() {
+    use dsx_memory::{AddressSpace, Change, Pool, PAGE};
+    use std::sync::Arc;
+    let Some(_turn) = hypervisor() else { return };
+    // again: mov rax, [rdi]; syscall; jmp again
+    let code = [0x48, 0x8B, 0x07, 0x0F, 0x05, 0xEB, 0xF9];
+    let kernels = Pool::create(16 * PAGE).unwrap();
+    kernels.commit(0, 2 * PAGE).unwrap();
+    kernels.write(0, &code).unwrap();
+    // SAFETY: the handle is this process's own. Both views are leaked, so nobody closes it twice.
+    let pool = Arc::new(unsafe { Pool::open(kernels.handle(), kernels.len()) }.unwrap());
+    std::mem::forget(pool.clone());
+    let compartment = Compartment::over(SyscallTrap::Target, pool.clone()).expect("made");
+    let mut space = AddressSpace::new(pool.clone());
+    let map = |guest, at, access| Change::Map {
+        guest,
+        pages: 1,
+        at,
+        access,
+    };
+    let changes = [
+        map(CODE_AT, 0, Access::READ_EXECUTE),
+        map(DATA_AT, PAGE, Access::READ_WRITE),
+    ];
+    space.apply(&compartment, &changes).unwrap();
+    let mut thread = compartment
+        .thread(CODE_AT, DATA_AT + 0x1000)
+        .expect("a thread");
+    thread.set(&[(Reg::Rdi, Value::Word(DATA_AT))]).unwrap();
+    for round in 1..5u64 {
+        kernels.write(PAGE, &round.to_le_bytes()).unwrap();
+        assert_eq!(thread.run().unwrap(), Exit::Syscall);
+        assert_eq!(thread.get(&[Reg::Rax]).unwrap(), [round]);
+        assert!(compartment.rest(Duration::ZERO).unwrap());
+        if round == 3 {
+            let awake = compartment.awake().unwrap();
+            assert!(!compartment.rest(Duration::ZERO).unwrap(), "it is in use");
+            let mut read = [0; 8];
+            pool.read(PAGE, &mut read).unwrap();
+            assert_eq!(u64::from_le_bytes(read), round);
+            drop(awake);
+        }
     }
 }

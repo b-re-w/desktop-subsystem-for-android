@@ -15,11 +15,13 @@ mod processors;
 
 use super::{Error, SyscallTrap};
 use crate::x86_64::{Reg, Value, TOP_TABLE};
+use dsx_memory::Pool;
 use processors::{Processor, Processors, Seat, Seats};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
+use std::time::Duration;
 use windows_sys::Win32::System::Hypervisor::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
@@ -54,6 +56,8 @@ pub struct Compartment {
     /// Held by whoever makes the partition again. Without it a second one would wait to write
     /// until the first one's code leaves, and nobody could stop that code meanwhile.
     waking: Mutex<()>,
+    /// Its view is there only while the partition is, if the memory attached is a pool's.
+    pool: Option<Arc<Pool>>,
     /// The memory that is attached, by where it is in the compartment.
     regions: Mutex<BTreeMap<u64, Region>>,
     seats: Seats,
@@ -62,6 +66,9 @@ pub struct Compartment {
     /// Where the one who tells waits for the threads that were inside.
     followed: (Mutex<()>, Condvar),
 }
+
+/// Keeps the compartment from resting.
+pub struct Awake<'a>(#[allow(dead_code)] RwLockReadGuard<'a, Option<Partition>>);
 
 /// The hypervisor's part of a compartment.
 struct Partition {
@@ -202,9 +209,10 @@ impl Drop for Partition {
 }
 
 impl Compartment {
-    pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
+    pub fn new(trap: SyscallTrap, pool: Option<Arc<Pool>>) -> Result<Self, Error> {
         Ok(Compartment {
             trap,
+            pool,
             partition: RwLock::new(Some(Partition::new(trap)?)),
             waking: Mutex::default(),
             regions: Mutex::default(),
@@ -231,6 +239,9 @@ impl Compartment {
             drop(held);
             let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
             if self.rests() {
+                if let Some(pool) = &self.pool {
+                    pool.come_back()?;
+                }
                 let made = Partition::new(self.trap)?;
                 *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
             }
@@ -242,19 +253,31 @@ impl Compartment {
         self.regions.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    pub fn rest(&self) -> Result<bool, Error> {
+    pub fn rest(&self, quiet: Duration) -> Result<bool, Error> {
         let Ok(mut held) = self.partition.try_write() else {
             return Ok(false);
         };
         let Some(partition) = held.as_ref() else {
             return Ok(false);
         };
+        if !partition.processors.unused_for(quiet) {
+            return Ok(false);
+        }
         partition.processors.clear(&self.seats)?;
         for region in self.regions().values_mut() {
             region.there = false;
         }
         *held = None;
+        if let Some(pool) = &self.pool {
+            // SAFETY: no partition has its pages, and whoever else reaches them holds the
+            // partition for reading ([`Compartment::awake`]), which nobody does now.
+            unsafe { pool.leave() }?;
+        }
         Ok(true)
+    }
+
+    pub fn awake(&self) -> Result<Awake<'_>, Error> {
+        Ok(Awake(self.standing()?))
     }
 
     pub fn rests(&self) -> bool {

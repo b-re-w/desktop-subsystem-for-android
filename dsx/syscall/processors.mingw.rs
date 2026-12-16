@@ -331,6 +331,12 @@ impl Processors {
         self.rests();
     }
 
+    /// Whether no thread used a processor for this long.
+    pub fn unused_for(&self, long: Duration) -> bool {
+        let last = self.all().map(|one| one.since.load(Ordering::Relaxed));
+        self.now().saturating_sub(last.max().unwrap_or(0)) >= long.as_nanos() as u64
+    }
+
     /// Has every thread keep its registers itself, so that the partition can go. No thread uses
     /// a processor meanwhile.
     pub fn clear(&self, seats: &Seats) -> Result<(), Error> {

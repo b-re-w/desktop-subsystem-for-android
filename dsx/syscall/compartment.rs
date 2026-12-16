@@ -12,7 +12,7 @@ use crate::extended::{self, Layout};
 use crate::tables::Tables;
 use crate::x86_64::{self, Reg, Value};
 pub use dsx_memory::{Access, Memory};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
@@ -139,7 +139,18 @@ impl Compartment {
     /// of its own. Windows refuses memory for a second one in the same process (measured on
     /// Windows 11 build 26300: the first attach fails with 0xC0370008).
     pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
-        let host = host::Compartment::new(trap)?;
+        Self::make(trap, None)
+    }
+
+    /// A compartment as [`Compartment::new`] makes it, for the pages of `pool`, which this
+    /// process opened. While the compartment rests, the process has no view of the pool
+    /// either, so whoever reaches its pages here keeps it from resting ([`Compartment::awake`]).
+    pub fn over(trap: SyscallTrap, pool: Arc<dsx_memory::Pool>) -> Result<Self, Error> {
+        Self::make(trap, Some(pool))
+    }
+
+    fn make(trap: SyscallTrap, pool: Option<Arc<dsx_memory::Pool>>) -> Result<Self, Error> {
+        let host = host::Compartment::new(trap, pool)?;
         let mut tables = Tables::new();
         // SAFETY: the fixed pages live as long as `tables`, which the drop order of the fields
         // releases after the compartment.
@@ -307,13 +318,18 @@ impl Compartment {
     /// this cannot give each of them a place of its own.
     pub const MAX_THREADS: usize = host::MAX_THREADS;
 
-    /// Gives the host back what the hypervisor holds for the compartment, unless a thread uses
-    /// it now. What is attached stays attached and every thread keeps its registers. The next
-    /// thread that runs or is looked at has it all made again, which takes about 10 ms, so this
-    /// is for a process that waits for long. Returns whether the compartment rests now and did
-    /// not before.
-    pub fn rest(&self) -> Result<bool, Error> {
-        self.host.rest()
+    /// Gives the host back what the hypervisor holds for the compartment, unless a thread used
+    /// it within the last `quiet`. What is attached stays attached and every thread keeps its
+    /// registers. The next thread that runs or is looked at has it all made again, which takes
+    /// about 10 ms, so this is for a process that waits for long. Returns whether the
+    /// compartment rests now and did not before.
+    pub fn rest(&self, quiet: std::time::Duration) -> Result<bool, Error> {
+        self.host.rest(quiet)
+    }
+
+    /// Keeps the compartment from resting until the result goes. One that rests is made again.
+    pub fn awake(&self) -> Result<host::Awake<'_>, Error> {
+        self.host.awake()
     }
 
     /// Whether the compartment rests ([`Compartment::rest`]).
