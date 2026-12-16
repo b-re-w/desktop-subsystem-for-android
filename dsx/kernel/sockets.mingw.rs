@@ -8,11 +8,12 @@ use std::sync::{Arc, OnceLock};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{self as win32, HANDLE};
 use windows_sys::Win32::Networking::WinSock::{
-    self as winsock, bind, closesocket, getsockname, setsockopt, shutdown, WSAIoctl, WSAStartup,
-    AF_INET, AF_INET6, IN6_ADDR, IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, LINGER,
-    LPFN_CONNECTEX, SD_SEND, SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN,
-    SOCKADDR_IN6, SOCKADDR_IN6_0, SOCKADDR_STORAGE, SOCKET, SOL_SOCKET, SO_KEEPALIVE, SO_LINGER,
-    SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPIDLE, TCP_NODELAY, WSADATA, WSAID_CONNECTEX,
+    self as winsock, bind, closesocket, getsockname, ioctlsocket, recv, setsockopt, shutdown,
+    WSAGetLastError, WSAIoctl, WSARecv, WSAStartup, AF_INET, AF_INET6, FIONBIO, IN6_ADDR,
+    IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, LINGER, LPFN_CONNECTEX, SD_SEND,
+    SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_IN6_0,
+    SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_KEEPALIVE, SO_LINGER,
+    SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPIDLE, TCP_NODELAY, WSABUF, WSADATA, WSAID_CONNECTEX,
 };
 
 /// The version of the host's sockets this asks for: 2.2.
@@ -183,9 +184,9 @@ impl Stream {
     }
 }
 
-fn came(link: &Arc<Link>, result: u32, count: usize) {
+fn stirred(link: &Arc<Link>, result: u32, _: usize) {
     match result {
-        0 => link.came(count),
+        0 => link.stirred(),
         error => link.failed(true, error_number(error)),
     }
 }
@@ -220,8 +221,48 @@ fn reached(link: &Arc<Link>, result: u32, _: usize) {
 }
 
 impl Carrier for Stream {
-    fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
-        self.0.read(link, came, to, room).map_err(number_of)
+    /// The host keeps what comes until it is asked for, and this is told of it without a place
+    /// for it.
+    fn read(&self, link: &Arc<Link>, _: *mut u8, _: usize) -> Result<(), i32> {
+        self.0
+            .start(link, stirred, |socket, under| {
+                let nowhere = WSABUF {
+                    len: 0,
+                    buf: std::ptr::null_mut(),
+                };
+                let mut flags = 0;
+                // SAFETY: the list is read during the call, and what is under way is the pool's.
+                let error = unsafe {
+                    WSARecv(
+                        socket as SOCKET,
+                        &nowhere,
+                        1,
+                        std::ptr::null_mut(),
+                        &mut flags,
+                        under,
+                        None,
+                    )
+                };
+                i32::from(error == 0)
+            })
+            .map_err(number_of)
+    }
+
+    fn watches(&self) -> bool {
+        true
+    }
+
+    fn take(&self, to: *mut u8, room: usize) -> Result<Option<usize>, i32> {
+        let socket = self.0.handle().ok_or(0)? as SOCKET;
+        // SAFETY: the memory is the link's, as large as is said.
+        match unsafe { recv(socket, to, room as i32, 0) } {
+            // SAFETY: nothing was called since.
+            SOCKET_ERROR => match unsafe { WSAGetLastError() } {
+                winsock::WSAEWOULDBLOCK => Ok(None),
+                error => Err(error_number(error as u32)),
+            },
+            count => Ok(Some(count as usize)),
+        }
     }
 
     fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32> {
@@ -300,6 +341,11 @@ pub(super) fn connect(
     let (at, length) = from.at();
     // SAFETY: an address as long as is said.
     if unsafe { bind(socket, at, length) } != 0 {
+        return Err(last());
+    }
+    let mut at_once = 1;
+    // SAFETY: a word of this function's. What is under way on the socket is not changed by it.
+    if unsafe { ioctlsocket(socket, FIONBIO, &mut at_once) } != 0 {
         return Err(last());
     }
     let begin = connect_ex(socket).flatten().ok_or_else(last)?;

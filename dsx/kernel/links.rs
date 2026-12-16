@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::mem::MaybeUninit;
 use std::net::SocketAddr;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -103,12 +104,22 @@ pub struct Program {
 }
 
 /// Takes the bytes of one connection between this process's memory and the host. Each call
-/// starts something, or says why not as the kernel's error number, 0 for none; [`Link::came`] or [`Link::went`] then
-/// says once how it ended, from a thread of the host's, never from inside the call. The memory is
-/// the connection's, which the carrier keeps until then.
+/// starts something, or says why not as the kernel's error number, 0 for none; [`Link::came`] or
+/// [`Link::went`] then says once how it ended, from a thread of the host's, never from inside the
+/// call. The memory is the connection's, which the carrier keeps until then.
 trait Carrier: Send + Sync {
     fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32>;
     fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32>;
+    /// Whether [`Carrier::read`] needs no memory, and only has [`Link::stirred`] called once
+    /// there is something to [`Carrier::take`].
+    fn watches(&self) -> bool {
+        false
+    }
+    /// Takes what is there already, without waiting: so many bytes, 0 at the stream's end, or
+    /// `None` when there is nothing after all.
+    fn take(&self, _to: *mut u8, _room: usize) -> Result<Option<usize>, i32> {
+        Ok(None)
+    }
     /// Has what was started end soon.
     fn cancel(&self);
     /// Whether the other side may still take bytes when none come from it any more.
@@ -126,24 +137,28 @@ trait Carrier: Send + Sync {
     fn close(&self);
 }
 
-/// Bytes that wait, round and round in the same memory.
+/// Bytes that wait, round and round in the same memory. The memory is there while bytes wait or
+/// are being put: most connections of most programs are quiet nearly always.
+#[derive(Default)]
 struct Ring {
-    bytes: Box<[u8]>,
+    bytes: Option<Box<[MaybeUninit<u8>]>>,
     from: usize,
     length: usize,
 }
 
 impl Ring {
-    fn new() -> Self {
-        Self {
-            bytes: vec![0; ROOM].into(),
-            from: 0,
-            length: 0,
+    /// Gives the memory back if no bytes wait. Nobody may have a place in it.
+    fn rest(&mut self) {
+        if self.length == 0 {
+            *self = Self::default();
         }
     }
 
     /// The first of the bytes that wait, as many as lie together.
     fn waiting(&mut self) -> (*mut u8, usize) {
+        if self.length == 0 {
+            return (ptr::null_mut(), 0);
+        }
         let together = self.length.min(ROOM - self.from);
         (self.at(self.from), together)
     }
@@ -156,8 +171,9 @@ impl Ring {
     }
 
     fn at(&mut self, offset: usize) -> *mut u8 {
+        let bytes = (self.bytes).get_or_insert_with(|| Box::new_uninit_slice(ROOM));
         // SAFETY: an offset into the memory.
-        unsafe { self.bytes.as_mut_ptr().add(offset) }
+        unsafe { bytes.as_mut_ptr().add(offset).cast() }
     }
 
     fn put(&mut self, count: usize) {
@@ -176,6 +192,8 @@ struct State {
     back: Ring,
     reading: bool,
     writing: bool,
+    /// The kernel has a place in `out` that it is putting bytes to.
+    putting: bool,
     made: bool,
     /// The guest's side sends nothing more.
     finish: bool,
@@ -292,6 +310,29 @@ impl Link {
         self.tell();
     }
 
+    /// There is something to take for a carrier that only [`Carrier::watches`].
+    fn stirred(self: &Arc<Self>) {
+        let mut state = self.state();
+        state.reading = false;
+        let (to, room) = state.back.space();
+        match self
+            .carrier
+            .get()
+            .map_or(Ok(None), |carrier| carrier.take(to, room))
+        {
+            Ok(None) => {}
+            Ok(Some(0)) => state.ended = true,
+            Ok(Some(count)) => state.back.put(count),
+            Err(error) => {
+                drop(state);
+                return self.failed(true, error);
+            }
+        }
+        self.go_on(&mut state);
+        drop(state);
+        self.tell();
+    }
+
     /// What [`Carrier::write`] started ended: so many bytes went, 0 when none can any more.
     fn went(self: &Arc<Self>, count: usize) {
         let mut state = self.state();
@@ -339,7 +380,11 @@ impl Link {
             carrier.finish();
         }
         if !state.ended && !state.reading && state.back.length < ROOM {
-            let (to, room) = state.back.space();
+            let (to, room) = if carrier.watches() {
+                (ptr::null_mut(), 0)
+            } else {
+                state.back.space()
+            };
             match carrier.read(self, to, room) {
                 Ok(()) => state.reading = true,
                 Err(error) => {
@@ -351,6 +396,12 @@ impl Link {
         if state.ended && state.broken && !state.reading && !state.writing && !state.closed {
             state.closed = true;
             carrier.close();
+        }
+        if !state.reading || carrier.watches() {
+            state.back.rest();
+        }
+        if !state.writing && !state.putting {
+            state.out.rest();
         }
     }
 
@@ -422,10 +473,11 @@ impl Links {
             links: Arc::downgrade(&self.shared),
             carrier: std::sync::OnceLock::new(),
             state: Mutex::new(State {
-                out: Ring::new(),
-                back: Ring::new(),
+                out: Ring::default(),
+                back: Ring::default(),
                 reading: false,
                 writing: false,
+                putting: false,
                 made: false,
                 finish: false,
                 finished: false,
@@ -517,15 +569,23 @@ impl Links {
         .sum()
     }
 
-    /// Where to put bytes to be sent, and how many. They go with [`Links::sent`]; until then
-    /// nobody else touches that memory.
+    /// Where to put bytes to be sent, and how many. Where there is room, [`Links::sent`] says
+    /// how many were put, also when it is none; until then nobody else touches that memory.
     pub fn space(&self, link: u64) -> (*mut u8, usize) {
-        (self.link(link)).map_or((ptr::null_mut(), 0), |link| link.state().out.space())
+        (self.link(link)).map_or((ptr::null_mut(), 0), |link| {
+            let mut state = link.state();
+            if state.out.length == ROOM {
+                return (ptr::null_mut(), 0);
+            }
+            state.putting = true;
+            state.out.space()
+        })
     }
 
     pub fn sent(&self, link: u64, count: usize) {
         if let Some(link) = self.link(link) {
             let mut state = link.state();
+            state.putting = false;
             state.out.put(count);
             link.go_on(&mut state);
         }

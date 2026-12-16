@@ -174,8 +174,7 @@ int hosted_link_send(struct sock *sk, unsigned long link, struct msghdr *msg)
 		}
 		room = min_t(size_t, room, msg_data_left(msg));
 		copied = copy_from_iter(to, room, &msg->msg_iter);
-		if (copied)
-			hosted_host->link_sent(link, copied);
+		hosted_host->link_sent(link, copied);
 		done += copied;
 		if (copied < room) {
 			error = -EFAULT;
