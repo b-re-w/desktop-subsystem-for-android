@@ -3,7 +3,7 @@
 //!
 //! These need the computer's hypervisor. Where it is off, each test says so and passes without
 //! running.
-#![cfg(windows)]
+#![cfg(all(windows, target_arch = "x86_64"))]
 
 use dsx_kernel::owners::Owner;
 use dsx_kernel::shown::Shown;

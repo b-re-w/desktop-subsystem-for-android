@@ -1,5 +1,5 @@
 //! A system call's way to the kernel's side of a channel and back.
-#![cfg(windows)]
+#![cfg(all(windows, target_arch = "x86_64"))]
 
 use dsx_syscall::{Call, Channel, Request};
 use std::sync::Arc;

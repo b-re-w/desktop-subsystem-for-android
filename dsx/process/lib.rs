@@ -23,11 +23,11 @@ pub mod awake;
 #[cfg(windows)]
 pub mod contain;
 pub mod follower;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod guest;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod guests;
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod kernel;
 pub mod session;
 mod start;

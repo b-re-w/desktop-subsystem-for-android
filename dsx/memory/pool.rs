@@ -261,6 +261,7 @@ impl Pool {
     /// what is in them, and this process has them again when it next touches them. A process
     /// that attached a page holds it from then on, and so would keep its memory from the host
     /// after the kernel freed it.
+    #[cfg(windows)]
     pub(crate) fn let_go(&self, at: u64, len: u64) {
         debug_assert!(self.check(at, len).is_ok() && at % PAGE == 0 && len % PAGE == 0);
         self.host.let_go(at, len);
