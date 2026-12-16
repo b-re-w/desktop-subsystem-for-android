@@ -1267,8 +1267,17 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     for note in &config.package_notes {
         eprintln!("{build}: {note}");
     }
-    move_user_data_folders(&config, build);
-    prepare_machine_tmp(&config, build);
+    // Run by hand beside an installation, as the user: the users' folders and disks are the
+    // installation's, and the folder for a start's files is this user's to write.
+    let beside_installation = config.kernel_process.is_some();
+    if beside_installation {
+        for why in crate::paths::clear_tmp(&config.machine_root().tmp()) {
+            eprintln!("{build}: {why}");
+        }
+    } else {
+        move_user_data_folders(&config, build);
+        prepare_machine_tmp(&config, build);
+    }
     let store = service_settings_store(&config, build);
     // Group Policy wins over what users choose, and is followed without a restart.
     let org_policy = dsa_host_core::org_policy::OrganizationPolicy::follow(
@@ -1516,8 +1525,10 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             None
         }
     };
-    take_old_trace_markers(&config, &*store, build);
-    move_user_disks(&config, build);
+    if !beside_installation {
+        take_old_trace_markers(&config, &*store, build);
+        move_user_disks(&config, build);
+    }
     let host_memory: Arc<dyn HostMemory> = Arc::new(WindowsHostMemory);
     let mut service = dsa_host_core::android_api::service(androids.clone(), build)
         .with_data_reset(Arc::new(crate::data_reset::windows_data_reset(
