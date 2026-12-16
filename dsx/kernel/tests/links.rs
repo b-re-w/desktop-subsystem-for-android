@@ -1,5 +1,5 @@
 //! A program of the host that the guest reaches by name.
-#![cfg(all(windows, target_arch = "x86_64"))]
+#![cfg(windows)]
 
 use dsx_kernel::links::{Keeper, Links, Program, BROKEN, BYTES, ENDED, MADE, ROOM, SPACE};
 use std::fs::File;

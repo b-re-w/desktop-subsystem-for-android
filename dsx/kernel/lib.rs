@@ -24,11 +24,11 @@ pub mod fault;
 pub mod image;
 pub mod links;
 pub mod listens;
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod owners;
-#[cfg(all(target_arch = "x86_64", windows))]
+#[cfg(windows)]
 pub mod shown;
-#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod spaces;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod start;
