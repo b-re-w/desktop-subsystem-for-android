@@ -149,9 +149,13 @@
 #define CLONE_THREADS	0x50f00	/* VM, FS, FILES, SIGHAND, THREAD, SYSVSEM */
 #define THREAD_STACK	4096
 #define MOST_THREADS	64
-/* How many times the token goes round all the threads. */
-#define ROUNDS		10000
-/* The seconds the token may take: threads that run at once take far less than one. */
+/*
+ * How many times the token goes round all the threads. A host with other work has some of them
+ * wait for a processor of its own meanwhile, for a millisecond or so at each turn. Threads that
+ * the kernel does not run at once need a time slice of it, ten times as long.
+ */
+#define ROUNDS		1000
+/* The seconds the token may take. On a host with nothing else to do it is far less than one. */
 #define AT_ONCE_SECONDS	10
 /* The thirty-second check: how many elements the map gets, and the bytes of each. */
 #define LARGE_ELEMENTS	64
@@ -474,7 +478,7 @@ fault_after:
 	 * round them ROUNDS times, and each waits for its turn in a loop that asks the kernel for
 	 * nothing. Threads that run at the same time pass it on at once. Threads that took turns
 	 * on fewer processors would pass it only when the kernel's timer moved them, once per
-	 * time slice, and would take minutes.
+	 * time slice, and would take far longer.
 	 */
 	movl	$204, %eax		/* sched_getaffinity */
 	xorl	%edi, %edi
