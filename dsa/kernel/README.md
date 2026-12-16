@@ -46,6 +46,11 @@ device. It then read a firmware node from the memory before the platform device,
 ended in `fw_devlink_parse_fwtree` or `software_node_notify` whenever that memory was not zero.
 The patch gives the PCI core the ACPI device the platform device was made from.
 
+`patches/arm64-hot-add.patch` lets an arm64 guest be given memory while it runs. The balloon
+driver refused it on every arm64 kernel, because the architecture cannot tell which NUMA node
+new memory belongs to. This kernel has no NUMA and so one node. Without it the VM kept the
+1.5 GiB it starts with.
+
 One patch is arm64 code, and it applies to the x86_64 source too because it only adds a check in
 a file that build does not compile. `patches/hyperv-init-needs-hyperv.patch` makes the arm64
 Hyper-V initcall return at once when the early detection found no Hyper-V. The WSL kernel moved
