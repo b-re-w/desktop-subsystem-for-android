@@ -2,9 +2,9 @@
 /*
  * Datagrams that leave the guest.
  *
- * A program's UDP socket is this kernel's, and reaches the guest's own addresses as ever. The
- * first time it is to reach another computer, the program's host process makes a socket of the
- * host's beside it, and what goes to other computers goes through that one, after this kernel's
+ * A program's UDP socket is this kernel's, and reaches the guest's own addresses as ever. When
+ * it takes an address that others may send to, or the first time it is to reach another computer,
+ * the program's host process makes a socket of the host's beside it, and what goes to other computers goes through that one, after this kernel's
  * policies had their say. What comes from them is put into the kernel's own socket as if a
  * device had brought it, so whoever reads the socket finds everything in one place, with the
  * kernel's limits and the filters a program or a policy set.
@@ -222,9 +222,15 @@ static int take_port(struct sock *sk, unsigned long link)
 	return 0;
 }
 
-/* Has a socket of the host's beside this one, and this one a port. Socket locked. */
+/*
+ * Has a socket of the host's beside this one, and this one a port. Socket locked. Others are told
+ * the port a socket is bound to, so the host is to have that very one. Only one that is bound
+ * within the guest may have another outside, which nobody is told.
+ */
 static int reach_out(struct sock *sk)
 {
+	struct hosted_address at;
+	unsigned long wanted = 0;
 	void *pages;
 	long link;
 	int error;
@@ -238,8 +244,21 @@ static int reach_out(struct sock *sk)
 		if (cmpxchg(&room, NULL, pages))
 			free_pages((unsigned long)pages, get_order(LONGEST));
 	}
-	link = hosted_host->datagram_open(current->thread.guest, sk->sk_family == PF_INET6,
-					  inet_sk(sk)->inet_num);
+	if (hosted_is_for_others(sk, &at)) {
+		wanted = HOSTED_DATAGRAM_EXACT;
+		/* At the address of a group, it hears what comes to the group at any of the host's. */
+		if (at.ipv6 ? ipv6_addr_is_multicast(&sk->sk_v6_rcv_saddr) :
+			      ipv4_is_multicast(inet_sk(sk)->inet_rcv_saddr))
+			memset(at.bytes, 0, sizeof(at.bytes));
+	} else {
+		memset(at.bytes, 0, sizeof(at.bytes));
+		at.ipv6 = sk->sk_family == PF_INET6;
+	}
+	if (sk->sk_reuse || sk->sk_reuseport)
+		wanted |= HOSTED_DATAGRAM_SHARED;
+	if (ipv6_only_sock(sk))
+		wanted |= HOSTED_DATAGRAM_V6ONLY;
+	link = hosted_host->datagram_open(current->thread.guest, &at, wanted);
 	if (link < 0)
 		return link;
 	error = take_port(sk, link) ?: hosted_link_join(sk, link);
@@ -445,6 +464,31 @@ static int datagram_connect(struct socket *sock, struct sockaddr *uaddr, int len
 	return error;
 }
 
+/* As for TCP: the kernel has its say first, and tries another port when it chose one. */
+static int datagram_bind(struct socket *sock, struct sockaddr *uaddr, int length)
+{
+	struct sock *sk = sock->sk;
+	struct hosted_address at;
+	int error, tries = HOSTED_PORTS_TRIED;
+
+	do {
+		error = own(sock)->bind(sock, uaddr, length);
+		if (error)
+			return error;
+		lock_sock(sk);
+		if (!link_of(sk) && hosted_is_for_others(sk, &at)) {
+			error = reach_out(sk);
+			if (error) {
+				sk->sk_prot->unhash(sk);
+				hosted_unbind(sk);
+			}
+		}
+		release_sock(sk);
+	} while (error == -EADDRINUSE &&
+		 !((struct sockaddr_in *)uaddr)->sin_port && --tries);
+	return error;
+}
+
 static int datagram_release(struct socket *sock)
 {
 	struct sock *sk = sock->sk;
@@ -507,6 +551,7 @@ static void __init take(int which, struct proto *proto, const struct proto_ops *
 
 	*made = *ops;
 	made->release = datagram_release;
+	made->bind = datagram_bind;
 	made->connect = datagram_connect;
 	made->poll = datagram_poll_both;
 	made->setsockopt = datagram_setsockopt;

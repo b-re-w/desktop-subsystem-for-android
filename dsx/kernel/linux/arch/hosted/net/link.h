@@ -39,6 +39,18 @@ int hosted_link_wait(struct sock *sk, unsigned long link, long *timeo, unsigned 
 bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 		   struct hosted_address *to);
 
+/*
+ * The address the socket is bound to, as the host is to have it. Whether others than the guest's
+ * programs are to reach it there: it is bound, and not to 127.0.0.1 or the like.
+ */
+bool hosted_is_for_others(struct sock *sk, struct hosted_address *at);
+
+/* How many ports the kernel chooses before it is said that none is free with the host too. */
+#define HOSTED_PORTS_TRIED	32
+
+/* What bind() noted is as before, for a socket that has no port of the kernel's any more. */
+void hosted_unbind(struct sock *sk);
+
 /* The other side's address, and this side's as the host has it, are the socket's from here on. */
 void hosted_note_peer(struct sock *sk, const struct hosted_address *to);
 void hosted_note_here(struct sock *sk, unsigned long link);

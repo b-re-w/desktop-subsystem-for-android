@@ -13,7 +13,8 @@ use windows_sys::Win32::Networking::WinSock::{
     IN6_ADDR_0, IN_ADDR, IN_ADDR_0, IPPROTO_TCP, LINGER, LPFN_CONNECTEX, SD_SEND,
     SIO_GET_EXTENSION_FUNCTION_POINTER, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_IN6_0,
     SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_KEEPALIVE, SO_LINGER,
-    SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPIDLE, TCP_NODELAY, WSABUF, WSADATA, WSAID_CONNECTEX,
+    SO_UPDATE_CONNECT_CONTEXT, TCP_KEEPIDLE, TCP_NODELAY, WSABUF, WSADATA, WSAEACCES,
+    WSAID_CONNECTEX,
 };
 
 /// The version of the host's sockets this asks for: 2.2.
@@ -335,6 +336,25 @@ impl Carrier for Stream {
 
     fn close(&self) {
         self.0.close();
+    }
+}
+
+/// The kernel's error number for an address another has (`EADDRINUSE`).
+const IN_USE: i32 = 98;
+
+/// Has `socket` have the address `at`.
+pub(crate) fn have(socket: usize, at: SocketAddr) -> Result<(), i32> {
+    let address = Address::of(at);
+    let (at, length) = address.at();
+    // SAFETY: an address as long as is said.
+    if unsafe { bind(socket, at, length) } == 0 {
+        return Ok(());
+    }
+    // The host says the second of a port it keeps for itself, and of one that another has and
+    // does not share. The kernel means a right of the program's by that, which it looked at.
+    match last_error() {
+        WSAEACCES => Err(IN_USE),
+        error => Err(error_number(error as u32)),
     }
 }
 

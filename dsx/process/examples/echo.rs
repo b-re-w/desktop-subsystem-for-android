@@ -9,7 +9,8 @@
 //! With `PEER_ADDRESS` in the environment, the same is to be had over TCP and UDP at an address this
 //! computer has in its network. The file of that name gets the address, one where nobody listens
 //! and one that calls back, each as a program of the guest hands it to its kernel. Whoever sends
-//! the last one the number of a port is connected to there, hears `calling` and then itself.
+//! the last one the numbers of two ports is connected to at the first, hears `calling` and then
+//! itself there, and gets `calling` as a datagram at the second.
 
 #[cfg(windows)]
 fn main() {
@@ -59,9 +60,13 @@ mod network {
     }
 
     fn call(mut who: TcpStream) -> Result<u64> {
-        let mut port = [0; 2];
-        who.read_exact(&mut port)?;
-        let mut there = TcpStream::connect((who.peer_addr()?.ip(), u16::from_be_bytes(port)))?;
+        let mut ports = [0; 4];
+        who.read_exact(&mut ports)?;
+        let [a, b, c, d] = ports;
+        let ip = who.peer_addr()?.ip();
+        let datagrams = UdpSocket::bind((who.local_addr()?.ip(), 0))?;
+        datagrams.send_to(b"calling\n", (ip, u16::from_be_bytes([c, d])))?;
+        let mut there = TcpStream::connect((ip, u16::from_be_bytes([a, b])))?;
         there.write_all(b"calling\n")?;
         back(&there)
     }

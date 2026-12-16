@@ -1,7 +1,8 @@
 //! The datagrams a guest exchanges with other computers.
 //!
-//! A socket of the guest's for datagrams has one of the host's beside it from the first time it
-//! reaches out, and the two have the same port where the host has it free. What comes is taken
+//! A socket of the guest's for datagrams has one of the host's beside it from when it takes an
+//! address for others to send to, or from the first time it reaches out. The two have the same
+//! port. What comes is taken
 //! by the guest's kernel itself, straight from the host, when it has been told that there is
 //! something: nothing is kept here.
 
@@ -22,7 +23,11 @@ mod host {
     pub(super) enum Socket {}
 
     impl Socket {
-        pub(super) fn new(_: usize, _: bool, _: u16) -> Result<(Self, SocketAddr), i32> {
+        pub(super) fn new(
+            _: usize,
+            _: SocketAddr,
+            _: super::Wanted,
+        ) -> Result<(Self, SocketAddr), i32> {
             Err(super::UNREACHABLE)
         }
         pub(super) fn peer(&self, _: Option<SocketAddr>) -> Result<SocketAddr, i32> {
@@ -45,13 +50,25 @@ mod host {
         pub(super) fn set(&self, _: Setting) {
             match *self {}
         }
-        pub(super) fn cancel(&self) {
+        pub(super) fn abandon(&self) {
             match *self {}
         }
         pub(super) fn close(&self) {
             match *self {}
         }
     }
+}
+
+/// How a socket for datagrams is to have its address.
+#[derive(Clone, Copy, Default)]
+pub struct Wanted {
+    /// With that port, and no other when the host has given it away.
+    pub exact: bool,
+    /// Others may have the same one when they want it so too, as a program says of a port at
+    /// which many listen.
+    pub shared: bool,
+    /// One for IPv6 is not for IPv4 as well.
+    pub ipv6_alone: bool,
 }
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
@@ -118,7 +135,7 @@ impl Place {
     fn end(&self) {
         let mut state = self.state();
         state.over = true;
-        self.socket.cancel();
+        self.socket.abandon();
         self.settle(state);
     }
 }
@@ -140,10 +157,10 @@ impl Datagrams {
         &self,
         links: &Arc<Shared>,
         socket: usize,
-        ipv6: bool,
-        port: u16,
+        at: SocketAddr,
+        wanted: Wanted,
     ) -> Result<u64, i32> {
-        let (socket, here) = host::Socket::new(socket, ipv6, port)?;
+        let (socket, here) = host::Socket::new(socket, at, wanted)?;
         let place = Arc::new(Place {
             number: links.number(),
             links: Arc::downgrade(links),

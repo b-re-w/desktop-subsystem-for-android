@@ -418,9 +418,9 @@ struct hosted_host {
 	void (*link_set)(unsigned long link, unsigned long which, unsigned long value);
 	/*
 	 * Datagrams that leave the computer. datagram_open gets a socket as socket_connect does,
-	 * for IPv6 (and IPv4) or for IPv4 alone, with the port `port` if the host has that free, and
-	 * returns a number as for a connection, or a negative error number. socket_here says its
-	 * address, link_state says HOSTED_LINK_SPACE while the host takes datagrams, link_set and
+	 * at the address `at`, and returns a number as for a connection, or a negative error
+	 * number. The host chooses the port when `at` has none. `wanted` is of HOSTED_DATAGRAM_*.
+	 * socket_here says its address, link_state says HOSTED_LINK_SPACE while the host takes datagrams, link_set and
 	 * link_close are as for a connection, and the same interrupt tells of news.
 	 *
 	 * datagram_peer has datagrams come from one address alone and go there, or from anyone
@@ -428,7 +428,8 @@ struct hosted_host {
 	 * the host takes none. datagram_receive takes the next and returns its length, or a negative
 	 * error number. Only a call that returned -EAGAIN has the interrupt tell of the next one.
 	 */
-	long (*datagram_open)(unsigned long thread, unsigned long ipv6, unsigned long port);
+	long (*datagram_open)(unsigned long thread, const struct hosted_address *at,
+			      unsigned long wanted);
 	long (*datagram_peer)(unsigned long link, const struct hosted_address *to);
 	long (*datagram_send)(unsigned long link, const struct hosted_address *to,
 			      const void *bytes, unsigned long length);
@@ -458,6 +459,11 @@ struct hosted_host {
 #define HOSTED_LINK_MADE	4UL	/* the program answered */
 #define HOSTED_LINK_ENDED	8UL	/* no more come than wait */
 #define HOSTED_LINK_BROKEN	16UL	/* what is sent goes nowhere */
+
+/* How a socket for datagrams is to have its address. */
+#define HOSTED_DATAGRAM_EXACT	1	/* with that port, or not at all */
+#define HOSTED_DATAGRAM_SHARED	2	/* others that want it so too may have the same */
+#define HOSTED_DATAGRAM_V6ONLY	4	/* one for IPv6 is not for IPv4 as well */
 
 /* What can be set of a connection that leaves the computer. */
 #define HOSTED_SOCKET_NODELAY	1UL	/* 1 sends small pieces at once */

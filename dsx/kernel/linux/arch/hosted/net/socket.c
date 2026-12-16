@@ -119,8 +119,7 @@ bool hosted_leaves(struct sock *sk, struct sockaddr *uaddr, int length,
 	return !ipv4_is_zeronet(address) && inet_addr_type(net, address) == RTN_UNICAST;
 }
 
-/* The address `sk` is bound to, when others than the guest's programs are to connect to it. */
-static bool is_for_others(struct sock *sk, struct hosted_address *at)
+bool hosted_is_for_others(struct sock *sk, struct hosted_address *at)
 {
 	struct inet_sock *inet = inet_sk(sk);
 
@@ -145,7 +144,7 @@ static int take_place(struct sock *sk)
 	long place;
 	int error;
 
-	if (place_of(sk) || link_of(sk) || !is_for_others(sk, &at))
+	if (place_of(sk) || link_of(sk) || !hosted_is_for_others(sk, &at))
 		return 0;
 	place = hosted_host->socket_bind(current->thread.guest, &at, ipv6_only_sock(sk));
 	if (place < 0)
@@ -345,16 +344,18 @@ static int outside_connect(struct socket *sock, struct sockaddr *uaddr, int leng
 	return error;
 }
 
-/* How many ports the kernel chooses before it is said that none is free. */
-#define PORTS_TRIED	32
+void hosted_unbind(struct sock *sk)
+{
+	inet_reset_saddr(sk);
+	inet_sk(sk)->inet_sport = 0;
+	sk->sk_userlocks &= ~(SOCK_BINDADDR_LOCK | SOCK_BINDPORT_LOCK);
+}
 
 /* The socket has no port of the kernel's any more, as before it was bound. Locked. */
 static void unbind(struct sock *sk)
 {
 	inet_put_port(sk);
-	inet_reset_saddr(sk);
-	inet_sk(sk)->inet_sport = 0;
-	sk->sk_userlocks &= ~(SOCK_BINDADDR_LOCK | SOCK_BINDPORT_LOCK);
+	hosted_unbind(sk);
 }
 
 /*
@@ -365,7 +366,7 @@ static void unbind(struct sock *sk)
 static int outside_bind(struct socket *sock, struct sockaddr *uaddr, int length)
 {
 	struct sock *sk = sock->sk;
-	int error, tries = PORTS_TRIED;
+	int error, tries = HOSTED_PORTS_TRIED;
 
 	if (link_of(sk))
 		return -EINVAL;
@@ -381,7 +382,7 @@ static int outside_bind(struct socket *sock, struct sockaddr *uaddr, int length)
 		}
 		release_sock(sk);
 		/* The port is at the same place in an address for IPv6. */
-	} while ((error == -EADDRINUSE || error == -EACCES) &&
+	} while (error == -EADDRINUSE &&
 		 !((struct sockaddr_in *)uaddr)->sin_port && --tries);
 	return error;
 }
@@ -389,7 +390,7 @@ static int outside_bind(struct socket *sock, struct sockaddr *uaddr, int length)
 /* The kernel chooses the port when the program has not. Locked. */
 static int place_to_listen(struct sock *sk, int backlog)
 {
-	int error, tries = PORTS_TRIED;
+	int error, tries = HOSTED_PORTS_TRIED;
 	bool chosen;
 
 	do {
@@ -399,7 +400,7 @@ static int place_to_listen(struct sock *sk, int backlog)
 		error = take_place(sk);
 		if (error && chosen)
 			unbind(sk);
-	} while ((error == -EADDRINUSE || error == -EACCES) && chosen && --tries);
+	} while (error == -EADDRINUSE && chosen && --tries);
 	if (error || !place_of(sk))
 		return error;
 	return hosted_host->socket_listen(current->thread.guest, place_of(sk), backlog);

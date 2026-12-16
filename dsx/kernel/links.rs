@@ -13,7 +13,7 @@
 //! How the host carries the bytes is its own (`links.mingw.rs`: a named pipe, and
 //! `sockets.mingw.rs`).
 
-use crate::datagrams::Datagrams;
+use crate::datagrams::{Datagrams, Wanted};
 use crate::listens::Listens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -574,11 +574,12 @@ impl Links {
             })
     }
 
-    /// Has the host's `socket` send and take datagrams, and returns a number as for a
-    /// connection. Its port is `port` if the host has that free; [`Links::here`] says. The
-    /// socket is this function's to close.
-    pub fn datagrams(&self, socket: usize, ipv6: bool, port: u16) -> Result<u64, i32> {
-        self.datagrams.open(&self.shared, socket, ipv6, port)
+    /// Has the host's `socket` send and take datagrams at `at`, and returns a number as for a
+    /// connection. The host chooses the port when `at` has none, or when it has given that one
+    /// away and the socket is not `wanted` with that one alone; [`Links::here`] says. The socket
+    /// is this function's to close.
+    pub fn datagrams(&self, socket: usize, at: SocketAddr, wanted: Wanted) -> Result<u64, i32> {
+        self.datagrams.open(&self.shared, socket, at, wanted)
     }
 
     /// Datagrams come from `to` alone and go there when no one else is named. `None`: from

@@ -2,13 +2,13 @@
 
 use super::Place;
 use crate::links::host::Busy;
-use crate::links::sockets::{self, last, number_of, Address};
+use crate::links::sockets::{self, last, number_of};
 use std::cell::UnsafeCell;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
-    bind, listen, AcceptEx, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR_STORAGE, SOCKET, SOL_SOCKET,
+    listen, AcceptEx, IPPROTO_IPV6, IPV6_V6ONLY, SOCKADDR_STORAGE, SOCKET, SOL_SOCKET,
     SO_UPDATE_ACCEPT_CONTEXT,
 };
 
@@ -44,12 +44,7 @@ impl Socket {
         if at.is_ipv6() {
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &u32::from(ipv6_alone));
         }
-        let address = Address::of(at);
-        let (to, length) = address.at();
-        // SAFETY: an address as long as is said.
-        if unsafe { bind(socket, to, length) } != 0 {
-            return Err(last());
-        }
+        sockets::have(socket, at)?;
         let here = sockets::here(socket).ok_or_else(last)?;
         let this = Self {
             busy,

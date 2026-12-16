@@ -1,15 +1,16 @@
 //! A socket of Windows for datagrams, which a guest process made.
 
-use super::{Place, Setting};
+use super::{Place, Setting, Wanted};
 use crate::links::host::Busy;
 use crate::links::sockets::{self, error_number, last, last_error, number_of, Address};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Networking::WinSock::{
-    self as winsock, bind, connect, ioctlsocket, recvfrom, sendto, WSAIoctl, WSARecv, WSASendTo,
-    FIONBIO, IPPROTO_IP, IPPROTO_IPV6, IPV6_DONTFRAG, IPV6_V6ONLY, IP_DONTFRAGMENT, MSG_PEEK,
-    SIO_UDP_CONNRESET, SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_RCVBUF, WSABUF,
+    self as winsock, connect, ioctlsocket, recvfrom, sendto, WSAIoctl, WSARecv, WSASendTo, FIONBIO,
+    IPPROTO_IP, IPPROTO_IPV6, IPV6_DONTFRAG, IPV6_V6ONLY, IP_DONTFRAGMENT, MSG_PEEK,
+    SIO_UDP_CONNRESET, SOCKADDR_STORAGE, SOCKET, SOCKET_ERROR, SOL_SOCKET, SO_RCVBUF, SO_REUSEADDR,
+    WSABUF,
 };
 
 /// How many bytes the host keeps for a socket until the guest's kernel takes them. The kernel
@@ -36,27 +37,33 @@ fn anyone(ipv6: bool, port: u16) -> SocketAddr {
 }
 
 impl Socket {
-    /// With the port `port` if the host has it free, and one the host chooses otherwise.
-    pub(super) fn new(socket: usize, ipv6: bool, port: u16) -> Result<(Self, SocketAddr), i32> {
+    pub(super) fn new(
+        socket: usize,
+        at: SocketAddr,
+        wanted: Wanted,
+    ) -> Result<(Self, SocketAddr), i32> {
+        let ipv6 = at.is_ipv6();
         sockets::ready();
         // SAFETY: the caller gives the socket away.
         let busy = unsafe { Busy::new(socket as HANDLE, sockets::close_socket) };
         let busy = busy.map_err(number_of)?;
         if ipv6 {
-            sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &0u32);
+            let alone = u32::from(wanted.ipv6_alone);
+            sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &alone);
         }
         sockets::set(socket, SOL_SOCKET, SO_RCVBUF, &ROOM);
-        let bound = |port| {
-            let address = Address::of(anyone(ipv6, port));
-            let (at, length) = address.at();
-            // SAFETY: an address as long as is said.
-            unsafe { bind(socket, at, length) == 0 }
-        };
+        if wanted.shared {
+            sockets::set(socket, SOL_SOCKET, SO_REUSEADDR, &1u32);
+        }
+        match sockets::have(socket, at) {
+            Err(_) if !wanted.exact && at.port() != 0 => {
+                sockets::have(socket, anyone(ipv6, 0))?;
+            }
+            had => had?,
+        }
         let mut at_once = 1;
         // SAFETY: a word of this function's.
-        if !(bound(port) || port != 0 && bound(0))
-            || unsafe { ioctlsocket(socket, FIONBIO, &mut at_once) } != 0
-        {
+        if unsafe { ioctlsocket(socket, FIONBIO, &mut at_once) } != 0 {
             return Err(last());
         }
         let this = Self { busy, ipv6 };
@@ -237,8 +244,9 @@ impl Socket {
         }
     }
 
-    pub(super) fn cancel(&self) {
-        self.busy.cancel();
+    /// The port is free from here on.
+    pub(super) fn abandon(&self) {
+        self.busy.abandon();
     }
 
     pub(super) fn close(&self) {

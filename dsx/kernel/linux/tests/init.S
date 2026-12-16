@@ -3311,8 +3311,9 @@ outsider:
 	jnz	not_outside
 
 	/*
-	 * It listens at a port the kernel chooses, for everybody. r12 is that socket, r13 that of who
-	 * came and r14 that by which it asks to be called.
+	 * It listens at a port the kernel chooses, for everybody, and takes datagrams at another that
+	 * it has sent none from. r12 is that socket, bp its port, r13 that of who came and r14 that by
+	 * which it asks to be called. The one for datagrams is in called_at, with its port.
 	 */
 	movb	$'A', %r15b
 	movl	$41, %eax		/* socket */
@@ -3362,6 +3363,37 @@ outsider:
 	testq	%rax, %rax
 	jnz	not_outside
 
+	movb	$'M', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_DGRAM, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movl	%eax, called_at(%rip)
+	movq	$0, address(%rip)
+	movw	$AF_INET, address(%rip)
+	movl	%eax, %edi
+	movl	$49, %eax		/* bind */
+	leaq	address(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$16, address_length(%rip)
+	movl	$51, %eax		/* getsockname */
+	movl	called_at(%rip), %edi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movw	address + 2(%rip), %ax
+	testw	%ax, %ax
+	jz	not_outside
+	movw	%ax, called_at + 4(%rip)
+
 	/* The program of the host that calls back is asked twice, and the second one is waited for. */
 	movl	$2, %ebx
 2:
@@ -3382,12 +3414,33 @@ outsider:
 	testq	%rax, %rax
 	jnz	not_outside
 	movw	%bp, text(%rip)
+	movw	called_at + 4(%rip), %ax
+	movw	%ax, text + 2(%rip)
 	movl	$1, %eax		/* write */
 	movq	%r14, %rdi
 	leaq	text(%rip), %rsi
-	movl	$2, %edx
+	movl	$4, %edx
 	syscall
-	cmpq	$2, %rax
+	cmpq	$4, %rax
+	jne	not_outside
+	movb	$'N', %r15b
+	movq	$0, text(%rip)
+	movl	$16, address_length(%rip)
+	movl	$45, %eax		/* recvfrom */
+	movl	called_at(%rip), %edi
+	leaq	text(%rip), %rsi
+	movl	$16, %edx
+	xorl	%r10d, %r10d
+	leaq	address(%rip), %r8
+	leaq	address_length(%rip), %r9
+	syscall
+	cmpq	$8, %rax
+	jne	not_outside
+	movq	called(%rip), %rax
+	cmpq	%rax, text(%rip)
+	jne	not_outside
+	movl	address + 4(%rip), %eax
+	cmpl	peer + 4(%rip), %eax
 	jne	not_outside
 	movb	$'E', %r15b
 	cmpl	$1, %ebx
@@ -4950,6 +5003,8 @@ mapped:
 	.skip	32
 address_length:
 	.skip	4
+called_at:
+	.skip	8
 	.balign	8
 brand:
 	.skip	52

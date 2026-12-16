@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use crate::datagrams::Wanted;
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::links::{Links, Program, Setting, BYTES};
@@ -199,7 +200,7 @@ pub struct HostTable {
     link_counts: unsafe extern "sysv64" fn(link: u64, came: *mut u64, waits: *mut u64),
     link_finish: unsafe extern "sysv64" fn(link: u64),
     link_set: unsafe extern "sysv64" fn(link: u64, which: u64, value: u64),
-    datagram_open: unsafe extern "sysv64" fn(thread: u64, ipv6: u64, port: u64) -> i64,
+    datagram_open: unsafe extern "sysv64" fn(thread: u64, at: *const Address, wanted: u64) -> i64,
     datagram_peer: unsafe extern "sysv64" fn(link: u64, to: *const Address) -> i64,
     datagram_send: unsafe extern "sysv64" fn(
         link: u64,
@@ -590,15 +591,22 @@ extern "sysv64" fn socket_here(link: u64, here: *mut Address) -> i64 {
     0
 }
 
-extern "sysv64" fn datagram_open(thread: u64, ipv6: u64, port: u64) -> i64 {
+extern "sysv64" fn datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64 {
+    // SAFETY: the kernel passes an address it keeps until this returns.
+    let at = unsafe { (*at).get() };
     let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
     else {
         return NO_SOCKET;
     };
-    let Ok(socket) = spaces.socket(thread, ipv6 != 0, true) else {
+    let Ok(socket) = spaces.socket(thread, at.is_ipv6(), true) else {
         return NO_SOCKET;
     };
-    match links.datagrams(socket, ipv6 != 0, port as u16) {
+    let wanted = Wanted {
+        exact: wanted & 1 != 0,
+        shared: wanted & 2 != 0,
+        ipv6_alone: wanted & 4 != 0,
+    };
+    match links.datagrams(socket, at, wanted) {
         Ok(link) => link as i64,
         Err(error) => -i64::from(error),
     }
@@ -1658,7 +1666,7 @@ extern "sysv64" {
     fn table_link_counts(link: u64, came: *mut u64, waits: *mut u64);
     fn table_link_finish(link: u64);
     fn table_link_set(link: u64, which: u64, value: u64);
-    fn table_datagram_open(thread: u64, ipv6: u64, port: u64) -> i64;
+    fn table_datagram_open(thread: u64, at: *const Address, wanted: u64) -> i64;
     fn table_datagram_peer(link: u64, to: *const Address) -> i64;
     fn table_datagram_send(link: u64, to: *const Address, bytes: *const u8, length: u64) -> i64;
     fn table_datagram_receive(link: u64, to: *mut u8, room: u64, from: *mut Address) -> i64;

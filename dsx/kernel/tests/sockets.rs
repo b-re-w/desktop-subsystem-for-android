@@ -282,7 +282,7 @@ mod listens {
 
 mod datagrams {
     use super::{Guest, SOON};
-    use dsx_kernel::datagrams::AGAIN;
+    use dsx_kernel::datagrams::{Wanted, AGAIN};
     use dsx_kernel::links::{Setting, MADE, SPACE};
     use std::net::{SocketAddr, UdpSocket};
     use std::os::windows::io::IntoRawSocket;
@@ -327,6 +327,13 @@ mod datagrams {
         }
     }
 
+    fn any(ipv6: bool, port: u16) -> SocketAddr {
+        match ipv6 {
+            true => (std::net::Ipv6Addr::UNSPECIFIED, port).into(),
+            false => (std::net::Ipv4Addr::UNSPECIFIED, port).into(),
+        }
+    }
+
     fn other() -> UdpSocket {
         let other = UdpSocket::bind("127.0.0.1:0").unwrap();
         other.set_read_timeout(Some(SOON)).unwrap();
@@ -338,7 +345,10 @@ mod datagrams {
         let guest = Guest::new();
         let (first, second) = (other(), other());
         for ipv6 in [false, true] {
-            let link = guest.links.datagrams(socket(ipv6), ipv6, 0).unwrap();
+            let link = guest
+                .links
+                .datagrams(socket(ipv6), any(ipv6, 0), Wanted::default())
+                .unwrap();
             assert_eq!(guest.links.state(link), MADE | SPACE);
             let port = guest.links.here(link).unwrap().port();
             let mut room = [0; 100];
@@ -367,7 +377,10 @@ mod datagrams {
         const ECONNREFUSED: i32 = 111;
         let guest = Guest::new();
         let (peer, stranger) = (other(), other());
-        let link = guest.links.datagrams(socket(false), false, 0).unwrap();
+        let link = guest
+            .links
+            .datagrams(socket(false), any(false, 0), Wanted::default())
+            .unwrap();
         (guest.links.peer(link, Some(peer.local_addr().unwrap()))).unwrap();
         let here = guest.links.here(link).unwrap();
         assert_eq!(here.ip().to_string(), "127.0.0.1");
@@ -403,7 +416,11 @@ mod datagrams {
         let all = UdpSocket::bind(("0.0.0.0", 0)).unwrap();
         let taken_everywhere = all.local_addr().unwrap().port();
         let link = (guest.links)
-            .datagrams(socket(false), false, taken_everywhere)
+            .datagrams(
+                socket(false),
+                any(false, taken_everywhere),
+                Wanted::default(),
+            )
             .unwrap();
         assert_ne!(guest.links.here(link).unwrap().port(), taken_everywhere);
         guest.links.set(link, Setting::Whole(true));
@@ -412,5 +429,45 @@ mod datagrams {
         assert_eq!(guest.links.send(link, Some(to), &long), Err(EMSGSIZE));
         guest.links.close(link);
         let _ = all.into_raw_socket();
+    }
+
+    #[test]
+    fn fr28_a_port_others_are_told_is_that_one_or_none() {
+        const EADDRINUSE: i32 = 98;
+        let guest = Guest::new();
+        let exact = Wanted {
+            exact: true,
+            ..Default::default()
+        };
+        let link = (guest.links)
+            .datagrams(socket(false), any(false, 0), exact)
+            .unwrap();
+        let here = guest.links.here(link).unwrap();
+        let again = |wanted| guest.links.datagrams(socket(false), here, wanted);
+        assert_eq!(again(exact), Err(EADDRINUSE));
+
+        // Somebody sends first, to the port it has.
+        let mut room = [0; 100];
+        assert_eq!(guest.links.receive(link, &mut room), Err(AGAIN));
+        let first = other();
+        (first.send_to(b"hello", ("127.0.0.1", here.port()))).unwrap();
+        assert_eq!(
+            guest.next(link, &mut room).unwrap(),
+            (5, first.local_addr().unwrap())
+        );
+        // It waits for more when the program closes it, and the port is free all the same.
+        assert_eq!(guest.links.receive(link, &mut room), Err(AGAIN));
+        guest.links.close(link);
+
+        // Programs that say so have one together.
+        let shared = Wanted {
+            shared: true,
+            ..exact
+        };
+        let links = [again(shared).unwrap(), again(shared).unwrap()];
+        for link in links {
+            assert_eq!(guest.links.here(link).unwrap().port(), here.port());
+            guest.links.close(link);
+        }
     }
 }
