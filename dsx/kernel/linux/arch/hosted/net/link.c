@@ -28,6 +28,7 @@
 
 #include "link.h"
 #include "names.h"
+#include "packet.h"
 
 struct link_sock {
 	struct sock sk;		/* the first field, as the networking code has it */
@@ -193,6 +194,11 @@ int hosted_link_send(struct sock *sk, unsigned long link, struct msghdr *msg)
 			continue;
 		}
 		room = min_t(size_t, room, msg_data_left(msg));
+		error = hosted_packet_sends(sk, NULL, room);
+		if (error) {
+			hosted_host->link_sent(link, 0);
+			break;
+		}
 		copied = copy_from_iter(to, room, &msg->msg_iter);
 		hosted_host->link_sent(link, copied);
 		done += copied;
@@ -227,6 +233,12 @@ int hosted_link_receive(struct sock *sk, unsigned long link, struct msghdr *msg,
 		from = hosted_host->link_waiting(link, &length);
 		if (length) {
 			length = min_t(size_t, length, size - done);
+			/* What may not come waits with the host. */
+			if (!(flags & MSG_PEEK)) {
+				error = hosted_packet_comes(sk, NULL, length);
+				if (error)
+					break;
+			}
 			/* Asked for, bytes are dropped instead of copied, as TCP does. */
 			copied = flags & MSG_TRUNC ? length :
 						     copy_to_iter(from, length, &msg->msg_iter);

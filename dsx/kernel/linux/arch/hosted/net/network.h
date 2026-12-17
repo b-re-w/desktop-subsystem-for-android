@@ -7,6 +7,7 @@
 #include <linux/if.h>
 #include <linux/in6.h>
 #include <linux/net.h>
+#include <linux/netdevice.h>
 
 /*
  * The guest's number for the host's network `index`, and back. The guest's own devices are
@@ -36,6 +37,13 @@ int hosted_network_bind(struct socket *sock, const struct proto_ops *ops,
  * 0: there is none.
  */
 unsigned int hosted_network_at(__be32 address);
+
+/*
+ * The host's network that has the address at `bytes`, or the one it would rather reach the internet
+ * by, as a device: only its name and its number mean anything. NULL: the host has no network. The
+ * device stays.
+ */
+struct net_device *hosted_network_device(const void *bytes, bool ipv6);
 
 /* Whether the host has a network of that index. */
 bool hosted_network_is(unsigned int index);

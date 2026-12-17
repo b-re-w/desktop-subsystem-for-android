@@ -48,6 +48,7 @@
 #include "link.h"
 #include "names.h"
 #include "network.h"
+#include "packet.h"
 
 /* What a TCP socket has here after what the kernel's TCP has of it. */
 struct outside {
@@ -278,6 +279,18 @@ void hosted_note_peer(struct sock *sk, const struct hosted_address *to)
 		ipv6_addr_set_v4mapped(address, &sk->sk_v6_daddr);
 }
 
+void hosted_peer(struct sock *sk, struct hosted_address *to)
+{
+	memset(to, 0, sizeof(*to));
+	to->port = ntohs(inet_sk(sk)->inet_dport);
+	if (sk->sk_family == PF_INET6 && !ipv6_addr_v4mapped(&sk->sk_v6_daddr)) {
+		to->ipv6 = 1;
+		memcpy(to->bytes, &sk->sk_v6_daddr, sizeof(sk->sk_v6_daddr));
+	} else {
+		memcpy(to->bytes, &inet_sk(sk)->inet_daddr, sizeof(inet_sk(sk)->inet_daddr));
+	}
+}
+
 /*
  * The address the socket was bound to stays as it is: the kernel finds by it what it
  * has noted of the port.
@@ -373,6 +386,9 @@ static int begin(struct socket *sock, const struct hosted_address *to)
 	/* And so is the address. */
 	if (from.port && hosted_is_for_others(sk, &at) && at.ipv6 == to->ipv6)
 		from = at;
+	error = hosted_packet_sends(sk, to, 0);
+	if (error)
+		return error;
 	leave_place(sk);
 	link = to->port == HOSTED_NAMES_PORT ?
 		       hosted_names_open(sk, false) :
@@ -610,7 +626,11 @@ static int accept_outside(struct socket *sock, struct socket *newsock)
 		link = place ? hosted_host->socket_accept(current->thread.guest, place, &from) :
 			       -EAGAIN;
 		release_sock(sock->sk);
-		/* Who left again is nobody's news. */
+		/* Who may not come is nobody's news, as who left again is. */
+		if (link >= 0 && hosted_packet_comes(sock->sk, &from, 0)) {
+			hosted_host->link_close(link);
+			link = -ECONNABORTED;
+		}
 	} while (link == -ECONNABORTED);
 	if (link < 0)
 		return link;

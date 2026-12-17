@@ -4,8 +4,8 @@
  *
  * A program's UDP socket is this kernel's, and reaches the guest's own addresses as ever. When
  * it takes an address that others may send to, or the first time it is to reach another computer,
- * the program's host process makes a socket of the host's beside it, and what goes to other computers goes through that one, after this kernel's
- * policies had their say. What comes from them is put into the kernel's own socket as if a
+ * the program's host process makes a socket of the host's beside it, and what goes to other
+ * computers goes through that one, after this kernel's policies had their say. What comes from them is put into the kernel's own socket as if a
  * device had brought it, so whoever reads the socket finds everything in one place, with the
  * kernel's limits and the filters a program or a policy set.
  *
@@ -16,8 +16,6 @@
 #include <linux/bpf-cgroup.h>
 #include <linux/filter.h>
 #include <linux/init.h>
-#include <linux/ip.h>
-#include <linux/ipv6.h>
 #include <linux/llist.h>
 #include <linux/mm.h>
 #include <linux/net.h>
@@ -37,6 +35,7 @@
 #include "link.h"
 #include "names.h"
 #include "network.h"
+#include "packet.h"
 
 /* The longest datagram there is, and how many one socket has at a time. */
 #define LONGEST		65535
@@ -83,51 +82,22 @@ static const struct proto_ops *own(struct socket *sock)
 static struct sk_buff *as_packet(struct sock *sk, const struct hosted_address *from,
 				 const void *bytes, int length)
 {
-	int head = from->ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
-	struct sk_buff *skb = alloc_skb(head + sizeof(struct udphdr) + length,
-				       GFP_ATOMIC | __GFP_NOWARN);
-	struct inet_sock *inet = inet_sk(sk);
-	struct ipv6hdr *v6;
-	struct iphdr *v4;
-	struct udphdr *udp;
+	struct sk_buff *skb = hosted_packet(sk, from, false, length, length);
 
 	if (!skb)
 		return NULL;
-	skb_reset_network_header(skb);
-	if (from->ipv6) {
-		v6 = skb_put_zero(skb, sizeof(*v6));
-		v6->version = 6;
-		v6->payload_len = htons(sizeof(*udp) + length);
-		v6->nexthdr = IPPROTO_UDP;
-		v6->hop_limit = 64;
-		memcpy(&v6->saddr, from->bytes, sizeof(v6->saddr));
-		v6->daddr = inet6_sk(sk)->saddr;
-		/* Whoever reads it is told the network of an address that needs one. */
-		IP6CB(skb)->iif = hosted_network_number(from->scope);
-	} else {
-		v4 = skb_put_zero(skb, sizeof(*v4));
-		v4->version = 4;
-		v4->ihl = sizeof(*v4) / 4;
-		v4->tot_len = htons(head + sizeof(*udp) + length);
-		v4->ttl = 64;
-		v4->protocol = IPPROTO_UDP;
-		memcpy(&v4->saddr, from->bytes, sizeof(v4->saddr));
-		v4->daddr = inet->inet_saddr;
-	}
-	skb->protocol = htons(from->ipv6 ? ETH_P_IPV6 : ETH_P_IP);
-	skb_set_transport_header(skb, head);
-	udp = skb_put_zero(skb, sizeof(*udp));
-	udp->source = htons(from->port);
-	udp->dest = inet->inet_sport;
-	udp->len = htons(sizeof(*udp) + length);
 	skb_put_data(skb, bytes, length);
-	__skb_pull(skb, head);
-	/* The host looked at the sum. */
-	skb->ip_summed = CHECKSUM_UNNECESSARY;
-	skb->dev = init_net.loopback_dev;
+	if (hosted_packet_enters(sk, skb))
+		return NULL;
+	/* Whoever reads it is told the network of an address that needs one. */
+	if (from->ipv6)
+		IP6CB(skb)->iif = hosted_network_number(from->scope);
+	if (!skb->dev)
+		skb->dev = init_net.loopback_dev;
 	skb->skb_iif = skb->dev->ifindex;
 	skb->tstamp = ktime_get_real();
-	UDP_SKB_CB(skb)->cscov = sizeof(*udp) + length;
+	__skb_pull(skb, skb_transport_offset(skb));
+	UDP_SKB_CB(skb)->cscov = sizeof(struct udphdr) + length;
 	return skb;
 }
 
@@ -304,8 +274,10 @@ static int send_one(struct sock *sk, const struct hosted_address *to, const void
 		    size_t length, long *timeo)
 {
 	unsigned long link = link_of(sk);
-	int error;
+	int error = hosted_packet_sends(sk, to, length);
 
+	if (error)
+		return error;
 	for (;;) {
 		error = hosted_host->datagram_send(link, to, bytes, length);
 		if (error != -EAGAIN)

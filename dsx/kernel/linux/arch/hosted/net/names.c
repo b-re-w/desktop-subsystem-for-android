@@ -37,6 +37,7 @@
 #include "link.h"
 #include "names.h"
 #include "network.h"
+#include "packet.h"
 
 /* One datagram that asks, until it is answered. */
 struct question {
@@ -78,19 +79,6 @@ static bool answers_here(struct sock *sk, const struct hosted_address *to)
 		found = __inet_lookup_listener(net, NULL, 0, htonl(INADDR_LOOPBACK), 0, v4,
 					       to->port, LOOPBACK_IFINDEX, 0);
 	return found;
-}
-
-/* The socket's other side. */
-static void peer_of(struct sock *sk, struct hosted_address *to)
-{
-	memset(to, 0, sizeof(*to));
-	to->port = ntohs(inet_sk(sk)->inet_dport);
-	if (sk->sk_family == PF_INET6 && !ipv6_addr_v4mapped(&sk->sk_v6_daddr)) {
-		to->ipv6 = 1;
-		memcpy(to->bytes, &sk->sk_v6_daddr, sizeof(sk->sk_v6_daddr));
-	} else {
-		memcpy(to->bytes, &inet_sk(sk)->inet_daddr, sizeof(inet_sk(sk)->inet_daddr));
-	}
 }
 
 /* `uaddr` as the host has addresses. Whether it is one the socket can send to. */
@@ -141,7 +129,7 @@ bool hosted_asks_names(struct sock *sk, struct sockaddr *uaddr, int length, bool
 		if (inet_sk(sk)->inet_dport != htons(HOSTED_NAMES_PORT) ||
 		    READ_ONCE(sk->sk_state) != TCP_ESTABLISHED)
 			return false;
-		peer_of(sk, to);
+		hosted_peer(sk, to);
 	} else if (!leaves && !address_of(sk, uaddr, length, to)) {
 		return false;
 	}
@@ -266,6 +254,9 @@ int hosted_names_ask(struct sock *sk, struct msghdr *msg, size_t size,
 		return -EMSGSIZE;
 	/* The answer comes to the socket's port. */
 	error = inet_send_prepare(sk);
+	if (error)
+		return error;
+	error = hosted_packet_sends(sk, to, size);
 	if (error)
 		return error;
 	it = kzalloc(sizeof(*it), GFP_KERNEL);

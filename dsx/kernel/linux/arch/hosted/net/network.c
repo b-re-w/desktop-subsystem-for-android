@@ -15,12 +15,14 @@
 #include <linux/if_addr.h>
 #include <linux/inetdevice.h>
 #include <linux/init.h>
+#include <linux/netdevice.h>
 #include <linux/rcupdate.h>
 #include <linux/rtnetlink.h>
 #include <linux/slab.h>
 #include <linux/sockios.h>
 #include <linux/uaccess.h>
 #include <linux/workqueue.h>
+#include <linux/xarray.h>
 #include <net/addrconf.h>
 #include <net/inet_sock.h>
 #include <net/ipv6.h>
@@ -49,6 +51,13 @@ struct networks {
 };
 
 static struct networks __rcu *networks;
+
+/*
+ * A device for each network by its index there, for the rules about packets (packet.c). The
+ * kernel has none of them in its list. They stay when the network is gone: a packet may still
+ * name it, and it mostly comes back.
+ */
+static DEFINE_XARRAY(devices);
 
 static __be32 v4_of(const struct hosted_network *it)
 {
@@ -200,6 +209,24 @@ static struct networks *ask_host(void)
 	}
 }
 
+static void have_device(const struct hosted_network *it)
+{
+	struct net_device *device = xa_load(&devices, it->index);
+
+	if (device) {
+		if (strcmp(device->name, it->name))
+			strscpy(device->name, it->name);
+		return;
+	}
+	device = alloc_netdev_dummy(0);
+	if (!device)
+		return;
+	device->ifindex = hosted_network_number(it->index);
+	strscpy(device->name, it->name);
+	if (xa_err(xa_store(&devices, it->index, device, GFP_KERNEL)))
+		free_netdev(device);
+}
+
 /* Takes the host's list over. One at a time: only the work below does it. */
 static void look(struct work_struct *work)
 {
@@ -213,6 +240,8 @@ static void look(struct work_struct *work)
 	now->sequence = before ? before->sequence + 1 : 1;
 	if (!now->sequence)
 		now->sequence = 1;
+	for (i = 0; i < now->count; i++)
+		have_device(&now->each[i]);
 	rcu_assign_pointer(networks, now);
 	for (i = 0; before && i < before->count; i++)
 		if (!find(now, &before->each[i]))
@@ -361,20 +390,38 @@ int __wrap_dev_ifconf(struct net *net, struct ifconf __user *user)
 	return put_user(length + put, &user->ifc_len);
 }
 
+/* The address, on the host's network `index` unless that is 0. Under rcu_read_lock(). */
+static const struct hosted_network *with_address(const struct networks *list, const void *bytes,
+						 bool ipv6, unsigned int index)
+{
+	unsigned int i;
+
+	for (i = 0; list && i < list->count; i++)
+		if (list->each[i].ipv6 == ipv6 && (!index || list->each[i].index == index) &&
+		    !memcmp(list->each[i].bytes, bytes, ipv6 ? 16 : 4))
+			return &list->each[i];
+	return NULL;
+}
+
 /* Whether the host has the address, on its network `index` unless that is 0. */
 static bool is_hosts(const void *bytes, bool ipv6, unsigned int index)
 {
-	const struct networks *list;
-	bool found = false;
-	unsigned int i;
+	guard(rcu)();
+	return with_address(rcu_dereference(networks), bytes, ipv6, index);
+}
 
-	rcu_read_lock();
+struct net_device *hosted_network_device(const void *bytes, bool ipv6)
+{
+	const struct networks *list;
+	const struct hosted_network *it;
+
+	guard(rcu)();
 	list = rcu_dereference(networks);
-	for (i = 0; list && i < list->count && !found; i++)
-		found = list->each[i].ipv6 == ipv6 && (!index || list->each[i].index == index) &&
-			!memcmp(list->each[i].bytes, bytes, ipv6 ? 16 : 4);
-	rcu_read_unlock();
-	return found;
+	it = with_address(list, bytes, ipv6, 0);
+	/* The host has the one it would rather use first. */
+	if (!it && list && list->count)
+		it = &list->each[0];
+	return it ? xa_load(&devices, it->index) : NULL;
 }
 
 unsigned int hosted_network_at(__be32 address)
