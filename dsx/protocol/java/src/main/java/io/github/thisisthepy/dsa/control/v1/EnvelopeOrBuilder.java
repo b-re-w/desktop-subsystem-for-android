@@ -437,6 +437,17 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.PowerState getPowerState();
 
   /**
+   * <code>.dsa.control.v1.HostConnection host_connection = 48;</code>
+   * @return Whether the hostConnection field is set.
+   */
+  boolean hasHostConnection();
+  /**
+   * <code>.dsa.control.v1.HostConnection host_connection = 48;</code>
+   * @return The hostConnection.
+   */
+  io.github.thisisthepy.dsa.control.v1.HostConnection getHostConnection();
+
+  /**
    * <code>.dsa.control.v1.DisplayRefresh display_refresh = 407;</code>
    * @return Whether the displayRefresh field is set.
    */

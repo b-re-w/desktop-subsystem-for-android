@@ -47,6 +47,7 @@ use dsx_protocol::control::{
     VideoCapabilities, VideoCodec, VideoCodecSupport, VideoDecoderOpen, VideoFlush, VideoFrame,
     VideoPacket,
 };
+use dsx_protocol::control::{ConnectionAddress, ConnectionCarrier, HostConnection};
 use dsx_protocol::control::{
     DevicePortListening, GuestDiskRoom, GuestDiskSpace, GuestDiskSpaceQuery,
 };
@@ -674,6 +675,27 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 charging: false,
                 power_saver: true,
             })),
+        ),
+        (
+            "host_connection_wifi",
+            wrap(Body::HostConnection(HostConnection {
+                carrier: ConnectionCarrier::Wifi as i32,
+                ssid: "home".into(),
+                bars: 4,
+                metered: true,
+                roaming: false,
+                signal_known: true,
+                addresses: vec![ConnectionAddress {
+                    address: vec![10, 0, 0, 7],
+                    prefix: 24,
+                    gateway: vec![10, 0, 0, 1],
+                }],
+                mtu: 1500,
+            })),
+        ),
+        (
+            "host_connection_none",
+            wrap(Body::HostConnection(HostConnection::default())),
         ),
         (
             "power_hint_launch_mode",

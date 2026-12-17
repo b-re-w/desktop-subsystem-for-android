@@ -180,6 +180,11 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.NETWORK_SETTINGS" />
     <!--
+      Showing apps the host's connection as the device's, where the guest has no network of its
+      own: the framework takes a network only from who holds this, as its Wi-Fi service does.
+    -->
+    <uses-permission android:name="android.permission.NETWORK_FACTORY" />
+    <!--
       Being the guest's speech recognition service: Android hands an app's recognition only to
       a recognizer that may record, as it checks the app may. The sound is recorded on the
       host. It is a runtime permission, which the image grants by default.

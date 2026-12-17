@@ -103,7 +103,7 @@ pub use dsx_base::{clock_trace, color, hex, loaded_modules, percent, png};
 pub use dsx_files::paths as host_paths;
 pub use dsx_files::{file_share, file_write};
 pub use dsx_hal::{
-    audio, boundaries, dns, graphics_memory, graphics_state, host_certificates, print,
+    audio, boundaries, connection, dns, graphics_memory, graphics_state, host_certificates, print,
     print_region, render_gpu, sensors, video, video_keyframe, video_layout, video_restore,
     video_slots,
 };

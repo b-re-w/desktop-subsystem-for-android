@@ -193,6 +193,7 @@ use crate::widgets::{
     self, AppIcon, Placement, Widget, WidgetEvent, WidgetFrame, WidgetGallery, WidgetPreview,
     WidgetProvider, WidgetSize,
 };
+use dsx_hal::connection::Connection as HostConnection;
 
 mod dns_port;
 mod host_services;
@@ -938,6 +939,8 @@ enum Command {
     WindowsShown(bool),
     /// The host's power changed.
     Power(PowerState),
+    /// What the host is on the internet by changed; `None` while it has no connection.
+    Connection(Option<HostConnection>),
     /// The user's fastest monitor or the host's battery saver changed.
     Refresh(RefreshInput),
     /// Whether the host is short of memory changed.
@@ -2235,6 +2238,8 @@ impl Session {
             lifecycle: Lifecycle::new(Instant::now()),
             power: None,
             power_pending: false,
+            connection: None,
+            connection_pending: false,
             monitor_hz: None,
             battery_saver: false,
             refresh_sent: None,
@@ -3481,6 +3486,13 @@ impl Session {
     /// agent connects.
     pub fn set_power(&self, state: PowerState) {
         let _ = self.commands.send(Command::Power(state));
+    }
+
+    /// Records what the host is on the internet by (`None`: nothing), which Android shows its
+    /// apps as the device's own connection. The guest is told now if it is up, and each time its
+    /// agent connects. Only for a guest whose programs' connections are the host's own.
+    pub fn set_connection(&self, connection: Option<HostConnection>) {
+        let _ = self.commands.send(Command::Connection(connection));
     }
 
     /// Records the refresh rate of the user's fastest monitor, in hertz. With the host's
@@ -5851,6 +5863,11 @@ struct Worker {
     power: Option<PowerState>,
     /// Set when the power changed while the guest was frozen, so it is told after the thaw.
     power_pending: bool,
+    /// What the host is on the internet by, as last recorded: `Some(None)` is a host without a
+    /// connection, `None` a guest that has a network of its own.
+    connection: Option<Option<HostConnection>>,
+    /// Set when it changed while the guest was frozen, so it is told after the thaw.
+    connection_pending: bool,
     /// The user's fastest monitor's refresh rate, in hertz, once the platform knows it.
     monitor_hz: Option<u32>,
     /// Whether the host's battery saver is on, from its power or from the platform directly.
@@ -6056,6 +6073,7 @@ impl Worker {
             }
             Command::WindowsShown(shown) => self.set_shown(shown),
             Command::Power(state) => self.set_power(state),
+            Command::Connection(connection) => self.set_connection(connection),
             Command::Refresh(input) => self.refresh_input(input),
             Command::HostMemoryLow(low) => self.set_host_memory_low(low),
             // A watch the stopped guest left is over; nothing to follow.
@@ -6196,6 +6214,10 @@ impl Worker {
             }
             Command::Power(state) => {
                 self.set_power(state);
+                true
+            }
+            Command::Connection(connection) => {
+                self.set_connection(connection);
                 true
             }
             Command::Refresh(input) => {
@@ -7443,6 +7465,9 @@ impl Worker {
                 self.send_body(Body::PowerState(power.to_control()));
             }
         }
+        if std::mem::take(&mut self.connection_pending) {
+            self.tell_connection();
+        }
         if std::mem::take(&mut self.refresh_pending) {
             self.update_refresh();
         }
@@ -7477,6 +7502,29 @@ impl Worker {
         let body = self.shared.host_certificates_body();
         self.send_body(body);
         true
+    }
+
+    /// Records what the host is on the internet by and tells a guest that can hear it.
+    fn set_connection(&mut self, connection: Option<HostConnection>) {
+        if self.connection.as_ref() == Some(&connection) {
+            return;
+        }
+        self.connection = Some(connection);
+        match self.state() {
+            SessionState::Starting
+            | SessionState::Stalled
+            | SessionState::Active
+            | SessionState::Dozing => self.tell_connection(),
+            SessionState::Frozen => self.connection_pending = true,
+            _ => {}
+        }
+    }
+
+    fn tell_connection(&mut self) {
+        if let Some(connection) = &self.connection {
+            let body = dsx_hal::connection::to_control(connection.as_ref());
+            self.send_body(Body::HostConnection(body));
+        }
     }
 
     /// Records the host's power and tells a guest that can hear it.
@@ -7934,6 +7982,7 @@ impl Worker {
             if let Some(power) = self.power {
                 self.send_body(Body::PowerState(power.to_control()));
             }
+            self.tell_connection();
             // A new agent holds the display at the rate it is told, from the start. A resize
             // under way went to the agent before it, and the next live step starts it again.
             self.refresh_sent = None;
@@ -8548,6 +8597,10 @@ impl Worker {
             }
             Command::Power(state) => {
                 self.set_power(state);
+                true
+            }
+            Command::Connection(connection) => {
+                self.set_connection(connection);
                 true
             }
             Command::Refresh(input) => {
@@ -9346,6 +9399,7 @@ impl Worker {
             Some(Body::ScreenState(_))
             | Some(Body::TasksShown(_))
             | Some(Body::PowerState(_))
+            | Some(Body::HostConnection(_))
             | Some(Body::DisplayRefresh(_))
             | Some(Body::DisplaySize(_))
             | Some(Body::HostMemory(_))

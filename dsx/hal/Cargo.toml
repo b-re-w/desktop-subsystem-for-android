@@ -12,6 +12,8 @@ path = "lib.rs"
 
 [dependencies]
 dsx-base.workspace = true
+# The addresses of the networks the host is on.
+dsx-kernel.workspace = true
 # The session's states, whose changes are moments when the host's memory is read.
 dsx-process.workspace = true
 dsx-protocol.workspace = true
@@ -33,7 +35,7 @@ dsx-memory.workspace = true
 # registry, and the display configuration the built-in screen's rotation is read from. The
 # game controllers through XInput, and their raw input (each controller's HID reports and
 # arrivals, read through hid.dll's parser) on a message-only window. The power status and
-# the memory resource notifications.
+# the memory resource notifications. The notifications of the Wi-Fi's signal.
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_Display",
     "Win32_Devices_HumanInterfaceDevice",
@@ -41,6 +43,9 @@ windows-sys = { version = "0.61", features = [
     # The message-only window raw input comes to: its class names a brush.
     "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_Dns",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_System_LibraryLoader",
@@ -52,8 +57,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_XboxController",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# The computer's sensors (`Windows.Devices.Sensors`), the devices they are found among, and
-# its location (`Windows.Devices.Geolocation`). The sound on the default output and capture
+# The computer's sensors (`Windows.Devices.Sensors`), the devices they are found among, its
+# location (`Windows.Devices.Geolocation`), and the connection it is on the internet by. The sound on the default output and capture
 # devices (WASAPI) and its mixer sessions. The cameras (Media Foundation's capture, where each
 # camera's enclosure places it, and JPEG stills through the Windows Imaging Component), and
 # the video decoders (Media Foundation with Direct3D 11). The Bluetooth radio, its devices,
@@ -78,6 +83,7 @@ windows = { version = "0.62", features = [
     "Gaming_Input",
     "Graphics_Printing",
     "Networking",
+    "Networking_Connectivity",
     "Networking_Sockets",
     "Storage",
     "Storage_Streams",

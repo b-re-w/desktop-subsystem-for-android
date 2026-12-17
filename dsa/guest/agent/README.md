@@ -265,6 +265,12 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   service is not available. The host answers a position from administrative boundary data it
   keeps (country, province, city, district and neighbourhood, with no street or house number)
   and an address with no positions; nothing goes to a server.
+- **The host's connection.** Where the guest's apps connect through the host and the guest has
+  no network device, the host says what it is on the internet by (`HostConnection`), and the
+  agent tells Android's framework of one network like it (`network/HostConnection.kt`,
+  `platform/AndroidDeviceNetwork.kt`): Ethernet, or Wi-Fi with its name and signal, or mobile,
+  metered or not, with the host's addresses. It changes in place with the host, and goes while
+  the host is offline. Its DNS server is the control daemon, which asks the host.
 - **The host's root certificates.** The control daemon adds the root certificates a user or
   administrator added to the host to Android's system certificates, and takes away those the
   host no longer names, before the agent hears of it (`HostCertificates`). An app that starts

@@ -296,13 +296,16 @@ fn fr28_the_guest_and_the_host_agree_on_the_dns_port() {
 
 #[test]
 fn fr28_the_redirect_sends_udp_and_tcp_port_53_to_the_stub_once() {
-    let steps = dns_redirect::steps(true, "127.0.0.0/8");
+    let steps = dns_redirect::steps(true);
     let lines: Vec<String> = steps.iter().map(|s| s.args.join(" ")).collect();
     let port = STUB_PORT.to_string();
     for protocol in ["udp", "tcp"] {
         let rule = format!(
-            "-w -t nat -A {CHAIN} ! -d 127.0.0.0/8 -p {protocol} --dport 53 -j REDIRECT --to-ports {port}"
+            "-w -t nat -A {CHAIN} ! -o tun+ -p {protocol} --dport 53 -j REDIRECT --to-ports {port}"
         );
+        // To any address, the loopback one included: a guest without a network device is told
+        // that one as its DNS server. Only what goes into an app's VPN goes on to the server
+        // that the VPN names.
         assert!(lines.contains(&rule), "{lines:?}");
     }
     // The chain is emptied before its rules go in, and the jump is removed before it is
@@ -318,7 +321,7 @@ fn fr28_the_redirect_sends_udp_and_tcp_port_53_to_the_stub_once() {
     assert!(delete < insert);
     assert!(steps[delete].may_fail && !steps[insert].may_fail);
     // Off empties the chain and adds nothing.
-    let off: Vec<String> = dns_redirect::steps(false, "::1/128")
+    let off: Vec<String> = dns_redirect::steps(false)
         .iter()
         .map(|s| s.args.join(" "))
         .collect();
