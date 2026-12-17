@@ -1236,26 +1236,17 @@ fn start_refused(session: &Session) -> String {
         session.stop();
         assert!(session.wait_for(SessionState::Stopped, WAIT));
     }
-    let bell = dsa_host_core::queue::Bell::new();
-    session.ring_on_change(&bell);
-    let mut seen = 0;
+    // Every change of state, however short one lasts.
+    let changes = session.events();
     session.start();
-    let deadline = std::time::Instant::now() + WAIT;
-    let mut left_stopped = false;
     loop {
-        match session.state() {
-            SessionState::Stopped if left_stopped => {
-                bell.close();
-                return format!("{:?}", session.last_reason());
+        match changes.recv_timeout(WAIT) {
+            Ok(change) if change.state == SessionState::Starting => {}
+            Ok(change) if change.state == SessionState::Stopped => {
+                return format!("{:?}", change.reason);
             }
-            SessionState::Stopped => {}
-            SessionState::Starting => left_stopped = true,
             other => panic!("Android was not refused: {other:?}"),
         }
-        assert!(
-            bell.wait_until(&mut seen, Some(deadline)),
-            "Android was not refused"
-        );
     }
 }
 
