@@ -25,6 +25,7 @@ path = "kernel_main.rs"
 [dependencies]
 dsx-kernel.workspace = true
 dsx-memory.workspace = true
+dsx-names.workspace = true
 dsx-syscall.workspace = true
 dsx-protocol.workspace = true
 dsx-transport.workspace = true
@@ -41,6 +42,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Console",
     "Win32_System_Environment",
     "Win32_System_JobObjects",
+    "Win32_System_Pipes",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
 ] }
@@ -53,6 +55,5 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_CorrelationVector",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
-    "Win32_System_Pipes",
     "Win32_System_Registry",
 ] }

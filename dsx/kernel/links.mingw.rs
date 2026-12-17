@@ -57,6 +57,13 @@ pub(super) fn carry(link: &Arc<Link>, program: &Program) {
     }
 }
 
+/// What carries a connection over `pipe`, which it closes.
+pub(super) fn over(pipe: usize) -> io::Result<Box<dyn Carrier>> {
+    // SAFETY: the caller gives the pipe away, which was opened to be used so.
+    let pipe = unsafe { Busy::new(pipe as HANDLE, close_pipe) }?;
+    Ok(Box::new(Pipe(pipe)))
+}
+
 unsafe extern "system" fn open(_: PTP_CALLBACK_INSTANCE, asked: *mut c_void) {
     // SAFETY: what `carry` handed over, once.
     let asked = unsafe { Box::from_raw(asked.cast::<Asked>()) };

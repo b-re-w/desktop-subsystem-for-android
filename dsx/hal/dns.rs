@@ -28,19 +28,10 @@
 //! answered on a thread of its own, so a slow name holds back no other.
 
 pub mod cache;
-pub mod system;
-pub mod wire;
 
-// Each host's `HostResolver`: the operating system's own resolver.
-#[cfg(windows)]
-#[path = "dns.mingw.rs"]
-pub mod host;
-#[cfg(target_os = "linux")]
-#[path = "dns.linux.rs"]
-pub mod host;
-#[cfg(target_os = "macos")]
-#[path = "dns.macos.rs"]
-pub mod host;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+pub use dsx_names::host;
+pub use dsx_names::{wire, HostResolver, Resolution};
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -52,7 +43,7 @@ use dsx_protocol::control::{self, envelope::Body, Envelope};
 use dsx_transport::{Connection, FrameSender, TransportError};
 
 use cache::{Cache, CacheKey};
-use wire::{Message, Question, Rcode, Record};
+use wire::{Message, Question};
 
 /// The vsock port the guest's control daemon hands DNS queries to the host on.
 pub const DNS_PORT: u32 = 5605;
@@ -66,59 +57,6 @@ pub const MAX_IN_FLIGHT: usize = 64;
 
 /// How long the port waits for the handshake.
 pub const HANDSHAKE_WAIT: Duration = Duration::from_secs(10);
-
-/// What the host's resolver gave for one question.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Resolution {
-    /// A whole DNS response, as a resolver that speaks the wire gives it (`DnsQueryRaw`,
-    /// `res_query`). Its ID and flags do not matter; its question must be the one asked.
-    Message(Vec<u8>),
-    /// The records a resolver that does not speak the wire gave, with the response code.
-    Records {
-        rcode: Rcode,
-        answers: Vec<Record>,
-        authority: Vec<Record>,
-    },
-    /// The resolver could not answer, and why. The program gets `SERVFAIL`.
-    Failed(String),
-}
-
-impl Resolution {
-    /// The name does not exist.
-    pub fn nxdomain() -> Resolution {
-        Resolution::Records {
-            rcode: Rcode::NxDomain,
-            answers: Vec::new(),
-            authority: Vec::new(),
-        }
-    }
-
-    /// The name exists but has no records of the type asked.
-    pub fn no_data() -> Resolution {
-        Resolution::Records {
-            rcode: Rcode::NoError,
-            answers: Vec::new(),
-            authority: Vec::new(),
-        }
-    }
-
-    /// The records answer the question.
-    pub fn answers(answers: Vec<Record>) -> Resolution {
-        Resolution::Records {
-            rcode: Rcode::NoError,
-            answers,
-            authority: Vec::new(),
-        }
-    }
-}
-
-/// The host operating system's resolver.
-pub trait HostResolver: Send + Sync {
-    /// Answers `question`, which a program asked in `query` (the whole message, for a
-    /// resolver that takes one). Called on a thread of its own; it may block, and an answer
-    /// that comes after [`RESOLVE_TIMEOUT`] still fills the cache.
-    fn resolve(&self, question: &Question, query: &[u8]) -> Resolution;
-}
 
 /// Answers the guest's queries with a [`HostResolver`], through a cache.
 pub struct DnsService {
@@ -148,39 +86,13 @@ impl DnsService {
     /// it came over TCP, where an answer of any size fits. `None` only for bytes too short to
     /// carry a DNS header, which no answer can be addressed to.
     pub fn answer(&self, query: &[u8], tcp: bool) -> Option<Vec<u8>> {
-        let message = match wire::parse(query) {
-            Ok(message) => message,
-            Err(_) => return format_error(query),
-        };
-        if message.is_response() {
-            return None;
-        }
-        if message.opcode() != 0 {
-            return Some(wire::error_answer(&message, Rcode::NotImp));
-        }
-        let [question] = message.questions.as_slice() else {
-            return Some(wire::error_answer(&message, Rcode::FormErr));
-        };
-        let limit = if tcp {
-            wire::MAX_MESSAGE_LEN
-        } else {
-            wire::udp_limit(&message)
-        };
-        let key = CacheKey::of(question, &message);
-        if let Some(cached) = self.lock_cache().get(&key) {
-            return Some(wire::answer_for(&message, &cached, limit));
-        }
-        let response = match self.ask(question, query, key) {
-            Ok(response) => response,
-            Err(why) => {
-                eprintln!(
-                    "dns: {} (type {}) is answered SERVFAIL: {why}",
-                    question.name, question.qtype
-                );
-                return Some(wire::error_answer(&message, Rcode::ServFail));
+        dsx_names::answer(query, tcp, |message, question| {
+            let key = CacheKey::of(question, message);
+            if let Some(cached) = self.lock_cache().get(&key) {
+                return Ok(cached);
             }
-        };
-        Some(wire::answer_for(&message, &response, limit))
+            self.ask(question, query, key)
+        })
     }
 
     fn lock_cache(&self) -> std::sync::MutexGuard<'_, Cache> {
@@ -209,7 +121,7 @@ impl DnsService {
                     resolver.resolve(&question, &query)
                 }))
                 .unwrap_or_else(|_| Resolution::Failed("the host's resolver failed".into()));
-                let response = response_of(&question, resolved);
+                let response = dsx_names::response_of(&question, resolved);
                 if let Ok(response) = &response {
                     cache
                         .lock()
@@ -231,52 +143,6 @@ impl DnsService {
             )),
         }
     }
-}
-
-/// The response `resolved` makes for `question`, or why it makes none.
-fn response_of(question: &Question, resolved: Resolution) -> Result<Message, String> {
-    match resolved {
-        Resolution::Message(bytes) => {
-            let response = wire::parse(&bytes)
-                .map_err(|e| format!("the host's resolver gave an unreadable answer ({e})"))?;
-            match response.questions.as_slice() {
-                [] => {}
-                [asked]
-                    if asked.name.same(&question.name)
-                        && asked.qtype == question.qtype
-                        && asked.qclass == question.qclass => {}
-                _ => return Err("the host's resolver answered another question".into()),
-            }
-            if response.rcode == Rcode::ServFail {
-                return Err("the host's resolver answered SERVFAIL".into());
-            }
-            Ok(response)
-        }
-        Resolution::Records {
-            rcode,
-            answers,
-            authority,
-        } => {
-            if rcode == Rcode::ServFail {
-                return Err("the host's resolver failed".into());
-            }
-            Ok(wire::response_with(rcode, answers, authority))
-        }
-        Resolution::Failed(why) => Err(why),
-    }
-}
-
-/// `FORMERR` for a query that has a header but cannot be read further; `None` without one.
-fn format_error(query: &[u8]) -> Option<Vec<u8>> {
-    if query.len() < wire::HEADER_LEN || query[2] & 0x80 != 0 {
-        return None;
-    }
-    let mut answer = query[..wire::HEADER_LEN].to_vec();
-    // QR set, the opcode and RD kept, everything else cleared; FORMERR; no sections.
-    answer[2] = 0x80 | (query[2] & 0x79);
-    answer[3] = 0x80 | Rcode::FormErr.code();
-    answer[4..].fill(0);
-    Some(answer)
 }
 
 /// Serves one connection on the DNS port, after the handshake, until it closes or `stop` is

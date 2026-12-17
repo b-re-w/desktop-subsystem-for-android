@@ -120,6 +120,9 @@ pub enum Reply {
     /// Make a socket of the host's and say [`Request::Socket`]. To the host it is this process
     /// that reaches the network with it, whoever uses it then.
     Socket(Socket),
+    /// Answer the names that are asked for over this pipe. Sent on the process's control channel
+    /// only, which then says [`Request::Spawned`] again at once.
+    Names(Names),
     /// The thread ends. The process and its other threads go on.
     End,
     /// The process ends with this status, whatever its other threads are doing.
@@ -131,6 +134,15 @@ pub enum Reply {
 pub struct Socket {
     pub ipv6: bool,
     /// UDP, not TCP.
+    pub datagrams: bool,
+}
+
+/// Where the names that a program asks for come from, and their answers go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Names {
+    /// One end of a pipe, as a handle of the process, which is to close it.
+    pub pipe: usize,
+    /// The program asks in datagrams, so an answer is no longer than one it takes.
     pub datagrams: bool,
 }
 
@@ -160,6 +172,7 @@ const WANT_EXTENDED: u32 = 9;
 const SET_EXTENDED: u32 = 10;
 const RENEW: u32 = 11;
 const SOCKET: u32 = 12;
+const NAMES: u32 = 13;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -323,6 +336,10 @@ impl Channel {
                 ipv6: self.word(0) != 0,
                 datagrams: self.word(1) != 0,
             }),
+            NAMES => Reply::Names(Names {
+                pipe: self.word(0) as usize,
+                datagrams: self.word(1) != 0,
+            }),
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
         };
@@ -395,6 +412,9 @@ impl Channel {
             Reply::End => self.put(END, &[]),
             Reply::Socket(socket) => {
                 self.put(SOCKET, &[socket.ipv6 as u64, socket.datagrams as u64]);
+            }
+            Reply::Names(names) => {
+                self.put(NAMES, &[names.pipe as u64, names.datagrams as u64]);
             }
             Reply::WantExtended { at, len } => self.put(WANT_EXTENDED, &[*at, *len]),
             Reply::SetExtended { at, len } => self.put(SET_EXTENDED, &[*at, *len]),

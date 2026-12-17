@@ -133,6 +133,10 @@ fn fr28_the_session_says_whether_the_hosts_resolver_answers_the_guest() {
         "the host noticing the DNS connection ended",
         || session.dns_answered_by_host() == Some(false),
     );
+    // The guest's programs are processes of the host, which ask its resolver themselves: no
+    // connection says so.
+    session.names_are_the_processes();
+    assert_eq!(session.dns_answered_by_host(), Some(true));
     drop(agent);
     session.stop();
     assert!(session.wait_for(SessionState::Stopped, wait));

@@ -1871,6 +1871,10 @@ mod daemon {
     /// answers, so the guest keeps its network's DNS servers otherwise.
     fn serve_dns(credentials: &Credentials, cid: u32) {
         use dsa_guest_channeld::dns_stub::{self, Stub, Tunnel};
+        // Its kernel hands each program's queries to the host itself, as that program's.
+        if dsa_guest_transport::host::runs_this_kernel() {
+            return;
+        }
         let stub = match Stub::bind(dns_stub::STUB_PORT) {
             Ok(stub) => stub,
             Err(why) => {

@@ -1,11 +1,13 @@
 //! How the kernel's process starts a guest process and reaches it.
 
+use crate::names;
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool};
-use dsx_syscall::channel::Socket;
+use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Request, Stops};
 use std::io::{Result, Write};
+use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -178,6 +180,20 @@ impl Guest {
             Some(Request::Socket(Err(error))) => Err(std::io::Error::from_raw_os_error(error)),
             _ => Err(std::io::ErrorKind::BrokenPipe.into()),
         }
+    }
+
+    /// Has the process answer names that a program asks for, in datagrams or in a stream, and
+    /// returns the kernel's end of the pipe they go over: each question and each answer behind
+    /// its length in two bytes. The end comes when the process cannot answer.
+    pub fn names(&self, datagrams: bool) -> Result<OwnedHandle> {
+        let (ours, theirs) = names::pair()?;
+        let pipe = self.peer.give(names::value(&theirs))?;
+        let control = self.control.lock().unwrap_or_else(|held| held.into_inner());
+        if control.next() != Some(Request::Spawned) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        control.reply(Reply::Names(Names { pipe, datagrams }));
+        Ok(ours)
     }
 
     /// Waits for the process to end and returns how it ended.

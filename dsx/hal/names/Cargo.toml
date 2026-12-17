@@ -1,0 +1,23 @@
+[package]
+name = "dsx-names"
+version = "0.1.0"
+description = "Names the host's resolver answers for the guest, in the words of DNS"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[target.'cfg(windows)'.dependencies]
+# The system's resolver (`DnsQueryEx`, `DnsQueryRaw`).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_Dns",
+    "Win32_System_LibraryLoader",
+] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# The system's resolver.
+libc = "0.2"

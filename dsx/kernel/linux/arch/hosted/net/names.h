@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+#ifndef _HOSTED_NET_NAMES_H
+#define _HOSTED_NET_NAMES_H
+
+/* Names that programs ask for, which the host answers (names.c). */
+
+#include <linux/net.h>
+#include <net/sock.h>
+
+#include <asm/host.h>
+
+/* Where programs ask for names. What goes there unencrypted is such a question. */
+#define HOSTED_NAMES_PORT	53
+
+/*
+ * Whether what the socket sends to `uaddr`, or to its peer with NULL, is for who answers names.
+ * `leaves` is what hosted_leaves() said of it, with the address in `to`, where it is written
+ * otherwise.
+ */
+bool hosted_asks_names(struct sock *sk, struct sockaddr *uaddr, int length, bool leaves,
+		       struct hosted_address *to);
+
+/* A connection to who answers names, as of the program the socket is for (names_open). */
+long hosted_names_open(struct sock *sk, bool datagrams);
+
+/* Sends what `msg` has as a question to `to`, from where the answer will have come. */
+int hosted_names_ask(struct sock *sk, struct msghdr *msg, size_t size,
+		     const struct hosted_address *to);
+
+/* There is news of the connection, which may be one of a question. Called in an interrupt. */
+void hosted_names_came(unsigned long link);
+
+#endif

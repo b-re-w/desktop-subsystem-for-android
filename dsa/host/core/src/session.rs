@@ -1203,6 +1203,9 @@ struct Shared {
     agent_changed: crate::queue::Bells,
     /// Whether the platform serves the DNS port, so the guest's names can be answered here.
     dns_port_served: AtomicBool,
+    /// Whether each program's own host process has the host answer its names
+    /// ([`Session::names_are_the_processes`]).
+    dns_by_processes: AtomicBool,
     /// Which of the user's host folders their Android shows, which each agent that connects
     /// is told.
     file_sharing: SharingNow,
@@ -2190,6 +2193,7 @@ impl Session {
             dns_changed: crate::queue::Bells::default(),
             agent_changed: crate::queue::Bells::default(),
             dns_port_served: AtomicBool::new(false),
+            dns_by_processes: AtomicBool::new(false),
             file_sharing: Arc::new(Mutex::new(Sharing::default())),
             share_server: Mutex::new(None),
             android_files_token: Mutex::new(None),

@@ -29,6 +29,8 @@ pub mod guest;
 pub mod guests;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod kernel;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod names;
 pub mod session;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod socket;

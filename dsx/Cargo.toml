@@ -9,6 +9,7 @@ members = [
     "base",
     "files",
     "hal",
+    "hal/names",
     "kernel",
     "memory",
     "process",
@@ -33,6 +34,7 @@ dsx-files = { path = "files" }
 dsx-hal = { path = "hal" }
 dsx-kernel = { path = "kernel" }
 dsx-memory = { path = "memory" }
+dsx-names = { path = "hal/names" }
 dsx-process = { path = "process" }
 dsx-protocol = { path = "protocol" }
 dsx-protocol-schema = { path = "protocol/schema" }

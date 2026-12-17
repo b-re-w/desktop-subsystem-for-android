@@ -46,6 +46,7 @@
 #include <asm/ioctls.h>
 
 #include "link.h"
+#include "names.h"
 #include "network.h"
 
 /* What a TCP socket has here after what the kernel's TCP has of it. */
@@ -373,7 +374,10 @@ static int begin(struct socket *sock, const struct hosted_address *to)
 	if (from.port && hosted_is_for_others(sk, &at) && at.ipv6 == to->ipv6)
 		from = at;
 	leave_place(sk);
-	link = hosted_host->socket_connect(current->thread.guest, from.port ? &from : NULL, to);
+	link = to->port == HOSTED_NAMES_PORT ?
+		       hosted_names_open(sk, false) :
+		       hosted_host->socket_connect(current->thread.guest,
+						   from.port ? &from : NULL, to);
 	if (link < 0)
 		return link;
 	error = hosted_link_join(sk, link);
@@ -410,6 +414,14 @@ static int await(struct socket *sock, int flags, int busy)
 	return error;
 }
 
+/* Whether the host has who is at `uaddr`, whose address is `to` then. */
+static bool is_outside(struct sock *sk, struct sockaddr *uaddr, int length,
+		       struct hosted_address *to)
+{
+	return hosted_leaves(sk, uaddr, length, to) ||
+	       hosted_asks_names(sk, uaddr, length, false, to);
+}
+
 static int connect_locked(struct socket *sock, struct sockaddr *uaddr, int length, int flags)
 {
 	struct sock *sk = sock->sk;
@@ -430,14 +442,14 @@ static int connect_locked(struct socket *sock, struct sockaddr *uaddr, int lengt
 		leave_place(sk);
 	/* Nothing of the host's is the kernel's own threads', which have no host process. */
 	if (sock->state != SS_UNCONNECTED || sk->sk_state != TCP_CLOSE ||
-	    !current->thread.guest || !hosted_leaves(sk, uaddr, length, &to))
+	    !current->thread.guest || !is_outside(sk, uaddr, length, &to))
 		return __inet_stream_connect(sock, uaddr, length, flags, 0);
 	if (BPF_CGROUP_PRE_CONNECT_ENABLED(sk)) {
 		error = sk->sk_prot->pre_connect(sk, uaddr, length);
 		if (error)
 			return error;
 		/* Such a program may send it elsewhere, but not back into the guest. */
-		if (!hosted_leaves(sk, uaddr, length, &to))
+		if (!is_outside(sk, uaddr, length, &to))
 			return -EADDRNOTAVAIL;
 	}
 	error = begin(sock, &to);

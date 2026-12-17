@@ -143,7 +143,8 @@
  * another's. It also listens itself, and is told of who comes from elsewhere as of who comes from
  * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
  * that says there is no way there is the program's answer, and one over a device gives the socket
- * the address that the route names.
+ * the address that the route names. It asks for a name, in a datagram and in a stream, and the
+ * host's resolver answers, unless a program of the guest answers names itself.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -3671,6 +3672,7 @@ outsider:
 far_away:
 	call	see_networks
 	call	see_routes
+	call	ask_names
 	leaq	far_path(%rip), %rdi
 	call	read_whole
 	js	1f
@@ -3693,19 +3695,19 @@ far_away:
 	leaq	far_line(%rip), %rsi
 	movl	$(far_line_end - far_line), %edx
 	syscall
-	/* A computer that knows names, asked for those that know them all. Either may get lost. */
+	/* A computer that knows the time, asked for it. Either datagram may get lost. */
 	movb	$'x', %r15b
 	call	for_datagrams
 	movl	$5, %r13d
 2:	movl	$44, %eax		/* sendto */
 	movq	%r12, %rdi
-	leaq	question(%rip), %rsi
-	movl	$(question_end - question), %edx
+	leaq	what_time(%rip), %rsi
+	movl	$WHAT_TIME, %edx
 	xorl	%r10d, %r10d
 	leaq	text + 16(%rip), %r8
 	movl	$16, %r9d
 	syscall
-	cmpq	$(question_end - question), %rax
+	cmpq	$WHAT_TIME, %rax
 	jne	not_outside
 	movl	%r12d, link_wait(%rip)
 	movw	$1, link_wait + 4(%rip)	/* POLLIN */
@@ -4004,6 +4006,153 @@ see_routes:
 	movl	$(routes_line_end - routes_line), %edx
 	syscall
 	ret
+
+/*
+ * Names, which the host's resolver answers: in a datagram, in a stream whose program says that it
+ * asks no more, and not where a program of the guest answers them itself.
+ */
+ask_names:
+	movb	$'A', %r15b
+	call	for_datagrams
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	leaq	question(%rip), %rsi
+	movl	$(question_end - question), %edx
+	xorl	%r10d, %r10d
+	leaq	names_here(%rip), %r8
+	movl	$16, %r9d
+	syscall
+	cmpq	$(question_end - question), %rax
+	jne	not_outside
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$30000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	movb	$'B', %r15b
+	movl	$32, address_length(%rip)
+	movl	$45, %eax		/* recvfrom */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	xorl	%r10d, %r10d
+	leaq	address(%rip), %r8
+	leaq	address_length(%rip), %r9
+	syscall
+	movq	address(%rip), %rcx
+	cmpq	names_here(%rip), %rcx
+	jne	not_outside
+	leaq	text(%rip), %rsi
+	call	is_answer
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	movb	$'C', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	leaq	names_here(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	question_length(%rip), %rsi
+	movl	$(question_end - question_length), %edx
+	syscall
+	cmpq	$(question_end - question_length), %rax
+	jne	not_outside
+	movb	$'D', %r15b
+	movl	$48, %eax		/* shutdown */
+	movq	%r12, %rdi
+	movl	$1, %esi		/* SHUT_WR */
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	xorl	%ebx, %ebx
+1:	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	addq	%rbx, %rsi
+	movl	$(TEXT_SIZE / 2), %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	jz	2f
+	addq	%rax, %rbx
+	jmp	1b
+2:	movb	$'E', %r15b
+	movzwl	text(%rip), %eax
+	xchgb	%al, %ah
+	addl	$2, %eax
+	cmpl	%eax, %ebx
+	jne	not_outside
+	leaq	-2(%rbx), %rax
+	leaq	text + 2(%rip), %rsi
+	call	is_answer
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	/* Not where a program of the guest's own is asked. */
+	movb	$'F', %r15b
+	call	for_datagrams
+	movq	%r12, %rbx
+	movl	$49, %eax		/* bind */
+	movq	%r12, %rdi
+	leaq	names_here(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	call	for_datagrams
+	movl	$0x5a5a5a5a, text(%rip)
+	leaq	names_here(%rip), %r8
+	call	send_word
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movq	%rbx, %r12
+	movl	$0, text(%rip)
+	call	take_word
+	jne	not_outside
+	cmpl	$0x5a5a5a5a, text(%rip)
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	asked_line(%rip), %rsi
+	movl	$(asked_line_end - asked_line), %edx
+	syscall
+	ret
+
+/* Whether the rax bytes at rsi answer the question, with 127.0.0.1 among what they say. */
+is_answer:
+	cmpq	$(question_end - question + 4), %rax
+	jl	not_outside
+	movzwl	question(%rip), %ecx
+	cmpw	%cx, (%rsi)
+	jne	not_outside
+	movb	3(%rsi), %cl
+	andb	$0x0f, %cl		/* what went wrong */
+	jnz	not_outside
+	subq	$4, %rax
+1:	cmpl	$0x0100007f, (%rsi, %rax)
+	je	2f
+	decq	%rax
+	jns	1b
+	jmp	not_outside
+2:	ret
 
 /* Asks what `connections` says. The answer goes to `text`, and its length to r14. */
 ask_connections:
@@ -5343,6 +5492,9 @@ group_line_end:
 ended_line:
 	.ascii	"init: a connection ended when another program ended it\n"
 ended_line_end:
+asked_line:
+	.ascii	"init: the host's resolver answered a name\n"
+asked_line_end:
 routes_line:
 	.ascii	"init: the guest's own routes come before the host\n"
 routes_line_end:
@@ -5419,9 +5571,25 @@ closed6:
 	.byte	0, 0, 0, 7
 	.long	0
 /* The names at the top, as the protocol for names asks for them. */
+/* A client's word of NTP, which is zeros but for what it is. */
+what_time:
+	.byte	0x1b
+	.zero	47
+	.set	WHAT_TIME, . - what_time
+/* The address of `localhost`, asked for in DNS: behind its length as for a stream. */
+question_length:
+	.byte	0, question_end - question
 question:
-	.byte	0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1
+	.byte	0x5a, 0x5b, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0
+	.byte	9
+	.ascii	"localhost"
+	.byte	0, 0, 1, 0, 1
 question_end:
+/* Where names are asked for in the guest itself: 127.0.0.1, port 53. */
+names_here:
+	.short	AF_INET, 0x3500
+	.byte	127, 0, 0, 1
+	.quad	0
 step_line:
 	.ascii	"init: outside, this step failed: "
 step_failed:

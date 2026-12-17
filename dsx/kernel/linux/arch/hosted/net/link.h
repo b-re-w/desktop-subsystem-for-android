@@ -68,6 +68,13 @@ void hosted_note_here(struct sock *sk, unsigned long link);
 /* Something came for a UDP socket. Called in an interrupt (datagram.c). */
 void hosted_datagrams_came(struct sock *sk);
 
+/*
+ * A datagram of `length` bytes from `from` comes to the UDP socket, as if a device had brought
+ * it. Called with interrupts' bottom halves off.
+ */
+void hosted_datagram_put(struct sock *sk, const struct hosted_address *from, const void *bytes,
+			 int length);
+
 /* The socket's error, negative, and none from then on. */
 int hosted_link_error(struct sock *sk, unsigned long link);
 

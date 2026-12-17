@@ -1,9 +1,9 @@
 //! Links the host process of a guest process so that it starts with few of the host's libraries.
 
-/// What only some guest processes need: those that reach the network, or that check who answers.
+/// What only some guest processes need: those that reach the network or ask for a name, or that check who answers.
 /// Each library a process has loaded costs it pages of its own, and there is a process for
 /// every one of the guest's, most of which never call these.
-const LATER: [&str; 3] = ["ws2_32.dll", "mswsock.dll", "advapi32.dll"];
+const LATER: [&str; 4] = ["ws2_32.dll", "mswsock.dll", "advapi32.dll", "dnsapi.dll"];
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");

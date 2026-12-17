@@ -699,10 +699,6 @@ fn serve_android(
     let log_listener = served(config.log_port, device::LOG);
     // The port the guest's control daemon asks for KeyMint's root key on, each boot.
     let keymint_listener = served(dsa_host_core::keymint_root::KEYMINT_PORT, device::KEYMINT);
-    // The port the guest's control daemon hands its DNS queries to, which Windows' DNS client
-    // answers, so the hosts file, the NRPT, a VPN's split DNS and DNS filters apply to
-    // Android's apps. It serves the NAT network and advanced networking alike.
-    let dns_listener = served(dsa_host_core::dns::DNS_PORT, device::DNS);
     let session_config = config.session_config();
     let handshake = ControlHandshake::new(build, session_config.connect_timeout);
     let session = Session::new(launcher, Box::new(listener), handshake, session_config);
@@ -721,8 +717,20 @@ fn serve_android(
             if let Err(why) = session.follow_host_connection() {
                 eprintln!("{sid}: Android cannot show this computer's connection: {why}");
             }
+            session.names_are_the_processes();
         }
-        None => reach_into_vm(&session, &guest, sid),
+        None => {
+            reach_into_vm(&session, &guest, sid);
+            // The port the guest's control daemon hands its DNS queries to, which Windows' DNS
+            // client answers, so the hosts file, the NRPT, a VPN's split DNS and DNS filters
+            // apply to Android's apps. It serves the NAT network and advanced networking alike.
+            let (port, name) = (dsa_host_core::dns::DNS_PORT, "dns");
+            session.serve_dns_port(
+                Box::new(served(port, name)),
+                Arc::new(crate::dns_resolver::WindowsResolver),
+                build,
+            );
+        }
     }
     // Developer mode's port is attached to the user's own adb server, and advertised over
     // mDNS on the loopback address, so adb finds it without `adb connect`.
@@ -765,11 +773,6 @@ fn serve_android(
         build,
         keymint_listener,
         &config.settings_dir(),
-    );
-    session.serve_dns_port(
-        Box::new(dns_listener),
-        Arc::new(crate::dns_resolver::WindowsResolver),
-        build,
     );
     // A computer that runs no hypervisor cannot start Android at all: the status says so, and
     // how to turn virtualization on, before the user's first start is refused for it. Once the
