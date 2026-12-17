@@ -1,5 +1,6 @@
 //! The DNS port a session serves its guest ([`crate::dns`]): the guest's DNS queries,
-//! answered by the host's resolver.
+//! answered by the host's resolver. A guest whose programs are processes of the host needs none:
+//! each of those asks the resolver itself.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -37,12 +38,20 @@ impl Session {
         }
     }
 
+    /// Each of the guest's programs is a process of this host, which asks this host's resolver for
+    /// the program's names. Nothing is served for them here.
+    pub fn names_are_the_processes(&self) {
+        (self.shared.dns_by_processes).store(true, Ordering::Relaxed);
+    }
+
     /// Whether this host's resolver answers the guest's DNS queries now: `Some(true)` while the
-    /// guest's control daemon holds a connection on the DNS port, `Some(false)` while Android
+    /// guest's control daemon holds a connection on the DNS port, or Android runs and its
+    /// programs' processes ask ([`Session::names_are_the_processes`]), `Some(false)` while Android
     /// runs without one (it then asks its network's DNS servers itself), and `None` while
     /// Android is not running or still booting, or when this host does not serve the DNS port.
     pub fn dns_answered_by_host(&self) -> Option<bool> {
-        if !self.shared.dns_port_served.load(Ordering::Relaxed) {
+        let by_processes = self.shared.dns_by_processes.load(Ordering::Relaxed);
+        if !by_processes && !self.shared.dns_port_served.load(Ordering::Relaxed) {
             return None;
         }
         match self.state() {
@@ -50,7 +59,7 @@ impl Session {
             | SessionState::Dozing
             | SessionState::Frozen
             | SessionState::Stalled => {
-                Some(self.shared.dns_connections.load(Ordering::Relaxed) > 0)
+                Some(by_processes || self.shared.dns_connections.load(Ordering::Relaxed) > 0)
             }
             SessionState::Stopped | SessionState::Starting | SessionState::Stopping => None,
         }

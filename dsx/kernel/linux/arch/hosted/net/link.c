@@ -27,6 +27,7 @@
 #include <asm/hosted_link.h>
 
 #include "link.h"
+#include "names.h"
 
 struct link_sock {
 	struct sock sk;		/* the first field, as the networking code has it */
@@ -137,6 +138,8 @@ void hosted_link_interrupt(void)
 					sk->sk_state_change(sk);
 			}
 			xa_unlock(&links);
+			if (!sk)
+				hosted_names_came(numbers[i]);
 		}
 	} while (count == ARRAY_SIZE(numbers));
 }

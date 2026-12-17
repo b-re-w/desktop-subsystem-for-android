@@ -482,6 +482,14 @@ struct hosted_host {
 	 */
 	long (*datagram_group)(unsigned long link, const struct hosted_address *group,
 			       unsigned long join);
+	/*
+	 * Names are answered by the host, which is asked by the process of the guest thread
+	 * `thread`, any one there is. Returns a number as link_open does, for a connection that is
+	 * made already, or a negative error number. A DNS message goes over it as over TCP, behind
+	 * its length in two bytes, and its answer comes back so: one a program takes in a datagram,
+	 * with `datagrams`. The end comes without one when there is no answer.
+	 */
+	long (*names_open)(unsigned long thread, unsigned long datagrams);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */

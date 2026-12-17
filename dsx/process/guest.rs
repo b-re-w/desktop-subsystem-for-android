@@ -8,8 +8,9 @@
 //! Two more host threads wait for the kernel's word while every guest thread may be busy
 //! with its code: one sleeps on the process's line of stops, since only this process can take
 //! a thread out of its compartment, and one on the process's control channel, to start the
-//! threads the kernel asks for.
+//! threads the kernel asks for, and those that answer names.
 
+use crate::names;
 use crate::socket::HostSocket;
 use crate::Start;
 use dsx_memory::{AddressSpace, Changes, Pool};
@@ -129,6 +130,10 @@ fn run(start: Start) -> Result<i32, Failure> {
                 Some(Reply::Apply) => starts.apply().map(|()| {
                     control.request(Request::Applied);
                 }),
+                Some(Reply::Names(asked)) => {
+                    names::answer(asked);
+                    Ok(())
+                }
                 Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
                 // The kernel's process is gone: there is nothing this process can do alone.
                 None => std::process::exit(FAILED),
@@ -271,6 +276,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             }
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
+            Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
             Reply::End => return Ok(None),
             Reply::Exit(status) => return Ok(Some(status)),
         }

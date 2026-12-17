@@ -4,6 +4,7 @@
 
 /* The host's networks, as programs of the guest see them (network.c). */
 
+#include <linux/if.h>
 #include <linux/in6.h>
 #include <linux/net.h>
 
@@ -41,5 +42,9 @@ bool hosted_network_is(unsigned int index);
 
 /* What is asked of a network by its name or number. -ENOIOCTLCMD: it is not about the host's. */
 int hosted_network_ioctl(struct socket *sock, unsigned int cmd, unsigned long arg);
+
+/* The kernel's own dev_ifconf(), and what is called instead of it. */
+int __real_dev_ifconf(struct net *net, struct ifconf __user *user);
+int __wrap_dev_ifconf(struct net *net, struct ifconf __user *user);
 
 #endif

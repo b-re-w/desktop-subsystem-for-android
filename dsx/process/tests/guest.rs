@@ -389,6 +389,40 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
     let socket = guest.socket(&second, kind).unwrap();
     assert_ne!(socket, 0);
     assert!(has("ws2_32.dll"));
+    assert!(!has("dnsapi.dll"), "it has asked for no name");
+}
+
+#[test]
+fn fr28_a_guest_process_answers_names_with_the_resolver_of_the_host() {
+    use dsx_names::wire::{self, Name, Rcode, Rdata, TYPE_A};
+    use std::io::{Read, Write};
+    if !hypervisor() {
+        return;
+    }
+    let (guest, _second, _pool) = two_threads();
+    // Both at once, and while neither of the guest's threads asks for anything.
+    let pipes = [true, false].map(|datagrams| guest.names(datagrams).unwrap());
+    for (number, pipe) in (1..).zip(pipes) {
+        let mut pipe = std::fs::File::from(pipe);
+        // More than one, one after the other.
+        for id in [number, number + 10] {
+            let name = Name::from_dotted("localhost").unwrap();
+            let query = wire::encode(&wire::query(id, &name, TYPE_A));
+            let length = u16::try_from(query.len()).unwrap().to_be_bytes();
+            pipe.write_all(&[&length, &query[..]].concat()).unwrap();
+            let mut length = [0; 2];
+            pipe.read_exact(&mut length).unwrap();
+            let mut answer = vec![0; u16::from_be_bytes(length).into()];
+            pipe.read_exact(&mut answer).unwrap();
+            let answer = wire::parse(&answer).unwrap();
+            assert_eq!((answer.id, answer.rcode), (id, Rcode::NoError));
+            let here = Rdata::Raw(vec![127, 0, 0, 1]);
+            assert!(answer.answers.iter().any(|one| one.data == here));
+        }
+    }
+    // The process runs on as ever.
+    guest.channel.reply(Reply::Exit(3));
+    assert_eq!(guest.wait().unwrap().code(), Some(3));
 }
 
 #[test]

@@ -35,6 +35,7 @@
 
 #include "groups.h"
 #include "link.h"
+#include "names.h"
 #include "network.h"
 
 /* The longest datagram there is, and how many one socket has at a time. */
@@ -78,8 +79,9 @@ static const struct proto_ops *own(struct socket *sock)
 	return sock->ops->family == PF_INET6 ? &inet6_dgram_ops : &inet_dgram_ops;
 }
 
-/* The datagram in `room` as the kernel has it from a device, less what a device would check. */
-static struct sk_buff *as_packet(struct sock *sk, const struct hosted_address *from, int length)
+/* The datagram as the kernel has it from a device, less what a device would check. */
+static struct sk_buff *as_packet(struct sock *sk, const struct hosted_address *from,
+				 const void *bytes, int length)
 {
 	int head = from->ipv6 ? sizeof(struct ipv6hdr) : sizeof(struct iphdr);
 	struct sk_buff *skb = alloc_skb(head + sizeof(struct udphdr) + length,
@@ -118,7 +120,7 @@ static struct sk_buff *as_packet(struct sock *sk, const struct hosted_address *f
 	udp->source = htons(from->port);
 	udp->dest = inet->inet_sport;
 	udp->len = htons(sizeof(*udp) + length);
-	skb_put_data(skb, room, length);
+	skb_put_data(skb, bytes, length);
 	__skb_pull(skb, head);
 	/* The host looked at the sum. */
 	skb->ip_summed = CHECKSUM_UNNECESSARY;
@@ -129,13 +131,27 @@ static struct sk_buff *as_packet(struct sock *sk, const struct hosted_address *f
 	return skb;
 }
 
+void hosted_datagram_put(struct sock *sk, const struct hosted_address *from, const void *bytes,
+			 int length)
+{
+	struct sk_buff *skb = as_packet(sk, from, bytes, length);
+	enum skb_drop_reason reason;
+
+	if (!skb || sk_filter_trim_cap(sk, skb, sizeof(struct udphdr), &reason)) {
+		udp_drops_inc(sk);
+		kfree_skb(skb);
+		return;
+	}
+	udp_csum_pull_header(skb);
+	if (__udp_enqueue_schedule_skb(sk, skb))
+		kfree_skb(skb);
+}
+
 /* Takes what came for the socket. Whether there may be more. */
 static bool take_datagrams(struct sock *sk)
 {
 	struct hosted_address from;
-	enum skb_drop_reason reason;
 	unsigned long link;
-	struct sk_buff *skb;
 	long length;
 	int i;
 
@@ -154,15 +170,7 @@ static bool take_datagrams(struct sock *sk)
 			}
 			continue;
 		}
-		skb = as_packet(sk, &from, length);
-		if (!skb || sk_filter_trim_cap(sk, skb, sizeof(struct udphdr), &reason)) {
-			udp_drops_inc(sk);
-			kfree_skb(skb);
-			continue;
-		}
-		udp_csum_pull_header(skb);
-		if (__udp_enqueue_schedule_skb(sk, skb))
-			kfree_skb(skb);
+		hosted_datagram_put(sk, &from, room, length);
 	}
 	return true;
 }
@@ -375,7 +383,10 @@ static int ask_policy(struct sock *sk, struct msghdr *msg, struct hosted_address
 	}
 	if (error)
 		return error;
-	if (!hosted_leaves(sk, msg->msg_name, msg->msg_namelen, to) || !to->port)
+	if (!hosted_leaves(sk, msg->msg_name, msg->msg_namelen, to) &&
+	    !hosted_asks_names(sk, msg->msg_name, msg->msg_namelen, false, to))
+		return -EADDRNOTAVAIL;
+	if (!to->port)
 		return -EADDRNOTAVAIL;
 	return 0;
 }
@@ -386,12 +397,13 @@ static int datagram_sendmsg(struct socket *sock, struct msghdr *msg, size_t size
 	struct sockaddr *name = msg->msg_name;
 	struct hosted_address to;
 	u16 piece = READ_ONCE(udp_sk(sk)->gso_size);
-	bool outside;
+	bool outside, names;
 	int error;
 
 	outside = name ? hosted_leaves(sk, name, msg->msg_namelen, &to) :
 			 READ_ONCE(beside(sk)->connected);
-	if (!outside || !current->thread.guest)
+	names = hosted_asks_names(sk, name, msg->msg_namelen, outside, &to);
+	if ((!outside && !names) || !current->thread.guest)
 		return own(sock)->sendmsg(sock, msg, size);
 	if ((msg->msg_flags & (MSG_OOB | MSG_MORE)) || udp_test_bit(CORK, sk))
 		return -EOPNOTSUPP;
@@ -407,7 +419,10 @@ static int datagram_sendmsg(struct socket *sock, struct msghdr *msg, size_t size
 		error = ask_policy(sk, msg, &to);
 		if (error)
 			return error;
+		names = to.port == HOSTED_NAMES_PORT;
 	}
+	if (names)
+		return hosted_names_ask(sk, msg, size, &to);
 	return send_out(sk, msg, size, name ? &to : NULL, piece);
 }
 

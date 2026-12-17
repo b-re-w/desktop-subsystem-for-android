@@ -23,3 +23,7 @@ LDFLAGS_vmlinux := -pie --no-dynamic-linker -z norelro
 
 # Show every symbol that is missing, not the first twenty: one run then names all of them.
 LDFLAGS_vmlinux += --error-limit=0
+
+# The kernel answers one question about its addresses without asking the socket's own functions.
+# Who calls the one that answers gets ours instead, __wrap_dev_ifconf() in net/network.c.
+LDFLAGS_vmlinux += --wrap=dev_ifconf

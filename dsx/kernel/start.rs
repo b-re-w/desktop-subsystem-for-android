@@ -217,6 +217,7 @@ pub struct HostTable {
     /// The host's addresses ([`Networks`]).
     networks: unsafe extern "sysv64" fn(to: *mut NetworkWords, room: u64) -> u64,
     datagram_group: unsafe extern "sysv64" fn(link: u64, group: *const Address, join: u64) -> i64,
+    names_open: unsafe extern "sysv64" fn(thread: u64, datagrams: u64) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -762,6 +763,16 @@ extern "sysv64" fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
     links
         .listen(place, socket, backlog.try_into().unwrap_or(i32::MAX))
         .map_or_else(|error| -i64::from(error), |()| 0)
+}
+
+extern "sysv64" fn names_open(thread: u64, datagrams: u64) -> i64 {
+    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
+    else {
+        return NO_SOCKET;
+    };
+    (spaces.names(thread, datagrams != 0))
+        .and_then(|pipe| links.over(pipe))
+        .map_or(NO_SOCKET, |link| link as i64)
 }
 
 extern "sysv64" fn socket_accept(thread: u64, place: u64, from: *mut Address) -> i64 {
@@ -1660,6 +1671,7 @@ on_the_hosts_stack! {
     table_socket_accept => socket_accept;
     table_networks => networks;
     table_datagram_group => datagram_group;
+    table_names_open => names_open;
 }
 
 extern "sysv64" {
@@ -1765,6 +1777,7 @@ extern "sysv64" {
     fn table_socket_accept(thread: u64, place: u64, from: *mut Address) -> i64;
     fn table_networks(to: *mut NetworkWords, room: u64) -> u64;
     fn table_datagram_group(link: u64, group: *const Address, join: u64) -> i64;
+    fn table_names_open(thread: u64, datagrams: u64) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -2017,6 +2030,7 @@ pub fn run_with(
         socket_accept: table_socket_accept,
         networks: table_networks,
         datagram_group: table_datagram_group,
+        names_open: table_names_open,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());
