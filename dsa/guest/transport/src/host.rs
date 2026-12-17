@@ -54,6 +54,12 @@ pub fn link(name: &str) -> io::Result<Option<OwnedFd>> {
     from_device(&PathBuf::from(format!("/dev/host-{name}")))
 }
 
+/// Whether the guest's kernel is a program of the host: it has a device for the host's control
+/// service then, which every guest reaches.
+pub fn runs_this_kernel() -> bool {
+    Path::new("/dev/host-control").exists()
+}
+
 impl Connector for HostConnector {
     fn connect(&mut self, timeout: Duration) -> Result<Box<dyn Connection>, TransportError> {
         if self.cid == VMADDR_CID_HOST {
