@@ -17,6 +17,7 @@ use dsa_protocol::host_api::{decode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Connection, TransportError};
 
+use crate::host_api::Dsa;
 use crate::host_api::{
     carry_stream, error, ClientError, HostApiClient, HostApiService, UserAndroid,
 };
@@ -256,8 +257,8 @@ impl AndroidApi {
         peer: &Peer,
     ) -> Result<UserBackup, Box<response::Body>> {
         let android = service
-            .androids()
-            .android(&peer.user)
+            .guests()
+            .guest(&peer.user)
             .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
         let backup = android.backup().ok_or_else(|| {
             Box::new(error(
@@ -357,7 +358,7 @@ impl AndroidApi {
     }
 
     pub(super) fn key_protection(&self, service: &HostApiService, peer: &Peer) -> response::Body {
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -371,7 +372,7 @@ impl AndroidApi {
     }
 
     pub(super) fn export_keys(&self, service: &HostApiService, peer: &Peer) -> response::Body {
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -388,7 +389,7 @@ impl AndroidApi {
         peer: &Peer,
         import: &types::ImportKeys,
     ) -> response::Body {
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -428,7 +429,7 @@ impl AndroidApi {
         peer: &Peer,
         id: u64,
     ) {
-        let watched = match service.androids().android(&peer.user) {
+        let watched = match service.guests().guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.watch_passkeys() {
                 Some(watch) => Ok((android, watch)),
@@ -460,7 +461,7 @@ impl AndroidApi {
         }
         let bell = Bell::new();
         watch.ring(&bell);
-        carry_stream(
+        carry_stream::<Dsa>(
             connection,
             peer,
             "watches passkey ceremonies",
@@ -505,7 +506,7 @@ impl AndroidApi {
         peer: &Peer,
         report: types::ReportPasskeyCeremony,
     ) -> response::Body {
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };

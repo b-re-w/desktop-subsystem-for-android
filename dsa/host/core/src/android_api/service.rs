@@ -145,7 +145,10 @@ impl Default for AndroidApi {
 }
 
 /// A local API service with Android's part plugged in: what each platform serves.
-pub fn service(androids: Arc<dyn crate::host_api::UserAndroids>, build: &str) -> HostApiService {
+pub fn service(
+    androids: Arc<dyn crate::host_api::UserGuests<dyn UserAndroid>>,
+    build: &str,
+) -> HostApiService {
     HostApiService::new(androids, build).with_guest(AndroidApi::default())
 }
 
@@ -306,7 +309,7 @@ impl AndroidService for HostApiService {
     }
 }
 
-impl GuestApi for AndroidApi {
+impl GuestApi<dyn UserAndroid> for AndroidApi {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -504,9 +507,9 @@ impl GuestApi for AndroidApi {
             // set up at boot (the kernel hook and the guest relay), so turning it on applies
             // from the next start of Android; turning it off hides su from every app of a
             // running Android at once.
-            let mut users = service.androids().existing();
+            let mut users = service.guests().existing();
             if !users.iter().any(|(each, _)| each == user) {
-                if let Ok(android) = service.androids().android(user) {
+                if let Ok(android) = service.guests().guest(user) {
                     users.push((user.to_string(), android));
                 }
             }
@@ -526,7 +529,7 @@ impl GuestApi for AndroidApi {
         }
     }
 
-    fn policy_follower(&self) -> Option<PolicyFollower> {
+    fn policy_follower(&self) -> Option<PolicyFollower<dyn UserAndroid>> {
         let parts = self.android_parts.clone();
         Some(Box::new(move |user, android, store| {
             apply_managed(parts.of(android), store, user)
@@ -575,7 +578,7 @@ impl AndroidApi {
         if !apk::valid_package_name(&set.package_name) {
             return not_a_package(&set.package_name);
         }
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -600,8 +603,8 @@ impl AndroidApi {
         package: &str,
     ) -> Vec<String> {
         let installed = service
-            .androids()
-            .android(user)
+            .guests()
+            .guest(user)
             .ok()
             .and_then(|android| android.watch_tasks())
             .and_then(|watch| installed_of(watch.current))
@@ -660,7 +663,7 @@ impl AndroidApi {
             // The caller is not an administrator, so one is asked in the caller's own session,
             // through the prompt the app's su calls use. Running the command elevated would
             // not do: it would connect as another account and set that account's level.
-            let approved = service.androids().android(&peer.user).and_then(|android| {
+            let approved = service.guests().guest(&peer.user).and_then(|android| {
                 self.android_parts
                     .of(&*android)
                     .approve_keep_root(&set.package_name)
@@ -687,7 +690,7 @@ impl AndroidApi {
             Ok(()) => {
                 // The running Android follows the new level at once: the guest's su guard
                 // shows su to the app, or hides it, from this message on.
-                if let Ok(android) = service.androids().android(&peer.user) {
+                if let Ok(android) = service.guests().guest(&peer.user) {
                     crate::root_elevation::apply(
                         self.android_parts.of(android.as_ref()),
                         store.as_ref(),
@@ -755,8 +758,8 @@ impl AndroidApi {
                     Some(format!("{}, an administrator, by asking", peer.user))
                 } else {
                     let approved = service
-                        .androids()
-                        .android(&peer.user)
+                        .guests()
+                        .guest(&peer.user)
                         .and_then(|android| self.android_parts.of(&*android).approve_owner_mode());
                     match approved {
                         Ok(approver) => Some(approver),
@@ -839,7 +842,7 @@ impl AndroidApi {
             Some(format!("{}, an administrator, by asking", peer.user))
         } else {
             let what = loosened.join(", ");
-            let approved = service.androids().android(&peer.user).and_then(|android| {
+            let approved = service.guests().guest(&peer.user).and_then(|android| {
                 self.android_parts
                     .of(&*android)
                     .approve_install_policy(&what)
@@ -866,9 +869,9 @@ impl AndroidApi {
             return error(ErrorCode::Unavailable, why);
         }
         service.settings_saved();
-        let mut users = service.androids().existing();
+        let mut users = service.guests().existing();
         if !users.iter().any(|(user, _)| *user == peer.user) {
-            if let Ok(android) = service.androids().android(&peer.user) {
+            if let Ok(android) = service.guests().guest(&peer.user) {
                 users.push((peer.user.clone(), android));
             }
         }
@@ -973,7 +976,7 @@ impl AndroidApi {
                 ),
             );
         }
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -1026,7 +1029,7 @@ impl AndroidApi {
                 }
             })
         };
-        let android = match (checked, service.androids().android(&peer.user)) {
+        let android = match (checked, service.guests().guest(&peer.user)) {
             (Err(why), _) => {
                 eprintln!("install: refused an APK from {}: {why}", peer.user);
                 answer(&mut *connection, error(ErrorCode::InstallRefused, why));
@@ -1149,8 +1152,8 @@ impl AndroidApi {
         let guest = guest
             .or_else(|| {
                 service
-                    .androids()
-                    .android(&peer.user)
+                    .guests()
+                    .guest(&peer.user)
                     .ok()
                     .and_then(|android| self.android_parts.of(&*android).arm_translation())
             })
@@ -1209,8 +1212,8 @@ impl AndroidApi {
         let guest = self.remove_left_image(service, &peer.user, Addon::ArmTranslation);
         let guest = guest.and_then(|()| {
             service
-                .androids()
-                .android(&peer.user)
+                .guests()
+                .guest(&peer.user)
                 .ok()
                 .and_then(|android| self.android_parts.of(&*android).arm_translation())
         });
@@ -1224,7 +1227,7 @@ impl AndroidApi {
     /// add-on disk left on its disk, if it has one. `None` when Android is not running or did
     /// not answer; the image then goes at a later boot that reaches the desktop.
     fn remove_left_image(&self, service: &HostApiService, user: &str, addon: Addon) -> Option<()> {
-        let android = service.androids().android(user).ok()?;
+        let android = service.guests().guest(user).ok()?;
         if !matches!(
             android.state(),
             SessionState::Active | SessionState::Dozing | SessionState::Frozen
@@ -1277,8 +1280,8 @@ impl AndroidApi {
             .as_ref()
             .is_some_and(|disk| disk.holds(Addon::Widevine));
         let running = service
-            .androids()
-            .android(&peer.user)
+            .guests()
+            .guest(&peer.user)
             .ok()
             .is_some_and(|android| {
                 matches!(
@@ -1538,8 +1541,8 @@ impl AndroidApi {
         let guest = guest
             .or_else(|| {
                 service
-                    .androids()
-                    .android(&peer.user)
+                    .guests()
+                    .guest(&peer.user)
                     .ok()
                     .and_then(|android| self.android_parts.of(&*android).gapps())
             })
@@ -1579,8 +1582,8 @@ impl AndroidApi {
     /// The VM `user`'s Android runs in now, if it runs and says.
     fn running_vm(&self, service: &HostApiService, user: &str) -> Option<String> {
         service
-            .androids()
-            .android(user)
+            .guests()
+            .guest(user)
             .ok()
             .and_then(|android| android.vm_id())
             .filter(|id| !id.is_empty())
@@ -1642,7 +1645,7 @@ impl AndroidApi {
             Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return false,
         };
-        let Ok(android) = service.androids().android(user) else {
+        let Ok(android) = service.guests().guest(user) else {
             return true;
         };
         if android.state() != SessionState::Active {
@@ -1737,7 +1740,7 @@ impl AndroidApi {
             Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return false,
         };
-        let Ok(android) = service.androids().android(user) else {
+        let Ok(android) = service.guests().guest(user) else {
             return true;
         };
         if android.state() != SessionState::Active {
@@ -1996,7 +1999,7 @@ impl AndroidApi {
             }
         }
         eprintln!("gapps: {} removed Google Play", peer.user);
-        if let Ok(android) = service.androids().android(&peer.user) {
+        if let Ok(android) = service.guests().guest(&peer.user) {
             let state = android.state();
             if !matches!(
                 state,
@@ -2015,8 +2018,8 @@ impl AndroidApi {
             .remove_left_image(service, &peer.user, Addon::Gapps)
             .and_then(|()| {
                 service
-                    .androids()
-                    .android(&peer.user)
+                    .guests()
+                    .guest(&peer.user)
                     .ok()
                     .and_then(|android| self.android_parts.of(&*android).gapps())
             });
@@ -2069,7 +2072,7 @@ impl AndroidApi {
             Ok(disk) => disk,
             Err(why) => return refuse(connection, error(ErrorCode::Unavailable, why)),
         };
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return refuse(connection, error(ErrorCode::Unavailable, why)),
         };
@@ -2197,8 +2200,8 @@ impl AndroidApi {
     /// Where adb auto-connect stands for the caller's Android, or off when it has none.
     fn adb_auto_connect_now(&self, service: &HostApiService, user: &str) -> String {
         service
-            .androids()
-            .android(user)
+            .guests()
+            .guest(user)
             .map_or(AutoConnectState::Off, |android| {
                 self.android_parts.of(&*android).adb_auto_connect_state()
             })
@@ -2363,7 +2366,7 @@ fn rebuild_gapps_apart(
             return GappsRebuildEnd::Refused;
         }
         // A copy an older DSA left on the Android disk is of no more use.
-        if let Ok(guest) = running.androids().android(user) {
+        if let Ok(guest) = running.guests().guest(user) {
             let part = android.android_parts.of(&*guest);
             if part.gapps().is_some_and(|guest| guest.left_on_data) {
                 remove_gapps_left_on_data(user, part);
@@ -2418,7 +2421,7 @@ fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
         let Some(android) = running.guest::<AndroidApi>() else {
             return;
         };
-        let users = running.androids().running();
+        let users = running.guests().running();
         let up = |user: &str| {
             users.iter().any(|(u, state)| {
                 u == user

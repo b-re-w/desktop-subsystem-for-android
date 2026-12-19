@@ -35,7 +35,7 @@ use crate::files::{FileAction, FileTransfer, MAX_FILE_BYTES};
 use crate::host_api::{
     running_of, stop_every, ClientError, GuestApi, GuestSettingsWire, HostApiClient,
     HostApiService, NoGuestSettings, ProgramUpdate, ServiceFacts, UpdateProgram, UserAndroid,
-    UserAndroids, UserGuest,
+    UserGuest, UserGuests,
 };
 use crate::ime::{ImeCursor, ImeEvent};
 use crate::input::{
@@ -1315,8 +1315,8 @@ impl<P: Default + Send + Sync + 'static> FakeGuests<P> {
     }
 }
 
-impl<P: Default + Send + Sync + 'static> UserAndroids for FakeGuests<P> {
-    fn android(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
+impl<P: Default + Send + Sync + 'static> UserGuests<dyn UserAndroid> for FakeGuests<P> {
+    fn guest(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
         if self.refused.iter().any(|refused| refused == user) {
             return Err(format!("{user} may not run Android on this machine"));
         }
@@ -1378,7 +1378,10 @@ pub struct RunningService {
 }
 
 impl RunningService {
-    pub fn start(listener: Box<dyn LocalListener>, androids: Arc<dyn UserAndroids>) -> Self {
+    pub fn start(
+        listener: Box<dyn LocalListener>,
+        androids: Arc<dyn UserGuests<dyn UserAndroid>>,
+    ) -> Self {
         Self::start_service(
             listener,
             crate::android_api::service(androids, "test service"),
@@ -1388,7 +1391,7 @@ impl RunningService {
     /// A service that answers `dsa update` with `program`.
     pub fn start_updating(
         listener: Box<dyn LocalListener>,
-        androids: Arc<dyn UserAndroids>,
+        androids: Arc<dyn UserGuests<dyn UserAndroid>>,
         program: Arc<dyn UpdateProgram>,
     ) -> Self {
         let service = HostApiService::new(androids, "test service").with_program_updates(program);
@@ -3821,7 +3824,7 @@ impl GuestSettingsWire for MadeUpSettingsWire {
 /// The made-up guest's part of the service: its settings, and nothing else.
 pub struct MadeUpGuestPart;
 
-impl GuestApi for MadeUpGuestPart {
+impl GuestApi<dyn UserAndroid> for MadeUpGuestPart {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -4940,7 +4943,7 @@ pub fn android_version_follows_the_image(make: MakeLocal<'_>) {
     let source = Arc::clone(&next);
     let service = HostApiService::new(Arc::new(PlainGuests::default()), "test service")
         .with_settings(Arc::new(MemorySettings::default()), facts())
-        .with_android_version(Arc::new(move || source.lock().unwrap().clone()));
+        .with_guest_version(Arc::new(move || source.lock().unwrap().clone()));
     let _service = RunningService::start_service(listener, service);
     let mut client = connect(&mut *connector);
     assert_eq!(

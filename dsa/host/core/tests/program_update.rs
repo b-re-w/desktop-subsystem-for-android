@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids};
 use dsa_host_core::host_api::{
-    ProgramPhase, ProgramProgress, UserAndroid, UserAndroids, UserGuest,
+    ProgramPhase, ProgramProgress, UserAndroid, UserAndroids, UserGuest, UserGuests,
 };
 use dsa_host_core::input::{PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::session::SessionState;
@@ -1527,8 +1527,8 @@ struct StopObserved {
     stuck: bool,
 }
 
-impl UserAndroids for StopObserved {
-    fn android(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
+impl UserGuests<dyn UserAndroid> for StopObserved {
+    fn guest(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
         self.androids.android(user)
     }
     fn running(&self) -> Vec<(String, SessionState)> {

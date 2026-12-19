@@ -62,7 +62,7 @@ use std::time::Instant;
 
 use dsa_transport::Stop;
 
-use crate::host_api::{UserAndroid, UserAndroids};
+use crate::host_api::{UserAndroid, UserAndroids, UserGuests};
 use crate::memory::{mib, GivenBack};
 use crate::queue::Bell;
 use crate::session::{GuestIdleEvent, GuestIdleWatch, SessionState};
@@ -670,7 +670,7 @@ impl IdleVmTrims {
     /// `vm`, and returns the log lines, each after the user it is about.
     pub fn tick(
         &mut self,
-        androids: &dyn UserAndroids,
+        androids: &dyn UserGuests<dyn UserAndroid>,
         vm: &dyn VmWorkingSet,
         now: Instant,
     ) -> Vec<String> {
@@ -764,7 +764,12 @@ impl IdleVmTrims {
 /// set at all. Between its looks it sleeps, with no time limit, until an Android changes (its
 /// state or VM, an app window opening or closing, or its guest's word on its idleness), or the
 /// stop.
-pub fn run(androids: &dyn UserAndroids, vm: &dyn VmWorkingSet, build: &str, stop: &Stop) {
+pub fn run(
+    androids: &dyn UserGuests<dyn UserAndroid>,
+    vm: &dyn VmWorkingSet,
+    build: &str,
+    stop: &Stop,
+) {
     let changed = Bell::new();
     androids.ring_on_change(&changed);
     let _closing = stop.close_on_stop(changed.closer());
@@ -811,8 +816,8 @@ mod tests {
         looks: AtomicUsize,
     }
 
-    impl UserAndroids for Counted {
-        fn android(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
+    impl UserGuests<dyn UserAndroid> for Counted {
+        fn guest(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
             self.androids.android(user)
         }
         fn running(&self) -> Vec<(String, SessionState)> {

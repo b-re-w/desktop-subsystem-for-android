@@ -8,7 +8,9 @@ use dsa_host_core::android_api::conformance::{
 };
 use dsa_host_core::android_api::{AndroidClient, AndroidService};
 use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidOptionsOf, AndroidSettings};
-use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid, UserAndroids, UserGuest};
+use dsa_host_core::host_api::{
+    HostApiClient, PerUser, UserAndroid, UserAndroids, UserGuest, UserGuests,
+};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -1604,7 +1606,7 @@ type FakeDesktop = dsa_host_core::host_api_conformance::FakeGuest<DesktopFake>;
 /// service hands on, and has the caller's guest note who asked.
 struct DesktopPart;
 
-impl dsa_host_core::host_api::GuestApi for DesktopPart {
+impl dsa_host_core::host_api::GuestApi<dyn UserAndroid> for DesktopPart {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -1621,7 +1623,7 @@ impl dsa_host_core::host_api::GuestApi for DesktopPart {
         request: dsa_protocol::host_api::types::Request,
     ) -> Option<(Box<dyn Connection>, dsa_protocol::host_api::types::Response)> {
         use dsa_protocol::host_api::types::{self, response, Response};
-        let guest = service.androids().android(&peer.user).unwrap();
+        let guest = service.guests().guest(&peer.user).unwrap();
         let fake = guest
             .guest_part()
             .and_then(|part| part.downcast_ref::<FakeDesktop>())

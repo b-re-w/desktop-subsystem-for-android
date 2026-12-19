@@ -75,7 +75,7 @@ impl AndroidApi {
             }
         };
         let checked = files::check_name(&open.name).and_then(|()| files::check_size(open.size));
-        let android = match (checked, service.androids().android(&peer.user)) {
+        let android = match (checked, service.guests().guest(&peer.user)) {
             (Err(why), _) => {
                 eprintln!("files: refused a file from {}: {why}", peer.user);
                 answer(&mut *connection, error(ErrorCode::FileRefused, why));
@@ -183,7 +183,7 @@ impl AndroidApi {
         peer: &Peer,
         id: u64,
     ) {
-        let watched = match service.androids().android(&peer.user) {
+        let watched = match service.guests().guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.watch_gamepad_rumble() {
                 Some(rumble) => Ok((android, rumble)),
@@ -227,7 +227,7 @@ impl AndroidApi {
             let bell = Bell::new();
             commands.ring(&bell);
             rumble.ring(&bell);
-            carry_stream(
+            carry_stream::<Dsa>(
                 connection,
                 peer,
                 "carries the controllers",
@@ -347,7 +347,7 @@ impl AndroidApi {
         peer: &Peer,
         id: u64,
     ) {
-        let watched = match service.androids().android(&peer.user) {
+        let watched = match service.guests().guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.watch_clips() {
                 Some(watch) => Ok((android, ClipWatch::Clips(watch))),
@@ -382,7 +382,7 @@ impl AndroidApi {
         }
         let bell = Bell::new();
         watch.ring(&bell);
-        carry_stream(
+        carry_stream::<Dsa>(
             connection,
             peer,
             "carries the clipboard",
@@ -444,7 +444,7 @@ impl AndroidApi {
         peer: &Peer,
         id: u64,
     ) {
-        let served = match service.androids().android(&peer.user) {
+        let served = match service.guests().guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.serve_language() {
                 Some(served) => Ok((android, served)),
@@ -487,7 +487,7 @@ impl AndroidApi {
         peer: &Peer,
         id: u64,
     ) {
-        let watched = match service.androids().android(&peer.user) {
+        let watched = match service.guests().guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.watch_notifications() {
                 Some(watch) => Ok((android, watch)),
@@ -523,7 +523,7 @@ impl AndroidApi {
         let bell = Bell::new();
         watch.ring(&bell);
         android.ring_on_update_alerts(&bell);
-        carry_stream(
+        carry_stream::<Dsa>(
             connection,
             peer,
             "watches notifications",
@@ -555,7 +555,7 @@ impl AndroidApi {
         peer: &Peer,
         id: u64,
     ) {
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => {
                 let _ = send(
@@ -579,7 +579,7 @@ impl AndroidApi {
         android.ring_on_memory_change(&bell);
         // The first turn is the watch's start, which the client read already.
         let mut started = false;
-        carry_stream(
+        carry_stream::<Dsa>(
             connection,
             peer,
             "watches the memory",
@@ -604,7 +604,7 @@ impl AndroidApi {
         peer: &Peer,
         id: u64,
     ) {
-        let watched = match service.androids().android(&peer.user) {
+        let watched = match service.guests().guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.watch_shares() {
                 Some(watch) => Ok((android, watch)),
@@ -636,7 +636,7 @@ impl AndroidApi {
         }
         let bell = Bell::new();
         watch.ring(&bell);
-        carry_stream(
+        carry_stream::<Dsa>(
             connection,
             peer,
             "watches shares",
@@ -670,7 +670,7 @@ impl AndroidApi {
             Ok(outcome) => outcome,
             Err(why) => return error(ErrorCode::UnknownRequest, why),
         };
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -690,7 +690,7 @@ impl AndroidApi {
         if !self.valid_app_name(package) {
             return not_a_package(package);
         }
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -769,7 +769,7 @@ impl AndroidApi {
         {
             return response::Body::Done(types::Done {});
         }
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -783,7 +783,7 @@ impl AndroidApi {
     /// The apps that run in the background in the caller's Android and its media sessions.
     /// An Android that is not running has none.
     fn list_background(&self, service: &HostApiService, peer: &Peer) -> response::Body {
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -801,7 +801,7 @@ impl AndroidApi {
         peer: &Peer,
         id: u64,
     ) {
-        let watched = match service.androids().android(&peer.user) {
+        let watched = match service.guests().guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => android.watch_background().ok_or_else(|| {
                 error(
@@ -836,7 +836,7 @@ impl AndroidApi {
         let bell = Bell::new();
         watch.events.ring(&bell);
         let events = watch.events;
-        carry_stream(
+        carry_stream::<Dsa>(
             connection,
             peer,
             "watches the apps that run in the background",
@@ -859,7 +859,7 @@ impl AndroidApi {
             Ok(change) => change,
             Err(why) => return error(ErrorCode::UnknownRequest, why),
         };
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -958,7 +958,7 @@ impl AndroidApi {
         peer: &Peer,
         request: BackgroundRequest,
     ) -> response::Body {
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -1094,8 +1094,8 @@ impl AndroidApi {
         match report {
             Ok(mut report) => {
                 report.restart_pending = service
-                    .androids()
-                    .android(&peer.user)
+                    .guests()
+                    .guest(&peer.user)
                     .ok()
                     .and_then(|android| android.restart_pending());
                 response::Body::AndroidVersions(versions_to_wire(&report))
@@ -1106,7 +1106,7 @@ impl AndroidApi {
 
     /// Restarts the caller's Android into the Android image that waits for it.
     fn restart_for_update(&self, service: &HostApiService, peer: &Peer) -> response::Body {
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -1143,7 +1143,7 @@ impl AndroidApi {
                 "this service cannot reset Android's data; update the service".into(),
             );
         };
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -1188,12 +1188,12 @@ impl AndroidApi {
     ) -> Option<(Box<dyn Connection>, Response)> {
         let body = match body {
             Some(request::Body::WatchLog(watch)) => {
-                let android = service.androids().android(&peer.user);
+                let android = service.guests().guest(&peer.user);
                 crate::guest_log_api::serve_watch_log(connection, peer, android, id, &watch);
                 return None;
             }
             Some(request::Body::CollectDiagnostics(_)) => {
-                let android = service.androids().android(&peer.user);
+                let android = service.guests().guest(&peer.user);
                 // Taken first, so the memory files and the guest's part are one moment's.
                 let memory = android
                     .as_ref()
@@ -1263,7 +1263,7 @@ impl AndroidApi {
                 return None;
             }
             Some(request::Body::SetSystemSettings(set)) => {
-                match service.androids().android(&peer.user) {
+                match service.guests().guest(&peer.user) {
                     Err(why) => error(ErrorCode::Unavailable, why),
                     Ok(android) => {
                         let settings = SystemSettings::from_wire(&set.settings.unwrap_or_default());
@@ -1298,7 +1298,7 @@ impl AndroidApi {
             Some(request::Body::SetDeviceIdentity(set)) => {
                 self.device_identity(peer, Some(set.identity.unwrap_or_default()))
             }
-            Some(request::Body::GetMemory(get)) => match service.androids().android(&peer.user) {
+            Some(request::Body::GetMemory(get)) => match service.guests().guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
                     let memory = if get.last_report {
@@ -1309,8 +1309,7 @@ impl AndroidApi {
                     response::Body::Memory(snapshot_to_wire(&memory))
                 }
             },
-            Some(request::Body::GetAndroidFiles(_)) => match service.androids().android(&peer.user)
-            {
+            Some(request::Body::GetAndroidFiles(_)) => match service.guests().guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => match android.android_files() {
                     Ok(url) => {
@@ -1419,7 +1418,7 @@ fn carry_language(
 ) {
     let bell = Bell::new();
     served.requests.ring(&bell);
-    carry_stream(
+    carry_stream::<Dsa>(
         connection,
         peer,
         "serves speech and spelling",

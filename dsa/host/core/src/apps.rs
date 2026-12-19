@@ -10,7 +10,7 @@ use dsa_protocol::control;
 use dsa_protocol::host_api::types;
 
 use crate::settings::SettingsStore;
-use crate::tasks::AppInfo;
+use dsx_api::tasks::GuestApp;
 
 /// A short name for a shortcut's ID that any file name or bundle identifier can carry: an
 /// FNV-1a hash of it, in hex. Android takes any text as an ID, which a file name cannot always.
@@ -159,14 +159,14 @@ impl fmt::Display for UninstallOutcome {
     }
 }
 
-/// The installed apps of a user's Android as the settings store keeps them, as they last
+/// The installed apps of a user's guest as the settings store keeps them, as they last
 /// listed: written as the local API's own message, which the store keeps as bytes, so a list
-/// kept by an earlier release still reads.
+/// kept by an earlier release still reads. `A` is the guest's app as its subsystem knows it.
 pub trait LastApps: SettingsStore {
-    /// The installed apps of `user`'s Android as it last listed them, kept so they can be
+    /// The installed apps of `user`'s guest as it last listed them, kept so they can be
     /// shown and set up while it is stopped, even after the host restarted. `None` when none
     /// were kept.
-    fn last_apps(&self, user: &str) -> Result<Option<Vec<AppInfo>>, String> {
+    fn last_apps<A: GuestApp>(&self, user: &str) -> Result<Option<Vec<A>>, String> {
         use prost::Message;
         let Some(kept) = self.last_apps_bytes(user)? else {
             return Ok(None);
@@ -176,8 +176,8 @@ pub trait LastApps: SettingsStore {
             .map_err(|e| format!("the list of apps in {} is not usable: {e}", kept.place))
     }
 
-    /// Keeps `apps` as the installed apps of `user`'s Android.
-    fn set_last_apps(&self, user: &str, apps: &[AppInfo]) -> Result<(), String> {
+    /// Keeps `apps` as the installed apps of `user`'s guest.
+    fn set_last_apps<A: GuestApp>(&self, user: &str, apps: &[A]) -> Result<(), String> {
         use prost::Message;
         self.set_last_apps_bytes(
             user,
@@ -191,6 +191,7 @@ impl<S: SettingsStore + ?Sized> LastApps for S {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::AppInfo;
 
     #[test]
     fn fr23_every_status_survives_the_control_channel_and_the_local_api() {
@@ -217,7 +218,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let user = "S-1-5-21-1-2-3-1001";
         let store = FileSettings::new(&dir, &GuestLayout::NONE);
-        assert_eq!(store.last_apps(user).unwrap(), None, "nothing kept yet");
+        assert_eq!(
+            store.last_apps::<AppInfo>(user).unwrap(),
+            None,
+            "nothing kept yet"
+        );
         let apps = vec![AppInfo {
             package_name: "com.example.clock".into(),
             label: "Clock".into(),

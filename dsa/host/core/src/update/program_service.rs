@@ -51,8 +51,7 @@ use crate::accessibility::{AccessibilityWatch, ActionRequest};
 use crate::apps::UninstallOutcome;
 use crate::background::{BackgroundApp, BackgroundWatch, MediaSession};
 use crate::host_api::{
-    ProgramPhase, ProgramProgress, ProgramUpdate, UpdateProgram, UserAndroid, UserAndroids,
-    UserGuest,
+    ProgramPhase, ProgramProgress, ProgramUpdate, UpdateProgram, UserAndroid, UserGuest, UserGuests,
 };
 use crate::ime::ImeEvent;
 use crate::input::PointerEvent;
@@ -344,7 +343,7 @@ pub struct ProgramUpdates {
     settings: ProgramSettings,
     fetch: Box<dyn Fetch + Send + Sync>,
     installer: Box<dyn ProgramInstaller>,
-    androids: Arc<dyn UserAndroids>,
+    androids: Arc<dyn UserGuests<dyn UserAndroid>>,
     status: Arc<ProgramStatus>,
     /// One check or installation at a time.
     busy: Mutex<()>,
@@ -377,7 +376,7 @@ impl ProgramUpdates {
         settings: ProgramSettings,
         fetch: Box<dyn Fetch + Send + Sync>,
         installer: Box<dyn ProgramInstaller>,
-        androids: Arc<dyn UserAndroids>,
+        androids: Arc<dyn UserGuests<dyn UserAndroid>>,
         status: Arc<ProgramStatus>,
         name: &str,
     ) -> Arc<ProgramUpdates> {

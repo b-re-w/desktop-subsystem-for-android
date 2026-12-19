@@ -75,6 +75,7 @@ pub use dsx_api::service::{
     ServiceFacts, ServiceSettings, UpdateProgram,
 };
 use dsx_api::tasks::{shortcut_from_wire, shortcut_to_wire, GuestApp};
+use dsx_window::tasks::TaskEvent as GuestTaskEvent;
 use std::ops::{Deref, DerefMut};
 
 use crate::accessibility::{
@@ -122,7 +123,7 @@ use crate::widget_stacks;
 use crate::widgets::{
     self, AppIcon, MemoryWidgetPlacements, Placement, PreviewSource, Widget, WidgetError,
     WidgetEvent, WidgetFrame, WidgetGallery, WidgetPlacements, WidgetPreview, WidgetProvider,
-    WidgetSize, WidgetSizeOf,
+    WidgetSize, WidgetSizeOf, WidgetWatch,
 };
 use dsa_protocol::control;
 
@@ -188,7 +189,7 @@ pub trait UserGuest: Send + Sync {
         None
     }
     /// Where an update of DSA itself stands, when this service updates DSA.
-    fn program_update(&self) -> Option<ProgramProgress> {
+    fn program_update(&self) -> Option<dsx_api::status::ProgramProgress<Self::Subsystem>> {
         None
     }
     /// Lets this Android restart by itself into an Android image downloaded while it runs
@@ -210,7 +211,7 @@ pub trait UserGuest: Send + Sync {
     }
     /// The app tasks of this Android now, and every change to them from now on. `None` when
     /// this Android does not report its tasks.
-    fn watch_tasks(&self) -> Option<TaskWatch> {
+    fn watch_tasks(&self) -> Option<dsx_window::tasks::TaskWatch<AppOf<Self>>> {
         None
     }
     /// Shows `kept`, the installed apps the host kept from before, among the tasks until this
@@ -219,8 +220,8 @@ pub trait UserGuest: Send + Sync {
     /// An Android that does not report its tasks keeps nothing.
     fn keep_installed(
         &self,
-        kept: crate::session::KeptApps,
-        keeper: crate::session::InstalledKeeper,
+        kept: dsx_window::tasks::KeptApps<AppOf<Self>>,
+        keeper: dsx_window::tasks::InstalledKeeper<AppOf<Self>>,
     ) {
         let _ = (kept, keeper);
     }
@@ -384,7 +385,7 @@ pub trait UserGuest: Send + Sync {
         None
     }
     /// The widgets this Android hosts now and every change to them. `None` when it hosts none.
-    fn watch_widgets(&self) -> Option<crate::session::WidgetWatch> {
+    fn watch_widgets(&self) -> Option<WidgetWatch> {
         None
     }
     /// The widgets this Android hosts now, in ID order.
@@ -1309,11 +1310,20 @@ pub(crate) fn request_error(error: SessionError) -> TaskRequestError {
     }
 }
 
-/// Finds or creates the Android of a user.
-pub trait UserAndroids: Send + Sync {
-    /// The Android of `user` (an identity as the transport reports it), created on first
-    /// use. An error says why this user cannot have one.
-    fn android(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String>;
+/// A change to the tasks of a guest whose apps are `A`.
+pub(crate) type TaskEventOf<A> = dsx_window::tasks::TaskEvent<A, PinShortcutRequest>;
+
+/// The apps of the guest `U`, as its subsystem knows them.
+pub type AppOf<U> = <<U as UserGuest>::Subsystem as Subsystem>::App;
+
+/// The service end of the local API, for DSA: its users' guests are Androids.
+pub type HostApiService = ApiService<dyn UserAndroid>;
+
+/// Finds or creates the guest of a user, as `U`.
+pub trait UserGuests<U: ?Sized>: Send + Sync {
+    /// The guest of `user` (an identity as the transport reports it), created on first use.
+    /// An error says why this user cannot have one.
+    fn guest(&self, user: &str) -> Result<Arc<U>, String>;
     /// The users whose Android is not stopped, with its state.
     fn running(&self) -> Vec<(String, SessionState)>;
     /// Stops every user's Android and waits at most `timeout` for all of them. Returns the
@@ -1321,7 +1331,7 @@ pub trait UserAndroids: Send + Sync {
     fn stop_all(&self, timeout: Duration) -> Vec<(String, SessionState)>;
     /// Every user's Android made so far, running or not, for a change to a setting of the
     /// computer's that each of them follows.
-    fn existing(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
+    fn existing(&self) -> Vec<(String, Arc<U>)> {
         Vec::new()
     }
     /// Rings `bell` whenever any user's Android changes its state or VM
@@ -1332,6 +1342,17 @@ pub trait UserAndroids: Send + Sync {
     }
 }
 
+/// Finds or creates the Android of a user: the users' guests as Android's side of the service
+/// reaches them.
+pub trait UserAndroids: UserGuests<dyn UserAndroid> {
+    /// The Android of `user`, as [`UserGuests::guest`] finds it.
+    fn android(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
+        self.guest(user)
+    }
+}
+
+impl<T: ?Sized + UserGuests<dyn UserAndroid>> UserAndroids for T {}
+
 /// How far an update of DSA itself has got: the shared core's.
 pub use dsx_api::status::ProgramPhase;
 
@@ -1339,18 +1360,18 @@ pub use dsx_api::status::ProgramPhase;
 pub type ProgramProgress = dsx_api::status::ProgramProgress<Dsa>;
 
 /// One Android per user, each created by `create` the first time its user asks.
-pub struct PerUser<F> {
+pub struct PerUser<F, U: ?Sized = dyn UserAndroid> {
     create: F,
-    androids: Mutex<HashMap<String, Arc<dyn UserAndroid>>>,
-    /// The bells of [`UserAndroids::ring_on_change`], given to each Android as it is made.
+    androids: Mutex<HashMap<String, Arc<U>>>,
+    /// The bells of [`UserGuests::ring_on_change`], given to each Android as it is made.
     followers: Mutex<Vec<Bell>>,
 }
 
-impl<F> PerUser<F>
+impl<F, U: ?Sized> PerUser<F, U>
 where
-    F: Fn(&str) -> Result<Arc<dyn UserAndroid>, String> + Send + Sync,
+    F: Fn(&str) -> Result<Arc<U>, String> + Send + Sync,
 {
-    pub fn new(create: F) -> PerUser<F> {
+    pub fn new(create: F) -> PerUser<F, U> {
         PerUser {
             create,
             androids: Mutex::new(HashMap::new()),
@@ -1360,8 +1381,8 @@ where
 }
 
 /// The users of `androids` whose Android is not stopped, with its state.
-pub fn running_of<'a>(
-    androids: impl IntoIterator<Item = (&'a String, &'a Arc<dyn UserAndroid>)>,
+pub fn running_of<'a, U: ?Sized + UserGuest + 'a>(
+    androids: impl IntoIterator<Item = (&'a String, &'a Arc<U>)>,
 ) -> Vec<(String, SessionState)> {
     androids
         .into_iter()
@@ -1372,17 +1393,17 @@ pub fn running_of<'a>(
 
 /// Stops every Android of `androids` and waits at most `timeout` for all of them. Returns
 /// the users whose Android had not stopped by then, with its state.
-pub fn stop_every(
-    androids: Vec<(String, Arc<dyn UserAndroid>)>,
+pub fn stop_every<U: ?Sized + UserGuest>(
+    androids: Vec<(String, Arc<U>)>,
     timeout: Duration,
 ) -> Vec<(String, SessionState)> {
     // A computer that sleeps meanwhile takes none of the time.
-    let deadline = crate::awake::now() + timeout;
-    let watched: Vec<&dyn UserAndroid> = androids.iter().map(|(_, a)| a.as_ref()).collect();
+    let deadline = dsx_process::awake::now() + timeout;
+    let watched: Vec<&U> = androids.iter().map(|(_, a)| a.as_ref()).collect();
     let mut running = Vec::new();
     let mut asked = false;
     loop {
-        let left = deadline.saturating_sub(crate::awake::now());
+        let left = deadline.saturating_sub(dsx_process::awake::now());
         let stopped = wait_for_status(
             &watched,
             Instant::now() + left,
@@ -1398,7 +1419,7 @@ pub fn stop_every(
                 running.is_empty()
             },
         );
-        if stopped || crate::awake::now() >= deadline {
+        if stopped || dsx_process::awake::now() >= deadline {
             return running;
         }
     }
@@ -1408,8 +1429,8 @@ pub fn stop_every(
 /// held. `done` is asked first and again each time one of `androids` says its status may have
 /// changed ([`UserGuest::ring_on_status_change`]), so nothing looks on a timer. The bell is
 /// given to each Android before `act`, so a change `act` causes is never missed.
-pub fn wait_for_status(
-    androids: &[&dyn UserAndroid],
+pub fn wait_for_status<U: ?Sized + UserGuest>(
+    androids: &[&U],
     deadline: Instant,
     act: impl FnOnce(),
     mut done: impl FnMut() -> bool,
@@ -1436,8 +1457,8 @@ pub fn wait_for_status(
     held
 }
 
-impl<F> PerUser<F> {
-    fn snapshot(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
+impl<F, U: ?Sized> PerUser<F, U> {
+    fn snapshot(&self) -> Vec<(String, Arc<U>)> {
         self.androids
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1447,11 +1468,11 @@ impl<F> PerUser<F> {
     }
 }
 
-impl<F> UserAndroids for PerUser<F>
+impl<F, U: ?Sized + UserGuest> UserGuests<U> for PerUser<F, U>
 where
-    F: Fn(&str) -> Result<Arc<dyn UserAndroid>, String> + Send + Sync,
+    F: Fn(&str) -> Result<Arc<U>, String> + Send + Sync,
 {
-    fn android(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
+    fn guest(&self, user: &str) -> Result<Arc<U>, String> {
         let mut androids = self.androids.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(android) = androids.get(user) {
             return Ok(Arc::clone(android));
@@ -1477,7 +1498,7 @@ where
     fn stop_all(&self, timeout: Duration) -> Vec<(String, SessionState)> {
         stop_every(self.snapshot(), timeout)
     }
-    fn existing(&self) -> Vec<(String, Arc<dyn UserAndroid>)> {
+    fn existing(&self) -> Vec<(String, Arc<U>)> {
         self.snapshot()
     }
     fn ring_on_change(&self, bell: &Bell) {
@@ -1716,21 +1737,21 @@ impl GuestApp for AppInfo {
     }
 }
 
-fn event_to_wire(event: TaskEvent) -> types::TaskEvent {
+fn event_to_wire<A: GuestApp>(event: TaskEventOf<A>) -> types::TaskEvent {
     use types::task_event::Body as Event;
     let body = match event {
-        TaskEvent::Updated(task) => Event::Updated(task_to_wire(task)),
-        TaskEvent::Removed { task_id } => Event::Removed(types::TaskRemoved { task_id }),
-        TaskEvent::Frames {
+        GuestTaskEvent::Updated(task) => Event::Updated(task_to_wire(task)),
+        GuestTaskEvent::Removed { task_id } => Event::Removed(types::TaskRemoved { task_id }),
+        GuestTaskEvent::Frames {
             task_id,
             display_id,
         } => Event::Frames(types::TaskFrames {
             task_id,
             display_id,
         }),
-        TaskEvent::App(app) => Event::App(app.to_wire()),
-        TaskEvent::Installed(apps) => Event::Installed(installed_to_wire(Some(apps))),
-        TaskEvent::ImeCursor { task_id, cursor } => Event::ImeCursor(types::ImeCursor {
+        GuestTaskEvent::App(app) => Event::App(app.to_wire()),
+        GuestTaskEvent::Installed(apps) => Event::Installed(installed_to_wire(Some(apps))),
+        GuestTaskEvent::ImeCursor { task_id, cursor } => Event::ImeCursor(types::ImeCursor {
             task_id,
             cursor: Some(types::Rect {
                 left: cursor.left,
@@ -1739,40 +1760,40 @@ fn event_to_wire(event: TaskEvent) -> types::TaskEvent {
                 bottom: cursor.bottom,
             }),
         }),
-        TaskEvent::ImeEditor { task_id, editor } => Event::ImeEditor(editor.to_wire(task_id)),
-        TaskEvent::PinShortcut(request) => Event::PinShortcut(pin_request_to_wire(request)),
-        TaskEvent::PointerCapture { task_id, captured } => {
+        GuestTaskEvent::ImeEditor { task_id, editor } => Event::ImeEditor(editor.to_wire(task_id)),
+        GuestTaskEvent::PinShortcut(request) => Event::PinShortcut(pin_request_to_wire(request)),
+        GuestTaskEvent::PointerCapture { task_id, captured } => {
             Event::PointerCapture(types::PointerCapture { task_id, captured })
         }
-        TaskEvent::WindowKeys(keys) => Event::WindowKeys(types::WindowKeys {
+        GuestTaskEvent::WindowKeys(keys) => Event::WindowKeys(types::WindowKeys {
             task_id: keys.task_id,
             key_codes: keys.key_codes,
             down: keys.down,
             press_id: keys.press_id,
         }),
-        TaskEvent::Launched { package_name } => {
+        GuestTaskEvent::Launched { package_name } => {
             Event::AppLaunched(types::AppLaunched { package_name })
         }
     };
     types::TaskEvent { body: Some(body) }
 }
 
-fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
+fn event_from_wire<A: GuestApp>(event: types::TaskEvent) -> Option<TaskEventOf<A>> {
     use types::task_event::Body as Event;
     Some(match event.body? {
-        Event::Updated(task) => TaskEvent::Updated(task_from_wire(task)),
-        Event::Removed(removed) => TaskEvent::Removed {
+        Event::Updated(task) => GuestTaskEvent::Updated(task_from_wire(task)),
+        Event::Removed(removed) => GuestTaskEvent::Removed {
             task_id: removed.task_id,
         },
-        Event::Frames(frames) => TaskEvent::Frames {
+        Event::Frames(frames) => GuestTaskEvent::Frames {
             task_id: frames.task_id,
             display_id: frames.display_id,
         },
-        Event::App(app) => TaskEvent::App(AppInfo::from_wire(app)),
-        Event::Installed(installed) => TaskEvent::Installed(installed_from_wire(installed)?),
+        Event::App(app) => GuestTaskEvent::App(A::from_wire(app)),
+        Event::Installed(installed) => GuestTaskEvent::Installed(installed_from_wire(installed)?),
         Event::ImeCursor(cursor) => {
             let rect = cursor.cursor.unwrap_or_default();
-            TaskEvent::ImeCursor {
+            GuestTaskEvent::ImeCursor {
                 task_id: cursor.task_id,
                 cursor: ImeCursor {
                     left: rect.left,
@@ -1785,20 +1806,20 @@ fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
         // A description that makes no sense is dropped; the next one replaces it.
         Event::ImeEditor(editor) => {
             let (task_id, editor) = ImeEditor::from_wire(&editor).ok()?;
-            TaskEvent::ImeEditor { task_id, editor }
+            GuestTaskEvent::ImeEditor { task_id, editor }
         }
-        Event::PinShortcut(request) => TaskEvent::PinShortcut(pin_request_from_wire(request)?),
-        Event::PointerCapture(capture) => TaskEvent::PointerCapture {
+        Event::PinShortcut(request) => GuestTaskEvent::PinShortcut(pin_request_from_wire(request)?),
+        Event::PointerCapture(capture) => GuestTaskEvent::PointerCapture {
             task_id: capture.task_id,
             captured: capture.captured,
         },
-        Event::WindowKeys(keys) => TaskEvent::WindowKeys(WindowKeys {
+        Event::WindowKeys(keys) => GuestTaskEvent::WindowKeys(WindowKeys {
             task_id: keys.task_id,
             key_codes: keys.key_codes,
             down: keys.down,
             press_id: keys.press_id,
         }),
-        Event::AppLaunched(launched) => TaskEvent::Launched {
+        Event::AppLaunched(launched) => GuestTaskEvent::Launched {
             package_name: launched.package_name,
         },
     })
@@ -1806,54 +1827,56 @@ fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
 
 /// The tasks of `events`, as a list of tasks, a list of their displays and a list of their
 /// apps.
-fn tasks_to_wire(events: Vec<TaskEvent>) -> types::Tasks {
+fn tasks_to_wire<A: GuestApp>(events: Vec<TaskEventOf<A>>) -> types::Tasks {
     let mut tasks = types::Tasks::default();
     for event in events {
         match event {
-            TaskEvent::Updated(task) => tasks.tasks.push(task_to_wire(task)),
-            TaskEvent::Frames {
+            GuestTaskEvent::Updated(task) => tasks.tasks.push(task_to_wire(task)),
+            GuestTaskEvent::Frames {
                 task_id,
                 display_id,
             } => tasks.frames.push(types::TaskFrames {
                 task_id,
                 display_id,
             }),
-            TaskEvent::App(app) => tasks.apps.push(app.to_wire()),
-            TaskEvent::Installed(apps) => tasks.installed = Some(installed_to_wire(Some(apps))),
-            TaskEvent::Removed { .. }
-            | TaskEvent::ImeCursor { .. }
-            | TaskEvent::ImeEditor { .. }
-            | TaskEvent::PinShortcut(_)
-            | TaskEvent::PointerCapture { .. }
-            | TaskEvent::WindowKeys(_)
-            | TaskEvent::Launched { .. } => {}
+            GuestTaskEvent::App(app) => tasks.apps.push(app.to_wire()),
+            GuestTaskEvent::Installed(apps) => {
+                tasks.installed = Some(installed_to_wire(Some(apps)))
+            }
+            GuestTaskEvent::Removed { .. }
+            | GuestTaskEvent::ImeCursor { .. }
+            | GuestTaskEvent::ImeEditor { .. }
+            | GuestTaskEvent::PinShortcut(_)
+            | GuestTaskEvent::PointerCapture { .. }
+            | GuestTaskEvent::WindowKeys(_)
+            | GuestTaskEvent::Launched { .. } => {}
         }
     }
     tasks
 }
 
 /// The installed apps on the wire; `None` when the Android has not said which it has.
-pub(crate) fn installed_to_wire(apps: Option<Vec<AppInfo>>) -> types::InstalledApps {
+pub(crate) fn installed_to_wire<A: GuestApp>(apps: Option<Vec<A>>) -> types::InstalledApps {
     types::InstalledApps {
         known: apps.is_some(),
         apps: apps
             .unwrap_or_default()
             .into_iter()
-            .map(AppInfo::to_wire)
+            .map(A::to_wire)
             .collect(),
     }
 }
 
-pub(crate) fn installed_from_wire(installed: types::InstalledApps) -> Option<Vec<AppInfo>> {
+pub(crate) fn installed_from_wire<A: GuestApp>(installed: types::InstalledApps) -> Option<Vec<A>> {
     installed
         .known
-        .then(|| installed.apps.into_iter().map(AppInfo::from_wire).collect())
+        .then(|| installed.apps.into_iter().map(A::from_wire).collect())
 }
 
 /// The installed apps among `events`, if the Android has said which it has.
-pub(crate) fn installed_of(events: Vec<TaskEvent>) -> Option<Vec<AppInfo>> {
+pub(crate) fn installed_of<A>(events: Vec<TaskEventOf<A>>) -> Option<Vec<A>> {
     events.into_iter().find_map(|event| match event {
-        TaskEvent::Installed(apps) => Some(apps),
+        GuestTaskEvent::Installed(apps) => Some(apps),
         _ => None,
     })
 }
@@ -1872,8 +1895,8 @@ fn tasks_from_wire(tasks: types::Tasks) -> TaskList {
 }
 
 /// Carries a stream with a client both ways until either side ends it, as
-/// [`dsx_api::service::carry_stream`] does, with DSA's name on its thread.
-pub(crate) fn carry_stream(
+/// [`dsx_api::service::carry_stream`] does, with the subsystem's name on its thread.
+pub(crate) fn carry_stream<S: Subsystem>(
     connection: Box<dyn Connection>,
     peer: &Peer,
     what: &str,
@@ -1881,7 +1904,7 @@ pub(crate) fn carry_stream(
     outbound: impl FnMut(&Outbox) -> bool + Send,
     inbound: impl FnMut(Vec<u8>, &Outbox) -> bool,
 ) {
-    dsx_api::service::carry_stream::<Dsa>(connection, peer, what, bell, outbound, inbound)
+    dsx_api::service::carry_stream::<S>(connection, peer, what, bell, outbound, inbound)
 }
 
 /// The sending half of a stream from the service, from its `sender`: the shared core's
@@ -1954,15 +1977,15 @@ stream_handles!(
 
 /// Carries the Bluetooth of `android` between it and the client on `connection`, until either
 /// goes away.
-fn carry_bluetooth(
+fn carry_bluetooth<U: ?Sized + UserGuest>(
     connection: Box<dyn Connection>,
     peer: &Peer,
-    android: &dyn UserAndroid,
+    android: &U,
     served: &crate::bluetooth::relay::Served,
 ) {
     let bell = Bell::new();
     served.requests.ring(&bell);
-    carry_stream(
+    carry_stream::<U::Subsystem>(
         connection,
         peer,
         "serves Bluetooth",
@@ -2043,11 +2066,14 @@ fn trace_focus(
     }
 }
 
-/// Says which Android image the next start boots. An image update changes it while the
+/// Says which guest image the next start boots. An image update changes it while the
 /// service runs, so the service asks each time a client reads the settings.
-pub type AndroidVersionSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+pub type GuestVersionSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
-/// How long the service waits for the fresh memory report it asks Android for.
+/// Says which Android image the next start boots ([`GuestVersionSource`]).
+pub type AndroidVersionSource = GuestVersionSource;
+
+/// How long the service waits for the fresh memory report it asks the guest for.
 pub(crate) const MEMORY_WAIT: Duration = Duration::from_secs(3);
 
 /// The part of the local API that belongs to one kind of guest: the requests only that guest
@@ -2055,7 +2081,7 @@ pub(crate) const MEMORY_WAIT: Duration = Duration::from_secs(3);
 /// service answers every request any guest has, and hands the rest to its guest's part
 /// ([`HostApiService::with_guest`]), so another guest plugs in its own without the service
 /// changing. A service without one answers those requests as unknown.
-pub trait GuestApi: Send + Sync {
+pub trait GuestApi<U: ?Sized + UserGuest + 'static>: Send + Sync {
     /// The part itself, so the guest's own side finds it again ([`HostApiService::guest`]).
     fn as_any(&self) -> &dyn Any;
 
@@ -2065,7 +2091,7 @@ pub trait GuestApi: Send + Sync {
 
     /// Starts what the part looks after while `service` accepts connections, until `stop`.
     /// Called once, before the first connection is taken.
-    fn serve(&self, service: &Arc<HostApiService>, stop: &Stop) {
+    fn serve(&self, service: &Arc<ApiService<U>>, stop: &Stop) {
         let _ = (service, stop);
     }
 
@@ -2074,7 +2100,7 @@ pub trait GuestApi: Send + Sync {
     /// (a request that streams on a connection of its own) and the service is done with it.
     fn serve_request(
         &self,
-        service: &HostApiService,
+        service: &ApiService<U>,
         connection: Box<dyn Connection>,
         peer: &Peer,
         request: Request,
@@ -2091,12 +2117,7 @@ pub trait GuestApi: Send + Sync {
     }
 
     /// Adds what the part says about each of `user`'s apps to the list the service answers.
-    fn fill_apps(
-        &self,
-        service: &HostApiService,
-        user: &str,
-        installed: &mut types::InstalledApps,
-    ) {
+    fn fill_apps(&self, service: &ApiService<U>, user: &str, installed: &mut types::InstalledApps) {
         let _ = (service, user, installed);
     }
 
@@ -2117,7 +2138,7 @@ pub trait GuestApi: Send + Sync {
     /// `settings` of `user` as the service answers them.
     fn settings_into(
         &self,
-        service: &HostApiService,
+        service: &ApiService<U>,
         user: &str,
         settings: &Settings,
         store: &dyn SettingsStore,
@@ -2128,7 +2149,7 @@ pub trait GuestApi: Send + Sync {
 
     /// What of the part's own settings a watch of the status compares to tell `user` their
     /// settings changed though nobody saved them; empty when there is nothing.
-    fn watched_settings(&self, service: &HostApiService, user: &str) -> String {
+    fn watched_settings(&self, service: &ApiService<U>, user: &str) -> String {
         let _ = (service, user);
         String::new()
     }
@@ -2138,9 +2159,9 @@ pub trait GuestApi: Send + Sync {
     /// though the settings stay saved.
     fn apply_settings(
         &self,
-        service: &HostApiService,
+        service: &ApiService<U>,
         user: &str,
-        android: &dyn UserAndroid,
+        android: &U,
         store: &dyn SettingsStore,
         settings: &Settings,
     ) -> Result<(), String> {
@@ -2152,7 +2173,7 @@ pub trait GuestApi: Send + Sync {
     /// `before` to `settings`: what each user's guest does at once.
     fn machine_settings_changed(
         &self,
-        service: &HostApiService,
+        service: &ApiService<U>,
         user: &str,
         store: &dyn SettingsStore,
         before: &MachineSettings,
@@ -2163,7 +2184,7 @@ pub trait GuestApi: Send + Sync {
 
     /// What the part does for each running guest when the organization's policy changes,
     /// before the watches of the status hear of it; `None` when it does nothing.
-    fn policy_follower(&self) -> Option<PolicyFollower> {
+    fn policy_follower(&self) -> Option<PolicyFollower<U>> {
         None
     }
 
@@ -2176,11 +2197,7 @@ pub trait GuestApi: Send + Sync {
 
     /// The guest's versions as `peer` would be told them now, for the watch of the status to
     /// tell when they change; `None` where the guest keeps no versions to choose from.
-    fn versions_now(
-        &self,
-        service: &HostApiService,
-        peer: &Peer,
-    ) -> Option<types::AndroidVersions> {
+    fn versions_now(&self, service: &ApiService<U>, peer: &Peer) -> Option<types::AndroidVersions> {
         let _ = (service, peer);
         None
     }
@@ -2188,13 +2205,13 @@ pub trait GuestApi: Send + Sync {
 
 /// What a guest's part does for one running guest, by user, when the organization's policy
 /// changes ([`GuestApi::policy_follower`]).
-pub type PolicyFollower = Box<dyn Fn(&str, &dyn UserAndroid, &dyn SettingsStore) + Send + Sync>;
+pub type PolicyFollower<U> = Box<dyn Fn(&str, &U, &dyn SettingsStore) + Send + Sync>;
 
 /// The part of a service with no guest of its own: it knows no request of its own and adds
 /// nothing to the settings.
 struct NoGuest;
 
-impl GuestApi for NoGuest {
+impl<U: ?Sized + UserGuest + 'static> GuestApi<U> for NoGuest {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -2205,20 +2222,20 @@ impl GuestApi for NoGuest {
 }
 
 /// The service end of the local API.
-pub struct HostApiService {
-    androids: Arc<dyn UserAndroids>,
+pub struct ApiService<U: ?Sized + UserGuest + 'static> {
+    guests: Arc<dyn UserGuests<U>>,
     /// The guest's own part of the API.
-    guest: Box<dyn GuestApi>,
+    guest: Box<dyn GuestApi<U>>,
     program: Option<Arc<dyn UpdateProgram>>,
     settings: Option<(Arc<dyn SettingsStore>, ServiceFacts)>,
     /// The organization's policy the settings follow, for the settings it decides.
     org_policy: Option<Arc<crate::org_policy::OrganizationPolicy>>,
-    android_version: Option<AndroidVersionSource>,
+    guest_version: Option<GuestVersionSource>,
     /// Reports each user's network with the settings.
     network: Option<NetworkSource>,
     hello: types::Hello,
     handshake_timeout: Duration,
-    /// Logs when each resize was handed to Android, and how long that took.
+    /// Logs when each resize was handed to the guest, and how long that took.
     resize_trace: Mutex<ResizeTrace>,
     /// Where each user's widget windows are.
     placements: Arc<dyn WidgetPlacements>,
@@ -2251,22 +2268,22 @@ impl SettingsSaves {
     }
 }
 
-/// Says what the build of the image a user's Android starts from is, by user.
+/// Says what the build of the image a user's guest starts from is, by user.
 pub type ImageBuildSource = Arc<dyn Fn(&str) -> Option<ImageBuild> + Send + Sync>;
 
 /// Names the host's log files that go in a user's diagnostics archive: the service's own and
 /// those of the processes in that user's session, never another user's.
 pub type HostLogs = Arc<dyn Fn(&str) -> Vec<HostFile> + Send + Sync>;
 
-impl HostApiService {
-    pub fn new(androids: Arc<dyn UserAndroids>, build: &str) -> HostApiService {
-        HostApiService {
-            androids,
+impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
+    pub fn new(guests: Arc<dyn UserGuests<U>>, build: &str) -> ApiService<U> {
+        ApiService {
+            guests,
             guest: Box::new(NoGuest),
             program: None,
             settings: None,
             org_policy: None,
-            android_version: None,
+            guest_version: None,
             network: None,
             hello: local_hello(Role::Service, build),
             handshake_timeout: Duration::from_secs(5),
@@ -2283,7 +2300,7 @@ impl HostApiService {
 
     /// Hands the requests only `guest`'s kind of guest answers, and its part of the settings,
     /// to `guest`, in place of the part the service had.
-    pub fn with_guest(mut self, guest: impl GuestApi + 'static) -> HostApiService {
+    pub fn with_guest(mut self, guest: impl GuestApi<U> + 'static) -> ApiService<U> {
         self.guest = Box::new(guest);
         self
     }
@@ -2300,8 +2317,8 @@ impl HostApiService {
     }
 
     /// Each user's guest.
-    pub fn androids(&self) -> &Arc<dyn UserAndroids> {
-        &self.androids
+    pub fn guests(&self) -> &Arc<dyn UserGuests<U>> {
+        &self.guests
     }
 
     /// Where the settings are kept, and what the service reports with them; none for a
@@ -2331,14 +2348,14 @@ impl HostApiService {
     pub fn with_widget_placements(
         mut self,
         placements: Arc<dyn WidgetPlacements>,
-    ) -> HostApiService {
+    ) -> ApiService<U> {
         self.placements = placements;
         self
     }
 
     /// Turns on the per-stage resize trace lines, as when the file that asks for them is
     /// present.
-    pub fn with_resize_trace_detail(self, detailed: bool) -> HostApiService {
+    pub fn with_resize_trace_detail(self, detailed: bool) -> ApiService<U> {
         if detailed {
             *self.resize_trace.lock().unwrap_or_else(|e| e.into_inner()) =
                 ResizeTrace::new(true, Instant::now());
@@ -2346,8 +2363,8 @@ impl HostApiService {
         self
     }
 
-    /// The service that answers `dsa update` with `program`.
-    pub fn with_program_updates(mut self, program: Arc<dyn UpdateProgram>) -> HostApiService {
+    /// The service that answers a request to update the subsystem itself with `program`.
+    pub fn with_program_updates(mut self, program: Arc<dyn UpdateProgram>) -> ApiService<U> {
         self.program = Some(program);
         self
     }
@@ -2357,17 +2374,17 @@ impl HostApiService {
         mut self,
         store: Arc<dyn SettingsStore>,
         facts: ServiceFacts,
-    ) -> HostApiService {
+    ) -> ApiService<U> {
         // The resize trace setting turns on the service's per-stage lines too.
         let detailed = store.machine().resize_trace;
         self.settings = Some((store, facts));
         self.with_resize_trace_detail(detailed)
     }
 
-    /// Reports the Android image version `source` gives with the settings, in place of the
+    /// Reports the guest image version `source` gives with the settings, in place of the
     /// one in the facts.
-    pub fn with_android_version(mut self, source: AndroidVersionSource) -> HostApiService {
-        self.android_version = Some(source);
+    pub fn with_guest_version(mut self, source: GuestVersionSource) -> ApiService<U> {
+        self.guest_version = Some(source);
         self
     }
 
@@ -2380,10 +2397,10 @@ impl HostApiService {
     pub fn with_organization_policy(
         mut self,
         policy: Arc<crate::org_policy::OrganizationPolicy>,
-    ) -> HostApiService {
+    ) -> ApiService<U> {
         if let Some((store, _)) = &self.settings {
             let store = Arc::clone(store);
-            let androids = Arc::clone(&self.androids);
+            let androids = Arc::clone(&self.guests);
             let follow = self.guest.policy_follower();
             let saves = Arc::clone(&self.settings_saves);
             policy.on_change(Box::new(move |_, _| {
@@ -2410,7 +2427,7 @@ impl HostApiService {
     }
 
     /// Reports each user's network, as `source` gives it, with the settings.
-    pub fn with_network(mut self, source: NetworkSource) -> HostApiService {
+    pub fn with_network(mut self, source: NetworkSource) -> ApiService<U> {
         self.network = Some(source);
         self
     }
@@ -2418,7 +2435,7 @@ impl HostApiService {
     /// The facts as they stand now.
     fn facts_now(&self, facts: &ServiceFacts) -> ServiceFacts {
         let mut facts = facts.clone();
-        if let Some(source) = &self.android_version {
+        if let Some(source) = &self.guest_version {
             facts.guest_version = source().filter(|version| !version.is_empty());
         }
         facts
@@ -2459,17 +2476,15 @@ impl HostApiService {
                         .closer()
                         .ok()
                         .map(|closer| stop.close_on_stop(closer));
-                    let spawned =
-                        thread::Builder::new()
-                            .name("dsa-host-api".into())
-                            .spawn(move || {
-                                let _hold = hold;
-                                let _closing = closing;
-                                let _ =
-                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        service.serve_connection(connection, peer);
-                                    }));
-                            });
+                    let spawned = thread::Builder::new()
+                        .name(format!("{}-host-api", U::Subsystem::IDENTITY.desktop_id))
+                        .spawn(move || {
+                            let _hold = hold;
+                            let _closing = closing;
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                service.serve_connection(connection, peer);
+                            }));
+                        });
                     if let Err(error) = spawned {
                         eprintln!("local API: could not start a connection thread: {error}");
                     }
@@ -2602,7 +2617,7 @@ impl HostApiService {
         id: u64,
         window_manager: bool,
     ) {
-        let watch = match self.androids.android(&peer.user) {
+        let watch = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => {
                 self.keep_apps(&peer.user, android.as_ref());
@@ -2610,7 +2625,10 @@ impl HostApiService {
                     Some(watch) => Ok((watch, android)),
                     None => Err(error(
                         ErrorCode::Unavailable,
-                        "this Android does not report its tasks".into(),
+                        format!(
+                            "this {} does not report its tasks",
+                            U::Subsystem::IDENTITY.guest
+                        ),
                     )),
                 }
             }
@@ -2630,18 +2648,18 @@ impl HostApiService {
         };
         // The list of tasks carries no pointer capture: a task that holds one is told right
         // after it, as the event that says so, before any change.
-        let captures: Vec<TaskEvent> = watch
+        let captures: Vec<_> = watch
             .current
             .iter()
-            .filter(|event| matches!(event, TaskEvent::PointerCapture { .. }))
+            .filter(|event| matches!(event, GuestTaskEvent::PointerCapture { .. }))
             .cloned()
             .collect();
-        // The window manager answers the keys of `dsa key`; while none watches, a press is
+        // The window manager answers the keys a client presses; while none watches, a press is
         // refused at once. It counts from before its answer, so a press made once it has the
         // answer finds it.
         if window_manager {
             self.guest.window_manager_watching(&peer.user, true);
-            // The Android that keeps a window manager running hears that it is up, and below
+            // The guest that keeps a window manager running hears that it is up, and below
             // that it went away, rather than asking about it on the clock.
             android.window_manager_watching(true);
         }
@@ -2663,7 +2681,7 @@ impl HostApiService {
         let bell = Bell::new();
         watch.events.ring(&bell);
         let events = watch.events;
-        carry_stream(
+        carry_stream::<U::Subsystem>(
             connection,
             peer,
             "watches tasks",
@@ -2672,8 +2690,10 @@ impl HostApiService {
                 pass_on(&events, |event| {
                     // Only a window manager shows windows to press keys in, or to open for
                     // an app that was opened.
-                    if matches!(event, TaskEvent::WindowKeys(_) | TaskEvent::Launched { .. })
-                        && !window_manager
+                    if matches!(
+                        event,
+                        GuestTaskEvent::WindowKeys(_) | GuestTaskEvent::Launched { .. }
+                    ) && !window_manager
                     {
                         return true;
                     }
@@ -2697,12 +2717,12 @@ impl HostApiService {
     }
 
     /// Answers a StreamInput request, then passes every pointer, key and text event the client sends to
-    /// its Android until the client goes away. Input to an Android that is not running is
+    /// its guest until the client goes away. Input to a guest that is not running is
     /// dropped: the window that sends it can do nothing better with it.
     /// Answers a WatchAccessibility request, then sends the task's tree and the answers to the
-    /// client's actions as they come from the caller's Android, and passes each action the
+    /// client's actions as they come from the caller's guest, and passes each action the
     /// client sends to it, until the client goes away. Closing the connection ends the watch,
-    /// so Android stops reading the task's tree once no client watches it. A client may also
+    /// so the guest stops reading the task's tree once no client watches it. A client may also
     /// say whether a screen reader listens (AccessibilityListening); one that sends anything
     /// else is disconnected. A desktop widget's tree (`target` a widget) is watched the same
     /// way.
@@ -2713,7 +2733,7 @@ impl HostApiService {
         id: u64,
         target: AccessibilityTarget,
     ) {
-        let watch = match self.androids.android(&peer.user) {
+        let watch = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => {
                 let watch = match target {
@@ -2726,7 +2746,10 @@ impl HostApiService {
                     Some(watch) => Ok((android, watch)),
                     None => Err(error(
                         ErrorCode::Unavailable,
-                        "this Android does not export its accessibility tree".into(),
+                        format!(
+                            "this {} does not export its accessibility tree",
+                            U::Subsystem::IDENTITY.guest
+                        ),
                     )),
                 }
             }
@@ -2751,7 +2774,7 @@ impl HostApiService {
         if send(&mut *connection, Body::Response(answer)).is_err() {
             return;
         }
-        // Android's trees go to the client as they come, on the stream's sending thread, while
+        // the guest's trees go to the client as they come, on the stream's sending thread, while
         // this one waits for the client's actions: a focus move then reaches the screen reader
         // with no wait at all.
         let user = peer.user.clone();
@@ -2759,7 +2782,7 @@ impl HostApiService {
         let bell = Bell::new();
         updates.ring(&bell);
         let mut trace = FocusTrace::new();
-        carry_stream(
+        carry_stream::<U::Subsystem>(
             connection,
             peer,
             "watches an accessibility tree",
@@ -2820,15 +2843,18 @@ impl HostApiService {
         );
     }
 
-    /// Answers a WatchLinks request, then sends each web link the caller's Android opens until
+    /// Answers a WatchLinks request, then sends each web link the caller's guest opens until
     /// the client goes away. A client that sends anything on this connection is disconnected.
     fn watch_links(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let watch = match self.androids.android(&peer.user) {
+        let watch = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => android.watch_links().ok_or_else(|| {
                 error(
                     ErrorCode::Unavailable,
-                    "this Android does not send its links".into(),
+                    format!(
+                        "this {} does not send its links",
+                        U::Subsystem::IDENTITY.guest
+                    ),
                 )
             }),
         };
@@ -2854,7 +2880,7 @@ impl HostApiService {
         }
         let bell = Bell::new();
         links.ring(&bell);
-        carry_stream(
+        carry_stream::<U::Subsystem>(
             connection,
             peer,
             "carries links",
@@ -2876,7 +2902,7 @@ impl HostApiService {
     }
 
     fn stream_input(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => {
                 let _ = send(
@@ -2898,7 +2924,7 @@ impl HostApiService {
         }
         // Said once per run of failures, not once per event.
         let mut failing = false;
-        // What this stream has left down, which Android drops when the stream ends.
+        // What this stream has left down, which the guest drops when the stream ends.
         let mut pointers = StreamPointers::default();
         while let Ok(frame) = connection.recv(None) {
             let event = match decode(&frame) {
@@ -2972,18 +2998,30 @@ impl HostApiService {
                 _ => {}
             }
             let outcome = event.and_then(|event| match event {
-                InputEvent::Pointer(event) => android
-                    .pointer(&event)
-                    .map_err(|why| format!("pointer input did not reach Android: {why}")),
-                InputEvent::Key(event) => android
-                    .key(&event)
-                    .map_err(|why| format!("key input did not reach Android: {why}")),
-                InputEvent::Ime(event) => android
-                    .ime(&event)
-                    .map_err(|why| format!("text input did not reach Android: {why}")),
-                InputEvent::Capture(event) => android
-                    .captured(&event)
-                    .map_err(|why| format!("pointer capture input did not reach Android: {why}")),
+                InputEvent::Pointer(event) => android.pointer(&event).map_err(|why| {
+                    format!(
+                        "pointer input did not reach {}: {why}",
+                        U::Subsystem::IDENTITY.guest
+                    )
+                }),
+                InputEvent::Key(event) => android.key(&event).map_err(|why| {
+                    format!(
+                        "key input did not reach {}: {why}",
+                        U::Subsystem::IDENTITY.guest
+                    )
+                }),
+                InputEvent::Ime(event) => android.ime(&event).map_err(|why| {
+                    format!(
+                        "text input did not reach {}: {why}",
+                        U::Subsystem::IDENTITY.guest
+                    )
+                }),
+                InputEvent::Capture(event) => android.captured(&event).map_err(|why| {
+                    format!(
+                        "pointer capture input did not reach {}: {why}",
+                        U::Subsystem::IDENTITY.guest
+                    )
+                }),
             });
             match outcome {
                 Ok(()) => failing = false,
@@ -2996,52 +3034,58 @@ impl HostApiService {
             }
         }
         // The window that streamed this input is gone or lost its connection: a finger, a
-        // mapped key's touch, a mouse press or a hover it left would otherwise stay in Android
+        // mapped key's touch, a mouse press or a hover it left would otherwise stay in the guest
         // and keep every later press of the same kind from starting.
         let ended = pointers.ended();
         if !ended.is_empty() {
             eprintln!(
                 "local API: a client of {} stopped streaming input with {} pointer(s) down or \
-                 hovering; Android drops them",
+                 hovering; {} drops them",
                 peer.user,
-                ended.len()
+                ended.len(),
+                U::Subsystem::IDENTITY.guest
             );
         }
         for event in ended {
             if let Err(why) = android.pointer(&event) {
                 eprintln!(
-                    "local API: {}: could not tell Android to drop a pointer: {why}",
-                    peer.user
+                    "local API: {}: could not tell {} to drop a pointer: {why}",
+                    peer.user,
+                    U::Subsystem::IDENTITY.guest
                 );
             }
         }
         // A window that held the pointer for an app's pointer capture can no longer let it go:
-        // Android ends the capture, so the app is told and gives the mouse back.
+        // the guest ends the capture, so the app is told and gives the mouse back.
         for release in pointers.ended_captures() {
             if let Err(why) = android.captured(&release) {
                 eprintln!(
-                    "local API: {}: could not tell Android to end a pointer capture: {why}",
-                    peer.user
+                    "local API: {}: could not tell {} to end a pointer capture: {why}",
+                    peer.user,
+                    U::Subsystem::IDENTITY.guest
                 );
             }
         }
     }
 }
 
-impl HostApiService {
-    /// Answers a WatchLocation request, then tells the client each time its Android starts or
+impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
+    /// Answers a WatchLocation request, then tells the client each time its guest starts or
     /// stops wanting the location, and passes the positions and statuses the client sends to
-    /// its Android, until the client goes away. A position that is not on Earth is dropped,
+    /// its guest, until the client goes away. A position that is not on Earth is dropped,
     /// and so is a frame that cannot be read; anything else the client sends closes the
     /// connection.
     fn watch_location(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let watched = match self.androids.android(&peer.user) {
+        let watched = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.watch_location() {
                 Some(watch) => Ok((android, watch)),
                 None => Err(error(
                     ErrorCode::Unavailable,
-                    "this Android takes no location from the host".into(),
+                    format!(
+                        "this {} takes no location from the host",
+                        U::Subsystem::IDENTITY.guest
+                    ),
                 )),
             },
         };
@@ -3067,7 +3111,7 @@ impl HostApiService {
         }
         let bell = Bell::new();
         watch.ring(&bell);
-        carry_stream(
+        carry_stream::<U::Subsystem>(
             connection,
             peer,
             "carries the location",
@@ -3119,17 +3163,20 @@ impl HostApiService {
     }
 
     /// Answers a ServeBluetooth request, then passes the Bluetooth messages of the client's
-    /// Android to it and its messages to the Android, until the client goes away. What it had
-    /// not answered then fails in the Android, and what it had open is lost there. A frame that
+    /// the guest to it and its messages to the guest, until the client goes away. What it had
+    /// not answered then fails in the guest, and what it had open is lost there. A frame that
     /// cannot be read is dropped; one the host never sends closes the connection.
     fn serve_bluetooth(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let served = match self.androids.android(&peer.user) {
+        let served = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.serve_bluetooth() {
                 Some(served) => Ok((android, served)),
                 None => Err(error(
                     ErrorCode::Unavailable,
-                    "this Android takes no Bluetooth from the host".into(),
+                    format!(
+                        "this {} takes no Bluetooth from the host",
+                        U::Subsystem::IDENTITY.guest
+                    ),
                 )),
             },
         };
@@ -3156,14 +3203,14 @@ impl HostApiService {
         android.bluetooth_server_gone(served.id);
     }
 
-    /// Answers a WatchStatus request, then tells the client the state of its Android, why it
+    /// Answers a WatchStatus request, then tells the client the state of its guest, why it
     /// last stopped and its VM, at once and again each time one of them changes, and that
     /// settings were saved each time they are. Nothing is sent, and nothing wakes, while none
     /// of that changes: the session rings the stream's bell where it changes state, and a
     /// save rings it too. The client sends nothing more: anything it sends closes the
     /// connection, except a frame that cannot be read, which is dropped.
     fn watch_status(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => {
                 let _ = send(
@@ -3188,12 +3235,12 @@ impl HostApiService {
         android.ring_on_status_change(&bell);
         let saves = Arc::clone(&self.settings_saves);
         saves.bells.add(bell.clone());
-        let mut told: Option<StatusNow> = None;
+        let mut told: Option<dsx_api::status::StatusNow<U::Subsystem>> = None;
         let mut saves_told = saves.count();
         // What the guest reports with its own settings may change though nobody saves them.
         let mut guest_told = self.guest.watched_settings(self, &peer.user);
         let mut versions_told = self.guest.versions_now(self, peer);
-        carry_stream(
+        carry_stream::<U::Subsystem>(
             connection,
             peer,
             "watches the status",
@@ -3230,22 +3277,25 @@ impl HostApiService {
         );
     }
 
-    /// Answers a WatchPrintJobs request, then passes the print jobs of the client's Android to
+    /// Answers a WatchPrintJobs request, then passes the print jobs of the client's guest to
     /// it until the client goes away: each job an app starts as its offer, each document its
-    /// layouts make (in pieces, or as its place in the memory Android shares for print
+    /// layouts make (in pieces, or as its place in the memory the guest shares for print
     /// documents), each layout the app could not make, and each job withdrawn. The client sends
     /// nothing more: anything it sends closes the connection, except a frame that cannot be read,
-    /// which is dropped. A job whose offer or document cannot be sent fails in Android, so the app
-    /// does not wait for an answer that never comes. Once the watch ends, every document it gave
+    /// which is dropped. A job whose offer or document cannot be sent fails in the guest, so the
+    /// app does not wait for an answer that never comes. Once the watch ends, every document it gave
     /// in the shared memory is released: a client that went away reads none of them any more.
     fn watch_print_jobs(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let watched = match self.androids.android(&peer.user) {
+        let watched = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.watch_print_jobs() {
                 Some(watch) => Ok((android, watch)),
                 None => Err(error(
                     ErrorCode::Unavailable,
-                    "this Android does not print on the host".into(),
+                    format!(
+                        "this {} does not print on the host",
+                        U::Subsystem::IDENTITY.guest
+                    ),
                 )),
             },
         };
@@ -3272,7 +3322,7 @@ impl HostApiService {
         let bell = Bell::new();
         watch.ring(&bell);
         let shared: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
-        carry_stream(
+        carry_stream::<U::Subsystem>(
             connection,
             peer,
             "watches print jobs",
@@ -3331,18 +3381,21 @@ impl HostApiService {
     }
 
     /// Answers a WatchGeocoding request, then passes the address lookups of the client's
-    /// Android to it until the client goes away. The client sends nothing more: anything it
+    /// the guest to it until the client goes away. The client sends nothing more: anything it
     /// sends closes the connection, except a frame that cannot be read, which is dropped. A
     /// lookup that cannot be sent is answered as refused, so the app does not wait for an
     /// answer that never comes.
     fn watch_geocoding(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let watched = match self.androids.android(&peer.user) {
+        let watched = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.watch_geocoding() {
                 Some(watch) => Ok((android, watch)),
                 None => Err(error(
                     ErrorCode::Unavailable,
-                    "this Android does not look addresses up on the host".into(),
+                    format!(
+                        "this {} does not look addresses up on the host",
+                        U::Subsystem::IDENTITY.guest
+                    ),
                 )),
             },
         };
@@ -3368,7 +3421,7 @@ impl HostApiService {
         }
         let bell = Bell::new();
         watch.ring(&bell);
-        carry_stream(
+        carry_stream::<U::Subsystem>(
             connection,
             peer,
             "watches address lookups",
@@ -3391,28 +3444,28 @@ impl HostApiService {
         );
     }
 
-    /// Passes what a lookup found to the caller's Android.
+    /// Passes what a lookup found to the caller's guest.
     fn report_geocode(&self, peer: &Peer, report: types::ReportGeocode) -> response::Body {
         let query_id = report.query_id;
         let outcome = match geocode::outcome_from_host_api(report) {
             Ok(outcome) => outcome,
             Err(why) => return error(ErrorCode::UnknownRequest, why),
         };
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
         match android.geocode_result(query_id, &outcome) {
             Ok(()) => response::Body::Done(types::Done {}),
-            // The app that asked has gone with its Android; nothing waits for the answer.
+            // The app that asked has gone with its guest; nothing waits for the answer.
             Err(TaskRequestError::NotRunning(_)) => response::Body::Done(types::Done {}),
             Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
         }
     }
 
-    /// Passes a print dialog's layout to the app of the caller's Android that prints the job.
+    /// Passes a print dialog's layout to the app of the caller's guest that prints the job.
     fn lay_out_print_job(&self, peer: &Peer, layout: types::LayOutPrintJob) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3424,14 +3477,14 @@ impl HostApiService {
         }
     }
 
-    /// Releases a document the client read in the memory the caller's Android shares for print
+    /// Releases a document the client read in the memory the caller's guest shares for print
     /// documents. Answered with Done, also for a document it no longer holds.
     fn release_print_job_document(
         &self,
         peer: &Peer,
         release: types::ReleasePrintJobDocument,
     ) -> response::Body {
-        match self.androids.android(&peer.user) {
+        match self.guests.guest(&peer.user) {
             Ok(android) => {
                 android.release_print_document(release.job_id, release.layout_id);
                 response::Body::Done(types::Done {})
@@ -3440,7 +3493,7 @@ impl HostApiService {
         }
     }
 
-    /// Passes what became of a print job to the caller's Android.
+    /// Passes what became of a print job to the caller's guest.
     fn report_print_job(&self, peer: &Peer, report: types::ReportPrintJob) -> response::Body {
         let outcome = match types::PrintOutcome::try_from(report.outcome) {
             Ok(types::PrintOutcome::Printed) => PrintOutcome::Printed,
@@ -3453,7 +3506,7 @@ impl HostApiService {
                 )
             }
         };
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3467,7 +3520,7 @@ impl HostApiService {
     /// The placements the service keeps for `user`. A broken store is logged and read as
     /// empty, so widgets still show, at default places.
     fn placements_of(&self, user: &str) -> std::collections::BTreeMap<i32, Placement> {
-        // A stack that lost widgets while nothing watched (Android forgot them) is made whole
+        // A stack that lost widgets while nothing watched (the guest forgot them) is made whole
         // again: one left alone is a plain widget, and a stack always shows one. That is read
         // and kept in one step, so it never undoes a change another request kept meanwhile.
         self.placements
@@ -3549,9 +3602,9 @@ impl HostApiService {
         }
     }
 
-    /// The widgets of the caller's Android with their placements.
+    /// The widgets of the caller's guest with their placements.
     fn list_widgets(&self, peer: &Peer) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3571,12 +3624,15 @@ impl HostApiService {
     /// Answers a WatchWidgets request with the widgets there are now, then passes every change
     /// to them until the client goes away. The client sends nothing more.
     fn watch_widgets(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let watched = match self.androids.android(&peer.user) {
+        let watched = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => android.watch_widgets().ok_or_else(|| {
                 error(
                     ErrorCode::Unavailable,
-                    "this Android does not host widgets".into(),
+                    format!(
+                        "this {} does not host widgets",
+                        U::Subsystem::IDENTITY.guest
+                    ),
                 )
             }),
         };
@@ -3627,7 +3683,7 @@ impl HostApiService {
         let bell = Bell::new();
         watch.events.ring(&bell);
         let events = watch.events;
-        carry_stream(
+        carry_stream::<U::Subsystem>(
             connection,
             peer,
             "watches widgets",
@@ -3654,7 +3710,7 @@ impl HostApiService {
                     }
                     WidgetEvent::Frame(frame) => frame_to_wire(frame),
                     WidgetEvent::Removed { widget_id } => {
-                        match self.androids.android(&peer.user) {
+                        match self.guests.guest(&peer.user) {
                             Ok(android) => {
                                 self.forget_widget(&peer.user, android.as_ref(), widget_id)
                             }
@@ -3674,7 +3730,7 @@ impl HostApiService {
                         })
                     }
                     WidgetEvent::Listed(ids) => {
-                        // The places of the widgets Android no longer has are forgotten, and the
+                        // The places of the widgets the guest no longer has are forgotten, and the
                         // stacks they leave made whole, in one step.
                         let kept = self.placements.update(&peer.user, &mut |all| {
                             let mut left = all.clone();
@@ -3687,8 +3743,9 @@ impl HostApiService {
                         });
                         if let Err(why) = kept {
                             eprintln!(
-                                "widgets: the places of widgets Android no longer has stay \
-                                 kept: {why}"
+                                "widgets: the places of widgets {} no longer has stay \
+                                 kept: {why}",
+                                U::Subsystem::IDENTITY.guest
                             );
                         }
                         continue;
@@ -3711,7 +3768,7 @@ impl HostApiService {
         if !package.is_empty() && !self.guest.valid_app_name(package) {
             return not_a_package(package);
         }
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3722,35 +3779,42 @@ impl HostApiService {
         }
     }
 
-    /// Shows `user`'s apps as their Android last listed them until it lists them again, and
+    /// Shows `user`'s apps as their guest last listed them until it lists them again, and
     /// keeps every list it gives from now on, so the apps can be shown and set up while it is
     /// stopped, even after the host restarted. A service that keeps no settings keeps no list.
-    fn keep_apps(&self, user: &str, android: &dyn UserAndroid) {
+    fn keep_apps(&self, user: &str, android: &U) {
         let Some((store, _facts)) = &self.settings else {
             return;
         };
         let reader = Arc::clone(store);
         let reader_user = user.to_string();
-        let kept: crate::session::KeptApps =
+        let kept: dsx_window::tasks::KeptApps<AppOf<U>> =
             Box::new(move || match reader.last_apps(&reader_user) {
                 Ok(apps) => apps.unwrap_or_default(),
                 Err(why) => {
-                    eprintln!("dsa: the kept list of apps is not used: {why}");
+                    eprintln!(
+                        "{}: the kept list of apps is not used: {why}",
+                        U::Subsystem::IDENTITY.desktop_id
+                    );
                     Vec::new()
                 }
             });
         let writer = Arc::clone(store);
         let writer_user = user.to_string();
-        let keeper: crate::session::InstalledKeeper = Arc::new(move |apps: &[AppInfo]| {
-            if let Err(why) = writer.set_last_apps(&writer_user, apps) {
-                eprintln!("dsa: the list of apps is not kept: {why}");
-            }
-        });
+        let keeper: dsx_window::tasks::InstalledKeeper<AppOf<U>> =
+            Arc::new(move |apps: &[AppOf<U>]| {
+                if let Err(why) = writer.set_last_apps(&writer_user, apps) {
+                    eprintln!(
+                        "{}: the list of apps is not kept: {why}",
+                        U::Subsystem::IDENTITY.desktop_id
+                    );
+                }
+            });
         android.keep_installed(kept, keeper);
     }
 
     fn drag_out(&self, peer: &Peer, out: types::DragOut) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3780,7 +3844,7 @@ impl HostApiService {
     }
 
     fn read_drag(&self, peer: &Peer, read: types::ReadDrag) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3800,7 +3864,7 @@ impl HostApiService {
     }
 
     fn end_drag(&self, peer: &Peer, end: types::EndDrag) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3812,7 +3876,7 @@ impl HostApiService {
     }
 
     fn widget_providers(&self, peer: &Peer, list: types::ListWidgetProviders) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3858,7 +3922,7 @@ impl HostApiService {
                 ),
             );
         }
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3887,7 +3951,7 @@ impl HostApiService {
                 ),
             );
         }
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3954,7 +4018,7 @@ impl HostApiService {
     }
 
     fn remove_widget(&self, peer: &Peer, widget_id: i32) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -3978,7 +4042,7 @@ impl HostApiService {
     }
 
     fn reconfigure_widget(&self, peer: &Peer, widget_id: i32) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -4025,7 +4089,7 @@ impl HostApiService {
     }
 
     fn place_widget(&self, peer: &Peer, place: types::PlaceWidget) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -4127,7 +4191,7 @@ impl HostApiService {
     fn change_stack(
         &self,
         user: &str,
-        android: &dyn UserAndroid,
+        android: &U,
         providers: &std::collections::BTreeMap<i32, WidgetProvider>,
         widget_id: i32,
         change: widget_stacks::StackChange,
@@ -4176,7 +4240,7 @@ impl HostApiService {
                 )
             }
         };
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -4203,7 +4267,7 @@ impl HostApiService {
     /// Forgets the place of the removed widget `widget_id` and takes it out of its stack, in
     /// one step: the stack shows another, or is a plain widget once one is left. Every watch
     /// hears the widgets that moved.
-    fn forget_widget(&self, user: &str, android: &dyn UserAndroid, widget_id: i32) {
+    fn forget_widget(&self, user: &str, android: &U, widget_id: i32) {
         let mut moved = std::collections::BTreeMap::new();
         let kept = self.placements.update(user, &mut |all| {
             moved = widget_stacks::after_removal(all, widget_id);
@@ -4243,7 +4307,7 @@ impl HostApiService {
                 )
             }
         };
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -4270,17 +4334,20 @@ impl HostApiService {
         }
     }
 
-    /// Answers a WatchAppAudio request with the outputs of the caller's Android's sound now,
+    /// Answers a WatchAppAudio request with the outputs of the caller's guest's sound now,
     /// then passes every new list until the client goes away. The client sends nothing more:
     /// anything it sends closes the connection, except a frame that cannot be read, which is
     /// dropped.
     fn watch_app_audio(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let watched = match self.androids.android(&peer.user) {
+        let watched = match self.guests.guest(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => android.watch_app_audio().ok_or_else(|| {
                 error(
                     ErrorCode::Unavailable,
-                    "this Android says nothing of its apps' sound".into(),
+                    format!(
+                        "this {} says nothing of its apps' sound",
+                        U::Subsystem::IDENTITY.guest
+                    ),
                 )
             }),
         };
@@ -4309,7 +4376,7 @@ impl HostApiService {
         let bell = Bell::new();
         watch.events.ring(&bell);
         let events = watch.events;
-        carry_stream(
+        carry_stream::<U::Subsystem>(
             connection,
             peer,
             "watches its apps' sound",
@@ -4339,13 +4406,13 @@ impl HostApiService {
                 self.app_window_settings(peer, Some(set.app.unwrap_or_default()))
             }
             Some(request::Body::SetSettings(set)) => self.set_settings(peer, set),
-            Some(request::Body::GetVmId(_)) => match self.androids.android(&peer.user) {
+            Some(request::Body::GetVmId(_)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => response::Body::VmId(types::VmId {
                     vm_id: android.vm_id().unwrap_or_default(),
                 }),
             },
-            Some(request::Body::ListTasks(_)) => match self.androids.android(&peer.user) {
+            Some(request::Body::ListTasks(_)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => response::Body::Tasks(tasks_to_wire(
                     android
@@ -4354,7 +4421,7 @@ impl HostApiService {
                         .unwrap_or_default(),
                 )),
             },
-            Some(request::Body::ListApps(list)) => match self.androids.android(&peer.user) {
+            Some(request::Body::ListApps(list)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => match list.refresh.then(|| android.refresh_apps()) {
                     Some(Err(TaskRequestError::NotRunning(why))) => {
@@ -4451,11 +4518,14 @@ impl HostApiService {
             ),
             // The message stays in the protocol so that its field number is never reused, but
             // the guest no longer takes a monitor for the tasks it starts: a task starts at
-            // Android's own density and size, and its window gives it its monitor's density
+            // the guest's own density and size, and its window gives it its monitor's density
             // once it opens.
             Some(request::Body::LaunchPlacement(_)) => error(
                 ErrorCode::UnknownRequest,
-                "tasks start at Android's own density; this host takes no launch placement".into(),
+                format!(
+                    "tasks start at {}'s own density; this host takes no launch placement",
+                    U::Subsystem::IDENTITY.guest
+                ),
             ),
             Some(request::Body::SetCaptionCompat(compat)) => self.request(
                 peer,
@@ -4553,29 +4623,28 @@ impl HostApiService {
                 }
                 response::Body::Done(types::Done {})
             }
-            Some(request::Body::ReportDevicePort(report)) => {
-                match self.androids.android(&peer.user) {
-                    Err(why) => error(ErrorCode::Unavailable, why),
-                    Ok(android) => {
-                        android.device_port_listening(report.port);
-                        response::Body::Done(types::Done {})
-                    }
+            Some(request::Body::ReportDevicePort(report)) => match self.guests.guest(&peer.user) {
+                Err(why) => error(ErrorCode::Unavailable, why),
+                Ok(android) => {
+                    android.device_port_listening(report.port);
+                    response::Body::Done(types::Done {})
                 }
-            }
-            // An Android with nothing to draw on would boot to empty windows and say nothing
+            },
+            // A guest with nothing to draw on would boot to empty windows and say nothing
             // of why; the caller learns what to install instead.
             Some(request::Body::StartSession(_))
                 if self
                     .graphics_of(&peer.user)
-                    .refuses_start(crate::IDENTITY.guest)
+                    .refuses_start(U::Subsystem::IDENTITY.guest)
                     .is_some() =>
             {
                 let why = self
                     .graphics_of(&peer.user)
-                    .refuses_start(crate::IDENTITY.guest)
+                    .refuses_start(U::Subsystem::IDENTITY.guest)
                     .unwrap_or_default();
                 eprintln!(
-                    "local API: not starting the Android of {}: {why}",
+                    "local API: not starting the {} of {}: {why}",
+                    U::Subsystem::IDENTITY.guest,
                     peer.user
                 );
                 error(ErrorCode::Unavailable, why)
@@ -4602,7 +4671,7 @@ impl HostApiService {
                 self.arrange_widget_stack(peer, arrange)
             }
             Some(request::Body::WidgetPointer(pointer)) => self.widget_pointer(peer, pointer),
-            Some(request::Body::FreezeSession(_)) => match self.androids.android(&peer.user) {
+            Some(request::Body::FreezeSession(_)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => match android.freeze() {
                     Ok(()) => status(android.as_ref()),
@@ -4610,11 +4679,11 @@ impl HostApiService {
                     Err(TaskRequestError::Failed(why)) => error(ErrorCode::Unavailable, why),
                 },
             },
-            Some(request::Body::GetStatus(_)) => match self.androids.android(&peer.user) {
+            Some(request::Body::GetStatus(_)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => status(android.as_ref()),
             },
-            Some(request::Body::StartSession(_)) => match self.androids.android(&peer.user) {
+            Some(request::Body::StartSession(_)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
                     android
@@ -4622,7 +4691,7 @@ impl HostApiService {
                     status(android.as_ref())
                 }
             },
-            Some(request::Body::StopSession(_)) => match self.androids.android(&peer.user) {
+            Some(request::Body::StopSession(_)) => match self.guests.guest(&peer.user) {
                 Err(why) => error(ErrorCode::Unavailable, why),
                 Ok(android) => {
                     android.stop();
@@ -4655,8 +4724,8 @@ enum Answer {
     Guests(Request),
 }
 
-impl HostApiService {
-    /// Logs that the resize went to Android: each size when detail is on, and otherwise the
+impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
+    /// Logs that the resize went to the guest: each size when detail is on, and otherwise the
     /// end of a drag, at most a few times a second.
     fn trace_resize(&self, resize: &types::ResizeTask, started: Instant) {
         let now = Instant::now();
@@ -4700,7 +4769,7 @@ impl HostApiService {
     }
 
     fn request(&self, peer: &Peer, request: TaskRequest) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match self.guests.guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -4715,10 +4784,17 @@ impl HostApiService {
         let Some(program) = &self.program else {
             return error(
                 ErrorCode::UpdateFailed,
-                "this service does not update DSA; install the new version by hand".into(),
+                format!(
+                    "this service does not update {}; install the new version by hand",
+                    U::Subsystem::IDENTITY.short
+                ),
             );
         };
-        eprintln!("local API: {} asked to update DSA now", peer.user);
+        eprintln!(
+            "local API: {} asked to update {} now",
+            peer.user,
+            U::Subsystem::IDENTITY.short
+        );
         match program.update_now() {
             Ok(update) => response::Body::ProgramUpdate(types::ProgramUpdate {
                 installing: update.installing.unwrap_or_default(),
@@ -4729,7 +4805,7 @@ impl HostApiService {
     }
 }
 
-impl HostApiService {
+impl<U: ?Sized + UserGuest + 'static> ApiService<U> {
     /// Answers with the caller's window settings for every app, after replacing one app's
     /// when `set` carries them.
     fn app_window_settings(
@@ -4745,8 +4821,8 @@ impl HostApiService {
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
         if let Some(set) = set {
-            let checked = AppWindowSettings::from_wire(&crate::GUEST_MODEL, &set)
-                .checked(&crate::GUEST_MODEL)
+            let checked = AppWindowSettings::from_wire(&U::Subsystem::GUEST_MODEL, &set)
+                .checked(&U::Subsystem::GUEST_MODEL)
                 .and_then(|app| app_windows::replace(&apps, app));
             let replaced = match checked {
                 Ok(replaced) => replaced,
@@ -4771,7 +4847,7 @@ impl HostApiService {
         response::Body::AppWindowSettings(types::AppWindowSettingsList {
             apps: apps
                 .iter()
-                .map(|app| app.to_wire(&crate::GUEST_MODEL))
+                .map(|app| app.to_wire(&U::Subsystem::GUEST_MODEL))
                 .collect(),
             defaults: Some(defaults.to_wire()),
         })
@@ -4824,13 +4900,13 @@ impl HostApiService {
             .unwrap_or_default()
     }
 
-    /// The graphics memory window of the caller's running Android, when it has one.
+    /// The graphics memory window of the caller's running guest, when it has one.
     fn graphics_memory_of(
         &self,
         peer: &Peer,
     ) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
-        self.androids
-            .android(&peer.user)
+        self.guests
+            .guest(&peer.user)
             .ok()
             .and_then(|android| android.graphics_memory())
     }
@@ -4898,8 +4974,8 @@ impl HostApiService {
     fn list_graphics_memory(&self, peer: &Peer) -> response::Body {
         let Some(memory) = self.graphics_memory_of(peer) else {
             let fixed = self
-                .androids
-                .android(&peer.user)
+                .guests
+                .guest(&peer.user)
                 .ok()
                 .and_then(|android| android.fixed_graphics_memory());
             return response::Body::GraphicsMemoryPieces(types::GraphicsMemoryPieces {
@@ -4924,17 +5000,17 @@ impl HostApiService {
         })
     }
 
-    /// Why the caller's running Android has no graphics memory window, when something refused
+    /// Why the caller's running guest has no graphics memory window, when something refused
     /// it this boot.
     fn graphics_memory_unavailable_of(&self, peer: &Peer) -> Option<String> {
-        self.androids
-            .android(&peer.user)
+        self.guests
+            .guest(&peer.user)
             .ok()
             .and_then(|android| android.graphics_memory_unavailable())
     }
 
     /// Keeps what the caller's window manager says its graphics renderer runs on: for the
-    /// settings it reports next, and to keep an Android with nothing to draw on from starting.
+    /// settings it reports next, and to keep a guest with nothing to draw on from starting.
     fn report_graphics(&self, peer: &Peer, report: types::ReportGraphics) -> response::Body {
         let state = GraphicsState::from_wire(&report.state, &report.detail);
         let mut reports = self.graphics.lock().unwrap_or_else(|e| e.into_inner());
@@ -4957,11 +5033,11 @@ impl HostApiService {
         response::Body::Done(types::Done {})
     }
 
-    /// The root certificates added to the computer that the caller's Android is given, as its
-    /// session last read them; none when it has no Android.
+    /// The root certificates added to the computer that the caller's guest is given, as its
+    /// session last read them; none when it has no guest.
     fn host_certificates_now(&self, user: &str) -> Vec<types::ImportedCertificate> {
-        self.androids
-            .android(user)
+        self.guests
+            .guest(user)
             .map(|android| android.host_certificates())
             .unwrap_or_default()
             .into_iter()
@@ -5023,14 +5099,14 @@ impl HostApiService {
     }
 
     /// The caller's network as the platform reports it, or "off" when it cannot say (no
-    /// Android is running, so there is no network yet), with who answers its DNS queries.
+    /// the guest is running, so there is no network yet), with who answers its DNS queries.
     fn network_now(&self, user: &str, settings: &Settings) -> Option<types::NetworkStatus> {
         let source = self.network.as_ref()?;
         let mut status = source(user, settings).unwrap_or_else(NetworkStatus::off);
         if status.mode != NetworkStatus::OFF && status.dns_resolver.is_empty() {
             let answered = self
-                .androids
-                .android(user)
+                .guests
+                .guest(user)
                 .ok()
                 .and_then(|android| android.dns_answered_by_host());
             status.dns_resolver = match answered {
@@ -5144,7 +5220,7 @@ impl HostApiService {
                 self.settings_saves.saved();
                 // The caller's guest follows the freeze, clipboard, file sharing, restart and
                 // certificate settings at once.
-                if let Ok(android) = self.androids.android(&peer.user) {
+                if let Ok(android) = self.guests.guest(&peer.user) {
                     android.freeze_when_idle(settings.freeze);
                     android.share_clipboard(settings.clipboard);
                     android.share_folders(settings.file_sharing, settings.shared_folders.clone());
@@ -5338,7 +5414,7 @@ pub(crate) fn not_a_package(package: &str) -> response::Body {
     )
 }
 
-fn status(android: &dyn UserAndroid) -> response::Body {
+fn status<U: ?Sized + UserGuest>(android: &U) -> response::Body {
     response::Body::Status(types::Status {
         state: dsx_api::status::state_to_wire(android.state()) as i32,
         last_reason: android.last_reason().unwrap_or_default(),
@@ -5356,8 +5432,8 @@ pub type Status = dsx_api::status::Status<Dsa>;
 pub type StatusNow = dsx_api::status::StatusNow<Dsa>;
 
 /// The status of `android` as a watch of the status tells it.
-fn status_now(android: &dyn UserAndroid) -> StatusNow {
-    StatusNow {
+fn status_now<U: ?Sized + UserGuest>(android: &U) -> dsx_api::status::StatusNow<U::Subsystem> {
+    dsx_api::status::StatusNow {
         state: android.state(),
         last_reason: android.last_reason(),
         vm_id: android.vm_id(),
@@ -5440,6 +5516,7 @@ pub enum Dsa {}
 impl Subsystem for Dsa {
     const IDENTITY: dsx_base::identity::Identity = crate::IDENTITY;
     const DISPLAY_MODEL: dsx_window::compositor::display_model::DisplayModel = crate::DISPLAY_MODEL;
+    const GUEST_MODEL: dsx_window::guest_model::GuestModel = crate::GUEST_MODEL;
     type App = AppInfo;
 }
 

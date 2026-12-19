@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::host_api::{PerUser, UserAndroid, UserAndroids, UserGuest};
+use dsa_host_core::host_api::{PerUser, UserAndroid, UserAndroids, UserGuest, UserGuests};
 use dsa_host_core::idle_vm_trim::{
     EmptyRefused, IdleVmTrim, IdleVmTrims, TrimCause, VmActivity, VmMemoryLook, VmWorkingSet,
 };
@@ -295,7 +295,7 @@ impl UserAndroid for FakeAndroid {
 }
 
 /// The users' Androids, each made on first use.
-fn androids(users: Vec<(&str, Arc<FakeAndroid>)>) -> Arc<dyn UserAndroids> {
+fn androids(users: Vec<(&str, Arc<FakeAndroid>)>) -> Arc<dyn UserGuests<dyn UserAndroid>> {
     let list: Vec<(String, Arc<FakeAndroid>)> = users
         .into_iter()
         .map(|(user, android)| (user.to_string(), android))
@@ -313,7 +313,7 @@ fn androids(users: Vec<(&str, Arc<FakeAndroid>)>) -> Arc<dyn UserAndroids> {
     androids
 }
 
-fn androids_of_one(user: &str, android: &Arc<FakeAndroid>) -> Arc<dyn UserAndroids> {
+fn androids_of_one(user: &str, android: &Arc<FakeAndroid>) -> Arc<dyn UserGuests<dyn UserAndroid>> {
     androids(vec![(user, Arc::clone(android))])
 }
 
@@ -322,7 +322,7 @@ fn androids_of_one(user: &str, android: &Arc<FakeAndroid>) -> Arc<dyn UserAndroi
 /// second shows that time alone makes nothing due.
 fn tick_seconds(
     trims: &mut IdleVmTrims,
-    androids: &dyn UserAndroids,
+    androids: &dyn UserGuests<dyn UserAndroid>,
     vm: &FakeVm,
     start: Instant,
     from: u64,

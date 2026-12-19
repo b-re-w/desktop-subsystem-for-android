@@ -17,6 +17,7 @@ use dsa_protocol::host_api::{decode, encode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 
+use crate::host_api::Dsa;
 use crate::host_api::{
     carry_stream, error, ClientError, GamepadStream, HostApiClient, HostApiService, UserAndroid,
 };
@@ -332,8 +333,8 @@ impl AndroidApi {
             )));
         }
         let android = service
-            .androids()
-            .android(&peer.user)
+            .guests()
+            .guest(&peer.user)
             .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
         let tasks: Vec<Task> = android
             .watch_tasks()
@@ -579,7 +580,7 @@ impl AndroidApi {
             return;
         }
         let mut told = first;
-        carry_stream(
+        carry_stream::<Dsa>(
             connection,
             peer,
             what,
