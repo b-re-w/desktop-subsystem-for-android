@@ -37,7 +37,7 @@ pub mod graphics;
 #[cfg(target_os = "macos")]
 pub mod hosts;
 #[cfg(target_os = "macos")]
-pub mod manager;
+pub use dsx_window::wm::manager;
 #[cfg(target_os = "macos")]
 pub mod notifications;
 #[cfg(target_os = "macos")]

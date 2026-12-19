@@ -10,20 +10,20 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use dsa_host_core::background::MediaCommand;
-use dsa_host_core::compositor::caption::CaptionBand;
-use dsa_host_core::compositor::frame_stall::Stall;
-use dsa_host_core::compositor::manager_looks::earliest;
-use dsa_host_core::compositor::manager_wake::ManagerWake;
-use dsa_host_core::compositor::window_hosts::{to_wire, HostId, HostedApp, ToHost};
-use dsa_host_core::compositor::window_manager::{
+use crate::compositor::caption::CaptionBand;
+use crate::compositor::frame_stall::Stall;
+use crate::compositor::manager_looks::earliest;
+use crate::compositor::manager_wake::ManagerWake;
+use crate::compositor::window_hosts::{to_wire, HostId, HostedApp, ToHost};
+use crate::compositor::window_manager::{
     Focus, Manager, ManagerEvent, Platform, ProgramIcon, Route,
 };
-use dsa_host_core::compositor::window_monitor::{ClosedSize, DesktopMonitor};
-use dsa_host_core::tasks::TaskRequest;
-use dsa_transport::Stop;
-use dsx_window::program_names::names;
-use dsx_window::records::AppPlaces;
+use crate::compositor::window_monitor::{ClosedSize, DesktopMonitor};
+use crate::media::MediaCommand;
+use crate::program_names::names;
+use crate::records::AppPlaces;
+use crate::tasks::TaskRequest;
+use dsx_transport::Stop;
 use objc2::msg_send;
 use objc2::runtime::AnyObject;
 
@@ -437,8 +437,8 @@ pub fn run_loop<A: HostedApp + Send + 'static, P: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use dsa_host_core::compositor::window_sizing::vectors::TIMING;
-    use dsa_host_core::compositor::window_sizing::MANAGER_TICK;
+    use crate::compositor::window_sizing::vectors::TIMING;
+    use crate::compositor::window_sizing::MANAGER_TICK;
 
     #[test]
     fn nfr8_the_macos_manager_keeps_the_shared_timing() {

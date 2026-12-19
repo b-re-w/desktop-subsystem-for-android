@@ -6,6 +6,7 @@
 //! - [`frame_sink`]: where a renderer's frames go.
 //! - [`hosts`]: the window manager's end of the window hosts' connections; their listener is
 //!   its `.macos.rs` adapter.
+//! - `manager` (macOS only): the shared window manager's platform on a Mac, and its loop.
 //! - `present`, `screens` (macOS only): each task window's frames on their way to its window
 //!   host, and the screens with the title bar band on each.
 //! - [`widget_panels`]: what a widget's panel is on the desktop, its units, input and menu;
@@ -17,6 +18,9 @@ pub mod covers;
 pub mod frame_sink;
 pub mod frame_slots;
 pub mod hosts;
+#[cfg(target_os = "macos")]
+#[path = "wm/manager.macos.rs"]
+pub mod manager;
 #[cfg(target_os = "macos")]
 #[path = "wm/present.macos.rs"]
 pub mod present;
