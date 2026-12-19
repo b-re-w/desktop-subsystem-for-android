@@ -4416,7 +4416,58 @@ class GuestMemoryTests(unittest.TestCase):
                                                                make_image.direct_mapped_entry(False)), [])
         self.assertEqual(make_image.direct_mapped_entry(True),
                          {"fstab_suffix": "dsa_dax", "uncompressed_erofs": True,
-                          "verified_partitions": ["odm"]})
+                          "verified_partitions": ["odm"], "hosted_fstab_suffix": "dsa_hosted"})
+
+    def test_nfr1_a_boot_on_the_kernel_process_mounts_as_the_direct_mapped_mode_without_swap(self):
+        # The kernel that is a program of the host reads the same uncompressed copy of the system
+        # disk, so its table is the direct-mapped mode's: odm still verified, /data still kept
+        # as it was until an update boots (checkpoint=block). Its memory is the host's, so there
+        # is no zram swap to keep a second, compressed copy of it.
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        mapped = make_image.direct_mapped_fstab(fstab)
+        hosted = make_image.hosted_fstab(fstab)
+        entries = [line.split() for line in hosted.splitlines() if line and not line.startswith("#")]
+        self.assertEqual([e for e in entries if e[2] == "swap"], [])
+        self.assertEqual(entries, [line.split() for line in mapped.splitlines()
+                                   if line and not line.startswith("#") and line.split()[2] != "swap"])
+        odm = [e for e in entries if e[0] == "odm"]
+        self.assertTrue(odm and all("avb" in e[4].split(",") for e in odm))
+        data = [e for e in entries if e[1] == "/data"]
+        self.assertEqual(len(data), 1)
+        self.assertIn("checkpoint=block", data[0][4].split(","))
+        with tempfile.TemporaryDirectory() as tmp, self._modify(Path(tmp)) as archive:
+            names = set(archive.namelist())
+            for directory in make_image.FSTAB_DIRS:
+                self.assertEqual(archive.read(directory + "fstab.dsa_hosted").decode(), hosted)
+            self.assertIn("vendor/etc/fstab.dsa_hosted 0 0 644 capabilities=0x0",
+                          archive.read("META/vendor_filesystem_config.txt").decode())
+            self.assertEqual(make_image.direct_mapped_problems(names, archive.read,
+                                                               make_image.direct_mapped_entry(False)), [])
+            # zram starts only on the VM's tables, after its backing device is named.
+            rc = archive.read("VENDOR/etc/init/dsa-memory.rc").decode()
+        commands = [line.strip() for line in rc.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        swapon = commands.index("swapon_all /vendor/etc/fstab.dsa")
+        self.assertEqual(commands[swapon - 2], "on dsa-zram")
+        for suffix in ("dsa", "dsa_dax"):
+            start = commands.index(f"on boot && property:ro.boot.fstab_suffix={suffix}")
+            self.assertEqual(commands[start + 1], "trigger dsa-zram")
+        self.assertNotIn("on boot && property:ro.boot.fstab_suffix=dsa_hosted", commands)
+        zram = [c for c in commands if "zram0" in c or c.startswith("swapon_all")]
+        boot = rc[rc.index("\non boot\n"):].split("\n\n")[0]
+        self.assertFalse([c for c in zram if c in boot], boot)
+
+    def test_nfr1_check_image_refuses_a_kernel_process_table_that_swaps(self):
+        fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
+        files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
+                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
+                 "VENDOR/etc/fstab.dsa_hosted": make_image.direct_mapped_fstab(fstab).encode()}
+        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
+                                                     make_image.direct_mapped_entry(False))
+        self.assertTrue(any("fstab.dsa_hosted is not the kernel process's table" in p for p in problems), problems)
+        del files["VENDOR/etc/fstab.dsa_hosted"]
+        problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
+                                                     make_image.direct_mapped_entry(False))
+        self.assertTrue(any("fstab.dsa_hosted is missing" in p for p in problems), problems)
 
     def test_nfr1_the_direct_mapped_table_still_verifies_odm_so_vbmeta_is_checked(self):
         # First stage init opens verified boot only for an entry it mounts with dm-verity; odm
@@ -4440,7 +4491,8 @@ class GuestMemoryTests(unittest.TestCase):
     def test_nfr1_image_json_may_describe_the_hosts_copy_of_the_system_disk(self):
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text()
         files = {"VENDOR/etc/fstab.dsa": fstab.encode(),
-                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode()}
+                 "VENDOR/etc/fstab.dsa_dax": make_image.direct_mapped_fstab(fstab).encode(),
+                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab).encode()}
         entry = make_image.direct_mapped_entry(False)
         entry["system_disk"] = {"format": 1, "bytes": 2304 << 20, "sha256": "ab" * 32, "super_bytes": 2048 << 20}
         self.assertEqual(make_image.direct_mapped_problems(set(files), files.__getitem__, entry), [])
@@ -4449,7 +4501,8 @@ class GuestMemoryTests(unittest.TestCase):
 
     def test_nfr1_check_image_refuses_a_direct_mapped_table_that_still_verifies(self):
         fstab = (Path(make_image.__file__).with_name("fstab.dsa")).read_text().encode()
-        files = {"VENDOR/etc/fstab.dsa": fstab, "VENDOR/etc/fstab.dsa_dax": fstab}
+        files = {"VENDOR/etc/fstab.dsa": fstab, "VENDOR/etc/fstab.dsa_dax": fstab,
+                 "VENDOR/etc/fstab.dsa_hosted": make_image.hosted_fstab(fstab.decode()).encode()}
         problems = make_image.direct_mapped_problems(set(files), files.__getitem__,
                                                      make_image.direct_mapped_entry(False))
         self.assertTrue(any("is not the direct-mapped table" in p for p in problems), problems)
