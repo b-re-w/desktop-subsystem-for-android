@@ -168,6 +168,9 @@ pub mod widgets;
 #[path = "compositor/window.macos.rs"]
 pub mod window;
 pub mod window_buffers;
+#[cfg(target_os = "macos")]
+#[path = "compositor/window_host.macos.rs"]
+pub mod window_host;
 pub mod window_hosts;
 pub mod window_manager;
 #[cfg(windows)]
