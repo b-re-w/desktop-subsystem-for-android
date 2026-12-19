@@ -26,7 +26,10 @@ use windows_sys::Win32::System::Memory::{
     VirtualFree, VirtualProtect, VirtualQuery, VirtualUnlock, MEMORY_BASIC_INFORMATION,
     MEMORY_MAPPED_VIEW_ADDRESS, MEM_COMMIT, MEM_PRESERVE_PLACEHOLDER, MEM_RELEASE,
     MEM_REPLACE_PLACEHOLDER, MEM_RESERVE, MEM_RESERVE_PLACEHOLDER, PAGE_EXECUTE_READWRITE,
-    PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE,
+};
+use windows_sys::Win32::System::ProcessStatus::{
+    QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -46,6 +49,9 @@ struct Piece {
     section: HANDLE,
     made: u64,
     shown: bool,
+    // A view of the kernel's image file ([`Section::show_code`]) and no piece of the pool: its
+    // section is the file's, which the pool neither gives nor closes.
+    file: bool,
 }
 
 pub(crate) struct Section {
@@ -235,7 +241,9 @@ impl Section {
     /// The piece of the part that holds `at`, as this process has it: its handle here and its
     /// number. `None` when the part has none.
     pub(crate) fn piece(&self, at: u64) -> Option<(usize, u64)> {
-        (self.pieces().get(&(at / PART))).map(|piece| (piece.section as usize, piece.made))
+        (self.pieces().get(&(at / PART)))
+            .filter(|piece| !piece.file)
+            .map(|piece| (piece.section as usize, piece.made))
     }
 
     /// Maps the piece whose handle in this process is `handle` at the part that holds `at`. It
@@ -259,6 +267,7 @@ impl Section {
             section: handle as HANDLE,
             made: 0,
             shown: true,
+            file: false,
         };
         if let Err(error) = self.map(part, piece, PAGE_READWRITE) {
             // SAFETY: the caller gave the handle to this pool.
@@ -274,6 +283,10 @@ impl Section {
     pub(crate) fn take(&self, at: u64) -> Result<Option<u64>> {
         let part = at / PART;
         let mut pieces = self.pieces();
+        // The image file's views stay as long as the pool.
+        if pieces.get(&part).is_none_or(|piece| piece.file) {
+            return Ok(None);
+        }
         let Some(piece) = pieces.remove(&part) else {
             return Ok(None);
         };
@@ -376,6 +389,10 @@ impl Section {
         }
         let mut pieces = self.pieces();
         for part in parts.filter(|&part| !is_ready(ready, part)) {
+            // The pages of the image file's views are there already.
+            if pieces.get(&part).is_some_and(|piece| piece.file) {
+                continue;
+            }
             let piece = make(self.part_len(part))?;
             // The kernel's code is in its memory: the maker's views may be given code later
             // ([`Section::allow_code`]), and hold none before.
@@ -394,6 +411,102 @@ impl Section {
             ready[(part / 64) as usize].fetch_or(1 << (part % 64), Ordering::Release);
         }
         Ok(())
+    }
+
+    /// Shows the `len` bytes of `code` from byte `from` at `at`, a whole part that has no piece
+    /// yet, for running and for writing as a copy.
+    pub(crate) fn show_code(
+        &self,
+        at: u64,
+        code: &crate::code::host::Code,
+        from: u64,
+        len: u64,
+    ) -> Result<()> {
+        let part = at / PART;
+        if !self.code {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "only the process that made the pool runs code in it",
+            ));
+        }
+        let mut pieces = self.pieces();
+        if at % PART != 0 || len != self.part_len(part) || pieces.contains_key(&part) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the image file is shown in a whole part that has no piece",
+            ));
+        }
+        let at = self.at(part);
+        match split(at, len as usize) {
+            Err(error) if error.raw_os_error() == Some(ERROR_INVALID_ADDRESS as i32) => {}
+            done => done?,
+        }
+        // SAFETY: the placeholder is the part's, and the bytes are inside the file's section.
+        unsafe {
+            replace(
+                code.section(),
+                at,
+                from,
+                len as usize,
+                PAGE_EXECUTE_WRITECOPY,
+            )?
+        };
+        pieces.insert(
+            part,
+            Piece {
+                section: std::ptr::null_mut(),
+                made: 0,
+                shown: true,
+                file: true,
+            },
+        );
+        Ok(())
+    }
+
+    /// Of the pages of the image file's views in the `len` bytes from `at`, those in this
+    /// process's working set: shared ones are the host's cache of the file, private ones were
+    /// written and are this process's own.
+    pub(crate) fn code_pages(&self, at: u64, len: u64) -> Result<crate::CodePages> {
+        let shown: Vec<u64> = (self.pieces().iter())
+            .filter(|(&part, piece)| piece.file && part * PART < at + len && at < (part + 1) * PART)
+            .map(|(&part, _)| part)
+            .collect();
+        let mut pages = crate::CodePages::default();
+        for part in shown {
+            let from = (part * PART).max(at);
+            let to = ((part + 1) * PART).min(at + len);
+            let mut asked: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = (from..to)
+                .step_by(PAGE as usize)
+                .map(|page| PSAPI_WORKING_SET_EX_INFORMATION {
+                    // SAFETY: inside the pool's addresses; only asked about.
+                    VirtualAddress: unsafe { self.base.add(page as usize) }.cast(),
+                    // SAFETY: zeros are a value of the type, and the call fills it.
+                    VirtualAttributes: unsafe { std::mem::zeroed() },
+                })
+                .collect();
+            // SAFETY: the records are this function's, of the size given.
+            let told = unsafe {
+                QueryWorkingSetEx(
+                    GetCurrentProcess(),
+                    asked.as_mut_ptr().cast(),
+                    (asked.len() * size_of::<PSAPI_WORKING_SET_EX_INFORMATION>()) as u32,
+                )
+            };
+            if told == 0 {
+                return Err(Error::last_os_error());
+            }
+            for page in &asked {
+                // SAFETY: the call wrote the record; every bit pattern is a value of it.
+                let flags = unsafe { page.VirtualAttributes.Flags };
+                // Bit 0: the page is in the working set. Bit 15: it can be shared.
+                match (flags & 1 != 0, flags & 1 << 15 != 0) {
+                    (true, true) => pages.cached += PAGE,
+                    (true, false) => pages.own += PAGE,
+                    _ => {}
+                }
+            }
+        }
+        Ok(pages)
     }
 
     pub(crate) fn parts(&self) -> *const u64 {
@@ -571,6 +684,7 @@ fn make(len: u64) -> Result<Piece> {
         section,
         made: MADE.fetch_add(1, Ordering::Relaxed) + 1,
         shown: true,
+        file: false,
     })
 }
 
@@ -746,8 +860,10 @@ impl Drop for Section {
                 if piece.shown {
                     let _ = self.unmap(&left, part);
                 }
-                // SAFETY: the handle is this value's own, and its view is gone.
-                unsafe { CloseHandle(piece.section) };
+                if !piece.file {
+                    // SAFETY: the handle is this value's own, and its view is gone.
+                    unsafe { CloseHandle(piece.section) };
+                }
             }
         }
         // SAFETY: the pool's addresses are one placeholder again, this value's own.

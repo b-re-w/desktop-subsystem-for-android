@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, RemoveVectoredExceptionHandler, CONTEXT, EXCEPTION_POINTERS,
 };
 
-use super::{note, FaultKind};
+use super::{going_on, kernel_code, note, FaultKind};
 
 const CONTINUE_EXECUTION: i32 = -1;
 const CONTINUE_SEARCH: i32 = 0;
@@ -63,6 +63,11 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         && crate::start::touched(record.ExceptionInformation[1] as u64, context.Rsp)
     {
         if whole {
+            // The instruction is done again. One of the kernel's gets there as from any call
+            // into the host, looking at its interrupts on the way.
+            if kernel_code(context.Rip) {
+                (context.Rip, context.Rsp) = going_on(context.Rip, context.Rsp);
+            }
             return CONTINUE_EXECUTION;
         }
         return leave(
@@ -88,10 +93,10 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
 fn leave(to: Option<u64>, context: &mut CONTEXT) -> i32 {
     match to {
         Some(to) => {
-            context.Rip = to;
             // The way out of the kernel returns to where this thread entered it: its second
-            // argument.
+            // argument. Code that goes on in the kernel has nothing in rsi.
             context.Rsi = crate::start::entered_from();
+            (context.Rip, context.Rsp) = going_on(to, context.Rsp);
             CONTINUE_EXECUTION
         }
         None => CONTINUE_SEARCH,

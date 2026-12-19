@@ -10,6 +10,7 @@
 #include <linux/elf.h>
 #include <linux/errno.h>
 #include <linux/gfp.h>
+#include <linux/hw_breakpoint.h>
 #include <linux/mm.h>
 #include <linux/ptrace.h>
 #include <linux/regset.h>
@@ -318,12 +319,126 @@ void ptrace_disable(struct task_struct *child)
 }
 
 /*
- * A word of struct user, which starts with the registers. The rest describes the old core
- * files and reads as 0, the debug registers too: a guest process has none set.
+ * A word of struct user, which starts with the registers. Its debug registers are the thread's
+ * breakpoints. The rest describes the old core files and reads as 0.
  */
 static bool user_word(unsigned long address)
 {
 	return IS_ALIGNED(address, WORD) && address < sizeof(struct user);
+}
+
+#define DEBUG_PLACE	offsetof(struct user, u_debugreg)
+#define DEBUG_END	(DEBUG_PLACE + sizeof_field(struct user, u_debugreg))
+
+/* DR0 to DR3 are the addresses of a debugger's four breakpoints, DR6 and DR7 as it has them. */
+static unsigned long debug_read(struct task_struct *task, unsigned int number)
+{
+	struct thread_struct *thread = &task->thread;
+
+	if (number < HBP_NUM)
+		return thread->ptrace_bps[number] ? thread->ptrace_bps[number]->attr.bp_addr : 0;
+	if (number == 6)
+		return thread->debug_status | HOSTED_DR6_FIXED;
+	if (number == 7)
+		return thread->ptrace_dr7;
+	return 0;
+}
+
+/*
+ * A breakpoint is an event of perf's for the traced thread, made off when the debugger first
+ * gives its address, as a byte that is written; DR7 then says whether it is on and what it is.
+ */
+static int debug_address(struct task_struct *task, unsigned int number, unsigned long address)
+{
+	struct perf_event *bp = task->thread.ptrace_bps[number];
+	struct perf_event_attr attr;
+
+	if (bp) {
+		attr = bp->attr;
+		attr.bp_addr = address;
+		return modify_user_hw_breakpoint(bp, &attr);
+	}
+	ptrace_breakpoint_init(&attr);
+	attr.bp_addr = address;
+	attr.bp_len = HW_BREAKPOINT_LEN_1;
+	attr.bp_type = HW_BREAKPOINT_W;
+	attr.disabled = 1;
+	bp = register_user_hw_breakpoint(&attr, hosted_ptrace_triggered, NULL, task);
+	if (IS_ERR(bp))
+		return PTR_ERR(bp);
+	task->thread.ptrace_bps[number] = bp;
+	return 0;
+}
+
+/* What DR7 says of breakpoint `slot`, as perf's kind and length: false for what is none. */
+static bool debug_kind(unsigned long control, unsigned int slot, u32 *type, u64 *len)
+{
+	static const u64 lengths[] = {
+		HW_BREAKPOINT_LEN_1, HW_BREAKPOINT_LEN_2, HW_BREAKPOINT_LEN_8, HW_BREAKPOINT_LEN_4,
+	};
+	unsigned long bits = control >> (16 + slot * 4);
+
+	*len = lengths[(bits >> 2) & 3];
+	switch (bits & 3) {
+	case HOSTED_BREAKPOINT_EXECUTE:
+		*type = HW_BREAKPOINT_X;
+		/* An instruction's breakpoint has the length of one byte, which perf calls a word. */
+		if (*len != HW_BREAKPOINT_LEN_1)
+			return false;
+		*len = sizeof(long);
+		return true;
+	case HOSTED_BREAKPOINT_WRITE:
+		*type = HW_BREAKPOINT_W;
+		return true;
+	case HOSTED_BREAKPOINT_ACCESS:
+		*type = HW_BREAKPOINT_W | HW_BREAKPOINT_R;
+		return true;
+	}
+	/* The processor's breakpoints of I/O ports: a process has none. */
+	return false;
+}
+
+static int debug_control(struct task_struct *task, unsigned long control)
+{
+	struct thread_struct *thread = &task->thread;
+	unsigned int slot;
+	int error;
+
+	for (slot = 0; slot < HBP_NUM; slot++) {
+		bool on = control & (3UL << (slot * 2));
+		struct perf_event_attr attr;
+
+		if (!thread->ptrace_bps[slot]) {
+			if (!on)
+				continue;
+			error = debug_address(task, slot, 0);
+			if (error)
+				return error;
+		}
+		attr = thread->ptrace_bps[slot]->attr;
+		attr.disabled = !on;
+		if (on && !debug_kind(control, slot, &attr.bp_type, &attr.bp_len))
+			return -EINVAL;
+		error = modify_user_hw_breakpoint(thread->ptrace_bps[slot], &attr);
+		if (error)
+			return error;
+	}
+	thread->ptrace_dr7 = control;
+	return 0;
+}
+
+static int debug_write(struct task_struct *task, unsigned int number, unsigned long value)
+{
+	if (number < HBP_NUM)
+		return debug_address(task, number, value);
+	if (number == 6) {
+		task->thread.debug_status = value & ~HOSTED_DR6_FIXED;
+		return 0;
+	}
+	if (number == 7)
+		return debug_control(task, value);
+	/* DR4 and DR5 are no registers of their own. */
+	return -EIO;
 }
 
 long arch_ptrace(struct task_struct *child, long request,
@@ -335,12 +450,19 @@ long arch_ptrace(struct task_struct *child, long request,
 	case PTRACE_PEEKUSR:
 		if (!user_word(address))
 			return -EIO;
+		if (address >= DEBUG_PLACE && address < DEBUG_END)
+			return put_user(debug_read(child, (address - DEBUG_PLACE) / WORD),
+					(unsigned long __user *)user);
 		hosted_regs_whole(child);
 		return put_user(address < sizeof(struct user_regs_struct) ?
 				register_read(child, address) : 0,
 				(unsigned long __user *)user);
 	case PTRACE_POKEUSR:
-		if (!user_word(address) || address >= sizeof(struct user_regs_struct))
+		if (!user_word(address))
+			return -EIO;
+		if (address >= DEBUG_PLACE && address < DEBUG_END)
+			return debug_write(child, (address - DEBUG_PLACE) / WORD, data);
+		if (address >= sizeof(struct user_regs_struct))
 			return -EIO;
 		hosted_regs_whole(child);
 		return register_write(child, address, data);
@@ -372,4 +494,42 @@ long arch_ptrace(struct task_struct *child, long request,
 		return -EINVAL;
 	}
 	return ptrace_request(child, request, address, data);
+}
+
+/*
+ * What a task that waits in the kernel is doing, for /proc/<pid>/syscall, also when no debugger
+ * traces it. A system call's number, its arguments and the address after it come with the call,
+ * but its stack pointer does not, nor does anything of a fault the task waits in: the host hands
+ * over the call alone. So those are asked of the host's thread, into a copy, which costs nothing
+ * until somebody asks. The task's own registers stay as they are, since it may run again
+ * meanwhile, which the second look at it finds.
+ */
+int __real_task_current_syscall(struct task_struct *target, struct syscall_info *info);
+
+int __wrap_task_current_syscall(struct task_struct *target, struct syscall_info *info)
+{
+	unsigned long registers[HOSTED_REGISTERS];
+	struct pt_regs *regs = (struct pt_regs *)registers;
+	unsigned long switches;
+	unsigned int state;
+
+	if (target == current) {
+		hosted_regs_whole(current);
+		return __real_task_current_syscall(target, info);
+	}
+	state = READ_ONCE(target->__state);
+	if (unlikely(!state))
+		return -EAGAIN;
+	switches = wait_task_inactive(target, state);
+	if (unlikely(!switches) || __real_task_current_syscall(target, info))
+		return -EAGAIN;
+	if (!target->thread.whole && target->thread.guest) {
+		if (!hosted_host->guest_registers(target->thread.guest, registers))
+			return -EAGAIN;
+		info->sp = regs->sp;
+		info->data.instruction_pointer = regs->ip;
+	}
+	if (unlikely(wait_task_inactive(target, state) != switches))
+		return -EAGAIN;
+	return 0;
 }

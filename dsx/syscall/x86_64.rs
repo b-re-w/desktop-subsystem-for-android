@@ -52,7 +52,28 @@ pub enum Reg {
     GsBase,
     /// Which parts of the extended state the processor keeps: XCR0.
     Xcr0,
+    /// The addresses of the four breakpoints the processor watches for.
+    Dr0,
+    Dr1,
+    Dr2,
+    Dr3,
+    /// What the processor says of the last debug exception.
+    Dr6,
+    /// Which of the four breakpoints are on, and what each watches.
+    Dr7,
 }
+
+/// The debug registers a thread's debugger sets, in the order the kernel gives them: the four
+/// breakpoints' addresses, and which are on. A thread starts with them at 0, and has them
+/// wherever it runs.
+pub const DEBUG: [Reg; 5] = [Reg::Dr0, Reg::Dr1, Reg::Dr2, Reg::Dr3, Reg::Dr7];
+
+/// What DR7 holds when no breakpoint is on: its bit 10 always reads as 1.
+pub const DR7_FIXED: u64 = 1 << 10;
+/// What DR6 holds before a debug exception says anything: the bits that read as 1.
+pub const DR6_FIXED: u64 = 0xFFFF_0FF0;
+/// The bits of DR6 that say why a debug exception came: B0 to B3, BD, BS and BT.
+pub const DR6_CAUSES: u64 = 0xE00F;
 
 /// The registers a thread's code can see and change: what the kernel saves and restores when
 /// it delivers a signal or switches what a thread runs. A frame holds their values in this

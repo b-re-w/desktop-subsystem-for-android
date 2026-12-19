@@ -32,8 +32,9 @@ const NOBODY: u32 = u32::MAX;
 /// What it has beside the thread's place while the thread uses the processor.
 const USED: u32 = 1 << 31;
 
-/// The registers that make up a thread, and those that a new processor needs to run one.
-const REGISTERS: [WHV_REGISTER_NAME; 30] = [
+/// The registers that make up a thread, and those that a new processor needs to run one. The
+/// debug registers go with the thread too: a debugger's breakpoints are the thread's own.
+const REGISTERS: [WHV_REGISTER_NAME; 35] = [
     WHvX64RegisterCr0,
     WHvX64RegisterCr3,
     WHvX64RegisterCr4,
@@ -64,6 +65,11 @@ const REGISTERS: [WHV_REGISTER_NAME; 30] = [
     WHvX64RegisterR15,
     WHvX64RegisterRip,
     WHvX64RegisterRflags,
+    WHvX64RegisterDr0,
+    WHvX64RegisterDr1,
+    WHvX64RegisterDr2,
+    WHvX64RegisterDr3,
+    WHvX64RegisterDr7,
 ];
 
 /// The hypervisor's library reads and writes them as 16-byte aligned data, which the type's own

@@ -146,7 +146,7 @@ fn inside(
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn main() -> ExitCode {
     use dsx_kernel::links::{Keeper, Program};
-    use dsx_kernel::start::{run_with, Ended, Options};
+    use dsx_kernel::start::{run_image, Ended, Options};
     use dsx_process::guests::Guests;
     use std::io::Write;
 
@@ -314,7 +314,10 @@ fn main() -> ExitCode {
     let program = std::env::current_exe()
         .map(|own| own.with_file_name("dsx-process-host.exe"))
         .map_err(|why| format!("this program cannot find itself: {why}"));
-    let (file, first_files, program) = match (read(&path), files, program) {
+    // The image is read through the host's cache of its file, and its code stays there.
+    let image = dsx_memory::CodeFile::open(std::path::Path::new(&path))
+        .map_err(|why| format!("{}: {why}", path.to_string_lossy()));
+    let (file, first_files, program) = match (image, files, program) {
         (Ok(file), Ok(files), Ok(program)) => (file, files, program),
         (Err(why), _, _) | (_, Err(why), _) | (_, _, Err(why)) => {
             eprintln!("{why}");
@@ -381,7 +384,7 @@ fn main() -> ExitCode {
     // ever.
     let guests: &'static Guests = Box::leak(Box::new(Guests::new(program)));
     tell_memory_when_asked(guests);
-    match run_with(file, options, &mut show, guests) {
+    match run_image(&file, options, &mut show, guests) {
         Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");

@@ -279,6 +279,13 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 request = Request::ExtendedSet { taken };
                 continue;
             }
+            Reply::SetDebug(registers) => {
+                // A processor that refuses them leaves the thread as it was: the kernel hears so.
+                request = Request::DebugSet {
+                    taken: thread.set_debug(registers).unwrap_or(false),
+                };
+                continue;
+            }
             Reply::Renew {
                 changes_at,
                 changes_pages,
@@ -352,6 +359,9 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 address,
                 write,
                 execute,
+            },
+            Exit::Fault { vector: 1 } => Request::Debug {
+                status: thread.debug_status(),
             },
             Exit::Fault { vector } => Request::Fault { vector },
             Exit::Stopped => Request::Stopped,

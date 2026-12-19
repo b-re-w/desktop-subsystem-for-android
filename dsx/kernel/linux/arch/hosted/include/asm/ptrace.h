@@ -35,15 +35,26 @@ struct pt_regs {
 };
 
 /*
- * Kernel code is never interrupted into a pt_regs of its own: only a guest process has one.
- * An interrupt that the kernel takes while running its own code is given this one, which
- * holds nothing and only says "not a guest process": a guest process always has a code segment.
+ * An interrupt that the host brings to the kernel's own code has a pt_regs of what that code
+ * had, on its stack (kernel/interrupt.S). One that the kernel takes as it turns interrupts on
+ * is given this one, which holds nothing and only says "not a guest process": a guest process
+ * always has a code segment, and the kernel's code has none.
  */
 extern struct pt_regs hosted_kernel_regs;
 #define user_mode(regs)			((regs)->cs != 0)
 
 #define instruction_pointer(regs)	((regs)->ip)
+/*
+ * Where a guest process's stack is. The host does not hand the stack pointer over when the
+ * process leaves its code, so the current task's is asked of the host the first time it is
+ * needed (for a sample of perf's, its stack too).
+ */
+#ifdef CONFIG_PERF_EVENTS
+unsigned long hosted_user_stack_pointer(struct pt_regs *regs);
+#define user_stack_pointer(regs)	hosted_user_stack_pointer(regs)
+#else
 #define user_stack_pointer(regs)	((regs)->sp)
+#endif
 #define frame_pointer(regs)		((regs)->bp)
 #define profile_pc(regs)		instruction_pointer(regs)
 

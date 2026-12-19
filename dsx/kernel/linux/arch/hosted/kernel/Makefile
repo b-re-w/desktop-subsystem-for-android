@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 always-$(KBUILD_BUILTIN) := vmlinux.lds
 
-obj-y := setup.o process.o switch.o time.o irq.o ptrace.o stacktrace.o \
+obj-y := setup.o process.o switch.o interrupt.o time.o irq.o ptrace.o stacktrace.o \
 	 guest.o signal.o syscall.o syscall_table.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_PROC_FS) += cpuinfo.o capflags.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o
-obj-$(CONFIG_PERF_EVENTS) += callchain.o
+obj-$(CONFIG_PERF_EVENTS) += callchain.o perf_regs.o
+obj-$(CONFIG_HAVE_HW_BREAKPOINT) += hw_breakpoint.o
 obj-$(CONFIG_UPROBES) += uprobes.o instructions.o
 
 # The names /proc/cpuinfo gives the processor's features are x86's: its own script makes them

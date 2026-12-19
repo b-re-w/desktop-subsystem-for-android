@@ -29,6 +29,11 @@
 #define PMD_MASK		(~(PMD_SIZE - 1))
 #define PTRS_PER_PMD		512
 
+/* A huge page is what one table's entry covers, as on x86-64: 2 MiB. */
+#define HPAGE_SHIFT		PMD_SHIFT
+#define HPAGE_SIZE		(_AC(1, UL) << HPAGE_SHIFT)
+#define HPAGE_MASK		(~(HPAGE_SIZE - 1))
+
 #define PTRS_PER_PTE		512
 
 #define USER_PTRS_PER_PGD	256
@@ -52,6 +57,12 @@
 
 /* A table's entry: where the next table is, and this bit. */
 #define _PAGE_TABLE		(_AC(1, UL) << 0)
+/*
+ * A table's entry that is a page itself, of PMD_SIZE (a transparent huge page): the bits of a
+ * page's entry, and this one. It stays when the entry is made invalid for a moment
+ * (pmdp_invalidate()), so the entry is still taken for a page and not for a place in swap.
+ */
+#define _PAGE_HUGE		(_AC(1, UL) << 8)
 
 #define PFN_PTE_SHIFT		PAGE_SHIFT
 #define _PAGE_CHG_MASK		\
@@ -130,8 +141,30 @@ static inline pte_t pte_clear_uffd_wp(pte_t pte)
 {
 	return __pte(pte_val(pte) & ~_PAGE_UFFD_WP);
 }
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+/* A huge page's entry says it as a page's does. */
+static inline int pmd_uffd_wp(pmd_t pmd)	{ return !!(pmd_val(pmd) & _PAGE_UFFD_WP); }
+static inline pmd_t pmd_mkuffd_wp(pmd_t pmd)
+{
+	return __pmd((pmd_val(pmd) | _PAGE_UFFD_WP) & ~_PAGE_WRITE);
+}
+static inline pmd_t pmd_clear_uffd_wp(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) & ~_PAGE_UFFD_WP);
+}
+static inline int pmd_swp_uffd_wp(pmd_t pmd)	{ return !!(pmd_val(pmd) & _PAGE_SWP_UFFD_WP); }
+static inline pmd_t pmd_swp_mkuffd_wp(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) | _PAGE_SWP_UFFD_WP);
+}
+static inline pmd_t pmd_swp_clear_uffd_wp(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) & ~_PAGE_SWP_UFFD_WP);
+}
+#else
 /* No table's entry is a page. */
 static inline int pmd_uffd_wp(pmd_t pmd)	{ return 0; }
+#endif
 #endif
 
 static inline unsigned long pte_pfn(pte_t pte)
@@ -170,8 +203,16 @@ static inline void set_p4d(p4d_t *p4dp, p4d_t p4d)	{ p4dp->pgd = p4d.pgd; }
 #define __p4d(x)		((p4d_t) { __pgd(x) })
 
 static inline int pmd_none(pmd_t pmd)		{ return pmd_val(pmd) == 0; }
-static inline int pmd_present(pmd_t pmd)	{ return pmd_val(pmd) & _PAGE_TABLE; }
-static inline int pmd_bad(pmd_t pmd)		{ return !pmd_present(pmd); }
+static inline int pmd_present(pmd_t pmd)
+{
+	return (pmd_val(pmd) & (_PAGE_TABLE | _PAGE_PROTNONE | _PAGE_HUGE)) != 0;
+}
+#define pmd_leaf pmd_leaf
+static inline bool pmd_leaf(pmd_t pmd)		{ return pmd_val(pmd) & _PAGE_HUGE; }
+static inline int pmd_bad(pmd_t pmd)
+{
+	return (pmd_val(pmd) & (_PAGE_TABLE | _PAGE_HUGE)) != _PAGE_TABLE;
+}
 static inline void pmd_clear(pmd_t *pmdp)	{ set_pmd(pmdp, __pmd(0)); }
 
 static inline int pud_none(pud_t pud)		{ return pud_val(pud) == 0; }
@@ -201,6 +242,60 @@ static inline pud_t *p4d_pgtable(p4d_t p4d)
 
 #define pmd_pfn(pmd)	(pmd_val(pmd) >> PAGE_SHIFT)
 #define pmd_page(pmd)	pfn_to_page(pmd_pfn(pmd))
+
+/*
+ * The entry of the page at `address` in the huge page whose table's entry is `pmd` (pmd_leaf()):
+ * the huge page's bits, and that page's frame.
+ */
+static inline pte_t hosted_huge_pte(pmd_t pmd, unsigned long address)
+{
+	return __pte((pmd_val(pmd) & ~_PAGE_HUGE) + (address & ~PMD_MASK & PAGE_MASK));
+}
+
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+/*
+ * A transparent huge page: a table's entry that is a page's entry with _PAGE_HUGE. Its bits mean
+ * what they mean in a page's entry, for all PTRS_PER_PTE pages it covers, and the host is told of
+ * it as of that many pages in a row (mm/space.c).
+ */
+#define pmd_pte(pmd)		__pte(pmd_val(pmd) & ~_PAGE_HUGE)
+#define pte_pmd(pte)		__pmd(pte_val(pte) | _PAGE_HUGE)
+static inline int pmd_trans_huge(pmd_t pmd)	{ return pmd_leaf(pmd); }
+static inline pmd_t pmd_mkhuge(pmd_t pmd)	{ return __pmd(pmd_val(pmd) | _PAGE_HUGE); }
+static inline pmd_t pfn_pmd(unsigned long pfn, pgprot_t prot)
+{
+	return __pmd((pfn << PAGE_SHIFT) | pgprot_val(prot));
+}
+#define pmd_pgprot pmd_pgprot
+static inline pgprot_t pmd_pgprot(pmd_t pmd)
+{
+	return __pgprot(pmd_val(pmd) & ~PAGE_MASK & ~_PAGE_HUGE);
+}
+static inline pmd_t pmd_modify(pmd_t pmd, pgprot_t prot)
+{
+	return __pmd((pmd_val(pmd) & (_PAGE_CHG_MASK | _PAGE_HUGE)) | pgprot_val(prot));
+}
+/* Not a page the process may touch for now, and still a huge page's entry. */
+static inline pmd_t pmd_mkinvalid(pmd_t pmd)
+{
+	return __pmd(pmd_val(pmd) & ~(_PAGE_PRESENT | _PAGE_PROTNONE));
+}
+#define pmd_write pmd_write
+static inline int pmd_write(pmd_t pmd)		{ return pte_write(pmd_pte(pmd)); }
+#define pmd_dirty pmd_dirty
+static inline int pmd_dirty(pmd_t pmd)		{ return pte_dirty(pmd_pte(pmd)); }
+#define pmd_young pmd_young
+static inline int pmd_young(pmd_t pmd)		{ return pte_young(pmd_pte(pmd)); }
+static inline pmd_t pmd_mkold(pmd_t pmd)	{ return pte_pmd(pte_mkold(pmd_pte(pmd))); }
+static inline pmd_t pmd_mkyoung(pmd_t pmd)	{ return pte_pmd(pte_mkyoung(pmd_pte(pmd))); }
+static inline pmd_t pmd_mkclean(pmd_t pmd)	{ return pte_pmd(pte_mkclean(pmd_pte(pmd))); }
+static inline pmd_t pmd_mkdirty(pmd_t pmd)	{ return pte_pmd(pte_mkdirty(pmd_pte(pmd))); }
+static inline pmd_t pmd_wrprotect(pmd_t pmd)	{ return pte_pmd(pte_wrprotect(pmd_pte(pmd))); }
+static inline pmd_t pmd_mkwrite_novma(pmd_t pmd)
+{
+	return pte_pmd(pte_mkwrite_novma(pmd_pte(pmd)));
+}
+#endif /* CONFIG_TRANSPARENT_HUGEPAGE */
 #define pud_pfn(pud)	(pud_val(pud) >> PAGE_SHIFT)
 #define pud_page(pud)	pfn_to_page(pud_pfn(pud))
 #define p4d_page(p4d)	pfn_to_page(p4d_val(p4d) >> PAGE_SHIFT)
@@ -258,6 +353,22 @@ void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 
 #define update_mmu_cache(vma, address, ptep) \
 	update_mmu_cache_range(NULL, vma, address, ptep, 1)
+
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+struct mm_struct;
+static inline void set_pmd_at(struct mm_struct *mm, unsigned long address, pmd_t *pmdp,
+			      pmd_t pmd)
+{
+	set_pmd(pmdp, pmd);
+}
+/* The tables now say a huge page is there: as update_mmu_cache_range(), for all its pages. */
+void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp);
+/*
+ * Nothing but the kernel writes an entry, under the table's lock, so the generic way of putting
+ * one in place of another is the whole of it.
+ */
+#define pmdp_establish generic_pmdp_establish
+#endif
 
 /*
  * A fault on a page the tables already hold takes nothing away: whoever handles the fault
