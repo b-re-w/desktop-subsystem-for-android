@@ -81,12 +81,6 @@ use std::cell::{Cell, RefCell};
 
 use std::sync::mpsc::Sender;
 
-use dsa_host_core::compositor::caption::{
-    below_title_bar_sample, scaled, shown_band_fill, shown_tone, title_bar_hit, tone_reason,
-    window_band, AppTitleBar, BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit,
-    CaptionLayout, CaptionPalette, CaptionState, CaptionTone, TitleBarContent, TitleBarHit,
-    TitleBarMode, TITLE_TEXT_AT_100,
-};
 use dsa_host_core::compositor::caption_icon::{self, IconLook, TitleIcon};
 use dsa_host_core::compositor::caption_pieces::{buttons_slot, paint_caption_image};
 use dsa_host_core::compositor::window_hosts::FromHost;
@@ -95,6 +89,12 @@ use dsa_host_core::input::InputEvent;
 #[cfg(test)]
 use dsa_host_core::keys::KeyAction;
 use dsa_host_core::tasks::Bounds;
+use dsx_window::compositor::caption::{
+    below_title_bar_sample, scaled, shown_band_fill, shown_tone, title_bar_hit, tone_reason,
+    window_band, AppTitleBar, BackButton, BandSample, CaptionBand, CaptionButton, CaptionHit,
+    CaptionLayout, CaptionPalette, CaptionState, CaptionTone, TitleBarContent, TitleBarHit,
+    TitleBarMode, TITLE_TEXT_AT_100,
+};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -1108,7 +1108,10 @@ impl CaptionWindow {
     pub unsafe fn report_height(&self, hwnd: HWND, report: &dyn Fn(FromHost)) {
         let dpi = GetDpiForWindow(hwnd).max(96);
         let height = title_bar_height(self.style, self.ex_style, dpi);
-        self.report_band(window_band(height, dpi, self.forced.get()), report);
+        self.report_band(
+            window_band(height, dpi, self.forced.get(), self.looks.window.model),
+            report,
+        );
     }
 
     /// Reports `band` when it differs from the one last reported.
@@ -1843,8 +1846,8 @@ mod tests {
         assert_eq!(
             reported,
             vec![
-                window_band(height, 96, false),
-                window_band(height, 96, true)
+                window_band(height, 96, false, &dsa_host_core::DISPLAY_MODEL),
+                window_band(height, 96, true, &dsa_host_core::DISPLAY_MODEL)
             ]
         );
         assert!(reported[0].start_width > 0);
