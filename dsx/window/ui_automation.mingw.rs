@@ -304,7 +304,7 @@ fn is_low_surrogate(unit: u16) -> bool {
     (0xDC00..0xE000).contains(&unit)
 }
 
-/// Whether a `unit` starts at `at` in `text` (UTF-16 code units, as Android counts a text's
+/// Whether a `unit` starts at `at` in `text` (UTF-16 code units, as the guest counts a text's
 /// positions). A character never starts inside a surrogate pair; a word starts where text
 /// follows white space (a word owns the spaces after it, as UI Automation's words do); a line
 /// starts after a newline. The start of the text starts every unit.
