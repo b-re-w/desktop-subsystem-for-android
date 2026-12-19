@@ -533,11 +533,22 @@ struct hosted_host {
 	/*
 	 * The page at `at`, whose bytes are in the kernel's memory, goes into the memory of the
 	 * process of the address space `space`, the only one that maps it, at `address`: the kernel
-	 * pinned it to use it and is done. Its count is frozen meanwhile. 0 when the host did not,
-	 * and the page stays where it is.
+	 * took it to use it and is done. No table maps it meanwhile (a migration entry stands in
+	 * for it) and its count is frozen, so nothing touches it while the host waits for the
+	 * process to copy it. 0 when the host did not, and the page stays where it is.
 	 */
 	unsigned long (*page_home)(unsigned long at, unsigned long space, unsigned long address);
+	/*
+	 * The piece of the kernel's memory at `at` (HOSTED_PIECE_SHIFT) holds pages of the process
+	 * of the address space `space` alone, which only that process and the kernel map: the
+	 * host counts it as that process's own while no other process was given it. With `space`
+	 * 0 it does not any more.
+	 */
+	void (*piece_own)(unsigned long at, unsigned long space);
 };
+
+/* A piece of the kernel's memory, which the host gives a process as a whole. */
+#define HOSTED_PIECE_SHIFT	16
 
 #define HOSTED_WORD_CMPXCHG	16UL
 

@@ -15,6 +15,7 @@
 
 #include <asm/host.h>
 #include <asm/mmu_context.h>
+#include <asm/own.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
 #include <asm/tlbflush.h>
@@ -23,6 +24,7 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 {
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
+	INIT_LIST_HEAD(&mm->context.pieces);
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
 		return -ENOMEM;
@@ -39,6 +41,7 @@ void destroy_context(struct mm_struct *mm)
 {
 	if (!mm->context.space)
 		return;
+	hosted_own_pieces_end(mm);
 	/* The host lets go of the pages before the kernel has them back. */
 	hosted_host->space_close(mm->context.space, mm->context.forked);
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
