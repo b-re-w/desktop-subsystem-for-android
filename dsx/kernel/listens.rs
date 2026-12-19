@@ -15,7 +15,10 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[cfg(windows)]
 #[path = "listens.mingw.rs"]
 mod host;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "listens.linux.rs"]
+mod host;
+#[cfg(not(any(windows, target_os = "linux")))]
 mod host {
     //! No guest process runs on these hosts yet, so there is no socket of one.
     use super::{Place, SocketAddr};
@@ -41,20 +44,26 @@ mod host {
         }
     }
 
+    /// Nobody comes here, so nobody needs a socket made before.
+    pub(super) const GIVEN: bool = false;
+
     pub(super) struct Next;
 
     impl Next {
-        pub(super) fn new(_: usize, _: &Socket) -> Self {
-            Self
+        pub(super) fn new(_: Option<usize>, _: &Socket) -> Option<Self> {
+            Some(Self)
         }
-        pub(super) fn give(self) -> usize {
-            0
+        pub(super) fn give(self) -> Option<usize> {
+            None
         }
     }
 }
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
-#[cfg_attr(windows, expect(dead_code, reason = "Windows says why itself"))]
+#[cfg_attr(
+    any(windows, target_os = "linux"),
+    expect(dead_code, reason = "the host says why itself")
+)]
 const UNREACHABLE: i32 = 101;
 /// The kernel's error number for what cannot be done without waiting (`EAGAIN`).
 pub const AGAIN: i32 = 11;
@@ -86,7 +95,7 @@ struct Place {
 }
 
 #[cfg_attr(
-    not(windows),
+    not(any(windows, target_os = "linux")),
     expect(dead_code, reason = "only a host with sockets says who came")
 )]
 impl Place {
@@ -176,11 +185,18 @@ impl Listens {
         self.place(number).ok_or(GONE)?.socket.listen(backlog)
     }
 
-    /// Whoever comes next gets `socket`, which is this function's to close. What is wrong is told
-    /// when the guest asks who came, too.
-    pub(crate) fn provide(&self, number: u64, socket: usize) -> Result<(), i32> {
+    /// Whether whoever comes gets a socket that a guest process made before ([`Self::provide`]).
+    /// A host that makes the socket of who came itself takes none.
+    pub(crate) fn given() -> bool {
+        host::GIVEN
+    }
+
+    /// Whoever comes next gets `socket`, which is this function's to close, or one the host makes
+    /// then when it takes none ([`Self::given`]). What is wrong is told when the guest asks who
+    /// came, too.
+    pub(crate) fn provide(&self, number: u64, socket: Option<usize>) -> Result<(), i32> {
         let place = self.place(number).ok_or(GONE)?;
-        let next = host::Next::new(socket, &place.socket);
+        let next = host::Next::new(socket, &place.socket).ok_or(GONE)?;
         let mut state = place.state();
         if state.next.is_some() || state.over {
             return Ok(());
@@ -209,7 +225,7 @@ impl Listens {
         if !std::mem::take(&mut state.came) {
             return Err(AGAIN);
         }
-        state.next.take().map(host::Next::give).ok_or(AGAIN)
+        state.next.take().and_then(host::Next::give).ok_or(AGAIN)
     }
 
     pub(crate) fn here(&self, number: u64) -> Option<SocketAddr> {
