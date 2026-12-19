@@ -483,14 +483,21 @@ impl Thread<'_> {
     /// is how the kernel starts a thread, returns from a signal handler, or resumes a thread
     /// with registers that a plain return from a system call does not give. The state keeps
     /// only what a process's code may have: the code runs at EL0 with no exception masked.
+    /// A state with the single step's bit (SS) steps one instruction, as a kernel that steps a
+    /// thread sets it before each run: the step is on in MDSCR_EL1 exactly while it is set,
+    /// since a step left on with the bit clear would stop the code before its first instruction.
     pub fn set_frame(&mut self, frame: &[u64; aarch64::FRAME.len()]) -> Result<(), Error> {
         let mut registers: Vec<(Reg, u64)> = aarch64::FRAME
             .iter()
             .zip(frame)
             .map(|(&register, &value)| (register, value))
             .collect();
-        registers[aarch64::FRAME_PSTATE].1 =
-            frame[aarch64::FRAME_PSTATE] & aarch64::PSTATE_USER | aarch64::EL0;
+        let state = frame[aarch64::FRAME_PSTATE] & aarch64::PSTATE_USER;
+        registers[aarch64::FRAME_PSTATE].1 = state | aarch64::EL0;
+        let mdscr = self.get(&[Reg::MdscrEl1])?[0];
+        if (mdscr & aarch64::MDSCR_STEP != 0) != (state & aarch64::PSTATE_SS != 0) {
+            registers.push((Reg::MdscrEl1, mdscr ^ aarch64::MDSCR_STEP));
+        }
         self.set(&registers)
     }
 }

@@ -462,6 +462,8 @@ pub const PSTATE_USER: u64 =
 pub const SCTLR: u64 = 0x34D5_D81D;
 /// The four keys of pointer authentication on (EnIA, EnIB, EnDA, EnDB).
 pub const SCTLR_KEYS: u64 = (1 << 31) | (1 << 30) | (1 << 27) | (1 << 13);
+/// The single step's bit of the state: one instruction runs, then a step exception.
+pub const PSTATE_SS: u64 = 1 << 21;
 /// The single step, and the breakpoints and watchpoints, in MDSCR_EL1.
 pub const MDSCR_STEP: u64 = 1;
 pub const MDSCR_BREAKPOINTS: u64 = 1 << 15;
