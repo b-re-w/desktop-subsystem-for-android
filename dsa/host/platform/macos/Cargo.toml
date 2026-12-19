@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 # Links gfxstream's renderer into dsa-gfx (and the tests that play it), from the static library
-# DSA_GFX_BACKEND_DIR names for the one cargo command (dsa/graphics/host/build-macos.sh makes
+# DSA_GFX_BACKEND_DIR names for the one cargo command (dsx/hal/graphics/renderer/build-macos.sh makes
 # it). Without it dsa-gfx starts and says it has no renderer.
 gfxstream = ["dsa-gfx-sys/link"]
 

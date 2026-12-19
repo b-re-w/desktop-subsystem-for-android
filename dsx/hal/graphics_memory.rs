@@ -2,7 +2,7 @@
 //! rule by which it grows and shrinks, before the renderer hands it out.
 //!
 //! Three parts, laid out the same on every host (the renderer's allocator and the guest
-//! kernel's driver keep the rest of the layout, `dsa/graphics/include/dsa_graphics_memory.h`, and
+//! kernel's driver keep the rest of the layout, `dsx/hal/graphics/include/dsa_graphics_memory.h`, and
 //! a test keeps the constants here in step with that header):
 //!
 //! - the grants table, which the guest may only read: a header, then one entry for each grant

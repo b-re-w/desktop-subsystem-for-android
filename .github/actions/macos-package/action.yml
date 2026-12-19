@@ -98,4 +98,4 @@ runs:
         # dsa-gfx holds it.
         without=()
         if [[ -z "$RENDERER" ]]; then without=(--without-renderer); fi
-        python3 -I dsa/graphics/host/check_packaged_renderer.py "$OUT/DSA.app" ${without[@]+"${without[@]}"}
+        python3 -I subsystems/dsa/graphics/check_packaged_renderer.py "$OUT/DSA.app" ${without[@]+"${without[@]}"}

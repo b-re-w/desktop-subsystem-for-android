@@ -15,11 +15,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOST_PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0037-*.patch"))
 MESA_PATCH = next((HERE.parents[2] / "patches" / "mesa" / "guest").glob("0015-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include" / "dsa_graphics_memory.h"
-DEVICE = HERE.parents[2] / "dsa/graphics/include" / "dsa_graphics_memory_device.h"
-BACKEND = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_backend.cpp"
-SHARED = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_shared_memory.cpp"
-MEMORY = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_memory.cpp"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_graphics_memory.h"
+DEVICE = HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_graphics_memory_device.h"
+BACKEND = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_backend.cpp"
+SHARED = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_shared_memory.cpp"
+MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_memory.cpp"
 HWC = HERE.parents[2] / "subsystems/dsa/guest" / "hwcomposer" / "src"
 
 
@@ -38,7 +38,7 @@ def added(patch, path):
 
 class HostPatchTests(unittest.TestCase):
     def test_pr7_the_host_scripts_apply_the_patch(self):
-        for script in (HERE.parents[2] / "dsa/graphics/host" / "fetch.sh", HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1"):
+        for script in (HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.sh", HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.ps1"):
             self.assertIn("0037", read(script), script)
 
     def test_pr7_host_visible_memory_is_imported_from_the_shared_region(self):
@@ -93,14 +93,14 @@ class HostPatchTests(unittest.TestCase):
 
 class BackendTests(unittest.TestCase):
     def test_pr7_the_embedder_hands_the_renderer_the_window_and_its_pieces(self):
-        self.assertIn("dsa_gfx_set_shared_graphics_memory4", read(HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_backend.h"))
+        self.assertIn("dsa_gfx_set_shared_graphics_memory4", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_backend.h"))
         shared = read(SHARED)
         self.assertIn("memory.attach(grants, grants_length, slots, slots_length, table_units, window,", shared)
         self.assertIn("grow_table, shrink_table, context, &failure)", shared)
         # No scrub and no high-water mark: a new grant always gets new memory.
         self.assertNotIn("DiscardVirtualMemory", shared)
         self.assertNotIn("MEM_COMMIT", shared)
-        self.assertIn("dsa_gfx_shared_memory.cpp", read(HERE.parents[2] / "dsa/graphics/host" / "CMakeLists.txt"))
+        self.assertIn("dsa_gfx_shared_memory.cpp", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "CMakeLists.txt"))
 
     def test_pr7_a_grant_is_backed_before_its_key_and_dropped_after_the_guest_lets_go(self):
         windows = HERE.parents[2] / "dsa" / "host" / "platform" / "windows" / "src"

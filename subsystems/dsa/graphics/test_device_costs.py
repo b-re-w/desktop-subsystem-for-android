@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HOST = HERE.parents[2] / "dsa/graphics/host"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
 WINDOWS = HERE.parents[2] / "dsa" / "host" / "platform" / "windows" / "src"
 
 
@@ -73,7 +73,7 @@ class DeviceCostTests(unittest.TestCase):
 
     def test_nfr1_the_renderer_process_uses_both(self):
         # dsa-gfx links the renderer and hands the adapter its entry points as a table.
-        entries = read(HERE.parents[2] / "dsa/graphics/host" / "sys" / "src" / "lib.rs")
+        entries = read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "sys" / "src" / "lib.rs")
         self.assertIn("describe_device_costs: dsa_gfx_describe_device_costs,", entries)
         self.assertIn("give_back_spare: dsa_gfx_give_back_spare,", entries)
         adapter = read(WINDOWS / "compositor" / "adapter.rs")

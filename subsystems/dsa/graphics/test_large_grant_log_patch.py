@@ -16,9 +16,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCHES.glob("0019-*.patch"))
-DRIVER_HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_driver_memory.h"
-NOTE_HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_allocation_note.h"
-HOST = HERE.parents[2] / "dsa/graphics/host/dsa_gfx_memory.cpp"
+DRIVER_HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_driver_memory.h"
+NOTE_HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_allocation_note.h"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer/dsa_gfx_memory.cpp"
 TESTS = HERE / "tests/test.sh"
 
 

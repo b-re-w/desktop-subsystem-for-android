@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0051-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include" / "dsa_host_memory_view.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_host_memory_view.h"
 
 
 def read(path):
@@ -43,8 +43,8 @@ class HeapSizeTests(unittest.TestCase):
         self.assertIn("hostBytes == 0 || hostBytes >= kImplausibleHeapBytes", header)
 
     def test_pr3_the_fetch_applies_0051_after_0050(self):
-        self.assertIn(" 0050 0051", read(HERE.parents[2] / "dsa/graphics/host" / "fetch.sh"))
-        fetch = read(HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1")
+        self.assertIn(" 0050 0051", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.sh"))
+        fetch = read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.ps1")
         self.assertLess(fetch.index('"0050-*.patch"'), fetch.index('"0051-*.patch"'))
 
     def test_pr3_the_header_test_runs_with_the_others(self):

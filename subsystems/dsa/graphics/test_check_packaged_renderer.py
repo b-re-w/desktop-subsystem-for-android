@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# The host renderer and the headers it shares with the guest driver, in the shared core.
+RENDERER = HERE.parents[2] / "dsx/hal/graphics/renderer"
 LOADER = importlib.util.spec_from_file_location("check", HERE / "check_packaged_renderer.py")
 check = importlib.util.module_from_spec(LOADER)
 LOADER.loader.exec_module(check)
@@ -131,9 +133,9 @@ class PackagedRendererTests(unittest.TestCase):
 
     def test_pr3_the_app_and_its_helpers_declare_one_macos(self):
         # The renderer's archive is built for the version the app's Info.plist declares
-        # (dsa/graphics/host/CMakeLists.txt reads it); every other bundle DSA makes says the same.
+        # (dsx/hal/graphics/renderer/CMakeLists.txt reads it); every other bundle DSA makes says the same.
         declared = check.app_macos_version()
-        macos = HERE.parents[1] / "host/platform/macos"
+        macos = HERE.parents[2] / "dsa/host/platform/macos"
         for plist in sorted((macos / "packaging").glob("*Info.plist")):
             with self.subTest(plist.name):
                 text = plist.read_text(encoding="utf-8")
@@ -142,14 +144,14 @@ class PackagedRendererTests(unittest.TestCase):
         stubs = (macos / "src/shell/app_stubs.rs").read_text(encoding="utf-8")
         self.assertEqual(stubs.count(f"<string>{declared}</string>"),
                          stubs.count("<key>LSMinimumSystemVersion</key>"))
-        cmake = (HERE / "CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = (RENDERER / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("packaging/Info.plist", cmake)
         self.assertNotIn("CMAKE_OSX_DEPLOYMENT_TARGET=",
-                         (HERE / "build-macos.sh").read_text(encoding="utf-8"))
+                         (RENDERER / "build-macos.sh").read_text(encoding="utf-8"))
 
     def test_pr3_the_macos_programs_are_linked_for_the_macos_the_app_declares(self):
         # With the renderer or without it: a package built without it is checked the same way.
-        build = (HERE.parents[1] / "host/platform/macos/build.rs").read_text(encoding="utf-8")
+        build = (HERE.parents[2] / "dsa/host/platform/macos/build.rs").read_text(encoding="utf-8")
         self.assertIn("packaging/Info.plist", build)
         self.assertIn("<key>LSMinimumSystemVersion</key>", build)
         self.assertIn("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={target}", build)

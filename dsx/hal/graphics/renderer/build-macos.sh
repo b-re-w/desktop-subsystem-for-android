@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds gfxstream's host renderer on macOS as one static library,
 # dist/lib/libdsa_gfx_backend.a, as build.sh does on Linux and build.ps1 on Windows. dsa-gfx
-# links it (dsa/graphics/host/sys); dist/lib/dsa_gfx_backend.link names the system libraries
+# links it (dsx/hal/graphics/renderer/sys); dist/lib/dsa_gfx_backend.link names the system libraries
 # and frameworks it needs. The renderer runs on Vulkan, which macOS provides through MoltenVK
 # over Metal; the Vulkan loader, its headers and MoltenVK come from Homebrew (vulkan-loader,
 # vulkan-headers, molten-vk). Each task's frames reach the window manager in IOSurfaces it
@@ -24,7 +24,7 @@ done
 set -- ${args[@]+"${args[@]}"}
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
 scratch="${1:-$root/.scratch}"
 mkdir -p "$scratch"
 scratch="$(cd "$scratch" && pwd)"

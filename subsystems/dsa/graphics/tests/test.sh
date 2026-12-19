@@ -10,8 +10,8 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
 # The headers the guest driver and the host renderer share, and the renderer's own.
-include="$root/dsa/graphics/include"
-host="$root/dsa/graphics/host"
+include="$root/dsx/hal/graphics/include"
+host="$root/dsx/hal/graphics/renderer"
 scratch="$(cd "${1:-$root/.scratch}" && pwd)"
 out="$scratch/graphics-tests"
 cxx="${CXX:-c++}"

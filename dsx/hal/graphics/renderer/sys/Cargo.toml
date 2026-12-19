@@ -13,7 +13,7 @@ links = "dsa_gfx_backend"
 [features]
 # Links the renderer: DSA_GFX_BACKEND_DIR names the folder with the static library
 # (dsa_gfx_backend.lib or libdsa_gfx_backend.a) and dsa_gfx_backend.link, which
-# dsa/graphics/host/build.ps1, build.sh and build-macos.sh make. Without it nothing is linked,
+# dsx/hal/graphics/renderer/build.ps1, build.sh and build-macos.sh make. Without it nothing is linked,
 # and `linked` does not exist.
 link = []
 

@@ -45,8 +45,8 @@ class PatchTests(unittest.TestCase):
                                  "host/vulkan/VkDecoderGlobalState.cpp"])
 
     def test_pr3_the_fetch_applies_0057_after_0056(self):
-        self.assertIn(" 0056 0057", read(HERE.parents[2] / "dsa/graphics/host" / "fetch.sh"))
-        fetch = read(HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1")
+        self.assertIn(" 0056 0057", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.sh"))
+        fetch = read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.ps1")
         self.assertLess(fetch.index('"0056-*.patch"'), fetch.index('"0057-*.patch"'))
 
 

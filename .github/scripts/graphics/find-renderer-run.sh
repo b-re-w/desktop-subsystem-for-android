@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Finds the run that built the host graphics renderer from this checkout's renderer sources,
 # and prints "<run id> <artifact id>": the newest Graphics test run (test-graphics.yml, or
-# checks.yml, which calls it) whose commit has the same git trees at dsa/graphics/host,
-# dsa/graphics/include, patches/gfxstream and patches/aemu as HEAD, whose job `job` passed, and which
+# checks.yml, which calls it) whose commit has the same git trees at dsx/hal/graphics/renderer,
+# dsx/hal/graphics/include, patches/gfxstream and patches/aemu as HEAD, whose job `job` passed, and which
 # still holds the artifact `artifact`. The artifact can be taken while the rest of its run
 # still goes.
 #
@@ -30,7 +30,7 @@ repo="$1"
 artifact="$2"
 job="$3"
 limit="${RENDERER_RUNS_LIMIT:-40}"
-parts="dsa/graphics/host dsa/graphics/include patches/gfxstream patches/aemu"
+parts="dsx/hal/graphics/renderer dsx/hal/graphics/include patches/gfxstream patches/aemu"
 
 # What this checkout's renderer is made from, as "<folder>=<tree>" for each folder above.
 want=""

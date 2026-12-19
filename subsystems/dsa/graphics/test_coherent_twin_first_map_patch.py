@@ -37,7 +37,7 @@ class CoherentTwinFirstMapPatchTests(unittest.TestCase):
         self.assertIn("        if (readBack) {", added)
 
     def test_pr3_the_header_reads_a_coherent_uncached_type_back_at_its_first_map(self):
-        header = (HERE.parents[2] / "dsa/graphics/include/dsa_memory_types.h").read_text(encoding="utf-8")
+        header = (HERE.parents[2] / "dsx/hal/graphics/include/dsa_memory_types.h").read_text(encoding="utf-8")
         self.assertIn("((guestFlags & kMemoryHostCached) || (guestFlags & kMemoryHostCoherent))",
                       header)
 

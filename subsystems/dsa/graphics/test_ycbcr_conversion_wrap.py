@@ -21,7 +21,7 @@ def function(source, signature):
 
 class YcbcrConversionWrapTests(unittest.TestCase):
     def setUp(self):
-        self.memory = (HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_memory.cpp").read_text(encoding="utf-8")
+        self.memory = (HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_memory.cpp").read_text(encoding="utf-8")
 
     def test_pr3_both_conversion_calls_are_fitted_to_both_tilings(self):
         wrap = function(self.memory, "void wrap_device_table(VkDevice device, VulkanDispatch* dispatch)")

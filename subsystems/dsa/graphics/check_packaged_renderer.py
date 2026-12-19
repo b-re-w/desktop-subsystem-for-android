@@ -44,7 +44,7 @@ LIBRARY = re.compile(
 PROGRAMS = ("dsa-gfx.exe", "dsa-gfx")
 
 # The macOS app's own Info.plist, which says the oldest macOS DSA runs on.
-APP_PLIST = Path(__file__).resolve().parents[2] / "host/platform/macos/packaging/Info.plist"
+APP_PLIST = Path(__file__).resolve().parents[3] / "dsa/host/platform/macos/packaging/Info.plist"
 
 
 def app_macos_version() -> str:

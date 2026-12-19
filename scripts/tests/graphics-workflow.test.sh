@@ -18,7 +18,7 @@ grep -Fq 'Build the host graphics renderer (windows, ' "$workflow"
 # ARM64 Windows hosts get their own renderer, built on an ARM64 runner (FR-27).
 grep -Fq 'windows-11-arm' "$workflow"
 grep -Fq 'host-gfxstream-windows-arm64' "$workflow"
-grep -Fq 'dsa/graphics/host/build.ps1' "$workflow"
+grep -Fq 'dsx/hal/graphics/renderer/build.ps1' "$workflow"
 grep -Fq 'test_host_renderer.py' "$workflow"
 grep -Fq 'host-gfxstream-windows' "$workflow"
 # The Windows renderer ships as the static library dsa-gfx.exe links; the shared library is
@@ -34,7 +34,7 @@ grep -Fq 'subsystems/dsa/graphics/verify/build-test-apps.sh' "$workflow"
 grep -Fq 'name: graphics-test-apps' "$workflow"
 # The Linux host's renderer is built natively and hands frames over by read-back.
 grep -Fq 'Build the host graphics renderer (linux, x64)' "$workflow"
-grep -Fq 'dsa/graphics/host/build.sh' "$workflow"
+grep -Fq 'dsx/hal/graphics/renderer/build.sh' "$workflow"
 grep -Fq 'dsa_gfx_set_display_pixels_callback' "$workflow"
 # The same renderer for macOS, on Vulkan through MoltenVK.
 grep -Fq 'Build the host graphics renderer (macos, ' "$workflow"
@@ -60,7 +60,7 @@ grep -Fq "'Graphics renderer for Android'" "$workflow"
 grep -Fq 'cargo test -p dsa-host-windows --features gfxstream --test renderer_process' "$workflow"
 grep -Fq 'cargo test -p dsa-host-linux --features gfxstream --test renderer_process' "$workflow"
 grep -Fq 'cargo test -p dsa-host-macos --features gfxstream --test renderer_process' "$workflow"
-test "$(grep -c 'uv run dsa/graphics/host/check_packaged_renderer.py' "$workflow")" -ge 3
+test "$(grep -c 'uv run subsystems/dsa/graphics/check_packaged_renderer.py' "$workflow")" -ge 3
 if grep -Eq 'dist/bin/(lib)?gfxstream_backend|symbols/gfxstream_backend.pdb' "$workflow"; then
   echo "the graphics workflow still ships or keeps gfxstream as a library" >&2
   exit 1

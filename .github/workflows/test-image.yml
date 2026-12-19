@@ -25,7 +25,7 @@ on:
   #   branches: [develop]
   #   paths:
   #     - "subsystems/dsa/guest/image/**"
-  #     - "dsa/graphics/**"
+  #     - "dsx/hal/graphics/**"
   #     - "subsystems/dsa/graphics/**"
   #     - "patches/**"
   #     - "dsa/kernel/**"
@@ -699,7 +699,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'patches/**', '.github/scripts/linux-vm/**') }}
+          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
 
       # crosvm's build script runs a uv script; a cache miss is the only time it runs here.
       - name: Set up uv

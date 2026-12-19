@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 STREAM_PATCH = next((HERE.parents[2] / "patches/gfxstream/guest").glob("0002-*.patch"))
 UPLOAD_PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0011-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_spare_pages.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_spare_pages.h"
 TESTS = HERE / "tests/test.sh"
 CMAKE = HERE / "cmake/CMakeLists.txt"
 HWC_UPLOAD = HERE.parents[2] / "subsystems/dsa/guest/hwcomposer/src/cpu_upload.cpp"
@@ -69,7 +69,7 @@ class SparePagesTests(unittest.TestCase):
         self.assertLess(commit.index("writeFully(mBuffer, size)"),
                         commit.index("dsa::releaseSparePages(mBuffer, size)"))
         # The image build finds the header.
-        self.assertIn("${REPO_DIR}/dsa/graphics/include",
+        self.assertIn("${REPO_DIR}/dsx/hal/graphics/include",
                       (HERE.parents[2] / "subsystems/dsa/guest/hwcomposer/CMakeLists.txt").read_text(encoding="utf-8"))
 
     def test_nfr1_the_rule_is_tested_on_the_build_machine(self):

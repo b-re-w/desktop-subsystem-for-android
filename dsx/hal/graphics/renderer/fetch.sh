@@ -5,7 +5,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
 scratch="${1:-$root/.scratch}"
 mkdir -p "$scratch"
 scratch="$(cd "$scratch" && pwd)"

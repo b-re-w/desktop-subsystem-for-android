@@ -42,7 +42,7 @@ fn main() {
     embed_with("dsa-app-window", names::APP_WINDOW, None, ICON, extra);
 }
 
-include!("../../../graphics/host/sys/link_renderer.rs");
+include!("../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");
 
 /// Links gfxstream's renderer into dsa-gfx.exe and the tests that play it (see
 /// link_renderer.rs), and gives dsa-gfx.exe a PDB: the archive's objects carry the renderer's

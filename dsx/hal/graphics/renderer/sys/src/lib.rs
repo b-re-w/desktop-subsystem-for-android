@@ -1,4 +1,4 @@
-//! The host graphics renderer's entry points, as `dsa/graphics/host/dsa_gfx_backend.h`
+//! The host graphics renderer's entry points, as `dsx/hal/graphics/renderer/dsa_gfx_backend.h`
 //! declares them, for every host.
 //!
 //! The renderer (gfxstream with DSA's entry points) is one static library linked into

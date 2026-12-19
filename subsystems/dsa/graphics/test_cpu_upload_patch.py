@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOST_PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0019-*.patch"))
 GUEST_PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0008-*.patch"))
-SHARED = HERE.parents[2] / "dsa/graphics/include/dsa_shared_color_buffer.h"
+SHARED = HERE.parents[2] / "dsx/hal/graphics/include/dsa_shared_color_buffer.h"
 TESTS = HERE / "tests/test.sh"
 
 

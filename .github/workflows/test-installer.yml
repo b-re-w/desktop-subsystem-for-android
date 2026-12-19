@@ -2392,7 +2392,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "taking the files out of the package failed ($($p.ExitCode))" }
           # dsa-gfx.exe holds the renderer and imports no gfxstream library, and no library is
           # installed beside it.
-          python -I dsa/graphics/host/check_packaged_renderer.py real-admin
+          python -I subsystems/dsa/graphics/check_packaged_renderer.py real-admin
           if ($LASTEXITCODE -ne 0) { throw "the real package carries a gfxstream library, or its dsa-gfx.exe does not hold the renderer" }
           $kernel = Get-ChildItem -Recurse -File real-admin -Filter $env:KERNEL_NAME | Select-Object -First 1
           if ((Get-FileHash $kernel.FullName).Hash -ne (Get-FileHash $env:KERNEL).Hash) { throw "the package's kernel is not the published one" }

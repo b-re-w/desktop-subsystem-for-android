@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0012-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_memory_types.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_memory_types.h"
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 TRACKER_H = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
 ENCODER = "src/gfxstream/guest/vulkan_enc/VkEncoder.cpp"

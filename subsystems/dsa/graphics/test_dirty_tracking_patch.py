@@ -18,7 +18,7 @@ PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0014-*.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 HEADER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
-DIRTY = (HERE.parents[2] / "dsa/graphics/include/dsa_dirty_pages.h").read_text(encoding="utf-8")
+DIRTY = (HERE.parents[2] / "dsx/hal/graphics/include/dsa_dirty_pages.h").read_text(encoding="utf-8")
 ROOT = HERE.parents[2]
 
 

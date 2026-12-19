@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 MESA_PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0001-*.patch"))
 GFXSTREAM_PATCH = next((HERE.parents[2] / "patches/gfxstream/guest").glob("0001-*.patch"))
 FETCH = HERE / "fetch.sh"
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_lost_stream.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_lost_stream.h"
 
 
 def file_hunks(patch, name):

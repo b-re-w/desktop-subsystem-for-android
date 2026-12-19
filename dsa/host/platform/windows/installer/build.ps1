@@ -145,7 +145,7 @@ if ($avbModulus) {
 }
 # gfxstream's renderer is linked into dsa-gfx.exe from its static library: -GfxstreamBackend
 # names the folder with dsa_gfx_backend.lib and dsa_gfx_backend.link (the dist\lib of
-# dsa/graphics/host/build.ps1), or a local graphics build's is taken. No library is installed
+# dsx/hal/graphics/renderer/build.ps1), or a local graphics build's is taken. No library is installed
 # beside dsa-gfx.exe. A test package (-PlaceholderKernel) without one gets a dsa-gfx.exe that
 # starts and says it has no renderer.
 $localRenderer = Join-Path $dsa "..\..\..\.scratch\$localGraphics\dist\lib"

@@ -11,10 +11,10 @@ PATCH_0005 = Path(__file__).resolve().parents[3] / "patches" / "gfxstream" / "00
 PATCH_0006 = Path(__file__).resolve().parents[3] / "patches" / "gfxstream" / "0006-reject-vulkan-handles-the-host-does-not-know.patch"
 PATCH_0008 = Path(__file__).resolve().parents[3] / "patches" / "mesa" / "0008-work-without-a-virtio-gpu-device.patch"
 HWC_HOST_RENDERER = Path(__file__).resolve().parents[3] / "subsystems/dsa/guest" / "hwcomposer" / "src" / "host_renderer.cpp"
-HOST_FETCH = Path(__file__).resolve().parents[3] / "dsa/graphics" / "host" / "fetch.ps1"
-SHARED_HANDLE = Path(__file__).resolve().parents[3] / "dsa/graphics" / "include" / "dsa_shared_color_buffer.h"
+HOST_FETCH = Path(__file__).resolve().parents[3] / "dsx/hal/graphics" / "renderer" / "fetch.ps1"
+SHARED_HANDLE = Path(__file__).resolve().parents[3] / "dsx/hal/graphics" / "include" / "dsa_shared_color_buffer.h"
 VULKAN_CMAKE = Path(__file__).resolve().parent / "cmake" / "vulkan.cmake"
-HOST_BACKEND = Path(__file__).resolve().parents[3] / "dsa/graphics" / "host" / "dsa_gfx_backend.cpp"
+HOST_BACKEND = Path(__file__).resolve().parents[3] / "dsx/hal/graphics" / "renderer" / "dsa_gfx_backend.cpp"
 FETCH = Path(__file__).resolve().parent / "fetch.sh"
 
 

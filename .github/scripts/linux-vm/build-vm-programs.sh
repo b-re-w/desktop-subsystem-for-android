@@ -28,8 +28,8 @@ sudo apt-get install -y --no-install-recommends \
     wayland-protocols libdrm-dev protobuf-compiler ninja-build cmake libvulkan-dev \
     libx11-dev libxext-dev
 
-bash "$root/dsa/graphics/host/fetch.sh" "$root/.scratch"
-bash "$root/dsa/graphics/host/build.sh" "$root/.scratch" "$root/.scratch/build-host"
+bash "$root/dsx/hal/graphics/renderer/fetch.sh" "$root/.scratch"
+bash "$root/dsx/hal/graphics/renderer/build.sh" "$root/.scratch" "$root/.scratch/build-host"
 mkdir -p "$out/gfxstream"
 install -m 0644 "$root/.scratch/build-host/dist/lib/libdsa_gfx_backend.a" \
     "$root/.scratch/build-host/dist/lib/dsa_gfx_backend.link" "$out/gfxstream/"

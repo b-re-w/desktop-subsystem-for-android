@@ -11,7 +11,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # The repository's root, and the headers the guest driver shares with the host renderer.
 get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
-set(GRAPHICS_INCLUDE_DIR "${REPO_DIR}/dsa/graphics/include")
+set(GRAPHICS_INCLUDE_DIR "${REPO_DIR}/dsx/hal/graphics/include")
 
 if(NOT DEFINED SCRATCH_DIR)
     set(SCRATCH_DIR "${REPO_DIR}/.scratch")

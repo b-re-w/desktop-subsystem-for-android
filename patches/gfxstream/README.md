@@ -10,7 +10,7 @@ drawing to the host's GPU.
   `../mesa/`.
 - `guest/`: patches only the guest's build applies, after `0001`.
 
-`subsystems/dsa/graphics/fetch.sh` (the guest's build) and `dsa/graphics/host/fetch.sh` and
+`subsystems/dsa/graphics/fetch.sh` (the guest's build) and `dsx/hal/graphics/renderer/fetch.sh` and
 `fetch.ps1` (the host renderer) fetch the revision above into `.scratch/` and apply these
 patches in number order. The tests beside those scripts check what each patch must hold.
 

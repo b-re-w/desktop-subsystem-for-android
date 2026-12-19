@@ -22,7 +22,7 @@
 # revision.
 #
 # The installer links the host graphics renderer of a Graphics test run made from this commit's
-# renderer sources (dsa/graphics/host, include and patches), never merely the newest run
+# renderer sources (dsx/hal/graphics/renderer, include and patches), never merely the newest run
 # (.github/scripts/graphics/find-renderer-run.sh). After a change there, run the Graphics test
 # first (gh workflow run test-graphics.yml --ref <branch>); without such a run the
 # installer fails and says so. The run may be on any branch: it is matched by its sources.

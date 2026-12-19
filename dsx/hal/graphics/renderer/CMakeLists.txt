@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.22)
 # (LSMinimumSystemVersion). dsa-gfx is linked for the same one (the link list says it, and
 # sys/build.rs hands it to rustc), so no object in the link is newer than the program. It is
 # read before project(), which takes it; other hosts ignore it.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../host/platform/macos/packaging/Info.plist"
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../../../dsa/host/platform/macos/packaging/Info.plist"
     DSA_GFX_APP_PLIST)
 if(NOT DSA_GFX_APP_PLIST MATCHES
         "<key>LSMinimumSystemVersion</key>[ \t\r\n]*<string>([0-9.]+)</string>")
@@ -297,7 +297,7 @@ set(DSA_GFX_ARCHIVE
     "${DIST_DIR}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}dsa_gfx_backend${CMAKE_STATIC_LIBRARY_SUFFIX}")
 
 # What a program that links the archive must also link, one linker argument a line, in the
-# form its linker takes (dsa/graphics/host/sys/build.rs reads it).
+# form its linker takes (dsx/hal/graphics/renderer/sys/build.rs reads it).
 # On macOS its first line also says which macOS the archive was built for, which the program
 # must be linked for too.
 list(JOIN DSA_GFX_SYSTEM_LIBRARIES "\n" DSA_GFX_LINK_LINES)

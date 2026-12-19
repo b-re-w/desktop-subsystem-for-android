@@ -1,5 +1,5 @@
 # Builds gfxstream's host renderer on Windows as one static library, dist/lib/dsa_gfx_backend.lib,
-# which dsa-gfx.exe links (dsa/graphics/host/sys), with dist/lib/dsa_gfx_backend.link naming
+# which dsa-gfx.exe links (dsx/hal/graphics/renderer/sys), with dist/lib/dsa_gfx_backend.link naming
 # the system libraries it needs. Nothing beside dsa-gfx.exe is loaded at run time.
 #
 # -TestLibrary also builds the shared library the renderer's own tests load

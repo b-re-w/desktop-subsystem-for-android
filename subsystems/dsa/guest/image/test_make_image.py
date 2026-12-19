@@ -12719,7 +12719,7 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("not dumpable", problems[0])
         # The text the driver carries is the header's.
-        header = (self.HERE.parents[3] / "dsa/graphics/include/dsa_dirty_pages.h").read_text(encoding="utf-8")
+        header = (self.HERE.parents[3] / "dsx/hal/graphics/include/dsa_dirty_pages.h").read_text(encoding="utf-8")
         self.assertIn('"' + make_image.VULKAN_DRIVER_PAGEMAP_TEXT.decode() + '"', header)
 
     def test_pr7_an_image_whose_apps_cannot_open_the_graphics_memory_is_refused(self):
@@ -12731,7 +12731,7 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
             policy=self.POLICY.replace('(genfscon sysfs "/module/dsa_graphics_memory"', ""))[0])
         problems = self.problems(driver=self.DRIVER.replace(make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT, b""))
         self.assertEqual(len(problems), 1)
-        header = (self.HERE.parents[3] / "dsa/graphics/include/dsa_graphics_memory_device.h").read_text(
+        header = (self.HERE.parents[3] / "dsx/hal/graphics/include/dsa_graphics_memory_device.h").read_text(
             encoding="utf-8")
         self.assertIn('"' + make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT.decode() + ", errno", header)
 

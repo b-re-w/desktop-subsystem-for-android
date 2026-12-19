@@ -53,12 +53,12 @@ class ReadBackPatchTests(unittest.TestCase):
         self.assertIn("dsa::shadowRecord().forget((uint64_t)memory);", text)
 
     def test_fr4_the_host_fetch_applies_it_and_the_decoder_finds_its_header(self):
-        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.ps1", HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.sh"):
             self.assertIn("0020", script.read_text(encoding="utf-8"))
-        cmake = (HERE.parents[2] / "dsa/graphics/host/CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = (HERE.parents[2] / "dsx/hal/graphics/renderer/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn('target_include_directories(gfxstream-vulkan-server PUBLIC\n'
                       '        "${CMAKE_CURRENT_SOURCE_DIR}/../include")', cmake)
-        self.assertTrue((HERE.parents[2] / "dsa/graphics/include/dsa_shadow_record.h").is_file())
+        self.assertTrue((HERE.parents[2] / "dsx/hal/graphics/include/dsa_shadow_record.h").is_file())
 
     def test_fr4_the_guest_asks_in_pieces_and_no_longer_takes_everything_as_the_hosts(self):
         added, removed = file_hunks(GUEST_PATCH, TRACKER)

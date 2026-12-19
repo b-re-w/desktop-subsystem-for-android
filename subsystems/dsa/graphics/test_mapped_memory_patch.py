@@ -79,7 +79,7 @@ class MappedMemoryPatchTests(unittest.TestCase):
         self.assertIn('#include "dsa_shadow_memory.h"', added)
         self.assertIn("        dsa::ShadowMapping shadowMapping;", added)
         self.assertIn("        uint64_t shadowSize = 0;", added)
-        policy = (HERE.parents[2] / "dsa/graphics/include/dsa_shadow_memory.h").read_text(encoding="utf-8")
+        policy = (HERE.parents[2] / "dsx/hal/graphics/include/dsa_shadow_memory.h").read_text(encoding="utf-8")
         self.assertIn("MAP_PRIVATE | MAP_ANONYMOUS", policy)
         self.assertIn("bool firstMap() const { return !mMapped; }", policy)
 

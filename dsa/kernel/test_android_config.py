@@ -164,7 +164,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+obj-$(CONFIG_DSA_SHARED_MEMORY)\t+= dsa_graphics_memory.o", patch)
         self.assertIn("+module_param_cb(graphics_memory, &dsa_graphics_memory_ops, NULL, 0644);", patch)
         self.assertIn('+\t.name = "dsa_graphics_memory",', patch)
-        # The layout dsa/graphics/include/dsa_graphics_memory.h gives the renderer.
+        # The layout dsx/hal/graphics/include/dsa_graphics_memory.h gives the renderer.
         header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
         self.assertIn("kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '3'}", header)
         self.assertIn('+#define DSA_GRANTS_MAGIC "DSAGRNT3"', patch)

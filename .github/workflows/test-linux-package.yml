@@ -187,7 +187,7 @@ jobs:
           if grep -q 'gfxstream_backend' .scratch/deb-contents .scratch/rpm-contents; then
             echo "a package carries a gfxstream library"; exit 1
           fi
-          uv run dsa/graphics/host/check_packaged_renderer.py .scratch/packages/stage
+          uv run subsystems/dsa/graphics/check_packaged_renderer.py .scratch/packages/stage
           case "${{ matrix.arch }}" in
             amd64) kernel=/usr/lib/dsa/vm/bzImage ;;
             arm64) kernel=/usr/lib/dsa/vm/Image ;;

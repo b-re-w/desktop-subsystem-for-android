@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCHES.glob("0018-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_graphics_memory.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_graphics_memory.h"
 TESTS = HERE / "tests/test.sh"
 UNIT = HERE / "tests/graphics_memory_test.cpp"
 

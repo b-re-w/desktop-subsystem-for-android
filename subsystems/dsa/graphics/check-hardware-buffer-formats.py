@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HEADER = HERE.parents[2] / "dsa/graphics/include" / "dsa_shared_color_buffer.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_shared_color_buffer.h"
 DRIVER = Path("src/gfxstream/guest/vulkan_enc/AndroidHardwareBuffer.cpp")
 
 

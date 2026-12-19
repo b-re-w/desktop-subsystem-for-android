@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0002-*.patch"))
 LOCK_PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0006-*.patch"))
 FETCH = HERE / "fetch.sh"
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_cpu_readback.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_cpu_readback.h"
 TESTS = HERE / "tests/test.sh"
 
 

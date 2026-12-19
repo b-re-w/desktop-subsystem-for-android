@@ -13,8 +13,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0053-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include" / "dsa_direct_stream.h"
-BACKEND = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_backend.cpp"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_direct_stream.h"
+BACKEND = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_backend.cpp"
 
 
 def read(path):
@@ -59,8 +59,8 @@ class DirectStreamPatchTests(unittest.TestCase):
         self.assertIn("mChannel->stopFromHost();\n                return nullptr;", text)
 
     def test_pr3_the_fetch_applies_0053_after_0052(self):
-        self.assertIn(" 0052 0053", read(HERE.parents[2] / "dsa/graphics/host" / "fetch.sh"))
-        fetch = read(HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1")
+        self.assertIn(" 0052 0053", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.sh"))
+        fetch = read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.ps1")
         self.assertLess(fetch.index('"0052-*.patch"'), fetch.index('"0053-*.patch"'))
 
 

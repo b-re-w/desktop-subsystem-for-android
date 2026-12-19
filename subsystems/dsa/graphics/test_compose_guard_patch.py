@@ -14,8 +14,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches" / "gfxstream"
-HOST = HERE.parents[2] / "dsa/graphics/host"
-INCLUDE = HERE.parents[2] / "dsa/graphics/include"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
+INCLUDE = HERE.parents[2] / "dsx/hal/graphics/include"
 
 
 def read(path):

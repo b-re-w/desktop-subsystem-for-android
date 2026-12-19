@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0040-*.patch"))
-HEADER = (HERE.parents[2] / "dsa/graphics/include/dsa_shared_color_buffer.h").read_text(encoding="utf-8")
+HEADER = (HERE.parents[2] / "dsx/hal/graphics/include/dsa_shared_color_buffer.h").read_text(encoding="utf-8")
 POLICY = (HERE.parents[2] / "subsystems/dsa/guest/hwcomposer/src/cpu_upload_policy.cpp").read_text(encoding="utf-8")
 
 
@@ -78,9 +78,9 @@ class YuvCompositionPatchTests(unittest.TestCase):
                 self.assertTrue(line[:1] in (" ", "+", "-", "\\"), repr(line))
 
     def test_pr3_the_fetch_applies_it_after_0039(self):
-        self.assertIn(" 0039 0040", (HERE.parents[2] / "dsa/graphics/host/fetch.sh").read_text(encoding="utf-8"))
+        self.assertIn(" 0039 0040", (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.sh").read_text(encoding="utf-8"))
         self.assertIn('-Filter "0040-*.patch"',
-                      (HERE.parents[2] / "dsa/graphics/host/fetch.ps1").read_text(encoding="utf-8"))
+                      (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.ps1").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

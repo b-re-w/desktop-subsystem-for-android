@@ -19,7 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0026-*.patch"))
-MEMORY = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_memory.cpp"
+MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_memory.cpp"
 
 
 def sides(patch, name):
@@ -73,7 +73,7 @@ class LazyStagingPatchTests(unittest.TestCase):
         self.assertIn("constexpr std::chrono::seconds kStagingIdle{5};", source)
 
     def test_nfr1_the_fetch_applies_it(self):
-        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.ps1", HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.sh"):
             self.assertIn("0026", script.read_text(encoding="utf-8"))
 
 

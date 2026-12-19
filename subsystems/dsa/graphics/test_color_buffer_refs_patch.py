@@ -27,7 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0013-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_color_buffer_refs.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_color_buffer_refs.h"
 GRALLOC = "src/gfxstream/guest/android/GrallocMinigbm.cpp"
 GRALLOC_HEADER = "src/gfxstream/guest/android/GrallocMinigbm.h"
 INTERFACE = "src/gfxstream/guest/android/include/gfxstream/guest/GfxStreamGralloc.h"

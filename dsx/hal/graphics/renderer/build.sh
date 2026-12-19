@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds gfxstream's host renderer on Linux as one static library,
 # dist/lib/libdsa_gfx_backend.a, as build.ps1 does on Windows. dsa-gfx links it
-# (dsa/graphics/host/sys) to run the guest's Vulkan on the host GPU;
+# (dsx/hal/graphics/renderer/sys) to run the guest's Vulkan on the host GPU;
 # dist/lib/dsa_gfx_backend.link names the system libraries it needs.
 #
 # Usage: build.sh [scratch dir] [out dir] [config] [--test-library]
@@ -21,7 +21,7 @@ done
 set -- ${args[@]+"${args[@]}"}
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
 scratch="${1:-$root/.scratch}"
 mkdir -p "$scratch"
 scratch="$(cd "$scratch" && pwd)"

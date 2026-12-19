@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The link list of the renderer's static archive (dsa_gfx_backend.link): what a program that
-# links the archive must also link, one linker argument a line. dsa/graphics/host/sys/build.rs
+# links the archive must also link, one linker argument a line. dsx/hal/graphics/renderer/sys/build.rs
 # reads it and hands each line to the linker as one argument. CMakeLists.txt includes this
 # file; test_host_build.py runs it alone (cmake -P link_list.cmake), so a link item the list
 # would get wrong is caught without building gfxstream.

@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 # Links gfxstream's renderer into dsa-gfx.exe (and the tests that play it), from the static
-# library DSA_GFX_BACKEND_DIR names for the one cargo command (dsa/graphics/host/build.ps1
+# library DSA_GFX_BACKEND_DIR names for the one cargo command (dsx/hal/graphics/renderer/build.ps1
 # makes it). Without it dsa-gfx.exe starts and says it has no renderer.
 gfxstream = ["dsa-gfx-sys/link"]
 

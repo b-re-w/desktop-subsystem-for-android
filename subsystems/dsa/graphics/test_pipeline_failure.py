@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HOST = HERE.parents[2] / "dsa/graphics/host"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
 
 
 def read(path):
@@ -32,7 +32,7 @@ def function(source, signature):
 class PipelineFailureTests(unittest.TestCase):
     def setUp(self):
         self.memory = read(HOST / "dsa_gfx_memory.cpp")
-        self.rule = read(HERE.parents[2] / "dsa/graphics/include" / "dsa_pipeline_failure.h")
+        self.rule = read(HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_pipeline_failure.h")
 
     def test_pr3_both_pipeline_calls_go_through_the_rule(self):
         for name, entry in (("counted_graphics_pipelines(", "entries.graphics("),

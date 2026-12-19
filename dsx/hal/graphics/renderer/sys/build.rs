@@ -21,7 +21,7 @@ fn main() {
     let Some(dir) = std::env::var_os(DIR_VARIABLE).filter(|dir| !dir.is_empty()) else {
         panic!(
             "dsa-gfx is built with the renderer (feature `link`), but {DIR_VARIABLE} is not set: \
-             set it to the folder dsa/graphics/host/build.ps1, build.sh or build-macos.sh put \
+             set it to the folder dsx/hal/graphics/renderer/build.ps1, build.sh or build-macos.sh put \
              dsa_gfx_backend.lib or libdsa_gfx_backend.a in (their dist/lib)"
         );
     };
@@ -57,7 +57,7 @@ fn main() {
         let Some(target) = macos_deployment_target(&text) else {
             panic!(
                 "{} does not say which macOS the archive was built for: build it again with \
-                 dsa/graphics/host/build-macos.sh",
+                 dsx/hal/graphics/renderer/build-macos.sh",
                 list.display()
             );
         };
@@ -93,7 +93,7 @@ fn link_list(text: &str) -> Result<Vec<String>, String> {
             if line.starts_with('-') && line.contains(char::is_whitespace) {
                 Err(format!(
                     "the line \"{line}\" holds several linker arguments; the renderer's build \
-                     writes each on a line of its own (dsa/graphics/host/link_list.cmake)"
+                     writes each on a line of its own (dsx/hal/graphics/renderer/link_list.cmake)"
                 ))
             } else {
                 Ok(line.to_string())
