@@ -104,7 +104,7 @@ fn own(guest: u64, pages: u64, at: u64, access: Access) -> Change {
 fn fr44_a_page_of_its_own_is_the_processs_memory_and_not_the_pools() {
     let (pool, mut space, code) = space();
     space
-        .apply(&code, &[own(AT, 2, 5, Access::READ_WRITE)])
+        .apply(&code, [own(AT, 2, 5, Access::READ_WRITE)])
         .unwrap();
     assert!(!code.is_pool(&pool, AT) && !code.is_pool(&pool, AT + PAGE));
     assert_eq!(code.read(AT + PAGE + 9), 0, "a new page is zeros");
@@ -118,9 +118,9 @@ fn fr44_a_page_of_its_own_is_the_processs_memory_and_not_the_pools() {
         guest: AT + PAGE,
         pages: 1,
     };
-    space.apply(&code, &[away]).unwrap();
+    space.apply(&code, [away]).unwrap();
     let back = own(AT + 8 * PAGE, 1, 6, Access::READ);
-    space.apply(&code, &[back]).unwrap();
+    space.apply(&code, [back]).unwrap();
     assert_eq!(code.read(AT + 8 * PAGE + 9), 7);
 }
 
@@ -128,7 +128,7 @@ fn fr44_a_page_of_its_own_is_the_processs_memory_and_not_the_pools() {
 fn fr44_a_page_brought_into_the_pool_keeps_its_bytes_where_the_code_has_it() {
     let (pool, mut space, code) = space();
     space
-        .apply(&code, &[own(AT, 4, 5, Access::READ_WRITE)])
+        .apply(&code, [own(AT, 4, 5, Access::READ_WRITE)])
         .unwrap();
     for page in 0..4 {
         code.write(AT + page * PAGE, 10 + page as u8);
@@ -145,7 +145,7 @@ fn fr44_a_page_brought_into_the_pool_keeps_its_bytes_where_the_code_has_it() {
             at: 6 * PAGE,
         },
     ];
-    space.apply(&code, &changes).unwrap();
+    space.apply(&code, changes).unwrap();
     let mut there = [0];
     for page in 1..4 {
         pool.read((5 + page) * PAGE, &mut there).unwrap();
@@ -182,7 +182,7 @@ fn fr44_a_dropped_page_is_the_hosts_again_and_comes_back_as_zeros() {
         &[],
     ] {
         space
-            .apply(&code, &[own(AT, 1, 5, Access::READ_WRITE)])
+            .apply(&code, [own(AT, 1, 5, Access::READ_WRITE)])
             .unwrap();
         assert_eq!(code.read(AT), 0);
         code.write(AT, 7);
@@ -193,7 +193,7 @@ fn fr44_a_dropped_page_is_the_hosts_again_and_comes_back_as_zeros() {
             space.apply(&code, changes).unwrap();
         }
     }
-    space.apply(&code, &[own(AT, 1, 5, Access::READ)]).unwrap();
+    space.apply(&code, [own(AT, 1, 5, Access::READ)]).unwrap();
     assert_eq!(code.read(AT), 0);
 }
 
@@ -206,7 +206,7 @@ fn fr44_a_process_that_has_no_pages_of_its_own_brings_none() {
         pages: 1,
         at: 5 * PAGE,
     };
-    assert!(space.apply(&code, &[bring]).is_err());
+    assert!(space.apply(&code, [bring]).is_err());
     let mut there = [0];
     pool.read(5 * PAGE, &mut there).unwrap();
     assert_eq!(there, [7]);
@@ -221,12 +221,12 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
         at: 5 * PAGE,
     };
     space
-        .apply(&code, &[own(AT, 8, 5, Access::READ_WRITE)])
+        .apply(&code, [own(AT, 8, 5, Access::READ_WRITE)])
         .unwrap();
     // All in one go: the new page is at the place in the host that the first one had.
     let before = code.2.get();
     let again = own(AT + 20 * PAGE, 1, 5, Access::READ_WRITE);
-    space.apply(&code, &[unmap(1), drop(1), again]).unwrap();
+    space.apply(&code, [unmap(1), drop(1), again]).unwrap();
     assert_eq!(code.2.get() - before, 2);
     // Telling the threads is dear while they run: many changes are told once.
     let before = code.2.get();
@@ -236,7 +236,7 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
             pages: 1,
         })
         .collect();
-    space.apply(&code, &changes).unwrap();
+    space.apply(&code, changes).unwrap();
     assert_eq!(code.2.get() - before, 1);
 }
 
@@ -251,7 +251,7 @@ fn fr44_a_page_the_kernel_is_done_with_goes_home_with_its_bytes() {
         at: 5 * PAGE,
         access: Access::READ_WRITE,
     };
-    space.apply(&code, &[map]).unwrap();
+    space.apply(&code, [map]).unwrap();
     code.write(AT + PAGE + 3, 42);
     code.write(AT + 3, 41);
     let home = Change::Home {
@@ -259,7 +259,7 @@ fn fr44_a_page_the_kernel_is_done_with_goes_home_with_its_bytes() {
         pages: 1,
         at: 6 * PAGE,
     };
-    space.apply(&code, &[home]).unwrap();
+    space.apply(&code, [home]).unwrap();
     assert!(code.is_pool(&pool, AT), "its neighbour stays in the pool");
     assert!(!code.is_pool(&pool, AT + PAGE), "its own memory now");
     assert_eq!(code.read(AT + PAGE + 3), 42);
@@ -278,7 +278,7 @@ fn fr44_a_page_the_kernel_is_done_with_goes_home_with_its_bytes() {
         pages: 1,
         at: 6 * PAGE,
     };
-    space.apply(&code, &[bring]).unwrap();
+    space.apply(&code, [bring]).unwrap();
     pool.read(6 * PAGE + 3, &mut there).unwrap();
     assert_eq!(there, [43]);
 }
