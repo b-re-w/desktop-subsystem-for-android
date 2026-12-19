@@ -2,7 +2,8 @@
 //!
 //! `dsx-process-kernel [--inside <container>] [--folder <name>=<path>]...
 //! [--link <name>=<place>]... [--service-link <name>=<place>]... [--memory <MiB>] [--power-button]
-//! [--first-files <archive>] <kernel image> [command line]`. The process ends with the code the kernel halted with, or with 3 when its
+//! [--first-files <archive>] [--guest-name <name>] [--sound-name <name>]
+//! [--sound-identity <text>] <kernel image> [command line]`. The process ends with the code the kernel halted with, or with 3 when its
 //! code faulted, after saying where.
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
@@ -21,12 +22,22 @@
 //! kernel is asked to power off, which ends the guest's programs and writes what is not on its
 //! disks yet.
 //!
+//! The guest's sound, microphone, video codecs, cameras and sensors are this program's own: the
+//! guest reaches them as `audio`, `video`, `camera` and `sensors`, and this program uses the
+//! host's devices for them while a connection wants them (`devices.mingw.rs`). `--guest-name`
+//! is what its log calls the guest, `--sound-name` the name the guest's sound has in the host's
+//! volume mixer, and `--sound-identity` what that line's identity is made from.
+//!
 //! With `--inside` it starts itself again in the host's container of that name, which lets
 //! the kernel and its guest processes read the folders of this program and of the image, read
 //! and write the folders given with `--folder`, and reach nothing else of the user's. It waits
 //! for that run and ends with its code.
 
 use std::process::ExitCode;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "devices.mingw.rs"]
+mod devices;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn inside(
@@ -108,16 +119,29 @@ fn main() -> ExitCode {
     use dsx_process::guests::Guests;
     use std::io::Write;
 
-    let mut arguments = std::env::args_os().skip(1);
+    let given: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // The video decoders ask a child of this program which formats this computer decodes.
+    if let Some(answer) = devices::probe(&given) {
+        print!("{answer}");
+        return ExitCode::SUCCESS;
+    }
+    let mut arguments = given.into_iter();
     let usage = "usage: dsx-process-kernel [--inside <container>] [--folder <name>=<path>]... \
                  [--link <name>=<place>]... [--service-link <name>=<place>]... \
-                 [--memory <MiB>] [--power-button] [--first-files <archive>] <kernel image> [command line]";
+                 [--memory <MiB>] [--power-button] [--first-files <archive>] \
+                 [--guest-name <name>] [--sound-name <name>] [--sound-identity <text>] \
+                 <kernel image> [command line]";
     let mut container = None;
     let mut folders = Vec::new();
     let mut links = Vec::new();
     let mut memory: usize = 64;
     let mut power_button = false;
     let mut first_files = None;
+    let mut names = devices::Names {
+        guest: "the guest".to_owned(),
+        sound: "Guest".to_owned(),
+        sound_identity: "dsx".to_owned(),
+    };
     let path = loop {
         let next = arguments.next();
         let known = match next.as_deref().and_then(|next| next.to_str()) {
@@ -132,6 +156,15 @@ fn main() -> ExitCode {
                 Some(())
             }
             Some("--first-files") => arguments.next().map(|file| first_files = Some(file)),
+            Some(which @ ("--guest-name" | "--sound-name" | "--sound-identity")) => arguments
+                .next()
+                .and_then(|name| name.into_string().ok())
+                .filter(|name| !name.is_empty())
+                .map(|name| match which {
+                    "--guest-name" => names.guest = name,
+                    "--sound-name" => names.sound = name,
+                    _ => names.sound_identity = name,
+                }),
             Some(kind @ ("--link" | "--service-link")) => arguments
                 .next()
                 .as_deref()
@@ -175,6 +208,13 @@ fn main() -> ExitCode {
         if power_button {
             machine.push("--power-button".to_owned());
         }
+        for (option, name) in [
+            ("--guest-name", &names.guest),
+            ("--sound-name", &names.sound),
+            ("--sound-identity", &names.sound_identity),
+        ] {
+            machine.extend([option.to_owned(), name.clone()]);
+        }
         return match inside(
             &name.to_string_lossy(),
             &machine,
@@ -210,6 +250,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let devices = devices::Devices::new();
     let options = Options {
         memory: memory << 20,
         map_range: 1 << 30,
@@ -220,6 +261,7 @@ fn main() -> ExitCode {
         processors: std::thread::available_parallelism().map_or(1, |count| count.get()),
         folders,
         links,
+        served: devices.served(),
         first_files,
         // Its other processors may wait for ever for the one that is gone.
         on_fault: Some(|fault| {
@@ -249,6 +291,10 @@ fn main() -> ExitCode {
             }
         })
         .ok();
+    devices.serve(
+        concat!("dsx-process-kernel ", env!("CARGO_PKG_VERSION")),
+        names,
+    );
     let guests = Guests::new(program);
     match run_with(file, options, &mut show, &guests) {
         Ok(Ended::Halted(code)) => ExitCode::from(code as u8),

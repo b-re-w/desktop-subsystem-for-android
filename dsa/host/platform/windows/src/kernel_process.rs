@@ -6,6 +6,10 @@
 //! of the host that Android's services reach. The container is let into those folders and
 //! pipes and nothing else. What the kernel prints goes to the console log, as a VM's does.
 //!
+//! Android's sound, microphone, video codecs, cameras and sensors have no pipe: the kernel's
+//! process uses those devices itself, as the user's own program, so Windows' privacy settings
+//! and its in-use indicator apply to it. It is only told what the user sees them called.
+//!
 //! The kernel runs as the user whose Android it is, so it reaches no more than that user may. The
 //! service, which is not that user, starts it with their rights. What only the service may serve
 //! (Android's control channel, its log, KeyMint's root key) it serves on pipes of its own, which
@@ -38,14 +42,7 @@ use crate::vm_listener::VmIdSlot;
 const SERVICE_DEVICES: [&str; 4] = [device::CONTROL, device::LOG, device::KEYMINT, device::ADB];
 
 /// What the user's window manager and renderer serve, each as a device of the guest.
-const USER_DEVICES: [&str; 6] = [
-    device::GRAPHICS,
-    device::GRAPHICS_PROCESS,
-    device::AUDIO,
-    device::VIDEO,
-    device::CAMERA,
-    device::SENSORS,
-];
+const USER_DEVICES: [&str; 2] = [device::GRAPHICS, device::GRAPHICS_PROCESS];
 
 /// The name the kernel mounts the folder of Android's disks by, which is also how its command
 /// line names the files in it (`hosted_disk=system=image/system.img`).
@@ -200,6 +197,14 @@ fn arguments(
     ];
     let mut option = |name: &str, value: String| arguments.extend([name.to_owned(), value]);
     option("--first-files", first_files.display().to_string());
+    // The devices the kernel's process uses itself, under the names the user knows.
+    let identity = dsa_host_core::IDENTITY;
+    option("--guest-name", identity.guest.to_owned());
+    option(
+        "--sound-name",
+        dsa_host_core::app_audio::SHARED_LABEL.to_owned(),
+    );
+    option("--sound-identity", identity.desktop_id.to_owned());
     option("--folder", format!("{DISKS}={}", disks.display()));
     let links = (SERVICE_DEVICES.map(|device| (device, by_service)))
         .into_iter()

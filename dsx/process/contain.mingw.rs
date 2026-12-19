@@ -47,13 +47,19 @@ use windows_sys::Win32::System::Threading::{
     STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
-/// The capabilities of the programs inside: the one the hypervisor's device admits, and those
-/// for connections out, for connections in, and for either with the local network.
-const CAPABILITIES: [&str; 4] = [
+/// The capabilities of the programs inside: the one the hypervisor's device admits, those for
+/// connections out, for connections in, and for either with the local network, and those that
+/// let the guest's microphone and cameras be the host's. With the last two, Windows asks its own
+/// privacy settings each time a device is opened, as for any other program: a device the user
+/// turned off for desktop apps stays off, and Windows shows that the device is in use.
+/// The guest's sound, its video codecs and its sensors need none.
+const CAPABILITIES: [&str; 6] = [
     "hypervisorPlatform",
     "internetClient",
     "internetClientServer",
     "privateNetworkClientServer",
+    "microphone",
+    "webcam",
 ];
 /// The attribute of a capability that is in force (`SE_GROUP_ENABLED`).
 const ENABLED: u32 = 4;
