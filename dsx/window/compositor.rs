@@ -97,6 +97,9 @@ pub mod log;
 pub mod manager_looks;
 pub mod manager_wake;
 #[cfg(target_os = "macos")]
+#[path = "compositor/menu_bar.macos.rs"]
+pub mod menu_bar;
+#[cfg(target_os = "macos")]
 #[path = "compositor/metal.macos.rs"]
 pub mod metal;
 #[cfg(windows)]

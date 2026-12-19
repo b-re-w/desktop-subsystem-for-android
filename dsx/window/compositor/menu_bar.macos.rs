@@ -1,5 +1,5 @@
 //! The window host's menu bar in AppKit: the app menu and the Window menu, whose entries
-//! [`super::window_menu`] lays out, and the same window entries as the context menu of the
+//! [`super::window_menu_bar`] lays out, and the same window entries as the context menu of the
 //! band of a window whose app draws its own title bar.
 //!
 //! macOS's own entries go down the responder chain to the front window and the application,
@@ -14,12 +14,12 @@ use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::sel;
 
-use super::window_menu::{
+use crate::compositor::window_menu_bar::{
     app_menu, from_tag, guest_items, key_equivalent, label, menu_text, system_action, tag,
     window_menu, with_app, AppMenuItem, MenuText, WindowMenuItem,
 };
 use crate::objc::{class, ns_string, string_of};
-use dsx_window::program_names::names;
+use crate::program_names::names;
 
 /// `NSEventModifierFlagOption` and `NSEventModifierFlagCommand`.
 const FLAG_OPTION: usize = 1 << 19;

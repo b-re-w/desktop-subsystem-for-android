@@ -23,7 +23,7 @@ pub mod dock_menu;
 #[cfg(target_os = "macos")]
 pub mod key_map;
 #[cfg(target_os = "macos")]
-pub mod menu_bar;
+pub use dsx_window::compositor::menu_bar;
 #[cfg(target_os = "macos")]
 pub use dsx_window::compositor::metal;
 #[cfg(target_os = "macos")]
