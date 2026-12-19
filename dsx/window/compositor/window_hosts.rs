@@ -555,6 +555,10 @@ pub struct WindowHosts<A> {
     /// a launch only brings the task forward in the guest, and a task brought forward is not
     /// a new one whose window would open.
     windowless: BTreeMap<i32, String>,
+    /// Whether the start of a window host waits a little for its app's name and icon
+    /// ([`APP_INFO_WAIT`]), as a window program made with them does; set with
+    /// [`WindowHosts::set_starts_wait_for_names`].
+    names_wait: bool,
 }
 
 impl<A> Default for WindowHosts<A> {
@@ -567,6 +571,7 @@ impl<A> Default for WindowHosts<A> {
             presses: BTreeMap::new(),
             key_answers: Vec::new(),
             windowless: BTreeMap::new(),
+            names_wait: true,
         }
     }
 }
@@ -574,6 +579,14 @@ impl<A> Default for WindowHosts<A> {
 impl<A: HostedApp> WindowHosts<A> {
     pub fn new() -> WindowHosts<A> {
         WindowHosts::default()
+    }
+
+    /// Whether the start of a window host waits for its app's name and icon when the guest
+    /// has not given them yet: true (the default) where each app's window host is a program
+    /// made with them, false where the windows are the window manager's own and nothing is
+    /// made with the app's name, so they open at once.
+    pub fn set_starts_wait_for_names(&mut self, wait: bool) {
+        self.names_wait = wait;
     }
 
     /// Records the media session of `package`, or its end (`None`), and tells the app's
@@ -766,9 +779,11 @@ impl<A: HostedApp> WindowHosts<A> {
                 };
                 let mut actions = Vec::new();
                 let info = self.apps.get(package_name).cloned();
+                let names_wait = self.names_wait;
                 let app = self.hosts.entry(package_name.clone()).or_insert_with(|| {
-                    // Without the app's name yet, the start waits for it a little.
-                    let named = info.is_some();
+                    // Without the app's name yet, the start waits for it a little, where a
+                    // program is made with it.
+                    let named = info.is_some() || !names_wait;
                     let icon = info.as_ref().and_then(icon_of);
                     if named {
                         actions.push(HostAction::Start {
@@ -1353,6 +1368,135 @@ impl<A: HostedApp> WindowHosts<A> {
         self.windowless.clear();
         actions
     }
+}
+
+/// The window change `message` carries, for a window host in the window manager's own process
+/// that shows `package`'s windows: what it does to its window is what the task rules decided.
+/// `None` for a message about the app (its menu, icon and media session, which such a window
+/// host takes from the guest's word on the app itself) and for a game controller's state,
+/// which such a window's key map hears from the desktop.
+pub fn window_change(message: &ToHost, package: &str) -> Option<WindowChange> {
+    Some(match message.clone() {
+        ToHost::Show {
+            task_id,
+            title,
+            width,
+            height,
+            focused,
+        } => WindowChange::Open {
+            task_id,
+            package_name: package.to_string(),
+            title,
+            width,
+            height,
+            focused,
+        },
+        ToHost::Retitle { task_id, title } => WindowChange::Retitle { task_id, title },
+        ToHost::Resize {
+            task_id,
+            width,
+            height,
+        } => WindowChange::Resize {
+            task_id,
+            width,
+            height,
+        },
+        ToHost::Turn {
+            task_id,
+            width,
+            height,
+        } => WindowChange::Turn {
+            task_id,
+            width,
+            height,
+        },
+        ToHost::Close { task_id } => WindowChange::Close { task_id },
+        ToHost::TaskSize {
+            task_id,
+            width,
+            height,
+            max,
+            min,
+            scale,
+        } => WindowChange::TaskSize {
+            task_id,
+            width,
+            height,
+            max,
+            min,
+            scale,
+        },
+        ToHost::ImeCursor { task_id, cursor } => WindowChange::ImeCursor { task_id, cursor },
+        ToHost::ImeEditor { task_id, editor } => WindowChange::ImeEditor { task_id, editor },
+        ToHost::PointerCapture { task_id, captured } => {
+            WindowChange::PointerCapture { task_id, captured }
+        }
+        ToHost::Keys {
+            task_id,
+            key_codes,
+            down,
+            press_id,
+        } => WindowChange::Keys {
+            task_id,
+            key_codes,
+            down,
+            press_id,
+        },
+        ToHost::CaptionTone { task_id, tone } => WindowChange::CaptionTone { task_id, tone },
+        ToHost::Mode {
+            task_id,
+            mode,
+            resizable,
+            top_edge_reveal,
+        } => WindowChange::Mode {
+            task_id,
+            mode,
+            resizable,
+            top_edge_reveal,
+        },
+        ToHost::CaptionMode {
+            task_id,
+            app_drawn,
+            interactive,
+            below,
+            forced,
+        } => WindowChange::CaptionMode {
+            task_id,
+            app_drawn,
+            interactive,
+            below,
+            forced,
+        },
+        ToHost::CaptionBack { task_id, back } => WindowChange::CaptionBack { task_id, back },
+        ToHost::ShownTask {
+            task_id,
+            shown_task_id,
+        } => WindowChange::ShownTask {
+            task_id,
+            shown_task_id,
+        },
+        ToHost::Overlay {
+            task_id,
+            left,
+            top,
+            display,
+            focusable,
+            touchable,
+            owner_task_id,
+        } => WindowChange::Overlay {
+            task_id,
+            left,
+            top,
+            display,
+            focusable,
+            touchable,
+            owner_task_id,
+        },
+        ToHost::Pad { .. }
+        | ToHost::AppMenu { .. }
+        | ToHost::AppIcon { .. }
+        | ToHost::AppMedia { .. } => return None,
+    })
 }
 
 /// The frame body that carries `message`.

@@ -1,5 +1,6 @@
 //! What a window manager keeps of the window programs it starts and the frames it hands them,
-//! on a host where each app's windows are another program's (macOS).
+//! on a host where each app's windows are another program's (macOS), and the shared window
+//! manager's platform where they are its own (a Wayland desktop).
 //!
 //! - [`frame_slots`]: the pacing of one task's frames between renderer and window host.
 //! - [`covers`]: which task windows their window hosts say are covered.
@@ -7,6 +8,8 @@
 //! - [`hosts`]: the window manager's end of the window hosts' connections; their listener is
 //!   its `.macos.rs` adapter.
 //! - `manager` (macOS only): the shared window manager's platform on a Mac, and its loop.
+//! - [`own_windows`]: the shared window manager's platform where the task windows are drawn in
+//!   the window manager's own process, with no window program.
 //! - `present`, `screens` (macOS only): each task window's frames on their way to its window
 //!   host, and the screens with the title bar band on each.
 //! - [`widget_panels`]: what a widget's panel is on the desktop, its units, input and menu;
@@ -21,6 +24,7 @@ pub mod hosts;
 #[cfg(target_os = "macos")]
 #[path = "wm/manager.macos.rs"]
 pub mod manager;
+pub mod own_windows;
 #[cfg(target_os = "macos")]
 #[path = "wm/present.macos.rs"]
 pub mod present;
