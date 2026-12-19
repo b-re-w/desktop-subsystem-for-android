@@ -130,6 +130,6 @@ runs:
       with:
         name: renderer-symbols-windows-x64
         path: |
-          dsa/target/x86_64-pc-windows-msvc/release/dsx_gfx.pdb
-          dsa/target/x86_64-pc-windows-msvc/release/deps/dsx_gfx-*.pdb
+          dsa/target/x86_64-pc-windows-msvc/release/dsa_gfx.pdb
+          dsa/target/x86_64-pc-windows-msvc/release/deps/dsa_gfx-*.pdb
         if-no-files-found: warn
