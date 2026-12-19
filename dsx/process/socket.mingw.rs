@@ -1,13 +1,10 @@
-//! A socket of Windows, or a handle for echo requests of ICMP, for a process that hands it to
-//! another.
+//! A socket of Windows, or the end of a pipe that carries echo requests of ICMP, for a process
+//! that hands it to another.
 
 use dsx_syscall::channel::Socket as Kind;
 use std::io::{Error, Result};
 use std::sync::OnceLock;
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::NetworkManagement::IpHelper::{
-    Icmp6CreateFile, IcmpCloseHandle, IcmpCreateFile,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::Networking::WinSock::{
     closesocket, WSAGetLastError, WSASocketW, WSAStartup, AF_INET, AF_INET6, INVALID_SOCKET,
     IPPROTO_TCP, IPPROTO_UDP, SOCKET, SOCK_DGRAM, SOCK_STREAM, WSADATA, WSA_FLAG_NO_HANDLE_INHERIT,
@@ -78,19 +75,11 @@ impl Socket {
 }
 
 /// The host sends echo requests for any program, which has no socket for ICMP without privileges.
+/// This process sends its program's, and the kernel's process hands them over the pipe whose end
+/// this is.
 fn echoes(ipv6: bool) -> Result<Socket> {
-    // SAFETY: the calls take nothing.
-    let handle = unsafe {
-        if ipv6 {
-            Icmp6CreateFile()
-        } else {
-            IcmpCreateFile()
-        }
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(Error::last_os_error());
-    }
-    Ok(Socket::Echoes(handle))
+    let pipe = dsx_kernel::echoes::serve(ipv6)?;
+    Ok(Socket::Echoes(pipe as HANDLE))
 }
 
 impl Drop for Socket {
@@ -101,8 +90,8 @@ impl Drop for Socket {
                 Self::Socket(socket) => {
                     closesocket(socket);
                 }
-                Self::Echoes(handle) => {
-                    IcmpCloseHandle(handle);
+                Self::Echoes(pipe) => {
+                    CloseHandle(pipe);
                 }
             }
         }

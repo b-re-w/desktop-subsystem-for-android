@@ -2,13 +2,15 @@
 //!
 //! The host gives a program without privileges no socket for ICMP, but it sends an echo request
 //! for any program and says what came back for it. So the guest's kernel says what a request
-//! carries, and the host sends it with the handle for echo requests that the program's own host
-//! process opened: to the host it is that program that sends it. What came back waits here until
-//! the kernel takes it, and the kernel is told when there is something, once it asked in vain.
+//! carries, and the program's own host process sends it ([`serve`]): to the host it is that
+//! program that sends it. Windows' handle for echo requests is that process's alone, so the
+//! kernel's process hands it each request over a pipe, and hears back over the same pipe
+//! ([`asker`]). What came back waits here until the kernel takes it, and the kernel is told when
+//! there is something, once it asked in vain.
 
 use crate::links::Shared;
 use std::collections::{BTreeMap, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 #[cfg(windows)]
@@ -16,18 +18,18 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 mod host;
 #[cfg(not(windows))]
 mod host {
-    //! No guest process runs on these hosts yet, so there is no handle of one.
+    //! No guest process runs on these hosts yet, so there is no process to send requests.
     use super::{Answer, Asker, Request};
 
-    pub(super) enum Handle {}
+    pub(super) enum Relay {}
 
-    impl Handle {
+    impl Relay {
         pub(super) fn new(_: usize, _: bool) -> Result<Self, i32> {
             Err(super::UNREACHABLE)
         }
     }
 
-    impl Asker for Handle {
+    impl Asker for Relay {
         fn room(&self, _: usize) -> usize {
             match *self {}
         }
@@ -37,6 +39,10 @@ mod host {
         fn close(&self) {
             match *self {}
         }
+    }
+
+    pub(super) fn serve(_: bool) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -126,28 +132,34 @@ pub trait Asker: Send + Sync {
     fn send(&self, request: &Request, bytes: &[u8], answer: Answer) -> Result<(), i32>;
     /// Ends every request that still waits, and the handle.
     fn close(&self);
+    /// Whether nothing can be sent with it any more, as when the process that sent its
+    /// requests ended while the socket lives on in another.
+    fn ended(&self) -> bool {
+        false
+    }
 }
 
 /// Where what came back for one request goes. Dropped without [`Answer::give`], nothing came.
-pub struct Answer {
-    place: Arc<Place>,
-    generation: u64,
-    room: usize,
-    given: bool,
-}
+pub struct Answer(Option<Box<dyn FnOnce(Option<Came>) + Send>>);
 
 impl Answer {
+    /// An answer that `give` takes, once: what came back, or nothing.
+    pub fn to(give: impl FnOnce(Option<Came>) + Send + 'static) -> Self {
+        Self(Some(Box::new(give)))
+    }
+
     /// This came back for the request, if anything did.
     pub fn give(mut self, came: Option<Came>) {
-        self.given = true;
-        self.place.answered(self.generation, self.room, came);
+        if let Some(give) = self.0.take() {
+            give(came);
+        }
     }
 }
 
 impl Drop for Answer {
     fn drop(&mut self) {
-        if !self.given {
-            self.place.answered(self.generation, self.room, None);
+        if let Some(give) = self.0.take() {
+            give(None);
         }
     }
 }
@@ -205,16 +217,24 @@ impl Place {
         open: &mut dyn FnMut() -> Result<Box<dyn Asker>, i32>,
     ) -> Result<(), i32> {
         let half = (request.room / 2).max(1);
+        let ended: Vec<Generation>;
         let fresh = {
-            let state = self.state();
+            let mut state = self.state();
             if state.over {
                 return Err(GONE);
             }
+            // Requests go on with a handle of the process that sends now. Those that ended go
+            // once this is let go of, as anything they still give back takes it.
+            let live = std::mem::take(&mut state.live);
+            let (gone, live): (Vec<_>, Vec<_>) = live.into_iter().partition(|it| it.asker.ended());
+            ended = gone;
+            state.live = live.into();
             state
                 .live
                 .back()
                 .is_none_or(|newest| newest.waiting >= half)
         };
+        drop(ended);
         if fresh {
             self.add(Arc::from(open()?));
         }
@@ -229,12 +249,8 @@ impl Place {
             }
             let newest = state.live.back_mut().ok_or(GONE)?;
             newest.waiting += room;
-            let answer = Answer {
-                place: self.clone(),
-                generation: newest.number,
-                room,
-                given: false,
-            };
+            let (place, generation) = (self.clone(), newest.number);
+            let answer = Answer::to(move |came| place.answered(generation, room, came));
             (answer, newest.asker.clone())
         };
         // Their requests end with them, and give their room back as they do.
@@ -264,10 +280,230 @@ impl Place {
     }
 }
 
-/// The host's side of echo requests with `handle`, which a guest process opened for echo
-/// requests of IPv6 or of IPv4, and which this takes over.
-pub fn asker(handle: usize, ipv6: bool) -> Result<Box<dyn Asker>, i32> {
-    Ok(Box::new(host::Handle::new(handle, ipv6)?))
+/// The host's side of echo requests of IPv6 or of IPv4, in the kernel's process: it hands them
+/// over `pipe`, which [`serve`] made in a guest process and which this takes over, and the
+/// process sends them.
+pub fn asker(pipe: usize, ipv6: bool) -> Result<Box<dyn Asker>, i32> {
+    Ok(Box::new(host::Relay::new(pipe, ipv6)?))
+}
+
+/// Sends the echo requests of IPv6 or of IPv4 that come over a new pipe, with a handle for echo
+/// requests of this process's own, and sends back over it what came back for them. Returns this
+/// process's handle of the pipe's other end, for the kernel's process to take ([`asker`]); the
+/// caller closes it once the kernel's process has its own. Ends with that end: then every
+/// request that still waits ends too.
+pub fn serve(ipv6: bool) -> std::io::Result<usize> {
+    host::serve(ipv6)
+}
+
+/// What goes over the pipe between the kernel's process and the guest process that sends its
+/// requests. Each message is whole, and begins with its length and the request's number: a
+/// request, with the bytes after its header, or what came back for one.
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "no guest process sends requests on these hosts yet"
+    )
+)]
+mod wire {
+    use super::OPTIONS;
+    use super::{Came, IpAddr, Ipv4Addr, Ipv6Addr, Request, SocketAddr, SocketAddrV6, What};
+
+    /// The length and the number.
+    pub(super) const HEAD: usize = 8;
+    /// An address: 4 or 6, the 16 bytes (the first 4 for IPv4), and the scope.
+    const ADDRESS: usize = 21;
+    /// A request before its bytes: the address, the number, the hops, the type of service,
+    /// whether it goes whole, the options and their length, and the room.
+    const REQUEST: usize = HEAD + ADDRESS + 2 + 3 + 1 + OPTIONS + 4;
+
+    /// How long the message that begins with `head` is, all of it.
+    pub(super) fn length_of(head: &[u8]) -> Option<usize> {
+        Some(u32::from_le_bytes(head.get(..4)?.try_into().ok()?) as usize)
+    }
+
+    fn put_address(to: &mut Vec<u8>, address: SocketAddr) {
+        let (family, octets, scope) = match address {
+            SocketAddr::V4(it) => {
+                let mut octets = [0; 16];
+                octets[..4].copy_from_slice(&it.ip().octets());
+                (4, octets, 0)
+            }
+            SocketAddr::V6(it) => (6, it.ip().octets(), it.scope_id()),
+        };
+        to.push(family);
+        to.extend_from_slice(&octets);
+        to.extend_from_slice(&scope.to_le_bytes());
+    }
+
+    fn address(from: &[u8]) -> Option<SocketAddr> {
+        let from = from.get(..ADDRESS)?;
+        let octets: [u8; 16] = from[1..17].try_into().ok()?;
+        let scope = u32::from_le_bytes(from[17..21].try_into().ok()?);
+        match from[0] {
+            4 => {
+                let ip: [u8; 4] = octets[..4].try_into().ok()?;
+                Some((IpAddr::V4(Ipv4Addr::from(ip)), 0).into())
+            }
+            6 => Some(SocketAddrV6::new(Ipv6Addr::from(octets), 0, 0, scope).into()),
+            _ => None,
+        }
+    }
+
+    /// Writes the length into the message's first bytes.
+    fn finished(mut message: Vec<u8>) -> Vec<u8> {
+        let length = (message.len() as u32).to_le_bytes();
+        message[..4].copy_from_slice(&length);
+        message
+    }
+
+    pub(super) fn request(number: u32, request: &Request, bytes: &[u8]) -> Vec<u8> {
+        let mut message = Vec::with_capacity(REQUEST + bytes.len());
+        message.extend_from_slice(&[0; 4]);
+        message.extend_from_slice(&number.to_le_bytes());
+        put_address(&mut message, request.to);
+        message.extend_from_slice(&request.sequence.to_le_bytes());
+        message.extend_from_slice(&[request.hops, request.tos, u8::from(request.whole)]);
+        message.push(request.options_length.min(OPTIONS) as u8);
+        message.extend_from_slice(&request.options);
+        message.extend_from_slice(&(request.room as u32).to_le_bytes());
+        message.extend_from_slice(bytes);
+        finished(message)
+    }
+
+    /// The number, the request and its bytes, of a whole message.
+    pub(super) fn request_of(message: &[u8]) -> Option<(u32, Request, &[u8])> {
+        if message.len() < REQUEST || length_of(message)? != message.len() {
+            return None;
+        }
+        let number = u32::from_le_bytes(message[4..8].try_into().ok()?);
+        let at = HEAD + ADDRESS;
+        let to = address(&message[HEAD..])?;
+        let options_at = at + 6;
+        let room_at = options_at + OPTIONS;
+        let request = Request {
+            to,
+            sequence: u16::from_le_bytes(message[at..at + 2].try_into().ok()?),
+            hops: message[at + 2],
+            tos: message[at + 3],
+            whole: message[at + 4] != 0,
+            options_length: usize::from(message[at + 5]).min(OPTIONS),
+            options: message[options_at..room_at].try_into().ok()?,
+            room: u32::from_le_bytes(message[room_at..REQUEST].try_into().ok()?) as usize,
+        };
+        Some((number, request, &message[REQUEST..]))
+    }
+
+    pub(super) fn answer(number: u32, came: Option<&Came>) -> Vec<u8> {
+        let mut message = Vec::with_capacity(HEAD + 64);
+        message.extend_from_slice(&[0; 4]);
+        message.extend_from_slice(&number.to_le_bytes());
+        let Some(came) = came else {
+            message.push(0);
+            return finished(message);
+        };
+        message.push(1);
+        put_address(&mut message, came.from);
+        put_address(&mut message, came.to);
+        message.extend_from_slice(&came.sequence.to_le_bytes());
+        message.push(came.hops);
+        let (what, kind, code, info) = match came.what {
+            What::Reply => (0, 0, 0, 0),
+            What::Error { kind, code, info } => (1, kind, code, info),
+        };
+        message.extend_from_slice(&[what, kind, code]);
+        message.extend_from_slice(&info.to_le_bytes());
+        let options = &came.options[..came.options.len().min(OPTIONS)];
+        message.push(options.len() as u8);
+        message.extend_from_slice(options);
+        message.extend_from_slice(&came.bytes);
+        finished(message)
+    }
+
+    /// The number, and what came back, of a whole message.
+    pub(super) fn answer_of(message: &[u8]) -> Option<(u32, Option<Came>)> {
+        if message.len() <= HEAD || length_of(message)? != message.len() {
+            return None;
+        }
+        let number = u32::from_le_bytes(message[4..8].try_into().ok()?);
+        let rest = &message[HEAD + 1..];
+        if message[HEAD] == 0 {
+            return Some((number, None));
+        }
+        let from = address(rest)?;
+        let to = address(rest.get(ADDRESS..)?)?;
+        let at = 2 * ADDRESS;
+        let fixed = rest.get(at..at + 11)?;
+        let what = match fixed[3] {
+            0 => What::Reply,
+            _ => What::Error {
+                kind: fixed[4],
+                code: fixed[5],
+                info: u32::from_le_bytes(fixed[6..10].try_into().ok()?),
+            },
+        };
+        let options_length = usize::from(fixed[10]).min(OPTIONS);
+        let options = rest.get(at + 11..at + 11 + options_length)?;
+        let came = Came {
+            from,
+            to,
+            sequence: u16::from_le_bytes(fixed[..2].try_into().ok()?),
+            hops: fixed[2],
+            what,
+            options: options.to_vec(),
+            bytes: rest[at + 11 + options_length..].to_vec(),
+        };
+        Some((number, Some(came)))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn fr28_a_request_and_its_bytes_cross_the_pipe_whole() {
+            let mut options = [0; OPTIONS];
+            options[..3].copy_from_slice(&[7, 39, 4]);
+            let to = SocketAddrV6::new("fe80::1".parse().unwrap(), 0, 0, 12).into();
+            let request = Request {
+                to,
+                sequence: 513,
+                hops: 9,
+                tos: 16,
+                whole: true,
+                options,
+                options_length: 3,
+                room: 212_992,
+            };
+            let message = super::request(77, &request, b"from the guest");
+            assert_eq!(length_of(&message), Some(message.len()));
+            let (number, came, bytes) = request_of(&message).unwrap();
+            assert_eq!((number, came, bytes), (77, request, &b"from the guest"[..]));
+            // A part of a message is none.
+            assert!(request_of(&message[..message.len() - 1]).is_none());
+        }
+
+        #[test]
+        fn fr28_what_came_back_crosses_the_pipe_whole() {
+            let came = Came {
+                from: (Ipv4Addr::new(10, 0, 0, 2), 0).into(),
+                to: (Ipv4Addr::new(10, 0, 0, 3), 0).into(),
+                sequence: 4,
+                hops: 63,
+                what: What::Error {
+                    kind: 3,
+                    code: 4,
+                    info: 1400,
+                },
+                options: vec![7, 7, 4, 10, 0, 0, 1],
+                bytes: b"where".to_vec(),
+            };
+            let message = super::answer(5, Some(&came));
+            assert_eq!(answer_of(&message), Some((5, Some(came))));
+            assert_eq!(answer_of(&super::answer(6, None)), Some((6, None)));
+        }
+    }
 }
 
 /// The ping sockets of one kernel.

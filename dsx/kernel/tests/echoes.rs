@@ -1,15 +1,17 @@
 //! Echo requests of ICMP that leave the guest through the host, as `ping` sends them.
 #![cfg(windows)]
 
-use dsx_kernel::echoes::{asker, Answer, Asker, Request, What, AGAIN, OPTIONS};
+use dsx_kernel::echoes::{asker, serve, Answer, Asker, Request, What, AGAIN, OPTIONS};
 use dsx_kernel::links::{Links, MADE, SPACE};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-use windows_sys::Win32::NetworkManagement::IpHelper::{Icmp6CreateFile, IcmpCreateFile};
+use windows_sys::Win32::Foundation::{
+    DuplicateHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, HANDLE,
+};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 const SOON: Duration = Duration::from_secs(10);
 
@@ -22,23 +24,32 @@ fn links() -> (Links, Receiver<()>) {
     (links, raised)
 }
 
-/// The host's side of echo requests, with a handle as a guest process opens one.
+/// The host's side of echo requests, with the end of the pipe that a guest process makes for
+/// them, taken from that process as the kernel's process takes it.
 fn windows(ipv6: bool) -> Result<Box<dyn Asker>, i32> {
-    asker(handle(ipv6), ipv6)
+    asker(taken(serve(ipv6).unwrap()), ipv6)
 }
 
-/// A handle for echo requests, as a guest process opens one.
-fn handle(ipv6: bool) -> usize {
-    // SAFETY: the calls take nothing.
-    let handle = unsafe {
-        if ipv6 {
-            Icmp6CreateFile()
-        } else {
-            IcmpCreateFile()
-        }
+/// A handle of this process's own as another process takes it: a duplicate of the host's.
+fn taken(handle: usize) -> usize {
+    let mut made: HANDLE = std::ptr::null_mut();
+    // SAFETY: the handle is open and this test's, which closes it once it has the duplicate.
+    let done = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            handle as HANDLE,
+            GetCurrentProcess(),
+            &mut made,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE,
+        )
     };
-    assert_ne!(handle, INVALID_HANDLE_VALUE);
-    handle as usize
+    assert_ne!(
+        done, 0,
+        "the handle is no object that another process can take"
+    );
+    made as usize
 }
 
 /// A request to this computer with nothing more than its socket's room, as the kernel's
@@ -249,4 +260,66 @@ fn fr28_a_ping_to_a_computer_that_never_answers_goes_on_and_keeps_no_more_than_i
     // Closing the socket ends what still waits.
     links.close(link);
     assert!(kept.waiting.lock().unwrap().is_empty());
+}
+
+#[test]
+fn fr28_the_pipe_a_guest_process_makes_for_echo_requests_is_one_the_kernels_process_takes() {
+    // Windows' own handle for echo requests is memory of the process that opened it, which no
+    // other process can take: the kernel's process refused every ping of a guest's program.
+    for ipv6 in [false, true] {
+        let handed = taken(serve(ipv6).unwrap());
+        let (links, raised) = links();
+        let link = links.echoes(asker(handed, ipv6).unwrap());
+        assert_eq!(links.echoed(link), Err(AGAIN));
+        let to = match ipv6 {
+            true => IpAddr::V6(Ipv6Addr::LOCALHOST),
+            false => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        };
+        let request = Request {
+            to: SocketAddr::new(to, 0),
+            sequence: 11,
+            ..plain()
+        };
+        links
+            .echo(link, &request, b"handed over", &mut || windows(ipv6))
+            .unwrap();
+        raised.recv_timeout(SOON).expect("nobody was told");
+        let came = links.echoed(link).unwrap();
+        assert_eq!((came.what, came.sequence), (What::Reply, 11));
+        assert_eq!(came.bytes, b"handed over");
+        links.close(link);
+    }
+}
+
+/// A host side whose process ended: it takes nothing more.
+struct Ended(Arc<AtomicUsize>);
+
+impl Asker for Ended {
+    fn room(&self, length: usize) -> usize {
+        100 + length
+    }
+
+    fn send(&self, _: &Request, _: &[u8], _: Answer) -> Result<(), i32> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Err(9)
+    }
+
+    fn close(&self) {}
+
+    fn ended(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn fr28_a_ping_socket_whose_sending_process_ended_goes_on_with_the_process_that_sends_now() {
+    let (links, _raised) = links();
+    let refused = Arc::new(AtomicUsize::new(0));
+    let link = links.echoes(Box::new(Ended(refused.clone())));
+    let given = Arc::new(Mutex::new(Vec::new()));
+    let open = &mut || -> Result<Box<dyn Asker>, i32> { Ok(Box::new(Keeping(given.clone()))) };
+    links.echo(link, &plain(), b"still here", open).unwrap();
+    assert_eq!(refused.load(Ordering::Relaxed), 0);
+    assert_eq!(given.lock().unwrap().len(), 1);
+    links.close(link);
 }

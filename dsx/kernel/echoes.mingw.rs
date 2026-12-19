@@ -1,27 +1,51 @@
-//! Echo requests through Windows' ICMP functions, with a handle that a guest process opened.
+//! Echo requests through Windows' ICMP functions, which the program's own guest process sends.
+//!
+//! Windows' handle for echo requests is no object of the host's that another process can be
+//! given: it lives in the memory of the process that opened it. So the guest process opens one
+//! ([`serve`]), and the kernel's process hands it each request over a pipe between the two
+//! ([`Relay`]), each message whole. Each end reads with the thread pool, which says when a
+//! message came: no thread waits for one.
 //!
 //! Each request has an event that Windows sets when its answer came or it gave up, and the
 //! thread pool waits for that event: nothing here waits or looks again.
 
-use super::{Answer, Asker, Came, Request, What, GONE, OPTIONS};
+use super::{wire, Answer, Asker, Came, Request, What, GONE, OPTIONS};
+use crate::links::host::Busy;
 use crate::links::sockets::error_number;
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::hash::{BuildHasher, RandomState};
+use std::io;
 use std::mem::size_of;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Mutex;
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_IO_PENDING, HANDLE};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_MORE_DATA, GENERIC_READ, GENERIC_WRITE,
+    HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpParseReplies, IcmpSendEcho2,
-    ICMPV6_ECHO_REPLY_LH, ICMP_ECHO_REPLY, IP_DEST_ADDR_UNREACHABLE, IP_DEST_NET_UNREACHABLE,
-    IP_DEST_PORT_UNREACHABLE, IP_DEST_PROHIBITED, IP_DEST_SCOPE_MISMATCH, IP_DEST_UNREACHABLE,
-    IP_FLAG_DF, IP_OPTION_INFORMATION, IP_PACKET_TOO_BIG, IP_PARAM_PROBLEM, IP_SOURCE_QUENCH,
-    IP_SUCCESS, IP_TTL_EXPIRED_REASSEM, IP_TTL_EXPIRED_TRANSIT,
+    Icmp6CreateFile, Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile,
+    IcmpParseReplies, IcmpSendEcho2, ICMPV6_ECHO_REPLY_LH, ICMP_ECHO_REPLY,
+    IP_DEST_ADDR_UNREACHABLE, IP_DEST_NET_UNREACHABLE, IP_DEST_PORT_UNREACHABLE,
+    IP_DEST_PROHIBITED, IP_DEST_SCOPE_MISMATCH, IP_DEST_UNREACHABLE, IP_FLAG_DF,
+    IP_OPTION_INFORMATION, IP_PACKET_TOO_BIG, IP_PARAM_PROBLEM, IP_SOURCE_QUENCH, IP_SUCCESS,
+    IP_TTL_EXPIRED_REASSEM, IP_TTL_EXPIRED_TRANSIT,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
+};
+use windows_sys::Win32::System::Pipes::{
+    CreateNamedPipeW, SetNamedPipeHandleState, PIPE_READMODE_MESSAGE, PIPE_REJECT_REMOTE_CLIENTS,
+    PIPE_TYPE_MESSAGE,
+};
 use windows_sys::Win32::System::Threading::{
     CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait, SetThreadpoolWait,
     PTP_CALLBACK_INSTANCE, PTP_WAIT,
 };
+use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
 /// How long Windows waits for an answer, in milliseconds. A ping socket of the kernel's takes an
 /// answer whenever it comes, so a request waits until its socket is closed, which ends it: this
@@ -35,7 +59,17 @@ const HOST_UNREACHABLE: i32 = 113;
 /// The kernel's error number for a message too long to send (`EMSGSIZE`).
 const TOO_LONG: i32 = 90;
 
-pub(super) struct Handle {
+/// What the host keeps of the pipe's messages each way: a ping's request or answer is far
+/// smaller, and a longer one waits until it is read.
+const KEPT: u32 = 4096;
+/// The room a message is read into first: enough for a ping's. A longer one is read whole into
+/// room of its own length, which goes when it was read.
+const FIRST: usize = 512;
+/// The longest message: a request or an answer with the most bytes an echo request carries.
+const LONGEST: usize = 1 << 17;
+
+/// A handle of Windows' for echo requests, which this process opened.
+struct Icmp {
     /// Gone once closed. Held while a request is being given to Windows.
     handle: Mutex<Option<usize>>,
     ipv6: bool,
@@ -77,10 +111,21 @@ fn v6(to: SocketAddr) -> SOCKADDR_IN6 {
     address
 }
 
-impl Handle {
-    pub(super) fn new(handle: usize, ipv6: bool) -> Result<Self, i32> {
+impl Icmp {
+    fn open(ipv6: bool) -> io::Result<Self> {
+        // SAFETY: the calls take nothing.
+        let handle = unsafe {
+            if ipv6 {
+                Icmp6CreateFile()
+            } else {
+                IcmpCreateFile()
+            }
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
         Ok(Self {
-            handle: Mutex::new(Some(handle)),
+            handle: Mutex::new(Some(handle as usize)),
             ipv6,
         })
     }
@@ -214,18 +259,335 @@ impl Handle {
     }
 }
 
-impl Asker for Handle {
+impl Drop for Icmp {
+    fn drop(&mut self) {
+        self.shut();
+    }
+}
+
+/// One end of the pipe between the kernel's process and a guest process, and what that side
+/// does with what comes over it.
+struct End {
+    pipe: Busy,
+    /// The message being read, and how many of its bytes came.
+    reading: Mutex<(Vec<u8>, usize)>,
+    side: Side,
+}
+
+enum Side {
+    /// The kernel's process: the requests that wait for what comes back, by their numbers, until
+    /// the pipe ends. Their requests went with handles for IPv6 or for IPv4 (`ipv6`).
+    Kernel {
+        ipv6: bool,
+        next: AtomicU32,
+        waiting: Mutex<Option<HashMap<u32, Answer>>>,
+    },
+    /// The guest process, which sends the requests with its own handle.
+    Program(Icmp),
+}
+
+impl End {
+    /// # Safety
+    ///
+    /// `pipe` is an end of a pipe of messages, open for reading and writing at once, and the
+    /// caller's, who gives it away: it is closed also when this fails.
+    unsafe fn new(pipe: HANDLE, side: Side) -> io::Result<Arc<Self>> {
+        // SAFETY: the caller's contract.
+        let pipe = unsafe { Busy::new(pipe, close) }?;
+        let end = Arc::new(Self {
+            pipe,
+            reading: Mutex::new((Vec::new(), 0)),
+            side,
+        });
+        read_next(&end);
+        Ok(end)
+    }
+
+    fn reading(&self) -> MutexGuard<'_, (Vec<u8>, usize)> {
+        self.reading.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// The other side ended, or said what is no message: nothing more comes or goes.
+    fn over(&self) {
+        self.pipe.abandon();
+        match &self.side {
+            Side::Kernel { waiting, .. } => {
+                let waiting = waiting
+                    .lock()
+                    .unwrap_or_else(|held| held.into_inner())
+                    .take();
+                // Dropped unanswered: nothing came, and their room is given back.
+                drop(waiting);
+            }
+            // Requests that wait end with the handle, and their answers go nowhere.
+            Side::Program(icmp) => icmp.shut(),
+        }
+    }
+
+    /// Takes a whole message that came.
+    fn take(self: &Arc<Self>, message: &[u8]) -> Option<()> {
+        match &self.side {
+            Side::Kernel { waiting, .. } => {
+                let (number, came) = wire::answer_of(message)?;
+                let answer = (waiting.lock().unwrap_or_else(|held| held.into_inner()))
+                    .as_mut()
+                    .and_then(|waiting| waiting.remove(&number));
+                // An answer to a request that ended meanwhile goes nowhere.
+                if let Some(answer) = answer {
+                    answer.give(came);
+                }
+            }
+            Side::Program(icmp) => {
+                let (number, request, bytes) = wire::request_of(message)?;
+                let end = self.clone();
+                let answer = Answer::to(move |came: Option<Came>| {
+                    // The kernel's side that is gone hears nothing.
+                    let _ = write(&end.pipe, &wire::answer(number, came.as_ref()));
+                });
+                // A request that Windows did not take has nothing come back, which is said.
+                if request.to.is_ipv6() == icmp.ipv6 {
+                    let _ = icmp.ask(&request, bytes, answer);
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+unsafe fn close(pipe: HANDLE) {
+    // SAFETY: the caller's contract.
+    unsafe { CloseHandle(pipe) };
+}
+
+/// Reads the next message, or the rest of a long one, with the thread pool.
+fn read_next(end: &Arc<End>) {
+    let (to, room) = {
+        let mut reading = end.reading();
+        let (bytes, have) = &mut *reading;
+        if *have == 0 {
+            *bytes = vec![0; FIRST];
+        }
+        (bytes[*have..].as_mut_ptr(), bytes.len() - *have)
+    };
+    // SAFETY: the room is the end's, which what is under way keeps, and nobody else reads.
+    let started = end.pipe.start(end, came, |handle, under| unsafe {
+        ReadFile(handle, to, room as u32, std::ptr::null_mut(), under)
+    });
+    if started.is_err() {
+        end.over();
+    }
+}
+
+fn came(end: &Arc<End>, result: u32, count: usize) {
+    let message = {
+        let mut reading = end.reading();
+        let (bytes, have) = &mut *reading;
+        *have += count;
+        match result {
+            0 => {
+                let mut message = std::mem::take(bytes);
+                message.truncate(*have);
+                *have = 0;
+                Some(message)
+            }
+            // The rest of a long message comes into room of its length.
+            ERROR_MORE_DATA => match wire::length_of(&bytes[..*have]) {
+                Some(length) if length > *have && length <= LONGEST => {
+                    bytes.resize(length, 0);
+                    None
+                }
+                _ => {
+                    drop(reading);
+                    end.over();
+                    return;
+                }
+            },
+            _ => {
+                drop(reading);
+                end.over();
+                return;
+            }
+        }
+    };
+    if let Some(message) = message {
+        if end.take(&message).is_none() {
+            end.over();
+            return;
+        }
+    }
+    read_next(end);
+}
+
+/// Writes a whole message, and returns once the pipe has it. The thread pool is not told of
+/// it: the event's lowest bit says so.
+fn write(pipe: &Busy, message: &[u8]) -> Result<(), i32> {
+    let handle = pipe.handle().ok_or(GONE)?;
+    let length = u32::try_from(message.len()).map_err(|_| TOO_LONG)?;
+    // SAFETY: the call takes values only.
+    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if event.is_null() {
+        // SAFETY: the call only answers.
+        return Err(error_number(unsafe { GetLastError() }));
+    }
+    // SAFETY: zeros are a fresh one.
+    let mut under: OVERLAPPED = unsafe { std::mem::zeroed() };
+    under.hEvent = (event as usize | 1) as HANDLE;
+    let mut written = 0;
+    // SAFETY: the message and `under` stay where they are until the write is done, which this
+    // waits for when it was not at once.
+    let error = unsafe {
+        if WriteFile(
+            handle,
+            message.as_ptr(),
+            length,
+            std::ptr::null_mut(),
+            &mut under,
+        ) != 0
+        {
+            0
+        } else {
+            match GetLastError() {
+                ERROR_IO_PENDING if GetOverlappedResult(handle, &under, &mut written, 1) != 0 => 0,
+                ERROR_IO_PENDING => GetLastError(),
+                error => error,
+            }
+        }
+    };
+    // SAFETY: made above, and the write is done.
+    unsafe { CloseHandle(event) };
+    match error {
+        0 => Ok(()),
+        error => Err(error_number(error)),
+    }
+}
+
+/// The kernel's process's end of the pipe to the guest process that sends its requests.
+pub(super) struct Relay(Arc<End>);
+
+impl Relay {
+    pub(super) fn new(pipe: usize, ipv6: bool) -> Result<Self, i32> {
+        let side = Side::Kernel {
+            ipv6,
+            next: AtomicU32::new(0),
+            waiting: Mutex::new(Some(HashMap::new())),
+        };
+        // SAFETY: the caller gives the pipe away, which `serve` made for this.
+        let end = unsafe { End::new(pipe as HANDLE, side) };
+        let end = end.map_err(|error| error_number(error.raw_os_error().unwrap_or(0) as u32))?;
+        Ok(Self(end))
+    }
+}
+
+impl Asker for Relay {
     fn room(&self, length: usize) -> usize {
-        answer_room(self.ipv6, length)
+        let ipv6 = matches!(self.0.side, Side::Kernel { ipv6: true, .. });
+        // What the guest process keeps for the request while it waits.
+        answer_room(ipv6, length)
+    }
+
+    fn ended(&self) -> bool {
+        self.0.pipe.handle().is_none()
     }
 
     fn send(&self, request: &Request, bytes: &[u8], answer: Answer) -> Result<(), i32> {
-        self.ask(request, bytes, answer)
+        let Side::Kernel { next, waiting, .. } = &self.0.side else {
+            return Err(GONE);
+        };
+        let number = next.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut waiting = waiting.lock().unwrap_or_else(|held| held.into_inner());
+            waiting.as_mut().ok_or(GONE)?.insert(number, answer);
+        }
+        let written = write(&self.0.pipe, &wire::request(number, request, bytes));
+        if written.is_err() {
+            let mut waiting = waiting.lock().unwrap_or_else(|held| held.into_inner());
+            let answer = waiting.as_mut().and_then(|waiting| waiting.remove(&number));
+            drop(waiting);
+            // Nothing comes back for it, and its room is given back.
+            drop(answer);
+        }
+        written
     }
 
     fn close(&self) {
-        self.shut();
+        self.0.over();
     }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.0.over();
+    }
+}
+
+/// Both ends of a new pipe of messages that nobody else has: the one for the kernel's process,
+/// then this process's own.
+fn pair() -> io::Result<(HANDLE, HANDLE)> {
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    // A program in a container may have pipes at such a place only.
+    let name = format!(
+        r"\\.\pipe\LOCAL\dsx-echoes-{}-{:016x}",
+        std::process::id(),
+        RandomState::new().hash_one(MADE.fetch_add(1, Ordering::Relaxed))
+    );
+    let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: the name ends with a zero. The pipe is this call's alone: it fails when there is
+    // one of that name, and it takes one other end.
+    let theirs = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            KEPT,
+            KEPT,
+            0,
+            std::ptr::null(),
+        )
+    };
+    if theirs == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: as above.
+    let ours = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+            std::ptr::null_mut(),
+        )
+    };
+    let mode = PIPE_READMODE_MESSAGE;
+    // SAFETY: an end just opened, and the mode lives through the call.
+    let opened = ours != INVALID_HANDLE_VALUE
+        && unsafe { SetNamedPipeHandleState(ours, &mode, std::ptr::null(), std::ptr::null()) } != 0;
+    if !opened {
+        let error = io::Error::last_os_error();
+        // SAFETY: made above, and nobody else has them.
+        unsafe {
+            if ours != INVALID_HANDLE_VALUE {
+                CloseHandle(ours);
+            }
+            CloseHandle(theirs);
+        }
+        return Err(error);
+    }
+    Ok((theirs, ours))
+}
+
+pub(super) fn serve(ipv6: bool) -> io::Result<usize> {
+    let icmp = Icmp::open(ipv6)?;
+    let (theirs, ours) = pair()?;
+    // SAFETY: an end of the pipe just made, which nobody else has.
+    if let Err(error) = unsafe { End::new(ours, Side::Program(icmp)) } {
+        // SAFETY: as above.
+        unsafe { CloseHandle(theirs) };
+        return Err(error);
+    }
+    Ok(theirs as usize)
 }
 
 /// Why Windows did not take a request, as the kernel numbers it.
