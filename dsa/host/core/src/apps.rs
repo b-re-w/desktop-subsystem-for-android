@@ -9,6 +9,9 @@ use std::fmt;
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
 
+use crate::settings::SettingsStore;
+use crate::tasks::AppInfo;
+
 /// A short name for a shortcut's ID that any file name or bundle identifier can carry: an
 /// FNV-1a hash of it, in hex. Android takes any text as an ID, which a file name cannot always.
 pub fn shortcut_tag(id: &str) -> String {
@@ -156,6 +159,35 @@ impl fmt::Display for UninstallOutcome {
     }
 }
 
+/// The installed apps of a user's Android as the settings store keeps them, as they last
+/// listed: written as the local API's own message, which the store keeps as bytes, so a list
+/// kept by an earlier release still reads.
+pub trait LastApps: SettingsStore {
+    /// The installed apps of `user`'s Android as it last listed them, kept so they can be
+    /// shown and set up while it is stopped, even after the host restarted. `None` when none
+    /// were kept.
+    fn last_apps(&self, user: &str) -> Result<Option<Vec<AppInfo>>, String> {
+        use prost::Message;
+        let Some(kept) = self.last_apps_bytes(user)? else {
+            return Ok(None);
+        };
+        types::InstalledApps::decode(kept.bytes.as_slice())
+            .map(crate::host_api::installed_from_wire)
+            .map_err(|e| format!("the list of apps in {} is not usable: {e}", kept.place))
+    }
+
+    /// Keeps `apps` as the installed apps of `user`'s Android.
+    fn set_last_apps(&self, user: &str, apps: &[AppInfo]) -> Result<(), String> {
+        use prost::Message;
+        self.set_last_apps_bytes(
+            user,
+            &crate::host_api::installed_to_wire(Some(apps.to_vec())).encode_to_vec(),
+        )
+    }
+}
+
+impl<S: SettingsStore + ?Sized> LastApps for S {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +208,30 @@ mod tests {
             UninstallStatus::SystemApp
         );
         assert_eq!(UninstallStatus::from_control(99), UninstallStatus::Other);
+    }
+
+    #[test]
+    fn fr23_the_last_list_of_apps_outlives_the_service() {
+        use crate::settings::{FileSettings, GuestLayout};
+        let dir = std::env::temp_dir().join(format!("dsa-apps-last-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let user = "S-1-5-21-1-2-3-1001";
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
+        assert_eq!(store.last_apps(user).unwrap(), None, "nothing kept yet");
+        let apps = vec![AppInfo {
+            package_name: "com.example.clock".into(),
+            label: "Clock".into(),
+            icon_png: vec![0x89, b'P', b'N', b'G'],
+            version_name: "2.0".into(),
+            ..Default::default()
+        }];
+        store.set_last_apps(user, &apps).unwrap();
+        assert_eq!(
+            FileSettings::new(&dir, &GuestLayout::NONE)
+                .last_apps(user)
+                .unwrap(),
+            Some(apps)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

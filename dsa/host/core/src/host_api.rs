@@ -77,7 +77,7 @@ use crate::app_audio::{self as app_audio, AppAudioStream, AppAudioWatch, VolumeC
 use crate::app_windows::{
     self, AppWindowSettings, AppWindows, FullScreenDefaults, FullScreenPlace,
 };
-use crate::apps::{self, UninstallOutcome};
+use crate::apps::{self, LastApps, UninstallOutcome};
 use crate::background::{
     self, BackgroundApp, BackgroundCommand, BackgroundEvent, BackgroundWatch, MediaCommand,
     MediaSession, Playback,
@@ -2377,8 +2377,11 @@ impl ServiceSettings {
                     settings.app_top_edge_reveal,
                 ),
                 // An older service sends none: its renderer chooses as `auto` does.
-                vulkan_driver: crate::settings::normalise_vulkan_driver(&settings.vulkan_driver)
-                    .unwrap_or_else(|_| crate::settings::VULKAN_DRIVERS[0].to_string()),
+                vulkan_driver: crate::settings::normalise_vulkan_driver(
+                    &settings.vulkan_driver,
+                    crate::IDENTITY.short,
+                )
+                .unwrap_or_else(|_| crate::settings::VULKAN_DRIVERS[0].to_string()),
                 guest,
             },
             facts: ServiceFacts {

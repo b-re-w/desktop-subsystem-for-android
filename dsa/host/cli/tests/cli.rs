@@ -3906,8 +3906,9 @@ fn fr23_dsa_apps_list_if_running_does_not_start_a_stopped_android() {
 
 #[test]
 fn fr23_dsa_apps_list_if_running_shows_the_kept_apps_of_a_stopped_android() {
+    use dsa_host_core::apps::LastApps;
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
-    use dsa_host_core::settings::{MemorySettings, SettingsStore};
+    use dsa_host_core::settings::MemorySettings;
     let ((listener, _, user), endpoint) = local_pair();
     let store = Arc::new(MemorySettings::default());
     // What the service kept the last time Android listed its apps, before the host restarted.

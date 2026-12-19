@@ -999,8 +999,11 @@ impl Change {
         }
         match name {
             "render-gpu" => Ok(Change::RenderGpu(value.to_string())),
-            "vulkan-driver" => dsa_host_core::settings::normalise_vulkan_driver(value)
-                .map(Change::VulkanDriver),
+            "vulkan-driver" => dsa_host_core::settings::normalise_vulkan_driver(
+                value,
+                dsa_host_core::IDENTITY.short,
+            )
+            .map(Change::VulkanDriver),
             "freeze" => switch().map(Change::Freeze),
             "clipboard" => switch().map(Change::Clipboard),
             "links-in-android" => switch().map(Change::LinksInAndroid),
