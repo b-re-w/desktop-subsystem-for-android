@@ -215,3 +215,4 @@ pub mod vulkan_driver;
 pub mod window_manager;
 #[cfg(windows)]
 pub mod window_monitors;
+pub mod window_names;

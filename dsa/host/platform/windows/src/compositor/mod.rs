@@ -107,7 +107,8 @@ use self::frames::FrameRouter;
 use self::hosts::{HostLauncher, ManagerEvent, ManagerSetup};
 use self::log::{note, CompositorLogger};
 use self::present::Gpu;
-use self::single_instance::DEFAULT_MUTEX_NAME;
+/// The named mutex in the session namespace that keeps one DSA window manager per session.
+pub const DEFAULT_MUTEX_NAME: &str = r"Local\DSA_Compositor_SingleInstance";
 use crate::guest_address::{self, GuestAddress};
 use crate::pipe::{current_user_only_sddl, NamedPipeConnector, NamedPipeListener};
 use crate::start_menu::StartMenuSetup;

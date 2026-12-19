@@ -1,6 +1,6 @@
-//! What a task window says about itself to other DSA processes on the computer, for
-//! measurements: its task, and when it presented its first frame and when that frame was
-//! shown. And the message `dsa tap` sends a task window before a press it injects, so the
+//! What a task window says about itself to the subsystem's other processes on the computer,
+//! for measurements: its task, and when it presented its first frame and when that frame was
+//! shown. And the message the command line sends a task window before a press it injects, so the
 //! window's input trace has the press and watches the pixels around it.
 //!
 //! Each fact is a window property, which any process of the same user can read. Times are on
@@ -20,28 +20,25 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SMTO_ABORTIFHUNG,
 };
 
-/// The class of every task window.
-pub const TASK_WINDOW_CLASS: &str = "DsaAppWindow";
+use crate::window_names::{WindowNames, DSA_WINDOW_NAMES};
 
-/// The task a window shows: its ID plus one.
-const TASK_PROPERTY: &str = "DsaTaskId";
-/// When the window presented its first frame.
-pub const FIRST_FRAME_PROPERTY: &str = "DsaFirstFramePresented";
-/// When the window's first frame was shown on the screen, at the vertical blank.
-pub const FIRST_SHOWN_PROPERTY: &str = "DsaFirstFrameShown";
-
-/// The registered message that tells a task window a press is coming at a point: the task
-/// in `wParam`, the point in guest pixels in `lParam` (x in the low 16 bits, y in the next
-/// 16). The window answers 1 when it is the task's window.
-const TRACE_PRESS_MESSAGE: &str = "DsaTracePress";
+/// The class of every DSA task window.
+pub const TASK_WINDOW_CLASS: &str = DSA_WINDOW_NAMES.task_window_class;
+/// When a DSA window presented its first frame.
+pub const FIRST_FRAME_PROPERTY: &str = DSA_WINDOW_NAMES.first_frame_property;
+/// When a DSA window's first frame was shown on the screen, at the vertical blank.
+pub const FIRST_SHOWN_PROPERTY: &str = DSA_WINDOW_NAMES.first_shown_property;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// The registered message number of [`TRACE_PRESS_MESSAGE`].
-pub fn trace_press_message() -> u32 {
-    let name = wide(TRACE_PRESS_MESSAGE);
+/// The registered message number of the message that tells a task window a press is coming
+/// at a point ([`WindowNames::trace_press_message`]): the task in `wParam`, the point in guest
+/// pixels in `lParam` (x in the low 16 bits, y in the next 16). The window answers 1 when it
+/// is the task's window.
+pub fn trace_press_message_of(names: &WindowNames) -> u32 {
+    let name = wide(names.trace_press_message);
     // SAFETY: the name lives through the call.
     unsafe { RegisterWindowMessageW(name.as_ptr()) }
 }
@@ -72,21 +69,16 @@ fn get(hwnd: isize, name: &str) -> isize {
 }
 
 /// Says on the window `hwnd` that it shows task `task_id`.
-pub fn mark_task(hwnd: isize, task_id: i32) {
-    set(hwnd, TASK_PROPERTY, task_id as isize + 1);
-    announce(MARKS_EVENT);
+pub fn mark_task_of(names: &WindowNames, hwnd: isize, task_id: i32) {
+    set(hwnd, names.task_property, task_id as isize + 1);
+    announce(names.marks_event);
 }
 
 /// Says on the window `hwnd` that `name` happened at `at` on the host clock.
-pub fn mark_time(hwnd: isize, name: &str, at: Duration) {
+pub fn mark_time_of(names: &WindowNames, hwnd: isize, name: &str, at: Duration) {
     set(hwnd, name, at.as_micros() as isize + 1);
-    announce(MARKS_EVENT);
+    announce(names.marks_event);
 }
-
-/// The event that says a task window of this session changed what it says about itself. A
-/// window property gives no notice when it is set, so a process that waits for a mark waits
-/// for this event instead of reading the windows on a timer ([`MarksChanged`]).
-const MARKS_EVENT: &str = r"Local\dsa-window-marks";
 
 /// Opens or makes the event `name` (manual reset, so every waiter wakes).
 fn marks_event(name: &str) -> Option<HANDLE> {
@@ -119,9 +111,11 @@ pub struct MarksChanged {
 unsafe impl Send for MarksChanged {}
 
 impl MarksChanged {
-    /// The watch of this session's task windows.
-    pub fn new() -> Result<MarksChanged, String> {
-        MarksChanged::named(MARKS_EVENT)
+    /// The watch of this session's task windows. A window property gives no notice when it is
+    /// set, so a process that waits for a mark waits for the event
+    /// [`WindowNames::marks_event`] instead of reading the windows on a timer.
+    pub fn of(names: &WindowNames) -> Result<MarksChanged, String> {
+        MarksChanged::named(names.marks_event)
     }
 
     fn named(name: &str) -> Result<MarksChanged, String> {
@@ -145,7 +139,7 @@ impl MarksChanged {
     /// Waits until a mark was set since the [`arm`](Self::arm), or until `deadline`. True when
     /// a mark was set.
     pub fn wait_until(&self, deadline: Instant) -> bool {
-        crate::stop_event::wait_until_deadline(Some(deadline), |millis| {
+        dsx_base::wait::wait_until_deadline(Some(deadline), |millis| {
             // SAFETY: this value's own event; INFINITE is never asked for with a deadline.
             unsafe { WaitForSingleObject(self.event, millis) }
         }) == WAIT_OBJECT_0
@@ -166,8 +160,8 @@ pub fn read_time(hwnd: isize, name: &str) -> Option<Duration> {
 }
 
 /// The windows of every task window host of this desktop, with the task each shows.
-pub fn task_windows() -> Vec<(isize, i32)> {
-    let class = wide(TASK_WINDOW_CLASS);
+pub fn task_windows_of(names: &WindowNames) -> Vec<(isize, i32)> {
+    let class = wide(names.task_window_class);
     let mut found = Vec::new();
     let mut after: *mut c_void = std::ptr::null_mut();
     loop {
@@ -183,7 +177,7 @@ pub fn task_windows() -> Vec<(isize, i32)> {
         if hwnd.is_null() {
             break;
         }
-        let task = get(hwnd as isize, TASK_PROPERTY);
+        let task = get(hwnd as isize, names.task_property);
         if task > 0 {
             found.push((hwnd as isize, (task - 1) as i32));
         }
@@ -193,8 +187,8 @@ pub fn task_windows() -> Vec<(isize, i32)> {
 }
 
 /// The window of task `task_id`, when one is open.
-pub fn task_window(task_id: i32) -> Option<isize> {
-    task_windows()
+pub fn task_window_of(names: &WindowNames, task_id: i32) -> Option<isize> {
+    task_windows_of(names)
         .into_iter()
         .find(|(_, task)| *task == task_id)
         .map(|(hwnd, _)| hwnd)
@@ -202,17 +196,17 @@ pub fn task_window(task_id: i32) -> Option<isize> {
 
 /// Tells the window of task `task_id` that a press is coming at `point` in guest pixels.
 /// Returns whether the window took it; a window whose input trace is off does not.
-pub fn trace_press(task_id: i32, point: (u32, u32)) -> bool {
-    let Some(hwnd) = task_window(task_id) else {
+pub fn trace_press_of(names: &WindowNames, task_id: i32, point: (u32, u32)) -> bool {
+    let Some(hwnd) = task_window_of(names, task_id) else {
         return false;
     };
     let mut answer: usize = 0;
-    // SAFETY: a message to a window of another process, which only DSA's task windows
-    // handle; `answer` is a local. The window is not one of any other program's.
+    // SAFETY: a message to a window of another process, which only the subsystem's task
+    // windows handle; `answer` is a local. The window is not one of any other program's.
     let sent = unsafe {
         SendMessageTimeoutW(
             hwnd as *mut c_void,
-            trace_press_message(),
+            trace_press_message_of(names),
             task_id as usize,
             pack_point(point),
             SMTO_ABORTIFHUNG,
@@ -221,6 +215,41 @@ pub fn trace_press(task_id: i32, point: (u32, u32)) -> bool {
         )
     };
     sent != 0 && answer == 1
+}
+
+/// The registered message number of the message that tells a DSA task window a press is coming.
+pub fn trace_press_message() -> u32 {
+    trace_press_message_of(&DSA_WINDOW_NAMES)
+}
+
+/// Says on the DSA window `hwnd` that it shows task `task_id`.
+pub fn mark_task(hwnd: isize, task_id: i32) {
+    mark_task_of(&DSA_WINDOW_NAMES, hwnd, task_id)
+}
+
+/// Says on the DSA window `hwnd` that `name` happened at `at` on the host clock.
+pub fn mark_time(hwnd: isize, name: &str, at: Duration) {
+    mark_time_of(&DSA_WINDOW_NAMES, hwnd, name, at)
+}
+
+/// The watch of this session's DSA task windows.
+pub fn marks_changed() -> Result<MarksChanged, String> {
+    MarksChanged::of(&DSA_WINDOW_NAMES)
+}
+
+/// The windows of every DSA task window host of this desktop, with the task each shows.
+pub fn task_windows() -> Vec<(isize, i32)> {
+    task_windows_of(&DSA_WINDOW_NAMES)
+}
+
+/// The DSA window of task `task_id`, when one is open.
+pub fn task_window(task_id: i32) -> Option<isize> {
+    task_window_of(&DSA_WINDOW_NAMES, task_id)
+}
+
+/// Tells the DSA window of task `task_id` that a press is coming at `point` in guest pixels.
+pub fn trace_press(task_id: i32, point: (u32, u32)) -> bool {
+    trace_press_of(&DSA_WINDOW_NAMES, task_id, point)
 }
 
 #[cfg(test)]
