@@ -82,7 +82,7 @@ pub fn take(
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let spawned = std::thread::Builder::new()
-        .name("dsa-app-window-screenshot".into())
+        .name(presenter.looks().names.thread("app-window-screenshot"))
         .spawn(move || {
             if let Err(why) = shoot(&presenter, hwnd, prefix) {
                 note(
