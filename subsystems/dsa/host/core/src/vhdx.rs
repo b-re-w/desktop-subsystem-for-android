@@ -13,7 +13,7 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
 /// The host core's reading at an offset, which a VHDX's virtual disk also offers.
-pub use dsa_host_core::read_at::{RawDisk, ReadAt};
+pub use crate::read_at::{RawDisk, ReadAt};
 
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
