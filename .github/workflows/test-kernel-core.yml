@@ -552,12 +552,19 @@ jobs:
 
       # The kernel's first program, tests/init_arm64.S, in a guest process of its own: its code
       # runs in its compartment, and its system calls reach the kernel. It makes the same checks
-      # as the x86-64 program, with the same lines, and ends with status 7 as that one does.
+      # as the x86-64 program, with the same lines, and ends with status 7 as that one does. A
+      # runner whose hypervisor makes no compartments (GitHub's hosted ARM64 runners) passes
+      # over it, as the compartment tests above do, and says so.
       - name: Run the kernel's first program in a guest process
         working-directory: dsx
         env:
           ECHO_PIPE: '\\.\pipe\dsx.test.echo'
         run: |
+          cargo build -q -p dsx-syscall --example hypervisor
+          if ! target/debug/examples/hypervisor.exe; then
+            echo "::notice::the first program did not run: this runner's hypervisor makes no compartments"
+            exit 0
+          fi
           cargo build -q -p dsx-process --bins --example lose --example echo
           # A folder of the host with a file and a folder, which the program mounts.
           mkdir -p "$RUNNER_TEMP/shared/inner"
