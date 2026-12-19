@@ -265,44 +265,4 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
 }
 
 /// What a window host remembers of its app, as files in a folder of the user's DSA folder.
-pub struct PlacesIn(pub std::path::PathBuf);
-
-impl dsx_window::records::AppPlaces for PlacesIn {
-    fn closed_size(
-        &self,
-        package: &str,
-    ) -> Option<dsa_host_core::compositor::window_monitor::ClosedSize> {
-        dsa_host_core::compositor::window_monitor::remembered_closed_size(&self.0, package)
-    }
-
-    fn remember_closed_size(
-        &self,
-        package: &str,
-        closed: dsa_host_core::compositor::window_monitor::ClosedSize,
-    ) -> Result<(), String> {
-        dsa_host_core::compositor::window_monitor::remember_closed_size(&self.0, package, closed)
-    }
-
-    fn monitor(&self, package: &str) -> Option<String> {
-        dsa_host_core::compositor::window_monitor::remembered_monitor(&self.0, package)
-    }
-
-    fn remember_monitor(&self, package: &str, id: &str) -> Result<(), String> {
-        dsa_host_core::compositor::window_monitor::remember_monitor(&self.0, package, id)
-    }
-
-    fn overlay_plane(
-        &self,
-        package: &str,
-    ) -> Option<dsa_host_core::compositor::overlay_windows::Anchor> {
-        dsa_host_core::compositor::overlay_windows::remembered(&self.0, package)
-    }
-
-    fn remember_overlay_plane(
-        &self,
-        package: &str,
-        anchor: dsa_host_core::compositor::overlay_windows::Anchor,
-    ) -> Result<(), String> {
-        dsa_host_core::compositor::overlay_windows::remember(&self.0, package, anchor)
-    }
-}
+pub use dsa_host_core::compositor::window_monitor::PlacesIn;

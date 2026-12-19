@@ -5,7 +5,6 @@
 //! through [`ManagerSide`]. [`run_loop`] runs the manager until the window manager stops.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
@@ -20,12 +19,11 @@ use dsa_host_core::compositor::window_hosts::{to_wire, HostId, HostedApp, ToHost
 use dsa_host_core::compositor::window_manager::{
     Focus, Manager, ManagerEvent, Platform, ProgramIcon, Route,
 };
-use dsa_host_core::compositor::window_monitor::{
-    remember_closed_size, remembered_closed_size, remembered_monitor, ClosedSize, DesktopMonitor,
-};
+use dsa_host_core::compositor::window_monitor::{ClosedSize, DesktopMonitor};
 use dsa_host_core::tasks::TaskRequest;
 use dsa_transport::Stop;
 use dsx_window::program_names::names;
+use dsx_window::records::AppPlaces;
 use objc2::msg_send;
 use objc2::runtime::AnyObject;
 
@@ -70,8 +68,8 @@ pub struct MacPlatform<A, P> {
     covers_wake: Wakes<A, P>,
     /// What the window hosts say of their windows being covered.
     covers: Arc<Covers>,
-    /// Where what is remembered of each app's last window is kept.
-    records: PathBuf,
+    /// What is remembered of each app's last window.
+    records: Arc<dyn AppPlaces>,
 }
 
 impl<A, P> MacPlatform<A, P> {
@@ -86,7 +84,7 @@ impl<A, P> MacPlatform<A, P> {
         look: Wakes<A, P>,
         covers_wake: Wakes<A, P>,
         covers: Arc<Covers>,
-        records: PathBuf,
+        records: Arc<dyn AppPlaces>,
     ) -> MacPlatform<A, P> {
         MacPlatform {
             links: HashMap::new(),
@@ -105,7 +103,7 @@ impl<A: HostedApp + Send + 'static, P: Send + 'static> Platform for MacPlatform<
     type App = A;
     type PinRequest = P;
     type Link = Arc<HostLink>;
-    type Records = PathBuf;
+    type Records = Arc<dyn AppPlaces>;
 
     fn now(&mut self) -> Instant {
         Instant::now()
@@ -316,25 +314,29 @@ impl<A: HostedApp + Send + 'static, P: Send + 'static> Platform for MacPlatform<
         super::screens::band_at(dpi)
     }
 
-    fn records(&mut self) -> Option<PathBuf> {
-        Some(self.records.clone())
+    fn records(&mut self) -> Option<Arc<dyn AppPlaces>> {
+        Some(Arc::clone(&self.records))
     }
 
-    fn remembered_monitor(&mut self, apps: &PathBuf, package: &str) -> Option<String> {
-        remembered_monitor(apps, package)
+    fn remembered_monitor(&mut self, places: &Arc<dyn AppPlaces>, package: &str) -> Option<String> {
+        places.monitor(package)
     }
 
-    fn remembered_closed_size(&mut self, apps: &PathBuf, package: &str) -> Option<ClosedSize> {
-        remembered_closed_size(apps, package)
+    fn remembered_closed_size(
+        &mut self,
+        places: &Arc<dyn AppPlaces>,
+        package: &str,
+    ) -> Option<ClosedSize> {
+        places.closed_size(package)
     }
 
     fn remember_closed_size(
         &mut self,
-        apps: &PathBuf,
+        places: &Arc<dyn AppPlaces>,
         package: &str,
         closed: ClosedSize,
     ) -> Result<(), String> {
-        remember_closed_size(apps, package, closed)
+        places.remember_closed_size(package, closed)
     }
 
     /// Nothing to tell: on a Mac the game controllers follow the front app (`dsa-devices`
