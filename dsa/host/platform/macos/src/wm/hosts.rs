@@ -23,7 +23,7 @@ use dsa_host_core::compositor::window_hosts::{
 };
 use dsa_host_core::compositor::window_manager::ManagerEvent;
 use dsa_host_core::host_api::HostApiClient;
-use dsa_host_unix::socket::{current_uid, UnixLocalConnector, UnixLocalListener};
+use dsa_host_unix::socket::{UnixLocalConnector, UnixLocalListener};
 use dsa_protocol::window_host::types::envelope::Body;
 use dsa_protocol::window_host::HandshakeError;
 use dsa_protocol::window_host::{decode, encode_body};
@@ -31,10 +31,9 @@ use dsa_transport::local::LocalListener;
 use dsa_transport::{Closer, Connection, FrameSender, Stop, StopRegistration, TransportError};
 
 use super::covers::Covers;
-use super::log;
 use super::present::Presenter;
 use super::program_end::{ProgramWatch, EXIT_WAIT};
-use super::run::Wake;
+use dsx_window::program_names::names;
 
 /// The build the window manager names itself by to the window hosts.
 pub const BUILD: &str = concat!("dsa-wm ", env!("CARGO_PKG_VERSION"));
@@ -48,6 +47,27 @@ pub fn connect(host_api: &Path) -> Result<HostApiClient, String> {
         path: host_api.to_path_buf(),
     };
     HostApiClient::connect(&mut connector, BUILD, CALL_TIMEOUT).map_err(|e| e.to_string())
+}
+
+/// What wakes the window manager's loop, with the subsystem's app (`A`) and pin request
+/// (`P`) types.
+pub enum Wake<A, P> {
+    /// An event for the manager.
+    Manager(ManagerEvent<Arc<HostLink>, A, P>),
+    /// A frame came to wait for its window host's answer with a deadline earlier than the loop
+    /// knew of ([`Presenter::next_due`]).
+    Frames,
+}
+
+/// The window manager's socket at `socket` (mode 0600), its folder made first. An error when
+/// it cannot be made.
+pub fn bind(socket: &Path) -> Result<UnixLocalListener, String> {
+    if let Some(folder) = socket.parent() {
+        std::fs::create_dir_all(folder)
+            .map_err(|e| format!("creating {}: {e}", folder.display()))?;
+    }
+    UnixLocalListener::bind(socket, 0o600)
+        .map_err(|e| format!("listening on {}: {e}", socket.display()))
 }
 
 /// How long a window host may take over its handshake.
@@ -124,25 +144,22 @@ impl HostLink {
     }
 }
 
-/// Listens on `socket` for window hosts until `stop` is set. An error when the socket cannot
-/// be made.
-pub fn listen(
-    socket: &Path,
-    events: Sender<Wake>,
+/// Takes window hosts from `listener` until `stop` is set: only those of `own`, the user the
+/// window manager runs as, which the manager names itself to as `build`. An error when no
+/// thread can serve them.
+#[allow(clippy::too_many_arguments)]
+pub fn listen<A: Send + 'static, P: Send + 'static>(
+    mut listener: Box<dyn LocalListener>,
+    own: String,
+    build: &'static str,
+    events: Sender<Wake<A, P>>,
     presenter: Arc<Presenter>,
     covers: Arc<Covers>,
     stop: Stop,
 ) -> Result<(), String> {
-    if let Some(folder) = socket.parent() {
-        std::fs::create_dir_all(folder)
-            .map_err(|e| format!("creating {}: {e}", folder.display()))?;
-    }
-    let mut listener = UnixLocalListener::bind(socket, 0o600)
-        .map_err(|e| format!("listening on {}: {e}", socket.display()))?;
     thread::Builder::new()
-        .name("dsa-wm-hosts".into())
+        .name(names().thread("hosts"))
         .spawn(move || {
-            let own = format!("uid:{}", current_uid());
             let mut next = 1u64;
             // The accept sleeps until a window host connects; the stop ends it at once.
             let _closing = stop.close_on_stop(listener.closer());
@@ -159,7 +176,7 @@ pub fn listen(
                         if stop.is_stopped() {
                             break;
                         }
-                        log(&format!(
+                        names().log(&format!(
                             "could not take an app window's connection: {error}"
                         ));
                         if error == TransportError::Closed {
@@ -169,8 +186,10 @@ pub fn listen(
                             Release::Released => continue,
                             Release::Ended => break,
                             Release::NothingHeld => {
-                                log("no app window is connected whose end could give back what \
-                                     the listener lacks, so no more app windows are taken");
+                                names().log(
+                                    "no app window is connected whose end could give back what \
+                                     the listener lacks, so no more app windows are taken",
+                                );
                                 break;
                             }
                         }
@@ -178,7 +197,7 @@ pub fn listen(
                 };
                 // The socket is the user's alone; anyone else is refused all the same.
                 if peer.user != own {
-                    log(&format!(
+                    names().log(&format!(
                         "refused a window host of another user ({})",
                         peer.user
                     ));
@@ -194,11 +213,11 @@ pub fn listen(
                 );
                 let hold = held.hold();
                 let _ = thread::Builder::new()
-                    .name("dsa-wm-host".into())
+                    .name(names().thread("host"))
                     .spawn(move || {
                         // Dropped after the connection, which `serve` ends first.
                         let _hold = hold;
-                        serve(connection, id, events, presenter, covers, stop)
+                        serve(connection, id, build, events, presenter, covers, stop)
                     });
             }
         })
@@ -214,36 +233,37 @@ fn refusal_is_worth_logging(why: &str) -> bool {
     why != HandshakeError::Transport(TransportError::Closed).to_string()
 }
 
-fn serve(
+fn serve<A, P>(
     mut connection: Box<dyn Connection>,
     id: HostId,
-    events: Sender<Wake>,
+    build: &str,
+    events: Sender<Wake<A, P>>,
     presenter: Arc<Presenter>,
     covers: Arc<Covers>,
     stop: Stop,
 ) {
-    let attach = match accept_window_host(&mut *connection, BUILD, HANDSHAKE) {
+    let attach = match accept_window_host(&mut *connection, build, HANDSHAKE) {
         Ok(attach) => attach,
         Err(why) => {
             if refusal_is_worth_logging(&why) {
-                log(&format!("refused an app window's connection: {why}"));
+                names().log(&format!("refused an app window's connection: {why}"));
             }
             return;
         }
     };
     // There is no GPU to name: a Mac's window hosts show the frames on the system's GPU.
     if let Err(why) = answer_attached(&mut *connection, None) {
-        log(&why);
+        names().log(&why);
         return;
     }
     let Some(sender) = connection.try_clone_sender() else {
-        log("an app window's connection cannot be shared");
+        names().log("an app window's connection cannot be shared");
         return;
     };
     let (link, _closing) = match link_to(&*connection, id, attach.process_id, sender, &stop) {
         Ok(linked) => linked,
         Err(why) => {
-            log(&why);
+            names().log(&why);
             return;
         }
     };
@@ -264,16 +284,16 @@ fn serve(
             &mut *connection,
             &link,
             &events,
-            &presenter,
+            &|window, sequence, at| presenter.presented(id, window, sequence, at),
             &covers,
             stop.flag(),
         );
         if let Some(error) = broke {
-            // Its windows close with it and Android ends their tasks, or, when it crashed, it
+            // Its windows close with it and the guest ends their tasks, or, when it crashed, it
             // starts again with its windows; the log says which it was.
             let end = watch.end(EXIT_WAIT);
             exit = end.status();
-            log(&format!(
+            names().log(&format!(
                 "{package}'s window program (process {process_id}) is gone: {error} ({})",
                 end.describe()
             ));
@@ -319,11 +339,13 @@ fn next_frame(connection: &mut dyn Connection) -> Result<Vec<u8>, TransportError
 
 /// Reads the window host's messages until it goes or the window manager stops. Returns why
 /// the connection broke when it broke without the window manager ending it.
-fn read(
+/// Each frame a window's host showed goes to `presented`, with the window, the frame's sequence
+/// and when it was told.
+fn read<A, P>(
     connection: &mut dyn Connection,
     link: &HostLink,
-    events: &Sender<Wake>,
-    presenter: &Presenter,
+    events: &Sender<Wake<A, P>>,
+    presented: &dyn Fn(i32, u64, Instant),
     covers: &Covers,
     stop: &AtomicBool,
 ) -> Option<TransportError> {
@@ -337,7 +359,7 @@ fn read(
         };
         let Ok(envelope) = decode(&frame) else {
             if !malformed_logged {
-                log("dropped a malformed message from an app window");
+                names().log("dropped a malformed message from an app window");
                 malformed_logged = true;
             }
             continue;
@@ -345,8 +367,8 @@ fn read(
         let Some(body) = envelope.body else {
             continue;
         };
-        if let Body::FramePresented(presented) = &body {
-            presenter.presented(id, presented.task_id, presented.sequence, Instant::now());
+        if let Body::FramePresented(shown) = &body {
+            presented(shown.task_id, shown.sequence, Instant::now());
         } else if let Body::WindowCovered(covered) = &body {
             covers.reported(id, covered.task_id, covered.covered);
         } else if let Some(report) = report_from_wire(&body) {
