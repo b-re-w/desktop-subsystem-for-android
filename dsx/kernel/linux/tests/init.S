@@ -126,9 +126,8 @@
  *
  * Then it checks connections to programs of the host: 35. one sends back what it is sent. The
  * program sends it much at once and has it all back, says what a word there and back costs,
- * and finds the connection ended when it ended it. Then the program starts again: the device
- * opened before says it went away, and one opened after says when it listens again, where it
- * is reached. Where the host gave no such program it passes over the check.
+ * and finds the connection ended when it ended it. Where the host gave no such program it
+ * passes over the check.
  *
  * Then it checks pages that a program brings itself: 36. a page that is not there is waited for
  * until the program's handler of a signal brings it, and the kernel does not wait for one. The
@@ -173,6 +172,12 @@
  * counts them. The host's file of that file holds none of what it wrote, only
  * cipher text. A file it removes leaves its host's file, empty, for the next file of the
  * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
+ *
+ * Then it checks a program of the host that starts again: 40. the program of the thirty-fifth
+ * check, asked to, lets the connection go and makes its pipe anew. The device opened before says
+ * that the program went away, and one opened after says when it listens again, where it is
+ * reached. Nobody tries on a timer meanwhile. Where the host gave no such program it passes over
+ * the check. When it fails, it says at which line and with what the call there returned.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -391,6 +396,8 @@
 #define DATA_CHUNKS	128
 /* Where in this file the thirty-ninth check is, for what it says when it fails there. */
 #define DATA_STEP	movl	$__LINE__, data_step(%rip)
+/* The same, for the fortieth check. */
+#define AGAIN_STEP	movl	$__LINE__, again_step(%rip)
 #define DATA_KEPT_AT	5000
 #define NUMBERS		(80 * PAGE)
 #define IN_NUMBERS	217096
@@ -2765,105 +2772,6 @@ probed_fault_after:
 	testq	%rax, %rax
 	jnz	failed
 
-	/*
-	 * The program starts again: asked to, it lets the connection go and makes its pipe anew.
-	 * The device opened before says that the program went away, and one opened after says when
-	 * it listens again. Nobody tries on a timer meanwhile.
-	 */
-	movl	$2, %eax		/* open */
-	leaq	link_path(%rip), %rdi
-	movl	$O_RDWR, %esi
-	syscall
-	movl	$178, %ebx
-	testq	%rax, %rax
-	js	failed
-	movq	%rax, %r13		/* the device, opened before the program went */
-	movq	%rax, %rdi
-	movl	$16, %eax		/* ioctl */
-	movl	$HOSTED_LINK_CONNECT, %esi
-	syscall
-	testq	%rax, %rax
-	js	failed
-	movq	%rax, %r12
-	movl	$1, %eax		/* write */
-	movq	%r12, %rdi
-	leaq	link_again(%rip), %rsi
-	movl	$8, %edx
-	syscall
-	movl	$179, %ebx
-	cmpq	$8, %rax
-	jne	failed
-	movl	%r13d, link_wait(%rip)
-	movw	$1, link_wait + 4(%rip)	/* POLLIN */
-	movl	$7, %eax		/* poll, for as long as it takes */
-	leaq	link_wait(%rip), %rdi
-	movl	$1, %esi
-	movl	$-1, %edx
-	syscall
-	movl	$172, %ebx
-	cmpq	$1, %rax
-	jne	failed
-	testw	$0x10, link_wait + 6(%rip)	/* POLLHUP */
-	jz	failed
-	movl	$3, %eax		/* close */
-	movq	%r12, %rdi
-	syscall
-	movl	$3, %eax		/* close */
-	movq	%r13, %rdi
-	syscall
-	movl	$2, %eax		/* open */
-	leaq	link_path(%rip), %rdi
-	movl	$O_RDWR, %esi
-	syscall
-	movl	$178, %ebx
-	testq	%rax, %rax
-	js	failed
-	movq	%rax, %r13
-	movl	%r13d, link_wait(%rip)
-	movw	$1, link_wait + 4(%rip)	/* POLLIN */
-	movl	$7, %eax		/* poll, for as long as it takes */
-	leaq	link_wait(%rip), %rdi
-	movl	$1, %esi
-	movl	$-1, %edx
-	syscall
-	movl	$173, %ebx
-	cmpq	$1, %rax
-	jne	failed
-	cmpw	$1, link_wait + 6(%rip)	/* POLLIN, and no POLLHUP */
-	jne	failed
-	/* And it is reached there. */
-	movl	$16, %eax		/* ioctl */
-	movq	%r13, %rdi
-	movl	$HOSTED_LINK_CONNECT, %esi
-	syscall
-	movl	$178, %ebx
-	testq	%rax, %rax
-	js	failed
-	movq	%rax, %r12
-	movl	$1, %eax		/* write */
-	movq	%r12, %rdi
-	leaq	text(%rip), %rsi
-	movl	$8, %edx
-	syscall
-	movl	$179, %ebx
-	cmpq	$8, %rax
-	jne	failed
-	xorl	%eax, %eax		/* read */
-	syscall
-	movl	$74, %ebx
-	cmpq	$8, %rax
-	jne	failed
-	movl	$3, %eax		/* close */
-	movq	%r12, %rdi
-	syscall
-	movl	$3, %eax		/* close */
-	movq	%r13, %rdi
-	syscall
-	movl	$1, %eax		/* write */
-	movl	$1, %edi
-	leaq	link_back(%rip), %rsi
-	movl	$(link_back_end - link_back), %edx
-	syscall
 9:
 	/* 36. In a child, so that what it has mapped goes with it. */
 	leaq	bringer(%rip), %rbx
@@ -3382,6 +3290,108 @@ probed_fault_after:
 	DATA_STEP
 	syscall
 data_done:
+	/*
+	 * 40. The device of the thirty-fifth check, which is there only when the host gave the
+	 * program. Then the program starts again.
+	 */
+	movl	$2, %eax		/* open */
+	leaq	link_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	AGAIN_STEP
+	syscall
+	cmpq	$-ENOENT, %rax
+	je	again_done
+	testq	%rax, %rax
+	js	again_failed
+	movq	%rax, %r13		/* the device, opened before the program went */
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$HOSTED_LINK_CONNECT, %esi
+	AGAIN_STEP
+	syscall
+	testq	%rax, %rax
+	js	again_failed
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	link_again(%rip), %rsi
+	movl	$8, %edx
+	AGAIN_STEP
+	syscall
+	cmpq	$8, %rax
+	jne	again_failed
+	movl	%r13d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll, for as long as it takes */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$-1, %edx
+	AGAIN_STEP
+	syscall
+	cmpq	$1, %rax
+	jne	again_failed
+	testw	$0x10, link_wait + 6(%rip)	/* POLLHUP: the program went away */
+	jz	again_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$2, %eax		/* open */
+	leaq	link_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	AGAIN_STEP
+	syscall
+	testq	%rax, %rax
+	js	again_failed
+	movq	%rax, %r13
+	movl	%r13d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll, for as long as it takes */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$-1, %edx
+	AGAIN_STEP
+	syscall
+	cmpq	$1, %rax
+	jne	again_failed
+	cmpw	$1, link_wait + 6(%rip)	/* POLLIN, and no POLLHUP: it listens again */
+	jne	again_failed
+	/* And it is reached there. */
+	movl	$16, %eax		/* ioctl */
+	movq	%r13, %rdi
+	movl	$HOSTED_LINK_CONNECT, %esi
+	AGAIN_STEP
+	syscall
+	testq	%rax, %rax
+	js	again_failed
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	AGAIN_STEP
+	syscall
+	cmpq	$8, %rax
+	jne	again_failed
+	xorl	%eax, %eax		/* read */
+	AGAIN_STEP
+	syscall
+	cmpq	$8, %rax
+	jne	again_failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	link_back(%rip), %rsi
+	movl	$(link_back_end - link_back), %edx
+	syscall
+again_done:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -3420,6 +3430,35 @@ data_failed:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	syscall
+	jmp	failed
+
+/*
+ * The fortieth check failed: it says at which line of this file, and what the call there
+ * returned, then fails with the code of the thirty-fifth check's connection.
+ */
+again_failed:
+	movq	%rax, %r14
+	leaq	failure_room(%rip), %rdi
+	leaq	again_failure(%rip), %rsi
+	movl	$(again_failure_end - again_failure), %ecx
+	rep movsb
+	movl	again_step(%rip), %eax
+	call	hex
+	leaq	data_returned(%rip), %rsi
+	movl	$(data_returned_end - data_returned), %ecx
+	rep movsb
+	movq	%r14, %rax
+	negq	%rax
+	call	hex
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	failure_room(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	movl	$178, %ebx
 	jmp	failed
 
 /*
@@ -6995,6 +7034,9 @@ mountstats_path:
 data_failure:
 	.ascii	"init: /data failed at line 0x"
 data_failure_end:
+again_failure:
+	.ascii	"init: check 40, a program of the host that starts again, failed at line 0x"
+again_failure_end:
 data_returned:
 	.ascii	" of init.S, the call there returning minus 0x"
 data_returned_end:
@@ -7505,6 +7547,8 @@ host_path:
 hex_room:
 	.skip	16
 data_step:
+	.skip	8
+again_step:
 	.skip	8
 failure_room:
 	.skip	128
