@@ -11,6 +11,13 @@
 //! A platform reads its display language in its own way (a language ID, the locale variables,
 //! a list of preferred languages) and hands the tags to
 //! [`UiLanguage::from_tag`] or [`UiLanguage::first_supported`].
+//!
+//! On Windows, [`host`] reads the user's display languages and checks a translation's words.
+
+// Windows' display languages, read for the subsystem's own words.
+#[cfg(windows)]
+#[path = "ui_language.mingw.rs"]
+pub mod host;
 
 /// A language the user interface is translated into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]

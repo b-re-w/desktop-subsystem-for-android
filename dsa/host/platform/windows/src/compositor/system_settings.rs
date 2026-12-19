@@ -50,14 +50,7 @@ thread_local! {
     static PLACE_AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The accent color as `0xAARRGGBB`, from DWM's `AccentColor`, which is `0xAABBGGRR`. The
-/// accent is always opaque.
-pub fn accent_from_dwm(value: u32) -> u32 {
-    let red = value & 0xff;
-    let green = (value >> 8) & 0xff;
-    let blue = (value >> 16) & 0xff;
-    0xff00_0000 | (red << 16) | (green << 8) | blue
-}
+pub use super::fluent::accent_from_dwm;
 
 /// The key under the current user's registry key that holds the text size.
 const ACCESSIBILITY_KEY: &str = "Software\\Microsoft\\Accessibility";

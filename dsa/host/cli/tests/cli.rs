@@ -14,7 +14,7 @@ use dsa_cli::{parse, Command as Cmd};
 use dsa_host_core::android_api::conformance::{
     FakeAndroids, FakeProgramUpdates, LocalPair, RunningService,
 };
-use dsa_host_core::host_api::{ProgramUpdate, UserAndroid};
+use dsa_host_core::host_api::{ProgramUpdate, UserAndroid, UserGuest};
 use dsa_host_core::session::SessionState;
 
 fn args(line: &str) -> Vec<String> {
@@ -757,35 +757,50 @@ impl dsa_host_core::host_api::UpdateProgram for Restarting {
 /// A notice the restarted service gives.
 struct Updated;
 
-impl UserAndroid for Updated {
+impl UserGuest for Updated {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         SessionState::Stopped
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn update_notice(&self) -> Option<String> {
         Some("DSA was updated to 0.1.1".into())
     }
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Updated {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
@@ -1310,7 +1325,7 @@ fn settings_service(listener: Box<dyn dsa_transport::local::LocalListener>) -> R
                 program_updates_available: true,
                 update_channel_available: true,
                 image_updates_available: true,
-                android_version: Some("17.0.0-16373615-7".into()),
+                guest_version: Some("17.0.0-16373615-7".into()),
             },
         )
         .with_addon_disks(addon_disks());
@@ -2115,7 +2130,7 @@ fn fr15_dsa_status_says_how_far_an_update_of_dsa_has_got() {
             "downloading DSA 0.1.11",
         ),
         (
-            ProgramPhase::StoppingAndroid,
+            ProgramPhase::StoppingGuest,
             "stopping_android",
             "stopping Android to install DSA 0.1.11",
         ),
@@ -3906,8 +3921,9 @@ fn fr23_dsa_apps_list_if_running_does_not_start_a_stopped_android() {
 
 #[test]
 fn fr23_dsa_apps_list_if_running_shows_the_kept_apps_of_a_stopped_android() {
+    use dsa_host_core::apps::LastApps;
     use dsa_host_core::host_api::{HostApiService, ServiceFacts};
-    use dsa_host_core::settings::{MemorySettings, SettingsStore};
+    use dsa_host_core::settings::MemorySettings;
     let ((listener, _, user), endpoint) = local_pair();
     let store = Arc::new(MemorySettings::default());
     // What the service kept the last time Android listed its apps, before the host restarted.
@@ -5036,7 +5052,7 @@ fn fr15_settings_say_where_program_updates_come_from() {
             program_updates_available: false,
             update_channel_available: false,
             image_updates_available: true,
-            android_version: None,
+            guest_version: None,
         },
         network: None,
         adb_auto_connect_state: Default::default(),
@@ -5236,7 +5252,7 @@ fn fr14_a_downloaded_image_is_applied_without_the_user_restarting() {
                 program_updates_available: true,
                 update_channel_available: true,
                 image_updates_available: true,
-                android_version: None,
+                guest_version: None,
             },
         );
     let _service = RunningService::start_service(listener, service);

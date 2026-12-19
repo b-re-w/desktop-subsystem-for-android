@@ -23,8 +23,7 @@ pub fn shortcut_tag(id: &str) -> String {
 /// How long the service waits for Android to uninstall an app.
 pub const UNINSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// How long the service waits for Android to read its apps again, sizes included.
-pub const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+pub use dsx_api::client_requests::REFRESH_WAIT;
 
 /// Whether an app was uninstalled, and if not, why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,9 +155,13 @@ impl fmt::Display for UninstallOutcome {
     }
 }
 
+/// The kept list of a guest's installed apps is the shared core's; it keeps its old path here.
+pub use dsx_api::tasks::LastApps;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tasks::AppInfo;
 
     #[test]
     fn fr23_every_status_survives_the_control_channel_and_the_local_api() {
@@ -176,5 +179,34 @@ mod tests {
             UninstallStatus::SystemApp
         );
         assert_eq!(UninstallStatus::from_control(99), UninstallStatus::Other);
+    }
+
+    #[test]
+    fn fr23_the_last_list_of_apps_outlives_the_service() {
+        use crate::settings::{FileSettings, GuestLayout};
+        let dir = std::env::temp_dir().join(format!("dsa-apps-last-apps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let user = "S-1-5-21-1-2-3-1001";
+        let store = FileSettings::new(&dir, &GuestLayout::NONE);
+        assert_eq!(
+            store.last_apps::<AppInfo>(user).unwrap(),
+            None,
+            "nothing kept yet"
+        );
+        let apps = vec![AppInfo {
+            package_name: "com.example.clock".into(),
+            label: "Clock".into(),
+            icon_png: vec![0x89, b'P', b'N', b'G'],
+            version_name: "2.0".into(),
+            ..Default::default()
+        }];
+        store.set_last_apps(user, &apps).unwrap();
+        assert_eq!(
+            FileSettings::new(&dir, &GuestLayout::NONE)
+                .last_apps(user)
+                .unwrap(),
+            Some(apps)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

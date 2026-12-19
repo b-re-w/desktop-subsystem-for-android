@@ -373,7 +373,7 @@ impl WindowsWidgetWindows {
     /// `removed` is told each time a widget's window is removed.
     pub fn open(
         logger: Option<Arc<CompositorLogger>>,
-        trees: Option<super::widget_automation::TreeConnect>,
+        trees: Option<super::widget_automation::Trees>,
         removed: Option<Removed>,
     ) -> Result<WindowsWidgetWindows, String> {
         let (commands, command_rx) = std::sync::mpsc::channel();
@@ -506,7 +506,7 @@ mod win {
     use crate::compositor::fluent::{read_theme, Theme};
     use crate::compositor::log::{note, CompositorLogger};
     use crate::compositor::widget_automation::{
-        self, TreeConnect, WidgetTree, WidgetView, WM_WIDGET_FOCUS, WM_WIDGET_LOOK, WM_WIDGET_TREE,
+        self, Trees, WidgetTree, WidgetView, WM_WIDGET_FOCUS, WM_WIDGET_LOOK, WM_WIDGET_TREE,
     };
     use crate::compositor::widget_card;
     use crate::compositor::widget_menu::{self, MenuChoice};
@@ -654,7 +654,7 @@ mod win {
         /// The theme a widget being edited is drawn in.
         theme: Theme,
         /// Where the widgets' accessibility trees are watched; None reads none.
-        trees: Option<TreeConnect>,
+        trees: Option<Trees>,
         /// The position dots under each widget stack, by stack.
         dots: HashMap<u32, Dots>,
         dots_class: Vec<u16>,
@@ -875,6 +875,7 @@ mod win {
             let w = s.windows.get_mut(&key)?;
             w.editing?;
             w.keyboard = Some(KeyboardEdit::new(
+                &dsa_host_core::DISPLAY_MODEL,
                 mode,
                 widget,
                 &w.widget.provider,
@@ -1045,7 +1046,7 @@ mod win {
         reports: dsa_host_core::queue::Sender<WindowReport>,
         ready: Sender<Result<(), String>>,
         logger: Option<Arc<CompositorLogger>>,
-        trees: Option<TreeConnect>,
+        trees: Option<Trees>,
         removed: Option<super::Removed>,
     ) {
         // Every window of this thread follows its monitor's scale.
@@ -1963,7 +1964,9 @@ mod win {
                             resize_ended: true,
                             waiting_since: Some(Instant::now()),
                             noted: false,
-                            view: Arc::new(Mutex::new(WidgetView::default())),
+                            view: Arc::new(Mutex::new(WidgetView::new(
+                                &crate::ui_automation::DSA_TREE_LOOKS,
+                            ))),
                             provider: None,
                             tree,
                             editing: None,
@@ -2369,7 +2372,7 @@ mod win {
     fn do_step(hwnd: HWND, step: Step, lparam: LPARAM) {
         match step {
             Step::Nothing => {}
-            Step::Android(action) => {
+            Step::Guest(action) => {
                 if action == PointerAction::Down {
                     set_pressed(hwnd, true);
                 }
@@ -2623,7 +2626,7 @@ mod win {
                 // SAFETY: gives the mouse back; the gesture has ended, so losing it ends
                 // nothing.
                 unsafe { ReleaseCapture() };
-                if let (Some(forward), Step::Android(PointerAction::Up) | Step::Nothing) =
+                if let (Some(forward), Step::Guest(PointerAction::Up) | Step::Nothing) =
                     (swiped, step)
                 {
                     // The swipe was the stack's: the widget's own press is cancelled, so it
@@ -2653,7 +2656,7 @@ mod win {
                 // SAFETY: the hold timer of this window.
                 unsafe { KillTimer(hwnd, HOLD_TIMER) };
                 let step = gesture(hwnd, Gesture::cancel);
-                if step == Step::Android(PointerAction::Cancel) {
+                if step == Step::Guest(PointerAction::Cancel) {
                     // A press still in progress lost the mouse to another window: it never
                     // becomes a long press, which the log says.
                     with_state(|s| {
@@ -2927,7 +2930,7 @@ mod win {
         unsafe { SetCapture(hwnd) };
         let now = Instant::now();
         let step = gesture(hwnd, |g| g.press(press, at, now));
-        if matches!(step, Step::Android(_)) {
+        if matches!(step, Step::Guest(_)) {
             let hold = HOLD_TO_MOVE.as_millis() as u32;
             // SAFETY: a timer of this window, killed when the press ends.
             unsafe { SetTimer(hwnd, HOLD_TIMER, hold, None) };
@@ -3273,124 +3276,7 @@ mod win {
 /// Decodes widget frames, and the icons of the apps that run in the background, with the
 /// Windows Imaging Component.
 #[cfg(windows)]
-pub(crate) mod png {
-    use windows::core::GUID;
-    use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppPBGRA,
-        IWICBitmapSource, IWICImagingFactory, IWICPalette, WICBitmapDitherTypeNone,
-        WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
-    };
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-
-    pub(crate) struct Decoder {
-        factory: IWICImagingFactory,
-    }
-
-    /// Runs `f` with COM entered on this thread, as the imaging component needs, and leaves
-    /// it as it was. A thread already in COM, in either apartment, stays in it.
-    pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> T {
-        use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
-        // SAFETY: enters COM for this thread; undone below only when this call entered it.
-        let entered = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-        let result = f();
-        if entered {
-            // SAFETY: balances the successful CoInitializeEx above.
-            unsafe { CoUninitialize() };
-        }
-        result
-    }
-
-    pub(crate) use dsa_host_core::png::size;
-
-    impl Decoder {
-        pub(crate) fn new() -> Result<Decoder, String> {
-            // SAFETY: COM is entered on this thread.
-            let factory: IWICImagingFactory =
-                unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
-                    .map_err(|e| format!("the imaging component is not there: {e}"))?;
-            Ok(Decoder { factory })
-        }
-
-        /// The PNG image `png`, scaled to `width` by `height`, as premultiplied BGRA rows.
-        pub(crate) fn decode(
-            &self,
-            png: &[u8],
-            width: u32,
-            height: u32,
-        ) -> Result<Vec<u8>, String> {
-            self.decode_as(png, width, height, &GUID_WICPixelFormat32bppPBGRA)
-        }
-
-        /// The same with straight alpha, as an icon's colour bitmap takes it.
-        pub(crate) fn decode_straight(
-            &self,
-            png: &[u8],
-            width: u32,
-            height: u32,
-        ) -> Result<Vec<u8>, String> {
-            self.decode_as(png, width, height, &GUID_WICPixelFormat32bppBGRA)
-        }
-
-        fn decode_as(
-            &self,
-            png: &[u8],
-            width: u32,
-            height: u32,
-            format: &GUID,
-        ) -> Result<Vec<u8>, String> {
-            let fail = |what: &str, e: windows::core::Error| format!("{what}: {e}");
-            // SAFETY: COM calls on interfaces this thread made, with buffers that outlive them.
-            unsafe {
-                let stream = self
-                    .factory
-                    .CreateStream()
-                    .map_err(|e| fail("reading the image", e))?;
-                stream
-                    .InitializeFromMemory(png)
-                    .map_err(|e| fail("reading the image", e))?;
-                let decoder = self
-                    .factory
-                    .CreateDecoderFromStream(
-                        &stream,
-                        std::ptr::null(),
-                        WICDecodeMetadataCacheOnDemand,
-                    )
-                    .map_err(|e| fail("the image is not a PNG", e))?;
-                let frame = decoder
-                    .GetFrame(0)
-                    .map_err(|e| fail("the image has no frame", e))?;
-                let converter = self
-                    .factory
-                    .CreateFormatConverter()
-                    .map_err(|e| fail("converting the image", e))?;
-                converter
-                    .Initialize(
-                        &frame,
-                        format,
-                        WICBitmapDitherTypeNone,
-                        None::<&IWICPalette>,
-                        0.0,
-                        WICBitmapPaletteTypeCustom,
-                    )
-                    .map_err(|e| fail("converting the image", e))?;
-                let scaler = self
-                    .factory
-                    .CreateBitmapScaler()
-                    .map_err(|e| fail("scaling the image", e))?;
-                scaler
-                    .Initialize(&converter, width, height, WICBitmapInterpolationModeFant)
-                    .map_err(|e| fail("scaling the image", e))?;
-                let source: IWICBitmapSource = scaler.into();
-                let stride = width * 4;
-                let mut pixels = vec![0u8; (stride * height) as usize];
-                source
-                    .CopyPixels(std::ptr::null(), stride, &mut pixels)
-                    .map_err(|e| fail("copying the image", e))?;
-                Ok(pixels)
-            }
-        }
-    }
-}
+pub use dsx_window::compositor::png;
 
 #[cfg(test)]
 mod tests {
@@ -3399,6 +3285,7 @@ mod tests {
 
     use dsa_host_core::host_api::HostApiClient;
     use dsa_host_core::session::SessionState;
+    use dsa_host_core::widgets::WidgetSizeOf as _;
     use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetFrame};
     use dsa_protocol::host_api::types::PointerAction;
 
@@ -3625,24 +3512,24 @@ mod tests {
         let mut gesture = Gesture::Idle;
         assert_eq!(
             gesture.down(false, (150, 150), start),
-            Step::Android(PointerAction::Down)
+            Step::Guest(PointerAction::Down)
         );
         // A tap: the press and the release go to Android.
-        assert_eq!(gesture.up(), Step::Android(PointerAction::Up));
+        assert_eq!(gesture.up(), Step::Guest(PointerAction::Up));
         assert_eq!(gesture, Gesture::Idle);
         // A drag that starts at once (a list scrolling) is the widget's, however long it lasts.
         gesture.down(false, (150, 150), start);
         let moved = gesture.moved((150, 170), origin, threshold);
-        assert_eq!(moved, Step::Android(PointerAction::Move));
+        assert_eq!(moved, Step::Guest(PointerAction::Move));
         let later = start + HOLD_TO_MOVE * 2;
         assert_eq!(
             gesture.held((150, 170), origin, later),
             Step::HoldRefused(HoldRefused::Slid)
         );
-        assert_eq!(gesture.up(), Step::Android(PointerAction::Up));
+        assert_eq!(gesture.up(), Step::Guest(PointerAction::Up));
         // The window losing the mouse cancels Android's press.
         gesture.down(false, (150, 150), start);
-        assert_eq!(gesture.cancel(), Step::Android(PointerAction::Cancel));
+        assert_eq!(gesture.cancel(), Step::Guest(PointerAction::Cancel));
     }
 
     /// A long press edits the widget as Android's home screen does: the hold's timing and
@@ -3660,11 +3547,11 @@ mod tests {
         let mut gesture = Gesture::Idle;
         assert_eq!(
             gesture.down(false, (150, 150), start),
-            Step::Android(PointerAction::Down)
+            Step::Guest(PointerAction::Down)
         );
         assert_eq!(
             gesture.moved((154, 153), origin, threshold),
-            Step::Android(PointerAction::Move),
+            Step::Guest(PointerAction::Move),
             "a wobble within the threshold is still a press"
         );
         let early = start + HOLD_TO_MOVE - Duration::from_millis(1);
@@ -3697,7 +3584,7 @@ mod tests {
             gesture.held((150, 155), origin, later),
             Step::HoldRefused(HoldRefused::Slid)
         );
-        assert_eq!(gesture.up(), Step::Android(PointerAction::Up));
+        assert_eq!(gesture.up(), Step::Guest(PointerAction::Up));
 
         // Lifted, then dragged past the threshold: the widget moves with the pointer, and
         // letting go ends the move (and the edit).
@@ -4098,7 +3985,7 @@ mod tests {
         };
         assert_eq!(
             gesture.press(press, (280, 120), Instant::now()),
-            Step::Android(PointerAction::Down)
+            Step::Guest(PointerAction::Down)
         );
 
         // A right click: WM_CONTEXTMENU at the pointer's place on the screen.
@@ -4178,7 +4065,7 @@ mod tests {
         for at in [(1301, 640), (1301, 641), (1300, 639), (1306, 646)] {
             assert_eq!(
                 gesture.moved(at, origin, threshold),
-                Step::Android(PointerAction::Move)
+                Step::Guest(PointerAction::Move)
             );
         }
         assert!(matches!(gesture, Gesture::Widget { slid: false, .. }));
@@ -4569,7 +4456,7 @@ mod tests {
     #[test]
     fn fr12_an_edge_resize_reaches_android_as_the_widgets_new_size() {
         use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
-        use dsa_host_core::widgets::WidgetSize;
+        use dsa_host_core::widgets::{WidgetSize, WidgetSizeOf as _};
         let dpi = 192;
         let provider = music();
         let (width, height) = window_size(
@@ -5500,5 +5387,34 @@ mod tests {
         chunk(&mut out, b"IDAT", &z);
         chunk(&mut out, b"IEND", &[]);
         out
+    }
+
+    /// The widget windows never fall back to a plain Win32 popup menu: neither the menu nor
+    /// the windows that open it call the Win32 menu functions.
+    #[test]
+    fn fr12_no_widget_menu_is_a_plain_win32_menu() {
+        let calls = [
+            ["Track", "PopupMenu"].concat(),
+            ["Create", "PopupMenu"].concat(),
+            ["Append", "MenuW"].concat(),
+            ["Insert", "MenuItemW"].concat(),
+        ];
+        let files = [
+            "widget_menu.mingw.rs",
+            "widgets.rs",
+            "fluent_menu.mingw.rs",
+            "fluent_menu/window.mingw.rs",
+        ];
+        let sources = [
+            include_str!("../../../../../../dsx/window/compositor/widget_menu.mingw.rs"),
+            include_str!("widgets.rs"),
+            include_str!("../../../../../../dsx/window/compositor/fluent_menu.mingw.rs"),
+            include_str!("../../../../../../dsx/window/compositor/fluent_menu/window.mingw.rs"),
+        ];
+        for (file, source) in files.into_iter().zip(sources) {
+            for call in &calls {
+                assert!(!source.contains(call.as_str()), "{file} calls {call}");
+            }
+        }
     }
 }

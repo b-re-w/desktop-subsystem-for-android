@@ -422,7 +422,7 @@ pub fn follow_in_background(
                         }
                     }
                     StatusNews::SettingsChanged => read_settings(),
-                    StatusNews::AndroidVersionsChanged => {}
+                    StatusNews::VersionsChanged => {}
                 },
                 |_| {
                     fresh.set(true);

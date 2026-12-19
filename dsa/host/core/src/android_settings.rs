@@ -144,6 +144,7 @@ pub static LAYOUT: GuestLayout = GuestLayout {
         keys::ARM_TRANSLATION,
     ],
     machine: &[keys::ROOT_ELEVATION],
+    subsystem: crate::IDENTITY.short,
 };
 
 fn guest_flag(values: &GuestValues, key: &GuestKey) -> bool {

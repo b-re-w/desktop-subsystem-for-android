@@ -1,12 +1,19 @@
 //! The window manager's rules, through a fake platform.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use super::*;
-use crate::app_windows::AppWindowSettings;
-use crate::compositor::window_hosts::{MediaButton, MenuAction};
+use crate::app_windows::{AppWindowSettings, AppWindows};
+use crate::background::MediaCommand;
+use crate::compositor::caption::CaptionBand;
+use crate::compositor::frame_stall::Stall;
+use crate::compositor::window_hosts::{
+    FromHost, HostId, MediaButton, MediaButtons, MenuAction, ToHost,
+};
+use crate::compositor::window_monitor::{ClosedSize, DesktopMonitor};
 use crate::keys::KeysOutcome;
-use crate::tasks::{Bounds, Task};
+use crate::tasks::{AppInfo, Bounds, PinShortcutRequest, Task, TaskEvent, TaskRequest};
 
 /// A platform that records what it is asked, with a clock the tests move.
 #[derive(Default)]
@@ -73,6 +80,8 @@ impl Fake {
 }
 
 impl Platform for Fake {
+    type App = AppInfo;
+    type PinRequest = PinShortcutRequest;
     type Link = ();
     type Records = ();
 
@@ -334,7 +343,7 @@ fn task(task_id: i32) -> Task {
 }
 
 /// One event, and the loop's wake after it, as the platform's loop does.
-fn step(manager: &mut Manager<Fake>, event: ManagerEvent<()>) {
+fn step(manager: &mut Manager<Fake>, event: ManagerEvent<(), AppInfo, PinShortcutRequest>) {
     manager.handle(event);
     manager.after_wake();
 }

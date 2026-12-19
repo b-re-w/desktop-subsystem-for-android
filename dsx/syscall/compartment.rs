@@ -12,7 +12,7 @@ use crate::extended::{self, Layout};
 use crate::tables::Tables;
 use crate::x86_64::{self, Reg, Value};
 pub use dsx_memory::{Access, Memory};
-use std::sync::{Arc, MutexGuard, OnceLock};
+use std::sync::{MutexGuard, OnceLock};
 
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
@@ -138,20 +138,8 @@ impl Compartment {
     /// of its own. Windows refuses memory for a second one in the same process (measured on
     /// Windows 11 build 26300: the first attach fails with 0xC0370008).
     pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
-        Self::make(trap, None)
-    }
-
-    /// A compartment as [`Compartment::new`] makes it, for the pages of `pool`, which this
-    /// process opened. While the compartment rests, the process has no view of the pool
-    /// either, so whoever reaches its pages here keeps it from resting ([`Compartment::awake`]).
-    pub fn over(trap: SyscallTrap, pool: Arc<dsx_memory::Pool>) -> Result<Self, Error> {
-        Self::make(trap, Some(pool))
-    }
-
-    fn make(trap: SyscallTrap, pool: Option<Arc<dsx_memory::Pool>>) -> Result<Self, Error> {
         let host = host::Compartment::new(
             trap,
-            pool,
             Ways {
                 tables: Tables::new(),
                 blocks: Blocks::new(x86_64::TABLES_END, end()),

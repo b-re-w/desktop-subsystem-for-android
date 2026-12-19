@@ -3,9 +3,10 @@
 use crate::names;
 use crate::tie::Tie;
 use crate::Start;
-use dsx_memory::{Changes, Peer, Pool};
+use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Request, Stops};
+use std::collections::BTreeMap;
 use std::io::{Result, Write};
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
@@ -21,6 +22,11 @@ pub struct Guest {
     /// then answers the thread; the thread applies what is queued before its code runs.
     pub changes: Changes,
     peer: Peer,
+    /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
+    own_at: u64,
+    /// The pieces of the pool the process was given ([`Guest::give_piece`]): where each is, and
+    /// its number in the kernel's process ([`Pool::piece`]).
+    pieces: Mutex<BTreeMap<u64, u64>>,
     /// The process lives while this does: it ends when the kernel's side drops it, and when
     /// the kernel's process ends, however that happens.
     _tie: Tie,
@@ -40,8 +46,9 @@ impl Guest {
     /// queue of changes is in `changes_pages` committed, zeroed pages of the pool from
     /// `changes_at`.
     ///
-    /// The process is given handles of its own to the pool, to its first thread's channel and
-    /// to its line of stops, and inherits none. Its first thread then sends [`dsx_syscall::Request::Start`] and
+    /// The process is given handles of its own to the piece of the pool that holds its queue,
+    /// to its first thread's channel and to its line of stops, and inherits none. It maps no
+    /// other piece of the pool until it is given one through its queue. Its first thread then sends [`dsx_syscall::Request::Start`] and
     /// waits for its registers.
     pub fn start(
         program: &Path,
@@ -59,7 +66,7 @@ impl Guest {
         let handed = Tie::of(&child).and_then(|tie| {
             hand_over(&mut child, pool, line, changes_at, changes_pages).map(|peer| (peer, tie))
         });
-        let (peer, tie) = match handed {
+        let ((peer, own_at, queue_piece), tie) = match handed {
             Ok(handed) => handed,
             Err(error) => {
                 // A process that was not told what it is has nothing to run.
@@ -95,12 +102,87 @@ impl Guest {
             channel,
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
             peer,
+            own_at,
+            pieces: Mutex::new(BTreeMap::from([queue_piece])),
             _tie: tie,
             control: Mutex::new(control),
             stops,
             channels,
             ended: Mutex::new(ended),
         })
+    }
+
+    /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
+    /// pool into `into`, inside one page. A page the process has not taken yet is there as zeros
+    /// first, as it would be when the process takes it.
+    pub fn own_read(&self, at: u64, into: &mut [u8]) -> Result<()> {
+        let address = self.own_at + at;
+        if self.peer.read(address, into).is_err() {
+            self.own_have(at)?;
+            self.peer.read(address, into)?;
+        }
+        Ok(())
+    }
+
+    /// As [`Guest::own_read`], writing `bytes` there.
+    pub fn own_write(&self, at: u64, bytes: &[u8]) -> Result<()> {
+        let address = self.own_at + at;
+        if self.peer.write(address, bytes).is_err() {
+            self.own_have(at)?;
+            self.peer.write(address, bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the process has the piece of the pool at `at` whose number is `made`.
+    pub fn has_piece(&self, at: u64, made: u64) -> bool {
+        self.pieces().get(&at) == Some(&made)
+    }
+
+    /// Gives the process a handle of its own to the piece at `at` of the pool, whose handle here
+    /// is `handle` and whose number is `made`, and returns its value there. The process maps
+    /// it when it applies the [`dsx_memory::Change::Give`] that carries it, and closes it on the
+    /// [`dsx_memory::Change::Take`] that follows when the piece goes.
+    pub fn give_piece(&self, at: u64, handle: usize, made: u64) -> Result<u64> {
+        let theirs = self.peer.give(handle)?;
+        self.pieces().insert(at, made);
+        Ok(theirs as u64)
+    }
+
+    /// Forgets the piece at `at` if it is the one numbered `made`, and says whether it was: the
+    /// process is then to let go of it.
+    pub fn piece_gone(&self, at: u64, made: u64) -> bool {
+        let mut pieces = self.pieces();
+        if pieces.get(&at) != Some(&made) {
+            return false;
+        }
+        pieces.remove(&at);
+        true
+    }
+
+    /// Where each piece of the pool is that the process was given.
+    pub fn given(&self) -> Vec<u64> {
+        self.pieces().keys().copied().collect()
+    }
+
+    /// Whether the process has a piece of the pool at `at`, whichever it is.
+    pub fn has_any_piece(&self, at: u64) -> bool {
+        self.pieces().contains_key(&at)
+    }
+
+    /// Forgets the piece at `at`, whatever it was: the process lets go of it.
+    pub fn piece_taken(&self, at: u64) {
+        self.pieces().remove(&at);
+    }
+
+    fn pieces(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, u64>> {
+        self.pieces.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// Has the process's own page for byte `at` of the pool be there. One that is keeps what is
+    /// in it, so this is the same as the process taking it itself.
+    fn own_have(&self, at: u64) -> Result<()> {
+        self.peer.commit(self.own_at + at / PAGE * PAGE, PAGE)
     }
 
     /// Asks the thread that said `place` in its [`dsx_syscall::Request::Start`] to stop. If
@@ -237,10 +319,21 @@ fn hand_over(
     (channel, control, stops): (&Channel, &Channel, &Stops),
     changes_at: u64,
     changes_pages: u64,
-) -> Result<Peer> {
+) -> Result<(Peer, u64, (u64, u64))> {
     let peer = Peer::of(child)?;
+    // The addresses take no memory: the process commits a page there when it is its own.
+    let own_at = peer.reserve(pool.len())?;
+    let piece = changes_at - changes_at % VIEW;
+    if changes_at % VIEW + changes_pages * PAGE > VIEW {
+        return Err(std::io::Error::other(
+            "a guest process's queue of changes is not inside one piece of the pool",
+        ));
+    }
+    let (handle, made) = pool
+        .piece(piece)
+        .ok_or_else(|| std::io::Error::other("the queue's pages are not committed"))?;
     let start = Start {
-        pool: peer.give(pool.handle())?,
+        pool: peer.give(handle)?,
         pool_len: pool.len(),
         channel: give(&peer, channel)?,
         control: give(&peer, control)?,
@@ -250,11 +343,12 @@ fn hand_over(
         },
         changes_at,
         changes_pages,
+        own_at,
     };
     let mut input = child
         .stdin
         .take()
         .ok_or_else(|| std::io::Error::other("the new process has no input"))?;
     input.write_all(start.to_line().as_bytes())?;
-    Ok(peer)
+    Ok((peer, own_at, (piece, made)))
 }

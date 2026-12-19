@@ -24,15 +24,11 @@
 //! the platform only carries it out. [`window_manager`] holds the window manager's rules,
 //! which use all of these, behind the calls each platform makes for them.
 
-pub mod blank_frames;
 pub mod boot_animation;
 pub mod boot_splash;
 pub mod frame_stall;
 pub mod gpu_reset;
-pub mod manager_wake;
 pub mod overlay_windows;
-pub mod present_watch;
-pub mod program_exit;
 pub mod robot_head;
 pub mod task_watch;
 pub mod task_windows;
@@ -50,10 +46,11 @@ pub mod window_monitor;
 
 // The rules that name no guest are in the shared core's window layer.
 pub use dsx_window::compositor::{
-    blank_windows, caption_icon, caption_pieces, display_model, early_frames, frame_buffers,
-    frame_follow, frame_requests, grown_window, idle_device, manager_looks, resize_latency,
-    resize_pacing, resize_queue, shown_windows, surface_calls, visible_change, window_buffers,
-    window_mode, window_reconnect, window_tasks,
+    blank_frames, blank_windows, caption_icon, caption_pieces, display_model, early_frames,
+    frame_buffers, frame_follow, frame_requests, grown_window, idle_device, manager_looks,
+    manager_wake, present_watch, program_exit, resize_latency, resize_pacing, resize_queue,
+    shown_windows, surface_calls, visible_change, window_buffers, window_mode, window_reconnect,
+    window_tasks,
 };
 
 /// The title bar a task window draws over its app (the shared core's), with the band of an app

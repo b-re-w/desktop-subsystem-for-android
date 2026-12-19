@@ -10,7 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids};
-use dsa_host_core::host_api::{ProgramPhase, ProgramProgress, UserAndroid, UserAndroids};
+use dsa_host_core::host_api::{
+    ProgramPhase, ProgramProgress, UserAndroid, UserAndroids, UserGuest, UserGuests,
+};
 use dsa_host_core::input::{PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::session::SessionState;
 use dsa_host_core::ui_language::UiLanguage;
@@ -1525,8 +1527,8 @@ struct StopObserved {
     stuck: bool,
 }
 
-impl UserAndroids for StopObserved {
-    fn android(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
+impl UserGuests<dyn UserAndroid> for StopObserved {
+    fn guest(&self, user: &str) -> Result<Arc<dyn UserAndroid>, String> {
         self.androids.android(user)
     }
     fn running(&self) -> Vec<(String, SessionState)> {
@@ -1631,7 +1633,7 @@ fn fr15_the_status_reports_each_phase_of_an_update_until_the_new_version_runs() 
     );
     assert_eq!(
         old.stops.lock().unwrap().as_slice(),
-        &[progress(ProgramPhase::StoppingAndroid, "0.1.1")],
+        &[progress(ProgramPhase::StoppingGuest, "0.1.1")],
         "stopping Android before setup runs"
     );
     assert_eq!(
@@ -1734,7 +1736,7 @@ fn fr15_an_update_refused_because_android_did_not_stop_reports_no_phase() {
     assert!(why.to_string().contains("did not stop in time"), "{why}");
     assert_eq!(
         service.stops.lock().unwrap().as_slice(),
-        &[progress(ProgramPhase::StoppingAndroid, "0.1.1")]
+        &[progress(ProgramPhase::StoppingGuest, "0.1.1")]
     );
     assert_eq!(
         status_on_desktop(&service.status),
@@ -1750,41 +1752,56 @@ struct Desktop(DesktopPart);
 
 struct DesktopPart(&'static str);
 
-impl UserAndroid for Desktop {
+impl UserGuest for Desktop {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         SessionState::Active
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn guest_part(&self) -> Option<&dyn std::any::Any> {
         Some(&self.0)
     }
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn key(
         &self,
         _: &dsa_host_core::keys::KeyEvent,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn ime(
         &self,
         _: &dsa_host_core::ime::ImeEvent,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Desktop {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }

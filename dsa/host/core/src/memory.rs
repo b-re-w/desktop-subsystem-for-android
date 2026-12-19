@@ -21,7 +21,7 @@ use dsa_protocol::control;
 use dsa_protocol::host_api::types;
 use dsa_transport::Stop;
 
-use crate::host_api::UserAndroids;
+use crate::host_api::{UserAndroid, UserAndroids, UserGuests};
 use crate::image_files::GuestArch;
 use crate::session::SessionState;
 use crate::tasks::TaskEvent;
@@ -1227,7 +1227,10 @@ pub fn snapshot_from_wire(memory: types::Memory) -> MemorySnapshot {
 /// One line for each running Android of `androids`, for the service's log: the user, then
 /// the summary of its memory on the host and in the guest. The guest is not asked for a new
 /// report; it sends one by itself when its memory changed.
-pub fn summary_lines(androids: &dyn UserAndroids, host: &dyn HostMemory) -> Vec<String> {
+pub fn summary_lines(
+    androids: &dyn UserGuests<dyn UserAndroid>,
+    host: &dyn HostMemory,
+) -> Vec<String> {
     androids
         .running()
         .into_iter()
@@ -1252,7 +1255,7 @@ pub fn summary_lines(androids: &dyn UserAndroids, host: &dyn HostMemory) -> Vec<
 /// until the bell rings or the stop comes, which ends it at once; with nothing reported it
 /// never wakes.
 pub fn log_memory(
-    androids: &dyn UserAndroids,
+    androids: &dyn UserGuests<dyn UserAndroid>,
     host: &dyn HostMemory,
     build: &str,
     stop: &Stop,
@@ -2588,8 +2591,8 @@ mod tests {
         looks: AtomicUsize,
     }
 
-    impl UserAndroids for NoneRun {
-        fn android(&self, _: &str) -> Result<Arc<dyn UserAndroid>, String> {
+    impl UserGuests<dyn UserAndroid> for NoneRun {
+        fn guest(&self, _: &str) -> Result<Arc<dyn UserAndroid>, String> {
             Err("no Android here".into())
         }
         fn running(&self) -> Vec<(String, SessionState)> {

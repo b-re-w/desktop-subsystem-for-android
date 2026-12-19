@@ -36,17 +36,15 @@ pub mod background;
 pub mod bluetooth;
 pub mod clipboard;
 pub mod committed;
-pub mod device_recovery;
+pub use dsx_window::compositor::device_recovery;
 // The Windows calls behind the render GPU choice, in the shared device layer.
-pub use dsx_hal::render_gpu::host as display_gpu;
-pub mod fluent;
-pub mod fluent_dialog;
-pub mod fluent_menu;
-pub mod frames;
 pub use dsx_hal::gamepads::host::game_input;
+pub use dsx_hal::render_gpu::host as display_gpu;
+pub use dsx_window::compositor::frames;
+pub use dsx_window::compositor::{fluent, fluent_dialog, fluent_menu};
 pub mod gamepads;
 pub mod geocode;
-pub mod gpu;
+pub use dsx_window::compositor::gpu;
 pub mod gpu_counters;
 pub mod graphics_notice;
 pub mod hosts;
@@ -56,7 +54,7 @@ pub mod location;
 pub mod log;
 pub use dsx_hal::audio::host::microphone;
 pub mod notifications;
-pub mod occlusion;
+pub use dsx_window::compositor::occlusion;
 pub mod passkeys;
 pub mod pin_shortcuts;
 pub mod present;
@@ -64,15 +62,14 @@ pub mod print;
 pub use dsx_hal::gamepads::host::raw_input;
 pub mod share;
 pub mod shutdown;
-pub mod single_instance;
-pub mod surfaces;
+pub use dsx_window::compositor::surfaces;
+pub use dsx_window::single_instance;
 pub mod system_settings;
 pub mod tasks;
 pub mod touch_gestures;
 pub mod trim;
 pub mod widget_automation;
-pub mod widget_card;
-pub mod widget_menu;
+pub use dsx_window::compositor::{widget_card, widget_menu};
 pub mod widgets;
 pub mod window_marks;
 
@@ -87,7 +84,9 @@ use dsa_host_core::accept_wait::accept_until_stopped;
 use dsa_host_core::android_presence::SharedPresence;
 use dsa_host_core::app_audio::{self, AppStream, AppVolumes};
 use dsa_host_core::audio::{serve_port as serve_audio_port, AudioDevice, AUDIO_PORT};
-use dsa_host_core::compositor::frame_stall::{restart_in_background, SharedConnector, Stall};
+use dsa_host_core::compositor::frame_stall::{
+    restart_in_background, SharedConnector, Stall, StallNotice,
+};
 use dsa_host_core::compositor::idle_device::IdleDevice;
 use dsa_host_core::compositor::resize_queue::DrawnFrames;
 use dsa_host_core::compositor::{
@@ -105,7 +104,8 @@ use self::frames::FrameRouter;
 use self::hosts::{HostLauncher, ManagerEvent, ManagerSetup};
 use self::log::{note, CompositorLogger};
 use self::present::Gpu;
-use self::single_instance::DEFAULT_MUTEX_NAME;
+/// The named mutex in the session namespace that keeps one DSA window manager per session.
+pub const DEFAULT_MUTEX_NAME: &str = r"Local\DSA_Compositor_SingleInstance";
 use crate::guest_address::{self, GuestAddress};
 use crate::pipe::{current_user_only_sddl, NamedPipeConnector, NamedPipeListener};
 use crate::start_menu::StartMenuSetup;
@@ -759,7 +759,7 @@ impl Compositor {
                             }
                         }
                         StatusNews::SettingsChanged => read_settings(),
-                        StatusNews::AndroidVersionsChanged => {}
+                        StatusNews::VersionsChanged => {}
                     },
                     |why| {
                         fresh.set(true);
@@ -1277,8 +1277,10 @@ impl Compositor {
         let connector = (self.local_api_connector)();
         // The widgets' accessibility trees are watched over connections of their own, only
         // while a UI Automation client reads a widget's window.
-        let trees: widget_automation::TreeConnect =
-            Arc::new(Mutex::new((self.local_api_connector)()));
+        let trees: widget_automation::Trees =
+            Arc::new(widget_automation::ServiceTrees::new((self
+                .local_api_connector)(
+            )));
         let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
@@ -1595,7 +1597,7 @@ impl Compositor {
             }
             gestures
         });
-        let router = Arc::new(FrameRouter::new());
+        let router = Arc::new(FrameRouter::new(dsa_host_core::memory::QUIET_TRIM_DELAY));
         if let Some(presenter) = &self.presenter {
             let presenter = Arc::clone(presenter);
             router.on_forget(Box::new(move |display| presenter.forget_display(display)));

@@ -1296,7 +1296,7 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
 mod tests {
     use super::*;
     use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids, RunningService};
-    use dsa_host_core::host_api::{UserAndroid, UserAndroids};
+    use dsa_host_core::host_api::{UserAndroids, UserGuest};
     use dsa_host_core::input::{PointerAction, PointerEvent, PointerTool};
     use dsa_transport::local::{self, MemoryLocalConnector, Peer};
     use dsa_transport::{Connection, TransportError};

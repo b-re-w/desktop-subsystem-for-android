@@ -32,3 +32,14 @@ LDFLAGS_vmlinux += --wrap=dev_ifconf
 # in functions of its own. The call that begins such an answer, and the one that goes through what
 # a program sent it, come to net/network.c first, which adds the host's networks to the answer.
 LDFLAGS_vmlinux += --wrap=__netlink_dump_start --wrap=netlink_rcv_skb
+
+# Reading and writing another process's memory reaches a page that is that process's own where it
+# is, in mm/uaccess.c, rather than bringing it into the kernel's memory for good.
+LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm
+
+# A page that the kernel pinned goes back to the process that maps it when the pin ends, in
+# mm/own.c, and vmsplice puts copies of a program's pages into a pipe, not the pages.
+LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \
+		   --wrap=unpin_user_pages_dirty_lock --wrap=unpin_user_page_range_dirty_lock \
+		   --wrap=unpin_user_folio --wrap=unpin_folio --wrap=unpin_folios \
+		   --wrap=sys_vmsplice

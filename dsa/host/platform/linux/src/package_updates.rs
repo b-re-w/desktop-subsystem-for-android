@@ -20,8 +20,9 @@ use std::sync::Arc;
 
 use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::host_api::{ProgramUpdate, UpdateProgram};
-use dsa_host_core::settings::{Decided, MachineSettings, Section, Settings, SettingsStore, Stored};
-use dsa_host_core::tasks::AppInfo;
+use dsa_host_core::settings::{
+    Decided, MachineSettings, Section, Settings, SettingsStore, Stored, StoredBytes,
+};
 use dsa_host_core::update::program::ReleaseChannel;
 
 /// What `dsa update` and the settings say about updating DSA on Linux.
@@ -256,11 +257,11 @@ impl SettingsStore for ChannelFollowingSettings {
     fn set_app_windows(&self, user: &str, apps: &[AppWindowSettings]) -> Result<(), String> {
         self.inner.set_app_windows(user, apps)
     }
-    fn last_apps(&self, user: &str) -> Result<Option<Vec<AppInfo>>, String> {
-        self.inner.last_apps(user)
+    fn last_apps_bytes(&self, user: &str) -> Result<Option<StoredBytes>, String> {
+        self.inner.last_apps_bytes(user)
     }
-    fn set_last_apps(&self, user: &str, apps: &[AppInfo]) -> Result<(), String> {
-        self.inner.set_last_apps(user, apps)
+    fn set_last_apps_bytes(&self, user: &str, bytes: &[u8]) -> Result<(), String> {
+        self.inner.set_last_apps_bytes(user, bytes)
     }
     fn section(&self, section: Section<'_>) -> Result<Option<Stored>, String> {
         self.inner.section(section)
@@ -394,7 +395,9 @@ mod tests {
 
     #[test]
     fn fr23_linux_the_last_list_of_apps_is_kept_through_the_channel() {
+        use dsa_host_core::apps::LastApps;
         use dsa_host_core::settings::MemorySettings;
+        use dsa_host_core::tasks::AppInfo;
         let root = scratch("apps-kept-through");
         let inner: Arc<dyn SettingsStore> = Arc::new(MemorySettings::default());
         let store =
@@ -405,8 +408,11 @@ mod tests {
             ..Default::default()
         }];
         store.set_last_apps("uid:1000", &apps).unwrap();
-        assert_eq!(store.last_apps("uid:1000").unwrap(), Some(apps.clone()));
-        assert_eq!(inner.last_apps("uid:1000").unwrap(), Some(apps));
+        assert_eq!(
+            store.last_apps::<AppInfo>("uid:1000").unwrap(),
+            Some(apps.clone())
+        );
+        assert_eq!(inner.last_apps::<AppInfo>("uid:1000").unwrap(), Some(apps));
         let _ = std::fs::remove_dir_all(&root);
     }
 
