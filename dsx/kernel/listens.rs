@@ -15,7 +15,10 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[cfg(windows)]
 #[path = "listens.mingw.rs"]
 mod host;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "listens.linux.rs"]
+mod host;
+#[cfg(not(any(windows, target_os = "linux")))]
 mod host {
     //! No guest process runs on these hosts yet, so there is no socket of one.
     use super::{Place, SocketAddr};
@@ -50,14 +53,17 @@ mod host {
         pub(super) fn new(_: Option<usize>, _: &Socket) -> Option<Self> {
             Some(Self)
         }
-        pub(super) fn give(self) -> usize {
-            0
+        pub(super) fn give(self) -> Option<usize> {
+            None
         }
     }
 }
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
-#[cfg_attr(windows, expect(dead_code, reason = "Windows says why itself"))]
+#[cfg_attr(
+    any(windows, target_os = "linux"),
+    expect(dead_code, reason = "the host says why itself")
+)]
 const UNREACHABLE: i32 = 101;
 /// The kernel's error number for what cannot be done without waiting (`EAGAIN`).
 pub const AGAIN: i32 = 11;
@@ -89,7 +95,7 @@ struct Place {
 }
 
 #[cfg_attr(
-    not(windows),
+    not(any(windows, target_os = "linux")),
     expect(dead_code, reason = "only a host with sockets says who came")
 )]
 impl Place {
@@ -219,7 +225,7 @@ impl Listens {
         if !std::mem::take(&mut state.came) {
             return Err(AGAIN);
         }
-        state.next.take().map(host::Next::give).ok_or(AGAIN)
+        state.next.take().and_then(host::Next::give).ok_or(AGAIN)
     }
 
     pub(crate) fn here(&self, number: u64) -> Option<SocketAddr> {

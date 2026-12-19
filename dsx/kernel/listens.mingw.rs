@@ -132,10 +132,10 @@ impl Next {
         Some(Self(socket))
     }
 
-    pub(super) fn give(self) -> usize {
+    pub(super) fn give(self) -> Option<usize> {
         let socket = self.0;
         std::mem::forget(self);
-        socket
+        Some(socket)
     }
 }
 

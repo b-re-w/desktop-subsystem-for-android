@@ -14,7 +14,10 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[cfg(windows)]
 #[path = "datagrams.mingw.rs"]
 mod host;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "datagrams.linux.rs"]
+mod host;
+#[cfg(not(any(windows, target_os = "linux")))]
 mod host {
     //! No guest process runs on these hosts yet, so there is no socket of one.
     use super::{IpAddr, Place, Setting, SocketAddr};
@@ -77,14 +80,14 @@ pub struct Wanted {
 /// How many bytes the host keeps for a socket until the guest's kernel takes them. The kernel
 /// counts what it keeps for the program by itself.
 #[cfg_attr(
-    not(windows),
+    not(any(windows, target_os = "linux", test)),
     expect(dead_code, reason = "only a host with sockets keeps bytes")
 )]
 const ROOM: u32 = 1 << 20;
 
 /// The address of anyone, of IPv6 or of IPv4, at `port`.
 #[cfg_attr(
-    not(windows),
+    not(any(windows, target_os = "linux", test)),
     expect(dead_code, reason = "only a host with sockets has addresses")
 )]
 fn anyone(ipv6: bool, port: u16) -> SocketAddr {
@@ -97,7 +100,7 @@ fn anyone(ipv6: bool, port: u16) -> SocketAddr {
 /// Where a datagram for `to` goes from a socket for IPv6 (`ipv6`) or for IPv4: a socket for
 /// IPv6 reaches IPv4 too, by addresses that say so.
 #[cfg_attr(
-    not(windows),
+    not(any(windows, target_os = "linux", test)),
     expect(dead_code, reason = "only a host with sockets sends")
 )]
 fn reaching(ipv6: bool, to: SocketAddr) -> SocketAddr {
@@ -110,7 +113,7 @@ fn reaching(ipv6: bool, to: SocketAddr) -> SocketAddr {
 /// Has a socket take the address `at` with `have`, or, when the host has given that port away
 /// and the socket is not `wanted` with that one alone, one whose port the host chooses.
 #[cfg_attr(
-    not(windows),
+    not(any(windows, target_os = "linux", test)),
     expect(dead_code, reason = "only a host with sockets has addresses")
 )]
 fn take_address(
@@ -125,7 +128,10 @@ fn take_address(
 }
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
-#[cfg_attr(windows, expect(dead_code, reason = "Windows says why itself"))]
+#[cfg_attr(
+    any(windows, target_os = "linux"),
+    expect(dead_code, reason = "the host says why itself")
+)]
 const UNREACHABLE: i32 = 101;
 /// The kernel's error number for what cannot be done without waiting (`EAGAIN`).
 pub const AGAIN: i32 = 11;
@@ -151,7 +157,7 @@ struct Place {
 }
 
 #[cfg_attr(
-    not(windows),
+    not(any(windows, target_os = "linux")),
     expect(dead_code, reason = "only a host with sockets says how it went")
 )]
 impl Place {
