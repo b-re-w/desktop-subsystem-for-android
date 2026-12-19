@@ -31,7 +31,7 @@ use dsa_host_core::session::{
     StopReason,
 };
 use dsa_host_core::tasks::{Bounds, StatusBarAppearance, Task, TaskEvent, TaskRequest};
-use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetSize};
+use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetSize, WidgetSizeOf as _};
 use dsa_protocol::auth::BootSecret;
 use dsa_protocol::control::{envelope::Body, Envelope, RejectReason, Role};
 use dsa_protocol::encode;

@@ -12,6 +12,8 @@
 //!   reports.
 //! - [`settings`]: the settings store: the settings every guest has, the keys and sections a
 //!   guest adds of its own, kept as the store finds them without knowing what they hold.
+//! - [`tasks`]: a guest's tasks and apps as the local API carries them, whatever the guest
+//!   knows of its apps.
 //! - [`update`]: the signed lists every update reads, checked before anything in them is
 //!   used, and the program list that names the subsystem's newest release.
 //!
@@ -23,4 +25,5 @@ pub mod follow_status;
 pub mod service;
 pub mod settings;
 pub mod status;
+pub mod tasks;
 pub mod update;

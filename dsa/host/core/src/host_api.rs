@@ -74,6 +74,7 @@ pub use dsx_api::service::{
     unknown_request, GuestSettingsWire, NetworkSource, NetworkStatus, NoGuestSettings,
     ServiceFacts, ServiceSettings, UpdateProgram,
 };
+use dsx_api::tasks::{shortcut_from_wire, shortcut_to_wire, GuestApp};
 use std::ops::{Deref, DerefMut};
 
 use crate::accessibility::{
@@ -111,9 +112,9 @@ use crate::settings::{MachineSettings, Settings, SettingsStore};
 use crate::share::{ShareOutcome, ShareRequest};
 use crate::system_settings::SystemSettings;
 use crate::tasks::{
-    AppInfo, AppSettingsPage, AppShortcut, Bounds, FullScreenRequest, OverlayWindow,
-    PinShortcutRequest, StatusBarAppearance, Task, TaskEvent, TaskOrientation, TaskRequest,
-    TaskRequestError, TaskWatch,
+    AppInfo, AppSettingsPage, Bounds, FullScreenRequest, OverlayWindow, PinShortcutRequest,
+    StatusBarAppearance, Task, TaskEvent, TaskOrientation, TaskRequest, TaskRequestError,
+    TaskWatch,
 };
 use crate::touch_gestures::TouchGesturesState;
 use crate::update::alerts::UpdateAlert;
@@ -121,7 +122,7 @@ use crate::widget_stacks;
 use crate::widgets::{
     self, AppIcon, MemoryWidgetPlacements, Placement, PreviewSource, Widget, WidgetError,
     WidgetEvent, WidgetFrame, WidgetGallery, WidgetPlacements, WidgetPreview, WidgetProvider,
-    WidgetSize,
+    WidgetSize, WidgetSizeOf,
 };
 use dsa_protocol::control;
 
@@ -1530,56 +1531,6 @@ pub(crate) fn gamepad_to_wire(event: &GamepadEvent) -> types::GamepadEvent {
     types::GamepadEvent { event: Some(event) }
 }
 
-fn app_to_wire(app: AppInfo) -> types::AppInfo {
-    types::AppInfo {
-        package_name: app.package_name,
-        label: app.label,
-        icon_png: app.icon_png,
-        version_name: app.version_name,
-        version_code: app.version_code,
-        first_install_time_ms: app.first_install_time_ms,
-        last_update_time_ms: app.last_update_time_ms,
-        system_app: app.system_app,
-        app_bytes: app.app_bytes,
-        data_bytes: app.data_bytes,
-        cache_bytes: app.cache_bytes,
-        native_libraries: app.native_libraries.to_wire(),
-        primary_abi: app.primary_abi,
-        caption_icon_png: app.caption_icon_png,
-        multiple_windows: app.multiple_windows,
-        root: app.root,
-        shortcuts: app.shortcuts.into_iter().map(shortcut_to_wire).collect(),
-        shared_user_id: app.shared_user_id,
-        game: app.game,
-    }
-}
-
-fn shortcut_to_wire(shortcut: AppShortcut) -> types::AppShortcut {
-    types::AppShortcut {
-        id: shortcut.id,
-        short_label: shortcut.short_label,
-        long_label: shortcut.long_label,
-        icon_png: shortcut.icon_png,
-        rank: shortcut.rank,
-        manifest: shortcut.manifest,
-        dynamic: shortcut.dynamic,
-        pinned: shortcut.pinned,
-    }
-}
-
-fn shortcut_from_wire(shortcut: types::AppShortcut) -> AppShortcut {
-    AppShortcut {
-        id: shortcut.id,
-        short_label: shortcut.short_label,
-        long_label: shortcut.long_label,
-        icon_png: shortcut.icon_png,
-        rank: shortcut.rank,
-        manifest: shortcut.manifest,
-        dynamic: shortcut.dynamic,
-        pinned: shortcut.pinned,
-    }
-}
-
 fn pin_request_to_wire(request: PinShortcutRequest) -> types::PinShortcutRequest {
     types::PinShortcutRequest {
         request_id: request.request_id,
@@ -1598,27 +1549,54 @@ fn pin_request_from_wire(request: types::PinShortcutRequest) -> Option<PinShortc
     })
 }
 
-fn app_from_wire(app: types::AppInfo) -> AppInfo {
-    AppInfo {
-        package_name: app.package_name,
-        label: app.label,
-        icon_png: app.icon_png,
-        version_name: app.version_name,
-        version_code: app.version_code,
-        first_install_time_ms: app.first_install_time_ms,
-        last_update_time_ms: app.last_update_time_ms,
-        system_app: app.system_app,
-        app_bytes: app.app_bytes,
-        data_bytes: app.data_bytes,
-        cache_bytes: app.cache_bytes,
-        primary_abi: app.primary_abi,
-        native_libraries: app.native_libraries.as_slice().into(),
-        caption_icon_png: app.caption_icon_png,
-        multiple_windows: app.multiple_windows,
-        root: app.root,
-        shortcuts: app.shortcuts.into_iter().map(shortcut_from_wire).collect(),
-        shared_user_id: app.shared_user_id,
-        game: app.game,
+/// How an Android app travels in the local API's messages.
+impl GuestApp for AppInfo {
+    fn to_wire(self) -> types::AppInfo {
+        types::AppInfo {
+            package_name: self.package_name,
+            label: self.label,
+            icon_png: self.icon_png,
+            version_name: self.version_name,
+            version_code: self.version_code,
+            first_install_time_ms: self.first_install_time_ms,
+            last_update_time_ms: self.last_update_time_ms,
+            system_app: self.system_app,
+            app_bytes: self.app_bytes,
+            data_bytes: self.data_bytes,
+            cache_bytes: self.cache_bytes,
+            native_libraries: self.native_libraries.to_wire(),
+            primary_abi: self.primary_abi,
+            caption_icon_png: self.caption_icon_png,
+            multiple_windows: self.multiple_windows,
+            root: self.root,
+            shortcuts: self.shortcuts.into_iter().map(shortcut_to_wire).collect(),
+            shared_user_id: self.shared_user_id,
+            game: self.game,
+        }
+    }
+
+    fn from_wire(app: types::AppInfo) -> AppInfo {
+        AppInfo {
+            package_name: app.package_name,
+            label: app.label,
+            icon_png: app.icon_png,
+            version_name: app.version_name,
+            version_code: app.version_code,
+            first_install_time_ms: app.first_install_time_ms,
+            last_update_time_ms: app.last_update_time_ms,
+            system_app: app.system_app,
+            app_bytes: app.app_bytes,
+            data_bytes: app.data_bytes,
+            cache_bytes: app.cache_bytes,
+            primary_abi: app.primary_abi,
+            native_libraries: app.native_libraries.as_slice().into(),
+            caption_icon_png: app.caption_icon_png,
+            multiple_windows: app.multiple_windows,
+            root: app.root,
+            shortcuts: app.shortcuts.into_iter().map(shortcut_from_wire).collect(),
+            shared_user_id: app.shared_user_id,
+            game: app.game,
+        }
     }
 }
 
@@ -1634,7 +1612,7 @@ fn event_to_wire(event: TaskEvent) -> types::TaskEvent {
             task_id,
             display_id,
         }),
-        TaskEvent::App(app) => Event::App(app_to_wire(app)),
+        TaskEvent::App(app) => Event::App(app.to_wire()),
         TaskEvent::Installed(apps) => Event::Installed(installed_to_wire(Some(apps))),
         TaskEvent::ImeCursor { task_id, cursor } => Event::ImeCursor(types::ImeCursor {
             task_id,
@@ -1674,7 +1652,7 @@ fn event_from_wire(event: types::TaskEvent) -> Option<TaskEvent> {
             task_id: frames.task_id,
             display_id: frames.display_id,
         },
-        Event::App(app) => TaskEvent::App(app_from_wire(app)),
+        Event::App(app) => TaskEvent::App(AppInfo::from_wire(app)),
         Event::Installed(installed) => TaskEvent::Installed(installed_from_wire(installed)?),
         Event::ImeCursor(cursor) => {
             let rect = cursor.cursor.unwrap_or_default();
@@ -1724,7 +1702,7 @@ fn tasks_to_wire(events: Vec<TaskEvent>) -> types::Tasks {
                 task_id,
                 display_id,
             }),
-            TaskEvent::App(app) => tasks.apps.push(app_to_wire(app)),
+            TaskEvent::App(app) => tasks.apps.push(app.to_wire()),
             TaskEvent::Installed(apps) => tasks.installed = Some(installed_to_wire(Some(apps))),
             TaskEvent::Removed { .. }
             | TaskEvent::ImeCursor { .. }
@@ -1745,7 +1723,7 @@ pub(crate) fn installed_to_wire(apps: Option<Vec<AppInfo>>) -> types::InstalledA
         apps: apps
             .unwrap_or_default()
             .into_iter()
-            .map(app_to_wire)
+            .map(AppInfo::to_wire)
             .collect(),
     }
 }
@@ -1753,7 +1731,7 @@ pub(crate) fn installed_to_wire(apps: Option<Vec<AppInfo>>) -> types::InstalledA
 pub(crate) fn installed_from_wire(installed: types::InstalledApps) -> Option<Vec<AppInfo>> {
     installed
         .known
-        .then(|| installed.apps.into_iter().map(app_from_wire).collect())
+        .then(|| installed.apps.into_iter().map(AppInfo::from_wire).collect())
 }
 
 /// The installed apps among `events`, if the Android has said which it has.
@@ -1773,7 +1751,7 @@ fn tasks_from_wire(tasks: types::Tasks) -> TaskList {
             .into_iter()
             .map(|frames| (frames.task_id, frames.display_id))
             .collect(),
-        apps: tasks.apps.into_iter().map(app_from_wire).collect(),
+        apps: tasks.apps.into_iter().map(AppInfo::from_wire).collect(),
     }
 }
 
@@ -5345,6 +5323,8 @@ pub enum Dsa {}
 
 impl Subsystem for Dsa {
     const IDENTITY: dsx_base::identity::Identity = crate::IDENTITY;
+    const DISPLAY_MODEL: dsx_window::compositor::display_model::DisplayModel = crate::DISPLAY_MODEL;
+    type App = AppInfo;
 }
 
 /// Why a local API call failed.

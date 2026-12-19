@@ -3400,6 +3400,7 @@ mod tests {
 
     use dsa_host_core::host_api::HostApiClient;
     use dsa_host_core::session::SessionState;
+    use dsa_host_core::widgets::WidgetSizeOf as _;
     use dsa_host_core::widgets::{self, Placement, Widget, WidgetEvent, WidgetFrame};
     use dsa_protocol::host_api::types::PointerAction;
 
@@ -4570,7 +4571,7 @@ mod tests {
     #[test]
     fn fr12_an_edge_resize_reaches_android_as_the_widgets_new_size() {
         use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
-        use dsa_host_core::widgets::WidgetSize;
+        use dsa_host_core::widgets::{WidgetSize, WidgetSizeOf as _};
         let dpi = 192;
         let provider = music();
         let (width, height) = window_size(
