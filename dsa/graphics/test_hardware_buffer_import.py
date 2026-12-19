@@ -4,14 +4,14 @@ BAD_VALUE, before the mapper sees the buffer and without a log line. The hwcompo
 for "clone", so nothing a CPU wrote into a buffer (a video decoder's pictures, a camera's
 frames) was ever copied up to the host, and every video in an app's SurfaceView was green.
 The shared numbers are in include/dsa_hardware_buffer_import.h, tested with the hwcomposer's
-rules in dsa/guest/hwcomposer/tests/cpu_upload_policy_test.cpp."""
+rules in subsystems/dsa/guest/hwcomposer/tests/cpu_upload_policy_test.cpp."""
 
 import re
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GUEST = HERE.parent / "guest"
+GUEST = HERE.parents[1] / "subsystems/dsa/guest"
 HEADER = HERE / "include/dsa_hardware_buffer_import.h"
 # The platform's own header, as this repository keeps it for the guest driver's build.
 PLATFORM = HERE / "cmake/include/vndk/hardware_buffer.h"

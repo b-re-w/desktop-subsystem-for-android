@@ -1,5 +1,5 @@
 // The x86_64 framework libraries the translator's proxy libraries call into. The build takes
-// them from the pinned x86_64 image (dsa/guest/image/inputs.json) into x86_64/ with
+// them from the pinned x86_64 image (subsystems/dsa/guest/image/inputs.json) into x86_64/ with
 // `assemble-digitalis.py framework-libs`, whose FRAMEWORK_LIBS lists the same libraries (a
 // test checks the two agree). The proxies link against them and are installed beside them,
 // so linking the image's own libraries is exact; building them would take the framework.

@@ -12,7 +12,7 @@ SPEC = importlib.util.spec_from_file_location("apps", HERE / "apps.py")
 apps = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(apps)
 
-INPUTS = HERE.parents[1] / "dsa/guest/image/inputs.json"
+INPUTS = HERE.parents[1] / "subsystems/dsa/guest/image/inputs.json"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # The AOSP package each default app takes, so it stands where the AOSP app stood.
 AOSP_PACKAGES = {

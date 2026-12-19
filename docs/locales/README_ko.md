@@ -111,7 +111,7 @@ cargo build -p dsa-host-windows --release
 - 설치 프로그램: `dsa/host/platform/windows/installer/README.md`
 - Windows 호스트: `dsa/host/platform/windows/README.md`
 - 게스트 커널: `dsa/kernel/`
-- Android 이미지와 게스트 구성 요소: `dsa/guest/`
+- Android 이미지와 게스트 구성 요소: `subsystems/dsa/guest/`
 - 그래픽 경로: `dsa/graphics/`
 
 상위 프로젝트(AOSP, gfxstream, 커널)는 저장소에 넣지 않습니다. 스크립트가 고정된 리비전을
@@ -449,7 +449,7 @@ Android에 관한 질문, 이슈, 풀 리퀘스트는 이 저장소에서 받고
 | `dsa/host/platform/windows/` | Windows 호스트, 창 관리자, 설치 프로그램, DSA 설정 |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Linux와 macOS 호스트, 그리고 둘이 공유하는 부분 |
 | `dsa/graphics/` | gfxstream에서 시작한 Vulkan 원격 |
-| `dsa/guest/` | 에이전트, hwcomposer, HAL 서비스, 이미지 구성 |
+| `subsystems/dsa/guest/` | 에이전트, hwcomposer, HAL 서비스, 이미지 구성 |
 | `dsa/kernel/` | 게스트 커널 구성과 빌드 |
 | `scripts/tests/` | 저장소 검사 |
 | `.github/` | CI 워크플로, 릴리스 스크립트, README 자료 |

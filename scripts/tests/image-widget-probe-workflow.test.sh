@@ -5,9 +5,9 @@
 set -euo pipefail
 
 workflow="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/test-image.yml"
-grep -Fq 'bash dsa/guest/widget-probe/build.sh .scratch/widget-probe' "$workflow"
+grep -Fq 'bash subsystems/dsa/guest/widget-probe/build.sh .scratch/widget-probe' "$workflow"
 grep -Fq 'name: guest-widget-probe' "$workflow"
 grep -Fq 'DSA_WIDGET_PROBE="$GITHUB_WORKSPACE/.scratch/widget-probe/dsa-widget-probe.apk"' "$workflow"
-grep -Fq '"dsa/guest/widget-probe/**"' "$workflow"
+grep -Fq '"subsystems/dsa/guest/widget-probe/**"' "$workflow"
 grep -Fq 'check: Place a widget on the booted image' "$workflow"
 echo "image widget probe workflow: ok"

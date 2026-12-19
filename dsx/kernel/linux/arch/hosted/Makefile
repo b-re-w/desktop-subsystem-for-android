@@ -56,3 +56,9 @@ LDFLAGS_vmlinux += --wrap=task_current_syscall
 # A page that a plain get_user_pages() brought goes home when the task that took it returns to its
 # program, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2
+
+# Free blocks that page reporting takes off the allocator's lists, and puts back, are counted in
+# mm/report.c, so that an allocation which finds no memory waits for them.
+ifdef CONFIG_PAGE_REPORTING
+LDFLAGS_vmlinux += --wrap=__isolate_free_page --wrap=__putback_isolated_page
+endif

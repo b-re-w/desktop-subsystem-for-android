@@ -1,4 +1,4 @@
-# Makes the guest images from the pinned AOSP build inputs (dsa/guest/image/inputs.json)
+# Makes the guest images from the pinned AOSP build inputs (subsystems/dsa/guest/image/inputs.json)
 # and checks them: the shell apps are gone, the build is not debuggable, nothing is signed
 # with AOSP's test keys, the agent is there and signed with the platform key, and the user
 # disk template and ramdisk match image.json. Each run signs with a throwaway key set; a
@@ -24,30 +24,30 @@ on:
   # push:
   #   branches: [develop]
   #   paths:
-  #     - "dsa/guest/image/**"
+  #     - "subsystems/dsa/guest/image/**"
   #     - "dsa/graphics/**"
   #     - "dsa/kernel/**"
-  #     - "dsa/guest/channeld/**"
-  #     - "dsa/guest/hwcomposer/**"
-  #     - "dsa/guest/codec2/**"
-  #     - "dsa/guest/audio/**"
-  #     - "dsa/guest/sensors/**"
-  #     - "dsa/guest/camera/**"
-  #     - "dsa/guest/power/**"
-  #     - "dsa/guest/gnss/**"
-  #     - "dsa/guest/bluetooth/**"
-  #     - "dsa/guest/channel_link/**"
-  #     - "dsa/guest/aidl/**"
-  #     - "dsa/guest/transport/**"
-  #     - "dsa/guest/agent/**"
-  #     - "dsa/guest/aidl/**"
+  #     - "subsystems/dsa/guest/channeld/**"
+  #     - "subsystems/dsa/guest/hwcomposer/**"
+  #     - "subsystems/dsa/guest/codec2/**"
+  #     - "subsystems/dsa/guest/audio/**"
+  #     - "subsystems/dsa/guest/sensors/**"
+  #     - "subsystems/dsa/guest/camera/**"
+  #     - "subsystems/dsa/guest/power/**"
+  #     - "subsystems/dsa/guest/gnss/**"
+  #     - "subsystems/dsa/guest/bluetooth/**"
+  #     - "subsystems/dsa/guest/channel_link/**"
+  #     - "subsystems/dsa/guest/aidl/**"
+  #     - "subsystems/dsa/guest/transport/**"
+  #     - "subsystems/dsa/guest/agent/**"
+  #     - "subsystems/dsa/guest/aidl/**"
   #     - "dsx/protocol/**"
-  #     - "dsa/guest/media-probe/**"
-  #     - "dsa/guest/widget-probe/**"
-  #     - "dsa/guest/arm-probe/**"
-  #     - "dsa/guest/arm-translation/digitalis-lock.json"
-  #     - "dsa/guest/arm-translation/patches/**"
-  #     - "dsa/guest/gms-probe/**"
+  #     - "subsystems/dsa/guest/media-probe/**"
+  #     - "subsystems/dsa/guest/widget-probe/**"
+  #     - "subsystems/dsa/guest/arm-probe/**"
+  #     - "subsystems/dsa/guest/arm-translation/digitalis-lock.json"
+  #     - "subsystems/dsa/guest/arm-translation/patches/**"
+  #     - "subsystems/dsa/guest/gms-probe/**"
   #     - "dsa/host/platform/linux/tests/widgets.rs"
   #     - "dsa/host/platform/linux/tests/media.rs"
   #     - "dsa/host/platform/linux/tests/system_screens.rs"
@@ -222,7 +222,7 @@ jobs:
       # The pinned upstream revisions, the patches and the build scripts decide what the
       # compiler cache holds, so they name it.
       - name: Name the compiler cache
-        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'dsa/graphics/patches/**', 'dsa/guest/*/fetch.sh', 'dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'dsa/graphics/patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
 
       - name: Restore the compiler cache
         id: ccache
@@ -236,7 +236,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: guest-programs-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -290,7 +290,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/channeld/build-android.sh .scratch/channeld
+        run: bash subsystems/dsa/guest/channeld/build-android.sh .scratch/channeld
 
       - name: Keep the daemon
         if: ${{ !cancelled() && steps.channeld.outcome == 'success' }}
@@ -308,7 +308,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/hwcomposer/build.sh .scratch .scratch/build-hwcomposer
+        run: bash subsystems/dsa/guest/hwcomposer/build.sh .scratch .scratch/build-hwcomposer
 
       - name: Verify the hwcomposer links only the platform's C libraries
         id: hwcomposer-verify
@@ -334,7 +334,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/power/build.sh .scratch .scratch/build-power
+        run: bash subsystems/dsa/guest/power/build.sh .scratch .scratch/build-power
 
       - name: Verify the power, health and fingerprint HALs link only the platform's C libraries
         id: power-verify
@@ -371,7 +371,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/audio/build.sh .scratch .scratch/build-audio
+        run: bash subsystems/dsa/guest/audio/build.sh .scratch .scratch/build-audio
 
       - name: Verify the audio module links only the platform's C libraries
         id: audio-verify
@@ -397,7 +397,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/gnss/build.sh .scratch .scratch/build-gnss
+        run: bash subsystems/dsa/guest/gnss/build.sh .scratch .scratch/build-gnss
 
       - name: Verify the GNSS HAL links only the platform's C libraries
         id: gnss-verify
@@ -423,7 +423,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/bluetooth/build.sh .scratch .scratch/build-bluetooth
+        run: bash subsystems/dsa/guest/bluetooth/build.sh .scratch .scratch/build-bluetooth
 
       - name: Verify the Bluetooth HAL links only the platform's C libraries and libcrypto
         id: bluetooth-verify
@@ -449,7 +449,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/sensors/build.sh .scratch .scratch/build-sensors
+        run: bash subsystems/dsa/guest/sensors/build.sh .scratch .scratch/build-sensors
 
       # libm.so holds the arc tangent and arc sine of the legacy orientation's angles.
       - name: Verify the sensors HAL links only the platform's C libraries
@@ -483,7 +483,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk27.outputs.ndk-path }}
-        run: bash dsa/guest/codec2/build.sh .scratch .scratch/build-codec2
+        run: bash subsystems/dsa/guest/codec2/build.sh .scratch .scratch/build-codec2
 
       - name: Verify the codec HAL links only the platform's C libraries
         id: codec2-verify
@@ -510,7 +510,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk27.outputs.ndk-path }}
-        run: bash dsa/guest/camera/build.sh .scratch .scratch/build-camera
+        run: bash subsystems/dsa/guest/camera/build.sh .scratch .scratch/build-camera
 
       - name: Verify the camera HAL links only the platform's C libraries
         id: camera-verify
@@ -570,7 +570,7 @@ jobs:
 
       - name: Build the agent
         id: agent
-        working-directory: dsa/guest/agent
+        working-directory: subsystems/dsa/guest/agent
         run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" do assembleRelease
 
       # Unsigned: make-image.py signs it with the platform key.
@@ -578,7 +578,7 @@ jobs:
         if: ${{ !cancelled() && steps.agent.outcome == 'success' }}
         run: |
           mkdir -p .scratch/agent
-          cp dsa/guest/agent/build/outputs/apk/release/dsa-agent-release-unsigned.apk .scratch/agent/DsaAgent.apk
+          cp subsystems/dsa/guest/agent/build/outputs/apk/release/dsa-agent-release-unsigned.apk .scratch/agent/DsaAgent.apk
 
       - if: ${{ !cancelled() && steps.agent.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -590,7 +590,7 @@ jobs:
       - name: Build the media probe
         id: media-probe
         if: ${{ !cancelled() }}
-        run: bash dsa/guest/media-probe/build.sh .scratch/media-probe
+        run: bash subsystems/dsa/guest/media-probe/build.sh .scratch/media-probe
 
       - if: ${{ !cancelled() && steps.media-probe.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -603,7 +603,7 @@ jobs:
       - name: Build the widget probe
         id: widget-probe
         if: ${{ !cancelled() }}
-        run: bash dsa/guest/widget-probe/build.sh .scratch/widget-probe
+        run: bash subsystems/dsa/guest/widget-probe/build.sh .scratch/widget-probe
 
       - if: ${{ !cancelled() && steps.widget-probe.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -617,7 +617,7 @@ jobs:
       - name: Build the ARM probe
         id: arm-probe
         if: ${{ !cancelled() }}
-        run: bash dsa/guest/arm-probe/build.sh .scratch/arm-probe
+        run: bash subsystems/dsa/guest/arm-probe/build.sh .scratch/arm-probe
 
       - if: ${{ !cancelled() && steps.arm-probe.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -631,7 +631,7 @@ jobs:
       - name: Build the Play services probe
         id: gms-probe
         if: ${{ !cancelled() }}
-        run: bash dsa/guest/gms-probe/build.sh .scratch/gms-probe
+        run: bash subsystems/dsa/guest/gms-probe/build.sh .scratch/gms-probe
 
       - if: ${{ !cancelled() && steps.gms-probe.outcome == 'success' }}
         uses: actions/upload-artifact@v4
@@ -848,7 +848,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends gdisk qemu-utils zip
 
       - name: Fetch the pinned inputs
-        run: dsa/guest/image/fetch.sh ${{ matrix.android }} ${{ matrix.arch }}
+        run: subsystems/dsa/guest/image/fetch.sh ${{ matrix.android }} ${{ matrix.arch }}
 
       # The HCS image has no virtio GPU. Keep the exact Cuttlefish graphics payload in
       # the log while replacing its minigbm path with the Hyper-V gfxstream transport.
@@ -1021,7 +1021,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           android="android${{ matrix.android }}"
-          name="arm-translation-$android-$(python3 dsa/guest/arm-translation/digitalis_lock.py version "$android")"
+          name="arm-translation-$android-$(python3 subsystems/dsa/guest/arm-translation/digitalis_lock.py version "$android")"
           echo "looking for $name"
           for run in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow translator.yml --branch develop \
                          --status success --limit 30 --json databaseId --jq '.[].databaseId'); do
@@ -1038,7 +1038,7 @@ jobs:
 
       # Everything that decides the image names its cache entry: the pinned AOSP build
       # (inputs.json), make-image.py and every file beside it (they name the image's build
-      # tag too), the files it lays into the image from the rest of dsa/guest, the framework
+      # tag too), the files it lays into the image from the rest of subsystems/dsa/guest, the framework
       # lock, the guest programs and the agent built above, the default ARM translator, the
       # arguments the image is made with, and the tools that make it. The key set is not an
       # input: each run makes a throwaway one, so the one an image was signed with is kept with
@@ -1078,7 +1078,7 @@ jobs:
           inputs="$(sha256sum < "$RUNNER_TEMP/image-inputs.txt" | cut -c1-16)"
           prefix="guest-image-android-${{ matrix.android }}-${{ matrix.arch }}-"
           # Braces: the hash is hex, so "$prefix<hash>" would name one unset variable.
-          key="${prefix}${{ hashFiles('dsa/android-versions.json', 'dsa/guest/image/**', 'dsa/guest/framework/**', 'dsa/apps/**', 'dsa/guest/*/*.rc', 'dsa/guest/*/*.xml', '!dsa/guest/**/__pycache__/**') }}-$inputs"
+          key="${prefix}${{ hashFiles('subsystems/dsa/android-versions.json', 'subsystems/dsa/guest/image/**', 'subsystems/dsa/guest/framework/**', 'dsa/apps/**', 'subsystems/dsa/guest/*/*.rc', 'subsystems/dsa/guest/*/*.xml', '!subsystems/dsa/guest/**/__pycache__/**') }}-$inputs"
           echo "the image's key: $key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
@@ -1099,13 +1099,13 @@ jobs:
 
       - name: Make a throwaway key set
         if: steps.image-cache.outputs.cache-hit != 'true'
-        run: dsa/guest/image/make-keys.sh .scratch/image-keys
+        run: subsystems/dsa/guest/image/make-keys.sh .scratch/image-keys
 
       - name: Make the image
         if: steps.image-cache.outputs.cache-hit != 'true'
         run: |
           mapfile -t args < .scratch/image-args
-          uv run dsa/guest/image/make-image.py "${args[@]}"
+          uv run subsystems/dsa/guest/image/make-image.py "${args[@]}"
 
       # The host makes the direct-mapped mode's uncompressed system disk from system.vhdx
       # itself, so the download stays the size it is (GitHub takes 2 GiB a file). image.json
@@ -1140,7 +1140,7 @@ jobs:
       # is refused.
       - name: Sign image.json with the verified boot key
         if: env.BOOT_IMAGE == 'true'
-        run: dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
+        run: subsystems/dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
 
       # The copies the host makes of the image's erofs partitions, beside the originals: each
       # copy passes erofs-utils' own check, and the two extract to the same files, modes and
@@ -1179,7 +1179,7 @@ jobs:
 
       # Runs on every image, the one from the cache too.
       - name: Check the image
-        run: uv run dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
+        run: uv run subsystems/dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
 
       - name: Keep the ramdisk and the manifest
         uses: actions/upload-artifact@v4

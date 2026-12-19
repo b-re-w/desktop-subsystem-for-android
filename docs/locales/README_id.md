@@ -113,7 +113,7 @@ Bagian lain memiliki proses build sendiri, yang dijelaskan di sampingnya:
 - penginstal: `dsa/host/platform/windows/installer/README.md`
 - host Windows: `dsa/host/platform/windows/README.md`
 - kernel guest: `dsa/kernel/`
-- image Android dan komponen guest: `dsa/guest/`
+- image Android dan komponen guest: `subsystems/dsa/guest/`
 - jalur grafis: `dsa/graphics/`
 
 Proyek upstream (AOSP, gfxstream, kernel) tidak di-vendor: skrip mengambil revisi yang
@@ -466,7 +466,7 @@ yang Anda harapkan. Paket diagnostik dari `dsa logs collect -o diag.zip` akan me
 | `dsa/host/platform/windows/` | Host Windows, pengelola jendela, penginstal, dan DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Host Linux dan macOS serta bagian yang mereka gunakan bersama |
 | `dsa/graphics/` | Vulkan remoting, berawal dari gfxstream |
-| `dsa/guest/` | Agen, hwcomposer, layanan HAL, dan konfigurasi image |
+| `subsystems/dsa/guest/` | Agen, hwcomposer, layanan HAL, dan konfigurasi image |
 | `dsa/kernel/` | Konfigurasi dan build kernel guest |
 | `scripts/tests/` | Pemeriksaan repositori |
 | `.github/` | Alur kerja CI, skrip rilis, dan aset README |
