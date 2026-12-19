@@ -590,7 +590,7 @@ pub(super) fn title_icon(icon_id: usize, side: u32) -> Option<TitleIcon> {
             return icon;
         }
     }
-    match super::splash::caption_icon_pixels(side) {
+    match super::splash::caption_icon_pixels(&super::DSA_PROGRAM_ICONS, side) {
         Some(logo) => TitleIcon::adaptive(logo, program_icon(), side),
         None => program_icon().and_then(|icon| TitleIcon::new(icon, side)),
     }

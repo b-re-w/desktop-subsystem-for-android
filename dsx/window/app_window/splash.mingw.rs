@@ -1,8 +1,8 @@
 //! What a task window shows before its app's first frame: the app's icon centred on the
 //! splash background of the user's theme. The guest's own splash screen, in the app's colours,
-//! replaces it with the first frame. The drawing itself is `dsa_host_core::compositor::splash`.
+//! replaces it with the first frame. The drawing itself is the shared core's `compositor::splash`.
 
-use dsa_host_core::compositor::{caption, splash};
+use crate::compositor::{caption, splash};
 use windows_sys::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
 };
@@ -15,8 +15,19 @@ use windows_sys::Win32::System::LibraryLoader::{
     FindResourceW, LoadResource, LockResource, SizeofResource,
 };
 
-use crate::compositor::present::SplashImage;
-use dsa_exe_resources::{CAPTION_ICON_ID, RT_RCDATA, SPLASH_ICON_ID};
+use crate::compositor::present::{SplashImage, WindowLooks};
+
+/// `RT_RCDATA`: raw data the program reads itself.
+const RT_RCDATA: u16 = 10;
+
+/// The raw data resources a window program carries its app's icons in, as PNG images.
+#[derive(Debug, Clone, Copy)]
+pub struct ProgramIcons {
+    /// The app's icon as the guest drew it, larger than the program's own icon.
+    pub splash: u16,
+    /// The icon the title bar shows: the foreground layer of the app's adaptive icon.
+    pub caption: u16,
+}
 
 /// The size the program's icon is read at when it carries no larger image of it.
 const ICON_EDGE: u32 = 256;
@@ -32,30 +43,30 @@ const MAX_SPLASH_SOURCE: u32 = 2048;
 /// the window's monitor each time it is drawn, so a move to another monitor draws it again
 /// from the same pixels. A program made before it carried that image shows its 256 pixel icon,
 /// never scaled up.
-pub fn image(icon_id: usize, dpi: u32) -> SplashImage {
-    let dark = crate::compositor::system_settings::read().dark_mode;
+pub fn image(looks: &WindowLooks, icons: &ProgramIcons, icon_id: usize, dpi: u32) -> SplashImage {
+    let dark = (looks.dark_mode)();
     SplashImage {
-        background: splash::background(dark),
-        icon: full_icon().or_else(|| icon_pixels(icon_id, ICON_EDGE)),
+        background: splash::background(looks.model, dark),
+        icon: full_icon(icons).or_else(|| icon_pixels(icon_id, ICON_EDGE)),
         dpi,
     }
 }
 
 /// The app's icon PNG this program carries for its splash, decoded at its own size, as rows of
 /// premultiplied BGRA pixels. `None` when it carries none or it cannot be read.
-fn full_icon() -> Option<(Vec<u8>, (u32, u32))> {
+fn full_icon(icons: &ProgramIcons) -> Option<(Vec<u8>, (u32, u32))> {
     // The icon the window manager sent since the program started, else the program's own.
     let live = super::live_icon::current();
     let png = match &live {
         Some(icon) => icon.icon_png.as_slice(),
-        None => splash_png()?,
+        None => rcdata(icons.splash)?,
     };
-    let (width, height) = crate::compositor::widgets::png::size(png)?;
+    let (width, height) = crate::compositor::png::size(png)?;
     if width > MAX_SPLASH_SOURCE || height > MAX_SPLASH_SOURCE {
         return None;
     }
-    let pixels = crate::compositor::widgets::png::with_com(|| {
-        let decoder = crate::compositor::widgets::png::Decoder::new().ok()?;
+    let pixels = crate::compositor::png::with_com(|| {
+        let decoder = crate::compositor::png::Decoder::new().ok()?;
         decoder.decode(png, width, height).ok()
     })?;
     Some((pixels, (width, height)))
@@ -68,29 +79,24 @@ fn full_icon() -> Option<(Vec<u8>, (u32, u32))> {
 /// `None` when the program carries none (the app's icon is not adaptive) or it cannot be
 /// read; the title bar then shows the program's icon, which has its background and is drawn
 /// as it is.
-pub(super) fn caption_icon_pixels(side: u32) -> Option<Vec<u8>> {
-    let png = rcdata(CAPTION_ICON_ID)?;
-    let (width, height) = crate::compositor::widgets::png::size(png)?;
+pub fn caption_icon_pixels(icons: &ProgramIcons, side: u32) -> Option<Vec<u8>> {
+    let png = rcdata(icons.caption)?;
+    let (width, height) = crate::compositor::png::size(png)?;
     if side == 0 || width == 0 || height == 0 {
         return None;
     }
     if width > MAX_SPLASH_SOURCE || height > MAX_SPLASH_SOURCE {
         return None;
     }
-    let pixels = crate::compositor::widgets::png::with_com(|| {
-        let decoder = crate::compositor::widgets::png::Decoder::new().ok()?;
+    let pixels = crate::compositor::png::with_com(|| {
+        let decoder = crate::compositor::png::Decoder::new().ok()?;
         decoder.decode(png, width, height).ok()
     })?;
     Some(caption::caption_icon(&pixels, width, height, side, true))
 }
 
-/// The bytes of this program's splash icon resource.
-fn splash_png() -> Option<&'static [u8]> {
-    rcdata(SPLASH_ICON_ID)
-}
-
 /// The bytes of this program's raw data resource `id`.
-pub(super) fn rcdata(id: u16) -> Option<&'static [u8]> {
+pub fn rcdata(id: u16) -> Option<&'static [u8]> {
     // SAFETY: integer resource IDs in this program's own module, which stays loaded while it
     // runs, so the locked resource lives as long as the program.
     unsafe {
@@ -118,7 +124,7 @@ pub(super) fn rcdata(id: u16) -> Option<&'static [u8]> {
 
 /// The program's icon `icon_id` (the app's, in an app's copy of the window host), `edge`
 /// pixels square, as rows of premultiplied BGRA pixels. `None` when it cannot be read.
-pub(super) fn icon_pixels(icon_id: usize, edge: u32) -> Option<(Vec<u8>, (u32, u32))> {
+pub fn icon_pixels(icon_id: usize, edge: u32) -> Option<(Vec<u8>, (u32, u32))> {
     // SAFETY: plain Win32 calls; every handle made here is released here, and GetDIBits
     // writes at most `edge` rows of `edge` 32-bit pixels into a buffer of that size.
     unsafe {

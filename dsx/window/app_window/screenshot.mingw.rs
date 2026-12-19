@@ -18,17 +18,17 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dsa_host_core::screenshot::PixelOrder;
+use crate::screenshot::PixelOrder;
 
 use crate::compositor::log::{note, CompositorLogger};
 use crate::compositor::present::{CapturedFrame, WindowPresenter};
 
-pub use dsa_host_core::screenshot::Shot;
+pub use crate::screenshot::Shot;
 
 /// The app's content of `frame`: the rows under the title bar's band, every pixel opaque.
 /// `None` when nothing is left under the band.
 pub fn app_content(frame: &CapturedFrame) -> Option<Shot> {
-    dsa_host_core::screenshot::app_content(
+    crate::screenshot::app_content(
         &frame.rgba,
         frame.width as usize * 4,
         (frame.width, frame.height),
@@ -37,7 +37,7 @@ pub fn app_content(frame: &CapturedFrame) -> Option<Shot> {
     )
 }
 
-pub use dsa_host_core::screenshot::{file_name, free_path, LocalTime};
+pub use crate::screenshot::{file_name, free_path, LocalTime};
 
 /// `shot` as a packed device-independent bitmap (`CF_DIB`): a 40 byte BITMAPINFOHEADER for 32
 /// bits a pixel, uncompressed, then the rows bottom first, each pixel blue, green, red and an
@@ -82,7 +82,7 @@ pub fn take(
     logger: Option<Arc<CompositorLogger>>,
 ) {
     let spawned = std::thread::Builder::new()
-        .name("dsa-app-window-screenshot".into())
+        .name(presenter.looks().names.thread("app-window-screenshot"))
         .spawn(move || {
             if let Err(why) = shoot(&presenter, hwnd, prefix) {
                 note(
@@ -102,7 +102,7 @@ fn shoot(presenter: &WindowPresenter, hwnd: isize, prefix: &str) -> Result<(), S
         .capture()?
         .ok_or("the app has not drawn its window yet")?;
     let shot = app_content(&frame).ok_or("the window shows nothing under its title bar")?;
-    let png = crate::compositor::widgets::png::with_com(|| encode_png(&shot))?;
+    let png = crate::compositor::png::with_com(|| encode_png(&shot))?;
     // The clipboard first: a folder that cannot be written still leaves the picture to paste.
     let copied = put_on_clipboard(hwnd, &shot, &png);
     let saved = save(&png, prefix);
@@ -247,7 +247,7 @@ unsafe fn set_data(format: u32, bytes: &[u8]) -> Result<(), String> {
 /// Saves `png` in the user's Screenshots folder under a name no file has yet.
 fn save(png: &[u8], prefix: &str) -> Result<(), String> {
     let folder = screenshots_folder()?;
-    dsa_host_core::screenshot::save_new(&folder, prefix, &local_time(), png).map(|_| ())
+    crate::screenshot::save_new(&folder, prefix, &local_time(), png).map(|_| ())
 }
 
 /// The user's Screenshots folder, made when it is missing: the known folder Windows keeps for
@@ -266,7 +266,7 @@ fn screenshots_folder() -> Result<PathBuf, String> {
 }
 
 /// The path of the known folder `id`, for this process's user.
-pub(crate) fn known_folder(id: &windows_sys::core::GUID, flags: i32) -> Option<PathBuf> {
+pub fn known_folder(id: &windows_sys::core::GUID, flags: i32) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     let mut path = std::ptr::null_mut();

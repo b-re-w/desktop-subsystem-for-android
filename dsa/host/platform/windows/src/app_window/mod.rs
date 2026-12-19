@@ -28,17 +28,17 @@ pub use dsx_window::app_window::ime;
 pub mod key_mapping;
 pub use dsx_window::app_window::keys;
 pub mod launch;
-pub mod live_icon;
+pub use dsx_window::app_window::live_icon;
 pub mod messages;
 pub mod overlay;
 pub mod pointer;
 pub use dsx_window::app_window::pointer_lock;
-pub mod screenshot;
-pub mod splash;
+pub use dsx_window::app_window::screenshot;
+pub use dsx_window::app_window::splash;
 pub mod starting_splash;
 pub mod system_menu;
 pub use dsx_window::app_window::text_store;
-pub mod thumb_bar;
+pub use dsx_window::app_window::thumb_bar;
 pub mod tsf;
 pub mod window;
 pub mod window_menu;
@@ -81,6 +81,12 @@ pub use dsa_host_core::compositor::window_hosts::PACKAGE_ARGUMENT;
 pub const PIPE_ARGUMENT: &str = "--pipe";
 
 pub use dsa_host_core::compositor::window_hosts::argument;
+
+/// The raw data resources DSA's app window programs carry the app's icons in.
+pub const DSA_PROGRAM_ICONS: splash::ProgramIcons = splash::ProgramIcons {
+    splash: dsa_exe_resources::SPLASH_ICON_ID,
+    caption: dsa_exe_resources::CAPTION_ICON_ID,
+};
 
 /// Which app a window host shows: the one `--package` names, else the package its folder is
 /// named after (`apps\<package>\<Label>.exe`), else the package its file is named after, as

@@ -18,8 +18,8 @@
 
 use std::cell::{Cell, RefCell};
 
-use dsa_host_core::compositor::window_hosts::{MediaButton, MediaButtons};
-use dsa_host_core::ui_language::UiLanguage;
+use crate::compositor::window_hosts::{MediaButton, MediaButtons};
+use dsx_base::ui_language::UiLanguage;
 
 use crate::compositor::fluent::{glyph, Argb};
 
@@ -371,7 +371,7 @@ impl ThumbBar {
             // The taskbar copied the icons it was given, so the old ones can go now.
             self.icons.replace(Some(Icons::draw(side, color)));
         }
-        let texts = Texts::of(crate::ui_language::user_language());
+        let texts = Texts::of(dsx_base::ui_language::host::user_language());
         let icons = self.icons.borrow();
         let laid = buttons(media, &texts);
         let made = laid.map(|button| {
@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn fr24_the_preview_buttons_speak_korean_and_english() {
-        use crate::ui_language::{assert_translation, from_langid};
+        use dsx_base::ui_language::host::{assert_translation, from_langid};
         let korean = Texts::of(UiLanguage::Korean);
         assert_eq!(Texts::of(from_langid(0x0412)), korean);
         assert_eq!(Texts::of(from_langid(0x0409)), Texts::english());

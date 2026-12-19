@@ -525,6 +525,11 @@ unsafe impl Send for WindowPresenter {}
 unsafe impl Sync for WindowPresenter {}
 
 impl WindowPresenter {
+    /// The names, display model and theme the window is drawn with.
+    pub fn looks(&self) -> &WindowLooks {
+        &self.looks
+    }
+
     /// Puts a visual on the window `hwnd` of task `task_id`, whose client area is `view`
     /// pixels. Called on the thread that owns the window.
     pub fn new(

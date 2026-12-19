@@ -23,13 +23,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SM_CXICON, SM_CXSMICON, WM_SETICON,
 };
 
-use dsa_exe_resources::{CAPTION_ICON_ID, SPLASH_ICON_ID};
-use dsa_host_core::compositor::caption_icon::{
-    caption_icon_source, CaptionIconSource, MAX_ICON_SOURCE,
-};
-use dsa_host_core::compositor::window_hosts::keeps_caption_icon;
+use crate::compositor::caption_icon::{caption_icon_source, CaptionIconSource, MAX_ICON_SOURCE};
+use crate::compositor::window_hosts::keeps_caption_icon;
 
-use crate::compositor::widgets::png::{size, with_com, Decoder};
+use super::splash::ProgramIcons;
+use crate::compositor::png::{size, with_com, Decoder};
 
 /// The app's icon and its title bar's icon, as PNG images.
 pub type LiveIcon = CaptionIconSource;
@@ -43,11 +41,11 @@ thread_local! {
 /// Records the app's new icon for every window of this program, on the windows' thread. An
 /// image that is not a PNG of a sensible size is ignored, and the windows keep the icon they
 /// have. Returns whether it was taken.
-pub fn set(icon_png: Vec<u8>, caption_icon_png: Vec<u8>) -> bool {
+pub fn set(icons: &ProgramIcons, icon_png: Vec<u8>, caption_icon_png: Vec<u8>) -> bool {
     let program = || {
         (
-            super::splash::rcdata(SPLASH_ICON_ID).unwrap_or_default(),
-            super::splash::rcdata(CAPTION_ICON_ID).unwrap_or_default(),
+            super::splash::rcdata(icons.splash).unwrap_or_default(),
+            super::splash::rcdata(icons.caption).unwrap_or_default(),
         )
     };
     set_knowing(icon_png, caption_icon_png, program)
@@ -98,7 +96,7 @@ pub fn premultiplied(png: &[u8], side: u32) -> Option<Vec<u8>> {
 
 /// An adaptive icon's foreground layer `png` as the title bar draws it, `side` pixels square:
 /// cropped to its logo and enlarged to the size of a whole icon, as the program's own
-/// foreground is ([`dsa_host_core::compositor::caption::caption_icon`]).
+/// foreground is ([`crate::compositor::caption::caption_icon`]).
 pub fn caption_logo(png: &[u8], side: u32) -> Option<Vec<u8>> {
     let (width, height) = size(png)?;
     if side == 0 || width == 0 || height == 0 || width > MAX_ICON_SOURCE || height > MAX_ICON_SOURCE
@@ -106,7 +104,7 @@ pub fn caption_logo(png: &[u8], side: u32) -> Option<Vec<u8>> {
         return None;
     }
     let pixels = with_com(|| Decoder::new().ok()?.decode(png, width, height).ok())?;
-    Some(dsa_host_core::compositor::caption::caption_icon(
+    Some(crate::compositor::caption::caption_icon(
         &pixels, width, height, side, true,
     ))
 }
@@ -289,7 +287,11 @@ mod tests {
 
     #[test]
     fn fr7_bytes_that_are_no_png_never_replace_the_icon() {
-        assert!(!set(vec![1, 2, 3], Vec::new()));
+        let icons = ProgramIcons {
+            splash: 1,
+            caption: 2,
+        };
+        assert!(!set(&icons, vec![1, 2, 3], Vec::new()));
     }
 
     /// The start of a PNG `side` pixels square, as far as its size is read, ending in `mark`
