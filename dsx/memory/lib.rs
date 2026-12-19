@@ -10,6 +10,7 @@
 //!
 //! - [`changes`]: the queue that carries the kernel's changes to a process.
 //! - [`file`]: a host file as memory, for a process that maps the file.
+//! - [`gather`]: pieces of the pool side by side in one more view, for a device of the host.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
 //! - `own`: the pages of a guest process that live in its own host process.
 //! - [`peer`]: a process the kernel's process started, to hand it what both share.
@@ -22,6 +23,8 @@ mod access;
 pub mod changes;
 #[cfg(windows)]
 pub mod file;
+#[cfg(windows)]
+pub mod gather;
 pub mod host_facts;
 #[cfg(windows)]
 mod own;
@@ -39,6 +42,8 @@ pub use access::Access;
 pub use changes::Changes;
 #[cfg(windows)]
 pub use file::FileMemory;
+#[cfg(windows)]
+pub use gather::Gathered;
 #[cfg(windows)]
 pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux"))]
