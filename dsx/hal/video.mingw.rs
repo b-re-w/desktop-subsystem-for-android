@@ -1285,8 +1285,13 @@ pub fn probe_here() -> String {
 
 /// Runs this program with the probe argument and returns what it printed.
 fn probe_in_child() -> Result<String, String> {
-    dsx_base::child_probe::run_self(&[super::PROBE_ARGUMENT.to_string()], PROBE_TIMEOUT)
-        .map(|output| output.stdout)
+    dsx_base::child_probe::run_self(
+        &[crate::self_run::SelfRun::VideoFormats
+            .argument()
+            .to_string()],
+        PROBE_TIMEOUT,
+    )
+    .map(|output| output.stdout)
 }
 
 impl MediaFoundationDecoders {

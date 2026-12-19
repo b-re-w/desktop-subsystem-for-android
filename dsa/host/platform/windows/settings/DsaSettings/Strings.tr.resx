@@ -617,6 +617,18 @@ Kurulum bitince DSA hizmeti yeniden başlar.</value>
   <data name="AndroidFilesCard.Description" xml:space="preserve">
     <value>Android uygulamalarının kaydettiği fotoğraf ve indirme gibi dosyaları Dosya Gezgini'nde açar. Android çalışmıyorsa başlar. Dosya Gezgini'nin gezinti bölmesindeki Android de bunları açar.</value>
   </data>
+  <data name="WinFsp_Missing" xml:space="preserve">
+    <value>Android dosyalarını Dosya Gezgini'nde gösteren WinFsp bu bilgisayarda yüklü değil. Şimdi yüklensin mi? Windows bir yöneticinin onayını isteyecek.</value>
+  </data>
+  <data name="WinFsp_NoPackage" xml:space="preserve">
+    <value>Android dosyalarını Dosya Gezgini'nde gösteren WinFsp yüklü değil ve yükleyicisi DSA'nın yanında yok. DSA'yı kurulum programıyla yeniden yükleyin.</value>
+  </data>
+  <data name="WinFsp_Install" xml:space="preserve">
+    <value>WinFsp'yi yükle</value>
+  </data>
+  <data name="WinFsp_Failed" xml:space="preserve">
+    <value>WinFsp yüklenemedi.</value>
+  </data>
   <data name="FilesDropCard.Header" xml:space="preserve">
     <value>Android uygulamalarına dosya gönder</value>
   </data>

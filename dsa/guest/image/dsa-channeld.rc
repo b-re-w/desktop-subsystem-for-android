@@ -256,19 +256,22 @@ service dsa_shareunmount /vendor/bin/dsa-channeld --share-unmount
 on shutdown
     exec_start dsa_shareunmount
 
-# Android's shared storage, served to the host as WebDAV while the host asks for it.
-# dsa-channeld sets vendor.dsa.files to the port and the token ("off" to stop), and the service
-# restarts with them. It runs as media_rw, the storage's owner, so what it writes belongs
-# where Android's own files do.
-service dsa_files /vendor/bin/dsa-channeld --android-files
+# Android's whole file tree, shown to the host's programs by path (\\dsx\Android on Windows):
+# dsa-channeld --guest-files reaches the host's program for it through the kernel's device
+# (/dev/host-files) and answers it until Android ends. It runs as media_rw, the storage's owner,
+# in a domain of its own (files.cil), so the guest's kernel refuses the host what that user may
+# not do, and what the host saves in the storage belongs where Android's own files do. A kernel
+# without the device (a VM's) ends it at once.
+service dsa_files /vendor/bin/dsa-channeld --guest-files
     user media_rw
     group media_rw
     seclabel u:r:dsa_files:s0
+    oneshot
     disabled
     stdio_to_kmsg
 
-on property:vendor.dsa.files=* && property:sys.boot_completed=1
-    restart dsa_files
+on property:sys.boot_completed=1
+    start dsa_files
 
 # The elevation helper, while the host's config has root elevation on for this boot:
 # dsa-channeld sets vendor.dsa.root_elevation to 1 or 0. It runs as root, which starting a

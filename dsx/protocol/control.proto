@@ -2309,15 +2309,6 @@ message FileSharing {
   repeated string folders = 4;
 }
 
-// Host to guest, to the control daemon: serve Android's shared storage to the host, so the
-// user can see it in the host's file manager. The daemon listens on the vsock `port` for the
-// host and answers WebDAV requests whose path starts with "/<token>/", and no others. A new
-// AndroidFiles replaces the last one; a `port` of 0 stops the server.
-message AndroidFiles {
-  uint32 port = 1;
-  string token = 2;
-}
-
 // One thing an app drags out of its window: a file (a content URI the app granted read
 // access to) or text. The host never learns the URI or any path in the guest, only what it
 // needs to make a file of the same name and content.
@@ -4559,6 +4550,9 @@ message SpellingResult {
 
 // The one message type on the wire. Each frame carries exactly one.
 message Envelope {
+  // Was AndroidFiles, which had the guest serve its shared storage to the host as WebDAV. The
+  // guest's whole file tree reaches the host through the kernel's device for it instead.
+  reserved 291;
   oneof body {
     Hello hello = 1;
     HelloAccepted hello_accepted = 2;
@@ -4727,7 +4721,6 @@ message Envelope {
     GamepadState gamepad_state = 343;
     GamepadRumble gamepad_rumble = 344;
     FileSharing file_sharing = 290;
-    AndroidFiles android_files = 291;
     DragOut drag_out = 350;
     DragOffer drag_offer = 351;
     DragRead drag_read = 352;

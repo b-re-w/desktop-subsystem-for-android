@@ -57,6 +57,7 @@ use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_transport::Stop;
+use dsx_files::guest_view::Guests as GuestFiles;
 
 use crate::android_vm::AndroidVmLauncher;
 use crate::compositor::log::PerformanceCounterClock;
@@ -327,6 +328,8 @@ pub(crate) fn guard_android_disk(
 /// With `power`, the session hears the computer's power from it.
 /// With `direct_mapped` (the host's direct-mapped mode is on), each boot maps the read-only
 /// disks where it can.
+/// With `guest_files`, a guest whose kernel is a program of this host serves its whole file tree
+/// to the file view at `\\dsx\Android`.
 pub fn create_user_android(
     config: &HostConfig,
     build: &str,
@@ -334,6 +337,7 @@ pub fn create_user_android(
     updates: Option<&Updates>,
     power: Option<&PowerHub>,
     direct_mapped: Option<&Arc<DirectMappedImages>>,
+    guest_files: Option<&Arc<GuestFiles>>,
 ) -> Result<Arc<dyn UserAndroid>, String> {
     if let Some(process) = &config.kernel_process {
         let host = Host {
@@ -342,6 +346,7 @@ pub fn create_user_android(
             sid,
             updates,
             power,
+            guest_files,
         };
         return create_kernel_android(host, process);
     }
@@ -567,6 +572,7 @@ pub fn create_user_android(
             sid,
             updates,
             power,
+            guest_files: None,
         },
         launcher,
         guest,
@@ -583,6 +589,7 @@ struct Host<'a> {
     sid: &'a str,
     updates: Option<&'a Updates>,
     power: Option<&'a PowerHub>,
+    guest_files: Option<&'a Arc<GuestFiles>>,
 }
 
 /// One user's Android whose kernel is a program of this host ([`HostConfig::kernel_process`]).
@@ -662,8 +669,6 @@ fn reach_into_vm(session: &Session, guest: &crate::vm_listener::VmIdSlot, sid: &
     };
     // Developer mode's bridge reaches the guest's adbd.
     session.set_adb_connect(connect(dsa_host_core::adb_bridge::GUEST_ADB_PORT));
-    // Android's shared storage, which Explorer opens through a loopback port.
-    session.set_android_files_connect(connect(dsa_host_core::file_share::ANDROID_FILES_PORT));
     // The user's folders, served with the user's own rights as a plain byte stream, which the
     // guest's kernel speaks 9P on.
     let (port, device) = (dsa_host_core::file_share::SHARE_PORT, "shares");
@@ -695,6 +700,7 @@ fn serve_android(
         sid,
         updates,
         power,
+        guest_files,
     } = host;
     // What the guest asks the service itself for, in the protocol's messages.
     let served_as = |port: u32, device: &'static str, form: guest_address::Form| {
@@ -725,6 +731,14 @@ fn serve_android(
             let links = dsa_host_core::adb_links::AdbLinks::start(Box::new(listener))
                 .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
             session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
+            // Its whole file tree, which the file view at \\dsx\Android shows.
+            if let Some(files) = guest_files {
+                session.set_android_files_location(dsx_files::guest_view::host::LOCATION);
+                let listener = served_as(0, device::FILES, guest_address::Form::Bytes);
+                if let Err(why) = files.take_from(sid, Box::new(listener)) {
+                    eprintln!("{sid}: Android's files cannot be shown at \\\\dsx\\Android: {why}");
+                }
+            }
             // Its apps' connections are this computer's own, so Android shows them the same one.
             if let Err(why) = session.follow_host_connection(sid) {
                 eprintln!("{sid}: Android cannot show this computer's connection: {why}");
@@ -1425,6 +1439,26 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         check_now: Arc::clone(&updates.check_now),
         shared_by_users: true,
     });
+    // Every user's Android's whole file tree, at \\dsx\Android for every program of theirs.
+    // Only a guest whose kernel is a program of this host serves it. Whether a user's Android
+    // runs is asked of the users' Androids, which are made next and see these files.
+    let running_androids = Arc::new(std::sync::OnceLock::<
+        std::sync::Weak<dyn UserGuests<dyn UserAndroid>>,
+    >::new());
+    let guest_files = beside_installation.then(|| {
+        let androids = Arc::clone(&running_androids);
+        GuestFiles::new(
+            Box::new(move |sid: &str| {
+                androids
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .and_then(|androids| androids.guest(sid).ok())
+                    .is_some_and(|android| android.state().running())
+            }),
+            dsx_files::guest_view::START_WAIT,
+        )
+    });
+    let factory_guest_files = guest_files.clone();
     let androids = Arc::new(PerUser::new(move |sid: &str| {
         let android = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             create_user_android(
@@ -1434,6 +1468,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
                 updates.as_ref(),
                 Some(power.as_ref()),
                 direct_mapped.as_ref(),
+                factory_guest_files.as_ref(),
             )
         })) {
             Ok(res) => res,
@@ -1518,28 +1553,17 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             None => android,
         }
     }));
-    // Android's files at the address Explorer's navigation pane keeps: open for as long as the
-    // service runs, whether or not anyone's Android is. A guest whose kernel is a program of this
-    // host has no such door: the host opens its files as files, and the port is the
-    // installation's.
-    let _files_door = if beside_installation {
-        None
-    } else {
-        dsa_host_core::files_door::FilesDoor::start(
-            dsa_host_core::files_door::DOOR_PORT,
-            Arc::new(crate::android_files::owner_of_key),
-            androids.clone(),
-            dsa_host_core::files_door::START_WAIT,
+    let users_androids: Arc<dyn UserGuests<dyn UserAndroid>> = androids.clone();
+    let _ = running_androids.set(Arc::downgrade(&users_androids));
+    // The file view stays for as long as the service runs, whether or not anyone's Android does.
+    // Without WinFsp it is shown once WinFsp is installed, which the settings app offers.
+    let _guest_drive = guest_files.map(|files| {
+        let build = build.to_owned();
+        dsx_files::guest_view::host::ShownDrive::start(
+            files,
+            Arc::new(move |line: &str| eprintln!("{build}: {line}")),
         )
-        .inspect_err(|why| {
-            eprintln!(
-                "{build}: Android's files cannot be shown in Explorer's navigation pane: \
-                 loopback port {} is taken: {why}",
-                dsa_host_core::files_door::DOOR_PORT
-            );
-        })
-        .ok()
-    };
+    });
     if !beside_installation {
         take_old_trace_markers(&config, &*store, build);
         move_user_disks(&config, build);

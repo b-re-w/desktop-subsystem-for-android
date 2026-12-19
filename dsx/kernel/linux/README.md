@@ -41,7 +41,10 @@ kernel takes an interrupt only where it turns interrupts on, not in the middle o
 
 The kernel is position independent and begins at address 0. The host process chooses where
 it goes and applies the relocations in `.rela.dyn`, then calls `hosted_start` with a table of
-what it gives the kernel (`include/asm/host.h`).
+what it gives the kernel (`include/asm/host_table.h`, which `include/asm/host.h` includes). That
+table is generated, with the host's side of it, from `dsx/kernel/host_table.calls`: a new call
+goes at the end of that file, never between others, because the kernel finds each entry by its
+place.
 
 What a guest's programs see of the kernel (the system call numbers, the layout of `struct stat`,
 the signal frames and the rest of the user API) has to be x86-64's exactly, because those

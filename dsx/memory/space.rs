@@ -533,12 +533,12 @@ impl AddressSpace {
 
     /// Moves the pool's pages at `at` into the process's own memory. Those that are attached
     /// from the pool at `guest` are attached from its own memory after.
+    ///
+    /// The pages a process alone uses may come home before it had any of its own, so the
+    /// addresses for them are made here as for a first page of its own.
     fn home<T: Attach>(&mut self, to: &T, guest: u64, pages: u64, at: u64) -> Result<(), T::Error> {
-        let Some(own) = &self.own else {
-            return Err(std::io::Error::other("the process has no pages of its own").into());
-        };
         let len = pages * PAGE;
-        own.have(at, len)?;
+        self.own_pages()?.have(at, len)?;
         let attached: Vec<(u64, Run)> = self
             .attached(guest, pages)
             .into_iter()
@@ -595,6 +595,17 @@ impl AddressSpace {
             .collect()
     }
 
+    /// The addresses for the process's own pages, made the first time it has one.
+    fn own_pages(&mut self) -> std::io::Result<&Own> {
+        Ok(match &mut self.own {
+            Some(own) => own,
+            none => none.insert(match self.own_at {
+                Some(at) => Own::given(at, self.pool.len()),
+                None => Own::beside(self.pool.len())?,
+            }),
+        })
+    }
+
     /// Attaches what of `wanted` is not at `guest` yet.
     fn put<T: Attach>(&mut self, to: &T, guest: u64, wanted: Run) -> Result<(), T::Error> {
         for (start, run) in self.differing(guest, wanted) {
@@ -606,14 +617,7 @@ impl AddressSpace {
                     if self.dropped {
                         self.settle(to)?;
                     }
-                    let own = match &mut self.own {
-                        Some(own) => own,
-                        none => none.insert(match self.own_at {
-                            Some(at) => Own::given(at, self.pool.len()),
-                            None => Own::beside(self.pool.len())?,
-                        }),
-                    };
-                    own.have(run.at, run.pages * PAGE)?;
+                    self.own_pages()?.have(run.at, run.pages * PAGE)?;
                 }
                 Source::File(file) => {
                     for (key, at, len) in parts(file, run) {

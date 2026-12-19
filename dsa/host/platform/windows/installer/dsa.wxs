@@ -459,11 +459,10 @@
                                Type="string" Value="&quot;[INSTALLFOLDER]dsa-app-window.exe&quot; --share-file &quot;%1&quot;" />
             </Component>
             <!-- "Android" in Explorer's navigation pane, as WSL's "Linux" is: a folder shortcut
-                 whose target is the service's files door, a loopback WebDAV address that holds
-                 while Android is stopped and starts it when opened. The machine's entry opens
-                 the door's empty root; the window manager writes each user's own entry, with
-                 the user's key, in the user's classes, where it takes the place of this one,
-                 and uninstalling removes those for every user (user_registry.rs). The
+                 whose target is \\dsx\Android, where the service shows the Android of whichever
+                 account opens it. The window manager writes each user's own entry in the user's
+                 classes, where it takes the place of this one and corrects one an earlier
+                 version wrote, and uninstalling removes those for every user (user_registry.rs). The
                  namespace entry and the desktop hiding are the machine's, so uninstalling
                  takes the entry out of every user's navigation pane at once. Explorer sorts the
                  pane by SortOrderIndex: WSL's "Linux" has 119, so 120 puts this directly below
@@ -488,7 +487,7 @@
                 <RegistryValue Root="HKLM" Key="SOFTWARE\Classes\CLSID\{6F1D4E2A-3B7C-4D85-9A1E-7C2B5D8F0A43}\Instance\InitPropertyBag"
                                Name="Attributes" Type="integer" Value="17" />
                 <RegistryValue Root="HKLM" Key="SOFTWARE\Classes\CLSID\{6F1D4E2A-3B7C-4D85-9A1E-7C2B5D8F0A43}\Instance\InitPropertyBag"
-                               Name="TargetFolderPath" Type="string" Value="\\127.0.0.1@47591\DavWWWRoot" />
+                               Name="TargetFolderPath" Type="string" Value="\\dsx\Android" />
                 <RegistryValue Root="HKLM" Key="SOFTWARE\Classes\CLSID\{6F1D4E2A-3B7C-4D85-9A1E-7C2B5D8F0A43}\ShellFolder"
                                Name="FolderValueFlags" Type="integer" Value="40" />
                 <RegistryValue Root="HKLM" Key="SOFTWARE\Classes\CLSID\{6F1D4E2A-3B7C-4D85-9A1E-7C2B5D8F0A43}\ShellFolder"
@@ -516,6 +515,12 @@
             </Component>
             <Component Id="NoticeFile" Guid="*">
                 <File Id="NoticeFile" Source="$(SourceDir)\NOTICE.txt" KeyPath="yes" />
+            </Component>
+            <!-- WinFsp's official package, unchanged, which setup.exe installs first. It stays beside
+                 DSA so the settings app can offer it on a computer that has no WinFsp: one where
+                 DSA was installed from this MSI alone, or whose WinFsp was removed later. -->
+            <Component Id="WinFspPackage" Guid="*">
+                <File Id="WinFspPackage" Name="winfsp.msi" Source="$(WinFspMsi)" KeyPath="yes" />
             </Component>
         </ComponentGroup>
 

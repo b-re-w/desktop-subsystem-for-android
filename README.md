@@ -218,7 +218,8 @@ explains the project for newcomers.
 - Text and image clipboard shared both ways, web links opened in the Windows browser,
   Windows files opened in and shared into Android apps, and your Windows folders shared with
   Android.
-- Android's files in File Explorer, under **Android** in the navigation pane.
+- Android's files in File Explorer, under **Android** in the navigation pane, and at
+  `\\dsx\Android` for every program, as WSL's distributions are at `\\wsl$`.
 - APK install by double-click, from the context menu, by dropping the file on a window, or
   with `dsa install`, with a window that shows what the APK is before Android starts.
 - "Share on PC" in Android's share sheet: text, links and files go to the Windows share
@@ -501,6 +502,10 @@ fix in hand.
 
 [Apache-2.0](https://github.com/thisisthepy/desktop-subsystem-for-android/blob/main/LICENSE).
 Each shipped third-party component keeps its own licence, listed in the installer.
+
+On Windows, setup installs WinFsp, which shows Android's files at `\\dsx\Android`:
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
+([github.com/winfsp/winfsp](https://github.com/winfsp/winfsp)).
 
 ## Trademarks
 

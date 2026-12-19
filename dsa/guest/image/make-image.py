@@ -5640,13 +5640,10 @@ BOOT_PROPERTY_CONTEXT = f"{BOOT_PROPERTY} u:object_r:dsa_boot_prop:s0 exact bool
 # dsa-channeld.rc starts and stops adbd to match.
 ADB_PROPERTY = "vendor.dsa.adb"
 ADB_PROPERTY_CONTEXT = f"{ADB_PROPERTY} u:object_r:dsa_adb_prop:s0 exact bool"
-# dsa-channeld sets these as the host says: which host folders are mounted in the shared
-# storage, and the port and token the shared storage is served to the host on.
-# dsa-channeld.rc runs the mounts and the server when they change (files.cil).
+# dsa-channeld sets this as the host says: which host folders are mounted in the shared
+# storage. dsa-channeld.rc runs the mounts when it changes (files.cil).
 SHARES_PROPERTY = "vendor.dsa.shares"
 SHARES_PROPERTY_CONTEXT = f"{SHARES_PROPERTY} u:object_r:dsa_shares_prop:s0 exact string"
-FILES_PROPERTY = "vendor.dsa.files"
-FILES_PROPERTY_CONTEXT = f"{FILES_PROPERTY} u:object_r:dsa_files_prop:s0 exact string"
 # dsa-channeld sets this to 1 when the host's config turns root elevation on for this boot and
 # to 0 when it is off; dsa-channeld.rc starts and stops the elevation helper to match (su.cil).
 ROOT_ELEVATION_PROPERTY = "vendor.dsa.root_elevation"
@@ -5719,6 +5716,8 @@ HOST_PROGRAM_DEVICES = {
     "camera": ("dsa_host_camera_device", "0600 cameraserver camera"),
     "video": ("dsa_host_video_device", "0600 mediacodec mediacodec"),
     "sensors": ("dsa_host_sensors_device", "0600 system system"),
+    # Android's whole file tree, served to the host by its storage's owner (files.cil).
+    "files": ("dsa_host_files_device", "0600 media_rw media_rw"),
 }
 HOST_PROGRAM_CONTEXTS = [f"/dev/host-{name} u:object_r:{label}:s0"
                          for name, (label, _) in HOST_PROGRAM_DEVICES.items()]
@@ -7303,8 +7302,6 @@ def update_vendor_property_contexts(text):
         lines.append(ADB_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [SHARES_PROPERTY] for line in lines):
         lines.append(SHARES_PROPERTY_CONTEXT)
-    if not any(line.split()[:1] == [FILES_PROPERTY] for line in lines):
-        lines.append(FILES_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [ROOT_ELEVATION_PROPERTY] for line in lines):
         lines.append(ROOT_ELEVATION_PROPERTY_CONTEXT)
     if not any(line.split()[:1] == [DNS_PROPERTY] for line in lines):

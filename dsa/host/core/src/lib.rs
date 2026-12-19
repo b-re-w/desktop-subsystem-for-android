@@ -259,7 +259,6 @@ pub mod direct_mapped_disk;
 pub mod disk;
 pub mod erofs;
 pub mod files;
-pub mod files_door;
 pub use dsx_window::flyout;
 pub mod gamepads;
 pub mod games;

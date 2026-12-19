@@ -37,8 +37,9 @@ A release ships setup.exe only, as `DSA-v<version>-win-x64-setup.exe`, with its 
 `SHA256SUMS.txt`. The package (`dsa-<version>.msi`, and `image.cab` when it carries an
 image) is inside it, and that MSI is what deployments with `msiexec` use.
 WiX's `wix burn extract DSA-v<version>-win-x64-setup.exe -o <folder>` takes it out, under the names the
-engine keeps inside: `a0` is the package and `a1`, when there is one, the image cabinet.
-Rename them to `dsa-<version>.msi` and `image.cab` side by side. (`setup.exe /layout`
+engine keeps inside, in the order of its chain: `a0` is WinFsp's package, `a1` DSA's and `a2`,
+when there is one, the image cabinet. Rename the last two to `dsa-<version>.msi` and
+`image.cab` side by side. (`setup.exe /layout`
 copies only `setup.exe` itself, because the package is embedded in it.)
 
 ## What the package does
@@ -94,6 +95,17 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   (`Installed OR NETFX4RELEASE >= "#533320"`), so it still repairs and removes an installed
   DSA. Setup does not install .NET Framework itself, and uninstalling (`/uninstall`) is never
   stopped. The x64 package runs on 4.8 and has no such check.
+- `setup.exe` installs WinFsp first, from its official package, unchanged: the version and
+  SHA-256 in `winfsp.json`, which `build.ps1` downloads from WinFsp's GitHub release and checks
+  before it builds. WinFsp shows Android's files at `\\dsx\Android`. A computer whose WinFsp
+  (found through `HKLM\SOFTWARE\WinFsp` `InstallDir` in the 32-bit view, as WinFsp records it)
+  is that version or newer keeps its own. Uninstalling DSA never removes WinFsp, since other
+  programs may use it; its own entry in Installed apps does. The package also puts WinFsp's
+  package in the program folder as `winfsp.msi`. On a computer without WinFsp (DSA deployed
+  with the MSI alone, or WinFsp removed later) the Android files button of DSA Settings says
+  so and offers to install it from there (`dsa files install-winfsp`, through the
+  administrator prompt). The service shows `\\dsx\Android` as soon as WinFsp is installed,
+  since Windows reports the change of WinFsp's registry key.
 - Puts the licence bundle and master notice in `C:\Program Files\DSA\licenses\` and
   `C:\Program Files\DSA\NOTICE.txt`.
 - Keeps the image in `image.cab` beside the MSI, because an MSI holds at most 2 GB.
