@@ -8,8 +8,14 @@ use std::io;
 use std::mem;
 
 use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, HANDLE};
+use windows_sys::Win32::System::Diagnostics::Debug::{GetThreadContext, SetThreadContext, CONTEXT};
+#[cfg(target_arch = "x86_64")]
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    GetThreadContext, SetThreadContext, CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_INTEGER_AMD64,
+    CONTEXT_CONTROL_AMD64, CONTEXT_INTEGER_AMD64,
+};
+#[cfg(target_arch = "aarch64")]
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CONTEXT_CONTROL_ARM64, CONTEXT_INTEGER_ARM64,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, ResumeThread, SuspendThread,
@@ -84,37 +90,12 @@ pub(super) fn reach(thread: &Thread) {
     }
     // SAFETY: zeros are a valid CONTEXT; the flags say which registers are wanted.
     let mut context: Context = Context(unsafe { mem::zeroed() });
-    context.0.ContextFlags = CONTEXT_CONTROL_AMD64 | CONTEXT_INTEGER_AMD64;
+    context.0.ContextFlags = WANTED;
     // SAFETY: the thread is suspended, so this waits until it has stopped and reads what it
     // has; the context is aligned as the call needs.
     if unsafe { GetThreadContext(thread.handle, &mut context.0) } != 0 {
-        let c = &context.0;
-        let frame: Frame = [
-            c.R15,
-            c.R14,
-            c.R13,
-            c.R12,
-            c.Rbp,
-            c.Rbx,
-            c.R11,
-            c.R10,
-            c.R9,
-            c.R8,
-            c.Rax,
-            c.Rcx,
-            c.Rdx,
-            c.Rsi,
-            c.Rdi,
-            u64::MAX,
-            c.Rip,
-            u64::from(c.SegCs),
-            u64::from(c.EFlags),
-            c.Rsp,
-            u64::from(c.SegSs),
-        ];
-        if let Some((ip, sp)) = bring(&frame) {
-            context.0.Rip = ip;
-            context.0.Rsp = sp;
+        if let Some((at, sp)) = bring(&frame(&context.0)) {
+            go_on(&mut context.0, at, sp);
             // SAFETY: the same registers that were read, two of them changed, for a thread
             // that is still suspended.
             unsafe { SetThreadContext(thread.handle, &context.0) };
@@ -122,4 +103,63 @@ pub(super) fn reach(thread: &Thread) {
     }
     // SAFETY: the suspension above is undone.
     unsafe { ResumeThread(thread.handle) };
+}
+
+/// The registers [`reach`] reads and writes: the control and the integer ones.
+#[cfg(target_arch = "x86_64")]
+const WANTED: u32 = CONTEXT_CONTROL_AMD64 | CONTEXT_INTEGER_AMD64;
+#[cfg(target_arch = "aarch64")]
+const WANTED: u32 = CONTEXT_CONTROL_ARM64 | CONTEXT_INTEGER_ARM64;
+
+/// The registers of a stopped thread, in the order of the kernel's `struct pt_regs`.
+#[cfg(target_arch = "x86_64")]
+fn frame(c: &CONTEXT) -> Frame {
+    [
+        c.R15,
+        c.R14,
+        c.R13,
+        c.R12,
+        c.Rbp,
+        c.Rbx,
+        c.R11,
+        c.R10,
+        c.R9,
+        c.R8,
+        c.Rax,
+        c.Rcx,
+        c.Rdx,
+        c.Rsi,
+        c.Rdi,
+        u64::MAX,
+        c.Rip,
+        u64::from(c.SegCs),
+        u64::from(c.EFlags),
+        c.Rsp,
+        u64::from(c.SegSs),
+    ]
+}
+
+#[cfg(target_arch = "aarch64")]
+fn frame(c: &CONTEXT) -> Frame {
+    let mut frame = [0; super::FRAME];
+    // SAFETY: both views of the union are the 31 general registers, as words.
+    frame[..31].copy_from_slice(unsafe { &c.Anonymous.X });
+    frame[super::SP] = c.Sp;
+    frame[super::PC] = c.Pc;
+    frame[super::PSTATE] = u64::from(c.Cpsr);
+    frame
+}
+
+/// Has the stopped thread go on at `at` with its stack pointer at `sp`.
+fn go_on(c: &mut CONTEXT, at: u64, sp: u64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        c.Rip = at;
+        c.Rsp = sp;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        c.Pc = at;
+        c.Sp = sp;
+    }
 }

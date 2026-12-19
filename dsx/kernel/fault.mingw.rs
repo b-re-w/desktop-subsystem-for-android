@@ -55,23 +55,23 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
     let touched = || (record.NumberParameters >= 2).then(|| record.ExceptionInformation[1] as u64);
     // Whether what is below the thread's stack is as it was.
     let here = std::ptr::from_ref(&touched) as u64;
-    let whole = !crate::start::passed_the_stack(context.Rsp, here);
+    let whole = !crate::start::passed_the_stack(sp(context), here);
     // The processor says whether it was a read (0), a write (1) or code (8).
     if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
         && record.NumberParameters >= 2
         && record.ExceptionInformation[0] <= 1
-        && crate::start::touched(record.ExceptionInformation[1] as u64, context.Rsp)
+        && crate::start::touched(record.ExceptionInformation[1] as u64, sp(context))
     {
         if whole {
             // The instruction is done again. One of the kernel's gets there as from any call
             // into the host, looking at its interrupts on the way.
-            if kernel_code(context.Rip) {
-                (context.Rip, context.Rsp) = going_on(context.Rip, context.Rsp);
+            if kernel_code(pc(context)) {
+                go_on(context, pc(context));
             }
             return CONTINUE_EXECUTION;
         }
         return leave(
-            note(context.Rip, FaultKind::Stack, touched(), whole),
+            note(pc(context), FaultKind::Stack, touched(), whole),
             context,
         );
     }
@@ -86,7 +86,7 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
         // exception.
         _ => return CONTINUE_SEARCH,
     };
-    leave(note(context.Rip, kind, address, whole), context)
+    leave(note(pc(context), kind, address, whole), context)
 }
 
 /// Has the thread go on at `to`, if the fault was the kernel's.
@@ -94,11 +94,62 @@ fn leave(to: Option<u64>, context: &mut CONTEXT) -> i32 {
     match to {
         Some(to) => {
             // The way out of the kernel returns to where this thread entered it: its second
-            // argument. Code that goes on in the kernel has nothing in rsi.
-            context.Rsi = crate::start::entered_from();
-            (context.Rip, context.Rsp) = going_on(to, context.Rsp);
+            // argument. Code that goes on in the kernel has nothing in that register.
+            set_second(context, crate::start::entered_from());
+            go_on(context, to);
             CONTINUE_EXECUTION
         }
         None => CONTINUE_SEARCH,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn pc(context: &CONTEXT) -> u64 {
+    context.Rip
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sp(context: &CONTEXT) -> u64 {
+    context.Rsp
+}
+
+#[cfg(target_arch = "aarch64")]
+fn pc(context: &CONTEXT) -> u64 {
+    context.Pc
+}
+
+#[cfg(target_arch = "aarch64")]
+fn sp(context: &CONTEXT) -> u64 {
+    context.Sp
+}
+
+/// The register of a call's second argument: rsi, or x1.
+fn set_second(context: &mut CONTEXT, value: u64) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        context.Rsi = value;
+    }
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: both views of the union are the general registers, as words.
+    unsafe {
+        context.Anonymous.X[1] = value;
+    }
+}
+
+/// Has the thread go on at `to`, by the way back into the kernel's code where it is that
+/// ([`going_on`]). On ARM64 that way goes on at x15.
+fn go_on(context: &mut CONTEXT, to: u64) {
+    let (at, sp) = going_on(to, sp(context));
+    #[cfg(target_arch = "x86_64")]
+    {
+        context.Rip = at;
+        context.Rsp = sp;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        context.Pc = at;
+        context.Sp = sp;
+        // SAFETY: as in `set_second`.
+        unsafe { context.Anonymous.X[crate::interrupt::X15] = to };
     }
 }
