@@ -9,8 +9,8 @@ steps="$(sed -n '/steps: &image-steps/,/^  [a-z-]*:$/p' "$workflow")"
 step() { sed -n "/- name: $1\$/,/^      - /p" <<<"$steps"; }
 
 key="$(step "Name the image's inputs")"
-for input in "'dsa/guest/image/**'" "'dsa/guest/framework/**'" "'dsa/guest/*/*.rc'" "'dsa/guest/*/*.xml'" \
-    "'dsa/android-versions.json'" "'!dsa/guest/**/__pycache__/**'" '.scratch/guest-graphics' \
+for input in "'subsystems/dsa/guest/image/**'" "'subsystems/dsa/guest/framework/**'" "'subsystems/dsa/guest/*/*.rc'" "'subsystems/dsa/guest/*/*.xml'" \
+    "'subsystems/dsa/android-versions.json'" "'!subsystems/dsa/guest/**/__pycache__/**'" '.scratch/guest-graphics' \
     '.scratch/channeld' '.scratch/hwcomposer' '.scratch/codec2' '.scratch/audio' '.scratch/sensors' \
     '.scratch/camera' '.scratch/power-hal' '.scratch/gnss-hal' '.scratch/bluetooth-hal' '.scratch/agent' \
     '.scratch/build-tools/aapt2' '.scratch/arm-translation' "sed 's/^/argument: /' .scratch/image-args" \

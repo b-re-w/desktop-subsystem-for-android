@@ -115,7 +115,7 @@ As outras partes têm o próprio build, descrito junto delas:
 - o instalador: `dsa/host/platform/windows/installer/README.md`
 - o host do Windows: `dsa/host/platform/windows/README.md`
 - o kernel do convidado: `dsa/kernel/`
-- a imagem do Android e os componentes do convidado: `dsa/guest/`
+- a imagem do Android e os componentes do convidado: `subsystems/dsa/guest/`
 - o caminho gráfico: `dsa/graphics/`
 
 Os projetos upstream (AOSP, gfxstream, o kernel) não são incorporados ao repositório: scripts
@@ -477,7 +477,7 @@ diagnóstico gerado por `dsa logs collect -o diag.zip` ajuda. O
 | `dsa/host/platform/windows/` | O host do Windows, o gerenciador de janelas, o instalador e as DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Os hosts do Linux e do macOS e o que eles compartilham |
 | `dsa/graphics/` | Vulkan remoto, a partir do gfxstream |
-| `dsa/guest/` | O agente, o hwcomposer, os serviços de HAL e a configuração da imagem |
+| `subsystems/dsa/guest/` | O agente, o hwcomposer, os serviços de HAL e a configuração da imagem |
 | `dsa/kernel/` | A configuração e o build do kernel do convidado |
 | `scripts/tests/` | Verificações do repositório |
 | `.github/` | Workflows de CI, scripts de versão e os recursos do README |

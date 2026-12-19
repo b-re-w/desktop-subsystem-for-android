@@ -20,7 +20,7 @@ DEVICE = HERE / "include" / "dsa_graphics_memory_device.h"
 BACKEND = HERE / "host" / "dsa_gfx_backend.cpp"
 SHARED = HERE / "host" / "dsa_gfx_shared_memory.cpp"
 MEMORY = HERE / "host" / "dsa_gfx_memory.cpp"
-HWC = HERE.parent / "guest" / "hwcomposer" / "src"
+HWC = HERE.parents[1] / "subsystems/dsa/guest" / "hwcomposer" / "src"
 
 
 def read(path):

@@ -1,7 +1,7 @@
 """Tests for handing back the spare pages of the guest's reused transfer buffers: each thread's
 stream to the host renderer (patches/guest/gfxstream/0002, on the stream of patches/0001), the
 guest Vulkan driver's copy of what a CPU wrote (patches/guest/mesa/0011, on 0008) and the
-hwcomposer's (dsa/guest/hwcomposer/src/cpu_upload.cpp). Each grew to its largest transfer and
+hwcomposer's (subsystems/dsa/guest/hwcomposer/src/cpu_upload.cpp). Each grew to its largest transfer and
 kept it resident for the process's life. The rule is in include/dsa_spare_pages.h, tested by
 tests/spare_pages_test.cpp."""
 
@@ -15,8 +15,8 @@ UPLOAD_PATCH = next((HERE / "patches/guest/mesa").glob("0011-*.patch"))
 HEADER = HERE / "include/dsa_spare_pages.h"
 TESTS = HERE / "tests/test.sh"
 CMAKE = HERE / "cmake/CMakeLists.txt"
-HWC_UPLOAD = HERE.parent / "guest/hwcomposer/src/cpu_upload.cpp"
-HWC_STREAM = HERE.parent / "guest/hwcomposer/src/host_stream.cpp"
+HWC_UPLOAD = HERE.parents[1] / "subsystems/dsa/guest/hwcomposer/src/cpu_upload.cpp"
+HWC_STREAM = HERE.parents[1] / "subsystems/dsa/guest/hwcomposer/src/host_stream.cpp"
 
 
 def added(patch, name):
@@ -70,7 +70,7 @@ class SparePagesTests(unittest.TestCase):
                         commit.index("dsa::releaseSparePages(mBuffer, size)"))
         # The image build finds the header.
         self.assertIn("${REPO_DIR}/dsa/graphics/include",
-                      (HERE.parent / "guest/hwcomposer/CMakeLists.txt").read_text(encoding="utf-8"))
+                      (HERE.parents[1] / "subsystems/dsa/guest/hwcomposer/CMakeLists.txt").read_text(encoding="utf-8"))
 
     def test_nfr1_the_rule_is_tested_on_the_build_machine(self):
         self.assertIn('"$here/spare_pages_test.cpp"', TESTS.read_text(encoding="utf-8"))

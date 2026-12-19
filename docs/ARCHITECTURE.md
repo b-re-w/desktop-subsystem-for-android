@@ -87,7 +87,7 @@ window.macos.rs      macOS
 
 ### 1.3 `subsystems/dsa/`: DSA만 쓰는 것
 
-- 안드로이드 쪽: 에이전트(시스템 앱), hwcomposer, HAL 클라이언트, 이미지 구성(`dsa/guest/`).
+- 안드로이드 쪽: 에이전트(시스템 앱), hwcomposer, HAL 클라이언트, 이미지 구성(`subsystems/dsa/guest/`).
 - 안드로이드 커널 구성(binder 내장)과 그 빌드(`dsa/kernel/`).
 - 안드로이드 이미지 고르기와 구성 읽기(`image.json`), 안드로이드 버전 목록.
 - 안드로이드 고유 제어 메시지를 core의 층에 잇는 부분. 지금 `session.rs`가 안드로이드 프로토콜에

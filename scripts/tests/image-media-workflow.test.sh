@@ -4,7 +4,7 @@
 set -euo pipefail
 
 workflow="$(cd "$(dirname "$0")/../.." && pwd)/.github/workflows/test-image.yml"
-grep -Fq 'bash dsa/guest/media-probe/build.sh .scratch/media-probe' "$workflow"
+grep -Fq 'bash subsystems/dsa/guest/media-probe/build.sh .scratch/media-probe' "$workflow"
 grep -Fq 'name: guest-media-probe' "$workflow"
 grep -Fq 'DSA_MEDIA_PROBE="$GITHUB_WORKSPACE/.scratch/media-probe/dsa-media-probe.apk"' "$workflow"
 grep -Fq 'check: Play sound and run codecs in an app on the booted image' "$workflow"

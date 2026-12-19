@@ -793,6 +793,14 @@ def declared_packages(workspace_dir: Path) -> list:
     Test projects are left out: nothing from them ships.
     """
     found = []
+    # What only DSA needs moves to subsystems/dsa/ beside the workspace; the agent is there.
+    moved = workspace_dir.parent / "subsystems" / "dsa"
+    roots = [workspace_dir] + ([moved] if moved.is_dir() else [])
+
+    def shown(path: Path) -> str:
+        return (path.relative_to(workspace_dir) if path.is_relative_to(workspace_dir)
+                else path.relative_to(workspace_dir.parent)).as_posix()
+
     for csproj in sorted(workspace_dir.rglob("*.csproj")):
         if ".Tests" in csproj.name or any(p in ("bin", "obj", "target") for p in csproj.parts):
             continue
@@ -805,7 +813,7 @@ def declared_packages(workspace_dir: Path) -> list:
         text = gradle.read_text(encoding="utf-8")
         for m in re.finditer(r'\b(?:implementation|api|runtimeOnly)\("([^":]+):([^":]+):([^"]+)"\)', text):
             found.append((gradle.relative_to(workspace_dir).as_posix(), f"{m.group(1)}:{m.group(2)}", m.group(3)))
-    for module_yaml in sorted(workspace_dir.rglob("module.yaml")):
+    for module_yaml in sorted(p for root in roots for p in root.rglob("module.yaml")):
         if any(p in ("build", ".gradle", "target") for p in module_yaml.parts):
             continue
         text = module_yaml.read_text(encoding="utf-8")
@@ -820,7 +828,7 @@ def declared_packages(workspace_dir: Path) -> list:
             if in_deps:
                 m = re.match(r'^\s*-\s*([^\s:]+:[^\s:]+):([^\s:]+)(?:\s*:\s*(\S+))?\s*$', stripped)
                 if m and m.group(3) != "compile-only" and not m.group(1).startswith("."):
-                    found.append((module_yaml.relative_to(workspace_dir).as_posix(), m.group(1), m.group(2)))
+                    found.append((shown(module_yaml), m.group(1), m.group(2)))
     return found
 
 
