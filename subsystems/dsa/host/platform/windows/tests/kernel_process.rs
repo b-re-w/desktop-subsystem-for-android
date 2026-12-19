@@ -10,7 +10,7 @@ use std::time::Duration;
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_windows::guest_address::GuestAddress;
 use dsa_host_windows::host_config::{HostConfig, KernelProcess};
-use dsa_host_windows::kernel_process::KernelLauncher;
+use dsa_host_windows::kernel_process::{KernelBoot, KernelFolder, KernelLauncher};
 use dsa_protocol::auth::BootSecret;
 
 #[test]
@@ -35,11 +35,20 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
         &dsa_host_windows::pipe::current_user_sid().unwrap(),
         &KernelProcess {
             program: std::env::current_exe().unwrap(),
-            disks,
         },
         console.clone(),
         boots.clone(),
-        Box::new(move || Ok(vm.clone())),
+        Box::new(move || {
+            Ok(KernelBoot {
+                guest: vm.clone(),
+                folders: vec![KernelFolder {
+                    name: "user",
+                    path: disks.clone(),
+                    writable: true,
+                }],
+                bootconfig: String::new(),
+            })
+        }),
         Box::new(|_| String::new()),
     );
     let guest = launcher.vm_id_slot();

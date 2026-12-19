@@ -76,6 +76,8 @@
 //!   system as an erofs image.
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
 //! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
+//! - [`hosted_boot`]: the disks and kernel command line Android boots with when its kernel is a
+//!   program of the host.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
 //! - [`compositor`]: platform-neutral graphics stream bookkeeping, renderer interfaces, and
 //!   which window each task and each frame goes to.
@@ -276,6 +278,7 @@ pub mod host_keys;
 pub mod host_lock;
 pub mod host_memory;
 pub mod host_virtualization;
+pub mod hosted_boot;
 pub mod image_files;
 pub mod input_relay;
 pub mod install_policy;
