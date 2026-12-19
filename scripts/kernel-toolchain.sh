@@ -5,9 +5,14 @@
 # CRLF line endings never has to run as it is.
 #
 #   setup <worktree> <bare clone>    install the tools, check out the pinned revision, configure
-#                                    the kernel and generate its headers; nothing done twice
-#   check <worktree> --all           compile every file of arch/hosted
-#   check <worktree> <file>...       compile these files (paths under dsx/kernel/linux/)
+#                                    the kernel and generate its headers, for each processor;
+#                                    nothing done twice
+#   check <worktree> [--arch A] --all        compile every file of arch/hosted
+#   check <worktree> [--arch A] <file>...    compile these files (paths under dsx/kernel/linux/)
+#
+# The kernel is built for the host's own processor, x86_64 or arm64, and the environment has a
+# configuration of each. --arch names one of them, or all (the default): a file is compiled for
+# every processor whose kernel builds it.
 #
 # <worktree> is the checkout's path as this distribution sees it (/mnt/d/...). Everything it
 # makes stays in /root/dsx-kernel, on the distribution's own disk.
@@ -15,16 +20,26 @@ set -euo pipefail
 
 home=/root/dsx-kernel
 src="$home/src"
-out="$home/out"
 mirror="$home/linux"
+arches=(x86_64 arm64)
 # The packages the "Core kernel test" workflow installs, with make and git, which its runner
-# has already.
-packages=(clang lld llvm flex bison bc libelf-dev pahole erofs-utils cpio make git ca-certificates)
+# has already, and the ARM64 cross compiler and binutils. clang compiles for ARM64 itself; GNU's
+# tools are there for what needs them.
+packages=(clang lld llvm flex bison bc libelf-dev pahole erofs-utils cpio make git ca-certificates
+    gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu)
 # Four cores, as every compile check on this machine. build.sh asks nproc, which reads this.
 export OMP_NUM_THREADS=4
-flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-linux-gnu -j4)
 
 say() { echo "kernel-toolchain: $*" >&2; }
+
+# Where one processor's kernel is built, its compiler target, and the file that says what it
+# was configured from. x86_64 keeps the names it had before there was a second processor.
+out_of() { case "$1" in x86_64) echo "$home/out" ;; arm64) echo "$home/out-arm64" ;; esac; }
+target_of_arch() { case "$1" in x86_64) echo x86_64-linux-gnu ;; arm64) echo aarch64-linux-gnu ;; esac; }
+configured_of() { case "$1" in x86_64) echo "$home/configured" ;; arm64) echo "$home/configured-arm64" ;; esac; }
+flags_of() {
+    flags=(-C "$src" "O=$(out_of "$1")" ARCH=hosted LLVM=1 "CLANG_TARGET_FLAGS_hosted=$(target_of_arch "$1")" -j4)
+}
 
 revision_of() { grep -v '^#' "$1/dsx/kernel/linux/revision" | tr -d '[:space:]'; }
 
@@ -74,14 +89,16 @@ config_key() {
     find "$mirror/arch/hosted" -name 'Kconfig*' -type f -print0 | sort -z | xargs -0 cat | sha256sum | cut -d' ' -f1
 }
 
+configured() { [[ "$(config_key)" == "$(cat "$(configured_of "$1")" 2>/dev/null)" && -e "$(out_of "$1")/include/generated/autoconf.h" ]]; }
+
 configure() {
-    say "configuring the kernel and generating its headers (build.sh config, prepare)"
-    DSX_KERNEL_SRC="$src" DSX_KERNEL_OUT="$out" nice -n 19 "$mirror/build.sh" prepare
-    config_key >"$home/configured"
+    say "configuring the kernel for $1 and generating its headers (build.sh config, prepare)"
+    DSX_KERNEL_ARCH="$1" DSX_KERNEL_SRC="$src" DSX_KERNEL_OUT="$(out_of "$1")" nice -n 19 "$mirror/build.sh" prepare
+    config_key >"$(configured_of "$1")"
 }
 
 setup() {
-    local worktree="$1" bare="$2" revision missing=()
+    local worktree="$1" bare="$2" revision missing=() arch
     revision="$(revision_of "$worktree")"
     mkdir -p "$home"
 
@@ -101,7 +118,8 @@ setup() {
 
     if [[ "$(cat "$home/revision" 2>/dev/null)" != "$revision" || ! -e "$src/Makefile" ]]; then
         say "checking out $revision into $src"
-        rm -rf "$src" "$out" "$home/configured"
+        rm -rf "$src" "$home/revision"
+        for arch in "${arches[@]}"; do rm -rf "$(out_of "$arch")" "$(configured_of "$arch")"; done
         mkdir -p "$src"
         # Git reads a pack on the Windows disk in small pieces, which takes many minutes
         # through WSL's file sharing. Copied whole, it takes seconds, and the copy becomes the
@@ -123,12 +141,14 @@ setup() {
     fi
 
     sync_tree "$worktree" "$mirror"
-    if [[ "$(config_key)" != "$(cat "$home/configured" 2>/dev/null)" || ! -e "$out/include/generated/autoconf.h" ]]; then
-        configure
-    else
-        say "the kernel is configured and its headers are generated"
-    fi
-    say "ready: $src, output in $out"
+    for arch in "${arches[@]}"; do
+        if configured "$arch"; then
+            say "the kernel is configured for $arch and its headers are generated"
+        else
+            configure "$arch"
+        fi
+    done
+    say "ready: $src, output in $(for arch in "${arches[@]}"; do printf '%s ' "$(out_of "$arch")"; done)"
 }
 
 # The make target that compiles one file of arch/hosted.
@@ -140,66 +160,104 @@ target_of() {
     esac
 }
 
-check() {
-    local worktree="$1" all=0 file targets=() headers=0 others=() status=0 log
-    shift
-    [[ "${1:-}" == --all ]] && { all=1; shift; }
+# Whether a file of arch/hosted is one processor's own, and which: its name ends in _x86_64 or
+# _arm64. A file without either is built for both.
+arch_of_file() {
+    local base="${1##*/}"
+    base="${base%.*}"
+    case "$base" in
+        *_x86_64) echo x86_64 ;;
+        *_arm64) echo arm64 ;;
+        *) echo all ;;
+    esac
+}
 
-    if [[ ! -e "$src/Makefile" || ! -e "$home/configured" ]]; then
+check() {
+    local worktree="$1" all=0 wanted=all file targets headers others status=0 log arch owner
+    local checked=()
+    shift
+    while (($#)); do
+        case "$1" in
+            --all) all=1; shift ;;
+            --arch) wanted="$2"; shift 2 ;;
+            *) break ;;
+        esac
+    done
+    case "$wanted" in
+        all) checked=("${arches[@]}") ;;
+        x86_64 | arm64) checked=("$wanted") ;;
+        *) say "--arch is x86_64, arm64 or all, not $wanted"; return 2 ;;
+    esac
+
+    if [[ ! -e "$src/Makefile" ]]; then
         say "the build environment is not set up; run: pwsh scripts/kernel-toolchain.ps1"
         return 3
     fi
+    for arch in "${checked[@]}"; do
+        if [[ ! -e "$(configured_of "$arch")" ]]; then
+            say "the build environment has no kernel configured for $arch; run: pwsh scripts/kernel-toolchain.ps1"
+            return 3
+        fi
+    done
     if [[ "$(revision_of "$worktree")" != "$(cat "$home/revision")" ]]; then
         say "this worktree pins $(revision_of "$worktree"), the build environment has $(cat "$home/revision"); run: pwsh scripts/kernel-toolchain.ps1"
         return 3
     fi
 
     sync_tree "$worktree" "$mirror"
-    if [[ "$(config_key)" != "$(cat "$home/configured")" ]]; then
-        # build.sh puts arch/hosted in afresh, so every object is compiled again afterwards.
-        configure
-    else
-        sync_arch
-    fi
-
-    if ((all)); then
-        targets=(arch/hosted/)
-    else
-        for file in "$@"; do
-            case "$file" in
-                arch/hosted/*.h) headers=1 ;;
-                arch/hosted/*.c | arch/hosted/*.S)
-                    [[ -e "$mirror/$file" ]] && targets+=("$(target_of "$file")") ;;
-                tests/*.S) others+=("$file") ;;
-            esac
-        done
-        # A header is checked by compiling what includes it: every file of the architecture,
-        # and files of the kernel's own that include the architecture's headers most.
-        ((headers)) && targets+=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o \
-            mm/huge_memory.o mm/khugepaged.o mm/pgtable-generic.o mm/pagewalk.o \
-            kernel/events/hw_breakpoint.o fs/proc/task_mmu.o mm/mprotect.o mm/mremap.o \
-            mm/migrate.o mm/rmap.o mm/madvise.o mm/gup.o mm/userfaultfd.o)
-    fi
-
+    sync_arch
     log="$(mktemp)"
-    if ((${#targets[@]})); then
-        say "compiling ${targets[*]}"
-        nice -n 19 make -k -s "${flags[@]}" "${targets[@]}" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
-    fi
-    for file in "${others[@]}"; do
-        say "compiling $file"
-        nice -n 19 clang --target=x86_64-linux-gnu -c -o /dev/null "$mirror/$file" 2>&1 | tee -a "$log" ||
-            status=${PIPESTATUS[0]}
+    for arch in "${checked[@]}"; do
+        # build.sh puts arch/hosted in afresh, so every object is compiled again afterwards.
+        configured "$arch" || configure "$arch"
+        flags_of "$arch"
+        targets=()
+        others=()
+        headers=0
+        if ((all)); then
+            targets=(arch/hosted/)
+        else
+            for file in "$@"; do
+                owner="$(arch_of_file "$file")"
+                [[ "$owner" == all || "$owner" == "$arch" ]] || continue
+                case "$file" in
+                    arch/hosted/*.h) headers=1 ;;
+                    arch/hosted/*.c | arch/hosted/*.S)
+                        [[ -e "$mirror/$file" ]] && targets+=("$(target_of "$file")") ;;
+                    tests/*.S)
+                        # Each test program is one processor's: init.S is x86_64's.
+                        [[ "$owner" == "$arch" || ("$owner" == all && "$arch" == x86_64) ]] &&
+                            others+=("$file") ;;
+                esac
+            done
+            # A header is checked by compiling what includes it: every file of the architecture,
+            # and files of the kernel's own that include the architecture's headers most.
+            ((headers)) && targets+=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o \
+                mm/huge_memory.o mm/khugepaged.o mm/pgtable-generic.o mm/pagewalk.o \
+                kernel/events/hw_breakpoint.o fs/proc/task_mmu.o mm/mprotect.o mm/mremap.o \
+                mm/migrate.o mm/rmap.o mm/madvise.o mm/gup.o mm/userfaultfd.o)
+        fi
+
+        if ((${#targets[@]})); then
+            say "compiling for $arch: ${targets[*]}"
+            nice -n 19 make -k -s "${flags[@]}" "${targets[@]}" 2>&1 | sed "s#^#[$arch] #" | tee -a "$log" ||
+                status=${PIPESTATUS[0]}
+        fi
+        for file in "${others[@]}"; do
+            say "compiling $file for $arch"
+            nice -n 19 clang "--target=$(target_of_arch "$arch")" -c -o /dev/null "$mirror/$file" 2>&1 |
+                sed "s#^#[$arch] #" | tee -a "$log" || status=${PIPESTATUS[0]}
+        done
+        if ((${#targets[@]} + ${#others[@]} == 0)); then
+            say "no kernel C, assembly or header file of $arch changed; nothing to compile for it"
+        fi
     done
-    if ((${#targets[@]} + ${#others[@]} == 0)); then
-        say "no kernel C, assembly or header file changed; nothing to compile"
-    fi
 
     if ((status)); then
         echo
         echo "The kernel's compile check failed. The errors:"
         grep -E "error:|undefined .*symbol|No rule to make|\*\*\*" "$log" |
-            sed -E "s#$src/##; s#$out/##" || tail -n 40 "$log"
+            sed -E "s#$src/##; s#$home/out(-arm64)?/##" || tail -n 40 "$log"
     else
         say "compiled cleanly"
     fi
@@ -210,5 +268,5 @@ check() {
 case "${1:-}" in
     setup) shift; setup "$@" ;;
     check) shift; check "$@" ;;
-    *) echo "usage: kernel-toolchain.sh setup <worktree> <bare clone> | check <worktree> [--all | <file>...]" >&2; exit 2 ;;
+    *) echo "usage: kernel-toolchain.sh setup <worktree> <bare clone> | check <worktree> [--arch x86_64|arm64|all] [--all | <file>...]" >&2; exit 2 ;;
 esac

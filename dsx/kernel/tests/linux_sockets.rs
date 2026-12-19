@@ -1,0 +1,273 @@
+//! The guest's connections on a Linux host: to a program of the host over a Unix socket, and
+//! those that leave the computer over sockets that a guest process made.
+#![cfg(target_os = "linux")]
+
+use dsx_kernel::datagrams::{Wanted, AGAIN as NO_DATAGRAM};
+use dsx_kernel::links::{Keeper, Links, Program, BROKEN, BYTES, ENDED, MADE, SPACE};
+use dsx_kernel::listens::AGAIN as NOBODY;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+const SOON: Duration = Duration::from_secs(10);
+
+/// The kernel's side, with the host's word that there is something to look at.
+struct Guest {
+    links: Links,
+    raised: Receiver<()>,
+}
+
+impl Guest {
+    fn new(programs: &[Program]) -> Self {
+        let (raise, raised) = channel();
+        let raise = std::sync::Mutex::new(raise);
+        let links = Links::new(programs, move || {
+            let _ = raise.lock().unwrap().send(());
+        });
+        Self { links, raised }
+    }
+
+    /// Sleeps, as a thread of the guest does, until `ready` holds.
+    fn until(&self, mut ready: impl FnMut() -> bool) {
+        while !ready() {
+            self.raised.recv_timeout(SOON).expect("nobody was told");
+            let mut news = [0; 4];
+            while self.links.news(&mut news) > 0 {}
+        }
+    }
+
+    fn wait(&self, link: u64, states: u64) -> u64 {
+        let mut state = 0;
+        self.until(|| {
+            state = self.links.state(link);
+            state & states != 0
+        });
+        state
+    }
+
+    fn send(&self, link: u64, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            assert_eq!(self.wait(link, SPACE | BROKEN) & BROKEN, 0);
+            let (to, room) = self.links.space(link);
+            let count = room.min(bytes.len());
+            // SAFETY: the room is this side's until it says `sent`.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, count) };
+            self.links.sent(link, count);
+            bytes = &bytes[count..];
+        }
+    }
+
+    fn receive(&self, link: u64, length: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while bytes.len() < length && self.wait(link, BYTES | ENDED) & BYTES != 0 {
+            let (from, count) = self.links.waiting(link);
+            // SAFETY: the bytes stay until this side says `taken`.
+            bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(from, count) });
+            self.links.taken(link, count);
+        }
+        bytes
+    }
+}
+
+/// A socket as a guest process makes one.
+fn socket(datagrams: bool) -> usize {
+    let kind = if datagrams {
+        libc::SOCK_DGRAM
+    } else {
+        libc::SOCK_STREAM
+    };
+    // SAFETY: plain values.
+    let socket = unsafe { libc::socket(libc::AF_INET, kind | libc::SOCK_CLOEXEC, 0) };
+    assert_ne!(socket, -1);
+    socket as usize
+}
+
+fn place(name: &str) -> PathBuf {
+    let place = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("dsx-links-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_file(&place);
+    place
+}
+
+#[test]
+fn fr49_a_guest_reaches_a_program_of_the_host_over_a_unix_socket() {
+    let at = place("reach");
+    let listener = UnixListener::bind(&at).unwrap();
+    let program = Program {
+        name: "camera".into(),
+        place: at.to_str().unwrap().into(),
+        keeper: Keeper::User,
+    };
+    let guest = Guest::new(&[program]);
+    let link = guest.links.open(b"camera").unwrap();
+    assert_ne!(guest.wait(link, MADE | ENDED) & MADE, 0);
+    let (mut there, _) = listener.accept().unwrap();
+    guest.send(link, b"from the guest");
+    let mut came = [0; 14];
+    there.read_exact(&mut came).unwrap();
+    assert_eq!(&came, b"from the guest");
+    there.write_all(b"from the host").unwrap();
+    assert_eq!(guest.receive(link, 13), b"from the host");
+    drop(there);
+    assert_ne!(guest.wait(link, ENDED) & ENDED, 0);
+    guest.links.close(link);
+    let _ = std::fs::remove_file(&at);
+}
+
+#[test]
+fn fr49_a_program_that_is_not_there_takes_no_connection() {
+    let program = Program {
+        name: "nobody".into(),
+        place: place("nobody").to_str().unwrap().into(),
+        keeper: Keeper::User,
+    };
+    let guest = Guest::new(&[program]);
+    let link = guest.links.open(b"nobody").unwrap();
+    let state = guest.wait(link, ENDED);
+    assert_eq!(state & MADE, 0);
+    assert_ne!(state & BROKEN, 0);
+}
+
+#[test]
+fn fr49_a_program_of_another_keeper_takes_no_connection() {
+    // This test's own user is not the host's service.
+    // SAFETY: the call only answers.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let at = place("keeper");
+    let _listener = UnixListener::bind(&at).unwrap();
+    let program = Program {
+        name: "service".into(),
+        place: at.to_str().unwrap().into(),
+        keeper: Keeper::Service,
+    };
+    let guest = Guest::new(&[program]);
+    let link = guest.links.open(b"service").unwrap();
+    assert_eq!(guest.wait(link, ENDED) & MADE, 0);
+    let _ = std::fs::remove_file(&at);
+}
+
+#[test]
+fn fr49_a_program_that_listens_again_is_there_again() {
+    let at = place("again");
+    let program = Program {
+        name: "again".into(),
+        place: at.to_str().unwrap().into(),
+        keeper: Keeper::User,
+    };
+    let guest = Guest::new(&[program]);
+    // It went away: its connection was not taken.
+    let link = guest.links.open(b"again").unwrap();
+    guest.wait(link, ENDED);
+    assert_eq!(guest.links.presence(0) & 1, 0);
+    guest.links.close(link);
+    let _listener = UnixListener::bind(&at).unwrap();
+    dsx_kernel::links::listening_again(at.to_str().unwrap()).unwrap();
+    guest.until(|| guest.links.presence(0) & 1 != 0);
+    let _ = std::fs::remove_file(&at);
+}
+
+#[test]
+fn fr49_a_guest_connects_to_another_computer_with_its_own_socket() {
+    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let to = other.local_addr().unwrap();
+    let guest = Guest::new(&[]);
+    let link = guest.links.connect(socket(false), None, to).unwrap();
+    assert_ne!(guest.wait(link, MADE | ENDED) & MADE, 0);
+    let here = guest.links.here(link).unwrap();
+    let (mut there, from) = other.accept().unwrap();
+    assert_eq!(from, here);
+    guest.send(link, b"hello");
+    let mut came = [0; 5];
+    there.read_exact(&mut came).unwrap();
+    assert_eq!(&came, b"hello");
+    there.write_all(b"back").unwrap();
+    assert_eq!(guest.receive(link, 4), b"back");
+    // The guest's side sends nothing more, and the other side sees the end.
+    guest.links.finish(link);
+    let mut rest = Vec::new();
+    there.read_to_end(&mut rest).unwrap();
+    assert!(rest.is_empty());
+    guest.links.close(link);
+}
+
+#[test]
+fn fr49_a_connection_nobody_answers_says_why() {
+    let gone = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let to = gone.local_addr().unwrap();
+    drop(gone);
+    let guest = Guest::new(&[]);
+    let link = guest.links.connect(socket(false), None, to).unwrap();
+    let state = guest.wait(link, ENDED);
+    assert_eq!(state & MADE, 0);
+    assert_eq!(guest.links.error(link), libc::ECONNREFUSED);
+}
+
+#[test]
+fn fr49_others_connect_to_a_place_where_the_guest_listens() {
+    let guest = Guest::new(&[]);
+    assert!(!guest.links.takes_sockets_for_listens());
+    let place = guest
+        .links
+        .bind(socket(false), (Ipv4Addr::LOCALHOST, 0).into(), false)
+        .unwrap();
+    let at = guest.links.here(place).unwrap();
+    guest.links.listen(place, None, 8).unwrap();
+    assert_eq!(guest.links.accept(place, None), Err(NOBODY));
+    let mut other = TcpStream::connect(at).unwrap();
+    let mut accepted = None;
+    guest.until(|| {
+        accepted = guest.links.accept(place, None).ok();
+        accepted.is_some()
+    });
+    let (link, whose) = accepted.unwrap();
+    assert_eq!(whose, other.local_addr().unwrap());
+    other.write_all(b"knock").unwrap();
+    assert_eq!(guest.receive(link, 5), b"knock");
+    guest.links.close(link);
+    guest.links.close(place);
+}
+
+#[test]
+fn fr49_datagrams_go_and_come_through_a_socket_of_the_guest_process() {
+    let guest = Guest::new(&[]);
+    let link = guest
+        .links
+        .datagrams(
+            socket(true),
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            Wanted::default(),
+        )
+        .unwrap();
+    let here = guest.links.here(link).unwrap();
+    let other = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let there = other.local_addr().unwrap();
+    guest.links.send(link, Some(there), b"ping").unwrap();
+    let mut came = [0; 16];
+    let (length, from) = other.recv_from(&mut came).unwrap();
+    assert_eq!((&came[..length], from), (&b"ping"[..], here));
+    let mut room = [0; 16];
+    assert_eq!(guest.links.receive(link, &mut room), Err(NO_DATAGRAM));
+    other.send_to(b"pong", here).unwrap();
+    let mut taken = None;
+    guest.until(|| {
+        taken = guest.links.receive(link, &mut room).ok();
+        taken.is_some()
+    });
+    let (length, whose): (usize, SocketAddr) = taken.unwrap();
+    assert_eq!((&room[..length], whose), (&b"pong"[..], there));
+    guest.links.close(link);
+}
+
+#[test]
+fn fr49_the_host_networks_are_read_without_waiting() {
+    // What the host has is its own; reading it neither fails nor waits for a change.
+    let networks = dsx_kernel::networks::Networks::new(|| {});
+    for (network, name) in networks.now() {
+        assert!(!network.address.is_loopback(), "{name}");
+    }
+}

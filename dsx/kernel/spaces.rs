@@ -233,7 +233,94 @@ pub trait Spaces: Sync {
     fn set_debug(&self, _thread: u64, _registers: [u64; 5]) -> bool {
         false
     }
+
+    /// Whether the host's kernel carries out some of a guest process's calls itself, once the
+    /// kernel checked what they use: a host whose kernel is Linux, where a guest process runs
+    /// as an ordinary process of it. The calls below are only made when it does.
+    ///
+    /// A process that does keeps a table of the rights each of its descriptors has, which its
+    /// own threads read before each call (`dsx_syscall::pass`). A new process starts with no
+    /// rights and no host descriptors of the guest's, also one made by fork or one whose host
+    /// process goes on with a new program (`pass`): everything the old one was given goes.
+    fn passes(&self) -> bool {
+        false
+    }
+
+    /// The process of guest thread `thread` holds `file` at its descriptor `fd` as well, and the
+    /// host's kernel carries out the calls on it that `rights` name (`dsx_syscall::pass`'s
+    /// rights). The thread puts the descriptor in place before it runs on, and the rights hold
+    /// only from then: until then no thread of the process uses them. 0, or the error's number
+    /// negated.
+    fn pass_file(&self, _thread: u64, _fd: u64, _file: &std::fs::File, _rights: u8) -> i64 {
+        NOT_SUPPORTED
+    }
+
+    /// The rights descriptor `fd` of the process of `space` has from now on. Rights taken
+    /// away are gone when this returns.
+    fn pass_rights(&self, _space: u64, _fd: u64, _rights: u8) {}
+
+    /// The process of guest thread `thread` closes its host descriptor `fd` before the thread
+    /// runs on.
+    fn pass_close(&self, _thread: u64, _fd: u64) {}
+
+    /// The device request `command` on descriptor `fd` of the process of `space` passes from
+    /// now on. `false` when the process's table holds no more requests.
+    fn pass_command(&self, _space: u64, _fd: u64, _command: u32) -> bool {
+        false
+    }
+
+    /// Which calls that may pass the guest's own seccomp filter `program` (classic BPF, one
+    /// instruction a word) does not let through whatever their arguments: the bits it sets in
+    /// `narrowed`, by number. `true` when that is every call, or when the host cannot tell.
+    fn pass_judge(&self, _program: &[u64], _narrowed: &mut [u64; NARROWED_WORDS]) -> bool {
+        true
+    }
+
+    /// Guest thread `thread`, and with `all_threads` every thread of its process, sends the
+    /// calls `narrowed` names, and with `all` every call, to the kernel from before it runs on.
+    fn pass_narrow(
+        &self,
+        _thread: u64,
+        _narrowed: &[u64; NARROWED_WORDS],
+        _all: bool,
+        _all_threads: bool,
+    ) {
+    }
+
+    /// Where guest thread `thread`'s id is cleared when it ends, 0 for nowhere. The kernel
+    /// clears it; the host wakes whoever waits on the word in its own futex queues.
+    fn clear_tid(&self, _thread: u64, _address: u64) {}
+
+    /// How many pages of its own the host has in each guest process: where a process's own code
+    /// hands its calls to the kernel (a host that [`Spaces::passes`]), that code is at addresses
+    /// of the process. The kernel sets them aside in every program's memory map, where it gives
+    /// the program nothing, and says where ([`Spaces::place_host`]). 0 for a host that has none
+    /// there, as one with compartments.
+    fn host_pages(&self) -> u64 {
+        0
+    }
+
+    /// As [`Spaces::host_pages`], for each thread of a guest process
+    /// ([`Spaces::place_thread_host`]).
+    fn host_thread_pages(&self) -> u64 {
+        0
+    }
+
+    /// The host's pages of the process of `space` are at `address` from now on. The kernel
+    /// never maps a page there, and the host keeps its own there whatever [`Spaces::unmap`]
+    /// names.
+    fn place_host(&self, _space: u64, _address: u64) {}
+
+    /// The host's pages of guest thread `thread` are at `address`, from before the thread first
+    /// runs, until it is closed.
+    fn place_thread_host(&self, _thread: u64, _address: u64) {}
 }
+
+/// How many words a set of calls takes, a bit for each by its number (`HOSTED_NARROWED_WORDS`).
+pub const NARROWED_WORDS: usize = 8;
+
+/// EOPNOTSUPP negated, for a host that passes no call.
+const NOT_SUPPORTED: i64 = -95;
 
 /// A thread's registers as the kernel keeps them: its `struct pt_regs`, in the order x86-64
 /// programs and debuggers know, then the FS base and the GS base.
@@ -291,6 +378,11 @@ pub enum Left {
     Debug { status: u64 },
     /// An interrupt waits for the kernel.
     Interrupt,
+    /// The host's kernel broke off the call `number`, which it carried out for the thread
+    /// itself, when the kernel asked to have the thread. The call returned `result` (one of
+    /// Linux's codes for a call to make again, negated), and the registers stand after its
+    /// instruction.
+    Broken { number: u64, result: u64 },
     /// The host cannot run the thread any more.
     Gone,
 }

@@ -13,7 +13,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 #[cfg(windows)]
 #[path = "networks.mingw.rs"]
 mod host;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "networks.linux.rs"]
+mod host;
+#[cfg(not(any(windows, target_os = "linux")))]
 mod host {
     //! No guest process runs on these hosts yet, so nobody asks.
     use super::Network;

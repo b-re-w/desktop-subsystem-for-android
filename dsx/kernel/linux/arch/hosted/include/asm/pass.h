@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0 */
+#ifndef _ASM_HOSTED_PASS_H
+#define _ASM_HOSTED_PASS_H
+
+/*
+ * Calls of a guest process that the host's kernel carries out itself, where it does
+ * (kernel/pass.c). Each is nothing where it does not.
+ */
+
+struct mm_struct;
+struct pt_regs;
+struct task_struct;
+
+/* Before the thread runs its code again: what it was given still holds, or it goes. */
+void hosted_pass_enter(void);
+/* Around a call this kernel carries out for the thread: what the call may change. */
+void hosted_pass_before(struct pt_regs *regs, unsigned long number);
+void hosted_pass_after(struct pt_regs *regs, unsigned long number);
+/* A task is made by `current`, with clone's `flags`. */
+void hosted_pass_clone(struct task_struct *task, unsigned long flags);
+/* The address space ends: what it was given goes with it. */
+void hosted_pass_end(struct mm_struct *mm);
+
+struct file;
+/* Whether `file` is a file of a host folder (fs/folder.c), and the host's number for it. */
+bool hosted_folder_open(struct file *file, unsigned long *open);
+
+#endif

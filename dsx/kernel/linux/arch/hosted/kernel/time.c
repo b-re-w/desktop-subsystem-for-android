@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only OR Apache-2.0
 /*
  * Time: the kernel's clock, its timer and its delays all come from the host's clock.
+ *
+ * The kernel's monotonic clock reads what the host's monotonic clock reads, from the first
+ * moment on: where the host's kernel answers a guest process's clock_gettime itself (a Linux
+ * host), and the process then waits on a deadline of this kernel's, the two clocks must agree to
+ * the nanosecond, or a later reading could come out earlier. Timekeeping starts on the host's
+ * clock (clocksource_default_clock), from a reading taken with the time of day
+ * (read_persistent_wall_and_boot_offset), and that very reading is where the clock begins
+ * counting.
  */
 
 #include <linux/clockchips.h>
@@ -17,9 +25,22 @@
 #include <asm/host.h>
 #include <asm/processor.h>
 
+/*
+ * The reading the time of day was taken with, until timekeeping starts from it: the first read
+ * of the clock is then that reading itself, so the monotonic clock begins exactly where the
+ * host's stood. 0 once taken.
+ */
+static u64 first_reading;
+
 /* The clock counts nanoseconds, so it runs at one tick a nanosecond. */
 static u64 hosted_clock_read(struct clocksource *clock)
 {
+	u64 first = READ_ONCE(first_reading);
+
+	if (unlikely(first)) {
+		WRITE_ONCE(first_reading, 0);
+		return first;
+	}
 	return hosted_host->clock();
 }
 
@@ -77,6 +98,27 @@ void hosted_timer_start(unsigned int cpu)
 void read_persistent_clock64(struct timespec64 *now)
 {
 	*now = ns_to_timespec64(hosted_host->wall_clock());
+}
+
+/*
+ * The time of day, and the monotonic clock as the host's reads at the same moment: the
+ * kernel's monotonic clock is set to that reading, and timekeeping counts from it.
+ */
+void __init read_persistent_wall_and_boot_offset(struct timespec64 *wall_time,
+						 struct timespec64 *boot_offset)
+{
+	u64 now = hosted_host->clock();
+
+	read_persistent_clock64(wall_time);
+	*boot_offset = ns_to_timespec64(now);
+	WRITE_ONCE(first_reading, now);
+}
+
+/* Timekeeping runs on the host's clock from its start, not on jiffies first. */
+struct clocksource * __init clocksource_default_clock(void)
+{
+	__clocksource_update_freq_hz(&hosted_clock, NSEC_PER_SEC);
+	return &hosted_clock;
 }
 
 void __init time_init(void)

@@ -21,7 +21,7 @@
 //! - [`tie`]: a guest process's life, tied to the kernel's process.
 
 pub mod awake;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod contain;
 pub mod follower;
 #[cfg(all(windows, target_arch = "x86_64"))]

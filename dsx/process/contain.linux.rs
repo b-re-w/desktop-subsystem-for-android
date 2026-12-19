@@ -1,0 +1,1543 @@
+//! The host's container on Linux: namespaces, Landlock and a seccomp allowlist around the
+//! kernel's process and every guest process it starts.
+//!
+//! A container is started fresh with each program: Linux keeps no named container that outlives
+//! its programs, so the name only says which container a program is in, and what the container
+//! was let into is kept here until [`Container::start`]. Inside:
+//!
+//! - **A user namespace** of its own, where the programs run as the same user as outside, with no
+//!   privilege there: the user's identity is the only one inside.
+//! - **A mount namespace** whose root is empty but for what the program needs to run (the host's
+//!   `/usr` and its libraries, read only), the program's own folder (read only), the folders it
+//!   was let into, `/dev/null` and its kin, `/proc` of its own processes, and a `/tmp` of its
+//!   own. The user's home and everything else of the host are not there at all.
+//! - **A PID namespace**: the first program is process 1 there, and sees no process outside;
+//!   when it ends, every program it started ends with it.
+//! - **A network namespace** with nothing but its own loopback: nothing inside reaches a network
+//!   by itself. A socket that the host makes outside and hands in is the way out.
+//! - **An IPC namespace**, so no System V object of the host is shared.
+//! - **Landlock**, which holds the same file rules again where a mount namespace alone could be
+//!   got around, keeps programs inside from signalling anything outside the container, and from
+//!   reaching an abstract Unix socket of the host.
+//! - **A seccomp allowlist** of the calls the kernel's process and the guest processes make: no
+//!   namespace, no mount, no module, no tracing of other processes, no keyring, no BPF, no
+//!   clock setting. It stacks under the filter each guest thread has of its own.
+//!
+//! Every layer holds for the programs the first one starts too, as the host keeps namespaces,
+//! Landlock domains and seccomp filters across `fork` and `execve`.
+
+use std::cell::Cell;
+use std::ffi::{CString, OsStr};
+use std::fs::File;
+use std::io::{Error, ErrorKind, Result};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// What a container may do in a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Right {
+    None,
+    Read,
+    Write,
+}
+
+/// A user of the host, by the ids a program inside runs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct User {
+    uid: u32,
+    gid: u32,
+}
+
+impl User {
+    fn this() -> Self {
+        // SAFETY: plain calls that cannot fail.
+        unsafe {
+            User {
+                uid: libc::geteuid(),
+                gid: libc::getegid(),
+            }
+        }
+    }
+
+    /// The user the host knows by the name `name`.
+    fn named(name: &str) -> Result<Self> {
+        let name = CString::new(name).map_err(|_| Error::from(ErrorKind::InvalidInput))?;
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let mut buffer = vec![0u8; 16 << 10];
+        // SAFETY: every pointer is to this frame's own, and `buffer` is as long as it says.
+        let failed = unsafe {
+            libc::getpwnam_r(
+                name.as_ptr(),
+                &mut entry,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        if failed != 0 {
+            return Err(Error::from_raw_os_error(failed));
+        }
+        if found.is_null() {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                "the host knows no such user",
+            ));
+        }
+        Ok(User {
+            uid: entry.pw_uid,
+            gid: entry.pw_gid,
+        })
+    }
+}
+
+pub(crate) struct Container {
+    user: User,
+    folders: Mutex<Vec<(PathBuf, Right)>>,
+}
+
+impl Container {
+    pub(crate) fn open(_name: &str) -> Result<Self> {
+        Ok(Container {
+            user: User::this(),
+            folders: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(crate) fn open_for(_name: &str, user: &str) -> Result<Self> {
+        let user = User::named(user)?;
+        if user != User::this() && User::this().uid != 0 {
+            // Only the host's administrator may start a program as another user.
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        Ok(Container {
+            user,
+            folders: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Nothing outlives the programs of a container on Linux, so there is nothing to forget.
+    pub(crate) fn remove(_name: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// What the host sees a program inside as: the user it runs as, whose id is the same inside
+    /// and outside.
+    pub(crate) fn identity(_name: &str) -> Result<String> {
+        Ok(User::this().uid.to_string())
+    }
+
+    pub(crate) fn admit(&self, folder: &Path, right: Right) -> Result<()> {
+        let folder = std::fs::canonicalize(folder)?;
+        let mut folders = self.folders.lock().unwrap_or_else(|held| held.into_inner());
+        folders.retain(|(known, _)| *known != folder);
+        if right != Right::None {
+            folders.push((folder, right));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn start(
+        &self,
+        program: &Path,
+        arguments: &[&str],
+        io: Option<(&File, &File)>,
+    ) -> Result<Contained> {
+        let folders = self
+            .folders
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .clone();
+        let plan = Plan::new(program, arguments, &folders, self.user, io)?;
+        plan.start()
+    }
+}
+
+/// A program running inside a container, as a descriptor of its process (a pidfd), which names
+/// that process alone for as long as it is kept.
+pub(crate) struct Contained {
+    process: OwnedFd,
+    id: u32,
+    ended: Mutex<Option<u32>>,
+}
+
+impl Contained {
+    pub(crate) fn wait(&self) -> Result<u32> {
+        let mut ended = self.ended.lock().unwrap_or_else(|held| held.into_inner());
+        if let Some(code) = *ended {
+            return Ok(code);
+        }
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        loop {
+            // SAFETY: `info` is this frame's own; the descriptor is a pidfd of a child.
+            let done = unsafe {
+                libc::waitid(
+                    libc::P_PIDFD,
+                    self.process.as_raw_fd() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED,
+                )
+            };
+            if done == 0 {
+                break;
+            }
+            let error = Error::last_os_error();
+            if error.kind() != ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        // SAFETY: waitid filled the child's part of `info`.
+        let (code, status) = unsafe { (info.si_code, info.si_status()) };
+        // A program ended by a signal ends with 128 and the signal, as a shell says it.
+        let code = if code == libc::CLD_EXITED {
+            status as u32
+        } else {
+            128 + status as u32
+        };
+        *ended = Some(code);
+        Ok(code)
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub(crate) fn end(&self) -> Result<()> {
+        // SAFETY: plain values; the descriptor names the program's process alone.
+        let done = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                self.process.as_raw_fd(),
+                libc::SIGKILL,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            )
+        };
+        if done != 0 {
+            let error = Error::last_os_error();
+            // One that has ended already is ended.
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Contained {
+    fn drop(&mut self) {
+        // The host ends the program when this is let go of, as it would on Windows when the
+        // job's last handle closes; the PID namespace takes what it started with it.
+        let _ = self.end();
+        let _ = self.wait();
+    }
+}
+
+/// The access rights of Landlock's file rules (`LANDLOCK_ACCESS_FS_*`), as its ABI numbers them.
+mod landlock {
+    pub const EXECUTE: u64 = 1 << 0;
+    pub const WRITE_FILE: u64 = 1 << 1;
+    pub const READ_FILE: u64 = 1 << 2;
+    pub const READ_DIR: u64 = 1 << 3;
+    /// Every right of the first ABI: removing and making each kind of file.
+    pub const ABI_1: u64 = (1 << 13) - 1;
+    pub const REFER: u64 = 1 << 13;
+    pub const TRUNCATE: u64 = 1 << 14;
+    pub const IOCTL_DEV: u64 = 1 << 15;
+    /// The rights that a rule for a file, not a folder, may name.
+    pub const OF_A_FILE: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV;
+    pub const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0;
+    pub const SCOPE_SIGNAL: u64 = 1 << 1;
+    pub const CREATE_RULESET_VERSION: u32 = 1 << 0;
+    pub const RULE_PATH_BENEATH: u32 = 1;
+
+    #[repr(C)]
+    pub struct RulesetAttr {
+        pub handled_access_fs: u64,
+        pub handled_access_net: u64,
+        pub scoped: u64,
+    }
+
+    #[repr(C, packed)]
+    pub struct PathBeneath {
+        pub allowed_access: u64,
+        pub parent_fd: i32,
+    }
+
+    /// Every file right that the host's Landlock of ABI `abi` knows.
+    pub fn handled(abi: i64) -> u64 {
+        let mut handled = ABI_1;
+        if abi >= 2 {
+            handled |= REFER;
+        }
+        if abi >= 3 {
+            handled |= TRUNCATE;
+        }
+        if abi >= 5 {
+            handled |= IOCTL_DEV;
+        }
+        handled
+    }
+
+    /// How many bytes of the ruleset's attributes the host's Landlock of ABI `abi` reads.
+    pub fn attr_size(abi: i64) -> usize {
+        if abi >= 6 {
+            24
+        } else if abi >= 4 {
+            16
+        } else {
+            8
+        }
+    }
+}
+
+/// What a path in the container is, and where it comes from.
+enum Place {
+    /// The host's folder or file at `from` (a descriptor of it), shown at the same path inside.
+    Bound {
+        from: OwnedFd,
+        /// The same file opened again by the container's process in its own mount namespace,
+        /// which it binds: `from` is on a mount of the host's namespace, and the kernel refuses
+        /// to bind a mount of another namespace (EINVAL). Set in that process only.
+        opened: Cell<libc::c_int>,
+        writable: bool,
+        /// The flags the host's mount of it has that a mount namespace may not drop, for a
+        /// bind that is made read only.
+        locked: libc::c_ulong,
+        file: bool,
+    },
+    /// A symbolic link of the host's, made again inside: `/lib` on a host whose `/lib` is
+    /// `usr/lib`.
+    Link(CString),
+}
+
+/// Everything a program's container takes, prepared before the program's process is made: the
+/// process copies none of it, and makes no allocation.
+struct Plan {
+    program: CString,
+    /// The strings `argv` and `envp` point into.
+    _arguments: Vec<CString>,
+    argv: Vec<*const libc::c_char>,
+    _environment: Vec<CString>,
+    envp: Vec<*const libc::c_char>,
+    /// The new root's folders to make, from the top, and every path the container has: inside
+    /// the new root while it is built, and as the program sees it.
+    folders: Vec<CString>,
+    places: Vec<(CString, CString, Place)>,
+    /// What `/proc` and `/tmp` of the container are mounted at while the root is built.
+    proc_at: CString,
+    tmp_at: CString,
+    root: CString,
+    /// Where the program starts: its own folder.
+    folder: CString,
+    uid_map: Vec<u8>,
+    gid_map: Vec<u8>,
+    user: User,
+    groups: Vec<libc::gid_t>,
+    abi: i64,
+    filter: Vec<libc::sock_filter>,
+    io: Option<(i32, i32)>,
+}
+
+/// Where the new root is built: a tmpfs over the host's `/tmp`, in the container's own mount
+/// namespace, which the host's own `/tmp` never sees.
+const ROOT: &str = "/tmp";
+
+/// The host's files a dynamically linked program needs, read only, where the host has them.
+const SYSTEM: &[&str] = &[
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/lib32",
+    "/bin",
+    "/sbin",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+    "/etc/localtime",
+    // Who the user is, by name: the kernel's process acts as them for the host's folders.
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/nsswitch.conf",
+];
+
+/// The devices every program may use.
+const DEVICES: &[&str] = &[
+    "/dev/null",
+    "/dev/zero",
+    "/dev/full",
+    "/dev/random",
+    "/dev/urandom",
+];
+
+fn c_path(path: &Path) -> Result<CString> {
+    CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::from(ErrorKind::InvalidInput))
+}
+
+fn c_text(text: &OsStr) -> Result<CString> {
+    CString::new(text.as_bytes()).map_err(|_| Error::from(ErrorKind::InvalidInput))
+}
+
+/// A descriptor of the path itself (`O_PATH`), closed when the program starts.
+fn open_path(path: &Path) -> Result<OwnedFd> {
+    let path = c_path(path)?;
+    // SAFETY: a string that ends in a zero byte; the flags are plain values.
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(Error::last_os_error());
+    }
+    // SAFETY: the descriptor was made just now and is this function's own.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// The flags of the host's mount of `fd` that a bind of it inside a user namespace has to keep.
+fn locked_flags(fd: &OwnedFd) -> Result<libc::c_ulong> {
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `stat` is this frame's own; the descriptor is open.
+    if unsafe { libc::fstatvfs(fd.as_raw_fd(), &mut stat) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    let mut flags = libc::MS_NOSUID | libc::MS_NODEV;
+    for (st, ms) in [
+        (libc::ST_NOEXEC, libc::MS_NOEXEC),
+        (libc::ST_NOATIME, libc::MS_NOATIME),
+        (libc::ST_NODIRATIME, libc::MS_NODIRATIME),
+        (libc::ST_RELATIME, libc::MS_RELATIME),
+    ] {
+        if stat.f_flag & st != 0 {
+            flags |= ms;
+        }
+    }
+    Ok(flags)
+}
+
+impl Plan {
+    fn new(
+        program: &Path,
+        arguments: &[&str],
+        folders: &[(PathBuf, Right)],
+        user: User,
+        io: Option<(&File, &File)>,
+    ) -> Result<Self> {
+        let program = std::fs::canonicalize(program)?;
+        let own = program
+            .parent()
+            .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?
+            .to_path_buf();
+        let mut wanted: Vec<(PathBuf, Option<bool>)> = Vec::new();
+        for system in SYSTEM.iter().chain(DEVICES) {
+            wanted.push((PathBuf::from(system), None));
+        }
+        wanted.push((own.clone(), Some(false)));
+        for (folder, right) in folders {
+            wanted.push((folder.clone(), Some(*right == Right::Write)));
+        }
+        let mut places = Vec::new();
+        let mut made = Vec::<PathBuf>::new();
+        let root = Path::new(ROOT);
+        let make = |path: &Path, made: &mut Vec<PathBuf>| {
+            let mut at = PathBuf::new();
+            for part in path.components().skip(1) {
+                at.push(part);
+                if !made.contains(&at) {
+                    made.push(at.clone());
+                }
+            }
+        };
+        for (path, writable) in wanted {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                // The host has no such file: a folder it was let into is checked when admitted,
+                // and the system files are those the host has.
+                if writable.is_some() {
+                    return Err(Error::new(
+                        ErrorKind::NotFound,
+                        format!("{} is not there", path.display()),
+                    ));
+                }
+                continue;
+            };
+            let inside = root.join(path.strip_prefix("/").unwrap_or(&path));
+            if let Some(parent) = path.parent() {
+                make(parent, &mut made);
+            }
+            let place = if meta.file_type().is_symlink() && writable.is_none() {
+                Place::Link(c_path(&std::fs::read_link(&path)?)?)
+            } else {
+                let from = open_path(&path)?;
+                let file = !std::fs::metadata(&path)?.is_dir();
+                if !file {
+                    make(&path, &mut made);
+                }
+                Place::Bound {
+                    locked: locked_flags(&from)?,
+                    from,
+                    opened: Cell::new(-1),
+                    writable: writable == Some(true)
+                        || DEVICES.contains(&path.to_str().unwrap_or("")),
+                    file,
+                }
+            };
+            places.push((c_path(&inside)?, c_path(&path)?, place));
+        }
+        for path in ["/proc", "/tmp"] {
+            make(Path::new(path), &mut made);
+        }
+        let folders = made
+            .iter()
+            .map(|path| c_path(&root.join(path)))
+            .collect::<Result<Vec<_>>>()?;
+        let program_c = c_path(&program)?;
+        let mut argument_list = vec![program_c.clone()];
+        for argument in arguments {
+            argument_list
+                .push(CString::new(*argument).map_err(|_| Error::from(ErrorKind::InvalidInput))?);
+        }
+        let argv = argument_list
+            .iter()
+            .map(|argument| argument.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect();
+        let environment = std::env::vars_os()
+            .map(|(name, value)| {
+                let mut pair = name;
+                pair.push("=");
+                pair.push(value);
+                c_text(&pair)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let envp = environment
+            .iter()
+            .map(|pair| pair.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect();
+        let this = User::this();
+        // The user's own ids, the same inside: files they own look theirs there too.
+        let uid_map = format!("{0} {0} 1\n", user.uid).into_bytes();
+        let gid_map = format!("{0} {0} 1\n", user.gid).into_bytes();
+        let groups = if user == this {
+            Vec::new()
+        } else {
+            groups_of(user)?
+        };
+        // SAFETY: a query with no ruleset: the host says which ABI its Landlock has.
+        let abi = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                std::ptr::null::<landlock::RulesetAttr>(),
+                0usize,
+                landlock::CREATE_RULESET_VERSION,
+            )
+        };
+        if abi < 1 {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "the host's kernel has no Landlock, which the container needs",
+            ));
+        }
+        Ok(Plan {
+            program: program_c,
+            _arguments: argument_list,
+            argv,
+            _environment: environment,
+            envp,
+            folders,
+            places,
+            proc_at: c_path(&root.join("proc"))?,
+            tmp_at: c_path(&root.join("tmp"))?,
+            root: c_path(root)?,
+            folder: c_path(&own)?,
+            uid_map,
+            gid_map,
+            user,
+            groups,
+            abi,
+            filter: allowlist(),
+            io: io.map(|(input, output)| (input.as_raw_fd(), output.as_raw_fd())),
+        })
+    }
+
+    fn start(self) -> Result<Contained> {
+        // The process says where it failed, and why, over this pipe; it closes when the program
+        // starts.
+        let mut pipe = [0; 2];
+        // SAFETY: `pipe` has room for both ends.
+        if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: both ends were made just now and are this function's own.
+        let (reading, writing) =
+            unsafe { (OwnedFd::from_raw_fd(pipe[0]), OwnedFd::from_raw_fd(pipe[1])) };
+        let mut pidfd: i32 = -1;
+        let other_user = self.user != User::this();
+        let namespaces = libc::CLONE_NEWUSER
+            | libc::CLONE_NEWNS
+            | libc::CLONE_NEWPID
+            | libc::CLONE_NEWNET
+            | libc::CLONE_NEWIPC;
+        let args = CloneArgs {
+            // Another user's container is made by a process that is that user first.
+            flags: (libc::CLONE_PIDFD | if other_user { 0 } else { namespaces }) as u64,
+            pidfd: std::ptr::from_mut(&mut pidfd) as u64,
+            child_tid: 0,
+            parent_tid: 0,
+            exit_signal: libc::SIGCHLD as u64,
+            stack: 0,
+            stack_size: 0,
+            tls: 0,
+        };
+        // SAFETY: `args` is a whole clone_args of its first version. Without CLONE_VM the child
+        // is a copy of this process, as after fork, and runs only `child` below.
+        let pid = unsafe {
+            libc::syscall(
+                libc::SYS_clone3,
+                std::ptr::from_ref(&args),
+                std::mem::size_of::<CloneArgs>(),
+            )
+        };
+        if pid < 0 {
+            return Err(Error::last_os_error());
+        }
+        if pid == 0 {
+            // SAFETY: the child of a clone without CLONE_VM, which runs nothing of the parent's
+            // afterwards.
+            unsafe { child(&self, writing.as_raw_fd(), other_user) };
+        }
+        drop(writing);
+        // SAFETY: the kernel wrote the pidfd of the new process.
+        let process = unsafe { OwnedFd::from_raw_fd(pidfd) };
+        let contained = Contained {
+            process,
+            id: pid as u32,
+            ended: Mutex::new(None),
+        };
+        let mut failure = [0i32; 2];
+        // SAFETY: `failure` has room for the bytes asked for.
+        let got = unsafe {
+            libc::read(
+                reading.as_raw_fd(),
+                failure.as_mut_ptr().cast(),
+                std::mem::size_of_val(&failure),
+            )
+        };
+        if got > 0 {
+            let _ = contained.wait();
+            let [step, errno] = failure;
+            let why = Error::from_raw_os_error(errno);
+            let what = STEPS.get(step as usize).copied().unwrap_or("the container");
+            // Ubuntu 23.10 and later give a program without an AppArmor profile that allows
+            // user namespaces one with no privilege in it, so writing its maps fails with
+            // EACCES; other hosts refuse the namespace itself with EPERM.
+            let hint = if matches!(errno, libc::EPERM | libc::EACCES) && step <= Step::Root as i32 {
+                " (the host may keep this program from making user namespaces: on Ubuntu 23.10 \
+                 and later, AppArmor allows them only to a program whose profile says so, as \
+                 the profile DSA's package installs for its service does)"
+            } else {
+                ""
+            };
+            return Err(Error::new(
+                why.kind(),
+                format!("{what} failed: {why}{hint}"),
+            ));
+        }
+        Ok(contained)
+    }
+}
+
+/// `struct clone_args` of its first version.
+#[repr(C)]
+struct CloneArgs {
+    flags: u64,
+    pidfd: u64,
+    child_tid: u64,
+    parent_tid: u64,
+    exit_signal: u64,
+    stack: u64,
+    stack_size: u64,
+    tls: u64,
+}
+
+/// The groups the host gives `user`.
+fn groups_of(user: User) -> Result<Vec<libc::gid_t>> {
+    // SAFETY: plain values; the entry is read before any other call of this thread's.
+    let entry = unsafe { libc::getpwuid(user.uid) };
+    if entry.is_null() {
+        return Err(Error::new(
+            ErrorKind::NotFound,
+            "the host knows no such user",
+        ));
+    }
+    // SAFETY: the entry the call above gave.
+    let name = unsafe { (*entry).pw_name };
+    let mut count: libc::c_int = 64;
+    loop {
+        let mut groups = vec![0 as libc::gid_t; count as usize];
+        // SAFETY: `groups` has room for `count` ids.
+        let found = unsafe { libc::getgrouplist(name, user.gid, groups.as_mut_ptr(), &mut count) };
+        if found >= 0 {
+            groups.truncate(count as usize);
+            return Ok(groups);
+        }
+        if count > 65_536 {
+            return Err(Error::other("the user is in too many groups"));
+        }
+    }
+}
+
+/// The steps of making a container, in order, by what the process tells when one fails.
+#[derive(Clone, Copy)]
+enum Step {
+    User,
+    Namespaces,
+    Maps,
+    Root,
+    Places,
+    Proc,
+    Pivot,
+    Rules,
+    Filter,
+    Io,
+    Exec,
+}
+
+const STEPS: &[&str] = &[
+    "taking the container's user",
+    "making the container's namespaces",
+    "giving the container the user's ids",
+    "making the container's root",
+    "showing the container its files",
+    "giving the container its own /proc",
+    "entering the container's root",
+    "setting the container's Landlock rules",
+    "setting the container's calls",
+    "giving the program its input and output",
+    "starting the program",
+];
+
+/// Tells the parent which step failed, with the host's error, and ends the process.
+///
+/// # Safety
+///
+/// Called in the container's process only.
+unsafe fn fail(report: i32, step: Step) -> ! {
+    // SAFETY: plain calls of a process that ends here.
+    unsafe {
+        let words = [step as i32, *libc::__errno_location()];
+        libc::write(report, words.as_ptr().cast(), std::mem::size_of_val(&words));
+        libc::_exit(127)
+    }
+}
+
+fn check(result: libc::c_long) -> bool {
+    result >= 0
+}
+
+/// Writes `bytes` into the file `path`, as the process makes its maps.
+///
+/// # Safety
+///
+/// Called in the container's process only.
+unsafe fn write_file(path: &[u8], bytes: &[u8]) -> bool {
+    // SAFETY: `path` ends in a zero byte; the caller's contract.
+    unsafe {
+        let fd = libc::open(path.as_ptr().cast(), libc::O_WRONLY | libc::O_CLOEXEC);
+        if fd < 0 {
+            return false;
+        }
+        let done = libc::write(fd, bytes.as_ptr().cast(), bytes.len()) == bytes.len() as isize;
+        libc::close(fd);
+        done
+    }
+}
+
+/// The new process: it becomes the user, makes the namespaces where it did not get them from
+/// clone, and builds the container around itself, then runs the program.
+///
+/// # Safety
+///
+/// Called in the child of `clone3` without `CLONE_VM` only. Everything it uses was made before.
+unsafe fn child(plan: &Plan, report: i32, other_user: bool) -> ! {
+    // SAFETY: the caller's contract; every call below is a plain system call.
+    unsafe {
+        // The program ends when whoever started it does.
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+        if other_user {
+            if libc::setgroups(plan.groups.len(), plan.groups.as_ptr()) != 0
+                || libc::setresgid(plan.user.gid, plan.user.gid, plan.user.gid) != 0
+                || libc::setresuid(plan.user.uid, plan.user.uid, plan.user.uid) != 0
+            {
+                fail(report, Step::User);
+            }
+            // A change of user forgets the signal asked for at the parent's end.
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+            if libc::unshare(
+                libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWNET | libc::CLONE_NEWIPC,
+            ) != 0
+            {
+                fail(report, Step::Namespaces);
+            }
+            maps(plan, report);
+            // The PID namespace holds the processes made after it: the program is the first.
+            if libc::unshare(libc::CLONE_NEWPID) != 0 {
+                fail(report, Step::Namespaces);
+            }
+            let program = libc::fork();
+            if program < 0 {
+                fail(report, Step::Namespaces);
+            }
+            if program > 0 {
+                // This process only waits for the program and ends as it does.
+                libc::close(report);
+                let mut status = 0;
+                while libc::waitpid(program, &mut status, 0) < 0 {}
+                libc::_exit(if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else {
+                    128 + libc::WTERMSIG(status)
+                });
+            }
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+        } else {
+            maps(plan, report);
+        }
+        build(plan, report)
+    }
+}
+
+/// Gives the user namespace the user's own ids.
+///
+/// # Safety
+///
+/// Called in the container's process only, right after it made its user namespace.
+unsafe fn maps(plan: &Plan, report: i32) {
+    // SAFETY: the caller's contract.
+    unsafe {
+        if !write_file(b"/proc/self/setgroups\0", b"deny")
+            || !write_file(b"/proc/self/uid_map\0", &plan.uid_map)
+            || !write_file(b"/proc/self/gid_map\0", &plan.gid_map)
+        {
+            fail(report, Step::Maps);
+        }
+    }
+}
+
+/// Builds the container's root, enters it, sets the rules and runs the program.
+///
+/// # Safety
+///
+/// Called in the container's process only, in its namespaces.
+unsafe fn build(plan: &Plan, report: i32) -> ! {
+    // SAFETY: the caller's contract; every pointer is into `plan`, which lives until execve.
+    unsafe {
+        let none = std::ptr::null::<libc::c_char>();
+        // Nothing done here reaches the host's mounts.
+        if libc::mount(
+            none,
+            c"/".as_ptr(),
+            none,
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        ) != 0
+        {
+            fail(report, Step::Root);
+        }
+        // Each file to show, opened again on this namespace's own copy of the host's mounts,
+        // before the new root covers any of them. It has to be the file the plan opened.
+        for (_, path, place) in &plan.places {
+            if let Place::Bound { from, opened, .. } = place {
+                let fd = libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
+                if fd < 0 {
+                    fail(report, Step::Places);
+                }
+                let mut was: libc::stat = std::mem::zeroed();
+                let mut is: libc::stat = std::mem::zeroed();
+                if libc::fstat(from.as_raw_fd(), &mut was) != 0 || libc::fstat(fd, &mut is) != 0 {
+                    fail(report, Step::Places);
+                }
+                if was.st_dev != is.st_dev || was.st_ino != is.st_ino {
+                    // Another file took its place since the plan was made.
+                    *libc::__errno_location() = libc::ESTALE;
+                    fail(report, Step::Places);
+                }
+                opened.set(fd);
+            }
+        }
+        if libc::mount(
+            c"dsx".as_ptr(),
+            plan.root.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV,
+            c"mode=0755".as_ptr().cast(),
+        ) != 0
+        {
+            fail(report, Step::Root);
+        }
+        for folder in &plan.folders {
+            if libc::mkdir(folder.as_ptr(), 0o755) != 0 && *libc::__errno_location() != libc::EEXIST
+            {
+                fail(report, Step::Root);
+            }
+        }
+        let mut source = [0u8; 32];
+        for (inside, _, place) in &plan.places {
+            match place {
+                Place::Link(to) => {
+                    if libc::symlink(to.as_ptr(), inside.as_ptr()) != 0 {
+                        fail(report, Step::Places);
+                    }
+                }
+                Place::Bound {
+                    opened,
+                    writable,
+                    locked,
+                    file,
+                    ..
+                } => {
+                    if *file {
+                        let fd = libc::open(
+                            inside.as_ptr(),
+                            libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC,
+                            0o644,
+                        );
+                        if fd < 0 {
+                            fail(report, Step::Places);
+                        }
+                        libc::close(fd);
+                    }
+                    fd_path(&mut source, opened.get());
+                    if libc::mount(
+                        source.as_ptr().cast(),
+                        inside.as_ptr(),
+                        none,
+                        libc::MS_BIND | libc::MS_REC,
+                        std::ptr::null(),
+                    ) != 0
+                    {
+                        fail(report, Step::Places);
+                    }
+                    if !*writable
+                        && libc::mount(
+                            none,
+                            inside.as_ptr(),
+                            none,
+                            libc::MS_REMOUNT | libc::MS_BIND | libc::MS_RDONLY | locked,
+                            std::ptr::null(),
+                        ) != 0
+                    {
+                        fail(report, Step::Places);
+                    }
+                }
+            }
+        }
+        // Mounted while the host's /proc is still there to show the host lets it be.
+        if libc::mount(
+            c"proc".as_ptr(),
+            plan.proc_at.as_ptr(),
+            c"proc".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+            std::ptr::null(),
+        ) != 0
+        {
+            fail(report, Step::Proc);
+        }
+        if libc::mount(
+            c"dsx".as_ptr(),
+            plan.tmp_at.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV,
+            c"mode=1777".as_ptr().cast(),
+        ) != 0
+        {
+            fail(report, Step::Root);
+        }
+        // The root becomes the container's, and the host's goes from the namespace.
+        if libc::chdir(plan.root.as_ptr()) != 0
+            || !check(libc::syscall(
+                libc::SYS_pivot_root,
+                c".".as_ptr(),
+                c".".as_ptr(),
+            ))
+            || libc::umount2(c".".as_ptr(), libc::MNT_DETACH) != 0
+            || libc::mount(
+                none,
+                c"/".as_ptr(),
+                none,
+                libc::MS_REMOUNT
+                    | libc::MS_BIND
+                    | libc::MS_RDONLY
+                    | libc::MS_NOSUID
+                    | libc::MS_NODEV,
+                std::ptr::null(),
+            ) != 0
+            || libc::chdir(plan.folder.as_ptr()) != 0
+        {
+            fail(report, Step::Pivot);
+        }
+        if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+            fail(report, Step::Rules);
+        }
+        rules(plan, report);
+        let program = libc::sock_fprog {
+            len: plan.filter.len() as u16,
+            filter: plan.filter.as_ptr().cast_mut(),
+        };
+        if libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            std::ptr::from_ref(&program),
+            0,
+            0,
+        ) != 0
+        {
+            fail(report, Step::Filter);
+        }
+        if let Some((input, output)) = plan.io {
+            if libc::dup2(input, 0) < 0 || libc::dup2(output, 1) < 0 || libc::dup2(output, 2) < 0 {
+                fail(report, Step::Io);
+            }
+        }
+        // No descriptor of this process's but the three goes into the program.
+        libc::syscall(
+            libc::SYS_close_range,
+            3u32,
+            u32::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        );
+        libc::execve(
+            plan.program.as_ptr(),
+            plan.argv.as_ptr(),
+            plan.envp.as_ptr(),
+        );
+        fail(report, Step::Exec)
+    }
+}
+
+/// Writes `/proc/self/fd/<fd>` and a zero byte into `into`.
+fn fd_path(into: &mut [u8; 32], fd: i32) {
+    let prefix = b"/proc/self/fd/";
+    into[..prefix.len()].copy_from_slice(prefix);
+    let mut digits = [0u8; 10];
+    let mut count = 0;
+    let mut left = fd.max(0) as u32;
+    loop {
+        digits[count] = b'0' + (left % 10) as u8;
+        count += 1;
+        left /= 10;
+        if left == 0 {
+            break;
+        }
+    }
+    for (place, digit) in digits[..count].iter().rev().enumerate() {
+        into[prefix.len() + place] = *digit;
+    }
+    into[prefix.len() + count] = 0;
+}
+
+/// Sets the container's Landlock rules: what was shown inside may be read, or written where the
+/// container was let in to write, and nothing else; no signal and no abstract socket reaches out.
+///
+/// # Safety
+///
+/// Called in the container's process only, inside its root.
+unsafe fn rules(plan: &Plan, report: i32) {
+    use landlock::*;
+    // SAFETY: the caller's contract; the structures are this frame's own.
+    unsafe {
+        let handled = handled(plan.abi);
+        let attr = RulesetAttr {
+            handled_access_fs: handled,
+            handled_access_net: 0,
+            scoped: if plan.abi >= 6 {
+                SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL
+            } else {
+                0
+            },
+        };
+        let ruleset = libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::from_ref(&attr),
+            attr_size(plan.abi),
+            0u32,
+        ) as i32;
+        if ruleset < 0 {
+            fail(report, Step::Rules);
+        }
+        let add = |path: *const libc::c_char, rights: u64, report: i32| {
+            let fd = libc::open(path, libc::O_PATH | libc::O_CLOEXEC);
+            if fd < 0 {
+                fail(report, Step::Rules);
+            }
+            let mut stat: libc::stat = std::mem::zeroed();
+            libc::fstat(fd, &mut stat);
+            let file = stat.st_mode & libc::S_IFMT != libc::S_IFDIR;
+            let rule = PathBeneath {
+                allowed_access: rights & handled & if file { OF_A_FILE } else { u64::MAX },
+                parent_fd: fd,
+            };
+            if libc::syscall(
+                libc::SYS_landlock_add_rule,
+                ruleset,
+                RULE_PATH_BENEATH,
+                std::ptr::from_ref(&rule),
+                0u32,
+            ) != 0
+            {
+                fail(report, Step::Rules);
+            }
+            libc::close(fd);
+        };
+        let read = EXECUTE | READ_FILE | READ_DIR;
+        for (_, path, place) in &plan.places {
+            match place {
+                Place::Bound {
+                    writable: true,
+                    file: true,
+                    ..
+                } => add(
+                    path.as_ptr(),
+                    READ_FILE | WRITE_FILE | TRUNCATE | IOCTL_DEV,
+                    report,
+                ),
+                Place::Bound { writable: true, .. } => add(path.as_ptr(), u64::MAX, report),
+                Place::Bound { .. } => add(path.as_ptr(), read, report),
+                Place::Link(_) => {}
+            }
+        }
+        add(c"/proc".as_ptr(), READ_FILE | READ_DIR, report);
+        add(c"/tmp".as_ptr(), u64::MAX, report);
+        if libc::syscall(libc::SYS_landlock_restrict_self, ruleset, 0u32) != 0 {
+            fail(report, Step::Rules);
+        }
+        libc::close(ruleset);
+    }
+}
+
+/// The calls a program inside makes: the kernel's process and every guest process. A call not
+/// named fails with ENOSYS, as one the host's kernel does not have; a program that tries a newer
+/// one first (clone3) goes on with the older. A call that may make namespaces (clone with
+/// CLONE_NEW*), inject input into a terminal (TIOCSTI) or open a socket other than a local, IPv4
+/// or IPv6 one fails the same way.
+fn allowlist() -> Vec<libc::sock_filter> {
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xc000_003e;
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xc000_00b7;
+    const RET_ALLOW: u32 = 0x7fff_0000;
+    const RET_ENOSYS: u32 = 0x0005_0000 | libc::ENOSYS as u32;
+    const RET_KILL_PROCESS: u32 = 0x8000_0000;
+    const NR: u32 = 0;
+    const ARCH_AT: u32 = 4;
+    const ARG0: u32 = 16;
+    const ARG1: u32 = 24;
+    let ld = |at: u32| libc::sock_filter {
+        code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
+        jt: 0,
+        jf: 0,
+        k: at,
+    };
+    let ret = |verdict: u32| libc::sock_filter {
+        code: (libc::BPF_RET | libc::BPF_K) as u16,
+        jt: 0,
+        jf: 0,
+        k: verdict,
+    };
+    let jump = |op: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        code: (libc::BPF_JMP | op | libc::BPF_K) as u16,
+        jt,
+        jf,
+        k,
+    };
+    let mut filter = vec![
+        ld(ARCH_AT),
+        jump(libc::BPF_JEQ, ARCH, 1, 0),
+        ret(RET_KILL_PROCESS),
+        ld(NR),
+    ];
+    #[cfg(target_arch = "x86_64")]
+    {
+        // x32's calls: none.
+        filter.push(jump(libc::BPF_JSET, 0x4000_0000, 0, 1));
+        filter.push(ret(RET_ENOSYS));
+    }
+    for &number in ALLOWED {
+        filter.push(jump(libc::BPF_JEQ, number as u32, 0, 1));
+        filter.push(ret(RET_ALLOW));
+    }
+    // clone, with no flag that makes a namespace.
+    let namespaces = (libc::CLONE_NEWUSER
+        | libc::CLONE_NEWNS
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWNET
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUTS
+        | libc::CLONE_NEWCGROUP) as u32;
+    filter.extend([
+        jump(libc::BPF_JEQ, libc::SYS_clone as u32, 0, 4),
+        ld(ARG0),
+        jump(libc::BPF_JSET, namespaces, 0, 1),
+        ret(RET_ENOSYS),
+        ret(RET_ALLOW),
+    ]);
+    // ioctl, but not TIOCSTI.
+    filter.extend([
+        jump(libc::BPF_JEQ, libc::SYS_ioctl as u32, 0, 4),
+        ld(ARG1),
+        jump(libc::BPF_JEQ, libc::TIOCSTI as u32, 0, 1),
+        ret(RET_ENOSYS),
+        ret(RET_ALLOW),
+    ]);
+    // socket and socketpair, of the local, IPv4 and IPv6 families.
+    for number in [libc::SYS_socket, libc::SYS_socketpair] {
+        filter.extend([
+            jump(libc::BPF_JEQ, number as u32, 0, 6),
+            ld(ARG0),
+            jump(libc::BPF_JEQ, libc::AF_UNIX as u32, 2, 0),
+            jump(libc::BPF_JEQ, libc::AF_INET as u32, 1, 0),
+            jump(libc::BPF_JEQ, libc::AF_INET6 as u32, 0, 1),
+            ret(RET_ALLOW),
+            ret(RET_ENOSYS),
+        ]);
+    }
+    filter.push(ret(RET_ENOSYS));
+    filter
+}
+
+/// Every call a program inside may make whatever its arguments.
+const ALLOWED: &[libc::c_long] = &[
+    // Files and descriptors.
+    libc::SYS_read,
+    libc::SYS_write,
+    libc::SYS_readv,
+    libc::SYS_writev,
+    libc::SYS_pread64,
+    libc::SYS_pwrite64,
+    libc::SYS_preadv,
+    libc::SYS_pwritev,
+    libc::SYS_preadv2,
+    libc::SYS_pwritev2,
+    libc::SYS_close,
+    libc::SYS_close_range,
+    libc::SYS_openat,
+    libc::SYS_openat2,
+    libc::SYS_lseek,
+    libc::SYS_fstat,
+    libc::SYS_newfstatat,
+    libc::SYS_statx,
+    libc::SYS_statfs,
+    libc::SYS_fstatfs,
+    libc::SYS_faccessat,
+    libc::SYS_faccessat2,
+    libc::SYS_getdents64,
+    libc::SYS_readlinkat,
+    libc::SYS_mkdirat,
+    libc::SYS_unlinkat,
+    libc::SYS_renameat2,
+    libc::SYS_linkat,
+    libc::SYS_symlinkat,
+    libc::SYS_fchmod,
+    libc::SYS_fchmodat,
+    libc::SYS_fchown,
+    libc::SYS_fchownat,
+    libc::SYS_utimensat,
+    libc::SYS_ftruncate,
+    libc::SYS_truncate,
+    libc::SYS_fadvise64,
+    libc::SYS_readahead,
+    libc::SYS_getxattr,
+    libc::SYS_lgetxattr,
+    libc::SYS_fgetxattr,
+    libc::SYS_listxattr,
+    libc::SYS_llistxattr,
+    libc::SYS_flistxattr,
+    libc::SYS_setxattr,
+    libc::SYS_lsetxattr,
+    libc::SYS_fsetxattr,
+    libc::SYS_removexattr,
+    libc::SYS_lremovexattr,
+    libc::SYS_fremovexattr,
+    libc::SYS_fallocate,
+    libc::SYS_fsync,
+    libc::SYS_fdatasync,
+    libc::SYS_sync_file_range,
+    libc::SYS_flock,
+    libc::SYS_fcntl,
+    libc::SYS_dup,
+    libc::SYS_dup3,
+    libc::SYS_pipe2,
+    libc::SYS_copy_file_range,
+    libc::SYS_sendfile,
+    libc::SYS_splice,
+    libc::SYS_tee,
+    libc::SYS_getcwd,
+    libc::SYS_chdir,
+    libc::SYS_fchdir,
+    libc::SYS_umask,
+    libc::SYS_memfd_create,
+    libc::SYS_inotify_init1,
+    libc::SYS_inotify_add_watch,
+    libc::SYS_inotify_rm_watch,
+    libc::SYS_eventfd2,
+    libc::SYS_timerfd_create,
+    libc::SYS_timerfd_settime,
+    libc::SYS_timerfd_gettime,
+    libc::SYS_signalfd4,
+    libc::SYS_epoll_create1,
+    libc::SYS_epoll_ctl,
+    libc::SYS_epoll_pwait,
+    libc::SYS_epoll_pwait2,
+    libc::SYS_ppoll,
+    libc::SYS_pselect6,
+    // Acting as the user for a file of a host folder.
+    libc::SYS_setfsuid,
+    libc::SYS_setfsgid,
+    libc::SYS_setgroups,
+    libc::SYS_getgroups,
+    // Memory.
+    libc::SYS_mmap,
+    libc::SYS_munmap,
+    libc::SYS_mprotect,
+    libc::SYS_mremap,
+    libc::SYS_madvise,
+    libc::SYS_process_madvise,
+    libc::SYS_mincore,
+    libc::SYS_msync,
+    libc::SYS_brk,
+    libc::SYS_membarrier,
+    libc::SYS_mlock,
+    libc::SYS_mlock2,
+    libc::SYS_munlock,
+    libc::SYS_mbind,
+    libc::SYS_get_mempolicy,
+    libc::SYS_set_mempolicy,
+    libc::SYS_process_vm_readv,
+    libc::SYS_process_vm_writev,
+    // Threads, processes and signals, all inside: the PID namespace shows no other.
+    libc::SYS_execve,
+    libc::SYS_exit,
+    libc::SYS_exit_group,
+    libc::SYS_wait4,
+    libc::SYS_waitid,
+    libc::SYS_kill,
+    libc::SYS_tkill,
+    libc::SYS_tgkill,
+    libc::SYS_pidfd_open,
+    libc::SYS_pidfd_send_signal,
+    libc::SYS_pidfd_getfd,
+    libc::SYS_rt_sigaction,
+    libc::SYS_rt_sigprocmask,
+    libc::SYS_rt_sigreturn,
+    libc::SYS_rt_sigsuspend,
+    libc::SYS_rt_sigtimedwait,
+    libc::SYS_rt_sigpending,
+    libc::SYS_rt_sigqueueinfo,
+    libc::SYS_rt_tgsigqueueinfo,
+    libc::SYS_sigaltstack,
+    libc::SYS_futex,
+    libc::SYS_futex_waitv,
+    libc::SYS_set_robust_list,
+    libc::SYS_get_robust_list,
+    libc::SYS_set_tid_address,
+    libc::SYS_rseq,
+    libc::SYS_restart_syscall,
+    libc::SYS_prctl,
+    libc::SYS_seccomp,
+    libc::SYS_landlock_create_ruleset,
+    libc::SYS_landlock_add_rule,
+    libc::SYS_landlock_restrict_self,
+    libc::SYS_getpid,
+    libc::SYS_gettid,
+    libc::SYS_getppid,
+    libc::SYS_getuid,
+    libc::SYS_geteuid,
+    libc::SYS_getgid,
+    libc::SYS_getegid,
+    libc::SYS_getresuid,
+    libc::SYS_getresgid,
+    libc::SYS_getpgid,
+    libc::SYS_getsid,
+    libc::SYS_setsid,
+    libc::SYS_setpgid,
+    libc::SYS_capget,
+    libc::SYS_getrlimit,
+    libc::SYS_setrlimit,
+    libc::SYS_prlimit64,
+    libc::SYS_getrusage,
+    libc::SYS_times,
+    libc::SYS_uname,
+    libc::SYS_sysinfo,
+    libc::SYS_getrandom,
+    // The scheduler.
+    libc::SYS_sched_yield,
+    libc::SYS_sched_getaffinity,
+    libc::SYS_sched_setaffinity,
+    libc::SYS_sched_getparam,
+    libc::SYS_sched_setparam,
+    libc::SYS_sched_getscheduler,
+    libc::SYS_sched_setscheduler,
+    libc::SYS_sched_getattr,
+    libc::SYS_sched_setattr,
+    libc::SYS_sched_get_priority_max,
+    libc::SYS_sched_get_priority_min,
+    libc::SYS_getpriority,
+    libc::SYS_setpriority,
+    libc::SYS_ioprio_get,
+    libc::SYS_ioprio_set,
+    libc::SYS_getcpu,
+    // Time: read, and waited on, never set.
+    libc::SYS_clock_gettime,
+    libc::SYS_clock_getres,
+    libc::SYS_clock_nanosleep,
+    libc::SYS_nanosleep,
+    libc::SYS_gettimeofday,
+    libc::SYS_timer_create,
+    libc::SYS_timer_settime,
+    libc::SYS_timer_gettime,
+    libc::SYS_timer_getoverrun,
+    libc::SYS_timer_delete,
+    libc::SYS_getitimer,
+    libc::SYS_setitimer,
+    // Sockets: local ones, and those the host hands in.
+    libc::SYS_connect,
+    libc::SYS_bind,
+    libc::SYS_listen,
+    libc::SYS_accept4,
+    libc::SYS_shutdown,
+    libc::SYS_sendto,
+    libc::SYS_recvfrom,
+    libc::SYS_sendmsg,
+    libc::SYS_recvmsg,
+    libc::SYS_sendmmsg,
+    libc::SYS_recvmmsg,
+    libc::SYS_getsockname,
+    libc::SYS_getpeername,
+    libc::SYS_setsockopt,
+    libc::SYS_getsockopt,
+    // The older forms of the calls above, which x86-64 programs still make.
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_open,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_stat,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_lstat,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_access,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_readlink,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_mkdir,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_rmdir,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_unlink,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_rename,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_dup2,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_pipe,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_poll,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_select,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_epoll_wait,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_epoll_create,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_eventfd,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_accept,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_arch_prctl,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_time,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_vfork,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_fork,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_getpgrp,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_getdents,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_chmod,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_chown,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_lchown,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_creat,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_link,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_symlink,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_alarm,
+    #[cfg(target_arch = "x86_64")]
+    libc::SYS_pause,
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr52_the_container_allows_no_call_that_reaches_past_it() {
+        for denied in [
+            libc::SYS_unshare,
+            libc::SYS_setns,
+            libc::SYS_mount,
+            libc::SYS_umount2,
+            libc::SYS_pivot_root,
+            libc::SYS_chroot,
+            libc::SYS_ptrace,
+            libc::SYS_init_module,
+            libc::SYS_finit_module,
+            libc::SYS_bpf,
+            libc::SYS_perf_event_open,
+            libc::SYS_keyctl,
+            libc::SYS_add_key,
+            libc::SYS_request_key,
+            libc::SYS_clock_settime,
+            libc::SYS_settimeofday,
+            libc::SYS_adjtimex,
+            libc::SYS_userfaultfd,
+            libc::SYS_open_by_handle_at,
+            libc::SYS_personality,
+            libc::SYS_clone3,
+            libc::SYS_io_uring_setup,
+            libc::SYS_kexec_load,
+            libc::SYS_reboot,
+            libc::SYS_swapon,
+            libc::SYS_fsopen,
+            libc::SYS_move_mount,
+            libc::SYS_open_tree,
+        ] {
+            assert!(!ALLOWED.contains(&denied), "{denied} is allowed");
+        }
+    }
+
+    #[test]
+    fn fr52_every_jump_of_the_allowlist_stays_inside_it() {
+        let filter = allowlist();
+        assert!(filter.len() <= 4096);
+        for (at, instruction) in filter.iter().enumerate() {
+            if u32::from(instruction.code) & 0x07 == libc::BPF_JMP {
+                let far = at + 1 + usize::from(instruction.jt.max(instruction.jf));
+                assert!(far < filter.len(), "a jump at {at} leaves the filter");
+            }
+        }
+        let last = filter.last().unwrap();
+        assert_eq!(u32::from(last.code), libc::BPF_RET | libc::BPF_K);
+    }
+
+    #[test]
+    fn fr52_a_descriptor_is_named_by_its_path_in_proc() {
+        let mut path = [0u8; 32];
+        fd_path(&mut path, 1234);
+        assert_eq!(&path[..19], b"/proc/self/fd/1234\0");
+        fd_path(&mut path, 0);
+        assert_eq!(&path[..16], b"/proc/self/fd/0\0");
+    }
+}
