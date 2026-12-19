@@ -48,7 +48,8 @@
 //! `window_marks` the marks other processes read on a window, `occlusion` which windows are
 //! covered, `shutdown` ends the window manager at sign-out or when asked, `fluent`, `fluent_menu`
 //! and `fluent_dialog` are the Fluent menus and dialogs, and `widget_card` and `widget_menu` a
-//! widget window's card and menu in that look.
+//! widget window's card and menu in that look; `widget_automation` is a widget window's UI
+//! Automation tree.
 
 pub mod blank_frames;
 pub mod blank_windows;
@@ -120,6 +121,9 @@ pub mod surface_port;
 pub mod surfaces;
 pub mod task_windows;
 pub mod visible_change;
+#[cfg(windows)]
+#[path = "compositor/widget_automation.mingw.rs"]
+pub mod widget_automation;
 #[cfg(windows)]
 #[path = "compositor/widget_card.mingw.rs"]
 pub mod widget_card;
