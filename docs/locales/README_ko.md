@@ -112,7 +112,7 @@ cargo build -p dsa-host-windows --release
 - Windows 호스트: `dsa/host/platform/windows/README.md`
 - 게스트 커널: `dsa/kernel/`
 - Android 이미지와 게스트 구성 요소: `subsystems/dsa/guest/`
-- 그래픽 경로: `subsystems/dsa/graphics/`(게스트 드라이버)와 `dsa/graphics/`(호스트 렌더러)
+- 그래픽 경로: `subsystems/dsa/graphics/`(게스트 드라이버)와 `dsx/hal/graphics/`(호스트 렌더러와 둘이 함께 쓰는 헤더)
 
 상위 프로젝트(AOSP, gfxstream, 커널)는 저장소에 넣지 않습니다. 스크립트가 고정된 리비전을
 받아 이 저장소의 패치를 적용합니다. Python 도구는 `uv run`으로 실행합니다.
@@ -448,7 +448,7 @@ Android에 관한 질문, 이슈, 풀 리퀘스트는 이 저장소에서 받고
 | `dsa/host/cli/` | `dsa` 명령 |
 | `dsa/host/platform/windows/` | Windows 호스트, 창 관리자, 설치 프로그램, DSA 설정 |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Linux와 macOS 호스트, 그리고 둘이 공유하는 부분 |
-| `dsa/graphics/` | gfxstream에서 시작한 Vulkan 원격의 호스트 쪽 |
+| `dsx/hal/graphics/` | gfxstream에서 시작한 Vulkan 원격의 호스트 쪽 |
 | `subsystems/dsa/graphics/` | 게스트 Vulkan 드라이버의 빌드와 그 검사 |
 | `subsystems/dsa/guest/` | 에이전트, hwcomposer, HAL 서비스, 이미지 구성 |
 | `dsa/kernel/` | 게스트 커널 구성과 빌드 |

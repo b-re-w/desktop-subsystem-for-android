@@ -56,7 +56,7 @@ index 48c33a6..85be211 100644
  #include "GfxStreamVulkanConnection.h"
  #include "ResourceTracker.h"
  #include "VkEncoder.h"
-+#include "dsa_lost_stream.h"
++#include "dsx_lost_stream.h"
  #include "gfxstream_vk_entrypoints.h"
  #include "gfxstream_vk_private.h"
  #include "util/detect_os.h"
@@ -75,7 +75,7 @@ index 48c33a6..85be211 100644
 +}
 +
 +// A thread whose stream ended before the process started Vulkan over connects again
-+// (dsa_lost_stream.h). While the renderer does not answer (it is restarting), the thread keeps
++// (dsx_lost_stream.h). While the renderer does not answer (it is restarting), the thread keeps
 +// its lost stream, whose calls report VK_ERROR_DEVICE_LOST, and tries again later.
 +static thread_local std::chrono::steady_clock::time_point sLastReconnectAttempt;
 +
@@ -86,7 +86,7 @@ index 48c33a6..85be211 100644
 +    uint32_t generation = 0;
 +    const bool lost = mgr && threadStreamLost(mgr, &generation);
 +    const auto now = std::chrono::steady_clock::now();
-+    if (lost && dsa::shouldReconnect(lost, generation, now, sLastReconnectAttempt)) {
++    if (lost && dsx::shouldReconnect(lost, generation, now, sLastReconnectAttempt)) {
 +        sLastReconnectAttempt = now;
 +        if (auto* fresh = GfxStreamConnectionManager::replaceThreadLocalInstance(
 +                transport, kCapsetGfxStreamVulkan)) {
@@ -104,13 +104,13 @@ index 48c33a6..85be211 100644
 +static std::mutex sStartOverMutex;
 +
 +static void startOverAfterStreamLoss(void) {
-+    if (!dsa::StreamGenerations::anyLost()) return;
++    if (!dsx::StreamGenerations::anyLost()) return;
 +    std::lock_guard<std::mutex> lock(sStartOverMutex);
-+    if (!dsa::StreamGenerations::anyLost()) return;
++    if (!dsx::StreamGenerations::anyLost()) return;
 +    mesa_logw("A stream to the host renderer ended; starting Vulkan over with a new connection");
 +    renderControlResetProcess();
 +    __atomic_store_n(&gSeqno, 0, __ATOMIC_SEQ_CST);
-+    dsa::StreamGenerations::beginNew();
++    dsx::StreamGenerations::beginNew();
  }
  
  namespace {
@@ -2982,7 +2982,7 @@ index 9641a73..2bbb5d0 100644
 +    // The host renderer is gone: the caller reads zeros, and the encoder turns the call's
 +    // result into VK_ERROR_DEVICE_LOST.
 +    lose("read");
-+    dsa::LostStream::zero(buffer, size);
++    dsx::LostStream::zero(buffer, size);
      return size;
  }
  
@@ -3050,7 +3050,7 @@ index 30aa9ea..ecab36e 100644
  #include "ResourceTracker.h"
  #include "VulkanHandleMapping.h"
  #include "BumpPool.h"
-+#include "dsa_lost_stream.h"
++#include "dsx_lost_stream.h"
  #include "Stream.h"
  #include "gfxstream/guest/IOStream.h"
  #include "goldfish_vk_private_defs.h"
@@ -3058,7 +3058,7 @@ index 30aa9ea..ecab36e 100644
  
      uint8_t* reserve(size_t size);
  
-+    // Whether the stream to the host renderer ended (dsa_lost_stream.h): nothing more is sent,
++    // Whether the stream to the host renderer ended (dsx_lost_stream.h): nothing more is sent,
 +    // reads give zeros, and the encoder reports VK_ERROR_DEVICE_LOST for each call.
 +    bool isLost() const { return mLoss.lost(); }
 +    // The generation the stream was opened in; a thread on an older one connects again.
@@ -3067,7 +3067,7 @@ index 30aa9ea..ecab36e 100644
     private:
 +    void lose(const char* what);
 +
-+    dsa::LostStream mLoss;
++    dsx::LostStream mLoss;
      gfxstream::aemu::BumpPool mPool;
      std::vector<uint8_t> mWriteBuffer;
      gfxstream::guest::IOStream* mStream = nullptr;

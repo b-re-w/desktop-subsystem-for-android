@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // How long a guest process keeps its reference to a gralloc buffer's host ColorBuffer
-// (dsa_color_buffer_refs.h), run on the build machine.
+// (dsx_color_buffer_refs.h), run on the build machine.
 
-#include "dsa_color_buffer_refs.h"
+#include "dsx_color_buffer_refs.h"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -39,12 +39,12 @@ static bool identifyFake(int fd, uint64_t* device, uint64_t* inode) {
     return true;
 }
 
-static bool listFake(std::vector<dsa::FileId>* files) {
+static bool listFake(std::vector<dsx::FileId>* files) {
     files->clear();
     listings++;
     if (!listingReadable) return false;
     for (const auto& [fd, id] : openFiles) {
-        dsa::FileId file;
+        dsx::FileId file;
         file.device = id.first;
         file.inode = id.second;
         files->push_back(file);
@@ -67,7 +67,7 @@ static void pr3_a_buffer_the_gpu_filled_keeps_its_color_buffer_between_two_impor
     // pixels in, and the EGLImage goes. The bitmap still has the buffer, so the reference
     // stays and the host keeps the pixels for the render thread's import that comes later.
     reset({{40, {kDmaBufDevice, 9001}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int fds[] = {40};
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
     EXPECT(refs.hold(kBuffer, kHost, fds, 1));
@@ -90,7 +90,7 @@ static void pr3_a_buffer_the_process_has_under_other_descriptors_keeps_its_color
     // stays: closing it let the host free the ColorBuffer while the buffer was being imported
     // and drawn.
     reset({{40, {kDmaBufDevice, 9001}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int fds[] = {40};
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
     EXPECT(refs.hold(kBuffer, kHost, fds, 1));
@@ -107,7 +107,7 @@ static void pr3_a_buffer_the_process_has_under_other_descriptors_keeps_its_color
 
 static void pr3_a_process_whose_descriptors_cannot_be_listed_keeps_every_buffer() {
     reset({{40, {kDmaBufDevice, 9001}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int fds[] = {40};
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
     EXPECT(refs.hold(kBuffer, kHost, fds, 1));
@@ -125,12 +125,12 @@ static void pr3_a_buffer_with_no_known_file_closes_only_with_its_last_holder() {
     // Nothing identified the buffer's file, so nothing says the process let go of it: a
     // sweep leaves it, and the last holder closes it, as before.
     reset({});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int fds[] = {40};
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
     EXPECT(refs.sweep().empty());
     EXPECT(refs.hold(kBuffer, kHost, fds, 1));
-    const dsa::ColorBufferRefs::Closed closed = refs.drop(kBuffer);
+    const dsx::ColorBufferRefs::Closed closed = refs.drop(kBuffer);
     EXPECT(closed.bufferId == kBuffer && closed.hostHandle == kHost);
 }
 
@@ -138,7 +138,7 @@ static void pr3_a_hold_without_the_reference_says_nothing_holds_it() {
     // The caller opens and holds in one step under its lock; a hold that finds no reference,
     // or another handle, counts nothing and says so.
     reset({{40, {kDmaBufDevice, 9001}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int fds[] = {40};
     EXPECT(!refs.hold(kBuffer, kHost, fds, 1));
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
@@ -148,14 +148,14 @@ static void pr3_a_hold_without_the_reference_says_nothing_holds_it() {
 
 static void nfr1_a_buffer_the_process_let_go_of_closes_its_color_buffer() {
     reset({{40, {kDmaBufDevice, 9001}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int fds[] = {40};
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
     EXPECT(refs.hold(kBuffer, kHost, fds, 1));
     // The memory's AHardwareBuffer was the last one: its release closed the descriptor before
     // the holder went, so the reference closes at once.
     openFiles.clear();
-    const dsa::ColorBufferRefs::Closed closed = refs.drop(kBuffer);
+    const dsx::ColorBufferRefs::Closed closed = refs.drop(kBuffer);
     EXPECT(closed.bufferId == kBuffer && closed.hostHandle == kHost);
     EXPECT(refs.size() == 0);
 }
@@ -163,7 +163,7 @@ static void nfr1_a_buffer_the_process_let_go_of_closes_its_color_buffer() {
 static void nfr1_a_buffer_freed_after_its_last_import_closes_at_the_next_sweep() {
     // The app frees a bitmap some time after the render thread stopped drawing it.
     reset({{40, {kDmaBufDevice, 9001}}, {41, {kDmaBufDevice, 9002}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int first[] = {40};
     const int second[] = {41};
     EXPECT(refs.opened(kBuffer, kHost, first, 1));
@@ -183,7 +183,7 @@ static void nfr1_a_buffer_freed_after_its_last_import_closes_at_the_next_sweep()
 
 static void nfr1_a_descriptor_number_reused_for_another_file_does_not_keep_the_buffer() {
     reset({{40, {kDmaBufDevice, 9001}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int fds[] = {40};
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
     // The buffer's descriptor closed and the number now names another buffer, or a socket on
@@ -198,7 +198,7 @@ static void nfr1_a_descriptor_number_reused_for_another_file_does_not_keep_the_b
 
 static void nfr1_a_buffer_the_process_received_twice_stays_while_either_handle_lives() {
     reset({{40, {kDmaBufDevice, 9001}}, {55, {kDmaBufDevice, 9001}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int first[] = {40};
     const int second[] = {55};
     EXPECT(refs.opened(kBuffer, kHost, first, 1));
@@ -214,8 +214,8 @@ static void nfr1_many_handles_of_one_buffer_are_one_file() {
     // Each import through a new handle names the same file: none of them crowds the others
     // out, and the buffer stays while the newest is open.
     reset({});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
-    for (int fd = 40; fd < 40 + 3 * static_cast<int>(dsa::ColorBufferRefs::kMaxFiles); fd++) {
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
+    for (int fd = 40; fd < 40 + 3 * static_cast<int>(dsx::ColorBufferRefs::kMaxFiles); fd++) {
         openFiles = {{fd, {kDmaBufDevice, 9001}}};
         const int fds[] = {fd};
         if (fd == 40) {
@@ -232,7 +232,7 @@ static void nfr1_many_handles_of_one_buffer_are_one_file() {
 static void nfr1_a_held_reference_never_closes() {
     // A window image on a buffer its queue already freed still draws into the ColorBuffer.
     reset({{40, {kDmaBufDevice, 9001}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int fds[] = {40};
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
     EXPECT(refs.hold(kBuffer, kHost, fds, 1));
@@ -248,7 +248,7 @@ static void nfr1_a_held_reference_never_closes() {
 
 static void nfr1_a_second_open_of_one_buffer_keeps_one_reference() {
     reset({{40, {kDmaBufDevice, 9001}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int fds[] = {40};
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
     EXPECT(!refs.opened(kBuffer, kHost, fds, 1));
@@ -261,8 +261,8 @@ static void nfr1_a_second_open_of_one_buffer_keeps_one_reference() {
 }
 
 static void nfr1_a_sweep_is_due_at_most_once_a_second() {
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
-    const uint64_t second = dsa::ColorBufferRefs::kSweepIntervalNs;
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
+    const uint64_t second = dsx::ColorBufferRefs::kSweepIntervalNs;
     EXPECT(refs.sweepDue(5 * second));
     EXPECT(!refs.sweepDue(5 * second + 1));
     EXPECT(!refs.sweepDue(6 * second - 1));
@@ -275,7 +275,7 @@ static void nfr1_the_real_check_follows_a_file_the_process_opens_dups_and_closes
     EXPECT(file != nullptr);
     if (!file) return;
     const int fd = fileno(file);
-    dsa::ColorBufferRefs refs;
+    dsx::ColorBufferRefs refs;
     const int fds[] = {fd};
     EXPECT(refs.opened(kBuffer, kHost, fds, 1));
     EXPECT(refs.sweep().empty());
@@ -288,15 +288,15 @@ static void nfr1_the_real_check_follows_a_file_the_process_opens_dups_and_closes
     EXPECT(refs.sweep().size() == 1);
     uint64_t device = 0;
     uint64_t inode = 0;
-    EXPECT(!dsa::identifyOpenFile(-1, &device, &inode));
-    std::vector<dsa::FileId> files;
-    EXPECT(dsa::listOpenFiles(&files));
+    EXPECT(!dsx::identifyOpenFile(-1, &device, &inode));
+    std::vector<dsx::FileId> files;
+    EXPECT(dsx::listOpenFiles(&files));
     EXPECT(!files.empty());
 }
 
 static void nfr5_a_renderer_that_started_again_is_asked_to_open_every_buffer() {
     reset({{40, {kDmaBufDevice, 9001}}, {41, {kDmaBufDevice, 9002}}});
-    dsa::ColorBufferRefs refs(identifyFake, listFake);
+    dsx::ColorBufferRefs refs(identifyFake, listFake);
     const int one[] = {40};
     const int two[] = {41};
     EXPECT(refs.opened(kBuffer, kHost, one, 1));

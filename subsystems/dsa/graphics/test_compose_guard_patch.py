@@ -6,7 +6,7 @@ task of 3072x2048), only so that it never composed into the one being copied. No
 presentation counts each ColorBuffer's frames that wait for or are in their copy, and
 rcComposeWithoutPost waits a few milliseconds for that count to reach zero, or answers that the
 target is busy. A hwcomposer that sees the host's extension composes every frame into one
-ColorBuffer while its window keeps up (dsa_compose_guard.h)."""
+ColorBuffer while its window keeps up (dsx_compose_guard.h)."""
 
 import re
 import unittest
@@ -14,8 +14,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches" / "gfxstream"
-HOST = HERE.parents[2] / "dsa/graphics/host"
-INCLUDE = HERE.parents[2] / "dsa/graphics/include"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
+INCLUDE = HERE.parents[2] / "dsx/hal/graphics/include"
 
 
 def read(path):
@@ -29,33 +29,33 @@ class ComposeGuardPatchTests(unittest.TestCase):
         self.added = "\n".join(
             l[1:] for l in lines if l.startswith("+") and not l.startswith("+++")
         )
-        self.display = read(HOST / "dsa_gfx_display.cpp")
-        self.header = read(INCLUDE / "dsa_compose_guard.h")
+        self.display = read(HOST / "dsx_gfx_display.cpp")
+        self.header = read(INCLUDE / "dsx_compose_guard.h")
 
     def test_nfr1_only_the_render_control_changes(self):
         files = re.findall(r"^diff --git a/(\S+) ", self.text, flags=re.M)
         self.assertEqual(files, ["host/RenderControl.cpp"])
 
     def test_nfr1_a_busy_target_is_not_composed_into(self):
-        self.assertIn("dsa_compose_guard_fn dsa_compose_target_guard = nullptr;", self.added)
+        self.assertIn("dsx_compose_guard_fn dsx_compose_target_guard = nullptr;", self.added)
         self.assertIn(
-            "if (version == 2 && target != 0 && !guard(target, DSA_COMPOSE_GUARD_WAIT_MS)) {",
+            "if (version == 2 && target != 0 && !guard(target, DSX_COMPOSE_GUARD_WAIT_MS)) {",
             self.added)
-        self.assertIn("return DSA_COMPOSE_TARGET_BUSY;", self.added)
+        self.assertIn("return DSX_COMPOSE_TARGET_BUSY;", self.added)
         # Defined outside gfxstream's namespace, so it is the one the header declares.
         before_namespace = self.added.split("namespace gfxstream {")[0]
-        self.assertIn("dsa_compose_target_guard = nullptr;", before_namespace)
+        self.assertIn("dsx_compose_target_guard = nullptr;", before_namespace)
 
     def test_nfr1_the_host_lists_the_extension_only_while_something_tracks_its_copies(self):
-        self.assertIn("if (name == GL_EXTENSIONS && dsa_compose_target_guard) {", self.added)
-        self.assertIn("glStr += DSA_COMPOSE_GUARD_EXTENSION;", self.added)
+        self.assertIn("if (name == GL_EXTENSIONS && dsx_compose_target_guard) {", self.added)
+        self.assertIn("glStr += DSX_COMPOSE_GUARD_EXTENSION;", self.added)
 
     def test_nfr1_an_older_hwcomposer_takes_a_busy_answer_as_a_failed_composition(self):
         # It treats any answer above 0 as composed.
-        self.assertIn("#define DSA_COMPOSE_TARGET_BUSY (-2)", self.header)
+        self.assertIn("#define DSX_COMPOSE_TARGET_BUSY (-2)", self.header)
 
     def test_nfr1_every_frame_queued_for_a_copy_is_counted_once_and_let_go_once(self):
-        self.assertIn("dsa_compose_target_guard = compose_guard;", self.display)
+        self.assertIn("dsx_compose_target_guard = compose_guard;", self.display)
         # Queued when the guest posts it; a newer frame of the same display replaces it.
         self.assertIn("copy_queued(color_buffer);", self.display)
         self.assertIn("copy_finished(dropped);", self.display)

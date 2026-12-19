@@ -9,7 +9,7 @@ process's device has a table of its own, which was never wrapped, so what the gu
 allocate (CPU-mapped memory read 0 in every report) was never counted either.
 
 Patch 0023 hands every device dispatch table gfxstream fills to a hook the embedder sets, and
-dsa_gfx_memory.cpp wraps each one. The run on a GPU (software Vulkan in CI) is
+dsx_gfx_memory.cpp wraps each one. The run on a GPU (software Vulkan in CI) is
 nfr1_the_renderer_counts_every_device_after_a_lost_device in
 dsa/host/platform/windows/tests/window_manager.rs."""
 
@@ -19,7 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0023-*.patch"))
-MEMORY = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_memory.cpp"
+MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_memory.cpp"
 
 
 def file_hunks(patch, name):
@@ -85,13 +85,13 @@ class MemoryCountTests(unittest.TestCase):
         self.assertIn("s_devices.erase(device);", forget)
 
     def test_nfr1_the_wrapped_entries_keep_forwarding_after_the_count_stops(self):
-        uninstall = self.source[self.source.index("void dsa_gfx_memory_uninstall(void) {"):]
+        uninstall = self.source[self.source.index("void dsx_gfx_memory_uninstall(void) {"):]
         uninstall = uninstall[:uninstall.index("\n}\n")]
         self.assertNotIn("s_devices.clear()", uninstall)
         self.assertIn("s_counting = false;", uninstall)
 
     def test_nfr1_the_fetch_applies_it(self):
-        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.ps1", HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.sh"):
             self.assertIn("0023", script.read_text(encoding="utf-8"))
 
 

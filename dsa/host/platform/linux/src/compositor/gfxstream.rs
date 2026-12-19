@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_gfx_sys::EntryPoints;
 use dsa_host_core::memory::RendererMemory;
+use dsx_gfx_sys::EntryPoints;
 
 use super::frames::{Frame, GpuFrame, GpuImage, LatestFrames};
 use crate::compositor::wayland::Wake;
@@ -200,8 +200,8 @@ pub enum FramePath {
     ReadBack,
 }
 
-/// The GPU the renderer is asked for, as `dsa_gfx_select_gpu` takes it: the backend's rule
-/// (`DSA_GFX_GPU_*`: 2 integrated, 3 discrete, 4 by name) and part of a name for the name rule.
+/// The GPU the renderer is asked for, as `dsx_gfx_select_gpu` takes it: the backend's rule
+/// (`DSX_GFX_GPU_*`: 2 integrated, 3 discrete, 4 by name) and part of a name for the name rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuChoice {
     pub rule: u32,
@@ -280,7 +280,9 @@ impl Renderer {
         frames: Arc<dyn RendererFrames>,
     ) -> Result<Renderer, String> {
         let mut notes = Vec::new();
-        // SAFETY: each entry point is called as dsa_gfx_backend.h describes it: the GPU before
+        // The renderer's threads and its lines on standard error go by DSA's program name.
+        entry.set_program_name(dsa_host_core::renderer::RENDERER_PROGRAM);
+        // SAFETY: each entry point is called as dsx_gfx_backend.h describes it: the GPU before
         // the start, the presentation after it.
         unsafe {
             if let Some(gpu) = gpu {

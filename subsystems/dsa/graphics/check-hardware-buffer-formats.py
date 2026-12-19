@@ -5,7 +5,7 @@
 """Checks that the guest Vulkan driver describes each gralloc buffer in the format of its ColorBuffer.
 
 Every process that uses a gralloc buffer opens the same host ColorBuffer for it, in the format
-dsa_shared_color_buffer_gl_format gives the buffer's DRM format. The guest driver tells an app
+dsx_shared_color_buffer_gl_format gives the buffer's DRM format. The guest driver tells an app
 (ANGLE, for every GL app and SurfaceFlinger) which Vulkan format the buffer has in
 getAndroidHardwareBufferPropertiesANDROID, and the image the app makes in that format is bound
 to the ColorBuffer's memory. A buffer the driver describes in another format, or as
@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HEADER = HERE.parents[2] / "dsa/graphics/include" / "dsa_shared_color_buffer.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_shared_color_buffer.h"
 DRIVER = Path("src/gfxstream/guest/vulkan_enc/AndroidHardwareBuffer.cpp")
 
 
@@ -58,17 +58,17 @@ GL_VULKAN_FORMATS = {
 
 
 def color_buffer_formats(header):
-    """The internal format dsa_shared_color_buffer_gl_format gives each DRM format, and the one
+    """The internal format dsx_shared_color_buffer_gl_format gives each DRM format, and the one
     it gives any other (its default)."""
     header = header.replace("\r\n", "\n")
-    body = header.split("dsa_shared_color_buffer_gl_format(uint32_t drm_fourcc)", 1)[1]
+    body = header.split("dsx_shared_color_buffer_gl_format(uint32_t drm_fourcc)", 1)[1]
     body = body.split("\n}\n", 1)[0]
     formats = {}
     pending = []
     default = None
     for line in body.splitlines():
         line = line.strip()
-        case = re.match(r"case DSA_FOURCC\('(.)', '(.)', '(.)', '(.)'\):", line)
+        case = re.match(r"case DSX_FOURCC\('(.)', '(.)', '(.)', '(.)'\):", line)
         if case:
             pending.append("".join(case.groups()))
             continue

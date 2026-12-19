@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // What the host renderer does when the GPU driver refuses a guest's pipeline
-// (dsa_pipeline_failure.h), against a fake driver, run on the build machine.
+// (dsx_pipeline_failure.h), against a fake driver, run on the build machine.
 
-#include "dsa_pipeline_failure.h"
+#include "dsx_pipeline_failure.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -21,8 +21,8 @@ static int failures = 0;
         }                                                                           \
     } while (0)
 
-using dsa::PipelineRecovery;
-namespace r = dsa::vk_result;
+using dsx::PipelineRecovery;
+namespace r = dsx::vk_result;
 
 // A driver that answers `withCache` and `withoutCache`, and makes `made` pipelines of a call
 // that fails (as a driver may for a call with several create infos).
@@ -38,13 +38,13 @@ struct FakeDriver {
         ++calls;
         if (cache) ++callsWithCache;
         const int32_t result = cache ? withCache : withoutCache;
-        live += dsa::pipelineFailed(result) ? made : 1;
+        live += dsx::pipelineFailed(result) ? made : 1;
         return result;
     }
     void dropPartial() { live = 0; }
 
-    dsa::PipelineOutcome run(bool cacheGiven, bool cacheRefusedBefore) {
-        return dsa::createPipelines(
+    dsx::PipelineOutcome run(bool cacheGiven, bool cacheRefusedBefore) {
+        return dsx::createPipelines(
             cacheGiven, cacheRefusedBefore, [&](bool cache) { return create(cache); },
             [&] { dropPartial(); });
     }
@@ -163,7 +163,7 @@ static void nfr5_a_refused_shader_goes_back_to_the_app_as_it_is() {
 }
 
 static void nfr5_a_refused_pipeline_is_logged_once_per_process() {
-    dsa::PipelineFailureLog log;
+    dsx::PipelineFailureLog log;
     // Firefox's GPU process asks for the refused pipeline every frame: one line.
     int lines = 0;
     for (int frame = 0; frame < 600; ++frame) {
@@ -182,35 +182,35 @@ static void nfr5_a_refused_pipeline_is_logged_once_per_process() {
 }
 
 static void nfr5_the_log_line_says_what_the_renderer_did() {
-    dsa::PipelineOutcome outcome;
+    dsx::PipelineOutcome outcome;
     outcome.recovery = PipelineRecovery::WithoutCache;
-    EXPECT(dsa::pipelineRecoveryText(outcome).find("without") != std::string::npos);
+    EXPECT(dsx::pipelineRecoveryText(outcome).find("without") != std::string::npos);
     outcome.recovery = PipelineRecovery::DeviceLost;
     outcome.triedWithCache = true;
-    EXPECT(dsa::pipelineRecoveryText(outcome).find("lost the app's Vulkan device") !=
+    EXPECT(dsx::pipelineRecoveryText(outcome).find("lost the app's Vulkan device") !=
            std::string::npos);
     outcome.recovery = PipelineRecovery::Refused;
-    EXPECT(!dsa::pipelineRecoveryText(outcome).empty());
+    EXPECT(!dsx::pipelineRecoveryText(outcome).empty());
     outcome.recovery = PipelineRecovery::FirstTry;
-    EXPECT(dsa::pipelineRecoveryText(outcome).empty());
-    EXPECT(std::string(dsa::vkResultName(r::kInitializationFailed)) ==
+    EXPECT(dsx::pipelineRecoveryText(outcome).empty());
+    EXPECT(std::string(dsx::vkResultName(r::kInitializationFailed)) ==
            "VK_ERROR_INITIALIZATION_FAILED");
-    EXPECT(std::string(dsa::vkResultName(12345)) == "an unlisted VkResult");
+    EXPECT(std::string(dsx::vkResultName(12345)) == "an unlisted VkResult");
 }
 
 static void nfr5_the_log_line_gives_the_state_the_refusal_may_come_from() {
-    dsa::PipelineState state;
-    EXPECT(dsa::pipelineStateText(state).empty());
+    dsx::PipelineState state;
+    EXPECT(dsx::pipelineStateText(state).empty());
     state.devicePipelines = 4180;
-    EXPECT(dsa::pipelineStateText(state) == "; the device holds 4180 pipelines");
+    EXPECT(dsx::pipelineStateText(state) == "; the device holds 4180 pipelines");
     state.heapUsageBytes = uint64_t(17) << 30;
     state.heapBudgetBytes = uint64_t(16) << 30;
     state.heapSizeBytes = (uint64_t(18) << 30) - (uint64_t(40) << 20);
-    EXPECT(dsa::pipelineStateText(state) ==
+    EXPECT(dsx::pipelineStateText(state) ==
            "; the device holds 4180 pipelines; the driver counts 17408 MiB of the 18392 MiB "
            "heap for this process, against a budget of 16384 MiB");
     state.devicePipelines = -1;
-    EXPECT(dsa::pipelineStateText(state).find("pipelines") == std::string::npos);
+    EXPECT(dsx::pipelineStateText(state).find("pipelines") == std::string::npos);
 }
 
 int main() {

@@ -3,7 +3,7 @@ takes. AHardwareBuffer_createFromHandle refuses any method but REGISTER and CLON
 BAD_VALUE, before the mapper sees the buffer and without a log line. The hwcomposer passed 1
 for "clone", so nothing a CPU wrote into a buffer (a video decoder's pictures, a camera's
 frames) was ever copied up to the host, and every video in an app's SurfaceView was green.
-The shared numbers are in include/dsa_hardware_buffer_import.h, tested with the hwcomposer's
+The shared numbers are in include/dsx_hardware_buffer_import.h, tested with the hwcomposer's
 rules in subsystems/dsa/guest/hwcomposer/tests/cpu_upload_policy_test.cpp."""
 
 import re
@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GUEST = HERE.parents[2] / "subsystems/dsa/guest"
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_hardware_buffer_import.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsx_hardware_buffer_import.h"
 # The platform's own header, as this repository keeps it for the guest driver's build.
 PLATFORM = HERE / "cmake/include/vndk/hardware_buffer.h"
 
@@ -59,7 +59,7 @@ class HardwareBufferImportTest(unittest.TestCase):
         for name, method in calls:
             self.assertRegex(
                 method,
-                r"^(?:dsa::kAhbCreateFromHandle(?:Clone|Register)|import\.method|"
+                r"^(?:dsx::kAhbCreateFromHandle(?:Clone|Register)|import\.method|"
                 r"AHARDWAREBUFFER_CREATE_FROM_HANDLE_METHOD_(?:CLONE|REGISTER))$",
                 f"{name} passes {method!r} as the import method",
             )

@@ -6,7 +6,7 @@ read buffer (a copy), and each reply went into a queue (an allocation or a copy)
 thread of the embedder to send. A call the guest waits on (vkWaitForFences, a memory query, a
 handle it gets back) thus woke three host threads in turn before the guest saw its answer.
 
-When the embedder registers a direct stream for the channel (dsa_direct_stream.h), the render
+When the embedder registers a direct stream for the channel (dsx_direct_stream.h), the render
 thread reads the socket into the caller's buffer and writes its replies to the socket from its
 own write buffer. A call the guest waits on wakes one host thread, the one that does the work,
 and nothing is copied or queued between threads. The channel then carries only the empty buffer
@@ -22,8 +22,8 @@ diff --git a/host/ChannelStream.cpp b/host/ChannelStream.cpp
  // limitations under the License.
  #include "ChannelStream.h"
  
-+#include "dsa_direct_stream.h"
- #include "dsa_graphics_memory.h"
++#include "dsx_direct_stream.h"
+ #include "dsx_graphics_memory.h"
  #include "render-utils/RenderChannel.h"
  
 @@ -42,8 +43,20 @@ void* ChannelStream::allocBuffer(size_t minSize) {
@@ -31,15 +31,15 @@ diff --git a/host/ChannelStream.cpp b/host/ChannelStream.cpp
  }
  
 +// DSA: the embedder's direct stream for this render thread's channel, once it has registered
-+// one (dsa_direct_stream.h). A render thread serves one channel for its whole life.
-+static thread_local dsa::DirectStreamLookup tDirectStream;
++// one (dsx_direct_stream.h). A render thread serves one channel for its whole life.
++static thread_local dsx::DirectStreamLookup tDirectStream;
 +
  int ChannelStream::commitBuffer(size_t size) {
      assert(size <= mWriteBuffer.size());
-+    if (const dsa::DirectStream* direct = tDirectStream.get(mChannel)) {
++    if (const dsx::DirectStream* direct = tDirectStream.get(mChannel)) {
 +        // Straight to the guest from this thread. The buffer stays this stream's, so the next
 +        // reply writes into it again rather than into a new allocation.
-+        if (!dsa::writeAll(*direct, mWriteBuffer.data(), size)) {
++        if (!dsx::writeAll(*direct, mWriteBuffer.data(), size)) {
 +            mChannel->stopFromHost();
 +        }
 +        return size;
@@ -51,13 +51,13 @@ diff --git a/host/ChannelStream.cpp b/host/ChannelStream.cpp
              mReadBufferLeft -= avail;
              continue;
          }
-+        if (const dsa::DirectStream* direct = tDirectStream.get(mChannel)) {
++        if (const dsx::DirectStream* direct = tDirectStream.get(mChannel)) {
 +            // What the guest has sent, read from its socket into the caller's buffer: no queue,
 +            // no other thread, no copy. It waits only when nothing has come yet.
 +            if (count > 0) {
 +                break;
 +            }
-+            count = dsa::readSome(*direct, dst, wanted);
++            count = dsx::readSome(*direct, dst, wanted);
 +            if (count == 0) {
 +                // The guest closed the stream, or the embedder did: the channel ends, which
 +                // wakes whoever waits on it.

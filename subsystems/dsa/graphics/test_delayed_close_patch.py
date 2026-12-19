@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0034-*.patch"))
-TRIM = HERE.parents[2] / "dsa/graphics/host" / "dsa_gfx_memory.cpp"
+TRIM = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_memory.cpp"
 
 
 def added(patch, name):
@@ -64,7 +64,7 @@ class DelayedClosePatchTests(unittest.TestCase):
         names = sorted(p.name for p in (HERE.parents[2] / "patches" / "gfxstream").glob("00*.patch"))
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0033-"))) + 1)
-        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.ps1", HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.sh"):
             self.assertIn("0034", script.read_text(encoding="utf-8"))
 
 

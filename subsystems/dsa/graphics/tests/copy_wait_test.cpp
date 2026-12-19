@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "dsa_copy_wait.h"
+#include "dsx_copy_wait.h"
 
 namespace {
 
@@ -27,18 +27,18 @@ void check(bool ok, const char* test, const char* what) {
 /* A fence that answers each wait in turn with the next of `answers`, and notes how long each
  * wait was allowed. */
 struct FakeFence {
-    explicit FakeFence(std::vector<dsa::FenceWait> given) : answers(std::move(given)) {}
+    explicit FakeFence(std::vector<dsx::FenceWait> given) : answers(std::move(given)) {}
 
-    std::vector<dsa::FenceWait> answers;
+    std::vector<dsx::FenceWait> answers;
     std::vector<uint64_t> timeouts;
     size_t next = 0;
 
-    dsa::FenceWait operator()(uint64_t timeout_ns) {
+    dsx::FenceWait operator()(uint64_t timeout_ns) {
         timeouts.push_back(timeout_ns);
         if (next < answers.size()) {
             return answers[next++];
         }
-        return dsa::FenceWait::Timeout;
+        return dsx::FenceWait::Timeout;
     }
 };
 
@@ -52,41 +52,41 @@ uint64_t total(const FakeFence& fence) {
 
 void nfr5_a_copy_the_gpu_finishes_is_done_after_one_wait() {
     const char* test = __func__;
-    FakeFence fence({dsa::FenceWait::Signaled});
-    check(dsa::wait_for_copy(fence) == dsa::CopyEnd::Done, test, "done");
+    FakeFence fence({dsx::FenceWait::Signaled});
+    check(dsx::wait_for_copy(fence) == dsx::CopyEnd::Done, test, "done");
     check(fence.timeouts.size() == 1, test, "one wait");
 }
 
 void nfr5_a_slow_copy_is_waited_for_once_more() {
     const char* test = __func__;
-    FakeFence fence({dsa::FenceWait::Timeout, dsa::FenceWait::Signaled});
-    check(dsa::wait_for_copy(fence) == dsa::CopyEnd::Done, test, "done");
+    FakeFence fence({dsx::FenceWait::Timeout, dsx::FenceWait::Signaled});
+    check(dsx::wait_for_copy(fence) == dsx::CopyEnd::Done, test, "done");
     check(fence.timeouts.size() == 2, test, "two waits");
 }
 
 void nfr5_a_copy_that_never_finishes_is_a_hung_gpu_and_the_wait_ends() {
     const char* test = __func__;
-    FakeFence fence(std::vector<dsa::FenceWait>{});
-    check(dsa::wait_for_copy(fence) == dsa::CopyEnd::Hung, test, "hung");
+    FakeFence fence(std::vector<dsx::FenceWait>{});
+    check(dsx::wait_for_copy(fence) == dsx::CopyEnd::Hung, test, "hung");
     check(fence.timeouts.size() == 2, test, "two waits, no more");
     for (uint64_t timeout : fence.timeouts) {
         check(timeout != UINT64_MAX, test, "no wait without an end");
     }
-    check(total(fence) <= dsa::kCopyWaitNs + dsa::kCopyHungNs, test, "five seconds at most");
+    check(total(fence) <= dsx::kCopyWaitNs + dsx::kCopyHungNs, test, "five seconds at most");
 }
 
 void nfr5_a_reset_gpu_is_a_lost_device_not_a_hang() {
     const char* test = __func__;
-    FakeFence first({dsa::FenceWait::DeviceLost});
-    check(dsa::wait_for_copy(first) == dsa::CopyEnd::DeviceLost, test, "lost at once");
-    FakeFence later({dsa::FenceWait::Timeout, dsa::FenceWait::DeviceLost});
-    check(dsa::wait_for_copy(later) == dsa::CopyEnd::DeviceLost, test, "lost while waiting");
+    FakeFence first({dsx::FenceWait::DeviceLost});
+    check(dsx::wait_for_copy(first) == dsx::CopyEnd::DeviceLost, test, "lost at once");
+    FakeFence later({dsx::FenceWait::Timeout, dsx::FenceWait::DeviceLost});
+    check(dsx::wait_for_copy(later) == dsx::CopyEnd::DeviceLost, test, "lost while waiting");
 }
 
 void nfr5_a_failed_wait_never_lets_the_fence_be_used_again() {
     const char* test = __func__;
-    FakeFence fence({dsa::FenceWait::Failed});
-    check(dsa::wait_for_copy(fence) == dsa::CopyEnd::Hung, test, "left alone");
+    FakeFence fence({dsx::FenceWait::Failed});
+    check(dsx::wait_for_copy(fence) == dsx::CopyEnd::Hung, test, "left alone");
 }
 
 }  // namespace

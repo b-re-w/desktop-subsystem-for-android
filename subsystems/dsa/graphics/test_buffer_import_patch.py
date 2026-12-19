@@ -3,7 +3,7 @@
 On a device whose host-visible memory may be a grant of the shared graphics memory, the renderer
 made every buffer with the host-allocation handle type. Qualcomm's Adreno driver then keeps the
 buffer to the few types it imports host memory into, and ANGLE found no type to allocate a
-buffer from (VK_ERROR_INCOMPATIBLE_DRIVER). The rule is dsa_buffer_import.h, tested in
+buffer from (VK_ERROR_INCOMPATIBLE_DRIVER). The rule is dsx_buffer_import.h, tested in
 tests/buffer_import_test.cpp; these check that the renderer and the guest driver use it."""
 
 import re
@@ -32,7 +32,7 @@ class HostPatchTests(unittest.TestCase):
     def test_pr7_a_sharing_device_makes_each_buffer_by_the_rule(self):
         self.assertIn("return dsaCreateSharingBuffer(device, vk, pCreateInfo, pAllocator, pBuffer);",
                       self.text)
-        self.assertIn("choice = dsa::chooseBufferImport(plainReqs.memoryTypeBits,", self.text)
+        self.assertIn("choice = dsx::chooseBufferImport(plainReqs.memoryTypeBits,", self.text)
 
     def test_pr7_the_answer_is_kept_for_each_flags_and_usage(self):
         self.assertIn("deviceInfo->dsaBufferImports[key] = choice;", self.text)
@@ -53,8 +53,8 @@ class HostPatchTests(unittest.TestCase):
                                  "host/vulkan/VkDecoderInternalStructs.h"])
 
     def test_pr7_the_fetch_applies_0055_after_0054(self):
-        self.assertIn(" 0054 0055", read(HERE.parents[2] / "dsa/graphics/host" / "fetch.sh"))
-        fetch = read(HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1")
+        self.assertIn(" 0054 0055", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.sh"))
+        fetch = read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.ps1")
         self.assertLess(fetch.index('"0054-*.patch"'), fetch.index('"0055-*.patch"'))
 
 

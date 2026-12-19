@@ -24,7 +24,7 @@ use crate::compositor::gfxstream::{GpuChoice, COMMAND_PORT, PROCESS_PIPE_PORT};
 pub mod client;
 pub mod process;
 
-/// The backend's GPU rules (`DSA_GFX_GPU_*`).
+/// The backend's GPU rules (`DSX_GFX_GPU_*`).
 const GPU_INTEGRATED: u32 = 2;
 const GPU_DISCRETE: u32 = 3;
 const GPU_NAME: u32 = 4;

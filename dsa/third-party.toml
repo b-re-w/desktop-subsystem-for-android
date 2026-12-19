@@ -137,7 +137,7 @@ source = "https://github.com/ravibpatel/ILRepack.Lib.MSBuild.Task"
 
 # The host graphics path (gfxstream_backend.dll), from subsystems/dsa/graphics/fetch.sh.
 # gfxstream_backend.dll is built only for the renderer's own tests: what ships is its static
-# library, linked into dsa-gfx (dsa/graphics/host/build.ps1, build.sh or build-macos.sh), so no
+# library, linked into dsa-gfx (dsx/hal/graphics/renderer/build.ps1, build.sh or build-macos.sh), so no
 # library ships beside dsa-gfx. Everything that library holds is listed here, each under a
 # licence that allows a static link beside Apache-2.0.
 

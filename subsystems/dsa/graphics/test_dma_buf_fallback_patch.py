@@ -39,9 +39,9 @@ class DmaBufFallbackPatchTests(unittest.TestCase):
                 self.assertTrue(line[:1] in (" ", "+", "-"), repr(line))
 
     def test_pr3_the_fetch_applies_it_after_0038(self):
-        self.assertIn(" 0038 0039 ", (HERE.parents[2] / "dsa/graphics/host/fetch.sh").read_text(encoding="utf-8"))
+        self.assertIn(" 0038 0039 ", (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.sh").read_text(encoding="utf-8"))
         self.assertIn('-Filter "0039-*.patch"',
-                      (HERE.parents[2] / "dsa/graphics/host/fetch.ps1").read_text(encoding="utf-8"))
+                      (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.ps1").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

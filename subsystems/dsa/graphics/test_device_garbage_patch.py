@@ -83,7 +83,7 @@ class DeviceGarbagePatchTests(unittest.TestCase):
         self.assertLess(poll, reset)
 
     def test_nfr2_the_fetch_applies_it(self):
-        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.ps1", HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.sh"):
             self.assertIn("0024", script.read_text(encoding="utf-8"))
 
 

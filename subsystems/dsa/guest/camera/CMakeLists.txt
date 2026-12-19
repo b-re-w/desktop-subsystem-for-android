@@ -100,7 +100,7 @@ add_executable(dsa-camera
     ${PROTOCOL_CPP}/control.pb.cc
 )
 
-target_include_directories(dsa-camera PRIVATE src ${REPO_DIR}/dsa/graphics/include ${REPO_DIR}/subsystems/dsa/guest/device_ports)
+target_include_directories(dsa-camera PRIVATE src ${REPO_DIR}/dsx/hal/graphics/include ${REPO_DIR}/subsystems/dsa/guest/device_ports)
 # The shims go first, so they stand in for the platform's headers.
 target_include_directories(dsa-camera SYSTEM BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim)
 target_include_directories(dsa-camera SYSTEM PRIVATE

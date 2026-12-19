@@ -10,7 +10,7 @@
 #include <cstdlib>
 #include <vector>
 
-#include "dsa_frame_crop.h"
+#include "dsx_frame_crop.h"
 
 namespace {
 
@@ -25,19 +25,19 @@ void check(bool ok, const char* test, const char* what) {
 
 void pr3_a_task_frame_is_the_top_left_part_of_its_buffer() {
     const char* test = __func__;
-    const dsa::FrameSize size = dsa::frame_in_buffer(1920, 1080, 548, 911);
+    const dsx::FrameSize size = dsx::frame_in_buffer(1920, 1080, 548, 911);
     check(size.width == 548 && size.height == 911, test, "the frame's own size");
 }
 
 void pr3_a_frame_without_a_size_fills_its_buffer() {
     const char* test = __func__;
-    const dsa::FrameSize size = dsa::frame_in_buffer(1920, 1080, 0, 0);
+    const dsx::FrameSize size = dsx::frame_in_buffer(1920, 1080, 0, 0);
     check(size.width == 1920 && size.height == 1080, test, "the whole buffer");
 }
 
 void pr3_a_frame_is_never_larger_than_its_buffer() {
     const char* test = __func__;
-    const dsa::FrameSize size = dsa::frame_in_buffer(640, 480, 800, 600);
+    const dsx::FrameSize size = dsx::frame_in_buffer(640, 480, 800, 600);
     check(size.width == 640 && size.height == 480, test, "cut to the buffer");
 }
 
@@ -54,7 +54,7 @@ void pr3_the_frame_rows_are_kept_from_the_whole_buffer() {
             }
         }
     }
-    dsa::keep_top_left(pixels.data(), buffer_width, 2, 2);
+    dsx::keep_top_left(pixels.data(), buffer_width, 2, 2);
     bool same = true;
     for (uint32_t y = 0; y < 2; y++) {
         for (uint32_t x = 0; x < 2; x++) {
@@ -70,7 +70,7 @@ void pr3_a_frame_as_wide_as_its_buffer_is_left_as_it_is() {
     const char* test = __func__;
     std::vector<uint8_t> pixels = {1, 2, 3, 4, 5, 6, 7, 8};
     const std::vector<uint8_t> before = pixels;
-    dsa::keep_top_left(pixels.data(), 1, 1, 2);
+    dsx::keep_top_left(pixels.data(), 1, 1, 2);
     check(pixels == before, test, "nothing moves");
 }
 

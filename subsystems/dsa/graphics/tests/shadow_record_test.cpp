@@ -2,19 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // What the host renderer sends back when the guest reads host-visible memory back: only the
-// ranges the device changed since the guest last had them (dsa_shadow_record.h).
+// ranges the device changed since the guest last had them (dsx_shadow_record.h).
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
 
-#include "dsa_shadow_record.h"
+#include "dsx_shadow_record.h"
 
 namespace {
 
-using dsa::kShadowBlockSize;
-using dsa::ShadowRecord;
+using dsx::kShadowBlockSize;
+using dsx::ShadowRecord;
 
 int failures = 0;
 

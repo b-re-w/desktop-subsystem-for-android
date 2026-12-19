@@ -10,17 +10,17 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "dsa_memory_types.h"
+#include "dsx_memory_types.h"
 
 namespace {
 
-using dsa::kMaxMemoryTypes;
-using dsa::kMemoryHostCached;
-using dsa::kMemoryHostCoherent;
-using dsa::kMemoryHostVisible;
-using dsa::MemoryTypeSplit;
-using dsa::readBackAtCompletion;
-using dsa::readBackAtFirstMap;
+using dsx::kMaxMemoryTypes;
+using dsx::kMemoryHostCached;
+using dsx::kMemoryHostCoherent;
+using dsx::kMemoryHostVisible;
+using dsx::MemoryTypeSplit;
+using dsx::readBackAtCompletion;
+using dsx::readBackAtFirstMap;
 
 constexpr uint32_t kDeviceLocal = 0x1;
 constexpr uint32_t kHV = kMemoryHostVisible;

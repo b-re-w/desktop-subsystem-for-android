@@ -17,18 +17,18 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +++ b/src/gfxstream/guest/android/GrallocMinigbm.cpp
 @@ -10,6 +10,7 @@
  #include "ExtendedRenderControl.h"
- #include "dsa_shared_color_buffer.h"
- #include "dsa_cpu_readback.h"
-+#include "dsa_lost_stream.h"
+ #include "dsx_shared_color_buffer.h"
+ #include "dsx_cpu_readback.h"
++#include "dsx_lost_stream.h"
  #include <gralloc_cb_bp.h>
  
  #include <cros_gralloc/cros_gralloc_handle.h>
 @@ -124,6 +125,7 @@ void MinigbmGralloc::release(AHardwareBuffer* ahb) {
-             std::vector<dsa::ColorBufferRefs::Closed> closed;
+             std::vector<dsx::ColorBufferRefs::Closed> closed;
              {
                  std::lock_guard<std::mutex> lock(mColorBufferMutex);
 +                startOverLocked();
-                 const dsa::ColorBufferRefs::Closed dropped = mColorBufferRefs.drop(bufferId);
+                 const dsx::ColorBufferRefs::Closed dropped = mColorBufferRefs.drop(bufferId);
                  if (dropped.hostHandle != 0) {
                      closed.push_back(dropped);
 @@ -136,6 +138,17 @@ void MinigbmGralloc::release(AHardwareBuffer* ahb) {
@@ -36,7 +36,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
  }
  
 +void MinigbmGralloc::startOverLocked() {
-+    if (!mColorBufferRefs.startOver(dsa::StreamGenerations::current())) {
++    if (!mColorBufferRefs.startOver(dsx::StreamGenerations::current())) {
 +        return;
 +    }
 +    // Before the first buffer is opened again, so no thread takes the new renderer's empty
@@ -46,11 +46,11 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +    mUploads.forgetAll();
 +}
 +
- void MinigbmGralloc::closeLocked(const std::vector<dsa::ColorBufferRefs::Closed>& closed) {
+ void MinigbmGralloc::closeLocked(const std::vector<dsx::ColorBufferRefs::Closed>& closed) {
      if (closed.empty()) {
          return;
 @@ -184,6 +197,7 @@ void MinigbmGralloc::closeReleasedBuffers() {
-     std::vector<dsa::ColorBufferRefs::Closed> closed;
+     std::vector<dsx::ColorBufferRefs::Closed> closed;
      {
          std::lock_guard<std::mutex> lock(mColorBufferMutex);
 +        startOverLocked();
@@ -58,7 +58,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
          closeLocked(closed);
      }
 @@ -208,6 +222,7 @@ void MinigbmGralloc::dropHostHandle(uint32_t hostHandle) {
-     std::vector<dsa::ColorBufferRefs::Closed> closed;
+     std::vector<dsx::ColorBufferRefs::Closed> closed;
      {
          std::lock_guard<std::mutex> lock(mColorBufferMutex);
 +        startOverLocked();
@@ -73,26 +73,26 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
      uint32_t hostHandle = mColorBufferRefs.find(bufferId);
      if (hostHandle == 0) {
          auto* rcEnc = renderControl();
-@@ -512,6 +528,7 @@ int64_t MinigbmGralloc::uploadForGpu(AHardwareBuffer* ahb, const dsa::SharedStag
+@@ -512,6 +528,7 @@ int64_t MinigbmGralloc::uploadForGpu(AHardwareBuffer* ahb, const dsx::SharedStag
          return 0;
      }
      cros_gralloc_handle const* cros_handle = reinterpret_cast<cros_gralloc_handle const*>(handle);
-+    const uint32_t generation = dsa::StreamGenerations::current();
++    const uint32_t generation = dsx::StreamGenerations::current();
      auto* rcEnc = renderControl();
      const uint32_t hostHandle = getHostHandle(handle);
      if (!rcEnc || hostHandle == 0) {
-@@ -615,7 +632,10 @@ int64_t MinigbmGralloc::uploadForGpu(AHardwareBuffer* ahb, const dsa::SharedStag
+@@ -615,7 +632,10 @@ int64_t MinigbmGralloc::uploadForGpu(AHardwareBuffer* ahb, const dsx::SharedStag
          }
          return -EIO;
      }
 -    mUploads.uploaded(cros_handle->id, print);
 +    // Sent to a renderer that has ended meanwhile, it says nothing about the new one.
-+    if (dsa::StreamGenerations::current() == generation) {
++    if (dsx::StreamGenerations::current() == generation) {
 +        mUploads.uploaded(cros_handle->id, print);
 +    }
      timespec now = {};
      clock_gettime(CLOCK_MONOTONIC, &now);
-     dsa::UploadRate::Report report;
+     dsx::UploadRate::Report report;
 diff --git a/src/gfxstream/guest/android/GrallocMinigbm.h b/src/gfxstream/guest/android/GrallocMinigbm.h
 --- a/src/gfxstream/guest/android/GrallocMinigbm.h
 +++ b/src/gfxstream/guest/android/GrallocMinigbm.h
@@ -105,4 +105,4 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.h b/src/gfxstream/guest/
 +    void startOverLocked();
      // Adds to `closed` the references a due sweep takes out. Called with mColorBufferMutex
      // held.
-     void sweepLocked(std::vector<dsa::ColorBufferRefs::Closed>* closed);
+     void sweepLocked(std::vector<dsx::ColorBufferRefs::Closed>* closed);

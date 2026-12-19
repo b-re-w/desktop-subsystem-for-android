@@ -4,7 +4,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 @@ -331,7 +331,7 @@
  // own lock of the same buffer worked and read zeros. 0 when it wrote the drawing.
  static int writeThroughGralloc(cros_gralloc_handle const* cros_handle,
-                                const native_handle_t* handle, const dsa::ReadbackFormat& format,
+                                const native_handle_t* handle, const dsx::ReadbackFormat& format,
 -                               const std::vector<uint8_t>& pixels) {
 +                               const uint8_t* pixels, size_t pixelsSize) {
      // The buffer as it was allocated: the mapper checks a description against the handle.
@@ -13,7 +13,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 @@ -353,7 +353,7 @@
          // The lock maps the first plane from its offset, at the stride the handle carries.
          const size_t stride = cros_handle->strides[0];
-         const bool copied = dsa::copyReadbackRows(
+         const bool copied = dsx::copyReadbackRows(
 -            pixels.data(), pixels.size(), format, cros_handle->width, cros_handle->height,
 +            pixels, pixelsSize, format, cros_handle->width, cros_handle->height,
              static_cast<uint8_t*>(mapped), stride, stride * cros_handle->height);
@@ -29,15 +29,15 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +        return 0;
 +    }
 +    cros_gralloc_handle const* cros_handle = reinterpret_cast<cros_gralloc_handle const*>(handle);
-+    dsa::ReadbackFormat format;
-+    dsa::readbackFormat(cros_handle->format, &format);
-+    return dsa::hostReadbackSize(format, cros_handle->width, cros_handle->height);
++    dsx::ReadbackFormat format;
++    dsx::readbackFormat(cros_handle->format, &format);
++    return dsx::hostReadbackSize(format, cros_handle->width, cros_handle->height);
 +}
 +
 +bool MinigbmGralloc::hostSharesGraphicsMemory(ExtendedRCEncoderContext* rcEnc) {
 +    int known = mHostSharesMemory.load();
 +    if (known < 0 && rcEnc) {
-+        known = rcEnc->queryHostExtensions().find(dsa::kGraphicsMemoryExtension) !=
++        known = rcEnc->queryHostExtensions().find(dsx::kGraphicsMemoryExtension) !=
 +                        std::string::npos
 +                    ? 1
 +                    : 0;
@@ -47,7 +47,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +}
 +
 +int MinigbmGralloc::readBackForCpu(const native_handle_t* handle,
-+                                   const dsa::SharedStaging* staging) {
++                                   const dsx::SharedStaging* staging) {
      if (!wantsCpuReadback(handle)) {
          return -EINVAL;
      }
@@ -56,14 +56,14 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
          return -ENODEV;
      }
 -    // The whole ColorBuffer: the host reads no part of one.
--    std::vector<uint8_t> pixels(dsa::hostReadbackSize(format, width, height));
+-    std::vector<uint8_t> pixels(dsx::hostReadbackSize(format, width, height));
 -    rcEnc->rcReadColorBuffer(rcEnc, hostHandle, 0, 0, static_cast<GLint>(width),
 -                             static_cast<GLint>(height), format.glFormat, format.glType,
 -                             pixels.data());
 +    // The whole ColorBuffer: the host reads no part of one. Into the process's staging grant
 +    // of the graphics memory the host shares, where there is one large enough: the host then
 +    // writes the drawing there and nothing comes through the stream.
-+    const size_t needed = dsa::hostReadbackSize(format, width, height);
++    const size_t needed = dsx::hostReadbackSize(format, width, height);
 +    std::vector<uint8_t> copy;
 +    const uint8_t* pixels = nullptr;
 +    if (staging && staging->holds(needed) && hostSharesGraphicsMemory(rcEnc)) {
@@ -93,8 +93,8 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
      ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
      const bool copied =
          offset <= mapSize &&
--        dsa::copyReadbackRows(pixels.data(), pixels.size(), format, width, height,
-+        dsa::copyReadbackRows(pixels, needed, format, width, height,
+-        dsx::copyReadbackRows(pixels.data(), pixels.size(), format, width, height,
++        dsx::copyReadbackRows(pixels, needed, format, width, height,
                                static_cast<uint8_t*>(mapped) + offset, stride, mapSize - offset);
      sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE;
      ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
@@ -109,18 +109,18 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +        return 0;
 +    }
 +    cros_gralloc_handle const* cros_handle = reinterpret_cast<cros_gralloc_handle const*>(handle);
-+    return dsa::uploadLayout(cros_handle->format, cros_handle->width, cros_handle->height,
++    return dsx::uploadLayout(cros_handle->format, cros_handle->width, cros_handle->height,
 +                             hostHasYuv(renderControl()))
 +        .packedSize();
 +}
 +
-+int64_t MinigbmGralloc::uploadForGpu(AHardwareBuffer* ahb, const dsa::SharedStaging* staging) {
++int64_t MinigbmGralloc::uploadForGpu(AHardwareBuffer* ahb, const dsx::SharedStaging* staging) {
      const native_handle_t* handle = ahb ? AHardwareBuffer_getNativeHandle(ahb) : nullptr;
      if (!wantsCpuUpload(handle)) {
          return 0;
 @@ -500,11 +552,20 @@
      const uint8_t* bytes = static_cast<const uint8_t*>(mapped);
-     const uint64_t print = dsa::fingerprint(bytes, mapSize, sources, planes, layout);
+     const uint64_t print = dsx::fingerprint(bytes, mapSize, sources, planes, layout);
      bool send = false;
 +    // Packed into the process's staging grant of the graphics memory the host shares where
 +    // there is one large enough: the host then reads the planes in place, and they never
@@ -131,13 +131,13 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
          result = -EINVAL;
      } else if (mUploads.needsUpload(cros_handle->id, print, false)) {
 -        mUploadStaging.resize(layout.packedSize());
--        send = dsa::packPlanes(bytes, mapSize, sources, planes, layout, mUploadStaging.data());
+-        send = dsx::packPlanes(bytes, mapSize, sources, planes, layout, mUploadStaging.data());
 +        uint8_t* packed = shared ? staging->ptr : nullptr;
 +        if (!packed) {
 +            mUploadStaging.resize(layout.packedSize());
 +            packed = mUploadStaging.data();
 +        }
-+        send = dsa::packPlanes(bytes, mapSize, sources, planes, layout, packed);
++        send = dsx::packPlanes(bytes, mapSize, sources, planes, layout, packed);
          if (!send) {
              result = -EINVAL;
          }
@@ -152,7 +152,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 -    // The host answered, so it has the planes and the copy is dead until the next picture:
 -    // its pages past the first part go back when the guest reclaims page cache, not when
 -    // the app ends (a 2880x2880 picture is 32 MiB).
--    dsa::releaseSparePages(mUploadStaging.data(), mUploadStaging.size());
+-    dsx::releaseSparePages(mUploadStaging.data(), mUploadStaging.size());
 +    int status = 0;
 +    int64_t sent = 0;
 +    if (shared) {
@@ -171,7 +171,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +        // The host answered, so it has the planes and the copy is dead until the next
 +        // picture: its pages past the first part go back when the guest reclaims page cache,
 +        // not when the app ends (a 2880x2880 picture is 32 MiB).
-+        dsa::releaseSparePages(mUploadStaging.data(), mUploadStaging.size());
++        dsx::releaseSparePages(mUploadStaging.data(), mUploadStaging.size());
 +    }
      if (status != 0) {
          if (!mUploadFailureLogged) {
@@ -181,9 +181,9 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.h b/src/gfxstream/guest/
 +++ b/src/gfxstream/guest/android/GrallocMinigbm.h
 @@ -14,6 +14,7 @@
  
- #include "dsa_color_buffer_refs.h"
- #include "dsa_cpu_upload.h"
-+#include "dsa_graphics_memory.h"
+ #include "dsx_color_buffer_refs.h"
+ #include "dsx_cpu_upload.h"
++#include "dsx_graphics_memory.h"
  
  #include "VirtGpu.h"
  #include "gfxstream/guest/GfxStreamGralloc.h"
@@ -193,23 +193,23 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.h b/src/gfxstream/guest/
      bool wantsCpuReadback(const native_handle_t* handle) override;
 -    int readBackForCpu(const native_handle_t* handle) override;
 +    int readBackForCpu(const native_handle_t* handle,
-+                       const dsa::SharedStaging* staging = nullptr) override;
++                       const dsx::SharedStaging* staging = nullptr) override;
 +    uint64_t cpuReadbackBytes(const native_handle_t* handle) override;
  
      bool wantsCpuUpload(const native_handle_t* handle) override;
 -    int64_t uploadForGpu(AHardwareBuffer* ahb) override;
 +    int64_t uploadForGpu(AHardwareBuffer* ahb,
-+                         const dsa::SharedStaging* staging = nullptr) override;
++                         const dsx::SharedStaging* staging = nullptr) override;
 +    uint64_t cpuUploadBytes(AHardwareBuffer* ahb) override;
  
      uint32_t holdHostHandle(const native_handle_t* handle) override;
      void dropHostHandle(uint32_t hostHandle) override;
 @@ -102,6 +107,10 @@
-     dsa::ColorBufferRefs mColorBufferRefs;
+     dsx::ColorBufferRefs mColorBufferRefs;
      // -1 until asked, then 0 or 1.
      std::atomic<int> mHostYuv{-1};
 +    // Whether the host takes CPU uploads and read backs through staging grants of the graphics
-+    // memory it shares (dsa_graphics_memory.h). Asked once; -1 until then.
++    // memory it shares (dsx_graphics_memory.h). Asked once; -1 until then.
 +    bool hostSharesGraphicsMemory(ExtendedRCEncoderContext* rcEnc);
 +    std::atomic<int> mHostSharesMemory{-1};
      // Guards the upload state: what each buffer was last uploaded with, the staging copy and
@@ -222,22 +222,22 @@ diff --git a/src/gfxstream/guest/android/include/gfxstream/guest/GfxStreamGrallo
  
  typedef struct AHardwareBuffer AHardwareBuffer;
  
-+namespace dsa {
++namespace dsx {
 +struct SharedStaging;
-+}  // namespace dsa
++}  // namespace dsx
 +
  namespace gfxstream {
  
  constexpr uint32_t kGlRGB = 0x1907;
 @@ -185,14 +189,28 @@
-     // that reads it: only the host holds the drawing (dsa_cpu_readback.h).
+     // that reads it: only the host holds the drawing (dsx_cpu_readback.h).
      virtual bool wantsCpuReadback(const native_handle_t* /*handle*/) { return false; }
      // Copies the host's drawing over the buffer's memory. 0 when it did.
 -    virtual int readBackForCpu(const native_handle_t* /*handle*/) { return -1; }
 +    // With `staging` (a staging grant of the graphics memory the host shares, see
-+    // dsa_graphics_memory.h), the drawing lands there rather than coming through the stream.
++    // dsx_graphics_memory.h), the drawing lands there rather than coming through the stream.
 +    virtual int readBackForCpu(const native_handle_t* /*handle*/,
-+                               const dsa::SharedStaging* /*staging*/ = nullptr) {
++                               const dsx::SharedStaging* /*staging*/ = nullptr) {
 +        return -1;
 +    }
 +    // The bytes a read back of this buffer needs in a staging grant; 0 when it is not read
@@ -245,14 +245,14 @@ diff --git a/src/gfxstream/guest/android/include/gfxstream/guest/GfxStreamGrallo
 +    virtual uint64_t cpuReadbackBytes(const native_handle_t* /*handle*/) { return 0; }
  
      // Whether what a CPU writes into this buffer must be copied up to its host ColorBuffer
-     // before the GPU samples it: only the guest's memory holds it (dsa_cpu_upload.h).
+     // before the GPU samples it: only the guest's memory holds it (dsx_cpu_upload.h).
      virtual bool wantsCpuUpload(const native_handle_t* /*handle*/) { return false; }
      // Copies the buffer's planes up if they changed since this process last did. Returns the
      // bytes sent, 0 when nothing needed sending, and a negative errno when it failed.
 -    virtual int64_t uploadForGpu(AHardwareBuffer* /*ahb*/) { return 0; }
 +    // With `staging`, the planes are packed there and the host reads them in place.
 +    virtual int64_t uploadForGpu(AHardwareBuffer* /*ahb*/,
-+                                 const dsa::SharedStaging* /*staging*/ = nullptr) {
++                                 const dsx::SharedStaging* /*staging*/ = nullptr) {
 +        return 0;
 +    }
 +    // The bytes an upload of this buffer needs in a staging grant; 0 when it is not uploaded.
@@ -264,8 +264,8 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 --- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 +++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 @@ -9,6 +9,8 @@
- #include "dsa_shadow_blocks.h"
- #include "dsa_shadow_memory.h"
+ #include "dsx_shadow_blocks.h"
+ #include "dsx_shadow_memory.h"
  
 +#include <cinttypes>
 +
@@ -283,7 +283,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +        // Into the process's staging grant of the graphics memory the host shares, where it
 +        // has one, rather than through the stream.
 +        std::lock_guard<std::mutex> stagingLock(mSharedStagingMutex);
-+        const dsa::SharedStaging* staging = sharedStagingLocked(enc, device, largest);
++        const dsx::SharedStaging* staging = sharedStagingLocked(enc, device, largest);
          for (AHardwareBuffer* ahb : buffers) {
 -            mGralloc->readBackForCpu(mGralloc->getNativeHandle(ahb));
 +            mGralloc->readBackForCpu(mGralloc->getNativeHandle(ahb), staging);
@@ -301,7 +301,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +    // large enough; there is no encoder here to make one.
 +    if (handle) {
 +        std::lock_guard<std::mutex> stagingLock(mSharedStagingMutex);
-+        const dsa::SharedStaging* staging = nullptr;
++        const dsx::SharedStaging* staging = nullptr;
 +        for (const auto& entry : mSharedStaging) {
 +            if (entry.second.grant.holds(mGralloc->cpuReadbackBytes(handle))) {
 +                staging = &entry.second.grant;
@@ -337,7 +337,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +    // Packed into the process's staging grant of the graphics memory the host shares, where it
 +    // has one, rather than sent through the stream.
 +    std::lock_guard<std::mutex> stagingLock(mSharedStagingMutex);
-+    const dsa::SharedStaging* staging =
++    const dsx::SharedStaging* staging =
 +        device != VK_NULL_HANDLE ? sharedStagingLocked(enc, device, largest) : nullptr;
      for (AHardwareBuffer* ahb : buffers) {
 -        mGralloc->uploadForGpu(ahb);
@@ -365,7 +365,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +        it->second.sharedMemoryAsked = true;
 +    }
 +    const char* why = nullptr;
-+    dsa::GraphicsMemoryDevice* shared = dsa::GraphicsMemoryDevice::get(&why);
++    dsx::GraphicsMemoryDevice* shared = dsx::GraphicsMemoryDevice::get(&why);
 +    bool maps = false;
 +    if (shared) {
 +        // With no memory: "this device maps the shared memory". A host that shares it answers
@@ -375,7 +375,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +        uint64_t regionId = 0;
 +        const VkResult result = enc->vkGetMemoryHostAddressInfoGOOGLE(
 +            device, VK_NULL_HANDLE, &hello, &length, &regionId, true /* do lock */);
-+        maps = result == VK_SUCCESS && hello == dsa::kGraphicsMemoryHello &&
++        maps = result == VK_SUCCESS && hello == dsx::kGraphicsMemoryHello &&
 +               regionId == shared->info().regionId && length == shared->info().length;
 +        if (!maps) why = "the host does not put this device's memory in the memory it shares";
 +    }
@@ -398,7 +398,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +uint8_t* ResourceTracker::mapSharedMemory(VkEncoder* enc, VkDevice device, VkDeviceMemory memory,
 +                                          uint64_t* offset, uint64_t* length) {
 +    if (!askSharedMemory(enc, device)) return nullptr;
-+    dsa::GraphicsMemoryDevice* shared = dsa::GraphicsMemoryDevice::get();
++    dsx::GraphicsMemoryDevice* shared = dsx::GraphicsMemoryDevice::get();
 +    if (!shared) return nullptr;
 +    uint64_t key = 0;
 +    // The host answers only for memory it put in the shared memory; the rest is copied.
@@ -420,7 +420,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +    return mapped;
 +}
 +
-+const dsa::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, VkDevice device,
++const dsx::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, VkDevice device,
 +                                                               uint64_t size) {
 +    if (size == 0) return nullptr;
 +    auto found = mSharedStaging.find(device);
@@ -447,7 +447,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +    // A smaller grant goes first; the new one is the next MiB up, so a stream of pictures of
 +    // one size makes it once.
 +    if (found != mSharedStaging.end()) {
-+        if (auto* shared = dsa::GraphicsMemoryDevice::get()) {
++        if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
 +            shared->unmap(found->second.grant.ptr, found->second.grant.offset,
 +                          found->second.grant.length);
 +        }
@@ -487,7 +487,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +        std::lock_guard<std::mutex> stagingLock(mSharedStagingMutex);
 +        auto staging = mSharedStaging.find(device);
 +        if (staging != mSharedStaging.end()) {
-+            if (auto* shared = dsa::GraphicsMemoryDevice::get()) {
++            if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
 +                shared->unmap(staging->second.grant.ptr, staging->second.grant.offset,
 +                              staging->second.grant.length);
 +            }
@@ -502,7 +502,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
          auto& memInfo = itr->second;
          if (memInfo.device == device) {
 +            if (memInfo.sharedRegion) {
-+                if (auto* shared = dsa::GraphicsMemoryDevice::get()) {
++                if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
 +                    shared->unmap(memInfo.ptr, memInfo.sharedOffset, memInfo.sharedLength);
 +                }
 +            }
@@ -514,7 +514,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
          dedicated = true;
  
 +    // Before the host allocates: it puts the memory of a device that maps the graphics memory
-+    // it shares there, where it can (dsa_graphics_memory.h).
++    // it shares there, where it can (dsx_graphics_memory.h).
 +    if (!usingDirectMapping()) askSharedMemory(enc, device);
 +
      VkMemoryAllocateInfo hostAllocationInfo = vk_make_orphan_copy(*pAllocateInfo);
@@ -540,16 +540,16 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +            return host_res;
 +        }
          // Zero pages the kernel gives on first touch: a copy the app never maps takes no
-         // memory (dsa_shadow_memory.h).
+         // memory (dsx_shadow_memory.h).
          uint8_t* shadow =
 @@ -4497,6 +4695,13 @@
-             if (info.shadowRegion) dsa::dirtyPages(logDirtyTracking).untrack(info.shadowRegion);
-             dsa::freeShadowMemory(info.ptr, info.shadowSize);
+             if (info.shadowRegion) dsx::dirtyPages(logDirtyTracking).untrack(info.shadowRegion);
+             dsx::freeShadowMemory(info.ptr, info.shadowSize);
              info_VkDeviceMemory.erase(it);
 +        } else if (info.sharedRegion) {
 +            // Let go of the grant before the host hears of the free, so it takes the granules
 +            // back at once.
-+            if (auto* shared = dsa::GraphicsMemoryDevice::get()) {
++            if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
 +                shared->unmap(info.ptr, info.sharedOffset, info.sharedLength);
 +            }
 +            info_VkDeviceMemory.erase(it);
@@ -564,18 +564,18 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +    uploadForGpu(static_cast<VkEncoder*>(context), queue);
  #ifdef VK_USE_PLATFORM_ANDROID_KHR
      // A ColorBuffer stays open while the process has its buffer, past its last Vulkan object
-     // (dsa_color_buffer_refs.h); the ones it let go of close here.
+     // (dsx_color_buffer_refs.h); the ones it let go of close here.
 diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
 --- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
 +++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
 @@ -105,6 +105,8 @@
  
- #include "dsa_memory_types.h"
- #include "dsa_shadow_memory.h"
-+#include "dsa_graphics_memory.h"
-+#include "dsa_graphics_memory_device.h"
+ #include "dsx_memory_types.h"
+ #include "dsx_shadow_memory.h"
++#include "dsx_graphics_memory.h"
++#include "dsx_graphics_memory_device.h"
  
- namespace dsa {
+ namespace dsx {
  class ShadowBlocks;
 @@ -582,7 +584,21 @@
      // The same for one window image, whose drawing the host has finished.
@@ -595,7 +595,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/gu
 +    // A staging grant of the shared graphics memory for gralloc buffers' CPU uploads and read
 +    // backs, at least `size` bytes, from `device`'s host-visible memory; null when there is
 +    // none. The caller holds mSharedStagingMutex while it uses the grant.
-+    const dsa::SharedStaging* sharedStagingLocked(VkEncoder* enc, VkDevice device,
++    const dsx::SharedStaging* sharedStagingLocked(VkEncoder* enc, VkDevice device,
 +                                                  uint64_t size);
      uint32_t getStreamFeatures() const;
      uint32_t getApiVersionFromInstance(VkInstance instance);
@@ -605,7 +605,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/gu
          std::vector<std::pair<PFN_vkDeviceMemoryReportCallbackEXT, void*>>
              deviceMemoryReportCallbacks;
 +        // Whether the host was told this device maps the graphics memory it shares, and
-+        // agreed, so its host-visible memory may be a grant there (dsa_graphics_memory.h).
++        // agreed, so its host-visible memory may be a grant there (dsx_graphics_memory.h).
 +        bool sharedMemoryAsked = false;
 +        bool mapsSharedMemory = false;
      };
@@ -615,7 +615,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/gu
          // from the app's first map: its id, 0 when every block is compared instead.
          bool shadowTracked = false;
          uint64_t shadowRegion = 0;
-+        // ptr maps a grant of the graphics memory the host shares (dsa_graphics_memory.h):
++        // ptr maps a grant of the graphics memory the host shares (dsx_graphics_memory.h):
 +        // the same pages the host's Vulkan memory is, so there is no copy, nothing to track,
 +        // find changed, send or read back. Its offset there and length, which it is let go with.
 +        bool sharedRegion = false;
@@ -625,16 +625,16 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/gu
          uint64_t blobId = 0;
          uint64_t allocationSize = 0;
 @@ -981,6 +1007,15 @@
-     // the CPU wrote is copied up before each submit (dsa_cpu_upload.h).
+     // the CPU wrote is copied up before each submit (dsx_cpu_upload.h).
      std::unordered_map<uint64_t, AHardwareBuffer*> mCpuUploads;
  #endif
 +    // Each device's staging grant of the graphics memory the host shares, for gralloc
-+    // buffers' CPU uploads and read backs (dsa_graphics_memory.h). mSharedStagingMutex guards
++    // buffers' CPU uploads and read backs (dsx_graphics_memory.h). mSharedStagingMutex guards
 +    // the map and each use of a staging grant; it is never taken with mLock held.
 +    std::mutex mSharedStagingMutex;
 +    struct DeviceStaging {
 +        VkDeviceMemory memory = VK_NULL_HANDLE;
-+        dsa::SharedStaging grant;
++        dsx::SharedStaging grant;
 +    };
 +    std::unordered_map<VkDevice, DeviceStaging> mSharedStaging;
  

@@ -17,13 +17,13 @@
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::{Arc, Mutex};
 
-use dsa_gfx_sys::EntryPoints;
-pub use dsa_gfx_sys::{DisplayFrameFn, DisplayTargetFn, StreamReadFn, StreamWriteFn};
 use dsa_host_core::compositor::{GraphicsRenderer, GraphicsStreamKind};
 use dsa_host_core::memory::RendererMemory;
 use dsa_host_core::renderer::{device_resets, RendererOwners, RendererProcessMemory};
 use dsa_protocol::renderer::types::DeviceState;
 use dsa_transport::{Closer, Connection, FrameSender};
+use dsx_gfx_sys::EntryPoints;
+pub use dsx_gfx_sys::{DisplayFrameFn, DisplayTargetFn, StreamReadFn, StreamWriteFn};
 
 use crate::guest_address::GuestAddress;
 use crate::render_gpu::{GpuRequest, Luid, RendererGpu};
@@ -517,7 +517,9 @@ impl NativeBackend {
         request: &GpuRequest,
         features: &[String],
     ) -> Result<(NativeBackend, Option<String>), String> {
-        // SAFETY: each entry point is called as dsa_gfx_backend.h describes it: the log
+        // The renderer's threads and its lines on standard error go by DSA's program name.
+        entry.set_program_name(dsa_host_core::renderer::RENDERER_PROGRAM);
+        // SAFETY: each entry point is called as dsx_gfx_backend.h describes it: the log
         // callback and the GPU and features before the start.
         unsafe {
             // Before the start, so what the start says reaches the log too.
@@ -541,7 +543,7 @@ impl NativeBackend {
 
             let ret = (entry.init)(1280, 720);
             if ret != 0 {
-                return Err(format!("dsa_gfx_init failed with code {ret}"));
+                return Err(format!("dsx_gfx_init failed with code {ret}"));
             }
 
             let backend = NativeBackend {
@@ -710,26 +712,26 @@ impl NativeBackend {
     }
 }
 
-/// `dsa_gfx_select_gpu`.
+/// `dsx_gfx_select_gpu`.
 type SelectGpuFn = unsafe extern "C" fn(u32, *const u8, *const c_char) -> c_int;
 
 /// Passes `request` to the backend before it starts. Returns why it could not, if it could
 /// not; the renderer then ranks the GPUs itself.
 ///
 /// # Safety
-/// `select` must be the backend's `dsa_gfx_select_gpu`, called before `dsa_gfx_init`.
+/// `select` must be the backend's `dsx_gfx_select_gpu`, called before `dsx_gfx_init`.
 unsafe fn select_gpu(select: SelectGpuFn, request: &GpuRequest) -> Option<String> {
     let (no_luid, no_name) = (std::ptr::null(), std::ptr::null());
     let name;
     let (rule, luid, name_ptr) = match request {
         GpuRequest::Ranking => return None,
-        GpuRequest::Luid(Luid(bytes)) => (dsa_gfx_sys::GPU_LUID, bytes.as_ptr(), no_name),
-        GpuRequest::Integrated => (dsa_gfx_sys::GPU_INTEGRATED, no_luid, no_name),
-        GpuRequest::Discrete => (dsa_gfx_sys::GPU_DISCRETE, no_luid, no_name),
+        GpuRequest::Luid(Luid(bytes)) => (dsx_gfx_sys::GPU_LUID, bytes.as_ptr(), no_name),
+        GpuRequest::Integrated => (dsx_gfx_sys::GPU_INTEGRATED, no_luid, no_name),
+        GpuRequest::Discrete => (dsx_gfx_sys::GPU_DISCRETE, no_luid, no_name),
         GpuRequest::Named(text) => match CString::new(text.as_str()) {
             Ok(text) => {
                 name = text;
-                (dsa_gfx_sys::GPU_NAME, no_luid, name.as_ptr())
+                (dsx_gfx_sys::GPU_NAME, no_luid, name.as_ptr())
             }
             Err(_) => return Some(format!("the GPU name {text:?} holds a NUL character")),
         },
@@ -737,7 +739,7 @@ unsafe fn select_gpu(select: SelectGpuFn, request: &GpuRequest) -> Option<String
     match select(rule, luid, name_ptr) {
         0 => None,
         code => Some(format!(
-            "the graphics backend refused the GPU request (dsa_gfx_select_gpu returned              {code}); the renderer ranks the GPUs itself"
+            "the graphics backend refused the GPU request (dsx_gfx_select_gpu returned              {code}); the renderer ranks the GPUs itself"
         )),
     }
 }
@@ -768,7 +770,7 @@ impl GfxBackend for NativeBackend {
         if ret == 0 {
             Ok(())
         } else {
-            Err(format!("dsa_gfx_serve_stream returned code {ret}"))
+            Err(format!("dsx_gfx_serve_stream returned code {ret}"))
         }
     }
 
@@ -785,7 +787,7 @@ impl GfxBackend for NativeBackend {
         if ret == 0 {
             Ok(())
         } else {
-            Err(format!("dsa_gfx_process_pipe returned code {ret}"))
+            Err(format!("dsx_gfx_process_pipe returned code {ret}"))
         }
     }
 
@@ -811,7 +813,7 @@ impl GfxBackend for NativeBackend {
         match (self.entry.set_display_callbacks)(target, frame, context) {
             0 => Ok(()),
             code => Err(format!(
-                "the graphics backend cannot present displays (dsa_gfx_set_display_callbacks2 \
+                "the graphics backend cannot present displays (dsx_gfx_set_display_callbacks2 \
                  returned {code}); task windows stay empty"
             )),
         }
@@ -877,7 +879,7 @@ impl GfxBackend for NativeBackend {
     }
 }
 
-fn renderer_gpu(info: &dsa_gfx_sys::GpuInfo) -> RendererGpu {
+fn renderer_gpu(info: &dsx_gfx_sys::GpuInfo) -> RendererGpu {
     RendererGpu {
         name: info.name(),
         luid: (info.luid_valid == 1).then_some(Luid(info.luid)),
@@ -1024,7 +1026,7 @@ pub struct GfxstreamAdapter {
 
 impl GfxstreamAdapter {
     /// Starts the renderer `entry` points at (the one linked into this program,
-    /// `dsa_gfx_sys::linked!`), letting it rank the GPUs itself.
+    /// `dsx_gfx_sys::linked!`), letting it rank the GPUs itself.
     pub fn new(entry: &'static EntryPoints) -> GfxstreamAdapter {
         Self::on_gpu(entry, &GpuRequest::Ranking)
     }
@@ -1783,7 +1785,7 @@ mod tests {
         client_thread.join().expect("client thread join");
     }
 
-    /// What the fake `dsa_gfx_select_gpu` was last called with.
+    /// What the fake `dsx_gfx_select_gpu` was last called with.
     type Selected = (u32, Option<[u8; 8]>, Option<String>);
     static SELECTED: Mutex<Option<Selected>> = Mutex::new(None);
 
@@ -1804,19 +1806,19 @@ mod tests {
         let cases = [
             (
                 GpuRequest::Luid(luid),
-                (dsa_gfx_sys::GPU_LUID, Some(luid.0), None),
+                (dsx_gfx_sys::GPU_LUID, Some(luid.0), None),
             ),
             (
                 GpuRequest::Integrated,
-                (dsa_gfx_sys::GPU_INTEGRATED, None, None),
+                (dsx_gfx_sys::GPU_INTEGRATED, None, None),
             ),
             (
                 GpuRequest::Discrete,
-                (dsa_gfx_sys::GPU_DISCRETE, None, None),
+                (dsx_gfx_sys::GPU_DISCRETE, None, None),
             ),
             (
                 GpuRequest::Named("RTX".into()),
-                (dsa_gfx_sys::GPU_NAME, None, Some("RTX".to_string())),
+                (dsx_gfx_sys::GPU_NAME, None, Some("RTX".to_string())),
             ),
         ];
         for (request, expected) in cases {
@@ -1836,7 +1838,7 @@ mod tests {
 
     #[test]
     fn pr3_the_renderer_reports_its_gpu_and_whether_it_was_asked_for() {
-        let mut info = dsa_gfx_sys::GpuInfo {
+        let mut info = dsx_gfx_sys::GpuInfo {
             device_type: 1,
             luid: [0x8a, 0x4e, 0x01, 0, 0, 0, 0, 0],
             luid_valid: 1,

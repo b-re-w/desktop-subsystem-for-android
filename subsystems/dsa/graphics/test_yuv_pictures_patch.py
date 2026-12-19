@@ -5,7 +5,7 @@ YouTube Shorts flickered green while the host decoder and the hwcomposer's uploa
 every picture whole. The compositor sampled a YUV ColorBuffer whatever its uploads had done: one
 no upload had finished in (new, or made again after a GPU reset), one a failed upload left
 part-written, or one another guest process had overwritten with planes its producer had not
-written yet. Zeros read as YUV are solid green. The rules are in dsa_yuv_pictures.h and its
+written yet. Zeros read as YUV are solid green. The rules are in dsx_yuv_pictures.h and its
 test (tests/yuv_pictures_test.cpp); these tests check the patch applies them."""
 
 import re
@@ -14,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches" / "gfxstream"
-HOST = HERE.parents[2] / "dsa/graphics/host"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
 
 
 def read(path):
@@ -36,8 +36,8 @@ class YuvPicturesPatchTests(unittest.TestCase):
                                          "host/vulkan/VkCommonOperations.h"])
 
     def test_fr26_each_color_buffer_records_what_its_uploads_left(self):
-        self.assertIn("dsa::YuvPicture picture = dsa::YuvPicture::Unwritten;", self.added)
-        self.assertIn("info->picture = dsa::yuvPictureAfterUpload(info->picture, jobs, started, "
+        self.assertIn("dsx::YuvPicture picture = dsx::YuvPicture::Unwritten;", self.added)
+        self.assertIn("info->picture = dsx::yuvPictureAfterUpload(info->picture, jobs, started, "
                       "finished);", self.added)
         # A job counts as started once submitted, and finished once its fence is seen.
         self.assertIn("vkQueueSubmit(mQueue, 1, &submitInfo, mCommandBufferFence), false);\n"
@@ -55,7 +55,7 @@ class YuvPicturesPatchTests(unittest.TestCase):
 
     def test_fr26_a_composition_reading_a_yuv_color_buffer_without_a_picture_is_refused(self):
         self.assertIn("bool VkEmulation::colorBufferAwaitsPicture(", self.added)
-        self.assertIn("if (dsa::yuvPictureComposable(colorBufferInfo->picture)) {", self.added)
+        self.assertIn("if (dsx::yuvPictureComposable(colorBufferInfo->picture)) {", self.added)
         # Both request versions, bounded by the buffer the guest sent.
         self.assertIn("(bufferSize - sizeof(ComposeDevice)) / sizeof(ComposeLayer));", self.added)
         self.assertIn("(bufferSize - sizeof(ComposeDevice_v2)) / sizeof(ComposeLayer));",
@@ -69,7 +69,7 @@ class YuvPicturesPatchTests(unittest.TestCase):
                       "        return false;", self.added)
 
     def test_fr26_planes_that_hold_no_picture_are_refused_before_the_copy(self):
-        refused = self.text.index("+    if (dsa::yuvUploadHoldsNoPicture(")
+        refused = self.text.index("+    if (dsx::yuvUploadHoldsNoPicture(")
         copied = self.text.index(" return colorBuffer->updateFromBytes(0, 0, "
                                  "static_cast<int>(width)")
         self.assertLess(refused, copied)

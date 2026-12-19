@@ -10,8 +10,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches" / "gfxstream"
-INCLUDE = HERE.parents[2] / "dsa/graphics/include"
-HOST = HERE.parents[2] / "dsa/graphics/host"
+INCLUDE = HERE.parents[2] / "dsx/hal/graphics/include"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
 
 
 def read(path):
@@ -41,10 +41,10 @@ class MemoryDiagnosticsPatchTests(unittest.TestCase):
         self.assertIn("found->second.lastPostUs = android::base::getUnixTimeUs();", body)
 
     def test_nfr1_the_backend_lists_color_buffers_and_names_guest_devices(self):
-        header = read(HOST / "dsa_gfx_backend.h")
-        self.assertIn("dsa_gfx_describe_color_buffers(char* out, size_t capacity)", header)
-        self.assertIn("dsa_gfx_get_guest_devices(", header)
-        memory = read(HOST / "dsa_gfx_memory.cpp")
+        header = read(HOST / "dsx_gfx_backend.h")
+        self.assertIn("dsx_gfx_describe_color_buffers(char* out, size_t capacity)", header)
+        self.assertIn("dsx_gfx_get_guest_devices(", header)
+        memory = read(HOST / "dsx_gfx_memory.cpp")
         self.assertIn("case VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT:\n"
                       "                return Import::Grant;", memory)
         self.assertIn('role = "client target";', memory)
@@ -52,21 +52,21 @@ class MemoryDiagnosticsPatchTests(unittest.TestCase):
 
     def test_nfr1_a_guest_process_says_its_pid_and_name_on_the_process_pipe(self):
         body = added(self.identity)
-        self.assertIn("identity.op = dsa::kIdentifyRequest;", body)
+        self.assertIn("identity.op = dsx::kIdentifyRequest;", body)
         self.assertIn("identity.pid = static_cast<uint32_t>(getpid());", body)
-        backend = read(HOST / "dsa_gfx_backend.cpp")
-        self.assertIn("if (op == dsa::kIdentifyRequest) {", backend)
-        self.assertIn("dsa_gfx_memory_process_forget(puid);", backend)
-        shared = read(INCLUDE / "dsa_graphics_memory.h")
+        backend = read(HOST / "dsx_gfx_backend.cpp")
+        self.assertIn("if (op == dsx::kIdentifyRequest) {", backend)
+        self.assertIn("dsx_gfx_memory_process_forget(puid);", backend)
+        shared = read(INCLUDE / "dsx_graphics_memory.h")
         self.assertIn('static_assert(sizeof(ProcessIdentity) == 64', shared)
 
     def test_nfr1_the_drivers_copies_are_named_and_counted(self):
         body = added(self.driver)
-        self.assertIn("counts.named(dsa::nameCopyMapping(", body)
+        self.assertIn("counts.named(dsx::nameCopyMapping(", body)
         self.assertIn("counts.copied(why);", body)
-        self.assertIn("dsa::driverMemoryLog().copyFreed(", body)
-        self.assertIn("dsa::driverMemoryLog().grantUnmapped(info.sharedLength);", body)
-        header = read(INCLUDE / "dsa_driver_memory.h")
+        self.assertIn("dsx::driverMemoryLog().copyFreed(", body)
+        self.assertIn("dsx::driverMemoryLog().grantUnmapped(info.sharedLength);", body)
+        header = read(INCLUDE / "dsx_driver_memory.h")
         self.assertIn('kCopyMappingName[] = "dsa-vk-copy"', header)
         self.assertIn("PR_SET_VMA, PR_SET_VMA_ANON_NAME", header)
         self.assertIn("kInterval{3}", header)

@@ -4,7 +4,7 @@ Each guest Vulkan device kept one staging grant of the graphics memory the host 
 gralloc buffers' CPU uploads and read backs (0015), sized to the largest copy so far and held
 until the device went. SurfaceFlinger's device lives as long as Android, and every screen
 capture is read back for the CPU, so one capture of the 4096x4096 display held 64 MiB of the
-shared memory from then on. The rule (keep up to 16 MiB) is in include/dsa_graphics_memory.h,
+shared memory from then on. The rule (keep up to 16 MiB) is in include/dsx_graphics_memory.h,
 tested by tests/graphics_memory_test.cpp."""
 
 import re
@@ -14,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCHES.glob("0018-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_graphics_memory.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsx_graphics_memory.h"
 TESTS = HERE / "tests/test.sh"
 UNIT = HERE / "tests/graphics_memory_test.cpp"
 
@@ -39,7 +39,7 @@ class StagingGrantTests(unittest.TestCase):
 
     def test_nfr1_the_grant_is_sized_and_remembered_by_the_shared_rule(self):
         cpp = "\n".join(added("src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"))
-        self.assertIn("dsa::stagingGrantBytes(size), typeIndex};", cpp)
+        self.assertIn("dsx::stagingGrantBytes(size), typeIndex};", cpp)
         self.assertIn("staging.allocationSize = info.allocationSize;", cpp)
         header = added("src/gfxstream/guest/vulkan_enc/ResourceTracker.h")
         self.assertIn("        uint64_t allocationSize = 0;", header)
@@ -49,7 +49,7 @@ class StagingGrantTests(unittest.TestCase):
         cpp = "\n".join(added("src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"))
         self.assertIn("void ResourceTracker::releaseLargeStagingLocked(VkEncoder* enc, VkDevice device) {",
                       cpp)
-        self.assertIn("dsa::keepStagingGrant(found->second.allocationSize)", cpp)
+        self.assertIn("dsx::keepStagingGrant(found->second.allocationSize)", cpp)
         # Unmapped here before the host frees it, so the granules come back at once.
         self.assertLess(cpp.index("shared->unmap(found->second.grant.ptr"),
                         cpp.index("enc->vkFreeMemory(device, found->second.memory"))

@@ -506,13 +506,6 @@ name = "dsa-ext4"
 version = "0.1.0"
 
 [[package]]
-name = "dsa-gfx-sys"
-version = "0.1.0"
-dependencies = [
- "dsa-host-core",
-]
-
-[[package]]
 name = "dsa-host-core"
 version = "0.1.0"
 dependencies = [
@@ -541,11 +534,11 @@ dependencies = [
 name = "dsa-host-linux"
 version = "0.1.0"
 dependencies = [
- "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-host-unix",
  "dsx-base",
  "dsx-files",
+ "dsx-gfx-sys",
  "dsx-hal",
  "dsx-memory",
  "dsx-protocol",
@@ -568,11 +561,11 @@ version = "0.1.0"
 dependencies = [
  "block2",
  "dispatch2",
- "dsa-gfx-sys",
  "dsa-host-core",
  "dsa-host-unix",
  "dsx-base",
  "dsx-files",
+ "dsx-gfx-sys",
  "dsx-hal",
  "dsx-memory",
  "dsx-protocol",
@@ -601,10 +594,10 @@ name = "dsa-host-windows"
 version = "0.1.0"
 dependencies = [
  "dsa-exe-resources",
- "dsa-gfx-sys",
  "dsa-host-core",
  "dsx-base",
  "dsx-files",
+ "dsx-gfx-sys",
  "dsx-hal",
  "dsx-kernel",
  "dsx-memory",
@@ -673,6 +666,13 @@ dependencies = [
  "dsx-transport",
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsx-gfx-sys"
+version = "0.1.0"
+dependencies = [
+ "dsx-hal",
 ]
 
 [[package]]

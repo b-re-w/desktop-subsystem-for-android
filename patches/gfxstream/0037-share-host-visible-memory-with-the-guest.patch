@@ -5,7 +5,7 @@ diff --git a/host/ChannelStream.cpp b/host/ChannelStream.cpp
  // limitations under the License.
  #include "ChannelStream.h"
  
-+#include "dsa_graphics_memory.h"
++#include "dsx_graphics_memory.h"
  #include "render-utils/RenderChannel.h"
  
  #define EMUGL_DEBUG_LEVEL  0
@@ -14,17 +14,17 @@ diff --git a/host/ChannelStream.cpp b/host/ChannelStream.cpp
  
  void* ChannelStream::getDmaForReading(uint64_t guest_paddr) {
 +    // DSA: a staging grant of the graphics memory shared with the guest, named by its offset
-+    // there (dsa_graphics_memory.h). Whose grant it is, and how much of it the call may touch,
++    // there (dsx_graphics_memory.h). Whose grant it is, and how much of it the call may touch,
 +    // the render control call checks.
-+    if ((guest_paddr & dsa::kGraphicsDmaTagMask) == dsa::kGraphicsDmaTag) {
-+        return dsa::graphicsMemory().pointer(guest_paddr & ~dsa::kGraphicsDmaTagMask);
++    if ((guest_paddr & dsx::kGraphicsDmaTagMask) == dsx::kGraphicsDmaTag) {
++        return dsx::graphicsMemory().pointer(guest_paddr & ~dsx::kGraphicsDmaTagMask);
 +    }
      return emugl::g_emugl_dma_get_host_addr(guest_paddr);
  }
  
 -void ChannelStream::unlockDma(uint64_t guest_paddr) { emugl::g_emugl_dma_unlock(guest_paddr); }
 +void ChannelStream::unlockDma(uint64_t guest_paddr) {
-+    if ((guest_paddr & dsa::kGraphicsDmaTagMask) == dsa::kGraphicsDmaTag) {
++    if ((guest_paddr & dsx::kGraphicsDmaTagMask) == dsx::kGraphicsDmaTag) {
 +        return;
 +    }
 +    emugl::g_emugl_dma_unlock(guest_paddr);
@@ -39,7 +39,7 @@ diff --git a/host/RenderControl.cpp b/host/RenderControl.cpp
  #include "SyncThread.h"
  #include "aemu/base/Tracing.h"
  #include "compressedTextureFormats/AstcCpuDecompressor.h"
-+#include "dsa_graphics_memory.h"
++#include "dsx_graphics_memory.h"
  #include "gfxstream/host/Tracing.h"
  #include "host-common/logging.h"
  #include "host-common/misc.h"
@@ -49,9 +49,9 @@ diff --git a/host/RenderControl.cpp b/host/RenderControl.cpp
  
 +    // DSA: the guest may map its host-visible memory from the graphics memory shared with it,
 +    // and send gralloc buffers' CPU uploads and read backs through staging grants there
-+    // (dsa_graphics_memory.h).
-+    if (name == GL_EXTENSIONS && dsa::graphicsMemory().attached()) {
-+        glStr += dsa::kGraphicsMemoryExtension;
++    // (dsx_graphics_memory.h).
++    if (name == GL_EXTENSIONS && dsx::graphicsMemory().attached()) {
++        glStr += dsx::kGraphicsMemoryExtension;
 +        glStr += " ";
 +    }
 +
@@ -92,13 +92,13 @@ diff --git a/host/RenderControl.cpp b/host/RenderControl.cpp
 +
 +// DSA: whether the pixels of a DMA call lie inside a staging grant of the graphics memory
 +// shared with the guest that belongs to the calling guest process, so a process can make the
-+// renderer read or write only its own memory there (dsa_graphics_memory.h).
++// renderer read or write only its own memory there (dsx_graphics_memory.h).
 +static bool dsaOwnsPixels(const void* pixels, uint32_t pixels_size, GLint width, GLint height,
 +                          GLenum format, GLenum type) {
 +    const uint64_t needed = dsaPixelBytes(width, height, format, type);
 +    RenderThreadInfo* info = RenderThreadInfo::get();
 +    if (!pixels || needed == 0 || needed > pixels_size || !info ||
-+        !dsa::graphicsMemory().owns(pixels, needed, info->m_puid)) {
++        !dsx::graphicsMemory().owns(pixels, needed, info->m_puid)) {
 +        static std::atomic<bool> said{false};
 +        if (!said.exchange(true)) {
 +            WARN("graphics memory: a guest process named pixels outside its own staging memory "
@@ -153,15 +153,15 @@ diff --git a/host/vulkan/VkDecoder.cpp b/host/vulkan/VkDecoder.cpp
  #include "VulkanBoxedHandles.h"
  #include "VulkanDispatch.h"
  #include "VulkanStream.h"
-+#include "dsa_graphics_memory.h"
- #include "dsa_shadow_record.h"
++#include "dsx_graphics_memory.h"
+ #include "dsx_shadow_record.h"
  #include "aemu/base/BumpPool.h"
  #include "aemu/base/Metrics.h"
 @@ -1951,6 +1952,12 @@
                              continue;
                          }
                          uint8_t* targetRange = hostPtr + offset;
-+                        if (dsa::graphicsMemory().offsetOf(hostPtr)) {
++                        if (dsx::graphicsMemory().offsetOf(hostPtr)) {
 +                            // Memory the guest maps from the graphics memory shared with it:
 +                            // these pages already hold what the guest wrote.
 +                            *readStreamPtrPtr += readStream;
@@ -174,12 +174,12 @@ diff --git a/host/vulkan/VkDecoder.cpp b/host/vulkan/VkDecoder.cpp
                              continue;
                          };
                          uint8_t* targetRange = hostPtr + offset;
-+                        if (dsa::graphicsMemory().offsetOf(hostPtr)) {
++                        if (dsx::graphicsMemory().offsetOf(hostPtr)) {
 +                            // The guest maps these pages itself: size 0, nothing to copy.
 +                            vkStream->write(&writeStream, sizeof(uint64_t));
 +                            continue;
 +                        }
-                         if (!dsa::shadowRecord().mustSend((uint64_t)memory, hostPtr, mappedSize,
+                         if (!dsx::shadowRecord().mustSend((uint64_t)memory, hostPtr, mappedSize,
                                                            offset, actualSize)) {
                              // The device changed nothing in the range since the guest last
 diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalState.cpp
@@ -189,7 +189,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
  // limitations under the License.
  #include "VkDecoderGlobalState.h"
  
-+#include "dsa_graphics_memory.h"
++#include "dsx_graphics_memory.h"
 +
  #include <algorithm>
  #include <functional>
@@ -201,7 +201,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 -        if (m_vkEmulation->getFeatures().VulkanAllocateHostMemory.enabled) {
 +        // DSA: a buffer of a device whose host-visible memory may be a grant of the graphics
 +        // memory shared with the guest, which is imported host memory: the buffer must say so
-+        // to be bound to it (dsa_graphics_memory.h).
++        // to be bound to it (dsx_graphics_memory.h).
 +        if (m_vkEmulation->getFeatures().VulkanAllocateHostMemory.enabled ||
 +            (dsaDeviceMapsSharedMemory(device) &&
 +             !vk_find_struct<VkExternalMemoryBufferCreateInfo>(pCreateInfo))) {
@@ -218,7 +218,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +        // DSA: host-visible memory goes into the graphics memory shared with the guest where
 +        // the driver takes it, and the guest maps those pages itself, so neither side copies
 +        // it through the stream. Anything else is allocated as before.
-+        std::optional<dsa::GraphicsGrant> dsaGrant;
++        std::optional<dsx::GraphicsGrant> dsaGrant;
 +        if (isExport && hostVisible && !createBlobInfoPtr && !importHostInfo &&
 +            !exportAllocateInfo) {
 +            dsaGrant = dsaAllocateShared(device, vk, localAllocInfo, pAllocator, pMemory,
@@ -255,7 +255,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +        if (memoryInfo.dsaShared) {
 +            // The driver no longer holds the pages; the granules come back once the guest has
 +            // let go of them too.
-+            dsa::graphicsMemory().release(memoryInfo.dsaSharedOffset,
++            dsx::graphicsMemory().release(memoryInfo.dsaSharedOffset,
 +                                          memoryInfo.dsaSharedGeneration);
 +            memoryInfo.dsaShared = false;
 +        }
@@ -281,7 +281,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +    // *mappedPtr its pages. Nothing is allocated, and the memory takes the copy path, when the
 +    // guest does not map the shared memory for this device, the memory is an image's own, the
 +    // driver cannot import it, or the region has no room; each reason is said once.
-+    std::optional<dsa::GraphicsGrant> dsaAllocateShared(VkDevice device, VulkanDispatch* vk,
++    std::optional<dsx::GraphicsGrant> dsaAllocateShared(VkDevice device, VulkanDispatch* vk,
 +                                                        const VkMemoryAllocateInfo& allocInfo,
 +                                                        const VkAllocationCallbacks* pAllocator,
 +                                                        VkDeviceMemory* pMemory,
@@ -322,24 +322,24 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +        }
 +        const VkDeviceSize alignment =
 +            m_vkEmulation->externalMemoryHostProperties().minImportedHostPointerAlignment;
-+        if (alignment == 0 || dsa::kGraphicsGranule % alignment != 0) {
++        if (alignment == 0 || dsx::kGraphicsGranule % alignment != 0) {
 +            dsaSayCopied(3, "the driver imports host memory only in pieces larger than 64 KiB");
 +            return std::nullopt;
 +        }
-+        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
-+        auto grant = dsa::graphicsMemory().allocate(allocInfo.allocationSize, owner, &why);
++        dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
++        auto grant = dsx::graphicsMemory().allocate(allocInfo.allocationSize, owner, &why);
 +        if (!grant) {
-+            dsaSayCopied(10 + static_cast<int>(why), dsa::grantRefusalText(why));
++            dsaSayCopied(10 + static_cast<int>(why), dsx::grantRefusalText(why));
 +            return std::nullopt;
 +        }
-+        void* at = dsa::graphicsMemory().pointer(grant->offset);
++        void* at = dsx::graphicsMemory().pointer(grant->offset);
 +        VkMemoryHostPointerPropertiesEXT properties = {
 +            VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT, nullptr, 0};
 +        if (vk->vkGetMemoryHostPointerPropertiesEXT(
 +                device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, at,
 +                &properties) != VK_SUCCESS ||
 +            !(properties.memoryTypeBits & (1u << allocInfo.memoryTypeIndex))) {
-+            dsa::graphicsMemory().release(grant->offset);
++            dsx::graphicsMemory().release(grant->offset);
 +            dsaSayCopied(8, "the driver does not take the shared memory for the memory type "
 +                            "asked for");
 +            return std::nullopt;
@@ -355,7 +355,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +        info.pNext = &import;
 +        info.allocationSize = grant->length;
 +        if (vk->vkAllocateMemory(device, &info, pAllocator, pMemory) != VK_SUCCESS) {
-+            dsa::graphicsMemory().release(grant->offset);
++            dsx::graphicsMemory().release(grant->offset);
 +            dsaSayCopied(9, "the driver refused to import the shared memory");
 +            return std::nullopt;
 +        }
@@ -369,19 +369,19 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
                                                   VkDeviceMemory memory, uint64_t* pAddress,
                                                   uint64_t* pSize, uint64_t* pHostmemId) {
 +        // DSA: the guest's questions about the graphics memory shared with it
-+        // (dsa_graphics_memory.h). With no memory, a device says it maps the shared memory;
++        // (dsx_graphics_memory.h). With no memory, a device says it maps the shared memory;
 +        // with one, the answer is its grant, which goes only to the process that owns it.
-+        if (dsa::graphicsMemory().attached()) {
++        if (dsx::graphicsMemory().attached()) {
 +            auto device = unbox_VkDevice(boxed_device);
 +            std::lock_guard<std::mutex> lock(mMutex);
 +            if (memory == VK_NULL_HANDLE) {
 +                auto* deviceInfo = android::base::find(mDeviceInfo, device);
 +                if (!deviceInfo) return VK_ERROR_DEVICE_LOST;
 +                deviceInfo->dsaMapsSharedMemory = true;
-+                deviceInfo->dsaGuestProcess = dsa::currentGraphicsOwner();
-+                *pAddress = dsa::kGraphicsMemoryHello;
-+                *pSize = dsa::graphicsMemory().length();
-+                *pHostmemId = dsa::graphicsMemory().regionId();
++                deviceInfo->dsaGuestProcess = dsx::currentGraphicsOwner();
++                *pAddress = dsx::kGraphicsMemoryHello;
++                *pSize = dsx::graphicsMemory().length();
++                *pHostmemId = dsx::graphicsMemory().regionId();
 +                return VK_SUCCESS;
 +            }
 +            auto* info = android::base::find(mMemoryInfo, memory);
@@ -404,7 +404,7 @@ diff --git a/host/vulkan/VkDecoderInternalStructs.h b/host/vulkan/VkDecoderInter
      // virtio-gpu blobs
      uint64_t blobId = 0;
 +    // DSA: set when ptr is a grant of the graphics memory shared with the guest
-+    // (dsa_graphics_memory.h), which the guest maps itself: its offset there, and its key,
++    // (dsx_graphics_memory.h), which the guest maps itself: its offset there, and its key,
 +    // which only this memory's guest process is told.
 +    bool dsaShared = false;
 +    uint64_t dsaSharedOffset = 0;

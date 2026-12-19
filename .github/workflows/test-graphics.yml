@@ -9,7 +9,7 @@ on:
   # push:
   #   branches: [develop]
   #   paths:
-  #     - "dsa/graphics/**"
+  #     - "dsx/hal/graphics/**"
   #     - "subsystems/dsa/graphics/**"
   #     - "patches/**"
   #     - "dsa/host/platform/windows/**"
@@ -200,7 +200,7 @@ jobs:
       # what its compiler cache holds, so they name it.
       - name: Name the compiler cache
         shell: bash
-        run: echo "COMPILER_CACHE_KEY=${COMPILER_CACHE_PREFIX}${{ hashFiles('dsa/graphics/host/fetch.sh', 'dsa/graphics/host/fetch.ps1', 'dsa/graphics/host/build.sh', 'dsa/graphics/host/build.ps1', 'dsa/graphics/host/build-macos.sh', 'dsa/graphics/host/CMakeLists.txt', 'dsa/graphics/host/link_list.cmake', 'patches/**') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=${COMPILER_CACHE_PREFIX}${{ hashFiles('dsx/hal/graphics/renderer/fetch.sh', 'dsx/hal/graphics/renderer/fetch.ps1', 'dsx/hal/graphics/renderer/build.sh', 'dsx/hal/graphics/renderer/build.ps1', 'dsx/hal/graphics/renderer/build-macos.sh', 'dsx/hal/graphics/renderer/CMakeLists.txt', 'dsx/hal/graphics/renderer/link_list.cmake', 'patches/**') }}" >> "$GITHUB_ENV"
 
       # The newest entry of an older key still holds most of the upstream code.
       - name: Restore the compiler cache
@@ -219,12 +219,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
       - name: Fetch gfxstream and host build dependencies
-        run: bash dsa/graphics/host/fetch.sh .scratch
+        run: bash dsx/hal/graphics/renderer/fetch.sh .scratch
 
       # The static library dsa-gfx links, and the shared library the smoke test loads.
       - name: Build the host graphics renderer
         run: |
-          bash dsa/graphics/host/build.sh .scratch .scratch/build-host Release --test-library
+          bash dsx/hal/graphics/renderer/build.sh .scratch .scratch/build-host Release --test-library
           ccache --show-stats
 
       - name: Keep the compiler cache
@@ -242,8 +242,8 @@ jobs:
 
       - name: Check the renderer hands frames to the Linux host
         run: |
-          nm --defined-only .scratch/build-host/dist/lib/libdsa_gfx_backend.a 2>/dev/null \
-            | grep -q ' T dsa_gfx_set_display_pixels_callback$'
+          nm --defined-only .scratch/build-host/dist/lib/libdsx_gfx_backend.a 2>/dev/null \
+            | grep -q ' T dsx_gfx_set_display_pixels_callback$'
 
       - name: Run host renderer smoke test on software Vulkan
         env:
@@ -253,10 +253,10 @@ jobs:
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
           test -f "$icd"
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
-          uv run dsa/graphics/host/test_host_renderer.py
+          uv run subsystems/dsa/graphics/test_host_renderer.py
 
       # gfxstream is linked into the test program, which plays dsa-gfx, from the static
-      # library DSA_GFX_BACKEND_DIR names for the one cargo command.
+      # library DSX_GFX_BACKEND_DIR names for the one cargo command.
       - name: Check killing the renderer process keeps the windows and frames resume
         timeout-minutes: 10
         working-directory: dsa
@@ -264,7 +264,7 @@ jobs:
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
           cargo test -p dsa-host-unix --test fd_frames
-          DSA_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/build-host/dist/lib" \
+          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/build-host/dist/lib" \
             cargo test -p dsa-host-linux --features gfxstream --test renderer_process -- --nocapture
 
       # dsa-gfx, which the test above built with the renderer, holds it and needs no
@@ -273,7 +273,7 @@ jobs:
         run: |
           mkdir -p .scratch/renderer-check
           cp dsa/target/debug/dsa-gfx .scratch/renderer-check/
-          uv run dsa/graphics/host/check_packaged_renderer.py .scratch/renderer-check
+          uv run subsystems/dsa/graphics/check_packaged_renderer.py .scratch/renderer-check
 
       - name: Keep the host renderer's static library and headers
         uses: actions/upload-artifact@v4
@@ -346,7 +346,7 @@ jobs:
       # what its compiler cache holds, so they name it.
       - name: Name the compiler cache
         shell: bash
-        run: echo "COMPILER_CACHE_KEY=${COMPILER_CACHE_PREFIX}${{ hashFiles('dsa/graphics/host/fetch.sh', 'dsa/graphics/host/fetch.ps1', 'dsa/graphics/host/build.sh', 'dsa/graphics/host/build.ps1', 'dsa/graphics/host/build-macos.sh', 'dsa/graphics/host/CMakeLists.txt', 'dsa/graphics/host/link_list.cmake', 'patches/**') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=${COMPILER_CACHE_PREFIX}${{ hashFiles('dsx/hal/graphics/renderer/fetch.sh', 'dsx/hal/graphics/renderer/fetch.ps1', 'dsx/hal/graphics/renderer/build.sh', 'dsx/hal/graphics/renderer/build.ps1', 'dsx/hal/graphics/renderer/build-macos.sh', 'dsx/hal/graphics/renderer/CMakeLists.txt', 'dsx/hal/graphics/renderer/link_list.cmake', 'patches/**') }}" >> "$GITHUB_ENV"
 
       # The newest entry of an older key still holds most of the upstream code.
       - name: Restore the compiler cache
@@ -367,13 +367,13 @@ jobs:
       - name: Fetch gfxstream and host build dependencies
         shell: pwsh
         run: |
-          & dsa/graphics/host/fetch.ps1 -ScratchDir .scratch
+          & dsx/hal/graphics/renderer/fetch.ps1 -ScratchDir .scratch
 
       # The static library dsa-gfx.exe links, and the shared library the smoke test loads.
       - name: Build the host graphics renderer
         shell: pwsh
         run: |
-          & dsa/graphics/host/build.ps1 -ScratchDir .scratch -OutDir .scratch/build-host -Platform ${{ matrix.platform }} -TestLibrary
+          & dsx/hal/graphics/renderer/build.ps1 -ScratchDir .scratch -OutDir .scratch/build-host -Platform ${{ matrix.platform }} -TestLibrary
           & $env:CCACHE_EXE --show-stats
 
       - name: Keep the compiler cache
@@ -438,7 +438,7 @@ jobs:
           VK_LOADER_DEBUG: all
           GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\test\gfxstream_backend.dll
         run: |
-          uv run dsa/graphics/host/test_host_renderer.py
+          uv run subsystems/dsa/graphics/test_host_renderer.py
 
       - name: Run the window manager graphics renderer integration test on software Vulkan
         shell: pwsh
@@ -447,7 +447,7 @@ jobs:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
           VK_LOADER_DEBUG: all
-          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
+          DSX_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
           cargo test -p dsa-host-windows --features gfxstream --test window_manager -- pr3_compositor_serves_a_gfxstream_client --nocapture
 
@@ -457,7 +457,7 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
+          DSX_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
           cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr5_unknown_vulkan_image_is_rejected_without_reaching_the_driver --nocapture
 
@@ -467,7 +467,7 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
+          DSX_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
           cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr5_a_guest_command_the_renderer_cannot_carry_out_ends_only_its_stream --nocapture
 
@@ -477,7 +477,7 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
+          DSX_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
           cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr5_a_lost_device_is_reported_to_the_guest_and_made_again --nocapture
 
@@ -487,7 +487,7 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
+          DSX_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
           cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr1_the_renderer_counts_every_device_after_a_lost_device --nocapture
 
@@ -497,7 +497,7 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
+          DSX_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
           cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr2_a_destroyed_color_buffer_is_freed_without_another_call --nocapture
 
@@ -507,7 +507,7 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
+          DSX_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
           cargo test -p dsa-host-windows --features gfxstream --test window_manager -- nfr1_the_staging_buffer_is_made_for_a_copy_and_freed_when_idle --nocapture
 
@@ -518,7 +518,7 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
-          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
+          DSX_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
           cargo test -p dsa-host-windows --features gfxstream --test renderer_process -- --nocapture
 
@@ -584,7 +584,7 @@ jobs:
           if (-not $lic) {
             throw "licenses/gfxstream.txt was not found in the MSI"
           }
-          uv run dsa/graphics/host/check_packaged_renderer.py msi-extracted
+          uv run subsystems/dsa/graphics/check_packaged_renderer.py msi-extracted
           if ($LASTEXITCODE -ne 0) { throw "the package carries a gfxstream library, or dsa-gfx.exe does not hold the renderer" }
           Write-Host "Verified dsa-gfx.exe ($($renderer.Length) bytes) and licence at $($lic.FullName)"
 
@@ -698,7 +698,7 @@ jobs:
           DSA_TEST_GPU_NAME: Microsoft Basic Render Driver
           GFXSTREAM_BACKEND_PATH: ${{ github.workspace }}\.scratch\build-host\dist\test\gfxstream_backend.dll
         run: |
-          uv run dsa/graphics/host/test_host_renderer.py
+          uv run subsystems/dsa/graphics/test_host_renderer.py
 
       - name: Check a task's frames reach its window through the renderer process on Dozen over WARP
         shell: pwsh
@@ -706,7 +706,7 @@ jobs:
         env:
           VK_ICD_FILENAMES: ${{ env.DZN_ICD }}
           VK_DRIVER_FILES: ${{ env.DZN_ICD }}
-          DSA_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
+          DSX_GFX_BACKEND_DIR: ${{ github.workspace }}\.scratch\build-host\dist\lib
         run: |
           cargo test -p dsa-host-windows --features gfxstream --test renderer_process -- --nocapture
 
@@ -739,7 +739,7 @@ jobs:
       # what its compiler cache holds, so they name it.
       - name: Name the compiler cache
         shell: bash
-        run: echo "COMPILER_CACHE_KEY=${COMPILER_CACHE_PREFIX}${{ hashFiles('dsa/graphics/host/fetch.sh', 'dsa/graphics/host/fetch.ps1', 'dsa/graphics/host/build.sh', 'dsa/graphics/host/build.ps1', 'dsa/graphics/host/build-macos.sh', 'dsa/graphics/host/CMakeLists.txt', 'dsa/graphics/host/link_list.cmake', 'patches/**') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=${COMPILER_CACHE_PREFIX}${{ hashFiles('dsx/hal/graphics/renderer/fetch.sh', 'dsx/hal/graphics/renderer/fetch.ps1', 'dsx/hal/graphics/renderer/build.sh', 'dsx/hal/graphics/renderer/build.ps1', 'dsx/hal/graphics/renderer/build-macos.sh', 'dsx/hal/graphics/renderer/CMakeLists.txt', 'dsx/hal/graphics/renderer/link_list.cmake', 'patches/**') }}" >> "$GITHUB_ENV"
 
       # The newest entry of an older key still holds most of the upstream code.
       - name: Restore the compiler cache
@@ -758,7 +758,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
       - name: Fetch gfxstream and host build dependencies
-        run: bash dsa/graphics/host/fetch.sh .scratch
+        run: bash dsx/hal/graphics/renderer/fetch.sh .scratch
 
       # The static library dsa-gfx links, and the shared library the smoke test loads.
       - name: Build the host graphics renderer
@@ -783,12 +783,12 @@ jobs:
 
       - name: Check the renderer is built for arm64 and defines its entry points
         run: |
-          library=.scratch/build-host-macos/dist/lib/libdsa_gfx_backend.a
+          library=.scratch/build-host-macos/dist/lib/libdsx_gfx_backend.a
           lipo -info "$library" | grep -Fq arm64
-          nm -gU "$library" 2>/dev/null | grep -Fq _dsa_gfx_init
-          nm -gU "$library" 2>/dev/null | grep -Fq _dsa_gfx_set_display_pixels_callback
-          nm -gU "$library" 2>/dev/null | grep -Fq _dsa_gfx_set_display_iosurface_callbacks
-          nm -gU "$library" 2>/dev/null | grep -Fq _dsa_gfx_forget_display
+          nm -gU "$library" 2>/dev/null | grep -Fq _dsx_gfx_init
+          nm -gU "$library" 2>/dev/null | grep -Fq _dsx_gfx_set_display_pixels_callback
+          nm -gU "$library" 2>/dev/null | grep -Fq _dsx_gfx_set_display_iosurface_callbacks
+          nm -gU "$library" 2>/dev/null | grep -Fq _dsx_gfx_forget_display
 
       - name: Run host renderer smoke test on MoltenVK
         env:
@@ -801,10 +801,10 @@ jobs:
           export ANDROID_EMU_VK_ICD=moltenvk
           # The GPU the selection tests look for: MoltenVK's device on the runner, not Lavapipe.
           export DSA_TEST_GPU_NAME=apple
-          uv run dsa/graphics/host/test_host_renderer.py
+          uv run subsystems/dsa/graphics/test_host_renderer.py
 
       # gfxstream is linked into the test program, which plays dsa-gfx, from the static
-      # library DSA_GFX_BACKEND_DIR names for the one cargo command.
+      # library DSX_GFX_BACKEND_DIR names for the one cargo command.
       - name: Check killing the renderer process keeps the windows and frames resume
         timeout-minutes: 10
         working-directory: dsa
@@ -812,7 +812,7 @@ jobs:
           export VK_ICD_FILENAMES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
           export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix vulkan-loader)/lib:$(brew --prefix molten-vk)/lib"
           export ANDROID_EMU_VK_ICD=moltenvk
-          DSA_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/build-host-macos/dist/lib" \
+          DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/build-host-macos/dist/lib" \
             cargo test -p dsa-host-macos --features gfxstream --test renderer_process -- --nocapture
 
       # dsa-gfx, which the test above built with the renderer, holds it and loads no gfxstream
@@ -821,7 +821,7 @@ jobs:
         run: |
           mkdir -p .scratch/renderer-check
           cp dsa/target/debug/dsa-gfx .scratch/renderer-check/
-          uv run dsa/graphics/host/check_packaged_renderer.py .scratch/renderer-check
+          uv run subsystems/dsa/graphics/check_packaged_renderer.py .scratch/renderer-check
 
       # What the release links dsa-gfx with: the static library and its link list.
       - name: Keep the host renderer's static library and headers

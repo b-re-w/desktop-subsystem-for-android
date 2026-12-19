@@ -4,10 +4,10 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
 @@ -32,6 +32,7 @@
  #include <set>
  
- #include "dsa_color_buffer_formats.h"
-+#include "dsa_device_match.h"
- #include "dsa_color_buffer_tiling.h"
- #include "dsa_copy_bands.h"
+ #include "dsx_color_buffer_formats.h"
++#include "dsx_device_match.h"
+ #include "dsx_color_buffer_tiling.h"
+ #include "dsx_copy_bands.h"
  #include "VkEmulatedPhysicalDeviceMemory.h"
 @@ -1289,9 +1290,12 @@ std::unique_ptr<VkEmulation> VkEmulation::create(VulkanDispatch* gvk,
      // https://registry.khronos.org/vulkan/specs/1.3-extensions/man/html/VkPhysicalDeviceIDProperties.html
@@ -17,8 +17,8 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
 -                                                             externalMemoryCapabilitiesSupported ||
 -                                                             externalSemaphoreCapabilitiesSupported;
 +    // DSA: and Vulkan 1.1, which has them in its core: Dozen's instance lists none of those
-+    // extensions (dsa_device_match.h).
-+    emulation->mInstanceSupportsPhysicalDeviceIDProperties = dsa::instanceHasIdProperties(
++    // extensions (dsx_device_match.h).
++    emulation->mInstanceSupportsPhysicalDeviceIDProperties = dsx::instanceHasIdProperties(
 +        emulation->mVulkanInstanceVersion, externalFenceCapabilitiesSupported ||
 +                                               externalMemoryCapabilitiesSupported ||
 +                                               externalSemaphoreCapabilitiesSupported);
@@ -31,10 +31,10 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 @@ -14,6 +14,7 @@
  #include "VkDecoderGlobalState.h"
  
- #include "dsa_allocation_note.h"
-+#include "dsa_device_match.h"
- #include "dsa_graphics_memory.h"
- #include "dsa_shared_coherence.h"
+ #include "dsx_allocation_note.h"
++#include "dsx_device_match.h"
+ #include "dsx_graphics_memory.h"
+ #include "dsx_shared_coherence.h"
  
 @@ -1087,7 +1088,16 @@ class VkDecoderGlobalState::Impl {
      void FilterPhysicalDevicesLocked(VkInstance instance, VulkanDispatch* vk,
@@ -44,11 +44,11 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +            // DSA: the renderer's device by its UUID where it has one, and by its vendor,
 +            // device ID and name where its instance could not ask for the UUID. gfxstream read
 +            // the missing UUID anyway, matched nothing, and the guest saw no device
-+            // (dsa_device_match.h).
++            // (dsx_device_match.h).
 +            const auto emulationUuidOpt = m_vkEmulation->getDeviceUuid();
 +            const VkPhysicalDeviceProperties emulationProps =
 +                m_vkEmulation->getPhysicalDeviceProperties();
-+            const dsa::DeviceIdentity rendererDevice{
++            const dsx::DeviceIdentity rendererDevice{
 +                emulationProps.vendorID, emulationProps.deviceID, emulationProps.deviceName,
 +                emulationUuidOpt ? emulationUuidOpt->data() : nullptr};
  
@@ -62,10 +62,10 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 -                                                     idProps.deviceUUID, VK_UUID_SIZE) != 0;
 +                                       const VkPhysicalDeviceProperties& props =
 +                                           propsWithId.properties;
-+                                       const dsa::DeviceIdentity candidate{
++                                       const dsx::DeviceIdentity candidate{
 +                                           props.vendorID, props.deviceID, props.deviceName,
 +                                           idProps.deviceUUID};
-+                                       return !dsa::isRendererDevice(rendererDevice, candidate);
++                                       return !dsx::isRendererDevice(rendererDevice, candidate);
                                     }),
                      toFilterPhysicalDevices.end());
              } else {

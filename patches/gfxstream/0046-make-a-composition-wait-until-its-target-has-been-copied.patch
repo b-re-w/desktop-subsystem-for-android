@@ -8,13 +8,13 @@ turn: writing the one the presentation was still reading would show half of one 
 of the next, or the next frame at the size of the one before.
 
 The presentation now counts, for each ColorBuffer, the frames that wait for or are in their copy
-(dsa_gfx_display.cpp), and sets dsa_compose_target_guard (dsa_compose_guard.h). With it set:
+(dsx_gfx_display.cpp), and sets dsx_compose_target_guard (dsx_compose_guard.h). With it set:
 
 - rcComposeWithoutPost reads the target of a ComposeDevice_v2 request and waits, for at most
-  DSA_COMPOSE_GUARD_WAIT_MS, until none of its frames does. If one still does by then, nothing
-  is composed and it answers DSA_COMPOSE_TARGET_BUSY (-2), which a hwcomposer that does not know
+  DSX_COMPOSE_GUARD_WAIT_MS, until none of its frames does. If one still does by then, nothing
+  is composed and it answers DSX_COMPOSE_TARGET_BUSY (-2), which a hwcomposer that does not know
   it takes as a composition that failed, keeping its last frame.
-- rcGetGLString lists DSA_COMPOSE_GUARD_EXTENSION, and a hwcomposer that sees it composes every
+- rcGetGLString lists DSX_COMPOSE_GUARD_EXTENSION, and a hwcomposer that sees it composes every
   frame of a task into one ColorBuffer, and into a second only for a while after the first was
   busy.
 
@@ -28,16 +28,16 @@ diff --git a/host/RenderControl.cpp b/host/RenderControl.cpp
  #include "SyncThread.h"
  #include "aemu/base/Tracing.h"
  #include "compressedTextureFormats/AstcCpuDecompressor.h"
-+#include "dsa_compose_guard.h"
- #include "dsa_graphics_memory.h"
++#include "dsx_compose_guard.h"
+ #include "dsx_graphics_memory.h"
  #include "gfxstream/host/Tracing.h"
  #include "host-common/logging.h"
 @@ -42,6 +43,9 @@
  #include "vulkan/VkCommonOperations.h"
  #include "vulkan/VkDecoderGlobalState.h"
  
-+// DSA: set by the presentation (dsa_compose_guard.h); null while nothing tracks its copies.
-+dsa_compose_guard_fn dsa_compose_target_guard = nullptr;
++// DSA: set by the presentation (dsx_compose_guard.h); null while nothing tracks its copies.
++dsx_compose_guard_fn dsx_compose_target_guard = nullptr;
 +
  namespace gfxstream {
  
@@ -48,15 +48,15 @@ diff --git a/host/RenderControl.cpp b/host/RenderControl.cpp
  
 +    // DSA: a composition waits until its target's frame has been copied into its task window,
 +    // so the hwcomposer may compose each frame of a task into the same ColorBuffer
-+    // (dsa_compose_guard.h).
-+    if (name == GL_EXTENSIONS && dsa_compose_target_guard) {
-+        glStr += DSA_COMPOSE_GUARD_EXTENSION;
++    // (dsx_compose_guard.h).
++    if (name == GL_EXTENSIONS && dsx_compose_target_guard) {
++        glStr += DSX_COMPOSE_GUARD_EXTENSION;
 +        glStr += " ";
 +    }
 +
      // DSA: the guest may map its host-visible memory from the graphics memory shared with it,
      // and send gralloc buffers' CPU uploads and read backs through staging grants there
-     // (dsa_graphics_memory.h).
+     // (dsx_graphics_memory.h).
 @@ -1349,6 +1361,20 @@ static int rcComposeWithoutPost(uint32_t bufferSize, void* buffer) {
      if (!fb) {
          return -1;
@@ -64,15 +64,15 @@ diff --git a/host/RenderControl.cpp b/host/RenderControl.cpp
 +    // DSA: a ComposeDevice_v2 names its target after its version and display. A target whose
 +    // frame still waits for or is in its copy into a window is not written: the guest composes
 +    // into another ColorBuffer instead.
-+    const dsa_compose_guard_fn guard = dsa_compose_target_guard;
++    const dsx_compose_guard_fn guard = dsx_compose_target_guard;
 +    if (guard && buffer && bufferSize >= 3 * sizeof(uint32_t)) {
 +        uint32_t version = 0;
 +        uint32_t target = 0;
 +        memcpy(&version, buffer, sizeof(version));
 +        memcpy(&target, static_cast<const uint8_t*>(buffer) + 2 * sizeof(uint32_t),
 +               sizeof(target));
-+        if (version == 2 && target != 0 && !guard(target, DSA_COMPOSE_GUARD_WAIT_MS)) {
-+            return DSA_COMPOSE_TARGET_BUSY;
++        if (version == 2 && target != 0 && !guard(target, DSX_COMPOSE_GUARD_WAIT_MS)) {
++            return DSX_COMPOSE_TARGET_BUSY;
 +        }
 +    }
      return fb->compose(bufferSize, buffer, false);

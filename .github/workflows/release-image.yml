@@ -2086,8 +2086,8 @@ jobs:
           New-Item -ItemType Directory -Force .scratch\host-gfxstream | Out-Null
           Invoke-WebRequest -Uri "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:RENDERER_ARTIFACT/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile .scratch\host-gfxstream.zip
           Expand-Archive -Force .scratch\host-gfxstream.zip .scratch\host-gfxstream
-          $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsa_gfx_backend.lib | Select-Object -First 1
-          if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable ARM64 dsa_gfx_backend.lib" }
+          $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsx_gfx_backend.lib | Select-Object -First 1
+          if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable ARM64 dsx_gfx_backend.lib" }
           "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
 
       - name: Build the ARM64 package and setup.exe
@@ -2242,8 +2242,8 @@ jobs:
           mkdir -p .scratch/host-gfxstream-macos
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > .scratch/host-gfxstream-macos.zip
           unzip -q -o .scratch/host-gfxstream-macos.zip -d .scratch/host-gfxstream-macos
-          renderer="$(find .scratch/host-gfxstream-macos -name libdsa_gfx_backend.a -type f | head -1)"
-          [[ -s "$renderer" ]] || { echo "::error::run $run has no usable libdsa_gfx_backend.a" >&2; exit 1; }
+          renderer="$(find .scratch/host-gfxstream-macos -name libdsx_gfx_backend.a -type f | head -1)"
+          [[ -s "$renderer" ]] || { echo "::error::run $run has no usable libdsx_gfx_backend.a" >&2; exit 1; }
           echo "RENDERER=$PWD/$(dirname "$renderer")" >> "$GITHUB_ENV"
           brew install vulkan-loader molten-vk
 

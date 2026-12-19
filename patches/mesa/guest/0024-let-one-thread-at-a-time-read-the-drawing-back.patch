@@ -34,9 +34,9 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/gu
 @@ -1012,6 +1012,8 @@ class ResourceTracker {
      std::unique_ptr<gfxstream::Gralloc> mGralloc = nullptr;
      // The imported buffers a CPU reads what the GPU draws into, held under mLock.
-     dsa::CpuReadbackSet mCpuReadback;
+     dsx::CpuReadbackSet mCpuReadback;
 +    // Held from taking what is pending until it is written. Never taken with mLock held.
 +    std::mutex mCpuReadbackTurn;
      // The imported buffers a CPU writes and the GPU samples, by memory, held under mLock: what
-     // the CPU wrote is copied up before each submit (dsa_cpu_upload.h).
+     // the CPU wrote is copied up before each submit (dsx_cpu_upload.h).
      std::unordered_map<uint64_t, AHardwareBuffer*> mCpuUploads;

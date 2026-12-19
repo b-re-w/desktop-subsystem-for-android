@@ -32,7 +32,7 @@ use crate::compositor::surface::Surface;
 use crate::compositor::surface_port::receive_surfaces;
 use crate::launchd::WM_LABEL;
 use crate::wm::run::{bundled_frameworks, bundled_vulkan_driver};
-use dsa_gfx_sys::EntryPoints;
+use dsx_gfx_sys::EntryPoints;
 
 /// How long a surface handed over by Mach port may take to arrive after its `Target`.
 const SURFACE_WAIT: Duration = Duration::from_millis(500);
@@ -200,7 +200,7 @@ fn memory() -> RendererProcessMemory {
 }
 
 /// Runs the renderer for the window manager `args` names, with `renderer` the gfxstream
-/// renderer linked into this program (`dsa_gfx_sys::linked!`); a program built without it passes
+/// renderer linked into this program (`dsx_gfx_sys::linked!`); a program built without it passes
 /// `None`, and its task windows show no frames. Never returns.
 pub fn run(args: &[String], renderer: Option<&'static EntryPoints>) -> ! {
     let Some(fd) = address_from(args).and_then(|address| address.parse::<RawFd>().ok()) else {

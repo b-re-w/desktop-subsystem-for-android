@@ -114,7 +114,7 @@ Other parts have their own build, described next to them:
 - the Windows host: `dsa/host/platform/windows/README.md`
 - the guest kernel: `dsa/kernel/`
 - the Android image and guest components: `subsystems/dsa/guest/`
-- the graphics path: `subsystems/dsa/graphics/` (the guest's driver) and `dsa/graphics/` (the host renderer)
+- the graphics path: `subsystems/dsa/graphics/` (the guest's driver) and `dsx/hal/graphics/` (the host renderer and the headers both share)
 
 Upstream projects (AOSP, gfxstream, the kernel) are not vendored: scripts fetch a pinned
 revision and apply the patches kept here. Python tools run with `uv run`.
@@ -469,7 +469,7 @@ belong in the DSX repository.
 | `dsa/host/cli/` | The `dsa` command |
 | `dsa/host/platform/windows/` | The Windows host, window manager, installer and DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | The Linux and macOS hosts and what they share |
-| `dsa/graphics/` | The host side of Vulkan remoting, starting from gfxstream |
+| `dsx/hal/graphics/` | The host side of Vulkan remoting, starting from gfxstream |
 | `subsystems/dsa/graphics/` | The guest's Vulkan driver build and its checks |
 | `subsystems/dsa/guest/` | The agent, hwcomposer, HAL services and the image configuration |
 | `dsa/kernel/` | The guest kernel configuration and build |

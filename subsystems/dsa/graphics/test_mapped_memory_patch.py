@@ -9,7 +9,7 @@ every frame: each frame waited for all of the app's GPU memory to cross the Hype
 and the guest held a second copy of that memory as app memory.
 
 Only memory the app maps can be read or written by the CPU, so now only that is kept in step
-(dsa_shadow_memory.h, tested in tests/shadow_memory_test.cpp)."""
+(dsx_shadow_memory.h, tested in tests/shadow_memory_test.cpp)."""
 
 import re
 import unittest
@@ -50,11 +50,11 @@ class MappedMemoryPatchTests(unittest.TestCase):
         text = "\n".join(added)
         self.assertIn("        memset(shadow, 0, hostAllocationInfo.allocationSize);", removed)
         self.assertNotIn("memset(shadow", text)
-        self.assertIn("dsa::allocateShadowMemory(hostAllocationInfo.allocationSize, kLargestPageSize)",
+        self.assertIn("dsx::allocateShadowMemory(hostAllocationInfo.allocationSize, kLargestPageSize)",
                       text)
         # Freed as it was made, with the size it was made with.
         self.assertIn("            free(info.ptr);", removed)
-        self.assertIn("dsa::freeShadowMemory(info.ptr, info.shadowSize);", text)
+        self.assertIn("dsx::freeShadowMemory(info.ptr, info.shadowSize);", text)
         self.assertIn("stored.shadowSize = hostAllocationInfo.allocationSize;", text)
 
     def test_nfr1_the_first_map_reads_the_devices_writes_back_before_the_app_sees_them(self):
@@ -76,10 +76,10 @@ class MappedMemoryPatchTests(unittest.TestCase):
 
     def test_nfr1_each_allocation_remembers_whether_it_was_mapped(self):
         added, _ = file_hunks(PATCH, HEADER)
-        self.assertIn('#include "dsa_shadow_memory.h"', added)
-        self.assertIn("        dsa::ShadowMapping shadowMapping;", added)
+        self.assertIn('#include "dsx_shadow_memory.h"', added)
+        self.assertIn("        dsx::ShadowMapping shadowMapping;", added)
         self.assertIn("        uint64_t shadowSize = 0;", added)
-        policy = (HERE.parents[2] / "dsa/graphics/include/dsa_shadow_memory.h").read_text(encoding="utf-8")
+        policy = (HERE.parents[2] / "dsx/hal/graphics/include/dsx_shadow_memory.h").read_text(encoding="utf-8")
         self.assertIn("MAP_PRIVATE | MAP_ANONYMOUS", policy)
         self.assertIn("bool firstMap() const { return !mMapped; }", policy)
 

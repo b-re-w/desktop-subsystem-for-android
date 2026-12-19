@@ -3,7 +3,6 @@
 [workspace]
 resolver = "2"
 members = [
-    "graphics/host/sys",
     "host/core",
     "host/platform/windows",
     "host/platform/windows/resources",
@@ -37,5 +36,5 @@ dsa-protocol-schema = { path = "../dsx/protocol/schema", package = "dsx-protocol
 dsa-protocol = { path = "../dsx/protocol", package = "dsx-protocol" }
 dsa-ext4 = { path = "../subsystems/dsa/guest/ext4" }
 dsa-host-core = { path = "host/core" }
-dsa-gfx-sys = { path = "graphics/host/sys" }
+dsx-gfx-sys = { path = "../dsx/hal/graphics/renderer/sys" }
 prost = "0.14"

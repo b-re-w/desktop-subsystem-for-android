@@ -1,9 +1,9 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The guest stream a render thread reads and answers itself (dsa_direct_stream.h, patch 0053).
+// The guest stream a render thread reads and answers itself (dsx_direct_stream.h, patch 0053).
 
-#include "dsa_direct_stream.h"
+#include "dsx_direct_stream.h"
 
 #include <cstdio>
 #include <cstring>
@@ -52,45 +52,45 @@ struct FakeSocket {
 
 static void pr3_an_answer_goes_whole_however_the_socket_cuts_it() {
     FakeSocket socket;
-    const dsa::DirectStream stream{FakeSocket::read, FakeSocket::write, &socket};
-    EXPECT(dsa::writeAll(stream, "VkResult", 8));
+    const dsx::DirectStream stream{FakeSocket::read, FakeSocket::write, &socket};
+    EXPECT(dsx::writeAll(stream, "VkResult", 8));
     EXPECT(socket.sent == "VkResult");
     EXPECT(socket.writes == 3);
-    EXPECT(dsa::writeAll(stream, "", 0));
+    EXPECT(dsx::writeAll(stream, "", 0));
     EXPECT(socket.writes == 3);
 
     socket.broken = true;
-    EXPECT(!dsa::writeAll(stream, "lost", 4));
+    EXPECT(!dsx::writeAll(stream, "lost", 4));
 }
 
 static void pr3_a_read_takes_what_one_call_gives_and_waits_for_no_more() {
     FakeSocket socket;
     socket.incoming = "commands";
-    const dsa::DirectStream stream{FakeSocket::read, FakeSocket::write, &socket};
+    const dsx::DirectStream stream{FakeSocket::read, FakeSocket::write, &socket};
     char buffer[16] = {};
     // One call, whatever the caller wanted: the render thread decodes what came and asks again.
-    EXPECT(dsa::readSome(stream, buffer, sizeof(buffer)) == 3);
+    EXPECT(dsx::readSome(stream, buffer, sizeof(buffer)) == 3);
     EXPECT(std::memcmp(buffer, "com", 3) == 0);
     EXPECT(socket.reads == 1);
-    EXPECT(dsa::readSome(stream, buffer, 0) == 0);
+    EXPECT(dsx::readSome(stream, buffer, 0) == 0);
     EXPECT(socket.reads == 1);
-    EXPECT(dsa::readSome(stream, buffer, 2) == 2);
+    EXPECT(dsx::readSome(stream, buffer, 2) == 2);
     EXPECT(std::memcmp(buffer, "ma", 2) == 0);
     // The end of the stream reads as nothing, which ends the render thread's channel.
     socket.incoming.clear();
-    EXPECT(dsa::readSome(stream, buffer, sizeof(buffer)) == 0);
+    EXPECT(dsx::readSome(stream, buffer, sizeof(buffer)) == 0);
 }
 
 static void pr3_a_render_thread_finds_its_channels_stream_and_no_other() {
-    dsa::DirectStreams streams;
+    dsx::DirectStreams streams;
     FakeSocket first;
     FakeSocket second;
-    const dsa::DirectStream a{FakeSocket::read, FakeSocket::write, &first};
-    const dsa::DirectStream b{FakeSocket::read, FakeSocket::write, &second};
+    const dsx::DirectStream a{FakeSocket::read, FakeSocket::write, &first};
+    const dsx::DirectStream b{FakeSocket::read, FakeSocket::write, &second};
     int channelA = 0;
     int channelB = 0;
 
-    dsa::DirectStreamLookup lookup;
+    dsx::DirectStreamLookup lookup;
     // Before the embedder registers it, the render thread reads its channel as before.
     EXPECT(lookup.get(&channelA, streams) == nullptr);
     streams.add(&channelA, &a);
@@ -106,7 +106,7 @@ static void pr3_a_render_thread_finds_its_channels_stream_and_no_other() {
 }
 
 static void pr3_the_streams_are_one_table_for_the_renderer() {
-    EXPECT(&dsa::directStreams() == &dsa::directStreams());
+    EXPECT(&dsx::directStreams() == &dsx::directStreams());
 }
 
 int main() {

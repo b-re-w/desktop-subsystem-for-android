@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 MESA_PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0001-*.patch"))
 GFXSTREAM_PATCH = next((HERE.parents[2] / "patches/gfxstream/guest").glob("0001-*.patch"))
 FETCH = HERE / "fetch.sh"
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_lost_stream.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsx_lost_stream.h"
 
 
 def file_hunks(patch, name):
@@ -31,7 +31,7 @@ class StreamLossPatchTests(unittest.TestCase):
         self.assertIn("        abort();", removed)
         self.assertNotIn("abort();", "\n".join(added))
         self.assertIn('    lose("read");', added)
-        self.assertIn("    dsa::LostStream::zero(buffer, size);", added)
+        self.assertIn("    dsx::LostStream::zero(buffer, size);", added)
         # Writes on a dead stream go nowhere instead of through a null buffer.
         self.assertIn("    return mLoss.scratch(size);", added)
 
@@ -56,11 +56,11 @@ class StreamLossPatchTests(unittest.TestCase):
         self.assertIn("    startOverAfterStreamLoss();", added)
         self.assertIn("    renderControlResetProcess();", added)
         self.assertIn("    __atomic_store_n(&gSeqno, 0, __ATOMIC_SEQ_CST);", added)
-        self.assertIn("dsa::StreamGenerations::beginNew();", text)
+        self.assertIn("dsx::StreamGenerations::beginNew();", text)
         # Each thread whose stream ended connects again, keeping the lost stream while the
         # renderer does not answer, and the instance waits for it.
         self.assertIn("GfxStreamConnectionManager::replaceThreadLocalInstance(", text)
-        self.assertIn("dsa::shouldReconnect(", text)
+        self.assertIn("dsx::shouldReconnect(", text)
         self.assertIn("        return VK_ERROR_INITIALIZATION_FAILED;", added)
 
     def test_nfr5_a_failed_reconnect_keeps_the_old_connection(self):
@@ -80,7 +80,7 @@ class StreamLossPatchTests(unittest.TestCase):
 
     def test_nfr5_the_driver_uses_the_tested_policy(self):
         added, _ = file_hunks(MESA_PATCH, "src/gfxstream/guest/vulkan_enc/VulkanStreamGuest.h")
-        self.assertIn('#include "dsa_lost_stream.h"', added)
+        self.assertIn('#include "dsx_lost_stream.h"', added)
         self.assertIn("class LostStream {", HEADER.read_text(encoding="utf-8"))
 
     def test_nfr5_a_buffer_that_finds_no_host_says_the_device_is_lost(self):
@@ -105,10 +105,10 @@ class StreamLossPatchTests(unittest.TestCase):
         # Every place that takes the references' lock looks first.
         self.assertEqual([l.strip() for l in added].count("startOverLocked();"), 4)
         text = "\n".join(added)
-        self.assertIn("mColorBufferRefs.startOver(dsa::StreamGenerations::current())", text)
+        self.assertIn("mColorBufferRefs.startOver(dsx::StreamGenerations::current())", text)
         self.assertIn("    mUploads.forgetAll();", added)
         # An upload to the renderer that ended does not count with the new one.
-        self.assertIn("    if (dsa::StreamGenerations::current() == generation) {", added)
+        self.assertIn("    if (dsx::StreamGenerations::current() == generation) {", added)
 
     def test_nfr5_fetch_applies_the_guest_patches_after_the_ones_they_build_on(self):
         script = FETCH.read_text(encoding="utf-8")

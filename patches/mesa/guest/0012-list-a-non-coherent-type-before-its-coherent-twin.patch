@@ -5,7 +5,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
      (void)offsetCount;
      (void)size;
      (void)sizeCount;
-+    // A host type index is the same guest type (dsa_memory_types.h). A host type mask gains
++    // A host type index is the same guest type (dsx_memory_types.h). A host type mask gains
 +    // the coherent twin of each cached type it holds: a buffer or an image that can live in
 +    // a type can live in its twin.
      (void)typeIndex;
@@ -20,11 +20,11 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +    }
 +}
 +
-+static_assert(dsa::kMemoryHostVisible == VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT &&
-+                  dsa::kMemoryHostCoherent == VK_MEMORY_PROPERTY_HOST_COHERENT_BIT &&
-+                  dsa::kMemoryHostCached == VK_MEMORY_PROPERTY_HOST_CACHED_BIT &&
-+                  dsa::kMaxMemoryTypes == VK_MAX_MEMORY_TYPES,
-+              "dsa_memory_types.h names Vulkan's memory property bits");
++static_assert(dsx::kMemoryHostVisible == VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT &&
++                  dsx::kMemoryHostCoherent == VK_MEMORY_PROPERTY_HOST_COHERENT_BIT &&
++                  dsx::kMemoryHostCached == VK_MEMORY_PROPERTY_HOST_CACHED_BIT &&
++                  dsx::kMaxMemoryTypes == VK_MAX_MEMORY_TYPES,
++              "dsx_memory_types.h names Vulkan's memory property bits");
 +
 +void ResourceTracker::splitMemoryTypes(VkPhysicalDeviceMemoryProperties* properties) {
 +    std::lock_guard<std::mutex> lock(mMemoryTypeSplitLock);
@@ -43,7 +43,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
  void ResourceTracker::invalidateShadowedMemory(VkEncoder* enc, VkDevice device) {
 -    // Only memory the host caches for reading comes back: reading back memory the guest
 -    // only writes would overwrite what it wrote since its last submit.
-+    // Only memory of a type the guest reports coherent comes back (dsa_memory_types.h): the
++    // Only memory of a type the guest reports coherent comes back (dsx_memory_types.h): the
 +    // app never invalidates it. A non-coherent type comes back when the app invalidates it,
 +    // as Vulkan asks, so its user does not wait for a read back at every fence. A type the
 +    // host does not cache is never coherent: reading back memory the guest only writes
@@ -58,7 +58,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 -            if (!(memProps.memoryTypes[info.memoryTypeIndex].propertyFlags &
 -                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {
 +            if (info.memoryTypeIndex >= VK_MAX_MEMORY_TYPES ||
-+                !dsa::readBackAtCompletion(
++                !dsx::readBackAtCompletion(
 +                    memProps.memoryTypes[info.memoryTypeIndex].propertyFlags)) {
                  continue;
              }
@@ -73,7 +73,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 -    (void)typeBitsCount;
 +
 +    // A coherent twin the guest added allocates from the host type it was made of, and a
-+    // guest type mask goes as the host's types (dsa_memory_types.h).
++    // guest type mask goes as the host's types (dsx_memory_types.h).
 +    if ((typeIndex && typeIndexCount) || (typeBits && typeBitsCount)) {
 +        std::lock_guard<std::mutex> lock(mMemoryTypeSplitLock);
 +        for (uint32_t i = 0; typeIndex && i < typeIndexCount; ++i) {
@@ -120,17 +120,17 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/gu
  
  class HostConnection;
  
-+#include "dsa_memory_types.h"
- #include "dsa_shadow_memory.h"
++#include "dsx_memory_types.h"
+ #include "dsx_shadow_memory.h"
  
- namespace dsa {
+ namespace dsx {
 @@ -560,6 +561,13 @@ class ResourceTracker {
                           uint64_t size);
      void flushShadowedMemory(VkEncoder* enc, VkDevice device);
      void invalidateShadowedMemory(VkEncoder* enc, VkDevice device);
 +    // The host's memory types as the guest reports them without memory the host shares: each
 +    // type the host caches as it is, not coherent, and as a coherent twin after the host's
-+    // types (dsa_memory_types.h). Every way of asking for the properties comes here.
++    // types (dsx_memory_types.h). Every way of asking for the properties comes here.
 +    void splitMemoryTypes(VkPhysicalDeviceMemoryProperties* properties);
 +    // Whether a guest memory type index is a coherent twin the guest added, which the host
 +    // does not know.
@@ -146,7 +146,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/gu
 +    // so there is one list. Its own lock: the transforms run inside the encoder, under mLock
 +    // or not.
 +    std::mutex mMemoryTypeSplitLock;
-+    dsa::MemoryTypeSplit mMemoryTypeSplit;
++    dsx::MemoryTypeSplit mMemoryTypeSplit;
 +
      std::optional<const VkPhysicalDeviceMemoryProperties> mCachedPhysicalDeviceMemoryProps;
  
@@ -195,7 +195,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/goldfish_vk_transform_guest.cpp b/sr
 +    // type that fits takes; and after the host's types as a coherent twin, read back
 +    // whenever the app learns that the device's work finished (a fence, a semaphore or a
 +    // wait for the queue or the device), which is what coherence promises
-+    // (dsa_memory_types.h). A type the host does not cache is not read back, so it stays as
++    // (dsx_memory_types.h). A type the host does not cache is not read back, so it stays as
 +    // the host said, and the app invalidates it itself.
      if (resourceTracker && !resourceTracker->usingDirectMapping()) {
 -        for (uint32_t i = 0; i < toTransform->memoryTypeCount && i < VK_MAX_MEMORY_TYPES; ++i) {

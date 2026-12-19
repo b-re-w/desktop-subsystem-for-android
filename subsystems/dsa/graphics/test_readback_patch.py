@@ -9,9 +9,9 @@ all of it issuing draw commands), and a resized window waited 0.8 to 3 s for a f
 new size, against 80 ms in v0.1.
 
 The host renderer now records what the guest's copy holds and sends back only the 64 KiB
-pieces the device changed (patches/0020, dsa_shadow_record.h). The guest asks in those
+pieces the device changed (patches/0020, dsx_shadow_record.h). The guest asks in those
 pieces, and takes block by block only what the device changed (guest/mesa 0010,
-dsa_shadow_blocks.h). The C++ halves are tested in tests/shadow_record_test.cpp,
+dsx_shadow_blocks.h). The C++ halves are tested in tests/shadow_record_test.cpp,
 tests/shadow_blocks_test.cpp and tests/readback_latency_test.cpp."""
 
 import re
@@ -43,22 +43,22 @@ class ReadBackPatchTests(unittest.TestCase):
         added, removed = file_hunks(HOST_PATCH, DECODER)
         self.assertFalse(removed)
         text = "\n".join(added)
-        self.assertIn('#include "dsa_shadow_record.h"', text)
+        self.assertIn('#include "dsx_shadow_record.h"', text)
         # A flush records what the guest sent; a read back asks the record per range, and a
         # range nothing changed in answers with size 0; a freed allocation is forgotten.
-        self.assertIn("dsa::shadowRecord().flushed((uint64_t)memory, mappedSize, offset,", text)
-        self.assertIn("if (!dsa::shadowRecord().mustSend((uint64_t)memory, hostPtr, mappedSize,",
+        self.assertIn("dsx::shadowRecord().flushed((uint64_t)memory, mappedSize, offset,", text)
+        self.assertIn("if (!dsx::shadowRecord().mustSend((uint64_t)memory, hostPtr, mappedSize,",
                       text)
         self.assertIn("vkStream->write(&writeStream, sizeof(uint64_t));", text)
-        self.assertIn("dsa::shadowRecord().forget((uint64_t)memory);", text)
+        self.assertIn("dsx::shadowRecord().forget((uint64_t)memory);", text)
 
     def test_fr4_the_host_fetch_applies_it_and_the_decoder_finds_its_header(self):
-        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.ps1", HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.sh"):
             self.assertIn("0020", script.read_text(encoding="utf-8"))
-        cmake = (HERE.parents[2] / "dsa/graphics/host/CMakeLists.txt").read_text(encoding="utf-8")
+        cmake = (HERE.parents[2] / "dsx/hal/graphics/renderer/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn('target_include_directories(gfxstream-vulkan-server PUBLIC\n'
                       '        "${CMAKE_CURRENT_SOURCE_DIR}/../include")', cmake)
-        self.assertTrue((HERE.parents[2] / "dsa/graphics/include/dsa_shadow_record.h").is_file())
+        self.assertTrue((HERE.parents[2] / "dsx/hal/graphics/include/dsx_shadow_record.h").is_file())
 
     def test_fr4_the_guest_asks_in_pieces_and_no_longer_takes_everything_as_the_hosts(self):
         added, removed = file_hunks(GUEST_PATCH, TRACKER)

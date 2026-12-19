@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "dsa_device_remake.h"
+#include "dsx_device_remake.h"
 
 namespace {
 
@@ -28,15 +28,15 @@ void check(bool ok, const char* test, const char* what) {
  * timeouts it was given. */
 struct FakeFence {
     FakeFence() = default;
-    explicit FakeFence(std::vector<dsa::GpuWait> given) : answers(std::move(given)) {}
+    explicit FakeFence(std::vector<dsx::GpuWait> given) : answers(std::move(given)) {}
 
-    std::vector<dsa::GpuWait> answers;
+    std::vector<dsx::GpuWait> answers;
     std::vector<uint64_t> timeouts;
     size_t next = 0;
 
-    dsa::GpuWait operator()(uint64_t timeout_ns) {
+    dsx::GpuWait operator()(uint64_t timeout_ns) {
         timeouts.push_back(timeout_ns);
-        return next < answers.size() ? answers[next++] : dsa::GpuWait::Timeout;
+        return next < answers.size() ? answers[next++] : dsx::GpuWait::Timeout;
     }
 
     uint64_t total() const {
@@ -48,7 +48,7 @@ struct FakeFence {
 
 void nfr5_a_lost_device_is_unusable_and_one_caller_makes_it_again() {
     const char* test = __func__;
-    dsa::DeviceRemake device;
+    dsx::DeviceRemake device;
     check(device.usable(), test, "usable at the start");
     check(!device.claim(), test, "nothing to make while it is not lost");
     check(device.lost(), test, "a new loss");
@@ -66,7 +66,7 @@ void nfr5_a_lost_device_is_unusable_and_one_caller_makes_it_again() {
 
 void nfr5_a_device_that_could_not_be_made_stays_lost_and_is_tried_again() {
     const char* test = __func__;
-    dsa::DeviceRemake device;
+    dsx::DeviceRemake device;
     device.lost();
     check(device.claim(), test, "claimed");
     device.finished(false);
@@ -80,7 +80,7 @@ void nfr5_a_device_that_could_not_be_made_stays_lost_and_is_tried_again() {
 
 void nfr5_a_second_reset_is_a_second_loss() {
     const char* test = __func__;
-    dsa::DeviceRemake device;
+    dsx::DeviceRemake device;
     for (int i = 0; i < 2; i++) {
         device.lost();
         device.claim();
@@ -92,41 +92,41 @@ void nfr5_a_second_reset_is_a_second_loss() {
 void nfr5_a_gpu_wait_never_outlasts_its_budget() {
     const char* test = __func__;
     FakeFence fence;
-    const auto got = dsa::wait_bounded(fence, [] { return false; });
-    check(got == dsa::GpuWait::Timeout, test, "timed out");
-    check(fence.total() == dsa::kGpuWaitBudgetNs, test, "waited the budget, no more");
+    const auto got = dsx::wait_bounded(fence, [] { return false; });
+    check(got == dsx::GpuWait::Timeout, test, "timed out");
+    check(fence.total() == dsx::kGpuWaitBudgetNs, test, "waited the budget, no more");
     for (uint64_t t : fence.timeouts) {
-        check(t <= dsa::kGpuWaitSliceNs, test, "in slices");
+        check(t <= dsx::kGpuWaitSliceNs, test, "in slices");
     }
     // The renderer's old readback waited 5 s and then 10 s more while holding its lock.
-    check(dsa::kGpuWaitBudgetNs <= 3000ull * 1000 * 1000, test, "three seconds at most");
+    check(dsx::kGpuWaitBudgetNs <= 3000ull * 1000 * 1000, test, "three seconds at most");
 }
 
 void nfr5_a_gpu_wait_ends_at_once_when_another_thread_found_the_device_lost() {
     const char* test = __func__;
     FakeFence fence;
     int asked = 0;
-    const auto got = dsa::wait_bounded(fence, [&] { return ++asked > 2; });
-    check(got == dsa::GpuWait::GivenUp, test, "given up");
+    const auto got = dsx::wait_bounded(fence, [&] { return ++asked > 2; });
+    check(got == dsx::GpuWait::GivenUp, test, "given up");
     check(fence.timeouts.size() == 2, test, "two slices, then no more");
 }
 
 void nfr5_a_gpu_wait_returns_what_the_fence_says() {
     const char* test = __func__;
-    FakeFence done({dsa::GpuWait::Timeout, dsa::GpuWait::Signaled});
-    check(dsa::wait_bounded(done, [] { return false; }) == dsa::GpuWait::Signaled, test,
+    FakeFence done({dsx::GpuWait::Timeout, dsx::GpuWait::Signaled});
+    check(dsx::wait_bounded(done, [] { return false; }) == dsx::GpuWait::Signaled, test,
           "signaled after a slice");
-    FakeFence lost({dsa::GpuWait::DeviceLost});
-    check(dsa::wait_bounded(lost, [] { return false; }) == dsa::GpuWait::DeviceLost, test,
+    FakeFence lost({dsx::GpuWait::DeviceLost});
+    check(dsx::wait_bounded(lost, [] { return false; }) == dsx::GpuWait::DeviceLost, test,
           "lost");
     check(lost.timeouts.size() == 1, test, "one wait for a lost device");
 }
 
 void nfr5_making_the_device_again_is_retried_soon_and_never_less_than_once_a_second() {
     const char* test = __func__;
-    check(dsa::remake_retry_delay(0).count() == 50, test, "first retry after 50 ms");
-    check(dsa::remake_retry_delay(1).count() == 100, test, "then 100 ms");
-    check(dsa::remake_retry_delay(30).count() == 1000, test, "at most a second");
+    check(dsx::remake_retry_delay(0).count() == 50, test, "first retry after 50 ms");
+    check(dsx::remake_retry_delay(1).count() == 100, test, "then 100 ms");
+    check(dsx::remake_retry_delay(30).count() == 1000, test, "at most a second");
 }
 
 }  // namespace
@@ -141,8 +141,8 @@ void count_change(void* context) {
 
 void nfr3_the_listener_hears_each_loss_and_each_new_device_and_nothing_else() {
     const char* test = "nfr3_the_listener_hears_each_loss_and_each_new_device_and_nothing_else";
-    dsa::DeviceStateListener::set(count_change, &heard);
-    dsa::DeviceRemake remake;
+    dsx::DeviceStateListener::set(count_change, &heard);
+    dsx::DeviceRemake remake;
     check(heard == 0, test, "a device that was never lost says nothing");
     check(remake.lost(), test, "a new loss");
     check(heard == 1, test, "the loss is heard at once");
@@ -154,7 +154,7 @@ void nfr3_the_listener_hears_each_loss_and_each_new_device_and_nothing_else() {
     check(remake.claim(), test, "it is tried again");
     remake.finished(true);
     check(heard == 2, test, "the new device is heard");
-    dsa::DeviceStateListener::set(nullptr, nullptr);
+    dsx::DeviceStateListener::set(nullptr, nullptr);
     check(remake.lost(), test, "a second loss");
     check(heard == 2, test, "nobody hears once the listener is gone");
 }

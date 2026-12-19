@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "dsa_device_match.h"
+#include "dsx_device_match.h"
 
 namespace {
 
@@ -27,27 +27,27 @@ const char* kAdreno = "Microsoft Direct3D12 (Qualcomm(R) Adreno(TM) X1-45 GPU)";
 
 void pr3_a_device_without_a_uuid_is_found_by_its_identity() {
     const char* test = __func__;
-    const dsa::DeviceIdentity renderer{0x4d4f4351, 0x36334330, kAdreno, nullptr};
-    const dsa::DeviceIdentity same{0x4d4f4351, 0x36334330, kAdreno, kUuidA};
-    const dsa::DeviceIdentity warp{0x1414, 0x8c, "Microsoft Direct3D12 (Microsoft Basic Render Driver)",
+    const dsx::DeviceIdentity renderer{0x4d4f4351, 0x36334330, kAdreno, nullptr};
+    const dsx::DeviceIdentity same{0x4d4f4351, 0x36334330, kAdreno, kUuidA};
+    const dsx::DeviceIdentity warp{0x1414, 0x8c, "Microsoft Direct3D12 (Microsoft Basic Render Driver)",
                                    kUuidB};
-    check(dsa::isRendererDevice(renderer, same), test, "the Adreno device is shown");
-    check(!dsa::isRendererDevice(renderer, warp), test, "WARP is not");
+    check(dsx::isRendererDevice(renderer, same), test, "the Adreno device is shown");
+    check(!dsx::isRendererDevice(renderer, warp), test, "WARP is not");
 }
 
 void pr3_the_uuid_decides_where_both_have_one() {
     const char* test = __func__;
-    const dsa::DeviceIdentity renderer{1, 2, "GPU", kUuidA};
-    check(dsa::isRendererDevice(renderer, {1, 2, "GPU", kUuidA}), test, "same UUID");
-    check(!dsa::isRendererDevice(renderer, {1, 2, "GPU", kUuidB}), test, "another UUID");
+    const dsx::DeviceIdentity renderer{1, 2, "GPU", kUuidA};
+    check(dsx::isRendererDevice(renderer, {1, 2, "GPU", kUuidA}), test, "same UUID");
+    check(!dsx::isRendererDevice(renderer, {1, 2, "GPU", kUuidB}), test, "another UUID");
 }
 
 void pr3_a_vulkan_1_1_instance_has_id_properties() {
     const char* test = __func__;
-    check(dsa::instanceHasIdProperties((1u << 22) | (1u << 12), false), test, "1.1");
-    check(dsa::instanceHasIdProperties((1u << 22) | (2u << 12), false), test, "1.2");
-    check(!dsa::instanceHasIdProperties(1u << 22, false), test, "1.0 without extensions");
-    check(dsa::instanceHasIdProperties(1u << 22, true), test, "1.0 with an extension");
+    check(dsx::instanceHasIdProperties((1u << 22) | (1u << 12), false), test, "1.1");
+    check(dsx::instanceHasIdProperties((1u << 22) | (2u << 12), false), test, "1.2");
+    check(!dsx::instanceHasIdProperties(1u << 22, false), test, "1.0 without extensions");
+    check(dsx::instanceHasIdProperties(1u << 22, true), test, "1.0 with an extension");
 }
 
 }  // namespace

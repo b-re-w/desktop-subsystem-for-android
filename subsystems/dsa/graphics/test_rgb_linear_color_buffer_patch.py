@@ -22,7 +22,7 @@ NATIVE = "host/vulkan/VkAndroidNativeBuffer.cpp"
 OPERATIONS = "host/vulkan/VkCommonOperations.cpp"
 HEADER = "host/vulkan/VkCommonOperations.h"
 DECODER = "host/vulkan/VkDecoderGlobalState.cpp"
-TILING = HERE.parents[2] / "dsa/graphics/include" / "dsa_color_buffer_tiling.h"
+TILING = HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_color_buffer_tiling.h"
 
 
 def sides(patch, name):
@@ -57,8 +57,8 @@ class RgbLinearColorBufferPatchTests(unittest.TestCase):
                       self.header_removed)
 
     def test_pr3_only_gpus_whose_driver_keeps_clears_per_device_get_linear_rgb(self):
-        self.assertIn('#include "dsa_color_buffer_tiling.h"', self.operations)
-        self.assertIn("if (!dsa::rgbColorBuffersAreLinear(props.vendorID, props.deviceID) ||",
+        self.assertIn('#include "dsx_color_buffer_tiling.h"', self.operations)
+        self.assertIn("if (!dsx::rgbColorBuffersAreLinear(props.vendorID, props.deviceID) ||",
                       self.rgb)
         # YUV keeps 0032's rule; depth and the other YUV layouts stay optimal.
         self.assertIn("return rgbColorBufferTiling(format, width, height);", self.operations)
@@ -118,8 +118,8 @@ class RgbLinearColorBufferPatchTests(unittest.TestCase):
     def test_pr3_a_linear_window_buffer_image_reads_rows_at_the_color_buffers_pitch(self):
         # A linear image's row pitch follows its width, so a window buffer image narrower than
         # its ColorBuffer would read every row after the first from the wrong place.
-        self.assertIn('#include "dsa_color_buffer_tiling.h"', self.native)
-        self.assertIn("dsa::imageSizeOnColorBuffer(\n"
+        self.assertIn('#include "dsx_color_buffer_tiling.h"', self.native)
+        self.assertIn("dsx::imageSizeOnColorBuffer(\n"
                       "            createImageCi.tiling == VK_IMAGE_TILING_LINEAR,", self.native)
         self.assertIn("createImageCi.extent.width = size.width;", self.native)
         self.assertIn("createImageCi.extent.height = size.height;", self.native)
@@ -132,7 +132,7 @@ class RgbLinearColorBufferPatchTests(unittest.TestCase):
         names = sorted(p.name for p in (HERE.parents[2] / "patches" / "gfxstream").glob("00*.patch"))
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0034-"))) + 1)
-        for script in (HERE.parents[2] / "dsa/graphics/host/fetch.ps1", HERE.parents[2] / "dsa/graphics/host/fetch.sh"):
+        for script in (HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.ps1", HERE.parents[2] / "dsx/hal/graphics/renderer/fetch.sh"):
             self.assertIn("0035", script.read_text(encoding="utf-8"))
 
 

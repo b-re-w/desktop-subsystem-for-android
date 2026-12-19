@@ -3,7 +3,7 @@
 The renderer shows the guest no coherent memory type, so an app that maps host-visible memory
 flushes after it writes and invalidates before it reads. For a grant of the graphics memory the
 host shares, whose host type is coherent, those calls do nothing on the host, yet each went
-there and waited for its answer. The rule is dsa_shared_coherence.h, tested in
+there and waited for its answer. The rule is dsx_shared_coherence.h, tested in
 tests/shared_coherence_test.cpp; these check that the renderer and the guest driver use it."""
 
 import re
@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOST_PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0054-*.patch"))
 GUEST_PATCH = next((HERE.parents[2] / "patches" / "mesa" / "guest").glob("0020-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include" / "dsa_shared_coherence.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_shared_coherence.h"
 
 
 def read(path):
@@ -40,7 +40,7 @@ class HostPatchTests(unittest.TestCase):
 
     def test_pr7_it_answers_only_a_guest_that_asks(self):
         text = added(self.patch)
-        self.assertIn("dsa::answerGrantOffset(info->dsaSharedOffset, *pAddress,", text)
+        self.assertIn("dsx::answerGrantOffset(info->dsaSharedOffset, *pAddress,", text)
         self.assertEqual(removed(self.patch), ["-            *pAddress = info->dsaSharedOffset;"])
 
     def test_pr7_the_patch_changes_only_the_grant_answer(self):
@@ -49,8 +49,8 @@ class HostPatchTests(unittest.TestCase):
                                  "host/vulkan/VkDecoderInternalStructs.h"])
 
     def test_pr7_the_fetch_applies_0054_after_0053(self):
-        self.assertIn(" 0053 0054", read(HERE.parents[2] / "dsa/graphics/host" / "fetch.sh"))
-        fetch = read(HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1")
+        self.assertIn(" 0053 0054", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.sh"))
+        fetch = read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.ps1")
         self.assertLess(fetch.index('"0053-*.patch"'), fetch.index('"0054-*.patch"'))
 
 
@@ -60,23 +60,23 @@ class GuestPatchTests(unittest.TestCase):
 
     def test_pr7_the_driver_asks_with_every_grant(self):
         text = added(self.patch)
-        self.assertIn("*offset = dsa::kGraphicsGrantAsksCoherence;", text)
+        self.assertIn("*offset = dsx::kGraphicsGrantAsksCoherence;", text)
         # The kernel driver maps the offset alone.
-        self.assertIn("*offset = dsa::grantOffset(*offset);", text)
-        self.assertLess(text.index("*offset = dsa::grantOffset(*offset);"),
+        self.assertIn("*offset = dsx::grantOffset(*offset);", text)
+        self.assertLess(text.index("*offset = dsx::grantOffset(*offset);"),
                         text.index("uint8_t* mapped = shared->map(*offset, *length, key);"))
-        self.assertIn("if (coherent) dsa::coherentGrants().add(memory);", text)
+        self.assertIn("if (coherent) dsx::coherentGrants().add(memory);", text)
 
     def test_pr7_a_freed_grant_is_forgotten(self):
         text = added(self.patch)
-        self.assertIn("dsa::coherentGrants().remove(memory);", text)
-        self.assertIn("dsa::coherentGrants().remove(staging.memory);", text)
+        self.assertIn("dsx::coherentGrants().remove(memory);", text)
+        self.assertIn("dsx::coherentGrants().remove(staging.memory);", text)
 
     def test_pr7_flush_and_invalidate_keep_coherent_ranges_in_the_guest(self):
         text = added(self.patch)
         # Once in each of the two calls, before the encoder takes its lock.
         self.assertEqual(text.count(
-            "dsa::coherentGrants().dropCoherent(memoryRangeCount, pMemoryRanges, &dsaNeeded)"), 2)
+            "dsx::coherentGrants().dropCoherent(memoryRangeCount, pMemoryRanges, &dsaNeeded)"), 2)
         self.assertEqual(text.count("if (dsaNeeded.empty()) return VK_SUCCESS;"), 2)
         self.assertEqual(text.count("if (!sResourceTracker->usingDirectMapping() &&"), 2)
         self.assertEqual(removed(self.patch), [])

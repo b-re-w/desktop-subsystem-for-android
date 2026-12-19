@@ -10,7 +10,7 @@ image an app made landed in a host-visible type.
 For such a driver the renderer now adds one guest type, device local and nothing else, backed by
 the first device-local host type. It goes before that type, as Vulkan orders a type before every
 type whose flags are a strict superset of its own, and the guest's indices from there on are one
-more than the host's (dsa_host_memory_view.h). Memory requirements gain the new type wherever
+more than the host's (dsx_host_memory_view.h). Memory requirements gain the new type wherever
 they hold the type that backs it. Memory of the new type is allocated as memory only the GPU
 sees: it is never granted, mapped or copied.
 
@@ -27,28 +27,28 @@ diff --git a/host/vulkan/VkEmulatedPhysicalDeviceMemory.cpp b/host/vulkan/VkEmul
 --- a/host/vulkan/VkEmulatedPhysicalDeviceMemory.cpp
 +++ b/host/vulkan/VkEmulatedPhysicalDeviceMemory.cpp
 @@ -50,6 +50,32 @@
-             dsa::guestHeapBytes(mHostMemoryProperties.memoryHeaps[i].size);
+             dsx::guestHeapBytes(mHostMemoryProperties.memoryHeaps[i].size);
      }
  
 +    // DSA: a device-local type that is not host visible, for memory an app never maps, where
-+    // the driver reports none (dsa_host_memory_view.h). Without it every image of such a
++    // the driver reports none (dsx_host_memory_view.h). Without it every image of such a
 +    // driver's guest lands in a host-visible type. Its memory is allocated on the host as
 +    // memory only the GPU sees, so it never takes the graphics memory shared with the guest.
-+    mDsaDeviceOnly = dsa::planDeviceOnlyType(
++    mDsaDeviceOnly = dsx::planDeviceOnlyType(
 +        mHostMemoryProperties.memoryTypes, mHostMemoryProperties.memoryTypeCount,
 +        features.VulkanUseDedicatedAhbMemoryType.enabled ? VK_MAX_MEMORY_TYPES - 1
 +                                                         : VK_MAX_MEMORY_TYPES);
 +    if (mDsaDeviceOnly.added) {
-+        dsa::insertDeviceOnlyType(mGuestMemoryProperties.memoryTypes,
++        dsx::insertDeviceOnlyType(mGuestMemoryProperties.memoryTypes,
 +                                  &mGuestMemoryProperties.memoryTypeCount, mDsaDeviceOnly);
 +        std::fill_n(mGuestToHostMemoryTypeIndexMap, VK_MAX_MEMORY_TYPES, kInvalidMemoryTypeIndex);
 +        std::fill_n(mHostToGuestMemoryTypeIndexMap, VK_MAX_MEMORY_TYPES, kInvalidMemoryTypeIndex);
 +        for (uint32_t guest = 0; guest < mGuestMemoryProperties.memoryTypeCount; guest++) {
 +            mGuestToHostMemoryTypeIndexMap[guest] =
-+                dsa::hostIndexOfGuestType(guest, mDsaDeviceOnly);
++                dsx::hostIndexOfGuestType(guest, mDsaDeviceOnly);
 +        }
 +        for (uint32_t host = 0; host < mHostMemoryProperties.memoryTypeCount; host++) {
-+            mHostToGuestMemoryTypeIndexMap[host] = dsa::guestIndexOfHostType(host, mDsaDeviceOnly);
++            mHostToGuestMemoryTypeIndexMap[host] = dsx::guestIndexOfHostType(host, mDsaDeviceOnly);
 +        }
 +        if (hostColorBufferMemoryTypeIndex < mHostMemoryProperties.memoryTypeCount) {
 +            mGuestColorBufferMemoryTypeIndex =
@@ -79,7 +79,7 @@ diff --git a/host/vulkan/VkEmulatedPhysicalDeviceMemory.h b/host/vulkan/VkEmulat
  
  #include "gfxstream/host/Features.h"
  
-+#include "dsa_host_memory_view.h"
++#include "dsx_host_memory_view.h"
 +
  namespace gfxstream {
  namespace vk {
@@ -89,11 +89,11 @@ diff --git a/host/vulkan/VkEmulatedPhysicalDeviceMemory.h b/host/vulkan/VkEmulat
      void transformToGuestMemoryRequirements(VkMemoryRequirements* hostMemoryRequirements) const;
  
 +    // DSA: whether guest type `guestMemoryTypeIndex` is the device-local type the renderer adds
-+    // for a driver that reports none without HOST_VISIBLE (dsa_host_memory_view.h). Its memory
++    // for a driver that reports none without HOST_VISIBLE (dsx_host_memory_view.h). Its memory
 +    // is allocated as memory only the GPU sees, though the host type that backs it is host
 +    // visible.
 +    bool isDsaDeviceOnlyGuestMemoryType(uint32_t guestMemoryTypeIndex) const {
-+        return dsa::isDeviceOnlyGuestType(guestMemoryTypeIndex, mDsaDeviceOnly);
++        return dsx::isDeviceOnlyGuestType(guestMemoryTypeIndex, mDsaDeviceOnly);
 +    }
 +
     private:
@@ -105,7 +105,7 @@ diff --git a/host/vulkan/VkEmulatedPhysicalDeviceMemory.h b/host/vulkan/VkEmulat
      uint32_t mGuestColorBufferMemoryTypeIndex;
 +
 +    // DSA: the device-only type, if the renderer added one.
-+    dsa::DeviceOnlyType mDsaDeviceOnly;
++    dsx::DeviceOnlyType mDsaDeviceOnly;
  };
  
  }  // namespace vk
@@ -118,7 +118,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
  
 +            // DSA: an import's index is the host's already, which the ColorBuffer's or the
 +            // buffer's allocation info above wrote, and with the device-only type the guest's
-+            // indices are not the host's (dsa_host_memory_view.h). Only the guest's own index is
++            // indices are not the host's (dsx_host_memory_view.h). Only the guest's own index is
 +            // mapped.
 +            const bool dsaHostIndex = importCbInfoPtr || importBufferInfoPtr;
 +            const auto& dsaMemoryHelper = physicalDeviceInfo->memoryPropertiesHelper;

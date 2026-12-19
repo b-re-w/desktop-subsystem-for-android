@@ -80,7 +80,7 @@ index 20767f1..6acce55 100644
 +            result = vk->vkQueueSubmit(mQueue, 0, nullptr, probe);
 +        }
 +        if (result == VK_SUCCESS) {
-+            result = vk->vkWaitForFences(mDevice, 1, &probe, VK_TRUE, dsa::kSuspectProbeNs);
++            result = vk->vkWaitForFences(mDevice, 1, &probe, VK_TRUE, dsx::kSuspectProbeNs);
 +        }
 +    }
 +    if (result == VK_TIMEOUT && probe != VK_NULL_HANDLE) {
@@ -156,34 +156,34 @@ index 20767f1..6acce55 100644
  
 +VkResult VkEmulation::waitForFenceBounded(VulkanDispatch* vk, VkFence fence, const char* what) {
 +    VkResult last = VK_TIMEOUT;
-+    const dsa::GpuWait waited = dsa::wait_bounded(
++    const dsx::GpuWait waited = dsx::wait_bounded(
 +        [&](uint64_t timeoutNs) {
 +            last = vk->vkWaitForFences(mDevice, 1, &fence, VK_TRUE, timeoutNs);
 +            switch (last) {
 +                case VK_SUCCESS:
-+                    return dsa::GpuWait::Signaled;
++                    return dsx::GpuWait::Signaled;
 +                case VK_TIMEOUT:
-+                    return dsa::GpuWait::Timeout;
++                    return dsx::GpuWait::Timeout;
 +                case VK_ERROR_DEVICE_LOST:
-+                    return dsa::GpuWait::DeviceLost;
++                    return dsx::GpuWait::DeviceLost;
 +                default:
-+                    return dsa::GpuWait::Failed;
++                    return dsx::GpuWait::Failed;
 +            }
 +        },
 +        [this] { return mRemake.isLost(); });
 +    switch (waited) {
-+        case dsa::GpuWait::Signaled:
++        case dsx::GpuWait::Signaled:
 +            return VK_SUCCESS;
-+        case dsa::GpuWait::DeviceLost:
-+        case dsa::GpuWait::GivenUp:
++        case dsx::GpuWait::DeviceLost:
++        case dsx::GpuWait::GivenUp:
 +            return VK_ERROR_DEVICE_LOST;
-+        case dsa::GpuWait::Timeout:
++        case dsx::GpuWait::Timeout:
 +            ERR("%s did not finish on the GPU in %llu ms; it is given up and the device is "
 +                "checked before the next operation.",
-+                what, static_cast<unsigned long long>(dsa::kGpuWaitBudgetNs / 1000000ull));
++                what, static_cast<unsigned long long>(dsx::kGpuWaitBudgetNs / 1000000ull));
 +            suspectDeviceLost();
 +            return VK_TIMEOUT;
-+        case dsa::GpuWait::Failed:
++        case dsx::GpuWait::Failed:
 +            break;
 +    }
 +    return last;
@@ -362,7 +362,7 @@ index 20767f1..6acce55 100644
 +                    "again.",
 +                    string_VkResult(made), ms());
 +            }
-+            std::this_thread::sleep_for(dsa::remake_retry_delay(failures++));
++            std::this_thread::sleep_for(dsx::remake_retry_delay(failures++));
 +        }
 +        madeMs = ms();
 +
@@ -382,7 +382,7 @@ index 20767f1..6acce55 100644
 +        }
 +        if (!ready) {
 +            ERR("The new Vulkan device could not be set up; it is made again.");
-+            std::this_thread::sleep_for(dsa::remake_retry_delay(failures));
++            std::this_thread::sleep_for(dsx::remake_retry_delay(failures));
 +            continue;
 +        }
 +
@@ -549,7 +549,7 @@ index 3553987..f107182 100644
  #include "DisplayVk.h"
  #include "ExternalObjectManager.h"
  #include "FrameworkFormats.h"
-+#include "dsa_device_remake.h"
++#include "dsx_device_remake.h"
  #include "aemu/base/Optional.h"
  #include "aemu/base/ThreadAnnotations.h"
  #include "gfxstream/host/BackendCallbacks.h"
@@ -601,7 +601,7 @@ index 3553987..f107182 100644
 +    // for the caller to destroy without the locks. `hadCompositor` is set when a compositor
 +    // was made on it, to be made again on the new device.
 +    VkDevice releaseLostDeviceLocked(bool* hadCompositor) REQUIRES(mMutex);
-+    // Waits for `fence` on the device, never past dsa::kGpuWaitBudgetNs, and gives up at once
++    // Waits for `fence` on the device, never past dsx::kGpuWaitBudgetNs, and gives up at once
 +    // when the device is found lost meanwhile. A fence that did not signal suspects the
 +    // device. Returns VK_TIMEOUT or VK_ERROR_DEVICE_LOST when it gave up.
 +    VkResult waitForFenceBounded(VulkanDispatch* vk, VkFence fence, const char* what);
@@ -613,7 +613,7 @@ index 3553987..f107182 100644
      // Creates a device as create() first did, with the same queue, extensions and features.
      std::function<VkResult(VkDevice*)> mMakeDevice;
 -    std::atomic<bool> mDeviceLost{false};
-+    dsa::DeviceRemake mRemake;
++    dsx::DeviceRemake mRemake;
      std::atomic<bool> mDeviceSuspect{false};
 -    std::atomic<uint64_t> mDeviceGeneration{0};
      std::shared_mutex mDeviceUse;

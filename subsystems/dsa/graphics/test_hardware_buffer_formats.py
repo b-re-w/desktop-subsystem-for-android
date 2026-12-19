@@ -13,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0021-*.patch"))
-HEADER = HERE.parents[2] / "dsa/graphics/include/dsa_shared_color_buffer.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsx_shared_color_buffer.h"
 BUILD = HERE / "build.sh"
 
 SPEC = importlib.util.spec_from_file_location(

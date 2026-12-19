@@ -1,9 +1,9 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// When the renderer's trim thread looks (dsa_trim_wake.h), run on the build machine.
+// When the renderer's trim thread looks (dsx_trim_wake.h), run on the build machine.
 
-#include "dsa_trim_wake.h"
+#include "dsx_trim_wake.h"
 
 #include <atomic>
 #include <chrono>
@@ -21,7 +21,7 @@ static int failures = 0;
     } while (0)
 
 using std::chrono::milliseconds;
-using Wait = dsa::TrimWake::Wait;
+using Wait = dsx::TrimWake::Wait;
 
 // Waits up to `limit` for `done`.
 template <typename Done>
@@ -39,16 +39,16 @@ static bool within(milliseconds limit, Done done) {
 // nfr3: a look that leaves nothing waiting puts the thread to sleep with no time limit; one that
 // leaves something, or during which work came, looks again a second later.
 static void nfr3_the_trim_waits_without_a_limit_once_nothing_waits() {
-    EXPECT(dsa::TrimWake::after(false, false) == Wait::Forever);
-    EXPECT(dsa::TrimWake::after(true, false) == Wait::Interval);
-    EXPECT(dsa::TrimWake::after(false, true) == Wait::Interval);
-    EXPECT(dsa::TrimWake::after(true, true) == Wait::Interval);
-    EXPECT(dsa::TrimWake::kInterval == milliseconds(1000));
+    EXPECT(dsx::TrimWake::after(false, false) == Wait::Forever);
+    EXPECT(dsx::TrimWake::after(true, false) == Wait::Interval);
+    EXPECT(dsx::TrimWake::after(false, true) == Wait::Interval);
+    EXPECT(dsx::TrimWake::after(true, true) == Wait::Interval);
+    EXPECT(dsx::TrimWake::kInterval == milliseconds(1000));
 }
 
 // nfr3: with no work, the trim never looks, however long the renderer runs; it sleeps.
 static void nfr3_with_no_new_work_the_trim_never_looks() {
-    dsa::TrimWake wake;
+    dsx::TrimWake wake;
     std::atomic<unsigned> looks{0};
     std::thread thread([&] {
         wake.run([&] {
@@ -68,7 +68,7 @@ static void nfr3_with_no_new_work_the_trim_never_looks() {
 // nfr3: work wakes the sleeping trim at once for one look; once that look leaves nothing
 // waiting, it sleeps again and looks no more.
 static void nfr3_work_makes_one_look_and_the_trim_sleeps_again() {
-    dsa::TrimWake wake;
+    dsx::TrimWake wake;
     std::atomic<unsigned> looks{0};
     std::thread thread([&] {
         wake.run([&] {
@@ -89,7 +89,7 @@ static void nfr3_work_makes_one_look_and_the_trim_sleeps_again() {
 // nfr3: while a look leaves something waiting (a close delay, the GPU, the guest), the trim looks
 // once a second, and stops once nothing waits.
 static void nfr3_the_trim_looks_each_second_only_while_something_waits() {
-    dsa::TrimWake wake;
+    dsx::TrimWake wake;
     std::atomic<unsigned> looks{0};
     std::atomic<unsigned> waitingFor{2};
     std::thread thread([&] {
@@ -117,7 +117,7 @@ static void nfr3_the_trim_looks_each_second_only_while_something_waits() {
 // nfr3: work said many times while the trim looks costs one more look a second later, not one
 // look for each.
 static void nfr3_work_said_often_costs_one_look_a_second() {
-    dsa::TrimWake wake;
+    dsx::TrimWake wake;
     std::atomic<unsigned> looks{0};
     std::thread thread([&] {
         wake.run([&] {
@@ -140,7 +140,7 @@ static void nfr3_work_said_often_costs_one_look_a_second() {
 
 // A stop ends a thread that sleeps with no time limit at once.
 static void nfr3_a_stop_ends_the_sleeping_trim() {
-    dsa::TrimWake wake;
+    dsx::TrimWake wake;
     std::thread thread([&] { wake.run([] { return false; }); });
     EXPECT(within(milliseconds(2000), [&] { return wake.asleep(); }));
     const auto start = std::chrono::steady_clock::now();

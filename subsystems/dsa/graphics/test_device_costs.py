@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HOST = HERE.parents[2] / "dsa/graphics/host"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
 WINDOWS = HERE.parents[2] / "dsa" / "host" / "platform" / "windows" / "src"
 
 
@@ -28,8 +28,8 @@ def function(source, signature):
 
 class DeviceCostTests(unittest.TestCase):
     def setUp(self):
-        self.memory = read(HOST / "dsa_gfx_memory.cpp")
-        self.header = read(HOST / "dsa_gfx_backend.h")
+        self.memory = read(HOST / "dsx_gfx_memory.cpp")
+        self.header = read(HOST / "dsx_gfx_backend.h")
 
     def test_nfr1_pipelines_are_wrapped_and_measured_on_every_device(self):
         wrap = function(self.memory, "void wrap_device_table(VkDevice device, VulkanDispatch* dispatch)")
@@ -42,40 +42,40 @@ class DeviceCostTests(unittest.TestCase):
             self.assertIn("return create_pipelines(", body)
         # Measured around the driver's calls (a refused pipeline may be tried twice).
         create = function(self.memory, "VkResult create_pipelines(")
-        self.assertLess(create.index("const uint64_t before = dsa_gfx_private_bytes();"),
-                        create.index("dsa::createPipelines("))
-        self.assertLess(create.index("dsa::createPipelines("),
-                        create.index("count_pipelines(count, before, dsa_gfx_private_bytes());"))
+        self.assertLess(create.index("const uint64_t before = dsx_gfx_private_bytes();"),
+                        create.index("dsx::createPipelines("))
+        self.assertLess(create.index("dsx::createPipelines("),
+                        create.index("count_pipelines(count, before, dsx_gfx_private_bytes());"))
 
     def test_nfr1_a_guest_device_is_noted_on_its_own_process_only(self):
         wrap = function(self.memory, "void wrap_device_table(VkDevice device, VulkanDispatch* dispatch)")
         self.assertIn("const uint64_t process = calling_process();", wrap)
         self.assertIn("if (process != 0 && s_counting) {", wrap)
         # The private bytes are read before the lock, never under it.
-        self.assertLess(wrap.index("dsa_gfx_private_bytes()"), wrap.index("std::lock_guard"))
-        identified = function(self.memory, "void dsa_gfx_memory_process_identified(")
+        self.assertLess(wrap.index("dsx_gfx_private_bytes()"), wrap.index("std::lock_guard"))
+        identified = function(self.memory, "void dsx_gfx_memory_process_identified(")
         self.assertIn("cost.identified_private = private_now;", identified)
-        forget = function(self.memory, "void dsa_gfx_memory_process_forget(")
+        forget = function(self.memory, "void dsx_gfx_memory_process_forget(")
         self.assertIn("s_costs.erase(puid);", forget)
 
     def test_nfr1_the_costs_are_listed_and_the_spare_memory_given_back(self):
-        self.assertIn("DSA_GFX_EXPORT size_t dsa_gfx_describe_device_costs(char* out, size_t capacity);",
+        self.assertIn("DSX_GFX_EXPORT size_t dsx_gfx_describe_device_costs(char* out, size_t capacity);",
                       self.header)
-        self.assertIn("DSA_GFX_EXPORT int dsa_gfx_give_back_spare(uint64_t* before, uint64_t* after);",
+        self.assertIn("DSX_GFX_EXPORT int dsx_gfx_give_back_spare(uint64_t* before, uint64_t* after);",
                       self.header)
-        listed = function(self.memory, 'extern "C" DSA_GFX_EXPORT size_t dsa_gfx_describe_device_costs(')
+        listed = function(self.memory, 'extern "C" DSX_GFX_EXPORT size_t dsx_gfx_describe_device_costs(')
         # Nine tab-separated fields, the name last, as core's parse_device_costs reads them.
         self.assertIn('"%llu\\t%u\\t%u\\t%d\\t%lld\\t%u\\t%lld\\t%llu\\t"', listed)
         self.assertIn("text += name;", listed)
-        given = function(self.memory, 'extern "C" DSA_GFX_EXPORT int dsa_gfx_give_back_spare(')
+        given = function(self.memory, 'extern "C" DSX_GFX_EXPORT int dsx_gfx_give_back_spare(')
         self.assertIn("emu->trimCommandPool();", given)
-        self.assertIn("dsa_gfx_compact_heaps();", given)
+        self.assertIn("dsx_gfx_compact_heaps();", given)
 
     def test_nfr1_the_renderer_process_uses_both(self):
         # dsa-gfx links the renderer and hands the adapter its entry points as a table.
-        entries = read(HERE.parents[2] / "dsa/graphics/host" / "sys" / "src" / "lib.rs")
-        self.assertIn("describe_device_costs: dsa_gfx_describe_device_costs,", entries)
-        self.assertIn("give_back_spare: dsa_gfx_give_back_spare,", entries)
+        entries = read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "sys" / "src" / "lib.rs")
+        self.assertIn("describe_device_costs: dsx_gfx_describe_device_costs,", entries)
+        self.assertIn("give_back_spare: dsx_gfx_give_back_spare,", entries)
         adapter = read(WINDOWS / "compositor" / "adapter.rs")
         self.assertIn("self.entry.device_costs()", adapter)
         self.assertIn("(self.entry.give_back_spare)(&mut before, &mut after)", adapter)

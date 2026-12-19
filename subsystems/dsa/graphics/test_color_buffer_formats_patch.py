@@ -2,7 +2,7 @@
 
 Qualcomm's Adreno X1-85 driver refused RGBA8 as gfxstream asks for it, the renderer found no
 memory type for ColorBuffers and stopped itself at every start. The order of the queries is
-dsa_color_buffer_formats.h, tested in tests/color_buffer_formats_test.cpp; these check that the
+dsx_color_buffer_formats.h, tested in tests/color_buffer_formats_test.cpp; these check that the
 renderer uses it and fails the start with a reason instead."""
 
 import re
@@ -33,7 +33,7 @@ class PatchTests(unittest.TestCase):
         self.text = added(self.patch)
 
     def test_pr3_each_format_is_asked_again_with_less(self):
-        self.assertIn("for (int i = 0; i < dsa::kFormatQueryCount; ++i) {", self.text)
+        self.assertIn("for (int i = 0; i < dsx::kFormatQueryCount; ++i) {", self.text)
         self.assertIn("dsaQueryImageFormat(vk, physdev, info, query.external)", self.text)
 
     def test_pr3_a_format_taken_without_the_handle_type_is_made_without_it(self):
@@ -53,8 +53,8 @@ class PatchTests(unittest.TestCase):
                                  "host/vulkan/VkCommonOperations.h"])
 
     def test_pr3_the_fetch_applies_0056_after_0055(self):
-        self.assertIn(" 0055 0056", read(HERE.parents[2] / "dsa/graphics/host" / "fetch.sh"))
-        fetch = read(HERE.parents[2] / "dsa/graphics/host" / "fetch.ps1")
+        self.assertIn(" 0055 0056", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.sh"))
+        fetch = read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.ps1")
         self.assertLess(fetch.index('"0055-*.patch"'), fetch.index('"0056-*.patch"'))
 
 

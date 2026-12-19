@@ -6,7 +6,7 @@
 #include <atomic>
 #include <cstdio>
 
-#include "dsa_shared_color_buffer.h"
+#include "dsx_shared_color_buffer.h"
 
 namespace dsa::hwc {
 
@@ -166,11 +166,11 @@ bool hostComposesYuv() { return gHostComposesYuv.load(); }
 
 bool hostComposes(uint32_t drmFourcc, uint32_t width, uint32_t height, int32_t dataspace,
                   bool hostComposesYuv) {
-    if (dsa_shared_color_buffer_yuv_layout(drmFourcc) == 0) {
+    if (dsx_shared_color_buffer_yuv_layout(drmFourcc) == 0) {
         return true;
     }
     return hostComposesYuv &&
-           dsa_shared_color_buffer_create_format(drmFourcc, width, height, 1) != kGlRgba &&
+           dsx_shared_color_buffer_create_format(drmFourcc, width, height, 1) != kGlRgba &&
            yuvColorOf(dataspace, height).has_value();
 }
 
@@ -190,8 +190,8 @@ bool UploadFailureLog::shouldLog(uint32_t* count) {
     return mCount == 1 || (mEvery > 0 && mCount % mEvery == 0);
 }
 
-bool UploadTally::uploaded(uint64_t nowNs, const dsa::UploadLayout& layout, std::string* line) {
-    dsa::UploadRate::Report report;
+bool UploadTally::uploaded(uint64_t nowNs, const dsx::UploadLayout& layout, std::string* line) {
+    dsx::UploadRate::Report report;
     if (!mRate.add(nowNs, layout.packedSize(), &report)) {
         return false;
     }

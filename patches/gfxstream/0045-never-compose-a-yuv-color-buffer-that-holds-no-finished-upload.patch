@@ -26,7 +26,7 @@ Three ways the composition could read zeros, none of which the guest's checks se
   checks its planes for a picture.
 
 Now each ColorBuffer records what its uploads left: none, part of one, or a whole picture
-(dsa_yuv_pictures.h). An upload counts its submitted and finished jobs; a failed one leaves the
+(dsx_yuv_pictures.h). An upload counts its submitted and finished jobs; a failed one leaves the
 picture part-written and the layout and queue family where the GPU left the image. A
 composition with a layer of a YUV ColorBuffer that holds no whole picture is refused before it is
 scheduled, so rcComposeWithoutPost answers 0, the hwcomposer posts nothing for that frame, and
@@ -62,10 +62,10 @@ diff --git a/host/FrameBuffer.cpp b/host/FrameBuffer.cpp
 +                                     .count());
 +}
 +
-+// DSA: the video pictures kept from the screen (dsa_yuv_pictures.h), counted under the
++// DSA: the video pictures kept from the screen (dsx_yuv_pictures.h), counted under the
 +// FrameBuffer's m_lock, which both of its callers hold.
-+static dsa::YuvPictureTally& dsaYuvPictures() {
-+    static dsa::YuvPictureTally tally;
++static dsx::YuvPictureTally& dsaYuvPictures() {
++    static dsx::YuvPictureTally tally;
 +    return tally;
 +}
 +
@@ -80,8 +80,8 @@ diff --git a/host/FrameBuffer.cpp b/host/FrameBuffer.cpp
 +    // guest process that copied the buffer up before its producer wrote it: a guest Vulkan
 +    // driver copies up every buffer a CPU writes that it imported before each of its
 +    // submissions, whoever owns the buffer then. Written, they would show as solid green; the
-+    // ColorBuffer keeps the picture it holds instead (dsa_yuv_pictures.h).
-+    if (dsa::yuvUploadHoldsNoPicture(frameworkFormat == FRAMEWORK_FORMAT_YV12, width, height,
++    // ColorBuffer keeps the picture it holds instead (dsx_yuv_pictures.h).
++    if (dsx::yuvUploadHoldsNoPicture(frameworkFormat == FRAMEWORK_FORMAT_YV12, width, height,
 +                                     static_cast<const uint8_t*>(bytes), size)) {
 +        std::string line;
 +        if (dsaYuvPictures().uploadRefused(dsaNowNs(), &line)) {
@@ -107,7 +107,7 @@ diff --git a/host/FrameBuffer.cpp b/host/FrameBuffer.cpp
 +        if (layer.composeMode == HWC2_COMPOSITION_SOLID_COLOR || layer.cbHandle == 0) {
 +            continue;
 +        }
-+        dsa::YuvPicture picture = dsa::YuvPicture::Unwritten;
++        dsx::YuvPicture picture = dsx::YuvPicture::Unwritten;
 +        if (!m_emulationVk->colorBufferAwaitsPicture(layer.cbHandle, &picture)) {
 +            continue;
 +        }
@@ -129,7 +129,7 @@ diff --git a/host/FrameBuffer.cpp b/host/FrameBuffer.cpp
 +    // DSA: a composition that would read a YUV ColorBuffer holding no finished upload is
 +    // refused before it is scheduled, and the guest posts nothing for that frame: the task's
 +    // window keeps its last frame, with the last picture that did land, instead of a solid
-+    // green one (dsa_yuv_pictures.h). Only the layers the buffer holds are looked at.
++    // green one (dsx_yuv_pictures.h). Only the layers the buffer holds are looked at.
 +    if (p->version == 1 && bufferSize >= sizeof(ComposeDevice)) {
 +        const size_t count = std::min<size_t>(
 +            p->numLayers, (bufferSize - sizeof(ComposeDevice)) / sizeof(ComposeLayer));
@@ -156,7 +156,7 @@ diff --git a/host/FrameBuffer.h b/host/FrameBuffer.h
      AsyncResult composeWithCallback(uint32_t bufferSize, void* buffer,
                               Post::CompletionCallback callback);
 +    // DSA: whether one of these layers reads a YUV ColorBuffer that holds no finished upload,
-+    // which a composition must not show (dsa_yuv_pictures.h). Counts it. Called with m_lock.
++    // which a composition must not show (dsx_yuv_pictures.h). Counts it. Called with m_lock.
 +    bool dsaCompositionAwaitsPicture(const ComposeLayer* layers, size_t count, uint32_t target);
  
      ~FrameBuffer();
@@ -170,7 +170,7 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
      const auto groups = boundedCopies(bufferImageCopies, dstBufferSize);
 +
 +    // DSA: how far the jobs got. A YUV ColorBuffer is composed only once an upload has
-+    // finished in it (dsa_yuv_pictures.h): until then its image holds zeros, or some planes
++    // finished in it (dsx_yuv_pictures.h): until then its image holds zeros, or some planes
 +    // of the new picture beside the old, and zeros show as solid green. A job that fails also
 +    // leaves the image where the GPU left it, not where the bookkeeping said: the first job
 +    // takes it to the transfer layout on this queue, and only the last gives it back.
@@ -193,7 +193,7 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
 +                    info->currentQueueFamilyIndex = family;
 +                }
 +            }
-+            info->picture = dsa::yuvPictureAfterUpload(info->picture, jobs, started, finished);
++            info->picture = dsx::yuvPictureAfterUpload(info->picture, jobs, started, finished);
 +        }
 +    } uploadEnd{colorBufferInfo, mQueueFamilyIndex, groups.size(),
 +                colorBufferInfo->currentLayout, colorBufferInfo->currentQueueFamilyIndex};
@@ -217,7 +217,7 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
  }
  
 +bool VkEmulation::colorBufferAwaitsPicture(uint32_t colorBufferHandle,
-+                                           dsa::YuvPicture* picture) {
++                                           dsx::YuvPicture* picture) {
 +    // Under the lock every upload holds from its first job to its last, so an upload on
 +    // another render thread is either not begun or finished, never half way.
 +    std::lock_guard<std::mutex> lock(mMutex);
@@ -230,7 +230,7 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
 +        format != VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM) {
 +        return false;
 +    }
-+    if (dsa::yuvPictureComposable(colorBufferInfo->picture)) {
++    if (dsx::yuvPictureComposable(colorBufferInfo->picture)) {
 +        return false;
 +    }
 +    *picture = colorBufferInfo->picture;
@@ -246,8 +246,8 @@ diff --git a/host/vulkan/VkCommonOperations.h b/host/vulkan/VkCommonOperations.h
 @@ -38,6 +38,7 @@
  #include "ExternalObjectManager.h"
  #include "FrameworkFormats.h"
- #include "dsa_device_remake.h"
-+#include "dsa_yuv_pictures.h"
+ #include "dsx_device_remake.h"
++#include "dsx_yuv_pictures.h"
  #include "aemu/base/Optional.h"
  #include "aemu/base/ThreadAnnotations.h"
  #include "gfxstream/host/BackendCallbacks.h"
@@ -255,9 +255,9 @@ diff --git a/host/vulkan/VkCommonOperations.h b/host/vulkan/VkCommonOperations.h
          VkImageLayout currentLayout = VK_IMAGE_LAYOUT_UNDEFINED;
          uint32_t currentQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
  
-+        // DSA: what the uploads have left in the image (dsa_yuv_pictures.h). A ColorBuffer made
++        // DSA: what the uploads have left in the image (dsx_yuv_pictures.h). A ColorBuffer made
 +        // again on a new device starts over with none.
-+        dsa::YuvPicture picture = dsa::YuvPicture::Unwritten;
++        dsx::YuvPicture picture = dsx::YuvPicture::Unwritten;
 +
          bool glExported = false;
          bool externalMemoryCompatible = false;
@@ -268,7 +268,7 @@ diff --git a/host/vulkan/VkCommonOperations.h b/host/vulkan/VkCommonOperations.h
 +    // DSA: a YUV ColorBuffer whose image holds no finished upload (never written, or left
 +    // part-written by a failed one), with what it holds in `picture`. A composition must not
 +    // read it: its zeros show as solid green. False for any other ColorBuffer.
-+    bool colorBufferAwaitsPicture(uint32_t colorBufferHandle, dsa::YuvPicture* picture);
++    bool colorBufferAwaitsPicture(uint32_t colorBufferHandle, dsx::YuvPicture* picture);
  
      struct BufferInfo {
          ExternalMemoryInfo memory;

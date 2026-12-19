@@ -11,10 +11,10 @@ PATCH_0005 = Path(__file__).resolve().parents[3] / "patches" / "gfxstream" / "00
 PATCH_0006 = Path(__file__).resolve().parents[3] / "patches" / "gfxstream" / "0006-reject-vulkan-handles-the-host-does-not-know.patch"
 PATCH_0008 = Path(__file__).resolve().parents[3] / "patches" / "mesa" / "0008-work-without-a-virtio-gpu-device.patch"
 HWC_HOST_RENDERER = Path(__file__).resolve().parents[3] / "subsystems/dsa/guest" / "hwcomposer" / "src" / "host_renderer.cpp"
-HOST_FETCH = Path(__file__).resolve().parents[3] / "dsa/graphics" / "host" / "fetch.ps1"
-SHARED_HANDLE = Path(__file__).resolve().parents[3] / "dsa/graphics" / "include" / "dsa_shared_color_buffer.h"
+HOST_FETCH = Path(__file__).resolve().parents[3] / "dsx/hal/graphics" / "renderer" / "fetch.ps1"
+SHARED_HANDLE = Path(__file__).resolve().parents[3] / "dsx/hal/graphics" / "include" / "dsx_shared_color_buffer.h"
 VULKAN_CMAKE = Path(__file__).resolve().parent / "cmake" / "vulkan.cmake"
-HOST_BACKEND = Path(__file__).resolve().parents[3] / "dsa/graphics" / "host" / "dsa_gfx_backend.cpp"
+HOST_BACKEND = Path(__file__).resolve().parents[3] / "dsx/hal/graphics" / "renderer" / "dsx_gfx_backend.cpp"
 FETCH = Path(__file__).resolve().parent / "fetch.sh"
 
 
@@ -72,12 +72,12 @@ class HvSocketPatchTests(unittest.TestCase):
         # reach one host ColorBuffer, so its handle comes from the buffer's ID, opened if
         # another process made it and created only if none has.
         patch = PATCH_0002.read_text()
-        self.assertIn('#include "dsa_shared_color_buffer.h"', patch)
-        self.assertIn("dsa_shared_color_buffer_handle(bufferId)", patch)
+        self.assertIn('#include "dsx_shared_color_buffer.h"', patch)
+        self.assertIn("dsx_shared_color_buffer_handle(bufferId)", patch)
         self.assertIn("rcOpenColorBuffer2(rcEnc, hostHandle) != 0", patch)
         self.assertIn("rcCreateColorBufferWithHandle(rcEnc, width, height, glFormat, hostHandle)", patch)
         header = SHARED_HANDLE.read_text()
-        self.assertIn("DSA_SHARED_COLOR_BUFFER_BIT 0x80000000u", header)
+        self.assertIn("DSX_SHARED_COLOR_BUFFER_BIT 0x80000000u", header)
         self.assertIn("${GRAPHICS_INCLUDE_DIR}", VULKAN_CMAKE.read_text())
 
     def test_fr3_imported_buffer_color_buffer_has_the_buffers_format(self):
@@ -85,11 +85,11 @@ class HvSocketPatchTests(unittest.TestCase):
         # ColorBuffer's memory, so every process creates it in that format.
         # Behaviour: fr3_shared_color_buffer_has_the_format_of_its_gralloc_buffer.
         patch = PATCH_0002.read_text()
-        self.assertIn("dsa_shared_color_buffer_gl_format(cros_handle->format)", patch)
+        self.assertIn("dsx_shared_color_buffer_gl_format(cros_handle->format)", patch)
         # The hwcomposer picks the same format through the YUV-aware helper, which falls back
-        # to dsa_shared_color_buffer_gl_format, as the copy-up patch makes the driver do.
+        # to dsx_shared_color_buffer_gl_format, as the copy-up patch makes the driver do.
         self.assertIn(
-            "dsa_shared_color_buffer_create_format(buffer.format, width, height,",
+            "dsx_shared_color_buffer_create_format(buffer.format, width, height,",
             HWC_HOST_RENDERER.read_text(),
         )
 
@@ -142,7 +142,7 @@ class HvSocketPatchTests(unittest.TestCase):
         # Sending every allocation whole with every submit makes each frame wait for tens of
         # megabytes to cross the socket. Behaviour: tests/shadow_blocks_test.cpp.
         patch = PATCH_0003.read_text()
-        self.assertIn('#include "dsa_shadow_blocks.h"', patch)
+        self.assertIn('#include "dsx_shadow_blocks.h"', patch)
         self.assertIn("info.shadowBlocks->changed(info.ptr)", patch)
         self.assertIn("it->second.shadowBlocks->refresh(it->second.ptr);", patch)
         flush = patch[patch.index("ResourceTracker::flushShadowedMemory"):

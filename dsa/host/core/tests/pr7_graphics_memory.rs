@@ -347,7 +347,8 @@ fn pr7_a_capped_window_holds_a_layout_in_which_only_the_cap_refuses_a_grant() {
     // The renderer lays a capped window out the same way.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let header =
-        std::fs::read_to_string(root.join("graphics/include/dsa_graphics_memory.h")).unwrap();
+        std::fs::read_to_string(root.join("../dsx/hal/graphics/include/dsx_graphics_memory.h"))
+            .unwrap();
     for line in [
         "    while ((uint64_t(1) << cls) < granules) ++cls;",
         "    return capGranules ? capClassOf(capGranules) + 1 : 0;",
@@ -578,7 +579,8 @@ fn pr7_the_grants_header_is_the_one_the_renderer_and_the_kernel_read() {
     // The renderer's and the guest kernel's layout.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let header =
-        std::fs::read_to_string(root.join("graphics/include/dsa_graphics_memory.h")).unwrap();
+        std::fs::read_to_string(root.join("../dsx/hal/graphics/include/dsx_graphics_memory.h"))
+            .unwrap();
     for line in [
         "inline constexpr char kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '3'};",
         "inline constexpr uint64_t kGraphicsGranule = 64 * 1024;",

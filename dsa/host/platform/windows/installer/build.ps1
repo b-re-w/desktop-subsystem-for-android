@@ -144,14 +144,14 @@ if ($avbModulus) {
     Write-Warning "no -AvbKey: this build's service boots every image unverified"
 }
 # gfxstream's renderer is linked into dsa-gfx.exe from its static library: -GfxstreamBackend
-# names the folder with dsa_gfx_backend.lib and dsa_gfx_backend.link (the dist\lib of
-# dsa/graphics/host/build.ps1), or a local graphics build's is taken. No library is installed
+# names the folder with dsx_gfx_backend.lib and dsx_gfx_backend.link (the dist\lib of
+# dsx/hal/graphics/renderer/build.ps1), or a local graphics build's is taken. No library is installed
 # beside dsa-gfx.exe. A test package (-PlaceholderKernel) without one gets a dsa-gfx.exe that
 # starts and says it has no renderer.
 $localRenderer = Join-Path $dsa "..\..\..\.scratch\$localGraphics\dist\lib"
 $gfxstreamDir = if ($GfxstreamBackend) {
     $GfxstreamBackend
-} elseif (Test-Path (Join-Path $localRenderer "dsa_gfx_backend.lib")) {
+} elseif (Test-Path (Join-Path $localRenderer "dsx_gfx_backend.lib")) {
     $localRenderer
 } elseif ($PlaceholderKernel) {
     $null
@@ -160,8 +160,8 @@ $gfxstreamDir = if ($GfxstreamBackend) {
 }
 $rendererFeature = @()
 if ($gfxstreamDir) {
-    if (-not (Test-Path (Join-Path $gfxstreamDir "dsa_gfx_backend.lib"))) {
-        throw "-GfxstreamBackend $gfxstreamDir holds no dsa_gfx_backend.lib"
+    if (-not (Test-Path (Join-Path $gfxstreamDir "dsx_gfx_backend.lib"))) {
+        throw "-GfxstreamBackend $gfxstreamDir holds no dsx_gfx_backend.lib"
     }
     $gfxstreamDir = (Resolve-Path $gfxstreamDir).Path
     $rendererFeature = @("--features", "dsa-host-windows/gfxstream")
@@ -169,11 +169,11 @@ if ($gfxstreamDir) {
 Push-Location $dsa
 try {
     # The renderer's folder is in the environment for this one cargo command only.
-    if ($gfxstreamDir) { $env:DSA_GFX_BACKEND_DIR = $gfxstreamDir }
+    if ($gfxstreamDir) { $env:DSX_GFX_BACKEND_DIR = $gfxstreamDir }
     cargo build --release --target $rustTarget -p dsa-host-windows --bin dsa-hostd --bin dsa-wm --bin dsa-tray --bin dsa-gfx --bin dsa-app-window --bin dsa-portable -p dsa-cli --bin dsa @rendererFeature
     if ($LASTEXITCODE -ne 0) { throw "cargo build for $rustTarget failed (rustup target add $rustTarget adds the target)" }
 } finally {
-    Remove-Item Env:DSA_GFX_BACKEND_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:DSX_GFX_BACKEND_DIR -ErrorAction SilentlyContinue
     Pop-Location
 }
 $built = Join-Path $dsa "target\$rustTarget\release"

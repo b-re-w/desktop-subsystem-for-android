@@ -13,8 +13,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches" / "gfxstream"
-INCLUDE = HERE.parents[2] / "dsa/graphics/include"
-HOST = HERE.parents[2] / "dsa/graphics/host"
+INCLUDE = HERE.parents[2] / "dsx/hal/graphics/include"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
 WINDOWS = HERE.parents[2] / "dsa" / "host" / "platform" / "windows" / "src"
 
 
@@ -34,9 +34,9 @@ class AllocationReasonsPatchTests(unittest.TestCase):
     def test_nfr1_both_silent_paths_are_said_once_and_noted(self):
         self.assertIn('dsaSayCopied(4, "the guest never said the device maps the shared graphics '
                       'memory");', self.body)
-        self.assertIn("dsa::noteAllocation(dsa::AllocationWhy::DeviceNotShared);", self.body)
+        self.assertIn("dsx::noteAllocation(dsx::AllocationWhy::DeviceNotShared);", self.body)
         self.assertIn("dsaSayCopied(5, \"a gfxstream feature", self.body)
-        self.assertIn("dsa::noteAllocation(dsa::AllocationWhy::FeatureAllocates);", self.body)
+        self.assertIn("dsx::noteAllocation(dsx::AllocationWhy::FeatureAllocates);", self.body)
         # The early return that said nothing is gone.
         self.assertIn("-            if (!deviceInfo || !deviceInfo->dsaMapsSharedMemory) return "
                       "std::nullopt;", self.patch)
@@ -45,33 +45,33 @@ class AllocationReasonsPatchTests(unittest.TestCase):
         for why in ("DedicatedImage", "MoreThanImportGives", "NoHostImport", "ImportAlignment",
                     "RegionRefused", "TypeRefused", "ImportRefused", "Granted", "Imported",
                     "GpuOnly"):
-            self.assertIn(f"dsa::noteAllocation(dsa::AllocationWhy::{why});", self.body, why)
+            self.assertIn(f"dsx::noteAllocation(dsx::AllocationWhy::{why});", self.body, why)
 
     def test_nfr1_the_grant_is_noted_just_before_its_import(self):
         # The import is a context line of the patch, so it is looked up in the whole patch.
-        granted = self.patch.index("dsa::noteAllocation(dsa::AllocationWhy::Granted);")
+        granted = self.patch.index("dsx::noteAllocation(dsx::AllocationWhy::Granted);")
         imported = self.patch.index("if (vk->vkAllocateMemory(device, &info, pAllocator, pMemory)")
         self.assertLess(granted, imported)
 
     def test_nfr1_the_hook_takes_the_note_and_lists_each_guest_allocation(self):
-        memory = read(HOST / "dsa_gfx_memory.cpp")
-        self.assertIn("const dsa::AllocationWhy why = dsa::takeAllocationNote();", memory)
+        memory = read(HOST / "dsx_gfx_memory.cpp")
+        self.assertIn("const dsx::AllocationWhy why = dsx::takeAllocationNote();", memory)
         # Taken before the driver is called, so a failed call leaves no note behind.
-        self.assertLess(memory.index("dsa::takeAllocationNote();"),
+        self.assertLess(memory.index("dsx::takeAllocationNote();"),
                         memory.index("VkResult result = entries.allocate("))
         self.assertIn("allocation.dedicated = dedicated_to(info);", memory)
-        self.assertIn("dsa_gfx_describe_guest_allocations(char* out, size_t capacity)", memory)
-        self.assertIn("dsa::allocationColumns(record)", memory)
-        header = read(HOST / "dsa_gfx_backend.h")
-        self.assertIn("DSA_GFX_EXPORT size_t dsa_gfx_describe_guest_allocations(", header)
+        self.assertIn("dsx_gfx_describe_guest_allocations(char* out, size_t capacity)", memory)
+        self.assertIn("dsx::allocationColumns(record)", memory)
+        header = read(HOST / "dsx_gfx_backend.h")
+        self.assertIn("DSX_GFX_EXPORT size_t dsx_gfx_describe_guest_allocations(", header)
 
     def test_nfr1_the_list_reaches_the_memory_snapshot_file(self):
         adapter = read(WINDOWS / "compositor" / "adapter.rs")
-        self.assertIn('b"dsa_gfx_describe_guest_allocations\\0"', adapter)
+        self.assertIn('b"dsx_gfx_describe_guest_allocations\\0"', adapter)
         self.assertIn("color_buffers_with_allocations(colors, allocations)", adapter)
 
     def test_nfr1_the_note_header_has_its_test(self):
-        self.assertIn("inline AllocationWhy takeAllocationNote()", read(INCLUDE / "dsa_allocation_note.h"))
+        self.assertIn("inline AllocationWhy takeAllocationNote()", read(INCLUDE / "dsx_allocation_note.h"))
         self.assertIn("allocation_note_test.cpp", read(HERE / "tests" / "test.sh"))
 
     def test_pr3_every_context_line_starts_with_a_space(self):

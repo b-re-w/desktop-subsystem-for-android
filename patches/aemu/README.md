@@ -5,7 +5,7 @@ DSA's patches to aemu, the base library gfxstream's host renderer builds on.
 - Upstream: https://android.googlesource.com/platform/hardware/google/aemu
 - Revision the patches apply to: `3ff20aed307f55bc4ae865373d07bf76c9efa43c`
 
-`dsa/graphics/host/fetch.sh` and `fetch.ps1` fetch the revision above into `.scratch/` and
+`dsx/hal/graphics/renderer/fetch.sh` and `fetch.ps1` fetch the revision above into `.scratch/` and
 apply these patches in number order, after the gfxstream patches in `../gfxstream/`.
 
 ## Upstream pull request

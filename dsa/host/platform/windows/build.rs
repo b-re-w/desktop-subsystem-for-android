@@ -42,14 +42,14 @@ fn main() {
     embed_with("dsa-app-window", names::APP_WINDOW, None, ICON, extra);
 }
 
-include!("../../../graphics/host/sys/link_renderer.rs");
+include!("../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");
 
 /// Links gfxstream's renderer into dsa-gfx.exe and the tests that play it (see
 /// link_renderer.rs), and gives dsa-gfx.exe a PDB: the archive's objects carry the renderer's
 /// debug information, so a crash in the renderer, or in a GPU driver it calls, can be read
 /// with the debugger, as with gfxstream_backend.pdb before. Nothing ships the PDB.
 fn link_windows_renderer() {
-    if link_renderer() && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+    if link_renderer("dsa-gfx") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         for arg in ["/DEBUG", "/OPT:REF", "/OPT:ICF"] {
             println!("cargo:rustc-link-arg-bin=dsa-gfx={arg}");
         }

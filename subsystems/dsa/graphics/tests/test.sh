@@ -10,8 +10,8 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../../.." && pwd)"
 # The headers the guest driver and the host renderer share, and the renderer's own.
-include="$root/dsa/graphics/include"
-host="$root/dsa/graphics/host"
+include="$root/dsx/hal/graphics/include"
+host="$root/dsx/hal/graphics/renderer"
 scratch="$(cd "${1:-$root/.scratch}" && pwd)"
 out="$scratch/graphics-tests"
 cxx="${CXX:-c++}"
@@ -144,13 +144,13 @@ mkdir -p "$out"
     "$here/allocation_note_test.cpp" -o "$out/allocation_note_test"
 "$out/allocation_note_test"
 
-# When the renderer trims what a guest's device left behind (patch 0049, dsa_gfx_memory.cpp).
+# When the renderer trims what a guest's device left behind (patch 0049, dsx_gfx_memory.cpp).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
     "$here/device_gone_trim_test.cpp" -o "$out/device_gone_trim_test"
 "$out/device_gone_trim_test"
 
 # When the renderer's trim thread looks: with no new work it sleeps with no time limit
-# (dsa_trim_wake.h, dsa_gfx_memory.cpp).
+# (dsx_trim_wake.h, dsx_gfx_memory.cpp).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
     "$here/trim_wake_test.cpp" -o "$out/trim_wake_test"
 "$out/trim_wake_test"

@@ -12,8 +12,8 @@ diff --git a/guest/OpenglSystemCommon/HvSocketStream.cpp b/guest/OpenglSystemCom
 +++ b/guest/OpenglSystemCommon/HvSocketStream.cpp
 @@ -15,6 +15,7 @@
  
- #include "dsa_graphics_memory.h"
- #include "dsa_spare_pages.h"
+ #include "dsx_graphics_memory.h"
+ #include "dsx_spare_pages.h"
 +#include "host_socket.h"
  
  HvSocketStream::HvSocketStream(size_t buffer_size, uint32_t port)

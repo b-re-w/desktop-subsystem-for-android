@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches" / "gfxstream"
-HOST = HERE.parents[2] / "dsa/graphics/host"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
 
 
 def read(path):

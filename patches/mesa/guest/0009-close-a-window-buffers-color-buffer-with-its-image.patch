@@ -99,7 +99,7 @@ index 5e49ed58..0660b227 100644
                                  reinterpret_cast<void**>(ptr));
 @@ -175,13 +232,14 @@ uint32_t MinigbmGralloc::getHostHandle(const native_handle_t* handle) {
      // ColorBuffer, so its handle is derived from the buffer ID the allocator writes into
-     // the gralloc handle (dsa_shared_color_buffer.h). The first process to use the buffer
+     // the gralloc handle (dsx_shared_color_buffer.h). The first process to use the buffer
      // creates the ColorBuffer with that handle; the others open it. Each process holds one
 -    // reference, cached per buffer ID and dropped with rcCloseColorBuffer on release.
 +    // reference, cached per buffer ID and dropped with rcCloseColorBuffer when its last
@@ -154,7 +154,7 @@ index 7f1d0598..a847c1ad 100644
 +
      // The renderControl encoder of the calling thread's host connection.
      ExtendedRCEncoderContext* renderControl();
-     // Whether the host makes YUV ColorBuffers (dsa_shared_color_buffer.h). Asked once.
+     // Whether the host makes YUV ColorBuffers (dsx_shared_color_buffer.h). Asked once.
 @@ -75,7 +92,7 @@ class MinigbmGralloc : public Gralloc {
  
      std::unique_ptr<VirtGpuDevice> mDevice;

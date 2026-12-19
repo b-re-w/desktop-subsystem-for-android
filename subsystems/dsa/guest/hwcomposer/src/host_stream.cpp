@@ -10,9 +10,15 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "dsa_spare_pages.h"
+#include "dsx_spare_pages.h"
 #include "host_socket.h"
 #include "log.h"
+
+// The shared core's graphics headers declare their names in dsx; DSA's code finds them as
+// its own.
+namespace dsa {
+using namespace dsx;
+}  // namespace dsa
 
 namespace dsa::hwc {
 
@@ -60,7 +66,7 @@ int HostStream::commitBuffer(size_t size) {
     // it. The buffer grows to the largest command the hwcomposer ever sent (a picture a CPU
     // wrote goes up through it), so the pages past its first part go back when the guest
     // reclaims page cache, as the apps' streams do, and steady frames reuse them in place.
-    dsa::releaseSparePages(mBuffer, size);
+    dsx::releaseSparePages(mBuffer, size);
     return result;
 }
 

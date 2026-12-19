@@ -5,11 +5,11 @@
 //! The guest's graphics streams are served through it. Each task's frames reach the window
 //! manager one of two ways:
 //!
-//! - On the GPU (`dsa_gfx_set_display_iosurface_callbacks`): the renderer asks the window
+//! - On the GPU (`dsx_gfx_set_display_iosurface_callbacks`): the renderer asks the window
 //!   manager for an `IOSurface` to put a display's frame in, imports it into Vulkan
 //!   (`VK_EXT_metal_objects`), copies the frame into it, and says when it is there. Nothing
 //!   passes through memory.
-//! - Read back (`dsa_gfx_set_display_pixels_callback`): the frame is read to memory as RGBA
+//! - Read back (`dsx_gfx_set_display_pixels_callback`): the frame is read to memory as RGBA
 //!   and the window manager writes it into the surface. Used where the GPU path cannot start.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use dsa_gfx_sys::EntryPoints;
+use dsx_gfx_sys::EntryPoints;
 
 pub use dsx_window::wm::frame_sink::FrameSink;
 
@@ -198,7 +198,9 @@ impl Renderer {
         if let Some(dir) = frameworks {
             preload_vulkan_loader(dir)?;
         }
-        // SAFETY: each entry point is called as dsa_gfx_backend.h describes it: the
+        // The renderer's threads and its lines on standard error go by DSA's program name.
+        entry.set_program_name(dsa_host_core::renderer::RENDERER_PROGRAM);
+        // SAFETY: each entry point is called as dsx_gfx_backend.h describes it: the
         // presentation after the start, the sink kept for as long as the renderer runs.
         unsafe {
             if (entry.init)(display.0, display.1) != 0 {

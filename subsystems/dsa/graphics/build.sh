@@ -4,9 +4,12 @@
 set -euo pipefail
 
 # DSA_GRAPHICS_TARGET=host-macos builds the host renderer for macOS instead, on Vulkan
-# through MoltenVK; the guest libraries are the same for every host.
+# through MoltenVK; the guest libraries are the same for every host. The renderer is built for
+# the macOS that DSA's app declares in its Info.plist.
 if [[ "${DSA_GRAPHICS_TARGET:-guest}" == host-macos ]]; then
-    exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/dsa/graphics/host/build-macos.sh" "$@"
+    repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+    export DSX_GFX_APP_PLIST="$repo/dsa/host/platform/macos/packaging/Info.plist"
+    exec bash "$repo/dsx/hal/graphics/renderer/build-macos.sh" "$@"
 fi
 
 # The guest architecture: x86_64 (default) or arm64. DSA_GUEST_ARCH selects it.

@@ -25,7 +25,7 @@ on:
   #   branches: [develop]
   #   paths:
   #     - "subsystems/dsa/guest/image/**"
-  #     - "dsa/graphics/**"
+  #     - "dsx/hal/graphics/**"
   #     - "subsystems/dsa/graphics/**"
   #     - "patches/**"
   #     - "dsa/kernel/**"
@@ -699,7 +699,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'patches/**', '.github/scripts/linux-vm/**') }}
+          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
 
       # crosvm's build script runs a uv script; a cache miss is the only time it runs here.
       - name: Set up uv
@@ -737,10 +737,10 @@ jobs:
         working-directory: dsa
         run: |
           renderer="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream"
-          DSA_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
+          DSX_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
             --test widgets --test system_screens --test media --test graphics --test resize --test dns --test disk --test overlays --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/boot-checks.json"
-          DSA_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
+          DSX_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
             --message-format=json-render-diagnostics >> "$RUNNER_TEMP/boot-checks.json"
           out="$GITHUB_WORKSPACE/.scratch/boot-checks"
           mkdir -p "$out/tests" "$out/bin"
