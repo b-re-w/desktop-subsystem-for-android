@@ -51,6 +51,9 @@
 //! widget window's card and menu in that look; `widget_automation` is a widget window's UI
 //! Automation tree.
 
+#[cfg(windows)]
+#[path = "compositor/background.mingw.rs"]
+pub mod background;
 pub mod blank_frames;
 pub mod blank_windows;
 pub mod caption;
