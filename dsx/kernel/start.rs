@@ -237,6 +237,9 @@ pub struct HostTable {
     /// A page the kernel is done with goes back to the one process that maps it
     /// ([`Spaces::own_home`]).
     page_home: unsafe extern "sysv64" fn(at: u64, space: u64, guest: u64) -> u64,
+    /// A piece of the kernel's memory holds pages of one process alone, or does not any more
+    /// ([`Spaces::own_piece`]).
+    piece_own: unsafe extern "sysv64" fn(at: u64, space: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -1375,6 +1378,12 @@ extern "sysv64" fn page_home(at: u64, space: u64, guest: u64) -> u64 {
     u64::from(spaces.own_home(at, space, guest))
 }
 
+extern "sysv64" fn piece_own(at: u64, space: u64) {
+    if let Some(spaces) = spaces() {
+        spaces.own_piece(at, space.checked_sub(1));
+    }
+}
+
 extern "sysv64" fn user_word(
     thread: u64,
     address: u64,
@@ -1774,6 +1783,7 @@ on_the_hosts_stack! {
     table_page_copy_for => page_copy_for;
     table_user_word => user_word;
     table_page_home => page_home;
+    table_piece_own => piece_own;
 }
 
 extern "sysv64" {
@@ -1886,6 +1896,7 @@ extern "sysv64" {
     fn table_page_copy_for(to: u64, from: u64, space: u64) -> u64;
     fn table_user_word(thread: u64, address: u64, op: u64, operand: u64, expected: u64) -> u64;
     fn table_page_home(at: u64, space: u64, guest: u64) -> u64;
+    fn table_piece_own(at: u64, space: u64);
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -2138,6 +2149,7 @@ pub fn run_with(
         page_copy_for: table_page_copy_for,
         user_word: table_user_word,
         page_home: table_page_home,
+        piece_own: table_piece_own,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

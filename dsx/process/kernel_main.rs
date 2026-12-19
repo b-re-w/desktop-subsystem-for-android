@@ -297,9 +297,11 @@ fn tell_memory_when_asked(guests: &'static dsx_process::guests::Guests) {
             while unsafe { WaitForSingleObject(event as _, INFINITE) } == WAIT_OBJECT_0 {
                 let held = guests.memory();
                 eprintln!(
-                    "memory: the kernel's own {} KiB, shared with guest processes {} KiB",
+                    "memory: the kernel's own {} KiB, shared with guest processes {} KiB, \
+                     in pieces of one guest process alone (its own) {} KiB",
                     held.alone >> 10,
-                    held.shared >> 10
+                    held.shared >> 10,
+                    held.own >> 10
                 );
             }
         });
