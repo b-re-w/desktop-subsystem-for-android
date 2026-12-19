@@ -127,6 +127,9 @@ pub fn start_pinned(host_api: &Path, package: &str, id: &str) -> Result<(), Stri
 
 type Reports = Arc<Mutex<Box<dyn FrameSender>>>;
 
+/// The build the window host names itself by when it watches and saves the key maps.
+const KEY_MAP_BUILD: &str = "dsa-app-window key map";
+
 fn report(reports: &Reports, message: FromHost) {
     if let Ok(mut sender) = reports.lock() {
         let _ = sender.send(&encode_body(report_to_wire(&message)));
@@ -1221,8 +1224,48 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         })
         .map_err(|e| format!("the drags out of the windows could not start: {e}"))?;
 
-    // The app's keyboard to touch maps, whose touches go out with the windows' input.
-    super::key_map::start(&setup.package, setup.host_api.clone(), input.clone());
+    // The app's keyboard to touch maps, whose touches go out with the windows' input. The maps
+    // are watched on the service's local API, and again when its socket appears in its folder.
+    let key_maps = {
+        let host_api = setup.host_api.clone();
+        let connect: dsa_host_core::key_map_follow::Connect =
+            Arc::new(move || -> Box<dyn Connector> {
+                Box::new(UnixLocalConnector {
+                    path: host_api.clone(),
+                })
+            });
+        Box::new(dsa_host_core::key_map_follow::ServiceFeed {
+            connect,
+            service: dsa_host_core::key_map_follow::ServiceKeyMaps {
+                build: KEY_MAP_BUILD,
+            },
+            starts: Box::new(dsa_host_unix::socket_starts::SocketStarts::new(
+                setup.host_api.clone(),
+            )),
+        }) as Box<dyn dsa_host_core::key_map_follow::KeyMapFeed>
+    };
+    let maps_run = super::key_map::start(
+        &setup.package,
+        Some(key_maps),
+        input.clone(),
+        &dsa_host_core::key_map::KEY_MAPS,
+    );
+    // The controllers are heard in this window host too, on the main queue as GameController
+    // says they change: the key window's map works the controls bound to them. They reach
+    // Android through the window manager, as before.
+    if maps_run {
+        let (signals, _) = dsa_host_core::gamepads::pad_signals();
+        let changes = Mutex::new(dsa_host_core::gamepads::PadChanges::default());
+        crate::devices::gamepads::start(signals.with_listener(Arc::new(move |pads: &[_]| {
+            let changed = changes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .changed(pads);
+            for (pad_input, connected) in changed {
+                super::key_map::pad(pad_input, connected);
+            }
+        })));
+    }
 
     STATE.with(|state| {
         let mut state = state.borrow_mut();
