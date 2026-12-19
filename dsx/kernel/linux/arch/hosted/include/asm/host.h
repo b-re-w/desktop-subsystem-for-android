@@ -50,6 +50,11 @@ struct hosted_about {
 /* What a file is opened to do (file_open), either or both, and the place of its end. */
 #define HOSTED_READ	1UL
 #define HOSTED_WRITE	2UL
+/*
+ * Added to both: the file is read and written past the host's cache, in whole sectors from
+ * memory that begins at a page.
+ */
+#define HOSTED_DIRECT	4UL
 #define HOSTED_END	(~0UL)
 /* A time that is to stay as it is (file_set_times). */
 #define HOSTED_STAYS	LONG_MIN
