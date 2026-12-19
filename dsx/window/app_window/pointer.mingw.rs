@@ -11,7 +11,7 @@
 //! mouse messages; the few mouse messages it still makes from them are dropped.
 //!
 //! While a pointer capture of the task's app holds the mouse, the window locks the pointer
-//! (`dsa_host_core::pointer_lock`, with the system's calls in [`super::pointer_lock`]): the
+//! (`crate::pointer_lock`, with the system's calls in [`super::pointer_lock`]): the
 //! mouse's own motion, buttons and wheel go to the app as a captured mouse, and none of the
 //! mouse messages go out as pointer events. Touch and pen go on as before. The key map's mouse
 //! view locks it the same way while no app holds capture; its motion then goes to the key map
@@ -26,14 +26,14 @@ use std::cell::{Cell, RefCell};
 use std::sync::mpsc::Sender;
 
 use crate::compositor::log::{input_trace, input_trace_on};
-use dsa_host_core::compositor::overlay_windows::InputRemap;
-use dsa_host_core::compositor::window_sizing::{frame_placement, FramePlacement};
-use dsa_host_core::drag::{DragOut, LeaveWatch};
-use dsa_host_core::input::{
+use crate::compositor::overlay_windows::InputRemap;
+use crate::compositor::window_sizing::{frame_placement, FramePlacement};
+use crate::drag::{DragOut, LeaveWatch};
+use crate::input::{
     buttons, Capture, ContactPhase, InputEvent, MouseButton, PointerAction, PointerMapper,
     PointerTool, WindowGeometry, WindowInput,
 };
-use dsa_host_core::pointer_lock::{LockStep, PointerLock};
+use crate::pointer_lock::{LockStep, PointerLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -64,7 +64,7 @@ use super::pointer_lock::RawDecoder;
 const WM_MOUSELEAVE: u32 = 0x02a3;
 
 /// The window property the tablet service reads, and the behaviours it turns off in the
-/// window: press and hold, its feedback, and flicks. Android has its own long press, and
+/// window: press and hold, its feedback, and flicks. The guest has its own long press, and
 /// Windows must not hold a contact back to see whether it is one.
 const TABLET_SERVICE_PROPERTY: &str = "MicrosoftTabletPenServiceProperty";
 const TABLET_DISABLE_PRESSANDHOLD: usize = 0x0000_0001;
@@ -422,7 +422,7 @@ impl PointerWindow {
     }
 
     /// Takes a step of the pointer lock, does what it asks of the system, and sends what it
-    /// sends Android.
+    /// sends the guest.
     unsafe fn lock_step(
         &self,
         hwnd: HWND,
@@ -561,7 +561,7 @@ impl PointerWindow {
                 task_id: self.task_id,
                 x,
                 y,
-                tool: dsa_protocol::control::PointerTool::Mouse as i32,
+                tool: dsx_protocol::control::PointerTool::Mouse as i32,
                 pointer_id: 0,
             },
         );
@@ -884,7 +884,11 @@ unsafe fn client_origin(hwnd: HWND) -> (i32, i32) {
 }
 
 /// The size of the window's client area, in its pixels.
-pub(super) unsafe fn client_size(hwnd: HWND) -> (u32, u32) {
+///
+/// # Safety
+///
+/// `hwnd` is a window; a handle that is not one reads as an empty client area.
+pub unsafe fn client_size(hwnd: HWND) -> (u32, u32) {
     let mut rect = RECT {
         left: 0,
         top: 0,

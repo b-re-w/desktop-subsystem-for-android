@@ -20,7 +20,7 @@
 
 pub mod accessibility;
 pub mod apk_install;
-pub mod caption;
+pub use dsx_window::app_window::caption;
 pub mod drag_source;
 pub mod drop_target;
 pub mod host_file;
@@ -31,7 +31,7 @@ pub mod launch;
 pub use dsx_window::app_window::live_icon;
 pub mod messages;
 pub mod overlay;
-pub mod pointer;
+pub use dsx_window::app_window::pointer;
 pub use dsx_window::app_window::pointer_lock;
 pub use dsx_window::app_window::screenshot;
 pub use dsx_window::app_window::splash;
@@ -87,6 +87,14 @@ pub const DSA_PROGRAM_ICONS: splash::ProgramIcons = splash::ProgramIcons {
     splash: dsa_exe_resources::SPLASH_ICON_ID,
     caption: dsa_exe_resources::CAPTION_ICON_ID,
 };
+
+/// What DSA's app windows look like and are called.
+pub const DSA_APP_WINDOW_LOOKS: dsx_window::app_window::AppWindowLooks =
+    dsx_window::app_window::AppWindowLooks {
+        window: &crate::compositor::present::DSA_WINDOW_LOOKS,
+        tree: &crate::ui_automation::DSA_TREE_LOOKS,
+        icons: DSA_PROGRAM_ICONS,
+    };
 
 /// Which app a window host shows: the one `--package` names, else the package its folder is
 /// named after (`apps\<package>\<Label>.exe`), else the package its file is named after, as
@@ -257,9 +265,10 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         drags: setup.accessibility.clone().map(|api| {
             let log = log.clone();
             drag_source::starter(
-                api,
+                Arc::new(drag_source::ServiceDrags::new(api)),
                 tasks.clone(),
                 Arc::new(move |line: &str| note(log.as_deref(), line)),
+                &crate::window_names::DSA_WINDOW_NAMES,
             )
         }),
         package: setup.package.clone(),
