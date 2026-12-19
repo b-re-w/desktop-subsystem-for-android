@@ -1502,7 +1502,7 @@ impl Shared {
         drop(subscribers);
         self.state_bells.ring();
         // Doze and the VM's start and stop change how much memory the guest holds.
-        if let Some(moment) = crate::power::MemoryMoment::for_state_change(previous, state) {
+        if let Some(moment) = crate::power::memory_moment_of_change(previous, state) {
             self.memory_moment(moment);
         }
     }
