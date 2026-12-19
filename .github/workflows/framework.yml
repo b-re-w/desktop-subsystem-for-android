@@ -61,13 +61,13 @@ on:
   #   paths:
   #     - subsystems/dsa/guest/framework/framework-lock.json
   #     - subsystems/dsa/guest/framework/patches/**
-  #     - dsa/apps/documentsui/**
-  #     - dsa/apps/settingslib/**
-  #     - dsa/apps/settings/**
-  #     - dsa/apps/permissioncontroller/**
-  #     - dsa/apps/packageinstaller/**
-  #     - dsa/apps/intentresolver/**
-  #     - dsa/apps/design/**
+  #     - apps/documentsui/**
+  #     - apps/settingslib/**
+  #     - apps/settings/**
+  #     - apps/permissioncontroller/**
+  #     - apps/packageinstaller/**
+  #     - apps/intentresolver/**
+  #     - apps/design/**
 
 # One group per branch and per choice of version and architecture. GitHub keeps one waiting
 # run per group and cancels the older one, so with one group for every choice a run started
@@ -333,7 +333,7 @@ jobs:
   # the build now runs in a cgroup of its own whose memory.high leaves the runner a share the
   # build's reclaim never touches.
   #
-  # The same tree builds the apps dsa/apps builds in an Android tree. DocumentsUI is small and
+  # The same tree builds the apps apps/ builds in an Android tree. DocumentsUI is small and
   # goes with services.jar. The system screens (Settings, PermissionController, PackageInstaller,
   # IntentResolver) together take about as long to compile as services.jar, and Settings alone
   # needs several GiB of disk for its intermediates, so they build on a runner of their own
@@ -485,7 +485,7 @@ jobs:
           DSA_SERVICES_JOBS: 2
         run: |
           start=$SECONDS
-          # The same tree builds the image's patched DocumentsUI and system screens (dsa/apps), which
+          # The same tree builds the image's patched DocumentsUI and system screens (apps/), which
           # builds only in an Android tree, into the last folder.
           DSA_SERVICES_LOCK="$RUNNER_TEMP/services-lock.json" \
             .github/scripts/framework/build-services.sh "$DSA_TRANSLATOR_WORK/aosp" "$ANDROID_BRANCH" \

@@ -29,10 +29,10 @@ failed=0
 # A script that starts Gradle and is not listed here fails the test, so its jobs cannot go
 # unchecked.
 entries='gradlew|gradle [A-Za-z0-9:-]|\./kotlin '
-entries+='|dsa/apps/apps\.py build'
+entries+='|apps/apps\.py build'
 entries+='|dsa/graphics/verify/build-test-apps\.sh'
 entries+='|\.github/scripts/gradle/kotlin-cli\.sh'
-known=$'dsa/apps/apps.py\ndsa/graphics/verify/build-test-apps.sh'
+known=$'apps/apps.py\ndsa/graphics/verify/build-test-apps.sh'
 scripts=$(grep -rlE '(^|[^[:alnum:]_])(gradlew|\./kotlin )' dsa .github/scripts \
   --include='*.sh' --include='*.py' \
   | grep -vE '(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|[^/]*\.test\.sh$)' \

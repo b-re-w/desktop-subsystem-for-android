@@ -51,8 +51,8 @@ the commit, copies the design files from `design/` into the app, and applies
 `<app>/patches/*.patch` in order.
 
 ```
-uv run dsa/apps/apps.py fetch camera
-uv run dsa/apps/apps.py build camera --out .scratch/default-apps
+uv run apps/apps.py fetch camera
+uv run apps/apps.py build camera --out .scratch/default-apps
 ```
 
 ## How each app is built

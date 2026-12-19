@@ -8254,7 +8254,7 @@ class SystemScreenDesignTests(unittest.TestCase):
         framework = ET.fromstring(overlays["DsaFrameworkOverlay.apk"]["res/values/dsa_design.xml"])
         styles = {s.get("name"): s for s in framework.findall("style")}
         self.assertEqual(set(styles), set(make_image.DESIGN_FRAMEWORK_TITLES))
-        # Settings' titles are the patched SettingsLib's own, which dsa/apps' tests check; its
+        # Settings' titles are the patched SettingsLib's own, which apps/' tests check; its
         # overlay sets none.
         self.assertNotIn("res/values-v36/dsa_design.xml", overlays["DsaSettingsOverlay.apk"])
         installer = ET.fromstring(overlays["DsaPackageInstallerOverlay.apk"]["res/values/dsa.xml"])
@@ -12974,7 +12974,7 @@ class DefaultAppsTests(unittest.TestCase):
         renamed["SYSTEM/app/DsaCamera/DsaCamera.apk"] = package_apk("org.lineageos.aperture")
         self.assertTrue(any("org.lineageos.aperture, not com.android.camera2" in p for p in self.problems(renamed)))
 
-        # An app built without dsa/apps' patches, or with no record at all, is refused.
+        # An app built without apps/' patches, or with no record at all, is refused.
         stale = [dict(r) for r in self.records]
         stale[0]["patches"] = {"0001-follow-the-dsa-design.patch": "0" * 64}
         self.assertTrue(any("other patches" in p for p in self.problems(records=stale)))

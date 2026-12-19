@@ -1,13 +1,13 @@
 """Fetches, patches and builds the guest image's default apps (apps.json).
 
-    uv run dsa/apps/apps.py list [--kind gradle]
-    uv run dsa/apps/apps.py fetch <app> [--src DIR]
-    uv run dsa/apps/apps.py build <app> --out DIR [--src DIR]
-    uv run dsa/apps/apps.py patch-tree documentsui --top TREE --android android17 --release cp2a [--lock LOCK]
-    uv run dsa/apps/apps.py record documentsui --apk APK --android android17 --out DIR
-    uv run dsa/apps/apps.py tree-order [--part services|screens]
-    uv run dsa/apps/apps.py tree-apps [--part services|screens]
-    uv run dsa/apps/apps.py apk-target permissioncontroller < targets.txt
+    uv run apps/apps.py list [--kind gradle]
+    uv run apps/apps.py fetch <app> [--src DIR]
+    uv run apps/apps.py build <app> --out DIR [--src DIR]
+    uv run apps/apps.py patch-tree documentsui --top TREE --android android17 --release cp2a [--lock LOCK]
+    uv run apps/apps.py record documentsui --apk APK --android android17 --out DIR
+    uv run apps/apps.py tree-order [--part services|screens]
+    uv run apps/apps.py tree-apps [--part services|screens]
+    uv run apps/apps.py apk-target permissioncontroller < targets.txt
 
 The system screens (Settings, PermissionController, PackageInstaller, the share sheet) are
 AOSP apps built in the same tree as DocumentsUI, at the image's own pins, and stand in place of
@@ -17,7 +17,7 @@ library of apps.json: patch-tree lays its patches over the tree once, before the
 
 Nothing upstream is kept in this repository. `fetch` clones the pinned commit into
 .scratch/apps/<app> (or --src), checks that it is the pinned one, copies DSA's design files
-(design/) into the app and applies dsa/apps/<app>/patches/*.patch in order.
+(design/) into the app and applies apps/<app>/patches/*.patch in order.
 
 The LineageOS apps carry their own Gradle builds, so `build` runs the app's Gradle wrapper
 (`assembleRelease`) with no Android tree, against the published SDK and the Maven libraries the
@@ -47,7 +47,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[1]
+REPO = HERE.parent
 APPS = HERE / "apps.json"
 DESIGN = HERE / "design"
 SCRATCH = REPO / ".scratch" / "apps"

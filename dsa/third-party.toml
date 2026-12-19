@@ -324,7 +324,7 @@ part = "guest"
 distribution = "linked"
 source = "https://github.com/JetBrains/kotlin"
 
-# The guest image's default apps (dsa/apps): each built from its pinned upstream source with
+# The guest image's default apps (apps/): each built from its pinned upstream source with
 # DSA's patches (the AOSP package name and DSA's design), with the libraries its own build
 # bundles into the APK. Each app is a program of its own in the guest; DSA's design files are
 # under DSA's licence. Versions are the ones each app's pinned build names.
