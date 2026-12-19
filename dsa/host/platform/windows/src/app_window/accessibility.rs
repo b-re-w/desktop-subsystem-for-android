@@ -114,19 +114,19 @@ use windows::Win32::UI::Accessibility::*;
 use super::caption::back_keys;
 use crate::compositor::log::{note, CompositorLogger};
 use crate::ui_automation::{
-    control_type, control_type_of, heading_level, is_content_element, is_control_element,
-    patterns_of, row_at_percent, scroll_action, Pattern,
+    control_type, control_type_of, heading_level, is_content_element_for, is_control_element_for,
+    patterns_for, row_at_percent, scroll_action, Pattern,
 };
 pub(crate) use crate::ui_automation::{
     none, not_available, safe_array, variant_bool, variant_empty, variant_i4, variant_r8,
     variant_str,
 };
+use crate::window_names::WindowNames;
 
 /// Whether the window `hwnd` has not yet presented its app's first frame, as the presenter
 /// marks it on the window.
-fn shared_loading(hwnd: isize) -> bool {
-    use crate::compositor::window_marks::{read_time, FIRST_FRAME_PROPERTY};
-    read_time(hwnd, FIRST_FRAME_PROPERTY).is_none()
+fn shared_loading(names: &WindowNames, hwnd: isize) -> bool {
+    crate::compositor::window_marks::read_time(hwnd, names.first_frame_property).is_none()
 }
 
 /// What UI Automation needs of a title bar button beyond what the buttons are.
@@ -488,7 +488,7 @@ impl Shared {
     /// Whether the window still waits for its app's first frame and shows the splash. The
     /// presenter marks the window when it presents that frame, from whichever thread presents.
     fn loading(&self) -> bool {
-        shared_loading(self.hwnd)
+        shared_loading(self.looks.names, self.hwnd)
     }
 
     /// The client area's top left on the screen and its size.
@@ -926,8 +926,9 @@ impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
 
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> windows::core::Result<IUnknown> {
         let wanted = Pattern::from_id(pattern.0);
-        let supported =
-            self.with_node(|_, node| wanted.is_some_and(|p| patterns_of(node).contains(&p)))?;
+        let supported = self.with_node(|_, node| {
+            wanted.is_some_and(|p| patterns_for(node, (self.shared.looks.role)(node)).contains(&p))
+        })?;
         if supported {
             Ok(self.to_interface::<IRawElementProviderSimple>().cast()?)
         } else {
@@ -986,8 +987,16 @@ impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
                 }
                 UIA_IsKeyboardFocusablePropertyId => variant_bool(node.states.focusable),
                 UIA_IsPasswordPropertyId => variant_bool(node.states.password),
-                UIA_IsControlElementPropertyId => variant_bool(is_control_element(node, &name)),
-                UIA_IsContentElementPropertyId => variant_bool(is_content_element(node, &name)),
+                UIA_IsControlElementPropertyId => variant_bool(is_control_element_for(
+                    node,
+                    (self.shared.looks.role)(node),
+                    &name,
+                )),
+                UIA_IsContentElementPropertyId => variant_bool(is_content_element_for(
+                    node,
+                    (self.shared.looks.role)(node),
+                    &name,
+                )),
                 UIA_ValueValuePropertyId if node.states.editable => {
                     variant_str(&node.value().unwrap_or_default())
                 }
@@ -1769,7 +1778,7 @@ impl AccessibilityWindow {
         }
         let Some(shared) = &self.shared else {
             // No client has read the window: nobody was told it was opening.
-            if !shared_loading(hwnd) {
+            if !shared_loading(self.looks.names, hwnd) {
                 self.opening = false;
             }
             return;
@@ -2687,7 +2696,7 @@ mod tests {
     #[test]
     fn fr18_a_window_without_a_first_frame_mark_is_loading() {
         // A handle that names no window carries no mark, as a window before its first frame.
-        assert!(shared_loading(0));
+        assert!(shared_loading(&crate::window_names::DSA_WINDOW_NAMES, 0));
     }
 
     #[test]
