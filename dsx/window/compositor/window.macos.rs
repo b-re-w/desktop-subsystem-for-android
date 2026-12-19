@@ -18,15 +18,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use dsa_host_core::compositor::caption::{BandSample, CaptionBand, CaptionTone};
-use dsa_host_core::compositor::frame_follow::{Arrival, FrameFollow};
-use dsa_host_core::compositor::window_monitor::{opening_monitor, DesktopMonitor};
-use dsa_host_core::compositor::window_sizing::{
+use crate::compositor::caption::{BandSample, CaptionBand, CaptionTone};
+use crate::compositor::caption_names::back_name;
+use crate::compositor::frame_follow::{Arrival, FrameFollow};
+use crate::compositor::window_monitor::{opening_monitor, DesktopMonitor};
+use crate::compositor::window_sizing::{
     frame_rect, kept_frame_action, shown_frame_placement, to_task_size, to_window_size,
     turned_rect, FrameRectRequest, KeptFrame, MoveLoop,
 };
-use dsa_host_core::tasks::Bounds;
-use dsa_host_core::ui_text::caption::back_name;
+use crate::tasks::Bounds;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
@@ -41,10 +41,10 @@ use super::surface::Surface;
 use super::title_bar::{
     appearance_name, sample_bgra, title_layout, BandTone, Chrome, Look, ITEM_GAP_POINTS,
 };
+use crate::compositor::display_model::DisplayModel;
 use crate::input::view::{self, InputSink};
 use crate::objc::{class, ns_string, CGPoint, CGRect, CGSize};
-use dsa_host_core::compositor::display_model::DisplayModel;
-use dsx_window::program_names::names;
+use crate::program_names::names;
 
 /// What a task window tells the code running its task.
 pub trait WindowEvents {
@@ -1086,7 +1086,7 @@ fn window_class() -> Result<&'static AnyClass, String> {
 
 thread_local! {
     /// Where this app's overlay windows lie on the desktop: one plane for all of them.
-    static OVERLAY_PLANE: RefCell<dsa_host_core::compositor::overlay_windows::OverlayPlane> =
+    static OVERLAY_PLANE: RefCell<crate::compositor::overlay_windows::OverlayPlane> =
         RefCell::new(Default::default());
 }
 
@@ -1788,7 +1788,7 @@ impl TaskWindow {
     /// guest's display, and a move by the app moves the window the same distance at its
     /// scale. The pointer passes through the window of an overlay that takes no input.
     pub fn place_overlay(&mut self, guest: (i32, i32), display: (u32, u32), touchable: bool) {
-        use dsa_host_core::compositor::overlay_windows::{first_place, kept_on};
+        use crate::compositor::overlay_windows::{first_place, kept_on};
         unsafe {
             let _: () = msg_send![&*self.window, setIgnoresMouseEvents: !touchable];
             let mut screen: *mut AnyObject = msg_send![&*self.window, screen];

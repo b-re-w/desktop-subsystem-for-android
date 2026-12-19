@@ -15,7 +15,7 @@
 pub use dsx_window::compositor::{frame_gate, sizing, title_bar};
 // The frames read back, the frame surfaces and their Mach messages are the shared core's.
 pub use dsx_window::compositor::read_back_frames as frames;
-pub mod screenshot;
+pub use dsx_window::compositor::screenshot;
 pub use dsx_window::compositor::window_menu_bar as window_menu;
 
 #[cfg(target_os = "macos")]
@@ -31,7 +31,7 @@ pub mod renderer;
 #[cfg(target_os = "macos")]
 pub mod starting_splash;
 #[cfg(target_os = "macos")]
-pub mod window;
+pub use dsx_window::compositor::window;
 #[cfg(target_os = "macos")]
 pub mod window_host;
 #[cfg(target_os = "macos")]

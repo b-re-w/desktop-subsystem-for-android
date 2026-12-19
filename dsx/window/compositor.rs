@@ -127,6 +127,7 @@ pub mod read_back_frames;
 pub mod resize_latency;
 pub mod resize_pacing;
 pub mod resize_queue;
+pub mod screenshot;
 pub mod shown_windows;
 pub mod sizing;
 pub mod splash;
@@ -163,6 +164,9 @@ pub mod widget_menu;
 #[cfg(windows)]
 #[path = "compositor/widgets.mingw.rs"]
 pub mod widgets;
+#[cfg(target_os = "macos")]
+#[path = "compositor/window.macos.rs"]
+pub mod window;
 pub mod window_buffers;
 pub mod window_hosts;
 pub mod window_manager;
