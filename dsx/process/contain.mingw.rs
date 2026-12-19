@@ -3,6 +3,9 @@
 //! without the others the guest's programs would reach nobody. Who of the guest may use the
 //! network is for the guest's kernel to say.
 
+#[path = "contain/reach.mingw.rs"]
+mod reach;
+
 use crate::tie::host::Tie;
 use dsx_base::user::{current_user_sid, text_of_sid, token_user_sid, user_token, OwnedHandle};
 use std::ffi::c_void;
@@ -71,6 +74,8 @@ pub(crate) enum Right {
     Read,
     Write,
 }
+
+pub(crate) use reach::Reachable;
 
 pub(crate) struct Container {
     /// The container's identifier, freed with `FreeSid`.
@@ -299,6 +304,12 @@ impl Container {
     pub(crate) fn sid(&self) -> Result<String> {
         // SAFETY: the container's own identifier, freed only when it is dropped.
         unsafe { text_of_sid(self.this) }
+    }
+
+    /// Lets programs of the host reach sockets inside over the host's own addresses, while what is
+    /// returned is kept.
+    pub(crate) fn reachable(&self) -> Result<Reachable> {
+        Reachable::open(self.this)
     }
 
     /// Whom programs inside run as, as the host writes a user's identifier.
