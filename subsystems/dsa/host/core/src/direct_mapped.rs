@@ -160,7 +160,7 @@ pub fn kernel_cmdline(cmdline: &str, platform_device: &str, support: &ImageSuppo
 
 /// A partition list (`<disk>:<size>@<offset>(<name>[:<uuid>]),...`, disks separated by `;`)
 /// with `bytes` as the super partition's size.
-fn with_super_size(list: &str, bytes: u64) -> String {
+pub(crate) fn with_super_size(list: &str, bytes: u64) -> String {
     list.split(';')
         .map(|disk| {
             let Some((name, parts)) = disk.split_once(':') else {

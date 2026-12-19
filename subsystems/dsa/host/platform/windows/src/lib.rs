@@ -132,6 +132,8 @@ pub use dsa_host_vm_windows::hvsocket;
 #[cfg(windows)]
 pub use dsa_host_vm_windows::hvsocket_registration;
 #[cfg(windows)]
+pub mod hosted_disks;
+#[cfg(windows)]
 pub mod installed_apps;
 pub mod installer_actions;
 #[cfg(windows)]
