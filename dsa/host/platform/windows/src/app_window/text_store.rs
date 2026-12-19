@@ -19,7 +19,7 @@
 //! elsewhere in the editor, the app changed its text, another editor took the focus) becomes
 //! the document, and the framework is told what changed.
 //!
-//! Offsets are UTF-16 code units, as both the framework and Android count them. Nothing here
+//! Offsets are UTF-16 code units, as both the framework and the guest count them. Nothing here
 //! calls Windows, so every rule is tested without an input method.
 
 use std::collections::VecDeque;

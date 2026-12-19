@@ -119,7 +119,7 @@ struct Sink {
 /// task at), in the client area `client` on the screen, whose corner may be at negative
 /// coordinates on a monitor left of or above the main one. A cursor of no width is one pixel
 /// wide, so the candidate list has something to stand beside.
-fn cursor_on_screen(client: RECT, cursor: ImeCursor) -> RECT {
+pub fn cursor_on_screen(client: RECT, cursor: ImeCursor) -> RECT {
     RECT {
         left: client.left + cursor.left,
         top: client.top + cursor.top,
@@ -1278,7 +1278,7 @@ impl Document {
                         compartments.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)
                     })
                     .and_then(|compartment| {
-                        compartment.SetValue(self.client, &super::accessibility::variant_i4(1))
+                        compartment.SetValue(self.client, &crate::ui_automation::variant_i4(1))
                     });
                 if let Err(why) = disabled {
                     eprintln!(

@@ -52,15 +52,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::tsf::{Document, FrameworkFocus, Shared};
 use crate::compositor::log::CompositorLogger;
+use crate::window_names::WindowNames;
 
 /// The message a window posts itself to give its document the framework's focus once the
 /// message it handles now is done: the input context's activation and the input method's own
 /// handling of a composition's end run after the window's handler returns, and either may
 /// leave the framework's focus elsewhere.
-fn refocus_message() -> u32 {
+fn refocus_message(names: &WindowNames) -> u32 {
     static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MESSAGE.get_or_init(|| {
-        let name: Vec<u16> = "DSA.TextInput.Refocus\0".encode_utf16().collect();
+        // Window message names are compared without case, whatever case the prefix is in.
+        let name: Vec<u16> = format!("{}.TextInput.Refocus\0", names.thread_prefix)
+            .encode_utf16()
+            .collect();
         // SAFETY: a NUL-terminated name that lives for the call.
         unsafe { RegisterWindowMessageW(name.as_ptr()) }
     })
@@ -202,6 +206,8 @@ impl Drop for Context {
 /// One task window's text input.
 pub struct ImeWindow {
     shared: Rc<Shared>,
+    /// The names of the window code, for the message the window posts itself.
+    names: &'static WindowNames,
     /// The framework's document for the window, once the window exists; none when the window
     /// thread has no framework, and the keys then still type.
     document: RefCell<Option<Document>>,
@@ -219,9 +225,11 @@ impl ImeWindow {
         task_id: i32,
         events: Sender<InputEvent>,
         logger: Option<Arc<CompositorLogger>>,
+        names: &'static WindowNames,
     ) -> Self {
         ImeWindow {
             shared: Shared::new(task_id, events, logger),
+            names,
             document: RefCell::new(None),
             hwnd: Cell::new(0),
             imm_composing: Cell::new(false),
@@ -364,7 +372,7 @@ impl ImeWindow {
     /// Gives the document the framework's focus once the message handled now is done.
     fn refocus_later(&self) {
         let hwnd = self.hwnd.get() as HWND;
-        let message = refocus_message();
+        let message = refocus_message(self.names);
         if !hwnd.is_null() && message != 0 {
             // SAFETY: a message to the window's own queue.
             unsafe { PostMessageW(hwnd, message, 0, 0) };
@@ -415,7 +423,7 @@ impl ImeWindow {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<LRESULT> {
-        if message != 0 && message == refocus_message() {
+        if message != 0 && message == refocus_message(self.names) {
             self.take_framework_focus("once nothing was being composed");
             return Some(0);
         }

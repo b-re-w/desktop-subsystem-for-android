@@ -290,7 +290,7 @@ impl KeyWindow {
         }
     }
 
-    /// Keys `dsa key` presses in the window (`down`), or releases, while no key map runs on the
+    /// Keys the command line's key command presses in the window (`down`), or releases, while no key map runs on the
     /// window's thread: they go to the app as key events, with the modifiers among them held.
     pub fn press_chord(&self, task_id: i32, key_codes: &[u32], down: bool) {
         // SAFETY: GetTickCount only reads the system's clock.
