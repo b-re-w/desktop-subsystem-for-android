@@ -103,7 +103,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
             platform = HERE.parent / "host" / "platform" / host
             with self.subTest(host):
                 build_rs = (platform / "build.rs").read_text(encoding="utf-8")
-                self.assertIn('include!("../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");',
+                self.assertIn('include!("../../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");',
                               build_rs)
                 # The shared core's rule links the program DSA names: dsa-gfx.
                 self.assertIn('link_renderer("dsa-gfx")', build_rs)
