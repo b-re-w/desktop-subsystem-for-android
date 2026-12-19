@@ -538,7 +538,17 @@ struct hosted_host {
 	 * process to copy it. 0 when the host did not, and the page stays where it is.
 	 */
 	unsigned long (*page_home)(unsigned long at, unsigned long space, unsigned long address);
+	/*
+	 * The piece of the kernel's memory at `at` (HOSTED_PIECE_SHIFT) holds pages of the process
+	 * of the address space `space` alone, which only that process and the kernel map: the
+	 * host counts it as that process's own while no other process was given it. With `space`
+	 * 0 it does not any more.
+	 */
+	void (*piece_own)(unsigned long at, unsigned long space);
 };
+
+/* A piece of the kernel's memory, which the host gives a process as a whole. */
+#define HOSTED_PIECE_SHIFT	16
 
 #define HOSTED_WORD_CMPXCHG	16UL
 

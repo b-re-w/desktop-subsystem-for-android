@@ -136,6 +136,9 @@ pub struct KernelMemory {
     pub alone: u64,
     /// Pieces one or more guest processes were given: pages they share, and the queues.
     pub shared: u64,
+    /// Pieces that hold pages of one guest process alone, which no other was given
+    /// ([`Spaces::own_piece`]): that process's own memory, as its private memory is.
+    pub own: u64,
 }
 
 /// The guest's processes on this host. One of these answers one kernel.
@@ -155,6 +158,9 @@ pub struct Guests {
     owners: OnceLock<Owners>,
     /// Held while a page goes to a process or comes back. Taken before a space.
     moving: Mutex<()>,
+    /// The pieces that hold pages of one space alone, each with that space
+    /// ([`Spaces::own_piece`]). Nothing else is locked under it.
+    own_pieces: Mutex<BTreeMap<u64, u64>>,
 }
 
 impl Guests {
@@ -167,26 +173,39 @@ impl Guests {
             running: Mutex::default(),
             owners: OnceLock::new(),
             moving: Mutex::default(),
+            own_pieces: Mutex::default(),
         }
     }
 
-    /// How the kernel's memory is held now: what is its own, and what guest processes share.
+    /// How the kernel's memory is held now: what is its own, what guest processes share, and
+    /// what is one guest process's own.
     pub fn memory(&self) -> KernelMemory {
         let Some(memory) = self.memory.get() else {
             return KernelMemory::default();
         };
-        let spaces: Vec<Arc<Mutex<Space>>> = self.held().spaces.values().cloned().collect();
-        let given: BTreeSet<u64> = (spaces.iter())
-            .filter_map(|space| locked(space).guest.clone())
-            .flat_map(|guest| guest.given())
+        let spaces: Vec<(u64, Arc<Mutex<Space>>)> = (self.held().spaces.iter())
+            .map(|(&number, space)| (number, space.clone()))
             .collect();
+        // The spaces whose processes were given each piece.
+        let mut given: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for (number, space) in &spaces {
+            let Some(guest) = locked(space).guest.clone() else {
+                continue;
+            };
+            for at in guest.given() {
+                given.entry(at).or_default().push(*number);
+            }
+        }
+        let own = locked(&self.own_pieces).clone();
         let mut held = KernelMemory::default();
         for at in memory.pieces() {
             let len = VIEW.min(memory.len() - at);
-            if given.contains(&at) {
-                held.shared += len;
-            } else {
-                held.alone += len;
+            match given.get(&at) {
+                None => held.alone += len,
+                Some(spaces) if own.get(&at).is_some_and(|whose| spaces[..] == [*whose]) => {
+                    held.own += len
+                }
+                Some(_) => held.shared += len,
             }
         }
         held
@@ -903,6 +922,17 @@ impl Spaces for Guests {
         let _ = memory.discard(at, PAGE);
         self.shut(at, 1, true);
         true
+    }
+
+    fn own_piece(&self, at: u64, space: Option<u64>) {
+        if at % VIEW != 0 {
+            return;
+        }
+        let mut own = locked(&self.own_pieces);
+        match space {
+            Some(space) => own.insert(at, space),
+            None => own.remove(&at),
+        };
     }
 
     fn user_word(
