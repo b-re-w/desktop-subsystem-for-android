@@ -3,14 +3,14 @@
 //! DWM gives the menu's window only the small shadow of a popup, and its backdrop covers
 //! the whole window, so the shadow cannot be drawn inside it. It is a window of its own,
 //! right below the menu's in the z-order: a layered window of the shadow's premultiplied
-//! pixels ([`dsa_host_core::flyout::shadows`]) with the menu's own area left clear, so the
+//! pixels ([`crate::flyout::shadows`]) with the menu's own area left clear, so the
 //! acrylic does not blur its own shadow. It is transparent to the mouse, so every press goes
 //! to whatever is under it and the menu still hit-tests only its own rectangle.
 
 use std::ptr::{null, null_mut};
 
-use dsa_host_core::flyout::{shadows, Margins, Shadow};
-use dsa_host_core::widget_windows::paint::Image;
+use crate::flyout::{shadows, Margins, Shadow};
+use crate::widget_windows::paint::Image;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::compositor::widgets::px_of_dip;
+use crate::widget_windows::px_of_dip;
 
 /// The shadow window of one menu level.
 pub(super) struct ShadowWindow {
@@ -52,7 +52,7 @@ unsafe extern "system" fn shadow_proc(
 /// Registers the shadow's window class once, and returns its name.
 fn register_class() -> Vec<u16> {
     static REGISTERED: std::sync::Once = std::sync::Once::new();
-    let class = wide(&format!("DsaFluentMenuShadow_{}", std::process::id()));
+    let class = wide(&format!("FluentMenuShadow_{}", std::process::id()));
     REGISTERED.call_once(|| {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,

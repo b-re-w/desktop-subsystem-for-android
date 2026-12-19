@@ -103,10 +103,10 @@ use dsa_transport::{Connector, Stop};
 use windows::core::{
     implement, Error, IUnknown, IUnknownImpl, Interface, BOOL, BSTR, HRESULT, PCWSTR,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, VARIANT_BOOL, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
-use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_EMPTY, VT_I4};
+use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
 use windows::Win32::UI::Accessibility::*;
 
 use super::caption::back_keys;
@@ -114,6 +114,10 @@ use crate::compositor::log::{note, CompositorLogger};
 use crate::ui_automation::{
     control_type, control_type_of, heading_level, is_content_element, is_control_element,
     patterns_of, row_at_percent, scroll_action, Pattern,
+};
+pub(crate) use crate::ui_automation::{
+    none, not_available, safe_array, variant_bool, variant_empty, variant_i4, variant_r8,
+    variant_str,
 };
 
 /// Whether the window `hwnd` has not yet presented its app's first frame, as the presenter
@@ -588,94 +592,13 @@ fn not_enabled() -> Error {
     Error::from_hresult(HRESULT(UIA_E_ELEMENTNOTENABLED as i32))
 }
 
-pub(crate) fn not_available() -> Error {
-    Error::from_hresult(HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32))
-}
-
 fn invalid_operation() -> Error {
     Error::from_hresult(HRESULT(UIA_E_INVALIDOPERATION as i32))
-}
-
-/// No element: S_OK with a null pointer, as UI Automation expects for "nothing there".
-pub(crate) fn none<T>() -> windows::core::Result<T> {
-    Err(Error::empty())
-}
-
-pub(crate) fn variant_i4(value: i32) -> VARIANT {
-    let mut variant = VARIANT::default();
-    // SAFETY: writing the tag and the matching member of a fresh VARIANT.
-    unsafe {
-        let inner = &mut *variant.Anonymous.Anonymous;
-        inner.vt = VT_I4;
-        inner.Anonymous.lVal = value;
-    }
-    variant
-}
-
-pub(crate) fn variant_bool(value: bool) -> VARIANT {
-    let mut variant = VARIANT::default();
-    // SAFETY: as above.
-    unsafe {
-        let inner = &mut *variant.Anonymous.Anonymous;
-        inner.vt = VT_BOOL;
-        inner.Anonymous.boolVal = VARIANT_BOOL(if value { -1 } else { 0 });
-    }
-    variant
-}
-
-pub(crate) fn variant_str(value: &str) -> VARIANT {
-    let mut variant = VARIANT::default();
-    // SAFETY: as above; the caller owns the string with the VARIANT.
-    unsafe {
-        let inner = &mut *variant.Anonymous.Anonymous;
-        inner.vt = VT_BSTR;
-        inner.Anonymous.bstrVal = ManuallyDrop::new(BSTR::from(value));
-    }
-    variant
-}
-
-pub(crate) fn variant_r8(value: f64) -> VARIANT {
-    let mut variant = VARIANT::default();
-    // SAFETY: as above.
-    unsafe {
-        let inner = &mut *variant.Anonymous.Anonymous;
-        inner.vt = windows::Win32::System::Variant::VT_R8;
-        inner.Anonymous.dblVal = value;
-    }
-    variant
-}
-
-pub(crate) fn variant_empty() -> VARIANT {
-    let mut variant = VARIANT::default();
-    // SAFETY: as above.
-    unsafe {
-        (*variant.Anonymous.Anonymous).vt = VT_EMPTY;
-    }
-    variant
 }
 
 /// A node's runtime ID: unique in the window while its epoch lasts.
 fn runtime_id(epoch: u32, id: u32) -> [i32; 3] {
     [UiaAppendRuntimeId as i32, epoch as i32, id as i32]
-}
-
-pub(crate) fn safe_array(values: &[i32]) -> windows::core::Result<*mut SAFEARRAY> {
-    // SAFETY: a new vector of 4-byte integers, each element written once.
-    unsafe {
-        let array = SafeArrayCreateVector(VT_I4, 0, values.len() as u32);
-        if array.is_null() {
-            return Err(Error::from_hresult(HRESULT(0x8007000Eu32 as i32)));
-        }
-        for (index, value) in values.iter().enumerate() {
-            let index = index as i32;
-            SafeArrayPutElement(
-                array,
-                &index,
-                value as *const i32 as *const core::ffi::c_void,
-            )?;
-        }
-        Ok(array)
-    }
 }
 
 /// The window's fragment root: the task window itself, whose children are the top-level
@@ -2425,6 +2348,7 @@ fn display_language() -> UiLanguage {
 mod tests {
     use super::*;
     use std::sync::mpsc;
+    use windows::Win32::System::Variant::{VT_BOOL, VT_I4};
 
     #[test]
     fn fr18_the_mapping_uses_ui_automations_numbers() {

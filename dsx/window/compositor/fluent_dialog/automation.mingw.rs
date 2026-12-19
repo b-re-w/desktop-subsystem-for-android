@@ -25,7 +25,7 @@ use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 
-use dsa_host_core::ui_language::UiLanguage;
+use dsx_base::ui_language::UiLanguage;
 
 use super::{Control, DialogLayout, DialogState, DialogText};
 
@@ -48,10 +48,10 @@ pub fn dialog_type_name(language: UiLanguage) -> &'static str {
         UiLanguage::Turkish => "iletişim kutusu",
     }
 }
-use crate::app_window::accessibility::{
+use crate::ui_automation::control_type;
+use crate::ui_automation::{
     none, not_available, safe_array, variant_bool, variant_empty, variant_i4, variant_str,
 };
-use crate::ui_automation::control_type;
 
 /// UI Automation's Window control type, which a dialog is.
 const WINDOW: i32 = 50032;
@@ -394,9 +394,9 @@ impl IRawElementProviderSimple_Impl for DialogProvider_Impl {
         Ok(match property {
             UIA_ControlTypePropertyId => variant_i4(WINDOW),
             UIA_IsDialogPropertyId => variant_bool(true),
-            UIA_LocalizedControlTypePropertyId => {
-                variant_str(dialog_type_name(crate::ui_language::user_language()))
-            }
+            UIA_LocalizedControlTypePropertyId => variant_str(dialog_type_name(
+                dsx_base::ui_language::host::user_language(),
+            )),
             UIA_NamePropertyId => variant_str(&view.name),
             UIA_IsKeyboardFocusablePropertyId => variant_bool(false),
             UIA_IsControlElementPropertyId => variant_bool(true),
@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn fr17_a_dialog_is_called_a_dialog_in_every_language() {
         for language in UiLanguage::ALL {
-            crate::ui_language::assert_translation(
+            dsx_base::ui_language::host::assert_translation(
                 language,
                 "dialog",
                 dialog_type_name(UiLanguage::English),

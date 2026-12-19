@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::sync::Arc;
 
-use dsa_host_core::compositor::shown_windows::{hidden_on_monitors, ScreenRect};
+use crate::compositor::shown_windows::{hidden_on_monitors, ScreenRect};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, TRUE};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -45,6 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::window_marks;
+use crate::window_names::WindowNames;
 
 /// The most windows above a task window that are looked at; a desktop has far fewer.
 const MAX_ABOVE: usize = 4096;
@@ -141,14 +142,14 @@ impl Drop for PhysicalPixels {
 
 /// The task windows (by the task each shows, as the window marks it) that are open and not
 /// minimized but that the user cannot see now: cloaked, or wholly covered by the windows above.
-pub fn hidden_task_windows() -> BTreeSet<i32> {
+pub fn hidden_task_windows(names: &WindowNames) -> BTreeSet<i32> {
     let mut hidden = BTreeSet::new();
     let _physical = PhysicalPixels::new();
     // SAFETY: reads of other windows' state, which fail harmlessly for a window that has gone
     // meanwhile; nothing is written.
     unsafe {
         let monitors = monitors();
-        for (hwnd, task_id) in window_marks::task_windows() {
+        for (hwnd, task_id) in window_marks::task_windows_of(names) {
             let hwnd = hwnd as HWND;
             if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
                 // Not shown at all; a minimized window is the window host's to report.
@@ -237,10 +238,14 @@ pub struct CoverEvents {
 }
 
 impl CoverEvents {
-    pub fn start(changed: Arc<dyn Fn() + Send + Sync>) -> Result<CoverEvents, String> {
+    /// The thread is named after `names`.
+    pub fn start(
+        names: &WindowNames,
+        changed: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<CoverEvents, String> {
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
-            .name("dsa-wm-covers".into())
+            .name(names.thread("wm-covers"))
             .spawn(move || {
                 COVERS_CHANGED.with(|slot| *slot.borrow_mut() = Some(changed));
                 // SAFETY: out-of-context hooks with a callback of the right signature, on

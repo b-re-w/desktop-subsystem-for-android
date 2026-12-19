@@ -59,8 +59,8 @@ use crate::compositor::fluent::text::{self, Align, Font, ICON_FACES, TEXT_FACES}
 use crate::compositor::fluent::{
     glyph, menu_entrance, menu_palette, menu_shadow, read_theme, Backdrop, MenuPalette, Theme,
 };
-use crate::compositor::widgets::{px_of_dip, ScreenRect};
-use dsa_host_core::flyout::Entrance;
+use crate::flyout::Entrance;
+use crate::widget_windows::{px_of_dip, ScreenRect};
 
 /// DWM's window attributes this needs, by number: windows-sys names some only on newer SDKs.
 const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
@@ -82,7 +82,7 @@ const SETTLE_TIMER: usize = 1;
 const ENTRANCE_TIMER: usize = 2;
 
 /// The message UI Automation's calls post to the first level's window.
-pub(crate) const WM_MENU_ACTION: u32 = WM_APP + 0x40;
+pub const WM_MENU_ACTION: u32 = WM_APP + 0x40;
 
 /// A menu to show.
 pub struct Request<'a> {
@@ -327,7 +327,7 @@ fn close_level() {
 /// Registers the menu's window class once, and returns its name.
 fn register_class() -> Vec<u16> {
     static REGISTERED: std::sync::Once = std::sync::Once::new();
-    let class = wide(&format!("DsaFluentMenu_{}", std::process::id()));
+    let class = wide(&format!("FluentMenu_{}", std::process::id()));
     REGISTERED.call_once(|| {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -727,8 +727,10 @@ unsafe fn style(hwnd: HWND, theme: &Theme) -> Vec<(u32, i32)> {
         .collect()
 }
 
-/// The work area of the monitor `hwnd` is on.
-pub(crate) fn work_area(hwnd: HWND) -> Option<ScreenRect> {
+/// The work area of the monitor `hwnd` is on. Windows checks the handle; a window that is gone
+/// gives the nearest monitor's.
+#[allow(clippy::not_unsafe_ptr_arg_deref)] // the handle is only passed to Windows, which checks it
+pub fn work_area(hwnd: HWND) -> Option<ScreenRect> {
     // SAFETY: a window of this thread, and a structure of the right size to fill.
     unsafe {
         let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
@@ -1097,7 +1099,12 @@ unsafe fn paint(hwnd: HWND) {
 
 /// Copies premultiplied BGRA `pixels` of `width` by `height` to `dc`, alpha and all, which
 /// the DWM frame under the client area blends with the backdrop.
-pub(crate) unsafe fn blit(dc: HDC, pixels: &[u8], width: i32, height: i32) {
+///
+/// # Safety
+///
+/// `dc` is a device context the caller holds, and `pixels` holds `width` by `height` BGRA
+/// pixels.
+pub unsafe fn blit(dc: HDC, pixels: &[u8], width: i32, height: i32) {
     let memory = CreateCompatibleDC(dc);
     if memory.is_null() {
         return;

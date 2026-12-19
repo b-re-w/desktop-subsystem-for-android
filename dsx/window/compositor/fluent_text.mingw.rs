@@ -17,7 +17,7 @@
 
 use std::cell::RefCell;
 
-use dsa_host_core::widget_windows::px_of_dip;
+use crate::widget_windows::px_of_dip;
 
 use super::Argb;
 

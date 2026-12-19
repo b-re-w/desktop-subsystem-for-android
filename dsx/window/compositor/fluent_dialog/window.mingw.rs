@@ -256,7 +256,7 @@ fn lay_out(text: &DialogText, dpi: u32, colors: &DialogPalette) -> (DialogLayout
 /// Registers the dialog's window class once, and returns its name.
 fn register_class() -> Vec<u16> {
     static REGISTERED: std::sync::Once = std::sync::Once::new();
-    let class = wide(&format!("DsaFluentDialog_{}", std::process::id()));
+    let class = wide(&format!("FluentDialog_{}", std::process::id()));
     REGISTERED.call_once(|| {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,

@@ -7210,9 +7210,10 @@ fn launch_and_wait_first_frame(
 ) -> Result<String, String> {
     use dsa_host_windows::compositor::log::host_clock;
     use dsa_host_windows::compositor::window_marks::{
-        read_time, task_windows, MarksChanged, FIRST_FRAME_PROPERTY, FIRST_SHOWN_PROPERTY,
+        marks_changed, read_time, task_windows, MarksChanged, FIRST_FRAME_PROPERTY,
+        FIRST_SHOWN_PROPERTY,
     };
-    let marks = MarksChanged::new()?;
+    let marks: MarksChanged = marks_changed()?;
     let before: Vec<isize> = task_windows().into_iter().map(|(hwnd, _)| hwnd).collect();
     let start = host_clock();
     allow_foreground();

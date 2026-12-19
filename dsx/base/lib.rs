@@ -69,3 +69,6 @@ pub mod user;
 #[cfg(windows)]
 #[path = "wait.mingw.rs"]
 pub mod wait;
+#[cfg(windows)]
+#[path = "windows_build.mingw.rs"]
+pub mod windows_build;

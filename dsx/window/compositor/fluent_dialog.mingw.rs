@@ -20,8 +20,10 @@
 //! and operates it as it does a Win32 dialog box) in `automation`.
 
 #[cfg(windows)]
+#[path = "fluent_dialog/automation.mingw.rs"]
 mod automation;
 #[cfg(windows)]
+#[path = "fluent_dialog/window.mingw.rs"]
 mod window;
 
 #[cfg(windows)]
@@ -29,7 +31,7 @@ pub use window::{show, Request};
 
 use super::fluent::{Argb, Canvas, Theme};
 use super::fluent_menu::{Mask, Rect};
-use super::widgets::{px_of_dip, ScreenRect};
+use crate::widget_windows::{px_of_dip, ScreenRect};
 
 /// The words of a dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]

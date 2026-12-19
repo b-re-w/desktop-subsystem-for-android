@@ -25,10 +25,10 @@ use windows::Win32::UI::Accessibility::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use super::window::WM_MENU_ACTION;
-use crate::app_window::accessibility::{
+use crate::ui_automation::control_type;
+use crate::ui_automation::{
     none, not_available, safe_array, variant_bool, variant_empty, variant_i4, variant_str,
 };
-use crate::ui_automation::control_type;
 
 /// What a UI Automation client asked an item to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -257,7 +257,7 @@ pub mod disk;
 pub mod erofs;
 pub mod files;
 pub mod files_door;
-pub mod flyout;
+pub use dsx_window::flyout;
 pub mod gamepads;
 pub mod games;
 pub mod gapps;

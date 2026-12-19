@@ -254,8 +254,8 @@ pub fn menu_acrylic(dark: bool) -> AcrylicValues {
 /// (8 px down, 16 px blur), twice as dark on the dark theme. WinUI gives a flyout's
 /// `ThemeShadow` no numbers to copy; these are what Fluent publishes for that elevation.
 /// None under high contrast, whose themes draw no shadows.
-pub fn menu_shadow(theme: &Theme) -> Option<[dsa_host_core::flyout::Shadow; 2]> {
-    use dsa_host_core::flyout::Shadow;
+pub fn menu_shadow(theme: &Theme) -> Option<[crate::flyout::Shadow; 2]> {
+    use crate::flyout::Shadow;
     if theme.high_contrast.is_some() {
         return None;
     }
@@ -286,11 +286,11 @@ pub const MENU_SLIDE: u32 = 16;
 /// How a menu comes in as it opens, at `dpi`: it slides over `ControlNormalAnimationDuration`
 /// (250 ms) along `ControlFastOutSlowInKeySpline` (0,0,0,1) and fades in over
 /// `ControlFasterAnimationDuration` (83 ms), WinUI's control timings.
-pub fn menu_entrance(dpi: u32) -> dsa_host_core::flyout::Entrance {
-    dsa_host_core::flyout::Entrance {
+pub fn menu_entrance(dpi: u32) -> crate::flyout::Entrance {
+    crate::flyout::Entrance {
         slide_ms: 250,
         fade_ms: 83,
-        distance: f64::from(dsa_host_core::widget_windows::px_of_dip(MENU_SLIDE, dpi)),
+        distance: f64::from(crate::widget_windows::px_of_dip(MENU_SLIDE, dpi)),
         spline: (0.0, 0.0, 0.0, 1.0),
     }
 }
@@ -326,7 +326,7 @@ pub fn menu_palette(theme: &Theme) -> MenuPalette {
     }
     let acrylic = menu_acrylic(theme.dark);
     let background = if theme.backdrop() == Backdrop::Acrylic {
-        dsa_host_core::flyout::Acrylic {
+        crate::flyout::Acrylic {
             tint: acrylic.tint,
             tint_opacity: acrylic.tint_opacity,
             luminosity_opacity: acrylic.luminosity_opacity,
@@ -515,13 +515,21 @@ impl Canvas<'_> {
 
 /// `color` at `coverage` of its alpha, as premultiplied BGRA bytes.
 pub fn premultiplied(color: Argb, coverage: f32) -> [u8; 4] {
-    dsa_host_core::color::premultiplied(color, f64::from(coverage)).map(|value| value.round() as u8)
+    dsx_base::color::premultiplied(color, f64::from(coverage)).map(|value| value.round() as u8)
+}
+
+/// The accent color as `0xAARRGGBB`, from DWM's `AccentColor`, which is `0xAABBGGRR`. The
+/// accent is always opaque.
+pub fn accent_from_dwm(value: u32) -> u32 {
+    let red = value & 0xff;
+    let green = (value >> 8) & 0xff;
+    let blue = (value >> 16) & 0xff;
+    0xff00_0000 | (red << 16) | (green << 8) | blue
 }
 
 /// Reads the user's theme now.
 #[cfg(windows)]
 pub fn read_theme() -> Theme {
-    use super::system_settings::accent_from_dwm;
     const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     const ACCENT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
     const DWM: &str = r"Software\Microsoft\Windows\DWM";
@@ -538,7 +546,7 @@ pub fn read_theme() -> Theme {
         transparency: transparency != Some(0),
         high_contrast: high_contrast(),
         accent,
-        build: crate::android_vm::windows_build()
+        build: dsx_base::windows_build::windows_build()
             .map(|(build, _)| build)
             .unwrap_or(0),
     }
@@ -637,7 +645,7 @@ mod registry {
 
 /// Text and icon glyphs drawn by DirectWrite into coverage masks.
 #[cfg(windows)]
-#[path = "fluent_text.rs"]
+#[path = "fluent_text.mingw.rs"]
 pub mod text;
 
 #[cfg(test)]

@@ -113,7 +113,7 @@ impl Shadow {
         };
         let shadow_top = m.top as f32 + self.offset_y;
         let premultiplied = |alpha: f32| {
-            crate::color::premultiplied(self.color, f64::from(alpha))
+            dsx_base::color::premultiplied(self.color, f64::from(alpha))
                 .map(|value| value.round().clamp(0.0, 255.0) as u8)
         };
         for y in 0..h {

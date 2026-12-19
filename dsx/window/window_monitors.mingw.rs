@@ -1,5 +1,5 @@
 //! The desktop's monitors as the core's [`DesktopMonitor`]s, for choosing the monitor an app's
-//! window opens on ([`dsa_host_core::compositor::window_monitor`]).
+//! window opens on ([`crate::compositor::window_monitor`]).
 //!
 //! A monitor is named by its device interface path (`\\?\DISPLAY#GSM5B09#...#{e6f07b5f-...}`),
 //! which names the same monitor on the same port whatever order Windows lists the monitors in
@@ -7,7 +7,7 @@
 //! monitor whose path cannot be read is named by its display device (`\\.\DISPLAY2`), which
 //! stays while the monitors are not plugged in again elsewhere.
 
-use dsa_host_core::compositor::window_monitor::{opening_monitor, DesktopMonitor};
+use crate::compositor::window_monitor::{opening_monitor, DesktopMonitor};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, TRUE};
 use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow,

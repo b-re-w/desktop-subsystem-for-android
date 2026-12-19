@@ -20,6 +20,8 @@ dsx-files.workspace = true
 dsx-hal.workspace = true
 dsx-memory.workspace = true
 dsx-process.workspace = true
+# The window code every host shares, and the Windows window code of the shared core.
+dsx-window.workspace = true
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
 dsa-protocol.workspace = true
