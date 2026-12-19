@@ -15,10 +15,13 @@
 //! - `own`: the pages of a guest process that live in its own host process.
 //! - [`peer`]: a process the kernel's process started, to hand it what both share.
 //! - [`pool`]: the pool, and a process's view of it.
+//! - `attach`: what a compartment must be able to do to take an address space's changes, on
+//!   every host.
 //! - [`space`]: an address space, the changes the kernel sends for it, and what a compartment
 //!   must be able to do to take them.
 
 mod access;
+mod attach;
 #[cfg(windows)]
 pub mod changes;
 #[cfg(windows)]
@@ -38,6 +41,7 @@ pub mod space;
 pub mod window;
 
 pub use access::Access;
+pub use attach::{Attach, Memory};
 #[cfg(windows)]
 pub use changes::Changes;
 #[cfg(windows)]
@@ -49,7 +53,7 @@ pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux"))]
 pub use pool::Pool;
 #[cfg(windows)]
-pub use space::{AddressSpace, Attach, Change, Memory};
+pub use space::{AddressSpace, Change};
 #[cfg(any(windows, target_os = "linux"))]
 pub use window::Window;
 
