@@ -249,8 +249,11 @@ fn main() -> ExitCode {
             }
         })
         .ok();
-    let guests = Guests::new(program);
-    match run_with(file, options, &mut show, &guests) {
+    // The guests live as long as the process: the thread that tells of their memory waits for
+    // ever.
+    let guests: &'static Guests = Box::leak(Box::new(Guests::new(program)));
+    tell_memory_when_asked(guests);
+    match run_with(file, options, &mut show, guests) {
         Ok(Ended::Halted(code)) => ExitCode::from(code as u8),
         Ok(Ended::Faulted(fault)) => {
             eprintln!("{fault}");
@@ -260,6 +263,48 @@ fn main() -> ExitCode {
             eprintln!("{why}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`,
+/// and this process answers with one line on its error output: how much of the kernel's memory
+/// no guest process maps, which is the kernel's own, and how much guest processes share. With
+/// the private memory of each guest process, that is all the guest uses, each page counted once.
+/// The thread only waits for the event.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn tell_memory_when_asked(guests: &'static dsx_process::guests::Guests) {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+
+    let name: Vec<u16> = format!("Local\\dsx-kernel-memory-{}", std::process::id())
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    // SAFETY: the name ends with a zero; the event resets itself and starts unset.
+    let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
+    if event.is_null() {
+        eprintln!(
+            "the memory of the guest cannot be asked for: {}",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+    let event = event as usize;
+    let told = std::thread::Builder::new()
+        .name("kernel memory report".into())
+        .spawn(move || {
+            // SAFETY: the handle stays open as long as the process.
+            while unsafe { WaitForSingleObject(event as _, INFINITE) } == WAIT_OBJECT_0 {
+                let held = guests.memory();
+                eprintln!(
+                    "memory: the kernel's own {} KiB, shared with guest processes {} KiB",
+                    held.alone >> 10,
+                    held.shared >> 10
+                );
+            }
+        });
+    if let Err(why) = told {
+        eprintln!("the memory of the guest cannot be asked for: {why}");
     }
 }
 

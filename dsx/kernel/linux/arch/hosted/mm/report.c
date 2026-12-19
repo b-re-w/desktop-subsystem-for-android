@@ -5,7 +5,8 @@
  * The kernel's memory is a range of addresses that the host gives memory to as the kernel
  * touches it. The host cannot see that the kernel freed a page, so it is told, and takes the
  * memory back until the page is used again. The kernel gathers what was freed for two seconds
- * first, so a page that is soon used again does not go to the host and back.
+ * first, so a page that is soon used again does not go to the host and back. The records of the
+ * pages go back with them (records.c).
  */
 
 #include <linux/init.h>
@@ -16,6 +17,7 @@
 #include <linux/sizes.h>
 
 #include <asm/host.h>
+#include <asm/records.h>
 
 static int give_back(struct page_reporting_dev_info *info, struct scatterlist *list,
 		     unsigned int count)
@@ -24,9 +26,11 @@ static int give_back(struct page_reporting_dev_info *info, struct scatterlist *l
 	unsigned int at;
 
 	/* Pages the host kept are offered again when more are freed. */
-	for_each_sg(list, one, count, at)
+	for_each_sg(list, one, count, at) {
 		if (!hosted_host->memory_free(sg_phys(one), one->length))
 			return -EIO;
+		hosted_records_give_back(sg_page(one), get_order(one->length));
+	}
 	return 0;
 }
 

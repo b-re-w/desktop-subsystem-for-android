@@ -239,3 +239,46 @@ fn fr48_a_page_is_there_again_only_once_no_thread_knows_the_one_before() {
     space.apply(&code, &changes).unwrap();
     assert_eq!(code.2.get() - before, 1);
 }
+
+/// A page of the pool that the process alone uses goes into its own memory once the kernel is
+/// done with it, with what is in it, and is attached from there where it was.
+#[test]
+fn fr44_a_page_the_kernel_is_done_with_goes_home_with_its_bytes() {
+    let (pool, mut space, code) = space();
+    let map = Change::Map {
+        guest: AT,
+        pages: 2,
+        at: 5 * PAGE,
+        access: Access::READ_WRITE,
+    };
+    space.apply(&code, &[map]).unwrap();
+    code.write(AT + PAGE + 3, 42);
+    code.write(AT + 3, 41);
+    let home = Change::Home {
+        guest: AT + PAGE,
+        pages: 1,
+        at: 6 * PAGE,
+    };
+    space.apply(&code, &[home]).unwrap();
+    assert!(code.is_pool(&pool, AT), "its neighbour stays in the pool");
+    assert!(!code.is_pool(&pool, AT + PAGE), "its own memory now");
+    assert_eq!(code.read(AT + PAGE + 3), 42);
+    assert_eq!(
+        space.lookup(AT + PAGE),
+        Some((6 * PAGE, Access::READ_WRITE))
+    );
+    code.write(AT + PAGE + 3, 43);
+    let mut there = [0];
+    pool.read(6 * PAGE + 3, &mut there).unwrap();
+    assert_eq!(there, [42], "the pool's page is not used any more");
+
+    // Brought back, it has what the process wrote.
+    let bring = Change::Bring {
+        guest: AT + PAGE,
+        pages: 1,
+        at: 6 * PAGE,
+    };
+    space.apply(&code, &[bring]).unwrap();
+    pool.read(6 * PAGE + 3, &mut there).unwrap();
+    assert_eq!(there, [43]);
+}

@@ -15,7 +15,6 @@ mod processors;
 
 use super::{Error, SyscallTrap, Ways};
 use crate::x86_64::{Reg, Value, TOP_TABLE};
-use dsx_memory::Pool;
 use processors::{Processor, Processors, Seat, Seats};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -56,8 +55,6 @@ pub struct Compartment {
     /// Held by whoever makes the partition again. Without it a second one would wait to write
     /// until the first one's code leaves, and nobody could stop that code meanwhile.
     waking: Mutex<()>,
-    /// Its view is there only while the partition is, if the memory attached is a pool's.
-    pool: Option<Arc<Pool>>,
     /// The memory that is attached, by where it is in the compartment.
     regions: Mutex<BTreeMap<u64, Region>>,
     /// The page tables, which are folded while the compartment rests. Taken before the
@@ -212,10 +209,9 @@ impl Drop for Partition {
 }
 
 impl Compartment {
-    pub fn new(trap: SyscallTrap, pool: Option<Arc<Pool>>, ways: Ways) -> Result<Self, Error> {
+    pub fn new(trap: SyscallTrap, ways: Ways) -> Result<Self, Error> {
         Ok(Compartment {
             trap,
-            pool,
             partition: RwLock::new(Some(Partition::new(trap)?)),
             waking: Mutex::default(),
             regions: Mutex::default(),
@@ -243,9 +239,6 @@ impl Compartment {
             drop(held);
             let _waking = self.waking.lock().unwrap_or_else(|held| held.into_inner());
             if self.rests() {
-                if let Some(pool) = &self.pool {
-                    pool.come_back()?;
-                }
                 drop(self.ways());
                 let made = Partition::new(self.trap)?;
                 *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
@@ -289,11 +282,6 @@ impl Compartment {
         }
         *held = None;
         ways.tables.fold();
-        if let Some(pool) = &self.pool {
-            // SAFETY: no partition has its pages, and whoever else reaches them holds the
-            // partition for reading ([`Compartment::awake`]), which nobody does now.
-            unsafe { pool.leave() }?;
-        }
         Ok(true)
     }
 
