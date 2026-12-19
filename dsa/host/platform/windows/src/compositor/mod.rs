@@ -22,16 +22,12 @@
 //! desktop, each in a borderless window of its own on the desktop ([`widgets`]). It prints the documents apps in Android print on the user's
 //! printers, through the Windows print dialog ([`print`]). It answers the address lookups of
 //! the apps in Android ([`geocode`]), and shows what they share with the PC in Windows' share
-//! window ([`share`]). It plays the sound of the user's
-//! Android on their default output device ([`audio`]), and records their default capture
-//! device for its microphone ([`microphone`]). It answers the text-to-speech engine, speech
+//! window ([`share`]). It answers the text-to-speech engine, speech
 //! recognition service and spell checker of the user's Android with Windows' own
 //! ([`language`]). It lends the computer's Bluetooth to the apps in the user's Android while
 //! they use it ([`bluetooth`]).
 
 pub mod adapter;
-// The guest's sound and microphone on the user's default devices, from the shared device layer.
-pub use dsx_hal::audio::host as audio;
 pub mod background;
 pub mod bluetooth;
 pub mod clipboard;
@@ -52,7 +48,6 @@ pub mod language;
 pub mod links;
 pub mod location;
 pub mod log;
-pub use dsx_hal::audio::host::microphone;
 pub mod notifications;
 pub use dsx_window::compositor::occlusion;
 pub mod passkeys;
@@ -82,8 +77,6 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::accept_wait::accept_until_stopped;
 use dsa_host_core::android_presence::SharedPresence;
-use dsa_host_core::app_audio::{self, AppStream, AppVolumes};
-use dsa_host_core::audio::{serve_port as serve_audio_port, AudioDevice, AUDIO_PORT};
 use dsa_host_core::compositor::frame_stall::{
     restart_in_background, SharedConnector, Stall, StallNotice,
 };
@@ -112,21 +105,6 @@ use crate::start_menu::StartMenuSetup;
 use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use dsa_host_core::tasks::{AppInfo, TaskEvent};
 use dsa_host_core::vsock_ports::device;
-
-/// What Windows' volume mixer shows for the sound of the user's Android: DSA's line for the
-/// shared output, and for each app its name and the icon of its own window program, under
-/// session identities made from DSA's desktop ID.
-const MIXER_NAMES: audio::MixerNames = audio::MixerNames {
-    shared_label: app_audio::SHARED_LABEL,
-    session_prefix: dsa_host_core::IDENTITY.desktop_id,
-    program: app_program,
-    icon_group: dsa_exe_resources::ICON_GROUP_ID,
-};
-
-/// The window program of the app `package`, labelled `label`, in the user's apps folder.
-fn app_program(package: &str, label: &str) -> Option<PathBuf> {
-    crate::app_exe::default_apps_dir().map(|dir| crate::app_exe::program_path(&dir, package, label))
-}
 
 /// How long the window manager waits for the service's answer when it reads the settings it
 /// follows.
@@ -167,23 +145,11 @@ pub struct Compositor {
     local_api_connector: Box<dyn Fn() -> Box<dyn Connector> + Send>,
     bind_command: Option<BindFn>,
     bind_process_pipe: Option<BindFn>,
-    /// Binds the audio port (5568), where the guest's audio module sends its sound.
-    bind_audio: Option<BindFn>,
-    /// Binds the video port, where the guest's codec HAL has its streams decoded. None in
-    /// tests, which have no GPU decoders.
-    bind_video: Option<BindFn>,
-    /// Set when the last video decoder closed and its device was let go, or a widget's window
-    /// was removed, so the idle trim gives back the memory that freed.
+    /// Set when a widget's window was removed, so the idle trim gives back the memory that freed.
     trim_let_go: Arc<AtomicBool>,
     /// Rings the idle trim where what it follows changes: a task, the windows shown or the
-    /// windows that exist, a video decoder let go of.
+    /// windows that exist.
     trim_wake: Arc<dsa_host_core::queue::Bells>,
-    /// Binds the sensor port, where the guest's sensors HAL reads this computer's sensors.
-    /// None in tests, which read no sensors.
-    bind_sensors: Option<BindFn>,
-    /// Binds the camera port, where the guest's camera HAL uses this computer's cameras.
-    /// None in tests, which have no cameras.
-    bind_camera: Option<BindFn>,
     logger: Option<Arc<CompositorLogger>>,
     /// What copies each display's frames into the task windows, when there is one.
     presenter: Option<Arc<dyn DisplayPresenter>>,
@@ -315,25 +281,6 @@ fn session_host_listener() -> HostListenerFn {
     })
 }
 
-/// Binds the guest's device port `port` for a VM, and tells the service through the local API
-/// on `pipe_name` each time it is bound, so the guest's HAL for it, which waits for that word
-/// rather than trying the port on a timer, connects now. A service that cannot be told is
-/// logged; the port serves all the same.
-fn bind_device_port(port: u32, device: &'static str, pipe_name: String) -> BindFn {
-    Box::new(move |guest| {
-        let listener = guest_address::listen(guest, port, device, guest_address::Form::Messages)?;
-        let mut connector = NamedPipeConnector {
-            name: pipe_name.clone(),
-        };
-        if let Err(why) =
-            dsa_host_core::host_api::report_device_port(&mut connector, "dsa-wm", port)
-        {
-            eprintln!("dsa-wm: {why}");
-        }
-        Ok(listener)
-    })
-}
-
 impl Compositor {
     /// Creates a compositor with standard Windows Hyper-V socket binding functions.
     pub fn new(config: CompositorConfig, renderer: Arc<dyn GraphicsRenderer>) -> Compositor {
@@ -365,25 +312,6 @@ impl Compositor {
             )
         });
 
-        // The device ports carry framed messages, not a raw stream. Each bind is reported to the
-        // service, so a guest HAL that found no host on the port connects now.
-        let bind_audio = bind_device_port(AUDIO_PORT, device::AUDIO, config.pipe_name.clone());
-        let bind_video = bind_device_port(
-            dsa_host_core::video::VIDEO_PORT,
-            device::VIDEO,
-            config.pipe_name.clone(),
-        );
-        let bind_sensors = bind_device_port(
-            dsa_host_core::sensors::SENSOR_PORT,
-            device::SENSORS,
-            config.pipe_name.clone(),
-        );
-        let bind_camera = bind_device_port(
-            dsa_host_core::camera::CAMERA_PORT,
-            device::CAMERA,
-            config.pipe_name.clone(),
-        );
-
         Compositor {
             renderer,
             tracker: Arc::new(StreamTracker::new()),
@@ -393,10 +321,6 @@ impl Compositor {
             local_api_connector,
             bind_command: Some(bind_command),
             bind_process_pipe: Some(bind_process_pipe),
-            bind_video: Some(bind_video),
-            bind_audio: Some(bind_audio),
-            bind_sensors: Some(bind_sensors),
-            bind_camera: Some(bind_camera),
             logger: None,
             presenter: None,
             presence: None,
@@ -443,10 +367,6 @@ impl Compositor {
             local_api_connector,
             bind_command: Some(bind_command),
             bind_process_pipe: Some(bind_process_pipe),
-            bind_video: None,
-            bind_audio: None,
-            bind_sensors: None,
-            bind_camera: None,
             logger: None,
             presenter: None,
             presence: None,
@@ -634,18 +554,11 @@ impl Compositor {
         let notifications_thread = self.start_notifications(&stop);
         let widgets_thread = self.start_widgets(&stop);
         let background_thread = self.start_background(&stop);
-        let video_thread = self.start_video(&stop);
         let print_thread = self.start_print(&stop);
         let passkeys_thread = self.start_passkeys(&stop);
         let geocode_thread = self.start_geocoding(&stop);
         let share_thread = self.start_shares(&stop);
-        let audio_thread = self.start_audio(&stop);
-        // The sensors follow the screen's orientation through the settings' hidden window,
-        // which hears Windows announce each display change.
-        let screen = crate::sensors::ScreenWatch::default();
-        let sensors_thread = self.start_sensors(&stop, screen.clone());
-        let camera_thread = self.start_camera(&stop);
-        let system_settings_thread = self.start_system_settings(&stop, screen);
+        let system_settings_thread = self.start_system_settings(&stop);
         let gamepads_thread = self.start_gamepads(&stop);
 
         // 1. The thread that follows the service's watch of the status: whether Android runs,
@@ -908,9 +821,6 @@ impl Compositor {
         if let Some(thread) = background_thread {
             let _ = thread.join();
         }
-        if let Some(thread) = video_thread {
-            let _ = thread.join();
-        }
         if let Some(thread) = print_thread {
             let _ = thread.join();
         }
@@ -923,15 +833,6 @@ impl Compositor {
         if let Some(thread) = share_thread {
             let _ = thread.join();
         }
-        if let Some(thread) = audio_thread {
-            let _ = thread.join();
-        }
-        if let Some(thread) = sensors_thread {
-            let _ = thread.join();
-        }
-        if let Some(thread) = camera_thread {
-            let _ = thread.join();
-        }
         if let Some(thread) = system_settings_thread {
             let _ = thread.join();
         }
@@ -942,182 +843,6 @@ impl Compositor {
         if let Some(logger) = &self.logger {
             logger.log("dsa-wm stopped cleanly");
         }
-    }
-
-    /// Starts decoding the guest's video on this computer's GPU, on a thread of its own that
-    /// ends with `stop`: the guest's codec HAL connects to the video port for each decoder.
-    /// The formats offered are those this computer's GPU decodes, found once at start.
-    fn start_video(&mut self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
-        let bind = self.bind_video.take()?;
-        let listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
-        let stop = stop.clone();
-        let logger = self.logger.clone();
-        let let_go = Arc::clone(&self.trim_let_go);
-        let trim_wake = Arc::clone(&self.trim_wake);
-        thread::Builder::new()
-            .name("dsa-wm-video".into())
-            .spawn(move || {
-                let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line: &str| {
-                    if let Some(logger) = &logger {
-                        logger.log(line);
-                    }
-                });
-                let probe_log = Arc::clone(&log);
-                let decoders = crate::video_decoder::MediaFoundationDecoders::lazy(
-                    Box::new(move |line: &str| probe_log(line)),
-                    // The trim gives back what the decoders freed a few seconds later.
-                    Box::new(move || {
-                        let_go.store(true, Ordering::SeqCst);
-                        trim_wake.ring();
-                    }),
-                    crate::video_decoder::vm_picture_region(),
-                );
-                let build = format!("dsa-wm {}", crate::VERSION);
-                dsa_host_core::video::serve(
-                    Box::new(listener),
-                    Arc::new(decoders),
-                    build,
-                    stop,
-                    log,
-                );
-            })
-            .ok()
-    }
-
-    /// Starts playing the sound of the user's Android on their default output device, on a
-    /// thread of its own that ends with `stop`: it listens on the audio port of the user's
-    /// VM, and plays each stream the guest opens there. A device that cannot play is logged
-    /// and the stream goes on unheard, so the guest is never held up. Each app's output plays
-    /// as that app in Windows' volume mixer, at the volume Android gives it, and a volume the
-    /// user sets there goes back to Android; a second thread follows that over the local API.
-    fn start_audio(&mut self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
-        let bind = self.bind_audio.take()?;
-        let mut listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
-        let mut connector = (self.local_api_connector)();
-        let stop = stop.clone();
-        let logger = self.logger.clone();
-        let failed = self.logger.clone();
-        thread::Builder::new()
-            .name("dsa-wm-audio".into())
-            .spawn(move || {
-                let log: Arc<dyn Fn(&str) + Send + Sync> =
-                    Arc::new(move |line: &str| note(logger.as_deref(), line));
-                let build = format!("dsa-wm {}", crate::VERSION);
-                let volumes = AppVolumes::new();
-                let follower = {
-                    let (volumes, stop, log, build) = (
-                        Arc::clone(&volumes),
-                        stop.clone(),
-                        Arc::clone(&log),
-                        build.clone(),
-                    );
-                    thread::Builder::new()
-                        .name("dsa-wm-app-audio".into())
-                        .spawn(move || {
-                            app_audio::follow(
-                                &mut *connector,
-                                &mut crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME),
-                                &build,
-                                &volumes,
-                                &stop,
-                                &*log,
-                                &|_: &[AppStream]| {},
-                            )
-                        })
-                };
-                if let Err(e) = &follower {
-                    log(&format!(
-                        "could not start the app volumes' thread; every app plays as one: {e}"
-                    ));
-                }
-                let device: Arc<dyn AudioDevice> = Arc::new(audio::DefaultOutput::new(
-                    Arc::clone(&log),
-                    Arc::clone(&volumes),
-                    MIXER_NAMES,
-                ));
-                serve_audio_port(&mut listener, device, &build, &stop, log);
-                if let Ok(follower) = follower {
-                    let _ = follower.join();
-                }
-            })
-            .map_err(|e| {
-                note(
-                    failed.as_deref(),
-                    &format!("could not start the audio port's thread: {e}"),
-                )
-            })
-            .ok()
-    }
-
-    /// Starts serving this computer's sensors to the guest, on a thread of its own that ends
-    /// with `stop`: the guest's sensors HAL connects to the sensor port, and each sensor runs
-    /// only while an app in the guest listens to it. The window manager serves them because
-    /// it runs in the user's session, where Windows lets the user's own apps read sensors.
-    /// The screen's orientation reaches them through `screen`.
-    fn start_sensors(
-        &mut self,
-        stop: &Stop,
-        screen: crate::sensors::ScreenWatch,
-    ) -> Option<thread::JoinHandle<()>> {
-        let bind = self.bind_sensors.take()?;
-        let listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
-        let stop = stop.clone();
-        let logger = self.logger.clone();
-        thread::Builder::new()
-            .name("dsa-wm-sensors".into())
-            .spawn(move || {
-                let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line: &str| {
-                    if let Some(logger) = &logger {
-                        logger.log(line);
-                    }
-                });
-                let build = format!("dsa-wm {}", crate::VERSION);
-                dsa_host_core::sensors::serve(
-                    Box::new(listener),
-                    Arc::new(crate::sensors::WindowsSensors::new(
-                        screen,
-                        dsa_host_core::IDENTITY.short,
-                    )),
-                    build,
-                    stop,
-                    log,
-                );
-            })
-            .ok()
-    }
-
-    /// Starts lending this computer's cameras to the apps in the guest, on a thread of its own
-    /// that ends with `stop`: the guest's camera HAL connects to the camera port to list them
-    /// and for each camera an app opens. A camera is opened only while an app uses it, in
-    /// this user's session, so Windows applies this user's privacy settings and shows its
-    /// in-use indicator for DSA.
-    fn start_camera(&mut self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
-        let bind = self.bind_camera.take()?;
-        let listener = VmBoundListener::new(self.vm_id_slot.clone(), bind);
-        let stop = stop.clone();
-        let logger = self.logger.clone();
-        thread::Builder::new()
-            .name("dsa-wm-camera".into())
-            .spawn(move || {
-                let log: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(move |line: &str| {
-                    if let Some(logger) = &logger {
-                        logger.log(line);
-                    }
-                });
-                let camera_log = Arc::clone(&log);
-                let cameras = crate::camera_capture::MediaFoundationCameras::new(Box::new(
-                    move |line: &str| camera_log(line),
-                ));
-                let build = format!("dsa-wm {}", crate::VERSION);
-                dsa_host_core::camera::serve(
-                    Box::new(listener),
-                    Arc::new(cameras),
-                    build,
-                    stop,
-                    log,
-                );
-            })
-            .ok()
     }
 
     /// Starts carrying the text clipboard between the user and their Android, on a thread of
@@ -1159,19 +884,14 @@ impl Compositor {
 
     /// Starts giving the user's Android the user's time zone, languages, regional format, theme
     /// and accent color, on a thread of its own that ends with `stop`.
-    /// Its hidden window also hands each display change Windows announces to `screen`.
-    fn start_system_settings(
-        &self,
-        stop: &Stop,
-        screen: crate::sensors::ScreenWatch,
-    ) -> Option<thread::JoinHandle<()>> {
+    fn start_system_settings(&self, stop: &Stop) -> Option<thread::JoinHandle<()>> {
         let connector = (self.local_api_connector)();
         let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
         thread::Builder::new()
             .name("dsa-wm-system-settings".into())
-            .spawn(move || system_settings::follow(connector, stop, logger, screen))
+            .spawn(move || system_settings::follow(connector, stop, logger))
             .map_err(|e| {
                 note(
                     failed.as_deref(),

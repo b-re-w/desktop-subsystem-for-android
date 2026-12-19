@@ -8,8 +8,7 @@
 //! languages, the regional format and the theme, `WM_TIMECHANGE` for the time zone,
 //! `WM_DWMCOLORIZATIONCOLORCHANGED` for the accent color), and the settings are read again
 //! then. The same window hears `WM_DISPLAYCHANGE`, which Windows sends when a display's mode
-//! changes, a turn of the screen included, and hands it to the sensors ([`ScreenWatch`]), so
-//! they read the built-in panel's rotation only then. Windows names its time zones its own
+//! changes, and records the monitors again. Windows names its time zones its own
 //! way ("Korea Standard Time"); the ICU that ships with Windows gives the IANA name Android
 //! uses ("Asia/Seoul").
 //!
@@ -26,7 +25,6 @@ use dsa_transport::{Closer, Connector, Stop};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 
 use super::log::{note, CompositorLogger};
-use crate::sensors::ScreenWatch;
 
 /// The build the window manager names itself by when it gives the settings.
 const BUILD: &str = "dsa-wm system settings";
@@ -41,8 +39,6 @@ const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 thread_local! {
     /// Set by the hidden window when Windows announces a change.
     static CHANGED: Cell<bool> = const { Cell::new(false) };
-    /// Where the hidden window hands a display change: the sensors' watch of the screen.
-    static SCREEN: RefCell<Option<ScreenWatch>> = const { RefCell::new(None) };
     /// Where the hidden window hands a change of the monitors: the record the service sizes
     /// the guest's display from.
     static MONITORS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
@@ -352,7 +348,7 @@ pub fn monitors_may_have_changed(message: u32, wparam: WPARAM) -> bool {
 }
 
 /// What the hidden window does with a message it hears, before Windows' own handling: hands
-/// a display change to the sensors and to the record of the monitors, and notes a change of
+/// a display change to the record of the monitors, and notes a change of
 /// the settings.
 fn heard(message: u32, wparam: WPARAM) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -373,13 +369,6 @@ fn heard(message: u32, wparam: WPARAM) {
         // Monitors may have come or gone: one hidden window for each, put in place once the
         // messages are answered.
         PLACE_AGAIN.with(|again| again.set(true));
-        // A display's mode changed, a turn of the screen included: the sensors read the
-        // built-in panel's rotation again. None of the settings depend on it.
-        SCREEN.with(|screen| {
-            if let Some(screen) = screen.borrow().as_ref() {
-                screen.display_changed();
-            }
-        });
     }
     if matches!(
         message,
@@ -492,21 +481,16 @@ fn destroy(window: HWND) {
 }
 
 impl WindowsSettings {
-    /// Opens the hidden window, which also hands display changes to `screen`, and changes of
-    /// the monitors to `monitors` ([`monitors_may_have_changed`]), which is called once now as
+    /// Opens the hidden window, which hands changes of the monitors to `monitors` ([`monitors_may_have_changed`]), which is called once now as
     /// well. Without the window, only the text size's changes are heard, and the monitors are
     /// recorded as each app starts Android.
-    pub fn open(screen: ScreenWatch, mut monitors: Box<dyn FnMut()>) -> WindowsSettings {
+    pub fn open(mut monitors: Box<dyn FnMut()>) -> WindowsSettings {
         // On the main monitor, whose top left corner is the desktop's origin.
         let window = hidden_window(0, 0);
         // The monitors as they are now: a change before the window was there was heard by no
         // one.
         monitors();
         if !window.is_null() {
-            // A turn before the window was there was heard by no one: read the rotation once
-            // now that the next one will be heard.
-            screen.display_changed();
-            SCREEN.with(|slot| *slot.borrow_mut() = Some(screen));
             MONITORS.with(|slot| *slot.borrow_mut() = Some(monitors));
         }
         let mut settings = WindowsSettings {
@@ -626,16 +610,10 @@ impl SystemSettingsSource for WindowsSettings {
     }
 }
 
-/// Gives the user's Android their Windows settings until `stop` comes, hands each display
-/// change Windows announces to `screen`, and records the monitors for the service when they
-/// may have changed ([`monitors_may_have_changed`]): the next start of Android sizes its
+/// Gives the user's Android their Windows settings until `stop` comes, and records the
+/// monitors for the service when they may have changed ([`monitors_may_have_changed`]): the next start of Android sizes its
 /// display from that record, and each window that opens grows it from there.
-pub fn follow(
-    connector: Box<dyn Connector>,
-    stop: Stop,
-    logger: Option<Arc<CompositorLogger>>,
-    screen: ScreenWatch,
-) {
+pub fn follow(connector: Box<dyn Connector>, stop: Stop, logger: Option<Arc<CompositorLogger>>) {
     let mut watch = crate::monitors::MonitorWatch::default();
     let monitors_logger = logger.clone();
     let monitors = Box::new(move || {
@@ -643,7 +621,7 @@ pub fn follow(
             note(monitors_logger.as_deref(), &why);
         }
     });
-    let mut source = WindowsSettings::open(screen, monitors);
+    let mut source = WindowsSettings::open(monitors);
     let log = |line: &str| note(logger.as_deref(), line);
     system_settings::follow(
         connector,

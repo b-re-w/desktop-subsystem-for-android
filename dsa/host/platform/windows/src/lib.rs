@@ -55,18 +55,12 @@
 //!   each node is in it).
 //! - [`app_exe`]: each app's own copy of the window host, named and drawn as the app
 //!   (Windows only).
-//! - [`camera_capture`]: the computer's cameras, through Media Foundation, for the apps in
-//!   the guest.
 //! - [`background_process`]: starting DSA's own helper programs without the busy pointer
 //!   (the starting part on Windows only).
-//! - [`video_decoder`]: the guest's video, decoded with Media Foundation on the GPU (the
-//!   decoding part on Windows only).
 //! - [`picture_region`]: the memory the VM shares with the window manager, where decoded
 //!   video pictures go instead of through the video port (making and mapping it on Windows
 //!   only).
 //! - [`com_apartment`]: COM for as long as the process runs (Windows only).
-//! - [`sensors`]: the computer's motion, light and environment sensors, read for the guest's
-//!   sensors HAL.
 //! - [`start_menu`]: a Start menu shortcut for each app installed in the user's Android, which
 //!   Windows search finds (Windows only).
 //! - [`ui_language`]: the language DSA's own words are shown in, from the user's Windows
@@ -91,13 +85,6 @@ pub mod app_exe;
 #[cfg(windows)]
 pub mod app_window;
 pub use dsx_base::background_process;
-/// The computer's cameras, through Media Foundation: the shared device layer's, under the paths
-/// DSA has always used.
-pub mod camera_capture {
-    #[cfg(windows)]
-    pub use dsx_hal::camera::host::*;
-    pub use dsx_hal::camera::{frame_rate, known_links, LIST_ARGUMENT};
-}
 pub use dsx_base::child_probe;
 #[cfg(windows)]
 pub use dsx_base::com_apartment;
@@ -184,8 +171,6 @@ pub use dsx_window::scheduling;
 #[cfg(windows)]
 pub mod scm;
 #[cfg(windows)]
-pub use dsx_hal::sensors::host as sensors;
-#[cfg(windows)]
 pub mod service;
 pub mod setup;
 #[cfg(windows)]
@@ -203,7 +188,6 @@ pub mod user_data_folder;
 pub mod user_disk;
 #[cfg(windows)]
 pub mod user_registry;
-pub mod video_decoder;
 pub mod virtualization_fix;
 pub mod vm;
 pub mod vm_exit;
