@@ -511,6 +511,7 @@ dependencies = [
  "dsx-proxy",
  "dsx-syscall",
  "dsx-transport",
+ "libc",
  "windows-sys 0.61.2",
 ]
 

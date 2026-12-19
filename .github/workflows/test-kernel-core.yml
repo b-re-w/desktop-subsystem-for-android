@@ -203,6 +203,12 @@ jobs:
           name: core-kernel-image
           path: .scratch/kernel-core/out
 
+      # The container the kernel's process runs in starts with a user namespace, which this
+      # runner's AppArmor lets only a program with a profile that allows it make. The
+      # package's profile for the service is loaded for the container's tests, as users have it.
+      - name: Let the container's tests make their user namespace
+        run: .github/scripts/apparmor/allow-container-tests.sh dsx/target
+
       # The tests of every package the kernel's work changes, in one run that shares one build:
       # a change to the kernel's memory, processes, files or devices is tested where it is
       # made, not first on develop. A test that needs the computer's hypervisor skips itself
