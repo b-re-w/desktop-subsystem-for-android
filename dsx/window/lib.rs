@@ -30,6 +30,8 @@
 //!   subsystem says.
 //! - [`screenshot`]: the picture a screenshot of a window takes, and the name it is saved
 //!   under.
+//! - [`stack_tray`]: the rules of the subsystem's own icon in the notification area: its menu,
+//!   its tooltip, and what [Stop all] and [Start] do.
 //! - [`still_frames`]: when a stream of frames has stopped, with one timer and no cost per
 //!   frame.
 //! - [`tasks`]: a guest's app tasks as their windows know them, and what the host asks of the
@@ -60,6 +62,7 @@ pub mod media;
 pub mod pointer_lock;
 pub mod records;
 pub mod screenshot;
+pub mod stack_tray;
 pub mod still_frames;
 pub mod tasks;
 pub mod text_edit;
