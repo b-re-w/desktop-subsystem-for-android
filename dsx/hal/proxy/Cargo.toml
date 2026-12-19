@@ -1,0 +1,17 @@
+[package]
+name = "dsx-proxy"
+version = "0.1.0"
+description = "The host's proxy, followed for the guest's programs as the host has it for each destination"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "lib.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+] }
