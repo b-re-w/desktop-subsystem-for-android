@@ -475,3 +475,19 @@ value host_thread_pages u64
 call space_host(space: u64, address: u64)
 /// The host's pages of guest thread `thread` are at `address`, from before it first runs.
 call guest_host_pages(thread: u64, address: u64)
+/// The memory of the host as the guest's programs have it: the host counts the memory of the
+/// kernel's process and of every guest process together. Writes, in bytes, all there is (less
+/// where the host's user set a limit), what is free, what a program could have and what they
+/// use, 4 words at `figures`. 1, or 0 when the host tells none and the kernel's own stand.
+call memory_figures(figures: words_out) -> u64
+/// How long the guest's programs stalled for memory, as /proc/pressure/memory says it: up to
+/// `room` bytes at `to`. How many bytes.
+call pressure_read(to: text_out, room: u64) -> u64
+/// Has the host tell when programs stalled for memory `stall` microseconds within a window of
+/// `window`, some of them or, with `full`, all at once. The watch's number, or a negative error
+/// number. The host sets HOSTED_IRQ_PRESSURE in the first processor's word when one fired.
+call pressure_watch(full: u64, stall: u64, window: u64) -> i64
+call pressure_unwatch(watch: u64)
+/// The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
+/// many; those left over come with the next call.
+call pressure_news(watches: words_out, capacity: u64) -> u64

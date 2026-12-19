@@ -549,6 +549,30 @@ struct hosted_host {
 	void (*space_host)(unsigned long space, unsigned long address);
 	/* The host's pages of guest thread `thread` are at `address`, from before it first runs. */
 	void (*guest_host_pages)(unsigned long thread, unsigned long address);
+	/*
+	 * The memory of the host as the guest's programs have it: the host counts the memory of the
+	 * kernel's process and of every guest process together. Writes, in bytes, all there is (less
+	 * where the host's user set a limit), what is free, what a program could have and what they
+	 * use, 4 words at `figures`. 1, or 0 when the host tells none and the kernel's own stand.
+	 */
+	unsigned long (*memory_figures)(unsigned long *figures);
+	/*
+	 * How long the guest's programs stalled for memory, as /proc/pressure/memory says it: up to
+	 * `room` bytes at `to`. How many bytes.
+	 */
+	unsigned long (*pressure_read)(char *to, unsigned long room);
+	/*
+	 * Has the host tell when programs stalled for memory `stall` microseconds within a window of
+	 * `window`, some of them or, with `full`, all at once. The watch's number, or a negative error
+	 * number. The host sets HOSTED_IRQ_PRESSURE in the first processor's word when one fired.
+	 */
+	long (*pressure_watch)(unsigned long full, unsigned long stall, unsigned long window);
+	void (*pressure_unwatch)(unsigned long watch);
+	/*
+	 * The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
+	 * many; those left over come with the next call.
+	 */
+	unsigned long (*pressure_news)(unsigned long *watches, unsigned long capacity);
 };
 
 #endif

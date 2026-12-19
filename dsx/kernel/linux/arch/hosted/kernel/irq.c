@@ -79,6 +79,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_network_interrupt();
 	if (waiting & HOSTED_IRQ_POWER)
 		hosted_power_button();
+	if (waiting & HOSTED_IRQ_PRESSURE)
+		hosted_pressure_interrupt();
 
 	set_irq_regs(before);
 	irq_exit();

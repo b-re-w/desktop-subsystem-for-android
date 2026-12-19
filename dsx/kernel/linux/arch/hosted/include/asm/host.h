@@ -229,6 +229,8 @@ struct hosted_network {
 #define HOSTED_IRQ_POWER	128UL
 /* The host has other addresses (networks). Only the first processor gets it. */
 #define HOSTED_IRQ_NETWORK	256UL
+/* A watch of the host's memory pressure fired (pressure_news). Only the first processor gets it. */
+#define HOSTED_IRQ_PRESSURE	512UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -273,6 +275,15 @@ static inline void hosted_link_interrupt(void)
 void hosted_network_interrupt(void);
 #else
 static inline void hosted_network_interrupt(void)
+{
+}
+#endif
+
+/* Wakes those who wait on the host's memory pressure (HOSTED_IRQ_PRESSURE). */
+#ifdef CONFIG_PROC_FS
+void hosted_pressure_interrupt(void);
+#else
+static inline void hosted_pressure_interrupt(void)
 {
 }
 #endif

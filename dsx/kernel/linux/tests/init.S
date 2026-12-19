@@ -215,6 +215,10 @@
  * reached. Nobody tries on a timer meanwhile. Where the host gave no such program it passes over
  * the check.
  *
+ * Then it checks the host's memory pressure: 50. /proc/pressure/memory opens, says how long
+ * programs stalled, and takes a trigger, which the host watches for; where the host tells no
+ * pressure, the trigger is refused as not supported, and the check passes over the rest.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -415,6 +419,7 @@
 #define O_DIRECTORY	0x10000
 #define EPERM		1
 #define ENOENT		2
+#define EOPNOTSUPP	95
 #define EPIPE		32
 #define EROFS		30
 #define O_CREAT		0x40
@@ -4069,6 +4074,48 @@ sampled_return:
 	movl	$(link_back_end - link_back), %edx
 	syscall
 again_done:
+
+	movl	$50, check_now(%rip)
+	/* 50. The host's memory pressure, and a trigger on it. */
+	movl	$2, %eax		/* open */
+	leaq	pressure_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$70, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+	xorl	%eax, %eax		/* read */
+	movq	%r13, %rdi
+	leaq	pressure_room(%rip), %rsi
+	movl	$256, %edx
+	syscall
+	movl	$71, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movl	$1, %eax		/* write */
+	movq	%r13, %rdi
+	leaq	pressure_trigger(%rip), %rsi
+	movl	$(pressure_trigger_end - pressure_trigger), %edx
+	syscall
+	cmpq	$-EOPNOTSUPP, %rax
+	je	pressure_done
+	movl	$72, %ebx
+	cmpq	$(pressure_trigger_end - pressure_trigger), %rax
+	jne	check_failed
+	/* One trigger for each open file, as Linux's own. */
+	movl	$1, %eax		/* write */
+	movq	%r13, %rdi
+	leaq	pressure_trigger(%rip), %rsi
+	movl	$(pressure_trigger_end - pressure_trigger), %edx
+	syscall
+	movl	$73, %ebx
+	cmpq	$-EBUSY, %rax
+	jne	check_failed
+pressure_done:
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -7928,6 +7975,12 @@ misc_path:
 	.asciz	"/proc/misc"
 link_path:
 	.asciz	"/to-host"
+pressure_path:
+	.asciz	"/proc/pressure/memory"
+/* A trigger a program without privilege may set on any host: a window of whole seconds by two. */
+pressure_trigger:
+	.ascii	"some 150000 2000000"
+pressure_trigger_end:
 sensors_path:
 	.asciz	"/to-sensors"
 peer_path:
@@ -8548,6 +8601,9 @@ scan:
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
+/* The fiftieth check: what /proc/pressure/memory says. */
+pressure_room:
+	.skip	256
 	.balign	8
 /* The forty-seventh check: the word the child writes, and a word its debugger reads. */
 watch_word:
