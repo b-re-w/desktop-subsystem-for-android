@@ -19,6 +19,7 @@
 #include "dsa_frame_crop.h"
 #include "dsa_gfx_display.h"
 #include "dsa_gfx_memory.h"
+#include "dsa_window_import.h"
 
 #include <algorithm>
 #include <chrono>
@@ -276,7 +277,9 @@ void log_once(const char* what) {
         }
     }
     said.emplace_back(what);
-    std::fprintf(stderr, "dsa_gfx: %s\n", what);
+    /* Through the renderer's log, which reaches the window manager's: the renderer's own
+     * stderr goes nowhere. */
+    WARN("%s", what);
 }
 
 VkEmulation* emulation() {
@@ -352,14 +355,15 @@ void destroy_target(VkEmulation& emu, Target& target) {
     target = Target{};
 }
 
-/* Imports the embedder's texture as a Vulkan image the copy can write. */
+/* Imports the embedder's texture as a Vulkan image the copy can write. On failure returns
+ * false and says why in `reason`: the step, the driver's result and the memory types. */
 bool import_target(VkEmulation& emu, void* handle, uint32_t width, uint32_t height,
-                   Target* out) {
+                   Target* out, std::string* reason) {
     VulkanDispatch* vk = emu.getDeviceDispatch();
     VkDevice device = emu.getDevice();
     if (!vk->vkGetMemoryWin32HandlePropertiesKHR) {
-        log_once("the Vulkan driver cannot import Direct3D 11 textures "
-                 "(VK_KHR_external_memory_win32), so no task window can show frames");
+        *reason = dsa::import_failure(dsa::ImportStep::NoExtension, VK_SUCCESS, width, height,
+                                      0, 0);
         return false;
     }
     const VkExternalMemoryHandleTypeFlagBits handle_type =
@@ -387,27 +391,33 @@ bool import_target(VkEmulation& emu, void* handle, uint32_t width, uint32_t heig
     target.handle = handle;
     target.width = width;
     target.height = height;
-    if (vk->vkCreateImage(device, &image_info, nullptr, &target.image) != VK_SUCCESS) {
-        log_once("could not create a Vulkan image for a task window's texture");
+    VkResult result = vk->vkCreateImage(device, &image_info, nullptr, &target.image);
+    if (result != VK_SUCCESS) {
+        target.image = VK_NULL_HANDLE;
+        *reason = dsa::import_failure(dsa::ImportStep::CreateImage, result, width, height, 0, 0);
         return false;
     }
 
+    VkMemoryRequirements requirements = {};
+    vk->vkGetImageMemoryRequirements(device, target.image, &requirements);
     VkMemoryWin32HandlePropertiesKHR handle_properties = {};
     handle_properties.sType = VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR;
-    if (vk->vkGetMemoryWin32HandlePropertiesKHR(device, handle_type, handle,
-                                                &handle_properties) != VK_SUCCESS) {
-        log_once("the Vulkan driver refused a task window's Direct3D 11 texture");
+    result = vk->vkGetMemoryWin32HandlePropertiesKHR(device, handle_type, handle,
+                                                     &handle_properties);
+    if (result != VK_SUCCESS) {
+        *reason = dsa::import_failure(dsa::ImportStep::HandleProperties, result, width, height,
+                                      requirements.memoryTypeBits, 0);
         destroy_target(emu, target);
         return false;
     }
-    VkMemoryRequirements requirements = {};
-    vk->vkGetImageMemoryRequirements(device, target.image, &requirements);
     uint32_t type_bits = requirements.memoryTypeBits & handle_properties.memoryTypeBits;
     if (type_bits == 0) {
         type_bits = handle_properties.memoryTypeBits;
     }
     if (type_bits == 0) {
-        log_once("no Vulkan memory type can hold a task window's texture");
+        *reason = dsa::import_failure(dsa::ImportStep::NoMemoryType, VK_SUCCESS, width, height,
+                                      requirements.memoryTypeBits,
+                                      handle_properties.memoryTypeBits);
         destroy_target(emu, target);
         return false;
     }
@@ -431,13 +441,20 @@ bool import_target(VkEmulation& emu, void* handle, uint32_t width, uint32_t heig
     allocate_info.pNext = &import_info;
     allocate_info.allocationSize = requirements.size;
     allocate_info.memoryTypeIndex = type_index;
-    if (vk->vkAllocateMemory(device, &allocate_info, nullptr, &target.memory) != VK_SUCCESS) {
-        log_once("could not import a task window's Direct3D 11 texture into Vulkan");
+    result = vk->vkAllocateMemory(device, &allocate_info, nullptr, &target.memory);
+    if (result != VK_SUCCESS) {
+        target.memory = VK_NULL_HANDLE;
+        *reason = dsa::import_failure(dsa::ImportStep::AllocateMemory, result, width, height,
+                                      requirements.memoryTypeBits,
+                                      handle_properties.memoryTypeBits);
         destroy_target(emu, target);
         return false;
     }
-    if (vk->vkBindImageMemory(device, target.image, target.memory, 0) != VK_SUCCESS) {
-        log_once("could not bind a task window's texture to its Vulkan image");
+    result = vk->vkBindImageMemory(device, target.image, target.memory, 0);
+    if (result != VK_SUCCESS) {
+        *reason = dsa::import_failure(dsa::ImportStep::BindMemory, result, width, height,
+                                      requirements.memoryTypeBits,
+                                      handle_properties.memoryTypeBits);
         destroy_target(emu, target);
         return false;
     }
@@ -607,8 +624,10 @@ void present(Presenter& presenter, uint32_t display_id, const PendingFrame& fram
         return;
     }
     if (target.image == VK_NULL_HANDLE) {
-        if (!import_target(*emu, handle, width, height, &target)) {
+        std::string reason;
+        if (!import_target(*emu, handle, width, height, &target, &reason)) {
             presenter.targets.erase(display_id);
+            log_once(reason.c_str());
             return;
         }
         /* Once per texture: a resize that remakes the guest's buffers remakes it, so the log
@@ -1069,7 +1088,9 @@ void log_once(const char* what) {
         }
     }
     said.emplace_back(what);
-    std::fprintf(stderr, "dsa_gfx: %s\n", what);
+    /* Through the renderer's log, which reaches the window manager's: the renderer's own
+     * stderr goes nowhere. */
+    WARN("%s", what);
 }
 
 VkEmulation* emulation() {
