@@ -4,7 +4,7 @@
 # Produces or updates the public branch from `preview`.
 #
 # `preview`, where the next release is prepared, is made from `develop` and has
-# everything. The public tree is the source code under dsa/, the
+# everything. The public tree is the source code (dsa/, dsx/, subsystems/), the
 # root README.md, and the subdirectories of docs/ (docs/locales/ holds the README
 # translations). The internal planning documents (PROJECT.md, AGENTS.md, CLAUDE.md
 # if one is ever added, and everything directly under docs/, which is where

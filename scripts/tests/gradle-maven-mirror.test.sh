@@ -134,10 +134,10 @@ fi
 
 # kotlin-cli.sh recognises a compile error and a failing test by the lines of the CLI version it
 # was written against. An update of the agent's CLI has to read those lines again.
-pinned=$(sed -n 's/^kotlin_cli_version=//p' dsa/guest/agent/kotlin)
+pinned=$(sed -n 's/^kotlin_cli_version=//p' subsystems/dsa/guest/agent/kotlin)
 checked=$(sed -n 's/^checked_cli_version=//p' "$cli")
 if [[ -z "$pinned" || "$pinned" != "$checked" ]]; then
-  echo "dsa/guest/agent/kotlin pins Kotlin CLI '$pinned', but $cli reads the compile and test failure lines of '$checked'; check the CLI's lines and update checked_cli_version" >&2
+  echo "subsystems/dsa/guest/agent/kotlin pins Kotlin CLI '$pinned', but $cli reads the compile and test failure lines of '$checked'; check the CLI's lines and update checked_cli_version" >&2
   failed=1
 fi
 
@@ -234,7 +234,7 @@ status=$(run_cli "unused" 0 "")
 expect "a machine without the mirror" 3 "$status" "unset do assembleRelease"
 
 # A change to the mirror runs the guest agent's job, the only Gradle job a test run filters.
-grep -Fq "part 'dsx/protocol/|dsa/guest/agent/|\\.github/scripts/gradle/' agent" .github/workflows/test.yml
+grep -Fq "part 'dsx/protocol/|subsystems/dsa/guest/agent/|\\.github/scripts/gradle/' agent" .github/workflows/test.yml
 
 if [[ "$failed" -ne 0 ]]; then
   exit 1

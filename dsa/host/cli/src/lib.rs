@@ -435,7 +435,7 @@
 //! x86_64 image carries a default translator, which Android uses from its first start; an arm64
 //! image runs ARM apps itself and has none. `dsa arm-translation install <folder>` installs a
 //! translation package, which is used in place of the default one: a folder holding
-//! `arm-translation.json` and `system.img`, as `dsa/guest/arm-translation/make-package.py`
+//! `arm-translation.json` and `system.img`, as `subsystems/dsa/guest/arm-translation/make-package.py`
 //! makes one. Its image goes on the user's add-on disk, a disk the service builds and attaches
 //! to the VM read only, so Android reads it once rather than through its encrypted data disk.
 //! Android is started first when it is not running. `dsa arm-translation remove`

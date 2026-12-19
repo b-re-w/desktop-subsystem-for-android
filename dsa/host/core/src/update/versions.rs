@@ -1,6 +1,6 @@
 //! Which Android versions DSA supports, and which one a computer follows.
 //!
-//! The supported major versions are written once, in `dsa/android-versions.json`. The host
+//! The supported major versions are written once, in `subsystems/dsa/android-versions.json`. The host
 //! reads them from there at build time, the image release workflow builds the release list
 //! from the same file, and a repository check holds the README and the image workflows to it.
 //! A release list that names other versions (a newer DSA has shipped a new major) wins at run
@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use super::program::ReleaseChannel;
 
-/// `dsa/android-versions.json`, as it was when this build was made.
-pub const SUPPORTED_LIST: &str = include_str!("../../../../android-versions.json");
+/// `subsystems/dsa/android-versions.json`, as it was when this build was made.
+pub const SUPPORTED_LIST: &str =
+    include_str!("../../../../../subsystems/dsa/android-versions.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -114,7 +114,7 @@ Andere Teile haben einen eigenen Build, der jeweils daneben beschrieben ist:
 - das Installationsprogramm: `dsa/host/platform/windows/installer/README.md`
 - der Windows-Host: `dsa/host/platform/windows/README.md`
 - der Gast-Kernel: `dsa/kernel/`
-- das Android-Abbild und die Gast-Komponenten: `dsa/guest/`
+- das Android-Abbild und die Gast-Komponenten: `subsystems/dsa/guest/`
 - der Grafikpfad: `dsa/graphics/`
 
 Upstream-Projekte (AOSP, gfxstream, der Kernel) werden nicht eingebunden: Skripte holen eine
@@ -479,7 +479,7 @@ Auch der [DSA-Discord](https://discord.gg/MtpQnR4eQQ) steht für Fragen offen.
 | `dsa/host/platform/windows/` | Der Windows-Host, Fenstermanager, Installationsprogramm und DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Die Hosts für Linux und macOS und ihre gemeinsamen Teile |
 | `dsa/graphics/` | Vulkan-Remoting, ausgehend von gfxstream |
-| `dsa/guest/` | Der Agent, hwcomposer, HAL-Dienste und die Abbildkonfiguration |
+| `subsystems/dsa/guest/` | Der Agent, hwcomposer, HAL-Dienste und die Abbildkonfiguration |
 | `dsa/kernel/` | Die Konfiguration und der Build des Gast-Kernels |
 | `scripts/tests/` | Prüfungen des Repositorys |
 | `.github/` | CI-Workflows, Release-Skripte und die Assets der README |

@@ -18,8 +18,8 @@ fail() {
 needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 
 # What each part is made from.
-[[ "$(needs image dsa/guest/hwcomposer/src/hwc.cpp)" == true ]] || fail "a guest change does not make the image"
-[[ "$(needs installer dsa/guest/hwcomposer/src/hwc.cpp)" == false ]] || fail "a guest change makes the installer"
+[[ "$(needs image subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == true ]] || fail "a guest change does not make the image"
+[[ "$(needs installer subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == false ]] || fail "a guest change makes the installer"
 [[ "$(needs image dsa/kernel/android.config)" == true ]] || fail "a kernel change does not make the image"
 [[ "$(needs installer dsa/host/core/src/session.rs)" == true ]] || fail "a host change does not make the installer"
 [[ "$(needs image dsa/host/core/src/session.rs)" == false ]] || fail "a host change makes the image"
@@ -36,7 +36,7 @@ for part in image installer; do
     [[ "$(needs "$part" .github/workflows/release-image.yml)" == true ]] || fail "a release workflow change does not make the $part"
     [[ "$(needs "$part" dsa/Cargo.lock)" == true ]] || fail "a Cargo.lock change does not make the $part"
     # Documents and tests change nothing that is built.
-    [[ "$(needs "$part" README.md dsa/host/core/tests/update.rs dsa/guest/image/test_make_image.py docs/SPEC.md scripts/tests/no-em-dash.test.sh)" == false ]] \
+    [[ "$(needs "$part" README.md dsa/host/core/tests/update.rs subsystems/dsa/guest/image/test_make_image.py docs/SPEC.md scripts/tests/no-em-dash.test.sh)" == false ]] \
         || fail "documents or tests make the $part"
     [[ "$(needs "$part" < /dev/null)" == false ]] || fail "nothing changed makes the $part"
 done
@@ -82,7 +82,7 @@ commit() {
     git -C "$repo" -c user.name=test -c user.email=test@example.com commit -q -m "$1"
     git -C "$repo" rev-parse HEAD
 }
-first="$(commit dsa/guest/hwcomposer/hwc.cpp)"
+first="$(commit subsystems/dsa/guest/hwcomposer/hwc.cpp)"
 auto() {
     (cd "$repo" && PATH="$work/bin:$PATH" RUNS="$work/runs" ARTIFACTS="$work/artifacts" \
         bash "$plan" plan auto "$(git rev-parse HEAD)" | head -2 | tr '\n' ' ')
@@ -100,7 +100,7 @@ commit dsa/host/core/src/session.rs >/dev/null
 
 # Then the guest changed as well, and a later run made only the installer: the image is
 # compared with the run that made it, not with the newest run.
-second="$(commit dsa/guest/audio/audio.cpp)"
+second="$(commit subsystems/dsa/guest/audio/audio.cpp)"
 printf '102 %s\n101 %s\n' "$second" "$first" > "$work/runs"
 printf 'development-installer\n' > "$work/artifacts/102"
 [[ "$(auto)" == "image=true installer=false " ]] || fail "a guest change hidden by an installer-only run is missed: $(auto)"

@@ -96,18 +96,20 @@ def is_title(where: str) -> bool:
     return bool(re.search(r"(?i)title|caption", where))
 
 
-def _files(root: Path, pattern: str):
-    for path in sorted(root.rglob(pattern)):
-        rel = path.relative_to(root)
-        if any(part in SKIP_DIRS for part in rel.parts):
-            continue
-        yield path
+def _files(roots: list, pattern: str):
+    for root in roots:
+        for path in sorted(root.rglob(pattern)):
+            rel = path.relative_to(root)
+            if any(part in SKIP_DIRS for part in rel.parts):
+                continue
+            yield path
 
 
 def collect_names(root: Path) -> list:
     """Every (where, name) the trademark rules apply to."""
     names = []
-    dsa = root / "dsa"
+    # The code that has not moved yet, and what only DSA needs, which moves to subsystems/.
+    dsa = [root / "dsa", root / "subsystems"]
     for wxs in _files(dsa, "*.wxs"):
         text = wxs.read_text(encoding="utf-8")
         for m in WXS_NAMES.finditer(text):

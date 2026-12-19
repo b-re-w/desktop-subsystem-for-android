@@ -1,5 +1,5 @@
 # Publishes the Android images: builds the guest kernel, makes each image in
-# dsa/guest/image/inputs.json with the project's keys, publishes each one as the GitHub
+# subsystems/dsa/guest/image/inputs.json with the project's keys, publishes each one as the GitHub
 # release android-<version> (never GitHub's latest release, and a GitHub pre-release for a
 # pre-release image), and publishes the signed release lists the service reads as the
 # release "images": images.json and images.json.sig for x86_64 hosts, and
@@ -37,12 +37,12 @@
 # patch (1.0.1, 1.0.2, ... until 1.1.0); a development build is X.Y.Z-dev.<run number>. An
 # image's last part is DSA's revision: stable -<n>, pre-release -<n>.<m>, development
 # -<n>.<m>-dev.<run number>, ordered -15 < -15.1-dev.k < -15.1 < -15.2 < -16
-# (dsa/guest/image/make-image.py --next-revision --channel). Images released alone go on the
+# (subsystems/dsa/guest/image/make-image.py --next-revision --channel). Images released alone go on the
 # channel input's channel.
 #
 # It runs only by hand. It needs these repository secrets:
-#   DSA_ANDROID_KEYS_1, _2    the Android key set from dsa/guest/image/make-keys.sh, split
-#                             by dsa/guest/image/pack-keys.sh (a secret holds at most 48 KB)
+#   DSA_ANDROID_KEYS_1, _2    the Android key set from subsystems/dsa/guest/image/make-keys.sh, split
+#                             by subsystems/dsa/guest/image/pack-keys.sh (a secret holds at most 48 KB)
 #   DSA_RELEASE_SIGNING_KEY   the lists' Ed25519 key from dsa-release keygen
 # The service trusts both lists through the public half of the second one, which
 # dsa-release public-key prints. The channel job names any of them that is missing
@@ -59,13 +59,13 @@
 # Each x86_64 image's release also carries the default ARM translation package
 # (arm-translation.zip, described in its image.json): the Digitalis package the newest
 # passing "Translator build" run on preview (a Development build: on its own branch) made from the pinned lock. Run that workflow
-# first when dsa/guest/arm-translation/digitalis-lock.json changes. arm64 images never
+# first when subsystems/dsa/guest/arm-translation/digitalis-lock.json changes. arm64 images never
 # carry one, as ARM apps run on them without translation.
 #
 # Each image carries the patched SurfaceFlinger, libhwui and libEGL that recover from a GPU
 # device loss (described in its image.json under "framework"): the files the newest passing
 # "Framework build" run on preview (a Development build: on its own branch) made for that Android version and architecture from the
-# pinned lock and patches. Run that workflow first when dsa/guest/framework changes. A
+# pinned lock and patches. Run that workflow first when subsystems/dsa/guest/framework changes. A
 # development build needs only the newest Android's files of its architecture, so it takes
 # them from the newest run whose job for those passed, without waiting for that run's other
 # jobs.
@@ -295,7 +295,7 @@ jobs:
           fi
           keys="$RUNNER_TEMP/android-keys"
           trap 'rm -rf "$keys"' EXIT
-          dsa/guest/image/unpack-keys.sh "$keys" > /dev/null
+          subsystems/dsa/guest/image/unpack-keys.sh "$keys" > /dev/null
           modulus="$(openssl rsa -in "$keys/avb.pem" -noout -modulus)"
           modulus="${modulus#Modulus=}"
           if [[ ! "$modulus" =~ ^[0-9A-F]{512,}$ ]]; then
@@ -327,7 +327,7 @@ jobs:
             echo "programs_exclude=[{\"arch\":\"$other\"}]" >> "$GITHUB_OUTPUT"
             echo "images_exclude=$(jq -c --arg other "$other" '(.supported_majors | max) as $newest
               | [.supported_majors[] | select(. != $newest) | {android: .}] + [{arch: $other}]' \
-              dsa/android-versions.json)" >> "$GITHUB_OUTPUT"
+              subsystems/dsa/android-versions.json)" >> "$GITHUB_OUTPUT"
             echo "linux_matrix=$(jq -c --arg arch "$DEV_ARCH" '[.[] | select(.image_arch == $arch)]' <<<"$linux")" >> "$GITHUB_OUTPUT"
           else
             echo 'programs_exclude=[]' >> "$GITHUB_OUTPUT"
@@ -386,7 +386,7 @@ jobs:
       # The pinned upstream revisions, the patches and the build scripts decide what the
       # compiler cache holds, so they name it.
       - name: Name the compiler cache
-        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'dsa/graphics/patches/**', 'dsa/guest/*/fetch.sh', 'dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'dsa/graphics/patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
 
       - name: Restore the compiler cache
         id: ccache
@@ -400,7 +400,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: guest-programs-${{ matrix.arch }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -451,7 +451,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/channeld/build-android.sh .scratch/channeld
+        run: bash subsystems/dsa/guest/channeld/build-android.sh .scratch/channeld
 
       - name: Keep the daemon
         if: ${{ !cancelled() && steps.channeld.outcome == 'success' }}
@@ -469,7 +469,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/hwcomposer/build.sh .scratch .scratch/build-hwcomposer
+        run: bash subsystems/dsa/guest/hwcomposer/build.sh .scratch .scratch/build-hwcomposer
 
       - name: Keep the hwcomposer
         if: ${{ !cancelled() && steps.hwcomposer.outcome == 'success' }}
@@ -485,7 +485,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/power/build.sh .scratch .scratch/build-power
+        run: bash subsystems/dsa/guest/power/build.sh .scratch .scratch/build-power
 
       - name: Keep the power, health and fingerprint HALs
         if: ${{ !cancelled() && steps.power.outcome == 'success' }}
@@ -504,7 +504,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/audio/build.sh .scratch .scratch/build-audio
+        run: bash subsystems/dsa/guest/audio/build.sh .scratch .scratch/build-audio
 
       - name: Keep the audio module
         if: ${{ !cancelled() && steps.audio.outcome == 'success' }}
@@ -520,7 +520,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/gnss/build.sh .scratch .scratch/build-gnss
+        run: bash subsystems/dsa/guest/gnss/build.sh .scratch .scratch/build-gnss
 
       - name: Keep the GNSS HAL
         if: ${{ !cancelled() && steps.gnss.outcome == 'success' }}
@@ -536,7 +536,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/bluetooth/build.sh .scratch .scratch/build-bluetooth
+        run: bash subsystems/dsa/guest/bluetooth/build.sh .scratch .scratch/build-bluetooth
 
       - name: Keep the Bluetooth HAL
         if: ${{ !cancelled() && steps.bluetooth.outcome == 'success' }}
@@ -552,7 +552,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk26.outputs.ndk-path }}
-        run: bash dsa/guest/sensors/build.sh .scratch .scratch/build-sensors
+        run: bash subsystems/dsa/guest/sensors/build.sh .scratch .scratch/build-sensors
 
       - name: Keep the sensors HAL
         if: ${{ !cancelled() && steps.sensors.outcome == 'success' }}
@@ -575,7 +575,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk27.outputs.ndk-path }}
-        run: bash dsa/guest/codec2/build.sh .scratch .scratch/build-codec2
+        run: bash subsystems/dsa/guest/codec2/build.sh .scratch .scratch/build-codec2
 
       - name: Keep the codec HAL
         if: ${{ !cancelled() && steps.codec2.outcome == 'success' }}
@@ -591,7 +591,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk27.outputs.ndk-path }}
-        run: bash dsa/guest/camera/build.sh .scratch .scratch/build-camera
+        run: bash subsystems/dsa/guest/camera/build.sh .scratch .scratch/build-camera
 
       - name: Keep the camera HAL
         if: ${{ !cancelled() && steps.camera.outcome == 'success' }}
@@ -717,14 +717,14 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the agent
-        working-directory: dsa/guest/agent
+        working-directory: subsystems/dsa/guest/agent
         run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/kotlin-cli.sh" do assembleRelease
 
       # Unsigned: make-image.py signs it with the platform key.
       - name: Keep the agent
         run: |
           mkdir -p .scratch/agent
-          cp dsa/guest/agent/build/outputs/apk/release/dsa-agent-release-unsigned.apk .scratch/agent/DsaAgent.apk
+          cp subsystems/dsa/guest/agent/build/outputs/apk/release/dsa-agent-release-unsigned.apk .scratch/agent/DsaAgent.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -806,8 +806,8 @@ jobs:
         if: inputs.arm_translation
         run: |
           wanted=()
-          for android in $(python3 dsa/guest/arm-translation/digitalis_lock.py versions | jq -r '.[]'); do
-            wanted+=("arm-translation-$android-$(python3 dsa/guest/arm-translation/digitalis_lock.py version "$android")")
+          for android in $(python3 subsystems/dsa/guest/arm-translation/digitalis_lock.py versions | jq -r '.[]'); do
+            wanted+=("arm-translation-$android-$(python3 subsystems/dsa/guest/arm-translation/digitalis_lock.py version "$android")")
           done
           echo "looking for ${wanted[*]}"
           for run in $(gh run list --repo "${{ github.repository }}" --workflow translator.yml --branch "$PREBUILT_BRANCH"                        --status success --limit 30 --json databaseId --jq '.[].databaseId'); do
@@ -834,8 +834,8 @@ jobs:
             # while that run's other jobs are still building or after they failed. The name
             # is that of framework.yml's framework job, the one that keeps the artifact once
             # services.jar has joined the native files.
-            android="android$(jq '.supported_majors | max' dsa/android-versions.json)"
-            name="framework-$android-$DEV_ARCH-$(python3 dsa/guest/framework/framework_lock.py version "$android")"
+            android="android$(jq '.supported_majors | max' subsystems/dsa/android-versions.json)"
+            name="framework-$android-$DEV_ARCH-$(python3 subsystems/dsa/guest/framework/framework_lock.py version "$android")"
             job="Pack the framework files (ubuntu-24.04, $android, $DEV_ARCH)"
             # A run whose services build failed still packs the native files under the same
             # name, without services.jar; the image then edits the published build's jar and
@@ -873,8 +873,8 @@ jobs:
             exit 1
           fi
           wanted=()
-          for android in $(python3 dsa/guest/framework/framework_lock.py versions | jq -r '.[]'); do
-            version="$(python3 dsa/guest/framework/framework_lock.py version "$android")"
+          for android in $(python3 subsystems/dsa/guest/framework/framework_lock.py versions | jq -r '.[]'); do
+            version="$(python3 subsystems/dsa/guest/framework/framework_lock.py version "$android")"
             for arch in x86_64 arm64; do
               wanted+=("framework-$android-$arch-$version")
             done
@@ -918,8 +918,8 @@ jobs:
               echo "Run $run was built from \`${built:0:12}\`; \`${changed:0:12}\` changed $* after it. Start the $label build by hand."
             } >> "$GITHUB_STEP_SUMMARY"
           }
-          check Translator "$TRANSLATOR_RUN" translator.yml dsa/guest/arm-translation/digitalis-lock.json dsa/guest/arm-translation/patches
-          check Framework "$FRAMEWORK_RUN" framework.yml dsa/guest/framework/framework-lock.json dsa/guest/framework/patches
+          check Translator "$TRANSLATOR_RUN" translator.yml subsystems/dsa/guest/arm-translation/digitalis-lock.json subsystems/dsa/guest/arm-translation/patches
+          check Framework "$FRAMEWORK_RUN" framework.yml subsystems/dsa/guest/framework/framework-lock.json subsystems/dsa/guest/framework/patches
 
   image:
     name: ${{ inputs.dev_build && 'Make' || 'Make and publish' }} the guest image (ubuntu-latest, Android ${{ matrix.android }}, ${{ matrix.arch }})
@@ -980,7 +980,7 @@ jobs:
           DSA_ANDROID_KEYS_1: ${{ secrets.DSA_ANDROID_KEYS_1 }}
           DSA_ANDROID_KEYS_2: ${{ secrets.DSA_ANDROID_KEYS_2 }}
           DSA_ANDROID_KEYS_3: ${{ secrets.DSA_ANDROID_KEYS_3 }}
-        run: dsa/guest/image/unpack-keys.sh .scratch/image-keys
+        run: subsystems/dsa/guest/image/unpack-keys.sh .scratch/image-keys
 
       - uses: actions/download-artifact@v4
         with:
@@ -1071,7 +1071,7 @@ jobs:
           .github/scripts/apps/download-documentsui.sh ${{ matrix.android }} .scratch/default-apps system-screens
 
       - name: Fetch the pinned inputs
-        run: dsa/guest/image/fetch.sh ${{ matrix.android }} ${{ matrix.arch }}
+        run: subsystems/dsa/guest/image/fetch.sh ${{ matrix.android }} ${{ matrix.arch }}
 
       # Only an x86_64 image takes a translator; on arm64, ARM apps run as they are.
       - name: Download the default ARM translator
@@ -1079,7 +1079,7 @@ jobs:
         if: matrix.arch == 'x86_64' && needs.prebuilt.outputs.translator_run_id != ''
         run: |
           android="android${{ matrix.android }}"
-          name="arm-translation-$android-$(python3 dsa/guest/arm-translation/digitalis_lock.py version "$android")"
+          name="arm-translation-$android-$(python3 subsystems/dsa/guest/arm-translation/digitalis_lock.py version "$android")"
           gh run download "${{ needs.prebuilt.outputs.translator_run_id }}" --repo "${{ github.repository }}"             --name "$name" --dir .scratch/arm-translation
           ls -l .scratch/arm-translation
           echo "args=--arm-translation .scratch/arm-translation" >> "$GITHUB_OUTPUT"
@@ -1089,7 +1089,7 @@ jobs:
         if: needs.prebuilt.outputs.framework_run_id != ''
         run: |
           android="android${{ matrix.android }}"
-          name="framework-$android-${{ matrix.arch }}-$(python3 dsa/guest/framework/framework_lock.py version "$android")"
+          name="framework-$android-${{ matrix.arch }}-$(python3 subsystems/dsa/guest/framework/framework_lock.py version "$android")"
           run="${{ needs.prebuilt.outputs.framework_run_id }}"
           id="$(gh api "repos/${{ github.repository }}/actions/runs/$run/artifacts?name=$name" \
                   --jq '.artifacts[] | select(.expired | not) | .id' | head -1)"
@@ -1176,7 +1176,7 @@ jobs:
           # The published releases: a Development build in a fork must be newer than them too,
           # or the installed DSA would not take its image.
           gh api --paginate "repos/$OFFICIAL_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags.txt"
-          revision="$(uv run dsa/guest/image/make-image.py --major ${{ matrix.android }} --arch ${{ matrix.arch }} --next-revision --channel "$IMAGE_CHANNEL" < "$RUNNER_TEMP/tags.txt")"
+          revision="$(uv run subsystems/dsa/guest/image/make-image.py --major ${{ matrix.android }} --arch ${{ matrix.arch }} --next-revision --channel "$IMAGE_CHANNEL" < "$RUNNER_TEMP/tags.txt")"
           echo "the image is revision $revision"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
 
@@ -1188,7 +1188,7 @@ jobs:
 
       - name: Make the image
         run: >
-          uv run dsa/guest/image/make-image.py --major ${{ matrix.android }} --arch ${{ matrix.arch }}
+          uv run subsystems/dsa/guest/image/make-image.py --major ${{ matrix.android }} --arch ${{ matrix.arch }}
           --revision ${{ steps.revision.outputs.revision }}
           --keys .scratch/image-keys --kernel .scratch/kernel-out/${{ env.KERNEL }}
           --graphics-dir .scratch/guest-graphics
@@ -1240,10 +1240,10 @@ jobs:
       # host checks the signature with DSA's AVB public key before every boot, and refuses a boot
       # whose image.json does not verify. The release list then covers the signature too.
       - name: Sign image.json with the verified boot key
-        run: dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
+        run: subsystems/dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
 
       - name: Check the image
-        run: uv run dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
+        run: uv run subsystems/dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
 
       # Publishing is for the official repository only; the channel job already refused a
       # release anywhere else, and this keeps it so if that check ever moves.
@@ -1437,9 +1437,9 @@ jobs:
                 ;;
             esac
             for list in "${lists[@]}"; do
-              # The supported versions are written once, in dsa/android-versions.json; an image
+              # The supported versions are written once, in subsystems/dsa/android-versions.json; an image
               # of another version is a mistake in the inputs, not a version to offer.
-              jq -n --slurpfile versions dsa/android-versions.json \
+              jq -n --slurpfile versions subsystems/dsa/android-versions.json \
                 --slurpfile images ".scratch/images-$arch.json" \
                 '{format: 1, supported_majors: ($versions[0].supported_majors | unique), images: $images[0]}' \
                 > "$list"

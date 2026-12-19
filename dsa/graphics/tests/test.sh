@@ -182,7 +182,7 @@ upstream=(
     -isystem "$scratch/system_logging/liblog/include"
 )
 
-"$cxx" -std=c++17 "${upstream[@]}" -I"$here/../../guest/device_ports" -I"$here/../include" -c \
+"$cxx" -std=c++17 "${upstream[@]}" -I"$here/../../../subsystems/dsa/guest/device_ports" -I"$here/../include" -c \
     "$scratch/gfxstream/guest/OpenglSystemCommon/HvSocketStream.cpp" -o "$out/HvSocketStream.o"
 "$cxx" -std=c++17 -Wall -Wextra -Werror "${upstream[@]}" \
     "$here/hvsocket_stream_test.cpp" "$out/HvSocketStream.o" -o "$out/hvsocket_stream_test"
