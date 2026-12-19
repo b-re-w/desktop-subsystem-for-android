@@ -184,15 +184,15 @@ pub trait UserGuest: Send + Sync {
     fn guest_part(&self) -> Option<&dyn std::any::Any> {
         None
     }
-    /// News about the Android image for the user, if there is any.
+    /// News about the guest image for the user, if there is any.
     fn update_notice(&self) -> Option<String> {
         None
     }
-    /// Where an update of DSA itself stands, when this service updates DSA.
+    /// Where an update of the subsystem itself stands, when this service updates it.
     fn program_update(&self) -> Option<dsx_api::status::ProgramProgress<Self::Subsystem>> {
         None
     }
-    /// Lets this Android restart by itself into an Android image downloaded while it runs
+    /// Lets this guest restart by itself into a guest image downloaded while it runs
     /// (`on`), or leaves the image for its next start, as the user's image auto-restart
     /// setting says.
     fn image_auto_restart(&self, on: bool) {
@@ -204,20 +204,20 @@ pub trait UserGuest: Send + Sync {
     }
     /// Rings `bell` whenever what [`UserGuest::state`], [`UserGuest::last_reason`] or
     /// [`UserGuest::vm_id`] says may have changed. The watch of the status waits on it
-    /// instead of asking every so often. Nothing rings it for an Android whose state never
+    /// instead of asking every so often. Nothing rings it for a guest whose state never
     /// changes.
     fn ring_on_status_change(&self, bell: &Bell) {
         let _ = bell;
     }
-    /// The app tasks of this Android now, and every change to them from now on. `None` when
-    /// this Android does not report its tasks.
+    /// The app tasks of this guest now, and every change to them from now on. `None` when
+    /// this guest does not report its tasks.
     fn watch_tasks(&self) -> Option<dsx_window::tasks::TaskWatch<AppOf<Self>>> {
         None
     }
     /// Shows `kept`, the installed apps the host kept from before, among the tasks until this
-    /// Android lists its own, and has `keeper` keep every list it gives from now on, so the
-    /// apps can be shown and set up while Android is stopped, even after the host restarted.
-    /// An Android that does not report its tasks keeps nothing.
+    /// the guest lists its own, and has `keeper` keep every list it gives from now on, so the
+    /// apps can be shown and set up while the guest is stopped, even after the host restarted.
+    /// A guest that does not report its tasks keeps nothing.
     fn keep_installed(
         &self,
         kept: dsx_window::tasks::KeptApps<AppOf<Self>>,
@@ -225,98 +225,100 @@ pub trait UserGuest: Send + Sync {
     ) {
         let _ = (kept, keeper);
     }
-    /// A window manager of this Android's user began (`true`) or stopped (`false`) watching
-    /// the tasks. An Android that keeps the window manager running looks at it again then.
+    /// A window manager of this guest's user began (`true`) or stopped (`false`) watching
+    /// the tasks. A guest that keeps the window manager running looks at it again then.
     fn window_manager_watching(&self, watching: bool) {
         let _ = watching;
     }
-    /// Asks this Android to close a task or to launch an app.
+    /// Asks this guest to close a task or to launch an app.
     fn request(&self, request: TaskRequest) -> Result<(), TaskRequestError> {
         let _ = request;
-        Err(TaskRequestError::Failed(
-            "this Android does not take requests about its tasks".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} does not take requests about its tasks",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Passes pointer input in a task's window to this Android. Required, with key and text
-    /// input, so a wrapper around another Android cannot silently drop input by not
+    /// Passes pointer input in a task's window to this guest. Required, with key and text
+    /// input, so a wrapper around another the guest cannot silently drop input by not
     /// forwarding it.
     fn pointer(&self, event: &PointerEvent) -> Result<(), TaskRequestError>;
-    /// Passes a key pressed or released in a task's window to this Android.
+    /// Passes a key pressed or released in a task's window to this guest.
     fn key(&self, event: &KeyEvent) -> Result<(), TaskRequestError>;
-    /// Passes text composed or committed in a task's window to this Android.
+    /// Passes text composed or committed in a task's window to this guest.
     fn ime(&self, event: &ImeEvent) -> Result<(), TaskRequestError>;
     /// Passes the mouse of a task that holds pointer capture, or the end of the capture, to
-    /// this Android.
+    /// this guest.
     fn captured(&self, event: &CaptureInput) -> Result<(), TaskRequestError>;
-    /// Lets this Android be frozen once it has been in Doze a while (`on`), or never, as the
+    /// Lets this guest be frozen once it has been in Doze a while (`on`), or never, as the
     /// user's freeze setting says.
     fn freeze_when_idle(&self, on: bool) {
         let _ = on;
     }
-    /// Freezes this Android until a task window is shown again.
+    /// Freezes this guest until a task window is shown again.
     fn freeze(&self) -> Result<(), TaskRequestError> {
-        Err(TaskRequestError::Failed(
-            "this Android cannot be frozen".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} cannot be frozen",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Shares the user's clipboard with this Android (`on`) or stops, as the user's clipboard
+    /// Shares the user's clipboard with this guest (`on`) or stops, as the user's clipboard
     /// setting says.
     fn share_clipboard(&self, on: bool);
-    /// The host has just started listening on this Android's device port `port`, so a HAL in
+    /// The host has just started listening on this guest's device port `port`, so a HAL in
     /// it that could not reach the port tries again.
     fn device_port_listening(&self, port: u32) {
         let _ = port;
     }
-    /// The graphics memory window of this Android's running VM, through which its renderer
+    /// The graphics memory window of this guest's running VM, through which its renderer
     /// backs and drops the pieces it grants: `None` by default, and while the VM runs without
     /// one.
     fn graphics_memory(&self) -> Option<Arc<dyn crate::graphics_memory::GraphicsMemoryHost>> {
         None
     }
-    /// Why this Android's running VM has no graphics memory window although one was
+    /// Why this guest's running VM has no graphics memory window although one was
     /// configured: what refused it this boot. `None` by default, while the window is there,
     /// while the VM is not running, and when the settings turn it off.
     fn graphics_memory_unavailable(&self) -> Option<String> {
         None
     }
-    /// The data window this Android's running VM's graphics memory was configured with, when it
+    /// The data window this guest's running VM's graphics memory was configured with, when it
     /// goes through fixed regions instead of a window: `None` by default, while the VM has a
     /// window, while it has neither, and while it is not running.
     fn fixed_graphics_memory(&self) -> Option<crate::graphics_memory::DataWindow> {
         None
     }
-    /// The http and https links this Android opens from now on, while they go to the host.
-    /// `None` when this Android does not send its links.
+    /// The http and https links this guest opens from now on, while they go to the host.
+    /// `None` when this guest does not send its links.
     fn watch_links(&self) -> Option<Receiver<String>> {
         None
     }
-    /// Whether this host's resolver answers this Android's DNS queries now: `Some(false)` when
-    /// Android runs but asks its network's DNS servers itself, `None` when it cannot be said
-    /// (Android is not running, or this host does not answer DNS queries at all).
+    /// Whether this host's resolver answers this guest's DNS queries now: `Some(false)` when
+    /// the guest runs but asks its network's DNS servers itself, `None` when it cannot be said
+    /// (the guest is not running, or this host does not answer DNS queries at all).
     fn dns_answered_by_host(&self) -> Option<bool> {
         None
     }
-    /// Shows the user's host folders named in `folders` in this Android's shared storage
+    /// Shows the user's host folders named in `folders` in this guest's shared storage
     /// while `on`, as the user's file sharing setting says.
     fn share_folders(&self, on: bool, folders: Vec<String>) {
         let _ = (on, folders);
     }
-    /// Lets this Android trust the root certificates a user or an administrator added to the
+    /// Lets this guest trust the root certificates a user or an administrator added to the
     /// computer (`on`), or takes them away, as the user's setting says.
     fn trust_host_certificates(&self, on: bool) {
         let _ = on;
     }
-    /// The root certificates added to the computer that this Android is given while the user's
-    /// setting is on. Empty when this Android reads no trust store.
+    /// The root certificates added to the computer that this guest is given while the user's
+    /// setting is on. Empty when this guest reads no trust store.
     fn host_certificates(&self) -> Vec<crate::host_certificates::ImportedCertificate> {
         Vec::new()
     }
-    /// The print jobs this Android's apps start from now on, and their documents. `None` when
+    /// The print jobs this guest's apps start from now on, and their documents. `None` when
     /// it does not print on the host.
     fn watch_print_jobs(&self) -> Option<Receiver<PrintEvent>> {
         None
     }
-    /// Asks the app that prints one of this Android's print jobs for its document laid out as
+    /// Asks the app that prints one of this guest's print jobs for its document laid out as
     /// `layout`.
     fn lay_out_print_job(
         &self,
@@ -325,86 +327,93 @@ pub trait UserGuest: Send + Sync {
         layout: &PrintLayout,
     ) -> Result<(), TaskRequestError> {
         let _ = (job_id, layout_id, layout);
-        Err(TaskRequestError::Failed(
-            "this Android does not print on the host".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} does not print on the host",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Tells this Android what became of one of its print jobs.
+    /// Tells this guest what became of one of its print jobs.
     fn print_result(&self, job_id: u32, outcome: &PrintOutcome) -> Result<(), TaskRequestError> {
         let _ = (job_id, outcome);
-        Err(TaskRequestError::Failed(
-            "this Android does not print on the host".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} does not print on the host",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// The client reads a document of one of this Android's print jobs no more, where it lies in
-    /// the memory Android shares for print documents: that memory may carry the next document.
+    /// The client reads a document of one of this guest's print jobs no more, where it lies in
+    /// the memory the guest shares for print documents: that memory may carry the next document.
     fn release_print_document(&self, job_id: u32, layout_id: u32) {
         let _ = (job_id, layout_id);
     }
-    /// The address lookups of this Android's apps from now on. `None` when the host does not
+    /// The address lookups of this guest's apps from now on. `None` when the host does not
     /// answer them.
     fn watch_geocoding(&self) -> Option<Receiver<GeocodeQuery>> {
         None
     }
-    /// Tells this Android what one of its lookups found.
+    /// Tells this guest what one of its lookups found.
     fn geocode_result(
         &self,
         query_id: u32,
         outcome: &GeocodeOutcome,
     ) -> Result<(), TaskRequestError> {
         let _ = (query_id, outcome);
-        Err(TaskRequestError::Failed(
-            "this Android does not look addresses up on the host".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} does not look addresses up on the host",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Whether this Android wants the host's location, from what it wants now on. `None`
+    /// Whether this guest wants the host's location, from what it wants now on. `None`
     /// when it takes no location from the host.
     fn watch_location(&self) -> Option<Receiver<Wanted>> {
         None
     }
-    /// What the host's location service reported, for this Android while it wants a location.
+    /// What the host's location service reported, for this guest while it wants a location.
     fn host_location(&self, event: LocationEvent) {
         let _ = event;
     }
-    /// Serves this Android's Bluetooth from now on. `None` when it takes none from the host.
+    /// Serves this guest's Bluetooth from now on. `None` when it takes none from the host.
     fn serve_bluetooth(&self) -> Option<crate::bluetooth::relay::Served> {
         None
     }
-    /// A message of client `server`'s for this Android's Bluetooth.
+    /// A message of client `server`'s for this guest's Bluetooth.
     fn bluetooth_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
         let _ = (server, envelope);
-        Err("this Android takes no Bluetooth from the host".into())
+        Err(format!(
+            "this {} takes no Bluetooth from the host",
+            Self::Subsystem::IDENTITY.guest
+        ))
     }
-    /// Client `server` no longer serves this Android's Bluetooth.
+    /// Client `server` no longer serves this guest's Bluetooth.
     fn bluetooth_server_gone(&self, server: u64) {
         let _ = server;
     }
-    /// Which app each output of this Android's sound plays and its volume, now and every list
+    /// Which app each output of this guest's sound plays and its volume, now and every list
     /// after it. `None` when it says nothing of its outputs.
     fn watch_app_audio(&self) -> Option<AppAudioWatch> {
         None
     }
-    /// The widgets this Android hosts now and every change to them. `None` when it hosts none.
+    /// The widgets this guest hosts now and every change to them. `None` when it hosts none.
     fn watch_widgets(&self) -> Option<WidgetWatch> {
         None
     }
-    /// The widgets this Android hosts now, in ID order.
+    /// The widgets this guest hosts now, in ID order.
     fn widgets(&self) -> Vec<(i32, WidgetProvider)> {
         Vec::new()
     }
-    /// Tells every watch of the widgets that the widgets `ids` are placed anew, as when Android
+    /// Tells every watch of the widgets that the widgets `ids` are placed anew, as when the guest
     /// describes them again, so each reads their placements again: a change to a widget stack
     /// moves widgets no window reported.
     fn announce_widgets(&self, ids: &[i32]) {
         let _ = ids;
     }
-    /// The widgets the apps in this Android offer.
+    /// The widgets the apps in this guest offer.
     fn widget_providers(&self) -> Result<Vec<WidgetProvider>, WidgetError> {
-        Err(WidgetError::Refused(
-            "this Android does not host widgets".into(),
-        ))
+        Err(WidgetError::Refused(format!(
+            "this {} does not host widgets",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// The widgets the apps in this Android offer, and with `lazy_previews` without their
+    /// The widgets the apps in this guest offer, and with `lazy_previews` without their
     /// previews and with each app's icon once instead. One that keeps no icons apart from
     /// its widgets gives its widgets as [`widget_providers`](Self::widget_providers) does.
     fn widget_gallery(&self, lazy_previews: bool) -> Result<WidgetGallery, WidgetError> {
@@ -417,73 +426,81 @@ pub trait UserGuest: Send + Sync {
     /// The previews of the widgets `providers` names, in that order, each once.
     fn widget_previews(&self, providers: &[String]) -> Result<Vec<WidgetPreview>, WidgetError> {
         let _ = providers;
-        Err(WidgetError::Refused(
-            "this Android does not draw widget previews".into(),
-        ))
+        Err(WidgetError::Refused(format!(
+            "this {} does not draw widget previews",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
     /// Places a new widget of `provider` and returns its ID.
     fn add_widget(&self, provider: &str) -> Result<i32, WidgetError> {
         let _ = provider;
-        Err(WidgetError::Refused(
-            "this Android does not host widgets".into(),
-        ))
+        Err(WidgetError::Refused(format!(
+            "this {} does not host widgets",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
     /// Removes a widget.
     fn remove_widget(&self, widget_id: i32) -> Result<(), TaskRequestError> {
         let _ = widget_id;
-        Err(TaskRequestError::Failed(
-            "this Android does not host widgets".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} does not host widgets",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
     /// Opens a placed widget's setup again and waits for the user to finish it (Ok) or leave
     /// it (Refused, with the reason).
     fn reconfigure_widget(&self, widget_id: i32) -> Result<(), WidgetError> {
         let _ = widget_id;
-        Err(WidgetError::Refused(
-            "this Android does not host widgets".into(),
-        ))
+        Err(WidgetError::Refused(format!(
+            "this {} does not host widgets",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Tells this Android the size of a widget's window.
+    /// Tells this guest the size of a widget's window.
     fn resize_widget(&self, widget_id: i32, size: WidgetSize) -> Result<(), TaskRequestError> {
         let _ = (widget_id, size);
-        Err(TaskRequestError::Failed(
-            "this Android does not host widgets".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} does not host widgets",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Passes pointer input in a widget's window to this Android.
+    /// Passes pointer input in a widget's window to this guest.
     fn widget_pointer(&self, pointer: control::WidgetPointer) -> Result<(), TaskRequestError> {
         let _ = pointer;
-        Err(TaskRequestError::Failed(
-            "this Android does not host widgets".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} does not host widgets",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Asks this Android to read its installed apps again, sizes included, and waits for the
+    /// Asks this guest to read its installed apps again, sizes included, and waits for the
     /// fresh list, which the watch of its tasks then carries.
     fn refresh_apps(&self) -> Result<(), TaskRequestError> {
-        Err(TaskRequestError::Failed(
-            "this Android cannot list its apps again".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} cannot list its apps again",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
     /// The pointer left a task's window with a button held (`out`): what an app is dragging
-    /// out of it, which Android hands over, or `None` when nothing is being dragged.
+    /// out of it, which the guest hands over, or `None` when nothing is being dragged.
     fn drag_out(&self, out: DragOut) -> Result<Option<DragOffer>, TaskRequestError> {
         let _ = out;
         Ok(None)
     }
-    /// Part of a file of a drag this Android handed over.
+    /// Part of a file of a drag this guest handed over.
     fn read_drag(&self, read: DragRead) -> Result<DragChunk, TaskRequestError> {
         let _ = read;
-        Err(TaskRequestError::Failed(
-            "this Android cannot send dragged files".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} cannot send dragged files",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Ends a drag this Android handed over, dropped or cancelled.
+    /// Ends a drag this guest handed over, dropped or cancelled.
     fn end_drag(&self, drag_id: u32, dropped: bool) -> Result<(), TaskRequestError> {
         let _ = (drag_id, dropped);
         Ok(())
     }
-    /// Opens one of Android's settings pages of `package` (`page`), or the list of every app
-    /// when it is `None`. An Android that only has the app's info page opens that one.
+    /// Opens one of the guest's settings pages of `package` (`page`), or the list of every app
+    /// when it is `None`. A guest that only has the app's info page opens that one.
     fn open_app_settings_page(
         &self,
         package: Option<&str>,
@@ -493,18 +510,19 @@ pub trait UserGuest: Send + Sync {
             AppSettingsPage::Details => self.open_app_settings(package),
             AppSettingsPage::AspectRatio
             | AppSettingsPage::OpenByDefault
-            | AppSettingsPage::Notifications => Err(TaskRequestError::Failed(
-                "this Android cannot open that settings page of an app".into(),
-            )),
+            | AppSettingsPage::Notifications => Err(TaskRequestError::Failed(format!(
+                "this {} cannot open that settings page of an app",
+                Self::Subsystem::IDENTITY.guest
+            ))),
         }
     }
-    /// Watches a task's accessibility tree; Android reads it while any watch of the task
-    /// lasts. `None` when this Android does not export its accessibility tree.
+    /// Watches a task's accessibility tree; the guest reads it while any watch of the task
+    /// lasts. `None` when this guest does not export its accessibility tree.
     fn watch_accessibility(&self, task_id: i32) -> Option<AccessibilityWatch> {
         let _ = task_id;
         None
     }
-    /// Asks this Android to do an action on a node of a task; the answer arrives on the
+    /// Asks this guest to do an action on a node of a task; the answer arrives on the
     /// task's watches.
     fn accessibility_action(
         &self,
@@ -512,18 +530,19 @@ pub trait UserGuest: Send + Sync {
         action: &ActionRequest,
     ) -> Result<(), TaskRequestError> {
         let _ = (task_id, action);
-        Err(TaskRequestError::Failed(
-            "this Android does not export its accessibility tree".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} does not export its accessibility tree",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Watches the accessibility tree of the desktop widget `widget_id`; Android reads the
-    /// widget's nodes while any watch of it lasts. `None` when this Android does not export
+    /// Watches the accessibility tree of the desktop widget `widget_id`; the guest reads the
+    /// widget's nodes while any watch of it lasts. `None` when this guest does not export
     /// its widgets' trees.
     fn watch_widget_accessibility(&self, widget_id: i32) -> Option<AccessibilityWatch> {
         let _ = widget_id;
         None
     }
-    /// Asks this Android to do an action on a node of a desktop widget; the answer arrives on
+    /// Asks this guest to do an action on a node of a desktop widget; the answer arrives on
     /// the widget's watches.
     fn widget_accessibility_action(
         &self,
@@ -531,17 +550,19 @@ pub trait UserGuest: Send + Sync {
         action: &ActionRequest,
     ) -> Result<(), TaskRequestError> {
         let _ = (widget_id, action);
-        Err(TaskRequestError::Failed(
-            "this Android does not export its widgets' accessibility trees".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} does not export its widgets' accessibility trees",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
-    /// Opens Android's own settings of `package` in a window of its own, or the list of every
+    /// Opens the guest's own settings of `package` in a window of its own, or the list of every
     /// app when it is `None`.
     fn open_app_settings(&self, package: Option<&str>) -> Result<(), TaskRequestError> {
         let _ = package;
-        Err(TaskRequestError::Failed(
-            "this Android cannot open its app settings".into(),
-        ))
+        Err(TaskRequestError::Failed(format!(
+            "this {} cannot open its app settings",
+            Self::Subsystem::IDENTITY.guest
+        )))
     }
 }
 
@@ -1324,19 +1345,19 @@ pub trait UserGuests<U: ?Sized>: Send + Sync {
     /// The guest of `user` (an identity as the transport reports it), created on first use.
     /// An error says why this user cannot have one.
     fn guest(&self, user: &str) -> Result<Arc<U>, String>;
-    /// The users whose Android is not stopped, with its state.
+    /// The users whose the guest is not stopped, with its state.
     fn running(&self) -> Vec<(String, SessionState)>;
-    /// Stops every user's Android and waits at most `timeout` for all of them. Returns the
-    /// users whose Android had not stopped by then, with its state.
+    /// Stops every user's guest and waits at most `timeout` for all of them. Returns the
+    /// users whose the guest had not stopped by then, with its state.
     fn stop_all(&self, timeout: Duration) -> Vec<(String, SessionState)>;
-    /// Every user's Android made so far, running or not, for a change to a setting of the
+    /// Every user's guest made so far, running or not, for a change to a setting of the
     /// computer's that each of them follows.
     fn existing(&self) -> Vec<(String, Arc<U>)> {
         Vec::new()
     }
-    /// Rings `bell` whenever any user's Android changes its state or VM
-    /// ([`UserGuest::ring_on_status_change`]), and when a user's Android is made, so the
-    /// service's own work that follows every Android sleeps until then.
+    /// Rings `bell` whenever any user's guest changes its state or VM
+    /// ([`UserGuest::ring_on_status_change`]), and when a user's guest is made, so the
+    /// service's own work that follows every guest sleeps until then.
     fn ring_on_change(&self, bell: &Bell) {
         let _ = bell;
     }
@@ -1359,11 +1380,11 @@ pub use dsx_api::status::ProgramPhase;
 /// Where an update of DSA itself stands.
 pub type ProgramProgress = dsx_api::status::ProgramProgress<Dsa>;
 
-/// One Android per user, each created by `create` the first time its user asks.
-pub struct PerUser<F, U: ?Sized = dyn UserAndroid> {
+/// One guest per user, each created by `create` the first time its user asks.
+pub struct PerUser<F, U: ?Sized> {
     create: F,
     androids: Mutex<HashMap<String, Arc<U>>>,
-    /// The bells of [`UserGuests::ring_on_change`], given to each Android as it is made.
+    /// The bells of [`UserGuests::ring_on_change`], given to each guest as it is made.
     followers: Mutex<Vec<Bell>>,
 }
 
@@ -1380,7 +1401,7 @@ where
     }
 }
 
-/// The users of `androids` whose Android is not stopped, with its state.
+/// The users of `androids` whose the guest is not stopped, with its state.
 pub fn running_of<'a, U: ?Sized + UserGuest + 'a>(
     androids: impl IntoIterator<Item = (&'a String, &'a Arc<U>)>,
 ) -> Vec<(String, SessionState)> {
@@ -1391,8 +1412,8 @@ pub fn running_of<'a, U: ?Sized + UserGuest + 'a>(
         .collect()
 }
 
-/// Stops every Android of `androids` and waits at most `timeout` for all of them. Returns
-/// the users whose Android had not stopped by then, with its state.
+/// Stops every guest of `androids` and waits at most `timeout` for all of them. Returns
+/// the users whose the guest had not stopped by then, with its state.
 pub fn stop_every<U: ?Sized + UserGuest>(
     androids: Vec<(String, Arc<U>)>,
     timeout: Duration,
@@ -1428,7 +1449,7 @@ pub fn stop_every<U: ?Sized + UserGuest>(
 /// Does `act`, then sleeps until `done` holds or `deadline` passes, and says whether `done`
 /// held. `done` is asked first and again each time one of `androids` says its status may have
 /// changed ([`UserGuest::ring_on_status_change`]), so nothing looks on a timer. The bell is
-/// given to each Android before `act`, so a change `act` causes is never missed.
+/// given to each guest before `act`, so a change `act` causes is never missed.
 pub fn wait_for_status<U: ?Sized + UserGuest>(
     androids: &[&U],
     deadline: Instant,
@@ -1502,7 +1523,7 @@ where
         self.snapshot()
     }
     fn ring_on_change(&self, bell: &Bell) {
-        // Kept first, so an Android made meanwhile gets it either way.
+        // Kept first, so a guest made meanwhile gets it either way.
         self.followers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1686,7 +1707,7 @@ fn pin_request_from_wire(request: types::PinShortcutRequest) -> Option<PinShortc
     })
 }
 
-/// How an Android app travels in the local API's messages.
+/// How a guest app travels in the local API's messages.
 impl GuestApp for AppInfo {
     fn to_wire(self) -> types::AppInfo {
         types::AppInfo {
@@ -1855,7 +1876,7 @@ fn tasks_to_wire<A: GuestApp>(events: Vec<TaskEventOf<A>>) -> types::Tasks {
     tasks
 }
 
-/// The installed apps on the wire; `None` when the Android has not said which it has.
+/// The installed apps on the wire; `None` when the guest has not said which it has.
 pub(crate) fn installed_to_wire<A: GuestApp>(apps: Option<Vec<A>>) -> types::InstalledApps {
     types::InstalledApps {
         known: apps.is_some(),
@@ -1873,7 +1894,7 @@ pub(crate) fn installed_from_wire<A: GuestApp>(installed: types::InstalledApps) 
         .then(|| installed.apps.into_iter().map(A::from_wire).collect())
 }
 
-/// The installed apps among `events`, if the Android has said which it has.
+/// The installed apps among `events`, if the guest has said which it has.
 pub(crate) fn installed_of<A>(events: Vec<TaskEventOf<A>>) -> Option<Vec<A>> {
     events.into_iter().find_map(|event| match event {
         GuestTaskEvent::Installed(apps) => Some(apps),
@@ -2034,7 +2055,7 @@ fn carry_bluetooth<U: ?Sized + UserGuest>(
     );
 }
 
-/// How long a client waits for the service to say Android has a file: sending 64 MiB into
+/// How long a client waits for the service to say the guest has a file: sending 64 MiB into
 /// the guest takes seconds, and each chunk may wait half a minute for the agent.
 const FILE_ANSWER_WAIT: Duration = Duration::from_secs(5 * 60);
 
