@@ -94,6 +94,9 @@ pub mod manager_wake;
 pub mod occlusion;
 pub mod overlay_windows;
 #[cfg(windows)]
+#[path = "compositor/png.mingw.rs"]
+pub mod png;
+#[cfg(windows)]
 #[path = "compositor/present.mingw.rs"]
 pub mod present;
 pub mod present_watch;
