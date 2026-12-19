@@ -23,8 +23,7 @@ pub fn shortcut_tag(id: &str) -> String {
 /// How long the service waits for Android to uninstall an app.
 pub const UNINSTALL_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// How long the service waits for Android to read its apps again, sizes included.
-pub const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+pub use dsx_api::client_requests::REFRESH_WAIT;
 
 /// Whether an app was uninstalled, and if not, why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

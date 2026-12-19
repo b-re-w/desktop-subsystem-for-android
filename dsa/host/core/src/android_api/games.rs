@@ -959,22 +959,6 @@ impl HostApiClient {
         }
     }
 
-    /// Tells the service how the window manager's window took the press `press_id` of
-    /// `dsa key` ([`TaskRequest::AnswerKeys`](crate::tasks::TaskRequest::AnswerKeys)).
-    pub fn answer_window_keys(
-        &mut self,
-        press_id: u64,
-        outcome: KeysOutcome,
-    ) -> Result<(), ClientError> {
-        let (kind, pressed) = outcome.to_wire();
-        self.done(request::Body::AnswerWindowKeys(types::AnswerWindowKeys {
-            press_id,
-            outcome: kind as i32,
-            mapped: pressed.mapped,
-            key_events: pressed.key_events,
-        }))
-    }
-
     /// Replaces the caller's key map for one app, and returns every map as it is then.
     pub fn set_key_map(&mut self, map: &KeyMap) -> Result<Vec<KeyMap>, ClientError> {
         let body = request::Body::SetKeyMap(types::SetKeyMap {

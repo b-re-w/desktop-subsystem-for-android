@@ -6,6 +6,8 @@
 //! - [`dispatch`]: the service end of the local API, whatever the guest: the dispatch of
 //!   every request any guest's clients make, and the part of a guest's own kind that answers
 //!   the rest.
+//! - [`client_requests`]: the client's requests that every guest answers alike: its tasks
+//!   and apps, its apps' window settings, drags, widgets and the settings.
 //! - [`status`]: what the caller's guest is doing and where an update of the subsystem
 //!   stands, the requests that start and stop the guest, and the watch that follows it.
 //! - [`follow_status`]: a follower's watch of the status, kept up as long as the follower
@@ -26,6 +28,7 @@
 //! images, the words its messages say) stays in that subsystem, which builds on what is here.
 
 pub mod client;
+pub mod client_requests;
 pub mod dispatch;
 pub mod follow_status;
 pub mod org_policy;
