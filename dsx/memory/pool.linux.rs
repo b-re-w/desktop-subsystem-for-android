@@ -97,6 +97,80 @@ impl Section {
         self.view
     }
 
+    /// Maps the `len` bytes of `code` from byte `from` at `at`, privately: for running, and for
+    /// writing as a copy.
+    pub(crate) fn show_code(
+        &self,
+        at: u64,
+        code: &crate::code::host::Code,
+        from: u64,
+        len: u64,
+    ) -> Result<()> {
+        if !self.code {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "only the process that made the pool runs code in it",
+            ));
+        }
+        // SAFETY: the range is inside the view, as `Pool` checked, and nothing uses it yet; the
+        // mapping takes its place.
+        let view = unsafe {
+            libc::mmap(
+                self.view.add(at as usize).cast(),
+                len as usize,
+                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                libc::MAP_PRIVATE | libc::MAP_FIXED,
+                code.descriptor(),
+                from as libc::off_t,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Of the pages in the `len` bytes from `at`, as /proc/self/smaps counts them: those of the
+    /// file in memory, and those that were written and are this process's own (anonymous).
+    pub(crate) fn code_pages(&self, at: u64, len: u64) -> Result<crate::CodePages> {
+        let start = self.view as u64 + at;
+        let end = start + len;
+        let maps = std::fs::read_to_string("/proc/self/smaps")?;
+        let mut pages = crate::CodePages::default();
+        let mut inside = false;
+        let mut resident = 0;
+        for line in maps.lines() {
+            let field = |name: &str| {
+                (line.strip_prefix(name))
+                    .and_then(|rest| rest.trim().strip_suffix("kB"))
+                    .and_then(|kib| kib.trim().parse::<u64>().ok())
+                    .map(|kib| kib << 10)
+            };
+            if let Some((range, _)) = line.split_once(' ') {
+                if let Some((from, to)) = range.split_once('-') {
+                    if let (Ok(from), Ok(to)) =
+                        (u64::from_str_radix(from, 16), u64::from_str_radix(to, 16))
+                    {
+                        // The pool's own pages are its file in memory; the image's are of
+                        // the image file.
+                        inside = from >= start && to <= end && !line.contains("/memfd:");
+                        continue;
+                    }
+                }
+            }
+            if !inside {
+                continue;
+            }
+            if let Some(rss) = field("Rss:") {
+                resident = rss;
+            } else if let Some(anonymous) = field("Anonymous:") {
+                pages.own += anonymous;
+                pages.cached += resident.saturating_sub(anonymous);
+            }
+        }
+        Ok(pages)
+    }
+
     pub(crate) fn parts(&self) -> *const u64 {
         std::ptr::null()
     }

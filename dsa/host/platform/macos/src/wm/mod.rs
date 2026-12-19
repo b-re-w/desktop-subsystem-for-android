@@ -26,10 +26,9 @@
 //! - [`widget_panels`]: what a widget's panel is on the desktop, its units, input and menu
 //!   (platform neutral); `widgets` (macOS only): the panels themselves.
 
-pub use dsx_window::wm::{covers, frame_slots, program_end};
+pub use dsx_window::wm::{covers, frame_slots, program_end, widget_panels};
 pub mod launch;
 pub mod settings_links;
-pub mod widget_panels;
 
 #[cfg(target_os = "macos")]
 pub mod clipboard;
@@ -46,7 +45,7 @@ pub mod run;
 #[cfg(target_os = "macos")]
 pub use dsx_window::wm::screens;
 #[cfg(target_os = "macos")]
-pub mod widgets;
+pub use dsx_window::wm::widgets;
 
 /// Writes a line to the window manager's log (standard error, which its launchd agent keeps
 /// in `logs/dsa-wm.log` in the user's DSA folder).

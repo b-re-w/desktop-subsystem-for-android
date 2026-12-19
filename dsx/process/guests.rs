@@ -654,7 +654,8 @@ impl Space {
         else {
             return Some(change);
         };
-        if at < self.memory.len() {
+        // The kernel's image file's pages are of a file too ([`Pool::show_code`]).
+        if at < self.memory.len() && self.memory.file_at(at).is_none() {
             return Some(change);
         }
         let (file, at) = self.memory.file_at(at)?;
@@ -1038,6 +1039,41 @@ impl Spaces for Guests {
         let Some(memory) = self.memory.get() else {
             return;
         };
+        if at < memory.len() && memory.file_at(at).is_some() {
+            // Pages of the kernel's image file, which the process maps from the file as it does
+            // any file's ([`Space::for_process`]): the kernel's description of its types (BTF),
+            // which a program may map. They are no pages of the pool, so nothing is given or
+            // made ready for them.
+            let space_of = space;
+            let Some(space) = self.space(space) else {
+                return;
+            };
+            let end = at + pages * PAGE;
+            let mut from = at;
+            {
+                let mut space = locked(&space);
+                while from < end && memory.file_at(from).is_some() {
+                    let to = (from - from % VIEW + VIEW).min(end);
+                    space.change(Change::Map {
+                        guest: guest + (from - at),
+                        pages: (to - from) / PAGE,
+                        at: from,
+                        access,
+                    });
+                    from = to;
+                }
+            }
+            if from < end {
+                self.map(
+                    space_of,
+                    guest + (from - at),
+                    (end - from) / PAGE,
+                    from,
+                    access,
+                );
+            }
+            return;
+        }
         if at < memory.len() {
             // Held until the changes are queued: the page is then where its entry says.
             let _moving = self.moving();
@@ -1319,6 +1355,7 @@ impl Spaces for Guests {
             Some(Request::Fault { vector }) => Left::Fault {
                 vector: vector.into(),
             },
+            Some(Request::Debug { status }) => Left::Debug { status },
             // An interrupt took it out, or one did a while ago and the thread had already
             // left for something else: the kernel looks at what waits and runs it again.
             Some(Request::Stopped) => Left::Interrupt,
@@ -1379,6 +1416,15 @@ impl Spaces for Guests {
         let known = locked(&known);
         known.channel.reply(Reply::SetExtended { at, len });
         known.channel.next() == Some(Request::ExtendedSet { taken: true })
+    }
+
+    fn set_debug(&self, thread: u64, registers: [u64; 5]) -> bool {
+        let Some((_, known)) = self.thread(thread) else {
+            return false;
+        };
+        let known = locked(&known);
+        known.channel.reply(Reply::SetDebug(registers));
+        known.channel.next() == Some(Request::DebugSet { taken: true })
     }
 }
 

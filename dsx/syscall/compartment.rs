@@ -18,6 +18,10 @@ use std::sync::{MutexGuard, OnceLock};
 #[path = "compartment.mingw.rs"]
 mod host;
 
+/// The bits of DR7 a thread's breakpoints use: each one's local and global switch, the two
+/// that make data breakpoints exact, and each one's kind and length.
+const DR7_ALLOWED: u64 = 0xFFFF_03FF;
+
 /// How a `syscall` instruction leaves the compartment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyscallTrap {
@@ -360,6 +364,7 @@ impl Compartment {
             trap: self.trap,
             in_target: false,
             stop_owed: false,
+            debug_status: 0,
         };
         thread.host.set_area(blank).inspect_err(|_| {
             eprintln!(
@@ -373,10 +378,19 @@ impl Compartment {
             self.trap == SyscallTrap::Target,
             thread.features,
         );
+        // No breakpoint either: whatever the processor held is another thread's.
         let cleared: Vec<(Reg, Value)> = x86_64::FRAME
             .iter()
+            .chain(&x86_64::DEBUG)
             .filter(|register| !start.iter().any(|(set, _)| set == *register))
-            .map(|&register| (register, Value::Word(0)))
+            .map(|&register| {
+                let value = if register == Reg::Dr7 {
+                    x86_64::DR7_FIXED
+                } else {
+                    0
+                };
+                (register, Value::Word(value))
+            })
             .collect();
         thread.set(&start)?;
         thread.set(&cleared)?;
@@ -397,6 +411,8 @@ pub struct Thread<'a> {
     // A stop took the thread out before the target's `hlt` did. The call was told first, and
     // the stop is told when the thread is run next.
     stop_owed: bool,
+    // What the processor said of the thread's last debug exception, as the bits of DR6.
+    debug_status: u64,
 }
 
 impl Thread<'_> {
@@ -480,6 +496,14 @@ impl Thread<'_> {
                 self.set(&[(Reg::Rip, Value::Word(at + length))])?;
                 Ok(Exit::Fault { vector: 3 })
             }
+            // A debug exception: the hypervisor says why in DR6's form, which the thread's
+            // kernel needs to tell a breakpoint from a step.
+            host::Left::Exception {
+                vector: 1, address, ..
+            } => {
+                self.debug_status = self.debug_cause(address)?;
+                Ok(Exit::Fault { vector: 1 })
+            }
             host::Left::Exception { vector, .. } => Ok(Exit::Fault { vector }),
             host::Left::Stopped { at }
                 if self.trap == SyscallTrap::Target && at == x86_64::SYSCALL_RETURN =>
@@ -538,6 +562,44 @@ impl Thread<'_> {
     /// Sets each register to its value.
     pub fn set(&self, registers: &[(Reg, Value)]) -> Result<(), Error> {
         self.host.set(registers)
+    }
+
+    /// What the processor said of the thread's last debug exception ([`Exit::Fault`] with
+    /// vector 1), as the bits of DR6 among [`x86_64::DR6_CAUSES`]: B0 to B3 for the breakpoint
+    /// the code met, BS for one instruction run with the trap flag.
+    pub fn debug_status(&self) -> u64 {
+        self.debug_status
+    }
+
+    /// Gives the thread the debug registers DR0 to DR3 and DR7, in the order of
+    /// [`x86_64::DEBUG`], from its next run on. `false`, with the thread as it was, when they are
+    /// not ones a thread of a process may have: an address outside the process's, or a bit of
+    /// DR7 that is not a breakpoint's.
+    pub fn set_debug(&self, registers: [u64; 5]) -> Result<bool, Error> {
+        let [addresses @ .., control] = registers;
+        if addresses.iter().any(|&at| at >= x86_64::USER_END) || control & !DR7_ALLOWED != 0 {
+            return Ok(false);
+        }
+        let [dr0, dr1, dr2, dr3] = addresses;
+        let words = [dr0, dr1, dr2, dr3, control | x86_64::DR7_FIXED];
+        let values: Vec<(Reg, Value)> = x86_64::DEBUG
+            .iter()
+            .zip(words)
+            .map(|(&register, value)| (register, Value::Word(value)))
+            .collect();
+        self.set(&values)?;
+        Ok(true)
+    }
+
+    /// Why the debug exception came, from what the hypervisor said of it. A hypervisor that
+    /// said nothing has it in DR6 itself, which is then made ready for the next one.
+    fn debug_cause(&self, said: u64) -> Result<u64, Error> {
+        if said & x86_64::DR6_CAUSES != 0 {
+            return Ok(said & x86_64::DR6_CAUSES);
+        }
+        let status = self.get(&[Reg::Dr6])?[0];
+        self.set(&[(Reg::Dr6, Value::Word(x86_64::DR6_FIXED))])?;
+        Ok(status & x86_64::DR6_CAUSES)
     }
 
     /// The parts of the extended state the thread's code may use, as the bits of XCR0: the

@@ -9,6 +9,8 @@
 //! compartment at the address the kernel chose.
 //!
 //! - [`changes`]: the queue that carries the kernel's changes to a process.
+//! - [`code`]: the kernel's image file, whose code and read-only data the pool shows as pages of
+//!   the host's cache of the file.
 //! - [`file`]: a host file as memory, for a process that maps the file.
 //! - [`gather`]: pieces of the pool side by side in one more view, for a device of the host.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
@@ -21,6 +23,8 @@
 mod access;
 #[cfg(windows)]
 pub mod changes;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod code;
 #[cfg(windows)]
 pub mod file;
 #[cfg(windows)]
@@ -40,6 +44,8 @@ pub mod window;
 pub use access::Access;
 #[cfg(windows)]
 pub use changes::Changes;
+#[cfg(any(windows, target_os = "linux"))]
+pub use code::{CodeFile, CodePages};
 #[cfg(windows)]
 pub use file::FileMemory;
 #[cfg(windows)]
