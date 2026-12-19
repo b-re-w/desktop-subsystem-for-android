@@ -7,7 +7,7 @@ obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_PROC_FS) += cpuinfo.o capflags.o
 obj-$(CONFIG_HW_RANDOM) += hwrng.o
-obj-$(CONFIG_PERF_EVENTS) += callchain.o
+obj-$(CONFIG_PERF_EVENTS) += callchain.o perf_regs.o
 obj-$(CONFIG_UPROBES) += uprobes.o instructions.o
 
 # The names /proc/cpuinfo gives the processor's features are x86's: its own script makes them

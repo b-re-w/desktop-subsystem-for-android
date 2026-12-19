@@ -166,6 +166,11 @@
  * on a word, and /proc says the call it waits in, the call's arguments, its stack pointer and the
  * instruction after the call.
  *
+ * Then it checks what a sample says of a program: 42. a probe at the start of a function of its
+ * own takes one of the registers it is asked for and of the top of the stack, and they are the
+ * stack pointer, the instruction and a register as the function had them, and the address the
+ * function returns to.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -325,6 +330,15 @@
 #define A_CHARACTER_DEVICE	0020666
 #define ZERO_DEVICE	0x105		/* 1:5 */
 #define SCHED_FIFO	1
+/* The forty-second check's event, and its sample: the registers and the stack it holds. */
+#define SAMPLE_EVENT_SIZE	96
+#define SAMPLE_REGS_AND_STACK	0x3000	/* PERF_SAMPLE_REGS_USER, PERF_SAMPLE_STACK_USER */
+#define SAMPLED_REGISTERS	0x400180	/* SP, IP and R14, by x86-64's numbers for them */
+#define SAMPLE_STACK		64
+#define SAMPLE_SIZE		(48 + SAMPLE_STACK + 8)
+#define PERF_RECORD_SAMPLE	9
+#define REGS_ABI_64		2
+#define MMAP_DATA_HEAD		1024
 /* The eighteenth check: how often each thing is done, and where struct stat has what. */
 #define LOOKS		500
 #define O_DIRECTORY	0x10000
@@ -3088,6 +3102,84 @@ probed_fault_after:
 	syscall
 	jmp	7b
 8:
+
+	/*
+	 * 42. The probe has its sample written to a ring of pages that the program maps: a header,
+	 * the registers' kind and the three registers, then the size of the stack taken, the stack
+	 * and how much of it there was.
+	 */
+	movl	probe_event(%rip), %eax
+	movl	%eax, sample_event(%rip)
+	leaq	own_path(%rip), %rax
+	movq	%rax, sample_event + 56(%rip)
+	leaq	sampled(%rip), %rdi
+	call	in_file
+	movl	$25, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, sample_event + 64(%rip)
+	movl	$PERF_EVENT_OPEN, %eax
+	leaq	sample_event(%rip), %rdi
+	xorl	%esi, %esi		/* this thread, on any processor */
+	movq	$-1, %rdx
+	movq	$-1, %r10
+	xorl	%r8d, %r8d
+	syscall
+	movl	$26, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$(2 * PAGE), %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_SHARED, %r10d
+	movq	%r12, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$27, %ebx
+	cmpq	$-4095, %rax
+	jae	failed
+	movq	%rax, %r13
+	movabsq	$VALUE, %r14
+	movq	%rsp, %r15
+	call	sampled
+sampled_return:
+	movl	$28, %ebx
+	cmpq	$SAMPLE_SIZE, MMAP_DATA_HEAD(%r13)
+	jb	failed
+	leaq	PAGE(%r13), %rsi
+	cmpl	$PERF_RECORD_SAMPLE, (%rsi)
+	jne	failed
+	cmpw	$SAMPLE_SIZE, 6(%rsi)
+	jne	failed
+	movl	$29, %ebx
+	cmpq	$REGS_ABI_64, 8(%rsi)
+	jne	failed
+	leaq	-8(%r15), %rax
+	cmpq	%rax, 16(%rsi)
+	jne	failed
+	movl	$30, %ebx
+	leaq	sampled(%rip), %rax
+	cmpq	%rax, 24(%rsi)
+	jne	failed
+	movabsq	$VALUE, %rax
+	cmpq	%rax, 32(%rsi)
+	jne	failed
+	movl	$31, %ebx
+	cmpq	$SAMPLE_STACK, 40(%rsi)
+	jne	failed
+	leaq	sampled_return(%rip), %rax
+	cmpq	%rax, 48(%rsi)
+	jne	failed
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$(2 * PAGE), %esi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -3157,6 +3249,21 @@ small_program:
  * event names. Where the instruction is in the file, the file's own table says.
  */
 probe_at:
+	call	in_file
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, probe_event + 64(%rip)
+	movl	$PERF_EVENT_OPEN, %eax
+	leaq	probe_event(%rip), %rdi
+	xorl	%esi, %esi		/* this thread, on any processor */
+	movq	$-1, %rdx
+	movq	$-1, %r10
+	xorl	%r8d, %r8d
+	syscall
+1:	ret
+
+/* Where the instruction at rdi is in this program's file, or -1 when it is in none of it. */
+in_file:
 	leaq	__ehdr_start(%rip), %rdx
 	movq	32(%rdx), %rcx		/* e_phoff */
 	addq	%rdx, %rcx
@@ -3174,14 +3281,11 @@ probe_at:
 	movq	$-1, %rax
 	ret
 3:	addq	8(%rcx), %rax		/* p_offset */
-	movq	%rax, probe_event + 64(%rip)
-	movl	$PERF_EVENT_OPEN, %eax
-	leaq	probe_event(%rip), %rdi
-	xorl	%esi, %esi		/* this thread, on any processor */
-	movq	$-1, %rdx
-	movq	$-1, %r10
-	xorl	%r8d, %r8d
-	syscall
+	ret
+
+/* The forty-second check's function, with a probe at its start. */
+sampled:
+	nop
 	ret
 
 /* What the event of the file edi counted. */
@@ -6080,6 +6184,19 @@ small_load:
 	.quad	0, 0			/* the program, its license */
 	.skip	24
 small_load_end:
+/* The forty-second check's event: a probe that takes a sample each time. */
+	.balign	8
+sample_event:
+	.long	0, SAMPLE_EVENT_SIZE	/* the kind, as the probes' above, and the size */
+	.quad	0			/* the start of a function, not its return */
+	.quad	1			/* a sample each time */
+	.quad	SAMPLE_REGS_AND_STACK
+	.quad	0, 0			/* what a read gives, and no flags */
+	.long	0, 0
+	.quad	0, 0			/* the file and the place in it */
+	.quad	0
+	.quad	SAMPLED_REGISTERS
+	.long	SAMPLE_STACK, 0
 
 	.section .rodata
 	.balign	8
