@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 
 use libloading::Library;
 
-use super::keymap::{XKB_LOCK_MASK, XKB_MOD2_MASK};
+use super::seat_keys::{XKB_LOCK_MASK, XKB_MOD2_MASK};
 
 type Ctx = c_void;
 type Keymap = c_void;
@@ -307,7 +307,7 @@ impl Keyboard {
             let unit = (self.api.state_key_get_utf32)(self.state, key);
             match char::from_u32(unit) {
                 Some(character) if unit != 0 => {
-                    if super::keymap::types_text(character, self.ctrl_or_alt()) {
+                    if super::seat_keys::types_text(character, self.ctrl_or_alt()) {
                         Typed::Text(character.to_string())
                     } else {
                         Typed::Nothing

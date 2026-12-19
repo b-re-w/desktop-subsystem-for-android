@@ -1,9 +1,9 @@
 //! `wl_pointer`'s buttons and wheel, and the edges of a window that a press resizes.
 
-use dsa_host_core::compositor::caption::{CaptionHit, CaptionLayout, TitleBarHit};
-use dsa_host_core::input::MouseButton;
+use crate::compositor::caption::{CaptionHit, CaptionLayout, TitleBarHit};
+use crate::input::MouseButton;
 
-use crate::compositor::title_bar::TitleBar;
+use crate::compositor::drawn_title_bar::TitleBar;
 
 /// The evdev button codes `wl_pointer.button` reports.
 pub mod evdev_button {
@@ -32,7 +32,7 @@ pub fn mouse_button(code: u32) -> Option<MouseButton> {
     })
 }
 
-/// The bit a key map names button `code` by ([`dsa_host_core::input::buttons`]): the right,
+/// The bit a key map names button `code` by ([`crate::input::buttons`]): the right,
 /// middle, back and forward buttons, and the left one, which works its control only while the
 /// mouse view is on and is the app's click otherwise.
 pub fn key_map_button(code: u32) -> Option<u32> {
@@ -186,7 +186,7 @@ pub fn window_hit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::compositor::caption::CaptionButton;
+    use crate::compositor::caption::CaptionButton;
 
     #[test]
     fn fr5_mouse_buttons_are_named_as_the_guest_names_them() {
@@ -276,7 +276,7 @@ mod tests {
 
     #[test]
     fn fr5_the_mouse_back_and_forward_buttons_reach_the_guest_as_back_and_forward() {
-        use dsa_host_core::input::buttons;
+        use crate::input::buttons;
         // Wayland names them BTN_SIDE and BTN_EXTRA on most mice, BTN_BACK and BTN_FORWARD on
         // some; X11 numbers them 8 and 9. Each reaches the guest's pointer as bit 8 (back) or
         // bit 16 (forward), which the guest turns into KEYCODE_BACK and KEYCODE_FORWARD.

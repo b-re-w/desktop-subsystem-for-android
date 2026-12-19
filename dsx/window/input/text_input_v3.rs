@@ -16,7 +16,7 @@
 //! against the surrounding text the window sent, so they reach the guest in UTF-16 code
 //! units exactly.
 
-use dsa_host_core::ime::{EditorText, ImeEditor, ImeEvent, InputKind, TextInput};
+use crate::ime::{EditorText, ImeEditor, ImeEvent, InputKind, TextInput};
 
 /// The most surrounding text text-input-v3 carries, in bytes: it must stay below 4000.
 pub const MAX_SURROUNDING_BYTES: usize = 3999;
