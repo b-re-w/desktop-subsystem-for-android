@@ -113,6 +113,13 @@ pub trait Spaces: Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// A handle of the host's for echo requests of ICMP, for IPv6 or for IPv4, that the process
+    /// of `thread` opened: to the host, what is sent with it is sent by that process. `thread`
+    /// waits for the kernel. The handle is this process's own, and the caller's to close.
+    fn echoes(&self, _thread: u64, _ipv6: bool) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// The process of `thread` answers the names that a program of the guest asks for, with the
     /// host's resolver: to the host it is that process that asks. Returns one end of a pipe, this
     /// process's own and the caller's to close, which a DNS message goes over behind its length in

@@ -8,6 +8,7 @@
 #include <linux/in6.h>
 #include <linux/net.h>
 #include <linux/netdevice.h>
+#include <linux/netlink.h>
 
 /*
  * The guest's number for the host's network `index`, and back. The guest's own devices are
@@ -54,5 +55,15 @@ int hosted_network_ioctl(struct socket *sock, unsigned int cmd, unsigned long ar
 /* The kernel's own dev_ifconf(), and what is called instead of it. */
 int __real_dev_ifconf(struct net *net, struct ifconf __user *user);
 int __wrap_dev_ifconf(struct net *net, struct ifconf __user *user);
+
+/* Where rtnetlink begins an answer in parts, and where it goes through what it was sent. */
+int __real___netlink_dump_start(struct sock *ssk, struct sk_buff *skb, const struct nlmsghdr *nlh,
+				struct netlink_dump_control *control);
+int __wrap___netlink_dump_start(struct sock *ssk, struct sk_buff *skb, const struct nlmsghdr *nlh,
+				struct netlink_dump_control *control);
+int __real_netlink_rcv_skb(struct sk_buff *skb,
+			   int (*cb)(struct sk_buff *, struct nlmsghdr *, struct netlink_ext_ack *));
+int __wrap_netlink_rcv_skb(struct sk_buff *skb,
+			   int (*cb)(struct sk_buff *, struct nlmsghdr *, struct netlink_ext_ack *));
 
 #endif
