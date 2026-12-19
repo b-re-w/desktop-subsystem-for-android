@@ -9,9 +9,7 @@
 use crate::PAGE;
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
-use std::sync::Mutex;
-#[cfg(windows)]
-use std::sync::MutexGuard;
+use std::sync::{Mutex, MutexGuard};
 
 #[cfg_attr(windows, path = "pool.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "pool.linux.rs")]
@@ -27,7 +25,6 @@ pub struct Pool {
     room: u64,
     // By its place in the room, what each piece shows: the file's handle, and where in it the
     // piece begins.
-    #[cfg(windows)]
     files: Mutex<BTreeMap<u64, (u32, u64)>>,
     // By its place in the pool, what each piece of the kernel's image file shows: the file's
     // handle, and where in it the piece begins ([`Pool::show_code`]).
@@ -46,8 +43,6 @@ impl Pool {
     /// pages, in this process only. Pages of host files are shown there ([`Pool::show_file`]),
     /// so a kernel reaches them at addresses that follow its memory's. The room takes no
     /// memory. It is a whole number of pieces of [`crate::VIEW`] bytes, and so is `len`.
-    ///
-    /// A host whose code for it is not written yet refuses any `room` but 0.
     pub fn with_room(len: u64, room: u64) -> Result<Self> {
         if len % crate::VIEW != 0 || room % crate::VIEW != 0 {
             return Err(Error::new(
@@ -69,7 +64,6 @@ impl Pool {
             host: host::Section::create(len, room)?,
             len,
             room,
-            #[cfg(windows)]
             files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
@@ -96,6 +90,7 @@ impl Pool {
             host: unsafe { host::Section::open(handle, len)? },
             len,
             room: 0,
+            files: Mutex::default(),
             code: Mutex::default(),
             code_end: Default::default(),
         })
@@ -215,7 +210,6 @@ impl Pool {
     /// after them cannot be read.
     ///
     /// The bytes are the host's own cache of the file, as [`crate::FileMemory`] says.
-    #[cfg(windows)]
     pub fn show_file(
         &self,
         at: u64,
@@ -230,6 +224,12 @@ impl Pool {
                 "the bytes are not a piece of the file",
             ));
         }
+        if write && !file.is_writable() {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "the file's memory is for reading alone",
+            ));
+        }
         let len = (file.len() - from).min(crate::VIEW);
         let mut files = self.files();
         files.remove(&piece);
@@ -241,7 +241,6 @@ impl Pool {
 
     /// Shows nothing any more in the piece of the room at `at`. A piece that showed nothing
     /// stays so.
-    #[cfg(windows)]
     pub fn hide_file(&self, at: u64) -> Result<()> {
         let piece = self.room_piece(at)?;
         let mut files = self.files();
@@ -252,8 +251,6 @@ impl Pool {
     /// What is shown at `at`: in the room, the file's handle in this process
     /// ([`crate::FileMemory::handle`]) and which of its bytes; among the pool's pages, the same
     /// of the kernel's image file where [`Pool::show_code`] showed it. `None` where nothing is.
-    ///
-    /// A host whose code for the room is not written yet has nothing shown there.
     pub fn file_at(&self, at: u64) -> Option<(u32, u64)> {
         let inside = at % crate::VIEW;
         if at < self.len {
@@ -263,20 +260,34 @@ impl Pool {
             let code = self.code.lock().unwrap_or_else(|held| held.into_inner());
             return (code.get(&(at - inside))).map(|(file, from)| (*file, from + inside));
         }
-        #[cfg(windows)]
-        return (self.files().get(&self.room_piece(at - inside).ok()?))
-            .map(|(file, from)| (*file, from + inside));
-        #[cfg(not(windows))]
-        None
+        (self.files().get(&self.room_piece(at - inside).ok()?))
+            .map(|(file, from)| (*file, from + inside))
     }
 
-    #[cfg(windows)]
+    /// Puts a page of zeros in place of the page of the room that holds the byte at `address`,
+    /// after the host refused a read or a write of it: a program of the host cut short the file
+    /// shown there, which this host allows while the file is mapped. The kernel then reads zeros
+    /// there, and what it writes stays in that page alone, as with a page of its own cache of a
+    /// file that was cut short, instead of ending on a fault that is not its own. `false`, and
+    /// nothing changes, when the address is not in the room, nothing is shown there, or the
+    /// page is still inside the file: the host could not read it, which is no zeros but a fault.
+    ///
+    /// It takes no lock and allocates nothing: a fault's handler calls it.
+    #[cfg(target_os = "linux")]
+    pub fn zero_cut_page(&self, address: u64) -> bool {
+        let Some(at) = address.checked_sub(self.host.base() as u64) else {
+            return false;
+        };
+        at >= self.len
+            && at < self.len + self.room
+            && self.host.zero_cut_page(at - at % PAGE).is_ok()
+    }
+
     fn files(&self) -> MutexGuard<'_, BTreeMap<u64, (u32, u64)>> {
         self.files.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// Where in the room the piece at `at` is.
-    #[cfg(windows)]
     fn room_piece(&self, at: u64) -> Result<u64> {
         match at.checked_sub(self.len) {
             Some(piece) if piece < self.room && piece % crate::VIEW == 0 => Ok(piece),

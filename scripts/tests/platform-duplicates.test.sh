@@ -2,7 +2,7 @@
 # Fails when two platform crates carry the same free function with the same body.
 #
 # The platform crates (windows, linux, macos, unix) hold only what talks to an OS. A function
-# that two of them spell the same way is a rule or a helper that belongs in `dsa/host/core`
+# that two of them spell the same way is a rule or a helper that belongs in `subsystems/dsa/host/core`
 # (or in `unix`, for the Linux and macOS hosts), once. Only top-level functions outside
 # `#[cfg(test)]` are compared, with comments and indentation ignored. A function that is the
 # same text because each crate must have its own copy (it reads a constant or an OS call of
@@ -23,8 +23,8 @@ follow       hands the links watch that crate's own BUILD name, by the same one 
 look         hands the widget look that crate's own DEFAULT_ACCENT constant, by the same one line
 "
 
-files="$(git ls-files 'dsa/host/platform/windows/src/*.rs' 'dsa/host/platform/linux/src/*.rs' \
-    'dsa/host/platform/macos/src/*.rs' 'dsa/host/platform/unix/src/*.rs')"
+files="$(git ls-files 'subsystems/dsa/host/platform/windows/src/*.rs' 'subsystems/dsa/host/platform/linux/src/*.rs' \
+    'subsystems/dsa/host/platform/macos/src/*.rs' 'subsystems/dsa/host/platform/unix/src/*.rs')"
 
 report="$(echo "$files" | ALLOWED="$allowed" xargs awk '
 BEGIN {
@@ -85,7 +85,7 @@ status=0
 same="$(echo "$report" | grep '^SAME ' || true)"
 if [[ -n "$same" ]]; then
     echo "error: the same function is written in more than one platform crate;" >&2
-    echo "       move it to dsa/host/core (or list it in this script with the reason)" >&2
+    echo "       move it to subsystems/dsa/host/core (or list it in this script with the reason)" >&2
     echo "$same" | sed 's/^SAME /  /' >&2
     status=1
 fi

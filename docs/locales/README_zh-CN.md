@@ -103,18 +103,18 @@ DSA 支持最新的两个 Android 主版本：目前是 Android 16 和 Android 1
 <details>
 <summary><b>从源代码构建</b></summary>
 
-Rust crate 在 `dsa/` 中组成一个工作区：
+Rust crate 在 `subsystems/dsa/` 中组成一个工作区：
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 其他部分有各自的构建方式，说明放在它们旁边：
 
-- 安装程序：`dsa/host/platform/windows/installer/README.md`
-- Windows 主机：`dsa/host/platform/windows/README.md`
+- 安装程序：`subsystems/dsa/host/platform/windows/installer/README.md`
+- Windows 主机：`subsystems/dsa/host/platform/windows/README.md`
 - 客户机内核：`dsa/kernel/`
 - Android 映像和客户机组件：`subsystems/dsa/guest/`
 - 图形路径：`dsa/graphics/`
@@ -455,10 +455,10 @@ Linux 版本尚未发布。macOS 主机目前还不导出应用树。
 | 路径 | 内容 |
 |---|---|
 | `dsx/protocol/` | 客户机与主机之间的控制协议及其代码生成器 |
-| `dsa/host/core/` | 与平台无关的主机 |
-| `dsa/host/cli/` | `dsa` 命令 |
-| `dsa/host/platform/windows/` | Windows 主机、窗口管理器、安装程序和 DSA Settings |
-| `dsa/host/platform/linux/`、`macos/`、`unix/` | Linux 和 macOS 主机及其共享部分 |
+| `subsystems/dsa/host/core/` | 与平台无关的主机 |
+| `subsystems/dsa/host/cli/` | `dsa` 命令 |
+| `subsystems/dsa/host/platform/windows/` | Windows 主机、窗口管理器、安装程序和 DSA Settings |
+| `subsystems/dsa/host/platform/linux/`、`macos/`、`unix/` | Linux 和 macOS 主机及其共享部分 |
 | `dsa/graphics/` | Vulkan 远程调用，以 gfxstream 为基础 |
 | `subsystems/dsa/guest/` | 代理、hwcomposer、HAL 服务和映像配置 |
 | `dsa/kernel/` | 客户机内核配置和构建 |

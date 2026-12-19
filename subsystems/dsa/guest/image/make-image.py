@@ -12,7 +12,7 @@ It takes the pinned target_files, otatools and dexpreopt_tools (fetch.sh downloa
    own kernel with the drivers built in) and installs the Hyper-V mount table;
    with --channeld and --agent, it adds the control channel daemon and the agent, the
    platform app that reports each app task to the host; with --default-apps, it adds the
-   default apps dsa/apps builds (a clock, a gallery, a camera, a music player, a calculator, a
+   default apps apps/ builds (a clock, a gallery, a camera, a music player, a calculator, a
    recorder and the file manager) in place of the AOSP apps they replace;
 4. re-signs every APK, APEX and verified boot image with the keys in --keys, because the
    published build is signed with AOSP's test keys, whose private halves are public;
@@ -28,7 +28,7 @@ It takes the pinned target_files, otatools and dexpreopt_tools (fetch.sh downloa
    are dropped), checks that they hold the boot images, odex and boot class path jars it made
    (built_image_problems), and lays them out on the template of a user's Android disk.
 
-The results go to dsa/target/image/<version>/:
+The results go to subsystems/dsa/target/image/<version>/:
 
 - system.vhdx: the read-only system disk every user's VM shares (dynamic, so it holds only
   what is written): the super partition with Android itself and its verified boot data
@@ -3392,7 +3392,7 @@ def image_services_jar(data):
 
 def edit_permission_controller_apk(data, name):
     """PermissionController.apk with the room Settings' lists keep below their last row. Its
-    cards are SettingsLib's own as dsa/apps patches them (SOURCE_OWNED_SETTINGSLIB)."""
+    cards are SettingsLib's own as apps/ patches them (SOURCE_OWNED_SETTINGSLIB)."""
     return edit_apk(data, name, dimensions=permission_controller_edits())
 
 
@@ -5724,8 +5724,8 @@ HOST_PROGRAM_CONTEXTS = [f"/dev/host-{name} u:object_r:{label}:s0"
 HOST_PROGRAM_UEVENTD_RULES = [f"/dev/host-{name} {who}" for name, (_, who) in HOST_PROGRAM_DEVICES.items()]
 SYNC_DEVICE_CONTEXT = "/dev/dsa_sync u:object_r:gpu_device:s0"
 # Text the guest Vulkan driver carries only when it has the two fixes app processes need: it
-# opens its own /proc/self/pagemap while the app is not dumpable (dsa_dirty_pages.h), and it says
-# why /dev/dsa_graphics_memory could not be opened (dsa_graphics_memory_device.h).
+# opens its own /proc/self/pagemap while the app is not dumpable (dsx_dirty_pages.h), and it says
+# why /dev/dsa_graphics_memory could not be opened (dsx_graphics_memory_device.h).
 VULKAN_DRIVER_PAGEMAP_TEXT = b"process made dumpable for the open"
 VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT = b"/dev/dsa_graphics_memory could not be opened (No such device"
 
@@ -6110,14 +6110,14 @@ AGENT_APKCERTS = (
     'name="DsaAgent.apk" certificate="build/make/target/product/security/platform.x509.pem" '
     'private_key="build/make/target/product/security/platform.pk8" partition="system_ext"'
 )
-# The default apps (dsa/apps/apps.json): a clock, a gallery, a camera, a music player, a
+# The default apps (apps/apps.json): a clock, a gallery, a camera, a music player, a
 # calculator and a recorder from LineageOS, and AOSP's file manager (DocumentsUI), each built
 # from its pinned source with DSA's design and patched to the AOSP app's package name, so it
 # stands where the AOSP app stood and apps that ask for that app by name find it. Each one the
 # build already has (the AOSP clock, camera and calculator, and the published DocumentsUI) is
 # taken out, or for DocumentsUI replaced in place. Calendar stays out (UNNEEDED_APPS).
-DEFAULT_APPS_SOURCE = REPO / "dsa/apps/apps.json"
-DEFAULT_APPS_SCRIPT = REPO / "dsa/apps/apps.py"
+DEFAULT_APPS_SOURCE = REPO / "apps/apps.json"
+DEFAULT_APPS_SCRIPT = REPO / "apps/apps.py"
 # Every default app starts not stopped (Android otherwise keeps a preinstalled app from
 # receiving broadcasts, its clock alarms among them, until it is first opened) and is installed
 # for every full user and profile but a clone profile, as LineageOS installs them; the clock
@@ -6186,7 +6186,7 @@ def apex_members(app):
 
 def apex_app_for(name, apps):
     """The (app, APK) of `apps`, a map from an app's image path to the app and its APK built from
-    dsa/apps, whose APEX the target_files member `name` is, or None."""
+    apps/, whose APEX the target_files member `name` is, or None."""
     for app, apk in apps.values():
         if name in apex_members(app):
             return app, apk
@@ -6206,7 +6206,7 @@ def _apps_script():
 
 def default_app_provenance(app, android):
     """What `app` must be built from: its pin and the SHA-256 of each patch and design file
-    dsa/apps has now (apps.py's record of a build, without the APK's names)."""
+    apps/ has now (apps.py's record of a build, without the APK's names)."""
     return _apps_script().provenance(app, android)
 
 
@@ -6226,7 +6226,7 @@ def load_default_apps(folder, android):
     """The APKs of the default apps in `folder` (apps.py build and record leave each as
     <image file name> with <app>.json beside it), by their target_files names, and their
     records. Refuses a folder that lacks an app or has one built from another pin or other
-    patches than dsa/apps has now: the image would carry an app whose design or package name
+    patches than apps/ has now: the image would carry an app whose design or package name
     is not the one this repository makes."""
     folder = Path(folder)
     payloads, records, problems = {}, [], []
@@ -6240,7 +6240,7 @@ def load_default_apps(folder, android):
         built = {key: record.get(key) for key in wanted}
         if built != wanted:
             changed = sorted(key for key in wanted if built[key] != wanted[key])
-            problems.append(f"{app['name']} was built from another {', '.join(changed)} than dsa/apps has now")
+            problems.append(f"{app['name']} was built from another {', '.join(changed)} than apps/ has now")
             continue
         apk = folder / record["apk"]
         if not apk.is_file():
@@ -6333,7 +6333,7 @@ def apk_manifest_package(apk):
 def default_apps_problems(names, read, records, android):
     """What is wrong with the default apps of a signed target_files whose members are `names`
     and read with `read`: an app missing or under another package name than the AOSP one it
-    takes, an app built from another pin or other patches than dsa/apps has now (`records`,
+    takes, an app built from another pin or other patches than apps/ has now (`records`,
     image.json's "default_apps"), or an AOSP app it replaces, or Calendar, still there."""
     problems = []
     names = set(names)
@@ -6357,7 +6357,7 @@ def default_apps_problems(names, read, records, android):
         if record is None:
             problems.append(f"image.json does not say what the {label} app was built from")
         elif {key: record.get(key) for key in wanted} != wanted:
-            problems.append(f"the {label} app was built from another source or other patches than dsa/apps has now")
+            problems.append(f"the {label} app was built from another source or other patches than apps/ has now")
     for name in sorted(names):
         if name.endswith(".apk") and (replaced_by_default_apps(name, apps) or "/Calendar/" in name):
             problems.append(f"{name} is still in the image, beside the default app that replaces it")
@@ -6398,7 +6398,7 @@ def system_screen_override_problems():
 def system_screens_problems(names, read, records, android):
     """What is wrong with the system screens and the module apps of a signed target_files whose
     members are `names` and read with `read`: one missing or under another package, or built from
-    another pin or other patches than dsa/apps has now (`records`, image.json's "default_apps"),
+    another pin or other patches than apps/ has now (`records`, image.json's "default_apps"),
     so the image would show the published AOSP screen and not DSA's design, or carry the
     published Bluetooth app, which hands the controller no GATT database. PermissionController
     and the Bluetooth app are inside APEXes, which take otatools to open, so for them the APEX
@@ -6432,7 +6432,7 @@ def system_screens_problems(names, read, records, android):
                             "image may carry the published AOSP app without DSA's changes")
         elif {key: record.get(key) for key in wanted} != wanted:
             problems.append(f"the {label} {were} built from another source or other patches than "
-                            "dsa/apps has now")
+                            "apps/ has now")
     return problems
 
 
@@ -7058,7 +7058,7 @@ FRAMEWORK_DESIGN_OVERLAID = (
     + [f"layout/{DIALOG_BUTTON_BAR_LAYOUT}", f"layout/{TOAST_LAYOUT}", f"drawable/{TOAST_FRAME}"]
 )
 
-# What SettingsLib, as dsa/apps patches it, owns in Settings and PermissionController: the cards
+# What SettingsLib, as apps/ patches it, owns in Settings and PermissionController: the cards
 # of a preference group (their shape, the shape a pressed row morphs to, their surface colour in
 # light and dark, their corner radius), the room between groups, and the large and folded
 # titles. The patched source is the one place that says them, so neither the Settings overlay
@@ -8041,7 +8041,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
     # The default apps get their own configuration; the system screens keep the build's.
     default_apps_in_image = [app for app in apps_in_image if app.get("role") not in IN_PLACE_ROLES]
     permission_controller_payload = None
-    # The module apps inside an APEX, by image path: each with the APK built from dsa/apps.
+    # The module apps inside an APEX, by image path: each with the APK built from apps/.
     apex_app_payloads = {}
     if default_apps_payloads is not None:
         default_apps_payloads = dict(default_apps_payloads)
@@ -8384,7 +8384,7 @@ def modify(source, dest, graphics_library=None, vulkan_driver=None, otatools=Non
             elif default_apps_payloads is not None and name in default_apps_payloads:
                 # A default app or a system screen in the published app's place (DocumentsUI,
                 # Settings, PackageInstaller, IntentResolver). Settings still gets its edits.
-                print(f"replacing {name} with the app built from dsa/apps", flush=True)
+                print(f"replacing {name} with the app built from apps/", flush=True)
                 data = default_apps_payloads.pop(name)
                 if name.endswith(SETTINGS_APK):
                     data = edit_settings_apk(data, name, bluetooth=has_bluetooth)
@@ -9977,7 +9977,7 @@ def edit_apex_apks(data, name, edit, otatools, work):
 def edit_permission_apex(data, name, otatools, work, replacement=None):
     """The permission APEX with PermissionController's lists edited (see
     permission_controller_edits), and with `replacement`, PermissionController built from
-    dsa/apps, in place of the published APK first. Without otatools nothing can pack it again,
+    apps/, in place of the published APK first. Without otatools nothing can pack it again,
     and it is left as it is."""
     if otatools is None:
         print(f"not editing {name}: there is no otatools to pack it again", flush=True)
@@ -9987,7 +9987,7 @@ def edit_permission_apex(data, name, otatools, work, replacement=None):
         if not apk_name.endswith("/" + PERMISSION_CONTROLLER_APK):
             return apk
         if replacement is not None:
-            print(f"replacing {apk_name} with the app built from dsa/apps", flush=True)
+            print(f"replacing {apk_name} with the app built from apps/", flush=True)
             apk = replacement
         return edit_permission_controller_apk(apk, apk_name)
 
@@ -9996,7 +9996,7 @@ def edit_permission_apex(data, name, otatools, work, replacement=None):
 
 def edit_apex_app(data, name, app, otatools, work, replacement):
     """The APEX `data` (`name` in target_files) with `replacement`, the module app `app` built
-    from dsa/apps (the Bluetooth app), in place of the published APK of the same file name in its
+    from apps/ (the Bluetooth app), in place of the published APK of the same file name in its
     payload, packed again as edit_apex_apks packs one; signing then signs it with the image's
     keys. Without otatools nothing can pack it again, and it is left as it is."""
     if otatools is None:
@@ -10008,7 +10008,7 @@ def edit_apex_app(data, name, app, otatools, work, replacement):
     def edit(apk, apk_name):
         if not apk_name.endswith("/" + apk_file):
             return apk
-        print(f"replacing {apk_name} with the app built from dsa/apps", flush=True)
+        print(f"replacing {apk_name} with the app built from apps/", flush=True)
         return replacement
 
     return edit_apex_apks(data, name, edit, otatools, work)
@@ -10668,7 +10668,7 @@ def main():
                         help="make development build N: -dev.N follows the revision. The Development "
                              "build workflow passes its run number; such an image is never published")
     parser.add_argument("--inputs", type=Path, default=REPO / ".scratch/aosp-inputs")
-    parser.add_argument("--out", type=Path, default=REPO / "dsa/target/image")
+    parser.add_argument("--out", type=Path, default=REPO / "subsystems/dsa/target/image")
     parser.add_argument("--arch", choices=sorted(ARCHES), default=DEFAULT_ARCH,
                         help="the guest architecture: x86_64 (the default) or arm64, which is 64-bit only")
     parser.add_argument("--kernel", type=Path, help="the guest kernel the image boots with (bzImage on "
@@ -10710,7 +10710,7 @@ def main():
                         help="the guest agent's APK (DsaAgent), unsigned or signed with any key; "
                         "the image signs it with the platform key")
     parser.add_argument("--default-apps", type=Path,
-                        help="the folder of the default apps dsa/apps/apps.py built (each APK with its "
+                        help="the folder of the default apps apps/apps.py built (each APK with its "
                              "<app>.json record), which the image carries in place of the AOSP apps "
                              "they replace, signed with the image's keys")
     parser.add_argument("--aapt2", type=Path,
@@ -10904,7 +10904,7 @@ def main():
         # The boot arguments the image answers, for a host deciding whether to ask.
         manifest["dxg"] = DXG_MANIFEST
     if default_apps_records is not None:
-        # What each default app was built from, which check-image.py compares with dsa/apps.
+        # What each default app was built from, which check-image.py compares with apps/.
         manifest["default_apps"] = default_apps_records
     (out / "image.json").write_text(json.dumps(manifest, indent=2) + "\n")
     sign_manifest(out, keys)

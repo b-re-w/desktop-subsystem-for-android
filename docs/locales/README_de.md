@@ -101,18 +101,18 @@ Benutzers.
 <details>
 <summary><b>Aus dem Quellcode bauen</b></summary>
 
-Die Rust-Crates bilden einen Workspace in `dsa/`:
+Die Rust-Crates bilden einen Workspace in `subsystems/dsa/`:
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 Andere Teile haben einen eigenen Build, der jeweils daneben beschrieben ist:
 
-- das Installationsprogramm: `dsa/host/platform/windows/installer/README.md`
-- der Windows-Host: `dsa/host/platform/windows/README.md`
+- das Installationsprogramm: `subsystems/dsa/host/platform/windows/installer/README.md`
+- der Windows-Host: `subsystems/dsa/host/platform/windows/README.md`
 - der Gast-Kernel: `dsa/kernel/`
 - das Android-Abbild und die Gast-Komponenten: `subsystems/dsa/guest/`
 - der Grafikpfad: `dsa/graphics/`
@@ -474,10 +474,10 @@ Auch der [DSA-Discord](https://discord.gg/MtpQnR4eQQ) steht für Fragen offen.
 | Pfad | Inhalt |
 |---|---|
 | `dsx/protocol/` | Das Steuerprotokoll zwischen Gast und Host und seine Codegeneratoren |
-| `dsa/host/core/` | Der plattformneutrale Host |
-| `dsa/host/cli/` | Der Befehl `dsa` |
-| `dsa/host/platform/windows/` | Der Windows-Host, Fenstermanager, Installationsprogramm und DSA Settings |
-| `dsa/host/platform/linux/`, `macos/`, `unix/` | Die Hosts für Linux und macOS und ihre gemeinsamen Teile |
+| `subsystems/dsa/host/core/` | Der plattformneutrale Host |
+| `subsystems/dsa/host/cli/` | Der Befehl `dsa` |
+| `subsystems/dsa/host/platform/windows/` | Der Windows-Host, Fenstermanager, Installationsprogramm und DSA Settings |
+| `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Die Hosts für Linux und macOS und ihre gemeinsamen Teile |
 | `dsa/graphics/` | Vulkan-Remoting, ausgehend von gfxstream |
 | `subsystems/dsa/guest/` | Der Agent, hwcomposer, HAL-Dienste und die Abbildkonfiguration |
 | `dsa/kernel/` | Die Konfiguration und der Build des Gast-Kernels |

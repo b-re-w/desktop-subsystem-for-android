@@ -148,7 +148,7 @@ $script:SettingsPageKeys = @{
 function Get-SettingsPageLabel([string]$Page, [string]$Lang = '') {
     $key = $SettingsPageKeys[$Page]
     if (-not $key) { throw "DSA Settings has no page called '$Page'" }
-    $dir = Join-Path $PSScriptRoot '..\..\..\dsa\host\platform\windows\settings\DsaSettings'
+    $dir = Join-Path $PSScriptRoot '..\..\..\subsystems\dsa\host\platform\windows\settings\DsaSettings'
     $file = if ($Lang -like 'ko*') { 'Strings.ko.resx' } else { 'Strings.resx' }
     [xml]$table = Get-Content -Raw -Encoding utf8 (Join-Path $dir $file)
     $value = ($table.root.data | Where-Object { $_.name -eq "$key.Content" } | Select-Object -First 1).value

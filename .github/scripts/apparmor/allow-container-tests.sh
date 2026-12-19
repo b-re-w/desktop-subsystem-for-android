@@ -19,7 +19,7 @@ if [[ ! -d /sys/kernel/security/apparmor ]]; then
 fi
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 target="$(mkdir -p "$1" && cd "$1" && pwd)"
-package_profile="$root/dsa/host/platform/linux/packaging/apparmor/dsa-container"
+package_profile="$root/subsystems/dsa/host/platform/linux/packaging/apparmor/dsa-container"
 service='/usr/lib/dsa/bin/dsa-linux-hostd'
 # Every test program of the container's tests, whatever folder and hash cargo gives it.
 tests="$target/**/contain_linux-*"

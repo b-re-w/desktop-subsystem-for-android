@@ -44,11 +44,11 @@ mkdir -p "$out"
     "$here/src/frame_pipeline.cpp" "$here/tests/frame_pipeline_test.cpp" -pthread -o "$out/frame_pipeline_test"
 "$out/frame_pipeline_test"
 
-"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../../../dsa/graphics/include" \
+"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../../../dsx/hal/graphics/include" \
     "$here/tests/shared_color_buffer_test.cpp" -o "$out/shared_color_buffer_test"
 "$out/shared_color_buffer_test"
 
-"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../../../dsa/graphics/include" \
+"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../../../dsx/hal/graphics/include" \
     "$here/src/cpu_upload_policy.cpp" "$here/tests/cpu_upload_policy_test.cpp" \
     -o "$out/cpu_upload_policy_test"
 "$out/cpu_upload_policy_test"

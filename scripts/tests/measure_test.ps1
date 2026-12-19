@@ -1,8 +1,8 @@
-# Checks the pure functions of dsa/host/platform/windows/tools/measure.ps1.
+# Checks the pure functions of subsystems/dsa/host/platform/windows/tools/measure.ps1.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-. (Join-Path $PSScriptRoot '../../dsa/host/platform/windows/tools/measure.ps1') -FunctionsOnly
+. (Join-Path $PSScriptRoot '../../subsystems/dsa/host/platform/windows/tools/measure.ps1') -FunctionsOnly
 
 $failures = 0
 function Check([string]$Name, $Actual, $Expected) {

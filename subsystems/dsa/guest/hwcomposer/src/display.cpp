@@ -14,7 +14,7 @@
 
 #include "cpu_upload.h"
 #include "cpu_upload_policy.h"
-#include "dsa_shared_color_buffer.h"
+#include "dsx_shared_color_buffer.h"
 #include "log.h"
 
 namespace dsa::hwc {
@@ -102,7 +102,7 @@ BufferRef BufferSlots::apply(const composer3::Buffer& buffer) {
     if (buffer.handle) {
         BufferRef ref = bufferRefFromHandle(*buffer.handle);
         // A buffer a CPU writes keeps its descriptors, for the copies up to the host.
-        if (ref.valid() && dsa::wantsCpuUpload(ref.usage)) {
+        if (ref.valid() && dsx::wantsCpuUpload(ref.usage)) {
             ref.handle = GrallocHandle::from(*buffer.handle);
         }
         mSlots[buffer.slot] = ref;
@@ -317,7 +317,7 @@ Frame Display::takeFrame() {
         // A YUV buffer layer the host composes carries its colour description in the colour,
         // which the host ignores for a buffer layer otherwise.
         if (out.mode == ComposeMode::Device && !out.client && layer.buffer.valid() &&
-            dsa_shared_color_buffer_yuv_layout(layer.buffer.format) != 0) {
+            dsx_shared_color_buffer_yuv_layout(layer.buffer.format) != 0) {
             if (auto yuv = yuvColorOf(layer.dataspace, layer.buffer.height)) {
                 yuv->vuOrder = chromaVuOrder(layer.buffer.format);
                 encodeYuvColor(*yuv, out.color);

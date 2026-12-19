@@ -68,7 +68,7 @@ Over each connection the controller plays the remote device's side of what the s
   control towards the stack.
 - In the peripheral role the controller plays the remote central instead. The stack's GATT
   server database never crosses HCI by itself, so the image's Bluetooth app
-  (`dsa/apps/bluetooth`) hands each service to the controller as the stack adds it, with the
+  (`apps/bluetooth`) hands each service to the controller as the stack adds it, with the
   stack's own handles, and names each one the stack deletes, over a vendor command
   (`DSA_GATT_SERVICE`, OCF `0x3A0`). The controller gives the host the whole database each time
   it changes, and the host publishes it at once, whether or not an app advertises. Nothing
