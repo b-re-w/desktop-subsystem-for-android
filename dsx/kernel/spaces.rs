@@ -42,6 +42,26 @@ pub trait Spaces: Sync {
     /// and no other processor runs it, so the host may have it do what is to be done.
     fn bring(&self, _at: u64, _thread: Option<u64>) {}
 
+    /// Reads (`write` false) or writes `len` bytes at `bytes` from byte `at` of the kernel's
+    /// memory, inside one page, where the page's bytes are: in the memory of the process that
+    /// alone uses it. `false` when the host did not: the page is not such a page, or cannot be
+    /// reached there now, and the kernel brings it ([`Spaces::bring`]) and does it itself.
+    ///
+    /// # Safety
+    ///
+    /// `bytes` is valid for `len` bytes, for reading or for writing as `write` says.
+    unsafe fn own_bytes(&self, _at: u64, _bytes: *mut u8, _len: u64, _write: bool) -> bool {
+        false
+    }
+
+    /// Puts a copy of the page at `from` of the kernel's memory into the page at `to`, which the
+    /// kernel just took for the process of `thread` alone: in that process's memory, so `to`
+    /// is its own from here on. `false` when the host did not, and the kernel copies the page
+    /// itself.
+    fn own_copy(&self, _to: u64, _from: u64, _thread: u64) -> bool {
+        false
+    }
+
     /// A socket of the host's, for TCP or for UDP (`datagrams`), that the process of `thread`
     /// made: to the host, what is done with it is done by that process. `thread` waits for the
     /// kernel. The handle is this process's own, and the caller's to close. A guest process may

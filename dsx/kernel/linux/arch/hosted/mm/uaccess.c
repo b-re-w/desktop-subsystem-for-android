@@ -16,20 +16,24 @@
 #include <asm/cacheflush.h>
 #include <asm/futex.h>
 #include <asm/host.h>
+#include <asm/own.h>
 
 /* A page of the current process, held for the kernel to use: see hold_page(). */
 struct held {
 	void *at;
+	/* The page's bytes are in the process's own memory, not at `at`. */
+	bool elsewhere;
 	spinlock_t *lock;
 	unsigned long interrupts;
 };
 
 /*
  * Find where in the kernel's own memory the page at `address` of the current process is, and
- * hold it there. False when the tables do not hold it for what is about to be done with it:
- * used already to read it, written already to write it, as a guest process finds it attached.
- * That sends the caller to hosted_user_fault(), so the kernel's own use of a page is recorded
- * as a process's is.
+ * hold it there. With `bring`, its bytes are brought there too; otherwise they may be in the
+ * process's own memory (`elsewhere`), which the host reads and writes for the kernel. False
+ * when the tables do not hold it for what is about to be done with it: used already to read
+ * it, written already to write it, as a guest process finds it attached. That sends the caller
+ * to hosted_user_fault(), so the kernel's own use of a page is recorded as a process's is.
  *
  * The process's other threads run on other processors meanwhile, and may unmap the page. The
  * lock of the table that names it keeps it: whoever takes a page out of a table, or takes the
@@ -40,7 +44,7 @@ struct held {
  * A special page (the zero page, or memory that is not the kernel's to count) is left to its
  * owner and needs no lock: the kernel copies such a page for a process with the lock held.
  */
-static bool hold_page(struct held *held, unsigned long address, bool write)
+static bool hold_page(struct held *held, unsigned long address, bool write, bool bring)
 {
 	struct mm_struct *mm = current->mm;
 	p4d_t *p4d;
@@ -83,7 +87,9 @@ static bool hold_page(struct held *held, unsigned long address, bool write)
 	if (!pfn_valid(pte_pfn(pte)))
 		goto absent;
 	held->at = pfn_to_virt(pte_pfn(pte));
-	hosted_page_here(held->at);
+	if (bring)
+		hosted_page_here(held->at);
+	held->elsewhere = !bring && hosted_page_elsewhere(held->at);
 	return true;
 absent:
 	if (held->lock)
@@ -143,9 +149,10 @@ bool hosted_page_readable(unsigned long address)
 	char byte;
 
 	/* Taken away meanwhile: the process touches it again. */
-	if (!hold_page(&page, address, false))
+	if (!hold_page(&page, address, false, false))
 		return true;
-	readable = copied(&byte, page.at, 1);
+	/* A page in the process's own memory is not one of a file. */
+	readable = page.elsewhere || copied(&byte, page.at, 1);
 	let_go(&page);
 	return readable;
 }
@@ -173,6 +180,24 @@ void hosted_copy_user_page(void *to, const void *from)
 	force_sig(SIGBUS);
 }
 
+/*
+ * Copies between the kernel and a page of the process's own memory, where the host reads and
+ * writes it. When the host cannot, the page comes into the kernel's memory and is copied there.
+ */
+static bool reached(struct held *page, unsigned long offset, void *kernel, unsigned long count,
+		    int what)
+{
+	unsigned long at = __pa(page->at) + offset;
+	void *bytes = what == CLEAR_USER ? page_address(ZERO_PAGE(0)) : kernel;
+
+	if (hosted_host->page_reach(at, bytes, count, what != FROM_USER))
+		return true;
+	hosted_page_here(page->at);
+	if (what == FROM_USER)
+		return copied(kernel, page->at + offset, count);
+	return copied(page->at + offset, bytes, count);
+}
+
 /* Returns how many bytes were not done. */
 static unsigned long user_bytes(unsigned long address, void *kernel, unsigned long count,
 				int what)
@@ -185,13 +210,15 @@ static unsigned long user_bytes(unsigned long address, void *kernel, unsigned lo
 		struct held page;
 		bool done;
 
-		if (!hold_page(&page, address, write)) {
+		if (!hold_page(&page, address, write, false)) {
 			if (hosted_user_fault(address, write ? HOSTED_ACCESS_WRITE :
 							       HOSTED_ACCESS_READ, false))
 				break;
 			continue;
 		}
-		if (what == FROM_USER)
+		if (page.elsewhere)
+			done = reached(&page, offset, kernel, now, what);
+		else if (what == FROM_USER)
 			done = copied(kernel, page.at + offset, now);
 		else if (what == TO_USER)
 			done = copied(page.at + offset, kernel, now);
@@ -234,7 +261,7 @@ int futex_atomic_cmpxchg_inatomic(u32 *uval, u32 __user *uaddr, u32 oldval, u32 
 	struct held page;
 	int error = 0;
 
-	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true))
+	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true, true))
 		return -EFAULT;
 	if (hosted_try_cmpxchg(page.at + offset_in_page(address), &oldval, newval))
 		error = -EIO;
@@ -272,7 +299,7 @@ int arch_futex_atomic_op_inuser(int op, u32 oparg, int *oval, u32 __user *uaddr)
 	struct held page;
 	int error;
 
-	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true))
+	if (!access_ok(uaddr, sizeof(u32)) || !hold_page(&page, address, true, true))
 		return -EFAULT;
 	/* The first try is right only for a word of 0, and says what the word holds. */
 	do {

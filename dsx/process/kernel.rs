@@ -3,7 +3,7 @@
 use crate::names;
 use crate::tie::Tie;
 use crate::Start;
-use dsx_memory::{Changes, Peer, Pool};
+use dsx_memory::{Changes, Peer, Pool, PAGE};
 use dsx_syscall::channel::{Names, Socket};
 use dsx_syscall::{Channel, Reply, Request, Stops};
 use std::io::{Result, Write};
@@ -21,6 +21,8 @@ pub struct Guest {
     /// then answers the thread; the thread applies what is queued before its code runs.
     pub changes: Changes,
     peer: Peer,
+    /// Where the process's own pages are: the page at byte `at` of the pool is at `own_at + at`.
+    own_at: u64,
     /// The process lives while this does: it ends when the kernel's side drops it, and when
     /// the kernel's process ends, however that happens.
     _tie: Tie,
@@ -59,7 +61,7 @@ impl Guest {
         let handed = Tie::of(&child).and_then(|tie| {
             hand_over(&mut child, pool, line, changes_at, changes_pages).map(|peer| (peer, tie))
         });
-        let (peer, tie) = match handed {
+        let ((peer, own_at), tie) = match handed {
             Ok(handed) => handed,
             Err(error) => {
                 // A process that was not told what it is has nothing to run.
@@ -95,12 +97,41 @@ impl Guest {
             channel,
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
             peer,
+            own_at,
             _tie: tie,
             control: Mutex::new(control),
             stops,
             channels,
             ended: Mutex::new(ended),
         })
+    }
+
+    /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
+    /// pool into `into`, inside one page. A page the process has not taken yet is there as zeros
+    /// first, as it would be when the process takes it.
+    pub fn own_read(&self, at: u64, into: &mut [u8]) -> Result<()> {
+        let address = self.own_at + at;
+        if self.peer.read(address, into).is_err() {
+            self.own_have(at)?;
+            self.peer.read(address, into)?;
+        }
+        Ok(())
+    }
+
+    /// As [`Guest::own_read`], writing `bytes` there.
+    pub fn own_write(&self, at: u64, bytes: &[u8]) -> Result<()> {
+        let address = self.own_at + at;
+        if self.peer.write(address, bytes).is_err() {
+            self.own_have(at)?;
+            self.peer.write(address, bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Has the process's own page for byte `at` of the pool be there. One that is keeps what is
+    /// in it, so this is the same as the process taking it itself.
+    fn own_have(&self, at: u64) -> Result<()> {
+        self.peer.commit(self.own_at + at / PAGE * PAGE, PAGE)
     }
 
     /// Asks the thread that said `place` in its [`dsx_syscall::Request::Start`] to stop. If
@@ -237,8 +268,10 @@ fn hand_over(
     (channel, control, stops): (&Channel, &Channel, &Stops),
     changes_at: u64,
     changes_pages: u64,
-) -> Result<Peer> {
+) -> Result<(Peer, u64)> {
     let peer = Peer::of(child)?;
+    // The addresses take no memory: the process commits a page there when it is its own.
+    let own_at = peer.reserve(pool.len())?;
     let start = Start {
         pool: peer.give(pool.handle())?,
         pool_len: pool.len(),
@@ -250,11 +283,12 @@ fn hand_over(
         },
         changes_at,
         changes_pages,
+        own_at,
     };
     let mut input = child
         .stdin
         .take()
         .ok_or_else(|| std::io::Error::other("the new process has no input"))?;
     input.write_all(start.to_line().as_bytes())?;
-    Ok(peer)
+    Ok((peer, own_at))
 }

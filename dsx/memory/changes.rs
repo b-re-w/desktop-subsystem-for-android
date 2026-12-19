@@ -119,12 +119,42 @@ impl Changes {
         true
     }
 
+    /// How many changes were queued since the queue was made.
+    pub fn written(&self) -> u64 {
+        self.word(0).load(Ordering::Acquire)
+    }
+
+    /// How many changes the process has applied since the queue was made: those it took with
+    /// [`Changes::apply`] and is done with. The first [`Changes::written`] ones, when it is that
+    /// many or more, as counters that wrap compare.
+    pub fn applied(&self) -> u64 {
+        self.word(1).load(Ordering::Acquire)
+    }
+
+    /// Takes every queued change and has `apply` apply them, then says they are applied. One
+    /// caller at a time. Until `apply` returns, the kernel's side still counts them as queued:
+    /// it reads or writes a page of the process's own only once the change that gave back the
+    /// memory the page was in before is applied.
+    pub fn apply<R>(&self, apply: impl FnOnce(&[Change]) -> R) -> R {
+        let (changes, read) = self.taken();
+        let applied = apply(&changes);
+        self.word(1).store(read, Ordering::Release);
+        applied
+    }
+
     /// Takes every queued change, oldest first.
     ///
     /// The values come from memory another process writes. A record that is no change the
     /// writer could have queued (not whole pages, or pages outside the pool) ends the
     /// process's run through [`crate::AddressSpace::apply`], which refuses it.
     pub fn take(&self) -> Vec<Change> {
+        let (changes, read) = self.taken();
+        self.word(1).store(read, Ordering::Release);
+        changes
+    }
+
+    /// The queued changes, oldest first, and the count that says they are read.
+    fn taken(&self) -> (Vec<Change>, u64) {
         let (written, mut read) = (
             self.word(0).load(Ordering::Acquire),
             self.word(1).load(Ordering::Relaxed),
@@ -170,7 +200,6 @@ impl Changes {
             });
             read = read.wrapping_add(1);
         }
-        self.word(1).store(written, Ordering::Release);
-        changes
+        (changes, read)
     }
 }

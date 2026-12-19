@@ -4,10 +4,12 @@
  *
  * The host puts a page that one process alone uses into that process's own memory, so the host
  * computer counts it as that process's and has it back as soon as it is free. The kernel hands
- * out, maps and frees such a page as any other. It has to ask for the bytes before it touches
- * them itself, and these are all the ways it does: its copies from and to a process
- * (uaccess.c), the pages it takes hold of to read or write them later (flush_anon_page), and
- * copies of a whole page (copy_page), which a process that writes to a shared page gets.
+ * out, maps and frees such a page as any other, and the bytes stay where they are when it can:
+ * its copies from and to a process (uaccess.c) are done by the host in that process's memory,
+ * and a copy that a process gets of a page it writes to (copy_user_highpage) is put there.
+ * Where the kernel itself touches the bytes it has them brought into its memory first, and
+ * they stay there: a page it takes hold of to read or write later (flush_anon_page), an atomic
+ * operation on a word of a process (futexes), and a copy of a whole page (copy_page).
  */
 
 #include <linux/cacheflush.h>
@@ -19,6 +21,7 @@
 #include <linux/sched.h>
 
 #include <asm/host.h>
+#include <asm/own.h>
 #include <asm/records.h>
 
 /*
@@ -46,6 +49,13 @@ static void clear_for_one(void *page)
 		WRITE_ONCE(owner->space, HOSTED_PAGE_NEW);
 	else
 		clear_page(page);
+}
+
+bool hosted_page_elsewhere(const void *page)
+{
+	struct hosted_owner *owner = owner_of(__pa(page));
+
+	return owner && READ_ONCE(owner->space);
 }
 
 /* Has the bytes of the page at `page` be in the kernel's memory, for good. */
@@ -123,4 +133,23 @@ void arch_free_page(struct page *page, int order)
 			return;
 		}
 	}
+}
+
+/*
+ * A process wrote to a page it shares, or one it may only read, and gets a copy of its own. The
+ * host puts the copy into that process's memory, where the process's own pages are, so the
+ * kernel does not touch it: it would count twice and stay in the kernel's memory after the
+ * process is gone. A copy for another process than the one that runs (as when a process forks)
+ * is the kernel's to make.
+ */
+void copy_user_highpage(struct page *to, struct page *from, unsigned long address,
+			struct vm_area_struct *vma)
+{
+	unsigned long thread = current->thread.guest;
+
+	if (hosted_host->page_owners && thread && vma->vm_mm == current->mm &&
+	    hosted_host->page_copy(page_to_pfn(to) << PAGE_SHIFT,
+				    page_to_pfn(from) << PAGE_SHIFT, thread))
+		return;
+	hosted_copy_user_page(page_address(to), page_address(from));
 }

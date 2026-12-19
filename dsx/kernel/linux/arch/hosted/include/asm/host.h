@@ -498,6 +498,18 @@ struct hosted_host {
 	 * way there as the host's settings have it, and the connection goes there from then on.
 	 */
 	long (*proxy_open)(unsigned long thread);
+	/*
+	 * The bytes of a page that one process alone uses, where the host keeps them: in that
+	 * process's memory (page_owners). page_reach reads (`write` 0) or writes `length` bytes
+	 * at `bytes`, of the kernel's own, from byte `at` of the kernel's memory, inside one page.
+	 * page_copy puts a copy of the page at `from` into the page at `to`, which the kernel just
+	 * took for the process of the guest thread `thread` alone, in that process's memory: `to` is
+	 * its own from then on. Both return 0 when the host did not, and the kernel brings the
+	 * page and does it itself. Either may be called with any lock held.
+	 */
+	unsigned long (*page_reach)(unsigned long at, void *bytes, unsigned long length,
+				    unsigned long write);
+	unsigned long (*page_copy)(unsigned long to, unsigned long from, unsigned long thread);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */

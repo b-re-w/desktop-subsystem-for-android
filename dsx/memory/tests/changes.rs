@@ -86,3 +86,24 @@ fn fr48_a_full_queue_takes_no_more_until_the_process_applies_it() {
     assert!(queue.push(change(999)));
     assert_eq!(queue.take(), [change(999)]);
 }
+
+/// The kernel's side reaches the memory a change gives back only once the process has applied
+/// the change, not when it has read it.
+#[test]
+fn fr44_changes_count_as_applied_once_the_process_is_done_with_them() {
+    let pool = Arc::new(Pool::create(4 * PAGE).unwrap());
+    pool.commit(0, PAGE).unwrap();
+    let queue = Changes::new(pool, 0, 1);
+    for number in 0..3 {
+        assert!(queue.push(change(number)));
+    }
+    assert_eq!((queue.written(), queue.applied()), (3, 0));
+    let applied = queue.apply(|taken| {
+        assert_eq!(taken.len(), 3);
+        // Read, and not applied yet.
+        queue.applied()
+    });
+    assert_eq!(applied, 0);
+    assert_eq!(queue.applied(), 3);
+    assert_eq!(queue.apply(|taken| taken.len()), 0);
+}

@@ -90,6 +90,9 @@ struct Space {
     guest: Option<Arc<Guest>>,
     /// The files whose pages the process may have: the handle here, and the process's own.
     files: BTreeMap<u32, u32>,
+    /// How many changes the queue had when the last one that gives back pages of the process's
+    /// own went into it ([`Space::own_reachable`]).
+    last_drop: Option<u64>,
 }
 
 struct Thread {
@@ -294,6 +297,14 @@ impl Guests {
         }
     }
 
+    /// The process of `space`, when the kernel's process may read and write its own pages in its
+    /// memory ([`Space::own_reachable`]). The caller holds `moving`.
+    fn reachable(&self, space: u64) -> Option<Arc<Guest>> {
+        let space = self.space(space)?;
+        let space = locked(&space);
+        space.own_reachable().then(|| space.guest.clone()).flatten()
+    }
+
     /// Writes zeros to the page at `at` in the kernel's memory.
     fn zero(&self, at: u64) {
         self.ready(at, PAGE);
@@ -357,7 +368,33 @@ impl Space {
         let Some(change) = self.for_process(change) else {
             return true;
         };
-        self.queue.as_ref().is_some_and(|queue| queue.push(change))
+        let Some(queue) = &self.queue else {
+            return false;
+        };
+        if !queue.push(change) {
+            return false;
+        }
+        if matches!(change, Change::Drop { .. }) {
+            self.last_drop = Some(queue.written());
+        }
+        true
+    }
+
+    /// Whether the kernel's process may read and write the process's own pages in its memory:
+    /// the process has applied every change that gives back pages of its own. Before that, a
+    /// page there may be one whose memory goes back when the change is applied, with what was
+    /// written to it since. A thread of the process applies them before its code runs on, so
+    /// this is soon the case again.
+    fn own_reachable(&self) -> bool {
+        if (self.late.iter()).any(|change| matches!(change, Change::Drop { .. })) {
+            return false;
+        }
+        match (self.last_drop, &self.queue) {
+            (None, _) => true,
+            // Counters that wrap: what is applied is at or past the last drop.
+            (Some(last), Some(queue)) => queue.applied().wrapping_sub(last) < 1 << 63,
+            (Some(_), None) => false,
+        }
     }
 
     /// The change as the process takes it. To the kernel a page of a file is one of its own, in
@@ -444,6 +481,7 @@ impl Spaces for Guests {
                 queue_pages,
                 queue: None,
                 late: VecDeque::new(),
+                last_drop: None,
                 guest: None,
                 files: BTreeMap::new(),
             })),
@@ -488,6 +526,80 @@ impl Spaces for Guests {
         let pipe = guest.proxy()?;
         let fetch = Box::new(move |socket| guest.fetch(socket));
         Ok((pipe.into_raw_handle() as usize, fetch))
+    }
+
+    unsafe fn own_bytes(&self, at: u64, bytes: *mut u8, len: u64, write: bool) -> bool {
+        let Some(owners) = self.owners.get() else {
+            return false;
+        };
+        let page = at / PAGE * PAGE;
+        if at - page + len > PAGE {
+            return false;
+        }
+        let _moving = self.moving();
+        let Owner::Space { space, .. } = owners.of(page) else {
+            return false;
+        };
+        let Some(guest) = self.reachable(space) else {
+            return false;
+        };
+        let len = len as usize;
+        if write {
+            // SAFETY: the caller's contract.
+            let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
+            guest.own_write(at, bytes).is_ok()
+        } else {
+            // SAFETY: the caller's contract.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, len) };
+            guest.own_read(at, bytes).is_ok()
+        }
+    }
+
+    fn own_copy(&self, to: u64, from: u64, thread: u64) -> bool {
+        let (Some(owners), Some(memory)) = (self.owners.get(), self.memory.get()) else {
+            return false;
+        };
+        // A page of a host file is read where the file is shown, which the kernel does.
+        if to % PAGE != 0 || from % PAGE != 0 || to >= memory.len() || from >= memory.len() {
+            return false;
+        }
+        let Some((space, _)) = self.thread(thread) else {
+            return false;
+        };
+        let _moving = self.moving();
+        if owners.of(to) != Owner::Kernel {
+            return false;
+        }
+        let Some(guest) = self.reachable(space) else {
+            return false;
+        };
+        let mut page = vec![0u8; PAGE as usize];
+        let read = match owners.of(from) {
+            Owner::New => true,
+            Owner::Kernel => {
+                self.ready(from, PAGE);
+                // SAFETY: the page is the kernel's, committed, and held by the kernel for the
+                // copy; whoever else writes it races as the kernel's own copy would.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        memory.address(from),
+                        page.as_mut_ptr(),
+                        page.len(),
+                    )
+                };
+                true
+            }
+            Owner::Space { space: whose, .. } => self
+                .reachable(whose)
+                .is_some_and(|its| its.own_read(from, &mut page).is_ok()),
+        };
+        if !read || guest.own_write(to, &page).is_err() {
+            return false;
+        }
+        // Where the process has it is said when the kernel maps it ([`Guests::placed`]).
+        owners.set(to, Owner::Space { space, guest: 0 });
+        self.shut(to, 1, true);
+        true
     }
 
     fn drop_pages(&self, at: u64, pages: u64) {

@@ -78,7 +78,7 @@ impl Process {
         let _awake = self.compartment.awake()?;
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
         let (space, changes) = &mut *memory;
-        Ok(space.apply(&self.compartment, &changes.take())?)
+        Ok(changes.apply(|taken| space.apply(&self.compartment, taken))?)
     }
 }
 
@@ -99,7 +99,10 @@ fn run(start: Start) -> Result<i32, Failure> {
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
     let process = Arc::new(Process {
         compartment: Compartment::over(SyscallTrap::Target, pool.clone())?,
-        memory: Mutex::new((AddressSpace::new(pool.clone()), changes)),
+        memory: Mutex::new((
+            AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
+            changes,
+        )),
         pool,
     });
     // The thread lives as long as the process: it has no end of its own to wait for.

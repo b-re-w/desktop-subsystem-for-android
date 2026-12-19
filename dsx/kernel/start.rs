@@ -219,6 +219,11 @@ pub struct HostTable {
     datagram_group: unsafe extern "sysv64" fn(link: u64, group: *const Address, join: u64) -> i64,
     names_open: unsafe extern "sysv64" fn(thread: u64, datagrams: u64) -> i64,
     proxy_open: unsafe extern "sysv64" fn(thread: u64) -> i64,
+    /// The bytes of a page that one process alone uses, where they are ([`Spaces::own_bytes`]),
+    /// and a copy of a page put into such a process's memory ([`Spaces::own_copy`]). 1 when the
+    /// host did it, 0 when the kernel is to.
+    page_reach: unsafe extern "sysv64" fn(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64,
+    page_copy: unsafe extern "sysv64" fn(to: u64, from: u64, thread: u64) -> u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -1307,6 +1312,24 @@ extern "sysv64" fn page_bring(at: u64, thread: u64) {
     }
 }
 
+extern "sysv64" fn page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    // The bytes are the kernel's, which it keeps and does not otherwise use during the call.
+    ready(bytes, length);
+    // SAFETY: the kernel passes `length` bytes of its own at `bytes`, for reading or writing as
+    // `write` says.
+    u64::from(unsafe { spaces.own_bytes(at, bytes, length, write != 0) })
+}
+
+extern "sysv64" fn page_copy(to: u64, from: u64, thread: u64) -> u64 {
+    let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
+        return 0;
+    };
+    u64::from(spaces.own_copy(to, from, thread))
+}
+
 extern "sysv64" fn page_drop(at: u64, pages: u64) {
     if let Some(spaces) = spaces() {
         spaces.drop_pages(at, pages);
@@ -1683,6 +1706,8 @@ on_the_hosts_stack! {
     table_datagram_group => datagram_group;
     table_names_open => names_open;
     table_proxy_open => proxy_open;
+    table_page_reach => page_reach;
+    table_page_copy => page_copy;
 }
 
 extern "sysv64" {
@@ -1790,6 +1815,8 @@ extern "sysv64" {
     fn table_datagram_group(link: u64, group: *const Address, join: u64) -> i64;
     fn table_names_open(thread: u64, datagrams: u64) -> i64;
     fn table_proxy_open(thread: u64) -> i64;
+    fn table_page_reach(at: u64, bytes: *mut u8, length: u64, write: u64) -> u64;
+    fn table_page_copy(to: u64, from: u64, thread: u64) -> u64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -2037,6 +2064,8 @@ pub fn run_with(
         datagram_group: table_datagram_group,
         names_open: table_names_open,
         proxy_open: table_proxy_open,
+        page_reach: table_page_reach,
+        page_copy: table_page_copy,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

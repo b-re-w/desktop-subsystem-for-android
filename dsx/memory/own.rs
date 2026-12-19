@@ -31,6 +31,15 @@ impl Own {
         })
     }
 
+    /// The addresses from `base` for the pages of a pool of `len` bytes, which the kernel's
+    /// process reserved in this one. They stay reserved when the value goes; their pages do not.
+    pub(crate) fn given(base: u64, len: u64) -> Self {
+        Self {
+            host: host::Reserved::given(base, len as usize),
+            len,
+        }
+    }
+
     fn check(&self, at: u64, len: u64) {
         assert!(at % PAGE == 0 && len % PAGE == 0);
         assert!(at.checked_add(len).is_some_and(|end| end <= self.len));

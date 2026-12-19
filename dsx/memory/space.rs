@@ -155,6 +155,8 @@ pub struct AddressSpace {
     pool: Arc<Pool>,
     // The process's own pages, once it has one.
     own: Option<Own>,
+    // Where the kernel's process reserved the addresses for them, if it did.
+    own_at: Option<u64>,
     // By guest address, the ranges that are attached now.
     runs: BTreeMap<u64, Run>,
     // The views of files that pages are attached from, each with how many.
@@ -166,9 +168,17 @@ pub struct AddressSpace {
 impl AddressSpace {
     /// An empty address space over `pool`.
     pub fn new(pool: Arc<Pool>) -> Self {
+        Self::with_own(pool, None)
+    }
+
+    /// An empty address space over `pool`, whose own pages are at `own_at` when the kernel's
+    /// process reserved addresses for them there ([`crate::Peer::reserve`]), as many as the pool
+    /// has bytes. It reads and writes them there for the kernel.
+    pub fn with_own(pool: Arc<Pool>, own_at: Option<u64>) -> Self {
         Self {
             pool,
             own: None,
+            own_at,
             runs: BTreeMap::new(),
             views: BTreeMap::new(),
             dropped: false,
@@ -418,7 +428,10 @@ impl AddressSpace {
                     }
                     let own = match &mut self.own {
                         Some(own) => own,
-                        none => none.insert(Own::beside(self.pool.len())?),
+                        none => none.insert(match self.own_at {
+                            Some(at) => Own::given(at, self.pool.len()),
+                            None => Own::beside(self.pool.len())?,
+                        }),
                     };
                     own.have(run.at, run.pages * PAGE)?;
                 }
