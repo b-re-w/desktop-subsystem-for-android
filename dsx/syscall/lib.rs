@@ -17,7 +17,7 @@
 //! - [`aarch64`]: the same for an ARM64 processor.
 
 // A compartment exists on the hosts whose hypervisor this package drives: the Windows
-// Hypervisor Platform on x86-64 processors, and Hypervisor.framework on Apple silicon. Each
+// Hypervisor Platform on x86-64 and ARM64 processors, and Hypervisor.framework on Apple silicon. Each
 // processor has a compartment of its own (`compartment` is the one of the processor this is
 // built for), since an ARM64 processor starts, traps and describes itself otherwise. A Linux
 // host needs none: there the guest's kernel checks each call and passes it to the host's
@@ -28,7 +28,7 @@
 // so they are built and tested on ARM64 too, which orders what others see of it less strictly.
 pub mod aarch64;
 #[cfg(any(
-    all(windows, target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod blocks;
@@ -36,17 +36,17 @@ mod blocks;
 pub mod channel;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod compartment;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(target_arch = "aarch64", any(windows, target_os = "macos")))]
 #[path = "compartment_aarch64.rs"]
 pub mod compartment;
 pub mod extended;
 #[cfg(any(
-    all(windows, target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod partition;
 #[cfg(any(
-    all(windows, target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod processors;
@@ -56,7 +56,7 @@ mod shared;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod stop;
 #[cfg(any(
-    all(windows, target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod tables;
@@ -65,7 +65,7 @@ pub mod x86_64;
 #[cfg(any(windows, target_os = "macos"))]
 pub use channel::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS};
 #[cfg(any(
-    all(windows, target_arch = "x86_64"),
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 pub use compartment::{Access, Compartment, Error, Exit, Pages, SyscallTrap, Thread};
