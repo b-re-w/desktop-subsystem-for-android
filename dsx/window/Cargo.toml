@@ -40,6 +40,14 @@ libc = "0.2"
 # loaded at run time; a dma-buf is mapped through libc.
 libloading = "0.8"
 libc = "0.2"
+# The desktop's Wayland client, pure Rust, and the protocols it speaks (xdg-shell,
+# decorations, text-input-v3, tablet-v2, cursor-shape, the layer shell).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# Picture-in-picture windows through XWayland on desktops without a layer shell, with their GPU
+# frames as DRI3 pixmaps. Pure Rust.
+x11rb = { version = "0.13", features = ["dri3", "randr", "render"] }
 
 [target.'cfg(windows)'.dependencies]
 # The Windows window code: window classes, properties and messages, the monitors and their

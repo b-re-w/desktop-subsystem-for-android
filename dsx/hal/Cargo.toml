@@ -18,6 +18,8 @@ dsx-kernel.workspace = true
 dsx-proxy.workspace = true
 dsx-protocol.workspace = true
 dsx-transport.workspace = true
+# A clip's image is checked by its PNG header before it crosses.
+png = "0.17"
 # A shared region's id is new for each region.
 getrandom = "0.2"
 # The render GPU setting is read from the settings file's JSON.

@@ -22,10 +22,8 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 use std::collections::HashSet;
 
 use super::State;
-use dsa_host_core::compositor::overlay_windows::{
-    first_place, kept_on, owner_takes_input, shown_size,
-};
-use dsa_host_core::compositor::window_hosts::FromHost;
+use crate::compositor::overlay_windows::{first_place, kept_on, owner_takes_input, shown_size};
+use crate::compositor::window_hosts::FromHost;
 
 /// The margin from the screen's corner, in logical units.
 pub const MARGIN: i32 = 16;
@@ -100,7 +98,7 @@ impl State {
                 &surface,
                 None,
                 Layer::Overlay,
-                "dsa-picture-in-picture".into(),
+                format!("{}-picture-in-picture", super::desktop_names().namespace),
                 &self.qh,
                 task_id,
             );
@@ -161,7 +159,7 @@ impl State {
                 &surface,
                 None,
                 Layer::Overlay,
-                "dsa-overlay".into(),
+                format!("{}-overlay", super::desktop_names().namespace),
                 &self.qh,
                 task_id,
             );

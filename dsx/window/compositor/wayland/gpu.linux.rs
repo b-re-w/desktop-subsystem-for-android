@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::caption::BandSample;
+use crate::compositor::caption::BandSample;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_shm::Format;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
@@ -35,11 +35,11 @@ use wayland_protocols::wp::viewporter::client::{
 use super::shm::ShmBuffer;
 use super::State;
 use crate::compositor::dmabuf_read::{read_linear, DmabufReader, Imported, Rows};
-use crate::compositor::frames::{
+use crate::compositor::drawn_title_bar::rows_band_sample;
+use crate::compositor::task_frames::{
     app_rows, band_probe_rows, Frame, GpuFrame, GpuImage, DRM_FORMAT_MOD_LINEAR,
 };
-use crate::compositor::session::log;
-use crate::compositor::title_bar::rows_band_sample;
+use crate::program_names::names;
 
 /// How often a GPU frame's band is sampled, at most: the app's top color changes with its
 /// screens, not with every frame, and each sample waits for the GPU.
@@ -83,7 +83,7 @@ impl Reader {
             *self = match DmabufReader::new() {
                 Ok(reader) => Reader::Ready(reader),
                 Err(why) => {
-                    log(&format!(
+                    names().log(&format!(
                         "GPU frames in a tiled layout cannot be read back: {why}"
                     ));
                     Reader::Failed(why)
@@ -179,7 +179,7 @@ impl State {
             Err(why) => {
                 if let Some(gpu) = self.gpu_buffers.get_mut(&(display_id, frame.slot)) {
                     if !std::mem::replace(&mut gpu.band_unread, true) {
-                        log(&format!(
+                        names().log(&format!(
                             "display {display_id}: the title bar cannot take the app's color: {why}"
                         ));
                     }

@@ -11,22 +11,17 @@
 
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::screenshot::PixelOrder;
+use crate::screenshot::PixelOrder;
 
-use super::png::Rgba;
+use dsx_base::png::Rgba;
 
 /// The app's content of a frame of `XRGB8888` rows (blue, green, red, unused in memory),
 /// `width` x `height`: the rows under the title bar's `band`, as opaque RGBA. `None` when
 /// nothing is left under the band.
 pub fn app_content(pixels: &[u8], width: u32, height: u32, band: u32) -> Option<Rgba> {
     let stride = width as usize * 4;
-    let shot = dsa_host_core::screenshot::app_content(
-        pixels,
-        stride,
-        (width, height),
-        band,
-        PixelOrder::Bgra,
-    )?;
+    let shot =
+        crate::screenshot::app_content(pixels, stride, (width, height), band, PixelOrder::Bgra)?;
     Some(Rgba {
         width: shot.width,
         height: shot.height,
@@ -34,7 +29,7 @@ pub fn app_content(pixels: &[u8], width: u32, height: u32, band: u32) -> Option<
     })
 }
 
-pub use dsa_host_core::screenshot::{file_name, free_path, LocalTime};
+pub use crate::screenshot::{file_name, free_path, LocalTime};
 
 /// The Pictures folder `user-dirs.dirs` (its text `dirs`) names for the user whose home is
 /// `home`: `XDG_PICTURES_DIR="$HOME/Pictures"`, with `$HOME` at the start replaced. `None`
@@ -116,7 +111,7 @@ pub fn save(png: &[u8], prefix: &str) -> Result<PathBuf, String> {
     let folder = screenshots_folder(&pictures);
     std::fs::create_dir_all(&folder)
         .map_err(|e| format!("could not make {}: {e}", folder.display()))?;
-    dsa_host_core::screenshot::save_new(&folder, prefix, &local_time(), png)
+    crate::screenshot::save_new(&folder, prefix, &local_time(), png)
 }
 
 #[cfg(test)]

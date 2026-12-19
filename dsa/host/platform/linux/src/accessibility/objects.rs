@@ -173,19 +173,8 @@ impl Object {
     }
 }
 
-/// What a title bar button does, as a click on it would.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TitleAction {
-    /// Sends the task Back.
-    Back,
-    Minimize,
-    Maximize,
-    /// Restores a maximized window.
-    Restore,
-    Close,
-    /// Presses a key map cell, as a click on it does.
-    KeyMap(KeyMapCell),
-}
+// What a title bar button does is the window layer's, which carries it out.
+pub use dsx_window::compositor::drawn_title_bar::TitleAction;
 
 /// A title bar button's action for the window of `task_id`, which the compositor's main
 /// thread carries out.

@@ -28,7 +28,6 @@ pub mod gfxstream;
 pub mod session;
 #[cfg(target_os = "linux")]
 pub mod starting_splash;
+// The Wayland desktop and the X11 picture-in-picture windows are the shared window layer's.
 #[cfg(target_os = "linux")]
-pub mod wayland;
-#[cfg(target_os = "linux")]
-pub mod x11_pip;
+pub use dsx_window::compositor::{wayland, x11_pip};
