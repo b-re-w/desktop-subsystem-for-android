@@ -472,12 +472,12 @@ pub enum DragOutError {
     Failed(String),
 }
 
+/// A drag the guest offers, with the connection that reads its files and ends it.
+pub type OfferedDrag = (DragOffer, Box<dyn DragConnection>);
+
 /// The subsystem's service, as a task window asks it about drags out of the window.
 pub trait DragOutService: Send + Sync {
     /// Asks, on a connection of its own, whether an app drags out at `out`: its offer, with the
     /// connection that reads its files and ends it, or `None` when nothing is dragged.
-    fn drag_out(
-        &self,
-        out: DragOut,
-    ) -> Result<Option<(DragOffer, Box<dyn DragConnection>)>, DragOutError>;
+    fn drag_out(&self, out: DragOut) -> Result<Option<OfferedDrag>, DragOutError>;
 }

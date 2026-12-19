@@ -2,6 +2,9 @@
 //!
 //! `accessibility` is the window's UI Automation tree, the guest task's nodes and the title bar's
 //! buttons.
+//! `drag_source` carries files and text an app drags out of its window to the host as an OLE
+//! drag, `drop_target` takes files dropped on the window, and `pointer` turns the window's mouse,
+//! touch and pen messages into the guest's pointer events.
 //! `keys` turns key messages into the guest's key events, `ime` and `tsf` carry text input
 //! through the input method and the Text Services Framework, with `text_store` holding the
 //! document they edit, and `pointer_lock` locks and confines the pointer for an app that asks.
@@ -13,6 +16,10 @@
 
 #[path = "app_window/accessibility.mingw.rs"]
 pub mod accessibility;
+#[path = "app_window/drag_source.mingw.rs"]
+pub mod drag_source;
+#[path = "app_window/drop_target.mingw.rs"]
+pub mod drop_target;
 #[path = "app_window/ime.mingw.rs"]
 pub mod ime;
 #[path = "app_window/key_mapping.mingw.rs"]
@@ -21,6 +28,8 @@ pub mod key_mapping;
 pub mod keys;
 #[path = "app_window/live_icon.mingw.rs"]
 pub mod live_icon;
+#[path = "app_window/pointer.mingw.rs"]
+pub mod pointer;
 #[path = "app_window/pointer_lock.mingw.rs"]
 pub mod pointer_lock;
 #[path = "app_window/screenshot.mingw.rs"]

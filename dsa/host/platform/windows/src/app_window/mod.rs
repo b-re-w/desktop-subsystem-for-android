@@ -31,7 +31,7 @@ pub mod launch;
 pub use dsx_window::app_window::live_icon;
 pub mod messages;
 pub mod overlay;
-pub mod pointer;
+pub use dsx_window::app_window::pointer;
 pub use dsx_window::app_window::pointer_lock;
 pub use dsx_window::app_window::screenshot;
 pub use dsx_window::app_window::splash;
