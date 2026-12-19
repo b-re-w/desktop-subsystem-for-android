@@ -217,16 +217,43 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The frame goes into the window's Direct3D texture without a trip through the CPU.
         self.assertIn("VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT", source)
         self.assertIn("vkCmdBlitImage", source)
-        # On Windows, that is: the Linux and macOS section reads a frame back only where the
+        # On Windows, that is: the Linux and macOS presentation reads a frame back only where the
         # desktop takes no GPU buffers.
-        windows = source[source.index("#ifdef _WIN32"):source.index("#else /* !_WIN32 */")]
+        windows = source
         self.assertNotIn("readColorBuffer", windows)
         self.assertIn("setDisplayColorBuffer", source)
         self.assertIn("dsx_gfx_display.mingw.cpp", CMAKE_FILE.read_text(encoding="utf-8"))
 
+    def test_fr3_each_host_presents_frames_from_its_own_file(self):
+        # Windows copies into Direct3D textures; Linux and macOS share the presentation that
+        # hands frames over as dmabufs or pixels, and macOS adds its IOSurfaces. The shared
+        # files name no host, and the build picks the files of the host it builds for.
+        for name in ("dsx_gfx_display_common.h", "dsx_gfx_display_presenter.h",
+                     "dsx_gfx_display_presenter.cpp"):
+            source = (RENDERER / name).read_text(encoding="utf-8")
+            for host in ("_WIN32", "__APPLE__", "__linux__"):
+                self.assertNotIn(host, source, name)
+        self.assertFalse((RENDERER / "dsx_gfx_display.cpp").exists())
+        macos = (RENDERER / "dsx_gfx_display.macos.cpp").read_text(encoding="utf-8")
+        self.assertIn("CFRelease(import.surface);", macos)
+        linux = (RENDERER / "dsx_gfx_display.linux.cpp").read_text(encoding="utf-8")
+        self.assertIn("dsx_gfx_set_display_iosurface_callbacks(", linux)
+        cmake = CMAKE_FILE.read_text(encoding="utf-8")
+        hosts = cmake[cmake.index("if(WIN32)\n    list(APPEND DSX_GFX_SOURCES"):]
+        windows = hosts[:hosts.index("elseif(APPLE)")]
+        apple = hosts[hosts.index("elseif(APPLE)"):hosts.index("else()")]
+        others = hosts[hosts.index("else()"):hosts.index("endif()")]
+        self.assertIn("dsx_gfx_display.mingw.cpp", windows)
+        self.assertNotIn("dsx_gfx_display_presenter.cpp", windows)
+        for part, own in ((apple, "dsx_gfx_display.macos.cpp"),
+                          (others, "dsx_gfx_display.linux.cpp")):
+            self.assertIn("dsx_gfx_display_presenter.cpp", part)
+            self.assertIn(own, part)
+            self.assertNotIn("dsx_gfx_display.mingw.cpp", part)
+
     def test_nfr2_a_display_that_lost_its_window_lets_its_texture_go_at_once(self):
         source = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
-        windows = source[source.index("#ifdef _WIN32"):source.index("#else /* !_WIN32 */")]
+        windows = source
         # Windows has a real forget, not a stub: the import is destroyed on the next pass.
         self.assertNotIn("dsx_gfx_forget_display(uint32_t) {}", windows)
         self.assertIn("dsx_gfx_forget_display(uint32_t display_id)", windows)
@@ -356,7 +383,11 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # A copy the GPU did not finish in a second was waited for with UINT64_MAX, so a hung
         # GPU held the renderer's device, and every task window's frames, until Windows reset
         # it.
-        display = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
+        display = "".join(
+            (RENDERER / name).read_text(encoding="utf-8")
+            for name in ("dsx_gfx_display_common.h", "dsx_gfx_display.mingw.cpp",
+                         "dsx_gfx_display_presenter.cpp", "dsx_gfx_display.linux.cpp",
+                         "dsx_gfx_display.macos.cpp"))
         self.assertNotIn("UINT64_MAX", display)
         # Each band of a copy is waited for on its own: on Windows in the frame copy, on Linux
         # and macOS in the one copy the dmabuf and IOSurface paths share.
@@ -370,8 +401,9 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The owner's GPU was reset on 2026-11-12 just after a window was maximized to
         # 2880x1800 on a 200% monitor and back. Each band is a submission of its own, waited
         # for before the next, and the wait ends the moment the device is found lost.
-        display = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
-        windows = display[display.index("#ifdef _WIN32"):display.index("#else /* !_WIN32 */")]
+        windows = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
+        display = (RENDERER / "dsx_gfx_display_common.h").read_text(encoding="utf-8")
+        self.assertIn('#include "dsx_gfx_display_common.h"', windows)
         self.assertIn('#include "dsx_copy_bands.h"', display)
         self.assertIn("for (size_t band = 0; band < bands.size(); ++band) {", windows)
         loop = windows[windows.index("for (size_t band = 0;"):]
@@ -386,8 +418,8 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The dmabuf (Linux) and IOSurface (macOS) copies were one GPU job each, the size of
         # the window, as the Windows one was before. They now go through one banded copy, each
         # band submitted and waited for before the next, with the same 2 Mpixel limit.
-        display = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
-        unix = display[display.index("#else /* !_WIN32 */"):]
+        unix = (RENDERER / "dsx_gfx_display_presenter.cpp").read_text(encoding="utf-8")
+        macos = (RENDERER / "dsx_gfx_display.macos.cpp").read_text(encoding="utf-8")
         banded = unix[unix.index("bool copy_in_bands("):unix.index("bool present_dmabuf(")]
         self.assertIn("dsx::copy_bands(width, height);", banded)
         loop = banded[banded.index("for (size_t band = 0; band < bands.size(); ++band) {"):]
@@ -399,10 +431,10 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The images are taken over in the first band and handed back in the last.
         self.assertLess(banded.index("if (first) {"), banded.index("if (last) {"))
         # Neither path submits a copy of its own any more.
-        dmabuf = unix[unix.index("bool present_dmabuf("):unix.index("#ifdef __APPLE__\n\nvoid release_import")]
+        dmabuf = unix[unix.index("bool present_dmabuf("):unix.index("/* Reads the frame back to memory.")]
         self.assertNotIn("vkQueueSubmit", dmabuf)
         self.assertIn("copy_in_bands(*emu, presenter, display_id, source->image, slot.image", dmabuf)
-        iosurface = unix[unix.index("bool present_iosurface("):unix.index("#endif /* __APPLE__ */")]
+        iosurface = macos[macos.index("bool present_iosurface("):macos.index("bool present_on_host(")]
         self.assertNotIn("vkQueueSubmit", iosurface)
         self.assertIn("copy_in_bands(*emu, presenter, display_id, source->image, target->image", iosurface)
 
