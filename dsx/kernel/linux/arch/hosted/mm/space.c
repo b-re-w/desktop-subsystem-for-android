@@ -158,6 +158,21 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 				pmd_t *pmd = pmd_offset(pud, address);
 
 				next = pmd_addr_end(address, end);
+				if (pmd_leaf(*pmd)) {
+					/* A huge page: its pages in a row, as one entry says. */
+					pte_t huge;
+
+					spin_lock(&mm->context.lock);
+					huge = hosted_huge_pte(pmdp_get(pmd), address);
+					for (; address < next; address += PAGE_SIZE) {
+						run_page(&run, address, huge);
+						huge = __pte(pte_val(huge) + PAGE_SIZE);
+					}
+					if (run.access)
+						run_end(&run);
+					spin_unlock(&mm->context.lock);
+					continue;
+				}
 				if (!pmd_none(*pmd)) {
 					pte_t *pte = pte_offset_kernel(pmd, address);
 
@@ -181,7 +196,10 @@ void hosted_space_sync(struct mm_struct *mm, unsigned long start, unsigned long 
 	run_end(&run);
 }
 
-/* The table that holds the entry of `address`, or NULL when there is none. */
+/*
+ * The table that holds the entry of `address`, or NULL when there is none. A huge page's entry
+ * is its own table: see entry_of().
+ */
 static pmd_t *table_of(struct mm_struct *mm, unsigned long address)
 {
 	p4d_t *p4d = p4d_offset(pgd_offset(mm, address), address);
@@ -197,6 +215,16 @@ static pmd_t *table_of(struct mm_struct *mm, unsigned long address)
 	return pmd_none(*pmd) ? NULL : pmd;
 }
 
+/* The entry of the page at `address`, in its table or in the huge page it is part of. */
+static pte_t entry_of(pmd_t *pmd, unsigned long address)
+{
+	pmd_t table = pmdp_get(pmd);
+
+	if (pmd_leaf(table))
+		return hosted_huge_pte(table, address);
+	return ptep_get(pte_offset_kernel(pmd, address));
+}
+
 static bool unused(pte_t pte)
 {
 	return (pte_val(pte) & _PAGE_PRESENT) && !pte_young(pte);
@@ -206,7 +234,7 @@ bool hosted_page_unused(struct mm_struct *mm, unsigned long address)
 {
 	pmd_t *pmd = table_of(mm, address);
 
-	return pmd && unused(ptep_get(pte_offset_kernel(pmd, address)));
+	return pmd && unused(entry_of(pmd, address));
 }
 
 bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned int access)
@@ -214,7 +242,7 @@ bool hosted_page_attached(struct mm_struct *mm, unsigned long address, unsigned 
 	pmd_t *pmd = table_of(mm, address);
 
 	access |= HOSTED_ACCESS_READ;
-	return pmd && !(access & ~access_of(ptep_get(pte_offset_kernel(pmd, address))));
+	return pmd && !(access & ~access_of(entry_of(pmd, address)));
 }
 
 /* As many bytes as the kernel maps around a page of a file that a process touches. */
@@ -248,6 +276,13 @@ void hosted_space_around(struct vm_area_struct *vma, unsigned long address)
 	}
 	hosted_space_sync(mm, start, end);
 }
+
+#ifdef CONFIG_TRANSPARENT_HUGEPAGE
+void update_mmu_cache_pmd(struct vm_area_struct *vma, unsigned long address, pmd_t *pmdp)
+{
+	hosted_space_sync(vma->vm_mm, address & PMD_MASK, (address & PMD_MASK) + PMD_SIZE);
+}
+#endif
 
 void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 			    unsigned long address, pte_t *ptep, unsigned int count)

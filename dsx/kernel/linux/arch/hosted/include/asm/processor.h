@@ -46,6 +46,11 @@ struct thread_struct {
 	bool changed;
 	/* The page the task allocates is for the process alone, and stays out of the kernel's. */
 	bool leaves_page;
+	/*
+	 * The task handles a fault of the process's own on an anonymous mapping: a large folio
+	 * of movable pages it allocates meanwhile is that process's memory (mm/own.c).
+	 */
+	bool leaves_large;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/* An interrupt broke the thread's own code off, and is being handled. */

@@ -186,6 +186,12 @@
  * writes the program's memory and runs this program again, which ends at once, and the program
  * finds what the child wrote, the child's status, and says what such a child cost.
  *
+ * Then it checks large folios of a process's memory: 45. an app's worth of memory is written as
+ * the kernel starts, with every size of them off, and again with folios of 64 KiB, which are then
+ * off again. With them the written pages are in large folios, and where processes have memory of
+ * their own, none of those pages is in the kernel's memory either way. It says how much memory
+ * the app's took each time, and where.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -335,6 +341,11 @@
 #define PLACES_FILE	100
 #define PLACES_RUNS	8
 #define PAGE		4096
+/* The forty-fifth check's app: its memory, of which it writes the first half whole. */
+#define APP_SIZE	(32 << 20)
+#define APP_DENSE_PAGES	(APP_SIZE / 2 / PAGE)
+/* What /proc/hosted_anon reads as: five words. */
+#define ANON_SIZE	40
 /* The seventeenth check: the pages a child inherits, and the most faults it may take. */
 #define INHERITED	1024
 #define MOST_FAULTS	(INHERITED / 4)
@@ -3299,6 +3310,75 @@ sampled_return:
 	movl	$(vfork_cost_end - vfork_cost), %edx
 	leaq	vfork_digits_end(%rip), %rdi
 	call	say_cost
+
+	/*
+	 * 45. As the kernel starts, no size of large folio is turned on: the app's pages are small
+	 * ones. Then those of 64 KiB are, the app's pages are in them, and they are off again.
+	 */
+	leaq	anon_never(%rip), %rdi
+	call	app_work
+	movl	$37, %ebx
+	testq	%rax, %rax
+	js	failed
+	leaq	mthp_path(%rip), %rdi
+	leaq	mthp_always(%rip), %rsi
+	movl	$(mthp_always_end - mthp_always), %edx
+	call	write_named
+	movl	$38, %ebx
+	cmpq	$(mthp_always_end - mthp_always), %rax
+	jne	failed
+	leaq	anon_mthp(%rip), %rdi
+	call	app_work
+	movq	%rax, %r12
+	leaq	mthp_path(%rip), %rdi
+	leaq	mthp_never(%rip), %rsi
+	movl	$(mthp_never_end - mthp_never), %edx
+	call	write_named
+	movl	$39, %ebx
+	testq	%r12, %r12
+	js	failed
+	cmpq	$(mthp_never_end - mthp_never), %rax
+	jne	failed
+	/* Without them no page the app wrote is in a large folio; with them the whole half is. */
+	movl	$40, %ebx
+	cmpq	$0, anon_never + 24(%rip)
+	jne	failed
+	cmpq	$APP_DENSE_PAGES, anon_mthp + 24(%rip)
+	jb	failed
+	/*
+	 * Where processes have memory of their own, the app's pages are in it, or zeros that go
+	 * there when written, and none is in the kernel's: not with large folios either.
+	 */
+	cmpq	$0, anon_mthp + 32(%rip)
+	je	1f
+	movl	$41, %ebx
+	cmpq	$0, anon_never + 16(%rip)
+	jne	failed
+	cmpq	$0, anon_mthp + 16(%rip)
+	jne	failed
+	movq	anon_mthp(%rip), %rax
+	addq	anon_mthp + 8(%rip), %rax
+	cmpq	$APP_DENSE_PAGES, %rax
+	jb	failed
+1:	leaq	text(%rip), %rdi
+	leaq	app_said(%rip), %rsi
+	movl	$(app_said_end - app_said), %ecx
+	rep movsb
+	leaq	anon_never(%rip), %r12
+	call	say_whose
+	leaq	app_with(%rip), %rsi
+	movl	$(app_with_end - app_with), %ecx
+	rep movsb
+	leaq	anon_mthp(%rip), %r12
+	call	say_whose
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	text(%rip), %rsi
+	movq	%rdi, %rdx
+	subq	%rsi, %rdx
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
 
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
@@ -6507,6 +6587,130 @@ write_made:
 1:	testq	%rax, %rax
 	ret
 
+/*
+ * The forty-fifth check's app: maps APP_SIZE bytes of memory, writes each page of the first half
+ * and each eighth page of the second, as an app's heap is used, and unmaps them. What it added to
+ * each count of /proc/hosted_anon goes to the five words at rdi, and the fifth as it reads. rax is
+ * negative when something failed.
+ */
+app_work:
+	movq	%rdi, %r13
+	leaq	anon_before(%rip), %rdi
+	call	read_anon
+	cmpq	$ANON_SIZE, %rax
+	jne	9f
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$APP_SIZE, %esi
+	movl	$3, %edx		/* PROT_READ | PROT_WRITE */
+	movl	$0x22, %r10d		/* MAP_PRIVATE | MAP_ANONYMOUS */
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	cmpq	$-4095, %rax
+	jae	9f
+	movq	%rax, %r14
+	xorl	%ecx, %ecx
+1:	movb	$1, (%r14,%rcx)
+	addq	$PAGE, %rcx
+	cmpq	$(APP_SIZE / 2), %rcx
+	jb	1b
+2:	movb	$1, (%r14,%rcx)
+	addq	$(8 * PAGE), %rcx
+	cmpq	$APP_SIZE, %rcx
+	jb	2b
+	movq	%r13, %rdi
+	call	read_anon
+	movq	%rax, %r15
+	movl	$11, %eax		/* munmap */
+	movq	%r14, %rdi
+	movl	$APP_SIZE, %esi
+	syscall
+	cmpq	$ANON_SIZE, %r15
+	jne	9f
+	leaq	anon_before(%rip), %rsi
+	xorl	%ecx, %ecx
+3:	movq	(%rsi,%rcx,8), %rax
+	subq	%rax, (%r13,%rcx,8)
+	incl	%ecx
+	cmpl	$4, %ecx
+	jb	3b
+	xorl	%eax, %eax
+	ret
+9:	movq	$-1, %rax
+	ret
+
+/* Reads the five words of /proc/hosted_anon to rdi, and leaves how many bytes it read in rax. */
+read_anon:
+	movq	%rdi, %r8
+	movl	$2, %eax		/* open, to read */
+	leaq	anon_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, %r9
+	movq	%rax, %rdi
+	xorl	%eax, %eax		/* read */
+	movq	%r8, %rsi
+	movl	$ANON_SIZE, %edx
+	syscall
+	movq	%rax, %r10
+	movl	$3, %eax		/* close */
+	movq	%r9, %rdi
+	syscall
+	movq	%r10, %rax
+1:	ret
+
+/* Writes the rdx bytes at rsi to the file named at rdi, and leaves how many it wrote in rax. */
+write_named:
+	movq	%rsi, %r8
+	movq	%rdx, %r9
+	movl	$2, %eax		/* open, to write */
+	movl	$1, %esi		/* O_WRONLY */
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	1f
+	movq	%rax, %r10
+	movq	%rax, %rdi
+	movl	$1, %eax		/* write */
+	movq	%r8, %rsi
+	movq	%r9, %rdx
+	syscall
+	movq	%rax, %r8
+	movl	$3, %eax		/* close */
+	movq	%r10, %rdi
+	syscall
+	movq	%r8, %rax
+1:	ret
+
+/* Writes at rdi, and leaves rdi behind it, where the app's pages were by the words at r12. */
+say_whose:
+	movq	(%r12), %rax
+	shlq	$2, %rax
+	movl	$10, %r9d
+	call	put_number
+	leaq	whose_own(%rip), %rsi
+	movl	$(whose_own_end - whose_own), %ecx
+	rep movsb
+	movq	8(%r12), %rax
+	shlq	$2, %rax
+	movl	$10, %r9d
+	call	put_number
+	leaq	whose_fresh(%rip), %rsi
+	movl	$(whose_fresh_end - whose_fresh), %ecx
+	rep movsb
+	movq	16(%r12), %rax
+	shlq	$2, %rax
+	movl	$10, %r9d
+	call	put_number
+	leaq	whose_kernel(%rip), %rsi
+	movl	$(whose_kernel_end - whose_kernel), %ecx
+	rep movsb
+	ret
+
 look_at_word:
 	movl	$4, %eax		/* stat */
 	leaq	word_path(%rip), %rdi
@@ -7070,6 +7274,32 @@ exec_cost:
 exec_digits_end:
 	.ascii	" ns\n"
 exec_cost_end:
+/* The forty-fifth check: the switch of the folios of 64 KiB, and what it says. */
+mthp_path:
+	.asciz	"/sys/kernel/mm/transparent_hugepage/hugepages-64kB/enabled"
+mthp_always:
+	.ascii	"always"
+mthp_always_end:
+mthp_never:
+	.ascii	"never"
+mthp_never_end:
+anon_path:
+	.asciz	"/proc/hosted_anon"
+app_said:
+	.ascii	"init: an app's 32 MiB, half of it written, took without large folios "
+app_said_end:
+app_with:
+	.ascii	"; with folios of 64 KiB "
+app_with_end:
+whose_own:
+	.ascii	" KiB of its own memory, "
+whose_own_end:
+whose_fresh:
+	.ascii	" KiB of zeros it did not write yet, "
+whose_fresh_end:
+whose_kernel:
+	.ascii	" KiB of the kernel's"
+whose_kernel_end:
 vfork_cost:
 	.ascii	"init: the same from a child made by vfork took            "
 vfork_digits_end:
@@ -7375,6 +7605,13 @@ scan:
 	.quad	96, SCAN_AND_PROTECT, 0, 0, 0, 0, 4, 0, 0, IS_WRITTEN, 0, IS_WRITTEN
 	.bss
 	.balign	8
+/* The forty-fifth check: /proc/hosted_anon before the app, and what the app added each time. */
+anon_before:
+	.skip	ANON_SIZE
+anon_never:
+	.skip	ANON_SIZE
+anon_mthp:
+	.skip	ANON_SIZE
 /* Where a fault was, and where the program goes on after it. */
 fault_was_at:
 	.skip	8

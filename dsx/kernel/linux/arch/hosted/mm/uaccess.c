@@ -67,6 +67,21 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 	pmd = pmd_offset(pud, address);
 	if (pmd_none(*pmd))
 		goto absent;
+	if (pmd_leaf(pmdp_get(pmd))) {
+		/* A huge page: its table's entry is the page's, kept by the lock of that entry. */
+		spinlock_t *lock = pmd_lockptr(mm, pmd);
+
+		if (!faulthandler_disabled())
+			spin_lock(lock);
+		else if (!spin_trylock(lock))
+			goto absent;
+		held->lock = lock;
+		/* Split meanwhile: the fault the caller takes finds it as it is now. */
+		if (!pmd_leaf(pmdp_get(pmd)))
+			goto absent;
+		pte = hosted_huge_pte(pmdp_get(pmd), address);
+		goto found;
+	}
 	entry = pte_offset_kernel(pmd, address);
 	pte = ptep_get(entry);
 	if (!(pte_val(pte) & _PAGE_PRESENT))
@@ -81,6 +96,7 @@ static bool hold_page_of(struct mm_struct *mm, struct held *held, unsigned long 
 		held->lock = lock;
 		pte = ptep_get(entry);
 	}
+found:
 	if (!(pte_val(pte) & _PAGE_PRESENT) || (used && !pte_young(pte)))
 		goto absent;
 	if (write && !(pte_write(pte) && pte_dirty(pte)))
