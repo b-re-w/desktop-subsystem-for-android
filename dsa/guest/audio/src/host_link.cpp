@@ -25,6 +25,8 @@ namespace {
 
 // 200 ms of sound with its framing: past this the host is not reading, and sound is dropped.
 constexpr size_t kOutboundLimit = 48000 * 4 / 5 + 4096;
+// The sound that waits in the memory shared with the host: as much as waits on the stream.
+constexpr size_t kSharedSound = 64 * 1024 - 64;
 
 }  // namespace
 
@@ -117,6 +119,9 @@ void HostLink::run() {
             mSocket = std::move(fd);
             mLive = true;
             mOutbound.clear();
+            // The sound goes through memory the host maps too, where the connection has some;
+            // only its place goes on the stream.
+            mShared.map(socket, kSharedSound, 0);
             if (mHasState) {
                 sendLocked(withLength(encodeControl(mState)), false, 0);
             }
@@ -142,6 +147,7 @@ void HostLink::run() {
         {
             // The socket is closed here only, by the thread that polls it.
             std::lock_guard<std::mutex> lock(mLock);
+            mShared.unmap();
             mSocket.reset();
         }
         if (mStopping) return;
@@ -156,6 +162,7 @@ void HostLink::lost() {
     }
     mLive = false;
     mOutbound.clear();
+    mShared.unmap();
 }
 
 void HostLink::sendLocked(const std::vector<uint8_t>& frame, bool isPcm, size_t frames) {
@@ -183,7 +190,13 @@ void HostLink::sendLocked(const std::vector<uint8_t>& frame, bool isPcm, size_t 
 
 void HostLink::pcm(uint64_t position, const uint8_t* data, size_t size) {
     std::lock_guard<std::mutex> lock(mLock);
-    sendLocked(withLength(encodePcm(position, data, size)), true, size / 4);
+    const std::vector<uint8_t> frame = encodePcm(position, data, size);
+    uint8_t mark[device_ports::kMarkLength];
+    if (mLive && mShared.put(frame.data(), frame.size(), mark)) {
+        sendLocked(std::vector<uint8_t>(mark, mark + sizeof(mark)), true, size / 4);
+        return;
+    }
+    sendLocked(withLength(frame), true, size / 4);
 }
 
 void HostLink::command(HostCommand command) {

@@ -31,6 +31,10 @@ constexpr const char* kPictureRegionDevice = "/dev/dsa_video_pictures";
 // that says the region is longer than they are.
 uint64_t pictureRegionId(const uint8_t* base, size_t size);
 
+// Writes the header of the `size` bytes of pictures at `base`, which the HAL made for one
+// connection, with the id `id`.
+void writePictureRegionHeader(uint8_t* base, size_t size, uint64_t id);
+
 // The `length` bytes `offset` bytes into the `size` bytes at `base`, or nullptr when they do
 // not lie wholly inside them, or inside the header.
 const uint8_t* pictureRegionSlice(const uint8_t* base, size_t size, uint64_t offset, size_t length);

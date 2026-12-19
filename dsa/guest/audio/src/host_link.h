@@ -19,6 +19,7 @@
 
 #include "outbound.h"
 #include "port_news.h"
+#include "shared_frames.h"
 #include "output_stream_logic.h"
 #include "unique_fd.h"
 
@@ -61,6 +62,8 @@ class HostLink final : public PcmSink {
     // closed by the thread that polls it, so the poll never waits on a closed descriptor.
     bool mLive = false;
     Outbound mOutbound;
+    // The memory the connection maps with the host, where the sound goes when it has some.
+    device_ports::SharedFrames mShared;
     // The last state command, sent again on a new connection so the host's stream matches.
     bool mHasState = false;
     HostCommand mState = HostCommand::Standby;
