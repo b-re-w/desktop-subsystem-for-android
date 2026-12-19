@@ -11,15 +11,15 @@
 //! next window has them made again, ahead of its first frame when it can
 //! ([`Gpu::prepare`]), and the log says how long that took.
 //!
-//! [`IdleDevice`]: dsa_host_core::compositor::idle_device::IdleDevice
+//! [`IdleDevice`]: crate::compositor::idle_device::IdleDevice
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dsa_host_core::compositor::idle_device::remade_line;
-use dsa_host_core::queue::{Bell, Bells};
+use crate::compositor::idle_device::remade_line;
+use dsx_protocol::queue::{Bell, Bells};
 
 use windows::core::{Interface, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, HMODULE, LUID};
@@ -253,7 +253,7 @@ pub struct Gpu {
     /// long it took.
     released: Arc<AtomicBool>,
     /// Rung each time devices are made, for the trim, which lets go of them again while
-    /// Android is stopped or no window exists.
+    /// the guest is stopped or no window exists.
     made: Arc<Bells>,
     /// Told when devices are made or removed.
     changes: Arc<Changes>,
@@ -328,7 +328,7 @@ impl Gpu {
     }
 
     /// Makes no devices until a window or a frame needs them, and then on the GPU `luid` names
-    /// at that moment (the renderer's, which it says once it has started). While Android is
+    /// at that moment (the renderer's, which it says once it has started). While the guest is
     /// stopped the window manager then holds no Direct3D device at all; [`Gpu::park`] lets go
     /// of one it made. `log` is told when the renderer's GPU was not found.
     pub fn lazy(

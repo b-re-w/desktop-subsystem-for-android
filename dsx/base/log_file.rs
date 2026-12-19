@@ -1,5 +1,5 @@
 //! The host's own log files (the service's, the window manager's, the app windows'), bounded
-//! the way the guest's console log is ([`crate::console_log`]): a file over
+//! the way the guest's console log is: a file over
 //! [`ROTATE_AT_BYTES`] moves to `<name>.1`, replacing the copy there, and a new file starts.
 //!
 //! The console log moves aside when a boot starts, but these processes run for days and the
@@ -16,8 +16,6 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::console_log::rotate_if_large;
-
 /// The size over which a host log moves aside. With the older copy, a log keeps up to twice
 /// this, which is what the diagnostics take of each file (64 MiB).
 pub const ROTATE_AT_BYTES: u64 = 32 * 1024 * 1024;
@@ -26,12 +24,40 @@ pub const ROTATE_AT_BYTES: u64 = 32 * 1024 * 1024;
 pub const CHECK_EVERY_BYTES: u64 = 256 * 1024;
 
 /// The diagnostics' name for the older copy of a host log named `name` there, such as
-/// `host/dsa-wm.1.log` for `host/dsa-wm.log`.
+/// `host/wm.1.log` for `host/wm.log`.
 pub fn old_copy_name(name: &str) -> String {
     match name.strip_suffix(".log") {
         Some(stem) => format!("{stem}.1.log"),
         None => format!("{name}.1"),
     }
+}
+
+/// The one older copy of `path`: the same name with `.1` added.
+pub fn old_copy_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// Moves `path` to [`old_copy_path`] when it is larger than `limit` bytes, replacing the
+/// copy there. Returns whether it did. A missing file is not an error.
+pub fn rotate_if_large(path: &Path, limit: u64) -> io::Result<bool> {
+    let size = match std::fs::metadata(path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if size <= limit {
+        return Ok(false);
+    }
+    let old = old_copy_path(path);
+    match std::fs::remove_file(&old) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::fs::rename(path, &old)?;
+    Ok(true)
 }
 
 /// A log file that one or more processes append lines to, kept under its limit.

@@ -26,25 +26,26 @@ use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::blank_frames::BlankFrames;
-use dsa_host_core::compositor::caption::{
+use crate::compositor::blank_frames::BlankFrames;
+use crate::compositor::caption::{
     band_points, band_reading_owed, band_sample, describe_band_sample, BandSample, BAND_SAMPLES,
 };
-use dsa_host_core::compositor::frame_buffers::{
+use crate::compositor::display_model::DisplayModel;
+use crate::compositor::frame_buffers::{
     buffers_shrank, copy_extent, image_bytes, sample_points, swapchain_change, uniform_colour,
     upload_problem, SwapchainChange, SAMPLE_GRID,
 };
-use dsa_host_core::compositor::splash;
-use dsa_host_core::compositor::surface_calls::{
+use crate::compositor::splash;
+use crate::compositor::surface_calls::{
     band_to_answer, known_op, read_parts, READ_PART_BYTES, SURFACE_OP_CAPTION, SURFACE_OP_FILL,
     SURFACE_OP_PRESENT_FRAME, SURFACE_OP_PRESENT_KEPT, SURFACE_OP_READ_FRAME,
     SURFACE_OP_RELEASE_ALL, SURFACE_OP_RELEASE_FRAME, SURFACE_OP_RELEASE_SPLASH, SURFACE_OP_SPLASH,
     SURFACE_OP_TICK,
 };
-use dsa_host_core::compositor::visible_change::{self, area_around, Area, PressWatch, Verdict};
-use dsa_host_core::compositor::window_buffers::{BufferReport, WindowBuffers};
-use dsa_host_core::resize_trace::millis;
-use dsa_protocol::window_host::types::{SurfaceAnswer, SurfaceCall};
+use crate::compositor::visible_change::{self, area_around, Area, PressWatch, Verdict};
+use crate::compositor::window_buffers::{BufferReport, WindowBuffers};
+use dsx_base::resize_trace::millis;
+use dsx_protocol::window_host::types::{SurfaceAnswer, SurfaceCall};
 use windows::core::{Interface, BOOL};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Direct3D11::{
@@ -290,6 +291,8 @@ pub struct WindowSurfaces {
     texture_size: Option<(u32, u32)>,
     buffers: BufferReport,
     logger: Option<Arc<CompositorLogger>>,
+    /// The guest's display numbers, for the splash icon's size.
+    model: &'static DisplayModel,
 }
 
 // SAFETY: every COM object here is used only by the thread that holds the window's entry in
@@ -309,6 +312,7 @@ impl WindowSurfaces {
         task_id: i32,
         gpu: Arc<Gpu>,
         logger: Option<Arc<CompositorLogger>>,
+        model: &'static DisplayModel,
     ) -> Result<WindowSurfaces, String> {
         let (devices, generation) = gpu.devices()?;
         Ok(WindowSurfaces {
@@ -338,6 +342,7 @@ impl WindowSurfaces {
             texture_size: None,
             buffers: BufferReport::new(),
             logger,
+            model,
         })
     }
 
@@ -538,7 +543,7 @@ impl WindowSurfaces {
                     view,
                     call.colour,
                     icon,
-                    splash::icon_edge(view, call.dpi.max(96), source),
+                    splash::icon_edge(self.model, view, call.dpi.max(96), source),
                 );
                 self.ensure_image(Image::Splash, view, place, answer)?;
                 let chain = self.splash.as_ref().ok_or("no splash swapchain")?;
@@ -705,7 +710,7 @@ impl WindowSurfaces {
                     size,
                     wanted,
                     DXGI_FORMAT_R8G8B8A8_UNORM,
-                    // Android's buffers are premultiplied, as the desktop's compositor takes
+                    // The guest's buffers are premultiplied, as the desktop's compositor takes
                     // them.
                     if call.see_through {
                         DXGI_ALPHA_MODE_PREMULTIPLIED

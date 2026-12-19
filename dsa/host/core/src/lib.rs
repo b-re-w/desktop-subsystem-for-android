@@ -291,7 +291,7 @@ pub mod keymint_root;
 pub mod language;
 pub mod links;
 pub mod location;
-pub mod log_file;
+pub use dsx_base::log_file;
 pub mod memory;
 pub mod native_abi;
 pub mod notifications;

@@ -40,6 +40,12 @@
 //! draws again after one, [`blank_frames`] which watched windows show one colour, and
 //! [`program_exit`] whether a window program crashed. [`present_watch`] says when a window's
 //! presented frames reached the screen.
+//!
+//! On Windows, `present` shows a task's frames in its window through DirectComposition, `surfaces`
+//! holds a window's swapchains on the window manager's devices, `gpu` makes those devices and
+//! `device_recovery` makes them again after a GPU reset; `log` is the window programs' log,
+//! `window_marks` the marks other processes read on a window, `occlusion` which windows are
+//! covered, and `fluent`, `fluent_menu` and `fluent_dialog` the Fluent menus and dialogs.
 
 pub mod blank_frames;
 pub mod blank_windows;
@@ -47,6 +53,9 @@ pub mod caption;
 pub mod caption_icon;
 pub mod caption_names;
 pub mod caption_pieces;
+#[cfg(windows)]
+#[path = "compositor/device_recovery.mingw.rs"]
+pub mod device_recovery;
 pub mod display_model;
 pub mod early_frames;
 #[cfg(windows)]
@@ -62,15 +71,24 @@ pub mod frame_buffers;
 pub mod frame_follow;
 pub mod frame_requests;
 pub mod frame_stall;
+#[cfg(windows)]
+#[path = "compositor/gpu.mingw.rs"]
+pub mod gpu;
 pub mod gpu_reset;
 pub mod grown_window;
 pub mod idle_device;
+#[cfg(windows)]
+#[path = "compositor/log.mingw.rs"]
+pub mod log;
 pub mod manager_looks;
 pub mod manager_wake;
 #[cfg(windows)]
 #[path = "compositor/occlusion.mingw.rs"]
 pub mod occlusion;
 pub mod overlay_windows;
+#[cfg(windows)]
+#[path = "compositor/present.mingw.rs"]
+pub mod present;
 pub mod present_watch;
 pub mod program_exit;
 pub mod read_back_frames;
@@ -88,6 +106,9 @@ pub mod surface_calls;
 #[cfg(target_os = "macos")]
 #[path = "compositor/surface_port.macos.rs"]
 pub mod surface_port;
+#[cfg(windows)]
+#[path = "compositor/surfaces.mingw.rs"]
+pub mod surfaces;
 pub mod task_windows;
 pub mod visible_change;
 pub mod window_buffers;

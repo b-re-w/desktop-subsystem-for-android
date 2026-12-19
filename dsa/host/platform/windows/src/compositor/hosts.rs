@@ -395,7 +395,12 @@ impl HostLink {
         let window = match surfaces.entry(call.task_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                match WindowSurfaces::new(call.task_id, Arc::clone(gpu), logger.clone()) {
+                match WindowSurfaces::new(
+                    call.task_id,
+                    Arc::clone(gpu),
+                    logger.clone(),
+                    &dsa_host_core::DISPLAY_MODEL,
+                ) {
                     Ok(window) => entry.insert(window),
                     Err(why) => {
                         return vec![SurfaceAnswer {

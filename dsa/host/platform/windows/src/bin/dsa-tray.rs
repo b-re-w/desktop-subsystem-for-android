@@ -15,6 +15,9 @@ fn main() -> std::process::ExitCode {
 fn main() {
     use std::sync::Arc;
 
+    dsa_host_windows::compositor::log::use_log_names(
+        &dsa_host_windows::compositor::log::DSA_LOG_NAMES,
+    );
     use dsa_host_windows::compositor::log::{default_log_dir, CompositorLogger};
     use dsa_host_windows::compositor::single_instance::SingleInstanceMutex;
 

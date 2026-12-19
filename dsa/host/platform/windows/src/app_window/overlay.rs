@@ -468,6 +468,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
             hwnd as isize,
             size,
             setup.logger.clone(),
+            crate::compositor::present::DSA_WINDOW_LOOKS,
         ) {
             Ok(presenter) => {
                 presenter.set_held(true);

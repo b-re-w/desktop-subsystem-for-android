@@ -20,7 +20,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use dsa_host_core::queue::{Bell, Bells};
+use dsx_protocol::queue::{Bell, Bells};
 
 /// `DXGI_ERROR_DEVICE_REMOVED`: the GPU was reset or taken away.
 pub const DEVICE_REMOVED: i32 = 0x887A_0005_u32 as i32;
