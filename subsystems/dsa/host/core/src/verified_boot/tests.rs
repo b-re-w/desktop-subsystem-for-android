@@ -79,7 +79,7 @@ fn fr36_host_verifies_the_boot_and_reports_a_locked_device() {
         format!("androidboot.vbmeta.size = \"{}\"", good.vbmeta_size),
         format!(
             "androidboot.vbmeta.digest = \"{}\"",
-            dsa_host_core::hex::encode(&good.digest)
+            crate::hex::encode(&good.digest)
         ),
         format!(
             "androidboot.vbmeta.public_key_digest = \"{}\"",
@@ -231,7 +231,7 @@ fn fr36_the_top_level_vbmeta_is_read_from_the_slot_the_guest_boots() {
     assert_eq!(facts.digest, good.digest);
     let digest = format!(
         "androidboot.vbmeta.digest = \"{}\"",
-        dsa_host_core::hex::encode(&good.digest)
+        crate::hex::encode(&good.digest)
     );
     assert!(
         unverified.bootconfig().lines().any(|l| l == digest),
@@ -280,7 +280,7 @@ fn fr36_a_trusted_key_is_read_from_openssl_modulus_text() {
     let key = key_a();
     let text = format!(
         "Modulus={}\n",
-        dsa_host_core::hex::encode(&key.modulus).to_uppercase()
+        crate::hex::encode(&key.modulus).to_uppercase()
     );
     assert_eq!(TrustedKey::from_modulus_text(&text).unwrap(), key.trusted());
     assert!(key.trusted().is_blob(&key.blob()));
@@ -446,7 +446,7 @@ fn fr14_an_image_file_that_is_missing_or_not_what_it_should_be_is_the_images_fai
             .verify(image)
             .expect_err(&format!("{what} does not boot"));
         assert!(
-            dsa_host_core::start_failure::is_image_problem(&why),
+            crate::start_failure::is_image_problem(&why),
             "{what}: {why}"
         );
         assert!(!is_not_checked(&why), "{what}: {why}");
@@ -497,10 +497,7 @@ fn fr14_a_disk_of_the_hosts_that_is_missing_or_held_is_the_hosts_failure() {
         .verify(&image)
         .expect_err("a missing disk does not boot");
     assert!(is_not_checked(&why), "{why}");
-    assert!(
-        !dsa_host_core::start_failure::is_image_problem(&why),
-        "{why}"
-    );
+    assert!(!crate::start_failure::is_image_problem(&why), "{why}");
 
     for name in ["system.img", "bzImage", "image.json"] {
         let held = HeldFromHost::new(&dir.join(name));
@@ -509,7 +506,7 @@ fn fr14_a_disk_of_the_hosts_that_is_missing_or_held_is_the_hosts_failure() {
             .expect_err(&format!("an image whose {name} is held does not boot"));
         assert!(is_not_checked(&why), "{name}: {why}");
         assert!(
-            !dsa_host_core::start_failure::is_image_problem(&why),
+            !crate::start_failure::is_image_problem(&why),
             "{name}: {why}"
         );
         drop(held);
@@ -526,7 +523,7 @@ fn hosts_failure(why: &str, what: &str) {
     assert!(is_not_checked(why), "{what}: {why}");
     assert!(!is_not_verified(why), "{what}: {why}");
     assert!(
-        !dsa_host_core::start_failure::is_image_problem(why),
+        !crate::start_failure::is_image_problem(why),
         "{what}: {why}"
     );
 }
@@ -633,7 +630,7 @@ fn fr14_a_broken_copy_the_host_made_of_a_sound_image_is_made_again_and_the_boot_
         assert!(!is_not_checked(&copy_problem), "{what}: {copy_problem}");
         assert!(!is_not_verified(&copy_problem), "{what}: {copy_problem}");
         assert!(
-            !dsa_host_core::start_failure::is_image_problem(&copy_problem),
+            !crate::start_failure::is_image_problem(&copy_problem),
             "{what}: {copy_problem}"
         );
         assert_eq!(remakes.load(Ordering::SeqCst), 1, "{what}: no second try");
@@ -685,10 +682,7 @@ fn fr14_a_broken_copy_of_an_image_whose_own_disk_is_broken_still_blames_the_imag
     let why = verifier(key_a())
         .verify_remaking(&image, &remake)
         .expect_err("an image whose own disk is cut short does not boot");
-    assert!(
-        dsa_host_core::start_failure::is_image_problem(&why),
-        "{why}"
-    );
+    assert!(crate::start_failure::is_image_problem(&why), "{why}");
     assert!(!is_not_checked(&why), "{why}");
     assert_eq!(remakes.load(Ordering::SeqCst), 0);
     let _ = std::fs::remove_dir_all(&dir);

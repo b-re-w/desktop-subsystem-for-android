@@ -59,7 +59,7 @@ use crate::vhdx::ReadAt;
 use avb::{Descriptor, Vbmeta};
 
 /// How a start's reason says verified boot stopped it, which the session tells apart.
-pub use dsa_host_core::start_failure::{
+pub use crate::start_failure::{
     is_not_checked, is_not_verified, not_checked, not_verified, NOT_CHECKED_PREFIX,
     NOT_VERIFIED_PREFIX,
 };
@@ -95,7 +95,7 @@ impl Failure {
         match self {
             Failure::NotVerified(_) => true,
             Failure::Unread { error, path, .. } => {
-                path == copy && dsa_host_core::start_failure::is_content_error(error)
+                path == copy && crate::start_failure::is_content_error(error)
             }
         }
     }
@@ -165,7 +165,7 @@ impl TrustedKey {
         } else {
             digits
         };
-        let modulus = dsa_host_core::hex::decode(&padded)
+        let modulus = crate::hex::decode(&padded)
             .ok_or("the verified boot key is not a modulus in hexadecimal")?;
         TrustedKey::from_modulus(&modulus)
     }
@@ -192,7 +192,7 @@ impl TrustedKey {
     /// The key's SHA-256, of its AVB public key blob, in hexadecimal: how logs name it.
     pub fn fingerprint(&self) -> String {
         avb::public_key_blob(&self.modulus)
-            .map(|blob| dsa_host_core::hex::encode(&Sha256::digest(&blob)))
+            .map(|blob| crate::hex::encode(&Sha256::digest(&blob)))
             .unwrap_or_default()
     }
 
@@ -278,11 +278,11 @@ impl VerifiedBoot {
             lines.push(("androidboot.vbmeta.size", vbmeta.size.to_string()));
             lines.push((
                 "androidboot.vbmeta.digest",
-                dsa_host_core::hex::encode(&vbmeta.digest),
+                crate::hex::encode(&vbmeta.digest),
             ));
             lines.push((
                 "androidboot.vbmeta.public_key_digest",
-                dsa_host_core::hex::encode(&vbmeta.public_key_digest),
+                crate::hex::encode(&vbmeta.public_key_digest),
             ));
         }
         if self.state == BootState::Verified {
@@ -319,7 +319,7 @@ impl VerifiedBoot {
         let digest = self
             .vbmeta
             .as_ref()
-            .map(|v| format!(", vbmeta digest {}", dsa_host_core::hex::encode(&v.digest)))
+            .map(|v| format!(", vbmeta digest {}", crate::hex::encode(&v.digest)))
             .unwrap_or_default();
         match (&self.state, &self.unverified_because) {
             (BootState::Verified, _) => {
@@ -544,7 +544,7 @@ fn hash_file(path: &Path, len: Option<u64>) -> Result<String, Failure> {
         hash.update(&buffer[..read]);
         left = left.map(|l| l - read as u64);
     }
-    Ok(dsa_host_core::hex::encode(&hash.finalize()))
+    Ok(crate::hex::encode(&hash.finalize()))
 }
 
 /// Reads a disk through [`ReadAt`] as a stream, for the partition table reader.
@@ -580,7 +580,7 @@ struct Disk {
     path: PathBuf,
     identity: String,
     reader: Box<dyn ReadAt + Send>,
-    partitions: Vec<crate::disk::gpt::Partition>,
+    partitions: Vec<crate::gpt::Partition>,
 }
 
 impl Disk {
@@ -593,7 +593,7 @@ impl Disk {
                 e,
             )
         })?;
-        let partitions = crate::disk::gpt::partitions(&mut Stream {
+        let partitions = crate::gpt::partitions(&mut Stream {
             disk: reader.as_mut(),
             at: 0,
         })
@@ -614,7 +614,7 @@ impl Disk {
 
     /// The partition `name` takes on this disk: with the slot suffix the guest boots (`_a`)
     /// unless `no_slot`, else as it is.
-    fn partition(&self, name: &str, no_slot: bool) -> Result<crate::disk::gpt::Partition, String> {
+    fn partition(&self, name: &str, no_slot: bool) -> Result<crate::gpt::Partition, String> {
         let slotted = format!("{name}_a");
         let names: Vec<&str> = if no_slot {
             vec![name]
@@ -686,7 +686,7 @@ impl Disk {
             self.identity,
             part.name,
             part.start,
-            dsa_host_core::hex::encode(salt)
+            crate::hex::encode(salt)
         );
         cache.get_or(key, || {
             let sha512 = match algorithm {
@@ -717,9 +717,9 @@ impl Disk {
                 at += take as u64;
             }
             Ok(if sha512 {
-                dsa_host_core::hex::encode(&sha512_hash.finalize())
+                crate::hex::encode(&sha512_hash.finalize())
             } else {
-                dsa_host_core::hex::encode(&sha256.finalize())
+                crate::hex::encode(&sha256.finalize())
             })
         })
     }
@@ -800,7 +800,7 @@ fn read_chain(disk: &mut Disk, hashes: Option<&mut HashCache>) -> Result<Chain, 
                 &salt,
                 cache,
             )?;
-            if actual != dsa_host_core::hex::encode(&digest) {
+            if actual != crate::hex::encode(&digest) {
                 return Err(
                     format!("{partition} does not have the hash its vbmeta records").into(),
                 );
@@ -864,7 +864,7 @@ impl Verifier {
     /// Checks `image` before it boots. `Ok` says how the boot is reported; `Err` is the account
     /// of a boot that must not happen: [`not_verified`] when the image is not what DSA's key
     /// vouches for; for a file that could not be read, the image's account
-    /// ([`dsa_host_core::start_failure::image_read_error`]) when the image brings it and it is not
+    /// ([`crate::start_failure::image_read_error`]) when the image brings it and it is not
     /// there or its contents are not what the boot needs, else [`not_checked`], the host's.
     ///
     /// A direct-mapped copy of the system disk that the host made, outside the image's folder,
@@ -1019,7 +1019,7 @@ impl Verifier {
         let mut disk = Disk::open(attached)?;
         let chain = read_chain(&mut disk, Some(&mut *cache))?;
         if !key.is_blob(chain.top.public_key()) {
-            let other = dsa_host_core::hex::encode(&chain.facts.public_key_digest);
+            let other = crate::hex::encode(&chain.facts.public_key_digest);
             return Err(format!(
                 "its vbmeta is signed by a key that is not DSA's (key SHA-256 {other})"
             )
@@ -1118,7 +1118,7 @@ impl Verifier {
 /// The account of a boot that `failure` keeps from happening: [`not_verified`] when the image
 /// is not what DSA's key vouches for; for a file that could not be read, the image's account
 /// when the image brings it and it is not there or not what the boot needs
-/// ([`dsa_host_core::start_failure::image_read_error`]), else the host's, [`not_checked`].
+/// ([`crate::start_failure::image_read_error`]), else the host's, [`not_checked`].
 ///
 /// A system disk outside the image's folder is the disk of an image of one disk: the user's
 /// own, made by the host and holding the user's data. One that cannot be read says nothing
@@ -1130,7 +1130,7 @@ fn account(image: &BootImage<'_>, failure: Failure) -> String {
         Failure::Unread { why, error, path } => {
             let image_brings = in_image(image.image_dir, &path);
             if let Some(account) =
-                dsa_host_core::start_failure::image_read_error(&why, &error, image_brings)
+                crate::start_failure::image_read_error(&why, &error, image_brings)
             {
                 return account;
             }

@@ -6,9 +6,9 @@
 
 use std::path::Path;
 
-use dsa_host_core::addon_disk::{self, Addon};
-use dsa_host_core::host_facts::HostFacts;
-use dsa_host_core::settings::SettingsStore;
+use crate::addon_disk::{self, Addon};
+use crate::host_facts::HostFacts;
+use crate::settings::SettingsStore;
 
 /// The kernel command line word that makes the kernel read the bootconfig.
 pub const CMDLINE_FLAG: &str = "bootconfig";
@@ -33,10 +33,10 @@ pub fn for_boot(
     vm_max_mb: Option<u64>,
 ) -> String {
     addon_disk::bootconfig(attached).to_string()
-        + &dsa_host_core::arm_translation::bootconfig_for(store, user, image_dir, attached)
-        + &dsa_host_core::gapps::bootconfig_for(store, user, attached)
-        + &dsa_host_core::widevine::bootconfig_for(store, user, attached)
-        + &dsa_host_core::host_memory::bootconfig(
+        + &crate::arm_translation::bootconfig_for(store, user, image_dir, attached)
+        + &crate::gapps::bootconfig_for(store, user, attached)
+        + &crate::widevine::bootconfig_for(store, user, attached)
+        + &crate::host_memory::bootconfig(
             facts.physical_memory_kb(),
             vm_max_mb,
             facts.installed_memory_kb(),

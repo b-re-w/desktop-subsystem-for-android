@@ -1,6 +1,6 @@
 //! Handing the guest kernel a bootconfig appended to its initrd.
 
-use dsa_host_vm::bootconfig::{append, CMDLINE_FLAG};
+use dsa_host_core::bootconfig::{append, CMDLINE_FLAG};
 use dsa_protocol::auth::{bootconfig_entry, secret_from_bootconfig, BootSecret};
 
 /// Reads the trailer the kernel looks for at the end of the initrd, the way the kernel
@@ -49,8 +49,8 @@ fn pr6_padding_keeps_the_trailer_aligned_for_any_length() {
 
 #[test]
 fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_are_attached() {
+    use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
-    use dsa_host_vm::bootconfig::for_boot;
     let store = MemorySettings::default();
     let text = for_boot(
         &store,
@@ -71,8 +71,8 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
 
 #[test]
 fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
+    use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
-    use dsa_host_vm::bootconfig::for_boot;
     let store = MemorySettings::default();
     let text = for_boot(
         &store,
