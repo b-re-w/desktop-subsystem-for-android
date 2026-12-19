@@ -2025,25 +2025,8 @@ pub fn held_line(before: &HeldMemory, after: &HeldMemory) -> String {
     )
 }
 
-/// What the graphics renderer holds, as it counts it: its live GPU allocations by kind, in
-/// KiB, and how many guest processes are connected to it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RendererMemory {
-    /// Memory only the GPU sees: the guest's images and buffers, and the color buffers
-    /// behind every gralloc buffer.
-    pub device_local_kb: u64,
-    pub device_local_count: u32,
-    /// Memory the host's CPU maps: what the guest's host-visible memory is copied into.
-    pub host_visible_kb: u64,
-    pub host_visible_count: u32,
-    /// Memory imported from another graphics API: the task windows' textures.
-    pub imported_kb: u64,
-    pub imported_count: u32,
-    pub largest_kb: u64,
-    /// Guest processes with an open connection to the renderer. Each keeps its own
-    /// allocations until it exits.
-    pub guest_processes: i32,
-}
+// What the renderer counts is the shared core's; the path here stays as it was.
+pub use dsx_hal::renderer_memory::RendererMemory;
 
 /// Where a host process's committed (private) memory goes, by owner, in KiB, as far as the
 /// platform can tell; `None` where it cannot.

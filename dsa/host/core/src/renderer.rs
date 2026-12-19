@@ -48,6 +48,9 @@ use crate::compositor::GraphicsStreamKind;
 use crate::memory::{floor_line, mib, FloorMemory, HeldMemory, RendererMemory};
 use crate::queue::Bell;
 
+// What the renderer counts is the shared core's; the paths here stay as they were.
+pub use dsx_hal::renderer_memory::{Allocations, GuestDevice, RendererOwners};
+
 /// The renderer's program name, without the platform's extension.
 pub const RENDERER_PROGRAM: &str = "dsa-gfx";
 
@@ -288,67 +291,22 @@ impl RendererProcessMemory {
     }
 }
 
-/// Some memory of the renderer's, in KiB, and how many allocations it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Allocations {
-    pub kb: u64,
-    pub count: u32,
-}
-
-/// The renderer's live GPU allocations by owner and kind: the same memory as
-/// [`RendererMemory`], split by whose device it is on.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct RendererOwners {
-    /// On the renderer's own device: the color buffer behind every gralloc buffer (task
-    /// windows' buffers, hardware bitmaps, decoded video frames) and the task windows'
-    /// textures. GPU-only, CPU-mapped and imported, in that order.
-    pub renderer: [Allocations; 3],
-    /// On the guest processes' own devices: what each allocates through Vulkan itself (its
-    /// images, buffers and the copies of its host-visible memory). In the same order.
-    pub guests: [Allocations; 3],
-    /// How many guest devices hold memory, and what the ones that hold the most hold, in KiB,
-    /// largest first.
-    pub guest_devices: u32,
-    pub largest_guest_devices_kb: Vec<u64>,
-    /// The guest devices that hold the most, largest first, each with the guest process it
-    /// serves; empty from a renderer that cannot say, and the line then gives only their sizes.
-    pub largest_guest_devices: Vec<GuestDevice>,
-}
-
-/// One guest process's Vulkan device in the renderer: who the process is and what the device
-/// holds, with its imports split into color buffers and grants of the shared graphics memory.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct GuestDevice {
-    /// The process's name as it said it (an app's package name); empty when it did not.
-    pub name: String,
-    /// Its pid in the guest; 0 when it did not say.
-    pub pid: u32,
-    /// Everything the device holds, in KiB.
-    pub kb: u64,
-    /// Color buffers it imported (window buffers, hardware bitmaps, video frames).
-    pub color_buffers: Allocations,
-    /// Grants of the graphics memory shared with the guest (its host-visible memory).
-    pub grants: Allocations,
-}
-
-impl GuestDevice {
-    /// "name (pid N) X MiB: color buffers A MiB in a, shared grants B MiB in b".
-    fn describe(&self) -> String {
-        let who = match (self.name.is_empty(), self.pid) {
-            (true, 0) => "an unnamed process".to_string(),
-            (true, pid) => format!("pid {pid}"),
-            (false, 0) => self.name.clone(),
-            (false, pid) => format!("{} (pid {pid})", self.name),
-        };
-        format!(
-            "{who} {} MiB: color buffers {} MiB in {}, shared grants {} MiB in {}",
-            mib(self.kb),
-            mib(self.color_buffers.kb),
-            self.color_buffers.count,
-            mib(self.grants.kb),
-            self.grants.count
-        )
-    }
+/// "name (pid N) X MiB: color buffers A MiB in a, shared grants B MiB in b".
+fn describe_guest_device(device: &GuestDevice) -> String {
+    let who = match (device.name.is_empty(), device.pid) {
+        (true, 0) => "an unnamed process".to_string(),
+        (true, pid) => format!("pid {pid}"),
+        (false, 0) => device.name.clone(),
+        (false, pid) => format!("{} (pid {pid})", device.name),
+    };
+    format!(
+        "{who} {} MiB: color buffers {} MiB in {}, shared grants {} MiB in {}",
+        mib(device.kb),
+        mib(device.color_buffers.kb),
+        device.color_buffers.count,
+        mib(device.grants.kb),
+        device.grants.count
+    )
 }
 
 /// The log line that says whose the renderer's GPU memory is, in MiB: what the color buffers
@@ -376,7 +334,7 @@ pub fn renderer_owners_line(owners: &RendererOwners) -> String {
         .largest_guest_devices
         .iter()
         .filter(|device| device.kb > 0)
-        .map(GuestDevice::describe)
+        .map(describe_guest_device)
         .collect();
     let largest = if !named.is_empty() {
         format!("the largest: {}", named.join("; "))

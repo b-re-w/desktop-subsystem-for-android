@@ -13,8 +13,7 @@
 
 use std::ffi::{c_char, c_int, c_void};
 
-use dsa_host_core::memory::RendererMemory;
-use dsa_host_core::renderer::{Allocations, GuestDevice, RendererOwners};
+use dsx_hal::renderer_memory::{Allocations, GuestDevice, RendererMemory, RendererOwners};
 
 /// `dsa_stream_read_fn`: reads up to `count` bytes of a guest stream; -1 once it has ended.
 pub type StreamReadFn = unsafe extern "C" fn(*mut c_void, *mut c_void, usize) -> c_int;
