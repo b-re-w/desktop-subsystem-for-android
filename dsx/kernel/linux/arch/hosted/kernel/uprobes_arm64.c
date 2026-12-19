@@ -209,6 +209,15 @@ bool arch_uprobe_skip_sstep(struct arch_uprobe *probe, struct pt_regs *regs)
 	return true;
 }
 
+/*
+ * Where the probe's breakpoint is. A breakpoint instruction of ARM64 leaves the thread at itself,
+ * not after it as on x86-64, so it is where the thread is.
+ */
+unsigned long uprobe_get_swbp_addr(struct pt_regs *regs)
+{
+	return instruction_pointer(regs);
+}
+
 /* Sends the thread to the instruction's other place, for that one instruction. */
 int arch_uprobe_pre_xol(struct arch_uprobe *probe, struct pt_regs *regs)
 {
