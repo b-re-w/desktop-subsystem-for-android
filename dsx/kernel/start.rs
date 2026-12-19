@@ -19,6 +19,7 @@ use std::thread::JoinHandle;
 use crate::datagrams::Wanted;
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
+use crate::links::served::Served;
 use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
 use crate::networks::{Network, Networks};
 #[cfg(windows)]
@@ -219,6 +220,9 @@ pub struct HostTable {
     datagram_group: unsafe extern "sysv64" fn(link: u64, group: *const Address, join: u64) -> i64,
     names_open: unsafe extern "sysv64" fn(thread: u64, datagrams: u64) -> i64,
     proxy_open: unsafe extern "sysv64" fn(thread: u64) -> i64,
+    link_share:
+        unsafe extern "sysv64" fn(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64,
+    link_shares_gone: unsafe extern "sysv64" fn(cookies: *mut u64, capacity: u64) -> u64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -261,6 +265,9 @@ pub struct Options {
     /// The host's programs the guest can connect to: what it calls each, and where it answers
     /// (a named pipe's whole name on Windows).
     pub links: Vec<Program>,
+    /// The host's programs in this process that the guest can connect to, after `links`: its
+    /// devices, which this process uses itself.
+    pub served: Vec<Served>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
     /// another, each compressed or not). They are put in its memory, which it has back once
     /// they are unpacked: at the end of the first GiB, since a kernel may start with that much
@@ -522,6 +529,52 @@ extern "sysv64" fn link_news(numbers: *mut u64, capacity: u64) -> u64 {
     // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
     let numbers = unsafe { std::slice::from_raw_parts_mut(numbers, capacity as usize) };
     links().map_or(0, |links| links.news(numbers) as u64)
+}
+
+/// The kernel's pieces of memory are the pieces this process shows side by side.
+const _: () = assert!(crate::links::SHARED_PIECE == dsx_memory::VIEW);
+
+extern "sysv64" fn link_share(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64 {
+    // SAFETY: the kernel passes so many words of its own, which it keeps until this returns.
+    let pieces = unsafe { std::slice::from_raw_parts(pieces, count as usize) };
+    match links().map(|links| links.share(link, pieces, cookie)) {
+        Some(Ok(())) => 0,
+        Some(Err(error)) => -i64::from(error),
+        // EOPNOTSUPP: there is nobody to share with.
+        None => -95,
+    }
+}
+
+extern "sysv64" fn link_shares_gone(cookies: *mut u64, capacity: u64) -> u64 {
+    // SAFETY: the kernel passes room of its own that nothing else uses meanwhile.
+    let cookies = unsafe { std::slice::from_raw_parts_mut(cookies, capacity as usize) };
+    links().map_or(0, |links| links.shares_gone(cookies) as u64)
+}
+
+/// Shows pieces of the kernel's memory side by side, for memory the guest shares with a program
+/// of the host in this process.
+#[cfg(windows)]
+fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
+    struct Gathered(dsx_memory::Gathered);
+    impl dsx_transport::SharedMemory for Gathered {
+        fn as_ptr(&self) -> *mut u8 {
+            self.0.as_ptr()
+        }
+        fn len(&self) -> usize {
+            self.0.len()
+        }
+    }
+    let memory = Arc::clone(memory);
+    Some(Box::new(move |pieces| {
+        let shown = dsx_memory::Gathered::new(&memory, pieces)?;
+        Ok(Box::new(Gathered(shown)) as Box<dyn dsx_transport::SharedMemory>)
+    }))
+}
+
+/// This host shows no memory twice yet, so the guest maps none with the host's programs.
+#[cfg(not(windows))]
+fn gather(_: &Arc<Pool>) -> Option<crate::links::Gather> {
+    None
 }
 
 /// The interrupt that tells the kernel to ask for the host's addresses again. Its first processor
@@ -1684,6 +1737,8 @@ on_the_hosts_stack! {
     table_datagram_group => datagram_group;
     table_names_open => names_open;
     table_proxy_open => proxy_open;
+    table_link_share => link_share;
+    table_link_shares_gone => link_shares_gone;
 }
 
 extern "sysv64" {
@@ -1791,6 +1846,8 @@ extern "sysv64" {
     fn table_datagram_group(link: u64, group: *const Address, join: u64) -> i64;
     fn table_names_open(thread: u64, datagrams: u64) -> i64;
     fn table_proxy_open(thread: u64) -> i64;
+    fn table_link_share(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64;
+    fn table_link_shares_gone(cookies: *mut u64, capacity: u64) -> u64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -2045,6 +2102,8 @@ pub fn run_with(
         datagram_group: table_datagram_group,
         names_open: table_names_open,
         proxy_open: table_proxy_open,
+        link_share: table_link_share,
+        link_shares_gone: table_link_shares_gone,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());
@@ -2058,7 +2117,8 @@ pub fn run_with(
     let links = Links::new(&options.links, {
         let time = time.share();
         move || time.raise(0, IRQ_LINK)
-    });
+    })
+    .with_served(&options.served, gather(&memory));
     LINKS.store(std::ptr::from_ref(&links).cast_mut(), Ordering::Release);
     let networks = Networks::new({
         let time = time.share();

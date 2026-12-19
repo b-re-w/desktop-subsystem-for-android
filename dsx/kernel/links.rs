@@ -11,7 +11,8 @@
 //! guest's kernel has made no packet of it: the host's own network does all of that.
 //!
 //! How the host carries the bytes is its own (`links.mingw.rs`: a named pipe, and
-//! `sockets.mingw.rs`).
+//! `sockets.mingw.rs`). A program of the host that runs in this process is reached without
+//! either ([`served`]).
 
 use crate::datagrams::{Datagrams, Wanted};
 use crate::listens::Listens;
@@ -25,6 +26,8 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[cfg(windows)]
 #[path = "links.mingw.rs"]
 pub(crate) mod host;
+#[path = "served.rs"]
+pub mod served;
 #[cfg(windows)]
 #[path = "sockets.mingw.rs"]
 pub(crate) mod sockets;
@@ -167,6 +170,10 @@ trait Carrier: Send + Sync {
     /// Nothing more is written. Only for a carrier that goes on [`Carrier::one_way`].
     fn finish(&self) {}
     fn set(&self, _: Setting) {}
+    /// The program's side, when the program runs in this process.
+    fn served(&self) -> Option<&Arc<served::Pipe>> {
+        None
+    }
     /// The socket it is carried by, if it is one.
     #[cfg_attr(
         not(windows),
@@ -667,6 +674,8 @@ Content-Length: 0
 pub(crate) struct Shared {
     open: Mutex<(u64, BTreeMap<u64, Arc<Link>>)>,
     news: Mutex<BTreeSet<u64>>,
+    /// What the kernel knows memory it shared by, of memory the host has let go of.
+    gone: Mutex<Vec<u64>>,
     raise: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -691,11 +700,31 @@ impl Shared {
     fn news(&self) -> MutexGuard<'_, BTreeSet<u64>> {
         self.news.lock().unwrap_or_else(|held| held.into_inner())
     }
+
+    fn gone(&self) -> MutexGuard<'_, Vec<u64>> {
+        self.gone.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// The host has let go of the memory the kernel knows by `cookie`.
+    pub(crate) fn let_go(&self, cookie: u64) {
+        self.gone().push(cookie);
+        (self.raise)();
+    }
 }
+
+/// Shows pieces of the kernel's memory, each a place in it that is a multiple of
+/// [`SHARED_PIECE`], side by side in this process.
+pub type Gather =
+    Box<dyn Fn(&[u64]) -> io::Result<Box<dyn dsx_transport::SharedMemory>> + Send + Sync>;
+
+/// How many bytes each piece of memory the kernel shares has.
+pub const SHARED_PIECE: u64 = 64 * 1024;
 
 /// The connections of one kernel.
 pub struct Links {
     programs: Vec<Program>,
+    served: Vec<served::Served>,
+    gather: Option<Gather>,
     shared: Arc<Shared>,
     datagrams: Datagrams,
     listens: Listens,
@@ -706,9 +735,12 @@ impl Links {
     pub fn new(programs: &[Program], raise: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
             programs: programs.to_vec(),
+            served: Vec::new(),
+            gather: None,
             shared: Arc::new(Shared {
                 open: Mutex::default(),
                 news: Mutex::default(),
+                gone: Mutex::default(),
                 raise: Box::new(raise),
             }),
             datagrams: Datagrams::default(),
@@ -716,14 +748,36 @@ impl Links {
         }
     }
 
+    /// With the programs of the host in this process that the guest can reach as well, after
+    /// the others. Memory the guest shares with one is shown by `gather`.
+    pub fn with_served(mut self, served: &[served::Served], gather: Option<Gather>) -> Self {
+        self.served = served.to_vec();
+        self.gather = gather;
+        self
+    }
+
     /// What the guest calls the host's program `index`, counted from 0.
     pub fn name(&self, index: usize) -> Option<&str> {
-        (self.programs.get(index)).map(|program| program.name.as_str())
+        let mut names = (self.programs.iter().map(|program| program.name.as_str()))
+            .chain(self.served.iter().map(|served| served.name.as_str()));
+        names.nth(index)
     }
 
     /// Begins a connection to the host's program of that name, and returns its number. Its state
     /// says [`MADE`] when the program answered, and [`ENDED`] without it when none did.
     pub fn open(&self, name: &[u8]) -> io::Result<u64> {
+        if let Some(served) = (self.served.iter()).find(|known| known.name.as_bytes() == name) {
+            let link = self.begin();
+            if !served.open() {
+                link.refused();
+                return Ok(link.number);
+            }
+            let pipe = served::Pipe::new(&link);
+            link.answered(Box::new(served::ServedCarrier(Arc::clone(&pipe))));
+            // A program that stopped taking connections meanwhile has ended this one.
+            served.hand(pipe);
+            return Ok(link.number);
+        }
         let program = (self.programs.iter())
             .find(|known| known.name.as_bytes() == name)
             .ok_or(io::ErrorKind::NotFound)?;
@@ -1015,6 +1069,34 @@ impl Links {
         self.listens.close(link);
         self.shared.open().1.remove(&link);
         self.shared.news().remove(&link);
+    }
+
+    /// Has the host show the memory the guest made for connection `link`, pieces of the kernel's
+    /// memory at `pieces`, to the program that serves it. Until the host says it has let go of
+    /// them ([`Links::shares_gone`], which then gives `cookie`), they are the host's. Or the
+    /// kernel's error number: `EOPNOTSUPP` for a program that does not run in this process.
+    pub fn share(&self, link: u64, pieces: &[u64], cookie: u64) -> Result<(), i32> {
+        const NOT_HERE: i32 = 95;
+        const OUT_OF_MEMORY: i32 = 12;
+        let link = self.link(link).ok_or(NOT_HERE)?;
+        let pipe = (link.carrier.get())
+            .and_then(|carrier| carrier.served())
+            .ok_or(NOT_HERE)?;
+        let gather = self.gather.as_ref().ok_or(NOT_HERE)?;
+        let memory = gather(pieces).map_err(|_| OUT_OF_MEMORY)?;
+        let region = served::Region::new(memory, cookie, Arc::downgrade(&self.shared));
+        pipe.share(region)
+    }
+
+    /// Takes what the kernel knows memory by that the host has let go of, as much as fits; how
+    /// much.
+    pub fn shares_gone(&self, cookies: &mut [u64]) -> usize {
+        let mut gone = self.shared.gone();
+        let count = gone.len().min(cookies.len());
+        for (slot, cookie) in cookies.iter_mut().zip(gone.drain(..count)) {
+            *slot = cookie;
+        }
+        count
     }
 
     /// Takes the numbers of connections to look at again, as many as fit; how many.
