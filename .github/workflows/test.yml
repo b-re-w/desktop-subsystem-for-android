@@ -273,6 +273,14 @@ jobs:
         working-directory: dsx
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # The host's container starts with a user namespace, which the Linux runners' AppArmor
+      # lets only a program with a profile that allows it make. The package's profile for the
+      # service is loaded for the container's tests, as users have it.
+      - name: Let the container's tests make their user namespace
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: .github/scripts/apparmor/allow-container-tests.sh dsx/target
+
       - name: Test the shared core
         working-directory: dsx
         run: cargo test --no-fail-fast --workspace
