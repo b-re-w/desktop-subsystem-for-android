@@ -17,6 +17,8 @@
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
+//! - [`layout`]: where everything of a guest process's host process is among the host's own
+//!   pages of the process, on a host whose guest processes run with no compartment.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
@@ -31,10 +33,11 @@ pub mod devices;
 pub mod follower;
 #[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
 pub mod guest;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 pub mod guests;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
+pub mod layout;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod names;
 #[cfg(all(windows, target_arch = "x86_64"))]

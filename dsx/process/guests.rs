@@ -19,16 +19,17 @@
 //! guest process and says what the host's pool holds, and [`Process`] is one guest process as
 //! the kernel's process reaches it. Each host's file implements them and names its own
 //! [`Guests`]' default host, `ThisHost`: on Windows, `guests.mingw.rs`, with the process of
-//! `kernel.mingw.rs`.
+//! `kernel.mingw.rs`; on Linux, `guests.linux.rs`, with the process of `kernel.linux.rs`.
 //!
-//! This file names no host's interface. It is built on Windows on x86_64 only for now, because
-//! the queue of changes ([`Changes`], [`Change`]) is Windows' alone in `dsx_memory` so far; it
-//! is built for a Linux host too once `dsx_memory` has those there and that host has its file.
+//! This file names no host's interface. It is built on x86_64 hosts, whose guest threads' code
+//! the host processes run: Windows' in a compartment, Linux's in the process itself.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "guests.mingw.rs"]
 mod host;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "guests.linux.rs"]
+mod host;
 pub use host::*;
 
 use dsx_kernel::owners::{Owner, Owners};
@@ -110,8 +111,8 @@ pub trait Host: Send + Sync + 'static {
         true
     }
 
-    /// As [`Spaces::host_pages`].
-    fn host_pages(&self) -> u64 {
+    /// As [`Spaces::host_pages`], for guest processes over `pool`.
+    fn host_pages(&self, _pool: &Pool) -> u64 {
         0
     }
 
@@ -156,11 +157,13 @@ pub trait Process: Send + Sync + 'static {
     fn stop(&self, place: u32);
 
     /// Reads the bytes of the process's own memory that stand for those from byte `at` of the
-    /// pool into `into`, inside one page.
-    fn own_read(&self, at: u64, into: &mut [u8]) -> std::io::Result<()>;
+    /// pool into `into`, inside one page. `guest` is where the kernel last mapped the page in
+    /// the process, 0 when it did not say: a host whose processes hold their own pages at their
+    /// guest addresses (Linux) finds the page there when it is not on its shelf.
+    fn own_read(&self, at: u64, guest: u64, into: &mut [u8]) -> std::io::Result<()>;
 
     /// As [`Process::own_read`], writing `bytes` there.
-    fn own_write(&self, at: u64, bytes: &[u8]) -> std::io::Result<()>;
+    fn own_write(&self, at: u64, guest: u64, bytes: &[u8]) -> std::io::Result<()>;
 
     /// Gives the process the file that the kernel's process has as `file`
     /// ([`Host::file_at`]), and returns what the process calls it in a change.
@@ -279,6 +282,15 @@ pub trait Process: Send + Sync + 'static {
 
     /// As [`Spaces::clear_tid`], for the thread on `thread`.
     fn clear_tid(&self, _thread: &Channel, _address: u64) {}
+
+    /// The thread on `thread`, whose pages of the host's are at `host_at` if it was told so,
+    /// was told it ended ([`Reply::End`]). A host whose threads have such pages returns once the
+    /// host thread is gone from them: the kernel gives the addresses to something else then.
+    fn thread_ended(&self, _thread: &Channel, _host_at: Option<u64>) {}
+
+    /// The process went on with another program ([`Reply::Renew`]): what it was given for the
+    /// old one goes. Called before its thread runs on.
+    fn renewed(&self) {}
 }
 
 /// Where each register of a guest thread's frame ([`x86_64::FRAME`]) is among the kernel's.
@@ -747,7 +759,8 @@ impl<H: Host> Guests<H> {
             }
             if H::OWN_UNPLACED {
                 let mut page = vec![0u8; PAGE as usize];
-                if memory.read(at, &mut page).is_err() || guest.own_write(at, &page).is_err() {
+                if memory.read(at, &mut page).is_err() || guest.own_write(at, place, &page).is_err()
+                {
                     continue;
                 }
             }
@@ -974,9 +987,12 @@ impl<H: Host> Guests<H> {
                 };
                 true
             }
-            Owner::Space { space: whose, .. } => self
+            Owner::Space {
+                space: whose,
+                guest: placed,
+            } => self
                 .reachable(whose)
-                .is_some_and(|its| its.own_read(from, &mut page).is_ok()),
+                .is_some_and(|its| its.own_read(from, placed, &mut page).is_ok()),
         };
         if !read {
             return false;
@@ -1000,7 +1016,7 @@ impl<H: Host> Guests<H> {
             self.shut(to, 1, true);
             return true;
         }
-        if guest.own_write(to, &page).is_err() {
+        if guest.own_write(to, 0, &page).is_err() {
             return false;
         }
         // Where the process has it is said when the kernel maps it ([`Guests::placed`]).
@@ -1341,7 +1357,11 @@ impl<H: Host> Spaces for Guests<H> {
             return false;
         }
         let _moving = self.moving();
-        let Owner::Space { space, .. } = owners.of(page) else {
+        let Owner::Space {
+            space,
+            guest: placed,
+        } = owners.of(page)
+        else {
             return false;
         };
         let Some(guest) = self.reachable(space) else {
@@ -1351,11 +1371,11 @@ impl<H: Host> Spaces for Guests<H> {
         if write {
             // SAFETY: the caller's contract.
             let bytes = unsafe { std::slice::from_raw_parts(bytes, len) };
-            guest.own_write(at, bytes).is_ok()
+            guest.own_write(at, placed, bytes).is_ok()
         } else {
             // SAFETY: the caller's contract.
             let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, len) };
-            guest.own_read(at, bytes).is_ok()
+            guest.own_read(at, placed, bytes).is_ok()
         }
     }
 
@@ -1705,6 +1725,9 @@ impl<H: Host> Spaces for Guests<H> {
         old.queue = None;
         next.queue = Some(Changes::new(memory.clone(), changes_at, changes_pages));
         next.guest = old.guest.take();
+        if let Some(guest) = &next.guest {
+            guest.renewed();
+        }
         // The new program's map may have the host's pages elsewhere.
         if let (Some(guest), Some(address)) = (&next.guest, next.host_at) {
             if old.host_at != Some(address) {
@@ -1778,7 +1801,9 @@ impl<H: Host> Spaces for Guests<H> {
         locked(&self.aways.held).threads.remove(&thread);
         let gone = self.held().threads.remove(&thread);
         if let Some((_, thread)) = gone {
-            locked(&thread).channel.reply(Reply::End);
+            let thread = locked(&thread);
+            thread.channel.reply(Reply::End);
+            thread.guest.thread_ended(&thread.channel, thread.host_at);
         }
     }
 
@@ -1831,7 +1856,7 @@ impl<H: Host> Spaces for Guests<H> {
         }
         let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
         let reply = match owed {
-            Owed::Frame(frame) => Reply::SetFrame(frame),
+            Owed::Frame(frame) => Reply::SetFrame(*frame),
             Owed::Returned(result) => Reply::Return(result),
             Owed::Nothing | Owed::Result => Reply::Resume,
         };
@@ -2038,7 +2063,7 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn host_pages(&self) -> u64 {
-        self.host.host_pages()
+        (self.memory.get()).map_or(0, |memory| self.host.host_pages(memory))
     }
 
     fn host_thread_pages(&self) -> u64 {
@@ -2122,11 +2147,11 @@ mod tests {
 
         fn stop(&self, _place: u32) {}
 
-        fn own_read(&self, _at: u64, _into: &mut [u8]) -> std::io::Result<()> {
+        fn own_read(&self, _at: u64, _guest: u64, _into: &mut [u8]) -> std::io::Result<()> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
-        fn own_write(&self, _at: u64, _bytes: &[u8]) -> std::io::Result<()> {
+        fn own_write(&self, _at: u64, _guest: u64, _bytes: &[u8]) -> std::io::Result<()> {
             Err(std::io::ErrorKind::Unsupported.into())
         }
 
