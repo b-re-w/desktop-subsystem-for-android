@@ -55,6 +55,11 @@ const WORDS: usize = if FRAME > DEBUG_PAIRS {
 
 /// Why a guest thread left its compartment, or what it has done since the kernel's last
 /// reply.
+///
+/// A frame is carried in the value itself, not behind a pointer: on a host whose guest threads
+/// are taken in by a signal (Linux), the thread's side runs in the signal's handler, which takes
+/// no memory from the heap.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
     /// The thread exists and has no registers yet. `place` is where in the process's
@@ -89,7 +94,7 @@ pub enum Request {
     /// The changes to the address space that the kernel asked to have applied are applied.
     Applied,
     /// The frame the kernel asked for.
-    Frame(Box<Frame>),
+    Frame(Frame),
     /// Said on a process's control channel: the process waits for the next thread to start
     /// ([`Reply::Spawn`]). The thread it started before runs, and waits on its own channel.
     Spawned,
@@ -124,7 +129,9 @@ pub enum Request {
 }
 
 /// What a guest thread does next. Before it runs code again, it applies the changes the
-/// kernel queued for its process's address space.
+/// kernel queued for its process's address space. A frame is carried in the value, as in
+/// [`Request`].
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     /// Return from the system call with this result.
@@ -138,7 +145,7 @@ pub enum Reply {
     /// Send the thread's frame.
     WantFrame,
     /// Run on with exactly this frame.
-    SetFrame(Box<Frame>),
+    SetFrame(Frame),
     /// Write the thread's extended state (its floating point and vector registers, as an
     /// XSAVE area in the standard form) into the pool at `at`, where `len` bytes are free
     /// for it, and say [`Request::Extended`]. It is what a signal's frame holds.
@@ -153,7 +160,7 @@ pub enum Reply {
     /// [`Request::DebugSet`]: each breakpoint's value and control register (DBGBVR<n>_EL1,
     /// DBGBCR<n>_EL1) for sixteen, then each watchpoint's (DBGWVR<n>_EL1, DBGWCR<n>_EL1) for
     /// sixteen, with those the processor does not have at 0.
-    SetDebugPairs(Box<[u64; DEBUG_PAIRS]>),
+    SetDebugPairs([u64; DEBUG_PAIRS]),
     /// The process runs another program from here on, in an address space of its own: let go
     /// of everything attached, take changes from the empty queue in `changes_pages` pages of
     /// the pool from `changes_at`, and say [`Request::Renewed`]. The thread is the process's
@@ -163,6 +170,10 @@ pub enum Reply {
     /// own, from [`Channel::handles`] as the kernel's side gave them to it). Sent on the
     /// process's control channel only, which then says [`Request::Spawned`] again. The new
     /// thread asks for its registers with [`Request::Start`].
+    ///
+    /// On a host whose threads have pages of the host's in the process, which cannot be handed a
+    /// handle by another process, the first word is where the thread's pages are instead, and
+    /// the channel's file comes over the process's socket to the kernel's process just before.
     Spawn([usize; 3]),
     /// Make a socket of the host's and say [`Request::Socket`]. To the host it is this process
     /// that reaches the network with it, whoever uses it then.
@@ -210,7 +221,19 @@ pub enum Reply {
     },
     /// The process ends with this status, whatever its other threads are doing.
     Exit(i32),
+    /// The thread whose pages of the host's are at this address in the process has ended: the
+    /// process waits until its host thread is gone from them and lets go of what it kept there,
+    /// so the kernel may give the addresses to something else. Sent on the process's control
+    /// channel only, by a host whose threads have such pages. The process answers
+    /// [`Request::Applied`] once it is done, as for [`Reply::Apply`], and goes on at
+    /// [`Reply::Resume`].
+    Release(u64),
 }
+
+/// The number of [`Reply::TakeDescriptor`] that has the process keep the descriptor among its
+/// own, where no descriptor of the guest's is, and say its number in [`Request::Done`]: for a
+/// call the kernel then has the process make with it ([`Reply::Host`]), such as mapping a file.
+pub const OWN_DESCRIPTOR: u64 = u64::MAX;
 
 /// How many words [`Reply::Narrow`] names its calls in.
 pub const NARROWED: usize = 8;
@@ -275,7 +298,8 @@ const PASS: u32 = 17;
 const HOST: u32 = 18;
 const TAKE_DESCRIPTOR: u32 = 19;
 const NARROW: u32 = 20;
-const SET_DEBUG_PAIRS: u32 = 21;
+const RELEASE: u32 = 21;
+const SET_DEBUG_PAIRS: u32 = 22;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -380,8 +404,8 @@ impl Channel {
         }
     }
 
-    fn frame(&self) -> Box<Frame> {
-        Box::new(std::array::from_fn(|index| self.word(index)))
+    fn frame(&self) -> Frame {
+        std::array::from_fn(|index| self.word(index))
     }
 
     /// Tells the kernel's side why the thread left its compartment and waits for what it does
@@ -425,7 +449,7 @@ impl Channel {
             Request::Debug { status } => self.put(DEBUG, &[*status]),
             Request::DebugSet { taken } => self.put(DEBUG_SET, &[*taken as u64]),
             Request::Applied => self.put(APPLIED, &[]),
-            Request::Frame(frame) => self.put(FRAME_SENT, &frame[..]),
+            Request::Frame(frame) => self.put(FRAME_SENT, frame),
             Request::Spawned => self.put(SPAWNED, &[]),
             Request::Stopped => self.put(STOPPED, &[]),
             Request::Renewed => self.put(RENEWED, &[]),
@@ -478,10 +502,9 @@ impl Channel {
                 datagrams: self.word(1) != 0,
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
+            RELEASE => Reply::Release(self.word(0)),
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
-            SET_DEBUG_PAIRS => {
-                Reply::SetDebugPairs(Box::new(std::array::from_fn(|index| self.word(index))))
-            }
+            SET_DEBUG_PAIRS => Reply::SetDebugPairs(std::array::from_fn(|index| self.word(index))),
             PASS => Reply::Pass(self.read_call()),
             HOST => Reply::Host(self.read_call()),
             TAKE_DESCRIPTOR => Reply::TakeDescriptor {
@@ -577,8 +600,9 @@ impl Channel {
             Reply::Resume => self.put(RESUME, &[]),
             Reply::Apply => self.put(APPLY, &[]),
             Reply::WantFrame => self.put(WANT_FRAME, &[]),
-            Reply::SetFrame(frame) => self.put(SET_FRAME, &frame[..]),
+            Reply::SetFrame(frame) => self.put(SET_FRAME, frame),
             Reply::Exit(status) => self.put(EXIT, &[*status as u64]),
+            Reply::Release(at) => self.put(RELEASE, &[*at]),
             Reply::Spawn(handles) => self.put(SPAWN, &handles.map(|handle| handle as u64)),
             Reply::End => self.put(END, &[]),
             Reply::Socket(socket) => {
@@ -683,11 +707,25 @@ impl Channel {
         }
     }
 
-    /// Wakes `side` if it sleeps. It costs a call into the host only then.
+    /// Wakes `side` if it sleeps, or rings the process's bell when the kernel let the thread go
+    /// ([`AWAY`]). It costs a call into the host only then.
     fn wake(&self, side: Side) {
-        if self.asleep(side).swap(0, Ordering::SeqCst) == 1 {
-            self.shared.wake(side);
+        match self.asleep(side).swap(0, Ordering::SeqCst) {
+            1 => self.shared.wake(side),
+            AWAY => self.shared.ring(),
+            _ => {}
         }
+    }
+
+    /// Has the thread's side ring `bell`, a descriptor of the process's own, when it asks while
+    /// the kernel let it go ([`Channel::let_go`]). On a host whose threads are never let go it
+    /// does nothing.
+    ///
+    /// # Safety
+    ///
+    /// `bell` stays open for as long as the channel is used.
+    pub unsafe fn rings(&self, bell: usize) {
+        self.shared.rings(bell);
     }
 
     /// Waits as `side` until the state is one `ready` accepts, and returns it. `late` is what to

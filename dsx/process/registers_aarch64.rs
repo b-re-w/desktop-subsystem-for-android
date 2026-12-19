@@ -74,7 +74,7 @@ pub(crate) fn exception(request: &Request) -> Option<Left> {
 
 /// What gives a thread the kernel's debug registers.
 pub(crate) fn debug_reply(registers: [u64; DEBUG_WORDS]) -> Reply {
-    Reply::SetDebugPairs(Box::new(registers))
+    Reply::SetDebugPairs(registers)
 }
 
 /// A thread that starts with no registers, which the kernel gives it.
@@ -86,10 +86,10 @@ pub(crate) fn set_result(thread: &Thread, result: u64) -> Result<(), dsx_syscall
 }
 
 /// The thread's frame, for the kernel.
-pub(crate) fn frame(thread: &Thread) -> Result<Box<Frame>, dsx_syscall::Error> {
+pub(crate) fn frame(thread: &Thread) -> Result<Frame, dsx_syscall::Error> {
     let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
     frame[..GUEST_FRAME.len()].copy_from_slice(&thread.frame()?);
-    Ok(Box::new(frame))
+    Ok(frame)
 }
 
 /// Has the thread go on with exactly the kernel's frame.
@@ -220,6 +220,6 @@ mod tests {
         let Reply::SetDebugPairs(pairs) = debug_reply([3; DEBUG_WORDS]) else {
             panic!("the debug pairs go as an ARM64 kernel's");
         };
-        assert_eq!(*pairs, [3; DEBUG_WORDS]);
+        assert_eq!(pairs, [3; DEBUG_WORDS]);
     }
 }

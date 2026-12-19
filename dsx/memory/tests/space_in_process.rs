@@ -96,6 +96,12 @@ fn access_at(address: u64) -> Option<String> {
     })
 }
 
+/// Whether nothing of the guest's is at `address`: an empty mapping with no access, which takes
+/// no memory and keeps the address from anything else of the host process's, and holds no bytes.
+fn nothing_at(address: u64) -> bool {
+    access_at(address).as_deref() == Some("---p") && peek(address).ok() == Some(page(0))
+}
+
 fn fill(address: u64, byte: u8) {
     // SAFETY: the test mapped a writable page there.
     unsafe { (address as *mut u8).write_bytes(byte, PAGE as usize) };
@@ -182,7 +188,7 @@ fn fr49_an_unmapped_page_of_its_own_is_parked_and_moves_where_it_is_mapped_next(
         ])
         .unwrap();
     assert_eq!(read(g.at + 8 * PAGE), page(6));
-    assert_eq!(access_at(g.at), None);
+    assert!(nothing_at(g.at));
 }
 
 #[test]
@@ -249,7 +255,7 @@ fn fr49_a_page_of_its_own_brought_into_the_pool_keeps_its_bytes_where_the_code_h
     assert_eq!(pooled, page(1));
     assert_eq!(read(g.at), page(5));
     assert_eq!(access_at(g.at).as_deref(), Some("rw-s"));
-    assert_eq!(access_at(g.at + PAGE), None);
+    assert!(nothing_at(g.at + PAGE));
     // It is the pool's page now.
     fill(g.at, 9);
     g.pool.read(4 * PAGE, &mut pooled).unwrap();
@@ -316,7 +322,7 @@ fn fr49_a_dropped_page_goes_and_comes_back_as_zeros() {
         ])
         .unwrap();
     // The parked one is gone from its address, the shelved one from its place.
-    assert_eq!(access_at(g.at), None);
+    assert!(nothing_at(g.at));
     assert!(peek(room.shelf(PAGE)).is_err());
     g.space.apply(&[own(g.at, 2, 0)]).unwrap();
     assert_eq!(read(g.at), page(0));
@@ -355,7 +361,7 @@ fn fr49_a_cleared_address_space_has_nothing_mapped() {
     g.space.clear().unwrap();
     assert_eq!(g.space.pages(), 0);
     for page in 0..3 {
-        assert_eq!(access_at(g.at + page * PAGE), None);
+        assert!(nothing_at(g.at + page * PAGE));
     }
 }
 

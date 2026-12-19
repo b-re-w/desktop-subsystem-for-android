@@ -17,6 +17,8 @@
 //!   answers the kernel's calls with host processes, over what each host does to start and
 //!   reach one.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
+//! - [`layout`]: where everything of a guest process's host process is among the host's own
+//!   pages of the process, on a host whose guest processes run with no compartment.
 //! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
 //!   keeps them and as its compartment does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
@@ -39,15 +41,19 @@ pub mod follower;
     target_os = "linux"
 ))]
 pub mod guest;
-#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", target_arch = "x86_64")
+))]
 pub mod guests;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
+pub mod layout;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod names;
 #[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod proxy;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[path = "registers_x86_64.rs"]
 mod registers;
 #[cfg(all(windows, target_arch = "aarch64"))]

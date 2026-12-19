@@ -168,10 +168,7 @@ fn fr48_an_arm64_exception_and_its_debug_registers_pass_whole() {
         })
     );
     let pairs: [u64; DEBUG_PAIRS] = std::array::from_fn(|index| 0x1000 + index as u64);
-    channel.reply(Reply::SetDebugPairs(Box::new(pairs)));
-    assert_eq!(
-        thread.join().unwrap(),
-        Some(Reply::SetDebugPairs(Box::new(pairs)))
-    );
+    channel.reply(Reply::SetDebugPairs(pairs));
+    assert_eq!(thread.join().unwrap(), Some(Reply::SetDebugPairs(pairs)));
     channel.close();
 }

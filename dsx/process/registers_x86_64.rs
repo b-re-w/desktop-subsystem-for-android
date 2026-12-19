@@ -4,8 +4,8 @@
 //! guest process ([`crate::guest`]) is the same on every processor.
 
 use dsx_kernel::spaces::{self, Left, Registers, DEBUG_WORDS};
-use dsx_syscall::x86_64::{self, Reg, Value, FRAME as GUEST_FRAME};
-use dsx_syscall::{Call, Exit, Frame, Reply, Request, Thread};
+use dsx_syscall::x86_64::{self, FRAME as GUEST_FRAME};
+use dsx_syscall::{Call, Frame, Reply, Request};
 
 /// Where each register of a guest thread's frame ([`x86_64::FRAME`]) is among the kernel's.
 const IN_KERNEL: [usize; GUEST_FRAME.len()] = [
@@ -78,75 +78,12 @@ pub(crate) fn debug_reply(registers: [u64; DEBUG_WORDS]) -> Reply {
     Reply::SetDebug(registers)
 }
 
-/// A thread that starts with no registers, which the kernel gives it.
-pub(crate) const START: u64 = x86_64::USER_START;
-
-/// Has the thread go on with `result` as its system call's.
-pub(crate) fn set_result(thread: &Thread, result: u64) -> Result<(), dsx_syscall::Error> {
-    thread.set(&[(Reg::Rax, Value::Word(result))])
-}
-
-/// The thread's frame, for the kernel.
-pub(crate) fn frame(thread: &Thread) -> Result<Box<Frame>, dsx_syscall::Error> {
-    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
-    frame[..GUEST_FRAME.len()].copy_from_slice(&thread.frame()?);
-    Ok(Box::new(frame))
-}
-
-/// Has the thread go on with exactly the kernel's frame.
-pub(crate) fn set_frame(thread: &mut Thread, frame: &Frame) -> Result<(), dsx_syscall::Error> {
-    let mut registers = [0; GUEST_FRAME.len()];
-    registers.copy_from_slice(&frame[..GUEST_FRAME.len()]);
-    thread.set_frame(&registers)
-}
-
-/// The parts the thread's extended state has, as the bits of XCR0.
-pub(crate) fn features(thread: &Thread) -> u64 {
-    thread.features()
-}
-
-/// Gives the thread DR0 to DR3 and DR7. `false`, with the thread as it was, when its processor
-/// refuses them.
-pub(crate) fn set_debug(thread: &Thread, registers: [u64; 5]) -> bool {
-    thread.set_debug(registers).unwrap_or(false)
-}
-
-/// Gives the thread an ARM64 kernel's debug registers, which this processor has none of.
-pub(crate) fn set_debug_pairs(_thread: &Thread, _pairs: &[u64; 64]) -> bool {
-    false
-}
-
-/// What the thread tells the kernel for why it left its compartment. An error when the
-/// hypervisor cannot run the thread any more.
-pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn std::error::Error>> {
-    Ok(match exit {
-        Exit::Syscall => {
-            let registers = thread.get(&x86_64::SYSCALL)?;
-            Request::Syscall(Call {
-                number: registers[0],
-                arguments: std::array::from_fn(|index| registers[index + 1]),
-                next: registers[7],
-            })
-        }
-        Exit::Memory {
-            address,
-            write,
-            execute,
-        } => Request::Memory {
-            address,
-            write,
-            execute,
-        },
-        Exit::Fault { vector: 1 } => Request::Debug {
-            status: thread.debug_status(),
-        },
-        Exit::Fault { vector } => Request::Fault { vector },
-        Exit::Stopped => Request::Stopped,
-        Exit::Broken { reason } => {
-            return Err(format!("the hypervisor cannot run the thread (reason {reason})").into())
-        }
-    })
-}
+/// What a compartment's thread has of these registers.
+#[cfg(windows)]
+#[path = "registers_x86_64.mingw.rs"]
+mod compartment;
+#[cfg(windows)]
+pub(crate) use compartment::*;
 
 const _: () = assert!(x86_64::USER_START % dsx_memory::PAGE == 0);
 const _: () = assert!(x86_64::USER_END % dsx_memory::PAGE == 0);
