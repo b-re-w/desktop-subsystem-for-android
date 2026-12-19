@@ -23,6 +23,7 @@
 #include <linux/compiler.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+#include <linux/fsnotify.h>
 #include <linux/gfp.h>
 #include <linux/highmem.h>
 #include <linux/llist.h>
@@ -34,6 +35,7 @@
 #include <linux/rmap.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
 #include <linux/slab.h>
 #include <linux/splice.h>
 #include <linux/swap.h>
@@ -461,20 +463,119 @@ void __wrap_unpin_folios(struct folio **folios, unsigned long nfolios)
 
 /*
  * vmsplice into a pipe would put a program's own pages into the pipe, held for as long as the
- * pipe keeps them, where the kernel reads them. The bytes are copied into the pipe instead, as
- * write() does: what the reader gets is what the program gave. Reading from a pipe into a
- * program is the kernel's own call.
+ * pipe keeps them, where the kernel reads them. Each page is copied into a page of the pipe's
+ * own instead. The rest is vmsplice's own way, so a program sees what it would: a buffer for each
+ * part of a page it gave, as many as the pipe takes now, the count of what went, and the same
+ * waiting, EAGAIN, EPIPE and SIGPIPE. Reading from a pipe into a program is the kernel's own
+ * call.
  */
 long __real_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
 			 unsigned int flags);
 long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
 			 unsigned int flags);
 
+static void copied_page_release(struct pipe_inode_info *pipe, struct pipe_buffer *buf)
+{
+	put_page(buf->page);
+}
+
+/* A page given as a gift may be taken as it is: it is the pipe's own copy. */
+static bool copied_page_try_steal(struct pipe_inode_info *pipe, struct pipe_buffer *buf)
+{
+	return (buf->flags & PIPE_BUF_FLAG_GIFT) && generic_pipe_buf_try_steal(pipe, buf);
+}
+
+static const struct pipe_buf_operations copied_page_ops = {
+	.release	= copied_page_release,
+	.try_steal	= copied_page_try_steal,
+	.get		= generic_pipe_buf_get,
+};
+
+/* As splice.c's: a pipe with no space waits, or says why it does not. */
+static int wait_for_space(struct pipe_inode_info *pipe, unsigned int flags)
+{
+	for (;;) {
+		if (unlikely(!pipe->readers)) {
+			send_sig(SIGPIPE, current, 0);
+			return -EPIPE;
+		}
+		if (!pipe_is_full(pipe))
+			return 0;
+		if (flags & SPLICE_F_NONBLOCK)
+			return -EAGAIN;
+		if (signal_pending(current))
+			return -ERESTARTSYS;
+		pipe_wait_writable(pipe);
+	}
+}
+
+/* Where the next bytes the program gives are, and how many of them lie in one page. */
+static unsigned long next_part(const struct iov_iter *from, size_t *length)
+{
+	const struct iovec *part = iter_iov(from);
+	size_t skip = from->iov_offset;
+	unsigned long nr = from->nr_segs;
+	unsigned long at;
+
+	if (!iter_is_ubuf(from)) {
+		while (nr > 1 && part->iov_len == skip) {
+			part++;
+			nr--;
+			skip = 0;
+		}
+	}
+	at = (unsigned long)part->iov_base + skip;
+	*length = min_t(size_t, iter_is_ubuf(from) ? from->count : part->iov_len - skip,
+			PAGE_SIZE - offset_in_page(at));
+	return at;
+}
+
+/* As splice.c's iter_to_pipe(), with a copy of each part of a page in place of the page. */
+static ssize_t copy_to_pipe(struct iov_iter *from, struct pipe_inode_info *pipe,
+			    unsigned int buf_flag)
+{
+	struct pipe_buffer buf = {
+		.ops = &copied_page_ops,
+		.flags = buf_flag,
+	};
+	ssize_t total = 0, ret = 0;
+
+	while (iov_iter_count(from)) {
+		size_t length, copied;
+		unsigned long at = next_part(from, &length);
+
+		buf.page = alloc_page(GFP_HIGHUSER);
+		if (!buf.page) {
+			ret = -ENOMEM;
+			break;
+		}
+		buf.offset = offset_in_page(at);
+		buf.len = length;
+		copied = copy_page_from_iter(buf.page, buf.offset, length, from);
+		if (copied != length) {
+			/* A page the program cannot give, as getting its page fails. */
+			iov_iter_revert(from, copied);
+			put_page(buf.page);
+			ret = -EFAULT;
+			break;
+		}
+		ret = add_to_pipe(pipe, &buf);
+		if (unlikely(ret < 0)) {
+			/* add_to_pipe() let go of the page. */
+			iov_iter_revert(from, length);
+			break;
+		}
+		total += ret;
+	}
+	return total ? total : ret;
+}
+
 long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
 			 unsigned int flags)
 {
 	struct iovec iovstack[UIO_FASTIOV];
 	struct iovec *iov = iovstack;
+	struct pipe_inode_info *pipe;
 	struct iov_iter iter;
 	struct file *file;
 	ssize_t done;
@@ -484,17 +585,37 @@ long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long 
 	file = fget(fd);
 	if (!file)
 		return -EBADF;
-	if (!(file->f_mode & FMODE_WRITE) || !get_pipe_info(file, true)) {
+	pipe = file->f_mode & FMODE_WRITE ? get_pipe_info(file, true) : NULL;
+	if (!pipe) {
 		fput(file);
 		return __real_sys_vmsplice(fd, uiov, nr_segs, flags);
 	}
 	done = import_iovec(ITER_SOURCE, uiov, nr_segs, ARRAY_SIZE(iovstack), &iov, &iter);
-	if (done >= 0) {
-		done = iov_iter_count(&iter) ?
-			vfs_iter_write(file, &iter, NULL,
-				       flags & SPLICE_F_NONBLOCK ? RWF_NOWAIT : 0) : 0;
-		kfree(iov);
+	if (done < 0)
+		goto out;
+	done = 0;
+	if (iov_iter_count(&iter)) {
+		/* As splice.c's pipe_clear_nowait(): others' waiting on the pipe is as vmsplice leaves it. */
+		fmode_t mode = READ_ONCE(file->f_mode);
+
+		while ((mode & FMODE_NOWAIT) &&
+		       !try_cmpxchg(&file->f_mode, &mode, mode & ~FMODE_NOWAIT))
+			;
+		pipe_lock(pipe);
+		done = wait_for_space(pipe, flags);
+		if (!done)
+			done = copy_to_pipe(&iter, pipe, flags & SPLICE_F_GIFT ? PIPE_BUF_FLAG_GIFT : 0);
+		pipe_unlock(pipe);
+		if (done > 0) {
+			smp_mb();
+			if (waitqueue_active(&pipe->rd_wait))
+				wake_up_interruptible(&pipe->rd_wait);
+			kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
+			fsnotify_modify(file);
+		}
 	}
+	kfree(iov);
+out:
 	fput(file);
 	return done;
 }

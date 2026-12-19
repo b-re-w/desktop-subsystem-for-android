@@ -33,7 +33,7 @@ LDFLAGS_vmlinux += --wrap=dev_ifconf
 LDFLAGS_vmlinux += --wrap=access_remote_vm --wrap=access_process_vm
 
 # A page that the kernel pinned goes back to the process that maps it when the pin ends, in
-# mm/own.c, and vmsplice copies into a pipe rather than taking a program's pages there.
+# mm/own.c, and vmsplice puts copies of a program's pages into a pipe, not the pages.
 LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \
 		   --wrap=unpin_user_pages_dirty_lock --wrap=unpin_user_page_range_dirty_lock \
 		   --wrap=unpin_user_folio --wrap=unpin_folio --wrap=unpin_folios \
