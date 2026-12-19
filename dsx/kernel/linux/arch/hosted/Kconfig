@@ -107,10 +107,7 @@ config NR_CPUS
 config HOSTED_DISK
 	bool "Disks that are files of the host"
 	depends on BLOCK && FS_DAX
-	select CRYPTO
-	select CRYPTO_SKCIPHER
-	select CRYPTO_AES
-	select CRYPTO_XTS
+	select CRYPTO_LIB_AES
 	select CRYPTO_LIB_SHA512
 	help
 	  Files in the folders the host shares can be disks to read only, named on the kernel's

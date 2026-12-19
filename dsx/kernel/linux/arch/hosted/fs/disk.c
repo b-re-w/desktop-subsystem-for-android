@@ -30,8 +30,10 @@
 
 #define pr_fmt(fmt) "hosted_disk: " fmt
 
+#include <crypto/aes.h>
+#include <crypto/b128ops.h>
+#include <crypto/gf128mul.h>
 #include <crypto/sha2.h>
-#include <crypto/skcipher.h>
 #include <linux/bio.h>
 #include <linux/blkdev.h>
 #include <linux/dax.h>
@@ -39,10 +41,10 @@
 #include <linux/init.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
-#include <linux/scatterlist.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/unaligned.h>
 #include <linux/xarray.h>
 
 #include <asm/host.h>
@@ -56,8 +58,8 @@ struct disk {
 	/* The place of each piece that is shown, by the piece's number in the file. */
 	struct xarray pieces;
 	struct mutex showing;
-	/* What every page is encrypted with, NULL for a disk the host has no key for. */
-	struct crypto_sync_skcipher *cipher;
+	/* The keys of every page (data, tweaks), NULL for a disk the host has no key for. */
+	struct crypto_aes_ctx *cipher;
 };
 
 /* The most bytes one call moves through pages of its own. */
@@ -138,29 +140,40 @@ static const struct dax_operations disk_dax_operations = {
 	.zero_page_range	= disk_zero_page_range,
 };
 
-/* Encrypts or decrypts the `length` bytes at `bytes`, whole pages from byte `at` of the disk. */
+/*
+ * Encrypts or decrypts the `length` bytes at `bytes`, whole pages from byte `at` of the disk:
+ * AES-256-XTS, each page a unit whose number is its tweak. The kernel's AES library does it,
+ * which is there from the start, before the crypto API's algorithms are.
+ */
 static int disk_crypt(struct disk *disk, char *bytes, unsigned long at, unsigned long length,
 		      bool encrypt)
 {
-	unsigned long done;
-	int error = 0;
+	unsigned long done, offset;
 
-	for (done = 0; !error && done < length; done += PAGE_SIZE) {
-		SYNC_SKCIPHER_REQUEST_ON_STACK(request, disk->cipher);
-		__le64 tweak[2] = { cpu_to_le64((at + done) >> PAGE_SHIFT), 0 };
-		struct scatterlist page;
+	for (done = 0; done < length; done += PAGE_SIZE) {
+		u8 first[AES_BLOCK_SIZE] = {};
+		le128 tweak;
 
 		/* Never written, or discarded: zeros, as a disk without a key has them. */
 		if (!encrypt && !memchr_inv(bytes + done, 0, PAGE_SIZE))
 			continue;
-		sg_init_one(&page, bytes + done, PAGE_SIZE);
-		skcipher_request_set_sync_tfm(request, disk->cipher);
-		skcipher_request_set_callback(request, 0, NULL, NULL);
-		skcipher_request_set_crypt(request, &page, &page, PAGE_SIZE, tweak);
-		error = encrypt ? crypto_skcipher_encrypt(request) : crypto_skcipher_decrypt(request);
-		skcipher_request_zero(request);
+		put_unaligned_le64((at + done) >> PAGE_SHIFT, first);
+		aes_encrypt(&disk->cipher[1], first, first);
+		memcpy(&tweak, first, sizeof(tweak));
+		for (offset = 0; offset < PAGE_SIZE; offset += AES_BLOCK_SIZE) {
+			le128 *block = (le128 *)(bytes + done + offset);
+
+			le128_xor(block, block, &tweak);
+			if (encrypt)
+				aes_encrypt(&disk->cipher[0], (u8 *)block, (u8 *)block);
+			else
+				aes_decrypt(&disk->cipher[0], (u8 *)block, (u8 *)block);
+			le128_xor(block, block, &tweak);
+			gf128mul_x_ble(&tweak, &tweak);
+		}
+		memzero_explicit(&tweak, sizeof(tweak));
 	}
-	return error;
+	return 0;
 }
 
 /* Moves `length` bytes, whole pages, between `bytes` and the disk's file at byte `at`. */
@@ -274,13 +287,13 @@ static int disk_transfer(struct disk *disk, struct bio *bio, bool write)
 }
 
 /*
- * The cipher of the disk `name`, with a key made for it from the one the host has: NULL when the
- * host has none for it.
+ * The keys of the disk `name`, made for it from the one the host has: one for the data and one
+ * for the tweaks. NULL when the host has none for it.
  */
-static struct crypto_sync_skcipher * __init disk_cipher(const char *name)
+static struct crypto_aes_ctx * __init disk_cipher(const char *name)
 {
 	u8 secret[HOSTED_DISK_KEY], key[SHA512_DIGEST_SIZE];
-	struct crypto_sync_skcipher *cipher;
+	struct crypto_aes_ctx *cipher;
 	long answer;
 	int error;
 
@@ -292,15 +305,18 @@ static struct crypto_sync_skcipher * __init disk_cipher(const char *name)
 	/* Two AES-256 keys, for this disk alone. */
 	hmac_sha512_usingrawkey(secret, sizeof(secret), name, strlen(name), key);
 	memzero_explicit(secret, sizeof(secret));
-	cipher = crypto_alloc_sync_skcipher("xts(aes)", 0, 0);
-	if (!IS_ERR(cipher)) {
-		error = crypto_sync_skcipher_setkey(cipher, key, sizeof(key));
-		if (error) {
-			crypto_free_sync_skcipher(cipher);
-			cipher = ERR_PTR(error);
-		}
+	cipher = kmalloc_array(2, sizeof(*cipher), GFP_KERNEL);
+	error = -ENOMEM;
+	if (cipher) {
+		error = aes_expandkey(&cipher[0], key, AES_KEYSIZE_256);
+		if (!error)
+			error = aes_expandkey(&cipher[1], key + AES_KEYSIZE_256, AES_KEYSIZE_256);
 	}
 	memzero_explicit(key, sizeof(key));
+	if (error) {
+		kfree_sensitive(cipher);
+		return ERR_PTR(error);
+	}
 	return cipher;
 }
 
@@ -445,8 +461,7 @@ undax:
 		put_dax(dax);
 	}
 close:
-	if (disk->cipher)
-		crypto_free_sync_skcipher(disk->cipher);
+	kfree_sensitive(disk->cipher);
 	hosted_host->file_close(disk->open);
 free:
 	kfree(disk);
