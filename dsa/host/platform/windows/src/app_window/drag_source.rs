@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_host_core::compositor::window_tasks::WindowTasks;
-use dsa_host_core::drag::{DragOffer, DragOut, DragRead, READ_BYTES};
+use dsa_host_core::drag::{DragChunk, DragOffer, DragOut, DragRead, READ_BYTES};
 use dsa_host_core::host_api::HostApiClient;
 use windows::core::{implement, Ref, BOOL, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{
@@ -43,33 +43,86 @@ use windows::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
+use dsa_host_core::drag::{DragConnection, DragOutError, DragOutService};
+
 use super::accessibility::ApiConnect;
+use crate::window_names::WindowNames;
 
 /// Sent to a task window with a boxed [`PendingDrag`] in `lparam`: an app's drag to start on
 /// the host.
 pub const WM_APP_DRAG_OUT: u32 = WM_APP + 6;
 
-/// The build the window host names itself by when it drags out of a window.
-const BUILD: &str = "dsa-app-window drag";
-
 /// Asks the service whether an app drags out of the window `hwnd` (as an integer) that the
 /// press left at `out`.
 pub type DragStarter = Arc<dyn Fn(isize, DragOut) + Send + Sync>;
+
+/// DSA's service, as a task window asks it about drags out: the local API, dialled once for
+/// each question.
+pub struct ServiceDrags {
+    connect: ApiConnect,
+}
+
+impl ServiceDrags {
+    /// The build the window host names itself by when it drags out of a window.
+    const BUILD: &'static str = "dsa-app-window drag";
+
+    /// Asks through the local API that `connect` dials.
+    pub fn new(connect: ApiConnect) -> ServiceDrags {
+        ServiceDrags { connect }
+    }
+}
+
+impl DragOutService for ServiceDrags {
+    fn drag_out(
+        &self,
+        out: DragOut,
+    ) -> Result<Option<(DragOffer, Box<dyn DragConnection>)>, DragOutError> {
+        let mut connector = (self.connect)();
+        let mut client =
+            HostApiClient::connect(&mut *connector, Self::BUILD, Duration::from_secs(5)).map_err(
+                |error| {
+                    DragOutError::Unreached(format!("the DSA service cannot be reached: {error}"))
+                },
+            )?;
+        match client.drag_out(out) {
+            Ok(Some(offer)) => Ok(Some((offer, Box::new(ServiceDrag(client))))),
+            Ok(None) => Ok(None),
+            Err(error) => Err(DragOutError::Failed(error.to_string())),
+        }
+    }
+}
+
+/// A drag on its connection to DSA's local API.
+struct ServiceDrag(HostApiClient);
+
+impl DragConnection for ServiceDrag {
+    fn read_drag(&mut self, read: DragRead) -> Result<DragChunk, String> {
+        self.0.read_drag(read).map_err(|why| why.to_string())
+    }
+
+    fn end_drag(&mut self, drag_id: u32, dropped: bool) -> Result<(), String> {
+        self.0
+            .end_drag(drag_id, dropped)
+            .map_err(|why| why.to_string())
+    }
+}
 
 /// What the window thread starts a host drag with: the offer, and the connection that reads
 /// its files and ends it.
 pub struct PendingDrag {
     offer: DragOffer,
-    client: Arc<Mutex<HostApiClient>>,
+    client: Arc<Mutex<Box<dyn DragConnection>>>,
     note: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
-/// The starter of a window host: each question goes to the service at `api` on a thread of
-/// its own, one at a time, about the task the window shows (as `tasks` says); `note` logs.
+/// The starter of a window host: each question goes to `service` on a thread of its own, one
+/// at a time, about the task the window shows (as `tasks` says); `note` logs. The thread is
+/// named from `names`.
 pub fn starter(
-    api: ApiConnect,
+    service: Arc<dyn DragOutService>,
     tasks: WindowTasks,
     note: Arc<dyn Fn(&str) + Send + Sync>,
+    names: &'static WindowNames,
 ) -> DragStarter {
     let busy = Arc::new(AtomicBool::new(false));
     Arc::new(move |hwnd, out| {
@@ -78,12 +131,12 @@ pub fn starter(
         }
         // A window a task took over after a GPU reset knows only the task it opened for.
         let out = tasks.drag_out(out);
-        let (api, worker_note, worker_busy) =
-            (Arc::clone(&api), Arc::clone(&note), Arc::clone(&busy));
+        let (service, worker_note, worker_busy) =
+            (Arc::clone(&service), Arc::clone(&note), Arc::clone(&busy));
         let spawned = std::thread::Builder::new()
-            .name("dsa-app-window-drag".into())
+            .name(names.thread("app-window-drag"))
             .spawn(move || {
-                ask(&api, &worker_note, hwnd, out);
+                ask(&*service, &worker_note, hwnd, out);
                 worker_busy.store(false, Ordering::Release);
             });
         if let Err(error) = spawned {
@@ -94,22 +147,20 @@ pub fn starter(
 }
 
 /// Asks the service, and hands an offer to the window thread.
-fn ask(api: &ApiConnect, note: &Arc<dyn Fn(&str) + Send + Sync>, hwnd: isize, out: DragOut) {
-    let mut connector = api();
-    let mut client = match HostApiClient::connect(&mut *connector, BUILD, Duration::from_secs(5)) {
-        Ok(client) => client,
-        Err(error) => {
-            note(&format!(
-                "a drag out of task {}: the DSA service cannot be reached: {error}",
-                out.task_id
-            ));
+fn ask(
+    service: &dyn DragOutService,
+    note: &Arc<dyn Fn(&str) + Send + Sync>,
+    hwnd: isize,
+    out: DragOut,
+) {
+    let (offer, client) = match service.drag_out(out) {
+        Ok(Some(offered)) => offered,
+        Ok(None) => return,
+        Err(DragOutError::Unreached(why)) => {
+            note(&format!("a drag out of task {}: {why}", out.task_id));
             return;
         }
-    };
-    let offer = match client.drag_out(out) {
-        Ok(Some(offer)) => offer,
-        Ok(None) => return,
-        Err(error) => {
+        Err(DragOutError::Failed(error)) => {
             note(&format!(
                 "a drag out of task {} did not start: {error}",
                 out.task_id
@@ -228,11 +279,14 @@ struct DataObject {
     /// UTF-16 text with its NUL, when the drag carries text.
     text: Option<Vec<u16>>,
     drag_id: u32,
-    client: Arc<Mutex<HostApiClient>>,
+    client: Arc<Mutex<Box<dyn DragConnection>>>,
 }
 
 impl DataObject {
-    fn new(offer: &DragOffer, client: Arc<Mutex<HostApiClient>>) -> Result<DataObject, String> {
+    fn new(
+        offer: &DragOffer,
+        client: Arc<Mutex<Box<dyn DragConnection>>>,
+    ) -> Result<DataObject, String> {
         let files: Vec<_> = offer.files().collect();
         let descriptor = (!files.is_empty()).then(|| {
             file_group_descriptor(
@@ -415,7 +469,7 @@ struct GuestFile {
     item: u32,
     size: Option<u64>,
     position: std::cell::Cell<u64>,
-    client: Arc<Mutex<HostApiClient>>,
+    client: Arc<Mutex<Box<dyn DragConnection>>>,
 }
 
 impl ISequentialStream_Impl for GuestFile_Impl {
@@ -704,9 +758,10 @@ mod tests {
         let said = Arc::clone(&notes);
         let tasks = WindowTasks::new();
         let start = starter(
-            api,
+            Arc::new(ServiceDrags::new(api)),
             tasks.clone(),
             Arc::new(move |line: &str| said.lock().unwrap().push(line.to_string())),
+            &crate::window_names::DSA_WINDOW_NAMES,
         );
 
         // Window 3 opened for a task that ended after a GPU reset; task 7 took it over.

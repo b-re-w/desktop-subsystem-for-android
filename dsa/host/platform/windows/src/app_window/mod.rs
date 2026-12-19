@@ -265,9 +265,10 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         drags: setup.accessibility.clone().map(|api| {
             let log = log.clone();
             drag_source::starter(
-                api,
+                Arc::new(drag_source::ServiceDrags::new(api)),
                 tasks.clone(),
                 Arc::new(move |line: &str| note(log.as_deref(), line)),
+                &crate::window_names::DSA_WINDOW_NAMES,
             )
         }),
         package: setup.package.clone(),
