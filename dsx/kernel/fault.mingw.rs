@@ -52,6 +52,29 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             &mut *(*exception).ContextRecord,
         )
     };
+    // A thread stopped for an interrupt while the system still handled the fault of one of its
+    // instructions: the fault is that instruction's, with the registers it had.
+    if let Some(frame) = crate::interrupt::before_entry(context.Rip, context.Rsp) {
+        use crate::interrupt::*;
+        context.R15 = frame[R15];
+        context.R14 = frame[R14];
+        context.R13 = frame[R13];
+        context.R12 = frame[R12];
+        context.Rbp = frame[BP];
+        context.Rbx = frame[BX];
+        context.R11 = frame[R11];
+        context.R10 = frame[R10];
+        context.R9 = frame[R9];
+        context.R8 = frame[R8];
+        context.Rax = frame[AX];
+        context.Rcx = frame[CX];
+        context.Rdx = frame[DX];
+        context.Rsi = frame[SI];
+        context.Rdi = frame[DI];
+        context.Rip = frame[IP];
+        context.EFlags = frame[FLAGS] as u32;
+        context.Rsp = frame[SP];
+    }
     let touched = || (record.NumberParameters >= 2).then(|| record.ExceptionInformation[1] as u64);
     // Whether what is below the thread's stack is as it was.
     let here = std::ptr::from_ref(&touched) as u64;
