@@ -571,7 +571,8 @@ use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::gapps;
 use dsa_host_core::graphics_state::GraphicsState;
 use dsa_host_core::host_api::{
-    ClientError, HostApiClient, NetworkStatus, Status, StatusNews, StatusStream, TaskList,
+    ClientError, HostApiClient, NetworkStatus, ProgramPhase, Status, StatusNews, StatusStream,
+    TaskList,
 };
 use dsa_host_core::memory::MemorySnapshot;
 use dsa_host_core::native_abi;
@@ -3660,6 +3661,18 @@ pub fn describe_background(apps: &[BackgroundApp], media: &[MediaSession]) -> St
     lines.join("\n")
 }
 
+/// The name of `phase` as `dsa status --json` writes it, such as `stopping_android`.
+fn phase_name(phase: ProgramPhase) -> &'static str {
+    match phase {
+        ProgramPhase::Downloading => "downloading",
+        ProgramPhase::StoppingGuest => "stopping_android",
+        ProgramPhase::Installing => "installing",
+        ProgramPhase::Restarting => "restarting",
+        ProgramPhase::Applied => "applied",
+        ProgramPhase::Failed => "failed",
+    }
+}
+
 /// `status` as one JSON object.
 pub fn status_json(status: &Status) -> Value {
     json!({
@@ -3691,7 +3704,7 @@ pub fn status_json(status: &Status) -> Value {
         "update_notice": status.update_notice,
         "problem": status.problem,
         "program_update": status.program_update.as_ref().map(|progress| json!({
-            "phase": progress.phase.as_str(),
+            "phase": phase_name(progress.phase),
             "version": progress.version,
             "in_progress": progress.phase.in_progress(),
         })),
@@ -7615,7 +7628,7 @@ pub fn follow_status_json(
                     line
                 }
                 StatusNews::SettingsChanged => json!({ "event": "settings" }),
-                StatusNews::AndroidVersionsChanged => json!({ "event": "android_versions" }),
+                StatusNews::VersionsChanged => json!({ "event": "android_versions" }),
             };
             (*said.borrow_mut())(line);
         },

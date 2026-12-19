@@ -1631,7 +1631,7 @@ fn fr15_the_status_reports_each_phase_of_an_update_until_the_new_version_runs() 
     );
     assert_eq!(
         old.stops.lock().unwrap().as_slice(),
-        &[progress(ProgramPhase::StoppingAndroid, "0.1.1")],
+        &[progress(ProgramPhase::StoppingGuest, "0.1.1")],
         "stopping Android before setup runs"
     );
     assert_eq!(
@@ -1734,7 +1734,7 @@ fn fr15_an_update_refused_because_android_did_not_stop_reports_no_phase() {
     assert!(why.to_string().contains("did not stop in time"), "{why}");
     assert_eq!(
         service.stops.lock().unwrap().as_slice(),
-        &[progress(ProgramPhase::StoppingAndroid, "0.1.1")]
+        &[progress(ProgramPhase::StoppingGuest, "0.1.1")]
     );
     assert_eq!(
         status_on_desktop(&service.status),

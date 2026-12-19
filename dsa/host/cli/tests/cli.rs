@@ -2115,7 +2115,7 @@ fn fr15_dsa_status_says_how_far_an_update_of_dsa_has_got() {
             "downloading DSA 0.1.11",
         ),
         (
-            ProgramPhase::StoppingAndroid,
+            ProgramPhase::StoppingGuest,
             "stopping_android",
             "stopping Android to install DSA 0.1.11",
         ),

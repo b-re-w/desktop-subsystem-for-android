@@ -1222,8 +1222,8 @@ pub trait UserAndroids: Send + Sync {
 pub enum ProgramPhase {
     /// The new version's setup file is being downloaded.
     Downloading,
-    /// Every user's Android is being stopped so setup can run.
-    StoppingAndroid,
+    /// Every user's guest is being stopped so setup can run.
+    StoppingGuest,
     /// Setup is installing the new version; it stops the service and starts the new one.
     Installing,
     /// Setup has installed the new version and the service is restarting into it.
@@ -1235,18 +1235,6 @@ pub enum ProgramPhase {
 }
 
 impl ProgramPhase {
-    /// The phase's name as `dsa status --json` writes it, such as `stopping_android`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ProgramPhase::Downloading => "downloading",
-            ProgramPhase::StoppingAndroid => "stopping_android",
-            ProgramPhase::Installing => "installing",
-            ProgramPhase::Restarting => "restarting",
-            ProgramPhase::Applied => "applied",
-            ProgramPhase::Failed => "failed",
-        }
-    }
-
     /// Whether the update is still under way, so the user should leave DSA alone.
     pub fn in_progress(self) -> bool {
         !matches!(self, ProgramPhase::Applied | ProgramPhase::Failed)
@@ -1255,7 +1243,7 @@ impl ProgramPhase {
     fn to_wire(self) -> types::ProgramUpdatePhase {
         match self {
             ProgramPhase::Downloading => types::ProgramUpdatePhase::Downloading,
-            ProgramPhase::StoppingAndroid => types::ProgramUpdatePhase::StoppingAndroid,
+            ProgramPhase::StoppingGuest => types::ProgramUpdatePhase::StoppingAndroid,
             ProgramPhase::Installing => types::ProgramUpdatePhase::Installing,
             ProgramPhase::Restarting => types::ProgramUpdatePhase::Restarting,
             ProgramPhase::Applied => types::ProgramUpdatePhase::Applied,
@@ -1266,7 +1254,7 @@ impl ProgramPhase {
     fn from_wire(phase: i32) -> Option<ProgramPhase> {
         Some(match types::ProgramUpdatePhase::try_from(phase).ok()? {
             types::ProgramUpdatePhase::Downloading => ProgramPhase::Downloading,
-            types::ProgramUpdatePhase::StoppingAndroid => ProgramPhase::StoppingAndroid,
+            types::ProgramUpdatePhase::StoppingAndroid => ProgramPhase::StoppingGuest,
             types::ProgramUpdatePhase::Installing => ProgramPhase::Installing,
             types::ProgramUpdatePhase::Restarting => ProgramPhase::Restarting,
             types::ProgramUpdatePhase::Applied => ProgramPhase::Applied,
@@ -1313,7 +1301,7 @@ impl fmt::Display for ProgramProgress {
         let version = &self.version;
         match self.phase {
             ProgramPhase::Downloading => write!(f, "downloading DSA {version}"),
-            ProgramPhase::StoppingAndroid => write!(
+            ProgramPhase::StoppingGuest => write!(
                 f,
                 "stopping Android to install DSA {version}; do not close DSA or start Android \
                  apps until the update is done"
@@ -7312,7 +7300,7 @@ pub enum StatusNews {
     /// reads the ones it uses again.
     SettingsChanged,
     /// What [`HostApiClient::android_versions`] answers changed; it asks again.
-    AndroidVersionsChanged,
+    VersionsChanged,
 }
 
 /// The tasks of the caller's Android as the service reported them.
@@ -9119,7 +9107,7 @@ impl StatusStream {
             }) => Ok(Some(StatusNews::SettingsChanged)),
             Ok(Envelope {
                 body: Some(Body::AndroidVersionsChanged(_)),
-            }) => Ok(Some(StatusNews::AndroidVersionsChanged)),
+            }) => Ok(Some(StatusNews::VersionsChanged)),
             Ok(_) => Err(ClientError::Malformed("expected a status".into())),
             Err(error) => Err(ClientError::Malformed(error.to_string())),
         }
