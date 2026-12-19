@@ -276,9 +276,10 @@ fn pipe() -> (File, File) {
 /// What the run waits for now, said when its bound ([`bound`]) passes.
 static WAITING: std::sync::Mutex<&str> = std::sync::Mutex::new("its start");
 /// How long the run inside and the run outside may take, each: the test's own bound, so that a
-/// run that stops ends with what it waited for instead of holding the job.
-const INSIDE_LIMIT: Duration = Duration::from_secs(90);
-const OUTSIDE_LIMIT: Duration = Duration::from_secs(150);
+/// run that stops ends with what it waited for instead of holding the job. The run outside's
+/// is the shorter: it ends first, and as root it shows where the run inside waits too.
+const INSIDE_LIMIT: Duration = Duration::from_secs(150);
+const OUTSIDE_LIMIT: Duration = Duration::from_secs(90);
 
 /// Says what the run waits for from now on.
 fn waiting(what: &'static str) {
@@ -403,7 +404,8 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
     for line in BufReader::new(from_inside).lines() {
         let line = line.unwrap();
         eprintln!("inside: {line}");
-        let Some(ports) = line.strip_prefix(LISTENING) else {
+        // The test harness inside writes the test's name before it, on the same line.
+        let Some((_, ports)) = line.split_once(LISTENING) else {
             continue;
         };
         // The guest listens on the host's network: the host's programs reach it at the host's
