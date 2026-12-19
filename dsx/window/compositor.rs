@@ -64,6 +64,9 @@ pub mod caption_pieces;
 #[path = "compositor/device_recovery.mingw.rs"]
 pub mod device_recovery;
 pub mod display_model;
+#[cfg(target_os = "macos")]
+#[path = "compositor/dock_menu.macos.rs"]
+pub mod dock_menu;
 pub mod early_frames;
 #[cfg(windows)]
 #[path = "compositor/fluent.mingw.rs"]
@@ -96,6 +99,9 @@ pub mod idle_device;
 pub mod log;
 pub mod manager_looks;
 pub mod manager_wake;
+#[cfg(target_os = "macos")]
+#[path = "compositor/menu_bar.macos.rs"]
+pub mod menu_bar;
 #[cfg(target_os = "macos")]
 #[path = "compositor/metal.macos.rs"]
 pub mod metal;
@@ -158,6 +164,7 @@ pub mod window_manager;
 #[path = "compositor/window_marks.mingw.rs"]
 pub mod window_marks;
 pub mod window_menu;
+pub mod window_menu_bar;
 pub mod window_mode;
 pub mod window_monitor;
 pub mod window_reconnect;
