@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use dsa_host_core::compositor::window_hosts::HostId;
+use crate::compositor::window_hosts::HostId;
 
 /// What is told when which windows are covered may have changed.
 pub type CoversChanged = Arc<dyn Fn() + Send + Sync>;

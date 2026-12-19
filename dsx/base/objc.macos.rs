@@ -194,6 +194,39 @@ pub fn bytes_of(data: *mut AnyObject) -> Vec<u8> {
 /// it, and hands it to the parts of the core that need the main thread.
 pub type OnMain = fn(Box<dyn FnOnce() + Send>);
 
+extern "C" fn run_boxed(context: *mut c_void) {
+    let work = unsafe { Box::from_raw(context as *mut Box<dyn FnOnce() + Send>) };
+    // A panic in one piece of work must not unwind into the run loop and take the whole
+    // program down; it is reported and the run loop goes on.
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+        eprintln!("a piece of work for the main thread failed and was skipped");
+    }
+}
+
+/// Runs `work` on the main thread: now if this is the main thread, otherwise on its next turn
+/// of the run loop.
+pub fn on_main(work: impl FnOnce() + Send + 'static) {
+    if is_main_thread() {
+        work();
+        return;
+    }
+    let boxed: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(work));
+    unsafe {
+        dispatch_async_f(
+            &_dispatch_main_q as *const c_void,
+            Box::into_raw(boxed) as *mut c_void,
+            run_boxed,
+        );
+    }
+}
+
+/// [`on_main`] as the parts that are handed a way to the main thread take it ([`OnMain`]).
+pub const ON_MAIN: OnMain = on_main_boxed;
+
+fn on_main_boxed(work: Box<dyn FnOnce() + Send>) {
+    on_main(work);
+}
+
 /// Whether this is the process's main thread, the only one AppKit may be used from.
 pub fn is_main_thread() -> bool {
     unsafe { pthread_main_np() == 1 }
