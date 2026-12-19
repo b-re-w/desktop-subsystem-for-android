@@ -12596,6 +12596,7 @@ class HostProgramDeviceTests(unittest.TestCase):
         openers = re.findall(r"\(allow\s+(\S+)\s+(dsa_host_\w+_device)\s+\(\s*chr_file", policy)
         self.assertEqual(sorted(openers), [
             ("dsa_channeld", "dsa_host_control_device"),
+            ("dsa_files", "dsa_host_files_device"),
             ("dsa_keymint_key", "dsa_host_keymint_device"),
             ("hal_audio_server", "dsa_host_audio_device"),
             ("hal_camera_server", "dsa_host_camera_device"),
@@ -12618,7 +12619,8 @@ class HostProgramDeviceTests(unittest.TestCase):
 
     def test_pr1_every_program_the_guest_asks_for_has_a_device(self):
         asked = set()
-        for path in [*self.GUEST.glob("*/src/*.cpp"), self.GUEST / "channeld/src/main.rs"]:
+        for path in [*self.GUEST.glob("*/src/*.cpp"), self.GUEST / "channeld/src/main.rs",
+                     self.GUEST / "channeld/src/guest_files.rs"]:
             text = path.read_text(encoding="utf-8")
             asked |= set(re.findall(r'connectToHost\("([^"]+)"', text))
             asked |= set(re.findall(r'HostStream>\([^,]+, "([^"]+)"', text))
