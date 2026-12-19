@@ -18,6 +18,8 @@ dsx-hal.workspace = true
 # The settings store keeps which host folders a guest shows, and each app's window settings.
 dsx-files.workspace = true
 dsx-window.workspace = true
+# The state of a guest's session, and the wait of a follower for the service.
+dsx-process.workspace = true
 # The local API's messages, handshake and codec.
 dsx-protocol.workspace = true
 dsx-transport.workspace = true

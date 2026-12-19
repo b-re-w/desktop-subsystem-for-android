@@ -195,6 +195,23 @@ pub struct GraphicsRefusal {
     pub detail: String,
 }
 
+/// What a call that uses a client up (a watch) takes: the client itself, or a subsystem's own
+/// client built on it.
+pub trait IntoClient {
+    /// The subsystem the client is made for.
+    type Subsystem: Subsystem;
+
+    fn into_client(self) -> Client<Self::Subsystem>;
+}
+
+impl<S: Subsystem> IntoClient for Client<S> {
+    type Subsystem = S;
+
+    fn into_client(self) -> Client<S> {
+        self
+    }
+}
+
 /// The client end of the local API.
 pub struct Client<S> {
     connection: Box<dyn Connection>,

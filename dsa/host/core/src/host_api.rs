@@ -50,7 +50,6 @@
 use crate::queue::{Bell, Receiver};
 use std::any::Any;
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -63,7 +62,7 @@ use dsa_protocol::host_api::{decode, encode, local_hello, send, service_accept};
 use dsa_transport::local::{LocalListener, Peer};
 use dsa_transport::{Closer, Connection, Connector, FrameSender, Stop, TransportError};
 pub(crate) use dsx_api::client::wait_limit;
-use dsx_api::client::{ranges_from_wire, ranges_to_wire, Client, Subsystem};
+use dsx_api::client::{ranges_from_wire, ranges_to_wire, Client, IntoClient, Subsystem};
 pub use dsx_api::client::{
     GraphicsMemoryList, GraphicsPiece, GraphicsRefusal, ProgramUpdate, UNTIL_CLOSED,
 };
@@ -1217,110 +1216,11 @@ pub trait UserAndroids: Send + Sync {
     }
 }
 
-/// How far an update of DSA itself has got.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ProgramPhase {
-    /// The new version's setup file is being downloaded.
-    Downloading,
-    /// Every user's guest is being stopped so setup can run.
-    StoppingGuest,
-    /// Setup is installing the new version; it stops the service and starts the new one.
-    Installing,
-    /// Setup has installed the new version and the service is restarting into it.
-    Restarting,
-    /// The service is the version an update has just installed.
-    Applied,
-    /// The update failed and the version before it is still installed.
-    Failed,
-}
-
-impl ProgramPhase {
-    /// Whether the update is still under way, so the user should leave DSA alone.
-    pub fn in_progress(self) -> bool {
-        !matches!(self, ProgramPhase::Applied | ProgramPhase::Failed)
-    }
-
-    fn to_wire(self) -> types::ProgramUpdatePhase {
-        match self {
-            ProgramPhase::Downloading => types::ProgramUpdatePhase::Downloading,
-            ProgramPhase::StoppingGuest => types::ProgramUpdatePhase::StoppingAndroid,
-            ProgramPhase::Installing => types::ProgramUpdatePhase::Installing,
-            ProgramPhase::Restarting => types::ProgramUpdatePhase::Restarting,
-            ProgramPhase::Applied => types::ProgramUpdatePhase::Applied,
-            ProgramPhase::Failed => types::ProgramUpdatePhase::Failed,
-        }
-    }
-
-    fn from_wire(phase: i32) -> Option<ProgramPhase> {
-        Some(match types::ProgramUpdatePhase::try_from(phase).ok()? {
-            types::ProgramUpdatePhase::Downloading => ProgramPhase::Downloading,
-            types::ProgramUpdatePhase::StoppingAndroid => ProgramPhase::StoppingGuest,
-            types::ProgramUpdatePhase::Installing => ProgramPhase::Installing,
-            types::ProgramUpdatePhase::Restarting => ProgramPhase::Restarting,
-            types::ProgramUpdatePhase::Applied => ProgramPhase::Applied,
-            types::ProgramUpdatePhase::Failed => ProgramPhase::Failed,
-            types::ProgramUpdatePhase::Unspecified => return None,
-        })
-    }
-}
+/// How far an update of DSA itself has got: the shared core's.
+pub use dsx_api::status::ProgramPhase;
 
 /// Where an update of DSA itself stands.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ProgramProgress {
-    pub phase: ProgramPhase,
-    /// The version being installed, or the one installed or that failed.
-    pub version: String,
-}
-
-impl ProgramProgress {
-    pub fn new(phase: ProgramPhase, version: impl Into<String>) -> ProgramProgress {
-        ProgramProgress {
-            phase,
-            version: version.into(),
-        }
-    }
-
-    fn to_wire(&self) -> types::ProgramUpdateProgress {
-        types::ProgramUpdateProgress {
-            phase: self.phase.to_wire() as i32,
-            version: self.version.clone(),
-        }
-    }
-
-    fn from_wire(progress: &types::ProgramUpdateProgress) -> Option<ProgramProgress> {
-        Some(ProgramProgress {
-            phase: ProgramPhase::from_wire(progress.phase)?,
-            version: progress.version.clone(),
-        })
-    }
-}
-
-impl fmt::Display for ProgramProgress {
-    /// What the update is doing, in words for the user.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let version = &self.version;
-        match self.phase {
-            ProgramPhase::Downloading => write!(f, "downloading DSA {version}"),
-            ProgramPhase::StoppingGuest => write!(
-                f,
-                "stopping Android to install DSA {version}; do not close DSA or start Android \
-                 apps until the update is done"
-            ),
-            ProgramPhase::Installing => write!(
-                f,
-                "installing DSA {version}; do not close DSA or start Android apps until the \
-                 update is done"
-            ),
-            ProgramPhase::Restarting => write!(
-                f,
-                "DSA is restarting to finish the update to {version}; do not close DSA or \
-                 start Android apps until it is done"
-            ),
-            ProgramPhase::Applied => write!(f, "updated to DSA {version}"),
-            ProgramPhase::Failed => write!(f, "updating to DSA {version} failed"),
-        }
-    }
-}
+pub type ProgramProgress = dsx_api::status::ProgramProgress<Dsa>;
 
 /// Updates DSA itself when a user asks (`dsa update`).
 pub trait UpdateProgram: Send + Sync {
@@ -1479,18 +1379,6 @@ where
         for (_, android) in self.snapshot() {
             android.ring_on_status_change(bell);
         }
-    }
-}
-
-fn to_wire(state: SessionState) -> types::SessionState {
-    match state {
-        SessionState::Stopped => types::SessionState::Stopped,
-        SessionState::Starting => types::SessionState::Starting,
-        SessionState::Active => types::SessionState::Active,
-        SessionState::Dozing => types::SessionState::Dozing,
-        SessionState::Frozen => types::SessionState::Frozen,
-        SessionState::Stopping => types::SessionState::Stopping,
-        SessionState::Stalled => types::SessionState::Stalled,
     }
 }
 
@@ -2096,7 +1984,6 @@ stream_handles!(
     ClipboardStream,
     ShareStream,
     WidgetStream,
-    StatusStream,
     MemoryStream,
     PasskeyCeremonyWatch,
     BackgroundStream,
@@ -2277,19 +2164,6 @@ fn trace_focus(
         if let Some(line) = trace.moved(tree, target, "the host service sent it on") {
             eprintln!("{}", service_focus_trace_line(user, &line));
         }
-    }
-}
-
-fn from_wire(state: i32) -> Option<SessionState> {
-    match types::SessionState::try_from(state).ok()? {
-        types::SessionState::Unspecified => None,
-        types::SessionState::Stopped => Some(SessionState::Stopped),
-        types::SessionState::Starting => Some(SessionState::Starting),
-        types::SessionState::Active => Some(SessionState::Active),
-        types::SessionState::Dozing => Some(SessionState::Dozing),
-        types::SessionState::Frozen => Some(SessionState::Frozen),
-        types::SessionState::Stopping => Some(SessionState::Stopping),
-        types::SessionState::Stalled => Some(SessionState::Stalled),
     }
 }
 
@@ -4302,7 +4176,7 @@ impl HostApiService {
             "watches the status",
             bell,
             |out| {
-                let now = StatusNow::of(&*android);
+                let now = status_now(&*android);
                 if told.as_ref() != Some(&now) {
                     if !out.send(Body::StatusChange(now.to_wire())) {
                         return false;
@@ -7203,7 +7077,7 @@ pub(crate) fn not_a_package(package: &str) -> response::Body {
 
 fn status(android: &dyn UserAndroid) -> response::Body {
     response::Body::Status(types::Status {
-        state: to_wire(android.state()) as i32,
+        state: dsx_api::status::state_to_wire(android.state()) as i32,
         last_reason: android.last_reason().unwrap_or_default(),
         update_notice: android.update_notice().unwrap_or_default(),
         problem: android.problem().unwrap_or_default(),
@@ -7212,96 +7086,26 @@ fn status(android: &dyn UserAndroid) -> response::Body {
 }
 
 /// The caller's Android as the service reported it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Status {
-    pub state: SessionState,
-    pub last_reason: Option<String>,
-    /// News about the Android image, such as an update waiting for the next start.
-    pub update_notice: Option<String>,
-    /// What keeps it from being ready, and what to do, while something does.
-    pub problem: Option<String>,
-    /// Where an update of DSA itself stands, when one is under way or has just ended.
-    pub program_update: Option<ProgramProgress>,
-}
+pub type Status = dsx_api::status::Status<Dsa>;
 
 /// The caller's Android as a watch of the status reports it ([`HostApiClient::watch_status`]):
 /// what [`Status`] says, and the runtime ID of its VM while one runs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusNow {
-    pub state: SessionState,
-    pub last_reason: Option<String>,
-    pub vm_id: Option<String>,
-    /// News about the Android image, as [`Status::update_notice`].
-    pub update_notice: Option<String>,
-    /// What keeps it from being ready, as [`Status::problem`].
-    pub problem: Option<String>,
-    /// Where an update of DSA stands, as [`Status::program_update`].
-    pub program_update: Option<ProgramProgress>,
-}
+pub type StatusNow = dsx_api::status::StatusNow<Dsa>;
 
-impl StatusNow {
-    fn of(android: &dyn UserAndroid) -> StatusNow {
-        StatusNow {
-            state: android.state(),
-            last_reason: android.last_reason(),
-            vm_id: android.vm_id(),
-            update_notice: android.update_notice(),
-            problem: android.problem(),
-            program_update: android.program_update(),
-        }
-    }
-
-    /// The status as [`HostApiClient::status`] gives it.
-    pub fn status(&self) -> Status {
-        Status {
-            state: self.state,
-            last_reason: self.last_reason.clone(),
-            update_notice: self.update_notice.clone(),
-            problem: self.problem.clone(),
-            program_update: self.program_update.clone(),
-        }
-    }
-
-    fn to_wire(&self) -> types::StatusChange {
-        types::StatusChange {
-            state: to_wire(self.state) as i32,
-            last_reason: self.last_reason.clone().unwrap_or_default(),
-            vm_id: self.vm_id.clone().unwrap_or_default(),
-            update_notice: self.update_notice.clone().unwrap_or_default(),
-            problem: self.problem.clone().unwrap_or_default(),
-            program_update: self.program_update.as_ref().map(ProgramProgress::to_wire),
-        }
-    }
-
-    fn from_wire(change: types::StatusChange) -> Result<StatusNow, ClientError> {
-        Ok(StatusNow {
-            state: from_wire(change.state).ok_or_else(|| {
-                ClientError::Malformed(format!("unknown session state {}", change.state))
-            })?,
-            last_reason: Some(change.last_reason).filter(|reason| !reason.is_empty()),
-            vm_id: Some(change.vm_id).filter(|id| !id.is_empty()),
-            update_notice: Some(change.update_notice).filter(|notice| !notice.is_empty()),
-            problem: Some(change.problem).filter(|problem| !problem.is_empty()),
-            program_update: change
-                .program_update
-                .as_ref()
-                .and_then(ProgramProgress::from_wire),
-        })
+/// The status of `android` as a watch of the status tells it.
+fn status_now(android: &dyn UserAndroid) -> StatusNow {
+    StatusNow {
+        state: android.state(),
+        last_reason: android.last_reason(),
+        vm_id: android.vm_id(),
+        update_notice: android.update_notice(),
+        problem: android.problem(),
+        program_update: android.program_update(),
     }
 }
 
 /// What a watch of the status says ([`StatusStream::next`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StatusNews {
-    /// The caller's Android as it is now: the first one when the watch begins, then one for
-    /// each change.
-    Status(StatusNow),
-    /// Settings the caller follows were saved, or where adb auto-connect stands changed; it
-    /// reads the ones it uses again.
-    SettingsChanged,
-    /// What [`HostApiClient::android_versions`] answers changed; it asks again.
-    VersionsChanged,
-}
+pub type StatusNews = dsx_api::status::StatusNews<Dsa>;
 
 /// The tasks of the caller's Android as the service reported them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -7352,20 +7156,9 @@ pub fn ensure_android_for_app(
     api: &mut dyn Connector,
     build: &str,
     timeout: Duration,
-    mut waiting: impl FnMut(),
+    waiting: impl FnMut(),
 ) -> Result<(), String> {
-    let mut client = HostApiClient::connect(&mut *api, build, Duration::from_secs(5))
-        .map_err(|e| format!("Android cannot be started: {e}"))?;
-    let mut told = false;
-    let watch = || HostApiClient::connect(api, build, Duration::from_secs(5))?.watch_status();
-    client
-        .ensure_running(timeout, watch, |_| {
-            if !told {
-                told = true;
-                waiting();
-            }
-        })
-        .map_err(|e| format!("Android did not start: {e}"))
+    dsx_api::status::ensure_guest_for_app::<Dsa>(api, build, timeout, waiting)
 }
 
 fn graphics_piece_to_wire(piece: &crate::graphics_memory::Piece) -> types::GraphicsMemoryPiece {
@@ -7417,6 +7210,14 @@ impl Deref for HostApiClient {
 impl DerefMut for HostApiClient {
     fn deref_mut(&mut self) -> &mut Client<Dsa> {
         &mut self.0
+    }
+}
+
+impl IntoClient for HostApiClient {
+    type Subsystem = Dsa;
+
+    fn into_client(self) -> Client<Dsa> {
+        self.0
     }
 }
 
@@ -7476,20 +7277,6 @@ impl HostApiClient {
         self.0.watch_geocoding()
     }
 
-    pub fn status(&mut self) -> Result<Status, ClientError> {
-        self.call(request::Body::GetStatus(types::GetStatus {}))
-    }
-
-    /// Asks for the caller's Android to start. Returns the state right after the request.
-    pub fn start(&mut self) -> Result<Status, ClientError> {
-        self.call(request::Body::StartSession(types::StartSession {}))
-    }
-
-    /// Asks for the caller's Android to stop. Returns the state right after the request.
-    pub fn stop(&mut self) -> Result<Status, ClientError> {
-        self.call(request::Body::StopSession(types::StopSession {}))
-    }
-
     /// Erases the caller's Android data (installed apps, accounts and app data) and puts a
     /// fresh data disk in its place. Android is stopped first; the system image and the
     /// settings stay. Waits as long as stopping Android and making the disk take.
@@ -7503,12 +7290,6 @@ impl HostApiClient {
                 "expected the answer that the data was reset".into(),
             )),
         }
-    }
-
-    /// Freezes the caller's Android until a task window is shown again. Returns the state
-    /// right after the request.
-    pub fn freeze(&mut self) -> Result<Status, ClientError> {
-        self.call(request::Body::FreezeSession(types::FreezeSession {}))
     }
 
     /// Tells the service whether the caller's window manager can turn the host's touch
@@ -7794,62 +7575,6 @@ impl HostApiClient {
             _ => Err(ClientError::Malformed(
                 "expected how the uninstall went".into(),
             )),
-        }
-    }
-
-    /// Makes sure the caller's Android is ready: starts it when it is stopped, and waits at
-    /// most `timeout` for it to have finished booting with its agent connected. `waiting` is
-    /// called once whenever the state it waits through changes, so the caller can show
-    /// progress. A start that fails, or an Android that has stalled, is an error carrying the
-    /// reason the service gives.
-    ///
-    /// It waits on a watch of the status ([`HostApiClient::watch_status`]) that `watch` opens
-    /// on a connection of its own the first time it has to wait, which tells each change as it
-    /// happens; the time limit bounds that one wait, and nothing asks on a timer.
-    pub fn ensure_running(
-        &mut self,
-        timeout: Duration,
-        watch: impl FnOnce() -> Result<StatusStream, ClientError>,
-        mut waiting: impl FnMut(SessionState),
-    ) -> Result<(), ClientError> {
-        let deadline = Instant::now() + timeout;
-        let mut status = self.status()?;
-        let mut started = false;
-        let mut last = None;
-        let mut watch = Some(watch);
-        let mut stream: Option<StatusStream> = None;
-        loop {
-            match status.state {
-                SessionState::Active | SessionState::Dozing | SessionState::Frozen => return Ok(()),
-                SessionState::Stalled => {
-                    return Err(ClientError::Service {
-                        code: ErrorCode::Unavailable,
-                        detail: status.problem.unwrap_or_else(|| {
-                            "Android runs but has taken too long to be ready".into()
-                        }),
-                    })
-                }
-                SessionState::Stopped if started => {
-                    return Err(ClientError::Service {
-                        code: ErrorCode::Unavailable,
-                        detail: status
-                            .last_reason
-                            .unwrap_or_else(|| "Android stopped while it was starting".into()),
-                    })
-                }
-                SessionState::Stopped => {
-                    started = true;
-                    status = self.start()?;
-                    continue;
-                }
-                SessionState::Starting | SessionState::Stopping => {}
-            }
-            if last != Some(status.state) {
-                last = Some(status.state);
-                waiting(status.state);
-            }
-            // A start asked for while it was stopping goes in once it has stopped.
-            status = next_status(&mut stream, &mut watch, deadline)?;
         }
     }
 
@@ -8191,22 +7916,19 @@ impl HostApiClient {
         }
     }
 
-    /// Watches the state of the caller's Android, why it last stopped and its VM, and the
-    /// saves of settings. The first [`StatusStream::next`] gives the state as it is; each later
-    /// one waits for a change. The connection carries nothing else from here on, so the client
-    /// is used up.
-    pub fn watch_status(mut self) -> Result<StatusStream, ClientError> {
-        match self.exchange(
-            request::Body::WatchStatus(types::WatchStatus {}),
-            self.timeout(),
-        )? {
-            response::Body::Done(_) => Ok(StatusStream {
-                connection: self.0.into_connection(),
-            }),
-            _ => Err(ClientError::Malformed(
-                "expected the answer that the status is watched".into(),
-            )),
-        }
+    /// As [`Client::watch_status`]: the client is used up.
+    pub fn watch_status(self) -> Result<StatusStream, ClientError> {
+        self.0.watch_status()
+    }
+
+    /// As [`Client::start`], under the path the window code names it by.
+    pub fn start(&mut self) -> Result<Status, ClientError> {
+        self.0.start()
+    }
+
+    /// As [`Client::stop`], under the path the window code names it by.
+    pub fn stop(&mut self) -> Result<Status, ClientError> {
+        self.0.stop()
     }
 
     /// Watches the notifications of the caller's Android. The connection carries nothing
@@ -8599,24 +8321,6 @@ impl HostApiClient {
             _ => Err(ClientError::Malformed(
                 "expected the widgets there are now".into(),
             )),
-        }
-    }
-
-    fn call(&mut self, body: request::Body) -> Result<Status, ClientError> {
-        match self.exchange(body, self.timeout())? {
-            response::Body::Status(status) => Ok(Status {
-                state: from_wire(status.state).ok_or_else(|| {
-                    ClientError::Malformed(format!("unknown session state {}", status.state))
-                })?,
-                last_reason: Some(status.last_reason).filter(|reason| !reason.is_empty()),
-                update_notice: Some(status.update_notice).filter(|notice| !notice.is_empty()),
-                problem: Some(status.problem).filter(|problem| !problem.is_empty()),
-                program_update: status
-                    .program_update
-                    .as_ref()
-                    .and_then(ProgramProgress::from_wire),
-            }),
-            _ => Err(ClientError::Malformed("expected a status".into())),
         }
     }
 }
@@ -9085,71 +8789,7 @@ impl NotificationStream {
 
 /// The state of the caller's Android and every change to it, and the saves of settings, from
 /// [`HostApiClient::watch_status`].
-pub struct StatusStream {
-    connection: Box<dyn Connection>,
-}
-
-impl StatusStream {
-    /// What the service says next, waiting at most `timeout` ([`UNTIL_CLOSED`]: with no
-    /// limit). `Ok(None)` means nothing came in time; an error means the connection has ended.
-    pub fn next(&mut self, timeout: Duration) -> Result<Option<StatusNews>, ClientError> {
-        let frame = match self.connection.recv(wait_limit(timeout)) {
-            Ok(frame) => frame,
-            Err(TransportError::Timeout) => return Ok(None),
-            Err(error) => return Err(ClientError::Transport(error)),
-        };
-        match decode(&frame) {
-            Ok(Envelope {
-                body: Some(Body::StatusChange(change)),
-            }) => StatusNow::from_wire(change).map(|now| Some(StatusNews::Status(now))),
-            Ok(Envelope {
-                body: Some(Body::SettingsChanged(_)),
-            }) => Ok(Some(StatusNews::SettingsChanged)),
-            Ok(Envelope {
-                body: Some(Body::AndroidVersionsChanged(_)),
-            }) => Ok(Some(StatusNews::VersionsChanged)),
-            Ok(_) => Err(ClientError::Malformed("expected a status".into())),
-            Err(error) => Err(ClientError::Malformed(error.to_string())),
-        }
-    }
-
-    /// The next status the watch tells (the one it was at when the watch began, then one for
-    /// each change), passing over its other news, or a timeout at `deadline`. A command that
-    /// waits for its Android to start or stop waits here, with its time limit as `deadline`.
-    pub fn next_status(&mut self, deadline: Instant) -> Result<Status, ClientError> {
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(ClientError::Transport(TransportError::Timeout));
-            }
-            match self.next(left)? {
-                Some(StatusNews::Status(now)) => return Ok(now.status()),
-                Some(_) => {}
-                None => return Err(ClientError::Transport(TransportError::Timeout)),
-            }
-        }
-    }
-}
-
-/// The next status from `stream`, which `open` opens the first time it is needed.
-fn next_status(
-    stream: &mut Option<StatusStream>,
-    open: &mut Option<impl FnOnce() -> Result<StatusStream, ClientError>>,
-    deadline: Instant,
-) -> Result<Status, ClientError> {
-    if stream.is_none() {
-        let open = open
-            .take()
-            .ok_or_else(|| ClientError::Malformed("the watch of the status ended".into()))?;
-        *stream = Some(open()?);
-    }
-    match stream.as_mut() {
-        Some(stream) => stream.next_status(deadline),
-        None => Err(ClientError::Malformed(
-            "the watch of the status ended".into(),
-        )),
-    }
-}
+pub type StatusStream = dsx_api::status::StatusStream<Dsa>;
 
 /// Word of changes to the memory of the caller's Android, from
 /// [`HostApiClient::watch_memory`].

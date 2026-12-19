@@ -213,10 +213,9 @@ pub use dsx_process::awake;
 /// What the programs that follow the user's Android for a host share: the shared core's
 /// followers, and the watch of the status through the local API.
 pub mod follower {
-    pub use crate::follow_status::follow_status;
+    pub use dsx_api::follow_status::follow_status;
     pub use dsx_process::follower::*;
 }
-mod follow_status;
 
 pub mod accessibility;
 pub mod adb_bridge;
