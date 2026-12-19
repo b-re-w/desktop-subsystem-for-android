@@ -16,7 +16,7 @@ use dsa_host_core::compositor::window_mode::{picture_in_picture_place, WindowMod
 use dsa_host_core::ime::ImeCursor;
 use dsa_host_core::input::PointerMapper;
 use dsa_host_core::keys::KeyMapper;
-use dsa_host_core::tasks::AppInfo;
+use dsx_window::tasks::AppLook as App;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
@@ -32,7 +32,6 @@ use crate::compositor::text::Text;
 use crate::compositor::title_bar::{frame_band_sample, place_text, BandArt, CaptionIcon, TitleBar};
 use crate::compositor::toplevel::{Reported, States, Toplevel};
 use crate::input::text_input::TextInputV3;
-use crate::shell::desktop_entry::app_id;
 
 /// How many buffers a window cycles through, so it can draw while the desktop reads one.
 const BUFFERS: usize = 3;
@@ -144,8 +143,8 @@ pub struct AppLook {
 }
 
 impl AppLook {
-    pub fn of(app: &AppInfo) -> AppLook {
-        let icon = caption_icon_source(app.icon_png.clone(), app.caption_icon_png.clone());
+    pub fn of(app: &impl App) -> AppLook {
+        let icon = caption_icon_source(app.icon_png().to_vec(), app.caption_icon_png().to_vec());
         AppLook {
             caption_icon_png: icon
                 .as_ref()
@@ -157,7 +156,7 @@ impl AppLook {
                 .and_then(|icon| icon.whole_png())
                 .map(<[u8]>::to_vec)
                 .unwrap_or_default(),
-            multiple_windows: app.multiple_windows,
+            multiple_windows: app.multiple_windows(),
         }
     }
 
@@ -186,7 +185,7 @@ impl State {
         let surface = self.compositor.create_surface(&self.qh, task_id);
         let xdg_surface = self.wm_base.get_xdg_surface(&surface, &self.qh, task_id);
         let toplevel = xdg_surface.get_toplevel(&self.qh, task_id);
-        toplevel.set_app_id(app_id(package));
+        toplevel.set_app_id((super::desktop_names().app_id)(package));
         toplevel.set_title(title.to_string());
         let decoration = self.decorations.as_ref().map(|manager| {
             let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, ());
@@ -194,7 +193,7 @@ impl State {
             decoration
         });
         let look = self.app_looks.get(package).cloned().unwrap_or_default();
-        let model = Toplevel::new(&dsa_host_core::DISPLAY_MODEL, task_id, package, title, size);
+        let model = Toplevel::new(super::desktop_names().model, task_id, package, title, size);
         let (width, height) = model.to_logical(size);
         xdg_surface.set_window_geometry(0, 0, width, height);
         // The first commit, with no buffer, asks the desktop for the first configure.
@@ -244,9 +243,9 @@ impl State {
 
     /// The guest told of `app`: its windows draw its title bar icon and offer New window as it
     /// says, and so do the windows it opens later.
-    pub fn set_app(&mut self, app: &AppInfo) {
+    pub fn set_app(&mut self, app: &impl App) {
         let look = AppLook::of(app);
-        if self.app_looks.get(&app.package_name).is_some_and(|known| {
+        if self.app_looks.get(app.package_name()).is_some_and(|known| {
             known.caption_icon_png == look.caption_icon_png
                 && known.caption_icon_logo == look.caption_icon_logo
                 && known.caption_whole_png == look.caption_whole_png
@@ -257,7 +256,7 @@ impl State {
         let shown: Vec<i32> = self
             .windows
             .iter_mut()
-            .filter(|(_, window)| window.model.package == app.package_name)
+            .filter(|(_, window)| window.model.package == app.package_name())
             .map(|(task_id, window)| {
                 window.icon = look.caption_icon();
                 window.multiple_windows = look.multiple_windows;
@@ -265,7 +264,7 @@ impl State {
                 *task_id
             })
             .collect();
-        self.app_looks.insert(app.package_name.clone(), look);
+        self.app_looks.insert(app.package_name().to_string(), look);
         for task_id in shown {
             self.redraw(task_id);
         }
@@ -448,8 +447,8 @@ impl State {
             WindowChange::PointerCapture { task_id, captured } => {
                 self.pointer_capture(*task_id, *captured)
             }
-            // `dsa key`: the window's key map takes the keys as the keyboard's; the window is
-            // not activated for them.
+            // The subsystem's key command: the window's key map takes the keys as the keyboard's;
+            // the window is not activated for them.
             WindowChange::Keys {
                 task_id,
                 key_codes,
@@ -1022,7 +1021,7 @@ impl Dispatch<XdgToplevel, i32> for State {
             }
             // xdg-shell 4 and later: the largest size the compositor suggests for the window,
             // its output's work area as the compositor sees it. A window that turns takes no
-            // more, so Android is told in advance a turned size the window can have.
+            // more, so the guest is told in advance a turned size the window can have.
             xdg_toplevel::Event::ConfigureBounds { width, height } => {
                 if width <= 0 || height <= 0 {
                     return;

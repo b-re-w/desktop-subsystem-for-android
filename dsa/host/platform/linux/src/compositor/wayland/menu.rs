@@ -33,7 +33,6 @@ use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 
 use super::shm::ShmBuffer;
 use super::State;
-use crate::compositor::session::log;
 use crate::compositor::title_bar::Coverage;
 pub use crate::compositor::window_menu::MenuPlace;
 use crate::compositor::window_menu::{
@@ -46,6 +45,7 @@ use crate::shell::screenshot;
 use dsa_host_core::key_map::{MapEnd, MapShortcut};
 use dsa_host_core::key_map_windows::{EditorMenu, EditorMenuEntry};
 use dsa_host_core::ui_text::key_map::key_map_text;
+use dsx_window::program_names::names;
 
 /// The user data of the menu's surfaces, which no task's window has.
 #[derive(Debug, Clone, Copy)]
@@ -322,7 +322,7 @@ impl State {
                 .as_ref()
                 .map(|x11| x11.show_window_menu(task_id, origin))
             {
-                log(&format!("task {task_id}: no window menu could open: {why}"));
+                names().log(&format!("task {task_id}: no window menu could open: {why}"));
             }
             return;
         };
@@ -628,7 +628,7 @@ impl State {
             WindowWork::Screenshot | WindowWork::Nothing | WindowWork::FullScreen => Ok(()),
         };
         if let Err(why) = failed {
-            log(&format!(
+            names().log(&format!(
                 "task {task_id}: the window menu's item did nothing: {why}"
             ));
         }
@@ -702,7 +702,7 @@ impl State {
         let image = match image {
             Ok(image) => image,
             Err(why) => {
-                log(&format!(
+                names().log(&format!(
                     "task {task_id}: the screenshot was not taken: {why}"
                 ));
                 return;
@@ -715,18 +715,18 @@ impl State {
         self.set_clipboard_shot(Arc::clone(&shot), serial);
         let prefix = menu_text(self.language).guest.screenshot_file;
         let spawned = std::thread::Builder::new()
-            .name("dsa-screenshot".into())
+            .name(format!("{}-screenshot", super::desktop_names().namespace))
             .spawn(move || match screenshot::save(shot.png(), prefix) {
-                Ok(path) => log(&format!(
+                Ok(path) => names().log(&format!(
                     "task {task_id}: screenshot saved as {}",
                     path.display()
                 )),
-                Err(why) => log(&format!(
+                Err(why) => names().log(&format!(
                     "task {task_id}: the screenshot was not saved: {why}"
                 )),
             });
         if let Err(why) = spawned {
-            log(&format!("the screenshot could not be saved: {why}"));
+            names().log(&format!("the screenshot could not be saved: {why}"));
         }
     }
 

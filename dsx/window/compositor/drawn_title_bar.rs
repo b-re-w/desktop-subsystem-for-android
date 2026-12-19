@@ -222,6 +222,21 @@ pub struct BandArt<'a> {
     pub fill: Option<u32>,
 }
 
+/// What a title bar button does, as a click on it would: what an accessibility client asks for
+/// when it activates one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleAction {
+    /// Sends the task Back.
+    Back,
+    Minimize,
+    Maximize,
+    /// Restores a maximized window.
+    Restore,
+    Close,
+    /// Presses a key map cell, as a click on it does.
+    KeyMap(crate::compositor::caption::KeyMapCell),
+}
+
 /// What the title bar of one window shows besides its layout and buttons.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TitleBar {

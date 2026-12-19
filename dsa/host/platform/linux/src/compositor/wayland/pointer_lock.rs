@@ -28,6 +28,7 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
 };
 
 use super::State;
+use dsx_window::program_names::names;
 
 /// What holds the pointer for one window while it is locked.
 pub struct HeldPointer {
@@ -111,7 +112,7 @@ impl State {
         }
     }
 
-    /// Takes a step of the window's pointer lock, sends what it sends Android, and holds or
+    /// Takes a step of the window's pointer lock, sends what it sends the guest, and holds or
     /// lets go of the pointer as it asks.
     fn lock_step(
         &mut self,
@@ -143,7 +144,7 @@ impl State {
             &self.relative_pointers,
             &self.pointer,
         ) else {
-            crate::compositor::session::log(
+            names().log(
                 "the desktop offers no pointer lock (zwp_pointer_constraints_v1 and \
                  zwp_relative_pointer_manager_v1): a game that holds the pointer gets no motion",
             );
@@ -202,7 +203,7 @@ impl Dispatch<ZwpRelativePointerV1, i32> for State {
 }
 
 /// The mouse's motion in a relative pointer event: the unaccelerated deltas (`dx_unaccel`,
-/// `dy_unaccel`), the counts the mouse itself reported, as Android gives a captured mouse's.
+/// `dy_unaccel`), the counts the mouse itself reported, as the guest gives a captured mouse's.
 /// The accelerated ones (`dx`, `dy`) carry the desktop's pointer speed and acceleration, which
 /// a game turning its view by the mouse must not get.
 pub(crate) fn captured_motion(event: &zwp_relative_pointer_v1::Event) -> Option<RawMouse> {

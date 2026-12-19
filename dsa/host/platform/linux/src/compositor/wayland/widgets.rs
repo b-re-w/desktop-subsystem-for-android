@@ -12,15 +12,17 @@
 //! which lags behind a move on its way, so each move is followed by a `wl_display.sync`, and
 //! the pointer is measured from the place the desktop had when it gave it.
 //!
-//! The widget's menu is a popup DSA draws ([`crate::compositor::widget_menu`]): a popup of the
-//! widget's layer surface or toplevel, or the window menu's X11 window for an X11 widget.
+//! The widget's menu is a popup the window draws ([`crate::compositor::widget_menu`]): a popup
+//! of the widget's layer surface or toplevel, or the window menu's X11 window for an X11 widget.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
 use dsa_host_core::compositor::caption::scaled;
-use dsa_host_core::widget_windows::desk::{Anchor, Button, Desk, Effect};
+use dsa_host_core::compositor::display_model::DisplayModel;
+use dsa_host_core::widget_windows::desk::{Anchor, Button, Effect, GuestDesk};
 use dsa_host_core::widget_windows::paint::Image;
+use dsa_host_core::widget_windows::GuestDisplay;
 use dsa_host_core::widget_windows::{WindowCommand, WindowReport};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_shm::Format;
@@ -42,8 +44,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use super::shm::ShmBuffer;
-use super::State;
-use crate::compositor::session::log;
+use super::{desktop_names, State};
 use crate::compositor::title_bar::Coverage;
 use crate::compositor::widget_menu::{
     menu_key, paint_widget_menu, rows, MenuKey, WidgetMenuLayout, CHECK,
@@ -54,6 +55,7 @@ use crate::compositor::widget_windows::{
 };
 use crate::compositor::window_menu::TEXT_AT_100;
 use crate::compositor::x11_pip::{MenuInput, WidgetInput};
+use dsx_window::program_names::names;
 
 /// The user data of a widget's surfaces: the widget's ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +140,22 @@ enum On {
     Menu,
 }
 
+/// The guest the widgets are measured in, as the desktop was given it.
+pub struct DesktopGuest;
+
+impl GuestDisplay for DesktopGuest {
+    fn model() -> &'static DisplayModel {
+        desktop_names().model
+    }
+
+    fn name() -> &'static str {
+        desktop_names().guest
+    }
+}
+
+/// The widget desk, in the guest's display numbers.
+pub type Desk = GuestDesk<DesktopGuest>;
+
 /// The widget windows of the desktop.
 pub struct Widgets {
     pub desk: Desk,
@@ -205,7 +223,7 @@ impl State {
         if !self.widgets.noted {
             self.widgets.noted = true;
             if let Some(note) = shell_note(self.widgets.shell) {
-                log(note);
+                names().log(note);
             }
         }
         let scale = self.main_scale();
@@ -276,13 +294,13 @@ impl State {
                 } => self.open_widget_menu(widget_id, anchor, &entries),
                 Effect::Focus { widget_id } => self.focus_widget(widget_id, true),
                 Effect::PickWidget { stack_with } => {
-                    if let Err(why) = crate::compositor::session::open_widget_picker(stack_with) {
-                        log(&format!(
+                    if let Err(why) = (desktop_names().open_widget_picker)(stack_with) {
+                        names().log(&format!(
                             "the widget picker for the stack of widget {stack_with} did not open: {why}"
                         ));
                     }
                 }
-                Effect::Log(line) => log(&line),
+                Effect::Log(line) => names().log(&line),
             }
         }
         // A window whose widget is no longer edited gives the keyboard back.
@@ -328,7 +346,7 @@ impl State {
                     &surface,
                     None,
                     Layer::Bottom,
-                    "dsa-widget".into(),
+                    format!("{}-widget", desktop_names().namespace),
                     &self.qh,
                     WidgetSurface(widget_id),
                 );
@@ -354,7 +372,7 @@ impl State {
             }
             (WidgetShell::X11, _, Some(x11)) => {
                 if !x11.open_widget(widget_id, origin, size, &title) {
-                    log(&format!("the window of widget {widget_id} did not open"));
+                    names().log(&format!("the window of widget {widget_id} did not open"));
                     return;
                 }
                 WidgetWindow {
@@ -379,7 +397,7 @@ impl State {
                         .get_xdg_surface(&surface, &self.qh, WidgetSurface(widget_id));
                 let toplevel = xdg_surface.get_toplevel(&self.qh, WidgetSurface(widget_id));
                 toplevel.set_title(title);
-                toplevel.set_app_id("io.github.thisisthepy.DSA.Widget".into());
+                toplevel.set_app_id(desktop_names().widget_app_id.into());
                 if let Some(manager) = &self.decorations {
                     let decoration = manager.get_toplevel_decoration(&toplevel, &self.qh, ());
                     decoration.set_mode(
@@ -594,7 +612,7 @@ impl State {
                         window.buffers.len() - 1
                     }
                     Err(why) => {
-                        log(&format!(
+                        names().log(&format!(
                             "widget {widget_id}: no buffer for its picture: {why}"
                         ));
                         continue;
@@ -1030,7 +1048,10 @@ impl State {
         let dpi = dpi_of_scale(scale);
         let rows = rows(entries);
         let Some(text) = self.text.as_ref() else {
-            log("widgets: the menu cannot be drawn without Pango; Remove the widget in DSA Settings");
+            names().log(&format!(
+                "widgets: the menu cannot be drawn without Pango; Remove the widget in {}",
+                desktop_names().settings
+            ));
             self.widgets.desk.menu_closed(widget_id, None, false, false);
             self.widget_effects();
             return;
@@ -1442,11 +1463,12 @@ impl Dispatch<XdgToplevel, WidgetSurface> for State {
         _: &QueueHandle<Self>,
     ) {
         // The widget keeps its own size; closing its window from the desktop removes nothing,
-        // as a widget is removed from its menu or from DSA Settings.
+        // as a widget is removed from its menu or from the subsystem's settings.
         if let xdg_toplevel::Event::Close = event {
-            log(&format!(
-                "widget {}: its window stays; remove the widget from its menu or DSA Settings",
-                widget.0
+            names().log(&format!(
+                "widget {}: its window stays; remove the widget from its menu or {}",
+                widget.0,
+                desktop_names().settings
             ));
         }
     }

@@ -43,7 +43,10 @@ impl ShmBuffer {
         let len = stride * height as usize;
         // SAFETY: a new anonymous file, owned from here on.
         let fd = unsafe {
-            let raw = libc::memfd_create(c"dsa-frame".as_ptr(), libc::MFD_CLOEXEC);
+            let name =
+                std::ffi::CString::new(format!("{}-frame", super::desktop_names().namespace))
+                    .unwrap_or_default();
+            let raw = libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC);
             if raw < 0 {
                 return Err(io::Error::last_os_error());
             }

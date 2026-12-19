@@ -38,8 +38,8 @@ use crate::compositor::dmabuf_read::{read_linear, DmabufReader, Imported, Rows};
 use crate::compositor::frames::{
     app_rows, band_probe_rows, Frame, GpuFrame, GpuImage, DRM_FORMAT_MOD_LINEAR,
 };
-use crate::compositor::session::log;
 use crate::compositor::title_bar::rows_band_sample;
+use dsx_window::program_names::names;
 
 /// How often a GPU frame's band is sampled, at most: the app's top color changes with its
 /// screens, not with every frame, and each sample waits for the GPU.
@@ -83,7 +83,7 @@ impl Reader {
             *self = match DmabufReader::new() {
                 Ok(reader) => Reader::Ready(reader),
                 Err(why) => {
-                    log(&format!(
+                    names().log(&format!(
                         "GPU frames in a tiled layout cannot be read back: {why}"
                     ));
                     Reader::Failed(why)
@@ -179,7 +179,7 @@ impl State {
             Err(why) => {
                 if let Some(gpu) = self.gpu_buffers.get_mut(&(display_id, frame.slot)) {
                     if !std::mem::replace(&mut gpu.band_unread, true) {
-                        log(&format!(
+                        names().log(&format!(
                             "display {display_id}: the title bar cannot take the app's color: {why}"
                         ));
                     }

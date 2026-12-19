@@ -100,7 +100,7 @@ impl State {
                 &surface,
                 None,
                 Layer::Overlay,
-                "dsa-picture-in-picture".into(),
+                format!("{}-picture-in-picture", super::desktop_names().namespace),
                 &self.qh,
                 task_id,
             );
@@ -161,7 +161,7 @@ impl State {
                 &surface,
                 None,
                 Layer::Overlay,
-                "dsa-overlay".into(),
+                format!("{}-overlay", super::desktop_names().namespace),
                 &self.qh,
                 task_id,
             );

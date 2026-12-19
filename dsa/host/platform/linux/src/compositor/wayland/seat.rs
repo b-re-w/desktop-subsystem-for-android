@@ -525,9 +525,9 @@ impl State {
     pub fn title_bar_action(
         &mut self,
         task_id: i32,
-        action: crate::accessibility::objects::TitleAction,
+        action: crate::compositor::title_bar::TitleAction,
     ) {
-        use crate::accessibility::objects::TitleAction;
+        use crate::compositor::title_bar::TitleAction;
         if let TitleAction::KeyMap(cell) = action {
             // Only while the band shows the cells, as a click finds them.
             let shown = self.windows.get(&task_id).is_some_and(|window| {

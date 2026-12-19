@@ -20,13 +20,13 @@ const FOLDER_PREFIX: &str = "drag-";
 /// How old a folder of an earlier drag is before the next drag removes it.
 pub const LEFTOVER_AGE: Duration = Duration::from_secs(10 * 60);
 
-/// Where the folders of the drags go: `$XDG_RUNTIME_DIR/dsa`, or the temporary folder when
-/// the session has no runtime folder.
-pub fn drags_root() -> PathBuf {
+/// Where the folders of the drags go: `$XDG_RUNTIME_DIR/<namespace>`, or the temporary folder
+/// when the session has no runtime folder.
+pub fn drags_root(namespace: &str) -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("dsa")
+        .join(namespace)
 }
 
 /// A new folder, readable only by the user, for drag `drag_id`, after removing the folders
@@ -70,12 +70,13 @@ pub fn remove_leftovers(root: &Path, age: Duration) {
     }
 }
 
-/// Streams each file of `offer` into `folder` through `read`, under its own name (with
+/// Streams each file of `offer` into `folder` through `read` from the guest named `guest`, under its own name (with
 /// " (2)" and on for a name already taken), and returns their paths in order. On a failure
 /// the folder is emptied, so a target never copies half a file.
 pub fn materialize(
     folder: &Path,
     offer: &DragOffer,
+    guest: &'static str,
     mut read: impl FnMut(DragRead) -> Result<DragChunk, String>,
 ) -> Result<Vec<PathBuf>, String> {
     let mut paths = Vec::new();
@@ -83,12 +84,7 @@ pub fn materialize(
         let path = unique_path(folder, &item.name);
         let written = (|| -> io::Result<()> {
             let mut file = fs::File::create(&path)?;
-            let mut content = DragContent::new(
-                offer.drag_id,
-                index,
-                dsa_host_core::IDENTITY.guest,
-                &mut read,
-            );
+            let mut content = DragContent::new(offer.drag_id, index, guest, &mut read);
             let mut buffer = vec![0u8; 64 * 1024];
             loop {
                 let n = content.read(&mut buffer)?;
@@ -104,7 +100,7 @@ pub fn materialize(
                 let _ = fs::remove_file(path);
             }
             return Err(format!(
-                "{} could not be copied from Android: {error}",
+                "{} could not be copied from the guest: {error}",
                 item.name
             ));
         }
@@ -169,7 +165,7 @@ mod tests {
     use dsa_host_core::drag::DragItem;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("dsa-file-drag-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("file-drag-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
@@ -209,7 +205,7 @@ mod tests {
     fn fr29_dragged_files_land_whole_under_their_names_and_the_list_names_them() {
         let root = scratch("whole");
         let folder = drag_folder(&root, 9).unwrap();
-        let paths = materialize(&folder, &offer(), |read| {
+        let paths = materialize(&folder, &offer(), "the guest", |read| {
             let all = content(read.item);
             let start = read.offset as usize;
             let end = (start + read.length as usize).min(all.len());
@@ -234,7 +230,7 @@ mod tests {
     fn fr29_a_file_that_cannot_be_read_leaves_nothing_behind() {
         let root = scratch("fails");
         let folder = drag_folder(&root, 9).unwrap();
-        let failed = materialize(&folder, &offer(), |read| {
+        let failed = materialize(&folder, &offer(), "the guest", |read| {
             if read.offset > 0 {
                 Err("the app's file went away".into())
             } else {
