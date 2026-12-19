@@ -19,3 +19,15 @@ pub fn is_control_element(node: &Node, name: &str) -> bool {
 pub fn is_content_element(node: &Node, name: &str) -> bool {
     is_content_element_for(node, node.role(), name)
 }
+
+/// What DSA's windows' UI Automation trees say of Android: the role Android's classes give a
+/// node, the framework every node belongs to, and DSA's window names.
+pub const DSA_TREE_LOOKS: TreeLooks = TreeLooks {
+    role: android_role,
+    framework: "Android",
+    names: &crate::window_names::DSA_WINDOW_NAMES,
+};
+
+fn android_role(node: &Node) -> dsa_host_core::accessibility::Role {
+    node.role()
+}

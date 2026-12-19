@@ -314,12 +314,7 @@ const BUILD: &str = "dsa-app-window accessibility";
 /// How long the watch waits for the service.
 const CONNECT: Duration = Duration::from_secs(5);
 
-/// How long a watch for one read keeps going after it sent an action, so the screen the
-/// action opens reaches the client too.
-pub(crate) const ACTION_LINGER: Duration = Duration::from_secs(3);
-
-/// How long a watch for one read waits for Android's tree before it gives up.
-pub(crate) const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) use crate::ui_automation::{ACTION_LINGER, SNAPSHOT_TIMEOUT};
 
 /// The most actions that wait for a watch at once.
 const MAX_QUEUED_ACTIONS: usize = 32;
@@ -1362,22 +1357,7 @@ fn assistive(shared: &Shared) -> bool {
     screen_reader_on() || shared.focus_listeners.load(Ordering::Relaxed) > 0
 }
 
-/// Whether Windows says a screen reader is on (`SPI_GETSCREENREADER`, which Narrator, NVDA and
-/// JAWS set).
-pub(crate) fn screen_reader_on() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETSCREENREADER};
-    let mut on: i32 = 0;
-    // SAFETY: SPI_GETSCREENREADER writes one BOOL to the pointer it is given.
-    let read = unsafe {
-        SystemParametersInfoW(
-            SPI_GETSCREENREADER,
-            0,
-            &mut on as *mut i32 as *mut core::ffi::c_void,
-            0,
-        )
-    };
-    read != 0 && on != 0
-}
+pub(crate) use crate::ui_automation::screen_reader_on;
 
 /// A task window's UI Automation tree, kept by the window on its UI thread.
 pub struct AccessibilityWindow {

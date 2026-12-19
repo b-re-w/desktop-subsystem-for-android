@@ -38,10 +38,10 @@ pub mod clipboard;
 pub mod committed;
 pub use dsx_window::compositor::device_recovery;
 // The Windows calls behind the render GPU choice, in the shared device layer.
-pub use dsx_hal::render_gpu::host as display_gpu;
-pub use dsx_window::compositor::{fluent, fluent_dialog, fluent_menu};
-pub mod frames;
 pub use dsx_hal::gamepads::host::game_input;
+pub use dsx_hal::render_gpu::host as display_gpu;
+pub use dsx_window::compositor::frames;
+pub use dsx_window::compositor::{fluent, fluent_dialog, fluent_menu};
 pub mod gamepads;
 pub mod geocode;
 pub use dsx_window::compositor::gpu;
@@ -1277,8 +1277,10 @@ impl Compositor {
         let connector = (self.local_api_connector)();
         // The widgets' accessibility trees are watched over connections of their own, only
         // while a UI Automation client reads a widget's window.
-        let trees: widget_automation::TreeConnect =
-            Arc::new(Mutex::new((self.local_api_connector)()));
+        let trees: widget_automation::Trees =
+            Arc::new(widget_automation::ServiceTrees::new((self
+                .local_api_connector)(
+            )));
         let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
@@ -1595,7 +1597,7 @@ impl Compositor {
             }
             gestures
         });
-        let router = Arc::new(FrameRouter::new());
+        let router = Arc::new(FrameRouter::new(dsa_host_core::memory::QUIET_TRIM_DELAY));
         if let Some(presenter) = &self.presenter {
             let presenter = Arc::clone(presenter);
             router.on_forget(Box::new(move |display| presenter.forget_display(display)));

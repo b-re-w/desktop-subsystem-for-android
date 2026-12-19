@@ -5,8 +5,12 @@
 //! numbers are UI Automation's own (UIAutomationClient.h): control type IDs from 50000,
 //! pattern IDs from 10000.
 
-use crate::accessibility::{Node, NodeAction, Role};
+use crate::accessibility::{ActionRequest, GuestAccessibility, Node, NodeAction, Role};
+use crate::window_names::WindowNames;
+use dsx_protocol::queue::Bell;
+use dsx_transport::Stop;
 use std::mem::ManuallyDrop;
+use std::time::{Duration, Instant};
 use windows::core::{Error, BSTR, HRESULT};
 use windows::Win32::Foundation::VARIANT_BOOL;
 use windows::Win32::System::Com::SAFEARRAY;
@@ -514,4 +518,86 @@ pub fn safe_array(values: &[i32]) -> windows::core::Result<*mut SAFEARRAY> {
         }
         Ok(array)
     }
+}
+
+/// How long a watch for one read keeps going after it sent an action, so the screen the
+/// action opens reaches the client too.
+pub const ACTION_LINGER: Duration = Duration::from_secs(3);
+
+/// How long a watch for one read waits for the guest's tree before it gives up.
+pub const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a window's UI Automation tree says of the guest it shows: the role the guest gives a
+/// node, the UI framework its nodes belong to, and the names of the window code.
+#[derive(Clone, Copy)]
+pub struct TreeLooks {
+    /// The role of a node, from its class as the guest names it.
+    pub role: fn(&Node) -> Role,
+    /// The framework UI Automation names for every node (`UIA_FrameworkIdPropertyId`).
+    pub framework: &'static str,
+    /// The names of the window code, for its threads.
+    pub names: &'static WindowNames,
+}
+
+impl std::fmt::Debug for TreeLooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TreeLooks")
+            .field("framework", &self.framework)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a watch of a tree says after each turn ([`TreeWatch::follow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeTurn {
+    /// Goes on: waits for what comes next.
+    Wait,
+    /// Ends this connection; the caller watches the tree again on a new one.
+    Again,
+    /// Ends the watch.
+    End,
+}
+
+/// Sends on a watch of a tree from the thread that waits on its bell.
+pub trait TreeSender {
+    /// Asks for an action on a node; its result comes through the watch.
+    fn perform(&mut self, action: &ActionRequest) -> Result<(), String>;
+}
+
+/// What a watch calls with each thing that came ([`TreeWatch::follow`]).
+pub type TreeTurnFn<'a> =
+    dyn FnMut(&mut dyn TreeSender, Option<Result<GuestAccessibility, String>>) -> TreeTurn + 'a;
+
+/// One watch of a tree on one connection to the subsystem's service.
+pub trait TreeWatch: Send {
+    /// Follows the watch until `turn` says otherwise, `stop` comes, or `bell` is closed. Each
+    /// time `bell` rings, `turn` is called once with `None`, to send what the window has, then
+    /// once with each thing that came (an `Err` when the connection ended). `deadline` bounds a
+    /// wait that has a time limit of its own; `None` waits with no limit. Returns the first
+    /// turn other than [`TreeTurn::Wait`], or [`TreeTurn::End`] on the stop or the bell
+    /// closing.
+    fn follow(
+        self: Box<Self>,
+        stop: &Stop,
+        bell: &Bell,
+        deadline: &mut dyn FnMut() -> Option<Instant>,
+        turn: &mut TreeTurnFn<'_>,
+    ) -> Result<TreeTurn, String>;
+}
+
+/// Whether Windows says a screen reader is on (`SPI_GETSCREENREADER`, which Narrator, NVDA and
+/// JAWS set).
+pub fn screen_reader_on() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETSCREENREADER};
+    let mut on: i32 = 0;
+    // SAFETY: SPI_GETSCREENREADER writes one BOOL to the pointer it is given.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSCREENREADER,
+            0,
+            &mut on as *mut i32 as *mut core::ffi::c_void,
+            0,
+        )
+    };
+    read != 0 && on != 0
 }
