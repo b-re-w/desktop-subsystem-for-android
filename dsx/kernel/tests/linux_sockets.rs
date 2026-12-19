@@ -85,9 +85,11 @@ fn socket(datagrams: bool) -> usize {
     socket as usize
 }
 
+/// A place for a Unix socket of a test. A Unix socket's address holds at most 107 bytes, so it is
+/// in the host's folder for temporary files, under a short name, and not in the build's folder,
+/// whose path is longer than that on a runner.
 fn place(name: &str) -> PathBuf {
-    let place = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("dsx-links-{name}-{}", std::process::id()));
+    let place = std::env::temp_dir().join(format!("dsx-{name}-{}", std::process::id()));
     let _ = std::fs::remove_file(&place);
     place
 }

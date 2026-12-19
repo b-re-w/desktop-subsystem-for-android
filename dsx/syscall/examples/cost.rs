@@ -136,7 +136,7 @@ mod windows {
         ];
         let start = Instant::now();
         for _ in 0..ROUNDS {
-            space.apply(&compartment, &one).expect("applied");
+            space.apply(&compartment, one).expect("applied");
         }
         let page = start.elapsed().as_nanos() as f64 / ROUNDS as f64;
 
@@ -144,9 +144,9 @@ mod windows {
         let copy = [map(CODE_AT + 512 * PAGE, 1, 1500, Access::READ_WRITE)];
         let mut split = std::time::Duration::ZERO;
         for _ in 0..ROUNDS / 10 {
-            space.apply(&compartment, &shared).expect("applied");
+            space.apply(&compartment, shared).expect("applied");
             let start = Instant::now();
-            space.apply(&compartment, &copy).expect("applied");
+            space.apply(&compartment, copy).expect("applied");
             split += start.elapsed();
         }
         (page, split.as_nanos() as f64 / (ROUNDS / 10) as f64)

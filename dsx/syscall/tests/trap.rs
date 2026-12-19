@@ -317,7 +317,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
                         frame[FRAME_RIP] = CODE_AT;
                         frame[FRAME_RFLAGS] = 0x202;
                         frame[FRAME_FS_BASE] = 0;
-                        kernel.reply(Reply::SetFrame(Box::new(frame)));
+                        kernel.reply(Reply::SetFrame(frame));
                     }
                     Some(Request::Syscall(Call { number, .. })) => {
                         seen.push(number);

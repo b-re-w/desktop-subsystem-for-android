@@ -57,6 +57,12 @@ impl Shared {
         shared::wake(self.word(side));
     }
 
+    /// A thread whose code runs in a compartment is never let go: the kernel's side always
+    /// waits on its word, so there is no bell.
+    pub(crate) fn ring(&self) {}
+
+    pub(crate) fn rings(&self, _bell: usize) {}
+
     /// Sleeps until `side` is woken, or for `most` if that is shorter. Returns whether it was
     /// woken.
     pub(crate) fn sleep(&self, side: Side, most: Option<Duration>) -> bool {

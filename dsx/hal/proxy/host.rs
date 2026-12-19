@@ -1,4 +1,4 @@
-//! No guest process runs on these hosts yet, so nobody asks.
+//! These hosts' proxy settings are not read yet: every connection goes the direct way.
 
 use super::Way;
 use std::net::IpAddr;

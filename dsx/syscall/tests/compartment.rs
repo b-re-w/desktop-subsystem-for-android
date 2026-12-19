@@ -993,7 +993,7 @@ fn nfr1_a_compartment_over_pieces_of_a_pool_rests_and_wakes_with_what_the_kernel
         map(CODE_AT, 0, Access::READ_EXECUTE),
         map(DATA_AT, PAGE, Access::READ_WRITE),
     ];
-    space.apply(&compartment, &changes).unwrap();
+    space.apply(&compartment, changes).unwrap();
     let mut thread = compartment
         .thread(CODE_AT, DATA_AT + 0x1000)
         .expect("a thread");

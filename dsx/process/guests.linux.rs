@@ -1,0 +1,147 @@
+//! The guest's processes on Linux: each is a run of the program that moves itself into the host's
+//! own pages of the process ([`crate::layout`]) and runs the guest's code in itself
+//! ([`crate::kernel::Guest`]). It maps the pool's pages from the pool's file, so it is given no
+//! pieces, and the host's kernel carries out the calls the guest's kernel lets pass.
+
+use super::{Guests, Host};
+use crate::kernel::{Asked, Guest};
+use crate::layout::{self, Layout};
+use dsx_kernel::spaces::NARROWED_WORDS;
+use dsx_memory::{Pool, Room};
+use dsx_syscall::pass::{self, Instruction, List, Processor};
+use std::io::{Error, Read, Result};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+/// The Linux host: guest processes that are each a run of `program`.
+pub struct ThisHost {
+    /// The program that is the host process of a guest process.
+    program: PathBuf,
+    /// How many bytes its segments take, or why that could not be read.
+    image: std::result::Result<u64, String>,
+    /// The calls that pass, as the processes' trap has them.
+    list: List,
+    asked: Asked,
+}
+
+impl ThisHost {
+    fn layout(&self, pool: &Pool) -> Layout {
+        let image = *self.image.as_ref().unwrap_or(&0);
+        Layout::new(image, Room::len_for(pool.len()))
+    }
+}
+
+impl Host for ThisHost {
+    type Process = Guest;
+
+    // A process holds its own pages only where its guest maps them, or on its shelf.
+    const OWN_UNPLACED: bool = false;
+
+    fn start(
+        &self,
+        pool: &Arc<Pool>,
+        queue_at: u64,
+        queue_pages: u64,
+        host_at: Option<u64>,
+    ) -> Result<Guest> {
+        let image = self
+            .image
+            .as_ref()
+            .map_err(|why| Error::other(why.clone()))?;
+        let host_at = host_at.ok_or_else(|| {
+            Error::other("the guest's kernel did not say where the host's pages of the process are")
+        })?;
+        if queue_pages > layout::QUEUE_PAGES {
+            return Err(Error::other(
+                "the queue of changes is larger than its place",
+            ));
+        }
+        let layout = Layout::new(*image, Room::len_for(pool.len()));
+        let asked = self.asked.clone();
+        Guest::start(
+            &self.program,
+            pool,
+            queue_at,
+            queue_pages,
+            host_at,
+            layout,
+            asked,
+        )
+    }
+
+    fn file_at(pool: &Pool, at: u64) -> Option<(u32, u64)> {
+        pool.file_at(at)
+    }
+
+    fn passes(&self) -> bool {
+        true
+    }
+
+    fn pass_judge(&self, program: &[u64], narrowed: &mut [u64; NARROWED_WORDS]) -> bool {
+        // One instruction a word, as seccomp lays out `struct sock_filter`.
+        let program: Vec<Instruction> = (program.iter())
+            .map(|word| {
+                let bytes = word.to_le_bytes();
+                Instruction {
+                    code: u16::from_le_bytes([bytes[0], bytes[1]]),
+                    jt: bytes[2],
+                    jf: bytes[3],
+                    k: u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+                }
+            })
+            .collect();
+        let (words, all) = pass::narrowed_by(&program, &self.list, Processor::X86_64).words();
+        *narrowed = words;
+        all
+    }
+
+    fn host_pages(&self, pool: &Pool) -> u64 {
+        self.layout(pool).pages()
+    }
+
+    fn host_thread_pages(&self) -> u64 {
+        layout::THREAD_PAGES
+    }
+
+    fn runs_free(&self) -> bool {
+        true
+    }
+
+    fn on_asked(&self, asked: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.asked.set(asked);
+    }
+}
+
+impl Guests<ThisHost> {
+    /// Guest processes that are each a run of `program`, a static position-independent program
+    /// that moves itself where the guest's kernel set aside the host's pages.
+    pub fn new(program: PathBuf) -> Self {
+        let image = read_image(&program).map_err(|why| {
+            format!(
+                "the program of a guest process ({}) cannot be read: {why}",
+                program.display()
+            )
+        });
+        Self::with_host(ThisHost {
+            program,
+            image,
+            list: List::first(),
+            asked: Arc::new(OnceLock::new()),
+        })
+    }
+}
+
+/// How many bytes the segments of `program` take ([`layout::image_len`]).
+fn read_image(program: &std::path::Path) -> std::result::Result<u64, String> {
+    let mut headers = vec![0u8; 64 << 10];
+    let mut file = std::fs::File::open(program).map_err(|error| error.to_string())?;
+    let mut len = 0;
+    while len < headers.len() {
+        match file.read(&mut headers[len..]) {
+            Ok(0) => break,
+            Ok(read) => len += read,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    layout::image_len(&headers[..len]).ok_or_else(|| "it is no 64-bit ELF program".to_string())
+}

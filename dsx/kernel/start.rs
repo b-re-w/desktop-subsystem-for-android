@@ -27,7 +27,7 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 #[cfg(windows)]
 use crate::shown::Shown;
-use crate::spaces::{Left, NoSpaces, Registers, Spaces, NARROWED_WORDS};
+use crate::spaces::{Left, NoSpaces, Registers, Spaces, Waited, NARROWED_WORDS};
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
 use dsx_memory::{Access, CodeFile, Pool, Window};
@@ -46,6 +46,7 @@ const LEFT_FAULT: u64 = 3;
 const LEFT_INTERRUPT: u64 = 4;
 const LEFT_GONE: u64 = 5;
 const LEFT_BROKEN: u64 = 6;
+const LEFT_AWAY: u64 = 7;
 
 /// The bits of `access` in `space_map`, as the kernel's `asm/host.h` names them.
 const ACCESS_READ: u32 = 1;
@@ -1737,6 +1738,11 @@ unsafe extern "sysv64" fn guest_run(
             address: number,
             detail: result,
         },
+        Left::Away => LeftWords {
+            reason: LEFT_AWAY,
+            address: 0,
+            detail: 0,
+        },
     };
     // SAFETY: the kernel gave a place of its own for the answer.
     unsafe { left.write(words) };
@@ -1883,6 +1889,43 @@ extern "sysv64" fn guest_host_pages(thread: u64, address: u64) {
     if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
         spaces.place_thread_host(thread, address);
     }
+}
+
+/// The interrupt that tells the kernel a thread that was away asked for something: the task
+/// that waits for it runs again ([`guests_woken`]). Its first processor takes it.
+const IRQ_GUEST: u64 = 2048;
+
+/// What the kernel's `guest_wait` returns.
+const WAIT_KEPT: u64 = 0;
+const WAIT_ASKED: u64 = 1;
+const WAIT_HELD: u64 = 2;
+
+extern "sysv64" fn guest_wait(thread: u64, task: u64) -> u64 {
+    let waited = match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => spaces.wait(thread, task),
+        _ => Waited::Asked,
+    };
+    match waited {
+        Waited::Kept => WAIT_KEPT,
+        Waited::Asked => WAIT_ASKED,
+        Waited::Held => WAIT_HELD,
+    }
+}
+
+extern "sysv64" fn guest_take(thread: u64) {
+    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
+        spaces.take(thread);
+    }
+}
+
+extern "sysv64" fn guests_woken(tasks: *mut u64, capacity: u64) -> u64 {
+    let Some(spaces) = spaces() else {
+        return 0;
+    };
+    // SAFETY: the kernel passes room of its own for `capacity` words, which nothing else uses
+    // meanwhile.
+    let tasks = unsafe { std::slice::from_raw_parts_mut(tasks, capacity as usize) };
+    spaces.woken(tasks) as u64
 }
 
 /// An interrupt waits for the kernel's `processor`: a thread whose code runs on it is brought
@@ -2323,6 +2366,10 @@ fn run_from(
         move || time.raise(0, IRQ_DEVICE)
     });
     GPU.store(std::ptr::from_ref(&gpu).cast_mut(), Ordering::Release);
+    spaces.on_wake(Box::new({
+        let time = time.share();
+        move || time.raise(0, IRQ_GUEST)
+    }));
     // SAFETY: `placed.entry` is the entry point of an image that was checked and relocated
     // for the executable memory it sits in, and `table`, the memory, `time` and `output` live
     // until
