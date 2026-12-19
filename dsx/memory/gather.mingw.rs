@@ -1,8 +1,8 @@
 //! Pieces of a pool side by side on Windows: one placeholder for all of them, cut into one for
 //! each piece, and a view of the piece's own section put in place of each.
 
-use crate::VIEW;
-use std::io::{Error, Result};
+use crate::{Pool, VIEW};
+use std::io::{Error, ErrorKind, Result};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Memory::{
     MapViewOfFile3, UnmapViewOfFile, VirtualAlloc2, VirtualFree, MEMORY_MAPPED_VIEW_ADDRESS,
@@ -24,7 +24,20 @@ unsafe impl Send for View {}
 unsafe impl Sync for View {}
 
 impl View {
-    pub(super) fn new(pieces: &[usize]) -> Result<Self> {
+    pub(super) fn new(pool: &Pool, pieces: &[u64]) -> Result<Self> {
+        // Each piece of the pool is a section of its own, which this process has while the
+        // kernel uses the piece. A view keeps its section's pages even after the pool closes it.
+        let sections = pieces
+            .iter()
+            .map(|&piece| {
+                pool.piece(piece)
+                    .map(|(section, _)| section)
+                    .ok_or_else(|| {
+                        Error::new(ErrorKind::NotFound, "a piece of the pool has no memory yet")
+                    })
+            })
+            .collect::<Result<Vec<usize>>>()?;
+        let pieces = &sections[..];
         let piece = VIEW as usize;
         // SAFETY: a new range anywhere the system chooses; nothing of this process is touched.
         let base: *mut u8 = unsafe {

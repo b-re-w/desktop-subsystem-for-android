@@ -429,7 +429,6 @@ extern "sysv64" fn link_presence_news() -> u64 {
 
 /// Shows pieces of the kernel's memory side by side, for memory the guest shares with a program
 /// of the host in this process.
-#[cfg(windows)]
 fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
     struct Gathered(dsx_memory::Gathered);
     impl dsx_transport::SharedMemory for Gathered {
@@ -445,12 +444,6 @@ fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
         let shown = dsx_memory::Gathered::new(&memory, pieces)?;
         Ok(Box::new(Gathered(shown)) as Box<dyn dsx_transport::SharedMemory>)
     }))
-}
-
-/// This host shows no memory twice yet, so the guest maps none with the host's programs.
-#[cfg(not(windows))]
-fn gather(_: &Arc<Pool>) -> Option<crate::links::Gather> {
-    None
 }
 
 /// The interrupt that tells the kernel to ask for the host's addresses again. Its first processor
