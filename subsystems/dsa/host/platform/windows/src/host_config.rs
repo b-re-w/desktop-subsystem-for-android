@@ -57,8 +57,8 @@ use dsa_host_core::host_config::{
 pub use dsa_host_core::host_config::{expand_locations, HostConfigError, UpdateSettings};
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::ProgramSettings;
-pub use dsa_host_vm::vm_memory::DEFAULT_MEMORY_MB;
 use dsa_host_vm::vm_memory::start_mb;
+pub use dsa_host_vm::vm_memory::DEFAULT_MEMORY_MB;
 
 use crate::vm::{console_pipe_path, is_sid, AndroidVmConfig, SocketPorts};
 

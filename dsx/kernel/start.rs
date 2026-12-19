@@ -26,7 +26,6 @@ use crate::links::served::Served;
 use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
 use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
-#[cfg(windows)]
 use crate::shown::Shown;
 use crate::spaces::{
     Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
@@ -471,7 +470,6 @@ fn link_presence_news() -> u64 {
 
 /// Shows pieces of the kernel's memory side by side, for memory the guest shares with a program
 /// of the host in this process.
-#[cfg(windows)]
 fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
     struct Gathered(dsx_memory::Gathered);
     impl dsx_transport::SharedMemory for Gathered {
@@ -487,12 +485,6 @@ fn gather(memory: &Arc<Pool>) -> Option<crate::links::Gather> {
         let shown = dsx_memory::Gathered::new(&memory, pieces)?;
         Ok(Box::new(Gathered(shown)) as Box<dyn dsx_transport::SharedMemory>)
     }))
-}
-
-/// This host shows no memory twice yet, so the guest maps none with the host's programs.
-#[cfg(not(windows))]
-fn gather(_: &Arc<Pool>) -> Option<crate::links::Gather> {
-    None
 }
 
 /// The interrupt that tells the kernel to ask for the host's addresses again. Its first processor
@@ -1713,10 +1705,8 @@ fn file_clear(open: u64, at: u64, length: u64) -> i64 {
 }
 
 /// The pages of files the kernel in this process has, found the same way as its output.
-#[cfg(windows)]
 static SHOWN: AtomicPtr<Shown> = AtomicPtr::new(std::ptr::null_mut());
 
-#[cfg(windows)]
 fn shown() -> Option<&'static Shown> {
     // SAFETY: `SHOWN` points at the value that the `run_with` the calling thread is inside
     // keeps until the kernel has halted.
@@ -1724,7 +1714,6 @@ fn shown() -> Option<&'static Shown> {
 }
 
 kernel_abi! {
-#[cfg(windows)]
 fn file_show(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64 {
     with_folders(|folders| {
         folders.with_file(open, |file| match shown() {
@@ -1736,7 +1725,6 @@ fn file_show(open: u64, name: u64, from: u64, at: u64, write: u64) -> i64 {
 }
 
 kernel_abi! {
-#[cfg(windows)]
 fn file_hide(at: u64) {
     if let (Some(shown), Some(spaces)) = (shown(), spaces()) {
         // The host takes a view of its own away whenever it is asked. Should it not, showing
@@ -1744,20 +1732,6 @@ fn file_hide(at: u64) {
         let _ = shown.hide(at, spaces);
     }
 }
-}
-
-// A host without room for files is not asked: `file_room` is 0.
-kernel_abi! {
-#[cfg(not(windows))]
-fn file_show(_open: u64, _name: u64, _from: u64, _at: u64, _write: u64) -> i64 {
-    const ENODEV: i64 = 19;
-    -ENODEV
-}
-}
-
-kernel_abi! {
-#[cfg(not(windows))]
-fn file_hide(_at: u64) {}
 }
 
 kernel_abi! {
@@ -1787,6 +1761,15 @@ fn mapped() -> Option<&'static Mapped> {
     // SAFETY: `MAPPED` points at the value that the `run_with` the calling thread is inside
     // keeps until the kernel has halted.
     unsafe { MAPPED.load(Ordering::Acquire).as_ref() }
+}
+
+/// Whether the page at `address`, of a host file shown to the kernel, is a page of zeros now,
+/// after the host refused a touch of it because a program of the host cut the file short. The
+/// same touch is then done again. A fault's handler calls it: it takes no lock and allocates
+/// nothing.
+#[cfg(target_os = "linux")]
+pub(crate) fn zero_cut_page(address: u64) -> bool {
+    mapped().is_some_and(|mapped| mapped.memory.zero_cut_page(address))
 }
 
 kernel_abi! {
@@ -2901,9 +2884,7 @@ fn run_from(
         host_pages: spaces.host_pages(),
         host_thread_pages: spaces.host_thread_pages(),
     };
-    #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());
-    #[cfg(windows)]
     SHOWN.store(
         std::ptr::from_ref(&pages_of_files).cast_mut(),
         Ordering::Release,
@@ -2998,7 +2979,6 @@ fn run_from(
     NETWORKS.store(std::ptr::null_mut(), Ordering::Release);
     PRESSURE.store(std::ptr::null_mut(), Ordering::Release);
     GPU.store(std::ptr::null_mut(), Ordering::Release);
-    #[cfg(windows)]
     SHOWN.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
     drop(time);

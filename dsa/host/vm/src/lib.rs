@@ -16,6 +16,8 @@
 //! - [`disk`]: each user's Android disk and the pstore disk, kept up to date with the image,
 //!   and the disk file kept to what Android uses.
 //! - [`vhdx`]: the disks inside the image's dynamic VHDX files.
+//! - [`vhdx_to_raw`] and [`raw_disk`]: the raw copies of those disks that crosvm and Apple's
+//!   Virtualization framework attach, and the user's disk as a raw file on those hosts.
 //! - [`direct_mapped`] and [`direct_mapped_disk`]: the system disk the guest maps in place
 //!   instead of reading it into its page cache.
 //! - [`verified_boot`]: checking the image's signed disks before a VM boots them.
@@ -27,6 +29,8 @@ pub mod direct_mapped;
 pub mod direct_mapped_disk;
 pub mod disk;
 pub mod idle_vm_trim;
+pub mod raw_disk;
 pub mod verified_boot;
 pub mod vhdx;
+pub mod vhdx_to_raw;
 pub mod vm_memory;

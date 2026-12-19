@@ -35,7 +35,7 @@ pub mod changes;
 pub mod code;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod file;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod gather;
 pub mod host_facts;
 #[cfg(any(windows, target_os = "linux"))]
@@ -57,7 +57,7 @@ pub use changes::{Changes, Taken};
 pub use code::{CodeFile, CodePages};
 #[cfg(any(windows, target_os = "linux"))]
 pub use file::FileMemory;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use gather::Gathered;
 #[cfg(any(windows, target_os = "linux"))]
 pub use peer::Peer;

@@ -85,7 +85,7 @@ pub mod networks;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod owners;
 pub mod pressure;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod shown;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod spaces;

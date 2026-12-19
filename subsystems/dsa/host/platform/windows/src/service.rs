@@ -279,7 +279,7 @@ fn serve_host_services(
             // with the user's own rights.
             let owner = sid.to_string();
             let prepare = Arc::new(move |folder: &Path| {
-                crate::user_disk::prepare_backup_folder(folder, &owner)
+                crate::folder_access::prepare_backup_folder(folder, &owner)
             });
             let access_owner = sid.to_string();
             let access: dsa_host_core::backup::FileAccess =
@@ -303,25 +303,6 @@ fn serve_host_services(
     session.serve_passkeys(Arc::new(PasskeyService::new(Arc::new(
         crate::https::WinHttpsGet::default(),
     ))));
-}
-
-/// Holds the folders of a user's Android disk `disk` in their own folder `root`, and checks
-/// the disk and the files beside it are plain files, for as long as the service works on them
-/// (see `crate::safe_fs`). Without `root`, the disk is in a folder only the service writes.
-pub(crate) fn guard_android_disk(
-    root: Option<&Path>,
-    disk: &Path,
-) -> Result<Vec<crate::safe_fs::GuardedDir>, String> {
-    let Some(root) = root else {
-        return Ok(Vec::new());
-    };
-    let version = disk.with_extension("image-version");
-    let partial = disk.with_extension("vhdx.new");
-    // The record of the size the disk's partition table was fitted to.
-    let fitted = dsa_host_vm::disk::fitted_file(disk);
-    // What giving the disk's space back after a stop came to.
-    let returned = dsa_host_vm::disk::returned_file(disk);
-    crate::safe_fs::guard_files(root, &[disk, &version, &partial, &fitted, &returned])
 }
 
 /// The user's Android: their data disk, VM and session, created on their first request.
@@ -387,7 +368,8 @@ pub fn create_user_android(
     // With updates the disk is made when the VM first starts, from the image current then:
     // before the first image is downloaded there is nothing to copy it from yet.
     if updates.is_none() {
-        let _guard = guard_android_disk(user_root.as_deref(), &user.config.data_disk)?;
+        let _guard =
+            crate::android_disk::guard_android_disk(user_root.as_deref(), &user.config.data_disk)?;
         prepare_user_data_disk(&user.config.data_disk, user.data_disk_size_gb)?;
     }
     let disk_size_gb = user.data_disk_size_gb;
@@ -458,7 +440,8 @@ pub fn create_user_android(
                 users_disk,
                 Box::new(move || {
                     let mut vm = base.clone();
-                    let _guard = guard_android_disk(root.as_deref(), &vm.data_disk)?;
+                    let _guard =
+                        crate::android_disk::guard_android_disk(root.as_deref(), &vm.data_disk)?;
                     let plan = planner.plan()?;
                     let mut files = plan.files.clone();
                     config.fill_initrd(&mut files);
@@ -481,6 +464,7 @@ pub fn create_user_android(
     }
     .with_console_log(console_log)
     .with_user_root(user_root.clone())
+    .with_host_virtualization(crate::host_virtualization::read)
     .with_networking({
         // NAT unless the user turned advanced networking on; read at each start.
         let store = settings_store(config);
@@ -883,7 +867,14 @@ fn serve_android(
         let (watched, user_name) = (Arc::downgrade(&session), sid.to_string());
         if let Err(error) = std::thread::Builder::new()
             .name("dsa-guest-power".into())
-            .spawn(move || crate::guest_performance::follow(hints, watched, user_name))
+            .spawn(move || {
+                crate::guest_performance::follow(
+                    hints,
+                    watched,
+                    user_name,
+                    crate::host_memory::vm_processes,
+                )
+            })
         {
             eprintln!("{sid}: power: cannot follow Android's power hints: {error}");
         }
@@ -941,7 +932,8 @@ fn prepare_machine_tmp(config: &HostConfig, build: &str) {
         eprintln!("{build}: creating {}: {why}", tmp.display());
         return;
     }
-    if let Err(why) = crate::user_disk::protect_folder_as(&tmp, crate::user_disk::MACHINE_TMP_SDDL)
+    if let Err(why) =
+        crate::folder_access::protect_folder_as(&tmp, crate::user_disk::MACHINE_TMP_SDDL)
     {
         eprintln!("{build}: {why}");
     }
@@ -1627,7 +1619,12 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         if let Err(error) = thread::Builder::new()
             .name("dsa-idle-vm-trim".into())
             .spawn(move || {
-                let vm = crate::vm_working_set::WindowsVmWorkingSet::new();
+                let vm = crate::vm_working_set::WindowsVmWorkingSet::new(
+                    crate::vm_working_set::VmProcesses {
+                        find: crate::host_memory::vm_processes,
+                        private_working_set_kb: crate::host_memory::private_working_set_kb,
+                    },
+                );
                 dsa_host_vm::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
             })
         {

@@ -560,6 +560,7 @@ dependencies = [
  "dsa-host-core",
  "dsa-host-unix",
  "dsa-host-vm",
+ "dsa-host-vm-linux",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -588,6 +589,7 @@ dependencies = [
  "dsa-host-core",
  "dsa-host-unix",
  "dsa-host-vm",
+ "dsa-host-vm-macos",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -632,12 +634,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsa-host-vm-linux"
+version = "0.1.0"
+dependencies = [
+ "dsa-host-core",
+ "dsa-host-unix",
+ "dsa-host-vm",
+ "dsx-protocol",
+ "dsx-transport",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "dsa-host-vm-macos"
+version = "0.1.0"
+dependencies = [
+ "block2",
+ "dispatch2",
+ "dsa-host-core",
+ "dsa-host-unix",
+ "dsa-host-vm",
+ "dsx-protocol",
+ "dsx-transport",
+ "libc",
+ "objc2",
+ "objc2-foundation",
+ "objc2-virtualization",
+ "serde_json",
+]
+
+[[package]]
+name = "dsa-host-vm-windows"
+version = "0.1.0"
+dependencies = [
+ "dsa-host-core",
+ "dsa-host-vm",
+ "dsa-host-windows-base",
+ "dsx-base",
+ "dsx-files",
+ "dsx-protocol",
+ "dsx-transport",
+ "serde_json",
+ "sha2 0.11.1",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dsa-host-windows"
 version = "0.1.0"
 dependencies = [
  "dsa-exe-resources",
  "dsa-host-core",
  "dsa-host-vm",
+ "dsa-host-vm-windows",
+ "dsa-host-windows-base",
  "dsx-base",
  "dsx-files",
  "dsx-gfx-sys",
@@ -658,6 +709,21 @@ dependencies = [
  "windows-core",
  "windows-future",
  "windows-numerics",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dsa-host-windows-base"
+version = "0.1.0"
+dependencies = [
+ "dsa-host-core",
+ "dsx-base",
+ "dsx-files",
+ "dsx-hal",
+ "dsx-kernel",
+ "dsx-memory",
+ "dsx-process",
+ "dsx-transport",
  "windows-sys 0.61.2",
 ]
 

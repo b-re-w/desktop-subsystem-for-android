@@ -38,10 +38,10 @@ pub fn prepare(location: &UserDataLocation, sid: &str) -> Result<Option<PathBuf>
     }
     let root = location.root_with(sid, &|_| Err(String::new()))?;
     std::fs::create_dir_all(&users).map_err(|e| format!("creating {}: {e}", users.display()))?;
-    crate::user_disk::protect_folder_as(&users, USERS_DIR_SDDL)?;
+    crate::folder_access::protect_folder_as(&users, USERS_DIR_SDDL)?;
     std::fs::create_dir_all(root.dir())
         .map_err(|e| format!("creating {}: {e}", root.dir().display()))?;
-    crate::user_disk::protect_folder_as(root.dir(), &user_dir_sddl(sid))?;
+    crate::folder_access::protect_folder_as(root.dir(), &user_dir_sddl(sid))?;
     Ok(Some(root.dir().to_path_buf()))
 }
 

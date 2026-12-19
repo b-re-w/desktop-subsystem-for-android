@@ -40,7 +40,7 @@ pub fn prepare(machine: &MachineRoot, sid: &str) -> Result<PathBuf, String> {
         return Ok(dir);
     }
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
-    crate::user_disk::protect_folder_as(&dir, &folder_sddl(sid))?;
+    crate::folder_access::protect_folder_as(&dir, &folder_sddl(sid))?;
     prepared.insert(dir.clone());
     Ok(dir)
 }

@@ -698,10 +698,12 @@ mod tests {
 
     #[test]
     fn fr18_su_waits_past_the_longer_prompt() {
-        use crate::root_approval::{prompt_timeout, SCREEN_READER_PROMPT_TIMEOUT};
+        use crate::root_approval::{prompt_timeout, APP_LIST_WAIT, SCREEN_READER_PROMPT_TIMEOUT};
         // su waits longer than the prompt may stay open while a screen reader runs, and the
         // guest keeps the same number (its su relay's own test checks it there).
         assert!(ANSWER_TIMEOUT > SCREEN_READER_PROMPT_TIMEOUT);
+        // The wait for the list that names an unlisted app comes before the prompt opens.
+        assert!(ANSWER_TIMEOUT > SCREEN_READER_PROMPT_TIMEOUT + APP_LIST_WAIT);
         assert!(ANSWER_TIMEOUT > prompt_timeout(true));
         assert!(ANSWER_TIMEOUT > prompt_timeout(false));
         assert_eq!(ANSWER_TIMEOUT, Duration::from_secs(310));

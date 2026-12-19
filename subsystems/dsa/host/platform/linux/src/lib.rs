@@ -51,10 +51,9 @@ pub mod adb_discovery;
 pub mod compositor;
 pub mod computer_identity;
 pub mod config;
-pub mod console;
-pub mod crosvm;
 #[cfg(target_os = "linux")]
-pub mod crosvm_control;
+pub use dsa_host_vm_linux::crosvm_control;
+pub use dsa_host_vm_linux::{console, crosvm};
 #[cfg(target_os = "linux")]
 pub mod devices;
 pub mod fetch;
@@ -63,22 +62,22 @@ pub use dsx_hal::host_certificates::host as host_certificates;
 pub mod host_lock;
 #[cfg(target_os = "linux")]
 pub mod host_services;
+pub use dsa_host_vm_linux::image;
 pub use dsx_hal::iio_scan;
-pub mod image;
 pub mod input;
 pub mod interface_language;
 #[cfg(target_os = "linux")]
-pub mod launcher;
+pub use dsa_host_vm_linux::launcher;
 #[cfg(target_os = "linux")]
 pub mod memory;
 pub mod monitor_density;
 pub mod monitor_refresh;
-pub mod network;
+pub use dsa_host_vm_linux::network;
 #[cfg(target_os = "linux")]
 pub mod org_policy;
 pub mod package_updates;
 #[cfg(target_os = "linux")]
-pub mod performance;
+pub use dsa_host_vm_linux::performance;
 pub mod polkit_record;
 #[cfg(target_os = "linux")]
 pub mod renderer;
@@ -93,10 +92,10 @@ pub mod service;
 pub mod shell;
 pub mod tpm2;
 #[cfg(target_os = "linux")]
-pub mod users;
-pub mod vm_working_set;
+pub use dsa_host_unix::users;
+pub use dsa_host_vm_linux::vm_working_set;
 #[cfg(target_os = "linux")]
-pub mod vsock;
+pub use dsa_host_vm_linux::vsock;
 #[cfg(target_os = "linux")]
 pub mod window_manager;
 
