@@ -35,6 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use dsx_protocol::control;
 use dsx_protocol::host_api::types;
 use dsx_protocol::queue;
+use dsx_transport::Connection;
 use sha2::{Digest, Sha256};
 
 /// The output every sound of an app without one of its own plays on.
@@ -290,6 +291,196 @@ impl VolumeChange {
             muted: self.muted,
         }
     }
+}
+
+/// How long either end of the outputs' channel waits for the other's handshake.
+const PLAYER_HANDSHAKE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Serves the process that plays the guest's sound where that is not the service: the guest's
+/// kernel's own process, which plays it as each app. That process has no use of the local API
+/// and needs nothing of it beyond this, so the service gives it a channel of its own: after the
+/// local API's handshake it sends the outputs now and every list after them as `AppAudio`, and
+/// takes each `SetAppVolume` request the player sends when the user changes an app's volume in
+/// the host's mixer, which it hands to `set`. Ends when either side closes, or when `watch`
+/// ends with the guest's session. `valid_app` says which names are app names.
+pub fn serve_player(
+    mut connection: Box<dyn Connection>,
+    build: &str,
+    watch: AppAudioWatch,
+    valid_app: fn(&str) -> bool,
+    set: &(dyn Fn(&VolumeChange) + Sync),
+    log: &(dyn Fn(&str) + Sync),
+) {
+    use dsx_protocol::host_api::{decode, local_hello, service_accept};
+    use types::{envelope::Body, request, Role};
+    let local = local_hello(Role::Service, build);
+    if let Err(why) = service_accept(&mut *connection, &local, PLAYER_HANDSHAKE) {
+        log(&format!(
+            "app audio: the sound's player was turned away: {why}"
+        ));
+        return;
+    }
+    let (Some(mut sender), Ok(closer)) = (connection.try_clone_sender(), connection.closer())
+    else {
+        log("app audio: the sound's player cannot be sent to while it is heard");
+        connection.close();
+        return;
+    };
+    let bell = queue::Bell::new();
+    watch.events.ring(&bell);
+    let events = watch.events;
+    let first = Body::AppAudio(streams_to_host_api(&watch.streams));
+    std::thread::scope(|scope| {
+        let ringing = bell.clone();
+        let spawned = std::thread::Builder::new()
+            .name("app audio to the player".into())
+            .spawn_scoped(scope, move || {
+                let mut out = |body| {
+                    let envelope = types::Envelope { body: Some(body) };
+                    sender
+                        .send(&dsx_protocol::host_api::encode(&envelope))
+                        .is_ok()
+                };
+                let mut seen = 0;
+                let mut going = out(first);
+                while going && ringing.wait(&mut seen) {
+                    // Only the newest list matters: every list is whole.
+                    let mut newest = None;
+                    loop {
+                        match events.try_recv() {
+                            Ok(streams) => newest = Some(streams),
+                            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                            // The guest's session is over, and so is the channel.
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                going = false;
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(streams) = newest {
+                        going &= out(Body::AppAudio(streams_to_host_api(&streams)));
+                    }
+                }
+                closer.close();
+            });
+        if let Err(why) = spawned {
+            log(&format!(
+                "app audio: no thread to send the player the outputs: {why}"
+            ));
+            return;
+        }
+        loop {
+            let frame = match connection.recv(None) {
+                Ok(frame) => frame,
+                Err(dsx_transport::TransportError::Timeout) => continue,
+                Err(_) => break,
+            };
+            match decode(&frame).map(|envelope| envelope.body) {
+                Ok(Some(Body::Request(types::Request {
+                    body: Some(request::Body::SetAppVolume(change)),
+                    ..
+                }))) => match VolumeChange::from_host_api(change, valid_app) {
+                    Ok(change) => set(&change),
+                    Err(why) => log(&format!("app audio: the player sent {why}")),
+                },
+                Ok(_) => log("app audio: the player sent something other than a volume"),
+                Err(why) => log(&format!(
+                    "app audio: the player sent an unreadable frame: {why}"
+                )),
+            }
+        }
+        bell.close();
+    });
+    connection.close();
+}
+
+/// Follows the guest's outputs into `volumes` from the service ([`serve_player`]) over
+/// `connection` until either side closes it, and sends the service each volume the user sets
+/// on the host. While it waits nothing wakes: the lists come as the guest changes them, and
+/// the volumes as the user sets them. Every output plays as the shared one again once the
+/// channel ends.
+pub fn follow_service(
+    mut connection: Box<dyn Connection>,
+    build: &str,
+    volumes: &Arc<AppVolumes>,
+    valid_app: fn(&str) -> bool,
+    log: &(dyn Fn(&str) + Sync),
+) {
+    use dsx_protocol::host_api::{client_connect, decode, encode, local_hello};
+    use types::{envelope::Body, request, Role};
+    let local = local_hello(Role::Client, build);
+    if let Err(why) = client_connect(&mut *connection, &local, PLAYER_HANDSHAKE) {
+        log(&format!(
+            "app audio: the service did not take the sound's player: {why}"
+        ));
+        return;
+    }
+    let (Some(mut sender), Ok(closer)) = (connection.try_clone_sender(), connection.closer())
+    else {
+        log("app audio: the service cannot be sent to while it is heard");
+        connection.close();
+        return;
+    };
+    let changes = volumes.changes();
+    let bell = queue::Bell::new();
+    changes.ring(&bell);
+    std::thread::scope(|scope| {
+        let ringing = bell.clone();
+        let spawned = std::thread::Builder::new()
+            .name("app volumes to the service".into())
+            .spawn_scoped(scope, move || {
+                let mut seen = 0;
+                let mut id = 0;
+                while ringing.wait(&mut seen) {
+                    // Only the newest change of each app goes: a slider being dragged makes
+                    // many.
+                    let mut latest: Vec<VolumeChange> = Vec::new();
+                    for change in changes.try_iter() {
+                        latest.retain(|known| known.package_name != change.package_name);
+                        latest.push(change);
+                    }
+                    for change in latest {
+                        id += 1;
+                        let asked = Body::Request(types::Request {
+                            id,
+                            body: Some(request::Body::SetAppVolume(change.to_host_api())),
+                        });
+                        if sender
+                            .send(&encode(&types::Envelope { body: Some(asked) }))
+                            .is_err()
+                        {
+                            closer.close();
+                            return;
+                        }
+                    }
+                }
+            });
+        if let Err(why) = spawned {
+            log(&format!(
+                "app audio: no thread to send the service the volumes: {why}"
+            ));
+            return;
+        }
+        loop {
+            let frame = match connection.recv(None) {
+                Ok(frame) => frame,
+                Err(dsx_transport::TransportError::Timeout) => continue,
+                Err(_) => break,
+            };
+            match decode(&frame).map(|envelope| envelope.body) {
+                Ok(Some(Body::AppAudio(list))) => {
+                    volumes.update(streams_from_host_api(list, valid_app));
+                }
+                Ok(_) => log("app audio: the service sent something other than the outputs"),
+                Err(why) => log(&format!(
+                    "app audio: the service sent an unreadable frame: {why}"
+                )),
+            }
+        }
+        bell.close();
+    });
+    connection.close();
+    volumes.forget();
 }
 
 /// The outputs now, and every list after them.

@@ -37,6 +37,7 @@ dsx-base.workspace = true
 # The guest's devices that the kernel's process uses itself: sound, video, cameras, sensors.
 dsx-hal.workspace = true
 windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -44,6 +45,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Environment",
+    "Win32_System_IO",
     "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_Pipes",

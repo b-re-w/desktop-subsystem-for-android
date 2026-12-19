@@ -44,6 +44,11 @@ const SERVICE_DEVICES: [&str; 4] = [device::CONTROL, device::LOG, device::KEYMIN
 /// What the user's window manager and renderer serve, each as a device of the guest.
 const USER_DEVICES: [&str; 2] = [device::GRAPHICS, device::GRAPHICS_PROCESS];
 
+/// The service's channel to the kernel's process that says which app each output of Android's
+/// sound plays, so each plays as that app in Windows' volume mixer, and takes the volumes the
+/// user sets there.
+pub const APP_AUDIO: &str = "app-audio";
+
 /// The name the kernel mounts the folder of Android's disks by, which is also how its command
 /// line names the files in it (`hosted_disk=system=image/system.img`).
 const DISKS: &str = "image";
@@ -189,6 +194,7 @@ fn arguments(
     first_files: &Path,
     disks: &Path,
     by_service: bool,
+    apps: Option<&Path>,
 ) -> Vec<String> {
     let mut arguments = vec![
         "--power-button".to_owned(),
@@ -205,6 +211,15 @@ fn arguments(
         dsa_host_core::app_audio::SHARED_LABEL.to_owned(),
     );
     option("--sound-identity", identity.desktop_id.to_owned());
+    // Each app's sound plays as that app, with the icon of its own window program.
+    option(
+        "--app-audio",
+        crate::pipe::pipe_path(&pipe_name(id, APP_AUDIO)),
+    );
+    if let Some(apps) = apps {
+        option("--app-programs", apps.display().to_string());
+    }
+    option("--icon-group", dsa_exe_resources::ICON_GROUP_ID.to_string());
     option("--folder", format!("{DISKS}={}", disks.display()));
     let links = (SERVICE_DEVICES.map(|device| (device, by_service)))
         .into_iter()
@@ -293,7 +308,33 @@ impl KernelLauncher {
             &more,
             &first_files,
         )?);
-        let arguments = arguments(&vm, id, &first_files, &self.disks, by_service);
+        // The apps' window programs, whose icons their lines in the volume mixer show. Made
+        // here when no app has one yet, so the kernel may read it once one does.
+        let apps = crate::paths::user_root_of(&self.user)
+            .map(|root| root.apps())
+            .and_then(|apps| {
+                std::fs::create_dir_all(&apps)
+                    .map(|()| apps.clone())
+                    .map_err(|why| format!("{}: {why}", apps.display()))
+            });
+        let apps = match apps {
+            Ok(apps) => Some(apps),
+            Err(why) => {
+                eprintln!(
+                    "{}: the apps' lines in the volume mixer show no icons: {why}",
+                    self.id
+                );
+                None
+            }
+        };
+        let arguments = arguments(
+            &vm,
+            id,
+            &first_files,
+            &self.disks,
+            by_service,
+            apps.as_deref(),
+        );
 
         let mut admitted = Admitted::open(KERNEL_CONTAINER, &self.user)?;
         for folder in [self.program.parent(), vm.kernel.parent()]
@@ -304,6 +345,9 @@ impl KernelLauncher {
         }
         admitted.admit(&boot.folder, false)?;
         admitted.admit(&self.disks, true)?;
+        if let Some(apps) = &apps {
+            admitted.admit(apps, false)?;
+        }
 
         let header = boot_header(
             SystemTime::now(),

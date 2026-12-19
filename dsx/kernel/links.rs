@@ -26,6 +26,9 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[cfg(windows)]
 #[path = "links.mingw.rs"]
 pub(crate) mod host;
+/// Opens a pipe of the host for this process's own use, as the guest's connections are opened.
+#[cfg(windows)]
+pub use host::open_own;
 #[path = "served.rs"]
 pub mod served;
 #[cfg(windows)]

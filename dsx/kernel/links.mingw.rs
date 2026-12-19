@@ -322,38 +322,54 @@ unsafe fn close_pipe(pipe: HANDLE) {
 
 struct Pipe(Busy);
 
+/// Opens the pipe at `place` for this process's own use, as a connection of the guest's is
+/// opened: for overlapped reads and writes, and only when the pipe belongs to `keeper`.
+pub fn open_own(place: &str, keeper: Keeper) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::FromRawHandle;
+    let place: Vec<u16> = place.encode_utf16().chain(std::iter::once(0)).collect();
+    let handle = opened(&place, keeper)?;
+    // SAFETY: opened above, and nobody else has it.
+    Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle) })
+}
+
+/// The pipe at `place`, opened when it belongs to `keeper`.
+fn opened(place: &[u16], keeper: Keeper) -> io::Result<HANDLE> {
+    let handle = loop {
+        // SAFETY: the name ends with a zero. The other side may learn who this process
+        // is, and may not act as it.
+        let handle = unsafe {
+            CreateFileW(
+                place.as_ptr(),
+                USE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            break handle;
+        }
+        let error = io::Error::last_os_error();
+        // SAFETY: as above. It returns when a pipe is free, which another may take first.
+        if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32)
+            || unsafe { WaitNamedPipeW(place.as_ptr(), BUSY_MS) } == 0
+        {
+            return Err(error);
+        }
+    };
+    if !kept_by(handle, keeper) {
+        // SAFETY: opened above, and nobody else has it.
+        unsafe { CloseHandle(handle) };
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(handle)
+}
+
 impl Pipe {
     fn open(place: &[u16], keeper: Keeper) -> io::Result<Self> {
-        let handle = loop {
-            // SAFETY: the name ends with a zero. The other side may learn who this process
-            // is, and may not act as it.
-            let handle = unsafe {
-                CreateFileW(
-                    place.as_ptr(),
-                    USE,
-                    0,
-                    std::ptr::null(),
-                    OPEN_EXISTING,
-                    FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
-                    std::ptr::null_mut(),
-                )
-            };
-            if handle != INVALID_HANDLE_VALUE {
-                break handle;
-            }
-            let error = io::Error::last_os_error();
-            // SAFETY: as above. It returns when a pipe is free, which another may take first.
-            if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32)
-                || unsafe { WaitNamedPipeW(place.as_ptr(), BUSY_MS) } == 0
-            {
-                return Err(error);
-            }
-        };
-        if !kept_by(handle, keeper) {
-            // SAFETY: opened above, and nobody else has it.
-            unsafe { CloseHandle(handle) };
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
+        let handle = opened(place, keeper)?;
         // SAFETY: the handle was just opened for such use, and nobody else has it.
         unsafe { Busy::new(handle, close_pipe) }.map(Self)
     }
