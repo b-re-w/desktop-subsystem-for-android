@@ -12,8 +12,12 @@
 //!   user's container, one this program's administrator owns), so a process of this program's
 //!   that joins it has that privilege there, opens the file, and gives it to the kernel's
 //!   process, which writes its trigger into it.
+//! - **The desktop's proxy settings.** The desktop keeps them in the user's home or in dconf's
+//!   database, which the container does not hold. This program follows them and keeps them in a
+//!   file of a folder the container is shown, read only, which the guest's processes read for
+//!   each connection a program asks them for (`dsx_proxy::host::Published`).
 //!
-//! Both are told by the host's events: nothing is looked at on a timer. Each joining process is
+//! All are told by the host's events: nothing is looked at on a timer. Each joining process is
 //! made for the one thing and ends with it, as a process with threads may not join a user
 //! namespace.
 
@@ -77,6 +81,22 @@ pub(super) fn opener() -> Result<(OwnedFd, OwnedFd)> {
 /// What a container's program has from outside until it ends.
 pub(super) struct Outside {
     _heard: Vec<Hearing>,
+    /// The desktop's proxy settings, kept for the container's programs.
+    _proxy: Option<dsx_proxy::host::Published>,
+}
+
+/// Keeps the desktop's proxy settings for a container's programs, in a folder of the user's
+/// runtime folder, which only the user may open and the host empties when the user's session
+/// ends. `None` where the user has no such folder: the programs follow the environment then.
+pub(super) fn publish_proxy() -> Option<dsx_proxy::host::Published> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|it| it.is_absolute())?;
+    dsx_proxy::host::Published::start(&runtime)
+        .inspect_err(|why| {
+            eprintln!("the guest follows the environment's proxy settings alone: {why}")
+        })
+        .ok()
 }
 
 /// Follows the container whose first process is `process` (a pidfd): the host's devices told of
@@ -88,6 +108,7 @@ pub(super) fn follow(
     devices: Option<OwnedFd>,
     opener: Option<OwnedFd>,
     group: Option<PathBuf>,
+    proxy: Option<dsx_proxy::host::Published>,
 ) -> Outside {
     let mut heard = Vec::new();
     if let Some(devices) = devices {
@@ -108,7 +129,10 @@ pub(super) fn follow(
             Err(why) => eprintln!("the guest's pressure files cannot be opened for it: {why}"),
         }
     }
-    Outside { _heard: heard }
+    Outside {
+        _heard: heard,
+        _proxy: proxy,
+    }
 }
 
 fn follow_devices(devices: OwnedFd, process: OwnedFd, user: User) -> Result<Hearing> {
