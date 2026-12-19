@@ -9,11 +9,18 @@
 //! hypervisor keeps what is attached as a list of ranges, though, and goes through it for each
 //! one more: with 50,000 of them one page takes 2 ms (measured on Windows 11 build 26300). An
 //! entry here takes the same few instructions however many there are.
+//!
+//! Every processor this runs on reads four levels of tables of 512 entries over pages of 4 KiB,
+//! for the 48 bits of a process's addresses. Only what an entry holds is each processor's own:
+//! its [`Format`].
 
 use crate::compartment::Pages;
-use crate::x86_64::{self, PAGE, TABLES_AT};
+use dsx_memory::Access;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// The size of a page the tables lead to, and of a table.
+const PAGE: u64 = 0x1000;
 const ENTRIES: u64 = PAGE / 8;
 /// How many tables are made at once: their memory is attached in one piece.
 const CHUNK: usize = 16;
@@ -23,7 +30,37 @@ const COVERS: [u32; 4] = [39, 30, 21, 12];
 /// One table, by its number. The top one is among the fixed pages and has none.
 type Table = Option<u32>;
 
-pub struct Tables {
+/// What one kind of processor finds in its page tables, and where a compartment keeps them.
+pub(crate) trait Format {
+    /// Where the top table for the process's addresses is among the fixed pages.
+    const TOP_TABLE: u64;
+    /// Where the page tables for the process's addresses sit, and where the room for them ends.
+    const TABLES_AT: u64;
+    const TABLES_END: u64;
+    /// The highest address user code can use, exclusive.
+    const USER_END: u64;
+    /// The length of the fixed pages together, from address 0.
+    const FIXED_LEN: u64;
+
+    /// The bytes of the fixed pages, from address 0: `FIXED_LEN` of them.
+    fn fixed_pages() -> Vec<u8>;
+
+    /// The entry of a table above the last one that leads to the table at `table`. What the code
+    /// may do is in the last one's entries.
+    fn table_entry(table: u64) -> u64;
+
+    /// The entry of a last table for the page at `page` of the compartment, which the code may
+    /// use as `access` says.
+    fn page_entry(page: u64, access: Access) -> u64;
+
+    /// The page or the table `entry` leads to.
+    fn leads_to(entry: u64) -> u64;
+
+    /// Whether code that still goes by `before` reaches what it may not by `now`.
+    fn takes_away(before: u64, now: u64) -> bool;
+}
+
+pub struct Tables<F> {
     /// The fixed pages, with the top table. Kept for as long as they are attached.
     fixed: Pages,
     chunks: Vec<Pages>,
@@ -35,13 +72,14 @@ pub struct Tables {
     free: Vec<u32>,
     /// Tables with no entry that a processor may still remember the way to.
     left: Vec<u32>,
+    format: PhantomData<F>,
 }
 
-impl Tables {
+impl<F: Format> Tables<F> {
     /// The fixed pages and no table but the top one.
     pub fn new() -> Self {
-        let mut fixed = Pages::new(x86_64::FIXED_LEN as usize);
-        fixed.bytes_mut().copy_from_slice(&x86_64::fixed_pages());
+        let mut fixed = Pages::new(F::FIXED_LEN as usize);
+        fixed.bytes_mut()[..F::FIXED_LEN as usize].copy_from_slice(&F::fixed_pages());
         Self {
             fixed,
             chunks: Vec::new(),
@@ -49,6 +87,7 @@ impl Tables {
             live: Vec::new(),
             free: Vec::new(),
             left: Vec::new(),
+            format: PhantomData,
         }
     }
 
@@ -89,7 +128,7 @@ impl Tables {
         for first in (0..self.live.len()).step_by(CHUNK) {
             let mut chunk = Pages::new(LEN);
             moved(
-                TABLES_AT + first as u64 * PAGE,
+                F::TABLES_AT + first as u64 * PAGE,
                 chunk.bytes_mut().as_mut_ptr(),
             );
             self.chunks.push(chunk);
@@ -106,7 +145,7 @@ impl Tables {
         let index = ((guest >> covers) % ENTRIES) as usize * 8;
         let page = PAGE as usize;
         let (pages, at) = match table {
-            None => (&self.fixed, x86_64::TOP_TABLE as usize),
+            None => (&self.fixed, F::TOP_TABLE as usize),
             Some(number) => {
                 let number = number as usize;
                 (&self.chunks[number / CHUNK], number % CHUNK * page)
@@ -120,7 +159,7 @@ impl Tables {
 
     /// The table an entry of a table above the last one leads to.
     fn below(entry: u64) -> Table {
-        (entry != 0).then(|| ((x86_64::leads_to(entry) - TABLES_AT) / PAGE) as u32)
+        (entry != 0).then(|| ((F::leads_to(entry) - F::TABLES_AT) / PAGE) as u32)
     }
 
     /// The tables on the way to the entry of `guest`, from the top one, as far as they are there.
@@ -155,7 +194,7 @@ impl Tables {
                 Some(below) => Some(below),
                 None => {
                     let made = self.make(attach)?;
-                    let entry = x86_64::table_entry(TABLES_AT + u64::from(made) * PAGE);
+                    let entry = F::table_entry(F::TABLES_AT + u64::from(made) * PAGE);
                     self.entry(table, guest, *covers)
                         .store(entry, Ordering::SeqCst);
                     if let Some(above) = table {
@@ -175,7 +214,7 @@ impl Tables {
         if self.free.is_empty() {
             let mut chunk = Pages::new(CHUNK * PAGE as usize);
             let first = self.live.len() as u32;
-            let at = TABLES_AT + u64::from(first) * PAGE;
+            let at = F::TABLES_AT + u64::from(first) * PAGE;
             attach(at, chunk.bytes_mut().as_mut_ptr(), CHUNK * PAGE as usize)?;
             self.chunks.push(chunk);
             self.live.extend([0; CHUNK]);
@@ -265,13 +304,16 @@ impl Tables {
 
     /// Takes away every entry that leads to the page at `at`, until they are shown again, and
     /// gives the address of each with the entry. They still count as their tables' own. This
-    /// goes through all the tables.
+    /// goes through all the tables. Only a processor that does not say which address of the
+    /// process's led to a page needs it: an ARM64 processor says it.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     pub fn hide(&mut self, at: u64) -> Vec<(u64, u64)> {
         let mut hidden = Vec::new();
         self.hide_below(None, 0, 0, at - at % PAGE, &mut hidden);
         hidden
     }
 
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
     fn hide_below(
         &self,
         table: Table,
@@ -282,7 +324,7 @@ impl Tables {
     ) {
         for index in 0..ENTRIES {
             let guest = from + (index << COVERS[level]);
-            if guest >= x86_64::USER_END {
+            if guest >= F::USER_END {
                 return;
             }
             let slot = self.entry(table, guest, COVERS[level]);
@@ -292,7 +334,7 @@ impl Tables {
             }
             if level < 3 {
                 self.hide_below(Self::below(entry), level + 1, guest, page, hidden);
-            } else if x86_64::leads_to(entry) == page {
+            } else if F::leads_to(entry) == page {
                 slot.store(0, Ordering::SeqCst);
                 hidden.push((guest, entry));
             }
@@ -315,7 +357,9 @@ impl Tables {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::x86_64::{leads_to, USER_END};
+    use crate::x86_64::{leads_to, TABLES_AT, USER_END, X64};
+
+    type Tables = super::Tables<X64>;
 
     const GUEST: u64 = 0x7123_4567_8000;
 

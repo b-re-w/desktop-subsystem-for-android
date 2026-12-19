@@ -16,11 +16,17 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 #[cfg(windows)]
 #[path = "stop.mingw.rs"]
 mod host;
+#[cfg(target_os = "macos")]
+#[path = "stop.macos.rs"]
+mod host;
 
 /// How many places a line has marks for. No compartment has more places than this.
 pub const PLACES: usize = 4096;
 const WORDS: usize = PLACES / 64;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
 const _: () = assert!(crate::Compartment::MAX_THREADS <= PLACES);
 
 /// What both processes map. A fresh mapping is all zeroes: nothing asked, nobody asleep.
