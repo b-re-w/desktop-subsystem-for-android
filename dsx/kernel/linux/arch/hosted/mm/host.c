@@ -156,19 +156,50 @@ bool hosted_host_thread_pages(void)
  * thread's stack is still there, so the new program has the pages there too
  * (arch_setup_additional_pages), and nothing of the program is mapped over the stack the thread's
  * handler is on while the call runs.
+ *
+ * A task that ends leaves its address space before its host thread is told (exit_thread), and
+ * that thread waits on its channel and runs its handler in these pages until then. Were they
+ * free meanwhile, another thread of the process could be given them, and the host would map that
+ * one's pages over the stack the ending thread is on. So they stay where they are, as the
+ * address space's, until the host thread is gone (hosted_host_thread_pages_gone).
  */
-void hosted_deactivate_mm(struct task_struct *task, struct mm_struct *mm)
+static void take_thread_pages(struct mm_struct *mm, unsigned long address)
 {
-	unsigned long address = task->thread.host_pages;
 	struct vm_area_struct *vma;
 
-	if (!address || !mm)
-		return;
-	if (task->flags & PF_EXITING)
-		task->thread.host_pages = 0;
 	mmap_write_lock(mm);
 	vma = vma_lookup(mm, address);
 	if (vma && vma_is_special_mapping(vma, &thread_pages))
 		do_munmap(mm, address, vma->vm_end - vma->vm_start, NULL);
 	mmap_write_unlock(mm);
+}
+
+void hosted_deactivate_mm(struct task_struct *task, struct mm_struct *mm)
+{
+	unsigned long address = task->thread.host_pages;
+
+	if (!address || !mm)
+		return;
+	if (task->flags & PF_EXITING) {
+		mmgrab(mm);
+		task->thread.host_mm = mm;
+		return;
+	}
+	take_thread_pages(mm, address);
+}
+
+void hosted_host_thread_pages_gone(struct task_struct *task)
+{
+	struct mm_struct *mm = task->thread.host_mm;
+
+	if (!mm)
+		return;
+	task->thread.host_mm = NULL;
+	/* An address space that nobody uses any more has taken everything away already. */
+	if (mmget_not_zero(mm)) {
+		take_thread_pages(mm, task->thread.host_pages);
+		mmput(mm);
+	}
+	mmdrop(mm);
+	task->thread.host_pages = 0;
 }

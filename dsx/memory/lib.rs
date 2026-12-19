@@ -27,6 +27,9 @@
 mod access;
 mod attach;
 #[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(windows, allow(dead_code))]
+mod book;
+#[cfg(any(windows, target_os = "linux"))]
 pub mod changes;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod code;
@@ -49,7 +52,7 @@ pub mod window;
 pub use access::Access;
 pub use attach::{Attach, Memory};
 #[cfg(any(windows, target_os = "linux"))]
-pub use changes::Changes;
+pub use changes::{Changes, Taken};
 #[cfg(any(windows, target_os = "linux"))]
 pub use code::{CodeFile, CodePages};
 #[cfg(any(windows, target_os = "linux"))]
@@ -62,10 +65,10 @@ pub use peer::Peer;
 pub use pool::Pool;
 #[cfg(target_os = "linux")]
 pub use pool::PoolFile;
-#[cfg(target_os = "linux")]
-pub use space::Room;
 #[cfg(any(windows, target_os = "linux"))]
 pub use space::{AddressSpace, Change};
+#[cfg(target_os = "linux")]
+pub use space::{Room, FILE_NUMBERS};
 #[cfg(any(windows, target_os = "linux"))]
 pub use window::Window;
 

@@ -13,4 +13,12 @@
  */
 bool hosted_host_thread_pages(void);
 
+struct task_struct;
+
+/*
+ * The host thread of `task`, which ended, is gone (exit_thread): its pages go from the address
+ * space they stayed in, if it lives on.
+ */
+void hosted_host_thread_pages_gone(struct task_struct *task);
+
 #endif

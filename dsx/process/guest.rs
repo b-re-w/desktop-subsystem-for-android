@@ -7,16 +7,19 @@
 //! What is the same on every host is here: how the process begins from the line the kernel's
 //! process started it with ([`Start`]) and ends, a futex's operation on a word of the guest's
 //! ([`word_op`]), and how large an extended state may be. How a host runs a thread's code is
-//! in that host's file: on Windows, `guest.mingw.rs`, which runs it in a compartment and has
-//! `main`.
+//! in that host's file: on Windows, `guest.mingw.rs`, which runs it in a compartment; on Linux,
+//! `guest.linux.rs`, which runs it in the process itself. Each has `main`.
 //!
 //! This file names no host's interface and is built for every host whose kernel's calls are
-//! known here (Windows and Linux); the Windows file only on Windows on x86_64.
+//! known here (Windows and Linux); the hosts' files only on x86_64.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "guest.mingw.rs"]
 mod host;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "guest.linux.rs"]
+mod host;
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 pub use host::*;
 
 use crate::Start;
