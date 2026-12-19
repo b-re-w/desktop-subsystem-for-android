@@ -373,7 +373,7 @@ impl WindowsWidgetWindows {
     /// `removed` is told each time a widget's window is removed.
     pub fn open(
         logger: Option<Arc<CompositorLogger>>,
-        trees: Option<super::widget_automation::TreeConnect>,
+        trees: Option<super::widget_automation::Trees>,
         removed: Option<Removed>,
     ) -> Result<WindowsWidgetWindows, String> {
         let (commands, command_rx) = std::sync::mpsc::channel();
@@ -506,7 +506,7 @@ mod win {
     use crate::compositor::fluent::{read_theme, Theme};
     use crate::compositor::log::{note, CompositorLogger};
     use crate::compositor::widget_automation::{
-        self, TreeConnect, WidgetTree, WidgetView, WM_WIDGET_FOCUS, WM_WIDGET_LOOK, WM_WIDGET_TREE,
+        self, Trees, WidgetTree, WidgetView, WM_WIDGET_FOCUS, WM_WIDGET_LOOK, WM_WIDGET_TREE,
     };
     use crate::compositor::widget_card;
     use crate::compositor::widget_menu::{self, MenuChoice};
@@ -654,7 +654,7 @@ mod win {
         /// The theme a widget being edited is drawn in.
         theme: Theme,
         /// Where the widgets' accessibility trees are watched; None reads none.
-        trees: Option<TreeConnect>,
+        trees: Option<Trees>,
         /// The position dots under each widget stack, by stack.
         dots: HashMap<u32, Dots>,
         dots_class: Vec<u16>,
@@ -1046,7 +1046,7 @@ mod win {
         reports: dsa_host_core::queue::Sender<WindowReport>,
         ready: Sender<Result<(), String>>,
         logger: Option<Arc<CompositorLogger>>,
-        trees: Option<TreeConnect>,
+        trees: Option<Trees>,
         removed: Option<super::Removed>,
     ) {
         // Every window of this thread follows its monitor's scale.
@@ -1964,7 +1964,9 @@ mod win {
                             resize_ended: true,
                             waiting_since: Some(Instant::now()),
                             noted: false,
-                            view: Arc::new(Mutex::new(WidgetView::default())),
+                            view: Arc::new(Mutex::new(WidgetView::new(
+                                &crate::ui_automation::DSA_TREE_LOOKS,
+                            ))),
                             provider: None,
                             tree,
                             editing: None,

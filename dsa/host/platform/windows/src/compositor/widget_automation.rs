@@ -44,13 +44,12 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::accessibility::{
     from_screen, to_screen, ActionRequest, Changes, ClientDemand, Demand, DemandReason,
-    GuestAccessibility, GuestRole, Node, NodeAction, PresenceChange, Tree, TreeError,
+    GuestAccessibility, Node, NodeAction, PresenceChange, Tree, TreeError,
 };
-use dsa_host_core::follower::Reconnect;
-use dsa_host_core::host_api::{HostApiClient, TreeTurn};
+use dsa_host_core::follower::{Reconnect, ServiceStarts};
 use dsa_host_core::input::WindowGeometry;
 use dsa_host_core::queue::Bell;
-use dsa_transport::{Connector, Stop};
+use dsa_transport::Stop;
 use windows::core::{
     implement, Error, IUnknown, IUnknownImpl, Interface, BOOL, BSTR, HRESULT, PCWSTR,
 };
@@ -66,8 +65,8 @@ use crate::app_window::accessibility::{
 };
 use crate::compositor::log::{note, CompositorLogger};
 use crate::ui_automation::{
-    control_type, control_type_of, is_content_element, is_control_element, patterns_of,
-    scroll_action, Pattern,
+    control_type, control_type_of, is_content_element_for, is_control_element_for, patterns_for,
+    scroll_action, Pattern, TreeLooks, TreeSender, TreeTurn, TreeTurnFn, TreeWatch,
 };
 
 /// Posted to a widget window to take the keyboard.
@@ -82,23 +81,29 @@ pub const WM_WIDGET_TREE: u32 = WM_APP + 0x52;
 /// goes on ([`WidgetTree::tick`]).
 pub const WM_WIDGET_LOOK: u32 = WM_APP + 0x53;
 
-/// Dials the service's local API for a widget's tree, one connection at a time: a watch holds
-/// it only while it connects.
-pub type TreeConnect = Arc<Mutex<Box<dyn Connector>>>;
+/// The subsystem's service, as a widget window's accessibility watch reaches it.
+pub trait WidgetTrees: Send + Sync {
+    /// What says when the service has begun listening, so a watch that could not reach it
+    /// tries again then and not before.
+    fn starts(&self) -> Box<dyn ServiceStarts>;
 
-/// The build a widget window names itself by when it watches a tree.
-const BUILD: &str = "dsa-wm widget accessibility";
+    /// Connects to the service and watches the accessibility tree of widget `widget_id`: the
+    /// guest reads the widget's nodes until the watch is dropped.
+    fn watch(&self, widget_id: i32) -> Result<Box<dyn TreeWatch>, String>;
+}
 
-/// How long the watch waits for the service.
-const CONNECT: Duration = Duration::from_secs(5);
+/// The service the widget windows watch their trees through.
+pub type Trees = Arc<dyn WidgetTrees>;
 
 /// The most property change events one batch of changes raises; past it the window says its
 /// whole tree changed instead, which costs a client one read.
 const MAX_PROPERTY_EVENTS: usize = 64;
 
 /// What a widget window's providers read.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct WidgetView {
+    /// What the tree says of the guest it shows.
+    pub looks: &'static TreeLooks,
     /// False once the window closed.
     pub alive: bool,
     pub hwnd: isize,
@@ -136,6 +141,27 @@ fn lock(view: &Mutex<WidgetView>) -> MutexGuard<'_, WidgetView> {
 }
 
 impl WidgetView {
+    /// The view of a widget window that has no tree yet, of a guest with `looks`.
+    pub fn new(looks: &'static TreeLooks) -> WidgetView {
+        WidgetView {
+            looks,
+            alive: false,
+            hwnd: 0,
+            name: String::new(),
+            focused: false,
+            margin: 0,
+            tree: Tree::default(),
+            queued: Vec::new(),
+            watching: false,
+            bell: None,
+            wants_action: false,
+            next_request: 0,
+            pending: Vec::new(),
+            listeners: 0,
+            focus_listeners: 0,
+        }
+    }
+
     /// The widget's own rectangle on the screen: its window's, less the room of an edit, as
     /// its origin and size.
     fn widget_on_screen(&self) -> ((i32, i32), (u32, u32)) {
@@ -366,7 +392,7 @@ impl IRawElementProviderSimple_Impl for PaneProvider_Impl {
         Ok(match property {
             UIA_ControlTypePropertyId => variant_i4(control_type::PANE),
             UIA_NamePropertyId => variant_str(&view.name),
-            UIA_FrameworkIdPropertyId => variant_str("Android"),
+            UIA_FrameworkIdPropertyId => variant_str(view.looks.framework),
             UIA_IsKeyboardFocusablePropertyId => variant_bool(true),
             UIA_HasKeyboardFocusPropertyId => variant_bool(view.focused),
             _ => variant_empty(),
@@ -516,6 +542,20 @@ impl NodeProvider {
         Ok(read(&view.tree, node))
     }
 
+    /// As [`NodeProvider::with_node`], with the guest's looks: the role it gives the node and
+    /// the framework UI Automation names.
+    fn with_looks<T>(
+        &self,
+        read: impl FnOnce(&Tree, &Node, &TreeLooks) -> T,
+    ) -> windows::core::Result<T> {
+        let view = lock(&self.view);
+        if view.tree.epoch() != Some(self.epoch) {
+            return Err(not_available());
+        }
+        let node = view.tree.node(self.id).ok_or_else(not_available)?;
+        Ok(read(&view.tree, node, view.looks))
+    }
+
     fn act(&self, action: NodeAction, text: String) -> windows::core::Result<()> {
         let supported = self.with_node(|_, node| node.supports(action))?;
         if !supported {
@@ -532,8 +572,9 @@ impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
 
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> windows::core::Result<IUnknown> {
         let wanted = Pattern::from_id(pattern.0);
-        let supported =
-            self.with_node(|_, node| wanted.is_some_and(|p| patterns_of(node).contains(&p)))?;
+        let supported = self.with_looks(|_, node, looks| {
+            wanted.is_some_and(|p| patterns_for(node, (looks.role)(node)).contains(&p))
+        })?;
         if supported {
             Ok(self.to_interface::<IRawElementProviderSimple>().cast()?)
         } else {
@@ -542,16 +583,17 @@ impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
     }
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> windows::core::Result<VARIANT> {
-        self.with_node(|tree, node| {
+        self.with_looks(|tree, node, looks| {
             let name = tree.name(node.id);
+            let role = (looks.role)(node);
             match property {
-                UIA_ControlTypePropertyId => variant_i4(control_type_of(node.role())),
+                UIA_ControlTypePropertyId => variant_i4(control_type_of(role)),
                 UIA_NamePropertyId => variant_str(&name),
                 UIA_AutomationIdPropertyId if !node.view_id.is_empty() => {
                     variant_str(&node.view_id)
                 }
                 UIA_ClassNamePropertyId => variant_str(&node.class_name),
-                UIA_FrameworkIdPropertyId => variant_str("Android"),
+                UIA_FrameworkIdPropertyId => variant_str(looks.framework),
                 UIA_HelpTextPropertyId if !node.hint.is_empty() => variant_str(&node.hint),
                 UIA_ItemStatusPropertyId if !node.state_description.is_empty() => {
                     variant_str(&node.state_description)
@@ -560,8 +602,12 @@ impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
                 UIA_HasKeyboardFocusPropertyId => variant_bool(node.states.focused),
                 UIA_IsKeyboardFocusablePropertyId => variant_bool(node.states.focusable),
                 UIA_IsPasswordPropertyId => variant_bool(node.states.password),
-                UIA_IsControlElementPropertyId => variant_bool(is_control_element(node, &name)),
-                UIA_IsContentElementPropertyId => variant_bool(is_content_element(node, &name)),
+                UIA_IsControlElementPropertyId => {
+                    variant_bool(is_control_element_for(node, role, &name))
+                }
+                UIA_IsContentElementPropertyId => {
+                    variant_bool(is_content_element_for(node, role, &name))
+                }
                 UIA_ValueValuePropertyId if node.states.editable => {
                     variant_str(&node.value().unwrap_or_default())
                 }
@@ -780,7 +826,7 @@ pub struct WidgetTree {
     widget_id: i32,
     demand: ClientDemand,
     watch: Option<Watch>,
-    connect: Option<TreeConnect>,
+    trees: Option<Trees>,
     logger: Option<Arc<CompositorLogger>>,
     /// Whether a client listened at the last look, so the last one going is seen.
     was_listening: bool,
@@ -788,17 +834,17 @@ pub struct WidgetTree {
 
 impl WidgetTree {
     /// The tree of widget `widget_id`'s window, which reads nothing until a client asks for it.
-    /// Without `connect` the window answers clients with its pane alone.
+    /// Without `trees` the window answers clients with its pane alone.
     pub fn new(
         widget_id: i32,
-        connect: Option<TreeConnect>,
+        trees: Option<Trees>,
         logger: Option<Arc<CompositorLogger>>,
     ) -> WidgetTree {
         WidgetTree {
             widget_id,
             demand: ClientDemand::default(),
             watch: None,
-            connect,
+            trees,
             logger,
             was_listening: false,
         }
@@ -832,10 +878,14 @@ impl WidgetTree {
             }
             return;
         }
-        let Some(connect) = self.connect.clone() else {
+        let Some(trees) = self.trees.clone() else {
             return;
         };
-        lock(view).watching = true;
+        let thread_name = {
+            let mut state = lock(view);
+            state.watching = true;
+            state.looks.names.thread("wm-widget-accessibility")
+        };
         let stop = Stop::new();
         let once = Arc::new(AtomicBool::new(demand == Demand::Snapshot));
         let thread_view = Arc::clone(view);
@@ -852,21 +902,19 @@ impl WidgetTree {
                 }
             ),
         );
-        let spawned = thread::Builder::new()
-            .name("dsa-wm-widget-accessibility".into())
-            .spawn(move || {
-                let view = Arc::clone(&thread_view);
-                watch(
-                    widget_id,
-                    connect,
-                    thread_view,
-                    thread_stop,
-                    thread_once,
-                    logger,
-                );
-                // Ended by itself or stopped: the window looks, and lets a finished watch go.
-                let _ = post(&view, WM_WIDGET_LOOK);
-            });
+        let spawned = thread::Builder::new().name(thread_name).spawn(move || {
+            let view = Arc::clone(&thread_view);
+            watch(
+                widget_id,
+                trees,
+                thread_view,
+                thread_stop,
+                thread_once,
+                logger,
+            );
+            // Ended by itself or stopped: the window looks, and lets a finished watch go.
+            let _ = post(&view, WM_WIDGET_LOOK);
+        });
         match spawned {
             Ok(thread) => self.watch = Some(Watch { stop, once, thread }),
             Err(why) => {
@@ -1134,12 +1182,12 @@ fn raise_changes(
 /// watch is for one read: it ends once a tree has come and no action it sent is younger than
 /// [`ACTION_LINGER`], or after [`SNAPSHOT_TIMEOUT`] without a tree.
 ///
-/// It sleeps on a bell ([`dsa_host_core::host_api::AccessibilityStream::follow`]) that rings when
-/// Android sends something, a client asks for an action, or the stop comes. Only a read for one
+/// It sleeps on a bell ([`TreeWatch::follow`]) that rings when
+/// the guest sends something, a client asks for an action, or the stop comes. Only a read for one
 /// client has a time limit, the one above; nothing else wakes it.
 fn watch(
     widget_id: i32,
-    connect: TreeConnect,
+    trees: Trees,
     view: Arc<Mutex<WidgetView>>,
     stop: Stop,
     once: Arc<AtomicBool>,
@@ -1171,18 +1219,13 @@ fn watch(
         let _ = post(view, WM_WIDGET_TREE);
     };
     let mut failures = 0u32;
-    let mut starts = crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME);
-    let mut reach = Reconnect::new(&mut starts);
+    let mut starts = trees.starts();
+    let mut reach = Reconnect::new(&mut *starts);
     while reach.next(&stop) {
         if done() {
             return;
         }
-        let client = {
-            let mut connector = connect.lock().unwrap_or_else(|e| e.into_inner());
-            HostApiClient::connect(&mut **connector, BUILD, CONNECT)
-        };
-        let stream = client.and_then(|client| client.watch_widget_accessibility(widget_id));
-        let stream = match stream {
+        let stream = match trees.watch(widget_id) {
             Ok(stream) => stream,
             Err(why) => {
                 failures += 1;
@@ -1203,72 +1246,78 @@ fn watch(
         lock(&view).bell = Some(bell.clone());
         // Actions asked for before the bell was there are sent at once.
         bell.ring();
-        let turned = stream.follow(&stop, &bell, &due, |sender, event| {
-            let Some(event) = event else {
-                if done() {
-                    return TreeTurn::End;
-                }
-                let queued = std::mem::take(&mut lock(&view).queued);
-                for action in &queued {
-                    if sender.perform(action).is_err() {
-                        return TreeTurn::Again;
+        let mut deadline = &due;
+        let turned = stream.follow(
+            &stop,
+            &bell,
+            &mut deadline,
+            &mut |sender: &mut dyn TreeSender, event| {
+                let Some(event) = event else {
+                    if done() {
+                        return TreeTurn::End;
                     }
-                    last_action.set(Some(Instant::now()));
-                }
-                return TreeTurn::Wait;
-            };
-            match event {
-                Ok(GuestAccessibility::Tree(update)) => {
-                    got_tree.set(true);
-                    let mut state = lock(&view);
-                    let names = names_of(&state.tree);
-                    match state.tree.apply(update) {
-                        Ok(changes) => {
-                            if !changes.is_empty() {
-                                state.pending.push((changes, names));
-                                drop(state);
-                                let _ = post(&view, WM_WIDGET_TREE);
-                            }
-                            TreeTurn::Wait
+                    let queued = std::mem::take(&mut lock(&view).queued);
+                    for action in &queued {
+                        if sender.perform(action).is_err() {
+                            return TreeTurn::Again;
                         }
-                        // A change that missed its tree: watch again, for a full tree.
-                        Err(TreeError::Epoch { .. }) => TreeTurn::Again,
-                        Err(TreeError::Malformed(why)) => {
-                            drop(state);
+                        last_action.set(Some(Instant::now()));
+                    }
+                    return TreeTurn::Wait;
+                };
+                match event {
+                    Ok(GuestAccessibility::Tree(update)) => {
+                        got_tree.set(true);
+                        let mut state = lock(&view);
+                        let names = names_of(&state.tree);
+                        match state.tree.apply(update) {
+                            Ok(changes) => {
+                                if !changes.is_empty() {
+                                    state.pending.push((changes, names));
+                                    drop(state);
+                                    let _ = post(&view, WM_WIDGET_TREE);
+                                }
+                                TreeTurn::Wait
+                            }
+                            // A change that missed its tree: watch again, for a full tree.
+                            Err(TreeError::Epoch { .. }) => TreeTurn::Again,
+                            Err(TreeError::Malformed(why)) => {
+                                drop(state);
+                                note(
+                                    logger.as_deref(),
+                                    &format!(
+                                        "widget {widget_id}: dropped an accessibility tree: {why}"
+                                    ),
+                                );
+                                reset(&view);
+                                TreeTurn::Again
+                            }
+                        }
+                    }
+                    Ok(GuestAccessibility::ActionResult(result)) => {
+                        if let Err(why) = result.outcome {
                             note(
                                 logger.as_deref(),
                                 &format!(
-                                    "widget {widget_id}: dropped an accessibility tree: {why}"
-                                ),
-                            );
-                            reset(&view);
-                            TreeTurn::Again
-                        }
-                    }
-                }
-                Ok(GuestAccessibility::ActionResult(result)) => {
-                    if let Err(why) = result.outcome {
-                        note(
-                            logger.as_deref(),
-                            &format!(
                                 "widget {widget_id}: an accessibility action was not done: {why}"
                             ),
-                        );
+                            );
+                        }
+                        TreeTurn::Wait
                     }
-                    TreeTurn::Wait
+                    // Announcements go to tasks; a widget's watch never carries one.
+                    Ok(GuestAccessibility::Announcement(_)) => TreeTurn::Wait,
+                    Err(why) => {
+                        note(
+                            logger.as_deref(),
+                            &format!("widget {widget_id}: the accessibility watch ended: {why}"),
+                        );
+                        reset(&view);
+                        TreeTurn::Again
+                    }
                 }
-                // Announcements go to tasks; a widget's watch never carries one.
-                Ok(GuestAccessibility::Announcement(_)) => TreeTurn::Wait,
-                Err(why) => {
-                    note(
-                        logger.as_deref(),
-                        &format!("widget {widget_id}: the accessibility watch ended: {why}"),
-                    );
-                    reset(&view);
-                    TreeTurn::Again
-                }
-            }
-        });
+            },
+        );
         match turned {
             Ok(TreeTurn::Again) | Ok(TreeTurn::Wait) => {}
             Ok(TreeTurn::End) => return,
@@ -1283,9 +1332,92 @@ fn watch(
     }
 }
 
+/// DSA's service, as the widget windows' accessibility watches reach it: the local API, dialled
+/// one connection at a time, and the service's starts, which the service manager says.
+pub struct ServiceTrees {
+    connect: Mutex<Box<dyn dsa_transport::Connector>>,
+}
+
+impl ServiceTrees {
+    /// The build a widget window names itself by when it watches a tree.
+    const BUILD: &'static str = "dsa-wm widget accessibility";
+
+    /// How long the watch waits for the service.
+    const CONNECT: Duration = Duration::from_secs(5);
+
+    /// Watches trees through the local API that `connect` dials.
+    pub fn new(connect: Box<dyn dsa_transport::Connector>) -> ServiceTrees {
+        ServiceTrees {
+            connect: Mutex::new(connect),
+        }
+    }
+}
+
+impl WidgetTrees for ServiceTrees {
+    fn starts(&self) -> Box<dyn ServiceStarts> {
+        Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME))
+    }
+
+    fn watch(&self, widget_id: i32) -> Result<Box<dyn TreeWatch>, String> {
+        let client = {
+            let mut connector = self.connect.lock().unwrap_or_else(|e| e.into_inner());
+            dsa_host_core::host_api::HostApiClient::connect(
+                &mut **connector,
+                Self::BUILD,
+                Self::CONNECT,
+            )
+        };
+        let stream = client
+            .and_then(|client| client.watch_widget_accessibility(widget_id))
+            .map_err(|why| why.to_string())?;
+        Ok(Box::new(ServiceWatch(stream)))
+    }
+}
+
+/// A watch of a tree over DSA's local API.
+pub struct ServiceWatch(pub dsa_host_core::host_api::AccessibilityStream);
+
+/// Sends on a watch over DSA's local API.
+struct ServiceSender<'a>(&'a mut dsa_host_core::host_api::AccessibilitySender);
+
+impl TreeSender for ServiceSender<'_> {
+    fn perform(&mut self, action: &ActionRequest) -> Result<(), String> {
+        self.0.perform(action).map_err(|why| why.to_string())
+    }
+}
+
+impl TreeWatch for ServiceWatch {
+    fn follow(
+        self: Box<Self>,
+        stop: &Stop,
+        bell: &Bell,
+        deadline: &mut dyn FnMut() -> Option<Instant>,
+        turn: &mut TreeTurnFn<'_>,
+    ) -> Result<TreeTurn, String> {
+        use dsa_host_core::host_api::TreeTurn as ServiceTurn;
+        self.0
+            .follow(stop, bell, deadline, |sender, event| {
+                let event = event.map(|event| event.map_err(|why| why.to_string()));
+                match turn(&mut ServiceSender(sender), event) {
+                    TreeTurn::Wait => ServiceTurn::Wait,
+                    TreeTurn::Again => ServiceTurn::Again,
+                    TreeTurn::End => ServiceTurn::End,
+                }
+            })
+            .map(|turned| match turned {
+                ServiceTurn::Wait => TreeTurn::Wait,
+                ServiceTurn::Again => TreeTurn::Again,
+                ServiceTurn::End => TreeTurn::End,
+            })
+            .map_err(|why| why.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui_automation::patterns_of;
+    use dsa_host_core::accessibility::GuestRole;
     use dsa_host_core::accessibility::{NodeStates, TreeUpdate};
     use dsa_host_core::tasks::Bounds;
 
@@ -1379,7 +1511,7 @@ mod tests {
     fn fr18_invoke_on_a_widget_button_asks_android_to_press_it() {
         let mut view = WidgetView {
             alive: true,
-            ..WidgetView::default()
+            ..WidgetView::new(&crate::ui_automation::DSA_TREE_LOOKS)
         };
         view.tree.apply(clock_tree()).unwrap();
         let bell = Bell::new();
@@ -1422,7 +1554,7 @@ mod tests {
     /// listens. One that follows the focus is one, and gets the watch.
     #[test]
     fn nfr3_a_client_that_only_listens_to_a_widget_keeps_no_watch() {
-        let view = Mutex::new(WidgetView::default());
+        let view = Mutex::new(WidgetView::new(&crate::ui_automation::DSA_TREE_LOOKS));
         assert!(listeners_changed(&view, UIA_StructureChangedEventId, 1));
         assert!(!listeners_changed(
             &view,

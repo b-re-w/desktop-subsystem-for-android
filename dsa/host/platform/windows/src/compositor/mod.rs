@@ -1277,8 +1277,10 @@ impl Compositor {
         let connector = (self.local_api_connector)();
         // The widgets' accessibility trees are watched over connections of their own, only
         // while a UI Automation client reads a widget's window.
-        let trees: widget_automation::TreeConnect =
-            Arc::new(Mutex::new((self.local_api_connector)()));
+        let trees: widget_automation::Trees =
+            Arc::new(widget_automation::ServiceTrees::new((self
+                .local_api_connector)(
+            )));
         let stop = stop.clone();
         let logger = self.logger.clone();
         let failed = self.logger.clone();
