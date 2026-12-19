@@ -38,6 +38,7 @@
 #include <asm/host.h>
 
 #include "link.h"
+#include "network.h"
 #include "packet.h"
 
 /* The longest answer there is, and how many one socket has taken at a time. */
@@ -62,10 +63,10 @@ struct beside {
 #define BESIDE_AT	ALIGN(KERNELS_OWN, __alignof__(struct beside))
 
 /* What the kernel does with such a socket, for IPv4 and for IPv6. */
-static int (*kernel_sendmsg[2])(struct sock *sk, struct msghdr *msg, size_t len);
-static int (*kernel_connect[2])(struct sock *sk, struct sockaddr *uaddr, int length);
-static int (*kernel_disconnect[2])(struct sock *sk, int flags);
-static void (*kernel_close[2])(struct sock *sk, long timeout);
+static int (*kernels_sendmsg[2])(struct sock *sk, struct msghdr *msg, size_t len);
+static int (*kernels_connect[2])(struct sock *sk, struct sockaddr *uaddr, int length);
+static int (*kernels_disconnect[2])(struct sock *sk, int flags);
+static void (*kernels_close[2])(struct sock *sk, long timeout);
 
 /* The sockets something came for, and room for one answer, which one work at a time uses. */
 static LLIST_HEAD(came);
@@ -253,7 +254,7 @@ static int echo_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 		release_sock(sk);
 	}
 	if (!outside || !current->thread.guest)
-		return kernel_sendmsg[which(sk)](sk, msg, len);
+		return kernels_sendmsg[which(sk)](sk, msg, len);
 	return send_out(sk, msg, len, &to);
 }
 
@@ -266,7 +267,7 @@ static int echo_connect(struct sock *sk, struct sockaddr *uaddr, int length)
 		lock_sock(sk);
 		beside(sk)->connected = false;
 		release_sock(sk);
-		return kernel_connect[which(sk)](sk, uaddr, length);
+		return kernels_connect[which(sk)](sk, uaddr, length);
 	}
 	to.port = 0;
 	lock_sock(sk);
@@ -281,7 +282,7 @@ static int echo_connect(struct sock *sk, struct sockaddr *uaddr, int length)
 static int echo_disconnect(struct sock *sk, int flags)
 {
 	WRITE_ONCE(beside(sk)->connected, false);
-	return kernel_disconnect[which(sk)](sk, flags);
+	return kernels_disconnect[which(sk)](sk, flags);
 }
 
 static void echo_close(struct sock *sk, long timeout)
@@ -297,7 +298,7 @@ static void echo_close(struct sock *sk, long timeout)
 	}
 	beside(sk)->connected = false;
 	release_sock(sk);
-	kernel_close[which(sk)](sk, timeout);
+	kernels_close[which(sk)](sk, timeout);
 }
 
 /* The packet came on the host's network of the address that sent it. Gone when not 0. */
@@ -526,10 +527,10 @@ void hosted_echoes_came(struct sock *sk)
 
 static void __init take(int which, struct proto *proto)
 {
-	kernel_sendmsg[which] = proto->sendmsg;
-	kernel_connect[which] = proto->connect;
-	kernel_disconnect[which] = proto->disconnect;
-	kernel_close[which] = proto->close;
+	kernels_sendmsg[which] = proto->sendmsg;
+	kernels_connect[which] = proto->connect;
+	kernels_disconnect[which] = proto->disconnect;
+	kernels_close[which] = proto->close;
 	proto->sendmsg = echo_sendmsg;
 	proto->connect = echo_connect;
 	proto->disconnect = echo_disconnect;
