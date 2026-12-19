@@ -51,6 +51,14 @@ pub struct Reached {
 }
 
 impl Reached {
+    /// The program's connection goes over `stream` from here on, after it is told `told`.
+    fn over(stream: TcpStream, told: Vec<u8>) -> Self {
+        Self {
+            stream: Some(stream),
+            told,
+        }
+    }
+
     fn refused(status: &str) -> Self {
         Self {
             stream: None,
@@ -86,12 +94,7 @@ pub fn reach_signed(
     let mut status = "502 Bad Gateway";
     for way in ways(&request.url) {
         match go(&request, &way, signer) {
-            Ok((stream, told)) => {
-                return Reached {
-                    stream: Some(stream),
-                    told,
-                }
-            }
+            Ok(reached) => return reached,
             Err(error) if error.kind() == ErrorKind::PermissionDenied => status = "403 Forbidden",
             Err(error) if error.kind() == ErrorKind::TimedOut => status = "504 Gateway Timeout",
             Err(_) => {}
@@ -100,7 +103,7 @@ pub fn reach_signed(
     Reached::refused(status)
 }
 
-fn go(request: &Request, way: &Way, signer: &dyn Signer) -> io::Result<(TcpStream, Vec<u8>)> {
+fn go(request: &Request, way: &Way, signer: &dyn Signer) -> io::Result<Reached> {
     const MADE: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
     let (mut stream, told) = match way {
         Way::Direct => (
@@ -116,10 +119,10 @@ fn go(request: &Request, way: &Way, signer: &dyn Signer) -> io::Result<(TcpStrea
     };
     stream.set_read_timeout(None)?;
     if request.tunnel {
-        return Ok((stream, told));
+        return Ok(Reached::over(stream, told));
     }
     stream.write_all(&request.for_origin())?;
-    Ok((stream, Vec::new()))
+    Ok(Reached::over(stream, Vec::new()))
 }
 
 /// The proxies that asked this process for the user's sign-in, and how. A request for something
@@ -151,11 +154,7 @@ const STEPS: usize = 4;
 /// and only once. So a proxy that has not asked yet hears such a request at once, and one that
 /// may still ask hears a request for the same without it (`HEAD`) until it has the user's
 /// sign-in. Every other request's answer is read here first, as it may be the proxy asking.
-fn through(
-    request: &Request,
-    proxy: (&str, u16),
-    signer: &dyn Signer,
-) -> io::Result<(TcpStream, Vec<u8>)> {
+fn through(request: &Request, proxy: (&str, u16), signer: &dyn Signer) -> io::Result<Reached> {
     let mut stream = connect(proxy, false)?;
     let carries = !request.tunnel && request.has_body();
     // The program may say who it is itself.
@@ -194,7 +193,7 @@ fn through(
         })?;
         if carries && last {
             stream.set_read_timeout(None)?;
-            return Ok((stream, Vec::new()));
+            return Ok(Reached::over(stream, Vec::new()));
         }
         if !request.tunnel {
             // Whoever answers takes the time it takes.
@@ -204,11 +203,12 @@ fn through(
         let told = answer(&mut stream)?;
         let offered = asked(&told);
         let next = match (&signing, offered) {
-            (_, None) if stands_in => {
-                // It let the one in place of the program's through, which goes now.
+            (_, None) if stands_in && told.get(9..12) != Some(&b"407"[..]) => {
+                // It let the one in place of the program's through, which goes now. ("HTTP/1.1 "
+                // is nine bytes before the status.)
                 stream.write_all(&request.for_proxy())?;
                 stream.set_read_timeout(None)?;
-                return Ok((stream, Vec::new()));
+                return Ok(Reached::over(stream, Vec::new()));
             }
             (_, None) => None,
             // A proxy that is told nothing new after this is the program's to answer.
@@ -228,11 +228,16 @@ fn through(
         };
         let Some(next) = next else {
             if stands_in {
-                // The program hears why, and its own request goes nowhere.
-                return Err(ErrorKind::PermissionDenied.into());
+                // The proxy's own answer, to the request that stood in for the program's: the
+                // program hears it, and its own request goes nowhere, as what comes after its
+                // head would be no request to the proxy.
+                return Ok(Reached {
+                    stream: None,
+                    told: alone(&told),
+                });
             }
             stream.set_read_timeout(None)?;
-            return Ok((stream, told));
+            return Ok(Reached::over(stream, told));
         };
         // A request of the program's own other than a tunnel asked for the connection to end.
         let kept = request.tunnel || (token.is_some() && !last);
@@ -246,6 +251,30 @@ fn through(
         said = next;
     }
     Err(ErrorKind::PermissionDenied.into())
+}
+
+/// An answer to `HEAD` as the answer to a request that ends after it: what it says of a body
+/// that never comes, and of the connection, is said for none and for an end.
+fn alone(told: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(told);
+    let mut lines = text.trim_end_matches("\r\n").split("\r\n");
+    let mut head = lines.next().unwrap_or_default().to_owned();
+    head.push_str("\r\n");
+    let fields = [
+        "Content-Length",
+        "Transfer-Encoding",
+        "Connection",
+        "Proxy-Connection",
+        "Keep-Alive",
+    ];
+    for line in lines {
+        let name = line.split(':').next().unwrap_or_default().trim();
+        if !fields.iter().any(|it| name.eq_ignore_ascii_case(it)) {
+            head.extend([line, "\r\n"]);
+        }
+    }
+    head.push_str("Content-Length: 0\r\nConnection: close\r\n\r\n");
+    head.into_bytes()
 }
 
 /// The schemes of the user's own sign-in that a proxy's answer asks for, most wanted first, and
