@@ -81,6 +81,8 @@ static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
 		hosted_power_button();
 	if (waiting & HOSTED_IRQ_PRESSURE)
 		hosted_pressure_interrupt();
+	if (waiting & HOSTED_IRQ_DEVICE)
+		hosted_device_interrupt();
 
 	set_irq_regs(before);
 	irq_exit();

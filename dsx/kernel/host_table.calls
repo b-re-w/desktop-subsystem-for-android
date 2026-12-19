@@ -491,3 +491,35 @@ call pressure_unwatch(watch: u64)
 /// The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
 /// many; those left over come with the next call.
 call pressure_news(watches: words_out, capacity: u64) -> u64
+/// The host's GPU render nodes that guest processes may use: the minor number of each, as many
+/// as `capacity` at `minors`. How many there are; none where the host's kernel does not carry
+/// out calls of guest processes.
+call device_find(minors: words_out, capacity: u64) -> u64
+/// Opens the host's render node of minor number `minor` for a guest process. The host's number
+/// for the open file, below 2^31, or a negative error number.
+call device_open(minor: u64) -> i64
+/// The host forgets its open file or shared object `object`.
+call device_close(object: u64)
+/// Carries out the device request `command` on the host's open file or shared object `object`,
+/// with its argument of `length` bytes at `argument`, which it reads and writes. A request that
+/// takes a descriptor has the host's number of an object at byte `taken` of the argument; one
+/// that makes a descriptor has the host's number of the object it made at byte `made` after
+/// it; each u64 max where the request has none. The request's result, or a negative error
+/// number.
+call device_command(object: u64, command: u64, argument: bytes_out, length: u64, taken: u64, made: u64) -> i64
+/// As pass_file, for the host's open file or shared object `object`.
+call pass_device(thread: u64, fd: u64, object: u64, rights: u64) -> i64
+/// The process of guest thread `thread` maps `length` bytes of the host's open file or shared
+/// object `object` from `offset` at its `address`, shared, with `access` (HOSTED_ACCESS_*), as
+/// the host's kernel maps that file. The kernel maps no page of its own there. 0, or a negative
+/// error number.
+call device_map(thread: u64, address: u64, length: u64, object: u64, offset: u64, access: u64) -> i64
+/// Moves the position in `object` as lseek. The new position, or a negative error number.
+call device_seek(object: u64, offset: i64, whence: u64) -> i64
+/// Which of `events` (POLLIN, POLLPRI, POLLOUT) `object` is ready for now. With `watch`, when it
+/// is ready for none, the host also tells once when it is: it sets HOSTED_IRQ_DEVICE in the
+/// first processor's word, and device_news says which.
+call device_ready(object: u64, events: u64, watch: u64) -> u64
+/// The objects that became ready since the kernel last asked, as many as `capacity` at
+/// `objects`. How many; those left over come with the next call.
+call device_news(objects: words_out, capacity: u64) -> u64

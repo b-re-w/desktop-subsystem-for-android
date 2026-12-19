@@ -219,6 +219,9 @@
  * programs stalled, and takes a trigger, which the host watches for; where the host tells no
  * pressure, the trigger is refused as not supported, and the check passes over the rest.
  *
+ * Then it checks the host's GPU: 51. the first render node, where the host shows one, answers
+ * which driver it is, through the host's kernel; where it shows none, the check passes over it.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -420,6 +423,8 @@
 #define EPERM		1
 #define ENOENT		2
 #define EOPNOTSUPP	95
+/* _IOWR('d', 0, struct drm_version), whose 64 bytes say the driver's numbers and names. */
+#define DRM_IOCTL_VERSION	0xc0406400
 #define EPIPE		32
 #define EROFS		30
 #define O_CREAT		0x40
@@ -4116,6 +4121,35 @@ pressure_done:
 	movl	$3, %eax		/* close */
 	movq	%r13, %rdi
 	syscall
+
+	movl	$51, check_now(%rip)
+	/* 51. The host's first render node says which driver it is. */
+	movl	$2, %eax		/* open */
+	leaq	render_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	cmpq	$-ENOENT, %rax
+	je	render_done
+	movl	$74, %ebx
+	testq	%rax, %rax
+	js	check_failed
+	movq	%rax, %r13
+	movl	$16, %eax		/* ioctl */
+	movq	%r13, %rdi
+	movl	$DRM_IOCTL_VERSION, %esi
+	leaq	render_version(%rip), %rdx
+	syscall
+	movl	$75, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	/* The name's length: the host's driver has a name. */
+	movl	$76, %ebx
+	cmpq	$0, render_version + 16(%rip)
+	je	check_failed
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+render_done:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -7981,6 +8015,8 @@ pressure_path:
 pressure_trigger:
 	.ascii	"some 150000 2000000"
 pressure_trigger_end:
+render_path:
+	.asciz	"/dev/dri/renderD128"
 sensors_path:
 	.asciz	"/to-sensors"
 peer_path:
@@ -8604,6 +8640,10 @@ check_now:
 /* The fiftieth check: what /proc/pressure/memory says. */
 pressure_room:
 	.skip	256
+	.balign	8
+/* The fifty-first check: the render node's struct drm_version, asked with no room for names. */
+render_version:
+	.skip	64
 	.balign	8
 /* The forty-seventh check: the word the child writes, and a word its debugger reads. */
 watch_word:

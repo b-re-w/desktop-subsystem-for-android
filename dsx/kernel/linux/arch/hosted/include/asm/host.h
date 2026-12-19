@@ -231,6 +231,8 @@ struct hosted_network {
 #define HOSTED_IRQ_NETWORK	256UL
 /* A watch of the host's memory pressure fired (pressure_news). Only the first processor gets it. */
 #define HOSTED_IRQ_PRESSURE	512UL
+/* An object of the host's GPU is ready (device_news). Only the first processor gets it. */
+#define HOSTED_IRQ_DEVICE	1024UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -287,6 +289,9 @@ static inline void hosted_pressure_interrupt(void)
 {
 }
 #endif
+
+/* Wakes those who wait on objects of the host's GPU (HOSTED_IRQ_DEVICE). */
+void hosted_device_interrupt(void);
 
 /* Takes the bytes the host has for the console into its terminal (HOSTED_IRQ_INPUT). */
 #ifdef CONFIG_TTY
