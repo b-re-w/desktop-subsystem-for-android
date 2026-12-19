@@ -417,18 +417,10 @@ static int set_peer(struct sock *sk, const struct hosted_address *to)
 	return 0;
 }
 
-static int connect_outside(struct sock *sk, struct sockaddr *uaddr, int length,
-			   struct hosted_address *to)
+static int connect_outside(struct sock *sk, struct hosted_address *to)
 {
 	int error;
 
-	if (BPF_CGROUP_PRE_CONNECT_ENABLED(sk)) {
-		error = sk->sk_prot->pre_connect(sk, uaddr, length);
-		if (error)
-			return error;
-		if (!hosted_leaves(sk, uaddr, length, to))
-			return -EADDRNOTAVAIL;
-	}
 	error = reach_out(sk) ?: set_peer(sk, to);
 	if (error)
 		return error;
@@ -452,8 +444,20 @@ static int datagram_connect(struct socket *sock, struct sockaddr *uaddr, int len
 		release_sock(sk);
 		return own(sock)->connect(sock, uaddr, length, flags);
 	}
+	/*
+	 * The programs of a control group see the address first. For datagrams the kernel's own
+	 * function locks the socket itself, so it is called before the socket is locked here.
+	 */
+	if (BPF_CGROUP_PRE_CONNECT_ENABLED(sk)) {
+		error = sk->sk_prot->pre_connect(sk, uaddr, length);
+		if (error)
+			return error;
+		/* Such a program may send it elsewhere, but not back into the guest. */
+		if (!hosted_leaves(sk, uaddr, length, &to))
+			return -EADDRNOTAVAIL;
+	}
 	lock_sock(sk);
-	error = connect_outside(sk, uaddr, length, &to);
+	error = connect_outside(sk, &to);
 	release_sock(sk);
 	return error;
 }
