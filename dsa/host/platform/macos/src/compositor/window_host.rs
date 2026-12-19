@@ -432,7 +432,12 @@ fn start_drag(task_id: i32, offer: DragOffer, client: HostApiClient) {
             .get(&task_id)
             .ok_or_else(|| "the window has closed".to_string())?;
         let client = client.take().ok_or_else(|| "no connection".to_string())?;
-        crate::input::drag_source::begin(window.view(), offer, client)
+        crate::input::drag_source::begin(
+            window.view(),
+            offer,
+            Box::new(client),
+            dsa_host_core::IDENTITY.guest,
+        )
     });
     if let Err(why) = started {
         eprintln!("dsa-app-window: the drag out of task {task_id} did not start: {why}");

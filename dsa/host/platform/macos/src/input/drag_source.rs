@@ -2,8 +2,8 @@
 //!
 //! Each file the app drags is a file promise (`NSFilePromiseProvider`): the target (Finder,
 //! the desktop, Mail) names the folder after the drop, and the promise is written there by
-//! streaming the file from the guest in pieces over the control channel. DSA keeps no copy of
-//! its own. Text is a pasteboard item of plain text. The task view is the dragging source;
+//! streaming the file from the guest in pieces over the control channel. The host keeps no
+//! copy of its own. Text is a pasteboard item of plain text. The task view is the dragging source;
 //! when the session ends, and once every promise a drop asked for has been written
 //! ([`PromiseTracker`]), the drag ends in the guest, which gives back its access to the app's
 //! files.
@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
-use dsa_host_core::drag::{DragContent, DragOffer};
-use dsa_host_core::host_api::HostApiClient;
+use dsa_host_core::drag::{DragConnection, DragContent, DragOffer};
+use dsx_window::program_names::names;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};
@@ -34,7 +34,9 @@ const ICON_POINTS: f64 = 48.0;
 /// One drag out of a window, as long as it lasts.
 struct DragState {
     offer: DragOffer,
-    client: Mutex<HostApiClient>,
+    client: Mutex<Box<dyn DragConnection>>,
+    /// The guest's name, for the log.
+    guest: &'static str,
     tracker: Mutex<PromiseTracker>,
     changed: Condvar,
     /// The promise providers of the drag, retained until it ends, as raw pointers.
@@ -47,12 +49,9 @@ impl DragState {
         let written = (|| -> std::io::Result<()> {
             let mut file = std::fs::File::create(path)?;
             let mut client = self.client.lock().unwrap_or_else(|e| e.into_inner());
-            let mut content = DragContent::new(
-                self.offer.drag_id,
-                item,
-                dsa_host_core::IDENTITY.guest,
-                |read| client.read_drag(read).map_err(|e| e.to_string()),
-            );
+            let mut content = DragContent::new(self.offer.drag_id, item, self.guest, |read| {
+                client.read_drag(read).map_err(|e| e.to_string())
+            });
             let mut buffer = vec![0u8; 64 * 1024];
             loop {
                 let n = content.read(&mut buffer)?;
@@ -66,8 +65,9 @@ impl DragState {
         if let Err(error) = written {
             let _ = std::fs::remove_file(path);
             return Err(format!(
-                "{} could not be copied from Android: {error}",
-                path.display()
+                "{} could not be copied from {}: {error}",
+                path.display(),
+                self.guest
             ));
         }
         Ok(())
@@ -99,7 +99,10 @@ impl DragState {
                 .unwrap_or_else(|e| e.into_inner())
                 .end_drag(self.offer.drag_id, dropped);
             if let Err(error) = ended {
-                eprintln!("dsa-app-window: the drag ended, but Android was not told: {error}");
+                names().log(&format!(
+                    "the drag ended, but {} was not told: {error}",
+                    self.guest
+                ));
             }
             let providers =
                 std::mem::take(&mut *self.providers.lock().unwrap_or_else(|e| e.into_inner()));
@@ -165,11 +168,11 @@ unsafe extern "C-unwind" fn write_promise(
     let error: *mut AnyObject = match result {
         Ok(()) => std::ptr::null_mut(),
         Err(why) => {
-            eprintln!("dsa-app-window: {why}");
+            names().log(&why);
             match class(c"NSError") {
                 Ok(error_class) => msg_send![
                     error_class,
-                    errorWithDomain: &*ns_string("DSA"),
+                    errorWithDomain: &*ns_string(names().class_prefix),
                     code: 1isize,
                     userInfo: std::ptr::null::<AnyObject>()
                 ],
@@ -205,8 +208,9 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
     static CLASS: OnceLock<Result<&'static AnyClass, String>> = OnceLock::new();
     CLASS
         .get_or_init(|| unsafe {
-            let mut b = ClassBuilder::new(c"DSAFilePromiseDelegate", class(c"NSObject")?)
-                .ok_or("the file promise delegate class is already defined")?;
+            let mut b =
+                ClassBuilder::new(&names().class("FilePromiseDelegate"), class(c"NSObject")?)
+                    .ok_or("the file promise delegate class is already defined")?;
             b.add_method(
                 sel!(filePromiseProvider:fileNameForType:),
                 file_name as unsafe extern "C-unwind" fn(_, _, _, _) -> _,
@@ -268,9 +272,14 @@ unsafe fn dragging_item(
 }
 
 /// Starts a dragging session from `view` of what `offer` carries; `client` reads its files and
-/// ends it. Must be called on the main thread, while the press that left the window is held.
-/// An error ends nothing; the caller ends the drag in the guest.
-pub fn begin(view: &AnyObject, offer: DragOffer, client: HostApiClient) -> Result<(), String> {
+/// ends it, in `guest`. Must be called on the main thread, while the press that left the window
+/// is held. An error ends nothing; the caller ends the drag in the guest.
+pub fn begin(
+    view: &AnyObject,
+    offer: DragOffer,
+    client: Box<dyn DragConnection>,
+    guest: &'static str,
+) -> Result<(), String> {
     let files: Vec<(u32, String)> = offer
         .files()
         .map(|(index, item)| (index, item.name.clone()))
@@ -280,6 +289,7 @@ pub fn begin(view: &AnyObject, offer: DragOffer, client: HostApiClient) -> Resul
         tracker: Mutex::new(PromiseTracker::new(files.len())),
         offer,
         client: Mutex::new(client),
+        guest,
         changed: Condvar::new(),
         providers: Mutex::new(Vec::new()),
     });

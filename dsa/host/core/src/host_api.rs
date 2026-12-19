@@ -1208,6 +1208,20 @@ impl IntoClient for HostApiClient {
     }
 }
 
+/// A drag out of a task window on its connection to the local API: its files are read and it
+/// ends through the same client that asked for it.
+impl crate::drag::DragConnection for HostApiClient {
+    fn read_drag(&mut self, read: DragRead) -> Result<DragChunk, String> {
+        self.0.read_drag(read).map_err(|why| why.to_string())
+    }
+
+    fn end_drag(&mut self, drag_id: u32, dropped: bool) -> Result<(), String> {
+        self.0
+            .end_drag(drag_id, dropped)
+            .map_err(|why| why.to_string())
+    }
+}
+
 /// Tells the service that the caller has just started listening on its Android's device port
 /// `port`, as [`dsx_api::client::report_device_port`] does.
 pub fn report_device_port(api: &mut dyn Connector, build: &str, port: u32) -> Result<(), String> {
