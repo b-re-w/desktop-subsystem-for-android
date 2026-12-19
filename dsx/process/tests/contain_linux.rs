@@ -33,8 +33,9 @@ const OUT_THERE: (&str, u16) = ("github.com", 443);
 /// How long a connection or datagram between the host and the guest is waited for, and how
 /// soon a refusal comes.
 const REACHED: Duration = Duration::from_secs(3);
-/// What the host's programs send to the guest's socket.
+/// What the host's programs send to the guest's socket, and what it answers.
 const FROM_THE_HOST: &[u8] = b"from the host";
+const FROM_THE_GUEST: &[u8] = b"from the guest";
 
 fn folders() -> (PathBuf, PathBuf) {
     let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("contain-linux");
@@ -318,6 +319,7 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
         // loopback and its own address, as other computers reach it over the network.
         let (streams, datagrams) = Services::heard(ports.trim());
         let mut connections = Vec::new();
+        let mut senders = Vec::new();
         for &at in &hosts {
             for port in &streams {
                 let to = SocketAddr::new(at, port.port());
@@ -332,13 +334,28 @@ fn fr28_the_guest_reaches_the_network_and_none_of_the_hosts_own_services() {
                 socket.send_to(FROM_THE_HOST, to).unwrap_or_else(|why| {
                     panic!("the host did not send to the guest at {to}: {why}")
                 });
+                senders.push((socket, to));
             }
         }
-        // The run inside counts what came, and ends.
+        // The run inside counts what came, answers each datagram, and ends.
         let count = format!("{}\n", hosts.len());
         let _ = to_inside
             .take()
             .map(|mut it| it.write_all(count.as_bytes()));
+        // The guest's socket answers the host's programs it heard from, at each address.
+        for (socket, to) in senders {
+            socket.set_read_timeout(Some(REACHED)).unwrap();
+            let mut room = [0u8; 64];
+            let (got, from) = socket
+                .recv_from(&mut room)
+                .unwrap_or_else(|why| panic!("the guest did not answer the host at {to}: {why}"));
+            assert_eq!(&room[..got], FROM_THE_GUEST);
+            assert_eq!(
+                from.port(),
+                to.port(),
+                "the answer came from another socket"
+            );
+        }
         drop(connections);
     }
     drop(to_inside);
@@ -433,7 +450,11 @@ fn inside_network() {
     for _ in 0..count {
         let _ = stream.accept().expect("the host's connection");
         let mut room = [0u8; 64];
-        let (got, _) = datagram.recv_from(&mut room).expect("the host's datagram");
+        let (got, from) = datagram.recv_from(&mut room).expect("the host's datagram");
         assert_eq!(&room[..got], FROM_THE_HOST);
+        // The host's program that sent it is answered, at its loopback or its own address.
+        datagram
+            .send_to(FROM_THE_GUEST, from)
+            .unwrap_or_else(|why| panic!("the guest could not answer the host's {from}: {why}"));
     }
 }

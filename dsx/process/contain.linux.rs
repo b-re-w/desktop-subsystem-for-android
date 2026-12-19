@@ -28,7 +28,8 @@
 //!   connection or datagram of the container's to the host itself, over its loopback or to any
 //!   of its own addresses, is refused at once (`EPERM`), but for its resolver, as an app
 //!   container on Windows reaches no loopback. The host's programs reach the guest's listeners
-//!   there, as other computers do over the network. Attaching it needs the administrator: a
+//!   there, as other computers do over the network, and a socket of the guest's answers the
+//!   host's programs it heard from. Attaching it needs the administrator: a
 //!   container started without, as by a program of the user's, has no network of the host's at
 //!   all, and says why, as a network without the guard would let it reach the host's services.
 //! - **An IPC namespace**, so no System V object of the host is shared.
