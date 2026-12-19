@@ -5,11 +5,17 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <iterator>
 #include <memory>
 #include <utility>
 #include <unordered_map>
 
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/system_properties.h>
+#include <unistd.h>
 
 #include "log.h"
 
@@ -71,10 +77,15 @@ void logTrace(const std::vector<std::string>& lines) {
     }
 }
 
+// The guest kernel's devices that lead to the host's renderer: the process pipe and the command
+// stream. Polled, each says when its program listens again after the connection broke.
+constexpr const char* kRendererDevices[] = {"/dev/host-graphics-process", "/dev/host-graphics"};
+
 }  // namespace
 
 TaskComposer::TaskComposer(std::function<void()> onPresentStart)
     : mTrace(traceDetailRequested()),
+      mStopWake(eventfd(0, EFD_CLOEXEC)),
       mReconnector([this] { reconnectLoop(); }),
       mPipeline(std::move(onPresentStart)) {}
 
@@ -85,7 +96,21 @@ TaskComposer::~TaskComposer() {
         mStopping = true;
     }
     mReconnectWake.notify_all();
+    // It may wait for the host's programs to come back instead.
+    if (mStopWake.ok()) {
+        const uint64_t one = 1;
+        (void)TEMP_FAILURE_RETRY(write(mStopWake.get(), &one, sizeof(one)));
+    }
     mReconnector.join();
+}
+
+void TaskComposer::hostLost() {
+    {
+        // Under the lock the reconnecting thread checks it with, so it cannot be missed.
+        std::lock_guard<std::mutex> lock(mReconnectMutex);
+        mDisconnected = true;
+    }
+    mReconnectWake.notify_all();
 }
 
 void TaskComposer::setSender(Sender send) {
@@ -270,8 +295,7 @@ void TaskComposer::uploadCpuWritten(std::vector<CpuLayer>& layers) {
         mUploads.upload(mHost, handle, layer.buffer, layer.fresh);
     }
     if (!mHost.connected()) {
-        mDisconnected = true;
-        mReconnectWake.notify_all();
+        hostLost();
     }
 }
 
@@ -295,8 +319,7 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
         if (!mHost.connected()) {
             // The reconnecting thread asks for a frame once the host is back; connecting
             // here would hold up SurfaceFlinger for as long as the host takes to answer.
-            mDisconnected = true;
-            mReconnectWake.notify_all();
+            hostLost();
             return;
         }
         syncGenerationLocked();
@@ -722,8 +745,7 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
         }
 
         if (!mHost.connected()) {
-            mDisconnected = true;
-            mReconnectWake.notify_all();
+            hostLost();
         }
         refreshAt = mResizeGate.nextDeadline();
         if (releaseAt && (!refreshAt || *releaseAt < *refreshAt)) {
@@ -806,10 +828,11 @@ void TaskComposer::reconnectLoop() {
                     wait.lock();
                     continue;
                 }
-                mReconnectWake.wait_for(wait, std::chrono::milliseconds(std::min<int64_t>(left, 1000)));
+                mReconnectWake.wait_for(wait, std::chrono::milliseconds(left));
                 continue;
             }
-            mReconnectWake.wait_for(wait, std::chrono::seconds(1));
+            // Woken when the host is lost, a frame is due or the composer stops.
+            mReconnectWake.wait(wait);
             continue;
         }
         wait.unlock();
@@ -825,11 +848,63 @@ void TaskComposer::reconnectLoop() {
         if (reconnected) {
             mDisconnected = false;
             refreshNow();
+        } else if (waitForRendererDevices()) {
+            wait.lock();
+            continue;
         }
         wait.lock();
         if (!reconnected && !mStopping) {
+            // A guest in a VM: nothing says when the host's renderer listens again.
             mReconnectWake.wait_for(wait, std::chrono::seconds(1));
         }
+    }
+}
+
+bool TaskComposer::waitForRendererDevices() {
+    if (!mStopWake.ok()) {
+        return false;
+    }
+    for (;;) {
+        UniqueFd devices[std::size(kRendererDevices)];
+        for (size_t i = 0; i < std::size(kRendererDevices); i++) {
+            devices[i].reset(TEMP_FAILURE_RETRY(open(kRendererDevices[i], O_RDWR | O_CLOEXEC)));
+            if (!devices[i].ok()) {
+                // No such device: the guest is in a VM.
+                return false;
+            }
+        }
+        pollfd waits[std::size(kRendererDevices) + 1];
+        for (size_t i = 0; i < std::size(kRendererDevices); i++) {
+            waits[i] = pollfd{devices[i].get(), POLLIN, 0};
+        }
+        waits[std::size(kRendererDevices)] = pollfd{mStopWake.get(), POLLIN, 0};
+        size_t there = 0;
+        bool hungUp = false;
+        while (!hungUp && there < std::size(kRendererDevices)) {
+            if (poll(waits, std::size(waits), -1) < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                HWC_LOGE("cannot wait for the host's renderer to come back: %s", strerror(errno));
+                return false;
+            }
+            if (waits[std::size(kRendererDevices)].revents != 0) {
+                return true;
+            }
+            for (size_t i = 0; i < std::size(kRendererDevices); i++) {
+                if (waits[i].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+                    hungUp = true;
+                } else if (waits[i].revents & POLLIN) {
+                    // There: the rest are waited for.
+                    waits[i].fd = -1;
+                    there++;
+                }
+            }
+        }
+        if (!hungUp) {
+            return true;
+        }
+        // It went away again meanwhile: what it does from now on is asked of new openings.
     }
 }
 

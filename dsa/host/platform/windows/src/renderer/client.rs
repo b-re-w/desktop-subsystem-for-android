@@ -48,7 +48,7 @@ use super::{
 use crate::background_process::{Background, BackgroundChild};
 use crate::compositor::adapter::{DisplayPresenter, DisplaySink};
 use crate::compositor::log::{note, renderer_line, CompositorLogger};
-use crate::guest_address::{pass_on, GuestAddress};
+use crate::guest_address::{listening_again, pass_on, GuestAddress};
 use crate::pipe::{current_user_only_sddl, NamedPipeListener, OwnedHandle, SameUserPipeConnector};
 use crate::render_gpu::{describe_outcome, GpuRequest};
 use crate::stop_event::CloseOnSignal;
@@ -603,7 +603,7 @@ impl RendererClient {
                     client.lock().streams.guest_ended();
                 }
                 let guest = kernel.update(|_| {
-                    (slot.get()).filter(|guest| matches!(guest, GuestAddress::Kernel(_)))
+                    (slot.get()).filter(|guest| matches!(guest, GuestAddress::Kernel(..)))
                 });
                 presence.rest_without_renderer(guest.is_some());
             }
@@ -618,11 +618,11 @@ impl RendererClient {
             let mut listener = VmBoundListener::new(
                 kernel.clone(),
                 Box::new(move |guest| {
-                    let GuestAddress::Kernel(kernel) = guest else {
+                    let GuestAddress::Kernel(kernel, session) = guest else {
                         return Err(TransportError::Closed);
                     };
                     let (client, presence) = (client.clone(), Arc::clone(&presence));
-                    pass_on(kernel, device, move |handle| {
+                    pass_on(kernel, session, device, move |handle| {
                         if let Some(client) = client.upgrade() {
                             client.lock().streams.came(kind, handle);
                             client.give_streams();
@@ -660,7 +660,7 @@ impl RendererClient {
         {
             let mut state = self.lock();
             let state = &mut *state;
-            if !matches!(state.told_vm, Some(Some(GuestAddress::Kernel(_)))) {
+            if !matches!(state.told_vm, Some(Some(GuestAddress::Kernel(..)))) {
                 return;
             }
             let Some(link) = state.link.clone() else {
@@ -867,11 +867,26 @@ impl RendererHandler for RendererClient {
     }
 
     fn disconnected(&self) {
-        let mut state = self.lock();
-        state.link = None;
-        state.told_vm = None;
-        state.streams.renderer_ended();
-        *self.process.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let guest = {
+            let mut state = self.lock();
+            state.link = None;
+            state.told_vm = None;
+            state.streams.renderer_ended();
+            *self.process.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            state.vm.as_ref().and_then(VmIdSlot::get)
+        };
+        // The guest's connections went with the renderer, and its pipes stay: the guest is told
+        // it can connect again, and its new connections wait here for the next renderer.
+        if let Some(GuestAddress::Kernel(kernel, session)) = guest {
+            for device in [device::GRAPHICS, device::GRAPHICS_PROCESS] {
+                if let Err(why) = listening_again(kernel, session, device) {
+                    self.log_line(&format!(
+                        "the guest is not told that its device {device} can be connected to \
+                         again: {why}"
+                    ));
+                }
+            }
+        }
     }
 
     fn log(&self, line: &str) {

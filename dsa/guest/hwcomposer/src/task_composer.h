@@ -166,6 +166,11 @@ class TaskComposer {
     void releaseOutputLocked(Output& output);
     void syncGenerationLocked();
     void reconnectLoop();
+    // Says the connection to the host broke, for the reconnecting thread.
+    void hostLost();
+    // Waits until the host's renderer listens again, as the guest kernel's devices for it say,
+    // or the composer stops. False, at once, where there are no such devices.
+    bool waitForRendererDevices();
     // Asks SurfaceFlinger for a new frame.
     void refreshNow();
     void send(const std::vector<std::vector<uint8_t>>& outbox);
@@ -194,7 +199,9 @@ class TaskComposer {
     Sender mSend;
     RefreshRequest mRefresh;
 
-    // Reaches the host again after the connection broke, then asks for a frame. It also asks
+    // Reaches the host again after the connection broke, then asks for a frame. Where the
+    // guest's kernel is a program of the host, it waits for the renderer's devices to say the
+    // renderer listens again. It also asks
     // for a frame when a task held back after a resize has waited long enough to be logged
     // (mRefreshAtMs).
     std::mutex mReconnectMutex;
@@ -204,6 +211,8 @@ class TaskComposer {
     int64_t mRefreshAtMs = 0;
     // Starts true: the first connection is made in the background too.
     std::atomic<bool> mDisconnected{true};
+    // An eventfd written once when the composer stops, for a thread that waits in poll.
+    UniqueFd mStopWake;
     std::thread mReconnector;
     // Last, so it is stopped, and its frame finished, before anything it uses goes.
     FramePipeline mPipeline;

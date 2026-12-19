@@ -472,6 +472,18 @@ struct hosted_host {
 	 * or its processor does not take the values.
 	 */
 	unsigned long (*guest_debug)(unsigned long thread, const unsigned long *registers);
+	/*
+	 * Whether a program of the host is there for the guest to connect to, as far as the host
+	 * knows: link_presence says it of program `index`, counted as link_name counts, in a word
+	 * whose bit 0 is set while the host takes the program as listening, and whose bits above
+	 * count how often it went away. It goes away when a connection to it ends from its side or
+	 * is not taken, and is there again when it says it listens again or takes a connection. A
+	 * program that runs in this process is always there. link_presence_news takes which
+	 * programs' word changed since it was last called: a bit for each by its place, the last
+	 * bit for all from there on. The host sets HOSTED_IRQ_LINK when there are any.
+	 */
+	unsigned long (*link_presence)(unsigned long index);
+	unsigned long (*link_presence_news)(void);
 };
 
 #endif

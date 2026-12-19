@@ -690,6 +690,10 @@ jobs:
             echo "the program did not reach the program of the host it was to have" >&2
             exit 1
           fi
+          if ! grep -q "init: a program of the host that started again was waited for and reached" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program was not told when the program of the host listened again" >&2
+            exit 1
+          fi
           if ! grep -q "init: a word over the network and back took" "$RUNNER_TEMP/guest.txt"; then
             echo "the program did not reach the network" >&2
             exit 1
@@ -840,6 +844,8 @@ jobs:
         working-directory: dsx
         env:
           ECHO_PIPE: '\\.\pipe\dsx.test.echo'
+          # The program of the host tells the kernel in this container that it listens again.
+          KERNEL_CONTAINER: dsx.test.kernel
         run: |
           status=0
           # The host lets no program in a container reach another of the same computer, so the
@@ -849,7 +855,7 @@ jobs:
           printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: what /data synced was there after the kernel ended"; do
+          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: what /data synced was there after the kernel ended"; do
             if ! grep -q "$line" "$RUNNER_TEMP/inside.txt"; then
               echo "the kernel's first program did not run to its end in the container" >&2
               exit 1
