@@ -627,6 +627,7 @@ dependencies = [
  "dsx-base",
  "dsx-files",
  "dsx-hal",
+ "dsx-kernel",
  "dsx-memory",
  "dsx-process",
  "dsx-protocol",

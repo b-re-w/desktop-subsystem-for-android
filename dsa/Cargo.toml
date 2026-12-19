@@ -29,6 +29,7 @@ dsx-api = { path = "../dsx/api" }
 dsx-base = { path = "../dsx/base" }
 dsx-files = { path = "../dsx/files" }
 dsx-hal = { path = "../dsx/hal" }
+dsx-kernel = { path = "../dsx/kernel" }
 dsx-memory = { path = "../dsx/memory" }
 dsx-process = { path = "../dsx/process" }
 dsx-window = { path = "../dsx/window" }

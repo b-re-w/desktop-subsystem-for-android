@@ -16,8 +16,10 @@ use crate::guid::{Guid, ParseGuidError};
 pub enum GuestAddress {
     /// In the VM with this runtime ID.
     Vm(Guid),
-    /// Behind a kernel process, started under this ID.
-    Kernel(Guid),
+    /// Behind a kernel process, started under this ID, in the host's session of that number:
+    /// the session of whoever started it. A program that serves the guest reaches the kernel's
+    /// own pipes there, to tell it that it listens again.
+    Kernel(Guid, u32),
 }
 
 /// What the text form of [`GuestAddress::Kernel`] begins with.
@@ -35,7 +37,7 @@ impl fmt::Display for GuestAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GuestAddress::Vm(id) => id.fmt(f),
-            GuestAddress::Kernel(id) => write!(f, "{KERNEL}{id}"),
+            GuestAddress::Kernel(id, session) => write!(f, "{KERNEL}{session}:{id}"),
         }
     }
 }
@@ -44,15 +46,21 @@ impl FromStr for GuestAddress {
     type Err = ParseGuidError;
 
     fn from_str(text: &str) -> Result<GuestAddress, ParseGuidError> {
-        match text.strip_prefix(KERNEL) {
-            Some(id) => id.parse().map(GuestAddress::Kernel),
-            None => text.parse().map(GuestAddress::Vm),
-        }
+        let Some(kernel) = text.strip_prefix(KERNEL) else {
+            return text.parse().map(GuestAddress::Vm);
+        };
+        let (session, id) = kernel
+            .split_once(':')
+            .ok_or_else(|| ParseGuidError(text.to_owned()))?;
+        let session = session
+            .parse()
+            .map_err(|_| ParseGuidError(text.to_owned()))?;
+        Ok(GuestAddress::Kernel(id.parse()?, session))
     }
 }
 
 #[cfg(windows)]
-pub use listen::{listen, listen_as_service, pass_on, Form};
+pub use listen::{listen, listen_as_service, listening_again, pass_on, Form};
 
 #[cfg(windows)]
 mod listen {
@@ -63,7 +71,9 @@ mod listen {
     use crate::guid::Guid;
     use crate::hvsocket::{HvSocketListener, RawHvSocketListener};
     pub use crate::pipe::LinkForm as Form;
-    use crate::pipe::{current_user_sid, LinkListener, OwnedHandle, PassingListener};
+    use crate::pipe::{
+        current_user_sid, pipe_path, Inside, LinkListener, OwnedHandle, PassingListener,
+    };
     use crate::vm_listener::VmIdSlot;
 
     /// [`listen`] for what only the service may serve and only the guest itself may ask for.
@@ -77,34 +87,58 @@ mod listen {
         device: &str,
         form: Form,
     ) -> Result<Box<dyn Listener>, TransportError> {
-        let GuestAddress::Kernel(kernel) = guest else {
+        let GuestAddress::Kernel(kernel, session) = guest else {
             return listen(guest, port, device, form);
         };
         let slot = slot.clone();
+        let container = Container::identity(KERNEL_CONTAINER)?;
         Ok(Box::new(LinkListener::bind_for_process(
             &pipe_name(kernel, device),
             &current_user_sid()?,
             user,
-            &Container::identity(KERNEL_CONTAINER)?,
+            Inside {
+                session,
+                container: &container,
+            },
             form,
             Box::new(move |process| slot.is_kernel(guest, process)),
         )?))
     }
 
-    /// Takes the connections of the guest behind the kernel process `kernel` to its device
-    /// `device` and passes each to `pass`, for another process to serve.
+    /// Takes the connections of the guest behind the kernel process `kernel`, in the host's
+    /// session `session`, to its device `device` and passes each to `pass`, for another process
+    /// to serve.
     pub fn pass_on(
         kernel: Guid,
+        session: u32,
         device: &str,
         pass: impl FnMut(OwnedHandle) + Send + 'static,
     ) -> Result<Box<dyn Listener>, TransportError> {
+        let container = Container::identity(KERNEL_CONTAINER)?;
         let link = LinkListener::bind(
             &pipe_name(kernel, device),
             &current_user_sid()?,
-            Some(&Container::identity(KERNEL_CONTAINER)?),
+            Some(Inside {
+                session,
+                container: &container,
+            }),
             Form::Bytes,
         )?;
         Ok(Box::new(PassingListener::new(link, pass)))
+    }
+
+    /// Tells the kernel process `kernel`, in the host's session `session`, that this process
+    /// listens again for its device `device`, so the guest's programs that wait for it connect
+    /// again: what served their connections went away, and the pipe they come through stayed.
+    pub fn listening_again(kernel: Guid, session: u32, device: &str) -> std::io::Result<()> {
+        let container = Container::identity(KERNEL_CONTAINER)?;
+        dsx_kernel::links::listening_again(
+            &pipe_path(&pipe_name(kernel, device)),
+            Some(Inside {
+                session,
+                container: &container,
+            }),
+        )
     }
 
     /// Listens for the guest at `guest` as this process's user: on the vsock port `port` where
@@ -123,12 +157,18 @@ mod listen {
             (GuestAddress::Vm(vm), Form::Bytes) => {
                 Box::new(RawHvSocketListener::bind(vm, Guid::vsock_service(port))?)
             }
-            (GuestAddress::Kernel(kernel), form) => Box::new(LinkListener::bind(
-                &pipe_name(kernel, device),
-                &current_user_sid()?,
-                Some(&Container::identity(KERNEL_CONTAINER)?),
-                form,
-            )?),
+            (GuestAddress::Kernel(kernel, session), form) => {
+                let container = Container::identity(KERNEL_CONTAINER)?;
+                Box::new(LinkListener::bind(
+                    &pipe_name(kernel, device),
+                    &current_user_sid()?,
+                    Some(Inside {
+                        session,
+                        container: &container,
+                    }),
+                    form,
+                )?)
+            }
         })
     }
 }
@@ -141,11 +181,18 @@ mod tests {
 
     #[test]
     fn pr1_an_address_is_read_back_from_its_text() {
-        for address in [GuestAddress::Vm(ID), GuestAddress::Kernel(ID)] {
+        for address in [
+            GuestAddress::Vm(ID),
+            GuestAddress::Kernel(ID, 0),
+            GuestAddress::Kernel(ID, 3),
+        ] {
             assert_eq!(address.to_string().parse(), Ok(address));
         }
         assert_eq!(GuestAddress::Vm(ID).to_string(), ID.to_string());
         assert!("kernel:".parse::<GuestAddress>().is_err());
+        // The session the kernel runs in is part of where it is.
+        assert!(format!("kernel:{ID}").parse::<GuestAddress>().is_err());
+        assert!(format!("kernel:x:{ID}").parse::<GuestAddress>().is_err());
         assert!("".parse::<GuestAddress>().is_err());
     }
 

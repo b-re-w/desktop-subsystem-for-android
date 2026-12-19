@@ -374,8 +374,12 @@ impl KernelLauncher {
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
         let (input, power_button) = pipe().map_err(no_pipe)?;
-        // The programs that listen for the guest do so before it looks for them.
-        self.slot.set(Some(GuestAddress::Kernel(id)));
+        // The programs that listen for the guest do so before it looks for them. The kernel runs
+        // in this process's session (`Container::start_into`), where they tell it they listen.
+        self.slot.set(Some(GuestAddress::Kernel(
+            id,
+            crate::compositor::current_session(),
+        )));
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let kernel = admitted
             .container

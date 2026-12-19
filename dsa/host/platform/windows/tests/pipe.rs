@@ -55,7 +55,7 @@ mod host_api {
 mod link {
     use super::*;
     use dsa_host_windows::pipe::{
-        current_user_sid, given_stream, LinkForm, LinkListener, PassingListener,
+        current_user_sid, given_stream, Inside, LinkForm, LinkListener, PassingListener,
     };
 
     fn link_pair() -> (Box<dyn Listener>, Box<dyn Connector>) {
@@ -66,6 +66,33 @@ mod link {
     }
 
     dsa_transport::transport_conformance!(link_pair());
+
+    /// A program that listens for the guest again tells the kernel's process so, which wakes the
+    /// guest: the kernel here is this process, which does not run in a container.
+    #[test]
+    fn nfr5_a_link_listener_tells_the_kernel_that_it_listens_again() {
+        use dsx_kernel::links::{Keeper, Links, Program};
+        let name = fresh_name();
+        let (raise, raised) = std::sync::mpsc::channel();
+        let raise = std::sync::Mutex::new(raise);
+        let program = Program {
+            name: "graphics".to_owned(),
+            place: dsa_host_windows::pipe::pipe_path(&name),
+            keeper: Keeper::User,
+        };
+        let links = Links::new(&[program], move || {
+            let _ = raise.lock().unwrap().send(());
+        });
+        assert_eq!(links.presence(0), 1);
+        let user = current_user_sid().unwrap();
+        let _listener = LinkListener::bind(&name, &user, None, LinkForm::Bytes).unwrap();
+        raised
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the kernel was not told");
+        assert_eq!(links.presence_news() & 1, 1);
+        // It had the program as there, so the one it had went away and this one came.
+        assert_eq!(links.presence(0), 3);
+    }
 
     #[test]
     fn pr1_bytes_come_as_the_guest_wrote_them() {
@@ -123,7 +150,7 @@ mod link {
         use std::io::{Read, Write};
         let user = current_user_sid().unwrap();
         let kernel = Guid::new(std::process::id(), 1, 2, [3; 8]);
-        let guest = GuestAddress::Kernel(kernel);
+        let guest = GuestAddress::Kernel(kernel, dsa_host_windows::compositor::current_session());
         let slot = VmIdSlot::with(Some(guest));
         let mut listener =
             listen_as_service(&slot, &user, guest, 1, "control", Form::Bytes).unwrap();
@@ -185,7 +212,11 @@ mod link {
         let user = current_user_sid().unwrap();
         let sid = Container::identity(&container_name).unwrap();
         let (name, other) = (fresh_name(), fresh_name());
-        let mut listener = LinkListener::bind(&name, &user, Some(&sid), LinkForm::Bytes).unwrap();
+        let inside = Inside {
+            session: dsa_host_windows::compositor::current_session(),
+            container: &sid,
+        };
+        let mut listener = LinkListener::bind(&name, &user, Some(inside), LinkForm::Bytes).unwrap();
         let _other = LinkListener::bind(&other, &user, None, LinkForm::Bytes).unwrap();
         let program = std::env::current_exe().unwrap();
         let folder = program.parent().unwrap();
