@@ -285,6 +285,18 @@ jobs:
         working-directory: dsx
         run: cargo test --no-fail-fast --workspace
 
+      # The container's guard against the host's own services is attached by the program that
+      # starts it with the host's administrator's rights, as DSA's service is on users'
+      # computers, so the test of the container's network runs under sudo, for the runner's
+      # user. The other tests above leave it.
+      - name: Test the container's network as the service starts it
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        working-directory: dsx
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER: sudo -E
+        run: cargo test -p dsx-process --test contain_linux -- fr28_ --nocapture
+
       # What has moved to subsystems/dsa/ is a workspace of its own too, for the same reason.
       - name: Check the formatting of what only DSA needs
         if: ${{ !cancelled() }}

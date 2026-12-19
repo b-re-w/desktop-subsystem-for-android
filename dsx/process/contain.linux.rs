@@ -13,12 +13,21 @@
 //!   own. The user's home and everything else of the host are not there at all.
 //! - **A PID namespace**: the first program is process 1 there, and sees no process outside;
 //!   when it ends, every program it started ends with it.
-//! - **The host's network**, as every program of the host has it: a guest process makes the
-//!   sockets of its programs' connections, so the host sees each program go where it goes. Who
-//!   of the guest may use the network is for the guest's kernel to say. Where the host's
-//!   Landlock cannot keep the programs from the host's abstract Unix sockets, the container has
-//!   a network namespace of its own instead, with nothing but its own loopback
-//!   ([`network_namespace`]).
+//! - **A network namespace** of its own, which holds the abstract Unix sockets of the programs
+//!   inside apart from the host's (a display server's among them) on every kernel: Linux ties
+//!   those names to the network namespace, not to files, so no file rule reaches them.
+//! - **The host's network**, as every program of the host has it, where the container was
+//!   started with the host's administrator's rights: a guest process has the host's own socket
+//!   for each connection of its programs, so the host sees each program go where it goes. The
+//!   socket is made in the host's network namespace by the container's first process, which
+//!   stayed there, as the call that asks for it waits (`contain/sockets.linux.rs`); every packet
+//!   after that is the program's own. Who of the guest may use the network is for the guest's
+//!   kernel to say.
+//! - **A guard against the host's own services** on that network (`contain/guard.linux.rs`): no
+//!   packet of the container's goes to or comes from the host itself, over its loopback or to
+//!   any of its own addresses, but for its resolver. Attaching it needs the administrator: a
+//!   container started without, as by a program of the user's, has no network of the host's at
+//!   all, and says why, as a network without the guard would let it reach the host's services.
 //! - **An IPC namespace**, so no System V object of the host is shared.
 //! - **Landlock**, which holds the same file rules again where a mount namespace alone could be
 //!   got around, keeps programs inside from signalling anything outside the container, and from
@@ -33,7 +42,9 @@
 //!   no limit of the container's own.
 //! - **A seccomp allowlist** of the calls the kernel's process and the guest processes make: no
 //!   namespace, no mount, no module, no tracing of other processes, no keyring, no BPF, no
-//!   clock setting. It stacks under the filter each guest thread has of its own.
+//!   clock setting, no socket of another family, no routing socket but the host's networks' and
+//!   devices' news, and no multicast looped back to the host's sockets. It stacks under the
+//!   filter each guest thread has of its own.
 //!
 //! Every layer holds for the programs the first one starts too, as the host keeps namespaces,
 //! Landlock domains and seccomp filters across `fork` and `execve`.
@@ -53,6 +64,16 @@ mod scope;
 // What the program that started a container does for it from outside.
 #[path = "contain/outside.linux.rs"]
 mod outside;
+// What keeps the container from the host's own services on the host's network.
+#[path = "contain/guard.linux.rs"]
+mod guard;
+// The host's sockets the container's programs make on the host's network.
+#[path = "contain/sockets.linux.rs"]
+mod sockets;
+
+/// Why a container is not on the host's network, before the reason of the case.
+const NO_NETWORK: &str = "the guest has no network of the host's, as nothing would keep it from \
+                          the host's own services";
 
 /// The longest control group folder the container's process is told of.
 const GROUP_ROOM: usize = 4096;
@@ -385,7 +406,9 @@ struct Plan {
     user: User,
     groups: Vec<libc::gid_t>,
     abi: i64,
+    /// The seccomp filter of a container with a network of its own, and of one on the host's.
     filter: Vec<libc::sock_filter>,
+    host_filter: Vec<libc::sock_filter>,
     io: Option<(i32, i32)>,
     /// The container's `/dev`, a folder of its own, while the root is built.
     devices_at: CString,
@@ -418,9 +441,8 @@ const SYSTEM: &[&str] = &[
 ];
 
 /// The host's files that say how names are resolved, read only, where the host has them, for a
-/// container on the host's network ([`network_namespace`]): the resolver's settings and the
-/// folder of systemd-resolved, whose socket the name service switch asks and whose files
-/// `/etc/resolv.conf` often links to.
+/// container on the host's network: the resolver's settings and the folder of systemd-resolved,
+/// whose socket the name service switch asks and whose files `/etc/resolv.conf` often links to.
 const NETWORK: &[&str] = &[
     "/etc/resolv.conf",
     "/etc/hosts",
@@ -432,7 +454,9 @@ const NETWORK: &[&str] = &[
 ];
 
 /// The Landlock ABI that keeps a program from reaching an abstract Unix socket outside its
-/// domain (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`).
+/// domain (`LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`), and from signalling outside it. The network
+/// namespace keeps the host's abstract sockets out of reach on every kernel; this holds them
+/// back a second time where the host has it.
 const SCOPED_ABI: i64 = 6;
 
 /// Which ABI the host's Landlock has. The container needs one.
@@ -453,26 +477,6 @@ fn landlock_abi() -> Result<i64> {
         ));
     }
     Ok(abi)
-}
-
-/// The flag of a network namespace of the container's own, or none where the container is on
-/// the host's network.
-///
-/// The guest's network is the host's: a guest process makes a socket of the host's for each
-/// connection of its programs, so that the host sees that program go there, as it sees any
-/// other. A network namespace with only its own loopback would leave those sockets reaching
-/// nobody. It also has the abstract Unix sockets of its own, which Linux ties to the network
-/// namespace and not to files, so Landlock's file rules do not hold them back. Where Landlock
-/// scopes them ([`SCOPED_ABI`]), the container is on the host's network and Landlock keeps its
-/// programs from the host's abstract sockets. Where it cannot, those sockets (a display
-/// server's among them) stay out of reach the only other way, and the container keeps a
-/// network namespace of its own, in which the guest has no network.
-fn network_namespace(abi: i64) -> libc::c_int {
-    if abi >= SCOPED_ABI {
-        0
-    } else {
-        libc::CLONE_NEWNET
-    }
 }
 
 /// The devices every program may use.
@@ -623,12 +627,9 @@ impl Plan {
             .ok_or_else(|| Error::from(ErrorKind::InvalidInput))?
             .to_path_buf();
         let mut wanted: Vec<(PathBuf, Option<bool>)> = Vec::new();
-        let network: &[&str] = if network_namespace(abi) == 0 {
-            NETWORK
-        } else {
-            &[]
-        };
-        for system in (SYSTEM.iter().chain(network).chain(DEVICES)).chain([&DESCRIBED]) {
+        // Shown whether or not the container gets the host's network, which is known only once
+        // its control group is: without it they name a resolver nothing inside reaches.
+        for system in (SYSTEM.iter().chain(NETWORK).chain(DEVICES)).chain([&DESCRIBED]) {
             wanted.push((PathBuf::from(system), None));
         }
         // Found where they are a moment ago: one that went since is left out like a system
@@ -752,7 +753,8 @@ impl Plan {
             user,
             groups,
             abi,
-            filter: allowlist(),
+            filter: allowlist(false),
+            host_filter: allowlist(true),
             io: io.map(|(input, output)| (input.as_raw_fd(), output.as_raw_fd())),
             devices_at: c_path(&root.join("dev"))?,
             host_devices_at: c_path(
@@ -791,14 +793,19 @@ impl Plan {
             unsafe { (OwnedFd::from_raw_fd(go[0]), OwnedFd::from_raw_fd(go[1])) };
         let mut pidfd: i32 = -1;
         let other_user = self.user != User::this();
+        // Where the guard can be attached, the container may be on the host's network, and its
+        // first process stays out of its network namespace to make the host's sockets.
+        let guarded = guard::may_attach();
+        let split = other_user || guarded;
         let namespaces = libc::CLONE_NEWUSER
             | libc::CLONE_NEWNS
             | libc::CLONE_NEWPID
             | libc::CLONE_NEWIPC
-            | network_namespace(self.abi);
+            | libc::CLONE_NEWNET;
         let args = CloneArgs {
-            // Another user's container is made by a process that is that user first.
-            flags: (libc::CLONE_PIDFD | if other_user { 0 } else { namespaces }) as u64,
+            // Another user's container, and one that may be on the host's network, is made by a
+            // process that is the user first and makes the namespaces itself.
+            flags: (libc::CLONE_PIDFD | if split { 0 } else { namespaces }) as u64,
             pidfd: std::ptr::from_mut(&mut pidfd) as u64,
             child_tid: 0,
             parent_tid: 0,
@@ -827,6 +834,7 @@ impl Plan {
                     &self,
                     writing.as_raw_fd(),
                     (waiting.as_raw_fd(), letting.as_raw_fd()),
+                    split,
                     other_user,
                 )
             };
@@ -842,8 +850,31 @@ impl Plan {
             outside: None,
         };
         // A host with no service manager on the bus keeps the container in this program's own
-        // control group, which counts its memory with this program's.
-        let folder = scope::enter(pid as u32, other_user).ok();
+        // control group, which counts its memory with this program's. The host's administrator
+        // has its containers in the system's service manager.
+        let folder = scope::enter(pid as u32, other_user || User::this().uid == 0).ok();
+        // The guard is in place before anything runs in the group, or the container stays off
+        // the host's network.
+        let network = match (&folder, split) {
+            (Some(folder), true) => match guard::attach(folder) {
+                Ok(()) => true,
+                Err(why) => {
+                    eprintln!("{NO_NETWORK}: {why}");
+                    false
+                }
+            },
+            (None, true) => {
+                eprintln!("{NO_NETWORK}: the container has no control group of its own");
+                false
+            }
+            (_, false) => {
+                eprintln!(
+                    "{NO_NETWORK}: attaching the guard needs the host's administrator \
+                     (CAP_NET_ADMIN), which this program does not have"
+                );
+                false
+            }
+        };
         let group = folder
             .as_ref()
             .and_then(|folder| c_path(folder).ok())
@@ -851,10 +882,13 @@ impl Plan {
         let group = group
             .as_ref()
             .map_or(&[][..], |folder| folder.as_bytes_with_nul());
-        // SAFETY: `group` is as long as it says; the end closes right after.
-        let told = unsafe { libc::write(letting.as_raw_fd(), group.as_ptr().cast(), group.len()) };
+        // Whether the container is on the host's network, then its group's folder.
+        let mut word = vec![u8::from(network)];
+        word.extend_from_slice(group);
+        // SAFETY: `word` is as long as it says; the end closes right after.
+        let told = unsafe { libc::write(letting.as_raw_fd(), word.as_ptr().cast(), word.len()) };
         drop(letting);
-        if told < 0 || told as usize != group.len() {
+        if told < 0 || told as usize != word.len() {
             return Err(Error::last_os_error());
         }
         let mut failure = [0i32; 2];
@@ -1000,23 +1034,34 @@ unsafe fn write_file(path: &[u8], bytes: &[u8]) -> bool {
 }
 
 /// The new process: it becomes the user, makes the namespaces where it did not get them from
-/// clone, and builds the container around itself, then runs the program.
+/// clone (`split`), and builds the container around itself, then runs the program.
+///
+/// Where it makes them, the program is a process of its own, and this one waits for it. On the
+/// host's network it is the one that stays in the host's network namespace and makes the
+/// program's sockets there.
 ///
 /// # Safety
 ///
 /// Called in the child of `clone3` without `CLONE_VM` only. Everything it uses was made before.
-unsafe fn child(plan: &Plan, report: i32, (waiting, letting): (i32, i32), other_user: bool) -> ! {
+unsafe fn child(
+    plan: &Plan,
+    report: i32,
+    (waiting, letting): (i32, i32),
+    split: bool,
+    other_user: bool,
+) -> ! {
     // SAFETY: the caller's contract; every call below is a plain system call.
     unsafe {
         // The program ends when whoever started it does.
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
         // Nothing runs until the process is in the container's control group, so everything it
-        // starts is born there; the folder of the group comes with the word to go.
+        // starts is born there. The word to go says whether the container is on the host's
+        // network, then the folder of the group.
         libc::close(letting);
-        let mut group = [0u8; GROUP_ROOM];
+        let mut word = [0u8; GROUP_ROOM + 1];
         let mut got = 0;
-        while got < GROUP_ROOM {
-            let read = libc::read(waiting, group[got..].as_mut_ptr().cast(), GROUP_ROOM - got);
+        while got < word.len() {
+            let read = libc::read(waiting, word[got..].as_mut_ptr().cast(), word.len() - got);
             if read == 0 {
                 break;
             }
@@ -1029,31 +1074,47 @@ unsafe fn child(plan: &Plan, report: i32, (waiting, letting): (i32, i32), other_
             got += read as usize;
         }
         libc::close(waiting);
+        let network = split && got > 0 && word[0] == 1;
         // A whole path ends in its zero byte; anything else is no group.
-        let group = if got > 0 && group[got - 1] == 0 {
-            &group[..got]
+        let group = if got > 1 && word[got - 1] == 0 {
+            &word[1..got]
         } else {
             &[][..]
         };
-        if other_user {
-            if libc::setgroups(plan.groups.len(), plan.groups.as_ptr()) != 0
-                || libc::setresgid(plan.user.gid, plan.user.gid, plan.user.gid) != 0
-                || libc::setresuid(plan.user.uid, plan.user.uid, plan.user.uid) != 0
-            {
-                fail(report, Step::User);
+        // The program's end of the socket its filter's listener goes over.
+        let mut handoff = -1;
+        if split {
+            if other_user {
+                if libc::setgroups(plan.groups.len(), plan.groups.as_ptr()) != 0
+                    || libc::setresgid(plan.user.gid, plan.user.gid, plan.user.gid) != 0
+                    || libc::setresuid(plan.user.uid, plan.user.uid, plan.user.uid) != 0
+                {
+                    fail(report, Step::User);
+                }
+                // A change of user forgets the signal asked for at the parent's end.
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
             }
-            // A change of user forgets the signal asked for at the parent's end.
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+            // On the host's network, this process stays in the host's network namespace and
+            // the program makes one of its own.
+            let own_network = if network { 0 } else { libc::CLONE_NEWNET };
             if libc::unshare(
-                libc::CLONE_NEWUSER
-                    | libc::CLONE_NEWNS
-                    | libc::CLONE_NEWIPC
-                    | network_namespace(plan.abi),
+                libc::CLONE_NEWUSER | libc::CLONE_NEWNS | libc::CLONE_NEWIPC | own_network,
             ) != 0
             {
                 fail(report, Step::Namespaces);
             }
             maps(plan, report);
+            let mut ends = [-1; 2];
+            if network
+                && libc::socketpair(
+                    libc::AF_UNIX,
+                    libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+                    0,
+                    ends.as_mut_ptr(),
+                ) != 0
+            {
+                fail(report, Step::Namespaces);
+            }
             // The PID namespace holds the processes made after it: the program is the first.
             if libc::unshare(libc::CLONE_NEWPID) != 0 {
                 fail(report, Step::Namespaces);
@@ -1063,8 +1124,13 @@ unsafe fn child(plan: &Plan, report: i32, (waiting, letting): (i32, i32), other_
                 fail(report, Step::Namespaces);
             }
             if program > 0 {
-                // This process only waits for the program and ends as it does.
+                // This process makes the program's sockets, where it is on the host's network,
+                // and ends as the program does.
                 libc::close(report);
+                if network {
+                    libc::close(ends[1]);
+                    sockets::serve(ends[0], program);
+                }
                 let mut status = 0;
                 while libc::waitpid(program, &mut status, 0) < 0 {}
                 libc::_exit(if libc::WIFEXITED(status) {
@@ -1074,10 +1140,17 @@ unsafe fn child(plan: &Plan, report: i32, (waiting, letting): (i32, i32), other_
                 });
             }
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0);
+            if network {
+                libc::close(ends[0]);
+                handoff = ends[1];
+                if libc::unshare(libc::CLONE_NEWNET) != 0 {
+                    fail(report, Step::Namespaces);
+                }
+            }
         } else {
             maps(plan, report);
         }
-        build(plan, report, group)
+        build(plan, report, group, handoff)
     }
 }
 
@@ -1098,12 +1171,14 @@ unsafe fn maps(plan: &Plan, report: i32) {
     }
 }
 
-/// Builds the container's root, enters it, sets the rules and runs the program.
+/// Builds the container's root, enters it, sets the rules and runs the program. On the host's
+/// network (`handoff` is a socket), the filter's listener goes over `handoff` to the process
+/// that makes the program's sockets.
 ///
 /// # Safety
 ///
 /// Called in the container's process only, in its namespaces.
-unsafe fn build(plan: &Plan, report: i32, group: &[u8]) -> ! {
+unsafe fn build(plan: &Plan, report: i32, group: &[u8], handoff: i32) -> ! {
     // SAFETY: the caller's contract; every pointer is into `plan`, which lives until execve.
     unsafe {
         let none = std::ptr::null::<libc::c_char>();
@@ -1285,19 +1360,33 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8]) -> ! {
             fail(report, Step::Rules);
         }
         rules(plan, report, group);
-        let program = libc::sock_fprog {
-            len: plan.filter.len() as u16,
-            filter: plan.filter.as_ptr().cast_mut(),
+        let network = handoff >= 0;
+        let filter = if network {
+            &plan.host_filter
+        } else {
+            &plan.filter
         };
-        if libc::prctl(
-            libc::PR_SET_SECCOMP,
-            libc::SECCOMP_MODE_FILTER,
+        let program = libc::sock_fprog {
+            len: filter.len() as u16,
+            filter: filter.as_ptr().cast_mut(),
+        };
+        let flags = if network { sockets::NEW_LISTENER } else { 0 };
+        let listener = libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            flags,
             std::ptr::from_ref(&program),
-            0,
-            0,
-        ) != 0
-        {
+        );
+        if listener < 0 {
             fail(report, Step::Filter);
+        }
+        if network {
+            // The listener is the other process's alone: this one and the program let it go.
+            if !sockets::send(handoff, listener as i32) {
+                fail(report, Step::Filter);
+            }
+            libc::close(listener as i32);
+            libc::close(handoff);
         }
         if let Some((input, output)) = plan.io {
             if libc::dup2(input, 0) < 0 || libc::dup2(output, 1) < 0 || libc::dup2(output, 2) < 0 {
@@ -1447,7 +1536,12 @@ unsafe fn rules(plan: &Plan, report: i32, group: &[u8]) {
 /// one first (clone3) goes on with the older. A call that may make namespaces (clone with
 /// CLONE_NEW*), inject input into a terminal (TIOCSTI) or open a socket other than a local, IPv4
 /// or IPv6 one fails the same way.
-fn allowlist() -> Vec<libc::sock_filter> {
+///
+/// On the host's network (`host_network`), the making of an IPv4, IPv6 or routing socket waits
+/// for the process outside the network namespace to make it ([`sockets`]), which refuses a
+/// routing socket of another protocol the same way. A multicast datagram is never looped back
+/// to the host's sockets ([`sockets::serve`] turns that off), so the option is refused.
+fn allowlist(host_network: bool) -> Vec<libc::sock_filter> {
     #[cfg(target_arch = "x86_64")]
     const ARCH: u32 = 0xc000_003e;
     #[cfg(target_arch = "aarch64")]
@@ -1455,10 +1549,12 @@ fn allowlist() -> Vec<libc::sock_filter> {
     const RET_ALLOW: u32 = 0x7fff_0000;
     const RET_ENOSYS: u32 = 0x0005_0000 | libc::ENOSYS as u32;
     const RET_KILL_PROCESS: u32 = 0x8000_0000;
+    const RET_NO_OPTION: u32 = 0x0005_0000 | libc::ENOPROTOOPT as u32;
     const NR: u32 = 0;
     const ARCH_AT: u32 = 4;
     const ARG0: u32 = 16;
     const ARG1: u32 = 24;
+    const ARG2: u32 = 32;
     let ld = |at: u32| libc::sock_filter {
         code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
         jt: 0,
@@ -1516,7 +1612,35 @@ fn allowlist() -> Vec<libc::sock_filter> {
         ret(RET_ENOSYS),
         ret(RET_ALLOW),
     ]);
-    // socket and socketpair, of the local, IPv4 and IPv6 families.
+    // setsockopt, but not to loop multicast back (IP_MULTICAST_LOOP, IPV6_MULTICAST_LOOP).
+    filter.extend([
+        jump(libc::BPF_JEQ, libc::SYS_setsockopt as u32, 0, 9),
+        ld(ARG1),
+        jump(libc::BPF_JEQ, libc::IPPROTO_IP as u32, 0, 2),
+        ld(ARG2),
+        jump(libc::BPF_JEQ, libc::IP_MULTICAST_LOOP as u32, 4, 3),
+        jump(libc::BPF_JEQ, libc::IPPROTO_IPV6 as u32, 0, 2),
+        ld(ARG2),
+        jump(libc::BPF_JEQ, libc::IPV6_MULTICAST_LOOP as u32, 1, 0),
+        ret(RET_ALLOW),
+        ret(RET_NO_OPTION),
+    ]);
+    // socket on the host's network: a local one here, an IPv4, IPv6 or routing one made
+    // outside.
+    if host_network {
+        filter.extend([
+            jump(libc::BPF_JEQ, libc::SYS_socket as u32, 0, 8),
+            ld(ARG0),
+            jump(libc::BPF_JEQ, libc::AF_UNIX as u32, 4, 0),
+            jump(libc::BPF_JEQ, libc::AF_INET as u32, 4, 0),
+            jump(libc::BPF_JEQ, libc::AF_INET6 as u32, 3, 0),
+            jump(libc::BPF_JEQ, libc::AF_NETLINK as u32, 2, 0),
+            ret(RET_ENOSYS),
+            ret(RET_ALLOW),
+            ret(sockets::RET_USER_NOTIF),
+        ]);
+    }
+    // socket (with a network of its own) and socketpair, of the local, IPv4 and IPv6 families.
     for number in [libc::SYS_socket, libc::SYS_socketpair] {
         filter.extend([
             jump(libc::BPF_JEQ, number as u32, 0, 6),
@@ -1740,7 +1864,6 @@ const ALLOWED: &[libc::c_long] = &[
     libc::SYS_recvmmsg,
     libc::SYS_getsockname,
     libc::SYS_getpeername,
-    libc::SYS_setsockopt,
     libc::SYS_getsockopt,
     // The older forms of the calls above, which x86-64 programs still make.
     #[cfg(target_arch = "x86_64")]
@@ -1849,16 +1972,126 @@ mod tests {
 
     #[test]
     fn fr52_every_jump_of_the_allowlist_stays_inside_it() {
-        let filter = allowlist();
-        assert!(filter.len() <= 4096);
-        for (at, instruction) in filter.iter().enumerate() {
-            if u32::from(instruction.code) & 0x07 == libc::BPF_JMP {
-                let far = at + 1 + usize::from(instruction.jt.max(instruction.jf));
-                assert!(far < filter.len(), "a jump at {at} leaves the filter");
+        for host_network in [false, true] {
+            let filter = allowlist(host_network);
+            assert!(filter.len() <= 4096);
+            for (at, instruction) in filter.iter().enumerate() {
+                if u32::from(instruction.code) & 0x07 == libc::BPF_JMP {
+                    let far = at + 1 + usize::from(instruction.jt.max(instruction.jf));
+                    assert!(far < filter.len(), "a jump at {at} leaves the filter");
+                }
+            }
+            let last = filter.last().unwrap();
+            assert_eq!(u32::from(last.code), libc::BPF_RET | libc::BPF_K);
+        }
+    }
+
+    /// What the allowlist answers a call of `number` with `arguments`, run as the host's kernel
+    /// runs a classic BPF filter, for the operations it uses.
+    fn verdict(filter: &[libc::sock_filter], number: libc::c_long, arguments: [u64; 6]) -> u32 {
+        #[cfg(target_arch = "x86_64")]
+        const ARCH: u32 = 0xc000_003e;
+        #[cfg(target_arch = "aarch64")]
+        const ARCH: u32 = 0xc000_00b7;
+        let word = |at: u32| -> u32 {
+            match at {
+                0 => number as u32,
+                4 => ARCH,
+                16..=63 => {
+                    let argument = arguments[((at - 16) / 8) as usize];
+                    if at % 8 == 0 {
+                        argument as u32
+                    } else {
+                        (argument >> 32) as u32
+                    }
+                }
+                other => panic!("the filter reads {other}"),
+            }
+        };
+        let mut accumulator = 0u32;
+        let mut at = 0usize;
+        loop {
+            let instruction = filter[at];
+            let code = u32::from(instruction.code);
+            at += 1;
+            match code & 0x07 {
+                class if class == libc::BPF_LD => accumulator = word(instruction.k),
+                class if class == libc::BPF_RET => return instruction.k,
+                class if class == libc::BPF_JMP => {
+                    let taken = match code & 0xf0 {
+                        op if op == libc::BPF_JEQ => accumulator == instruction.k,
+                        op if op == libc::BPF_JSET => accumulator & instruction.k != 0,
+                        other => panic!("the filter jumps by {other:#x}"),
+                    };
+                    at += usize::from(if taken {
+                        instruction.jt
+                    } else {
+                        instruction.jf
+                    });
+                }
+                other => panic!("the filter has a class {other:#x}"),
             }
         }
-        let last = filter.last().unwrap();
-        assert_eq!(u32::from(last.code), libc::BPF_RET | libc::BPF_K);
+    }
+
+    #[test]
+    fn fr28_the_hosts_network_sockets_are_made_outside_and_no_multicast_loops_back() {
+        const ALLOW: u32 = 0x7fff_0000;
+        let refused = 0x0005_0000 | libc::ENOSYS as u32;
+        let own = allowlist(false);
+        let host = allowlist(true);
+        let socket = |family: i32, protocol: i32| [family as u64, 1, protocol as u64, 0, 0, 0];
+        for family in [libc::AF_INET, libc::AF_INET6] {
+            assert_eq!(verdict(&own, libc::SYS_socket, socket(family, 0)), ALLOW);
+            assert_eq!(
+                verdict(&host, libc::SYS_socket, socket(family, 0)),
+                sockets::RET_USER_NOTIF
+            );
+        }
+        // A routing socket is the host's networks' news on the host's network, and nothing in
+        // a network of its own.
+        let route = socket(libc::AF_NETLINK, libc::NETLINK_ROUTE);
+        assert_eq!(verdict(&own, libc::SYS_socket, route), refused);
+        assert_eq!(
+            verdict(&host, libc::SYS_socket, route),
+            sockets::RET_USER_NOTIF
+        );
+        for filter in [&own, &host] {
+            assert_eq!(
+                verdict(filter, libc::SYS_socket, socket(libc::AF_UNIX, 0)),
+                ALLOW
+            );
+            assert_eq!(
+                verdict(filter, libc::SYS_socket, socket(libc::AF_PACKET, 0)),
+                refused
+            );
+            assert_eq!(
+                verdict(filter, libc::SYS_socketpair, socket(libc::AF_UNIX, 0)),
+                ALLOW
+            );
+            let option = |level: i32, name: i32| [3, level as u64, name as u64, 0, 4, 0];
+            let no_option = 0x0005_0000 | libc::ENOPROTOOPT as u32;
+            for (level, name) in [
+                (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP),
+                (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP),
+            ] {
+                assert_eq!(
+                    verdict(filter, libc::SYS_setsockopt, option(level, name)),
+                    no_option
+                );
+            }
+            for (level, name) in [
+                (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL),
+                (libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS),
+                (libc::SOL_SOCKET, libc::SO_BROADCAST),
+                (libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP),
+            ] {
+                assert_eq!(
+                    verdict(filter, libc::SYS_setsockopt, option(level, name)),
+                    ALLOW
+                );
+            }
+        }
     }
 
     #[test]
