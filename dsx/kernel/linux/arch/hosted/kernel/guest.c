@@ -408,7 +408,14 @@ void hosted_guest(void)
 			thread->in_syscall = true;
 			thread->broke = true;
 			if (!signal_pending(current)) {
-				/* Nothing for the thread: the host's kernel makes the call again. */
+				/*
+				 * Nothing for the thread: the host's kernel makes the call again.
+				 * The thread is given all its registers back, so every one is
+				 * taken from the host first: those the run did not hand over
+				 * would otherwise go back as they were before the run.
+				 */
+				hosted_regs_whole(current);
+				regs->orig_ax = left.address;
 				regs->ax = regs->orig_ax;
 				regs->ip -= SYSCALL_INSTRUCTION;
 				thread->changed = true;
