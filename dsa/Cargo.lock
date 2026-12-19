@@ -667,6 +667,7 @@ dependencies = [
  "dsx-transport",
  "dsx-window",
  "ed25519-dalek",
+ "prost",
  "serde",
  "serde_json",
 ]

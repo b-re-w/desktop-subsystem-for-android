@@ -9,9 +9,6 @@ use std::fmt;
 use dsa_protocol::control;
 use dsa_protocol::host_api::types;
 
-use crate::settings::SettingsStore;
-use dsx_api::tasks::GuestApp;
-
 /// A short name for a shortcut's ID that any file name or bundle identifier can carry: an
 /// FNV-1a hash of it, in hex. Android takes any text as an ID, which a file name cannot always.
 pub fn shortcut_tag(id: &str) -> String {
@@ -159,34 +156,8 @@ impl fmt::Display for UninstallOutcome {
     }
 }
 
-/// The installed apps of a user's guest as the settings store keeps them, as they last
-/// listed: written as the local API's own message, which the store keeps as bytes, so a list
-/// kept by an earlier release still reads. `A` is the guest's app as its subsystem knows it.
-pub trait LastApps: SettingsStore {
-    /// The installed apps of `user`'s guest as it last listed them, kept so they can be
-    /// shown and set up while it is stopped, even after the host restarted. `None` when none
-    /// were kept.
-    fn last_apps<A: GuestApp>(&self, user: &str) -> Result<Option<Vec<A>>, String> {
-        use prost::Message;
-        let Some(kept) = self.last_apps_bytes(user)? else {
-            return Ok(None);
-        };
-        types::InstalledApps::decode(kept.bytes.as_slice())
-            .map(crate::host_api::installed_from_wire)
-            .map_err(|e| format!("the list of apps in {} is not usable: {e}", kept.place))
-    }
-
-    /// Keeps `apps` as the installed apps of `user`'s guest.
-    fn set_last_apps<A: GuestApp>(&self, user: &str, apps: &[A]) -> Result<(), String> {
-        use prost::Message;
-        self.set_last_apps_bytes(
-            user,
-            &crate::host_api::installed_to_wire(Some(apps.to_vec())).encode_to_vec(),
-        )
-    }
-}
-
-impl<S: SettingsStore + ?Sized> LastApps for S {}
+/// The kept list of a guest's installed apps is the shared core's; it keeps its old path here.
+pub use dsx_api::tasks::LastApps;
 
 #[cfg(test)]
 mod tests {
