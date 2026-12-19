@@ -69,7 +69,7 @@ impl GuestLauncher for Guest {
 #[derive(Clone, Default)]
 struct RecordingHosts(Arc<Mutex<Vec<String>>>);
 
-impl HostLauncher for RecordingHosts {
+impl HostLauncher<dsa_host_core::tasks::AppInfo> for RecordingHosts {
     fn start(&mut self, package: &str, _app: Option<&AppInfo>) -> Result<(), String> {
         self.0.lock().unwrap().push(package.to_string());
         changed().ring();

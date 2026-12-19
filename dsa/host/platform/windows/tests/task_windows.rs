@@ -116,7 +116,7 @@ struct InProcessHosts {
     listed: Bell,
 }
 
-impl HostLauncher for InProcessHosts {
+impl HostLauncher<dsa_host_core::tasks::AppInfo> for InProcessHosts {
     fn start(&mut self, package: &str, app: Option<&AppInfo>) -> Result<(), String> {
         self.started
             .lock()

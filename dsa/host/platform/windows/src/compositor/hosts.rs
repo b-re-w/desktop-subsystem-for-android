@@ -38,6 +38,7 @@ use dsa_host_core::compositor::frame_stall::Stall;
 use dsa_host_core::compositor::idle_device::IdleDevice;
 use dsa_host_core::compositor::program_exit::{describe_exit, ended_by_crash, EXIT_WAIT};
 use dsa_host_core::compositor::resize_queue::DrawnFrames;
+use dsa_host_core::compositor::window_hosts::HostedApp;
 use dsa_host_core::compositor::window_hosts::{
     accept_window_host, answer_attached, report_from_wire, to_wire, HostId, ToHost,
 };
@@ -118,29 +119,32 @@ pub(crate) fn open_widget_picker(stack_with: i32) -> Result<(), String> {
 }
 
 /// What the other threads tell the manager: the shared window manager's events, with this
-/// host's connection to a window host.
-pub type ManagerEvent = dsa_host_core::compositor::window_manager::ManagerEvent<
-    Arc<HostLink>,
-    AppInfo,
-    PinShortcutRequest,
->;
+/// host's connection to a window host, for a guest whose apps are `A`.
+pub type ManagerEventOf<A> =
+    dsa_host_core::compositor::window_manager::ManagerEvent<Arc<HostLink>, A, PinShortcutRequest>;
+
+/// [`ManagerEventOf`] DSA's apps.
+pub type ManagerEvent = ManagerEventOf<AppInfo>;
 
 /// Tells the manager something changed that its looks read, as one [`ManagerEvent`] while the
 /// manager has not taken the last one: what rings it may ring many times a second. The shared
 /// wake, for this host's events.
-pub type ManagerWake = dsa_host_core::compositor::manager_wake::ManagerWake<ManagerEvent>;
+pub type ManagerWakeOf<A> = dsa_host_core::compositor::manager_wake::ManagerWake<ManagerEventOf<A>>;
+
+/// [`ManagerWakeOf`] DSA's apps.
+pub type ManagerWake = ManagerWakeOf<AppInfo>;
 
 /// The wake of the running manager for a change of the monitors. Windows announces one to the
 /// system settings' hidden windows (`WM_DISPLAYCHANGE`, and `WM_DPICHANGED` to the hidden window
 /// on the monitor whose scale changed), which ring it ([`monitors_changed`]).
-static MONITORS_WAKE: Mutex<Option<ManagerWake>> = Mutex::new(None);
+static MONITORS_WAKE: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
 
 /// Tells the window manager that the monitors may have changed: one came or went, or one's
 /// scale changed. Called on the thread of the hidden window that heard Windows say so.
 pub fn monitors_changed() {
     if let Ok(wake) = MONITORS_WAKE.lock() {
-        if let Some(wake) = wake.as_ref() {
-            wake.ring();
+        if let Some(ring) = wake.as_ref() {
+            ring();
         }
     }
 }
@@ -245,24 +249,20 @@ fn controllers_reach_changed() {
 pub use dsa_host_core::compositor::window_manager::ProgramIcon;
 
 /// Starts each app's window program.
-pub trait HostLauncher: Send {
+pub trait HostLauncher<A>: Send {
     /// Starts the window host of `package`, named and drawn as `app` when it is known. The
     /// window host then connects by itself.
-    fn start(&mut self, package: &str, app: Option<&AppInfo>) -> Result<(), String>;
+    fn start(&mut self, package: &str, app: Option<&A>) -> Result<(), String>;
 
     /// [`start`](Self::start), and which icon the program it ran shows. A launcher whose
     /// programs always hold the app's icon has nothing to add.
-    fn start_showing(
-        &mut self,
-        package: &str,
-        app: Option<&AppInfo>,
-    ) -> Result<ProgramIcon, String> {
+    fn start_showing(&mut self, package: &str, app: Option<&A>) -> Result<ProgramIcon, String> {
         self.start(package, app).map(|()| ProgramIcon::AsGiven)
     }
 
     /// The window host of `package` ended, and `app` is the app's name and icon as the guest
     /// last gave them. A program that could not take them while it ran takes them now.
-    fn ended(&mut self, _package: &str, _app: Option<&AppInfo>) {}
+    fn ended(&mut self, _package: &str, _app: Option<&A>) {}
 
     /// The process of `package`'s last window program has ended, after its connection: what
     /// [`ended`](Self::ended) could not do while the process held its file is done now.
@@ -863,10 +863,10 @@ impl FrameTarget for RemoteWindow {
 /// once and would only fail again): the next try then waits for `again`, when a connection
 /// that ended has freed what it held, or a new window program is about to dial.
 #[allow(clippy::too_many_arguments)]
-pub fn accept_hosts(
+pub fn accept_hosts<A: HostedApp + Send + 'static>(
     mut listener: Box<dyn Listener>,
     looks: HostsLooks,
-    events: Sender<ManagerEvent>,
+    events: Sender<ManagerEventOf<A>>,
     adapter_luid: impl Fn() -> Option<[u8; 8]>,
     gpu: Option<Arc<Gpu>>,
     stop: Stop,
@@ -966,10 +966,10 @@ impl Drop for ProgramProcess {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn serve_host(
+fn serve_host<A: HostedApp + Send + 'static>(
     mut connection: Box<dyn Connection>,
     id: HostId,
-    events: Sender<ManagerEvent>,
+    events: Sender<ManagerEventOf<A>>,
     adapter_luid: Option<[u8; 8]>,
     gpu: Option<Arc<Gpu>>,
     stop: Stop,
@@ -1021,7 +1021,7 @@ fn serve_host(
     // Held from now, so the exit code read when the connection ends is this program's.
     let process = ProgramProcess::open(attach.process_id);
     let mut exit = None;
-    let attached = ManagerEvent::Attached {
+    let attached = ManagerEventOf::Attached {
         host: id,
         link: Arc::clone(&link),
         package: attach.package_name,
@@ -1078,7 +1078,7 @@ fn serve_host(
             }
         } else if let Some(report) = report_from_wire(&body) {
             if events
-                .send(ManagerEvent::Report { host: id, report })
+                .send(ManagerEventOf::Report { host: id, report })
                 .is_err()
             {
                 break;
@@ -1087,7 +1087,10 @@ fn serve_host(
     }
     link.close();
     connection.close();
-    if events.send(ManagerEvent::Gone { host: id, exit }).is_err() {
+    if events
+        .send(ManagerEventOf::Gone { host: id, exit })
+        .is_err()
+    {
         return;
     }
     // The program's file stays held until its process ends, which may be a little after its
@@ -1097,7 +1100,7 @@ fn serve_host(
             process.exit_code(Duration::MAX);
         }
     }
-    let _ = events.send(ManagerEvent::ProgramExited { package });
+    let _ = events.send(ManagerEventOf::ProgramExited { package });
 }
 
 /// What is done when the guest's compositor did not recover from a GPU reset, with the apps
@@ -1109,15 +1112,15 @@ pub type Recovery = Box<dyn Fn(&Stall, Vec<String>) + Send>;
 pub type WindowSized = Arc<dyn Fn(i32, (u32, u32), &[TaskRequest]) + Send + Sync>;
 
 /// What the manager thread is given.
-pub struct ManagerSetup {
-    pub events: Receiver<ManagerEvent>,
+pub struct ManagerSetup<A: HostedApp> {
+    pub events: Receiver<ManagerEventOf<A>>,
     /// Where the requests to the guest go.
     pub requests: Sender<TaskRequest>,
     pub router: Arc<FrameRouter<RemoteWindow>>,
     /// The GPU the frames are on, or `None` when frames cannot be shown (the windows still
     /// open and close with their tasks).
     pub gpu: Option<Arc<Gpu>>,
-    pub launcher: Box<dyn HostLauncher>,
+    pub launcher: Box<dyn HostLauncher<A>>,
     pub logger: Option<Arc<CompositorLogger>>,
     /// Where the manager lists the tasks that have a window, in task ID order.
     pub listing: Arc<Mutex<Vec<i32>>>,
@@ -1132,12 +1135,12 @@ pub struct ManagerSetup {
     pub stop: Stop,
     /// Wakes the manager when something its looks read changed: a GPU device, the renderer's
     /// device, a watched window's frames, the stop.
-    pub look: ManagerWake,
+    pub look: ManagerWakeOf<A>,
     /// Wakes the manager when a window on the desktop moved, changed or went.
-    pub covers: ManagerWake,
+    pub covers: ManagerWakeOf<A>,
     /// Wakes the manager when a monitor came or went or changed its scale
     /// ([`monitors_changed`]).
-    pub monitors: ManagerWake,
+    pub monitors: ManagerWakeOf<A>,
     /// Rung when the manager starts a window program, so a listener that could not take a
     /// connection tries again then ([`accept_hosts`]).
     pub accept_again: Bell,
@@ -1177,18 +1180,18 @@ pub struct ManagerSetup {
 /// What the window manager's rules ([`Manager`]) need of this desktop: the window programs'
 /// connections, each task window's frame target, the Direct3D device, the monitors, the
 /// desktop's other windows and the files that remember an app's last window.
-struct Desktop {
+struct Desktop<A: HostedApp> {
     requests: Sender<TaskRequest>,
     router: Arc<FrameRouter<RemoteWindow>>,
     gpu: Option<Arc<Gpu>>,
-    launcher: Box<dyn HostLauncher>,
+    launcher: Box<dyn HostLauncher<A>>,
     logger: Option<Arc<CompositorLogger>>,
     listing: Arc<Mutex<Vec<i32>>>,
     listed: Arc<dsa_host_core::queue::Bells>,
     gpu_resets_seen: Arc<dsa_host_core::queue::Bells>,
     sized: Option<WindowSized>,
-    look: ManagerWake,
-    covers: ManagerWake,
+    look: ManagerWakeOf<A>,
+    covers: ManagerWakeOf<A>,
     accept_again: Bell,
     shown: Box<dyn FnMut(bool) + Send>,
     looks: HostsLooks,
@@ -1211,7 +1214,7 @@ struct Desktop {
 
 /// Runs the manager until the window manager stops, or every sender of its events is gone.
 /// Every window host is disconnected when it ends.
-pub fn manage(setup: ManagerSetup) {
+pub fn manage<A: HostedApp + Send + 'static>(setup: ManagerSetup<A>) {
     let ManagerSetup {
         events,
         requests,
@@ -1274,7 +1277,8 @@ pub fn manage(setup: ManagerSetup) {
     // The title bar band at each monitor's density, now and whenever Windows says the monitors
     // changed: a change before the wake was in place was heard by no one.
     if let Ok(mut wake) = MONITORS_WAKE.lock() {
-        *wake = Some(monitors.clone());
+        let monitors = monitors.clone();
+        *wake = Some(Box::new(move || monitors.ring()));
     }
     manager.caption_geometry();
     // What changes outside the manager's events wakes it: its own GPU device lost or made, the
@@ -1296,9 +1300,9 @@ pub fn manage(setup: ManagerSetup) {
             Ok(event) => {
                 // A wake taken: the next ring of its kind sends another.
                 match &event {
-                    ManagerEvent::Look => look.taken(),
-                    ManagerEvent::CoversChanged => covers.taken(),
-                    ManagerEvent::MonitorsChanged => monitors.taken(),
+                    ManagerEventOf::Look => look.taken(),
+                    ManagerEventOf::CoversChanged => covers.taken(),
+                    ManagerEventOf::MonitorsChanged => monitors.taken(),
                     _ => {}
                 }
                 manager.handle(event);
@@ -1311,8 +1315,8 @@ pub fn manage(setup: ManagerSetup) {
     manager.finish();
 }
 
-impl Platform for Desktop {
-    type App = AppInfo;
+impl<A: HostedApp + Send + 'static> Platform for Desktop<A> {
+    type App = A;
     type PinRequest = PinShortcutRequest;
     type Link = Arc<HostLink>;
     type Records = Arc<dyn AppPlaces>;
@@ -1325,7 +1329,7 @@ impl Platform for Desktop {
         note(self.logger.as_deref(), line);
     }
 
-    fn start_host(&mut self, package: &str, app: Option<&AppInfo>) -> Result<ProgramIcon, String> {
+    fn start_host(&mut self, package: &str, app: Option<&A>) -> Result<ProgramIcon, String> {
         self.launcher.start_showing(package, app)
     }
 
@@ -1389,7 +1393,7 @@ impl Platform for Desktop {
         }
     }
 
-    fn host_ended(&mut self, package: &str, app: Option<&AppInfo>) {
+    fn host_ended(&mut self, package: &str, app: Option<&A>) {
         self.launcher.ended(package, app);
     }
 
@@ -1407,7 +1411,7 @@ impl Platform for Desktop {
     }
 
     /// The watch of tasks hands the installed apps to the Start menu's thread itself.
-    fn installed(&mut self, _apps: &[AppInfo]) {}
+    fn installed(&mut self, _apps: &[A]) {}
 
     /// The watch of tasks hands an app's request to pin a shortcut to the thread that asks the
     /// user itself.
@@ -1777,7 +1781,7 @@ mod tests {
     fn nfr3_a_listener_that_keeps_failing_waits_for_a_connection_to_end_not_for_a_time() {
         let tries = Arc::new(AtomicUsize::new(0));
         let listener = Failing(Arc::clone(&tries));
-        let (tx, _rx) = std::sync::mpsc::channel();
+        let (tx, _rx) = std::sync::mpsc::channel::<ManagerEvent>();
         let stop = Stop::new();
         let again = Bell::new();
         let thread = {

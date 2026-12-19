@@ -193,7 +193,7 @@ pub struct Compositor {
     /// Opens where the app window hosts connect.
     host_listener: Option<HostListenerFn>,
     /// Starts each app's window host.
-    launcher: Option<Box<dyn HostLauncher>>,
+    launcher: Option<Box<dyn HostLauncher<AppInfo>>>,
     windows: Arc<Mutex<Vec<i32>>>,
     /// Rung after `windows` and the frames' routes are set ([`Compositor::ring_when_listed`]).
     windows_listed: Arc<dsa_host_core::queue::Bells>,
@@ -531,7 +531,7 @@ impl Compositor {
     pub fn with_window_hosts(
         mut self,
         listener: HostListenerFn,
-        launcher: Box<dyn HostLauncher>,
+        launcher: Box<dyn HostLauncher<AppInfo>>,
     ) -> Compositor {
         self.host_listener = Some(listener);
         self.launcher = Some(launcher);
@@ -1654,7 +1654,7 @@ impl Compositor {
                 }
             }
         };
-        let launcher: Box<dyn HostLauncher> = match self.launcher.take() {
+        let launcher: Box<dyn HostLauncher<AppInfo>> = match self.launcher.take() {
             Some(launcher) => launcher,
             None => match (
                 crate::app_exe::default_template(),
