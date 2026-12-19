@@ -21,7 +21,7 @@ use super::{ask_socket, Control};
 use crate::layout::{Layout, PAGE};
 use crate::Start;
 use dsx_kernel::links::{hear, Hearing};
-use dsx_memory::{Peer, Pool, Room};
+use dsx_memory::{Peer, Pool, Room, FILE_NUMBERS};
 use dsx_syscall::channel::{Names, Socket, OWN_DESCRIPTOR};
 use dsx_syscall::pass::{Descriptors, DESCRIPTORS_LEN};
 use dsx_syscall::{Call, Channel, Reply, Request};
@@ -209,6 +209,8 @@ pub struct Guest {
     trap_socket: OwnedFd,
     control_socket: OwnedFd,
     files_socket: OwnedFd,
+    /// The numbers the process has files by ([`Guest::give_file`]).
+    file_numbers: Mutex<FileNumbers>,
     table: Table,
     /// One descriptor at a time goes over the trap's socket, to the thread that takes it.
     passing: Mutex<()>,
@@ -219,6 +221,15 @@ pub struct Guest {
     channels: Arc<Mutex<Vec<Weak<Channel>>>>,
     _bell: Hearing,
     _end: Hearing,
+}
+
+/// The numbers a process has the files it was given by.
+#[derive(Default)]
+struct FileNumbers {
+    /// Those below are given or free; none above is given.
+    next: u32,
+    /// Those taken back, to be given again first.
+    free: Vec<u32>,
 }
 
 impl Guest {
@@ -348,6 +359,7 @@ impl Guest {
             trap_socket,
             control_socket,
             files_socket,
+            file_numbers: Mutex::default(),
             table,
             passing: Mutex::new(()),
             handing: Mutex::new(()),
@@ -470,15 +482,37 @@ impl Guest {
     }
 
     /// The process maps pages of the kernel's process's `file` from now on
-    /// ([`dsx_memory::Change::MapFile`]), by the same number.
+    /// ([`dsx_memory::Change::MapFile`]), by the number this returns: one no other file of the
+    /// process has now, below [`FILE_NUMBERS`], so that the process finds the file by it in a
+    /// table and keeps no map of its own.
     pub fn give_file(&self, file: u32) -> Result<u32> {
-        send(&self.files_socket, &file.to_ne_bytes(), Some(file as RawFd))?;
-        Ok(file)
+        let mut numbers = locked(&self.file_numbers);
+        let number = match numbers.free.pop() {
+            Some(number) => number,
+            None if numbers.next < FILE_NUMBERS => {
+                numbers.next += 1;
+                numbers.next - 1
+            }
+            None => return Err(Error::from_raw_os_error(libc::EMFILE)),
+        };
+        // Sent under the lock: the process hears of a number in the order it was given and
+        // taken back.
+        if let Err(error) = send(
+            &self.files_socket,
+            &number.to_ne_bytes(),
+            Some(file as RawFd),
+        ) {
+            numbers.free.push(number);
+            return Err(error);
+        }
+        Ok(number)
     }
 
-    /// Takes back what [`Guest::give_file`] gave.
-    pub fn take_file(&self, file: u32) {
-        let _ = send(&self.files_socket, &file.to_ne_bytes(), None);
+    /// Takes back what [`Guest::give_file`] gave as `number`.
+    pub fn take_file(&self, number: u32) {
+        let mut numbers = locked(&self.file_numbers);
+        let _ = send(&self.files_socket, &number.to_ne_bytes(), None);
+        numbers.free.push(number);
     }
 
     /// Puts `file` into the process at the guest's descriptor `fd`, or among its own with

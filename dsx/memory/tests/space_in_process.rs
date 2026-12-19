@@ -121,7 +121,7 @@ fn fr49_a_page_of_the_pool_is_the_pools_file_at_the_guest_address() {
     let mut g = guest();
     g.pool.write(3 * PAGE, &page(7)).unwrap();
     g.space
-        .apply(&[map(g.at, 1, 3 * PAGE, Access::READ_WRITE)])
+        .apply([map(g.at, 1, 3 * PAGE, Access::READ_WRITE)])
         .unwrap();
     assert_eq!(read(g.at), page(7));
     // One page in host memory: a write at the guest address is the pool's.
@@ -136,10 +136,10 @@ fn fr49_a_page_of_the_pool_is_the_pools_file_at_the_guest_address() {
 fn fr49_another_access_changes_only_the_access() {
     let mut g = guest();
     g.space
-        .apply(&[map(g.at, 2, 0, Access::READ_WRITE)])
+        .apply([map(g.at, 2, 0, Access::READ_WRITE)])
         .unwrap();
     fill(g.at, 4);
-    g.space.apply(&[map(g.at, 2, 0, Access::READ)]).unwrap();
+    g.space.apply([map(g.at, 2, 0, Access::READ)]).unwrap();
     assert_eq!(access_at(g.at).as_deref(), Some("r--s"));
     assert_eq!(read(g.at), page(4));
     assert_eq!(g.space.word(g.at), None);
@@ -149,7 +149,7 @@ fn fr49_another_access_changes_only_the_access() {
 #[test]
 fn fr49_a_page_of_its_own_is_private_memory_at_the_guest_address() {
     let mut g = guest();
-    g.space.apply(&[own(g.at, 1, 5 * PAGE)]).unwrap();
+    g.space.apply([own(g.at, 1, 5 * PAGE)]).unwrap();
     assert_eq!(read(g.at), page(0));
     fill(g.at, 3);
     assert_eq!(access_at(g.at).as_deref(), Some("rw-p"));
@@ -163,10 +163,10 @@ fn fr49_a_page_of_its_own_is_private_memory_at_the_guest_address() {
 #[test]
 fn fr49_an_unmapped_page_of_its_own_is_parked_and_moves_where_it_is_mapped_next() {
     let mut g = guest();
-    g.space.apply(&[own(g.at, 1, 5 * PAGE)]).unwrap();
+    g.space.apply([own(g.at, 1, 5 * PAGE)]).unwrap();
     fill(g.at, 6);
     g.space
-        .apply(&[Change::Unmap {
+        .apply([Change::Unmap {
             guest: g.at,
             pages: 1,
         }])
@@ -175,11 +175,11 @@ fn fr49_an_unmapped_page_of_its_own_is_parked_and_moves_where_it_is_mapped_next(
     assert_eq!(access_at(g.at).as_deref(), Some("---p"));
     assert_eq!(peek(g.at).unwrap(), page(6));
     // Mapped where it was: allowed again.
-    g.space.apply(&[own(g.at, 1, 5 * PAGE)]).unwrap();
+    g.space.apply([own(g.at, 1, 5 * PAGE)]).unwrap();
     assert_eq!(read(g.at), page(6));
     // Mapped elsewhere: it moves there, and nothing is where it was.
     g.space
-        .apply(&[
+        .apply([
             Change::Unmap {
                 guest: g.at,
                 pages: 1,
@@ -196,12 +196,12 @@ fn fr49_a_page_of_its_own_that_something_is_mapped_over_keeps_its_bytes_on_the_s
     let mut g = guest();
     let room = g.space.room();
     g.pool.write(2 * PAGE, &page(8)).unwrap();
-    g.space.apply(&[own(g.at, 1, 5 * PAGE)]).unwrap();
+    g.space.apply([own(g.at, 1, 5 * PAGE)]).unwrap();
     fill(g.at, 6);
     // An empty place on the shelf cannot be read at all.
     assert!(peek(room.shelf(5 * PAGE)).is_err());
     g.space
-        .apply(&[
+        .apply([
             Change::Unmap {
                 guest: g.at,
                 pages: 1,
@@ -214,14 +214,14 @@ fn fr49_a_page_of_its_own_that_something_is_mapped_over_keeps_its_bytes_on_the_s
     assert_eq!(read(room.shelf(5 * PAGE)), page(6));
     assert!(room.shelf(5 * PAGE) >= room.at() && room.shelf(5 * PAGE) < room.at() + room.len());
     // A page mapped over without being unmapped first goes there too.
-    g.space.apply(&[own(g.at + PAGE, 1, 6 * PAGE)]).unwrap();
+    g.space.apply([own(g.at + PAGE, 1, 6 * PAGE)]).unwrap();
     fill(g.at + PAGE, 2);
     g.space
-        .apply(&[map(g.at + PAGE, 1, 2 * PAGE, Access::READ)])
+        .apply([map(g.at + PAGE, 1, 2 * PAGE, Access::READ)])
         .unwrap();
     assert_eq!(read(room.shelf(6 * PAGE)), page(2));
     // Mapped again, each comes off its place with its bytes, and the place is empty again.
-    g.space.apply(&[own(g.at + 9 * PAGE, 2, 5 * PAGE)]).unwrap();
+    g.space.apply([own(g.at + 9 * PAGE, 2, 5 * PAGE)]).unwrap();
     assert_eq!(read(g.at + 9 * PAGE), page(6));
     assert_eq!(read(g.at + 10 * PAGE), page(2));
     assert!(peek(room.shelf(5 * PAGE)).is_err());
@@ -231,12 +231,12 @@ fn fr49_a_page_of_its_own_that_something_is_mapped_over_keeps_its_bytes_on_the_s
 #[test]
 fn fr49_a_page_of_its_own_brought_into_the_pool_keeps_its_bytes_where_the_code_has_it() {
     let mut g = guest();
-    g.space.apply(&[own(g.at, 2, 4 * PAGE)]).unwrap();
+    g.space.apply([own(g.at, 2, 4 * PAGE)]).unwrap();
     fill(g.at, 5);
     fill(g.at + PAGE, 1);
     // One of them parked: it is brought too, and is mapped nowhere after.
     g.space
-        .apply(&[
+        .apply([
             Change::Unmap {
                 guest: g.at + PAGE,
                 pages: 1,
@@ -267,7 +267,7 @@ fn fr49_a_page_brought_that_the_process_never_had_is_zeros() {
     let mut g = guest();
     g.pool.write(7 * PAGE, &page(3)).unwrap();
     g.space
-        .apply(&[Change::Bring {
+        .apply([Change::Bring {
             guest: g.at,
             pages: 1,
             at: 7 * PAGE,
@@ -284,10 +284,10 @@ fn fr49_a_page_that_goes_home_keeps_its_bytes_and_is_the_processs_own() {
     g.pool.write(8 * PAGE, &page(4)).unwrap();
     g.pool.write(9 * PAGE, &page(5)).unwrap();
     g.space
-        .apply(&[map(g.at, 1, 8 * PAGE, Access::READ_WRITE)])
+        .apply([map(g.at, 1, 8 * PAGE, Access::READ_WRITE)])
         .unwrap();
     g.space
-        .apply(&[Change::Home {
+        .apply([Change::Home {
             guest: g.at,
             pages: 2,
             at: 8 * PAGE,
@@ -300,7 +300,7 @@ fn fr49_a_page_that_goes_home_keeps_its_bytes_and_is_the_processs_own() {
     assert_eq!(read(g.at), page(4));
     // The one that was mapped nowhere is on its place, and comes off it when it is mapped.
     assert_eq!(read(g.space.room().shelf(9 * PAGE)), page(5));
-    g.space.apply(&[own(g.at + PAGE, 1, 9 * PAGE)]).unwrap();
+    g.space.apply([own(g.at + PAGE, 1, 9 * PAGE)]).unwrap();
     assert_eq!(read(g.at + PAGE), page(5));
 }
 
@@ -308,11 +308,11 @@ fn fr49_a_page_that_goes_home_keeps_its_bytes_and_is_the_processs_own() {
 fn fr49_a_dropped_page_goes_and_comes_back_as_zeros() {
     let mut g = guest();
     let room = g.space.room();
-    g.space.apply(&[own(g.at, 2, 0)]).unwrap();
+    g.space.apply([own(g.at, 2, 0)]).unwrap();
     fill(g.at, 7);
     fill(g.at + PAGE, 8);
     g.space
-        .apply(&[
+        .apply([
             Change::Unmap {
                 guest: g.at,
                 pages: 1,
@@ -324,7 +324,7 @@ fn fr49_a_dropped_page_goes_and_comes_back_as_zeros() {
     // The parked one is gone from its address, the shelved one from its place.
     assert!(nothing_at(g.at));
     assert!(peek(room.shelf(PAGE)).is_err());
-    g.space.apply(&[own(g.at, 2, 0)]).unwrap();
+    g.space.apply([own(g.at, 2, 0)]).unwrap();
     assert_eq!(read(g.at), page(0));
     assert_eq!(read(g.at + PAGE), page(0));
 }
@@ -332,11 +332,9 @@ fn fr49_a_dropped_page_goes_and_comes_back_as_zeros() {
 #[test]
 fn fr49_a_page_of_its_own_mapped_at_two_addresses_is_one_page() {
     let mut g = guest();
-    g.space.apply(&[own(g.at, 1, 12 * PAGE)]).unwrap();
+    g.space.apply([own(g.at, 1, 12 * PAGE)]).unwrap();
     fill(g.at, 3);
-    g.space
-        .apply(&[own(g.at + 4 * PAGE, 1, 12 * PAGE)])
-        .unwrap();
+    g.space.apply([own(g.at + 4 * PAGE, 1, 12 * PAGE)]).unwrap();
     assert_eq!(read(g.at + 4 * PAGE), page(3));
     fill(g.at + 4 * PAGE, 6);
     assert_eq!(read(g.at), page(6));
@@ -348,7 +346,7 @@ fn fr49_a_page_of_its_own_mapped_at_two_addresses_is_one_page() {
 fn fr49_a_cleared_address_space_has_nothing_mapped() {
     let mut g = guest();
     g.space
-        .apply(&[
+        .apply([
             own(g.at, 1, 0),
             map(g.at + PAGE, 1, PAGE, Access::READ),
             own(g.at + 2 * PAGE, 1, 2 * PAGE),
