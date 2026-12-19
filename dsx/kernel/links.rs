@@ -1100,18 +1100,27 @@ impl Links {
         self.listens.ipv6(place)
     }
 
+    /// Whether [`Links::listen`] and [`Links::accept`] take a socket for who comes next, made
+    /// before by the guest process that listens. A host that makes the socket of who came itself
+    /// takes none, and nothing is made for it.
+    pub fn takes_sockets_for_listens(&self) -> bool {
+        Listens::given()
+    }
+
     /// Others can connect to `place` from now on, of whom the host keeps `backlog`. The first one
-    /// gets the host's `socket`, which is this function's to close.
-    pub fn listen(&self, place: u64, socket: usize, backlog: i32) -> Result<(), i32> {
+    /// gets the host's `socket`, which is this function's to close, or one the host makes when it
+    /// takes none ([`Links::takes_sockets_for_listens`]).
+    pub fn listen(&self, place: u64, socket: Option<usize>, backlog: i32) -> Result<(), i32> {
         let listens = self.listens.listen(place, backlog);
         // Without a socket given, it is closed.
         self.listens.provide(place, socket).and(listens)
     }
 
     /// The connection of who came to `place`, and whose it is. The next one gets the host's
-    /// `socket`, which is this function's to close. [`crate::listens::AGAIN`] when nobody came,
-    /// which the state says by [`BYTES`], and [`crate::listens::WENT`] when they left again.
-    pub fn accept(&self, place: u64, socket: usize) -> Result<(u64, SocketAddr), i32> {
+    /// `socket`, which is this function's to close, as for [`Links::listen`].
+    /// [`crate::listens::AGAIN`] when nobody came, which the state says by [`BYTES`], and
+    /// [`crate::listens::WENT`] when they left again.
+    pub fn accept(&self, place: u64, socket: Option<usize>) -> Result<(u64, SocketAddr), i32> {
         let came = self.listens.take(place);
         // What is wrong with it is heard of when the next one is asked for.
         let _ = self.listens.provide(place, socket);

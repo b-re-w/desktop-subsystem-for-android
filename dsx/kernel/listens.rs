@@ -41,11 +41,14 @@ mod host {
         }
     }
 
+    /// Nobody comes here, so nobody needs a socket made before.
+    pub(super) const GIVEN: bool = false;
+
     pub(super) struct Next;
 
     impl Next {
-        pub(super) fn new(_: usize, _: &Socket) -> Self {
-            Self
+        pub(super) fn new(_: Option<usize>, _: &Socket) -> Option<Self> {
+            Some(Self)
         }
         pub(super) fn give(self) -> usize {
             0
@@ -176,11 +179,18 @@ impl Listens {
         self.place(number).ok_or(GONE)?.socket.listen(backlog)
     }
 
-    /// Whoever comes next gets `socket`, which is this function's to close. What is wrong is told
-    /// when the guest asks who came, too.
-    pub(crate) fn provide(&self, number: u64, socket: usize) -> Result<(), i32> {
+    /// Whether whoever comes gets a socket that a guest process made before ([`Self::provide`]).
+    /// A host that makes the socket of who came itself takes none.
+    pub(crate) fn given() -> bool {
+        host::GIVEN
+    }
+
+    /// Whoever comes next gets `socket`, which is this function's to close, or one the host makes
+    /// then when it takes none ([`Self::given`]). What is wrong is told when the guest asks who
+    /// came, too.
+    pub(crate) fn provide(&self, number: u64, socket: Option<usize>) -> Result<(), i32> {
         let place = self.place(number).ok_or(GONE)?;
-        let next = host::Next::new(socket, &place.socket);
+        let next = host::Next::new(socket, &place.socket).ok_or(GONE)?;
         let mut state = place.state();
         if state.next.is_some() || state.over {
             return Ok(());

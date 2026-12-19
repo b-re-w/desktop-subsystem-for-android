@@ -675,10 +675,15 @@ extern "sysv64" fn socket_bind(thread: u64, at: *const Address, ipv6_alone: u64)
     }
 }
 
-/// A socket of the guest thread's process for who comes to `place` next.
-fn socket_for(links: &Links, thread: u64, place: u64) -> Option<usize> {
+/// A socket of the guest thread's process for who comes to `place` next: `Some(None)` on a host
+/// that makes that socket itself, and `None` when the process gives none.
+fn socket_for(links: &Links, thread: u64, place: u64) -> Option<Option<usize>> {
     let ipv6 = links.ipv6(place)?;
-    spaces()?.socket(thread.checked_sub(1)?, ipv6, false).ok()
+    if !links.takes_sockets_for_listens() {
+        return Some(None);
+    }
+    let socket = spaces()?.socket(thread.checked_sub(1)?, ipv6, false).ok()?;
+    Some(Some(socket))
 }
 
 extern "sysv64" fn socket_listen(thread: u64, place: u64, backlog: u64) -> i64 {
