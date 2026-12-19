@@ -3,8 +3,9 @@
 //! The desktop names a program by its version information (`FileDescription`) and shows the
 //! first icon group in it. Task Manager and the taskbar take both from the executable, so
 //! every DSA program carries them: the service, the window manager, the graphics renderer,
-//! the `dsa` command and the app window host. Each app's own window host carries the app's name and icon instead
-//! (see `dsa_host_windows::app_exe`).
+//! Android's kernel and the host process of each of Android's processes, the `dsa` command and
+//! the app window host. Each app's own window host carries the app's name and icon instead (see
+//! `dsa_host_windows::app_exe`).
 //!
 //! The bytes are built here in plain Rust, so the build scripts need no resource compiler:
 //! [`embed`] writes a `.res` file the linker takes as it is, and the window manager uses
@@ -106,6 +107,46 @@ pub mod names {
         "Trình kết xuất đồ họa cho Android",
         "Perender grafis untuk Android",
         "Grafik işleyici (Android için)",
+    ];
+    /// The kernel's process (`dsa-kernel.exe`), which runs Android's kernel as a program of
+    /// this computer.
+    pub const KERNEL: &str = "Kernel for Android";
+    /// Its name in every language, in [`super::languages::TAGS`]' order.
+    pub const KERNEL_NAMES: [&str; COUNT] = [
+        KERNEL,
+        "Android용 커널",
+        "カーネル (Android 用)",
+        "适用于 Android 的内核",
+        "適用於 Android 的核心",
+        "Kernel para Android",
+        "Noyau pour Android",
+        "Kernel für Android",
+        "Kernel para Android",
+        "Ядро для Android",
+        "Kernel per Android",
+        "Nhân cho Android",
+        "Kernel untuk Android",
+        "Çekirdek (Android için)",
+    ];
+    /// The host process of each of Android's processes (`dsa-process.exe`), which the kernel's
+    /// process starts.
+    pub const PROCESS: &str = "Process host for Android";
+    /// Its name in every language, in [`super::languages::TAGS`]' order.
+    pub const PROCESS_NAMES: [&str; COUNT] = [
+        PROCESS,
+        "Android용 프로세스 호스트",
+        "プロセス ホスト (Android 用)",
+        "适用于 Android 的进程主机",
+        "適用於 Android 的處理程序主機",
+        "Host de procesos para Android",
+        "Hôte de processus pour Android",
+        "Prozesshost für Android",
+        "Host de processos para Android",
+        "Узел процессов для Android",
+        "Host dei processi per Android",
+        "Máy chủ tiến trình cho Android",
+        "Host proses untuk Android",
+        "İşlem ana bilgisayarı (Android için)",
     ];
     /// DSA's notification area icon (`dsa-tray.exe`), which offers [Stop all] and [Start].
     pub const TRAY: &str = "DSA notification area icon";
@@ -996,7 +1037,12 @@ mod tests {
                 }
             }
         }
-        for names in [names::WINDOW_MANAGER_NAMES, names::RENDERER_NAMES] {
+        for names in [
+            names::WINDOW_MANAGER_NAMES,
+            names::RENDERER_NAMES,
+            names::KERNEL_NAMES,
+            names::PROCESS_NAMES,
+        ] {
             for (language, name) in names.iter().enumerate() {
                 let tag = languages::TAGS[language];
                 assert!(!name.trim().is_empty(), "{tag}");
@@ -1084,8 +1130,43 @@ mod tests {
     }
 
     #[test]
+    fn fr44_the_kernel_and_androids_processes_name_themselves_in_task_manager() {
+        // Task Manager lists dsa-kernel.exe and each dsa-process.exe by these.
+        assert_eq!(names::KERNEL_NAMES[0], names::KERNEL);
+        assert_eq!(names::PROCESS_NAMES[0], names::PROCESS);
+        assert_eq!(names::KERNEL_NAMES[1], "Android용 커널");
+        for (program, name, names) in [
+            ("dsa-kernel", names::KERNEL, &names::KERNEL_NAMES),
+            ("dsa-process", names::PROCESS, &names::PROCESS_NAMES),
+        ] {
+            let strings = VersionStrings {
+                description: name.into(),
+                internal_name: program.into(),
+                ..strings()
+            };
+            let resources = program_resources(
+                &strings,
+                Some(names),
+                &parse_ico(include_bytes!("../../installer/setup-ui/assets/logo.ico")).unwrap(),
+            );
+            let english = resources
+                .iter()
+                .find(|r| r.kind == RT_VERSION && r.language == LANG_EN_US)
+                .expect("an English version block");
+            assert!(contains(&english.data, &utf16(name)));
+            assert!(contains(&english.data, &utf16(program)));
+            assert!(resources.iter().any(|r| r.kind == RT_GROUP_ICON));
+        }
+    }
+
+    #[test]
     fn fr17_the_translated_names_are_version_information_in_every_language_id() {
-        for names in [names::WINDOW_MANAGER_NAMES, names::RENDERER_NAMES] {
+        for names in [
+            names::WINDOW_MANAGER_NAMES,
+            names::RENDERER_NAMES,
+            names::KERNEL_NAMES,
+            names::PROCESS_NAMES,
+        ] {
             let strings = VersionStrings {
                 description: names[0].into(),
                 ..strings()

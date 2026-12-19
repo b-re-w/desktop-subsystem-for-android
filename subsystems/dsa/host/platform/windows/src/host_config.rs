@@ -327,8 +327,23 @@ pub const INSTALLED_PACKAGE_FILE: &str = "installed-package.json";
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KernelProcess {
-    /// `dsx-process-kernel`, with the program of the guest's processes beside it.
+    /// `dsa-kernel.exe` ([`KERNEL_PROGRAM`]), with `dsa-process.exe` ([`GUEST_PROGRAM`]), the
+    /// program of Android's processes, beside it.
     pub program: PathBuf,
+}
+
+/// The kernel's program as installed.
+pub const KERNEL_PROGRAM: &str = "dsa-kernel.exe";
+
+/// The program of each of Android's processes as installed, beside the kernel's.
+pub const GUEST_PROGRAM: &str = "dsa-process.exe";
+
+impl KernelProcess {
+    /// The program the kernel starts for each of Android's processes: `dsa-process.exe` beside
+    /// the kernel's program.
+    pub fn guest_program(&self) -> PathBuf {
+        self.program.with_file_name(GUEST_PROGRAM)
+    }
 }
 
 /// What [`INSTALLED_PACKAGE_FILE`] says about the package installed last.

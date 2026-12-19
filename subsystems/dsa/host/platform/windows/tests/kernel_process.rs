@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_windows::guest_address::GuestAddress;
-use dsa_host_windows::host_config::{HostConfig, KernelProcess};
+use dsa_host_windows::host_config::{HostConfig, KernelProcess, GUEST_PROGRAM, KERNEL_PROGRAM};
 use dsa_host_windows::kernel_process::{KernelBoot, KernelFolder, KernelLauncher};
 use dsa_protocol::auth::BootSecret;
 
@@ -67,7 +67,11 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
         assert_eq!(guest.get(), None);
         assert_eq!(launcher.exited(), None);
         let said = launcher.diagnostics().unwrap();
-        assert!(said.contains("Unrecognized option"), "{said}");
+        // The first of the kernel's options names the program of Android's processes.
+        assert!(
+            said.contains("Unrecognized option: 'guest-program'"),
+            "{said}"
+        );
         // Nothing of the boot's secret stays.
         assert_eq!(std::fs::read_dir(&boots).unwrap().count(), 0);
     }
@@ -75,4 +79,15 @@ fn nfr5_a_kernel_that_ends_is_told_with_what_it_printed() {
     let console = std::fs::read_to_string(console).unwrap();
     assert!(console.contains("maxcpus="), "{console}");
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn fr48_the_kernel_starts_dsas_own_program_for_androids_processes() {
+    assert_eq!(KERNEL_PROGRAM, "dsa-kernel.exe");
+    assert_eq!(GUEST_PROGRAM, "dsa-process.exe");
+    let installed = std::path::Path::new(r"C:\Program Files\DSA");
+    let process = KernelProcess {
+        program: installed.join(KERNEL_PROGRAM),
+    };
+    assert_eq!(process.guest_program(), installed.join("dsa-process.exe"));
 }

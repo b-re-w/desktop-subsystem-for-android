@@ -1,10 +1,11 @@
 //! Android with its kernel as a program of this host: the session's guest launcher where there
 //! is no VM.
 //!
-//! A start puts `dsx-process-kernel` in the host's container with the kernel, the boot's first
-//! files and the folders of Android's disks (`dsa_host_core::hosted_boot`), and gives it one
-//! named pipe for each program of the host that Android's services reach. The container is let
-//! into those folders and pipes and nothing else. What the kernel prints goes to the console
+//! A start puts `dsa-kernel` in the host's container with the kernel, the boot's first files and
+//! the folders of Android's disks (`dsa_host_core::hosted_boot`), and gives it one named pipe for
+//! each program of the host that Android's services reach. The kernel starts `dsa-process`, which
+//! is beside it, for each of Android's processes. The container is let into the folders of both
+//! programs, those folders and pipes, and nothing else. What the kernel prints goes to the console
 //! log.
 //!
 //! The container starts the kernel in a job of this process's that ends it when the job's last
@@ -107,8 +108,10 @@ pub struct KernelLauncher {
     /// Where the data disk's key comes from: none, and a start whose image names that disk
     /// fails.
     data_disk_key: Option<DataDiskKey>,
-    /// `dsx-process-kernel`, beside the program of the guest's processes.
+    /// `dsa-kernel.exe`.
     program: PathBuf,
+    /// `dsa-process.exe`, the program of each of Android's processes.
+    guest_program: PathBuf,
     console_log: PathBuf,
     boot_dir: PathBuf,
     slot: VmIdSlot,
@@ -235,7 +238,9 @@ fn new_id() -> Result<Guid, String> {
 }
 
 /// The kernel program's arguments for one start.
+#[allow(clippy::too_many_arguments)]
 fn arguments(
+    guest_program: &Path,
     vm: &AndroidVmConfig,
     id: Guid,
     first_files: &Path,
@@ -245,6 +250,9 @@ fn arguments(
     data_disk: bool,
 ) -> Vec<String> {
     let mut arguments = vec![
+        // Each of Android's processes is DSA's own program, not the core's.
+        "--guest-program".to_owned(),
+        guest_program.display().to_string(),
         "--power-button".to_owned(),
         "--memory".to_owned(),
         vm.memory_mb.to_string(),
@@ -320,6 +328,7 @@ impl KernelLauncher {
             prerequisite: None,
             data_disk_key: None,
             program: process.program.clone(),
+            guest_program: process.guest_program(),
             console_log,
             boot_dir,
             slot: VmIdSlot::default(),
@@ -415,6 +424,7 @@ impl KernelLauncher {
             }
         };
         let arguments = arguments(
+            &self.guest_program,
             &vm,
             id,
             &first_files,
@@ -425,10 +435,18 @@ impl KernelLauncher {
         );
 
         let mut admitted = Admitted::open(KERNEL_CONTAINER, &self.user)?;
-        for folder in [self.program.parent(), vm.kernel.parent()]
-            .into_iter()
-            .flatten()
-        {
+        // Each folder once: what is let in is taken back as often.
+        let mut programs: Vec<&Path> = [
+            self.program.parent(),
+            self.guest_program.parent(),
+            vm.kernel.parent(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        programs.sort();
+        programs.dedup();
+        for folder in programs {
             admitted.admit(folder, false)?;
         }
         admitted.admit(&boot.folder, false)?;
