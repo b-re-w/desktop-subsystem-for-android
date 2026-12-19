@@ -290,6 +290,30 @@ pub trait Spaces: Sync {
     /// Where guest thread `thread`'s id is cleared when it ends, 0 for nowhere. The kernel
     /// clears it; the host wakes whoever waits on the word in its own futex queues.
     fn clear_tid(&self, _thread: u64, _address: u64) {}
+
+    /// How many pages of its own the host has in each guest process: where a process's own code
+    /// hands its calls to the kernel (a host that [`Spaces::passes`]), that code is at addresses
+    /// of the process. The kernel sets them aside in every program's memory map, where it gives
+    /// the program nothing, and says where ([`Spaces::place_host`]). 0 for a host that has none
+    /// there, as one with compartments.
+    fn host_pages(&self) -> u64 {
+        0
+    }
+
+    /// As [`Spaces::host_pages`], for each thread of a guest process
+    /// ([`Spaces::place_thread_host`]).
+    fn host_thread_pages(&self) -> u64 {
+        0
+    }
+
+    /// The host's pages of the process of `space` are at `address` from now on. The kernel
+    /// never maps a page there, and the host keeps its own there whatever [`Spaces::unmap`]
+    /// names.
+    fn place_host(&self, _space: u64, _address: u64) {}
+
+    /// The host's pages of guest thread `thread` are at `address`, from before the thread first
+    /// runs, until it is closed.
+    fn place_thread_host(&self, _thread: u64, _address: u64) {}
 }
 
 /// How many words a set of calls takes, a bit for each by its number (`HOSTED_NARROWED_WORDS`).

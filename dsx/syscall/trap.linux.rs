@@ -1,8 +1,9 @@
 //! A guest thread's calls on Linux, caught as SIGSYS on the thread itself.
 //!
 //! Every thread of a guest process has the filter of [`crate::pass::filter`]. A call it does not
-//! let run raises SIGSYS, whose handler runs on the thread's own signal stack, above every
-//! address the guest has. The handler reads the call from the signal's frame and decides it with
+//! let run raises SIGSYS, whose handler runs on the thread's own signal stack. The handler and
+//! the stack are in the host's own pages, which the guest's kernel set aside in the process's
+//! memory map (`[host]`) and gives the guest nothing in. The handler reads the call from the signal's frame and decides it with
 //! the list and the process's table of passed descriptors ([`crate::pass::List::decide`]): the
 //! host's kernel carries it out right there, or the guest's kernel gets it over the thread's
 //! channel ([`super::carry_out`]), and the frame takes what the kernel answers. Returning from the
@@ -25,6 +26,7 @@ use crate::channel::{Call, Channel, Frame, Request, Socket};
 use crate::pass::{Decision, Descriptors, List, Narrowed, Processor, NARROWED_WORDS};
 use std::arch::asm;
 use std::io::{Error, Result};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
@@ -50,8 +52,10 @@ pub trait Memory: Sync {
 pub struct Setup {
     /// The calls that pass.
     pub list: List,
-    /// Where the host process's own code begins ([`crate::pass::HOST_FROM`]).
-    pub host_from: u64,
+    /// The host process's own pages in the guest process: the handler, and everything it calls.
+    /// The guest's kernel set them aside in the process's memory map, as `[host]`, and gives the
+    /// guest nothing there. A call made from anywhere else is the guest's.
+    pub host: Range<u64>,
     /// The process's table of passed descriptors, [`crate::pass::DESCRIPTORS_LEN`] bytes the
     /// kernel's process writes, mapped for reading here for as long as the process lives.
     pub descriptors: *const u8,
@@ -110,7 +114,7 @@ impl Process {
 /// Makes the process's trap: the handlers of SIGSYS and of the kick, and the first filter on every
 /// thread the process has and will have. Called once, before the first guest thread is entered.
 pub fn prepare(setup: Setup) -> Result<&'static Process> {
-    let program = crate::pass::filter(&setup.list, Processor::X86_64, setup.host_from)?;
+    let program = crate::pass::filter(&setup.list, Processor::X86_64, &setup.host)?;
     // SAFETY: plain values; the call only reads the host's auxiliary vector.
     let fsgsbase = unsafe { libc::getauxval(libc::AT_HWCAP2) } & HWCAP2_FSGSBASE != 0;
     let process = Process {
@@ -195,7 +199,7 @@ fn handle(
 
 /// How many bytes a guest thread's signal stack has: the handler, the kernel's answers and a
 /// filter it may make. Pages it does not touch take no memory.
-const SIGNAL_STACK: usize = 256 << 10;
+const SIGNAL_STACK: usize = crate::pass::HOST_THREAD_PAGES as usize * 4096;
 
 /// What a guest thread keeps, at the start of its signal stack, where the handler finds it.
 struct State {
@@ -220,22 +224,30 @@ struct State {
 
 /// Runs a guest thread on the calling host thread, over `channel`, until the kernel ends it.
 /// The process's trap is made ([`prepare`]).
-pub fn enter(channel: Channel) -> After {
+///
+/// `stack_at` is where the guest's kernel set aside the thread's own host pages
+/// ([`crate::pass::HOST_THREAD_PAGES`] of them) in the process's memory map: the handler's stack
+/// goes there, and nowhere the guest may have anything.
+pub fn enter(channel: Channel, stack_at: u64) -> After {
     let Some(process) = Process::get() else {
         return After::Lost("the process has no trap");
     };
-    // SAFETY: a new private mapping anywhere the host chooses.
+    // SAFETY: a new private mapping at the pages the guest's kernel keeps free for it; a mapping
+    // already there is left as it is, and the call fails.
     let stack = unsafe {
         libc::mmap(
-            std::ptr::null_mut(),
+            stack_at as *mut libc::c_void,
             SIGNAL_STACK,
             libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+            libc::MAP_PRIVATE
+                | libc::MAP_ANONYMOUS
+                | libc::MAP_NORESERVE
+                | libc::MAP_FIXED_NOREPLACE,
             -1,
             0,
         )
     };
-    if stack == libc::MAP_FAILED {
+    if stack == libc::MAP_FAILED || stack as u64 != stack_at {
         return After::Lost("the host gave no stack for a guest thread's signals");
     }
     let state = stack.cast::<State>();
@@ -584,7 +596,7 @@ impl Thread for Trapped<'_> {
         let program = match crate::pass::narrowing(
             &self.process.setup.list,
             Processor::X86_64,
-            self.process.setup.host_from,
+            &self.process.setup.host,
             narrowed,
         ) {
             Ok(program) => program,
@@ -872,7 +884,7 @@ extern "C" fn on_kick(_signal: i32, _info: *mut libc::siginfo_t, context: *mut l
         let home = trapped.extended_area().map(|(area, _)| area.to_vec());
         trapped.state.home_extended = home.unwrap_or_default();
         Request::Start { place: 0 }
-    } else if trapped.reg(libc::REG_RIP) >= process.setup.host_from {
+    } else if process.setup.host.contains(&trapped.reg(libc::REG_RIP)) {
         // The host's own code, which takes no kick.
         back_to_guest(process, trapped.state);
         return;

@@ -11,8 +11,11 @@
 //! seccomp filter on every thread, made from [`List`]. The filter lets the host's kernel carry
 //! out a call the list names as [`Route::Host`], and turns every other call into SIGSYS on the
 //! thread that made it (`SECCOMP_RET_TRAP`). The signal's handler is the guest process's own
-//! host code, which sits above every address the guest has ([`HOST_FROM`]), and the filter lets
-//! every call made from there through, so that code can do what the guest's kernel asks.
+//! host code, in pages the guest's kernel set aside for it in the process's memory map, as it
+//! sets aside the pages of a vDSO: they show as `[host]` in `/proc/<pid>/maps`, and the guest's
+//! kernel never gives the guest anything there. The filter lets every call made from those
+//! pages through, so that code can do what the guest's kernel asks, and no call made from
+//! anywhere else.
 //!
 //! The handler does one of two things:
 //!
@@ -50,8 +53,9 @@
 //!   The host process holds a host descriptor at the same number only for a descriptor the
 //!   guest's kernel passed, and the guest's kernel is the one that puts it there
 //!   ([`crate::Reply::TakeDescriptor`]) and closes it, on the process's own thread, before the
-//!   thread runs code again. The host's own descriptors of the process sit above any number the
-//!   guest's kernel gives ([`DESCRIPTORS`]).
+//!   thread runs code again. The host's own descriptors of the process sit above every number
+//!   a descriptor may pass at ([`DESCRIPTORS`], or fewer where the host allows the process
+//!   fewer descriptors): a descriptor of the guest's above them stays the guest kernel's alone.
 //! - **The position in a file** is the guest's kernel's. So a regular file passes only for the
 //!   calls that name where they read or write ([`READ_AT`], [`WRITE_AT`]), and `lseek` never
 //!   passes.
@@ -598,14 +602,14 @@ fn parse_test(text: &str) -> Result<Test, String> {
     }
 }
 
-/// The address from which on the host process's own code is: the guest's kernel gives the guest
-/// no address there, so a call made from there is the host process's own, and the filter lets it
-/// through. Everything of the host process (its program, its stacks, its heap) is mapped there,
-/// in the 64 GiB below the top of the addresses a program has.
-pub const HOST_FROM: u64 = 0x7ff0_0000_0000;
+/// How many pages of its own the host process has for each guest thread, which the guest's
+/// kernel sets aside in the process's memory map as it does the pages of the host's code: the
+/// stack the thread's handler runs on. Pages nothing touched take no memory.
+pub const HOST_THREAD_PAGES: u64 = 64;
 
-/// The first descriptor number the guest's kernel never gives on a host that passes calls: the
-/// host process's own descriptors are there and above.
+/// How many descriptors, from 0, may pass: the table has rights for these. On a host that lets
+/// a process have fewer than twice as many, the lower half of what it allows may pass, and the
+/// host process's own descriptors are in the upper half.
 pub const DESCRIPTORS: u64 = 1 << 16;
 
 /// How many `ioctl` commands a process may have allowed at once, over all its descriptors. A

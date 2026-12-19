@@ -111,6 +111,8 @@ struct thread_struct {
 	unsigned long pass_changes;
 	/* The seccomp filter the call is adding, as the thread gave it when the call began. */
 	void *pass_filter;
+	/* Where the host's own pages of the thread are (mm/host.c); 0 for none. */
+	unsigned long host_pages;
 };
 
 /*

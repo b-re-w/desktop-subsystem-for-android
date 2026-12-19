@@ -11,9 +11,11 @@ use dsx_syscall::pass::{self, Descriptors, List, Narrowed, Processor, DESCRIPTOR
 use dsx_syscall::trap::{self, Memory, Setup};
 use dsx_syscall::x86_64::{FRAME_FS_BASE, FRAME_RFLAGS, FRAME_RIP};
 
-/// Where the host process's own code begins in these tests: the test program and its libraries
-/// are above, and the guest's code below.
-const HOST_FROM: u64 = 0x4000_0000_0000;
+/// The host process's own pages in these tests: the test program and its libraries are there,
+/// and the guest's code below. In a guest process the guest's kernel sets far fewer aside.
+const HOST: std::ops::Range<u64> = 0x4000_0000_0000..0x8000_0000_0000;
+/// Where the guest's kernel set aside the host's pages for the guest thread's handler.
+const THREAD_HOST_AT: u64 = 0x3900_0000;
 const CODE_AT: u64 = 0x1000_0000;
 const STACK_AT: u64 = 0x2000_0000;
 const STACK_LEN: usize = 64 << 10;
@@ -158,7 +160,7 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), code.add(index * 64), bytes.len())
             };
         }
-        let program = pass::filter(&List::first(), Processor::X86_64, HOST_FROM).unwrap();
+        let program = pass::filter(&List::first(), Processor::X86_64, &HOST).unwrap();
         pass::install(&program, false).unwrap();
         type Guest = extern "C" fn(u64, u64, u64, u64) -> u64;
         // SAFETY: the page holds the code written above.
@@ -288,7 +290,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
         };
         trap::prepare(Setup {
             list: List::first(),
-            host_from: HOST_FROM,
+            host: HOST,
             descriptors: table,
             socket: sockets[0],
             memory: &NO_MEMORY,
@@ -356,7 +358,7 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
             (seen, done)
         });
 
-        let after = trap::enter(channel);
+        let after = trap::enter(channel, THREAD_HOST_AT);
         let (seen, done) = kernel.join().unwrap();
         // SAFETY: the results page is the child's own; the guest thread is done with it.
         let written: [u64; 3] = unsafe { std::array::from_fn(|index| results.add(index).read()) };

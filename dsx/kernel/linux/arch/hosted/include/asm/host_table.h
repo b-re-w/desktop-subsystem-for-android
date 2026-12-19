@@ -533,6 +533,22 @@ struct hosted_host {
 	 * waits on that word in its own futex queues.
 	 */
 	void (*guest_clear_tid)(unsigned long thread, unsigned long address);
+	/*
+	 * How many pages of its own the host has in each guest process, and in it for each thread, 0
+	 * for none: where the host's kernel carries out some of a process's calls (passes), the code
+	 * that hands its other calls here runs in the process itself, at its addresses. The kernel sets
+	 * them aside in the process's memory map, gives the process nothing there, and shows them as
+	 * [host] in /proc/<pid>/maps. The host keeps its own pages there whatever space_unmap names.
+	 */
+	unsigned long host_pages;
+	unsigned long host_thread_pages;
+	/*
+	 * The host's pages of the process of address space `space` are at `address` from now on: in
+	 * every program of the process, and in a space made by fork where its maker has them.
+	 */
+	void (*space_host)(unsigned long space, unsigned long address);
+	/* The host's pages of guest thread `thread` are at `address`, from before it first runs. */
+	void (*guest_host_pages)(unsigned long thread, unsigned long address);
 };
 
 #endif

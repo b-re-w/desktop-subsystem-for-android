@@ -21,6 +21,7 @@
 #include <linux/uprobes.h>
 
 #include <asm/host.h>
+#include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
 #include <asm/pass.h>
 #include <asm/processor.h>
@@ -329,7 +330,7 @@ void hosted_guest(void)
 		 */
 		if (!thread->guest) {
 			thread->guest = hosted_host->guest_open(current->mm->context.space);
-			if (!thread->guest || !take_extended(thread)) {
+			if (!thread->guest || !hosted_host_thread_pages() || !take_extended(thread)) {
 				pr_err("hosted: the host cannot run a thread of this process\n");
 				do_group_exit(SIGKILL);
 			}

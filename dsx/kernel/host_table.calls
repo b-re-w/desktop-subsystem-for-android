@@ -463,3 +463,15 @@ call pass_narrow(thread: u64, narrowed: words, all: u64, all_threads: u64)
 /// CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
 /// waits on that word in its own futex queues.
 call guest_clear_tid(thread: u64, address: u64)
+/// How many pages of its own the host has in each guest process, and in it for each thread, 0
+/// for none: where the host's kernel carries out some of a process's calls (passes), the code
+/// that hands its other calls here runs in the process itself, at its addresses. The kernel sets
+/// them aside in the process's memory map, gives the process nothing there, and shows them as
+/// [host] in /proc/<pid>/maps. The host keeps its own pages there whatever space_unmap names.
+value host_pages u64
+value host_thread_pages u64
+/// The host's pages of the process of address space `space` are at `address` from now on: in
+/// every program of the process, and in a space made by fork where its maker has them.
+call space_host(space: u64, address: u64)
+/// The host's pages of guest thread `thread` are at `address`, from before it first runs.
+call guest_host_pages(thread: u64, address: u64)

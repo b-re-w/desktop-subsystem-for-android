@@ -1662,6 +1662,18 @@ extern "sysv64" fn guest_clear_tid(thread: u64, address: u64) {
     }
 }
 
+extern "sysv64" fn space_host(space: u64, address: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.place_host(space, address);
+    }
+}
+
+extern "sysv64" fn guest_host_pages(thread: u64, address: u64) {
+    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
+        spaces.place_thread_host(thread, address);
+    }
+}
+
 /// An interrupt waits for the kernel's `processor`: a thread whose code runs on it is brought
 /// back for it, and the processor is brought to it if it runs the kernel's own code. The
 /// kernel's timer calls this from its own thread.
@@ -2067,6 +2079,8 @@ fn run_from(
         first_files_size: first_files as u64,
         memory_ready: memory.parts() as u64,
         passes: u64::from(spaces.passes()),
+        host_pages: spaces.host_pages(),
+        host_thread_pages: spaces.host_thread_pages(),
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

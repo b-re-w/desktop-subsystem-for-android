@@ -29,6 +29,12 @@ typedef struct {
 	 * does (kernel/pass.c). NULL until the first is passed.
 	 */
 	struct hosted_passes *passes;
+	/*
+	 * Where the host's own pages of the process are (mm/host.c), 0 for none. Before a program
+	 * is loaded into a space that a host process goes on with, where they were for the old
+	 * program, which the new one has them at if it can.
+	 */
+	unsigned long host_at;
 } mm_context_t;
 
 /* The pages of memory a space is given for the host's use: 2 to this power. */
