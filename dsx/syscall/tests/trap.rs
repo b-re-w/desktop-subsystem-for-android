@@ -175,8 +175,9 @@ fn fr49_a_passed_call_runs_on_the_host_and_any_other_raises_sigsys() {
         shared.set(0, clock(1, std::ptr::from_mut(&mut time) as u64, 0, 0));
         shared.set(1, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
         shared.set(2, time.tv_sec as u64 + time.tv_nsec as u64);
-        // The wall clock is the guest's: SIGSYS, and the handler's answer is the call's result.
-        shared.set(3, clock(0, std::ptr::from_mut(&mut time) as u64, 0, 0));
+        // The process's processor time is the guest's: SIGSYS, and the handler's answer is the
+        // call's result.
+        shared.set(3, clock(2, std::ptr::from_mut(&mut time) as u64, 0, 0));
         shared.set(4, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
         shared.set(5, getpid(0, 0, 0, 0));
         shared.set(6, TRAPPED.load(std::sync::atomic::Ordering::SeqCst));
@@ -283,9 +284,12 @@ fn fr49_a_guest_thread_reaches_the_guest_kernel_and_its_passed_reads_do_not() {
         let results = map_at(0x3800_0000, 4096, false).cast::<u64>();
 
         let channel = Channel::create(Channel::SPIN).unwrap();
-        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns.
+        // SAFETY: a new descriptor of the channel's file, which the kernel's end owns. The
+        // kernel's end stands for the kernel's process, so its descriptor is none of the guest's
+        // numbers: well above 9, where the guest's kernel puts a descriptor of its own.
         let kernel = unsafe {
-            let file = libc::dup(channel.handles()[0] as i32);
+            let file = libc::fcntl(channel.handles()[0] as i32, libc::F_DUPFD_CLOEXEC, 100);
+            assert!(file >= 100);
             Channel::open([file as usize, usize::MAX, usize::MAX], Channel::SPIN).unwrap()
         };
         trap::prepare(Setup {
