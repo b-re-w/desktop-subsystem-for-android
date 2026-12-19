@@ -136,7 +136,7 @@ class PackagedRendererTests(unittest.TestCase):
         # (subsystems/dsa/graphics/build.sh names it and dsx/hal/graphics/renderer/CMakeLists.txt
         # reads it); every other bundle DSA makes says the same.
         declared = check.app_macos_version()
-        macos = HERE.parents[2] / "dsa/host/platform/macos"
+        macos = HERE.parents[2] / "subsystems/dsa/host/platform/macos"
         for plist in sorted((macos / "packaging").glob("*Info.plist")):
             with self.subTest(plist.name):
                 text = plist.read_text(encoding="utf-8")
@@ -146,7 +146,7 @@ class PackagedRendererTests(unittest.TestCase):
         self.assertEqual(stubs.count(f"<string>{declared}</string>"),
                          stubs.count("<key>LSMinimumSystemVersion</key>"))
         # DSA's build names the app's Info.plist; the renderer's CMakeLists.txt reads it.
-        self.assertIn("dsa/host/platform/macos/packaging/Info.plist",
+        self.assertIn("subsystems/dsa/host/platform/macos/packaging/Info.plist",
                       (HERE / "build.sh").read_text(encoding="utf-8"))
         cmake = (RENDERER / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn('file(READ "${DSX_GFX_APP_PLIST}"', cmake)
@@ -155,7 +155,7 @@ class PackagedRendererTests(unittest.TestCase):
 
     def test_pr3_the_macos_programs_are_linked_for_the_macos_the_app_declares(self):
         # With the renderer or without it: a package built without it is checked the same way.
-        build = (HERE.parents[2] / "dsa/host/platform/macos/build.rs").read_text(encoding="utf-8")
+        build = (HERE.parents[2] / "subsystems/dsa/host/platform/macos/build.rs").read_text(encoding="utf-8")
         self.assertIn("packaging/Info.plist", build)
         self.assertIn("<key>LSMinimumSystemVersion</key>", build)
         self.assertIn("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={target}", build)

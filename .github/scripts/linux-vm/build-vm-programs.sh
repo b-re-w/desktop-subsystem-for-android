@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds what the Linux host's programs need, for CI: crosvm and passt
-# (dsa/host/platform/linux/crosvm/build.sh), and gfxstream's host renderer as the static library
+# (subsystems/dsa/host/platform/linux/crosvm/build.sh), and gfxstream's host renderer as the static library
 # dsa-gfx links (in gfxstream/, with its link list). Everything lands in one folder, which the
 # KVM test and the packages take:
 #

@@ -15,7 +15,7 @@ the host: a camera the user has blocked there is not offered to Android at all.
 1. The provider keeps one connection to the host's camera port (vsock 5572) that opens no
    camera. The host's window manager sends each camera's name, where its enclosure places
    it, how it is turned, and the sizes and frame rates it delivers
-   (`dsa/host/platform/windows/src/camera_capture.rs`) when the connection opens, and again
+   (`subsystems/dsa/host/platform/windows/src/camera_capture.rs`) when the connection opens, and again
    each time the operating system reports a change: a camera plugged in or out, or blocked
    or allowed in the privacy settings. The provider never asks again, so nothing wakes while
    the cameras stay as they are, in Doze too. A camera that comes or goes, the window

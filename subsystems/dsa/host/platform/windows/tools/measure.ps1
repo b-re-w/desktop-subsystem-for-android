@@ -69,7 +69,7 @@ param(
     [int]$TapGapMs = 2000,
     [switch]$Relaunch,
     # The input trace merge tool -Part click runs.
-    [string]$InputTrace = (Join-Path $PSScriptRoot '../../../../../scripts/input-trace.py'),
+    [string]$InputTrace = (Join-Path $PSScriptRoot '../../../../../../scripts/input-trace.py'),
     # Defines the functions and returns, for the tests.
     [switch]$FunctionsOnly
 )

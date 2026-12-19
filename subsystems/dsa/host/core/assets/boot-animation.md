@@ -2,8 +2,8 @@
 
 `boot-animation.json` is the motion of the animation the waiting window shows while Android
 starts. Every number of it lives here. The host core embeds the file when it is built
-(`dsa/host/core/src/compositor/boot_animation.rs`), and the preview in
-`dsa/host/core/tools/boot-animation-preview/` reads the same file, so an edit can be seen
+(`subsystems/dsa/host/core/src/compositor/boot_animation.rs`), and the preview in
+`subsystems/dsa/host/core/tools/boot-animation-preview/` reads the same file, so an edit can be seen
 before anything is built.
 
 The code knows only the kinds and the rules. The kinds are `line`, `half` and the filled

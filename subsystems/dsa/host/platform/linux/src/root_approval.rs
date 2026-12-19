@@ -1116,7 +1116,7 @@ mod tests {
             script.contains(&format!("\"$stage{POLICY_DIR}/\"")),
             "build-packages.sh does not install into {installed}"
         );
-        let workflow = include_str!("../../../../../.github/workflows/test-linux-package.yml");
+        let workflow = include_str!("../../../../../../.github/workflows/test-linux-package.yml");
         assert!(
             workflow.contains(&installed),
             "the package test does not look for {installed}"

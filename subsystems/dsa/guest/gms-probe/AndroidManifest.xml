@@ -2,7 +2,7 @@
 <!--
   The Play services probe: an app named as Google Play services that declares the services the
   agent keeps off on a desktop, and one it must leave on (the push service, GcmService). It has
-  no code; nothing starts it. The image boot check (dsa/host/platform/linux/tests/overlays.rs)
+  no code; nothing starts it. The image boot check (subsystems/dsa/host/platform/linux/tests/overlays.rs)
   installs it, makes Android announce an update and component changes of it, and reads the
   package manager's states. It stands in for Play services because the Google apps build that
   check installs is a small unsigned one, which the package manager does not install. The

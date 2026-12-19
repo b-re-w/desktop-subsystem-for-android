@@ -16,7 +16,7 @@ The "Graphics test" workflow checks what a hosted runner can without a guest:
 - the host renderer runs on software Vulkan (Lavapipe) and serves a gfxstream client.
 
 The "Image test" workflow boots the image it made under the Linux host, with the renderer on
-Lavapipe, and on that one boot (`dsa/host/platform/linux/tests/graphics.rs`):
+Lavapipe, and on that one boot (`subsystems/dsa/host/platform/linux/tests/graphics.rs`):
 
 - installs hello-gl2 (OpenGL ES, drawn through ANGLE) and hello-vulkan through the local API,
   opens each in a task window, and waits until the host places the task's frames in a window;

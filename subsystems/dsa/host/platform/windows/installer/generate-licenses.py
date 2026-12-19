@@ -2,7 +2,7 @@
 """Generates the third-party licence bundle and master NOTICE for DSA.
 
 It reads the dependency list from Cargo.lock and cargo metadata, validates that
-every dependency complies with the licence policy in dsa/deny.toml, and writes
+every dependency complies with the licence policy in subsystems/dsa/deny.toml, and writes
 the licence bundle for all shipped components:
 - Rust host binaries and crate dependencies
 - Setup UI (.NET) and its dependencies
@@ -666,7 +666,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 def load_deny_allow_list(workspace_dir: Path) -> set:
     deny_path = workspace_dir / "deny.toml"
     if not deny_path.exists():
-        deny_path = workspace_dir / "dsa" / "deny.toml"
+        deny_path = workspace_dir / "subsystems" / "dsa" / "deny.toml"
     if not deny_path.exists():
         raise FileNotFoundError(f"deny.toml not found at {workspace_dir}")
 
@@ -793,9 +793,8 @@ def declared_packages(workspace_dir: Path) -> list:
     Test projects are left out: nothing from them ships.
     """
     found = []
-    # What only DSA needs moves to subsystems/dsa/ beside the workspace; the agent is there.
-    moved = workspace_dir.parent / "subsystems" / "dsa"
-    roots = [workspace_dir] + ([moved] if moved.is_dir() else [])
+    # The workspace holds the guest too, the agent with it.
+    roots = [workspace_dir]
 
     def shown(path: Path) -> str:
         return (path.relative_to(workspace_dir) if path.is_relative_to(workspace_dir)
@@ -883,7 +882,8 @@ KERNEL_SOURCE_ASSET = "kernel-source.tar.gz"
 
 def kernel_source_notice(workspace_dir: Path, release_tag: str | None = None) -> str:
     """Where the shipped kernel's source is: an asset of the release that ships it."""
-    tag_file = workspace_dir / "kernel" / "wsl-kernel.tag"
+    # The guest kernel stays in dsa/, two folders above the workspace (subsystems/dsa/).
+    tag_file = workspace_dir.parent.parent / "dsa" / "kernel" / "wsl-kernel.tag"
     tag = tag_file.read_text(encoding="utf-8").strip() if tag_file.exists() else "named in dsa/kernel/wsl-kernel.tag"
     if release_tag:
         where = (f"the asset {KERNEL_SOURCE_ASSET} of release {release_tag}:\n"
@@ -927,7 +927,7 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
     allow_list = load_deny_allow_list(workspace_dir)
     lock_path = workspace_dir / "Cargo.lock"
     if not lock_path.exists():
-        lock_path = workspace_dir / "dsa" / "Cargo.lock"
+        lock_path = workspace_dir / "subsystems" / "dsa" / "Cargo.lock"
     lock_packages = parse_cargo_lock(lock_path)
 
     metadata = get_packages_metadata(workspace_dir)
@@ -1081,12 +1081,12 @@ def generate_bundle(workspace_dir: Path, out_dir: Path, master_notice: Path | No
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--workspace", type=Path, default=Path(__file__).resolve().parents[4] / "dsa")
-    parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parents[4] / "dsa/target/installer/stage/licenses")
+    parser.add_argument("--workspace", type=Path, default=Path(__file__).resolve().parents[4])
+    parser.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parents[4] / "target/installer/stage/licenses")
     parser.add_argument("--master-notice", type=Path, default=None)
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--crosvm-crates", type=Path, default=None,
-                        help="the crate list dsa/host/platform/linux/crosvm/check-licenses.py wrote for the shipped crosvm")
+                        help="the crate list subsystems/dsa/host/platform/linux/crosvm/check-licenses.py wrote for the shipped crosvm")
     parser.add_argument("--release-tag", default=None,
                         help="the GitHub release this build is published as; the kernel source notice names its asset")
     args = parser.parse_args()

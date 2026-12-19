@@ -25,7 +25,7 @@ public class Fr17NetFramework481Tests
 
     private static string Find(params string[] path)
     {
-        // The tests run from dsa/target/settings/..., outside the source tree, so each folder
+        // The tests run from subsystems/dsa/target/settings/..., outside the source tree, so each folder
         // above is tried both as the settings folder and as the repository's dsa folder.
         string[] relative =
         {

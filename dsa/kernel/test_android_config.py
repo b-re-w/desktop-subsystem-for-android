@@ -499,7 +499,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
                        "CONFIG_MEMFD_CREATE=y", "CONFIG_SLUB_DEBUG=y"]:
             self.assertIn(option, lines)
         # The host gives the VM 4 processors unless the user sets more; NR_CPUS covers that.
-        core = (Path(__file__).parents[1] / "host" / "core" / "src" / "host_config.rs").read_text()
+        core = (Path(__file__).parents[2] / "subsystems" / "dsa" / "host" / "core" / "src" / "host_config.rs").read_text()
         default = re.search(r"fn default_processors\(\) -> u32 \{\s*(\d+)", core)
         self.assertIsNotNone(default)
         self.assertLessEqual(int(default.group(1)), 64)

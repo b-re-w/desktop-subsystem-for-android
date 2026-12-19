@@ -25,12 +25,12 @@ def fail(message):
     failed.append(message)
     print(f"not ok - {message}")
 
-windows = "dsa/host/platform/windows"
+windows = "subsystems/dsa/host/platform/windows"
 settings_catalogs = (
     glob.glob(f"{windows}/settings/DsaSettings/Strings*.resx")
-    + glob.glob("dsa/host/platform/linux/settings/po/*.po")
-    + glob.glob("dsa/host/platform/linux/settings/src/**/*.rs", recursive=True)
-    + glob.glob("dsa/host/platform/macos/settings/Resources/*.xcstrings")
+    + glob.glob("subsystems/dsa/host/platform/linux/settings/po/*.po")
+    + glob.glob("subsystems/dsa/host/platform/linux/settings/src/**/*.rs", recursive=True)
+    + glob.glob("subsystems/dsa/host/platform/macos/settings/Resources/*.xcstrings")
 )
 old_folder = re.compile(r"in the (Windows|Mac) folder|의 (Windows|Mac) 폴더")
 for path in settings_catalogs:
@@ -42,8 +42,8 @@ for path in settings_catalogs:
 # purpose: it is what a Korean user types to search for the app, never shown as a name.
 korean_ui = [
     f"{windows}/settings/DsaSettings/Strings.ko.resx",
-    "dsa/host/platform/linux/settings/po/ko.po",
-    "dsa/host/platform/linux/settings/data/io.github.thisisthepy.DSA.Settings.metainfo.xml",
+    "subsystems/dsa/host/platform/linux/settings/po/ko.po",
+    "subsystems/dsa/host/platform/linux/settings/data/io.github.thisisthepy.DSA.Settings.metainfo.xml",
     f"{windows}/installer/dsa.ko-kr.wxl",
     f"{windows}/installer/setup-ui/Text.cs",
     f"{windows}/resources/src/lib.rs",
@@ -51,11 +51,11 @@ korean_ui = [
 korean_text = []
 for path in korean_ui:
     korean_text.append((path, open(path, encoding="utf-8").read()))
-catalog = json.load(open("dsa/host/platform/macos/settings/Resources/Localizable.xcstrings", encoding="utf-8"))
+catalog = json.load(open("subsystems/dsa/host/platform/macos/settings/Resources/Localizable.xcstrings", encoding="utf-8"))
 for key, entry in catalog["strings"].items():
     value = entry.get("localizations", {}).get("ko", {}).get("stringUnit", {}).get("value", "")
     korean_text.append((f"Localizable.xcstrings {key}", value))
-for path in glob.glob("dsa/host/platform/linux/**/*.desktop", recursive=True):
+for path in glob.glob("subsystems/dsa/host/platform/linux/**/*.desktop", recursive=True):
     for line in open(path, encoding="utf-8"):
         if re.match(r"(Name|GenericName|Comment)\[ko\]=", line):
             korean_text.append((path, line))

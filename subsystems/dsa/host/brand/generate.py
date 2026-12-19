@@ -4,8 +4,8 @@
 # ///
 """Renders DSA's icons from the master SVGs in this folder.
 
-    uv run dsa/brand/generate.py           # writes every icon where it ships
-    uv run dsa/brand/generate.py --out D   # writes them under D instead, same layout
+    uv run subsystems/dsa/host/brand/generate.py           # writes every icon where it ships
+    uv run subsystems/dsa/host/brand/generate.py --out D   # writes them under D instead, same layout
 
 It writes the Windows .ico files (16 to 256 px, the small sizes from the small masters),
 the notification area icons, the Linux colour and symbolic SVGs, the macOS .icns (16 to

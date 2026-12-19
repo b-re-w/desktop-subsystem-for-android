@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::program::ReleaseChannel;
 
 /// `subsystems/dsa/android-versions.json`, as it was when this build was made.
-pub const SUPPORTED_LIST: &str =
-    include_str!("../../../../../subsystems/dsa/android-versions.json");
+pub const SUPPORTED_LIST: &str = include_str!("../../../../android-versions.json");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

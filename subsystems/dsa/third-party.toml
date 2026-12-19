@@ -20,7 +20,7 @@
 #   devices, never by linking. passt, the Linux host's user-mode NAT, is the other: it runs as
 #   its own process and crosvm reaches it only through a vhost-user socket.
 #
-# crosvm's own crates are not in Cargo.lock: dsa/host/platform/linux/crosvm/check-licenses.py
+# crosvm's own crates are not in Cargo.lock: subsystems/dsa/host/platform/linux/crosvm/check-licenses.py
 # lists them for the build DSA ships and fails on any GPL, LGPL or AGPL one.
 
 [policy]
@@ -234,7 +234,7 @@ part = "graphics"
 distribution = "linked"
 source = "https://android.googlesource.com/"
 
-# The Linux host's VM (/usr/lib/dsa/bin), from dsa/host/platform/linux/crosvm/build.sh.
+# The Linux host's VM (/usr/lib/dsa/bin), from subsystems/dsa/host/platform/linux/crosvm/build.sh.
 
 [[component]]
 name = "crosvm"
@@ -517,7 +517,7 @@ source = "https://www.naturalearthdata.com/"
 notice = "Made with Natural Earth. Free vector and raster map data @ naturalearthdata.com. Natural Earth is in the public domain (https://www.naturalearthdata.com/about/terms-of-use/)."
 
 # The artwork the window shown while Android starts carries: the green robot head in its title
-# bar and on its taskbar or Dock item, drawn from geometry in dsa/host/core (robot_head.rs).
+# bar and on its taskbar or Dock item, drawn from geometry in subsystems/dsa/host/core (robot_head.rs).
 
 [[component]]
 name = "Android robot"

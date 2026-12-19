@@ -1,10 +1,10 @@
 # Builds the DSA package (dsa-<version>.msi) and setup.exe (setup-<version>.exe) into
-# dsa\target\installer. Needs Rust, the .NET 8 SDK (for the setup screens in setup-ui\ and
+# subsystems\dsa\target\installer. Needs Rust, the .NET 8 SDK (for the setup screens in setup-ui\ and
 # the settings app in ..\settings\), and WiX 5:
 #
 #   dotnet tool install --global wix --version 5.0.2
 #
-# The bootstrapper extension is downloaded from NuGet into dsa\target\installer and passed
+# The bootstrapper extension is downloaded from NuGet into subsystems\dsa\target\installer and passed
 # to WiX by path. (In 5.0.2 its DLL is named WixToolset.BootstrapperApplications.wixext.dll,
 # which WiX does not find under the package's name.) setup.exe needs it for the variables
 # that the command line may set.
@@ -148,7 +148,7 @@ if ($avbModulus) {
 # dsx/hal/graphics/renderer/build.ps1), or a local graphics build's is taken. No library is installed
 # beside dsa-gfx.exe. A test package (-PlaceholderKernel) without one gets a dsa-gfx.exe that
 # starts and says it has no renderer.
-$localRenderer = Join-Path $dsa "..\..\..\.scratch\$localGraphics\dist\lib"
+$localRenderer = Join-Path $dsa "..\..\..\..\.scratch\$localGraphics\dist\lib"
 $gfxstreamDir = if ($GfxstreamBackend) {
     $GfxstreamBackend
 } elseif (Test-Path (Join-Path $localRenderer "dsx_gfx_backend.lib")) {
@@ -200,7 +200,7 @@ $stageGeodata = Join-Path $stage "geodata"
 New-Item -ItemType Directory -Force $stageGeodata | Out-Null
 if (-not $GeodataDir) {
     $GeodataDir = Join-Path $out "geodata"
-    $geodataScript = Join-Path $dsa "..\dsx\hal\geodata\build-geodata.py"
+    $geodataScript = Join-Path $dsa "..\..\dsx\hal\geodata\build-geodata.py"
     $geodataArgs = @($geodataScript, "--out", (Join-Path $GeodataDir "address-boundaries.bin"),
         "--product", "Desktop Subsystem for Android", "--short-name", "DSA")
     if (Get-Command uv -ErrorAction SilentlyContinue) {
@@ -219,7 +219,7 @@ foreach ($name in @("address-boundaries.bin", "NOTICE.txt")) {
 # Reject Microsoft WSA binaries or components in the payload.
 $checkNoWsaScript = Join-Path $installer "check-no-wsa.py"
 & $python $checkNoWsaScript --manifests (Join-Path $installer "dsa.wxs") (Join-Path $installer "bundle.wxs") `
-    --stage-dir $stage --image-inputs (Join-Path $dsa "..\subsystems\dsa\guest\image\inputs.json")
+    --stage-dir $stage --image-inputs (Join-Path $dsa "guest\image\inputs.json")
 if ($LASTEXITCODE -ne 0) { throw "WSA binary check failed" }
 
 if ($Kernel) {
@@ -312,7 +312,7 @@ foreach ($app in @("DsaSettings", "DsaApkInstaller")) {
     dotnet build (Join-Path $installer "..\settings\$app\$app.csproj") -c Release -p:Platform=$settingsPlatform `
         -p:Version=$packageVersion -p:InformationalVersion=$Version
     if ($LASTEXITCODE -ne 0) { throw "building $app failed" }
-    # Where Directory.Build.props puts the build: dsa\target\settings\<project>\bin\<platform>\Release\net48.
+    # Where Directory.Build.props puts the build: subsystems\dsa\target\settings\<project>\bin\<platform>\Release\net48.
     $appBuild = Join-Path $dsa "target\settings\$app\bin\$settingsPlatform\Release\net48"
     if (-not (Test-Path (Join-Path $appBuild "$app.exe"))) { throw "building $app made no $app.exe in $appBuild" }
     Copy-Item (Join-Path $appBuild "$app.exe"), (Join-Path $appBuild "$app.exe.config") $settingsApp

@@ -757,7 +757,7 @@ Split-APK bundles (`.xapk` from APKPure, `.apks` from bundletool and SAI, `.apkm
 APKMirror) install the same three ways. The installer gives them a type of their own,
 `Dsa.ApkBundle` ("Split APK bundle"), which opens in the APK Installer; `.aab` is only under
 Open with, so the tools that build App Bundles keep opening them. What a file is comes from
-what is in it (`dsa/host/core/src/apk_bundle.rs`), so a renamed bundle installs too. The window
+what is in it (`subsystems/dsa/host/core/src/apk_bundle.rs`), so a renamed bundle installs too. The window
 shows the app as its base APK describes it, with the number of APKs that go (the base and the
 splits) and their size together. Of a bundle's splits, the install takes those this PC's
 Android needs: one ABI (x86_64 first, `arm64-v8a` only when the x86_64 libraries are missing or
@@ -771,7 +771,7 @@ refused with their reasons before Android starts.
 `dsa apk-info <file.apk>` reads an APK without Android: the binary manifest, the resource table
 (for the name in the default language and the icon in the highest density, or an adaptive
 icon's colour and image layers) and the APK Signature Scheme block (v3.1, v3, v2, else the JAR
-signature) are parsed in `dsa/host/core/src/apk_info/`, with no third-party library. When
+signature) are parsed in `subsystems/dsa/host/core/src/apk_info/`, with no third-party library. When
 Android runs, it asks the agent what the package manager has of the package (`GetPackage`).
 
 The APK streams to the service and on to the agent in chunks, without being held whole in
@@ -966,7 +966,7 @@ only.
 | `settings/MergeIntoExe.targets` | Merges each app's libraries into its executable when it is built |
 
 The apps are built for the .NET Framework 4.8 that Windows includes. From
-`dsa/host/platform/windows/settings`, with the .NET SDK (8 or later; the .NET Framework
+`subsystems/dsa/host/platform/windows/settings`, with the .NET SDK (8 or later; the .NET Framework
 reference assemblies come from a package):
 
 ```

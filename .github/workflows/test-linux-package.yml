@@ -86,7 +86,7 @@ jobs:
       # placeholder kernel, the stand-in image and the throwaway key.
       - name: Read the version
         id: version
-        run: echo "version=$(grep -m1 '^version' dsa/host/platform/linux/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(grep -m1 '^version' subsystems/dsa/host/platform/linux/Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_OUTPUT"
 
       - name: Build the host programs and the packages
         uses: ./.github/actions/linux-packages
@@ -124,7 +124,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cargo-lock-${{ matrix.arch }}
-          path: dsa/Cargo.lock
+          path: subsystems/dsa/Cargo.lock
 
       - name: Check the packages register both channels
         run: |
@@ -200,7 +200,7 @@ jobs:
           ! grep -q 'sources.list.d\|yum.repos.d' .scratch/deb-contents .scratch/rpm-contents
           appstreamcli validate --no-net \
             .scratch/packages/stage/usr/share/metainfo/io.github.thisisthepy.DSA.metainfo.xml
-          for desktop in dsa/host/platform/linux/packaging/desktop/*.desktop; do
+          for desktop in subsystems/dsa/host/platform/linux/packaging/desktop/*.desktop; do
             desktop-file-validate "$desktop"
           done
           # The polkit action is well formed, as polkit drops a file it cannot read.

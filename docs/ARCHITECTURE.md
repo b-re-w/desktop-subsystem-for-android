@@ -53,7 +53,7 @@ DSL, DSG, DSW의 구조는 https://github.com/thisisthepy/desktop-subsystem-for-
 | 폴더 | 층 | 지금 코드에서 오는 것 |
 |---|---|---|
 | `dsx/kernel/` | 호스트 프로세스로 도는 게스트의 진짜 커널: 새 `arch/`와 커널 빌드. 커널마다 폴더 하나(`dsx/kernel/linux/`) | 새로 만든다(INTENT D1, D2). 빌드 설정은 `dsa/kernel/`에서 온다 |
-| `dsx/process/` | 호스트가 보는 게스트의 사용자 영역: 게스트 프로세스마다의 호스트 프로세스와 그 수명, 우선순위(SPEC FR-44) | `dsa/host/core`의 세션 수명주기(`session`), 상태 보고, 전원과 Doze 정책 |
+| `dsx/process/` | 호스트가 보는 게스트의 사용자 영역: 게스트 프로세스마다의 호스트 프로세스와 그 수명, 우선순위(SPEC FR-44) | `subsystems/dsa/host/core`의 세션 수명주기(`session`), 상태 보고, 전원과 Doze 정책 |
 | `dsx/syscall/` | 게스트 프로세스의 시스템 콜을 커널로 보내기(격리 칸, WHP와 Hypervisor.framework) | 새로 만든다(INTENT D1) |
 | `dsx/memory/` | 앱 메모리와 호스트로의 반환 | `memory` 정책, 메모리 로그, 공유 메모리 슬롯 규칙(SPEC PR-7) |
 | `dsx/files/` | 파일과 호스트 파일 캐시, 볼륨 값 | `disk` 정책의 볼륨 따라가기, 경로 규칙(`HostPaths`) |
@@ -81,7 +81,7 @@ window.macos.rs      macOS
 - Rust는 모듈에 `#[cfg]`와 `#[path]`를 달아 파일을 고르고, Kotlin은 같은 이름의 소스 세트를 쓴다.
 - 게스트 사이의 차이는 접미사가 아니다. 그 subsystem의 폴더(`subsystems/dsa/`)에 둔다.
 
-지금의 `dsa/host/platform/<os>/`는 이 접미사 파일이 된다. `windows/`는 `.mingw.rs`, `macos/`는
+지금의 `subsystems/dsa/host/platform/<os>/`는 이 접미사 파일이 된다. `windows/`는 `.mingw.rs`, `macos/`는
 `.macos.rs`, `unix/`(Linux와 macOS가 같이 쓰는 유닉스 소켓 로컬 API)는 둘 다에 맞는 소스 세트
 이름(`.native.rs`에서 Windows를 뺀 무리, 구현자가 확인한다)이 된다.
 
@@ -99,7 +99,7 @@ window.macos.rs      macOS
 
 ### 1.4 옮기는 순서
 
-1. 아래 §4의 단계로 플랫폼마다 따로 있는 정책을 지금의 `dsa/host/core`로 모은다. 그래야 옮길
+1. 아래 §4의 단계로 플랫폼마다 따로 있는 정책을 지금의 `subsystems/dsa/host/core`로 모은다. 그래야 옮길
    것이 한 곳에 있다.
 2. 프로토콜과 로컬 API 틀을 `dsx/` 바로 아래로 옮긴다. 모든 층이 쓰기 때문이다.
 3. `dsx/window/`: 합성기와 캡션. 가장 크고, 게스트에 기대지 않는다.
@@ -119,8 +119,8 @@ window.macos.rs      macOS
 bootconfig 부팅 계획, VM 메모리 키우기)는 `dsx/`로 옮기지 않는다. 새 구조에는 그 자리가 없기
 때문이다. 아래 단계 가운데 그런 것은 "VM 구조만"이라고 적었다.
 
-이 아래(§2부터)는 지금의 `dsa/host/core`와 `dsa/host/platform/<os>` 사이의 선이다. 옮긴 뒤에는
-`dsa/host/core`를 해당 층의 접미사 없는 파일로, 플랫폼 crate를 접미사 파일로 읽는다. 줄 번호는
+이 아래(§2부터)는 지금의 `subsystems/dsa/host/core`와 `subsystems/dsa/host/platform/<os>` 사이의 선이다. 옮긴 뒤에는
+`subsystems/dsa/host/core`를 해당 층의 접미사 없는 파일로, 플랫폼 crate를 접미사 파일로 읽는다. 줄 번호는
 `feat/refactor-base`(b804229b) 기준이다. 구현자는 줄 번호가 아니라 함수 이름으로 찾는다.
 
 ## 2. 경계 규칙
@@ -162,7 +162,7 @@ bootconfig 부팅 계획, VM 메모리 키우기)는 `dsx/`로 옮기지 않는�
 PR 설명에 이유를 적는다.
 
 ```rust
-// dsa/host/core/src/boot_signs.rs  (단계 1)
+// subsystems/dsa/host/core/src/boot_signs.rs  (단계 1)
 pub struct BootSigns { /* windows console_log.rs ConsoleSigns의 필드 그대로 */ }
 impl BootSigns {
     pub fn read_line(&mut self, line: &str);
@@ -172,7 +172,7 @@ pub fn explain_unreachable_agent(signs: &BootSigns, log: &Path, data_disk: &Path
 pub fn watch_boot_signs(session: Weak<Session>, signs: Arc<Mutex<BootSigns>>);
 pub fn guest_traces_input(cmdline: &str) -> bool; // 단계 2
 
-// dsa/host/core/src/memory/sizing.rs 또는 memory.rs 안의 sizing 절  (단계 3, 4)
+// subsystems/dsa/host/core/src/memory/sizing.rs 또는 memory.rs 안의 sizing 절  (단계 3, 4)
 pub enum GrowthCeiling { HostLessReserve, HalfHost }
 pub struct MemoryPlan { pub start_mb: u32, pub max_mb: Option<u64> }
 pub fn start_mb(limit_mb: u32) -> u32;
@@ -187,20 +187,20 @@ impl GrowthPolicy {
     pub fn failed(&mut self, why: &str, start_mb: Option<u64>) -> String; // 로그 문장을 돌려준다
 }
 
-// dsa/host/core/src/host_facts.rs  (단계 3)
+// subsystems/dsa/host/core/src/host_facts.rs  (단계 3)
 pub trait HostFacts: Send + Sync {
     /// The computer's physical memory, in KiB; None when it cannot be read.
     fn physical_memory_kb(&self) -> Option<u64>;
 }
 
-// dsa/host/core/src/update/current.rs  (단계 5)
+// subsystems/dsa/host/core/src/update/current.rs  (단계 5)
 pub struct CurrentImage { pub dir: PathBuf, pub version: Option<String> }
 impl CurrentImage { pub fn cache_key(&self) -> &str; } // 버전, 없으면 "local"
 pub fn current_image(store: Option<&ImageStore>, configured_dir: Option<&Path>)
     -> Result<CurrentImage, String>;
 pub fn prune_image_cache(cache_root: &Path, keep: &str);
 
-// dsa/host/core/src/update/service.rs  (단계 6, 7)
+// subsystems/dsa/host/core/src/update/service.rs  (단계 6, 7)
 pub struct Updates { store, notices, boot_timeout, trial_running, check_now } // windows 정의 그대로
 pub struct UpdatesConfig<'a> {
     pub images_dir: Option<&'a Path>,
@@ -218,7 +218,7 @@ pub struct UpdateCheck {
 }
 pub fn run_update_checks(check: UpdateCheck, fetch: &dyn Fetch, stop: Arc<AtomicBool>);
 
-// dsa/host/core/src/image_files.rs  (단계 8)
+// subsystems/dsa/host/core/src/image_files.rs  (단계 8)
 pub struct ImageFiles {
     pub kernel: PathBuf,
     pub initrd: Option<PathBuf>,
@@ -235,7 +235,7 @@ pub struct ImageRules<'a> {
 }
 pub fn read_image(dir: &Path, rules: &ImageRules<'_>) -> Result<ImageFiles, String>;
 
-// dsa/host/core/src/disk/  (단계 9)
+// subsystems/dsa/host/core/src/disk/  (단계 9)
 pub mod gpt;          // windows/src/gpt.rs를 그대로 옮긴다
 pub trait DiskBackend {
     type Device: Read + Write + Seek;
@@ -250,7 +250,7 @@ pub fn bring_disk_to<B: DiskBackend>(backend: &B, disk: &Path, template: &Path, 
 pub fn disk_image_version(disk: &Path) -> Option<String>;
 pub fn version_file(disk: &Path) -> PathBuf;
 
-// dsa/host/core/src/boot.rs  (단계 11)
+// subsystems/dsa/host/core/src/boot.rs  (단계 11)
 pub struct BootPlan {
     pub files: ImageFiles,
     pub image_version: Option<String>,
@@ -271,7 +271,7 @@ impl<B: DiskBackend> BootPlanner<B> {
     pub fn plan(&self) -> Result<BootPlan, String>;
 }
 
-// dsa/host/core/src/compositor/resize_queue.rs  (단계 12)
+// subsystems/dsa/host/core/src/compositor/resize_queue.rs  (단계 12)
 #[derive(Clone, Default)]
 pub struct DrawnFrames(Arc<Mutex<Vec<(i32, (u32, u32))>>>);
 impl DrawnFrames { pub fn frame_drawn(&self, task_id: i32, size: (u32, u32)); }
@@ -284,7 +284,7 @@ impl ResizeQueue {
 }
 pub const PACE_TICK: Duration = Duration::from_millis(4);
 
-// dsa/host/core/src/compositor/caption.rs, caption_icon.rs  (단계 13, 14)
+// subsystems/dsa/host/core/src/compositor/caption.rs, caption_icon.rs  (단계 13, 14)
 impl CaptionBand {
     pub fn from_items(width: f64, height: f64, items: &[(f64, f64)], scale: f64, gap: f64)
         -> CaptionBand;
@@ -293,19 +293,19 @@ pub struct CaptionIconSource { pub png: Vec<u8>, pub logo_only: bool }
 pub fn caption_icon_source(icon_png: &[u8], caption_icon_png: &[u8]) -> Option<CaptionIconSource>;
 pub const MAX_ICON_SOURCE: u32 = 2048;
 
-// dsa/host/core/src/ui_text/  (단계 15, 16, 17)
+// subsystems/dsa/host/core/src/ui_text/  (단계 15, 16, 17)
 pub mod caption;   // back_name, caption_name(kind, maximized, lang), loading_name, loading_status
 pub mod window_menu; // DsaMenuText: new_window, screenshot, aspect_ratio, open_by_default,
                      // app_info, more_options, screenshot_file
 pub mod root_approval; // 승인 창 문구
 
-// dsa/host/core/src/settings.rs  (단계 18)
+// subsystems/dsa/host/core/src/settings.rs  (단계 18)
 pub fn service_settings(dir: PathBuf, first_channel: Option<ReleaseChannel>,
                         previous_render_gpu: Option<Box<dyn Fn(&str) -> Option<String> + Send + Sync>>)
     -> FileSettings;
 pub fn keep_first_channel_logged(store: &FileSettings, build: &str);
 
-// dsa/host/core/src/memory.rs  (단계 19)
+// subsystems/dsa/host/core/src/memory.rs  (단계 19)
 pub fn log_memory(androids: &dyn UserAndroids, host: &dyn HostMemory,
                   build: &str, stop: &AtomicBool);
 ```

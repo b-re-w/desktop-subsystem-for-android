@@ -862,8 +862,7 @@ fn run_cts(adb: &Adb, results: &Path, limit: Duration) -> Result<String, String>
     let verify = std::env::var_os("DSA_GRAPHICS_VERIFY")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../../subsystems/dsa/graphics/verify/verify.py")
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../graphics/verify/verify.py")
         });
     let uv = std::env::var_os("DSA_UV").unwrap_or_else(|| "uv".into());
     let cases = limit.saturating_sub(CTS_SETUP).max(Duration::from_secs(60));

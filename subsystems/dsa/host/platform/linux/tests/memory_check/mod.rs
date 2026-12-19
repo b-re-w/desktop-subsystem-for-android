@@ -549,7 +549,7 @@ pub fn report(
     if !missing.is_empty() {
         md.push_str(&format!(
             "\nThe baseline records no value yet for {}; record this run's `baseline` values in \
-             `dsa/host/platform/linux/tests/memory_check/baseline.json`.\n",
+             `subsystems/dsa/host/platform/linux/tests/memory_check/baseline.json`.\n",
             missing.join(", ")
         ));
     }

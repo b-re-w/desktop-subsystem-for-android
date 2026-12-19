@@ -10,7 +10,7 @@
   -->
   <PropertyGroup>
     <WpfUiVersion>3.0.5</WpfUiVersion>
-    <WpfUiRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\..\..\..\.scratch\settings-netfx\wpf-ui-$(WpfUiVersion)'))\</WpfUiRoot>
+    <WpfUiRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\..\..\..\..\.scratch\settings-netfx\wpf-ui-$(WpfUiVersion)'))\</WpfUiRoot>
     <WpfUiSource>$(WpfUiRoot)src\Wpf.Ui\</WpfUiSource>
 
     <TargetFramework>net48</TargetFramework>

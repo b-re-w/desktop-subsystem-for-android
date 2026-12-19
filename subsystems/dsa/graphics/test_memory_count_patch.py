@@ -11,7 +11,7 @@ allocate (CPU-mapped memory read 0 in every report) was never counted either.
 Patch 0023 hands every device dispatch table gfxstream fills to a hook the embedder sets, and
 dsx_gfx_memory.cpp wraps each one. The run on a GPU (software Vulkan in CI) is
 nfr1_the_renderer_counts_every_device_after_a_lost_device in
-dsa/host/platform/windows/tests/window_manager.rs."""
+subsystems/dsa/host/platform/windows/tests/window_manager.rs."""
 
 import re
 import unittest

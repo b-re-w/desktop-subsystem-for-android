@@ -165,7 +165,7 @@ async function fetchFile() {
     load(fileText);
   } catch (e) {
     error.className = "bad";
-    error.textContent = `Could not read ${FILE} (${e.message}). Serve dsa/host/core as the README says, ` +
+    error.textContent = `Could not read ${FILE} (${e.message}). Serve subsystems/dsa/host/core as the README says, ` +
       "or paste the file's contents here.";
   }
 }

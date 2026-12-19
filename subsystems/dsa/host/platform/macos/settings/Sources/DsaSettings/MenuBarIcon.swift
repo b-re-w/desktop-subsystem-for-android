@@ -5,7 +5,7 @@ import AppKit
 /// with two antennae and its inner panel left open.
 ///
 /// DSA.app carries the image as `MenuBarTemplate.png` and `MenuBarTemplate@2x.png`, rendered
-/// from `dsa/brand/menubar-template.svg`. A copy of the app run outside its bundle draws the
+/// from `subsystems/dsa/host/brand/menubar-template.svg`. A copy of the app run outside its bundle draws the
 /// same shape here instead.
 enum MenuBarIcon {
     static let template: NSImage = {

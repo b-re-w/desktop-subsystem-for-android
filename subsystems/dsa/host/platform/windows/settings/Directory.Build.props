@@ -1,5 +1,5 @@
 <Project>
-  <!-- Build outputs go to dsa\target\settings\<project>, beside the other build outputs, not
+  <!-- Build outputs go to subsystems\dsa\target\settings\<project>, beside the other build outputs, not
        into this folder. (The intermediate folder must be set before the SDK is imported.) -->
   <PropertyGroup>
     <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\..\..\target\settings\$(MSBuildProjectName)\obj\</BaseIntermediateOutputPath>

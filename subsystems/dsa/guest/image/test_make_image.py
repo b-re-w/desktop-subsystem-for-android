@@ -2592,7 +2592,7 @@ class ImageLayoutTests(unittest.TestCase):
         agent = (make_image.REPO / "subsystems/dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
         receivers = agent.count('<action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />')
         # The host refuses to make a Google image that would pass the limit beside the agent.
-        package = (make_image.REPO / "dsa/host/core/src/gapps/package.rs").read_text()
+        package = (make_image.REPO / "subsystems/dsa/host/core/src/gapps/package.rs").read_text()
         host_limit = int(re.search(r"pub const REQUIRED_VERIFIERS_MAX: usize = (\d+);", package).group(1))
         host_guest = int(re.search(r"pub const GUEST_REQUIRED_VERIFIERS: usize = (\d+);", package).group(1))
         self.assertEqual(receivers, 1)

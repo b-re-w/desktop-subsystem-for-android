@@ -1,6 +1,6 @@
 """Checks a guest image made by make-image.py.
 
-    uv run subsystems/dsa/guest/image/check-image.py dsa/target/image/17.0.0-16373615 .scratch/image-keys
+    uv run subsystems/dsa/guest/image/check-image.py subsystems/dsa/target/image/17.0.0-16373615 .scratch/image-keys
 
 It fails when the shell apps are still there, when the build is still debuggable, when adbd
 could start without developer mode, listen on TCP or ask for an authorisation, when an

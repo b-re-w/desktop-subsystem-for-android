@@ -506,6 +506,28 @@ name = "dsa-ext4"
 version = "0.1.0"
 
 [[package]]
+name = "dsa-guest-channeld"
+version = "0.1.0"
+dependencies = [
+ "dsa-ext4",
+ "dsa-guest-transport",
+ "dsa-host-core",
+ "dsx-files",
+ "dsx-protocol",
+ "dsx-protocol-schema",
+ "dsx-transport",
+ "libc",
+]
+
+[[package]]
+name = "dsa-guest-transport"
+version = "0.1.0"
+dependencies = [
+ "dsx-transport",
+ "libc",
+]
+
+[[package]]
 name = "dsa-host-core"
 version = "0.1.0"
 dependencies = [
@@ -755,6 +777,13 @@ dependencies = [
  "dsx-transport",
  "getrandom 0.2.17",
  "prost",
+ "sha2 0.11.1",
+]
+
+[[package]]
+name = "dsx-protocol-schema"
+version = "0.1.0"
+dependencies = [
  "sha2 0.11.1",
 ]
 

@@ -539,7 +539,7 @@ mod tests {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let dir = manifest
             .ancestors()
-            .nth(4)
+            .nth(5)
             .unwrap()
             .join(".scratch")
             .join(format!("dsa-test-approver-{}", std::process::id()));

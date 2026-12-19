@@ -14,7 +14,7 @@ public class BootAnimationPreviewTests
     /// <summary>The file at <paramref name="relative"/> under the repository's dsa folder.</summary>
     private static string DsaFile(string relative)
     {
-        // The tests run from dsa/target/settings/..., outside the source tree.
+        // The tests run from subsystems/dsa/target/settings/..., outside the source tree.
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
             foreach (var root in new[] { dir.FullName, Path.Combine(dir.FullName, "dsa") })

@@ -296,8 +296,7 @@ const PLAY_FEATURES: &[&str] = &[
 ];
 /// The Play services probe (`subsystems/dsa/guest/gms-probe`): an app named as Google Play services that
 /// declares the services the agent keeps off on a desktop, and [GMS_KEPT], which it leaves on.
-const GMS_PROBE_MANIFEST: &str =
-    include_str!("../../../../../subsystems/dsa/guest/gms-probe/AndroidManifest.xml");
+const GMS_PROBE_MANIFEST: &str = include_str!("../../../../guest/gms-probe/AndroidManifest.xml");
 const GMS_PACKAGE: &str = "com.google.android.gms";
 /// Play services' push service, which the agent must leave on.
 const GMS_KEPT: &str = "com.google.android.gms.gcm.GcmService";

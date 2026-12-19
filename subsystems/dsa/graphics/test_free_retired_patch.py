@@ -11,7 +11,7 @@ private memory) kept the renderer's private bytes from falling when windows clos
 Patch 0025 gives the emulation freeFinishedRetired(), and the renderer's trim thread
 (dsx_gfx_memory.cpp) calls it once a second. The run on a GPU (software Vulkan in CI) is
 nfr2_a_destroyed_color_buffer_is_freed_without_another_call in
-dsa/host/platform/windows/tests/window_manager.rs."""
+subsystems/dsa/host/platform/windows/tests/window_manager.rs."""
 
 import re
 import unittest

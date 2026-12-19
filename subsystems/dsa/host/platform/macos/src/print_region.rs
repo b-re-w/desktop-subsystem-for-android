@@ -228,7 +228,7 @@ mod tests {
     fn fr26_the_device_and_region_are_the_ones_the_guest_driver_binds() {
         let patch = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../kernel/patches/dsa-shared-memory.patch"),
+                .join("../../../../../dsa/kernel/patches/dsa-shared-memory.patch"),
         )
         .expect("the guest kernel's patch");
         assert!(patch.contains(&format!("#define VIRTIO_ID_DSA_SHARED_REGIONS {DEVICE_ID}")));

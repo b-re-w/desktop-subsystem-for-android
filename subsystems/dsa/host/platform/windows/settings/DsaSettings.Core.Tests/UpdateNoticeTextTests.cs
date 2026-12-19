@@ -57,7 +57,7 @@ public class UpdateNoticeTextTests
         Assert.Equal("something new happened to Android\nUpdateNotice_DsaUpdated(0.2.1)", vm.UpdateNotice);
     }
 
-    // Each sentence the service writes, as it writes it (dsa/host/core/src/update).
+    // Each sentence the service writes, as it writes it (subsystems/dsa/host/core/src/update).
     [Theory]
     [InlineData("Android was updated to 17.0.0-1", "UpdateNotice_AndroidUpdated(17.0.0-1)")]
     [InlineData("Android 17.0.0-1 is installed", "UpdateNotice_AndroidInstalled(17.0.0-1)")]

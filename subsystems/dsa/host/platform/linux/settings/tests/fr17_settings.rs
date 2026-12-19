@@ -68,7 +68,7 @@ fn settings_json() -> serde_json::Value {
 }
 
 fn repo() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../..")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../..")
 }
 
 fn crate_dir() -> PathBuf {
@@ -78,7 +78,7 @@ fn crate_dir() -> PathBuf {
 #[test]
 fn fr17_the_app_has_every_page_the_windows_settings_app_has() {
     let main_window = std::fs::read_to_string(
-        repo().join("dsa/host/platform/windows/settings/DsaSettings/MainWindow.xaml"),
+        repo().join("subsystems/dsa/host/platform/windows/settings/DsaSettings/MainWindow.xaml"),
     )
     .unwrap();
     // Each page is a pane item: the app's own `PaneItem` (a NavigationViewItem
@@ -158,7 +158,7 @@ fn fr17_settings_of_every_user_ask_for_an_administrator() {
 #[test]
 fn fr17_the_windows_settings_app_makes_the_same_requests() {
     let service = std::fs::read_to_string(
-        repo().join("dsa/host/platform/windows/settings/DsaSettings.Core/DsaService.cs"),
+        repo().join("subsystems/dsa/host/platform/windows/settings/DsaSettings.Core/DsaService.cs"),
     )
     .unwrap();
     for request in [
@@ -1609,7 +1609,7 @@ fn fr17_the_about_page_plays_the_boot_animation_through_the_compositor() {
         dsa_host_core::compositor::boot_splash::PREVIEW_ARGUMENT
     );
     let unit = std::fs::read_to_string(
-        repo().join("dsa/host/platform/linux/packaging/systemd/dsa-compositor.service"),
+        repo().join("subsystems/dsa/host/platform/linux/packaging/systemd/dsa-compositor.service"),
     )
     .unwrap();
     assert!(

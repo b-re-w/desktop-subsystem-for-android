@@ -4,8 +4,8 @@
 # ///
 """Checks that every icon file DSA ships is there and holds every size it must.
 
-    uv run dsa/brand/check.py           # the files where they ship
-    uv run dsa/brand/check.py --out D   # the files a `generate.py --out D` run wrote
+    uv run subsystems/dsa/host/brand/check.py           # the files where they ship
+    uv run subsystems/dsa/host/brand/check.py --out D   # the files a `generate.py --out D` run wrote
 
 Each check prints what is missing and the run fails if anything is.
 """
@@ -260,7 +260,7 @@ def fr17_the_shipped_icons_are_drawn_from_the_masters_as_they_are(out):
         if ours != fresh:
             fail(
                 f"{shipped.relative_to(icons.ROOT).as_posix()} is not what its master draws now;"
-                " run `uv run dsa/brand/generate.py` and commit the icons"
+                " run `uv run subsystems/dsa/host/brand/generate.py` and commit the icons"
             )
 
 

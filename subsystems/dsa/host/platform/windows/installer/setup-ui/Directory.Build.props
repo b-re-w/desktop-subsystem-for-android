@@ -1,5 +1,5 @@
 <Project>
-  <!-- Build outputs go to dsa\target\setup-ui, beside the other build outputs, not into
+  <!-- Build outputs go to subsystems\dsa\target\setup-ui, beside the other build outputs, not into
        this folder. (The intermediate folder must be set before the SDK is imported.) -->
   <PropertyGroup>
     <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\..\..\..\target\setup-ui\obj\</BaseIntermediateOutputPath>

@@ -136,7 +136,7 @@ fn scratch(kind: &str) -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let dir = manifest
         .ancestors()
-        .nth(4)
+        .nth(5)
         .unwrap()
         .join(".scratch")
         .join(format!("{kind}-{}", std::process::id()));

@@ -392,7 +392,7 @@ Linux에서는 위의 서명된 프로그램 목록 대신 시스템 패키지 �
 INTENT D27을 따른다. 모든 운영체제가 같은 DSA 상징(모양과 색)을 쓰고, 그것을 그 운영체제의 디자인 언어로 그린다.
 
 - 상징: 둥근 모서리의 앱 창 하나와 그 위로 비스듬히 솟은 안테나 두 개다. 몸체는 짙은 초록 그라데이션(#1c8a63에서 #05392a), 제목 표시줄은 밝은 초록 그라데이션(#9af8c4, #47e08c, #1fb066)과 작은 그림자, 제목 표시줄 오른쪽의 짙은 점 두 개, 몸체 아래쪽의 반투명한 안쪽 판, 두 겹의 그림자로 이루어진다. 위쪽 가장자리의 흰 선은 없다.
-- 원본 SVG는 `dsa/brand/`에 있다: 공통 상징 [`symbol.svg`](../dsa/brand/symbol.svg), Windows의 작은 크기 [`symbol-small.svg`](../dsa/brand/symbol-small.svg), Linux [`linux.svg`](../dsa/brand/linux.svg)와 [`linux-symbolic.svg`](../dsa/brand/linux-symbolic.svg), macOS [`macos.svg`](../dsa/brand/macos.svg), 알림 영역과 메뉴 막대의 단색 그림. 같은 폴더의 생성 스크립트가 여기서 아래의 모든 파일과 크기를 만들고, CI가 그것을 돌린다.
+- 원본 SVG는 `subsystems/dsa/host/brand/`에 있다: 공통 상징 [`symbol.svg`](../subsystems/dsa/host/brand/symbol.svg), Windows의 작은 크기 [`symbol-small.svg`](../subsystems/dsa/host/brand/symbol-small.svg), Linux [`linux.svg`](../subsystems/dsa/host/brand/linux.svg)와 [`linux-symbolic.svg`](../subsystems/dsa/host/brand/linux-symbolic.svg), macOS [`macos.svg`](../subsystems/dsa/host/brand/macos.svg), 알림 영역과 메뉴 막대의 단색 그림. 같은 폴더의 생성 스크립트가 여기서 아래의 모든 파일과 크기를 만들고, CI가 그것을 돌린다.
 - Windows(Fluent 2 스타일, WSA를 베끼지 않고 Microsoft 상표를 쓰지 않는다):
   - 공통 상징을 쓰되 몸체 뒤의 두 겹 그림자는 뺀다. 그림자가 아이콘 바깥으로 번져 부자연스럽게 보였기 때문이다(2026-12-05 소유자 결정). 제목 표시줄의 작은 그림자는 둔다. `symbol.svg`와 `symbol-small.svg`가 이 모양이고, README 로고도 같은 그림에서 나온다.
   - `.ico`에 16, 20, 24, 32, 40, 48, 64, 256 px를 모두 담는다. 24 px 이하는 손으로 다듬은 단순한 그림이다: 점과 안쪽 판을 빼고 안테나를 굵게 한다.

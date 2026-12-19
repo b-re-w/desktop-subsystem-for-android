@@ -22,7 +22,7 @@ public static class StringTables
     /// <summary>Where the table is, or null when it is not there.</summary>
     public static string? Path(string file)
     {
-        // The tests run from dsa/target/settings/..., outside the source tree, so each folder
+        // The tests run from subsystems/dsa/target/settings/..., outside the source tree, so each folder
         // above is tried both as the settings folder and as the repository's dsa folder.
         string[] relative = { System.IO.Path.Combine("DsaSettings", file),
             System.IO.Path.Combine("host", "platform", "windows", "settings", "DsaSettings", file) };

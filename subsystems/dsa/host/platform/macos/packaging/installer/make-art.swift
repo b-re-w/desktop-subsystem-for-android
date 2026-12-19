@@ -1,5 +1,5 @@
 // Draws the installer's artwork from the Windows setup design: the DSA logo
-// (dsa/host/platform/windows/installer/setup-ui/assets/logo.png) and the setup window's
+// (subsystems/dsa/host/platform/windows/installer/setup-ui/assets/logo.png) and the setup window's
 // accent green (0F7B4A). Run it again after the logo changes:
 //
 //   swift make-art.swift ../../../windows/installer/setup-ui/assets/logo.png resources

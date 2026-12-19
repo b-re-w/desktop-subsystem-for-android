@@ -29,7 +29,7 @@ use std::fmt::Write as _;
 ///   `P <uptime> <pid> <major faults> <read_bytes or -> <comm>`  a process in a snapshot
 ///   `C <uptime> <cgroup> <workingset_refault_file or -> <file bytes or ->`  a cgroup in one
 ///   `N <pid> <name>`  the process names `ps` gives once the looks are done
-pub const SAMPLER: &str = r##"# The idle reclaim sampler (dsa/host/platform/linux/tests/idle_reclaim). Only the shell's
+pub const SAMPLER: &str = r##"# The idle reclaim sampler (subsystems/dsa/host/platform/linux/tests/idle_reclaim). Only the shell's
 # builtins read, so a look starts no process but the sleep after it.
 seconds=$1
 every=$2

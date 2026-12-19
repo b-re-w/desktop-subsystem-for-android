@@ -64,7 +64,7 @@
 #   AppArmor                 crosvm's and passt's sandboxes, which make user namespaces
 #   /usr/share/doc/<package> the licences, crosvm's crate list and passt's source
 #
-# --vm-programs is the folder dsa/host/platform/linux/crosvm/build.sh filled: crosvm, passt,
+# --vm-programs is the folder subsystems/dsa/host/platform/linux/crosvm/build.sh filled: crosvm, passt,
 # passt-source.tar.gz and crosvm-crates.txt. --licenses is a bundle generate-licenses.py made.
 #
 # --geodata-dir is a folder dsx/hal/geodata/build-geodata.py filled
@@ -371,7 +371,7 @@ install -m 0644 "$here/apparmor/dsa-vm" "$stage/etc/apparmor.d/dsa-vm"
 
 # The licence.
 install -d "$stage/usr/share/doc/$package"
-repo_root="$(cd "$here/../../../../.." && pwd)"
+repo_root="$(cd "$here/../../../../../.." && pwd)"
 install -m 0644 "$repo_root/LICENSE" "$stage/usr/share/doc/$package/copyright"
 install -m 0644 "$vm_programs/crosvm-crates.txt" "$vm_programs/passt-source.tar.gz" \
     "$stage/usr/share/doc/$package/"

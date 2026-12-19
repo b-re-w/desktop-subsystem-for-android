@@ -9,7 +9,7 @@ final class BootAnimationPreviewTests: XCTestCase {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
-    /// The repository's dsa folder, from this package at dsa/host/platform/macos/settings.
+    /// The repository's dsa folder, from this package at subsystems/dsa/host/platform/macos/settings.
     private var dsa: URL {
         package.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }

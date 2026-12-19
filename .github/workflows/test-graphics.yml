@@ -12,11 +12,11 @@ on:
   #     - "dsx/hal/graphics/**"
   #     - "subsystems/dsa/graphics/**"
   #     - "patches/**"
-  #     - "dsa/host/platform/windows/**"
-  #     - "dsa/host/platform/linux/**"
-  #     - "dsa/host/platform/macos/**"
-  #     - "dsa/host/platform/unix/**"
-  #     - "dsa/host/core/src/renderer.rs"
+  #     - "subsystems/dsa/host/platform/windows/**"
+  #     - "subsystems/dsa/host/platform/linux/**"
+  #     - "subsystems/dsa/host/platform/macos/**"
+  #     - "subsystems/dsa/host/platform/unix/**"
+  #     - "subsystems/dsa/host/core/src/renderer.rs"
   #     - "dsx/protocol/renderer.proto"
   #     - ".github/workflows/test-graphics.yml"
   #     - "scripts/tests/graphics-workflow.test.sh"
@@ -214,7 +214,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: renderer-linux
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -259,7 +259,7 @@ jobs:
       # library DSX_GFX_BACKEND_DIR names for the one cargo command.
       - name: Check killing the renderer process keeps the windows and frames resume
         timeout-minutes: 10
-        working-directory: dsa
+        working-directory: subsystems/dsa
         run: |
           icd="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)"
           export VK_ICD_FILENAMES="$icd" VK_DRIVER_FILES="$icd"
@@ -272,7 +272,7 @@ jobs:
       - name: Check dsa-gfx holds the renderer and loads no gfxstream library
         run: |
           mkdir -p .scratch/renderer-check
-          cp dsa/target/debug/dsa-gfx .scratch/renderer-check/
+          cp subsystems/dsa/target/debug/dsa-gfx .scratch/renderer-check/
           uv run subsystems/dsa/graphics/check_packaged_renderer.py .scratch/renderer-check
 
       - name: Keep the host renderer's static library and headers
@@ -360,7 +360,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: renderer-windows-${{ matrix.platform }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -442,7 +442,7 @@ jobs:
 
       - name: Run the window manager graphics renderer integration test on software Vulkan
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
@@ -453,7 +453,7 @@ jobs:
 
       - name: Check the host renderer survives unknown Vulkan handles on software Vulkan
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
@@ -463,7 +463,7 @@ jobs:
 
       - name: Check a guest command the renderer cannot carry out ends only that guest's stream
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
@@ -473,7 +473,7 @@ jobs:
 
       - name: Check the renderer survives a lost GPU device and makes it again
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
@@ -483,7 +483,7 @@ jobs:
 
       - name: Check the renderer's memory count follows every device, also after a lost one
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
@@ -493,7 +493,7 @@ jobs:
 
       - name: Check a closed color buffer's memory is freed without another call
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
@@ -503,7 +503,7 @@ jobs:
 
       - name: Check the staging buffer is made for a copy and freed when idle
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
@@ -514,7 +514,7 @@ jobs:
       - name: Check killing the renderer process keeps the windows and frames resume
         timeout-minutes: 10
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.LVP_ICD }}
           VK_DRIVER_FILES: ${{ env.LVP_ICD }}
@@ -561,7 +561,7 @@ jobs:
         shell: pwsh
         run: |
           $lib = (Resolve-Path .scratch/build-host/dist/lib).Path
-          dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -PlaceholderKernel `
+          subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -PlaceholderKernel `
             -GfxstreamBackend $lib
 
       # The installed folder holds programs and no gfxstream library, and dsa-gfx.exe holds
@@ -570,7 +570,7 @@ jobs:
         if: matrix.platform == 'x64'
         shell: pwsh
         run: |
-          $msi = (Resolve-Path "dsa/target/installer/dsa-test-0.1.0.msi").Path
+          $msi = (Resolve-Path "subsystems/dsa/target/installer/dsa-test-0.1.0.msi").Path
           Start-Process msiexec -Wait -ArgumentList "/a", "`"$msi`"", "/qn", "TARGETDIR=`"$PWD\msi-extracted`""
           $renderer = Get-ChildItem -Recurse msi-extracted -Filter "dsa-gfx.exe" | Select-Object -First 1
           $wm = Get-ChildItem -Recurse msi-extracted -Filter "dsa-wm.exe" | Select-Object -First 1
@@ -614,7 +614,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: renderer-windows-x64
           save-if: false
 
@@ -656,7 +656,7 @@ jobs:
 
       - name: Show what the Vulkan loader finds
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.DZN_ICD }}
           VK_DRIVER_FILES: ${{ env.DZN_ICD }}
@@ -676,7 +676,7 @@ jobs:
 
       - name: List the Vulkan devices as DSA sees them
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.DZN_ICD }}
           VK_DRIVER_FILES: ${{ env.DZN_ICD }}
@@ -702,7 +702,7 @@ jobs:
 
       - name: Check a task's frames reach its window through the renderer process on Dozen over WARP
         shell: pwsh
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           VK_ICD_FILENAMES: ${{ env.DZN_ICD }}
           VK_DRIVER_FILES: ${{ env.DZN_ICD }}
@@ -753,7 +753,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: renderer-macos
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -807,7 +807,7 @@ jobs:
       # library DSX_GFX_BACKEND_DIR names for the one cargo command.
       - name: Check killing the renderer process keeps the windows and frames resume
         timeout-minutes: 10
-        working-directory: dsa
+        working-directory: subsystems/dsa
         run: |
           export VK_ICD_FILENAMES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
           export DYLD_FALLBACK_LIBRARY_PATH="$(brew --prefix vulkan-loader)/lib:$(brew --prefix molten-vk)/lib"
@@ -820,7 +820,7 @@ jobs:
       - name: Check dsa-gfx holds the renderer and loads no gfxstream library
         run: |
           mkdir -p .scratch/renderer-check
-          cp dsa/target/debug/dsa-gfx .scratch/renderer-check/
+          cp subsystems/dsa/target/debug/dsa-gfx .scratch/renderer-check/
           uv run subsystems/dsa/graphics/check_packaged_renderer.py .scratch/renderer-check
 
       # What the release links dsa-gfx with: the static library and its link list.

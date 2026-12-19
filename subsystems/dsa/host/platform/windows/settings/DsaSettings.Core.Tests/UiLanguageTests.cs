@@ -229,7 +229,7 @@ public class UiLanguageTests
 
     internal static string Settings(params string[] parts)
     {
-        // The tests run from dsa/target/settings/..., outside the source tree, so each folder
+        // The tests run from subsystems/dsa/target/settings/..., outside the source tree, so each folder
         // above is tried both as the settings folder and as the repository's dsa folder.
         var inSettings = Path.Combine(parts);
         string[] relative = { inSettings, Path.Combine("host", "platform", "windows", "settings", inSettings) };

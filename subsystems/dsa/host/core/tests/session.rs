@@ -9041,7 +9041,7 @@ impl dsa_host_core::geocode::Geocoder for RecordingGeocoder {
 
 fn boundary_fixture() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../dsx/hal/tests/data")
+        .join("../../../../dsx/hal/tests/data")
         .join("address-boundaries-fixture.bin")
 }
 

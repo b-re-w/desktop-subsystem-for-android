@@ -14,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOST = HERE.parents[2] / "dsx/hal/graphics/renderer"
-WINDOWS = HERE.parents[2] / "dsa" / "host" / "platform" / "windows" / "src"
+WINDOWS = HERE.parent.parent / "host" / "platform" / "windows" / "src"
 
 
 def read(path):

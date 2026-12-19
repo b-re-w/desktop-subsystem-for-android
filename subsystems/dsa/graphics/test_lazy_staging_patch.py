@@ -11,7 +11,7 @@ Patch 0026 makes the buffer in ensureStagingLocked() when a copy needs it, as la
 copy used it for a while; the renderer's trim thread (dsx_gfx_memory.cpp) calls it every
 second with five seconds of idle. The run on a GPU (software Vulkan in CI) is
 nfr1_the_staging_buffer_is_made_for_a_copy_and_freed_when_idle in
-dsa/host/platform/windows/tests/window_manager.rs."""
+subsystems/dsa/host/platform/windows/tests/window_manager.rs."""
 
 import re
 import unittest

@@ -5,9 +5,9 @@
 # machine. The script exits with the tool's own exit code, so it is 0 only when the check passed.
 # Nothing else that builds or tests may run on this machine (AGENTS.md, Background agents).
 #
-#   pwsh scripts/compile-check.ps1 cargo-check  dsa/host/core/Cargo.toml
-#   pwsh scripts/compile-check.ps1 cargo-clippy dsa/host/core/Cargo.toml -Extra '--all-targets','--','-D','warnings'
-#   pwsh scripts/compile-check.ps1 dotnet-build dsa/host/platform/windows/settings/DsaSettings.sln
+#   pwsh scripts/compile-check.ps1 cargo-check  subsystems/dsa/host/core/Cargo.toml
+#   pwsh scripts/compile-check.ps1 cargo-clippy subsystems/dsa/host/core/Cargo.toml -Extra '--all-targets','--','-D','warnings'
+#   pwsh scripts/compile-check.ps1 dotnet-build subsystems/dsa/host/platform/windows/settings/DsaSettings.sln
 #
 # `kernel-c` compiles the kernel's C and assembly files that a worktree changed against
 # upstream/develop (dsx/kernel/linux/), or with -All every file of arch/hosted, in the build

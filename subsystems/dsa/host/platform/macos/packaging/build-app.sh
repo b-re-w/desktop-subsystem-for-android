@@ -12,7 +12,7 @@
 # The programs folder holds the release builds (dsa-app-window, dsa, and the service, window
 # manager, graphics renderer and device lender programs when they are built). The settings app (dsa-settings)
 # is taken from there too, or built from the Swift package in ../settings when it is not.
-# The icons are the ones dsa/brand/generate.py renders into ./icon. DSA_SIGN_IDENTITY names
+# The icons are the ones subsystems/dsa/host/brand/generate.py renders into ./icon. DSA_SIGN_IDENTITY names
 # the Developer ID to sign with; without it the bundle is signed ad hoc, which runs on the machine that
 # built it and is ready to be signed for distribution. DSA_INSTALLER_IDENTITY signs the
 # package the same way.
@@ -49,7 +49,7 @@ out_arg="${3:?the output folder}"
 renderer="${4:-}"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../../../.." && pwd)"
+root="$(cd "$here/../../../../../.." && pwd)"
 mkdir -p "$out_arg"
 out="$(cd "$out_arg" && pwd)"
 

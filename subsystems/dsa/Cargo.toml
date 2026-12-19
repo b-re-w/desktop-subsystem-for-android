@@ -1,13 +1,20 @@
-# The Rust workspace of what only DSA needs. It lives here rather than at the repository
-# root because a root manifest has not been approved. The code that has not moved here yet
-# is in the workspace in `dsa/`, and the shared core has its own in `dsx/`; this workspace
-# depends on both by path.
+# The Rust workspace of what only DSA needs: the guest's programs and the host. It lives here
+# rather than at the repository root because a root manifest has not been approved. The shared
+# core has its own workspace in `dsx/`; this workspace depends on it by path.
 [workspace]
 resolver = "2"
 members = [
     "guest/ext4",
     "guest/transport",
     "guest/channeld",
+    "host/core",
+    "host/platform/windows",
+    "host/platform/windows/resources",
+    "host/platform/unix",
+    "host/platform/linux",
+    "host/platform/linux/settings",
+    "host/platform/macos",
+    "host/cli",
 ]
 
 [workspace.package]
@@ -17,11 +24,21 @@ rust-version = "1.85"
 publish = false
 
 [workspace.dependencies]
+# The shared core, which is not part of this workspace: it has its own in `dsx/`.
+dsx-api = { path = "../../dsx/api" }
+dsx-base = { path = "../../dsx/base" }
 dsx-files = { path = "../../dsx/files" }
+dsx-hal = { path = "../../dsx/hal" }
+dsx-kernel = { path = "../../dsx/kernel" }
+dsx-memory = { path = "../../dsx/memory" }
+dsx-process = { path = "../../dsx/process" }
+dsx-window = { path = "../../dsx/window" }
+dsx-gfx-sys = { path = "../../dsx/hal/graphics/renderer/sys" }
 # The protocol moved to the shared core. These keep their old names here, so the code that
 # names them does not change until it moves too.
 dsa-transport = { path = "../../dsx/protocol/transport", package = "dsx-transport" }
 dsa-protocol-schema = { path = "../../dsx/protocol/schema", package = "dsx-protocol-schema" }
 dsa-protocol = { path = "../../dsx/protocol", package = "dsx-protocol" }
 dsa-ext4 = { path = "guest/ext4" }
-dsa-host-core = { path = "../../dsa/host/core" }
+dsa-host-core = { path = "host/core" }
+prost = "0.14"

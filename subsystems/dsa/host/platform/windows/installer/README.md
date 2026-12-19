@@ -6,14 +6,14 @@ and the .NET SDK, build tools that are not shipped with DSA.
 
 ```
 dotnet tool install --global wix --version 5.0.2
-pwsh dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -Kernel bzImage `
+pwsh subsystems/dsa/host/platform/windows/installer/build.ps1 -Version 0.1.0 -Kernel bzImage `
     -GfxstreamBackend .scratch/build-host/dist/lib `
     -ListUrl https://.../images.json -TrustedKey <public key> -AndroidMajor 17 `
     -ProgramListUrl https://.../program-stable.json `
     -PrereleaseProgramListUrl https://.../program-prerelease.json -Channel prerelease
 ```
 
-The results land in `dsa/target/installer/`.
+The results land in `subsystems/dsa/target/installer/`.
 
 The package also installs DSA's Group Policy templates, `policy/dsa.admx` and a `dsa.adml`
 for each of the 14 interface languages, into `%WINDIR%\PolicyDefinitions`, where the Local
@@ -73,7 +73,7 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   Without an image the service downloads the newest supported one from `-ListUrl`.
 - Installs DSA Settings, the settings app, in `C:\Program Files\DSA\settings\` with a
   Start menu shortcut named "DSA Settings". It is a WPF app with WPF UI's Windows 11 style
-  controls (built from `dsa/host/platform/windows/settings/`) for the .NET Framework 4.8 that
+  controls (built from `subsystems/dsa/host/platform/windows/settings/`) for the .NET Framework 4.8 that
   every Windows 10 and 11 has, so it carries no runtime and needs nothing installed first. It
   is one executable, with its libraries merged in, and the installer makes its native image
   with the .NET Framework's NGen after copying it (and removes the image on uninstall), so it
@@ -208,7 +208,7 @@ DataFolder=<folder>` choose the folders; and `DSA_ENABLE_VIRTUALIZATION=1` turns
 Machine Platform and the hypervisor where they read as off, without asking.
 
 The logo (`setup-ui/assets/logo.ico` and `logo.png`) is rendered from the DSA symbol by
-`dsa/brand/generate.py`. The window's text, colours and
+`subsystems/dsa/host/brand/generate.py`. The window's text, colours and
 layout are this project's own.
 
 ## Third-party parts and their licences
@@ -225,9 +225,9 @@ layout are this project's own.
 `generate-licenses.py` writes the licence bundle and fails the build when a shipped
 component breaks this rule:
 
-- Rust crates come from `dsa/Cargo.lock` and must carry a licence from `dsa/deny.toml`.
+- Rust crates come from `subsystems/dsa/Cargo.lock` and must carry a licence from `subsystems/dsa/deny.toml`.
 - Every other component (the .NET packages, WiX, gfxstream and its dependencies, the guest
-  image and DSA's guest programs) is listed in `dsa/third-party.toml`. A package that a
+  image and DSA's guest programs) is listed in `subsystems/dsa/third-party.toml`. A package that a
   shipped `.csproj` or the agent's `build.gradle.kts` references but that file does not
   list fails the check.
 - A component linked into a DSA program must carry a permissive licence from the allow list

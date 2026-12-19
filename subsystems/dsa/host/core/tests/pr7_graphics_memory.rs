@@ -347,7 +347,7 @@ fn pr7_a_capped_window_holds_a_layout_in_which_only_the_cap_refuses_a_grant() {
     // The renderer lays a capped window out the same way.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let header =
-        std::fs::read_to_string(root.join("../dsx/hal/graphics/include/dsx_graphics_memory.h"))
+        std::fs::read_to_string(root.join("../../dsx/hal/graphics/include/dsx_graphics_memory.h"))
             .unwrap();
     for line in [
         "    while ((uint64_t(1) << cls) < granules) ++cls;",
@@ -579,7 +579,7 @@ fn pr7_the_grants_header_is_the_one_the_renderer_and_the_kernel_read() {
     // The renderer's and the guest kernel's layout.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let header =
-        std::fs::read_to_string(root.join("../dsx/hal/graphics/include/dsx_graphics_memory.h"))
+        std::fs::read_to_string(root.join("../../dsx/hal/graphics/include/dsx_graphics_memory.h"))
             .unwrap();
     for line in [
         "inline constexpr char kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '3'};",
@@ -656,7 +656,7 @@ fn pr7_a_refused_device_falls_back_to_fixed_regions_the_guest_maps_not_to_copies
     assert_eq!(FIXED_SLOT_BYTES, FIXED_TABLE_UNITS * UNIT_SLOT_BYTES);
     let kernel = std::fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../kernel/patches/dsa-shared-memory.patch"),
+            .join("../../../../dsa/kernel/patches/dsa-shared-memory.patch"),
     )
     .unwrap();
     assert!(kernel.contains("+#define DSA_FIXED_SLOT_BYTES 0x20000ULL"));
