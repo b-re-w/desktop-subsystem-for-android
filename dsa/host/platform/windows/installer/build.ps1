@@ -401,7 +401,7 @@ try {
     }
     wix build -arch $Arch @msiExt @defines @loc dsa.wxs -o $msi
     if ($LASTEXITCODE -ne 0) { throw "building the package failed" }
-    $bundleDefines = @("-d", "Arch=$Arch", "-d", "Version=$packageVersion", "-d", "ProductName=$productName", "-d", "MsiPath=$msi", "-d", "SetupUiDir=$setupUi"
+    $bundleDefines = @("-d", "Arch=$Arch", "-d", "Version=$packageVersion", "-d", "ProductName=$productName", "-d", "MsiPath=$msi", "-d", "SetupUiDir=$setupUi")
     $bundleDefines += @("-d", "WinFspMsi=$winfspMsi", "-d", "WinFspVersion=$($winfspPin.version)")
     if ($AndroidMajor -gt 0) { $bundleDefines += @("-d", "AndroidMajor=$AndroidMajor") }
     if ($ImageDir) { $bundleDefines += @("-d", "BundledImage=1") }

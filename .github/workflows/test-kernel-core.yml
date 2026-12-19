@@ -938,6 +938,14 @@ jobs:
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1
           fi
+          # An allocation that needs the free blocks the host is being told of waits for them and
+          # gets them, instead of the kernel being out of memory with most of it free.
+          if ! grep -a "hosted_report: PASSED" "$RUNNER_TEMP/tests.txt"; then
+            echo "an allocation did not get the free memory that a report held" >&2
+            grep -a "hosted_report\|oom\|deadlocked on memory" "$RUNNER_TEMP/tests.txt" || true
+            tail -n 24 "$RUNNER_TEMP/tests.txt"
+            exit 1
+          fi
           # Eight ways for each of the four threads.
           passed=$(grep -ac "Summary: .* passed: 1 failed: 0 xfailed: 0" "$RUNNER_TEMP/tests.txt" || true)
           if [ "$passed" != 32 ]; then

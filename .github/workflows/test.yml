@@ -299,7 +299,7 @@ jobs:
         run: |
           curl -sSL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.16.4/cargo-deny-0.16.4-x86_64-unknown-linux-musl.tar.gz | tar -xz --strip-components=1 -C /usr/local/bin cargo-deny-0.16.4-x86_64-unknown-linux-musl/cargo-deny
           cargo deny --all-features check --config deny.toml licenses
-          cargo deny --all-features --manifest-path ../subsystems/dsa/Cargo.toml check --config deny.toml licenses
+          cargo deny --all-features --manifest-path ../subsystems/dsa/Cargo.toml check --config "$PWD/deny.toml" licenses
 
       # On Windows this includes the transport suite over real Hyper-V sockets (host to
       # host through the loopback partition).

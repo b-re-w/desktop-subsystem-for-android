@@ -480,7 +480,9 @@ fn fr35_the_daemon_never_writes_the_guard_itself_but_starts_and_stops_the_helper
     use dsa_guest_channeld::su_relay::HelperGuard;
     let (switch, calls) = switch_recorder();
     let mut guard = HelperGuard::new(switch);
-    guard.socket = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("fr35-no-helper");
+    // A Unix socket's path holds at most 108 bytes, and the target folder's may already be
+    // most of that, so the socket is in the system's temporary folder as in the tests above.
+    guard.socket = std::env::temp_dir().join(format!("fr35-no-helper-{}", std::process::id()));
     guard.start_wait = std::time::Duration::ZERO;
     // The guard's lines alone are refused: the helper takes the whole config.
     assert!(guard.write(&["reset".to_string()]).is_err());
