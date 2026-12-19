@@ -13,10 +13,13 @@
 # upstream/develop (dsx/kernel/linux/), or with -All every file of arch/hosted, in the build
 # environment scripts/kernel-toolchain.ps1 makes (a WSL distribution of its own). A changed header
 # compiles every file of the architecture and the kernel's files that use its headers most. The
-# path is the worktree, the current one when it is left out.
+# path is the worktree, the current one when it is left out. The kernel is built for the host's
+# own processor, so each file is compiled for x86_64 and for arm64, those of one processor alone
+# (named *_x86_64 or *_arm64) for that one; -Arch picks one of the two.
 #
 #   pwsh scripts/compile-check.ps1 kernel-c
 #   pwsh scripts/compile-check.ps1 kernel-c .claude/worktrees/k1 -All
+#   pwsh scripts/compile-check.ps1 kernel-c .claude/worktrees/k1 -Arch arm64
 param(
     [Parameter(Mandatory, Position = 0)]
     [ValidateSet('cargo-check', 'cargo-clippy', 'dotnet-build', 'kernel-c')]
@@ -24,7 +27,9 @@ param(
     [Parameter(Position = 1)]
     [string]$Path,
     [string[]]$Extra = @(),
-    [switch]$All
+    [switch]$All,
+    [ValidateSet('all', 'x86_64', 'arm64')]
+    [string]$Arch = 'all'
 )
 $ErrorActionPreference = 'Stop'
 
@@ -69,7 +74,7 @@ try {
 
         $worktree = (git -C $at rev-parse --show-toplevel).Trim()
         $wslPath = { param($p) $f = [System.IO.Path]::GetFullPath($p); '/mnt/' + $f.Substring(0, 1).ToLowerInvariant() + ($f.Substring(2) -replace '\\', '/') }
-        $arguments = @('check', (& $wslPath $worktree))
+        $arguments = @('check', (& $wslPath $worktree), '--arch', $Arch)
         if ($All) {
             $arguments += '--all'
         } else {

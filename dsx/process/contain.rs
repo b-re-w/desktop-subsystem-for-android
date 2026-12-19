@@ -7,8 +7,8 @@
 //! started inside starts its own programs inside too, so only the kernel's process is started
 //! through this.
 
-#[cfg(windows)]
-#[path = "contain.mingw.rs"]
+#[cfg_attr(windows, path = "contain.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "contain.linux.rs")]
 pub(crate) mod host;
 
 use std::fs::File;
@@ -62,16 +62,19 @@ impl Container {
 
     /// Whom programs inside run as, for another thread to act as, where that is not this
     /// process's user.
+    #[cfg(windows)]
     pub(crate) fn acting(&self) -> Result<Option<host::User>> {
         self.0.acting()
     }
 
     /// The container's identifier, as the host writes it.
+    #[cfg(windows)]
     pub(crate) fn sid(&self) -> Result<String> {
         self.0.sid()
     }
 
     /// Whom programs inside run as, as the host writes a user's identifier.
+    #[cfg(windows)]
     pub(crate) fn user(&self) -> Result<String> {
         self.0.user()
     }

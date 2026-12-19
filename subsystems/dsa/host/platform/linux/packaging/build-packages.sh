@@ -61,7 +61,8 @@
 # A development build's version is x.y.z-dev.<n>. The packages carry it as x.y.z~dev.<n>,
 # which dpkg and rpm both order below x.y.z, so the release it leads up to replaces it.
 #
-#   AppArmor                 crosvm's and passt's sandboxes, which make user namespaces
+#   AppArmor                 crosvm's and passt's sandboxes and the service's container,
+#                            which make user namespaces
 #   /usr/share/doc/<package> the licences, crosvm's crate list and passt's source
 #
 # --vm-programs is the folder subsystems/dsa/host/platform/linux/crosvm/build.sh filled: crosvm, passt,
@@ -365,9 +366,10 @@ if [[ "$no_repo" -eq 0 ]]; then
     chmod 0644 "$key_dir/dsa-archive-keyring.gpg"
 fi
 
-# AppArmor: the sandboxes of crosvm and passt.
+# AppArmor: the sandboxes of crosvm and passt, and the container the service starts the
+# guest's kernel in.
 install -d "$stage/etc/apparmor.d"
-install -m 0644 "$here/apparmor/dsa-vm" "$stage/etc/apparmor.d/dsa-vm"
+install -m 0644 "$here/apparmor/dsa-vm" "$here/apparmor/dsa-container" "$stage/etc/apparmor.d/"
 
 # The licence.
 install -d "$stage/usr/share/doc/$package"
@@ -515,7 +517,9 @@ for module in vhost_vsock vhost_net tun; do
     modprobe "\$module" 2>/dev/null || true
 done
 if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
-    apparmor_parser -r -W /etc/apparmor.d/dsa-vm 2>/dev/null || true
+    for profile in dsa-vm dsa-container; do
+        apparmor_parser -r -W "/etc/apparmor.d/\$profile" 2>/dev/null || true
+    done
 fi
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules || true
@@ -591,7 +595,8 @@ if [[ "$make_deb" -eq 1 ]]; then
         echo "Description: $summary"
         echo "$description" | sed 's/^/ /'
     } > "$deb_root/DEBIAN/control"
-    printf '%s\n' /etc/dsa/dsa-hostd.json /etc/geoclue/conf.d/90-dsa.conf /etc/apparmor.d/dsa-vm > "$deb_root/DEBIAN/conffiles"
+    printf '%s\n' /etc/dsa/dsa-hostd.json /etc/geoclue/conf.d/90-dsa.conf /etc/apparmor.d/dsa-vm \
+        /etc/apparmor.d/dsa-container > "$deb_root/DEBIAN/conffiles"
     printf '#!/bin/sh\nset -e\nif [ "$1" = configure ]; then\n%s\nfi\n%s\n' \
         "$deb_add_repo" "$after_install" > "$deb_root/DEBIAN/postinst"
     printf '#!/bin/sh\nset -e\nif [ "$1" = remove ] || [ "$1" = deconfigure ]; then\n%s\nfi\n' "$before_remove" > "$deb_root/DEBIAN/prerm"
