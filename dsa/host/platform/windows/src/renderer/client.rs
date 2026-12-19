@@ -49,7 +49,10 @@ use crate::background_process::{Background, BackgroundChild};
 use crate::compositor::adapter::{DisplayPresenter, DisplaySink};
 use crate::compositor::log::{note, renderer_line, CompositorLogger};
 use crate::guest_address::{pass_on, GuestAddress};
-use crate::pipe::{current_user_only_sddl, NamedPipeListener, OwnedHandle, SameUserPipeConnector};
+use crate::pipe::{
+    current_user_only_sddl, NamedPipeConnector, NamedPipeListener, OwnedHandle,
+    SameUserPipeConnector,
+};
 use crate::render_gpu::{describe_outcome, GpuRequest};
 use crate::stop_event::CloseOnSignal;
 use crate::vm_listener::{VmBoundListener, VmIdSlot};
@@ -587,8 +590,11 @@ impl RendererClient {
     /// Takes the guest's graphics connections in this process, where the guest's kernel is a
     /// program of this host, and gives each to the renderer. They wait here while no renderer
     /// runs, so `presence` lets it end while Android rests, and hears of each one that comes.
-    /// Call it once, after [`follow_vm`](Self::follow_vm).
-    pub fn take_streams(self: &Arc<Self>, presence: Arc<SharedPresence>) {
+    /// Each time it starts listening for them, it tells the service through the local API on
+    /// `local_api`, so the guest's graphics, which wait for that word after a try that found
+    /// nobody, connect at once to a window manager that started again. Call it once, after
+    /// [`follow_vm`](Self::follow_vm).
+    pub fn take_streams(self: &Arc<Self>, presence: Arc<SharedPresence>, local_api: String) {
         let Some(vm) = self.lock().vm.clone() else {
             return;
         };
@@ -615,6 +621,7 @@ impl RendererClient {
             (GraphicsStreamKind::ProcessPipe, device::GRAPHICS_PROCESS),
         ] {
             let (client, presence) = (Arc::downgrade(self), Arc::clone(&presence));
+            let (told, local_api) = (Arc::downgrade(self), local_api.clone());
             let mut listener = VmBoundListener::new(
                 kernel.clone(),
                 Box::new(move |guest| {
@@ -622,13 +629,30 @@ impl RendererClient {
                         return Err(TransportError::Closed);
                     };
                     let (client, presence) = (client.clone(), Arc::clone(&presence));
-                    pass_on(kernel, device, move |handle| {
+                    let listener = pass_on(kernel, device, move |handle| {
                         if let Some(client) = client.upgrade() {
                             client.lock().streams.came(kind, handle);
                             client.give_streams();
                             presence.guest_asked();
                         }
-                    })
+                    })?;
+                    // The service passes the word on to the guest. One it cannot be told of
+                    // is logged; the guest's next try after its connection breaks still
+                    // finds this listener.
+                    let mut api = NamedPipeConnector {
+                        name: local_api.clone(),
+                    };
+                    if let Err(why) =
+                        dsa_host_core::host_api::report_device_port(&mut api, "dsa-wm", kind.port())
+                    {
+                        if let Some(client) = told.upgrade() {
+                            client.log_line(&format!(
+                                "the service was not told that the guest's device {device} \
+                                 listens again: {why}"
+                            ));
+                        }
+                    }
+                    Ok(listener)
                 }),
             );
             let client = Arc::downgrade(self);

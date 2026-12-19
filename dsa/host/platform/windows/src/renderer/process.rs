@@ -46,7 +46,8 @@ use super::{adoption_pipe, report_gpu, report_vulkan_driver, request_of, vulkan_
 use crate::compositor::adapter::{DisplayPresenter, DisplaySink, GfxstreamAdapter};
 use crate::guest_address::{self, GuestAddress};
 use crate::pipe::{
-    current_user_only_sddl, given_stream, NamedPipeListener, OwnedHandle, SameUserPipeConnector,
+    current_user_only_sddl, given_stream, NamedPipeConnector, NamedPipeListener, OwnedHandle,
+    SameUserPipeConnector,
 };
 use crate::vm_listener::{BindFn, VmBoundListener, VmIdSlot};
 use crate::vulkan_driver::{self, DriverOutcome};
@@ -273,9 +274,26 @@ fn serve_port(
     port: u32,
     device: &'static str,
     link: Arc<WindowManagerLink>,
+    tell_service: bool,
 ) {
+    let told = Arc::clone(&link);
     let bind: BindFn = Box::new(move |guest| {
-        guest_address::listen(guest, port, device, guest_address::Form::Bytes)
+        let listener = guest_address::listen(guest, port, device, guest_address::Form::Bytes)?;
+        // A guest's graphics that found nobody on the port wait for the service's word that
+        // it is listened on again, rather than trying on a timer: a renderer that started
+        // again says so each time it binds.
+        if tell_service {
+            let mut api = NamedPipeConnector {
+                name: crate::host_config::DEFAULT_PIPE_NAME.into(),
+            };
+            if let Err(why) = dsa_host_core::host_api::report_device_port(&mut api, "dsa-gfx", port)
+            {
+                told.note(&format!(
+                    "the service was not told that port {port} listens again: {why}"
+                ));
+            }
+        }
+        Ok(listener)
     });
     let mut listener = VmBoundListener::new(vm, bind);
     let _ = thread::Builder::new()
@@ -542,6 +560,10 @@ pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>)
         memory_by_owner(&adapter, &sink, &memory(&adapter))
     ));
 
+    // Only the installed renderer, which its window manager names on the command line, waits
+    // to be taken over and tells the service of its ports: one a test runs inside its own
+    // program ends with the test's window manager, as before.
+    let adoptable = args.iter().any(|arg| arg == WINDOW_MANAGER_ARGUMENT);
     let vm = VmIdSlot::default();
     let mut served = ServedVm::new();
     for (kind, port, device) in [
@@ -563,13 +585,10 @@ pub fn run(args: &[String], renderer: Option<&'static dsa_gfx_sys::EntryPoints>)
             port,
             device,
             Arc::clone(&link),
+            adoptable,
         );
     }
 
-    // Only the installed renderer, which its window manager names on the command line, waits
-    // to be taken over: one a test runs inside its own program ends with the test's window
-    // manager, as before.
-    let adoptable = args.iter().any(|arg| arg == WINDOW_MANAGER_ARGUMENT);
     loop {
         let left = serve_window_manager(
             &mut *connection,

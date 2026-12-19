@@ -312,6 +312,7 @@ fn main() {
             log(&format!("a crash of Android will not be told: {why}"));
         }
     }
+    let local_api = config.pipe_name.clone();
     let mut compositor = Compositor::new(config, Arc::new(ServedByRenderer))
         .without_graphics_streams()
         .with_dsa_news(news)
@@ -331,7 +332,7 @@ fn main() {
         log(&format!("the graphics renderer cannot be started: {why}"));
     }
     client.follow_vm(compositor.vm_id_slot());
-    client.take_streams(Arc::clone(&presence));
+    client.take_streams(Arc::clone(&presence), local_api);
     // The windows' textures are made on the GPU the renderer runs on, which it names once it
     // has started. While Android is stopped no renderer starts, and nothing waits for one:
     // the windows' device is made later, once the renderer has said its GPU.
