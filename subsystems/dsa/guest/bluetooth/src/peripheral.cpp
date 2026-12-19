@@ -9,7 +9,7 @@
 // turns on goes to the host as it is (BluetoothAdvertise).
 //
 // The stack's GATT server database never crosses HCI by itself. The image's Bluetooth app
-// (dsa/apps/bluetooth, DsaHostLink) hands each service to the controller as the stack adds it,
+// (apps/bluetooth, DsaHostLink) hands each service to the controller as the stack adds it,
 // with the stack's own handles, and names each one the stack deletes, over a vendor command
 // (DSA_GATT_SERVICE) in order with everything else the stack sends. The host is given the whole
 // database whenever it changes (BluetoothServe) and publishes it at once, whether or not an app

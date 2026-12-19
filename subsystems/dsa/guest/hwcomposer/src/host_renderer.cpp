@@ -7,14 +7,20 @@
 #include <string>
 
 #include "ExtendedRenderControl.h"
-#include "dsa_compose_guard.h"
-#include "dsa_graphics_memory.h"
-#include "dsa_graphics_memory_device.h"
-#include "dsa_shared_color_buffer.h"
+#include "dsx_compose_guard.h"
+#include "dsx_graphics_memory.h"
+#include "dsx_graphics_memory_device.h"
+#include "dsx_shared_color_buffer.h"
 #include "gfxstream/guest/ChecksumCalculator.h"
 #include "host_stream.h"
 #include "cpu_upload_policy.h"
 #include "log.h"
+
+// The shared core's graphics headers declare their names in dsx; DSA's code finds them as
+// its own.
+namespace dsa {
+using namespace dsx;
+}  // namespace dsa
 
 namespace dsa::hwc {
 
@@ -37,7 +43,7 @@ struct HostRenderer::Connection {
     std::unique_ptr<ExtendedRCEncoderContext> encoder;
     // The staging grant of the graphics memory the host shares, mapped, and whether the host
     // offers one (-1 until asked).
-    dsa::SharedStaging staging;
+    dsx::SharedStaging staging;
     int sharesMemory = -1;
 
     bool ok() const { return !processPipe->failed() && !stream->failed(); }
@@ -45,7 +51,7 @@ struct HostRenderer::Connection {
     ~Connection() {
         // Let go of in the guest; the host revokes it when the process pipe closes.
         if (staging.ptr) {
-            if (auto* shared = dsa::GraphicsMemoryDevice::get()) {
+            if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
                 shared->unmap(staging.ptr, staging.offset, staging.length);
             }
         }
@@ -112,13 +118,13 @@ void HostRenderer::adopt(ConnectionPtr connection) {
 bool HostRenderer::hostHasYuv() {
     if (mHostYuv < 0 && connected()) {
         ExtendedRCEncoderContext* rc = mConnection->encoder.get();
-        mHostYuv = rc->queryHostExtensions().find(DSA_YUV_COLOR_BUFFERS_EXTENSION) !=
+        mHostYuv = rc->queryHostExtensions().find(DSX_YUV_COLOR_BUFFERS_EXTENSION) !=
                            std::string::npos
                        ? 1
                        : 0;
         HWC_LOGI("the host renderer %s YUV ColorBuffers", mHostYuv ? "makes" : "does not make");
         const bool composes =
-            mHostYuv == 1 && rc->queryHostExtensions().find(DSA_YUV_COMPOSITION_EXTENSION) !=
+            mHostYuv == 1 && rc->queryHostExtensions().find(DSX_YUV_COMPOSITION_EXTENSION) !=
                                  std::string::npos;
         setHostComposesYuv(composes);
         HWC_LOGI("the host renderer %s video layers itself", composes ? "composes" : "does not compose");
@@ -130,7 +136,7 @@ bool HostRenderer::hostGuardsComposeTargets() {
     if (mHostGuardsTargets < 0 && connected()) {
         ExtendedRCEncoderContext* rc = mConnection->encoder.get();
         mHostGuardsTargets =
-            rc->queryHostExtensions().find(DSA_COMPOSE_GUARD_EXTENSION) != std::string::npos ? 1
+            rc->queryHostExtensions().find(DSX_COMPOSE_GUARD_EXTENSION) != std::string::npos ? 1
                                                                                              : 0;
         HWC_LOGI("the host renderer %s; each task's frames are composed into %s",
                  mHostGuardsTargets ? "waits for a window's copy before composing into its buffer"
@@ -141,13 +147,13 @@ bool HostRenderer::hostGuardsComposeTargets() {
     return mHostGuardsTargets == 1;
 }
 
-bool HostRenderer::uploadColorBuffer(uint32_t colorBuffer, const dsa::UploadLayout& layout,
+bool HostRenderer::uploadColorBuffer(uint32_t colorBuffer, const dsx::UploadLayout& layout,
                                      const uint8_t* packed) {
     if (!connected() || colorBuffer == 0 || !layout.valid()) {
         return false;
     }
     ExtendedRCEncoderContext* rc = mConnection->encoder.get();
-    const dsa::SharedStaging& staging = mConnection->staging;
+    const dsx::SharedStaging& staging = mConnection->staging;
     // The host answers once the ColorBuffer holds the planes.
     int result = 0;
     if (packed && packed == staging.ptr && staging.holds(layout.packedSize())) {
@@ -176,9 +182,9 @@ uint8_t* HostRenderer::stagingFor(size_t bytes) {
     }
     if (connection.sharesMemory < 0) {
         const bool offered = connection.encoder->queryHostExtensions().find(
-                                 dsa::kGraphicsMemoryExtension) != std::string::npos;
+                                 dsx::kGraphicsMemoryExtension) != std::string::npos;
         const char* why = nullptr;
-        const bool mapped = dsa::GraphicsMemoryDevice::get(&why) != nullptr;
+        const bool mapped = dsx::GraphicsMemoryDevice::get(&why) != nullptr;
         connection.sharesMemory = offered && mapped ? 1 : 0;
         if (connection.sharesMemory) {
             HWC_LOGI("CPU uploads go through the graphics memory the host shares");
@@ -190,17 +196,17 @@ uint8_t* HostRenderer::stagingFor(size_t bytes) {
     if (!connection.sharesMemory) {
         return nullptr;
     }
-    auto* shared = dsa::GraphicsMemoryDevice::get();
+    auto* shared = dsx::GraphicsMemoryDevice::get();
     // A smaller grant goes first; the next one is the next MiB up, so pictures of one size
     // ask once.
     if (connection.staging.ptr) {
         shared->unmap(connection.staging.ptr, connection.staging.offset,
                       connection.staging.length);
-        connection.staging = dsa::SharedStaging{};
+        connection.staging = dsx::SharedStaging{};
     }
     const uint64_t size = (static_cast<uint64_t>(bytes) + (1u << 20) - 1) & ~uint64_t((1u << 20) - 1);
-    const dsa::StagingRequest request{dsa::kStagingRequest, 0, size};
-    dsa::StagingReply reply{};
+    const dsx::StagingRequest request{dsx::kStagingRequest, 0, size};
+    dsx::StagingReply reply{};
     if (connection.processPipe->writeFully(&request, sizeof(request)) != 0 ||
         !connection.processPipe->readFully(&reply, sizeof(reply)) || reply.result != 0) {
         return nullptr;
@@ -208,13 +214,13 @@ uint8_t* HostRenderer::stagingFor(size_t bytes) {
     uint8_t* mapped = shared->map(reply.offset, reply.length, reply.key);
     if (!mapped) {
         // Let the host have it back: a request of 0 bytes.
-        const dsa::StagingRequest none{dsa::kStagingRequest, 0, 0};
+        const dsx::StagingRequest none{dsx::kStagingRequest, 0, 0};
         if (connection.processPipe->writeFully(&none, sizeof(none)) == 0) {
             connection.processPipe->readFully(&reply, sizeof(reply));
         }
         return nullptr;
     }
-    connection.staging = dsa::SharedStaging{mapped, reply.offset, reply.length};
+    connection.staging = dsx::SharedStaging{mapped, reply.offset, reply.length};
     return mapped;
 }
 
@@ -225,7 +231,7 @@ uint32_t HostRenderer::openSharedColorBuffer(const BufferRef& buffer) {
         return 0;
     }
     ExtendedRCEncoderContext* rc = mConnection->encoder.get();
-    const uint32_t handle = dsa_shared_color_buffer_handle(buffer.id);
+    const uint32_t handle = dsx_shared_color_buffer_handle(buffer.id);
     if (rc->rcOpenColorBuffer2(rc, handle) == 0 && connected()) {
         return handle;
     }
@@ -235,7 +241,7 @@ uint32_t HostRenderer::openSharedColorBuffer(const BufferRef& buffer) {
     const uint32_t height = buffer.height ? buffer.height : 1;
     rc->rcCreateColorBufferWithHandle(
         rc, width, height,
-        dsa_shared_color_buffer_create_format(buffer.format, width, height, hostHasYuv() ? 1 : 0),
+        dsx_shared_color_buffer_create_format(buffer.format, width, height, hostHasYuv() ? 1 : 0),
         handle);
     if (rc->rcOpenColorBuffer2(rc, handle) != 0 || !connected()) {
         HWC_LOGE("the host has no ColorBuffer %#x for gralloc buffer %u", handle, buffer.id);
@@ -303,13 +309,13 @@ ComposeResult HostRenderer::compose(const std::vector<uint8_t>& request) {
     }
     ExtendedRCEncoderContext* rc = mConnection->encoder.get();
     // The host answers whether it composed: 1 when it did, 0 or -1 when it did not, and
-    // DSA_COMPOSE_TARGET_BUSY when the target's last frame was still being copied.
+    // DSX_COMPOSE_TARGET_BUSY when the target's last frame was still being copied.
     const int result = rc->rcComposeWithoutPost(rc, static_cast<uint32_t>(request.size()),
                                                const_cast<uint8_t*>(request.data()));
     if (!connected()) {
         return ComposeResult::Failed;
     }
-    if (result == DSA_COMPOSE_TARGET_BUSY) {
+    if (result == DSX_COMPOSE_TARGET_BUSY) {
         return ComposeResult::TargetBusy;
     }
     return result > 0 ? ComposeResult::Composed : ComposeResult::Failed;

@@ -386,7 +386,7 @@ jobs:
       # The pinned upstream revisions, the patches and the build scripts decide what the
       # compiler cache holds, so they name it.
       - name: Name the compiler cache
-        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'dsa/graphics/patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('subsystems/dsa/graphics/fetch.sh', 'subsystems/dsa/graphics/build.sh', 'patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
 
       - name: Restore the compiler cache
         id: ccache
@@ -414,12 +414,12 @@ jobs:
 
       - name: Fetch gfxstream and guest build dependencies
         id: graphics-fetch
-        run: bash dsa/graphics/fetch.sh .scratch/gfxstream
+        run: bash subsystems/dsa/graphics/fetch.sh .scratch/gfxstream
 
       - name: Build the guest Hyper-V graphics transport
         id: graphics
         if: ${{ !cancelled() && steps.graphics-fetch.outcome == 'success' }}
-        run: bash dsa/graphics/build.sh .scratch .scratch/build
+        run: bash subsystems/dsa/graphics/build.sh .scratch .scratch/build
 
       - name: Verify ELF architecture and exported Hyper-V symbols
         id: graphics-verify
@@ -732,7 +732,7 @@ jobs:
           path: .scratch/agent/DsaAgent.apk
           if-no-files-found: error
 
-  # The default apps (dsa/apps), as the agent is built above: each LineageOS app fetched at its
+  # The default apps (apps/), as the agent is built above: each LineageOS app fetched at its
   # pinned commit, patched with DSA's design and package name, and built with its own Gradle
   # build into an unsigned release APK that make-image.py signs. DocumentsUI builds only in an
   # Android tree, so the image job takes it from the Framework build instead.
@@ -759,13 +759,13 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Fetch and patch the app
-        run: uv run dsa/apps/apps.py fetch ${{ matrix.app }}
+        run: uv run apps/apps.py fetch ${{ matrix.app }}
 
       - name: Resolve Maven Central through a mirror
         run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the app
-        run: uv run dsa/apps/apps.py build ${{ matrix.app }} --out .scratch/default-apps
+        run: uv run apps/apps.py build ${{ matrix.app }} --out .scratch/default-apps
 
       - uses: actions/upload-artifact@v4
         with:
@@ -966,7 +966,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           shared-key: release-tool
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -1053,7 +1053,7 @@ jobs:
           name: guest-agent
           path: .scratch/agent
 
-      # The default apps (dsa/apps), built above, and DocumentsUI, which builds only in an
+      # The default apps (apps/), built above, and DocumentsUI, which builds only in an
       # Android tree and comes from the Framework build's services job.
       - name: Download the default apps
         uses: actions/download-artifact@v4
@@ -1125,41 +1125,41 @@ jobs:
 
       - name: Check the guest Vulkan driver loads on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py .scratch/guest-graphics/vulkan.ranchu.so .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py .scratch/guest-graphics/vulkan.ranchu.so .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Check the hwcomposer starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/hwcomposer/dsa-hwcomposer .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/hwcomposer/dsa-hwcomposer .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Check the codec HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/codec2/dsa-codec2 .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/codec2/dsa-codec2 .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Check the audio module starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/audio/dsa-audio .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/audio/dsa-audio .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Check the sensors HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/sensors/dsa-sensors .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/sensors/dsa-sensors .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Check the camera HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/camera/dsa-camera .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/camera/dsa-camera .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Check the power, health and fingerprint HALs start on the image
         run: |
           for hal in dsa-power dsa-health dsa-fingerprint; do
-            uv run dsa/graphics/check-guest-driver.py --executable ".scratch/power-hal/$hal" .scratch/aosp-inputs/*/*target_files*.zip
+            uv run subsystems/dsa/graphics/check-guest-driver.py --executable ".scratch/power-hal/$hal" .scratch/aosp-inputs/*/*target_files*.zip
           done
 
       - name: Check the GNSS HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/gnss-hal/dsa-gnss .scratch/aosp-inputs/*/*target_files*.zip
 
       - name: Check the Bluetooth HAL starts on the image
         run: |
-          uv run dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
+          uv run subsystems/dsa/graphics/check-guest-driver.py --executable .scratch/bluetooth-hal/dsa-bluetooth .scratch/aosp-inputs/*/*target_files*.zip
 
       # Every image this workflow makes is new content (this commit's programs, framework and
       # translator), so it gets a revision no release has. Reusing a version replaced a
@@ -1184,7 +1184,7 @@ jobs:
       # v0.2.1 run checked 17.0.0-16373615-11 while it had made -12-arm64), and the check and
       # publish steps below take the one folder there is, so only this run's image may be left.
       - name: Clear images an earlier run left
-        run: find dsa/target/image -mindepth 1 -maxdepth 1 -type d ! -name '.work-*' -exec rm -rf {} + 2>/dev/null || true
+        run: find subsystems/dsa/target/image -mindepth 1 -maxdepth 1 -type d ! -name '.work-*' -exec rm -rf {} + 2>/dev/null || true
 
       - name: Make the image
         run: >
@@ -1218,9 +1218,9 @@ jobs:
       # every host on SCSI, so that stops the build. Only an image with no direct_mapped entry
       # at all is meant to go without the mode.
       - name: Record the hashes of the system disk the host makes
-        working-directory: dsa
+        working-directory: subsystems/dsa
         run: |
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           dir="$(echo target/image/*/)"
           if ! jq -e 'has("direct_mapped")' "$dir/image.json" > /dev/null; then
             echo "::notice::the image declares no direct-mapped mode, so it has no system disk for it"
@@ -1240,10 +1240,10 @@ jobs:
       # host checks the signature with DSA's AVB public key before every boot, and refuses a boot
       # whose image.json does not verify. The release list then covers the signature too.
       - name: Sign image.json with the verified boot key
-        run: subsystems/dsa/guest/image/sign-image.sh "$(echo dsa/target/image/*/)" .scratch/image-keys
+        run: subsystems/dsa/guest/image/sign-image.sh "$(echo subsystems/dsa/target/image/*/)" .scratch/image-keys
 
       - name: Check the image
-        run: uv run subsystems/dsa/guest/image/check-image.py dsa/target/image/*/ .scratch/image-keys
+        run: uv run subsystems/dsa/guest/image/check-image.py subsystems/dsa/target/image/*/ .scratch/image-keys
 
       # Publishing is for the official repository only; the channel job already refused a
       # release anywhere else, and this keeps it so if that check ever moves.
@@ -1253,7 +1253,7 @@ jobs:
         env:
           IMAGE_CHANNEL: ${{ needs.channel.outputs.image_channel }}
         run: |
-          dir="$(echo dsa/target/image/*/)"
+          dir="$(echo subsystems/dsa/target/image/*/)"
           version="$(jq -r .version "$dir/image.json")"
           tag="android-$version"
           files=()
@@ -1298,7 +1298,7 @@ jobs:
         id: keep
         if: ${{ inputs.dev_build }}
         run: |
-          dir="$(echo dsa/target/image/*/)"
+          dir="$(echo subsystems/dsa/target/image/*/)"
           dir="${dir%/}"
           keep=.scratch/development-image
           rm -rf "$keep"
@@ -1324,20 +1324,20 @@ jobs:
           compression-level: 0
 
       - name: Describe the image for the list
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           TAG: ${{ steps.publish.outputs.tag }}
           DIR: ${{ steps.publish.outputs.dir || steps.keep.outputs.dir }}
           DEV_BASE: ${{ steps.keep.outputs.base }}
         run: |
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           if [[ -n "$TAG" ]]; then
             base="https://github.com/${{ github.repository }}/releases/download/$TAG"
           else
             base="$DEV_BASE"
           fi
-          target/release/dsa-release image-entry "$base" "../$DIR" > ../entry-${{ matrix.android }}-${{ matrix.arch }}.json
-          cat ../entry-${{ matrix.android }}-${{ matrix.arch }}.json
+          target/release/dsa-release image-entry "$base" "../../$DIR" > ../../entry-${{ matrix.android }}-${{ matrix.arch }}.json
+          cat ../../entry-${{ matrix.android }}-${{ matrix.arch }}.json
 
       - uses: actions/upload-artifact@v4
         with:
@@ -1371,7 +1371,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           shared-key: release-tool
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -1477,7 +1477,7 @@ jobs:
 
       - name: Sign and check the lists
         id: sign
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           SIGNING_KEY: ${{ secrets.DSA_RELEASE_SIGNING_KEY }}
         run: |
@@ -1485,14 +1485,14 @@ jobs:
             echo "::error::The DSA_RELEASE_SIGNING_KEY secret is not set; see the top of this workflow." >&2
             exit 1
           fi
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           umask 077
           key="$RUNNER_TEMP/release.key"
           printf '%s\n' "$SIGNING_KEY" > "$key"
           public="$(target/release/dsa-release public-key "$key")"
           # The published stable lists a pre-release list takes its stable images from were
           # signed with this key, or their images are not taken into a list it signs.
-          for published in ../.scratch/published-lists/images*.json; do
+          for published in ../../.scratch/published-lists/images*.json; do
             [[ -f "$published" ]] || continue
             if ! target/release/dsa-release verify "$public" "$published"; then
               rm -f "$key"
@@ -1502,7 +1502,7 @@ jobs:
           done
           # Every list the step before wrote: images.json and images-arm64.json (stable),
           # images-prerelease.json and images-prerelease-arm64.json.
-          lists=(../images*.json)
+          lists=(../../images*.json)
           for list in "${lists[@]}"; do
             target/release/dsa-release sign "$key" "$list"
           done
@@ -1597,13 +1597,13 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           shared-key: release-tool
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
       - name: Check the published list
         id: list
-        working-directory: dsa
+        working-directory: subsystems/dsa
         env:
           SIGNING_KEY: ${{ secrets.DSA_RELEASE_SIGNING_KEY }}
         run: |
@@ -1619,17 +1619,17 @@ jobs:
             gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern 'images-prerelease.json*' --dir .. \
               || echo "no pre-release image list is published yet; the kernel comes from images.json"
           fi
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           umask 077
           key="$RUNNER_TEMP/release.key"
           printf '%s\n' "$SIGNING_KEY" > "$key"
           public="$(target/release/dsa-release public-key "$key")"
           rm -f "$key"
-          if ! target/release/dsa-release verify "$public" ../images.json; then
+          if ! target/release/dsa-release verify "$public" ../../images.json; then
             echo "::error::The image list $OFFICIAL_REPOSITORY published is not signed by the DSA_RELEASE_SIGNING_KEY secret of ${GITHUB_REPOSITORY}. The installer trusts that key and reads that list, so it would take no image and no update; a fork needs the official repository's DSA_RELEASE_SIGNING_KEY." >&2
             exit 1
           fi
-          if [[ -f ../images-prerelease.json ]] && ! target/release/dsa-release verify "$public" ../images-prerelease.json; then
+          if [[ -f ../../images-prerelease.json ]] && ! target/release/dsa-release verify "$public" ../../images-prerelease.json; then
             echo "::error::The pre-release image list $OFFICIAL_REPOSITORY published is not signed by the DSA_RELEASE_SIGNING_KEY secret of ${GITHUB_REPOSITORY}." >&2
             exit 1
           fi
@@ -1642,15 +1642,15 @@ jobs:
           for name in "${arm64_lists[@]}"; do
             if ! gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern "$name*" --dir ..; then
               echo "::warning::$OFFICIAL_REPOSITORY publishes no $name, so the arm64 packages cannot take an image from it"
-            elif ! target/release/dsa-release verify "$public" "../$name"; then
-              rm -f "../$name" "../$name.sig"
+            elif ! target/release/dsa-release verify "$public" "../../$name"; then
+              rm -f "../../$name" "../../$name.sig"
               echo "::warning::The image list $name $OFFICIAL_REPOSITORY published is not signed by the DSA_RELEASE_SIGNING_KEY secret of ${GITHUB_REPOSITORY}, so no package takes an image from it"
             fi
           done
           echo "public_key=$public" >> "$GITHUB_OUTPUT"
           # The default installer names the newest image's major; one preset installer per
           # supported major with an image.
-          ../.github/scripts/release/installer-majors.sh ../images.json >> "$GITHUB_OUTPUT"
+          ../../.github/scripts/release/installer-majors.sh ../../images.json >> "$GITHUB_OUTPUT"
 
       # Every image carries the same kernel; the newest image's is taken and checked
       # against the hash the signed list gives: the newest by major, build and pre-release
@@ -1750,8 +1750,8 @@ jobs:
           # The asset says what it is, its version, and what it runs on. "win" names the
           # system without the Microsoft mark, which no DSA file name carries.
           $asset = "DSA-v$version-win-x64-setup.exe"
-          $out = New-Item -ItemType Directory -Force dsa\target\release-assets
-          Copy-Item "dsa/target/installer/setup-$version.exe" (Join-Path $out $asset)
+          $out = New-Item -ItemType Directory -Force subsystems\dsa\target\release-assets
+          Copy-Item "subsystems/dsa/target/installer/setup-$version.exe" (Join-Path $out $asset)
           $hash = (Get-FileHash (Join-Path $out $asset) -Algorithm SHA256).Hash.ToLowerInvariant()
           $sums = "$hash  $asset`n"
           # One preset installer per supported major (a17, a16): the same build, fixed to that
@@ -1760,7 +1760,7 @@ jobs:
           $presetRows = ""
           foreach ($major in ($env:PRESET_MAJORS -split ' ' | Where-Object { $_ })) {
             $presetAsset = "DSA-v$version-a$major-win-x64-setup.exe"
-            Copy-Item "dsa/target/installer/setup-a$major-$version.exe" (Join-Path $out $presetAsset)
+            Copy-Item "subsystems/dsa/target/installer/setup-a$major-$version.exe" (Join-Path $out $presetAsset)
             $presetHash = (Get-FileHash (Join-Path $out $presetAsset) -Algorithm SHA256).Hash.ToLowerInvariant()
             $sums += "$presetHash  $presetAsset`n"
             $assets += (Join-Path $out $presetAsset)
@@ -1770,8 +1770,8 @@ jobs:
           # folders it keeps everything in. Extracted to an NTFS drive and run, it installs DSA
           # with its data in that folder.
           $portableAsset = "dsa-portable-$version.zip"
-          $portable = New-Item -ItemType Directory -Force dsa\target\portable\DSA
-          Copy-Item dsa/target/installer/dsa-portable.exe $portable
+          $portable = New-Item -ItemType Directory -Force subsystems\dsa\target\portable\DSA
+          Copy-Item subsystems/dsa/target/installer/dsa-portable.exe $portable
           Copy-Item (Join-Path $out $asset) $portable
           foreach ($folder in @('apps', 'configs', 'datas', 'images')) {
             New-Item -ItemType Directory -Force (Join-Path $portable $folder) | Out-Null
@@ -1844,12 +1844,12 @@ jobs:
           # The asset the step above published, under its release name.
           $asset = "DSA-v$version-win-x64-setup.exe"
           $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$asset"
-          Push-Location dsa
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          Push-Location subsystems\dsa
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
-          $tool = "dsa\target\release\dsa-release.exe"
-          $list = & $tool program $version $url "dsa\target\release-assets\$asset"
+          $tool = "subsystems\dsa\target\release\dsa-release.exe"
+          $list = & $tool program $version $url "subsystems\dsa\target\release-assets\$asset"
           if ($LASTEXITCODE -ne 0) { throw "writing the program list failed" }
           $dir = (New-Item -ItemType Directory -Force .scratch\program-list).FullName
           $file = Join-Path $dir program.json
@@ -1915,7 +1915,7 @@ jobs:
           $version = '${{ inputs.installer_version }}'
           $asset = "DSA-v$version-win-x64-setup.exe"
           $out = (New-Item -ItemType Directory -Force .scratch\development-installer).FullName
-          Copy-Item "dsa/target/installer/setup-$version.exe" (Join-Path $out $asset)
+          Copy-Item "subsystems/dsa/target/installer/setup-$version.exe" (Join-Path $out $asset)
           $hash = (Get-FileHash (Join-Path $out $asset) -Algorithm SHA256).Hash.ToLowerInvariant()
           Set-Content -NoNewline -Encoding ascii (Join-Path $out SHA256SUMS.txt) "$hash  $asset`n"
           $kernelSource = '.scratch/kernel-out/kernel-source.tar.gz'
@@ -1937,11 +1937,11 @@ jobs:
           # Where the setup file is: this run's artifact. The install script reads it from the
           # downloaded artifact by name.
           $url = "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/$asset"
-          Push-Location dsa
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          Push-Location subsystems\dsa
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
-          $tool = "dsa\target\release\dsa-release.exe"
+          $tool = "subsystems\dsa\target\release\dsa-release.exe"
           $list = & $tool program $version $url (Join-Path $out $asset)
           if ($LASTEXITCODE -ne 0) { throw "writing the program list failed" }
           $file = Join-Path $out program.json
@@ -2001,7 +2001,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: release-installer-arm64
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -2020,8 +2020,8 @@ jobs:
 
       - name: Build the release tool
         run: |
-          Push-Location dsa
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          Push-Location subsystems\dsa
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
 
@@ -2043,7 +2043,7 @@ jobs:
               gh release download images --repo ${{ github.repository }} --pattern 'images-arm64.json*' --dir $dir
               if ($LASTEXITCODE -ne 0) { throw "there is no published arm64 image list" }
             }
-            & dsa\target\release\dsa-release.exe verify $env:PUBLIC_KEY "$dir\$name"
+            & subsystems\dsa\target\release\dsa-release.exe verify $env:PUBLIC_KEY "$dir\$name"
             if ($LASTEXITCODE -ne 0) { throw "the published $name does not verify" }
             $list = Get-Content -Raw "$dir\$name" | ConvertFrom-Json
             # Newest by major, build and pre-release number (-<n>.<m>).
@@ -2086,8 +2086,8 @@ jobs:
           New-Item -ItemType Directory -Force .scratch\host-gfxstream | Out-Null
           Invoke-WebRequest -Uri "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:RENDERER_ARTIFACT/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile .scratch\host-gfxstream.zip
           Expand-Archive -Force .scratch\host-gfxstream.zip .scratch\host-gfxstream
-          $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsa_gfx_backend.lib | Select-Object -First 1
-          if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable ARM64 dsa_gfx_backend.lib" }
+          $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsx_gfx_backend.lib | Select-Object -First 1
+          if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable ARM64 dsx_gfx_backend.lib" }
           "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
 
       - name: Build the ARM64 package and setup.exe
@@ -2095,7 +2095,7 @@ jobs:
           PRESET_MAJORS: ${{ needs.list.outputs.preset_majors || needs.published.outputs.preset_majors }}
           AVB_KEY: ${{ needs.channel.outputs.avb_key }}
         run: >
-          dsa/host/platform/windows/installer/build.ps1 -Version ${{ inputs.installer_version }} -Arch arm64
+          subsystems/dsa/host/platform/windows/installer/build.ps1 -Version ${{ inputs.installer_version }} -Arch arm64
           -AvbKey $env:AVB_KEY -RequireAvbKey
           -Kernel $env:KERNEL -GfxstreamBackend $env:GFXSTREAM_LIB_DIR
           -ListUrl https://github.com/${{ env.OFFICIAL_REPOSITORY }}/releases/download/images/images-arm64.json
@@ -2112,8 +2112,8 @@ jobs:
         run: |
           $version = '${{ inputs.installer_version }}'
           $asset = "DSA-v$version-win-arm64-setup.exe"
-          $out = (New-Item -ItemType Directory -Force dsa\target\release-assets).FullName
-          Copy-Item "dsa/target/installer/setup-$version.exe" (Join-Path $out $asset)
+          $out = (New-Item -ItemType Directory -Force subsystems\dsa\target\release-assets).FullName
+          Copy-Item "subsystems/dsa/target/installer/setup-$version.exe" (Join-Path $out $asset)
           $hash = (Get-FileHash (Join-Path $out $asset) -Algorithm SHA256).Hash.ToLowerInvariant()
           gh release download "v$version" --repo ${{ github.repository }} --pattern SHA256SUMS.txt --dir $out --clobber
           if ($LASTEXITCODE -ne 0) { throw "the release v$version has no SHA256SUMS.txt" }
@@ -2122,7 +2122,7 @@ jobs:
           # The ARM64 preset installers, named DSA-v<version>-a<major>-win-arm64-setup.exe.
           foreach ($major in ($env:PRESET_MAJORS -split ' ' | Where-Object { $_ })) {
             $presetAsset = "DSA-v$version-a$major-win-arm64-setup.exe"
-            Copy-Item "dsa/target/installer/setup-a$major-$version.exe" (Join-Path $out $presetAsset)
+            Copy-Item "subsystems/dsa/target/installer/setup-a$major-$version.exe" (Join-Path $out $presetAsset)
             $presetHash = (Get-FileHash (Join-Path $out $presetAsset) -Algorithm SHA256).Hash.ToLowerInvariant()
             Add-Content -NoNewline -Encoding ascii (Join-Path $out SHA256SUMS.txt) "$presetHash  $presetAsset`n"
             $assets += (Join-Path $out $presetAsset)
@@ -2152,8 +2152,8 @@ jobs:
           $version = '${{ inputs.installer_version }}'
           $asset = "DSA-v$version-win-arm64-setup.exe"
           $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$asset"
-          $tool = "dsa\target\release\dsa-release.exe"
-          $list = & $tool program $version $url "dsa\target\release-assets\$asset"
+          $tool = "subsystems\dsa\target\release\dsa-release.exe"
+          $list = & $tool program $version $url "subsystems\dsa\target\release-assets\$asset"
           if ($LASTEXITCODE -ne 0) { throw "writing the ARM64 program list failed" }
           $dir = (New-Item -ItemType Directory -Force .scratch\program-list-arm64).FullName
           $file = Join-Path $dir program.json
@@ -2242,8 +2242,8 @@ jobs:
           mkdir -p .scratch/host-gfxstream-macos
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > .scratch/host-gfxstream-macos.zip
           unzip -q -o .scratch/host-gfxstream-macos.zip -d .scratch/host-gfxstream-macos
-          renderer="$(find .scratch/host-gfxstream-macos -name libdsa_gfx_backend.a -type f | head -1)"
-          [[ -s "$renderer" ]] || { echo "::error::run $run has no usable libdsa_gfx_backend.a" >&2; exit 1; }
+          renderer="$(find .scratch/host-gfxstream-macos -name libdsx_gfx_backend.a -type f | head -1)"
+          [[ -s "$renderer" ]] || { echo "::error::run $run has no usable libdsx_gfx_backend.a" >&2; exit 1; }
           echo "RENDERER=$PWD/$(dirname "$renderer")" >> "$GITHUB_ENV"
           brew install vulkan-loader molten-vk
 

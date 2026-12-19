@@ -33,7 +33,7 @@ grep -Fq "if: steps.image-cache.outputs.cache-hit != 'true'" <<<"$(step 'Make th
 grep -Fq "if: steps.image-cache.outputs.cache-hit != 'true'" <<<"$(step 'Make a throwaway key set')"
 for name in 'Take the image made from the same inputs' 'Keep the image for the next run with the same inputs'; do
   block="$(step "$name")"
-  { grep -Fq 'dsa/target/image' <<<"$block" && grep -Fq '.scratch/image-keys' <<<"$block"; } \
+  { grep -Fq 'subsystems/dsa/target/image' <<<"$block" && grep -Fq '.scratch/image-keys' <<<"$block"; } \
     || { echo "$name does not hold the image and its key set"; exit 1; }
   grep -Fq 'key: ${{ steps.image-key.outputs.key }}' <<<"$block"
 done
@@ -53,7 +53,7 @@ test "$restore" -lt "$checked" && test "$checked" -lt "$save"
 
 # The cache stays under GitHub's 10 GB: only develop saves, without the partition images the
 # system disk already holds, and the entry a new one replaces is deleted.
-grep -Fq "zip -d dsa/target/image/*/signed-target_files.zip 'IMAGES/*'" <<<"$steps"
+grep -Fq "zip -d subsystems/dsa/target/image/*/signed-target_files.zip 'IMAGES/*'" <<<"$steps"
 grep -Fq "github.ref == 'refs/heads/develop'" <<<"$(step 'Keep the image for the next run with the same inputs')"
 grep -Fq '.github/scripts/cache/prune.sh superseded "${{ steps.image-key.outputs.prefix }}" "${{ steps.image-key.outputs.key }}"' <<<"$steps"
 grep -Fq 'CACHE_IMAGE: "true"' "$workflow"

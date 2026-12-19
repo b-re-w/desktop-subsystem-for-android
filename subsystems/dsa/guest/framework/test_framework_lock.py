@@ -1011,7 +1011,7 @@ class ServicesTests(unittest.TestCase):
             framework_lock.install_source(query)
         script = (REPO / ".github/scripts/framework/build-services.sh").read_text()
         # Every app built in the tree, DocumentsUI among them (the services part's one app, as
-        # test_fr34_the_system_screens_build_on_a_runner_of_their_own in dsa/apps checks), is
+        # test_fr34_the_system_screens_build_on_a_runner_of_their_own in apps/ checks), is
         # patched before the analysis, built after services.jar and recorded.
         patched = script.index('apps.py" patch-tree "$part"')
         self.assertLess(patched, script.index('build "the analysis of the tree" nothing'))
@@ -1445,7 +1445,7 @@ class KeyMintLockTests(unittest.TestCase):
             self.assertIn("+    fn upgrades_unlocked_boot_keys(&self) -> Result<bool, Error> {", patch)
         channeld = (REPO / "subsystems/dsa/guest/channeld/src/keymint_key.rs").read_text(encoding="utf-8")
         self.assertIn('pub const UNLOCKED_BOOT_KEYS_FILE_NAME: &str = "upgrade_unlocked_boot_keys";', channeld)
-        host = (REPO / "dsa/host/core/src/verified_boot/mod.rs").read_text(encoding="utf-8")
+        host = (REPO / "dsa/host/vm/src/verified_boot/mod.rs").read_text(encoding="utf-8")
         key = 'pub const UNLOCKED_BOOT_KEYS_BOOTCONFIG: &str = "androidboot.dsa.keymint.unlocked_boot_keys";'
         self.assertIn(key, host)
         self.assertIn(key, channeld)

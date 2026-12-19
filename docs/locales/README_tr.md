@@ -101,18 +101,18 @@ Kaldırma, her kullanıcının Android verileri dışında DSA'nın yazdığı h
 <details>
 <summary><b>Kaynaktan derleme</b></summary>
 
-Rust paketleri `dsa/` içinde tek bir çalışma alanı oluşturur:
+Rust paketleri `subsystems/dsa/` içinde tek bir çalışma alanı oluşturur:
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 Diğer parçaların, yanlarında açıklanan kendi derlemeleri vardır:
 
-- yükleyici: `dsa/host/platform/windows/installer/README.md`
-- Windows ana bilgisayarı: `dsa/host/platform/windows/README.md`
+- yükleyici: `subsystems/dsa/host/platform/windows/installer/README.md`
+- Windows ana bilgisayarı: `subsystems/dsa/host/platform/windows/README.md`
 - konuk çekirdeği: `dsa/kernel/`
 - Android görüntüsü ve konuk bileşenleri: `subsystems/dsa/guest/`
 - grafik yolu: `dsa/graphics/`
@@ -457,10 +457,10 @@ beklediğinizle birlikte bir
 | Yol | İçerdiği |
 |---|---|
 | `dsx/protocol/` | Konuk ile ana bilgisayar arasındaki denetim protokolü ve kod üreticileri |
-| `dsa/host/core/` | Platformdan bağımsız ana bilgisayar |
-| `dsa/host/cli/` | `dsa` komutu |
-| `dsa/host/platform/windows/` | Windows ana bilgisayarı, pencere yöneticisi, yükleyici ve DSA Settings |
-| `dsa/host/platform/linux/`, `macos/`, `unix/` | Linux ve macOS ana bilgisayarları ve paylaştıkları |
+| `subsystems/dsa/host/core/` | Platformdan bağımsız ana bilgisayar |
+| `subsystems/dsa/host/cli/` | `dsa` komutu |
+| `subsystems/dsa/host/platform/windows/` | Windows ana bilgisayarı, pencere yöneticisi, yükleyici ve DSA Settings |
+| `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Linux ve macOS ana bilgisayarları ve paylaştıkları |
 | `dsa/graphics/` | gfxstream'den başlayan Vulkan uzaktan çalıştırma |
 | `subsystems/dsa/guest/` | Aracı, hwcomposer, HAL hizmetleri ve görüntü yapılandırması |
 | `dsa/kernel/` | Konuk çekirdeği yapılandırması ve derlemesi |

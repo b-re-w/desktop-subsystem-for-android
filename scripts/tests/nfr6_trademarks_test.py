@@ -114,7 +114,7 @@ class Repository(unittest.TestCase):
         self.assertTrue(any("ServiceInstall DisplayName" in p for p in tm.check(self.root)))
 
     def test_nfr6_binary_named_android_first_fails(self):
-        crate = self.root / "dsa/host/x"
+        crate = self.root / "subsystems/dsa/host/x"
         (crate / "src/bin").mkdir(parents=True)
         (crate / "Cargo.toml").write_text('[package]\nname = "x"\n', encoding="utf-8")
         (crate / "src/bin/android-host.rs").write_text("fn main() {}\n", encoding="utf-8")

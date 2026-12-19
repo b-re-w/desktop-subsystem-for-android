@@ -5,7 +5,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-dir="$root/dsa/host/platform/macos/packaging/installer"
+dir="$root/subsystems/dsa/host/platform/macos/packaging/installer"
 dist="$dir/Distribution.xml"
 res="$dir/resources"
 fail() { echo "macOS installer design: $*" >&2; exit 1; }
@@ -25,7 +25,7 @@ grep -Fq 'cp "$root/LICENSE" "$work/resources/LICENSE.txt"' "$dir/../build-app.s
 test -f "$root/LICENSE" || fail "LICENSE is missing"
 
 count=0
-for wxl in "$root"/dsa/host/platform/windows/installer/dsa.*.wxl; do
+for wxl in "$root"/subsystems/dsa/host/platform/windows/installer/dsa.*.wxl; do
   culture="$(basename "$wxl" .wxl)"; culture="${culture#dsa.}"
   case "$culture" in
     en-us) lang=en ;;

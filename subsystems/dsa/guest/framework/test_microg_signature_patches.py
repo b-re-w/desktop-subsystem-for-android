@@ -23,7 +23,7 @@ COMMITS = {"android16": "45034f0663f960d9ee5fb0a101a4732b71f6e2f4",
            "android17": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d"}
 ENGINE = "services/core/java/com/android/server/pm/ComputerEngine.java"
 FILTER = "services/core/java/com/android/server/pm/AppsFilterImpl.java"
-CORE = REPO / "dsa/host/core/src/alt_stores.rs"
+CORE = REPO / "subsystems/dsa/host/core/src/alt_stores.rs"
 
 
 def versions():
@@ -71,7 +71,7 @@ def method(joined, signature):
 
 
 def core_value(name):
-    """A string constant of the host's core (dsa/host/core/src/alt_stores.rs)."""
+    """A string constant of the host's core (subsystems/dsa/host/core/src/alt_stores.rs)."""
     found = re.search(rf'pub const {name}: &str =\s*"([^"]*)";', CORE.read_text(encoding="utf-8"))
     assert found, name
     return found.group(1)

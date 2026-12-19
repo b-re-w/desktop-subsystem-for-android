@@ -10,7 +10,7 @@ and AV1, each offered only when the host's GPU decodes it.
    ahead of the guest's software decoder (rank 128 against 512), when the store lists it.
 2. The component opens a connection to the host's video port (vsock 5569). The host's
    window manager answers: it decodes with Media Foundation on a Direct3D 11 device, so
-   the GPU's video engine does the work (`dsa/host/platform/windows/src/video_decoder.rs`).
+   the GPU's video engine does the work (`subsystems/dsa/host/platform/windows/src/video_decoder.rs`).
 3. Each access unit the app queues is copied out of the framework's input buffer, sent as a
    `VideoPacket`, and the input buffer goes back to the framework at once.
 4. Each picture comes back as a `VideoFrame` (NV12, its visible size only), in presentation
@@ -109,7 +109,7 @@ output of audio decoders. It answers as the platform's own store does (`dmabuf-u
 must also answer them, because the framework then asks it for each allocation and fails the
 allocation when it refuses: before the store answered, every `MediaCodec.start()` in an app
 failed with NO_MEMORY. The image workflow's boot check decodes H.264 and AAC with every
-decoder in an ordinary app (`dsa/host/platform/linux/tests/media.rs`). It also serves the
+decoder in an ordinary app (`subsystems/dsa/host/platform/linux/tests/media.rs`). It also serves the
 video port with a host decoder of its own, so DSA's H.264 and VP9 decoders are listed, and
 decodes colour bars at 426x240 and 360x640 with them and the guest's own decoders, to buffers
 and to surfaces on screen that change partway, as a player and a feed of short videos do.
