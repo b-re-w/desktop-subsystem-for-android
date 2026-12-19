@@ -111,6 +111,14 @@ class HostConnectionTest {
     }
 
     @Test
+    fun fr28_the_network_reaches_the_internet_and_says_what_it_costs() {
+        val home = DeviceNetwork(Carrier.WIFI, "home", 3, metered = false, roaming = false, emptyList(), 0)
+        assertEquals(listOf(12, 21, 20, 28, 11, 18), home.capabilities())
+        val paid = home.copy(metered = true, roaming = true)
+        assertEquals(listOf(12, 21, 20, 28), paid.capabilities())
+    }
+
+    @Test
     fun fr28_other_frames_are_left_to_others() {
         assertFalse(connection.handle(Envelope.getDefaultInstance()))
     }

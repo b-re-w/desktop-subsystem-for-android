@@ -17,6 +17,7 @@ import android.os.Looper
 import io.github.thisisthepy.dsa.agent.network.Carrier
 import io.github.thisisthepy.dsa.agent.network.DeviceNetwork
 import io.github.thisisthepy.dsa.agent.network.DeviceNetworkPort
+import io.github.thisisthepy.dsa.agent.network.capabilities
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -63,16 +64,8 @@ class AndroidDeviceNetwork(private val context: Context, private val looper: Loo
     private fun capabilities(network: DeviceNetwork): NetworkCapabilities {
         val type = Class.forName("android.net.NetworkCapabilities\$Builder")
         val builder = type.getConstructor().newInstance()
-        val add = type.getMethod("addCapability", Int::class.java)
-        val capabilities = buildList<Int> {
-            add(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            add(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
-            add(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED)
-            add(NOT_VCN_MANAGED)
-            if (!network.metered) add(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            if (!network.roaming) add(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
-        }
-        for (capability in capabilities) add.invoke(builder, capability)
+        val addCapability = type.getMethod("addCapability", Int::class.java)
+        for (capability in network.capabilities()) addCapability.invoke(builder, capability)
         val transport = when (network.carrier) {
             Carrier.WIRED -> NetworkCapabilities.TRANSPORT_ETHERNET
             Carrier.WIFI -> NetworkCapabilities.TRANSPORT_WIFI
@@ -128,8 +121,5 @@ class AndroidDeviceNetwork(private val context: Context, private val looper: Loo
 
         /** What the framework gives a Wi-Fi that works. */
         const val SCORE = 60
-
-        /** NetworkCapabilities.NET_CAPABILITY_NOT_VCN_MANAGED, a system API. */
-        const val NOT_VCN_MANAGED = 28
     }
 }

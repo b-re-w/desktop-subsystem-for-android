@@ -34,6 +34,28 @@ data class DeviceNetwork(
     fun isSameNetworkAs(other: DeviceNetwork) = carrier == other.carrier && ssid == other.ssid
 }
 
+/**
+ * What the network can do, as NetworkCapabilities numbers them: it reaches the internet, is not
+ * suspended, congested or managed by a VCN, and costs nothing by the byte or is not roaming as
+ * the host says.
+ */
+fun DeviceNetwork.capabilities(): List<Int> = buildList {
+    add(INTERNET)
+    add(NOT_SUSPENDED)
+    add(NOT_CONGESTED)
+    add(NOT_VCN_MANAGED)
+    if (!metered) add(NOT_METERED)
+    if (!roaming) add(NOT_ROAMING)
+}
+
+// NetworkCapabilities.NET_CAPABILITY_*, NOT_VCN_MANAGED among them a system API.
+internal const val NOT_METERED = 11
+internal const val INTERNET = 12
+internal const val NOT_ROAMING = 18
+internal const val NOT_CONGESTED = 20
+internal const val NOT_SUSPENDED = 21
+internal const val NOT_VCN_MANAGED = 28
+
 /** The networks Android's framework knows of, to which one of the device's is added. */
 interface DeviceNetworkPort {
     /** Adds [network], which apps use from then on. */
