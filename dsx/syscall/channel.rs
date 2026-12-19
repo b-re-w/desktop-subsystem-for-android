@@ -263,6 +263,11 @@ const TAKEN: u32 = 2;
 const ANSWERED: u32 = 3;
 const CLOSED: u32 = 4;
 
+/// What the kernel's word of sleep holds while the thread runs free ([`Channel::let_go`]): the
+/// thread's side rings its process's bell when it asks, rather than waking a sleeper. A thread
+/// whose side cannot ring a bell is never let go.
+pub const AWAY: u32 = 2;
+
 /// What both processes map. A fresh mapping is all zeroes, which is an idle channel.
 #[repr(C, align(64))]
 pub(crate) struct Slot {
@@ -597,6 +602,22 @@ impl Channel {
         {
             self.wake(Side::Caller);
         }
+    }
+
+    /// [`Channel::reply`], after which the kernel's side does not wait for the thread's next
+    /// request: the thread runs free. When the thread next asks, its side sees [`AWAY`] in the
+    /// kernel's word of sleep and rings its process's bell instead of waking a sleeper, and
+    /// the kernel's process looks at [`Channel::asked`] then.
+    pub fn let_go(&self, reply: Reply) {
+        // Before the reply: the thread may ask again as soon as it has it.
+        self.asleep(Side::Kernel).store(AWAY, Ordering::SeqCst);
+        self.reply(reply);
+    }
+
+    /// Whether the thread asked for something that the kernel's side has not taken yet, or the
+    /// channel is closed: [`Channel::next`] does not wait then.
+    pub fn asked(&self) -> bool {
+        matches!(self.slot().state.load(Ordering::SeqCst), CALLED | CLOSED)
     }
 
     /// Sends a system call and waits for its result: [`Channel::request`] for a kernel's side
