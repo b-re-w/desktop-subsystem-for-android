@@ -12,6 +12,11 @@
 //!   user's container, one this program's administrator owns), so a process of this program's
 //!   that joins it has that privilege there, opens the file, and gives it to the kernel's
 //!   process, which writes its trigger into it.
+//! - **Who the host's service is.** Inside the container's user namespace Linux shows root and
+//!   every other user the namespace does not map as one user, so the kernel's process cannot
+//!   tell the host's service from them by the other end of a connection. It sends the connection
+//!   over the same socket, and this program, outside that namespace, says whether its other end
+//!   is root.
 //! - **The desktop's proxy settings.** The desktop keeps them in the user's home or in dconf's
 //!   database, which the container does not hold. This program follows them and keeps them in a
 //!   file of a folder the container is shown, read only, which the guest's processes read for
@@ -285,13 +290,21 @@ fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> 
     let host = CString::new(HOST_PRESSURE).map_err(|_| Error::from_raw_os_error(libc::EINVAL))?;
     hear(opener, move |fd: RawFd| {
         loop {
-            let mut which = 0u8;
-            // SAFETY: one byte of this frame's own.
-            let got = unsafe { libc::recv(fd, std::ptr::from_mut(&mut which).cast(), 1, 0) };
+            let (got, which, given) = asked(fd);
             if got <= 0 {
                 // Nothing more now, or the kernel's process ended.
                 return got < 0 && Error::last_os_error().raw_os_error() == Some(libc::EAGAIN);
             }
+            if which == dsx_kernel::pressure::CHECK_SERVICE {
+                let service = given
+                    .as_ref()
+                    .is_some_and(|it| peer_is_root(it.as_raw_fd()));
+                // SAFETY: a descriptor of this program's; the reply is made of plain values.
+                unsafe { reply(fd, -1, if service { 0 } else { libc::EACCES }) };
+                continue;
+            }
+            // Only that question comes with a descriptor; one that came with another goes.
+            drop(given);
             let path = match which {
                 dsx_kernel::pressure::OPEN_GROUP => group.as_ref(),
                 dsx_kernel::pressure::OPEN_HOST => Some(&host),
@@ -308,6 +321,61 @@ fn serve_pressure(opener: OwnedFd, process: OwnedFd, group: Option<PathBuf>) -> 
             }
         }
     })
+}
+
+/// One question of the kernel's process over `socket`: how many bytes came (0 at its end, less
+/// with the host's error), the byte, and the descriptor that came with it, where one did.
+fn asked(socket: RawFd) -> (isize, u8, Option<OwnedFd>) {
+    let mut which = 0u8;
+    let mut part = libc::iovec {
+        iov_base: std::ptr::from_mut(&mut which).cast(),
+        iov_len: 1,
+    };
+    let mut control = [0u64; 4];
+    // SAFETY: a zeroed header is valid; its pointers are set below to this frame's own.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control) as _;
+    // SAFETY: every pointer of `message` is to this frame's own, as long as it says.
+    let got = unsafe { libc::recvmsg(socket, &mut message, libc::MSG_CMSG_CLOEXEC) };
+    if got <= 0 {
+        return (got, which, None);
+    }
+    // SAFETY: the header the call filled, with its control buffer this frame's own.
+    let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
+    // SAFETY: as above; a message of rights here carries one descriptor.
+    let given = (!header.is_null()
+        && unsafe { (*header).cmsg_level == libc::SOL_SOCKET }
+        && unsafe { (*header).cmsg_type == libc::SCM_RIGHTS })
+    .then(|| unsafe { std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<RawFd>()) })
+    // SAFETY: the descriptor the message gave this program, which nothing else holds.
+    .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+    (got, which, given)
+}
+
+/// Whether the other end of the connected Unix socket `fd` is the host's administrator, as this
+/// program sees it: outside the container's user namespace, where Linux shows each user as who
+/// they are.
+fn peer_is_root(fd: RawFd) -> bool {
+    let mut who = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: room of the size given.
+    let known = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::from_mut(&mut who).cast(),
+            &mut length,
+        )
+    } == 0;
+    known && who.uid == 0
 }
 
 /// Opens `path` with the privilege the container's user namespace gives, in a process made for
@@ -375,6 +443,72 @@ unsafe fn reply(socket: RawFd, file: RawFd, errno: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both ends of a connected pair of Unix sockets of `kind`.
+    fn pair(kind: libc::c_int) -> (OwnedFd, OwnedFd) {
+        let mut ends = [0; 2];
+        // SAFETY: `ends` has room for both.
+        let made = unsafe {
+            libc::socketpair(
+                libc::AF_UNIX,
+                kind | libc::SOCK_CLOEXEC,
+                0,
+                ends.as_mut_ptr(),
+            )
+        };
+        assert_eq!(made, 0);
+        // SAFETY: made just now, and this test's own.
+        unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+    }
+
+    #[test]
+    fn fr49_the_starter_says_whether_a_connection_is_the_hosts_service() {
+        let (kernel, starter) = pair(libc::SOCK_SEQPACKET);
+        let (connection, _other_end) = pair(libc::SOCK_STREAM);
+        // The kernel's question, with the connection.
+        let mut which = dsx_kernel::pressure::CHECK_SERVICE;
+        let mut part = libc::iovec {
+            iov_base: std::ptr::from_mut(&mut which).cast(),
+            iov_len: 1,
+        };
+        let mut control = [0u64; 4];
+        // SAFETY: a zeroed header is valid; every pointer is this frame's own.
+        unsafe {
+            let mut message: libc::msghdr = std::mem::zeroed();
+            message.msg_iov = &mut part;
+            message.msg_iovlen = 1;
+            message.msg_control = control.as_mut_ptr().cast();
+            message.msg_controllen = libc::CMSG_SPACE(std::mem::size_of::<RawFd>() as u32) as _;
+            let header = libc::CMSG_FIRSTHDR(&message);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as _;
+            std::ptr::write_unaligned(
+                libc::CMSG_DATA(header).cast::<RawFd>(),
+                connection.as_raw_fd(),
+            );
+            assert_eq!(libc::sendmsg(kernel.as_raw_fd(), &message, 0), 1);
+        }
+        let (got, asked_for, given) = asked(starter.as_raw_fd());
+        assert_eq!((got, asked_for), (1, dsx_kernel::pressure::CHECK_SERVICE));
+        let given = given.expect("the connection came with the question");
+        // The other end is this test's own process: the service only where it runs as root.
+        // SAFETY: the call only answers.
+        let root = unsafe { libc::geteuid() } == 0;
+        assert_eq!(peer_is_root(given.as_raw_fd()), root);
+        // A descriptor that is no socket has no other end, and is nobody's.
+        let (reading, _writing) = {
+            let mut ends = [0; 2];
+            // SAFETY: `ends` has room for both.
+            assert_eq!(
+                unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) },
+                0
+            );
+            // SAFETY: made just now, and this test's own.
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) }
+        };
+        assert!(!peer_is_root(reading.as_raw_fd()));
+    }
 
     #[test]
     fn fr49_each_event_of_the_hosts_dev_says_its_name() {
