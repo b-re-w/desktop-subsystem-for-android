@@ -62,7 +62,7 @@
 //! - [`direct_mapped`] and [`direct_mapped_disk`]: the image's system disk as the host keeps it,
 //!   uncompressed, so the guest maps its read-only files from the host's cache instead of keeping
 //!   a copy of its own; [`vhdx`]: the disks inside the image's dynamic VHDX files, which that copy
-//!   is made from.
+//!   is made from; [`gpt`]: the GUID partition tables on those disks.
 //! - [`erofs`]: erofs images, the read-only file systems the host hands the guest as one file.
 //! - [`erofs_read`]: reading the erofs file systems of Android's image, through [`read_at`].
 //! - [`disk_room`]: the room `/data` has on the host volume, which the session follows.
@@ -264,6 +264,7 @@ pub mod gamepads;
 pub mod games;
 pub mod gapps;
 pub mod geocode;
+pub mod gpt;
 pub mod guest_crash;
 pub mod guest_display;
 pub mod guest_log;
