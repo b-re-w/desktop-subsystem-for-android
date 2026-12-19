@@ -75,17 +75,16 @@ void logTrace(const std::vector<std::string>& lines) {
 
 TaskComposer::TaskComposer(std::function<void()> onPresentStart)
     : mTrace(traceDetailRequested()),
-      mReconnector([this] { reconnectLoop(); }),
-      mPipeline(std::move(onPresentStart)) {}
+      mPipeline(std::move(onPresentStart)) {
+    mReconnector = std::make_unique<Reconnector>(
+        [this] { return reconnect(); }, [this] { refreshNow(); },
+        [] { HWC_LOGW("the host renderer is away; waiting for the host to listen again"); },
+        device_ports::systemPortNews());
+}
 
 TaskComposer::~TaskComposer() {
     mPipeline.drain();
-    {
-        std::lock_guard<std::mutex> lock(mReconnectMutex);
-        mStopping = true;
-    }
-    mReconnectWake.notify_all();
-    mReconnector.join();
+    mReconnector.reset();
 }
 
 void TaskComposer::setSender(Sender send) {
@@ -270,8 +269,7 @@ void TaskComposer::uploadCpuWritten(std::vector<CpuLayer>& layers) {
         mUploads.upload(mHost, handle, layer.buffer, layer.fresh);
     }
     if (!mHost.connected()) {
-        mDisconnected = true;
-        mReconnectWake.notify_all();
+        mReconnector->lost();
     }
 }
 
@@ -295,8 +293,7 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
         if (!mHost.connected()) {
             // The reconnecting thread asks for a frame once the host is back; connecting
             // here would hold up SurfaceFlinger for as long as the host takes to answer.
-            mDisconnected = true;
-            mReconnectWake.notify_all();
+            mReconnector->lost();
             return;
         }
         syncGenerationLocked();
@@ -722,8 +719,7 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
         }
 
         if (!mHost.connected()) {
-            mDisconnected = true;
-            mReconnectWake.notify_all();
+            mReconnector->lost();
         }
         refreshAt = mResizeGate.nextDeadline();
         if (releaseAt && (!refreshAt || *releaseAt < *refreshAt)) {
@@ -735,9 +731,7 @@ void TaskComposer::compose(Frame& frame, double presentedMs) {
     if (refreshAt) {
         // SurfaceFlinger presents only when something changes; a held task whose app never
         // draws still has to be sent once its time is up.
-        std::lock_guard<std::mutex> lock(mReconnectMutex);
-        mRefreshAtMs = std::max<int64_t>(*refreshAt, 1);
-        mReconnectWake.notify_all();
+        mReconnector->refreshAt(*refreshAt);
     }
     send(outbox);
 }
@@ -793,44 +787,16 @@ void TaskComposer::refreshNow() {
     }
 }
 
-void TaskComposer::reconnectLoop() {
-    std::unique_lock<std::mutex> wait(mReconnectMutex);
-    while (!mStopping) {
-        if (!mDisconnected) {
-            if (mRefreshAtMs != 0) {
-                const int64_t left = mRefreshAtMs - steadyMs();
-                if (left <= 0) {
-                    mRefreshAtMs = 0;
-                    wait.unlock();
-                    refreshNow();
-                    wait.lock();
-                    continue;
-                }
-                mReconnectWake.wait_for(wait, std::chrono::milliseconds(std::min<int64_t>(left, 1000)));
-                continue;
-            }
-            mReconnectWake.wait_for(wait, std::chrono::seconds(1));
-            continue;
-        }
-        wait.unlock();
-        // Connecting can take a while; frames go on being dropped meanwhile.
-        auto connection = HostRenderer::open();
-        bool reconnected = false;
-        if (connection) {
-            std::lock_guard<std::mutex> lock(mMutex);
-            mHost.adopt(std::move(connection));
-            syncGenerationLocked();
-            reconnected = true;
-        }
-        if (reconnected) {
-            mDisconnected = false;
-            refreshNow();
-        }
-        wait.lock();
-        if (!reconnected && !mStopping) {
-            mReconnectWake.wait_for(wait, std::chrono::seconds(1));
-        }
+bool TaskComposer::reconnect() {
+    // Connecting can take a while; frames go on being dropped meanwhile.
+    auto connection = HostRenderer::open();
+    if (!connection) {
+        return false;
     }
+    std::lock_guard<std::mutex> lock(mMutex);
+    mHost.adopt(std::move(connection));
+    syncGenerationLocked();
+    return true;
 }
 
 }  // namespace dsa::hwc

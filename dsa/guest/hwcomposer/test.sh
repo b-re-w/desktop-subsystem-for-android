@@ -44,6 +44,10 @@ mkdir -p "$out"
     "$here/src/frame_pipeline.cpp" "$here/tests/frame_pipeline_test.cpp" -pthread -o "$out/frame_pipeline_test"
 "$out/frame_pipeline_test"
 
+"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../device_ports" \
+    "$here/src/reconnector.cpp" "$here/tests/reconnector_test.cpp" -pthread -o "$out/reconnector_test"
+"$out/reconnector_test"
+
 "$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../graphics/include" \
     "$here/tests/shared_color_buffer_test.cpp" -o "$out/shared_color_buffer_test"
 "$out/shared_color_buffer_test"

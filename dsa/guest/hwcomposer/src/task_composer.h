@@ -12,15 +12,13 @@
 
 #pragma once
 
-#include <atomic>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
-#include <thread>
 #include <vector>
 
 #include "channel_messages.h"
@@ -28,6 +26,7 @@
 #include "cpu_upload.h"
 #include "frame_pipeline.h"
 #include "host_renderer.h"
+#include "reconnector.h"
 #include "resize_trace.h"
 #include "task_layout.h"
 #include "unique_fd.h"
@@ -165,7 +164,8 @@ class TaskComposer {
     uint32_t sharedHandleLocked(const BufferRef& buffer);
     void releaseOutputLocked(Output& output);
     void syncGenerationLocked();
-    void reconnectLoop();
+    // Tries once to reach the host renderer, and takes the connection when it does.
+    bool reconnect();
     // Asks SurfaceFlinger for a new frame.
     void refreshNow();
     void send(const std::vector<std::vector<uint8_t>>& outbox);
@@ -195,16 +195,9 @@ class TaskComposer {
     RefreshRequest mRefresh;
 
     // Reaches the host again after the connection broke, then asks for a frame. It also asks
-    // for a frame when a task held back after a resize has waited long enough to be logged
-    // (mRefreshAtMs).
-    std::mutex mReconnectMutex;
-    std::condition_variable mReconnectWake;
-    bool mStopping = false;
-    // Steady clock milliseconds; 0 for none. Guarded by mReconnectMutex.
-    int64_t mRefreshAtMs = 0;
-    // Starts true: the first connection is made in the background too.
-    std::atomic<bool> mDisconnected{true};
-    std::thread mReconnector;
+    // for a frame when a task held back after a resize has waited long enough to be logged.
+    // Made in the constructor and stopped first in the destructor.
+    std::unique_ptr<Reconnector> mReconnector;
     // Last, so it is stopped, and its frame finished, before anything it uses goes.
     FramePipeline mPipeline;
 };

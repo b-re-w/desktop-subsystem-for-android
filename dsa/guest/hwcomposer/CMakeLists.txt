@@ -89,9 +89,11 @@ add_executable(dsa-hwcomposer
     src/host_stream.cpp
     src/refresh_rates.cpp
     src/resize_trace.cpp
+    src/reconnector.cpp
     src/task_composer.cpp
     src/task_layout.cpp
     src/vsync_thread.cpp
+    ${REPO_DIR}/dsa/guest/device_ports/system_port_news.cpp
     ${AIDL_SOURCES}
     ${PROTOCOL_CPP}/control.pb.cc
     # renderControl, the host renderer's control protocol.
