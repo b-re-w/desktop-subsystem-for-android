@@ -223,6 +223,10 @@
  * which driver it is, through the host's kernel; where it shows none, the check passes over it.
  * 52. The node's device is on the bus the host says it is on, under /sys/dev/char.
  *
+ * Then it checks that the kernel's timer goes off on time: 53. it sleeps a millisecond again and
+ * again, says what one sleep took, and on average one takes less than two. A host whose waits
+ * end on its own clock's tick (15.6 ms on Windows by default) would make each sleep that long.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -253,6 +257,12 @@
 /* How many of its instructions have a probe. */
 #define PROBES		18
 #define EVENT_SIZE	72
+/*
+ * The fifty-third check: how many sleeps of a millisecond, and the nanoseconds one may take on
+ * average, a millisecond late at most.
+ */
+#define SLEEPS		200
+#define MOST_SLEEP	2000000
 #define SET_BPF		0x40042408
 #define BPF_PROBE	2
 #define BPF_EVENT	5
@@ -4189,6 +4199,36 @@ pressure_done:
 	movq	%r13, %rdi
 	syscall
 render_done:
+
+	movl	$53, check_now(%rip)
+	/* 53. A millisecond's sleep, again and again, ends on time. */
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$SLEEPS, %r12d
+1:	movl	$35, %eax		/* nanosleep */
+	leaq	millisecond(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	movl	$78, %ebx
+	testq	%rax, %rax
+	jnz	check_failed
+	decl	%r12d
+	jnz	1b
+	movl	$SLEEPS, %ecx
+	leaq	sleep_cost(%rip), %rsi
+	movl	$(sleep_cost_end - sleep_cost), %edx
+	leaq	sleep_digits_end(%rip), %rdi
+	call	say_cost
+	/* say_cost read the clock into `ended`: the whole time, in nanoseconds. */
+	movq	ended(%rip), %rax
+	subq	began(%rip), %rax
+	imulq	$1000000000, %rax, %rax
+	addq	ended + 8(%rip), %rax
+	subq	began + 8(%rip), %rax
+	movl	$79, %ebx
+	cmpq	$(SLEEPS * MOST_SLEEP), %rax
+	jae	check_failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -8430,6 +8470,9 @@ long_sleep:
 	.quad	60, 0
 short_sleep:
 	.quad	0, 20000000
+/* The fifty-third check's sleep. */
+millisecond:
+	.quad	0, 1000000
 proc_name:
 	.asciz	"proc"
 proc_dir:
@@ -8629,6 +8672,11 @@ datagram_cost:
 datagram_digits_end:
 	.ascii	" ns\n"
 datagram_cost_end:
+sleep_cost:
+	.ascii	"init: a sleep of a millisecond took            "
+sleep_digits_end:
+	.ascii	" ns\n"
+sleep_cost_end:
 names_line:
 	.ascii	"init: another computer answered a datagram\n"
 names_line_end:

@@ -148,6 +148,62 @@ fn fr48_a_kernel_with_nothing_to_run_waits_in_the_host_until_its_timer_runs_out(
 }
 
 #[test]
+fn fr48_a_timer_of_a_millisecond_goes_off_on_time_and_not_on_the_hosts_clock_tick() {
+    let _alone = alone();
+    // Asks for the timer a millisecond from now, waits for its interrupt and clears it, again
+    // and again, reading the kernel's clock before the first and after the last, and halts with
+    // the microseconds one round took on average. A host whose timed waits end on its clock's
+    // tick (15.6 ms on Windows by default) would make each round a tick long.
+    const ROUNDS: u32 = 200;
+    const MILLISECOND: u32 = 1_000_000;
+    let mut code: Vec<u8> = vec![
+        0x53, // push rbx
+        0x48, 0x89, 0xfb, // mov rbx, rdi
+        0x41, 0x54, // push r12
+        0x41, 0x56, // push r14: the stack is 16 bytes aligned again
+        0xff, 0x53, 0x40, // call [rbx + 64]: clock
+        0x49, 0x89, 0xc6, // mov r14, rax
+        0x41, 0xbc, // mov r12d, ROUNDS
+    ];
+    code.extend(ROUNDS.to_le_bytes());
+    let round = code.len();
+    code.push(0xbf); // mov edi, a millisecond
+    code.extend(MILLISECOND.to_le_bytes());
+    code.extend([
+        0xff, 0x53, 0x48, // call [rbx + 72]: timer
+        0xff, 0x53, 0x50, // call [rbx + 80]: idle
+        0x48, 0x8b, 0x43, 0x38, // mov rax, [rbx + 56]: the word of waiting interrupts
+        0x48, 0xc7, 0x00, 0, 0, 0, 0, // mov qword [rax], 0: taken
+        0x41, 0xff, 0xcc, // dec r12d
+        0x75, 0, // jnz round
+    ]);
+    let after = code.len();
+    code[after - 1] = (round as isize - after as isize) as i8 as u8;
+    code.extend([
+        0xff, 0x53, 0x40, // call [rbx + 64]: clock
+        0x4c, 0x29, 0xf0, // sub rax, r14: the nanoseconds of all rounds
+        0x31, 0xd2, // xor edx, edx
+        0xb9, // mov ecx, the nanoseconds in a microsecond of each round
+    ]);
+    code.extend((ROUNDS * 1000).to_le_bytes());
+    code.extend([
+        0x48, 0xf7, 0xf1, // div rcx
+        0x89, 0xc7, // mov edi, eax
+        0xff, 0x53, 0x30, // call [rbx + 48]: halt
+        0x0f, 0x0b, // ud2
+    ]);
+    let Ended::Halted(round_micros) = run(&image_of(&code), &options(), &mut |_| {}).unwrap()
+    else {
+        panic!("the kernel's code faulted");
+    };
+    // Never before its time, and on average under a millisecond late.
+    assert!(
+        (1000..2000).contains(&round_micros),
+        "a round of a 1 ms timer took {round_micros} µs on average over {ROUNDS} rounds"
+    );
+}
+
+#[test]
 fn fr48_a_processor_the_kernel_starts_runs_on_a_thread_of_its_own_and_interrupts_another() {
     let _alone = alone();
     // The first processor starts the second at `second`, halts with 99 if it could not, and
