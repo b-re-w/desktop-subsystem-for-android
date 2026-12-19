@@ -18,6 +18,7 @@
 #include <linux/string.h>
 
 #include <asm/host.h>
+#include <asm/host_pages.h>
 #include <asm/current.h>
 #include <asm/exec.h>
 #include <asm/pass.h>
@@ -113,6 +114,7 @@ int copy_thread(struct task_struct *task, const struct kernel_clone_args *args)
 		thread->pass_filter = NULL;
 		/* The new host thread's own pages are set aside when it first runs (mm/host.c). */
 		thread->host_pages = 0;
+		thread->host_mm = NULL;
 		hosted_pass_clone(task, args->flags);
 	}
 	thread->sp = (unsigned long)frame;
@@ -157,6 +159,8 @@ void exit_thread(struct task_struct *task)
 	if (task->thread.guest)
 		hosted_host->guest_close(task->thread.guest);
 	task->thread.guest = 0;
+	/* Its pages go once the host thread is gone from them. */
+	hosted_host_thread_pages_gone(task);
 	/* The next host thread starts with no breakpoint. */
 	memset(task->thread.debug_given, 0, sizeof(task->thread.debug_given));
 	/* A task that ends before it ran still has what it was to start with. */

@@ -8,14 +8,15 @@
 //! A question is a stream of bytes from the kernel's process and back ([`pair`]). A DNS message
 //! goes over it as it does over TCP, behind its length in two bytes.
 
-#[path = "names.mingw.rs"]
+#[cfg_attr(windows, path = "names.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "names.linux.rs")]
 mod host;
 
 pub(crate) use host::{open, pair, value};
 
-use dsx_names::host::WindowsResolver;
 use dsx_names::{response_of, HostResolver};
 use dsx_syscall::channel::Names;
+use host::Resolver;
 use std::io::{Read, Result, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -69,7 +70,7 @@ fn answer_one(pipe: &mut (impl Read + Write), datagrams: bool) -> Result<()> {
     let mut query = vec![0; u16::from_be_bytes(length).into()];
     pipe.read_exact(&mut query)?;
     let answer = dsx_names::answer(&query, !datagrams, |_, question| {
-        response_of(question, WindowsResolver.resolve(question, &query))
+        response_of(question, Resolver.resolve(question, &query))
     });
     // What is no question has no answer.
     let answer = answer.ok_or(std::io::ErrorKind::InvalidData)?;

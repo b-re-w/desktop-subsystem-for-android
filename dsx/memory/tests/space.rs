@@ -101,7 +101,7 @@ fn fr48_a_process_attaches_only_the_pieces_of_the_pool_it_was_given() {
     space
         .apply(
             &compartment,
-            &[
+            [
                 give(VIEW),
                 give(2 * VIEW),
                 map(AT, 2, last, Access::READ_WRITE),
@@ -123,7 +123,7 @@ fn fr48_a_process_attaches_only_the_pieces_of_the_pool_it_was_given() {
     space
         .apply(
             &compartment,
-            &[
+            [
                 Change::Unmap {
                     guest: AT,
                     pages: 2,
@@ -145,7 +145,7 @@ fn fr48_a_process_attaches_only_the_pieces_of_the_pool_it_was_given() {
 
     // A page of the piece the process kept is attached again, and its view is back.
     space
-        .apply(&compartment, &[map(AT, 1, last + 1, Access::READ)])
+        .apply(&compartment, [map(AT, 1, last + 1, Access::READ)])
         .unwrap();
     assert_eq!(pieces(&there), [2 * VIEW]);
     there.read(2 * VIEW, &mut read).unwrap();
@@ -198,7 +198,7 @@ fn pieces(pool: &Pool) -> Vec<u64> {
 fn fr48_a_mapping_attaches_the_pool_pages_at_the_guest_address_in_one_call() {
     let (mut space, compartment) = space();
     space
-        .apply(&compartment, &[map(AT, 8, 3, Access::READ_WRITE)])
+        .apply(&compartment, [map(AT, 8, 3, Access::READ_WRITE)])
         .unwrap();
     assert_eq!(*compartment.calls.borrow(), ["attach 0x400000+8 pool 3 rw"]);
     assert_eq!(space.pages(), 8);
@@ -215,14 +215,14 @@ fn fr48_a_private_copy_of_one_shared_page_leaves_its_neighbours_shared() {
     let (mut space, compartment) = space();
     // After a fork: eight pages shared with the other process, read-only.
     space
-        .apply(&compartment, &[map(AT, 8, 0, Access::READ)])
+        .apply(&compartment, [map(AT, 8, 0, Access::READ)])
         .unwrap();
     compartment.calls.borrow_mut().clear();
     // A write to the third page: the kernel gives this process its own copy, pool page 20.
     space
         .apply(
             &compartment,
-            &[map(AT + 2 * PAGE, 1, 20, Access::READ_WRITE)],
+            [map(AT + 2 * PAGE, 1, 20, Access::READ_WRITE)],
         )
         .unwrap();
     assert_eq!(
@@ -243,7 +243,7 @@ fn fr48_a_private_copy_of_one_shared_page_leaves_its_neighbours_shared() {
 fn fr48_pages_that_are_attached_as_the_kernel_wants_them_are_left_alone() {
     let (mut space, compartment) = space();
     space
-        .apply(&compartment, &[map(AT, 8, 0, Access::READ_WRITE)])
+        .apply(&compartment, [map(AT, 8, 0, Access::READ_WRITE)])
         .unwrap();
     compartment.calls.borrow_mut().clear();
     // The kernel tells of the same pages again, whole, in part, and with one page behind them.
@@ -252,7 +252,7 @@ fn fr48_pages_that_are_attached_as_the_kernel_wants_them_are_left_alone() {
         map(AT + 3 * PAGE, 2, 3, Access::READ_WRITE),
         map(AT + 6 * PAGE, 3, 6, Access::READ_WRITE),
     ];
-    space.apply(&compartment, &again).unwrap();
+    space.apply(&compartment, again).unwrap();
     assert_eq!(
         *compartment.calls.borrow(),
         ["attach 0x408000+1 pool 8 rw"],
@@ -264,7 +264,7 @@ fn fr48_pages_that_are_attached_as_the_kernel_wants_them_are_left_alone() {
     space
         .apply(
             &compartment,
-            &[
+            [
                 map(AT + 2 * PAGE, 1, 20, Access::READ_WRITE),
                 map(AT, 8, 0, Access::READ_WRITE),
             ],
@@ -280,7 +280,7 @@ fn fr48_pages_that_are_attached_as_the_kernel_wants_them_are_left_alone() {
     compartment.calls.borrow_mut().clear();
     // The same pages with another access are not as they were.
     space
-        .apply(&compartment, &[map(AT, 2, 0, Access::READ)])
+        .apply(&compartment, [map(AT, 2, 0, Access::READ)])
         .unwrap();
     assert_eq!(*compartment.calls.borrow(), ["attach 0x400000+2 pool 0 r"]);
     assert_eq!(
@@ -295,7 +295,7 @@ fn fr48_a_cleared_address_space_has_nothing_attached_and_takes_new_pages() {
     space
         .apply(
             &compartment,
-            &[
+            [
                 map(AT, 2, 0, Access::READ),
                 map(AT + 2 * PAGE, 1, 9, Access::READ_WRITE),
                 map(AT + 8 * PAGE, 1, 10, Access::READ),
@@ -315,7 +315,7 @@ fn fr48_a_cleared_address_space_has_nothing_attached_and_takes_new_pages() {
     assert_eq!(space.pages(), 0);
     compartment.calls.borrow_mut().clear();
     space
-        .apply(&compartment, &[map(AT, 1, 0, Access::READ)])
+        .apply(&compartment, [map(AT, 1, 0, Access::READ)])
         .unwrap();
     assert_eq!(*compartment.calls.borrow(), ["attach 0x400000+1 pool 0 r"]);
     space.clear(&compartment).unwrap();
@@ -328,7 +328,7 @@ fn fr48_an_unmapping_detaches_only_what_is_attached_and_keeps_the_rest() {
     space
         .apply(
             &compartment,
-            &[
+            [
                 map(AT, 4, 0, Access::READ_WRITE),
                 map(AT + 4 * PAGE, 4, 10, Access::READ_EXECUTE),
             ],
@@ -338,7 +338,7 @@ fn fr48_an_unmapping_detaches_only_what_is_attached_and_keeps_the_rest() {
     space
         .apply(
             &compartment,
-            &[Change::Unmap {
+            [Change::Unmap {
                 guest: AT + 3 * PAGE,
                 pages: 2,
             }],
@@ -360,7 +360,7 @@ fn fr48_an_unmapping_detaches_only_what_is_attached_and_keeps_the_rest() {
     space
         .apply(
             &compartment,
-            &[Change::Unmap {
+            [Change::Unmap {
                 guest: AT + 3 * PAGE,
                 pages: 2,
             }],
@@ -444,7 +444,7 @@ fn fr48_a_word_of_the_process_is_reached_where_the_process_has_it() {
     space
         .apply(
             &compartment,
-            &[
+            [
                 given,
                 map(AT, 1, VIEW / PAGE, Access::READ_WRITE),
                 map(AT + PAGE, 1, VIEW / PAGE + 1, Access::READ),

@@ -249,10 +249,10 @@ fn nfr1_an_address_space_lets_go_of_the_pages_it_no_longer_has() {
         guest: GUEST + from * PAGE,
         pages,
     };
-    space.apply(&Touches, &[map(0, 16), unmap(4, 12)]).unwrap();
+    space.apply(&Touches, [map(0, 16), unmap(4, 12)]).unwrap();
     assert_eq!(held(&pool, 0, 4), 4, "what is attached stays");
     assert_eq!(held(&pool, 4 * PAGE, 12), 0, "what was unmapped does not");
-    space.apply(&Touches, &[map(16, 4)]).unwrap();
+    space.apply(&Touches, [map(16, 4)]).unwrap();
     assert_eq!(held(&pool, 0, 4), 0, "nor what another page replaced");
     space.clear(&Touches).unwrap();
     assert_eq!(

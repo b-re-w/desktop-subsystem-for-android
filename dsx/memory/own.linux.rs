@@ -42,7 +42,7 @@ pub(crate) unsafe fn map_fixed(
 
 /// Moves the private pages of the `len` bytes at `from` to `to`, in place of what is there,
 /// without copying them. `from` keeps an empty mapping of the same kind when `keep` says so, and
-/// is unmapped otherwise.
+/// has nothing there otherwise ([`unmap`]).
 ///
 /// The host moves only what one mapping of its holds; pages that came to lie side by side from
 /// different places may be in several, and then move one by one.
@@ -77,10 +77,15 @@ pub(crate) unsafe fn move_pages(from: u64, len: u64, to: u64, keep: bool) -> Res
                 call(from + done, crate::PAGE, to + done)?;
                 done += crate::PAGE;
             }
-            Ok(())
         }
-        moved => moved,
+        moved => moved?,
     }
+    if keep {
+        return Ok(());
+    }
+    // The host left the addresses free: they get an empty mapping, as any the process lets go.
+    // SAFETY: the caller's contract; nothing is there any more.
+    unsafe { unmap(from, len) }
 }
 
 /// Changes what the guest's code may do with the `len` bytes at `address`.
@@ -96,17 +101,29 @@ pub(crate) unsafe fn protect(address: u64, len: u64, protection: libc::c_int) ->
     Ok(())
 }
 
-/// Takes away what is mapped in the `len` bytes at `address`.
+/// Takes away what is mapped in the `len` bytes at `address`, and leaves an empty mapping there:
+/// private, with no access and no memory behind it, which any touch faults on as on nothing.
+///
+/// The addresses stay taken so that nothing of the host process's own ever lands on them: in a
+/// guest process every address outside the host's own pages (`[host]`) is the guest's, and the
+/// host's kernel places a mapping that names no address (the C library's memory, a thread's
+/// stack) only where the process has nothing. The host's own pages are then the one place left.
 ///
 /// # Safety
 ///
 /// The bytes are the caller's, and nothing uses them any more.
 pub(crate) unsafe fn unmap(address: u64, len: u64) -> Result<()> {
     // SAFETY: the caller's contract.
-    if unsafe { libc::munmap(address as *mut libc::c_void, len as usize) } != 0 {
-        return Err(Error::last_os_error());
+    unsafe {
+        map_fixed(
+            address,
+            len,
+            libc::PROT_NONE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+            -1,
+            0,
+        )
     }
-    Ok(())
 }
 
 /// The shelf: the places of the process's own pages.
