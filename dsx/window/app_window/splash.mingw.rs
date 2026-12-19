@@ -2,7 +2,7 @@
 //! splash background of the user's theme. The guest's own splash screen, in the app's colours,
 //! replaces it with the first frame. The drawing itself is the shared core's `compositor::splash`.
 
-use dsx_window::compositor::{caption, splash};
+use crate::compositor::{caption, splash};
 use windows_sys::Win32::Graphics::Gdi::{
     DeleteObject, GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
 };
@@ -61,12 +61,12 @@ fn full_icon(icons: &ProgramIcons) -> Option<(Vec<u8>, (u32, u32))> {
         Some(icon) => icon.icon_png.as_slice(),
         None => rcdata(icons.splash)?,
     };
-    let (width, height) = crate::compositor::widgets::png::size(png)?;
+    let (width, height) = crate::compositor::png::size(png)?;
     if width > MAX_SPLASH_SOURCE || height > MAX_SPLASH_SOURCE {
         return None;
     }
-    let pixels = crate::compositor::widgets::png::with_com(|| {
-        let decoder = crate::compositor::widgets::png::Decoder::new().ok()?;
+    let pixels = crate::compositor::png::with_com(|| {
+        let decoder = crate::compositor::png::Decoder::new().ok()?;
         decoder.decode(png, width, height).ok()
     })?;
     Some((pixels, (width, height)))
@@ -81,15 +81,15 @@ fn full_icon(icons: &ProgramIcons) -> Option<(Vec<u8>, (u32, u32))> {
 /// as it is.
 pub fn caption_icon_pixels(icons: &ProgramIcons, side: u32) -> Option<Vec<u8>> {
     let png = rcdata(icons.caption)?;
-    let (width, height) = crate::compositor::widgets::png::size(png)?;
+    let (width, height) = crate::compositor::png::size(png)?;
     if side == 0 || width == 0 || height == 0 {
         return None;
     }
     if width > MAX_SPLASH_SOURCE || height > MAX_SPLASH_SOURCE {
         return None;
     }
-    let pixels = crate::compositor::widgets::png::with_com(|| {
-        let decoder = crate::compositor::widgets::png::Decoder::new().ok()?;
+    let pixels = crate::compositor::png::with_com(|| {
+        let decoder = crate::compositor::png::Decoder::new().ok()?;
         decoder.decode(png, width, height).ok()
     })?;
     Some(caption::caption_icon(&pixels, width, height, side, true))
