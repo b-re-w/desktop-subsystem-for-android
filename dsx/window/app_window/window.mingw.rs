@@ -372,11 +372,14 @@ const ICON_ID: usize = 1;
 /// The title bar band a task window shows on a monitor of `dpi` (96 is 100%), in its pixels,
 /// with its height over an app that draws its own title bar: the band a window there reports
 /// when it opens ([`super::caption::CaptionWindow::report_height`]), which the window manager
-/// tells the guest for each monitor before any window opens on it.
-pub fn caption_band_at(dpi: u32) -> crate::compositor::caption::CaptionBand {
+/// tells the guest for each monitor before any window opens on it, by the guest's `model`.
+pub fn caption_band_at(
+    dpi: u32,
+    model: &crate::compositor::display_model::DisplayModel,
+) -> crate::compositor::caption::CaptionBand {
     let dpi = dpi.max(96);
     let height = super::caption::title_bar_height(TASK_STYLE, TASK_EX_STYLE, dpi);
-    crate::compositor::caption::window_band(height, dpi, false, looks().window.model)
+    crate::compositor::caption::window_band(height, dpi, false, model)
 }
 
 fn wide(text: &str) -> Vec<u16> {

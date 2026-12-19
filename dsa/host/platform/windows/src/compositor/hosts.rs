@@ -1534,7 +1534,7 @@ impl Platform for Desktop {
     }
 
     fn caption_band_at(&mut self, dpi: u32) -> CaptionBand {
-        crate::app_window::window::caption_band_at(dpi)
+        crate::app_window::window::caption_band_at(dpi, &dsa_host_core::DISPLAY_MODEL)
     }
 
     fn records(&mut self) -> Option<std::path::PathBuf> {
