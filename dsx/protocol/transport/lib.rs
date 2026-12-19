@@ -29,6 +29,7 @@ pub mod accept_wait;
 pub mod listen_wake;
 pub mod local;
 pub mod memory;
+pub mod shared;
 pub mod stop;
 pub mod stream;
 
@@ -147,6 +148,26 @@ pub trait Connection: Send {
     /// every later one. A `send` that waits for a peer that takes nothing more fails at once
     /// too, on this handle and on a sender's. An error when the platform cannot make one (out of handles).
     fn closer(&self) -> Result<Closer, TransportError>;
+
+    /// The memory this connection's peer maps too, once it has some: where large data goes
+    /// instead of through the connection. `None` for a transport that has no such memory, or
+    /// before the peer has made it.
+    fn shared_memory(&self) -> Option<std::sync::Arc<dyn SharedMemory>> {
+        None
+    }
+}
+
+/// Memory that both ends of a connection map, so that what one writes there the other reads
+/// without a copy through the connection. Its layout is for the two ends to agree on.
+pub trait SharedMemory: Send + Sync {
+    /// The memory's first byte in this process. It stays there for as long as this lives.
+    fn as_ptr(&self) -> *mut u8;
+    /// How many bytes it has.
+    fn len(&self) -> usize;
+    /// Whether it has none; never, for memory that was shared.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 /// The sending half of a [`Connection`], from [`Connection::try_clone_sender`].
