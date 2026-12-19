@@ -818,7 +818,22 @@ impl Spaces for Guests {
     fn socket(&self, thread: u64, ipv6: bool, datagrams: bool) -> std::io::Result<usize> {
         let (_, known) = (self.thread(thread)).ok_or(std::io::ErrorKind::NotFound)?;
         let known = locked(&known);
-        let kind = Socket { ipv6, datagrams };
+        let kind = Socket {
+            ipv6,
+            datagrams,
+            echoes: false,
+        };
+        known.guest.socket(&known.channel, kind)
+    }
+
+    fn echoes(&self, thread: u64, ipv6: bool) -> std::io::Result<usize> {
+        let (_, known) = (self.thread(thread)).ok_or(std::io::ErrorKind::NotFound)?;
+        let known = locked(&known);
+        let kind = Socket {
+            ipv6,
+            datagrams: false,
+            echoes: true,
+        };
         known.guest.socket(&known.channel, kind)
     }
 

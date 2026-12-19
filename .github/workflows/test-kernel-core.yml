@@ -424,6 +424,10 @@ jobs:
             echo "the program was not told the host's addresses" >&2
             exit 1
           fi
+          if ! grep -q "init: the host's networks are links of the guest's, and folders in /sys/class/net" "$RUNNER_TEMP/guest.txt"; then
+            echo "the host's networks were not among the guest's links, its IPv4 addresses, or /sys/class/net" >&2
+            exit 1
+          fi
           if ! grep -q "init: what was sent to a group came to its member" "$RUNNER_TEMP/guest.txt"; then
             echo "the program did not get what was sent to the group it joined" >&2
             exit 1
@@ -432,8 +436,20 @@ jobs:
             echo "a connection that left the guest could not be ended by another program" >&2
             exit 1
           fi
+          if ! grep -q "init: datagrams through the host ended when another program ended them" "$RUNNER_TEMP/guest.txt"; then
+            echo "a socket for datagrams that left the guest could not be ended by another program" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the host answered an echo request of ICMP" "$RUNNER_TEMP/guest.txt"; then
+            echo "an echo request of ICMP that a guest's program sent was not answered through the host" >&2
+            exit 1
+          fi
           if ! grep -q "init: the guest's own routes come before the host" "$RUNNER_TEMP/guest.txt"; then
             echo "a program's network did not go by the guest's own routes" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "$RUNNER_TEMP/guest.txt"; then
+            echo "the guest's rules did not tell a forbidden way from one that is the host's" >&2
             exit 1
           fi
           if ! grep -q "init: the host's resolver answered a name" "$RUNNER_TEMP/guest.txt"; then
@@ -488,7 +504,7 @@ jobs:
           printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way"; do
+          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's"; do
             if ! grep -q "$line" "$RUNNER_TEMP/inside.txt"; then
               echo "the kernel's first program did not run to its end in the container" >&2
               exit 1

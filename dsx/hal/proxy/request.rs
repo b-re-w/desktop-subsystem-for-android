@@ -70,32 +70,83 @@ impl<'a> Request<'a> {
 
     /// The request as a proxy has it.
     pub(crate) fn for_proxy(&self) -> Vec<u8> {
-        self.written(self.target, |_| true)
+        self.written(self.method, self.target, |_| true, None, false)
+    }
+
+    /// The request as a proxy has it, with who the user is (`authorization`, the field's value)
+    /// in place of what the program said. Unless it is the `last` step, the connection stays for
+    /// the next.
+    pub(crate) fn for_proxy_signed(&self, authorization: &str, last: bool) -> Vec<u8> {
+        let keeps = |name: &str| !name.eq_ignore_ascii_case("Proxy-Authorization");
+        self.written(self.method, self.target, keeps, Some(authorization), !last)
+    }
+
+    /// A request for the same with nothing after its head (`HEAD`), which goes in place of one
+    /// that has something after it while the proxy hears who the user is: the program sends that
+    /// over the connection itself, after its head, only once.
+    pub(crate) fn stand_in(&self, authorization: &str) -> Vec<u8> {
+        let keeps = |name: &str| {
+            ![
+                "Proxy-Authorization",
+                "Content-Length",
+                "Transfer-Encoding",
+                "Expect",
+            ]
+            .iter()
+            .any(|other| name.eq_ignore_ascii_case(other))
+        };
+        self.written("HEAD", self.target, keeps, Some(authorization), true)
     }
 
     /// The request as the destination itself has it.
     pub(crate) fn for_origin(&self) -> Vec<u8> {
         let path = with_root(self.path);
-        self.written(&path, |name| {
-            !name.eq_ignore_ascii_case("Proxy-Authorization")
+        let keeps = |name: &str| !name.eq_ignore_ascii_case("Proxy-Authorization");
+        self.written(self.method, &path, keeps, None, false)
+    }
+
+    /// Whether the program says itself who it is to the proxy.
+    pub(crate) fn signs(&self) -> bool {
+        (self.fields.iter()).any(|(name, _)| name.eq_ignore_ascii_case("Proxy-Authorization"))
+    }
+
+    /// Whether something comes after the head, which the program sends itself.
+    pub(crate) fn has_body(&self) -> bool {
+        self.fields.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("Transfer-Encoding")
+                || (name.eq_ignore_ascii_case("Content-Length") && value.trim() != "0")
         })
     }
 
     /// One connection goes to one destination, so the next request, which may be for another, is
     /// to come over the next connection: whoever answers closes this one then. Not so a tunnel,
-    /// nor one that becomes something else than HTTP.
-    fn written(&self, target: &str, keeps: impl Fn(&str) -> bool) -> Vec<u8> {
+    /// nor one that becomes something else than HTTP, nor one that `stays` for the next step of
+    /// saying who the user is.
+    fn written(
+        &self,
+        method: &str,
+        target: &str,
+        keeps: impl Fn(&str) -> bool,
+        authorization: Option<&str>,
+        stays: bool,
+    ) -> Vec<u8> {
         let is = |name: &str, other: &str| name.eq_ignore_ascii_case(other);
-        let stays = self.tunnel || self.fields.iter().any(|(name, _)| is(name, "Upgrade"));
-        let mut head = format!("{} {target} {}\r\n", self.method, self.version);
+        let upgrades = self.fields.iter().any(|(name, _)| is(name, "Upgrade"));
+        let theirs = self.tunnel || upgrades;
+        let mut head = format!("{method} {target} {}\r\n", self.version);
         for (name, value) in &self.fields {
             let about_staying =
                 is(name, "Connection") || is(name, "Proxy-Connection") || is(name, "Keep-Alive");
-            if keeps(name) && (stays || !about_staying) {
+            if keeps(name) && (theirs || !about_staying) {
                 head.extend([name, ": ", value, "\r\n"]);
             }
         }
-        if !stays {
+        if let Some(authorization) = authorization {
+            head.extend(["Proxy-Authorization: ", authorization, "\r\n"]);
+        }
+        if stays && !theirs {
+            head.push_str("Proxy-Connection: keep-alive\r\n");
+        } else if !theirs {
             head.push_str("Connection: close\r\n");
         }
         head.push_str("\r\n");
