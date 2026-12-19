@@ -490,6 +490,14 @@ struct hosted_host {
 	 * with `datagrams`. The end comes without one when there is no answer.
 	 */
 	long (*names_open)(unsigned long thread, unsigned long datagrams);
+	/*
+	 * A connection to the proxy that the process of the guest thread `thread` is, any one
+	 * there is, for a program of the guest. Returns a number as link_open does, for a connection
+	 * that is made already, or a negative error number. Once the beginning of a request has
+	 * been sent over it (a CONNECT, or a request for a whole address), the process finds the
+	 * way there as the host's settings have it, and the connection goes there from then on.
+	 */
+	long (*proxy_open)(unsigned long thread);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */

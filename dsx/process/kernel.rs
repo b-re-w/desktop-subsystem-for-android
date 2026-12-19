@@ -196,6 +196,24 @@ impl Guest {
         Ok(ours)
     }
 
+    /// Has the process find the way for the requests that a program sends to a proxy, and returns
+    /// the kernel's end of the pipe they go over ([`dsx_kernel::links::Links::through`]).
+    pub fn proxy(&self) -> Result<OwnedHandle> {
+        let (ours, theirs) = names::pair()?;
+        let pipe = self.peer.give(names::value(&theirs))?;
+        let control = self.control.lock().unwrap_or_else(|held| held.into_inner());
+        if control.next() != Some(Request::Spawned) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        control.reply(Reply::Proxy(pipe));
+        Ok(ours)
+    }
+
+    /// A handle of this process's own to what the process has as `handle`.
+    pub fn fetch(&self, handle: usize) -> Result<usize> {
+        self.peer.fetch(handle)
+    }
+
     /// Waits for the process to end and returns how it ended.
     pub fn wait(self) -> Result<ExitStatus> {
         self.ended

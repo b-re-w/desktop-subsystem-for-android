@@ -11,7 +11,7 @@
 #[path = "names.mingw.rs"]
 mod host;
 
-pub(crate) use host::{pair, value};
+pub(crate) use host::{open, pair, value};
 
 use dsx_names::host::WindowsResolver;
 use dsx_names::{response_of, HostResolver};
@@ -48,7 +48,7 @@ impl Drop for Asking {
 /// it. That side sees the end at once when this cannot.
 pub(crate) fn answer(names: Names) {
     // SAFETY: the kernel's process gave this process the handle, for this alone.
-    let mut pipe = unsafe { host::open(names.pipe) };
+    let mut pipe = unsafe { open(names.pipe) };
     let Some(asking) = Asking::new() else {
         return;
     };

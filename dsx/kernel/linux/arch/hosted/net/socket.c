@@ -390,9 +390,12 @@ static int begin(struct socket *sock, const struct hosted_address *to)
 	if (error)
 		return error;
 	leave_place(sk);
-	link = to->port == HOSTED_NAMES_PORT ?
-		       hosted_names_open(sk, false) :
-		       hosted_host->socket_connect(current->thread.guest,
+	if (hosted_is_proxy(to))
+		link = hosted_proxy_open(sk);
+	else if (to->port == HOSTED_NAMES_PORT)
+		link = hosted_names_open(sk, false);
+	else
+		link = hosted_host->socket_connect(current->thread.guest,
 						   from.port ? &from : NULL, to);
 	if (link < 0)
 		return link;
@@ -435,7 +438,8 @@ static bool is_outside(struct sock *sk, struct sockaddr *uaddr, int length,
 		       struct hosted_address *to)
 {
 	return hosted_leaves(sk, uaddr, length, to) ||
-	       hosted_asks_names(sk, uaddr, length, false, to);
+	       hosted_asks_names(sk, uaddr, length, false, to) ||
+	       hosted_asks_proxy(sk, uaddr, length, to);
 }
 
 static int connect_locked(struct socket *sock, struct sockaddr *uaddr, int length, int flags)

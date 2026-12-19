@@ -479,6 +479,17 @@ impl Spaces for Guests {
         Ok(pipe.into_raw_handle() as usize)
     }
 
+    fn proxy(&self, thread: u64) -> std::io::Result<(usize, dsx_kernel::links::Fetch)> {
+        let gone = std::io::ErrorKind::NotFound;
+        let space = self.held().threads.get(&thread).map(|(space, _)| *space);
+        let space = space.and_then(|space| self.space(space)).ok_or(gone)?;
+        // The thread may be one that runs now, so it is not asked.
+        let guest = locked(&space).guest.clone().ok_or(gone)?;
+        let pipe = guest.proxy()?;
+        let fetch = Box::new(move |socket| guest.fetch(socket));
+        Ok((pipe.into_raw_handle() as usize, fetch))
+    }
+
     fn drop_pages(&self, at: u64, pages: u64) {
         let Some(owners) = self.owners.get() else {
             return;

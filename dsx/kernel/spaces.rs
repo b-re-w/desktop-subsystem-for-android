@@ -59,6 +59,15 @@ pub trait Spaces: Sync {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
+    /// The process of `thread` finds the way for a program of the guest that speaks to a proxy, as
+    /// the host has it for each destination: it is the process that the host sees go there.
+    /// Returns one end of a pipe, this process's own and the caller's to close, and what has a
+    /// socket that the process gives over it be this process's ([`crate::links::Links::through`]).
+    /// `thread` may be any thread, also one that runs.
+    fn proxy(&self, _thread: u64) -> std::io::Result<(usize, crate::links::Fetch)> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
     /// The `pages` pages from `at` are free: no space has them, and their bytes are lost.
     fn drop_pages(&self, _at: u64, _pages: u64) {}
 

@@ -123,6 +123,10 @@ pub enum Reply {
     /// Answer the names that are asked for over this pipe. Sent on the process's control channel
     /// only, which then says [`Request::Spawned`] again at once.
     Names(Names),
+    /// Find the way for the requests to a proxy that come over this pipe, one end of it as a handle
+    /// of the process, which is to close it. Sent on the process's control channel only, which then
+    /// says [`Request::Spawned`] again at once.
+    Proxy(usize),
     /// The thread ends. The process and its other threads go on.
     End,
     /// The process ends with this status, whatever its other threads are doing.
@@ -173,6 +177,7 @@ const SET_EXTENDED: u32 = 10;
 const RENEW: u32 = 11;
 const SOCKET: u32 = 12;
 const NAMES: u32 = 13;
+const PROXY: u32 = 14;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -340,6 +345,7 @@ impl Channel {
                 pipe: self.word(0) as usize,
                 datagrams: self.word(1) != 0,
             }),
+            PROXY => Reply::Proxy(self.word(0) as usize),
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
         };
@@ -416,6 +422,7 @@ impl Channel {
             Reply::Names(names) => {
                 self.put(NAMES, &[names.pipe as u64, names.datagrams as u64]);
             }
+            Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
             Reply::WantExtended { at, len } => self.put(WANT_EXTENDED, &[*at, *len]),
             Reply::SetExtended { at, len } => self.put(SET_EXTENDED, &[*at, *len]),
             Reply::Renew {

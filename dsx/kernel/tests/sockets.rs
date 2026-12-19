@@ -503,3 +503,125 @@ mod datagrams {
         }
     }
 }
+
+/// A connection to the proxy the guest's program sees, with the host's program that finds the
+/// way on the other end of the pipe.
+mod through {
+    use super::*;
+    use std::fs::File;
+    use std::os::windows::io::{FromRawHandle, IntoRawHandle, IntoRawSocket, OwnedHandle};
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+    };
+
+    const HEAD: &[u8] = b"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test:443\r\n\r\n";
+
+    /// The kernel's end of a pipe, and the program's.
+    fn pipe(name: &str) -> (usize, File) {
+        let name = format!(r"\\.\pipe\dsx-through-{name}-{}", std::process::id());
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: the name ends with a zero, and each handle is checked and owned.
+        unsafe {
+            let ours = CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null(),
+            );
+            assert_ne!(ours, INVALID_HANDLE_VALUE);
+            let ours = OwnedHandle::from_raw_handle(ours);
+            let theirs = CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            assert_ne!(theirs, INVALID_HANDLE_VALUE);
+            (
+                ours.into_raw_handle() as usize,
+                File::from_raw_handle(theirs),
+            )
+        }
+    }
+
+    /// Reads the request's beginning, and says the socket and what the guest's program is told.
+    fn answer(program: &mut File, socket: u64, told: &[u8]) -> Vec<u8> {
+        let mut length = [0; 4];
+        program.read_exact(&mut length).unwrap();
+        let mut head = vec![0; u32::from_le_bytes(length) as usize];
+        program.read_exact(&mut head).unwrap();
+        let length = (told.len() as u32).to_le_bytes();
+        let said = [&socket.to_le_bytes()[..], &length, told].concat();
+        program.write_all(&said).unwrap();
+        // The kernel's side lets go of the pipe once it has the socket.
+        assert_eq!(program.read(&mut [0]).unwrap_or(0), 0);
+        head
+    }
+
+    #[test]
+    fn fr28_a_request_to_the_proxy_goes_on_over_the_socket_the_host_found() {
+        let guest = Guest::new();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let to = other.local_addr().unwrap();
+        let (pipe, mut program) = pipe("found");
+        let link = (guest.links).through(pipe, Box::new(Ok)).unwrap();
+        assert_eq!(guest.wait(link, MADE | ENDED) & (MADE | ENDED), MADE);
+        let told = b"HTTP/1.1 200 Connection established\r\n\r\n";
+        let host = std::thread::spawn(move || {
+            let socket = TcpStream::connect(to).unwrap().into_raw_socket();
+            answer(&mut program, socket, told)
+        });
+        // What follows the beginning goes to where the host found the way.
+        guest.send(link, &[HEAD, b"hello"].concat());
+        assert_eq!(host.join().unwrap(), HEAD);
+        assert_eq!(guest.receive(link, told.len()), told);
+        let (mut there, _) = other.accept().unwrap();
+        there.set_read_timeout(Some(SOON)).unwrap();
+        let mut came = [0; 5];
+        there.read_exact(&mut came).unwrap();
+        assert_eq!(&came, b"hello");
+        there.write_all(b"world").unwrap();
+        assert_eq!(guest.receive(link, 5), b"world");
+        // The guest's program still sees its side as it connected to it.
+        assert_eq!(guest.links.here(link), None);
+        there.shutdown(Shutdown::Both).unwrap();
+        assert_eq!(guest.receive(link, 1), []);
+        guest.links.close(link);
+    }
+
+    #[test]
+    fn fr28_where_the_host_finds_no_way_the_program_is_told_why_and_the_connection_ends() {
+        let guest = Guest::new();
+        let (pipe, mut program) = pipe("none");
+        let link = (guest.links).through(pipe, Box::new(Ok)).unwrap();
+        let told = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+        let host = std::thread::spawn(move || answer(&mut program, 0, told));
+        guest.send(link, HEAD);
+        assert_eq!(host.join().unwrap(), HEAD);
+        assert_eq!(guest.receive(link, told.len() + 1), told);
+        assert_ne!(guest.wait(link, ENDED) & ENDED, 0);
+        guest.links.close(link);
+    }
+
+    #[test]
+    fn fr28_a_program_that_goes_before_the_way_is_found_holds_up_nobody() {
+        let guest = Guest::new();
+        let (pipe, mut program) = pipe("gone");
+        let link = (guest.links).through(pipe, Box::new(Ok)).unwrap();
+        guest.send(link, &HEAD[..10]);
+        guest.links.close(link);
+        // The host's program sees the end of the pipe.
+        assert_eq!(program.read(&mut [0; 4]).unwrap_or(0), 0);
+    }
+}
