@@ -10,8 +10,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use dsa_host_macos::vsock::{Framing, PortConnections, VsockListener, VsockStream};
-use dsa_host_macos::vz::PortChannels;
+use dsa_host_vm_macos::vsock::{Framing, PortConnections, VsockListener, VsockStream};
+use dsa_host_vm_macos::vz::PortChannels;
 use dsa_transport::stream::FramedConnection;
 use dsa_transport::{Connection, Connector, Listener, Stop, TransportError};
 

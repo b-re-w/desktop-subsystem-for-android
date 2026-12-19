@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use dsa_host_macos::user_disk::{ensure_pstore_disk, raw_disk};
+use dsa_host_vm_macos::user_disk::{ensure_pstore_disk, raw_disk};
 
 mod common;
 use common::{small_vhdx, MIB};

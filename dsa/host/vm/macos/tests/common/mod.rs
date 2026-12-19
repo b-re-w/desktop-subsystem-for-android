@@ -1,6 +1,6 @@
 //! A small VHDX for the tests that read or convert one.
 
-use dsa_host_macos::vhdx::{
+use dsa_host_vm::vhdx_to_raw::{
     guid_bytes, BAT_REGION, FILE_PARAMETERS, LOGICAL_SECTOR_SIZE, METADATA_REGION,
     VIRTUAL_DISK_SIZE,
 };

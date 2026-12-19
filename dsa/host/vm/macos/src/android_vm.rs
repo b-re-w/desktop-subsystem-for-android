@@ -37,7 +37,6 @@ use dsa_host_vm::bootconfig;
 use dsa_host_vm::vm_memory::growth_failed_line;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
-use crate::host_memory::{vm_processes, VmProcess};
 use crate::vm_config::MacVmConfig;
 use crate::vz::{PortChannels, VirtualMachine};
 
@@ -100,6 +99,19 @@ const BOOT_WORDS: BootWords<'static> = BootWords {
 /// How many lines of the console a failed start reports.
 const CONSOLE_LINES: usize = 30;
 
+/// The VM process of the running VM, which the launcher records.
+#[derive(Clone, Default)]
+pub struct VmProcess(pub Arc<Mutex<Option<i32>>>);
+
+impl VmProcess {
+    pub fn set(&self, pid: Option<i32>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = pid;
+    }
+    pub fn get(&self) -> Option<i32> {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 pub struct MacVmLauncher {
     source: PlanSource,
     channels: Arc<PortChannels>,
@@ -117,6 +129,9 @@ pub struct MacVmLauncher {
     boots: u64,
     /// The framework's process that runs the VM, for the memory report.
     process: VmProcess,
+    /// Lists the processes of the framework that run VMs for this user, so a start can tell
+    /// which one is new. The host hands it in with [`MacVmLauncher::with_process`].
+    list_vm_processes: fn() -> Vec<i32>,
     /// What this boot's console has shown of a kernel crash or a reset in place, shared with
     /// the thread that follows the console.
     console: Arc<Mutex<Console>>,
@@ -326,6 +341,7 @@ impl MacVmLauncher {
             memory: None,
             boots: 0,
             process: VmProcess::default(),
+            list_vm_processes: Vec::new,
             console: Arc::default(),
             console_follow: None,
             restart_stopped: false,
@@ -398,9 +414,12 @@ impl MacVmLauncher {
         signs
     }
 
-    /// Records the running VM's process in `process`.
-    pub fn with_process(mut self, process: VmProcess) -> MacVmLauncher {
+    /// Records the running VM's process in `process`, telling it from the others `list`
+    /// finds: the framework's processes that run VMs for this user, from the host's process
+    /// list.
+    pub fn with_process(mut self, process: VmProcess, list: fn() -> Vec<i32>) -> MacVmLauncher {
         self.process = process;
+        self.list_vm_processes = list;
         self
     }
 
@@ -527,11 +546,14 @@ impl GuestLauncher for MacVmLauncher {
             .map(|disk| disk.path.clone());
         self.channels.drain();
         plan.vm.print_memory = self.make_print_region();
-        let before = vm_processes();
+        let before = (self.list_vm_processes)();
         let vm = Arc::new(VirtualMachine::create(&plan.vm, &self.channels)?);
         vm.start()?;
-        self.process
-            .set(vm_processes().into_iter().find(|pid| !before.contains(pid)));
+        self.process.set(
+            (self.list_vm_processes)()
+                .into_iter()
+                .find(|pid| !before.contains(pid)),
+        );
         // The guest has read the initrd by the time it runs.
         drop(initrd);
         if plan.vm.memory_start_mb < plan.vm.memory_max_mb {

@@ -75,10 +75,10 @@ on:
   #     - "scripts/tests/image-cache-workflow.test.sh"
   #     - "scripts/tests/image-boot-parallel-workflow.test.sh"
   #     - "subsystems/dsa/host/platform/linux/src/config.rs"
-  #     - "subsystems/dsa/host/platform/linux/src/crosvm.rs"
-  #     - "subsystems/dsa/host/platform/linux/src/launcher.rs"
+  #     - "dsa/host/vm/linux/src/crosvm.rs"
+  #     - "dsa/host/vm/linux/src/launcher.rs"
   #     - "subsystems/dsa/host/core/src/addon_disk.rs"
-  #     - "subsystems/dsa/host/core/src/direct_mapped.rs"
+  #     - "dsa/host/vm/src/direct_mapped.rs"
   # On the release pull request into main, each update starts a run that waits for the
   # owner: the "approval" job below uses the run-tests environment, whose required reviewer
   # approves or rejects it on the pull request page. Nothing else runs until then, so

@@ -44,7 +44,7 @@
 
 pub mod app_layout;
 pub mod app_service;
-pub mod cmdline;
+pub use dsa_host_vm_macos::cmdline;
 pub mod compositor;
 pub mod computer_identity;
 pub mod devices;
@@ -56,22 +56,22 @@ pub mod launchd;
 pub mod org_policy;
 #[cfg(target_os = "macos")]
 pub mod power;
-pub mod print_region;
+pub use dsa_host_vm_macos::print_region;
 pub mod program_names;
 pub mod root_approval;
 pub mod secure_enclave;
 pub mod shell;
 pub mod ui_language;
-pub mod user_disk;
 /// The image's VHDX disks read into raw images, shared with the Linux host.
 pub use dsa_host_unix::vhdx;
-pub mod vm_config;
+pub use dsa_host_vm_macos::user_disk;
+pub use dsa_host_vm_macos::vm_config;
 pub mod wm;
 
 #[cfg(target_os = "macos")]
 pub mod adb_discovery;
 #[cfg(target_os = "macos")]
-pub mod android_vm;
+pub use dsa_host_vm_macos::android_vm;
 #[cfg(target_os = "macos")]
 pub mod fetch;
 #[cfg(target_os = "macos")]
@@ -91,11 +91,7 @@ pub use dsx_base::security;
 #[cfg(target_os = "macos")]
 pub mod service;
 #[cfg(target_os = "macos")]
-pub mod vm_working_set;
-#[cfg(target_os = "macos")]
-pub mod vsock;
-#[cfg(target_os = "macos")]
-pub mod vz;
+pub use dsa_host_vm_macos::{vm_working_set, vsock, vz};
 
 /// This program's version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

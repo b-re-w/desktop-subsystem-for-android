@@ -446,7 +446,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         shared.user.boot_dir(),
         Some(shared.user.console_log()),
     )
-    .with_process(shared.process.clone())
+    .with_process(shared.process.clone(), crate::host_memory::vm_processes)
     .with_print_shared_memory(config.print_shared_memory_mb);
     let boot_signs = Arc::new(Mutex::new(BootSigns::default()));
     let launcher = launcher.with_log_signs(Arc::clone(&boot_signs));
@@ -934,7 +934,10 @@ pub fn serve(
         if let Err(error) = thread::Builder::new()
             .name("dsa-idle-vm-trim".into())
             .spawn(move || {
-                let vm = crate::vm_working_set::MacVmWorkingSet { vm: trimmed_vm };
+                let vm = crate::vm_working_set::MacVmWorkingSet {
+                    vm: trimmed_vm,
+                    memory_kb: crate::host_memory::process_memory_kb,
+                };
                 dsa_host_vm::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
             })
         {

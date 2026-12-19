@@ -16,11 +16,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::session::GuestLauncher;
-use dsa_host_linux::crosvm::guest_cid;
-use dsa_host_linux::image::{image_files, make_disk, raw_disk, ImageFiles};
-use dsa_host_linux::launcher::{BootPlan, LauncherSetup, LinuxVmLauncher};
-use dsa_host_linux::users::Account;
-use dsa_host_linux::vsock::{VsockHub, VMADDR_CID_ANY};
+use dsa_host_unix::users::Account;
+use dsa_host_vm_linux::crosvm::guest_cid;
+use dsa_host_vm_linux::image::{image_files, make_disk, raw_disk, ImageFiles};
+use dsa_host_vm_linux::launcher::{BootPlan, LauncherSetup, LinuxVmLauncher};
+use dsa_host_vm_linux::vsock::{VsockHub, VMADDR_CID_ANY};
 use dsa_protocol::auth::BootSecret;
 
 /// The guest's control daemon connects to the host on this port.

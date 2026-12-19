@@ -2,15 +2,15 @@
 //!
 //! The VMMs of those hosts (crosvm, Apple's Virtualization framework) attach raw disks, so a
 //! user's disk is a raw file in their own folder, and the image's VHDX disks are read through
-//! [`dsa_host_vm::vhdx`] where the host core needs their partitions. A new disk is a copy of
+//! [`crate::vhdx`] where the disk core needs their partitions. A new disk is a copy of
 //! the template, which APFS clones and ext4 holds sparse when the copy leaves holes.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use dsa_host_vm::disk::DiskBackend;
-use dsa_host_vm::vhdx::{ReadAt, VirtualDisk};
+use crate::disk::DiskBackend;
+use crate::vhdx::{ReadAt, VirtualDisk};
 
 /// Raw files for the disks of a user's Android.
 pub struct RawDiskBackend;
@@ -129,7 +129,7 @@ impl DiskBackend for RawDiskBackend {
         let is_vhdx = crate::vhdx::is_vhdx(template)
             .map_err(|e| format!("reading {}: {e}", template.display()))?;
         let copied = if is_vhdx {
-            crate::vhdx::convert_to_raw(template, &partial)
+            crate::vhdx_to_raw::convert_to_raw(template, &partial)
         } else {
             std::fs::copy(template, &partial).map(|_| ())
         };

@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::memory::{GrowthAction, GuestPressure};
 use dsa_host_core::session::GuestLauncher;
-use dsa_host_linux::crosvm::guest_cid;
-use dsa_host_linux::image::ImageFiles;
-use dsa_host_linux::launcher::{BootPlan, LauncherSetup, LinuxVmLauncher};
-use dsa_host_linux::users::Account;
+use dsa_host_unix::users::Account;
+use dsa_host_vm_linux::crosvm::guest_cid;
+use dsa_host_vm_linux::image::ImageFiles;
+use dsa_host_vm_linux::launcher::{BootPlan, LauncherSetup, LinuxVmLauncher};
 use dsa_protocol::auth::BootSecret;
 
 const MIB: u64 = 1024 * 1024;
