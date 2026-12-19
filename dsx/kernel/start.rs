@@ -25,7 +25,7 @@ use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
 use crate::networks::{Network, Networks};
 #[cfg(windows)]
 use crate::shown::Shown;
-use crate::spaces::{Left, NoSpaces, Registers, Spaces};
+use crate::spaces::{Left, NoSpaces, Registers, Spaces, NARROWED_WORDS};
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
 use dsx_memory::{Access, CodeFile, Pool, Window};
@@ -43,6 +43,7 @@ const LEFT_MEMORY: u64 = 2;
 const LEFT_FAULT: u64 = 3;
 const LEFT_INTERRUPT: u64 = 4;
 const LEFT_GONE: u64 = 5;
+const LEFT_BROKEN: u64 = 6;
 
 /// The bits of `access` in `space_map`, as the kernel's `asm/host.h` names them.
 const ACCESS_READ: u32 = 1;
@@ -1520,6 +1521,11 @@ unsafe extern "sysv64" fn guest_run(
             address: 0,
             detail: 0,
         },
+        Left::Broken { number, result } => LeftWords {
+            reason: LEFT_BROKEN,
+            address: number,
+            detail: result,
+        },
     };
     // SAFETY: the kernel gave a place of its own for the answer.
     unsafe { left.write(words) };
@@ -1581,6 +1587,92 @@ extern "sysv64" fn guest_debug(thread: u64, registers: *const u64) -> u64 {
 
 /// How many words `guest_debug` reads: DR0 to DR3, then DR7 (`HOSTED_DEBUG_WORDS`).
 const DEBUG_WORDS: usize = 5;
+
+extern "sysv64" fn pass_file(thread: u64, fd: u64, open: u64, rights: u64) -> i64 {
+    let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
+        return NOT_PASSED;
+    };
+    let mut passed = NOT_PASSED;
+    let found = with_folders(|folders| {
+        folders.with_file(open, |file| {
+            passed = spaces.pass_file(thread, fd, file, rights as u8);
+            Ok(0)
+        })
+    });
+    if found < 0 {
+        found
+    } else {
+        passed
+    }
+}
+
+/// EOPNOTSUPP negated: the host passes no call of this process.
+const NOT_PASSED: i64 = -95;
+
+extern "sysv64" fn pass_rights(space: u64, fd: u64, rights: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.pass_rights(space, fd, rights as u8);
+    }
+}
+
+extern "sysv64" fn pass_close(thread: u64, fd: u64) {
+    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
+        spaces.pass_close(thread, fd);
+    }
+}
+
+extern "sysv64" fn pass_command(space: u64, fd: u64, command: u64) -> u64 {
+    match (spaces(), space.checked_sub(1)) {
+        (Some(spaces), Some(space)) => u64::from(spaces.pass_command(space, fd, command as u32)),
+        _ => 0,
+    }
+}
+
+/// The most instructions a classic BPF program has (`BPF_MAXINSNS`).
+const FILTER_MOST: u64 = 4096;
+
+extern "sysv64" fn pass_judge(program: *const u64, length: u64, narrowed: *mut u64) -> u64 {
+    let mut judged = [0; NARROWED_WORDS];
+    let all = match spaces() {
+        Some(spaces) if length <= FILTER_MOST => {
+            // SAFETY: the kernel passes `length` instructions of its own, which it does not
+            // change during the call.
+            let program = unsafe { std::slice::from_raw_parts(program, length as usize) };
+            spaces.pass_judge(program, &mut judged)
+        }
+        _ => true,
+    };
+    // SAFETY: the kernel passes room of its own for NARROWED_WORDS words.
+    unsafe { std::ptr::copy_nonoverlapping(judged.as_ptr(), narrowed, NARROWED_WORDS) };
+    u64::from(all)
+}
+
+extern "sysv64" fn pass_narrow(thread: u64, narrowed: *const u64, all: u64, all_threads: u64) {
+    // SAFETY: the kernel passes NARROWED_WORDS words of its own, which it does not change
+    // during the call.
+    let words = unsafe { &*narrowed.cast::<[u64; NARROWED_WORDS]>() };
+    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
+        spaces.pass_narrow(thread, words, all != 0, all_threads != 0);
+    }
+}
+
+extern "sysv64" fn guest_clear_tid(thread: u64, address: u64) {
+    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
+        spaces.clear_tid(thread, address);
+    }
+}
+
+extern "sysv64" fn space_host(space: u64, address: u64) {
+    if let (Some(spaces), Some(space)) = (spaces(), space.checked_sub(1)) {
+        spaces.place_host(space, address);
+    }
+}
+
+extern "sysv64" fn guest_host_pages(thread: u64, address: u64) {
+    if let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) {
+        spaces.place_thread_host(thread, address);
+    }
+}
 
 /// An interrupt waits for the kernel's `processor`: a thread whose code runs on it is brought
 /// back for it, and the processor is brought to it if it runs the kernel's own code. The
@@ -1986,6 +2078,9 @@ fn run_from(
         first_files: first_files_at,
         first_files_size: first_files as u64,
         memory_ready: memory.parts() as u64,
+        passes: u64::from(spaces.passes()),
+        host_pages: spaces.host_pages(),
+        host_thread_pages: spaces.host_thread_pages(),
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

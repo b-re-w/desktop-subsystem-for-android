@@ -16,6 +16,7 @@
 #include <asm/host.h>
 #include <asm/mmu_context.h>
 #include <asm/own.h>
+#include <asm/pass.h>
 #include <asm/pgtable.h>
 #include <asm/processor.h>
 #include <asm/tlbflush.h>
@@ -25,6 +26,8 @@ int init_new_context(struct task_struct *task, struct mm_struct *mm)
 	spin_lock_init(&mm->context.lock);
 	mm->context.forked = false;
 	INIT_LIST_HEAD(&mm->context.pieces);
+	mm->context.passes = NULL;
+	mm->context.host_at = 0;
 	mm->context.queue = __get_free_pages(GFP_KERNEL | __GFP_ZERO, HOSTED_QUEUE_ORDER);
 	if (!mm->context.queue)
 		return -ENOMEM;
@@ -42,6 +45,7 @@ void destroy_context(struct mm_struct *mm)
 	if (!mm->context.space)
 		return;
 	hosted_own_pieces_end(mm);
+	hosted_pass_end(mm);
 	/* The host lets go of the pages before the kernel has them back. */
 	hosted_host->space_close(mm->context.space, mm->context.forked);
 	free_pages(mm->context.queue, HOSTED_QUEUE_ORDER);
@@ -61,9 +65,12 @@ void destroy_context(struct mm_struct *mm)
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 {
 	if (current->thread.guest && prev->context.space && !prev->context.forked &&
-	    atomic_read(&prev->mm_users) == 1)
+	    atomic_read(&prev->mm_users) == 1) {
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
+		/* The host process's own pages stay where they are, if the new program allows. */
+		next->context.host_at = prev->context.host_at;
+	}
 }
 
 /* Pages in a row that the host is told of in one call: attached alike, or all absent. */

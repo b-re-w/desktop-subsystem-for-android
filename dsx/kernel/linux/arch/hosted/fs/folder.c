@@ -36,6 +36,7 @@
 #include <linux/uio.h>
 
 #include <asm/host.h>
+#include <asm/pass.h>
 
 #include "folder.h"
 
@@ -355,6 +356,14 @@ static ssize_t file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 	}
 	kvfree(bytes);
 	return done ? done : answer;
+}
+
+bool hosted_folder_open(struct file *file, unsigned long *open)
+{
+	if (file->f_op != &file_operations)
+		return false;
+	*open = (unsigned long)file->private_data;
+	return true;
 }
 
 /* Asks the host what an open file is now, which it knows also when the file's name is gone. */

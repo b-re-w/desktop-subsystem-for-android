@@ -28,3 +28,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Threading",
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# seccomp and the signals that catch a guest thread's calls, the futex of a channel, and the file
+# in memory it is.
+libc = "0.2"

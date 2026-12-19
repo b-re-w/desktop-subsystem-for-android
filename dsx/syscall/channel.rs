@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 #[path = "channel.mingw.rs"]
 mod host;
+#[cfg(target_os = "linux")]
+#[path = "channel.linux.rs"]
+mod host;
 #[cfg(target_os = "macos")]
 #[path = "channel.macos.rs"]
 mod host;
@@ -50,6 +53,12 @@ pub enum Request {
     Start { place: u32 },
     /// The code made a system call.
     Syscall(Call),
+    /// The host's kernel broke off `call`, which it carried out for the code itself, when the
+    /// kernel asked to have the thread: the call returned `result` (`-ERESTARTSYS`,
+    /// `-ERESTARTNOINTR` or `-ERESTART_RESTARTBLOCK`, negated as a raw call returns it), and the
+    /// registers stand after its instruction. The kernel makes it again or ends it as Linux
+    /// does with a call a signal broke off: again, it is the host's kernel that makes it.
+    Broke { call: Call, result: u64 },
     /// The code touched an address in a way nothing attached there allows.
     Memory {
         address: u64,
@@ -87,6 +96,11 @@ pub enum Request {
     /// What the word the kernel asked about held before the thread changed it
     /// ([`Reply::Word`]), or `None` when no page the process may write is there.
     Word(Option<u32>),
+    /// What the host's kernel returned for a call the kernel had the thread make
+    /// ([`Reply::Host`]), or for a descriptor it had the thread take
+    /// ([`Reply::TakeDescriptor`]) or a filter it had it add ([`Reply::Narrow`]): the value, or the
+    /// error's number negated, as a raw system call returns it.
+    Done(u64),
     /// The kernel asked the thread to stop, and it left its code between two instructions.
     ///
     /// A stop that meets a thread on its way to the kernel for another reason is not lost:
@@ -154,9 +168,34 @@ pub enum Reply {
     },
     /// The thread ends. The process and its other threads go on.
     End,
+    /// Make the call on the host after all, as the guest's code made it or with what the kernel
+    /// changed in it, and return to the guest's code with what the host's kernel returns: the
+    /// kernel checked it, and the host executes it. Only a host whose kernel is Linux sends it,
+    /// where a guest process's code runs with no compartment.
+    Pass(Call),
+    /// Make this call on the host from the process's own code and say [`Request::Done`]: what the
+    /// kernel needs the host process to do for it, such as closing the host's descriptor of a
+    /// guest descriptor that is gone. Only a host whose kernel is Linux sends it.
+    Host(Call),
+    /// Take the host descriptor that comes next over the process's own socket, put it at
+    /// `number`, and say [`Request::Done`]: the kernel passes a descriptor of the guest's to the
+    /// host. Only a host whose kernel is Linux sends it.
+    TakeDescriptor { number: u64 },
+    /// Send these calls, which the list passes, to the kernel from now on, on this thread or on
+    /// every thread of the process, and say [`Request::Done`]: the guest's own seccomp filter
+    /// might not allow them, or a debugger follows the thread. `calls` is a bit for each call's
+    /// number, and `all` all calls. Only a host whose kernel is Linux sends it.
+    Narrow {
+        calls: [u64; NARROWED],
+        all: bool,
+        all_threads: bool,
+    },
     /// The process ends with this status, whatever its other threads are doing.
     Exit(i32),
 }
+
+/// How many words [`Reply::Narrow`] names its calls in.
+pub const NARROWED: usize = 8;
 
 /// What a socket of the host's is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,6 +233,8 @@ const WORD_HELD: u32 = 14;
 const NO_WORD: u32 = 15;
 const DEBUG: u32 = 16;
 const DEBUG_SET: u32 = 17;
+const DONE: u32 = 18;
+const BROKE: u32 = 19;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -211,6 +252,10 @@ const NAMES: u32 = 13;
 const PROXY: u32 = 14;
 const WORD: u32 = 15;
 const SET_DEBUG: u32 = 16;
+const PASS: u32 = 17;
+const HOST: u32 = 18;
+const TAKE_DESCRIPTOR: u32 = 19;
+const NARROW: u32 = 20;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -292,6 +337,24 @@ impl Channel {
         self.slot().words[index].load(Ordering::Relaxed)
     }
 
+    /// Writes a call: its number, its arguments, and where it goes on.
+    fn put_call(&self, kind: u32, call: &Call) {
+        let mut words = [0; 2 + ARGUMENTS];
+        words[0] = call.number;
+        words[1..=ARGUMENTS].copy_from_slice(&call.arguments);
+        words[1 + ARGUMENTS] = call.next;
+        self.put(kind, &words);
+    }
+
+    /// Reads what [`Channel::put_call`] wrote.
+    fn read_call(&self) -> Call {
+        Call {
+            number: self.word(0),
+            arguments: std::array::from_fn(|index| self.word(index + 1)),
+            next: self.word(1 + ARGUMENTS),
+        }
+    }
+
     fn frame(&self) -> Box<Frame> {
         Box::new(std::array::from_fn(|index| self.word(index)))
     }
@@ -316,12 +379,14 @@ impl Channel {
         let slot = self.slot();
         match &request {
             Request::Start { place } => self.put(START, &[*place as u64]),
-            Request::Syscall(call) => {
-                self.put(SYSCALL, &[call.number]);
-                for (to, from) in slot.words[1..].iter().zip(call.arguments) {
-                    to.store(from, Ordering::Relaxed);
-                }
-                slot.words[1 + ARGUMENTS].store(call.next, Ordering::Relaxed);
+            Request::Syscall(call) => self.put_call(SYSCALL, call),
+            Request::Broke { call, result } => {
+                let mut words = [0; 3 + ARGUMENTS];
+                words[0] = call.number;
+                words[1..=ARGUMENTS].copy_from_slice(&call.arguments);
+                words[1 + ARGUMENTS] = call.next;
+                words[2 + ARGUMENTS] = *result;
+                self.put(BROKE, &words);
             }
             Request::Memory {
                 address,
@@ -342,6 +407,7 @@ impl Channel {
             Request::Socket(Err(error)) => self.put(NO_SOCKET, &[*error as u32 as u64]),
             Request::Word(Some(held)) => self.put(WORD_HELD, &[u64::from(*held)]),
             Request::Word(None) => self.put(NO_WORD, &[]),
+            Request::Done(result) => self.put(DONE, &[*result]),
         }
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
@@ -385,6 +451,16 @@ impl Channel {
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
             SET_DEBUG => Reply::SetDebug(std::array::from_fn(|index| self.word(index))),
+            PASS => Reply::Pass(self.read_call()),
+            HOST => Reply::Host(self.read_call()),
+            TAKE_DESCRIPTOR => Reply::TakeDescriptor {
+                number: self.word(0),
+            },
+            NARROW => Reply::Narrow {
+                calls: std::array::from_fn(|index| self.word(index)),
+                all: self.word(NARROWED) & 1 != 0,
+                all_threads: self.word(NARROWED) & 2 != 0,
+            },
             WORD => Reply::Word {
                 address: self.word(0),
                 op: self.word(1) as u32,
@@ -417,11 +493,12 @@ impl Channel {
             START => Request::Start {
                 place: self.word(0) as u32,
             },
-            SYSCALL => Request::Syscall(Call {
-                number: self.word(0),
-                arguments: std::array::from_fn(|index| self.word(index + 1)),
-                next: self.word(1 + ARGUMENTS),
-            }),
+            SYSCALL => Request::Syscall(self.read_call()),
+            BROKE => Request::Broke {
+                call: self.read_call(),
+                result: self.word(2 + ARGUMENTS),
+            },
+            DONE => Request::Done(self.word(0)),
             MEMORY => Request::Memory {
                 address: self.word(0),
                 write: self.word(1) != 0,
@@ -498,6 +575,19 @@ impl Channel {
                 changes_at,
                 changes_pages,
             } => self.put(RENEW, &[*changes_at, *changes_pages]),
+            Reply::Pass(call) => self.put_call(PASS, call),
+            Reply::Host(call) => self.put_call(HOST, call),
+            Reply::TakeDescriptor { number } => self.put(TAKE_DESCRIPTOR, &[*number]),
+            Reply::Narrow {
+                calls,
+                all,
+                all_threads,
+            } => {
+                let mut words = [0; NARROWED + 1];
+                words[..NARROWED].copy_from_slice(calls);
+                words[NARROWED] = u64::from(*all) | u64::from(*all_threads) << 1;
+                self.put(NARROW, &words);
+            }
         }
         if self
             .slot()

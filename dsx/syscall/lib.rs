@@ -11,7 +11,11 @@
 //!   back.
 //! - [`compartment`]: a compartment, the memory attached to it, and the threads that run in
 //!   it.
+//! - [`pass`]: the calls a host whose kernel is Linux carries out itself, once the guest's kernel
+//!   allowed what they use, and the filters that send every other call to the guest's kernel.
 //! - [`stop`]: the way the kernel's process asks a guest process to stop some of its threads.
+//! - [`trap`]: a guest thread's calls on a host with no compartment: what reaches the guest's
+//!   kernel, and how its answers are carried out.
 //! - [`x86_64`]: what an x86-64 processor needs before it runs 64-bit user code with no
 //!   kernel beside it, the same under every hypervisor.
 //! - [`aarch64`]: the same for an ARM64 processor.
@@ -20,10 +24,10 @@
 // Hypervisor Platform on x86-64 processors, and Hypervisor.framework on Apple silicon. Each
 // processor has a compartment of its own (`compartment` is the one of the processor this is
 // built for), since an ARM64 processor starts, traps and describes itself otherwise. A Linux
-// host needs none: there the guest's kernel checks each call and passes it to the host's
-// kernel. What a compartment is and how its threads take turns is the same under every
-// hypervisor and on every processor (`partition`, `processors`, `tables`, `blocks`); each
-// host's file holds only its hypervisor's calls.
+// host needs none: there the guest's kernel checks each call, and the host's kernel carries out
+// those it allows (`pass`, `trap`). What a compartment is and how its threads take turns is the
+// same under every hypervisor and on every processor (`partition`, `processors`, `tables`,
+// `blocks`); each host's file holds only its hypervisor's calls.
 // The channel and the line of stops are memory two processes share, the same on every processor,
 // so they are built and tested on ARM64 too, which orders what others see of it less strictly.
 pub mod aarch64;
@@ -32,7 +36,7 @@ pub mod aarch64;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod blocks;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod channel;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod compartment;
@@ -45,6 +49,7 @@ pub mod extended;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod partition;
+pub mod pass;
 #[cfg(any(
     all(windows, target_arch = "x86_64"),
     all(target_os = "macos", target_arch = "aarch64")
@@ -60,9 +65,11 @@ pub mod stop;
     all(target_os = "macos", target_arch = "aarch64")
 ))]
 mod tables;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod trap;
 pub mod x86_64;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use channel::{Call, Channel, Frame, Reply, Request};
 #[cfg(any(
     all(windows, target_arch = "x86_64"),
