@@ -155,7 +155,7 @@ pub fn serve_watch_log(
     }
     let bell = Bell::new();
     log.entries.ring(&bell);
-    carry_stream(
+    carry_stream::<crate::host_api::Dsa>(
         connection,
         peer,
         "reads the log",

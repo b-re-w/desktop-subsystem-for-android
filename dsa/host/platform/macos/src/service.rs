@@ -959,7 +959,7 @@ pub fn serve(
             shared_by_users: false,
         }));
         let store = Arc::clone(&updates.store);
-        service = service.with_android_version(Arc::new(move || store.installed_version()));
+        service = service.with_guest_version(Arc::new(move || store.installed_version()));
     } else if let Some(disabled) = updates_disabled {
         service = service.with_android_versions(Arc::new(disabled));
     }
@@ -967,7 +967,7 @@ pub fn serve(
     let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping Android");
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
-    let not_stopped = dsa_host_core::host_api::UserAndroids::stop_all(&*androids, grace);
+    let not_stopped = dsa_host_core::host_api::UserGuests::stop_all(&*androids, grace);
     dsa_host_core::disk::left_clean::wait_until_logged(dsa_host_core::disk::left_clean::END_WAIT);
     served
         .map_err(|error| format!("the local API could not take connections any more: {error}"))?;

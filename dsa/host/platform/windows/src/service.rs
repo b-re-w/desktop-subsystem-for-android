@@ -36,7 +36,7 @@ use dsa_host_core::diagnostics::HostFile;
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::guest_display::{display_or_smallest, with_display_density, with_display_size};
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid, UserAndroids};
+use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid, UserAndroids, UserGuests};
 use dsa_host_core::host_config::{updates_config, HostConfigFile};
 use dsa_host_core::input_trace::guest_traces_input;
 use dsa_host_core::memory::GrowthCeiling;
@@ -1098,7 +1098,7 @@ fn service_settings_store(config: &HostConfig, build: &str) -> Arc<dyn SettingsS
 ///
 /// [`MappedPagesTrim`]: dsa_host_core::direct_mapped::MappedPagesTrim
 fn give_back_mapped_pages(
-    androids: &dyn UserAndroids,
+    androids: &dyn UserGuests<dyn UserAndroid>,
     root: &crate::paths::MachineRoot,
     build: &str,
     stop: &dsa_transport::Stop,
@@ -1613,7 +1613,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         }
     }
     if let Some(source) = android_version {
-        service = service.with_android_version(source);
+        service = service.with_guest_version(source);
     }
     // Google Play, for a user who asks: downloaded from LiteGapps and made ready in the
     // service's own temporary folder, where nothing stays once the image is made. A DSA from

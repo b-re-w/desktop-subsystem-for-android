@@ -395,7 +395,12 @@ impl HostLink {
         let window = match surfaces.entry(call.task_id) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
-                match WindowSurfaces::new(call.task_id, Arc::clone(gpu), logger.clone()) {
+                match WindowSurfaces::new(
+                    call.task_id,
+                    Arc::clone(gpu),
+                    logger.clone(),
+                    &dsa_host_core::DISPLAY_MODEL,
+                ) {
                     Ok(window) => entry.insert(window),
                     Err(why) => {
                         return vec![SurfaceAnswer {
@@ -1507,7 +1512,10 @@ impl Platform for Desktop {
     }
 
     fn start_cover_events(&mut self) -> Result<(), String> {
-        let events = super::occlusion::CoverEvents::start(self.covers.callback())?;
+        let events = super::occlusion::CoverEvents::start(
+            &crate::window_names::DSA_WINDOW_NAMES,
+            self.covers.callback(),
+        )?;
         self.cover_events = Some(events);
         Ok(())
     }
@@ -1518,7 +1526,7 @@ impl Platform for Desktop {
 
     /// The window marks name windows.
     fn covered_windows(&mut self) -> BTreeSet<i32> {
-        super::occlusion::hidden_task_windows()
+        super::occlusion::hidden_task_windows(&crate::window_names::DSA_WINDOW_NAMES)
     }
 
     fn desktop_monitors(&mut self) -> Vec<DesktopMonitor> {
@@ -1526,7 +1534,7 @@ impl Platform for Desktop {
     }
 
     fn caption_band_at(&mut self, dpi: u32) -> CaptionBand {
-        crate::app_window::window::caption_band_at(dpi)
+        crate::app_window::window::caption_band_at(dpi, &dsa_host_core::DISPLAY_MODEL)
     }
 
     fn records(&mut self) -> Option<std::path::PathBuf> {

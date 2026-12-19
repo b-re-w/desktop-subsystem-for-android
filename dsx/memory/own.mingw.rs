@@ -7,6 +7,9 @@ use windows_sys::Win32::System::Memory::{
 
 pub(crate) struct Reserved {
     base: *mut u8,
+    /// The range was reserved for this process by the kernel's, which reads and writes its
+    /// pages there: it stays when this value goes, with its pages given back.
+    given: Option<usize>,
 }
 
 // SAFETY: the addresses are raw memory reached through pointers the callers answer for.
@@ -21,7 +24,17 @@ impl Reserved {
         if base.is_null() {
             return Err(Error::last_os_error());
         }
-        Ok(Self { base: base.cast() })
+        Ok(Self {
+            base: base.cast(),
+            given: None,
+        })
+    }
+
+    pub(crate) fn given(base: u64, len: usize) -> Self {
+        Self {
+            base: base as *mut u8,
+            given: Some(len),
+        }
     }
 
     pub(crate) fn base(&self) -> *mut u8 {
@@ -56,6 +69,12 @@ impl Reserved {
 
 impl Drop for Reserved {
     fn drop(&mut self) {
+        if let Some(len) = self.given {
+            // Nothing reads the pages any more, and the range stays where the kernel's process
+            // knows it is. Pages that were never committed are no failure.
+            let _ = self.decommit(0, len);
+            return;
+        }
         // SAFETY: the range is this value's own, and goes whole.
         unsafe { VirtualFree(self.base.cast(), 0, MEM_RELEASE) };
     }

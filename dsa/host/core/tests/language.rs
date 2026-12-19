@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::conformance::RunningService;
-use dsa_host_core::host_api::{PerUser, UserAndroid};
+use dsa_host_core::host_api::{PerUser, UserAndroid, UserGuest};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -200,40 +200,56 @@ impl Guest {
     }
 }
 
-impl UserAndroid for Guest {
+impl UserGuest for Guest {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         SessionState::Active
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Ok(())
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Guest {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
+
     fn serve_language(&self) -> Option<Served> {
         let served = self.relay.lock().unwrap().serve();
         self.told.ring();
         Some(served)
     }
+
     fn language_answer(&self, server: u64, envelope: control::Envelope) -> Result<(), String> {
         let answer = self
             .relay
@@ -244,6 +260,7 @@ impl UserAndroid for Guest {
         self.told.ring();
         Ok(())
     }
+
     fn language_server_gone(&self, server: u64) {
         let failures = self.relay.lock().unwrap().server_gone(server);
         self.received.lock().unwrap().extend(failures);

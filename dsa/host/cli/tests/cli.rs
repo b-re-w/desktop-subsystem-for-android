@@ -14,7 +14,7 @@ use dsa_cli::{parse, Command as Cmd};
 use dsa_host_core::android_api::conformance::{
     FakeAndroids, FakeProgramUpdates, LocalPair, RunningService,
 };
-use dsa_host_core::host_api::{ProgramUpdate, UserAndroid};
+use dsa_host_core::host_api::{ProgramUpdate, UserAndroid, UserGuest};
 use dsa_host_core::session::SessionState;
 
 fn args(line: &str) -> Vec<String> {
@@ -757,35 +757,50 @@ impl dsa_host_core::host_api::UpdateProgram for Restarting {
 /// A notice the restarted service gives.
 struct Updated;
 
-impl UserAndroid for Updated {
+impl UserGuest for Updated {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         SessionState::Stopped
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn update_notice(&self) -> Option<String> {
         Some("DSA was updated to 0.1.1".into())
     }
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Updated {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }

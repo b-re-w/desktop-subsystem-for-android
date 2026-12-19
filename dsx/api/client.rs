@@ -35,10 +35,17 @@ use dsx_protocol::host_api::types::{
 use dsx_protocol::host_api::{client_connect, decode, encode, local_hello, send, HandshakeError};
 use dsx_transport::{Closer, Connection, Connector, FrameSender, TransportError};
 
-/// The subsystem a client is made for, whose names the words of its errors use.
-pub trait Subsystem {
+/// The subsystem a client or a service is made for: the names the words of its errors use, the
+/// numbers its guest's windows work with, and what it knows of its guest's apps.
+pub trait Subsystem: std::fmt::Debug + Clone + PartialEq + Eq + Send + Sync + 'static {
     /// The subsystem's names: an error says "the <short> service".
     const IDENTITY: Identity;
+    /// The numbers the guest gives the window layer, such as its density.
+    const DISPLAY_MODEL: dsx_window::compositor::display_model::DisplayModel;
+    /// Everything else the guest gives the window layer, such as its apps' window settings.
+    const GUEST_MODEL: dsx_window::guest_model::GuestModel;
+    /// One of the guest's apps, as the subsystem knows it.
+    type App: crate::tasks::GuestApp;
 }
 
 /// The answer to a request to update the subsystem itself.

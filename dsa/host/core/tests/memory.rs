@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use dsa_host_core::android_api::conformance::RunningService;
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::handshake::ControlHandshake;
-use dsa_host_core::host_api::{HostApiClient, HostApiService, PerUser, UserAndroid, UserAndroids};
+use dsa_host_core::host_api::{HostApiClient, HostApiService, PerUser, UserAndroid, UserGuests};
 use dsa_host_core::memory::{
     held_line, snapshot_from_wire, snapshot_json, snapshot_to_wire, summary_lines,
     GooglePlayMemory, GuestMemory, GuestMemoryReport, HeldMemory, HostMemory, HostProcessMemory,
@@ -1067,8 +1067,8 @@ fn nfr2_google_play_services_has_a_line_of_its_own_that_crosses_the_local_api() 
 /// One user's running Android, as the service's log sees it.
 struct OneUser(Arc<Session>);
 
-impl UserAndroids for OneUser {
-    fn android(&self, _user: &str) -> Result<Arc<dyn UserAndroid>, String> {
+impl UserGuests<dyn UserAndroid> for OneUser {
+    fn guest(&self, _user: &str) -> Result<Arc<dyn UserAndroid>, String> {
         Ok(Arc::clone(&self.0) as Arc<dyn UserAndroid>)
     }
     fn running(&self) -> Vec<(String, SessionState)> {

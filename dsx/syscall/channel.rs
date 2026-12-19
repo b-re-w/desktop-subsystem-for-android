@@ -75,6 +75,9 @@ pub enum Request {
     /// The socket the kernel asked for, as a handle of the process, or the host's error number
     /// when it has none. The process closes its handle when it has the next reply.
     Socket(Result<usize, i32>),
+    /// What the word the kernel asked about held before the thread changed it
+    /// ([`Reply::Word`]), or `None` when no page the process may write is there.
+    Word(Option<u32>),
     /// The kernel asked the thread to stop, and it left its code between two instructions.
     ///
     /// A stop that meets a thread on its way to the kernel for another reason is not lost:
@@ -127,6 +130,16 @@ pub enum Reply {
     /// of the process, which is to close it. Sent on the process's control channel only, which then
     /// says [`Request::Spawned`] again at once.
     Proxy(usize),
+    /// Do an atomic operation on the 4 bytes at `address` of the process, in its memory, and say
+    /// [`Request::Word`]: a futex's operation (`op` 0 to 4: set, add, or, and not, exclusive or,
+    /// with `operand`), or with `op` 16 a compare and exchange that writes `operand` where the
+    /// word holds `expected`. The changes queued for the process are applied before.
+    Word {
+        address: u64,
+        op: u32,
+        operand: u32,
+        expected: u32,
+    },
     /// The thread ends. The process and its other threads go on.
     End,
     /// The process ends with this status, whatever its other threads are doing.
@@ -163,6 +176,8 @@ const EXTENDED_SET: u32 = 10;
 const RENEWED: u32 = 11;
 const SOCKET_MADE: u32 = 12;
 const NO_SOCKET: u32 = 13;
+const WORD_HELD: u32 = 14;
+const NO_WORD: u32 = 15;
 
 const RETURN: u32 = 1;
 const RESUME: u32 = 2;
@@ -178,6 +193,7 @@ const RENEW: u32 = 11;
 const SOCKET: u32 = 12;
 const NAMES: u32 = 13;
 const PROXY: u32 = 14;
+const WORD: u32 = 15;
 
 const IDLE: u32 = 0;
 const CALLED: u32 = 1;
@@ -305,6 +321,8 @@ impl Channel {
             Request::ExtendedSet { taken } => self.put(EXTENDED_SET, &[*taken as u64]),
             Request::Socket(Ok(socket)) => self.put(SOCKET_MADE, &[*socket as u64]),
             Request::Socket(Err(error)) => self.put(NO_SOCKET, &[*error as u32 as u64]),
+            Request::Word(Some(held)) => self.put(WORD_HELD, &[u64::from(*held)]),
+            Request::Word(None) => self.put(NO_WORD, &[]),
         }
         slot.state
             .compare_exchange(IDLE, CALLED, Ordering::SeqCst, Ordering::SeqCst)
@@ -346,6 +364,12 @@ impl Channel {
                 datagrams: self.word(1) != 0,
             }),
             PROXY => Reply::Proxy(self.word(0) as usize),
+            WORD => Reply::Word {
+                address: self.word(0),
+                op: self.word(1) as u32,
+                operand: self.word(2) as u32,
+                expected: self.word(3) as u32,
+            },
             // The kernel's side writes nothing else; if it did, the thread cannot go on.
             _ => return None,
         };
@@ -396,6 +420,8 @@ impl Channel {
             },
             SOCKET_MADE => Request::Socket(Ok(self.word(0) as usize)),
             NO_SOCKET => Request::Socket(Err(self.word(0) as i32)),
+            WORD_HELD => Request::Word(Some(self.word(0) as u32)),
+            NO_WORD => Request::Word(None),
             // A guest process writes what it likes into its own channel: what is no request
             // is treated as the fault it is.
             FAULT => Request::Fault {
@@ -423,6 +449,20 @@ impl Channel {
                 self.put(NAMES, &[names.pipe as u64, names.datagrams as u64]);
             }
             Reply::Proxy(pipe) => self.put(PROXY, &[*pipe as u64]),
+            Reply::Word {
+                address,
+                op,
+                operand,
+                expected,
+            } => self.put(
+                WORD,
+                &[
+                    *address,
+                    u64::from(*op),
+                    u64::from(*operand),
+                    u64::from(*expected),
+                ],
+            ),
             Reply::WantExtended { at, len } => self.put(WANT_EXTENDED, &[*at, *len]),
             Reply::SetExtended { at, len } => self.put(SET_EXTENDED, &[*at, *len]),
             Reply::Renew {

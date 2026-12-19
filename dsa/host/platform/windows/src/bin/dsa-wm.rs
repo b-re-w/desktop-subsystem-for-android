@@ -23,6 +23,9 @@ fn main() -> std::process::ExitCode {
 fn main() {
     use std::sync::Arc;
 
+    dsa_host_windows::compositor::log::use_log_names(
+        &dsa_host_windows::compositor::log::DSA_LOG_NAMES,
+    );
     use dsa_host_core::android_presence::SharedPresence;
     use dsa_host_core::graphics_state::GraphicsState;
     use dsa_host_core::host_api::HostApiClient;
@@ -143,7 +146,10 @@ fn main() {
     }
 
     let stop = dsa_transport::Stop::new();
-    let _signout = SignOutListener::start(stop.clone());
+    let _signout = SignOutListener::start(
+        &dsa_host_windows::window_names::DSA_WINDOW_NAMES,
+        stop.clone(),
+    );
     // Whether Android runs: the renderer and the task windows' Direct3D device are kept only
     // while it does. The service's first answer below says where it is now.
     let presence = SharedPresence::new();

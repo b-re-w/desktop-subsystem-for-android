@@ -23,6 +23,9 @@ fn main() -> std::process::ExitCode {
 fn main() -> std::process::ExitCode {
     use std::sync::Arc;
 
+    dsa_host_windows::compositor::log::use_log_names(
+        &dsa_host_windows::compositor::log::DSA_LOG_NAMES,
+    );
     use dsa_host_windows::app_window::launch::{
         ensure_android, ensure_window_manager, pipe_exists, prepare_app, run_in_background,
         run_program, tell_user, window_manager_path, StartingWindow, START_WINDOW_MANAGER,

@@ -1,5 +1,5 @@
 //! Pieces of a pool side by side on Windows: one placeholder for all of them, cut into one for
-//! each piece, and a view of the pool's section put in place of each.
+//! each piece, and a view of the piece's own section put in place of each.
 
 use crate::VIEW;
 use std::io::{Error, Result};
@@ -24,7 +24,7 @@ unsafe impl Send for View {}
 unsafe impl Sync for View {}
 
 impl View {
-    pub(super) fn new(section: usize, pieces: &[u64]) -> Result<Self> {
+    pub(super) fn new(pieces: &[usize]) -> Result<Self> {
         let piece = VIEW as usize;
         // SAFETY: a new range anywhere the system chooses; nothing of this process is touched.
         let base: *mut u8 = unsafe {
@@ -47,7 +47,7 @@ impl View {
             shown: 0,
             pieces: pieces.len(),
         };
-        for (index, &from) in pieces.iter().enumerate() {
+        for (index, &section) in pieces.iter().enumerate() {
             // SAFETY: inside the range made above.
             let at = unsafe { base.add(index * piece) };
             // The last piece is what is left of the placeholder, already of its own size.
@@ -59,14 +59,14 @@ impl View {
                     return Err(Error::last_os_error());
                 }
             }
-            // SAFETY: `section` is the pool's section, which outlives the view, and `at` is a
-            // placeholder of exactly one piece.
+            // SAFETY: `section` is the section of one piece of the pool, open while this runs (the
+            // view keeps it after), and `at` is a placeholder of exactly one piece.
             let mapped = unsafe {
                 MapViewOfFile3(
                     section as HANDLE,
                     GetCurrentProcess(),
                     at.cast(),
-                    from,
+                    0,
                     piece,
                     MEM_REPLACE_PLACEHOLDER,
                     PAGE_READWRITE,

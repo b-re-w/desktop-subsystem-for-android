@@ -13,10 +13,11 @@
 use crate::socket::HostSocket;
 use crate::Start;
 use crate::{names, proxy};
-use dsx_memory::{AddressSpace, Changes, Pool};
+use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,8 +32,9 @@ pub const FAILED: i32 = 125;
 /// 70 KiB of the stack. What a thread does not use is address space and no memory.
 const HOST_STACK: usize = 256 << 10;
 
-/// How long all threads of the process wait before it gives up its compartment and its view of
-/// the pool. The two are a few MiB of the computer's memory. To make them again takes about
+/// How long all threads of the process wait before it gives up its compartment, a few MiB of
+/// the computer's memory. It maps only the pieces of the pool it was given, which cost the
+/// host page tables for those pieces alone, and keeps them. To make it again takes about
 /// 10 ms, so a process that works every few seconds keeps them. That a wait is a long one is
 /// nothing that happens: only the time says it, so the wait itself ends once for this, and then
 /// goes on for as long as it takes.
@@ -78,8 +80,26 @@ impl Process {
         let _awake = self.compartment.awake()?;
         let mut memory = self.memory.lock().unwrap_or_else(|held| held.into_inner());
         let (space, changes) = &mut *memory;
-        Ok(space.apply(&self.compartment, &changes.take())?)
+        Ok(changes.apply(|taken| space.apply(&self.compartment, taken))?)
     }
+}
+
+/// A futex's operation on `word`, or a compare and exchange, and what the word held before.
+/// `None` for an operation there is none of.
+fn word_op(word: &AtomicU32, op: u32, operand: u32, expected: u32) -> Option<u32> {
+    use dsx_kernel::spaces::{WORD_ADD, WORD_ANDN, WORD_CMPXCHG, WORD_OR, WORD_SET, WORD_XOR};
+    let order = Ordering::SeqCst;
+    Some(match op {
+        WORD_SET => word.swap(operand, order),
+        WORD_ADD => word.fetch_add(operand, order),
+        WORD_OR => word.fetch_or(operand, order),
+        WORD_ANDN => word.fetch_and(!operand, order),
+        WORD_XOR => word.fetch_xor(operand, order),
+        WORD_CMPXCHG => match word.compare_exchange(expected, operand, order, order) {
+            Ok(held) | Err(held) => held,
+        },
+        _ => return None,
+    })
 }
 
 /// More than any processor's XSAVE area: a longer one is not an area.
@@ -89,8 +109,12 @@ fn run(start: Start) -> Result<i32, Failure> {
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
     let (pool, channel, control, stops) = unsafe {
+        let pool = Pool::open(start.pool_len)?;
+        // The piece that holds the queue is the first one the process has; the queue gives it
+        // the others.
+        pool.give(start.changes_at - start.changes_at % VIEW, start.pool)?;
         (
-            Arc::new(Pool::open(start.pool, start.pool_len)?),
+            Arc::new(pool),
             Channel::open(start.channel, Channel::SPIN)?,
             Channel::open(start.control, Channel::SPIN)?,
             Stops::open(start.stops)?,
@@ -98,8 +122,11 @@ fn run(start: Start) -> Result<i32, Failure> {
     };
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
     let process = Arc::new(Process {
-        compartment: Compartment::over(SyscallTrap::Target, pool.clone())?,
-        memory: Mutex::new((AddressSpace::new(pool.clone()), changes)),
+        compartment: Compartment::new(SyscallTrap::Target)?,
+        memory: Mutex::new((
+            AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
+            changes,
+        )),
         pool,
     });
     // The thread lives as long as the process: it has no end of its own to wait for.
@@ -265,6 +292,29 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 // The old queue's pages are the kernel's again once this is answered.
                 memory.1 = Changes::new(process.pool.clone(), changes_at, changes_pages);
                 request = Request::Renewed;
+                continue;
+            }
+            Reply::Word {
+                address,
+                op,
+                operand,
+                expected,
+            } => {
+                let _awake = compartment.awake()?;
+                let mut memory = process
+                    .memory
+                    .lock()
+                    .unwrap_or_else(|held| held.into_inner());
+                let (space, changes) = &mut *memory;
+                changes.apply(|taken| space.apply(compartment, taken))?;
+                let held = space.word(address).and_then(|word| {
+                    // SAFETY: the word is aligned, in a page attached for writing, which stays
+                    // while the address space is held; the process's code reaches it at once,
+                    // and an atomic is valid for any bytes.
+                    let word = unsafe { &*word.cast::<AtomicU32>() };
+                    word_op(word, op, operand, expected)
+                });
+                request = Request::Word(held);
                 continue;
             }
             Reply::Socket(kind) => {

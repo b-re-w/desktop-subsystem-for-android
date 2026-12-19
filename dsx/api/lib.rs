@@ -3,15 +3,24 @@
 //!
 //! - [`client`]: the client end of the local API, through which a subsystem's programs reach
 //!   its service.
+//! - [`dispatch`]: the service end of the local API, whatever the guest: the dispatch of
+//!   every request any guest's clients make, and the part of a guest's own kind that answers
+//!   the rest.
+//! - [`client_requests`]: the client's requests that every guest answers alike: its tasks
+//!   and apps, its apps' window settings, drags, widgets and the settings.
 //! - [`status`]: what the caller's guest is doing and where an update of the subsystem
 //!   stands, the requests that start and stop the guest, and the watch that follows it.
 //! - [`follow_status`]: a follower's watch of the status, kept up as long as the follower
 //!   runs.
+//! - [`org_policy`]: the policy an organization sets on the computers it manages, which wins
+//!   over what a user chooses: what each value decides, once for every host.
 //! - [`service`]: what the service end shares whatever its guest: the streams it carries with
 //!   a client, the answers every guest's clients get alike, and the settings and facts it
 //!   reports.
 //! - [`settings`]: the settings store: the settings every guest has, the keys and sections a
 //!   guest adds of its own, kept as the store finds them without knowing what they hold.
+//! - [`tasks`]: a guest's tasks and apps as the local API carries them, whatever the guest
+//!   knows of its apps.
 //! - [`update`]: the signed lists every update reads, checked before anything in them is
 //!   used, and the program list that names the subsystem's newest release.
 //!
@@ -19,8 +28,12 @@
 //! images, the words its messages say) stays in that subsystem, which builds on what is here.
 
 pub mod client;
+pub mod client_requests;
+pub mod dispatch;
 pub mod follow_status;
+pub mod org_policy;
 pub mod service;
 pub mod settings;
 pub mod status;
+pub mod tasks;
 pub mod update;

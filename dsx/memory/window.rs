@@ -76,6 +76,22 @@ impl Window {
                 ))
             }
         }
+        #[cfg(windows)]
+        {
+            // Each page is shown from the piece of the pool it is in, which the pool may make
+            // anew after it went: the window tells the two apart by the piece's number.
+            let pieces = (0..len / PAGE)
+                .map(|page| {
+                    let at = from + page * PAGE;
+                    let (section, made) = pool.piece(at).ok_or_else(|| {
+                        Error::new(ErrorKind::InvalidInput, "the page is not committed")
+                    })?;
+                    Ok((section, at % crate::VIEW, made))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            self.host.show(at, &pieces, access)
+        }
+        #[cfg(not(windows))]
         self.host.show(at, pool.handle(), from, len, access)
     }
 

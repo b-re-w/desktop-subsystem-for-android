@@ -1,13 +1,36 @@
 //! Handing a handle to another process on Windows: a duplicate made straight into the other
 //! process's handle table.
 
-use std::io::{Error, Result};
+use std::ffi::c_void;
+use std::io::{Error, ErrorKind, Result};
 use std::os::windows::io::AsRawHandle;
 use std::process::Child;
 use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, HANDLE,
 };
+use windows_sys::Win32::System::Memory::{VirtualAllocEx, MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+// The system calls that read and write another process's memory. ReadProcessMemory and
+// WriteProcessMemory end in them too, but the latter first looks at and changes the pages'
+// protection, which makes a 4 KiB write take about 200 µs instead of 2 µs.
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtReadVirtualMemory(
+        process: HANDLE,
+        address: *const c_void,
+        buffer: *mut c_void,
+        size: usize,
+        done: *mut usize,
+    ) -> i32;
+    fn NtWriteVirtualMemory(
+        process: HANDLE,
+        address: *mut c_void,
+        buffer: *const c_void,
+        size: usize,
+        done: *mut usize,
+    ) -> i32;
+}
 
 pub(crate) struct Peer {
     process: HANDLE,
@@ -94,5 +117,87 @@ impl Drop for Peer {
     fn drop(&mut self) {
         // SAFETY: the handle is this value's own.
         unsafe { CloseHandle(self.process) };
+    }
+}
+
+/// What a call of the system that returns a status says, as a result.
+fn status(status: i32, done: usize, len: usize) -> Result<()> {
+    if status < 0 {
+        return Err(Error::other(format!(
+            "the system refused the other process's memory (status {status:#x})"
+        )));
+    }
+    if done != len {
+        return Err(Error::new(
+            ErrorKind::UnexpectedEof,
+            "part of the memory was not there",
+        ));
+    }
+    Ok(())
+}
+
+impl Peer {
+    pub(crate) fn reserve(&self, len: usize) -> Result<u64> {
+        // SAFETY: the call makes a reservation in the peer and touches nothing of this process.
+        let base = unsafe {
+            VirtualAllocEx(
+                self.process,
+                std::ptr::null(),
+                len,
+                MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        };
+        if base.is_null() {
+            return Err(Error::last_os_error());
+        }
+        Ok(base as u64)
+    }
+
+    pub(crate) fn commit(&self, address: u64, len: usize) -> Result<()> {
+        // SAFETY: as in `reserve`. Pages that are committed already keep what is in them.
+        let done = unsafe {
+            VirtualAllocEx(
+                self.process,
+                address as *const c_void,
+                len,
+                MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+        };
+        if done.is_null() {
+            return Err(Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read(&self, address: u64, into: &mut [u8]) -> Result<()> {
+        let mut done = 0;
+        // SAFETY: the call writes at most `into.len()` bytes to `into`, and only reads the peer.
+        let called = unsafe {
+            NtReadVirtualMemory(
+                self.process,
+                address as *const c_void,
+                into.as_mut_ptr().cast(),
+                into.len(),
+                &mut done,
+            )
+        };
+        status(called, done, into.len())
+    }
+
+    pub(crate) fn write(&self, address: u64, bytes: &[u8]) -> Result<()> {
+        let mut done = 0;
+        // SAFETY: the call reads `bytes` and writes only the peer's memory.
+        let called = unsafe {
+            NtWriteVirtualMemory(
+                self.process,
+                address as *mut c_void,
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                &mut done,
+            )
+        };
+        status(called, done, bytes.len())
     }
 }

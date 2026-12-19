@@ -23,13 +23,9 @@ extern unsigned long hosted_memory_base;
 /* A page of a process may be in that process's own memory: see mm/own.c. */
 void hosted_page_here(const void *page);
 
-#define copy_page(to, from)						\
-({									\
-	const void *__from = (from);					\
-									\
-	hosted_page_here(__from);					\
-	memcpy((to), __from, PAGE_SIZE);				\
-})
+/* A copy of a process's own page stays in that process's memory: see mm/own.c. */
+void hosted_copy_page(void *to, const void *from);
+#define copy_page(to, from)	hosted_copy_page((to), (from))
 
 /*
  * Pages that are cleared for one process alone come from vma_alloc_zeroed_movable_folio(). The
@@ -39,6 +35,12 @@ void hosted_page_here(const void *page);
 /* The page that is copied may be one of a host file: see mm/uaccess.c. */
 void hosted_copy_user_page(void *to, const void *from);
 #define copy_user_page(to, from, address, pg)	hosted_copy_user_page(to, from)
+/* A copy for one process alone goes into that process's memory: see mm/own.c. */
+#define __HAVE_ARCH_COPY_USER_HIGHPAGE
+struct page;
+struct vm_area_struct;
+void copy_user_highpage(struct page *to, struct page *from, unsigned long address,
+			struct vm_area_struct *vma);
 
 typedef struct { unsigned long pte; } pte_t;
 typedef struct { unsigned long pmd; } pmd_t;

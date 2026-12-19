@@ -1025,12 +1025,13 @@ pub trait MemoryResizer: Send + 'static {
     fn set_memory_mb(&mut self, mb: u64) -> Result<(), String>;
 }
 
-/// Keeps the list of installed apps, so the next start of the host can show it before the
-/// guest lists its apps again.
-pub type InstalledKeeper = Arc<dyn Fn(&[AppInfo]) + Send + Sync>;
+/// Keeps the list of installed Android apps, so the next start of the host can show it before
+/// the guest lists its apps again: the shared core's.
+pub type InstalledKeeper = dsx_window::tasks::InstalledKeeper<AppInfo>;
 
-/// Reads the installed apps the host kept from before, when they are wanted.
-pub type KeptApps = Box<dyn FnOnce() -> Vec<AppInfo> + Send>;
+/// Reads the installed Android apps the host kept from before, when they are wanted: the
+/// shared core's.
+pub type KeptApps = dsx_window::tasks::KeptApps<AppInfo>;
 
 /// Says the device name a guest is given: the computer's name, as its last boot found it.
 pub type DeviceNameSource = Arc<dyn Fn() -> Option<String> + Send + Sync>;
@@ -1359,12 +1360,8 @@ impl WidgetHub {
     }
 }
 
-/// The widgets the agent hosts now, and every change to them from then on. A placed
-/// widget's placement is left at its default: the service keeps where its window is.
-pub struct WidgetWatch {
-    pub current: Vec<WidgetEvent>,
-    pub events: crate::queue::Receiver<WidgetEvent>,
-}
+/// The widgets the agent hosts now, and every change to them from then on: the shared core's.
+pub use crate::widgets::WidgetWatch;
 
 /// What the agent says about an install under way.
 enum InstallEvent {

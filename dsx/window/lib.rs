@@ -3,6 +3,8 @@
 //!
 //! - [`accessibility`]: the accessibility tree of a task's window, as a host accessibility
 //!   client reads it.
+//! - `app_window` (Windows): what passes from the user to the guest through a task's window:
+//!   keys, text input and the pointer lock.
 //! - [`app_windows`]: a user's window settings for each app, and what a task's window does
 //!   with them.
 //! - [`compositor`]: the rules a task window's frames follow on their way to the screen.
@@ -41,6 +43,10 @@
 //! - [`touch_gestures`]: whether the user's window manager can turn the host's own touch
 //!   gestures off while a task window is in front.
 //! - [`window_manager`]: keeping a user's window manager running while their guest runs.
+//! - Windows only: [`foreground`] (passing the right to take the foreground to the window
+//!   manager), [`scheduling`] (keeping the window code off efficiency scheduling),
+//!   [`single_instance`] (one window manager per session), [`window_monitors`] (the monitors a
+//!   window can open on) and [`window_names`] (the names other processes find the windows by).
 //! - [`widget_stacks`]: widgets placed one over another, one shown at a time.
 //! - [`widget_windows`]: the guest's widgets as borderless windows on the user's desktop.
 //! - [`widgets`]: the widgets and their frames as a host keeps them, and the checks they pass.
@@ -49,9 +55,16 @@
 //! subsystem and moves here a piece at a time.
 
 pub mod accessibility;
+#[cfg(windows)]
+#[path = "app_window.mingw.rs"]
+pub mod app_window;
 pub mod app_windows;
 pub mod compositor;
 pub mod drag;
+pub mod flyout;
+#[cfg(windows)]
+#[path = "foreground.mingw.rs"]
+pub mod foreground;
 pub mod guest_model;
 pub mod ime;
 pub mod input;
@@ -64,13 +77,28 @@ pub mod keys;
 pub mod media;
 pub mod pointer_lock;
 pub mod records;
+#[cfg(windows)]
+#[path = "scheduling.mingw.rs"]
+pub mod scheduling;
 pub mod screenshot;
+#[cfg(windows)]
+#[path = "single_instance.mingw.rs"]
+pub mod single_instance;
 pub mod stack_tray;
 pub mod still_frames;
 pub mod tasks;
 pub mod text_edit;
 pub mod touch_gestures;
+#[cfg(windows)]
+#[path = "ui_automation.mingw.rs"]
+pub mod ui_automation;
 pub mod widget_stacks;
 pub mod widget_windows;
 pub mod widgets;
 pub mod window_manager;
+#[cfg(windows)]
+#[path = "window_monitors.mingw.rs"]
+pub mod window_monitors;
+#[cfg(windows)]
+#[path = "window_names.mingw.rs"]
+pub mod window_names;

@@ -4,22 +4,48 @@
  *
  * The host puts a page that one process alone uses into that process's own memory, so the host
  * computer counts it as that process's and has it back as soon as it is free. The kernel hands
- * out, maps and frees such a page as any other. It has to ask for the bytes before it touches
- * them itself, and these are all the ways it does: its copies from and to a process
- * (uaccess.c), the pages it takes hold of to read or write them later (flush_anon_page), and
- * copies of a whole page (copy_page), which a process that writes to a shared page gets.
+ * out, maps and frees such a page as any other, and the bytes stay where they are when it can:
+ * its copies from and to a process (uaccess.c) are done by the host in that process's memory,
+ * and a copy that a process gets of a page it writes to (copy_user_highpage) is put there.
+ * Where the kernel itself touches the bytes it has them brought into its memory first, and
+ * they stay there: a page it takes hold of to read or write later (flush_anon_page). A copy of
+ * a whole page that the kernel moves (copy_page) stays in the process's memory, and so does a
+ * copy for a process that does not run (the child of a fork), which the host keeps for the
+ * process until it starts when it has none yet. An atomic operation on a word of a process
+ * (futexes) is done by the process's waiting thread, where the word is (uaccess.c), and so is
+ * reading or writing another process's memory. A page the kernel pinned to use for longer
+ * (process_vm_readv, a disk's transfer straight to a program, io_uring's buffers) goes back into
+ * the process's memory once the last pin goes (see unpinned()), and vmsplice copies what it is
+ * given rather than taking the program's pages into a pipe.
  */
 
 #include <linux/cacheflush.h>
 #include <linux/compiler.h>
+#include <linux/file.h>
+#include <linux/fs.h>
+#include <linux/fsnotify.h>
 #include <linux/gfp.h>
 #include <linux/highmem.h>
+#include <linux/llist.h>
+#include <linux/mempool.h>
 #include <linux/mm.h>
+#include <linux/mmap_lock.h>
+#include <linux/pipe_fs_i.h>
 #include <linux/preempt.h>
+#include <linux/rmap.h>
 #include <linux/sched.h>
+#include <linux/sched/mm.h>
+#include <linux/sched/signal.h>
+#include <linux/slab.h>
+#include <linux/splice.h>
+#include <linux/swap.h>
+#include <linux/syscalls.h>
+#include <linux/uio.h>
+#include <linux/workqueue.h>
 
-#include <asm/grow.h>
 #include <asm/host.h>
+#include <asm/own.h>
+#include <asm/records.h>
 
 /*
  * These read a process's pages in ways of their own: swap when it writes one out, and KSM when
@@ -48,6 +74,13 @@ static void clear_for_one(void *page)
 		clear_page(page);
 }
 
+bool hosted_page_elsewhere(const void *page)
+{
+	struct hosted_owner *owner = owner_of(__pa(page));
+
+	return owner && READ_ONCE(owner->space);
+}
+
 /* Has the bytes of the page at `page` be in the kernel's memory, for good. */
 void hosted_page_here(const void *page)
 {
@@ -63,9 +96,11 @@ void flush_anon_page(struct vm_area_struct *vma, struct page *page, unsigned lon
 }
 
 /*
- * Has the host make the pages ready before the kernel touches them. The host would do it on the
- * touch as well, but it reports that on the stack the kernel is on, which has no room for it:
- * what it writes there is larger than 10 KiB on a processor with large registers.
+ * Has the records of the pages say they are newly allocated, as their pages may have been given
+ * back to the host while they were free (records.c), and has the host make the pages ready before
+ * the kernel touches them. The host would do it on the touch as well, but it reports that on the
+ * stack the kernel is on, which has no room for it: what it writes there is larger than 10 KiB on
+ * a processor with large registers.
  */
 void arch_alloc_page(struct page *page, int order)
 {
@@ -74,8 +109,7 @@ void arch_alloc_page(struct page *page, int order)
 	unsigned long length = PAGE_SIZE << order;
 	unsigned long part;
 
-	if (IS_ENABLED(CONFIG_MEMORY_HOTPLUG))
-		hosted_memory_used();
+	hosted_records_ready(page, order);
 	if (!ready)
 		return;
 	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */
@@ -122,4 +156,467 @@ void arch_free_page(struct page *page, int order)
 			return;
 		}
 	}
+}
+
+/*
+ * A process wrote to a page it shares, or one it may only read, and gets a copy of its own. The
+ * host puts the copy into that process's memory, where the process's own pages are, so the
+ * kernel does not touch it: it would count twice and stay in the kernel's memory after the
+ * process is gone. A copy for another process than the one that runs (as when a process forks)
+ * is the kernel's to make.
+ */
+void copy_user_highpage(struct page *to, struct page *from, unsigned long address,
+			struct vm_area_struct *vma)
+{
+	unsigned long thread = current->thread.guest;
+	unsigned long at = page_to_pfn(to) << PAGE_SHIFT;
+	unsigned long space = vma->vm_mm->context.space;
+
+	if (hosted_host->page_owners) {
+		if (thread && vma->vm_mm == current->mm &&
+		    hosted_host->page_copy(at, page_to_pfn(from) << PAGE_SHIFT, thread))
+			return;
+		if (vma->vm_mm != current->mm && space &&
+		    hosted_host->page_copy_for(at, page_to_pfn(from) << PAGE_SHIFT, space))
+			return;
+	}
+	hosted_copy_user_page(page_address(to), page_address(from));
+}
+
+/*
+ * The kernel moves a page (to put free memory together, or pages into a larger one). A page that
+ * is a process's own is copied in that process's memory, where the copy is the process's own
+ * as well; the kernel only maps it.
+ */
+void hosted_copy_page(void *to, const void *from)
+{
+	if (hosted_host->page_owners && hosted_page_elsewhere(from) &&
+	    hosted_host->page_copy(__pa(to), __pa(from), 0))
+		return;
+	hosted_page_here(from);
+	memcpy(to, from, PAGE_SIZE);
+}
+
+/*
+ * Pages that go back into the memory of the one process that maps them, once the kernel is done
+ * with them. A pin ends where nothing may wait (as a disk's transfer ends), so the page waits on
+ * this list for a work item, which finds where the process maps it.
+ */
+struct going_home {
+	struct llist_node node;
+	struct folio *folio;
+};
+
+static LLIST_HEAD(going_home);
+static void send_home(struct work_struct *work);
+static DECLARE_WORK(going_home_work, send_home);
+/*
+ * Entries of the list kept in reserve: an unpin cannot wait for memory, and a page whose entry
+ * it could not have would stay in the kernel's memory.
+ */
+#define GOING_HOME_KEPT	256
+static mempool_t *going_home_entries;
+
+static int __init going_home_start(void)
+{
+	going_home_entries = mempool_create_kmalloc_pool(GOING_HOME_KEPT,
+							 sizeof(struct going_home));
+	return going_home_entries ? 0 : -ENOMEM;
+}
+core_initcall(going_home_start);
+
+/* Whether one process alone maps `folio`, and its bytes are in the kernel's memory. */
+static bool one_process_here(struct folio *folio)
+{
+	return hosted_host->page_owners && folio_test_anon(folio) && !folio_test_large(folio) &&
+	       folio_mapcount(folio) == 1 && !hosted_page_elsewhere(folio_address(folio));
+}
+
+struct mapped_at {
+	struct mm_struct *mm;
+	unsigned long address;
+};
+
+static bool found_mapping(struct folio *folio, struct vm_area_struct *vma, unsigned long address,
+			  void *arg)
+{
+	struct mapped_at *at = arg;
+
+	/* The address space is held from here: the walk's lock keeps it until then. */
+	if (mmget_not_zero(vma->vm_mm)) {
+		at->mm = vma->vm_mm;
+		at->address = address;
+	}
+	return false;
+}
+
+/*
+ * Where the one process that maps `folio` has it, with its address space held (mmput() lets
+ * go). The folio is locked.
+ */
+static struct mapped_at mapping_of(struct folio *folio)
+{
+	struct mapped_at at = {};
+	struct rmap_walk_control walk = {
+		.arg = &at,
+		.rmap_one = found_mapping,
+	};
+
+	if (one_process_here(folio) && !folio_maybe_dma_pinned(folio))
+		rmap_walk(folio, &walk);
+	return at;
+}
+
+/*
+ * Has the host move `folio` into the memory of the process that maps it. Nobody may take hold
+ * of the page meanwhile, so its count is frozen, as when the kernel moves a page elsewhere: a
+ * pin that comes then waits, and finds the page in the process's memory after. The lock of
+ * the table that maps it is held too, as the kernel's reads and writes for a process hold it
+ * (uaccess.c), so none is halfway through the page. False when a CPU's list of new pages
+ * still held the page, and it is to be tried again with those lists emptied.
+ */
+static bool go_home(struct folio *folio, bool drained)
+{
+	struct vm_area_struct *vma;
+	struct mapped_at at;
+	struct mm_struct *mm;
+	int expected;
+	bool frozen = false;
+
+	folio_lock(folio);
+	at = mapping_of(folio);
+	mm = at.mm;
+	folio_unlock(folio);
+	if (!mm)
+		return true;
+	/* The mapping does not move while the address space is held. */
+	mmap_read_lock(mm);
+	folio_lock(folio);
+	at = mapping_of(folio);
+	/* Not the last hold of the one held above, but another's may be: it ends elsewhere. */
+	if (at.mm)
+		mmput_async(at.mm);
+	vma = at.mm == mm && mm->context.space ? vma_lookup(mm, at.address) : NULL;
+	if (vma) {
+		DEFINE_FOLIO_VMA_WALK(walk, folio, vma, at.address, 0);
+
+		if (page_vma_mapped_walk(&walk)) {
+			/* What the mapping holds of it, and this list's own hold. */
+			expected = folio_expected_ref_count(folio) + 1;
+			frozen = folio_ref_freeze(folio, expected);
+			if (frozen) {
+				hosted_host->page_home(folio_pfn(folio) << PAGE_SHIFT,
+						       mm->context.space, at.address);
+				folio_ref_unfreeze(folio, expected);
+			}
+			page_vma_mapped_walk_done(&walk);
+		}
+	}
+	folio_unlock(folio);
+	mmap_read_unlock(mm);
+	mmput(mm);
+	return frozen || drained || !vma;
+}
+
+static void send_home(struct work_struct *work)
+{
+	struct llist_node *list = llist_del_all(&going_home);
+	struct going_home *one, *next;
+
+	llist_for_each_entry_safe(one, next, list, node) {
+		if (!go_home(one->folio, false)) {
+			lru_add_drain_all();
+			go_home(one->folio, true);
+		}
+		folio_put(one->folio);
+		mempool_free(one, going_home_entries);
+	}
+}
+
+/* Holds `folio` to send it home after a pin of it ends, when it may go. */
+static bool may_go_home(struct folio *folio)
+{
+	if (!one_process_here(folio))
+		return false;
+	folio_get(folio);
+	return true;
+}
+
+/* The pin of `folio`, held since may_go_home(), ended. */
+static void unpinned(struct folio *folio)
+{
+	struct going_home *one;
+
+	/*
+	 * The caller may hold locks of its own, which finding the mapping must not wait behind, so
+	 * the work item does it in every case.
+	 */
+	one = NULL;
+	if (going_home_entries && !folio_maybe_dma_pinned(folio))
+		one = mempool_alloc(going_home_entries, GFP_ATOMIC);
+	if (!one) {
+		folio_put(folio);
+		return;
+	}
+	one->folio = folio;
+	llist_add(&one->node, &going_home);
+	schedule_work(&going_home_work);
+}
+
+/*
+ * Every way a pin ends, as the linker sends the callers here (--wrap in the Makefile): the
+ * kernel's own function ends the pin, and the page then goes home when it may.
+ */
+void __real_unpin_user_page(struct page *page);
+void __real_unpin_user_pages(struct page **pages, unsigned long npages);
+void __real_unpin_user_pages_dirty_lock(struct page **pages, unsigned long npages,
+					bool make_dirty);
+void __real_unpin_user_page_range_dirty_lock(struct page *page, unsigned long npages,
+					     bool make_dirty);
+void __real_unpin_user_folio(struct folio *folio, unsigned long npages);
+void __real_unpin_folio(struct folio *folio);
+void __real_unpin_folios(struct folio **folios, unsigned long nfolios);
+void __wrap_unpin_user_page(struct page *page);
+void __wrap_unpin_user_pages(struct page **pages, unsigned long npages);
+void __wrap_unpin_user_pages_dirty_lock(struct page **pages, unsigned long npages,
+					bool make_dirty);
+void __wrap_unpin_user_page_range_dirty_lock(struct page *page, unsigned long npages,
+					     bool make_dirty);
+void __wrap_unpin_user_folio(struct folio *folio, unsigned long npages);
+void __wrap_unpin_folio(struct folio *folio);
+void __wrap_unpin_folios(struct folio **folios, unsigned long nfolios);
+
+void __wrap_unpin_user_page(struct page *page)
+{
+	struct folio *folio = page_folio(page);
+	bool home = may_go_home(folio);
+
+	__real_unpin_user_page(page);
+	if (home)
+		unpinned(folio);
+}
+
+void __wrap_unpin_user_pages(struct page **pages, unsigned long npages)
+{
+	unsigned long at;
+
+	for (at = 0; at < npages; at++)
+		__wrap_unpin_user_page(pages[at]);
+}
+
+void __wrap_unpin_user_pages_dirty_lock(struct page **pages, unsigned long npages,
+					bool make_dirty)
+{
+	unsigned long at;
+
+	for (at = 0; at < npages; at++) {
+		struct folio *folio = page_folio(pages[at]);
+		bool home = may_go_home(folio);
+
+		__real_unpin_user_pages_dirty_lock(&pages[at], 1, make_dirty);
+		if (home)
+			unpinned(folio);
+	}
+}
+
+void __wrap_unpin_user_page_range_dirty_lock(struct page *page, unsigned long npages,
+					     bool make_dirty)
+{
+	unsigned long at;
+
+	for (at = 0; at < npages; at++) {
+		/* By its frame number, which holds however the memmap is laid out. */
+		struct page *one = pfn_to_page(page_to_pfn(page) + at);
+		struct folio *folio = page_folio(one);
+		bool home = may_go_home(folio);
+
+		__real_unpin_user_page_range_dirty_lock(one, 1, make_dirty);
+		if (home)
+			unpinned(folio);
+	}
+}
+
+void __wrap_unpin_user_folio(struct folio *folio, unsigned long npages)
+{
+	bool home = may_go_home(folio);
+
+	__real_unpin_user_folio(folio, npages);
+	if (home)
+		unpinned(folio);
+}
+
+void __wrap_unpin_folio(struct folio *folio)
+{
+	bool home = may_go_home(folio);
+
+	__real_unpin_folio(folio);
+	if (home)
+		unpinned(folio);
+}
+
+void __wrap_unpin_folios(struct folio **folios, unsigned long nfolios)
+{
+	unsigned long at;
+
+	for (at = 0; at < nfolios; at++)
+		__wrap_unpin_folio(folios[at]);
+}
+
+/*
+ * vmsplice into a pipe would put a program's own pages into the pipe, held for as long as the
+ * pipe keeps them, where the kernel reads them. Each page is copied into a page of the pipe's
+ * own instead. The rest is vmsplice's own way, so a program sees what it would: a buffer for each
+ * part of a page it gave, as many as the pipe takes now, the count of what went, and the same
+ * waiting, EAGAIN, EPIPE and SIGPIPE. Reading from a pipe into a program is the kernel's own
+ * call.
+ */
+long __real_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
+			 unsigned int flags);
+long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
+			 unsigned int flags);
+
+static void copied_page_release(struct pipe_inode_info *pipe, struct pipe_buffer *buf)
+{
+	put_page(buf->page);
+}
+
+/* A page given as a gift may be taken as it is: it is the pipe's own copy. */
+static bool copied_page_try_steal(struct pipe_inode_info *pipe, struct pipe_buffer *buf)
+{
+	return (buf->flags & PIPE_BUF_FLAG_GIFT) && generic_pipe_buf_try_steal(pipe, buf);
+}
+
+static const struct pipe_buf_operations copied_page_ops = {
+	.release	= copied_page_release,
+	.try_steal	= copied_page_try_steal,
+	.get		= generic_pipe_buf_get,
+};
+
+/* As splice.c's: a pipe with no space waits, or says why it does not. */
+static int wait_for_space(struct pipe_inode_info *pipe, unsigned int flags)
+{
+	for (;;) {
+		if (unlikely(!pipe->readers)) {
+			send_sig(SIGPIPE, current, 0);
+			return -EPIPE;
+		}
+		if (!pipe_is_full(pipe))
+			return 0;
+		if (flags & SPLICE_F_NONBLOCK)
+			return -EAGAIN;
+		if (signal_pending(current))
+			return -ERESTARTSYS;
+		pipe_wait_writable(pipe);
+	}
+}
+
+/* Where the next bytes the program gives are, and how many of them lie in one page. */
+static unsigned long next_part(const struct iov_iter *from, size_t *length)
+{
+	const struct iovec *part = iter_iov(from);
+	size_t skip = from->iov_offset;
+	unsigned long nr = from->nr_segs;
+	unsigned long at;
+
+	if (!iter_is_ubuf(from)) {
+		while (nr > 1 && part->iov_len == skip) {
+			part++;
+			nr--;
+			skip = 0;
+		}
+	}
+	at = (unsigned long)part->iov_base + skip;
+	*length = min_t(size_t, iter_is_ubuf(from) ? iov_iter_count(from) : part->iov_len - skip,
+			PAGE_SIZE - offset_in_page(at));
+	return at;
+}
+
+/* As splice.c's iter_to_pipe(), with a copy of each part of a page in place of the page. */
+static ssize_t copy_to_pipe(struct iov_iter *from, struct pipe_inode_info *pipe,
+			    unsigned int buf_flag)
+{
+	struct pipe_buffer buf = {
+		.ops = &copied_page_ops,
+		.flags = buf_flag,
+	};
+	ssize_t total = 0, ret = 0;
+
+	while (iov_iter_count(from)) {
+		size_t length, copied;
+		unsigned long at = next_part(from, &length);
+
+		buf.page = alloc_page(GFP_HIGHUSER);
+		if (!buf.page) {
+			ret = -ENOMEM;
+			break;
+		}
+		buf.offset = offset_in_page(at);
+		buf.len = length;
+		copied = copy_page_from_iter(buf.page, buf.offset, length, from);
+		if (copied != length) {
+			/* A page the program cannot give, as getting its page fails. */
+			iov_iter_revert(from, copied);
+			put_page(buf.page);
+			ret = -EFAULT;
+			break;
+		}
+		ret = add_to_pipe(pipe, &buf);
+		if (unlikely(ret < 0)) {
+			/* add_to_pipe() let go of the page. */
+			iov_iter_revert(from, length);
+			break;
+		}
+		total += ret;
+	}
+	return total ? total : ret;
+}
+
+long __wrap_sys_vmsplice(int fd, const struct iovec __user *uiov, unsigned long nr_segs,
+			 unsigned int flags)
+{
+	struct iovec iovstack[UIO_FASTIOV];
+	struct iovec *iov = iovstack;
+	struct pipe_inode_info *pipe;
+	struct iov_iter iter;
+	struct file *file;
+	ssize_t done;
+
+	if (!hosted_host->page_owners || (flags & ~SPLICE_F_ALL))
+		return __real_sys_vmsplice(fd, uiov, nr_segs, flags);
+	file = fget(fd);
+	if (!file)
+		return -EBADF;
+	pipe = file->f_mode & FMODE_WRITE ? get_pipe_info(file, true) : NULL;
+	if (!pipe) {
+		fput(file);
+		return __real_sys_vmsplice(fd, uiov, nr_segs, flags);
+	}
+	done = import_iovec(ITER_SOURCE, uiov, nr_segs, ARRAY_SIZE(iovstack), &iov, &iter);
+	if (done < 0)
+		goto out;
+	done = 0;
+	if (iov_iter_count(&iter)) {
+		/* As splice.c's pipe_clear_nowait(): others' waiting on the pipe is as vmsplice leaves it. */
+		fmode_t mode = READ_ONCE(file->f_mode);
+
+		while ((mode & FMODE_NOWAIT) &&
+		       !try_cmpxchg(&file->f_mode, &mode, mode & ~FMODE_NOWAIT))
+			;
+		pipe_lock(pipe);
+		done = wait_for_space(pipe, flags);
+		if (!done)
+			done = copy_to_pipe(&iter, pipe, flags & SPLICE_F_GIFT ? PIPE_BUF_FLAG_GIFT : 0);
+		pipe_unlock(pipe);
+		if (done > 0) {
+			smp_mb();
+			if (waitqueue_active(&pipe->rd_wait))
+				wake_up_interruptible(&pipe->rd_wait);
+			kill_fasync(&pipe->fasync_readers, SIGIO, POLL_IN);
+			fsnotify_modify(file);
+		}
+	}
+	kfree(iov);
+out:
+	fput(file);
+	return done;
 }

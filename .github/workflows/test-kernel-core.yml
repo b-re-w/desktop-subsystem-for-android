@@ -513,9 +513,9 @@ jobs:
               exit 1
             fi
           done
-          # The kernel starts with 1 GiB and takes up the rest as the test uses it.
+          # The kernel has all its memory from the start, and the records of free memory go back.
           if ! grep -a "hosted_memory: PASSED" "$RUNNER_TEMP/tests.txt"; then
-            echo "the kernel did not take up its memory as it was used" >&2
+            echo "the kernel did not have its memory at the start, or kept the records of free memory" >&2
             grep -a "hosted_memory\|hosted: no more" "$RUNNER_TEMP/tests.txt" || true
             tail -n 24 "$RUNNER_TEMP/tests.txt"
             exit 1

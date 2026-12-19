@@ -971,7 +971,7 @@ fn nfr1_threads_that_wake_a_compartment_together_do_not_wait_for_each_other() {
 }
 
 #[test]
-fn nfr1_a_compartment_over_a_pool_rests_without_a_view_of_it() {
+fn nfr1_a_compartment_over_pieces_of_a_pool_rests_and_wakes_with_what_the_kernel_wrote() {
     use dsx_memory::{AddressSpace, Change, Pool, PAGE};
     use std::sync::Arc;
     let Some(_turn) = hypervisor() else { return };
@@ -980,10 +980,8 @@ fn nfr1_a_compartment_over_a_pool_rests_without_a_view_of_it() {
     let kernels = Pool::create(16 * PAGE).unwrap();
     kernels.commit(0, 2 * PAGE).unwrap();
     kernels.write(0, &code).unwrap();
-    // SAFETY: the handle is this process's own. Both views are leaked, so nobody closes it twice.
-    let pool = Arc::new(unsafe { Pool::open(kernels.handle(), kernels.len()) }.unwrap());
-    std::mem::forget(pool.clone());
-    let compartment = Compartment::over(SyscallTrap::Target, pool.clone()).expect("made");
+    let pool = Arc::new(opened(&kernels));
+    let compartment = Compartment::new(SyscallTrap::Target).expect("made");
     let mut space = AddressSpace::new(pool.clone());
     let map = |guest, at, access| Change::Map {
         guest,
@@ -1014,4 +1012,34 @@ fn nfr1_a_compartment_over_a_pool_rests_without_a_view_of_it() {
             drop(awake);
         }
     }
+}
+
+/// Another view of `pool` in this process, as a guest process has it: given each piece of it
+/// that is committed now, through a handle of its own.
+fn opened(pool: &dsx_memory::Pool) -> dsx_memory::Pool {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let there = dsx_memory::Pool::open(pool.len()).unwrap();
+    for at in (0..pool.len()).step_by(dsx_memory::VIEW as usize) {
+        let Some((handle, _)) = pool.piece(at) else {
+            continue;
+        };
+        let mut own: HANDLE = std::ptr::null_mut();
+        // SAFETY: a second handle of this process to the same piece.
+        let done = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                handle as HANDLE,
+                GetCurrentProcess(),
+                &mut own,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        assert_ne!(done, 0);
+        // SAFETY: the handle was made above for this view alone.
+        unsafe { there.give(at, own as usize) }.unwrap();
+    }
+    there
 }
