@@ -15,7 +15,7 @@
 //!   direct-mapped mode (off by default) the system disk and the add-on disk are virtio-pmem
 //!   instead, which the guest maps its files from without caching them (see [`DirectMapped`]);
 //! - vsock through the kernel's vhost-vsock, so the guest reaches the host at CID 2 on the same
-//!   ports as on Hyper-V (5000 control, 5001 log, 5590 and 5591 file sharing, 5555 adb), and
+//!   ports as on Hyper-V (5000 control, 5001 log, 5590 file sharing, 5555 adb), and
 //!   the host's `AF_VSOCK` sockets serve it (see `vsock`);
 //! - memory that returns to the host: a virtio balloon with free page reporting, so the pages
 //!   the guest frees are handed back to the host. A VM that may grow boots at its starting

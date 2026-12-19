@@ -713,9 +713,9 @@ pub enum Command {
     KeyMap,
     /// Press keys in an app's window as the keyboard would there ([`Invocation::key`]).
     Key,
-    /// Say where the host's file manager shows Android's shared storage.
+    /// Say where the host's programs open Android's files.
     Files,
-    /// Open Android's shared storage in the host's file manager.
+    /// Open Android's files in the host's file manager.
     FilesOpen,
     /// Erase the user's Android data, once [`Invocation::yes`] confirms it.
     ResetData,
@@ -4969,79 +4969,32 @@ fn describe_gpus(gpus: &Value) -> String {
         .join("\n")
 }
 
-/// Where the host's file manager shows the WebDAV `url` of Android's shared storage: on
-/// Windows, the UNC path of the WebDAV redirector (`\\127.0.0.1@<port>\<token>`); on Linux,
-/// the `dav:` location the desktop's file managers (GVfs, KIO) open.
-pub fn files_path(url: &str) -> String {
-    #[cfg(windows)]
-    {
-        dsa_host_windows::android_files::unc_path(url).unwrap_or_else(|| url.to_string())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        dav_location(url)
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        url.to_string()
-    }
-}
-
-/// Mounts the WebDAV `url` of Android's shared storage in Finder, as Finder's "Connect to
-/// Server" does.
-#[cfg(target_os = "macos")]
-fn open_in_finder(url: &str) -> Result<(), String> {
-    let script = format!("mount volume \"{}\"", url.replace(['\\', '"'], ""));
-    let output = std::process::Command::new("/usr/bin/osascript")
-        .args(["-e", &script])
-        .output()
-        .map_err(|e| format!("running osascript: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "Finder could not open {url}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
-}
-
-/// The `dav:` location of the WebDAV `url`: `http://...` becomes `dav://...`.
-pub fn dav_location(url: &str) -> String {
-    match url.strip_prefix("http://") {
-        Some(rest) => format!("dav://{rest}"),
-        None => url.to_string(),
-    }
-}
-
-/// `dsa files`, and `dsa files open`.
+/// `dsa files`, and `dsa files open`: the path every program of the user opens Android's whole
+/// file tree at, which the service gives once it has started Android.
 fn android_files(invocation: &Invocation, client: &mut HostApiClient) -> Result<String, String> {
-    let url = client.android_files().map_err(|e| e.to_string())?;
-    let path = files_path(&url);
+    let path = client.android_files().map_err(|e| e.to_string())?;
     if invocation.command == Command::FilesOpen {
         // Explorer given a path that does not answer opens the user's Documents instead.
         #[cfg(windows)]
         dsa_host_windows::android_files::reachable(&path, std::time::Duration::from_secs(90))?;
         #[cfg(windows)]
         dsa_host_windows::android_files::open_in_explorer(&path)?;
-        #[cfg(target_os = "macos")]
-        open_in_finder(&url)?;
-        // The desktop's own file manager, through its URL opener.
-        #[cfg(target_os = "linux")]
-        std::process::Command::new("xdg-open")
-            .arg(&path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| format!("open {path} in a file manager; xdg-open could not: {e}"))?;
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        return Err(format!(
-            "open {url} in a file manager that speaks WebDAV; this host opens none itself"
-        ));
+        // The desktop's own file manager.
+        #[cfg(not(windows))]
+        std::process::Command::new(if cfg!(target_os = "macos") {
+            "/usr/bin/open"
+        } else {
+            "xdg-open"
+        })
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{path} cannot be opened in a file manager: {e}"))?;
     }
     Ok(if invocation.json {
-        json!({ "url": url, "path": path }).to_string()
+        json!({ "path": path }).to_string()
     } else if invocation.command == Command::FilesOpen {
         format!("Opened Android's files ({path})")
     } else {

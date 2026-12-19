@@ -1219,7 +1219,6 @@ struct Shared {
     share_server: Mutex<Option<(u32, String)>>,
     /// The token in the address of the guest's shared storage on the host, while the host
     /// serves it.
-    android_files_token: Mutex<Option<String>>,
     /// Says the device name the guest's agent is given each time it connects.
     device_name: Mutex<Option<DeviceNameSource>>,
     /// Reads the monitors connected now, each time a task's window opens, so the guest's
@@ -1462,19 +1461,6 @@ impl Shared {
         now.boot_on = running.then_some(now.on);
         now.off_since_boot = false;
         now.sent = None;
-    }
-
-    /// What the guest's daemon is told to serve its shared storage, while the host shows it.
-    fn android_files_body(&self) -> Option<Body> {
-        let token = self
-            .android_files_token
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()?;
-        Some(Body::AndroidFiles(control::AndroidFiles {
-            port: file_share::ANDROID_FILES_PORT,
-            token,
-        }))
     }
 
     fn set(&self, state: SessionState, reason: Option<StopReason>) {
@@ -2077,10 +2063,6 @@ impl Shared {
     }
 }
 
-/// What [`Session::android_files_with_token`] says while Android is stopped. The files door
-/// answers it at once instead of waiting for a start nobody asked for.
-pub const ANDROID_STOPPED: &str = "Android is stopped";
-
 /// A guest session. Dropping it stops the guest if it is running.
 pub struct Session {
     commands: Sender<Command>,
@@ -2093,10 +2075,8 @@ pub struct Session {
     adb_connect: Mutex<Option<AdbConnect>>,
     /// Developer mode's loopback port and the bridge on it, while developer mode is on.
     adb_bridge: Mutex<Option<(u16, AdbBridge)>>,
-    /// How the platform reaches the server of the guest's shared storage, when it can.
-    android_files_connect: Mutex<Option<AdbConnect>>,
-    /// The loopback bridge to the guest's shared storage, once a client has asked for it.
-    android_files_bridge: Mutex<Option<AdbBridge>>,
+    /// Where the host's programs open the guest's whole file tree, when the host shows it.
+    android_files_location: Mutex<Option<String>>,
     /// The user's auto-connect setting: whether developer mode's port is attached to the
     /// user's adb server by itself. On unless the user turned it off.
     adb_auto_connect: AtomicBool,
@@ -2197,7 +2177,6 @@ impl Session {
             dns_by_processes: AtomicBool::new(false),
             file_sharing: Arc::new(Mutex::new(Sharing::default())),
             share_server: Mutex::new(None),
-            android_files_token: Mutex::new(None),
             device_name: Mutex::new(None),
             display_monitors: Mutex::new(None),
             root_config: Mutex::new(RootElevationNow::default()),
@@ -2304,8 +2283,7 @@ impl Session {
             freeze_delay,
             adb_connect: Mutex::new(None),
             adb_bridge: Mutex::new(None),
-            android_files_connect: Mutex::new(None),
-            android_files_bridge: Mutex::new(None),
+            android_files_location: Mutex::new(None),
             adb_auto_connect: AtomicBool::new(true),
             adb_watcher: Mutex::new(None),
             adb_advertise: Mutex::new(None),
@@ -2637,114 +2615,29 @@ impl Session {
         }
     }
 
-    /// Lets the host show the guest's shared storage through `connect`, which opens a stream
-    /// to the guest's server of it ([`file_share::ANDROID_FILES_PORT`]) in the VM with the
-    /// runtime ID it is given.
-    pub fn set_android_files_connect(&self, connect: AdbConnect) {
+    /// Has the host's programs open the guest's whole file tree at `location`, a path every
+    /// program of the user opens (`\\dsx\Android` on Windows).
+    pub fn set_android_files_location(&self, location: &str) {
         *self
-            .android_files_connect
+            .android_files_location
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(connect);
+            .unwrap_or_else(|e| e.into_inner()) = Some(location.to_string());
     }
 
-    /// The address the host's file manager opens the guest's shared storage at, as a WebDAV
-    /// URL on the loopback address. The first call starts the guest if it is stopped, opens
-    /// the loopback port, and has the guest serve its shared storage; the address then holds
-    /// for the life of the session.
+    /// Where the host's programs open the guest's whole file tree. Asking for it is the user
+    /// asking for their guest's files, so a stopped guest is started: the path answers once it
+    /// has booted.
     pub fn android_files(&self) -> Result<String, String> {
-        self.android_files_under(None)
-    }
-
-    /// As [`Session::android_files`], with the shared storage served under `token`. When it
-    /// was served under another token, the guest is told the new one, and the old address
-    /// stops working.
-    pub fn android_files_with_token(&self, token: &str) -> Result<String, String> {
-        self.android_files_under(Some(token))
-    }
-
-    fn android_files_under(&self, wanted: Option<&str>) -> Result<String, String> {
-        let connect = self
-            .android_files_connect
+        let location = self
+            .android_files_location
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-            .ok_or_else(|| "this host cannot reach Android's files".to_string())?;
+            .ok_or_else(|| "this host cannot show Android's files".to_string())?;
         if self.state() == SessionState::Stopped {
-            // Only a caller that asked for the address itself starts Android. The files door
-            // answers whatever connects to its port, Explorer and the Web Client service
-            // included, so it must not bring back an Android the user stopped.
-            match wanted {
-                None => self.start_because("a request for the address of Android's files"),
-                Some(_) => return Err(ANDROID_STOPPED.to_string()),
-            }
+            self.start_because("a request for the address of Android's files");
         }
-        let mut bridge = self
-            .android_files_bridge
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if bridge.is_none() {
-            let shared = Arc::clone(&self.shared);
-            let guest: GuestAdb = Arc::new(move || {
-                let vm_id = shared
-                    .vm_id
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()
-                    .ok_or_else(|| {
-                        std::io::Error::new(
-                            std::io::ErrorKind::NotConnected,
-                            "Android is not running",
-                        )
-                    })?;
-                connect(&vm_id)
-            });
-            let opened = AdbBridge::start(0, guest).map_err(|error| {
-                format!("cannot open a loopback port for Android's files: {error}")
-            })?;
-            let token = match wanted {
-                Some(token) => token.to_string(),
-                None => dsa_protocol::auth::to_hex(&dsa_protocol::auth::nonce()?),
-            };
-            *self
-                .shared
-                .android_files_token
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some(token);
-            *bridge = Some(opened);
-            if let Some(body) = self.shared.android_files_body() {
-                send_quietly(&self.shared, &self.commands, body);
-            }
-        } else if let Some(token) = wanted {
-            let changed = {
-                let mut current = self
-                    .shared
-                    .android_files_token
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let changed = current.as_deref() != Some(token);
-                if changed {
-                    *current = Some(token.to_string());
-                }
-                changed
-            };
-            if changed {
-                if let Some(body) = self.shared.android_files_body() {
-                    send_quietly(&self.shared, &self.commands, body);
-                }
-            }
-        }
-        let address = bridge
-            .as_ref()
-            .map(AdbBridge::address)
-            .ok_or_else(|| "the loopback port for Android's files closed".to_string())?;
-        let token = self
-            .shared
-            .android_files_token
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .unwrap_or_default();
-        Ok(format!("http://{address}/{token}/"))
+        Ok(location)
     }
 
     /// The address adb connects to while developer mode is on.
@@ -8051,13 +7944,10 @@ impl Worker {
             if self.shared.developer_mode.load(Ordering::SeqCst) {
                 self.send_body(Body::DeveloperMode(control::DeveloperMode { on: true }));
             }
-            // A guest boots with no host folder mounted, and without serving its own files.
+            // A guest boots with no host folder mounted.
             if let Some(body @ Body::FileSharing(control::FileSharing { on: true, .. })) =
                 self.shared.file_sharing_body()
             {
-                self.send_body(body);
-            }
-            if let Some(body) = self.shared.android_files_body() {
                 self.send_body(body);
             }
             // A new agent reads no task's or widget's accessibility tree until it is asked,
@@ -9469,7 +9359,6 @@ impl Worker {
             | Some(Body::ClipboardSharing(_))
             | Some(Body::DeveloperMode(_))
             | Some(Body::FileSharing(_))
-            | Some(Body::AndroidFiles(_))
             | Some(Body::DragOut(_))
             | Some(Body::DragRead(_))
             | Some(Body::DragEnd(_))

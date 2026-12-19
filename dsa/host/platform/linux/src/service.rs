@@ -467,14 +467,6 @@ pub fn create_user_android(
             eprintln!("{user}: vsock port {port}: cannot start its relay: {error}");
         }
     }
-    // Android's shared storage, which the file manager opens through a loopback port.
-    session.set_android_files_connect(Arc::new(|vm_id: &str| {
-        connect_stream(
-            vm_cid(vm_id)?,
-            dsa_host_core::file_share::ANDROID_FILES_PORT,
-            Duration::from_secs(5),
-        )
-    }));
     let line_user = user.to_string();
     session.set_clock_trace(Some(ClockTrace::new(
         trace_on,

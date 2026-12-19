@@ -36,7 +36,13 @@ use crate::vm::AndroidVmConfig;
 use crate::vm_listener::VmIdSlot;
 
 /// What the service itself serves, each as a device of the guest.
-const SERVICE_DEVICES: [&str; 4] = [device::CONTROL, device::LOG, device::KEYMINT, device::ADB];
+const SERVICE_DEVICES: [&str; 5] = [
+    device::CONTROL,
+    device::LOG,
+    device::KEYMINT,
+    device::ADB,
+    device::FILES,
+];
 
 /// What the user's window manager and renderer serve, each as a device of the guest.
 const USER_DEVICES: [&str; 6] = [

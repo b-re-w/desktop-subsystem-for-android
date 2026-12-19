@@ -1,47 +1,25 @@
-//! Showing the shared storage of the user's Android in Explorer.
+//! Showing the user's Android's files in Explorer.
 //!
-//! The service bridges a loopback port to the guest, which serves its shared storage as
-//! WebDAV, and answers with the address (`http://127.0.0.1:<port>/<token>/`). Explorer opens
-//! WebDAV through Windows' WebDAV redirector, which takes the address as a UNC path,
-//! `\\127.0.0.1@<port>\<token>`. The token is the first part of the path and the service
-//! makes a new one for each session, so only someone the service told can open the files.
+//! Android's whole file tree is at [`LOCATION`] (`\\dsx\Android`), a file system the service
+//! serves through WinFsp, which every program opens by path. It is the same path for every
+//! user and every start: each request reaches the Android of the account that made it.
 //!
-//! The settings app's button runs `dsa files open`, which asks the service for the address,
-//! starting Android when it is not running, and opens it. The installed window host does the
-//! same with [`ANDROID_FILES_ARGUMENT`], which a "DSA Files" shortcut an earlier version made
-//! and the user pinned still runs.
+//! Explorer's navigation pane keeps "Android" ([`register_in_navigation_pane`]): a folder
+//! shortcut, as WSL's "Linux" is, whose target is that path. Opening the path does not start a
+//! stopped Android, because whatever reaches it (Explorer itself, a search indexer) is not the
+//! user asking for Android. The settings app's button runs `dsa files open`, which asks the
+//! service for the path, starting Android when it is not running, and opens it. The installed
+//! window host does the same with [`ANDROID_FILES_ARGUMENT`], which a "DSA Files" shortcut an
+//! earlier version made and the user pinned still runs.
 //!
-//! That address changes with every session, so nothing can keep it. Explorer's navigation
-//! pane keeps "Android" instead ([`register_in_navigation_pane`]): a folder shortcut, as WSL's
-//! "Linux" is, whose target is the service's files door (`\\127.0.0.1@<door port>\<key>`),
-//! which does not change and starts Android when it is opened. The key is the user's own.
-//!
-//! Explorer opens the user's Documents when it is given a path that does not answer, so every
+//! Explorer opens the user's Documents when it is given a path that does not answer, so the
 //! path is checked first ([`reachable`]), and a path that does not answer is an error the user
 //! sees.
 
+pub use dsx_files::guest_view::host::LOCATION;
+
 /// The argument that has the window host open Android's files in Explorer.
 pub const ANDROID_FILES_ARGUMENT: &str = "--android-files";
-
-/// The UNC path the WebDAV redirector takes for `url`, an `http://host:port/path/` address on
-/// the loopback address. `None` for any other address.
-pub fn unc_path(url: &str) -> Option<String> {
-    let rest = url.strip_prefix("http://")?;
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let (host, port) = authority.rsplit_once(':')?;
-    if host != "127.0.0.1" || port.parse::<u16>().is_err() {
-        return None;
-    }
-    let path = path.trim_end_matches('/');
-    let mut unc = format!(r"\\{host}@{port}");
-    if path.is_empty() {
-        unc.push_str(r"\DavWWWRoot");
-    } else {
-        unc.push('\\');
-        unc.push_str(&path.replace('/', "\\"));
-    }
-    Some(unc)
-}
 
 /// Opens `path` in a new Explorer window.
 #[cfg(windows)]
@@ -56,18 +34,18 @@ pub fn open_in_explorer(path: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot open {path} in Explorer: {e}"))
 }
 
-/// Asks the service at `api` where the caller's Android files are, as a path Explorer opens.
+/// Asks the service at `api` where the caller's Android files are, as a path Explorer opens,
+/// which starts Android when it is not running.
 #[cfg(windows)]
 pub fn locate(api: &mut dyn dsa_transport::Connector) -> Result<String, String> {
-    let url = dsa_host_core::host_api::HostApiClient::connect(
+    dsa_host_core::host_api::HostApiClient::connect(
         api,
         "dsa-app-window files",
         std::time::Duration::from_secs(5),
     )
     .map_err(|e| format!("the DSA service cannot be reached: {e}"))?
     .android_files()
-    .map_err(|e| e.to_string())?;
-    unc_path(&url).ok_or_else(|| format!("Explorer cannot open {url}"))
+    .map_err(|e| e.to_string())
 }
 
 /// The class ID of the "Android" entry in Explorer's navigation pane.
@@ -81,8 +59,9 @@ pub const NAVIGATION_NAME: &str = "Android";
 /// this entry below it.
 pub const NAVIGATION_SORT_ORDER: u32 = 0x78;
 
-/// The value, beside the entry in the user's own classes, that holds the user's key.
-pub const KEY_VALUE: &str = "DsaFilesKey";
+/// The value an earlier version kept beside the entry, with the user's key for a loopback
+/// address that no longer exists: it is removed.
+const OLD_KEY_VALUE: &str = "DsaFilesKey";
 
 /// The value of the entry that holds the DSA release that wrote it. A new release differs,
 /// so the entry is written again and Explorer is told to read its icons again, once per
@@ -97,15 +76,6 @@ const FOLDER_SHORTCUT_CLSID: &str = "{0E5AAE11-A475-4c5b-AB00-C66DE400274E}";
 /// The key of the entry in a user's classes.
 pub fn navigation_key() -> String {
     format!("CLSID\\{NAVIGATION_CLSID}")
-}
-
-/// The UNC path of the files door for `key`: the same on every start of Android and of the
-/// service, so the navigation pane can keep it.
-pub fn door_path(key: &str) -> String {
-    format!(
-        r"\\127.0.0.1@{}\{key}",
-        dsa_host_core::files_door::DOOR_PORT
-    )
 }
 
 /// The registry values of the entry, as (subkey under the entry, value name, value), with
@@ -293,6 +263,22 @@ mod registry {
         (code == ERROR_SUCCESS).then_some(number)
     }
 
+    /// Removes the value `name` of `key`; one that is not there is no error.
+    pub fn remove(key: &Key, name: &str) -> Result<(), String> {
+        let name_w = wide(name);
+        // SAFETY: an open key and a NUL-terminated name.
+        let code = unsafe {
+            windows_sys::Win32::System::Registry::RegDeleteValueW(key.0, name_w.as_ptr())
+        };
+        if code != ERROR_SUCCESS && code != windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND {
+            return Err(format!(
+                "removing {name}: {}",
+                std::io::Error::from_raw_os_error(code as i32)
+            ));
+        }
+        Ok(())
+    }
+
     pub fn set(key: &Key, name: Option<&str>, value: &super::RegValue) -> Result<(), String> {
         let name_w = name.map(wide);
         let name_ptr = name_w.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
@@ -341,22 +327,14 @@ mod registry {
     }
 }
 
-/// Puts "Android" in the current user's Explorer navigation pane, pointing at the files door
-/// under the user's key, and returns the door's path. The key is made the first time and kept
-/// beside the entry in the user's own classes, which only the user and the service can read.
-/// The window manager does this each time it starts, which also corrects an entry an earlier
-/// version wrote; [`ANDROID_FILES_ARGUMENT`] does it too.
+/// Puts "Android" in the current user's Explorer navigation pane, pointing at [`LOCATION`], and
+/// returns that path. The window manager does this each time it starts, which also corrects an
+/// entry an earlier version wrote; [`ANDROID_FILES_ARGUMENT`] does it too.
 #[cfg(windows)]
 pub fn register_in_navigation_pane() -> Result<String, String> {
     use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
     let base = format!("Software\\Classes\\{}", navigation_key());
-    let key = match registry::text(HKEY_CURRENT_USER, &base, KEY_VALUE)
-        .filter(|key| key.len() == 64 && key.chars().all(|c| c.is_ascii_hexdigit()))
-    {
-        Some(key) => key,
-        None => dsa_protocol::auth::to_hex(&dsa_protocol::auth::nonce()?),
-    };
-    let target = door_path(&key);
+    let target = LOCATION.to_string();
     let icon = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("dsa-app-window.exe")))
@@ -379,7 +357,7 @@ pub fn register_in_navigation_pane() -> Result<String, String> {
         return Ok(target);
     }
     let entry = registry::create(HKEY_CURRENT_USER, &base)?;
-    registry::set(&entry, Some(KEY_VALUE), &RegValue::Text(key.clone()))?;
+    registry::remove(&entry, OLD_KEY_VALUE)?;
     for (subkey, name, value) in navigation_values(&icon, &target) {
         if subkey.is_empty() {
             registry::set(&entry, name, &value)?;
@@ -401,32 +379,8 @@ pub fn register_in_navigation_pane() -> Result<String, String> {
     Ok(target)
 }
 
-/// The user (by SID) whose key is `key`, among the users signed in: the service answers the
-/// files door with it. Each user's classes are loaded under `HKEY_USERS\<SID>_Classes` while
-/// they are signed in.
-#[cfg(windows)]
-pub fn owner_of_key(key: &str) -> Option<String> {
-    use windows_sys::Win32::System::Registry::{RegCloseKey, HKEY_USERS};
-    if key.len() != 64 || !key.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let users = crate::user_registry::open(HKEY_USERS, "")?;
-    let names = crate::user_registry::subkeys(users);
-    // SAFETY: opened above, closed once.
-    unsafe { RegCloseKey(users) };
-    names.into_iter().find_map(|name| {
-        let sid = name.strip_suffix("_Classes")?;
-        let theirs = registry::text(
-            HKEY_USERS,
-            &format!("{name}\\{}", navigation_key()),
-            KEY_VALUE,
-        )?;
-        theirs.eq_ignore_ascii_case(key).then(|| sid.to_string())
-    })
-}
-
-/// Whether `path` answers in time: the WebDAV redirector can take long to give up, and an
-/// Explorer window opened on a path that does not answer shows the user's Documents instead.
+/// Whether `path` answers in time: an Explorer window opened on a path that does not answer
+/// shows the user's Documents instead.
 pub fn reachable(path: &str, wait: std::time::Duration) -> Result<(), String> {
     let (done, answer) = std::sync::mpsc::channel();
     let owned = path.to_string();
@@ -448,26 +402,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr29_the_webdav_address_becomes_the_redirectors_unc_path() {
-        assert_eq!(
-            unc_path("http://127.0.0.1:52714/3f9a/").as_deref(),
-            Some(r"\\127.0.0.1@52714\3f9a")
-        );
-        assert_eq!(
-            unc_path("http://127.0.0.1:52714/").as_deref(),
-            Some(r"\\127.0.0.1@52714\DavWWWRoot")
-        );
-        assert_eq!(unc_path("http://example.com:80/x/"), None);
-        assert_eq!(unc_path("file:///C:/"), None);
-    }
-
-    #[test]
-    fn fr29_android_shows_in_the_navigation_pane_at_the_files_door() {
-        let door = door_path("ab12");
-        assert_eq!(
-            door,
-            format!(r"\\127.0.0.1@{}\ab12", dsa_host_core::files_door::DOOR_PORT)
-        );
+    fn fr29_android_shows_in_the_navigation_pane_at_the_guest_file_view() {
+        let door = LOCATION.to_string();
+        assert_eq!(door, r"\\dsx\Android");
         let values = navigation_values(r"C:\Program Files\DSA\dsa-app-window.exe", &door);
         let value = |subkey: &str, name: Option<&str>| {
             values

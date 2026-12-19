@@ -812,15 +812,10 @@ fn pr1_the_vms_user_binds_the_window_managers_and_renderers_ports() {
 #[test]
 fn pr1_only_system_dials_the_guests_own_ports() {
     let doc = document(&config());
-    // adb in developer mode, and Android's shared storage.
-    for port in [5555, 5591] {
-        let entry = socket_entry(&doc, port);
-        assert_eq!(
-            entry["ConnectSecurityDescriptor"], SYSTEM_ONLY,
-            "port {port}"
-        );
-        assert_eq!(entry["BindSecurityDescriptor"], SYSTEM_ONLY, "port {port}");
-    }
+    // adb in developer mode.
+    let entry = socket_entry(&doc, 5555);
+    assert_eq!(entry["ConnectSecurityDescriptor"], SYSTEM_ONLY);
+    assert_eq!(entry["BindSecurityDescriptor"], SYSTEM_ONLY);
 }
 
 #[test]
@@ -841,7 +836,7 @@ fn pr1_the_table_names_every_port_dsa_uses_and_no_other() {
     ports.sort_unstable();
     assert_eq!(
         ports,
-        [5000, 5001, 5555, 5566, 5567, 5568, 5569, 5572, 5580, 5590, 5591, 5604, 5605]
+        [5000, 5001, 5555, 5566, 5567, 5568, 5569, 5572, 5580, 5590, 5604, 5605]
     );
 }
 

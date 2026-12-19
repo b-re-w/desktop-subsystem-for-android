@@ -1,6 +1,6 @@
 //! "Android" in Explorer's navigation pane, read from the installer's source: the machine's
 //! entry must be the one the window manager writes for each user, in the desktop namespace,
-//! and point at the files door the service opens.
+//! and point at the file view the service serves Android's files at.
 #![cfg(windows)]
 
 use dsa_host_windows::android_files::{NAVIGATION_CLSID, NAVIGATION_NAME, NAVIGATION_SORT_ORDER};
@@ -35,10 +35,10 @@ fn fr29_the_installer_puts_android_in_explorers_navigation_pane() {
     );
     assert!(
         INSTALLER.contains(&format!(
-            r#"Name="TargetFolderPath" Type="string" Value="\\127.0.0.1@{}\DavWWWRoot""#,
-            dsa_host_core::files_door::DOOR_PORT
+            r#"Name="TargetFolderPath" Type="string" Value="{}""#,
+            dsa_host_windows::android_files::LOCATION
         )),
-        "the machine's entry does not open the files door"
+        "the machine's entry does not open Android's files"
     );
     assert!(
         follows(

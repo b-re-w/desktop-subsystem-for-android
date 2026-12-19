@@ -4850,60 +4850,15 @@ fn fr29_the_guest_is_told_nothing_of_folders_while_the_host_serves_none() {
 }
 
 #[test]
-fn fr29_android_files_open_a_loopback_address_and_have_the_guest_serve_them() {
-    use std::io::{Read, Write};
+fn fr29_android_files_are_at_the_path_the_host_shows_them_at() {
     let (session, mut agent, _launcher) = active_session();
     assert!(
         session.android_files().is_err(),
-        "a host that cannot reach the guest's files has no address"
+        "a host that does not show the guest's files has no path for them"
     );
-    let (connect, reached) = fake_adbd();
-    session.set_android_files_connect(connect);
-    let url = session.android_files().unwrap();
-    let Body::AndroidFiles(files) = next_body(&mut agent) else {
-        panic!("expected the guest to be told to serve its files");
-    };
-    assert_eq!(files.port, dsa_host_core::file_share::ANDROID_FILES_PORT);
-    assert_eq!(files.token.len(), 64);
-    let rest = url.strip_prefix("http://127.0.0.1:").expect(&url);
-    let (port, path) = rest.split_once('/').unwrap();
-    assert_eq!(path, format!("{}/", files.token));
-    assert_eq!(session.android_files().unwrap(), url, "the address holds");
-
-    let mut client =
-        std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
-    client.set_read_timeout(Some(WAIT)).unwrap();
-    client.write_all(b"PROPFIND").unwrap();
-    let mut answer = [0u8; 8];
-    client.read_exact(&mut answer).unwrap();
-    assert_eq!(&answer, b"PROPFIND");
-    assert_eq!(*reached.lock().unwrap(), vec!["fake-vm".to_string()]);
-}
-
-#[test]
-fn fr29_android_files_can_be_served_under_the_users_own_key() {
-    let (session, mut agent, _launcher) = active_session();
-    let (connect, _reached) = fake_adbd();
-    session.set_android_files_connect(connect);
-    let first = session.android_files().unwrap();
-    let Body::AndroidFiles(_) = next_body(&mut agent) else {
-        panic!("expected the guest to be told to serve its files");
-    };
-    // The files door asks for the user's key: the guest is told it, on the same port.
-    let keyed = session.android_files_with_token("feedface").unwrap();
-    let Body::AndroidFiles(files) = next_body(&mut agent) else {
-        panic!("expected the guest to be told the new token");
-    };
-    assert_eq!(files.token, "feedface");
-    assert!(keyed.ends_with("/feedface/"), "{keyed}");
-    assert_eq!(
-        first.rsplit_once('/').map(|_| first.split('/').nth(2)),
-        keyed.rsplit_once('/').map(|_| keyed.split('/').nth(2)),
-        "the loopback port holds"
-    );
-    // Asking again with the same key tells the guest nothing new.
-    assert_eq!(session.android_files_with_token("feedface").unwrap(), keyed);
-    assert_eq!(session.android_files().unwrap(), keyed);
+    session.set_android_files_location(r"\\dsx\Android");
+    assert_eq!(session.android_files().unwrap(), r"\\dsx\Android");
+    // The guest serves its files by itself once it has booted; nothing is asked of it.
     nothing_for_the_guest(&mut agent);
 }
 
@@ -9469,39 +9424,10 @@ fn fr36_a_spelling_request_with_no_host_session_to_serve_it_is_unsupported() {
 }
 
 #[test]
-fn fr10_android_files_under_a_key_do_not_start_a_stopped_android() {
-    let launcher = FakeLauncher::default();
-    let (session, _connector) = session_with(launcher.clone(), WAIT);
-    let (connect, _reached) = fake_adbd();
-    session.set_android_files_connect(connect);
-    let why = session.android_files_with_token("feedface").unwrap_err();
-    assert_eq!(why, dsa_host_core::session::ANDROID_STOPPED);
-    thread::sleep(Duration::from_millis(200));
-    assert_eq!(session.state(), SessionState::Stopped);
-    assert_eq!(launcher.0.lock().unwrap().starts, 0);
-}
-
-#[test]
-fn fr10_a_stop_the_user_asked_for_holds_against_the_files_door() {
-    let (session, _agent, launcher) = active_session();
-    let (connect, _reached) = fake_adbd();
-    session.set_android_files_connect(connect);
-    session.stop();
-    assert!(session.wait_for(SessionState::Stopped, WAIT));
-    for _ in 0..3 {
-        assert!(session.android_files_with_token("feedface").is_err());
-    }
-    thread::sleep(Duration::from_millis(200));
-    assert_eq!(session.state(), SessionState::Stopped);
-    assert_eq!(launcher.0.lock().unwrap().starts, 1, "no second boot");
-}
-
-#[test]
 fn fr10_a_request_for_the_address_of_android_files_starts_a_stopped_android() {
     let launcher = FakeLauncher::default();
     let (session, _connector) = session_with(launcher.clone(), WAIT);
-    let (connect, _reached) = fake_adbd();
-    session.set_android_files_connect(connect);
+    session.set_android_files_location(r"\\dsx\Android");
     session.android_files().unwrap();
     wait_until("the start goes in", || {
         launcher.0.lock().unwrap().starts == 1
