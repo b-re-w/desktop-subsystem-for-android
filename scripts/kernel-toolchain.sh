@@ -19,7 +19,7 @@ out="$home/out"
 mirror="$home/linux"
 # The packages the "Core kernel test" workflow installs, with make and git, which its runner
 # has already.
-packages=(clang lld llvm flex bison bc libelf-dev erofs-utils cpio make git ca-certificates)
+packages=(clang lld llvm flex bison bc libelf-dev pahole erofs-utils cpio make git ca-certificates)
 # Four cores, as every compile check on this machine. build.sh asks nproc, which reads this.
 export OMP_NUM_THREADS=4
 flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-linux-gnu -j4)
@@ -175,7 +175,10 @@ check() {
         done
         # A header is checked by compiling what includes it: every file of the architecture,
         # and files of the kernel's own that include the architecture's headers most.
-        ((headers)) && targets+=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o)
+        ((headers)) && targets+=(arch/hosted/ init/main.o kernel/sched/core.o mm/memory.o fs/namei.o \
+            mm/huge_memory.o mm/khugepaged.o mm/pgtable-generic.o mm/pagewalk.o \
+            kernel/events/hw_breakpoint.o fs/proc/task_mmu.o mm/mprotect.o mm/mremap.o \
+            mm/migrate.o mm/rmap.o mm/madvise.o mm/gup.o mm/userfaultfd.o)
     fi
 
     log="$(mktemp)"

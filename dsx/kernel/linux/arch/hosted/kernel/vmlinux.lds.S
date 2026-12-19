@@ -3,6 +3,13 @@
  * The kernel as the host process loads it: one image that begins at address 0 and is moved
  * to wherever the host process has room, with its relocations kept for the host process to
  * apply.
+ *
+ * It has three parts. Its code and its read-only data are never written but by the host's
+ * relocations, so the host shows them from the image file, as pages of its own cache of the
+ * file that it may drop and read again; only a page that is written becomes the process's own.
+ * The rest, from the code and data that the kernel frees once it has started (init) to the end,
+ * is copied into the kernel's memory. Each part begins at a multiple of 64 KiB, in the image and
+ * in the file (-z max-page-size), because the host shows a file in pieces of that size.
  */
 
 #include <asm-generic/vmlinux.lds.h>
@@ -13,6 +20,16 @@
 OUTPUT_FORMAT("elf64-x86-64")
 OUTPUT_ARCH(i386:x86-64)
 ENTRY(hosted_start)
+
+/* Where a part of the image may begin: the host shows its file in pieces of this size. */
+#define HOSTED_PIECE	0x10000
+
+PHDRS {
+	text PT_LOAD FLAGS(5);		/* read and run */
+	rodata PT_LOAD FLAGS(4);	/* read */
+	data PT_LOAD FLAGS(7);		/* read, write, and run what is freed after the start */
+	dynamic PT_DYNAMIC FLAGS(6);
+}
 
 jiffies = jiffies_64;
 
@@ -31,13 +48,20 @@ SECTIONS
 		IRQENTRY_TEXT
 		SOFTIRQENTRY_TEXT
 		_etext = .;
-	}
+	} :text
 
+	/* The sections the generic macros make follow the part of the one before. */
+	. = ALIGN(HOSTED_PIECE);
+	.hosted.rodata : {
+		__hosted_rodata = .;
+	} :rodata
 	RO_DATA(PAGE_SIZE)
 	EXCEPTION_TABLE(16)
 
-	. = ALIGN(PAGE_SIZE);
-	__init_begin = .;
+	. = ALIGN(HOSTED_PIECE);
+	.hosted.init : {
+		__init_begin = .;
+	} :data
 	INIT_TEXT_SECTION(PAGE_SIZE)
 	INIT_DATA_SECTION(16)
 	PERCPU_SECTION(L1_CACHE_BYTES)
@@ -48,12 +72,12 @@ SECTIONS
 	RW_DATA(L1_CACHE_BYTES, PAGE_SIZE, THREAD_SIZE)
 
 	/* What the host process applies after it has chosen where the kernel goes. */
+	.dynamic : { *(.dynamic) } :data :dynamic
 	.rela.dyn : {
 		__rela_begin = .;
 		*(.rela .rela.*)
 		__rela_end = .;
-	}
-	.dynamic : { *(.dynamic) }
+	} :data
 	_edata = .;
 
 	BSS_SECTION(0, 0, 0)

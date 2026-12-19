@@ -229,24 +229,82 @@ impl<'a> Image<'a> {
         &self.segments
     }
 
+    /// Where in the file the `piece` bytes at `at` in the image are, when the file's own bytes
+    /// can be those pages: they lie in a part the image does not write (code or read-only data),
+    /// which begins at a multiple of `piece` both in the image and in the file, nothing else of
+    /// the image is in them, and the file has every one of their bytes. `at` is a multiple of
+    /// `piece`. `None` for a piece that is copied ([`Image::place_around`]).
+    ///
+    /// The host then shows those bytes of the file at `at`, as pages of its cache of the file
+    /// that become this process's own only where something writes them (its relocations).
+    pub fn file_piece(&self, at: u64, piece: u64) -> Option<u64> {
+        let end = at.checked_add(piece)?;
+        let segment = self.segments.iter().find(|segment| {
+            !segment.access.write
+                && segment.address % piece == 0
+                && segment.file_offset % piece == 0
+                && segment.file_size == segment.size
+                && segment.address <= at
+                && at < segment.address + segment.size
+        })?;
+        let overlaps = |other: &&Segment| {
+            !std::ptr::eq(*other, segment) && other.address < end && at < other.address + other.size
+        };
+        if self.segments.iter().any(|other| overlaps(&other)) {
+            return None;
+        }
+        let from = segment.file_offset + (at - segment.address);
+        (from.checked_add(piece)? <= self.file.len() as u64).then_some(from)
+    }
+
     /// Copies the image into `memory`, which will be at `address` when the kernel runs, and
     /// fills in every place that holds an address.
     ///
     /// `memory` is written from its start for [`Image::span`] bytes: the file's bytes where
     /// the image has them and zeros everywhere else.
     pub fn place(&self, memory: &mut [u8], address: u64) -> Result<Placed, ImageError> {
+        self.place_around(memory, address, u64::MAX, |_| false)
+    }
+
+    /// As [`Image::place`], but the pieces of `piece` bytes for which `shown` says so hold the
+    /// file's bytes already ([`Image::file_piece`]): they are neither cleared nor copied, and
+    /// only their places that hold an address are written.
+    pub fn place_around(
+        &self,
+        memory: &mut [u8],
+        address: u64,
+        piece: u64,
+        shown: impl Fn(u64) -> bool,
+    ) -> Result<Placed, ImageError> {
         let given = memory.len();
         let memory = memory.get_mut(..self.span()).ok_or(ImageError::TooSmall {
             needed: self.span(),
             given,
         })?;
-        memory.fill(0);
+        let span = self.span;
+        let piece = piece.max(1);
+        // Each run of bytes from `from` to `to` that is not in a piece shown already.
+        let copied = |from: u64, to: u64, each: &mut dyn FnMut(u64, u64)| {
+            let mut at = from;
+            while at < to {
+                let next = (at - at % piece).saturating_add(piece).min(to);
+                if !shown(at - at % piece) {
+                    each(at, next);
+                }
+                at = next;
+            }
+        };
+        copied(0, span, &mut |from, to| {
+            memory[from as usize..to as usize].fill(0)
+        });
         for segment in &self.segments {
             // Checked in parse: the bytes are in the file and the room is inside the span.
-            let from = segment.file_offset as usize;
-            let to = segment.address as usize;
-            let size = segment.file_size as usize;
-            memory[to..to + size].copy_from_slice(&self.file[from..from + size]);
+            let start = segment.address;
+            copied(start, start + segment.file_size, &mut |from, to| {
+                let file = (segment.file_offset + (from - start)) as usize;
+                memory[from as usize..to as usize]
+                    .copy_from_slice(&self.file[file..file + (to - from) as usize]);
+            });
         }
 
         let relocations = self.relocations(memory)?;

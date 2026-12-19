@@ -34,8 +34,10 @@
 #include <linux/migrate.h>
 #include <linux/mm.h>
 #include <linux/mmap_lock.h>
+#include <linux/pagewalk.h>
 #include <linux/pipe_fs_i.h>
 #include <linux/preempt.h>
+#include <linux/proc_fs.h>
 #include <linux/rcupdate.h>
 #include <linux/rmap.h>
 #include <linux/sched.h>
@@ -123,6 +125,15 @@ void arch_alloc_page(struct page *page, int order)
 	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */
 	if (in_task() && current->thread.leaves_page && !(current->flags & PF_MEMALLOC))
 		return;
+	/*
+	 * A large folio for an anonymous mapping, which clear_user_highpage() leaves to the
+	 * process. What else a fault allocates (tables, the records of slab) is not movable, and
+	 * the kernel's.
+	 */
+	if (in_task() && order && current->thread.leaves_large &&
+	    !(current->flags & PF_MEMALLOC) &&
+	    is_migrate_movable(get_pageblock_migratetype(page)))
+		return;
 	for (part = at >> HOSTED_READY_SHIFT; part <= (at + length - 1) >> HOSTED_READY_SHIFT;
 	     part++) {
 		if (!test_bit(part, ready)) {
@@ -148,6 +159,24 @@ struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma, unsigne
 	if (folio)
 		clear_for_one(folio_address(folio));
 	return folio;
+}
+
+/*
+ * A page of a folio that is cleared for a process. One of a large folio that nothing maps yet
+ * and no file holds is a process's private memory (a multi-size THP, a huge page, or one that
+ * khugepaged makes): it reads as zeros and is the process's own as its small pages are, so the
+ * kernel does not touch it. A small one comes here only for shared memory, which has to be in
+ * the kernel's, as do the pages of hugetlbfs, which processes may share.
+ */
+void clear_user_highpage(struct page *page, unsigned long address)
+{
+	struct folio *folio = page_folio(page);
+
+	if (hosted_host->page_owners && folio_test_large(folio) && !folio_test_hugetlb(folio) &&
+	    !folio->mapping)
+		clear_for_one(page_address(page));
+	else
+		clear_page(page_address(page));
 }
 
 static void own_page_freed(unsigned long pfn);
@@ -240,11 +269,24 @@ static int __init going_home_start(void)
 }
 core_initcall(going_home_start);
 
-/* Whether one process alone maps `folio`, and its bytes are in the kernel's memory. */
+/*
+ * Whether one process alone maps `folio`, and its bytes are in the kernel's memory. Of a large
+ * folio, some of them: it goes home page by page (go_home()).
+ */
 static bool one_process_here(struct folio *folio)
 {
-	return hosted_host->page_owners && folio_test_anon(folio) && !folio_test_large(folio) &&
-	       folio_mapcount(folio) == 1 && !hosted_page_elsewhere(folio_address(folio));
+	long page;
+
+	if (!hosted_host->page_owners || !folio_test_anon(folio))
+		return false;
+	if (!folio_test_large(folio))
+		return folio_mapcount(folio) == 1 && !hosted_page_elsewhere(folio_address(folio));
+	if (!folio_mapped(folio) || folio_maybe_mapped_shared(folio))
+		return false;
+	for (page = 0; page < folio_nr_pages(folio); page++)
+		if (!hosted_page_elsewhere(folio_address(folio) + page * PAGE_SIZE))
+			return true;
+	return false;
 }
 
 struct mapped_at {
@@ -308,6 +350,41 @@ enum home {
  * No table's lock is held while the host waits for the process to copy the page, and the
  * process has the page again when the entry is put back. The caller holds the folio.
  */
+static enum home go_home(struct folio *folio);
+
+/*
+ * A large folio goes home page by page: it is split into its pages first, which moves no byte
+ * (split_folio()), and each page that is the process's then goes as a small one does. The bytes
+ * stay in one place throughout, the kernel's memory until each page goes, so there is one copy.
+ * The caller holds `folio`, which is the first page's afterwards.
+ */
+static enum home go_home_large(struct folio *folio)
+{
+	unsigned long pfn = folio_pfn(folio);
+	long pages = folio_nr_pages(folio);
+	enum home result = HOME_DONE;
+	long page;
+	int split;
+
+	folio_lock(folio);
+	split = folio_test_large(folio) && one_process_here(folio) ? split_folio(folio) : -EAGAIN;
+	folio_unlock(folio);
+	if (split)
+		return one_process_here(folio) ? HOME_HELD : HOME_DONE;
+	for (page = 0; page < pages; page++) {
+		struct folio *one = pfn_folio(pfn + page);
+
+		/* The others are held by their mappings alone: take hold while each goes. */
+		if (page && !folio_try_get(one))
+			continue;
+		if (go_home(one) == HOME_HELD)
+			result = HOME_HELD;
+		if (page)
+			folio_put(one);
+	}
+	return result;
+}
+
 static enum home go_home(struct folio *folio)
 {
 	enum home result = HOME_DONE;
@@ -315,6 +392,8 @@ static enum home go_home(struct folio *folio)
 	struct mapped_at at;
 	int expected;
 
+	if (folio_test_large(folio))
+		return go_home_large(folio);
 	if (held_elsewhere(folio))
 		return HOME_HELD;
 	folio_lock(folio);
@@ -798,6 +877,13 @@ static enum home lent_again(struct going_home *one)
 	LIST_HEAD(moving);
 	enum home result;
 
+	/* A large folio goes home page by page first; a piece takes pages one at a time. */
+	if (folio_test_large(folio)) {
+		result = go_home_entry(one);
+		if (result == HOME_DONE)
+			folio_put(folio);
+		return result;
+	}
 	if (held_elsewhere(folio)) {
 		if (one->drained)
 			return HOME_HELD;
@@ -1118,3 +1204,104 @@ out:
 	fput(file);
 	return done;
 }
+
+/*
+ * /proc/hosted_anon: where the bytes of the reading process's private pages are, for its own
+ * checks and measurements. It reads as five numbers of 64 bits. The first four count pages that
+ * the process maps: those in its own memory, those that are zeros nobody wrote yet (which become
+ * its own when it does), those in the kernel's memory, and those of them all that are part of a
+ * large folio. The fifth is 1 where processes have memory of their own, and 0 on a host that
+ * keeps all of it in the kernel's.
+ */
+struct whose {
+	unsigned long own;
+	unsigned long fresh;
+	unsigned long kernel;
+	unsigned long large;
+};
+
+static void whose_page(struct whose *whose, unsigned long pfn)
+{
+	struct hosted_owner *owner = owner_of(pfn << PAGE_SHIFT);
+	struct folio *folio = pfn_folio(pfn);
+	unsigned long space = owner ? READ_ONCE(owner->space) : 0;
+
+	if (!folio_test_anon(folio))
+		return;
+	if (space == HOSTED_PAGE_NEW)
+		whose->fresh++;
+	else if (space)
+		whose->own++;
+	else
+		whose->kernel++;
+	if (folio_test_large(folio))
+		whose->large++;
+}
+
+static int whose_pte(pte_t *pte, unsigned long address, unsigned long next, struct mm_walk *walk)
+{
+	pte_t entry = ptep_get(pte);
+
+	if (pte_present(entry) && !pte_special(entry) && pfn_valid(pte_pfn(entry)))
+		whose_page(walk->private, pte_pfn(entry));
+	return 0;
+}
+
+static int whose_pmd(pmd_t *pmd, unsigned long address, unsigned long next, struct mm_walk *walk)
+{
+	spinlock_t *lock = pmd_trans_huge_lock(pmd, walk->vma);
+	unsigned long pfn;
+
+	if (!lock)
+		return 0;
+	if (pmd_present(*pmd))
+		for (pfn = pmd_pfn(*pmd) + ((address & ~PMD_MASK) >> PAGE_SHIFT);
+		     address < next; address += PAGE_SIZE, pfn++)
+			whose_page(walk->private, pfn);
+	spin_unlock(lock);
+	/* Its pages are counted: the walk does not split it to look at them one by one. */
+	walk->action = ACTION_CONTINUE;
+	return 0;
+}
+
+static const struct mm_walk_ops whose_walk = {
+	.pmd_entry = whose_pmd,
+	.pte_entry = whose_pte,
+	.walk_lock = PGWALK_RDLOCK,
+};
+
+static ssize_t whose_read(struct file *file, char __user *buffer, size_t length, loff_t *at)
+{
+	struct mm_struct *mm = get_task_mm(current);
+	struct whose whose = {};
+	unsigned long counts[5];
+	int error;
+
+	if (!mm)
+		return -ESRCH;
+	error = mmap_read_lock_killable(mm);
+	if (!error) {
+		walk_page_range(mm, 0, TASK_SIZE, &whose_walk, &whose);
+		mmap_read_unlock(mm);
+	}
+	mmput(mm);
+	if (error)
+		return error;
+	counts[0] = whose.own;
+	counts[1] = whose.fresh;
+	counts[2] = whose.kernel;
+	counts[3] = whose.large;
+	counts[4] = !!hosted_host->page_owners;
+	return simple_read_from_buffer(buffer, length, at, counts, sizeof(counts));
+}
+
+static const struct proc_ops whose_ops = {
+	.proc_read = whose_read,
+	.proc_lseek = default_llseek,
+};
+
+static int __init whose_start(void)
+{
+	return proc_create("hosted_anon", 0444, NULL, &whose_ops) ? 0 : -ENOMEM;
+}
+late_initcall(whose_start);

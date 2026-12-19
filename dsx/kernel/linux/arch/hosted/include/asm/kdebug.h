@@ -4,7 +4,15 @@
 
 #include <linux/pagemap.h>
 
-#include <asm-generic/kdebug.h>
+/*
+ * What the die notifiers are told of: an oops, and a debug exception of a process's code, which
+ * the breakpoints of perf's events look at first (kernel/hw_breakpoint.c).
+ */
+enum die_val {
+	DIE_UNUSED,
+	DIE_OOPS = 1,
+	DIE_DEBUG,
+};
 
 /*
  * What puts a probe into a program reads the program's instruction through the kernel's copies

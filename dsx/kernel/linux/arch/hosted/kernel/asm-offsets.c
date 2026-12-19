@@ -4,11 +4,25 @@
  */
 
 #include <linux/kbuild.h>
+#include <linux/stddef.h>
 #include <linux/thread_info.h>
+
+#include <asm/ptrace.h>
 
 int main(void)
 {
 	/* The size of a task's kernel stack. */
 	DEFINE(HOSTED_THREAD_SIZE, THREAD_SIZE);
+	/* Where the registers an interrupt of the kernel's own code gives back are kept. */
+	OFFSET(HOSTED_PT_AX, pt_regs, ax);
+	OFFSET(HOSTED_PT_CX, pt_regs, cx);
+	OFFSET(HOSTED_PT_DX, pt_regs, dx);
+	OFFSET(HOSTED_PT_SI, pt_regs, si);
+	OFFSET(HOSTED_PT_DI, pt_regs, di);
+	OFFSET(HOSTED_PT_R8, pt_regs, r8);
+	OFFSET(HOSTED_PT_R9, pt_regs, r9);
+	OFFSET(HOSTED_PT_R10, pt_regs, r10);
+	OFFSET(HOSTED_PT_R11, pt_regs, r11);
+	OFFSET(HOSTED_PT_SP, pt_regs, sp);
 	return 0;
 }

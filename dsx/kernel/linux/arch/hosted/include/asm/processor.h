@@ -25,6 +25,7 @@ extern unsigned long hosted_user_end;
 #ifndef __ASSEMBLY__
 
 struct task_struct;
+struct perf_event;
 
 struct thread_struct {
 	/* Where the task's kernel stack stood when the task was switched away from. */
@@ -46,6 +47,11 @@ struct thread_struct {
 	bool changed;
 	/* The page the task allocates is for the process alone, and stays out of the kernel's. */
 	bool leaves_page;
+	/*
+	 * The task handles a fault of the process's own on an anonymous mapping: a large folio
+	 * of movable pages it allocates meanwhile is that process's memory (mm/own.c).
+	 */
+	bool leaves_large;
 	/* The thread left for a system call and has not run on since. */
 	bool in_syscall;
 	/* An interrupt broke the thread's own code off, and is being handled. */
@@ -71,6 +77,16 @@ struct thread_struct {
 	unsigned long trap_nr;
 	unsigned long error_code;
 	unsigned long cr2;
+	/*
+	 * A debugger's four breakpoints of the thread, as ptrace's DR0 to DR3 set them, and its
+	 * DR7 as it wrote it. debug_status is what the thread's last debug exception said for the
+	 * debugger, as the bits of DR6 (its trap bits for these four). debug_given is what the
+	 * thread's host thread has in DR0 to DR3 and DR7 (kernel/hw_breakpoint.c).
+	 */
+	struct perf_event *ptrace_bps[4];
+	unsigned long ptrace_dr7;
+	unsigned long debug_status;
+	unsigned long debug_given[5];
 };
 
 /*

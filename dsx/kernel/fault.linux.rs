@@ -6,7 +6,7 @@ use std::io;
 use std::mem;
 use std::ptr;
 
-use super::{note, FaultKind};
+use super::{going_on, note, FaultKind};
 
 const SIGNALS: [c_int; 4] = [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE];
 const STACK_SIZE: usize = 64 * 1024;
@@ -87,8 +87,12 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     };
     match note(instruction, kind, address, true) {
         Some(leave) => {
-            context.uc_mcontext.gregs[libc::REG_RIP as usize] = leave as i64;
+            let sp = context.uc_mcontext.gregs[libc::REG_RSP as usize] as u64;
+            let (ip, sp) = going_on(leave, sp);
+            context.uc_mcontext.gregs[libc::REG_RIP as usize] = ip as i64;
+            context.uc_mcontext.gregs[libc::REG_RSP as usize] = sp as i64;
             // `leave` returns to where this thread entered the kernel: its second argument.
+            // Code that goes on in the kernel has nothing in rsi.
             context.uc_mcontext.gregs[libc::REG_RSI as usize] = crate::start::entered_from() as i64;
         }
         None => {

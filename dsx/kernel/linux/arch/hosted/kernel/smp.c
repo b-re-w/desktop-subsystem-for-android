@@ -118,8 +118,8 @@ void hosted_stop_this_cpu(void)
 /*
  * Stops the other processors, when the kernel halts or panics. The kernel ends only when every
  * processor's thread has left it, so they are stopped before it ends. A processor stops when
- * it next takes interrupts; one that never does is waited for a second, and the host's halt
- * then waits for its thread.
+ * it next takes interrupts, which is at once unless it has them off; one that keeps them off
+ * is waited for a second, and the host's halt then waits for its thread.
  */
 void smp_send_stop(void)
 {

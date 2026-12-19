@@ -144,6 +144,27 @@ impl Drop for Watch {
     }
 }
 
+/// Where a thread whose fault [`note`] took goes on at `to` with its stack pointer at `sp`: in
+/// the kernel's code, it goes there by the way that brings it to the interrupts that wait
+/// ([`crate::interrupt::resume`]), unless `to` leaves the kernel.
+fn going_on(to: u64, sp: u64) -> (u64, u64) {
+    if to != LEAVE.load(Ordering::Acquire) {
+        if let Some(through) = crate::interrupt::resume(to, sp) {
+            return through;
+        }
+    }
+    (to, sp)
+}
+
+/// Whether `instruction` is the kernel's code, in its image or made as it ran.
+#[cfg(windows)]
+fn kernel_code(instruction: u64) -> bool {
+    let within = |start: &AtomicU64, end: &AtomicU64| {
+        (start.load(Ordering::Acquire)..end.load(Ordering::Acquire)).contains(&instruction)
+    };
+    within(&IMAGE_START, &IMAGE_END) || within(&MAPS_START, &MAPS_END)
+}
+
 /// Called by the host's handler. If `instruction` is the kernel's, the fault is written down
 /// and the address to continue the thread at is returned. Unless the stack is `whole`, the host
 /// wrote past its end to say so, and the kernel does not go on with what it lost there.

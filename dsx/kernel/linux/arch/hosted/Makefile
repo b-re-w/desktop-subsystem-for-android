@@ -21,6 +21,11 @@ KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
 LDFLAGS_vmlinux := -pie --no-dynamic-linker -z norelro
 
+# The host shows the kernel's code and read-only data from the image file in pieces of 64 KiB,
+# so each part lies in the file where it lies in the image, counted in such pieces
+# (kernel/vmlinux.lds.S).
+LDFLAGS_vmlinux += -z max-page-size=0x10000
+
 # Show every symbol that is missing, not the first twenty: one run then names all of them.
 LDFLAGS_vmlinux += --error-limit=0
 
@@ -43,6 +48,10 @@ LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \
 		   --wrap=unpin_user_pages_dirty_lock --wrap=unpin_user_page_range_dirty_lock \
 		   --wrap=unpin_user_folio --wrap=unpin_folio --wrap=unpin_folios \
 		   --wrap=sys_vmsplice
+
+# What a task that waits in the kernel is doing is asked of the host where its registers are not all
+# the kernel's, in kernel/ptrace.c.
+LDFLAGS_vmlinux += --wrap=task_current_syscall
 
 # A page that a plain get_user_pages() brought goes home when the task that took it returns to its
 # program, in mm/own.c.

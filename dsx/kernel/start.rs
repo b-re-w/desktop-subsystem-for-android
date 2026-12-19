@@ -28,7 +28,7 @@ use crate::shown::Shown;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
-use dsx_memory::{Access, Pool, Window};
+use dsx_memory::{Access, CodeFile, Pool, Window};
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
 #[repr(C)]
@@ -183,6 +183,33 @@ extern "sysv64" fn print(text: *const u8, length: u64) {
         let text = std::slice::from_raw_parts(text, length as usize);
         ((*output).write)(text);
     }
+}
+
+/// Says how the pages of the kernel's image are held: how much of it is the image file's and how
+/// much was copied, and of the file's pages, how many are in memory as the host's cache and how
+/// many were written and are this process's own. Only the copied pages and those own ones are
+/// this process's memory; a host that copied the whole image held all of it.
+fn tell_image_pages(memory: &Pool, span: u64, from_file: &[Option<u64>]) {
+    let view = dsx_memory::VIEW;
+    let file = from_file.iter().flatten().count() as u64 * view;
+    let copied = span - file.min(span);
+    let line = match memory.code_pages(0, span) {
+        Ok(pages) => format!(
+            "hosted: the kernel's image is {} KiB: {} KiB copied into this process's memory, \
+             {} KiB pages of its file, of which {} KiB are in memory as the host's cache and \
+             {} KiB were written and are this process's own; this process holds {} KiB of the \
+             image, {} KiB less than a copy of all of it\n",
+            span >> 10,
+            copied >> 10,
+            file >> 10,
+            pages.cached >> 10,
+            pages.own >> 10,
+            (copied + pages.own) >> 10,
+            span.saturating_sub(copied + pages.own) >> 10,
+        ),
+        Err(why) => format!("hosted: the pages of the kernel's image cannot be counted: {why}\n"),
+    };
+    print(line.as_ptr(), line.len() as u64);
 }
 
 /// The time of the kernel in this process, found the same way as its output.
@@ -1200,6 +1227,10 @@ extern "sysv64" fn fault_continue(from: u64, to: u64, at: u64) {
     crate::fault::go_on(from, to, at);
 }
 
+extern "sysv64" fn interrupt_entry(entry: u64, on: u64, out: u64, flags: u64, ret: u64) {
+    crate::interrupt::told(entry, on, out, flags, ret);
+}
+
 /// The range of addresses the kernel maps its own memory in a second time, and the memory.
 ///
 /// The kernel's code is code of this process, so an address the kernel maps a page at has to
@@ -1466,6 +1497,11 @@ unsafe extern "sysv64" fn guest_run(
             address: 0,
             detail: vector,
         },
+        Left::Debug { status } => LeftWords {
+            reason: LEFT_FAULT,
+            address: status,
+            detail: 1,
+        },
         Left::Interrupt => LeftWords {
             reason: LEFT_INTERRUPT,
             address: 0,
@@ -1523,12 +1559,29 @@ extern "sysv64" fn guest_set_extended(thread: u64, at: u64, len: u64) -> u64 {
     }
 }
 
+extern "sysv64" fn guest_debug(thread: u64, registers: *const u64) -> u64 {
+    // SAFETY: the kernel gives DEBUG_WORDS words in its own memory, which it does not change
+    // during the call.
+    let words = unsafe { std::slice::from_raw_parts(registers, DEBUG_WORDS) };
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => {
+            u64::from(spaces.set_debug(thread, words.try_into().expect("five words")))
+        }
+        _ => 0,
+    }
+}
+
+/// How many words `guest_debug` reads: DR0 to DR3, then DR7 (`HOSTED_DEBUG_WORDS`).
+const DEBUG_WORDS: usize = 5;
+
 /// An interrupt waits for the kernel's `processor`: a thread whose code runs on it is brought
-/// back for it. The kernel's timer calls this from its own thread.
+/// back for it, and the processor is brought to it if it runs the kernel's own code. The
+/// kernel's timer calls this from its own thread.
 pub(crate) fn interrupted(processor: usize) {
     if let Some(spaces) = spaces() {
         spaces.interrupt(processor);
     }
+    crate::interrupt::reach(processor);
 }
 
 /// The code the kernel halted with, from whichever processor halted it, with
@@ -1593,9 +1646,11 @@ extern "sysv64" fn processor_start(processor: u64, entry: u64) -> u64 {
         .name(format!("kernel processor {processor}"))
         .spawn(move || {
             set_processor(processor as usize);
+            let begun = crate::interrupt::begin(processor as usize);
             // SAFETY: `entry` is the kernel's, and the table and all it points at live until
             // `run` has waited for this thread.
             unsafe { kernel_enter(entry, table as *const HostTable) };
+            drop(begun);
             tell_fault();
         });
     match spawned {
@@ -1626,7 +1681,9 @@ extern "sysv64" {
 // than a call into the host may need. So each call the table offers moves to the host
 // thread's own stack first, below where it stood when it entered the kernel, and back when
 // the call returns. The arguments are in registers and stay there. Calls do not nest: the
-// host never calls the kernel back.
+// host never calls the kernel back. The processor counts as in the host from the start of the
+// call, and it goes back into the kernel's code through `dsx_kernel_back`, which takes the
+// interrupts that came meanwhile (`crate::interrupt`).
 //
 // A caller that is on the host thread's stack already stays where it is: the kernel's first
 // instructions run there, before it has a stack of its own, and moving up would overwrite
@@ -1665,10 +1722,11 @@ macro_rules! on_the_hosts_stack {
             "call {answer}",
             "mov rsp, rbp",
             "pop rbp",
-            "ret",
+            "jmp {back}",
             from_kernel = sym $from_kernel,
             answer = sym $answer,
-            entered = sym entered_from,
+            entered = sym crate::interrupt::call_entered,
+            back = sym crate::interrupt::dsx_kernel_back,
             near = const ON_THE_HOSTS_STACK,
         );
     )*};
@@ -1739,12 +1797,51 @@ pub fn run(
 /// before it is entered: nothing reads them again, however long the kernel runs.
 pub fn run_with(
     file: Vec<u8>,
+    options: Options,
+    output: &mut dyn FnMut(&[u8]),
+    spaces: &dyn Spaces,
+) -> Result<Ended, StartError> {
+    run_from(Source::Bytes(file), options, output, spaces)
+}
+
+/// As [`run_with`], with the kernel's image in `image`, an open file. The kernel's code and
+/// read-only data are not copied: they are the host's cache of the file, shown where the image
+/// puts them, which the host drops when nothing uses them and reads again when something does.
+/// A page of them becomes this process's own only where it is written, as its relocations are.
+/// Its writable parts are copied. When the kernel halts, it says how its image's pages are held.
+pub fn run_image(
+    image: &CodeFile,
+    options: Options,
+    output: &mut dyn FnMut(&[u8]),
+    spaces: &dyn Spaces,
+) -> Result<Ended, StartError> {
+    run_from(Source::File(image), options, output, spaces)
+}
+
+/// Where the kernel's image is: bytes the caller read, or its file.
+enum Source<'a> {
+    Bytes(Vec<u8>),
+    File(&'a CodeFile),
+}
+
+fn run_from(
+    source: Source<'_>,
     mut options: Options,
     output: &mut dyn FnMut(&[u8]),
     spaces: &dyn Spaces,
 ) -> Result<Ended, StartError> {
-    let image = Image::parse(&file)?;
+    let (bytes, image_file) = match &source {
+        Source::Bytes(bytes) => (bytes.as_slice(), None),
+        Source::File(code) => (code.bytes(), Some(*code)),
+    };
+    let image = Image::parse(bytes)?;
     let span = image.span();
+    let view = dsx_memory::VIEW;
+    // Where each piece of the image comes from: a piece of its file, or a copy.
+    let from_file: Vec<Option<u64>> = (0..span as u64)
+        .step_by(view as usize)
+        .map(|at| image_file.and(image.file_piece(at, view)))
+        .collect();
     let first_files = options.first_files.len();
     let first_files_room = first_files.next_multiple_of(dsx_memory::PAGE as usize);
     let needed = span.saturating_add(first_files_room);
@@ -1764,8 +1861,17 @@ pub fn run_with(
         Pool::with_room(options.memory as u64, options.file_room as u64)
             .map_err(StartError::Memory)?,
     );
-    // The rest of the memory is committed when it is first touched.
-    memory.commit(0, span as u64).map_err(StartError::Memory)?;
+    // The image's code and read-only data are pieces of its file; the rest is committed now,
+    // and the rest of the memory when it is first touched.
+    for (index, from) in from_file.iter().enumerate() {
+        let at = index as u64 * view;
+        let len = view.min(span as u64 - at);
+        match (image_file, from) {
+            (Some(file), Some(from)) => memory.show_code(at, file, *from, view),
+            _ => memory.commit(at, len),
+        }
+        .map_err(StartError::Memory)?;
+    }
     let first_files_at = (options.memory - first_files_room) as u64;
     if first_files > 0 {
         memory
@@ -1779,16 +1885,29 @@ pub fn run_with(
         memory: Arc::clone(&memory),
     };
     let address = memory.address(0) as u64;
-    // SAFETY: the pool's view begins with `span` committed bytes, fewer than the pool
-    // has, that nothing else uses until the kernel is entered.
-    let placed = image.place(
+    let shown = |at: u64| {
+        from_file
+            .get((at / view) as usize)
+            .is_some_and(Option::is_some)
+    };
+    // SAFETY: the pool's view begins with `span` bytes that are committed or the image file's
+    // copy-on-write pages, fewer than the pool has, that nothing else uses until the kernel is
+    // entered.
+    let placed = image.place_around(
         unsafe { std::slice::from_raw_parts_mut(memory.address(0), span) },
         address,
+        view,
+        shown,
     )?;
-    drop(file);
-    memory
-        .allow_code(0, span as u64)
-        .map_err(StartError::Memory)?;
+    drop(image);
+    drop(source);
+    // The pieces of the file may be run already.
+    for (index, from) in from_file.iter().enumerate() {
+        let at = index as u64 * view;
+        if from.is_none() {
+            (memory.allow_code(at, view.min(span as u64 - at))).map_err(StartError::Memory)?;
+        }
+    }
 
     let mut output = Output { write: output };
     let output: *mut Output<'_> = &mut output;
@@ -1815,6 +1934,20 @@ pub fn run_with(
     });
     let (time, watch) = match started {
         Ok(started) => started,
+        Err(why) => {
+            OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
+            return Err(StartError::Memory(why));
+        }
+    };
+    // A processor that runs the kernel's own code is brought to its interrupts as they come.
+    let interrupts = match crate::interrupt::Interrupts::new(
+        address..address + memory.len(),
+        address..address + span as u64,
+        map_start..map_start + mapped.window.len(),
+        time.shared().pending(),
+        time.shared().processors(),
+    ) {
+        Ok(interrupts) => interrupts,
         Err(why) => {
             OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
             return Err(StartError::Memory(why));
@@ -1888,7 +2021,9 @@ pub fn run_with(
             time.shared().raise(0, IRQ_POWER);
         }
     }
+    let begun = crate::interrupt::begin(0);
     let first = unsafe { kernel_enter(placed.entry, &table) };
+    drop(begun);
     tell_fault();
     // The kernel ends on every processor before anything it uses goes: a processor that
     // halts the kernel has stopped the others, and their threads leave it.
@@ -1916,6 +2051,9 @@ pub fn run_with(
         first
     };
     let fault = crate::fault::taken();
+    if image_file.is_some() {
+        tell_image_pages(&memory, span as u64, &from_file);
+    }
     drop(watch);
     SPACES.store(std::ptr::null_mut(), Ordering::Release);
     MAPPED.store(std::ptr::null_mut(), Ordering::Release);
@@ -1926,6 +2064,8 @@ pub fn run_with(
     SHOWN.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
     drop(time);
+    // After the timer's thread, the last to bring a processor to an interrupt.
+    drop(interrupts);
     OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
     Ok(match fault {
         Some(fault) => Ended::Faulted(fault),

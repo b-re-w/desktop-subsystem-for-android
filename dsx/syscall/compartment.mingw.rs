@@ -514,6 +514,12 @@ fn name(register: Reg) -> WHV_REGISTER_NAME {
         Reg::FsBase => WHvX64RegisterFs,
         Reg::GsBase => WHvX64RegisterGs,
         Reg::Xcr0 => WHvX64RegisterXCr0,
+        Reg::Dr0 => WHvX64RegisterDr0,
+        Reg::Dr1 => WHvX64RegisterDr1,
+        Reg::Dr2 => WHvX64RegisterDr2,
+        Reg::Dr3 => WHvX64RegisterDr3,
+        Reg::Dr6 => WHvX64RegisterDr6,
+        Reg::Dr7 => WHvX64RegisterDr7,
     }
 }
 

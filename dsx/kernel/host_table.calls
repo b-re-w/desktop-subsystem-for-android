@@ -406,3 +406,17 @@ call link_shares_gone(cookies: words_out, capacity: u64) -> u64
 /// was given for it, put at `key`: 0, or -ENOENT for a disk the host has no key for. The host
 /// forgets the key once it gave it.
 call disk_key(name: text, length: u64, key: bytes_out) -> i64
+/// Where a processor that runs the kernel's own code with interrupts on goes when one waits
+/// for it (kernel/interrupt.S). The host turns its interrupts off, writes the flags and the
+/// address it was at below its stack pointer and its registers as a struct pt_regs below
+/// those, and has it go on at `entry` with the stack pointer at that record. From `on`, the
+/// processor takes interrupts again; `out`, `flags` and `ret` are its last three
+/// instructions. A processor at one of those is not given a second record. The kernel says
+/// it once, before it first takes interrupts.
+call interrupt_entry(entry: u64, on: u64, out: u64, flags: u64, ret: u64)
+/// The debug registers of the guest thread `thread`, as the HOSTED_DEBUG_WORDS words at
+/// `registers`: DR0 to DR3, the addresses of its four breakpoints, and DR7, which of them are
+/// on and what each watches. The thread has them from its next run on, wherever it runs, and
+/// a thread starts with none. Returns 0, with the thread as it was, when the thread is gone
+/// or its processor does not take the values.
+call guest_debug(thread: u64, registers: words) -> u64

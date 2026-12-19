@@ -454,6 +454,24 @@ struct hosted_host {
 	 * forgets the key once it gave it.
 	 */
 	long (*disk_key)(const char *name, unsigned long length, void *key);
+	/*
+	 * Where a processor that runs the kernel's own code with interrupts on goes when one waits
+	 * for it (kernel/interrupt.S). The host turns its interrupts off, writes the flags and the
+	 * address it was at below its stack pointer and its registers as a struct pt_regs below
+	 * those, and has it go on at `entry` with the stack pointer at that record. From `on`, the
+	 * processor takes interrupts again; `out`, `flags` and `ret` are its last three
+	 * instructions. A processor at one of those is not given a second record. The kernel says
+	 * it once, before it first takes interrupts.
+	 */
+	void (*interrupt_entry)(unsigned long entry, unsigned long on, unsigned long out, unsigned long flags, unsigned long ret);
+	/*
+	 * The debug registers of the guest thread `thread`, as the HOSTED_DEBUG_WORDS words at
+	 * `registers`: DR0 to DR3, the addresses of its four breakpoints, and DR7, which of them are
+	 * on and what each watches. The thread has them from its next run on, wherever it runs, and
+	 * a thread starts with none. Returns 0, with the thread as it was, when the thread is gone
+	 * or its processor does not take the values.
+	 */
+	unsigned long (*guest_debug)(unsigned long thread, const unsigned long *registers);
 };
 
 #endif
