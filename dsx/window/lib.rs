@@ -76,6 +76,9 @@ pub mod key_map_overlay;
 pub mod key_map_windows;
 pub mod keys;
 pub mod media;
+#[cfg(target_os = "macos")]
+#[path = "objc.macos.rs"]
+pub mod objc;
 pub mod pointer_lock;
 pub mod records;
 #[cfg(windows)]
@@ -103,3 +106,6 @@ pub mod window_monitors;
 #[cfg(windows)]
 #[path = "window_names.mingw.rs"]
 pub mod window_names;
+#[cfg(target_os = "macos")]
+#[path = "wm.macos.rs"]
+pub mod wm;

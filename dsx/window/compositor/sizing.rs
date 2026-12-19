@@ -1,12 +1,12 @@
 //! Sizes on macOS: windows are measured in points, the guest in pixels, and a display's
 //! backing scale (2 on a Retina display) is between them.
 
-use dsa_host_core::compositor::caption::BandSample;
-use dsa_host_core::compositor::frame_buffers::content_region;
-use dsx_window::compositor::display_model::DisplayModel;
-use dsx_window::compositor::splash;
-use dsx_window::compositor::window_sizing::min_client_size;
-use dsa_host_core::compositor::window_sizing::{
+use crate::compositor::caption::BandSample;
+use crate::compositor::display_model::DisplayModel;
+use crate::compositor::frame_buffers::content_region;
+use crate::compositor::splash;
+use crate::compositor::window_sizing::min_client_size;
+use crate::compositor::window_sizing::{
     size_is_held, uncovered_fill, FramePlacement, SizeProposal,
 };
 
@@ -169,7 +169,7 @@ pub fn owned_dialog_origin(
     visible: Rect,
     backing: f64,
 ) -> (f64, f64) {
-    use dsa_host_core::compositor::overlay_windows::owned_dialog_place;
+    use crate::compositor::overlay_windows::owned_dialog_place;
     let backing = if backing > 0.0 { backing } else { 1.0 };
     let pixels = |points: f64| (points * backing).round() as i32;
     // From the usable area's top left, y down.
@@ -232,9 +232,9 @@ pub fn fill_colour(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::compositor::window_sizing::vectors;
+    use crate::compositor::window_sizing::vectors;
 
-    const MODEL: &DisplayModel = &dsa_host_core::DISPLAY_MODEL;
+    const MODEL: &DisplayModel = &crate::compositor::display_model::TRACED;
 
     #[test]
     fn fr41_a_system_anr_dialog_opens_a_host_window_over_its_apps_window() {
@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn nfr8_macos_places_each_frame_as_the_shared_vectors_say() {
-        use dsa_host_core::compositor::window_sizing::frame_placement;
+        use crate::compositor::window_sizing::frame_placement;
         for case in vectors::PLACEMENTS {
             let placement = frame_placement(case.frame, case.view, case.scale, case.held);
             let expected = case.expected;
@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn nfr8_macos_fills_beside_the_frame_as_the_shared_vectors_say() {
-        for case in vectors::fills() {
+        for case in vectors::fills(MODEL) {
             let sample = BandSample {
                 band: case.band,
                 fill: case.fill,

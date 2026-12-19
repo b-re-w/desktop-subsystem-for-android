@@ -17,7 +17,7 @@
 //! bad system call (`SIGSYS`). One the user ended (Force Quit's `SIGKILL`, a `SIGTERM`, the
 //! logout's) or that returned by itself is no crash.
 
-pub use dsa_host_core::compositor::program_exit::EXIT_WAIT;
+pub use crate::compositor::program_exit::EXIT_WAIT;
 
 /// The signals that end a program that crashed, with macOS's numbers.
 const CRASH_SIGNALS: [(u32, &str); 8] = [

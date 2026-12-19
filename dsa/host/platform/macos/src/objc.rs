@@ -1,18 +1,11 @@
-//! The Objective-C helpers of the macOS host: the shared core's ([`dsx_base::objc`], with work
-//! handed to the main thread), and what only this host's windows need: AppKit, Core Animation
-//! and Metal.
+//! The Objective-C helpers of the macOS host: the shared core's ([`dsx_window::objc`], with the
+//! frameworks the windows are drawn with and work handed to the main thread), and what only
+//! this host's panels need.
 
 use objc2::msg_send;
 use objc2::runtime::AnyObject;
 
-pub use dsx_base::objc::*;
-
-#[link(name = "AppKit", kind = "framework")]
-extern "C" {}
-#[link(name = "QuartzCore", kind = "framework")]
-extern "C" {}
-#[link(name = "Metal", kind = "framework")]
-extern "C" {}
+pub use dsx_window::objc::*;
 
 /// Brings this background program's panel (share, print, passkeys) to the front while it
 /// stays an accessory app: no Dock icon and no menu bar. `app` is `NSApplication.shared`.
