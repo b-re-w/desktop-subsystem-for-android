@@ -319,7 +319,7 @@ fn read(waiting: &mut Waiting) -> Option<Came> {
                 bytes,
             })
         }
-        SocketAddr::V4(to) => {
+        SocketAddr::V4(_) => {
             // SAFETY: as above.
             let (count, reply) = unsafe {
                 let count = IcmpParseReplies(answer.cast(), room);
@@ -328,36 +328,45 @@ fn read(waiting: &mut Waiting) -> Option<Came> {
             if count == 0 {
                 return None;
             }
-            let what = what_v4(reply.Status)?;
-            // Windows puts what came after the answer's head in the room, and says where.
-            let within = |at: *const u8, length: usize| {
-                let at = (at as usize).wrapping_sub(answer as usize);
-                (waiting.reply.get(at..at + length))
-                    .map(<[u8]>::to_vec)
-                    .unwrap_or_default()
-            };
-            let options = match reply.Options.OptionsData.is_null() {
-                true => Vec::new(),
-                false => within(
-                    reply.Options.OptionsData,
-                    usize::from(reply.Options.OptionsSize).min(OPTIONS),
-                ),
-            };
-            let bytes = match what {
-                What::Reply => within(reply.Data.cast(), usize::from(reply.DataSize)),
-                What::Error { .. } => Vec::new(),
-            };
-            Some(Came {
-                from: (Ipv4Addr::from(reply.Address.to_ne_bytes()), 0).into(),
-                to: SocketAddr::V4(to),
-                sequence: request.sequence,
-                hops: reply.Options.Ttl,
-                options,
-                what,
-                bytes,
-            })
+            came_v4(&reply, &waiting.reply, &request)
         }
     }
+}
+
+/// What came back for `request`, from the answer of IPv4 that Windows wrote at the start of
+/// `room`, whose pointers point into it.
+fn came_v4(reply: &ICMP_ECHO_REPLY, room: &[u8], request: &Request) -> Option<Came> {
+    let SocketAddr::V4(to) = request.to else {
+        return None;
+    };
+    let what = what_v4(reply.Status)?;
+    // Windows puts what came after the answer's head in the room, and says where.
+    let within = |at: *const u8, length: usize| {
+        let at = (at as usize).wrapping_sub(room.as_ptr() as usize);
+        (room.get(at..at.wrapping_add(length)))
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default()
+    };
+    let options = match reply.Options.OptionsData.is_null() {
+        true => Vec::new(),
+        false => within(
+            reply.Options.OptionsData,
+            usize::from(reply.Options.OptionsSize).min(OPTIONS),
+        ),
+    };
+    let bytes = match what {
+        What::Reply => within(reply.Data.cast(), usize::from(reply.DataSize)),
+        What::Error { .. } => Vec::new(),
+    };
+    Some(Came {
+        from: (Ipv4Addr::from(reply.Address.to_ne_bytes()), 0).into(),
+        to: SocketAddr::V4(to),
+        sequence: request.sequence,
+        hops: reply.Options.Ttl,
+        options,
+        what,
+        bytes,
+    })
 }
 
 /// What an answer of IPv4 says, as ICMP numbers it. `None`: nothing came.
@@ -405,5 +414,52 @@ fn what_v6(status: u32) -> Option<What> {
         IP_TTL_EXPIRED_REASSEM => error(3, 1),
         IP_PARAM_PROBLEM => error(4, 0),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::echoes::OPTIONS;
+
+    #[test]
+    fn fr28_the_options_an_answer_of_ipv4_came_with_are_read_from_where_windows_says() {
+        // An answer as Windows writes it: its head, then the bytes, then the options, with
+        // the head pointing at both.
+        let head = size_of::<ICMP_ECHO_REPLY>();
+        let mut room = vec![0u8; head + 5 + OPTIONS];
+        room[head..head + 5].copy_from_slice(b"where");
+        let route = [7, 11, 12, 10, 0, 0, 1, 10, 0, 0, 2];
+        room[head + 5..head + 5 + route.len()].copy_from_slice(&route);
+        // SAFETY: zeros are an answer of nobody, which this fills.
+        let mut reply: ICMP_ECHO_REPLY = unsafe { std::mem::zeroed() };
+        reply.Address = u32::from_ne_bytes([10, 0, 0, 2]);
+        reply.Status = IP_SUCCESS;
+        reply.DataSize = 5;
+        reply.Data = room[head..].as_ptr().cast_mut().cast();
+        reply.Options.Ttl = 63;
+        reply.Options.OptionsSize = route.len() as u8;
+        reply.Options.OptionsData = room[head + 5..].as_ptr().cast_mut();
+        let request = Request {
+            to: (Ipv4Addr::new(10, 0, 0, 2), 0).into(),
+            sequence: 9,
+            hops: 64,
+            tos: 0,
+            whole: false,
+            options: [0; OPTIONS],
+            options_length: 0,
+            room: 4096,
+        };
+        let came = came_v4(&reply, &room, &request).unwrap();
+        assert_eq!(came.what, What::Reply);
+        assert_eq!(came.bytes, b"where");
+        assert_eq!(came.options, route);
+        assert_eq!((came.hops, came.sequence), (63, 9));
+        assert_eq!(came.from, SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2), 0)));
+
+        // An answer without options has none.
+        reply.Options.OptionsData = std::ptr::null_mut();
+        reply.Options.OptionsSize = 0;
+        assert!(came_v4(&reply, &room, &request).unwrap().options.is_empty());
     }
 }
