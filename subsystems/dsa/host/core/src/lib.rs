@@ -62,7 +62,7 @@
 //! - [`direct_mapped`] and [`direct_mapped_disk`]: the image's system disk as the host keeps it,
 //!   uncompressed, so the guest maps its read-only files from the host's cache instead of keeping
 //!   a copy of its own; [`vhdx`]: the disks inside the image's dynamic VHDX files, which that copy
-//!   is made from.
+//!   is made from; [`gpt`]: the GUID partition tables on those disks.
 //! - [`erofs`]: erofs images, the read-only file systems the host hands the guest as one file.
 //! - [`erofs_read`]: reading the erofs file systems of Android's image, through [`read_at`].
 //! - [`disk_room`]: the room `/data` has on the host volume, which the session follows.
@@ -77,7 +77,7 @@
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
 //! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
 //! - [`hosted_boot`]: the disks and kernel command line Android boots with when its kernel is a
-//!   program of the host.
+//!   program of the host, and [`data_migration`]: a VM user's Android data carried to its disk.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
 //! - [`compositor`]: platform-neutral graphics stream bookkeeping, renderer interfaces, and
 //!   which window each task and each frame goes to.
@@ -249,6 +249,7 @@ pub mod compositor;
 pub mod computer_identity;
 pub mod console_log;
 pub mod data_disk;
+pub mod data_migration;
 pub mod data_reset;
 pub mod device_crash;
 pub mod device_identity;
@@ -264,6 +265,7 @@ pub mod gamepads;
 pub mod games;
 pub mod gapps;
 pub mod geocode;
+pub mod gpt;
 pub mod guest_crash;
 pub mod guest_display;
 pub mod guest_log;
