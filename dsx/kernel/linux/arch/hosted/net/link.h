@@ -65,6 +65,9 @@ void hosted_unbind(struct sock *sk);
 void hosted_note_peer(struct sock *sk, const struct hosted_address *to);
 void hosted_note_here(struct sock *sk, unsigned long link);
 
+/* The address the socket is connected to. */
+void hosted_peer(struct sock *sk, struct hosted_address *to);
+
 /* Something came for a UDP socket. Called in an interrupt (datagram.c). */
 void hosted_datagrams_came(struct sock *sk);
 

@@ -110,7 +110,7 @@ class AndroidDeviceNetwork(private val context: Context, private val looper: Loo
             val everywhere = InetAddress.getByAddress(ByteArray(if (gateway is Inet4Address) 4 else 16))
             addRoute(route.newInstance(IpPrefix(everywhere, 0), gateway, name, RouteInfo.RTN_UNICAST))
         }
-        // The control daemon answers here with the host's resolver.
+        // What is asked here the host's resolver answers: the guest's kernel hands it over.
         setDnsServers(listOf(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))))
         if (network.mtu > 0) mtu = network.mtu
     }

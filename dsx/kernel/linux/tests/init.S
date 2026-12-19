@@ -145,6 +145,8 @@
  * that says there is no way there is the program's answer, and one over a device gives the socket
  * the address that the route names. It asks for a name, in a datagram and in a stream, and the
  * host's resolver answers, unless a program of the guest answers names itself.
+ * A program of its control group is shown all of that as packets: it finds each byte counted, and
+ * when it says no, nothing goes and nothing comes.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -293,6 +295,7 @@
 /* The eighteenth check: how often each thing is done, and where struct stat has what. */
 #define LOOKS		500
 #define O_DIRECTORY	0x10000
+#define EPERM		1
 #define ENOENT		2
 #define EPIPE		32
 #define EROFS		30
@@ -3673,6 +3676,7 @@ far_away:
 	call	see_networks
 	call	see_routes
 	call	ask_names
+	call	count_packets
 	leaq	far_path(%rip), %rdi
 	call	read_whole
 	js	1f
@@ -4133,6 +4137,204 @@ ask_names:
 	movl	$1, %edi
 	leaq	asked_line(%rip), %rsi
 	movl	$(asked_line_end - asked_line), %edx
+	syscall
+	ret
+
+/*
+ * The programs of a control group, which are shown a packet for what goes through the host: one
+ * that adds up the lengths, keeps the number of the network, and says no when it is told to.
+ */
+count_packets:
+	movb	$'G', %r15b
+	movl	$83, %eax		/* mkdir */
+	leaq	group_dir(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	movl	$165, %eax		/* mount */
+	leaq	group_type(%rip), %rdi
+	leaq	group_dir(%rip), %rsi
+	leaq	group_type(%rip), %rdx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$2, %eax		/* open */
+	leaq	group_dir(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movl	%eax, counter_attach(%rip)
+	movb	$'H', %r15b
+	movl	$321, %eax		/* bpf */
+	xorl	%edi, %edi		/* BPF_MAP_CREATE */
+	leaq	counter_map(%rip), %rsi
+	movl	$(counter_map_end - counter_map), %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movl	%eax, counter_at(%rip)
+	movl	%eax, counter_value(%rip)
+	leaq	counter_key(%rip), %rax
+	movq	%rax, counter_value + 8(%rip)
+	leaq	counted_packets(%rip), %rax
+	movq	%rax, counter_value + 16(%rip)
+	movb	$'I', %r15b
+	leaq	counter_program(%rip), %rax
+	movq	%rax, counter_load + 8(%rip)
+	leaq	packet_license(%rip), %rax
+	movq	%rax, counter_load + 16(%rip)
+	movl	$321, %eax		/* bpf */
+	movl	$5, %edi		/* BPF_PROG_LOAD */
+	leaq	counter_load(%rip), %rsi
+	movl	$(counter_load_end - counter_load), %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movl	%eax, counter_attach + 4(%rip)
+	movl	$8, %edi		/* BPF_PROG_ATTACH */
+	call	for_both_ways
+
+	/* All that goes out and comes in for one question, with its headers. */
+	movb	$'J', %r15b
+	call	for_datagrams
+	call	ask_once
+	cmpq	$(question_end - question), %rax
+	jne	not_outside
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$30000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	leaq	(question_end - question + 2 * (20 + 8))(%rax), %rbx
+	movb	$'K', %r15b
+	movl	$1, %edi		/* BPF_MAP_LOOKUP_ELEM */
+	call	ask_counter
+	movq	counted_packets(%rip), %rax
+	cmpq	%rbx, %rax
+	jne	not_outside
+	movb	$'L', %r15b
+	movq	counted_packets + 8(%rip), %rax
+	cmpq	$HOSTS_NETWORKS, %rax
+	jb	not_outside
+
+	/* And nothing does when it says no. */
+	movb	$'M', %r15b
+	movq	$1, counted_packets + 16(%rip)
+	movl	$2, %edi		/* BPF_MAP_UPDATE_ELEM */
+	call	ask_counter
+	call	ask_once
+	cmpq	$-EPERM, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movb	$'N', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	leaq	names_here(%rip), %rsi
+	call	connect_datagrams
+	cmpq	$-EPERM, %rax
+	jne	not_outside
+	/* The very same socket may, as soon as it says yes again, and hears what it was not to. */
+	movb	$'O', %r15b
+	movq	$0, counted_packets + 16(%rip)
+	movl	$2, %edi		/* BPF_MAP_UPDATE_ELEM */
+	call	ask_counter
+	leaq	names_here(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	question_length(%rip), %rsi
+	movl	$(question_end - question_length), %edx
+	syscall
+	cmpq	$(question_end - question_length), %rax
+	jne	not_outside
+	movb	$'P', %r15b
+	movq	$1, counted_packets + 16(%rip)
+	movl	$2, %edi		/* BPF_MAP_UPDATE_ELEM */
+	call	ask_counter
+	call	read_some
+	cmpq	$-EPERM, %rax
+	jne	not_outside
+	movb	$'Q', %r15b
+	movq	$0, counted_packets + 16(%rip)
+	movl	$2, %edi		/* BPF_MAP_UPDATE_ELEM */
+	call	ask_counter
+	call	read_some
+	cmpq	$2, %rax
+	jl	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movb	$'R', %r15b
+	movl	$9, %edi		/* BPF_PROG_DETACH */
+	call	for_both_ways
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	packets_line(%rip), %rsi
+	movl	$(packets_line_end - packets_line), %edx
+	syscall
+	ret
+
+/* Does what edi says with the program, for what comes to the group and for what it sends. */
+for_both_ways:
+	movl	%edi, %ebx
+	movl	$0, counter_attach + 8(%rip)	/* BPF_CGROUP_INET_INGRESS */
+1:	movl	$321, %eax		/* bpf */
+	movl	%ebx, %edi
+	leaq	counter_attach(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	incl	counter_attach + 8(%rip)	/* and then BPF_CGROUP_INET_EGRESS */
+	cmpl	$1, counter_attach + 8(%rip)
+	jbe	1b
+	ret
+
+/* Reads what the program keeps to `counted_packets`, or writes it from there, as edi says. */
+ask_counter:
+	movl	$321, %eax		/* bpf */
+	leaq	counter_value(%rip), %rsi
+	movl	$32, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	ret
+
+/* Sends the question in a datagram. */
+ask_once:
+	movl	$44, %eax		/* sendto */
+	movq	%r12, %rdi
+	leaq	question(%rip), %rsi
+	movl	$(question_end - question), %edx
+	xorl	%r10d, %r10d
+	leaq	names_here(%rip), %r8
+	movl	$16, %r9d
+	syscall
+	ret
+
+read_some:
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
 	syscall
 	ret
 
@@ -5150,6 +5352,55 @@ packet_ask:
 packet_told:
 	.skip	24
 
+/*
+ * The thirty-seventh check's program for packets, and what it keeps: how many bytes they had, the
+ * number of the last one's network, and whether they are refused.
+ */
+	.balign	8
+counter_program:
+	.byte	0xbf, 0x16; .short 0; .long 0		/* r6 = r1, the packet */
+	.byte	0x62, 0x0a; .short -4; .long 0		/* the key is 0, on the stack */
+	.byte	0xbf, 0xa2; .short 0; .long 0		/* r2 = r10 */
+	.byte	0x07, 0x02; .short 0; .long -4		/* r2 += -4 */
+	.byte	0x18, 0x11; .short 0			/* r1 = the map */
+counter_at:
+	.long	0
+	.quad	0
+	.byte	0x85, 0x00; .short 0; .long 1		/* bpf_map_lookup_elem */
+	.byte	0x55, 0x00; .short 1; .long 0		/* if r0 != 0, pass over one */
+	.byte	0x95, 0x00; .short 0; .long 0		/* the end: no */
+	.byte	0x61, 0x61; .short 0; .long 0		/* r1 = its length */
+	.byte	0xdb, 0x10; .short 0; .long 0		/* add r1 to the first, atomically */
+	.byte	0x61, 0x61; .short 40; .long 0		/* r1 = its network's number */
+	.byte	0x7b, 0x10; .short 8; .long 0		/* the second = r1 */
+	.byte	0x79, 0x00; .short 16; .long 0		/* r0 = the third */
+	.byte	0x57, 0x00; .short 0; .long 1		/* r0 &= 1 */
+	.byte	0xa7, 0x00; .short 0; .long 1		/* r0 ^= 1 */
+	.byte	0x95, 0x00; .short 0; .long 0		/* the end */
+counter_program_end:
+counter_map:
+	.long	2			/* BPF_MAP_TYPE_ARRAY */
+	.long	4			/* key_size */
+	.long	24			/* value_size */
+	.long	1			/* max_entries */
+	.long	0
+counter_map_end:
+counter_key:
+	.long	0
+	.balign	8
+counter_load:
+	.long	8					/* BPF_PROG_TYPE_CGROUP_SKB */
+	.long	(counter_program_end - counter_program) / 8
+	.quad	0, 0					/* the program, its license */
+	.skip	24
+counter_load_end:
+counter_attach:
+	.long	0, 0, 0, 0				/* the group, the program, which way */
+counter_value:
+	.quad	0, 0, 0, 0				/* the map, the key, the value */
+counted_packets:
+	.quad	0, 0, 0
+
 /* The thirty-third check: the event it asks for, what its function works with, and BPF's word. */
 	.balign	8
 probe_event:
@@ -5495,6 +5746,13 @@ ended_line_end:
 asked_line:
 	.ascii	"init: the host's resolver answered a name\n"
 asked_line_end:
+packets_line:
+	.ascii	"init: what goes through the host is counted, and kept back\n"
+packets_line_end:
+group_dir:
+	.asciz	"/group"
+group_type:
+	.asciz	"cgroup2"
 routes_line:
 	.ascii	"init: the guest's own routes come before the host\n"
 routes_line_end:
