@@ -83,9 +83,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::ui_automation::{AppTrees, TaskTrees, TreeLooks, TreeTurn, TreeWatch};
 use dsa_host_core::accessibility::{
     focus_trace_line, from_screen, to_screen, wall_millis, AccessibilityTarget, ActionRequest,
-    Announcement, Changes, ClientDemand, Demand, DemandReason, GuestAccessibility, GuestRole, Node,
+    Announcement, Changes, ClientDemand, Demand, DemandReason, GuestAccessibility, Node,
     NodeAction, PresenceChange, Tree, TreeError,
 };
 #[cfg(test)]
@@ -94,7 +95,8 @@ pub use dsa_host_core::compositor::caption::{CaptionCells, CaptionKind, ClientRe
 use dsa_host_core::compositor::window_sizing::{frame_placement, FramePlacement};
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::follower::Reconnect;
-use dsa_host_core::host_api::{HostApiClient, TreeTurn};
+use dsa_host_core::follower::ServiceStarts;
+use dsa_host_core::host_api::HostApiClient;
 use dsa_host_core::input::{InputEvent, WindowGeometry};
 use dsa_host_core::queue::Bell;
 use dsa_host_core::ui_language::UiLanguage;
@@ -308,11 +310,40 @@ fn caption_changes(
 /// Dials the service's local API, once for each watch.
 pub type ApiConnect = Arc<dyn Fn() -> Box<dyn Connector> + Send + Sync>;
 
-/// The build the window host names itself by when it watches a tree.
-const BUILD: &str = "dsa-app-window accessibility";
+/// DSA's service, as a task window's accessibility watch reaches it: the local API, dialled
+/// once for each watch, and the service's starts, which the service manager says.
+pub struct ServiceTaskTrees {
+    connect: ApiConnect,
+}
 
-/// How long the watch waits for the service.
-const CONNECT: Duration = Duration::from_secs(5);
+impl ServiceTaskTrees {
+    /// The build the window host names itself by when it watches a tree.
+    const BUILD: &'static str = "dsa-app-window accessibility";
+
+    /// How long the watch waits for the service.
+    const CONNECT: Duration = Duration::from_secs(5);
+
+    /// Watches trees through the local API that `connect` dials.
+    pub fn new(connect: ApiConnect) -> ServiceTaskTrees {
+        ServiceTaskTrees { connect }
+    }
+}
+
+impl TaskTrees for ServiceTaskTrees {
+    fn starts(&self) -> Box<dyn ServiceStarts> {
+        Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME))
+    }
+
+    fn watch(&self, task_id: i32) -> Result<Box<dyn TreeWatch>, String> {
+        let mut connector = (self.connect)();
+        let stream = HostApiClient::connect(&mut *connector, Self::BUILD, Self::CONNECT)
+            .and_then(|client| client.watch_accessibility(task_id))
+            .map_err(|why| why.to_string())?;
+        Ok(Box::new(
+            crate::compositor::widget_automation::ServiceWatch(stream),
+        ))
+    }
+}
 
 pub(crate) use crate::ui_automation::{ACTION_LINGER, SNAPSHOT_TIMEOUT};
 
@@ -402,6 +433,8 @@ struct State {
 /// The state a window's providers read, behind one lock.
 pub struct Shared {
     hwnd: isize,
+    /// What the tree says of the guest: its roles, its framework and the window code's names.
+    looks: &'static TreeLooks,
     task_id: i32,
     state: Mutex<State>,
     /// How many clients subscribed to focus changes on the window ([`RootProvider`]'s
@@ -695,8 +728,8 @@ impl IRawElementProviderSimple_Impl for RootProvider_Impl {
 
     fn GetPropertyValue(&self, property: UIA_PROPERTY_ID) -> windows::core::Result<VARIANT> {
         Ok(match property {
-            UIA_FrameworkIdPropertyId => variant_str("Android"),
-            UIA_ProviderDescriptionPropertyId => variant_str("Desktop Subsystem for Android"),
+            UIA_FrameworkIdPropertyId => variant_str(self.shared.looks.framework),
+            UIA_ProviderDescriptionPropertyId => variant_str(self.shared.looks.description),
             UIA_ItemStatusPropertyId => {
                 match loading_status(display_language(), self.shared.loading()) {
                     Some(status) => variant_str(status),
@@ -909,7 +942,7 @@ impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
                 UIA_ControlTypePropertyId => variant_i4(match &node.window {
                     Some(window) if window.modal => control_type::WINDOW,
                     Some(window) if window.popup => control_type::PANE,
-                    _ => control_type_of(node.role()),
+                    _ => control_type_of((self.shared.looks.role)(node)),
                 }),
                 UIA_IsDialogPropertyId => {
                     variant_bool(node.window.as_ref().is_some_and(|window| window.modal))
@@ -942,7 +975,7 @@ impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
                     variant_str(&node.view_id)
                 }
                 UIA_ClassNamePropertyId => variant_str(&node.class_name),
-                UIA_FrameworkIdPropertyId => variant_str("Android"),
+                UIA_FrameworkIdPropertyId => variant_str(self.shared.looks.framework),
                 UIA_HelpTextPropertyId if !node.hint.is_empty() => variant_str(&node.hint),
                 UIA_ItemStatusPropertyId if !node.state_description.is_empty() => {
                     variant_str(&node.state_description)
@@ -1366,7 +1399,9 @@ pub struct AccessibilityWindow {
     root: Option<IRawElementProviderSimple>,
     demand: ClientDemand,
     watch: Option<Watch>,
-    connect: Option<ApiConnect>,
+    trees: Option<AppTrees>,
+    /// What the tree says of the guest.
+    looks: &'static TreeLooks,
     logger: Option<Arc<CompositorLogger>>,
     task_size: (u32, u32),
     /// How large the window shows each task pixel (window pixels per task pixels).
@@ -1389,7 +1424,7 @@ pub struct AccessibilityWindow {
 }
 
 impl AccessibilityWindow {
-    /// A window's tree, which watches nothing until a client asks for it. Without `connect`
+    /// A window's tree, which watches nothing until a client asks for it. Without `trees`
     /// the window answers clients with an empty tree. The back button's Back goes to `input`.
     /// The tree watched is that of the task `tasks` says the window shows.
     pub fn new(
@@ -1397,8 +1432,9 @@ impl AccessibilityWindow {
         task_size: (u32, u32),
         input: Sender<InputEvent>,
         tasks: WindowTasks,
-        connect: Option<ApiConnect>,
+        trees: Option<AppTrees>,
         logger: Option<Arc<CompositorLogger>>,
+        looks: &'static TreeLooks,
     ) -> AccessibilityWindow {
         AccessibilityWindow {
             tasks,
@@ -1407,7 +1443,8 @@ impl AccessibilityWindow {
             root: None,
             demand: ClientDemand::default(),
             watch: None,
-            connect,
+            trees,
+            looks,
             logger,
             task_size,
             scale: (1, 1),
@@ -1471,6 +1508,7 @@ impl AccessibilityWindow {
         let task_size = self.task_size;
         let shared = Arc::new(Shared {
             hwnd,
+            looks: self.looks,
             task_id: self.task_id,
             state: Mutex::new(State {
                 tree: Tree::new(),
@@ -1555,7 +1593,7 @@ impl AccessibilityWindow {
             }
             return;
         }
-        let Some(connect) = self.connect.clone() else {
+        let Some(trees) = self.trees.clone() else {
             return;
         };
         shared.lock().watching = true;
@@ -1578,12 +1616,12 @@ impl AccessibilityWindow {
         );
         let hwnd = shared.hwnd;
         let spawned = thread::Builder::new()
-            .name("dsa-app-window-accessibility".into())
+            .name(self.looks.names.thread("app-window-accessibility"))
             .spawn(move || {
                 watch(
                     window,
                     tasks,
-                    connect,
+                    trees,
                     thread_shared,
                     thread_stop,
                     thread_once,
@@ -1815,7 +1853,7 @@ impl EventTarget {
             raise_caption(&shared, &root, kind, change, language);
         }
         for announcement in &announcements {
-            patterns::raise_announcement(&root, announcement);
+            patterns::raise_announcement(&root, announcement, shared.looks);
         }
         let foreground = {
             use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -2139,10 +2177,10 @@ fn free_variant(mut variant: VARIANT) {
 /// Android sends something, a client queues an action, a screen reader comes or goes, the window
 /// comes to show another task, or the stop comes. Only a read for one client has a time limit, the
 /// one above; nothing else wakes it.
-fn watch(
+pub fn watch(
     window: i32,
     tasks: WindowTasks,
-    connect: ApiConnect,
+    trees: AppTrees,
     shared: Arc<Shared>,
     stop: Stop,
     once: Arc<AtomicBool>,
@@ -2186,17 +2224,14 @@ fn watch(
         post(shared);
     };
     let mut failures = 0u32;
-    let mut starts = crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME);
-    let mut reach = Reconnect::new(&mut starts);
+    let mut starts = trees.starts();
+    let mut reach = Reconnect::new(&mut *starts);
     while reach.next(&stop) {
         if done() {
             return;
         }
         let task_id = tasks.task_of(window);
-        let mut connector = connect();
-        let stream = HostApiClient::connect(&mut *connector, BUILD, CONNECT)
-            .and_then(|client| client.watch_accessibility(task_id));
-        let stream = match stream {
+        let stream = match trees.watch(task_id) {
             Ok(stream) => stream,
             Err(why) => {
                 failures += 1;
@@ -2216,7 +2251,7 @@ fn watch(
         tasks.ring_on_change(&bell);
         // A new watch starts as not listening.
         let mut told_fast = false;
-        let turned = stream.follow(&stop, &bell, &due, |sender, event| {
+        let turned = stream.follow(&stop, &bell, &mut &due, &mut |sender, event| {
             let Some(event) = event else {
                 let shown = tasks.task_of(window);
                 if shown != task_id {
@@ -2371,8 +2406,15 @@ mod tests {
             density_for_dpi, scale_between, to_window_size,
         };
         let (input, _) = mpsc::channel();
-        let mut window =
-            AccessibilityWindow::new(6, (810, 1661), input, WindowTasks::new(), None, None);
+        let mut window = AccessibilityWindow::new(
+            6,
+            (810, 1661),
+            input,
+            WindowTasks::new(),
+            None,
+            None,
+            &crate::ui_automation::DSA_TREE_LOOKS,
+        );
         let scale = scale_between(density_for_dpi(120), density_for_dpi(96));
         // The scale the window manager says reaches a tree made before and after it.
         let before = window.shared(0);
@@ -2872,13 +2914,22 @@ mod tests {
         };
         android.start();
         let _service = RunningService::start(Box::new(listener), androids.clone());
-        let connect: ApiConnect =
-            Arc::new(move || Box::new(AsUser(connector.clone())) as Box<dyn Connector>);
+        let connect: AppTrees = Arc::new(ServiceTaskTrees::new(Arc::new(move || {
+            Box::new(AsUser(connector.clone())) as Box<dyn Connector>
+        })));
 
         // Window 9 opened for task 9; a client reads it.
         let tasks = WindowTasks::new();
         let (input, _) = mpsc::channel();
-        let mut window = AccessibilityWindow::new(9, (400, 300), input, tasks.clone(), None, None);
+        let mut window = AccessibilityWindow::new(
+            9,
+            (400, 300),
+            input,
+            tasks.clone(),
+            None,
+            None,
+            &crate::ui_automation::DSA_TREE_LOOKS,
+        );
         let shared = window.shared(0);
         let stop = Stop::new();
         let thread = {
@@ -2931,7 +2982,7 @@ mod tests {
     /// The in-memory local API with one user's running Android, and a way to dial it.
     fn service() -> (
         Arc<dsa_host_core::android_api::conformance::FakeAndroid>,
-        ApiConnect,
+        AppTrees,
         dsa_host_core::android_api::conformance::RunningService,
     ) {
         use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
@@ -2944,8 +2995,9 @@ mod tests {
         };
         android.start();
         let service = RunningService::start(Box::new(listener), androids.clone());
-        let connect: ApiConnect =
-            Arc::new(move || Box::new(AsUser(connector.clone())) as Box<dyn Connector>);
+        let connect: AppTrees = Arc::new(ServiceTaskTrees::new(Arc::new(move || {
+            Box::new(AsUser(connector.clone())) as Box<dyn Connector>
+        })));
         (android, connect, service)
     }
 
@@ -2960,6 +3012,7 @@ mod tests {
             WindowTasks::new(),
             Some(connect),
             None,
+            &crate::ui_automation::DSA_TREE_LOOKS,
         );
         let shared = window.shared(0);
         // A client that is no screen reader reads the window: the tree is read once.
@@ -3065,6 +3118,7 @@ mod tests {
             WindowTasks::new(),
             Some(connect),
             None,
+            &crate::ui_automation::DSA_TREE_LOOKS,
         );
         let shared = window.shared(0);
         // A client subscribed to focus changes: an assistive technology.
@@ -3109,8 +3163,15 @@ mod tests {
     fn fr18_a_client_finds_and_realizes_the_items_a_virtualized_list_keeps_off_the_screen() {
         use dsa_host_core::accessibility::{Collection, CollectionItem, TreeUpdate};
         let (input, _) = mpsc::channel();
-        let mut window =
-            AccessibilityWindow::new(9, (400, 300), input, WindowTasks::new(), None, None);
+        let mut window = AccessibilityWindow::new(
+            9,
+            (400, 300),
+            input,
+            WindowTasks::new(),
+            None,
+            None,
+            &crate::ui_automation::DSA_TREE_LOOKS,
+        );
         let shared = window.shared(0);
         // A list of 40 rows of which rows 0 to 2 are on the screen.
         let item = |id: u32, row: i32| Node {

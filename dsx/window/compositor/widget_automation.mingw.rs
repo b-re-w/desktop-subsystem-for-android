@@ -1349,6 +1349,9 @@ mod tests {
             }
         },
         framework: "Guest",
+        description: "A guest",
+        toast_activity: "guest.toast",
+        announcement_activity: "guest.announcement",
         names: &NAMES,
     };
 

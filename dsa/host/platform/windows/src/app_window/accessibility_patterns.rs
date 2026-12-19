@@ -842,8 +842,9 @@ impl ILegacyIAccessibleProvider_Impl for NodeProvider_Impl {
     }
 
     fn Role(&self) -> windows::core::Result<u32> {
-        use dsa_host_core::accessibility::{GuestRole, Role};
-        self.with_node(|_, node| match node.role() {
+        use dsa_host_core::accessibility::Role;
+        let role = self.shared.looks.role;
+        self.with_node(|_, node| match role(node) {
             Role::Button | Role::Switch => 0x2b,
             Role::CheckBox => 0x2c,
             Role::RadioButton => 0x2d,
@@ -1256,7 +1257,11 @@ pub(super) fn raise_node_events(shared: &Arc<Shared>, epoch: u32, changes: &Chan
 
 /// Raises an app's announcement or toast as a notification of the window, which a screen
 /// reader says: an assertive one cuts in, a polite one waits its turn.
-pub(super) fn raise_announcement(root: &IRawElementProviderSimple, announcement: &Announcement) {
+pub(super) fn raise_announcement(
+    root: &IRawElementProviderSimple,
+    announcement: &Announcement,
+    looks: &TreeLooks,
+) {
     if announcement.text.is_empty() {
         return;
     }
@@ -1266,9 +1271,9 @@ pub(super) fn raise_announcement(root: &IRawElementProviderSimple, announcement:
         NotificationProcessing_All
     };
     let activity = BSTR::from(if announcement.toast {
-        "dsa.android.toast"
+        looks.toast_activity
     } else {
-        "dsa.android.announcement"
+        looks.announcement_activity
     });
     // SAFETY: UI Automation's event call, with the window's own root.
     unsafe {
