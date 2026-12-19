@@ -1,17 +1,17 @@
-//! DSA's own icon in the notification area (the system tray on Windows, the menu bar on macOS,
+//! The subsystem's own icon in the notification area (the system tray on Windows, the menu bar on macOS,
 //! the panel on Linux): what its tooltip and menu say, which items can be chosen, and what
 //! [Stop all] and [Start] do.
 //!
-//! [Stop all] closes every app window, shuts Android down the way any stop does (the guest
+//! [Stop all] closes every app window, shuts the guest down the way any stop does (the guest
 //! writes what it has not saved and releases `/data` first), and then ends the window manager,
 //! which ends the renderer it runs. What is left is the program that holds the icon and the
-//! service. [Start] brings that stack back: the window manager, then Android, whose renderer
-//! the window manager starts once Android runs. Before [Stop all] closes open app windows, the
+//! service. [Start] brings that stack back: the window manager, then the guest, whose renderer
+//! the window manager starts once the guest runs. Before [Stop all] closes open app windows, the
 //! user is asked.
 //!
 //! Everything here is the same on every host. A host supplies the icon and the menu on its
 //! desktop, and a [`Stack`] that reaches its service and its window manager. The state comes
-//! from a watch of the status ([`crate::follower::follow_status`]), kept in a
+//! from a watch of the status, kept in a
 //! [`StatusBoard`]: the icon changes when the service says the state changed, and nothing
 //! looks on a timer.
 
@@ -20,21 +20,34 @@ use std::time::Duration;
 
 use crate::session::SessionState;
 use crate::ui_text::stack_tray::{StackTrayWords, PRODUCT};
+use dsx_base::ui_text::fill;
 
 /// How long [Stop all] waits for Android to be reported stopped: the time the service gives
 /// Android to shut down before it turns it off ([`crate::session::DEFAULT_STOP_TIMEOUT`]).
 pub const STOP_WAIT: Duration = crate::session::DEFAULT_STOP_TIMEOUT;
 
-/// The menu item that closes every app window, shuts Android down and ends the window manager
+/// [Stop all]'s wait for Android to be reported stopped, for [`STOP_WAIT`].
+pub trait StopWait {
+    /// [`StatusBoard::wait_until_guest_stopped`] for Android and [`STOP_WAIT`].
+    fn wait_until_stopped(&self) -> Result<(), String>;
+}
+
+impl StopWait for StatusBoard {
+    fn wait_until_stopped(&self) -> Result<(), String> {
+        self.wait_until_guest_stopped(crate::IDENTITY.guest, STOP_WAIT)
+    }
+}
+
+/// The menu item that closes every app window, shuts the guest down and ends the window manager
 /// and the renderer.
 pub const STOP_ALL: u32 = 1;
 /// The menu item that brings them back.
 pub const START: u32 = 2;
-/// The menu's first line, which says the state Android is in. It cannot be chosen.
+/// The menu's first line, which says the state the guest is in. It cannot be chosen.
 pub const STATE: u32 = 3;
-/// The menu item that opens DSA's settings app. It can always be chosen.
+/// The menu item that opens the subsystem's settings app. It can always be chosen.
 pub const OPEN_SETTINGS: u32 = 4;
-/// The check item that says whether Android starts when the user signs in, and turns it on or
+/// The check item that says whether the guest starts when the user signs in, and turns it on or
 /// off. It is the user's own setting, the one the settings app and `dsa settings` change.
 pub const START_AT_SIGN_IN: u32 = 5;
 
@@ -53,25 +66,25 @@ pub struct TrayMenuItem {
 /// What the menu needs to know besides the words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuFacts {
-    /// Android's state; `None` while the service cannot be reached.
+    /// The guest's state; `None` while the service cannot be reached.
     pub state: Option<SessionState>,
     /// Whether the user's window manager runs.
     pub window_manager_runs: bool,
     /// Whether a [Stop all] or a [Start] chosen earlier is still under way.
     pub busy: bool,
-    /// The user's setting to start Android at sign-in, as the service last said it; `None` while
+    /// The user's setting to start the guest at sign-in, as the service last said it; `None` while
     /// it cannot be read, which leaves its item unchecked and disabled.
     pub start_at_sign_in: Option<bool>,
 }
 
-/// The icon's menu: the state Android is in (a line that cannot be chosen), [Stop all] and
-/// [Start], each enabled only when it can apply, the check item [Start Android at sign-in], and
+/// The icon's menu: the state the guest is in (a line that cannot be chosen), [Stop all] and
+/// [Start], each enabled only when it can apply, the check item to start the guest at sign-in, and
 /// [Open settings], always enabled.
 ///
-/// [Stop all] applies while Android runs in any state but `Stopping`, and while it is stopped
+/// [Stop all] applies while the guest runs in any state but `Stopping`, and while it is stopped
 /// but the window manager still runs (it started at sign-in), since there is still something
-/// to end. [Start] applies once Android is stopped. While the service cannot be reached,
-/// while Android is stopping, and while an earlier choice is under way, neither applies.
+/// to end. [Start] applies once the guest is stopped. While the service cannot be reached,
+/// while the guest is stopping, and while an earlier choice is under way, neither applies.
 pub fn menu(facts: MenuFacts, words: &StackTrayWords) -> [TrayMenuItem; 5] {
     let (stop_all, start) = if facts.busy {
         (false, false)
@@ -136,9 +149,14 @@ pub fn state_words(state: Option<SessionState>, words: &StackTrayWords) -> &'sta
     }
 }
 
-/// The icon's tooltip: the product, and the state Android is in now.
+/// The icon's tooltip: DSA's name, and the state Android is in now.
 pub fn tooltip(state: Option<SessionState>, words: &StackTrayWords) -> String {
-    format!("{PRODUCT}\n{}", state_words(state, words))
+    tooltip_of(PRODUCT, state, words)
+}
+
+/// The icon's tooltip: the product's name `product`, and the state the guest is in now.
+pub fn tooltip_of(product: &str, state: Option<SessionState>, words: &StackTrayWords) -> String {
+    format!("{product}\n{}", state_words(state, words))
 }
 
 /// The question asked before [Stop all] closes `open_windows` app windows, or `None` when no
@@ -146,7 +164,7 @@ pub fn tooltip(state: Option<SessionState>, words: &StackTrayWords) -> String {
 pub fn question(open_windows: usize, words: &StackTrayWords) -> Option<Question> {
     (open_windows > 0).then(|| Question {
         title: words.ask_title.to_string(),
-        body: crate::ui_text::fill(words.ask_body, &[("count", &open_windows.to_string())]),
+        body: fill(words.ask_body, &[("count", &open_windows.to_string())]),
         confirm: words.stop_all.to_string(),
         cancel: words.cancel.to_string(),
     })
@@ -162,14 +180,14 @@ pub struct Question {
     pub cancel: String,
 }
 
-/// The parts of DSA that [Stop all] and [Start] act on, as a host reaches them.
+/// The parts of the subsystem that [Stop all] and [Start] act on, as a host reaches them.
 pub trait Stack {
     /// How many app windows are open now.
     fn open_app_windows(&mut self) -> Result<usize, String>;
-    /// Asks the service to shut Android down, which closes the windows of its tasks as they
+    /// Asks the service to shut the guest down, which closes the windows of its tasks as they
     /// end.
-    fn stop_android(&mut self) -> Result<(), String>;
-    /// Returns once Android is stopped (or the service is gone), as the watch of the status
+    fn stop_guest(&mut self) -> Result<(), String>;
+    /// Returns once the guest is stopped (or the service is gone), as the watch of the status
     /// says.
     fn wait_until_stopped(&mut self) -> Result<(), String>;
     /// Whether the user's window manager runs.
@@ -179,11 +197,11 @@ pub trait Stack {
     fn end_window_manager(&mut self) -> Result<(), String>;
     /// Starts the user's window manager.
     fn start_window_manager(&mut self) -> Result<(), String>;
-    /// Asks the service to start Android.
-    fn start_android(&mut self) -> Result<(), String>;
-    /// The user's setting to start Android at sign-in, as the service has it.
+    /// Asks the service to start the guest.
+    fn start_guest(&mut self) -> Result<(), String>;
+    /// The user's setting to start the guest at sign-in, as the service has it.
     fn start_at_sign_in(&mut self) -> Result<bool, String>;
-    /// Asks the service to keep `on` as the user's setting to start Android at sign-in, and
+    /// Asks the service to keep `on` as the user's setting to start the guest at sign-in, and
     /// returns what the service kept.
     fn set_start_at_sign_in(&mut self, on: bool) -> Result<bool, String>;
 }
@@ -191,23 +209,23 @@ pub trait Stack {
 /// How a [Stop all] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopAll {
-    /// Android is stopped and the window manager is gone.
+    /// The guest is stopped and the window manager is gone.
     Done,
     /// The user was asked and said no; nothing changed.
     Cancelled,
 }
 
 /// [Stop all]: asks first when app windows are open (`ask` gets how many and returns whether
-/// to go on), then shuts Android down, waits until it is stopped, and ends the window manager.
+/// to go on), then shuts the guest down, waits until it is stopped, and ends the window manager.
 ///
-/// The window manager ends last: while Android runs, the service starts it again, because
-/// Android cannot draw without it.
+/// The window manager ends last: while the guest runs, the service starts it again, because
+/// the guest cannot draw without it.
 pub fn stop_all(stack: &mut dyn Stack, ask: impl FnOnce(usize) -> bool) -> Result<StopAll, String> {
     let open = stack.open_app_windows()?;
     if open > 0 && !ask(open) {
         return Ok(StopAll::Cancelled);
     }
-    stack.stop_android()?;
+    stack.stop_guest()?;
     stack.wait_until_stopped()?;
     if stack.window_manager_runs() {
         stack.end_window_manager()?;
@@ -215,16 +233,16 @@ pub fn stop_all(stack: &mut dyn Stack, ask: impl FnOnce(usize) -> bool) -> Resul
     Ok(StopAll::Done)
 }
 
-/// [Start]: starts the window manager when it does not run, then Android. The window manager
-/// starts the renderer once Android runs.
+/// [Start]: starts the window manager when it does not run, then the guest. The window manager
+/// starts the renderer once the guest runs.
 pub fn start(stack: &mut dyn Stack) -> Result<(), String> {
     if !stack.window_manager_runs() {
         stack.start_window_manager()?;
     }
-    stack.start_android()
+    stack.start_guest()
 }
 
-/// Android's state as the watch of the status last said it, which the icon's tooltip shows and
+/// The guest's state as the watch of the status last said it, which the icon's tooltip shows and
 /// [`Stack::wait_until_stopped`] waits on. `None` while the service cannot be reached.
 #[derive(Debug, Default)]
 pub struct StatusBoard {
@@ -253,7 +271,7 @@ impl StatusBoard {
         *self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits until the watch says Android is stopped or the service is gone, for at most
+    /// Waits until the watch says the guest is stopped or the service is gone, for at most
     /// `limit`. True when it did. The watch wakes the wait; the limit is only for a service
     /// that never says so.
     pub fn wait_until_stopped_within(&self, limit: Duration) -> bool {
@@ -267,25 +285,25 @@ impl StatusBoard {
         !waited.timed_out()
     }
 
-    /// [`wait_until_stopped_within`](Self::wait_until_stopped_within) the time the service
-    /// gives Android to shut down ([`STOP_WAIT`]). Past it the service has turned Android off,
-    /// so the state has come unless the service is stuck; then the window manager is left
-    /// running and the reason is returned.
-    pub fn wait_until_stopped(&self) -> Result<(), String> {
-        if self.wait_until_stopped_within(STOP_WAIT) {
+    /// [`wait_until_stopped_within`](Self::wait_until_stopped_within) `limit`, the time the
+    /// service gives the guest, called `guest`, to shut down. Past it the service has turned
+    /// the guest off, so the state has come unless the service is stuck; then the window
+    /// manager is left running and the reason is returned.
+    pub fn wait_until_guest_stopped(&self, guest: &str, limit: Duration) -> Result<(), String> {
+        if self.wait_until_stopped_within(limit) {
             Ok(())
         } else {
             Err(format!(
-                "Android was not reported stopped within {} s, so the window manager is left \
+                "{guest} was not reported stopped within {} s, so the window manager is left \
                  running",
-                STOP_WAIT.as_secs()
+                limit.as_secs()
             ))
         }
     }
 }
 
-/// [Start Android at sign-in]: turns the user's setting the other way from what the service
-/// has now, and returns what the service kept. Android itself is left as it is: the setting
+/// The item to start the guest at sign-in: turns the user's setting the other way from what
+/// the service has now, and returns what the service kept. The guest itself is left as it is: the setting
 /// only decides what the next sign-in does.
 pub fn toggle_start_at_sign_in(stack: &mut dyn Stack) -> Result<bool, String> {
     let now = stack.start_at_sign_in()?;

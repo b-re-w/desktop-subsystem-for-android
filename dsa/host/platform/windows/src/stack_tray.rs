@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dsa_host_core::host_api::{HostApiClient, StatusNews};
-use dsa_host_core::stack_tray::{self, MenuFacts, Stack, StatusBoard};
+use dsa_host_core::stack_tray::{self, MenuFacts, Stack, StatusBoard, StopWait};
 use dsa_host_core::ui_text::stack_tray::{stack_tray_words, StackTrayWords};
 use dsa_transport::Stop;
 use windows_sys::core::GUID;
@@ -111,7 +111,7 @@ impl Stack for WindowsStack {
         }
     }
 
-    fn stop_android(&mut self) -> Result<(), String> {
+    fn stop_guest(&mut self) -> Result<(), String> {
         if self.board.get() == Some(dsa_host_core::session::SessionState::Stopped) {
             return Ok(());
         }
@@ -157,7 +157,7 @@ impl Stack for WindowsStack {
         crate::app_window::launch::run_in_background(&program, "")
     }
 
-    fn start_android(&mut self) -> Result<(), String> {
+    fn start_guest(&mut self) -> Result<(), String> {
         connect(&self.build)?
             .start()
             .map(drop)

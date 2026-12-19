@@ -6,7 +6,7 @@ use std::sync::Arc;
 use dsa_host_core::session::SessionState;
 use dsa_host_core::stack_tray::toggle_start_at_sign_in;
 use dsa_host_core::stack_tray::{
-    menu, question, start, stop_all, tooltip, MenuFacts, Stack, StatusBoard, StopAll,
+    menu, question, start, stop_all, tooltip, MenuFacts, Stack, StatusBoard, StopAll, StopWait,
     OPEN_SETTINGS, START, START_AT_SIGN_IN, STATE, STOP_ALL,
 };
 use dsa_host_core::ui_language::{placeholders, UiLanguage};
@@ -35,7 +35,7 @@ impl Stack for FakeStack {
     fn open_app_windows(&mut self) -> Result<usize, String> {
         Ok(self.windows)
     }
-    fn stop_android(&mut self) -> Result<(), String> {
+    fn stop_guest(&mut self) -> Result<(), String> {
         self.done.push("stop android");
         Ok(())
     }
@@ -57,7 +57,7 @@ impl Stack for FakeStack {
         self.done.push("start wm");
         Ok(())
     }
-    fn start_android(&mut self) -> Result<(), String> {
+    fn start_guest(&mut self) -> Result<(), String> {
         self.done.push("start android");
         Ok(())
     }
