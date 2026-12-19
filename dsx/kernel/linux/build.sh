@@ -6,11 +6,13 @@
 #   build.sh prepare   also the headers every file is compiled against
 #   build.sh vmlinux   also the kernel itself
 #
-# DSX_KERNEL_SRC names a checkout to use as it is (nothing is fetched, and only arch/hosted
-# in it is replaced). DSX_KERNEL_OUT names the output folder. DSX_KERNEL_TEST_INIT=1 puts the
-# test program tests/init.S into the kernel as its first program, /init, and the name of
-# another such file puts that one in. DSX_KERNEL_CONFIG names a file of options that one guest
-# needs on top of the ones every guest has.
+# DSX_KERNEL_ARCH names the processor the kernel is built for, which is the host's own: x86_64
+# (the default) or arm64. DSX_KERNEL_SRC names a checkout to use as it is (nothing is fetched,
+# and only arch/hosted in it is replaced). DSX_KERNEL_OUT names the output folder, by default
+# out for x86_64 and out-arm64 for arm64. DSX_KERNEL_TEST_INIT=1 puts the test program of that
+# processor (tests/init.S, tests/init_arm64.S) into the kernel as its first program, /init, and
+# the name of another such file puts that one in. DSX_KERNEL_CONFIG names a file of options
+# that one guest needs on top of the ones every guest has.
 set -euo pipefail
 
 stage="${1:-vmlinux}"
@@ -27,7 +29,16 @@ repo="$(cd "$here/../../.." && pwd)"
 revision="$(grep -v '^#' "$here/revision" | tr -d '[:space:]')"
 work="$repo/.scratch/kernel-core/$revision"
 src="${DSX_KERNEL_SRC:-$work/src}"
-out="${DSX_KERNEL_OUT:-$work/out}"
+# The processor decides the compiler's target. Which code of arch/hosted is built follows from
+# that target (HOSTED_ARM64 in its Kconfig), so the two never disagree.
+case "${DSX_KERNEL_ARCH:-x86_64}" in
+    x86_64) target=x86_64-linux-gnu test_init=init.S out="${DSX_KERNEL_OUT:-$work/out}" ;;
+    arm64) target=aarch64-linux-gnu test_init=init_arm64.S out="${DSX_KERNEL_OUT:-$work/out-arm64}" ;;
+    *)
+        echo "DSX_KERNEL_ARCH is x86_64 or arm64, not $DSX_KERNEL_ARCH" >&2
+        exit 2
+        ;;
+esac
 
 if [[ -z "${DSX_KERNEL_SRC:-}" && ! -e "$src/Makefile" ]]; then
     echo "fetching $revision into $src" >&2
@@ -43,7 +54,7 @@ cp -r "$here/arch/hosted" "$src/arch/hosted"
 mkdir -p "$out"
 # The kernel's list of compiler targets has an entry for each architecture it knows, read
 # before the architecture's own Makefile. This one's entry is given here instead.
-flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-linux-gnu "-j$(nproc)")
+flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=$target "-j$(nproc)")
 # The smallest configuration, and on top of it what this kernel needs to be worked on.
 make -s "${flags[@]}" tinyconfig hosted.config
 # An option whose needs are not met is dropped without a word.
@@ -73,9 +84,9 @@ fi
 if [[ -n "${DSX_KERNEL_TEST_INIT:-}" ]]; then
     # A kernel carries its first files inside itself. The test kernel's are one program.
     program="$DSX_KERNEL_TEST_INIT"
-    [[ "$program" == 1 ]] && program="$here/tests/init.S"
+    [[ "$program" == 1 ]] && program="$here/tests/$test_init"
     mkdir -p "$out/test-init"
-    clang --target=x86_64-linux-gnu -nostdlib -static -fuse-ld=lld \
+    clang --target=$target -nostdlib -static -fuse-ld=lld \
         -o "$out/test-init/init" "$program"
     # With the console's node, as a guest's own first files have it: the kernel opens it for
     # the program before running it.

@@ -294,6 +294,67 @@ pub fn user_start(
     ]
 }
 
+/// The page tables of an x86-64 processor, as [`crate::tables`] writes them.
+pub struct X64;
+
+#[cfg(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+))]
+impl crate::tables::Format for X64 {
+    const TOP_TABLE: u64 = TOP_TABLE;
+    const TABLES_AT: u64 = TABLES_AT;
+    const TABLES_END: u64 = TABLES_END;
+    const USER_END: u64 = USER_END;
+    const FIXED_LEN: u64 = FIXED_LEN;
+
+    fn fixed_pages() -> Vec<u8> {
+        fixed_pages()
+    }
+
+    fn table_entry(table: u64) -> u64 {
+        table_entry(table)
+    }
+
+    fn page_entry(page: u64, access: Access) -> u64 {
+        page_entry(page, access)
+    }
+
+    fn leads_to(entry: u64) -> u64 {
+        leads_to(entry)
+    }
+
+    fn takes_away(before: u64, now: u64) -> bool {
+        takes_away(before, now)
+    }
+}
+
+/// Why a thread's code left its compartment, as a hypervisor of x86-64 processors says it.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) enum Left {
+    Halted {
+        at: u64,
+    },
+    Exception {
+        vector: u8,
+        at: u64,
+        instruction: [u8; 2],
+        code: u32,
+        address: u64,
+    },
+    /// The page tables led to `at`, where the host has no memory.
+    Memory {
+        at: u64,
+        reason: i32,
+    },
+    Stopped {
+        at: u64,
+    },
+    Broken {
+        reason: i32,
+    },
+}
+
 /// The two bytes of the `syscall` instruction.
 pub const SYSCALL_INSTRUCTION: [u8; 2] = [0x0F, 0x05];
 /// The one byte of the breakpoint instruction. The other form, `int 3`, has two.

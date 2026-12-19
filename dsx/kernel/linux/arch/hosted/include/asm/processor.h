@@ -27,6 +27,9 @@ extern unsigned long hosted_user_end;
 struct task_struct;
 struct perf_event;
 
+/* The words of a set of calls, a bit for each by its number up to 512. */
+#define HOSTED_NARROWED_WORDS	8
+
 struct thread_struct {
 	/* Where the task's kernel stack stood when the task was switched away from. */
 	unsigned long sp;
@@ -87,6 +90,29 @@ struct thread_struct {
 	unsigned long ptrace_dr7;
 	unsigned long debug_status;
 	unsigned long debug_given[5];
+	/*
+	 * Where the host's kernel carries out some calls itself (kernel/pass.c). broke: the
+	 * thread was taken in such a call, which the host's kernel makes again if it is made
+	 * again. restart_here: a call of this kernel's own is made again here, as the thread
+	 * would make it with restart_syscall, which is the host's on such a host.
+	 */
+	bool broke;
+	bool restart_here;
+	/*
+	 * The calls the thread's seccomp filters may refuse, which never pass for it, a bit for
+	 * each by its number, and all when that is every call. told: the host's thread knows.
+	 */
+	unsigned long pass_narrowed[HOSTED_NARROWED_WORDS];
+	bool pass_all;
+	bool pass_told;
+	/* Where the host was told that the thread's id is cleared when it ends. */
+	unsigned long pass_tid;
+	/* What hosted_pass_changes said when the thread's call began. */
+	unsigned long pass_changes;
+	/* The seccomp filter the call is adding, as the thread gave it when the call began. */
+	void *pass_filter;
+	/* Where the host's own pages of the thread are (mm/host.c); 0 for none. */
+	unsigned long host_pages;
 };
 
 /*
@@ -94,6 +120,7 @@ struct thread_struct {
  * largest is of a processor that multiplies matrices (AMX), about 11 KiB.
  */
 #define HOSTED_EXTENDED_ORDER	2
+
 #define HOSTED_EXTENDED_MOST	(PAGE_SIZE << HOSTED_EXTENDED_ORDER)
 
 struct ksignal;
