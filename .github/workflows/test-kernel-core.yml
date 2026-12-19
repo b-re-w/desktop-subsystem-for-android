@@ -452,6 +452,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-arm64-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
+          restore-keys: |
+            core-kernel-cargo-windows-arm64-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
+            core-kernel-cargo-windows-arm64-${{ runner.os }}-
+
       # Guests run on x86-64 so far, and every program of the host's is made for Windows on ARM64
       # too, with this code in it.
       - name: Compile the code for Windows on ARM64
@@ -459,6 +474,25 @@ jobs:
         run: |
           rustup target add aarch64-pc-windows-msvc
           cargo check -q --workspace --all-targets --target aarch64-pc-windows-msvc
+
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
 
   windows:
     name: Start the core's kernel in a host process (windows, x64)
