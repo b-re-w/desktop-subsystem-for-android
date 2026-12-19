@@ -438,7 +438,9 @@ fn fr51_a_file_opened_direct_goes_past_the_host_cache() {
     let scratch = Scratch::new("direct");
     let folders = scratch.folders();
     folders.make(0, b"/contents", FILE).unwrap();
-    let (open, _) = folders.open(0, b"/contents", READ | WRITE | DIRECT).unwrap();
+    let (open, _) = folders
+        .open(0, b"/contents", READ | WRITE | DIRECT)
+        .unwrap();
 
     // Room that begins at a multiple of a page, as the kernel's pages do.
     let mut room = vec![0u8; 3 * PAGE];
@@ -456,9 +458,18 @@ fn fr51_a_file_opened_direct_goes_past_the_host_cache() {
 
     // The host's cache is not between: it takes only whole sectors at their places, which a
     // file read through the cache would take at any place.
-    assert!(folders.write(open, 1, &page[..PAGE]).is_err(), "a write at byte 1");
-    assert!(folders.read(open, 0, &mut page[1..PAGE + 1]).is_err(), "a read into byte 1");
-    assert!(folders.write(open, 0, &page[..100]).is_err(), "a write of 100 bytes");
+    assert!(
+        folders.write(open, 1, &page[..PAGE]).is_err(),
+        "a write at byte 1"
+    );
+    assert!(
+        folders.read(open, 0, &mut page[1..PAGE + 1]).is_err(),
+        "a read into byte 1"
+    );
+    assert!(
+        folders.write(open, 0, &page[..100]).is_err(),
+        "a write of 100 bytes"
+    );
 }
 
 /// How many bytes of the disk the file has.
