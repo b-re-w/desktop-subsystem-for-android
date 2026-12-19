@@ -23,11 +23,16 @@ use crate::alt_stores::{self, PlayPackages};
 use crate::android_settings::{AndroidMachineOptions, AndroidOptionsOf, AndroidSettings};
 use crate::apk::{self, InstallPart, InstalledPackage};
 use crate::arm_translation::{self, GuestArmTranslation, Package};
+use crate::data_reset::{UserDataReset, RESET_STOP_WAIT};
+use crate::device_identity::{ComputerSource, DeviceIdentityStore};
 use crate::gapps::{self, GappsPackage, GuestGapps};
 use crate::host_api::{
     error, installed_of, not_a_package, now_stamp, on_off, GuestApi, GuestSettingsWire,
-    HostApiService, PolicyFollower, UserAndroid,
+    HostApiService, HostLogs, ImageBuildSource, PolicyFollower, UserAndroid,
 };
+use crate::memory::HostMemory;
+
+use crate::host_api::MEMORY_WAIT;
 use crate::native_abi::{self, NativeLibraries};
 use crate::session::SessionState;
 use crate::settings::{MachineSettings, Settings, SettingsStore};
@@ -81,6 +86,32 @@ pub struct AndroidApi {
     gapps_rebuild_told: crate::queue::Bells,
     /// The default ARM translation package of the image each user's Android starts from.
     default_arm_translation: Option<DefaultArmTranslationSource>,
+    /// Measures the host processes of each user's Android for `dsa memory`.
+    pub(super) host_memory: Option<Arc<dyn HostMemory>>,
+    /// How long `dsa memory` waits for the fresh report it asks Android for.
+    pub(super) memory_wait: Duration,
+    /// The host's logs that go in a user's diagnostics, by user.
+    pub(super) host_logs: Option<HostLogs>,
+    /// Where each user's device identity is kept, and what the image's build says.
+    pub(super) identities: Option<(Arc<dyn DeviceIdentityStore>, ImageBuildSource)>,
+    /// Reads what the computer says it is, for the identity's defaults; without it they are
+    /// DSA's own.
+    pub(super) computer: Option<ComputerSource>,
+    /// What puts a fresh data disk in place of a user's, for a data reset.
+    pub(super) data_reset: Option<Arc<dyn UserDataReset>>,
+    /// How long a data reset waits for the user's Android to stop.
+    pub(super) data_reset_wait: Duration,
+    /// Which Android version runs, and choosing another.
+    pub(super) versions: Option<Arc<dyn crate::update::versions::AndroidVersions>>,
+    /// The controllers each user's window manager sees, for the Games page.
+    pub(super) gamepad_hub: crate::gamepads::GamepadHub,
+    /// The connections that watch each user's key maps.
+    pub(super) key_map_watchers: super::games::Watchers,
+    /// The presses of `dsa key` that wait for the window manager's answer, and whether a
+    /// window manager of each user watches the tasks.
+    pub(super) key_presses: super::games::KeyPresses,
+    /// The connections that watch each user's controllers for the Games page.
+    pub(super) gamepad_watchers: super::games::Watchers,
 }
 
 impl Default for AndroidApi {
@@ -97,20 +128,37 @@ impl Default for AndroidApi {
             gapps_rebuilding: Mutex::new(HashSet::new()),
             gapps_rebuild_told: Default::default(),
             default_arm_translation: None,
+            host_memory: None,
+            memory_wait: MEMORY_WAIT,
+            host_logs: None,
+            identities: None,
+            computer: None,
+            data_reset: None,
+            data_reset_wait: RESET_STOP_WAIT,
+            versions: None,
+            gamepad_hub: crate::gamepads::GamepadHub::default(),
+            key_map_watchers: super::games::Watchers::default(),
+            key_presses: super::games::KeyPresses::default(),
+            gamepad_watchers: super::games::Watchers::default(),
         }
     }
 }
 
 /// A local API service with Android's part plugged in: what each platform serves.
-pub fn service(androids: Arc<dyn crate::host_api::UserAndroids>, build: &str) -> HostApiService {
+pub fn service(
+    androids: Arc<dyn crate::host_api::UserGuests<dyn UserAndroid>>,
+    build: &str,
+) -> HostApiService {
     HostApiService::new(androids, build).with_guest(AndroidApi::default())
 }
 
 /// Sets up the Android part of a service while it is built. Each builder plugs the part in
 /// when the service has none yet.
 pub trait AndroidService {
-    /// Also finds the Android part of a guest whose [`UserAndroid::guest_part`] is a `T`, as a
+    /// Also finds the Android part of a guest whose [`UserGuest::guest_part`] is a `T`, as a
     /// test's fake Android is.
+    ///
+    /// [`UserGuest::guest_part`]: crate::host_api::UserGuest::guest_part
     fn with_android_part<T: AndroidUser + 'static>(self) -> HostApiService;
 
     /// Reports the default ARM translation package of the image each user's Android starts
@@ -136,6 +184,41 @@ pub trait AndroidService {
     /// Reports with the settings whether the computer's authorization service keeps no
     /// record of the approving administrator, as `source` says.
     fn with_approver_record(self, source: ApproverRecordSource) -> HostApiService;
+
+    /// Lets users see the Android version and choose another through `versions`.
+    fn with_android_versions(
+        self,
+        versions: Arc<dyn crate::update::versions::AndroidVersions>,
+    ) -> HostApiService;
+
+    /// Resets a user's Android data with `reset`, which puts a fresh data disk in place of
+    /// theirs once their Android has stopped.
+    fn with_data_reset(self, reset: Arc<dyn UserDataReset>) -> HostApiService;
+
+    /// Waits at most `wait` for a user's Android to stop before a data reset gives up.
+    fn with_data_reset_wait(self, wait: Duration) -> HostApiService;
+
+    /// Keeps each user's device identity in `store`; `build` says what the image's own build
+    /// is, for the values the user did not choose.
+    fn with_device_identities(
+        self,
+        store: Arc<dyn DeviceIdentityStore>,
+        build: ImageBuildSource,
+    ) -> HostApiService;
+
+    /// Takes the defaults of the device identity from what `computer` reads: the computer's
+    /// manufacturer, brand, model, model name, name and chip.
+    fn with_computer_identity(self, computer: ComputerSource) -> HostApiService;
+
+    /// Puts the host log files `host_logs` names for a user in that user's diagnostics.
+    fn with_host_logs(self, host_logs: HostLogs) -> HostApiService;
+
+    /// Measures the host processes of each user's Android with `host_memory`, for
+    /// `dsa memory`.
+    fn with_host_memory(self, host_memory: Arc<dyn HostMemory>) -> HostApiService;
+
+    /// Waits at most `wait` for the fresh memory report `dsa memory` asks Android for.
+    fn with_memory_wait(self, wait: Duration) -> HostApiService;
 }
 
 /// `service` with its Android part set up by `set`, plugged in first when it has none.
@@ -185,9 +268,48 @@ impl AndroidService for HostApiService {
             android.root_approver_unrecorded = Some(source)
         })
     }
+
+    fn with_android_versions(
+        self,
+        versions: Arc<dyn crate::update::versions::AndroidVersions>,
+    ) -> HostApiService {
+        with_android(self, |android| android.versions = Some(versions))
+    }
+
+    fn with_data_reset(self, reset: Arc<dyn UserDataReset>) -> HostApiService {
+        with_android(self, |android| android.data_reset = Some(reset))
+    }
+
+    fn with_data_reset_wait(self, wait: Duration) -> HostApiService {
+        with_android(self, |android| android.data_reset_wait = wait)
+    }
+
+    fn with_device_identities(
+        self,
+        store: Arc<dyn DeviceIdentityStore>,
+        build: ImageBuildSource,
+    ) -> HostApiService {
+        with_android(self, |android| android.identities = Some((store, build)))
+    }
+
+    fn with_computer_identity(self, computer: ComputerSource) -> HostApiService {
+        with_android(self, |android| android.computer = Some(computer))
+    }
+
+    fn with_host_logs(self, host_logs: HostLogs) -> HostApiService {
+        with_android(self, |android| android.host_logs = Some(host_logs))
+    }
+
+    fn with_host_memory(self, host_memory: Arc<dyn HostMemory>) -> HostApiService {
+        with_android(self, |android| android.host_memory = Some(host_memory))
+    }
+
+    fn with_memory_wait(self, wait: Duration) -> HostApiService {
+        with_android(self, |android| android.memory_wait = wait)
+    }
 }
 
-impl GuestApi for AndroidApi {
+impl GuestApi<dyn UserAndroid> for AndroidApi {
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -257,7 +379,7 @@ impl GuestApi for AndroidApi {
             Some(request::Body::GetPackage(get)) => {
                 self.package_state(service, peer, &get.package_name)
             }
-            _ => return Some((connection, crate::host_api::unknown_request(id))),
+            body => return self.serve_host_request(service, connection, peer, id, body),
         };
         Some((
             connection,
@@ -270,6 +392,27 @@ impl GuestApi for AndroidApi {
 
     fn valid_app_name(&self, name: &str) -> bool {
         apk::valid_package_name(name)
+    }
+
+    fn window_manager_watching(&self, user: &str, watching: bool) {
+        if watching {
+            self.key_presses.join(user);
+        } else {
+            self.key_presses.leave(user);
+        }
+    }
+
+    // What GetAndroidVersions would answer `peer` now; `None` where this service keeps no
+    // images or cannot read them.
+    fn versions_now(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+    ) -> Option<types::AndroidVersions> {
+        match self.android_versions(service, peer, None) {
+            response::Body::AndroidVersions(versions) => Some(versions),
+            _ => None,
+        }
     }
 
     fn fill_apps(
@@ -364,9 +507,9 @@ impl GuestApi for AndroidApi {
             // set up at boot (the kernel hook and the guest relay), so turning it on applies
             // from the next start of Android; turning it off hides su from every app of a
             // running Android at once.
-            let mut users = service.androids().existing();
+            let mut users = service.guests().existing();
             if !users.iter().any(|(each, _)| each == user) {
-                if let Ok(android) = service.androids().android(user) {
+                if let Ok(android) = service.guests().guest(user) {
                     users.push((user.to_string(), android));
                 }
             }
@@ -386,7 +529,7 @@ impl GuestApi for AndroidApi {
         }
     }
 
-    fn policy_follower(&self) -> Option<PolicyFollower> {
+    fn policy_follower(&self) -> Option<PolicyFollower<dyn UserAndroid>> {
         let parts = self.android_parts.clone();
         Some(Box::new(move |user, android, store| {
             apply_managed(parts.of(android), store, user)
@@ -435,7 +578,7 @@ impl AndroidApi {
         if !apk::valid_package_name(&set.package_name) {
             return not_a_package(&set.package_name);
         }
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -460,8 +603,8 @@ impl AndroidApi {
         package: &str,
     ) -> Vec<String> {
         let installed = service
-            .androids()
-            .android(user)
+            .guests()
+            .guest(user)
             .ok()
             .and_then(|android| android.watch_tasks())
             .and_then(|watch| installed_of(watch.current))
@@ -520,7 +663,7 @@ impl AndroidApi {
             // The caller is not an administrator, so one is asked in the caller's own session,
             // through the prompt the app's su calls use. Running the command elevated would
             // not do: it would connect as another account and set that account's level.
-            let approved = service.androids().android(&peer.user).and_then(|android| {
+            let approved = service.guests().guest(&peer.user).and_then(|android| {
                 self.android_parts
                     .of(&*android)
                     .approve_keep_root(&set.package_name)
@@ -547,7 +690,7 @@ impl AndroidApi {
             Ok(()) => {
                 // The running Android follows the new level at once: the guest's su guard
                 // shows su to the app, or hides it, from this message on.
-                if let Ok(android) = service.androids().android(&peer.user) {
+                if let Ok(android) = service.guests().guest(&peer.user) {
                     crate::root_elevation::apply(
                         self.android_parts.of(android.as_ref()),
                         store.as_ref(),
@@ -615,8 +758,8 @@ impl AndroidApi {
                     Some(format!("{}, an administrator, by asking", peer.user))
                 } else {
                     let approved = service
-                        .androids()
-                        .android(&peer.user)
+                        .guests()
+                        .guest(&peer.user)
                         .and_then(|android| self.android_parts.of(&*android).approve_owner_mode());
                     match approved {
                         Ok(approver) => Some(approver),
@@ -699,7 +842,7 @@ impl AndroidApi {
             Some(format!("{}, an administrator, by asking", peer.user))
         } else {
             let what = loosened.join(", ");
-            let approved = service.androids().android(&peer.user).and_then(|android| {
+            let approved = service.guests().guest(&peer.user).and_then(|android| {
                 self.android_parts
                     .of(&*android)
                     .approve_install_policy(&what)
@@ -726,9 +869,9 @@ impl AndroidApi {
             return error(ErrorCode::Unavailable, why);
         }
         service.settings_saved();
-        let mut users = service.androids().existing();
+        let mut users = service.guests().existing();
         if !users.iter().any(|(user, _)| *user == peer.user) {
-            if let Ok(android) = service.androids().android(&peer.user) {
+            if let Ok(android) = service.guests().guest(&peer.user) {
                 users.push((peer.user.clone(), android));
             }
         }
@@ -833,7 +976,7 @@ impl AndroidApi {
                 ),
             );
         }
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -886,7 +1029,7 @@ impl AndroidApi {
                 }
             })
         };
-        let android = match (checked, service.androids().android(&peer.user)) {
+        let android = match (checked, service.guests().guest(&peer.user)) {
             (Err(why), _) => {
                 eprintln!("install: refused an APK from {}: {why}", peer.user);
                 answer(&mut *connection, error(ErrorCode::InstallRefused, why));
@@ -1009,8 +1152,8 @@ impl AndroidApi {
         let guest = guest
             .or_else(|| {
                 service
-                    .androids()
-                    .android(&peer.user)
+                    .guests()
+                    .guest(&peer.user)
                     .ok()
                     .and_then(|android| self.android_parts.of(&*android).arm_translation())
             })
@@ -1069,8 +1212,8 @@ impl AndroidApi {
         let guest = self.remove_left_image(service, &peer.user, Addon::ArmTranslation);
         let guest = guest.and_then(|()| {
             service
-                .androids()
-                .android(&peer.user)
+                .guests()
+                .guest(&peer.user)
                 .ok()
                 .and_then(|android| self.android_parts.of(&*android).arm_translation())
         });
@@ -1084,7 +1227,7 @@ impl AndroidApi {
     /// add-on disk left on its disk, if it has one. `None` when Android is not running or did
     /// not answer; the image then goes at a later boot that reaches the desktop.
     fn remove_left_image(&self, service: &HostApiService, user: &str, addon: Addon) -> Option<()> {
-        let android = service.androids().android(user).ok()?;
+        let android = service.guests().guest(user).ok()?;
         if !matches!(
             android.state(),
             SessionState::Active | SessionState::Dozing | SessionState::Frozen
@@ -1115,9 +1258,8 @@ impl AndroidApi {
     }
 
     /// The Android major version the caller runs, or 0 when this service does not know it.
-    fn guest_android_major(&self, service: &HostApiService) -> u32 {
-        service
-            .versions()
+    fn guest_android_major(&self) -> u32 {
+        self.versions
             .as_ref()
             .and_then(|versions| versions.report().ok())
             .map(|report| report.android_major)
@@ -1138,8 +1280,8 @@ impl AndroidApi {
             .as_ref()
             .is_some_and(|disk| disk.holds(Addon::Widevine));
         let running = service
-            .androids()
-            .android(&peer.user)
+            .guests()
+            .guest(&peer.user)
             .ok()
             .is_some_and(|android| {
                 matches!(
@@ -1221,7 +1363,7 @@ impl AndroidApi {
         let Some((store, _)) = service.settings_store() else {
             return refuse(connection, HostApiService::no_settings());
         };
-        let major = self.guest_android_major(service);
+        let major = self.guest_android_major();
         let package = install
             .package
             .map(widevine_package_from_wire)
@@ -1399,8 +1541,8 @@ impl AndroidApi {
         let guest = guest
             .or_else(|| {
                 service
-                    .androids()
-                    .android(&peer.user)
+                    .guests()
+                    .guest(&peer.user)
                     .ok()
                     .and_then(|android| self.android_parts.of(&*android).gapps())
             })
@@ -1440,8 +1582,8 @@ impl AndroidApi {
     /// The VM `user`'s Android runs in now, if it runs and says.
     fn running_vm(&self, service: &HostApiService, user: &str) -> Option<String> {
         service
-            .androids()
-            .android(user)
+            .guests()
+            .guest(user)
             .ok()
             .and_then(|android| android.vm_id())
             .filter(|id| !id.is_empty())
@@ -1503,7 +1645,7 @@ impl AndroidApi {
             Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return false,
         };
-        let Ok(android) = service.androids().android(user) else {
+        let Ok(android) = service.guests().guest(user) else {
             return true;
         };
         if android.state() != SessionState::Active {
@@ -1598,7 +1740,7 @@ impl AndroidApi {
             Err(std::sync::TryLockError::Poisoned(held)) => held.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return false,
         };
-        let Ok(android) = service.androids().android(user) else {
+        let Ok(android) = service.guests().guest(user) else {
             return true;
         };
         if android.state() != SessionState::Active {
@@ -1857,7 +1999,7 @@ impl AndroidApi {
             }
         }
         eprintln!("gapps: {} removed Google Play", peer.user);
-        if let Ok(android) = service.androids().android(&peer.user) {
+        if let Ok(android) = service.guests().guest(&peer.user) {
             let state = android.state();
             if !matches!(
                 state,
@@ -1876,8 +2018,8 @@ impl AndroidApi {
             .remove_left_image(service, &peer.user, Addon::Gapps)
             .and_then(|()| {
                 service
-                    .androids()
-                    .android(&peer.user)
+                    .guests()
+                    .guest(&peer.user)
                     .ok()
                     .and_then(|android| self.android_parts.of(&*android).gapps())
             });
@@ -1930,7 +2072,7 @@ impl AndroidApi {
             Ok(disk) => disk,
             Err(why) => return refuse(connection, error(ErrorCode::Unavailable, why)),
         };
-        let android = match service.androids().android(&peer.user) {
+        let android = match service.guests().guest(&peer.user) {
             Ok(android) => android,
             Err(why) => return refuse(connection, error(ErrorCode::Unavailable, why)),
         };
@@ -2058,8 +2200,8 @@ impl AndroidApi {
     /// Where adb auto-connect stands for the caller's Android, or off when it has none.
     fn adb_auto_connect_now(&self, service: &HostApiService, user: &str) -> String {
         service
-            .androids()
-            .android(user)
+            .guests()
+            .guest(user)
             .map_or(AutoConnectState::Off, |android| {
                 self.android_parts.of(&*android).adb_auto_connect_state()
             })
@@ -2224,7 +2366,7 @@ fn rebuild_gapps_apart(
             return GappsRebuildEnd::Refused;
         }
         // A copy an older DSA left on the Android disk is of no more use.
-        if let Ok(guest) = running.androids().android(user) {
+        if let Ok(guest) = running.guests().guest(user) {
             let part = android.android_parts.of(&*guest);
             if part.gapps().is_some_and(|guest| guest.left_on_data) {
                 remove_gapps_left_on_data(user, part);
@@ -2279,7 +2421,7 @@ fn addon_upkeep_loop(service: std::sync::Weak<HostApiService>, stop: Stop) {
         let Some(android) = running.guest::<AndroidApi>() else {
             return;
         };
-        let users = running.androids().running();
+        let users = running.guests().running();
         let up = |user: &str| {
             users.iter().any(|(u, state)| {
                 u == user

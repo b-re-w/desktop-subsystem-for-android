@@ -24,7 +24,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::adb_bridge::{splice, BridgeStream};
-use crate::host_api::UserAndroids;
+use crate::host_api::{UserAndroid, UserAndroids, UserGuests};
 use crate::session::ANDROID_STOPPED;
 
 /// The loopback port of the door.
@@ -52,7 +52,7 @@ impl FilesDoor {
     pub fn start(
         port: u16,
         owners: KeyOwners,
-        androids: Arc<dyn UserAndroids>,
+        androids: Arc<dyn UserGuests<dyn UserAndroid>>,
         wait: Duration,
     ) -> io::Result<FilesDoor> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
@@ -208,7 +208,7 @@ const ALLOW: &str =
 fn serve(
     connection: TcpStream,
     owners: &KeyOwners,
-    androids: &dyn UserAndroids,
+    androids: &dyn UserGuests<dyn UserAndroid>,
     wait: Duration,
 ) -> Result<(), String> {
     let mut out = connection.try_clone().map_err(|e| e.to_string())?;
@@ -273,7 +273,7 @@ fn serve(
 /// the stop the user asked for holds. Opening Android's files from the shell starts Android
 /// first, through the local API, and only then reaches the door.
 fn reach(
-    androids: &dyn UserAndroids,
+    androids: &dyn UserGuests<dyn UserAndroid>,
     user: &str,
     key: &str,
     wait: Duration,

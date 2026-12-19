@@ -384,6 +384,62 @@ impl std::fmt::Display for WidgetError {
 
 impl std::error::Error for WidgetError {}
 
+/// The size a widget window asks for: its pixels on its monitor, the monitor's density,
+/// and the same size in dp, which the widget's app is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WidgetSize {
+    pub width: u32,
+    pub height: u32,
+    pub density_dpi: u32,
+    pub width_dp: u32,
+    pub height_dp: u32,
+}
+
+impl WidgetSize {
+    /// The size of a window of `width` by `height` pixels on a monitor of `density_dpi`, in dp
+    /// of a guest of `model` (0 is taken as the density at 100%), with each side kept between
+    /// 1 and [`MAX_SIDE`].
+    pub fn of_pixels_in(
+        model: &DisplayModel,
+        width: u32,
+        height: u32,
+        density_dpi: u32,
+    ) -> WidgetSize {
+        let density_dpi = if density_dpi == 0 {
+            model.density_at_base_dpi
+        } else {
+            density_dpi.clamp(40, 1280)
+        };
+        let width = width.clamp(1, MAX_SIDE);
+        let height = height.clamp(1, MAX_SIDE);
+        WidgetSize {
+            width,
+            height,
+            density_dpi,
+            width_dp: dp_at(model, width, density_dpi),
+            height_dp: dp_at(model, height, density_dpi),
+        }
+    }
+
+    pub fn to_control(self, widget_id: i32) -> control::ResizeWidget {
+        control::ResizeWidget {
+            widget_id,
+            width: self.width,
+            height: self.height,
+            density_dpi: self.density_dpi,
+            width_dp: self.width_dp,
+            height_dp: self.height_dp,
+        }
+    }
+}
+
+/// The widgets the agent hosts now, and every change to them from then on. A placed
+/// widget's placement is left at its default: the service keeps where its window is.
+pub struct WidgetWatch {
+    pub current: Vec<WidgetEvent>,
+    pub events: dsx_protocol::queue::Receiver<WidgetEvent>,
+}
+
 /// `px` pixels at `density_dpi`, in dp of a guest of `model`, rounded to the nearest; at least 1
 /// for any `px` above 0. A density of 0 counts as the density at 100%.
 pub fn dp_at(model: &DisplayModel, px: u32, density_dpi: u32) -> u32 {

@@ -52,7 +52,7 @@ impl TaskTrees for ServiceTaskTrees {
 mod tests {
     use super::*;
     use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
-    use dsa_host_core::host_api::{UserAndroid, UserAndroids};
+    use dsa_host_core::host_api::{UserAndroids, UserGuest};
     use dsa_host_core::queue::Bell;
     use dsa_transport::Stop;
     use dsx_window::ui_automation::TreeTurn;

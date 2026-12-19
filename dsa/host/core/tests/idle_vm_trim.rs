@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::host_api::{PerUser, UserAndroid, UserAndroids};
+use dsa_host_core::host_api::{PerUser, UserAndroid, UserAndroids, UserGuest, UserGuests};
 use dsa_host_core::idle_vm_trim::{
     EmptyRefused, IdleVmTrim, IdleVmTrims, TrimCause, VmActivity, VmMemoryLook, VmWorkingSet,
 };
@@ -218,18 +218,25 @@ impl FakeAndroid {
     }
 }
 
-impl UserAndroid for FakeAndroid {
+impl UserGuest for FakeAndroid {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         *self.state.lock().unwrap()
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn vm_id(&self) -> Option<String> {
         (self.state() != SessionState::Stopped).then(|| self.vm_id.clone())
     }
+
     fn watch_tasks(&self) -> Option<TaskWatch> {
         let (tx, events) = dsa_host_core::queue::channel();
         self.watchers.lock().unwrap().push(tx);
@@ -247,6 +254,30 @@ impl UserAndroid for FakeAndroid {
             .collect();
         Some(TaskWatch { current, events })
     }
+
+    fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
+        Ok(())
+    }
+
+    fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
+        Ok(())
+    }
+
+    fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
+        Ok(())
+    }
+
+    fn captured(
+        &self,
+        _: &dsa_host_core::input::CaptureInput,
+    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
+        Ok(())
+    }
+
+    fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for FakeAndroid {
     fn watch_guest_idle(&self) -> Option<GuestIdleWatch> {
         let (tx, events) = dsa_host_core::queue::channel();
         self.guest_watchers.lock().unwrap().push(tx);
@@ -255,30 +286,16 @@ impl UserAndroid for FakeAndroid {
             events,
         })
     }
-    fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
-        Ok(())
-    }
-    fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
-        Ok(())
-    }
-    fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
-        Ok(())
-    }
-    fn captured(
-        &self,
-        _: &dsa_host_core::input::CaptureInput,
-    ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
-        Ok(())
-    }
-    fn share_clipboard(&self, _: bool) {}
+
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
 }
 
 /// The users' Androids, each made on first use.
-fn androids(users: Vec<(&str, Arc<FakeAndroid>)>) -> Arc<dyn UserAndroids> {
+fn androids(users: Vec<(&str, Arc<FakeAndroid>)>) -> Arc<dyn UserGuests<dyn UserAndroid>> {
     let list: Vec<(String, Arc<FakeAndroid>)> = users
         .into_iter()
         .map(|(user, android)| (user.to_string(), android))
@@ -296,7 +313,7 @@ fn androids(users: Vec<(&str, Arc<FakeAndroid>)>) -> Arc<dyn UserAndroids> {
     androids
 }
 
-fn androids_of_one(user: &str, android: &Arc<FakeAndroid>) -> Arc<dyn UserAndroids> {
+fn androids_of_one(user: &str, android: &Arc<FakeAndroid>) -> Arc<dyn UserGuests<dyn UserAndroid>> {
     androids(vec![(user, Arc::clone(android))])
 }
 
@@ -305,7 +322,7 @@ fn androids_of_one(user: &str, android: &Arc<FakeAndroid>) -> Arc<dyn UserAndroi
 /// second shows that time alone makes nothing due.
 fn tick_seconds(
     trims: &mut IdleVmTrims,
-    androids: &dyn UserAndroids,
+    androids: &dyn UserGuests<dyn UserAndroid>,
     vm: &FakeVm,
     start: Instant,
     from: u64,

@@ -11,7 +11,8 @@ use dsa_host_core::android_api::conformance::{FakeAndroids, RunningService};
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::app_windows::AppWindowSettings;
 use dsa_host_core::host_api::{
-    HostApiClient, HostApiService, ServiceFacts, StatusNews, StatusNow, UserAndroid,
+    HostApiClient, HostApiService, ServiceFacts, StatusNews, StatusNow, UserAndroid, UserGuest,
+    UserGuests,
 };
 use dsa_host_core::session::SessionState;
 use dsa_transport::local::{self, MemoryLocalConnector, Peer};

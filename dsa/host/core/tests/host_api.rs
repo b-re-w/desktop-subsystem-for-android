@@ -8,7 +8,9 @@ use dsa_host_core::android_api::conformance::{
 };
 use dsa_host_core::android_api::{AndroidClient, AndroidService};
 use dsa_host_core::android_settings::{AndroidMachineOptions, AndroidOptionsOf, AndroidSettings};
-use dsa_host_core::host_api::{HostApiClient, PerUser, UserAndroid, UserAndroids};
+use dsa_host_core::host_api::{
+    HostApiClient, PerUser, UserAndroid, UserAndroids, UserGuest, UserGuests,
+};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
@@ -356,35 +358,50 @@ fn fr2_stopping_the_service_stops_every_users_android() {
 /// An Android with news about an update.
 struct Notifying;
 
-impl UserAndroid for Notifying {
+impl UserGuest for Notifying {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         SessionState::Stopped
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn update_notice(&self) -> Option<String> {
         Some("Android 16.0.3 is downloaded and will be used at the next start".into())
     }
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Notifying {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
@@ -411,38 +428,52 @@ struct CrashedAndroid {
     reason: std::sync::Mutex<Option<String>>,
 }
 
-impl UserAndroid for CrashedAndroid {
+impl UserGuest for CrashedAndroid {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         *self.state.lock().unwrap()
     }
+
     fn last_reason(&self) -> Option<String> {
         self.reason.lock().unwrap().clone()
     }
+
     fn start(&self) {
         *self.state.lock().unwrap() = SessionState::Active;
         *self.reason.lock().unwrap() = None;
     }
+
     fn stop(&self) {
         *self.state.lock().unwrap() = SessionState::Stopped;
         *self.reason.lock().unwrap() = Some("stopped on request".into());
     }
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for CrashedAndroid {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
@@ -507,7 +538,9 @@ impl Booting {
     }
 }
 
-impl UserAndroid for Booting {
+impl UserGuest for Booting {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         let mut state = self.state.lock().unwrap();
         let mut left = self.reads_left.lock().unwrap();
@@ -531,13 +564,16 @@ impl UserAndroid for Booting {
         }
         now
     }
+
     fn ring_on_status_change(&self, bell: &dsa_host_core::queue::Bell) {
         self.bells.add(bell.clone());
     }
+
     fn last_reason(&self) -> Option<String> {
         self.fails
             .then(|| "the guest did not start: no disk".to_string())
     }
+
     fn start(&self) {
         self.starts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -549,24 +585,34 @@ impl UserAndroid for Booting {
         drop(state);
         self.bells.ring();
     }
+
     fn stop(&self) {}
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Booting {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
@@ -670,35 +716,50 @@ fn fr7_opening_an_app_from_its_window_program_says_why_android_did_not_start() {
 /// An Android that runs but has stalled, and says why.
 struct Stalled;
 
-impl UserAndroid for Stalled {
+impl UserGuest for Stalled {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         SessionState::Stalled
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn problem(&self) -> Option<String> {
         Some("the window manager cannot start".into())
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Stalled {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
@@ -1007,35 +1068,50 @@ impl RootRecorder {
     }
 }
 
-impl UserAndroid for RootRecorder {
+impl UserGuest for RootRecorder {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn guest_part(&self) -> Option<&dyn std::any::Any> {
         Some(self)
     }
+
     fn state(&self) -> SessionState {
         SessionState::Active
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for RootRecorder {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
@@ -1214,33 +1290,47 @@ struct StaysStarting {
     reads: std::sync::atomic::AtomicU32,
 }
 
-impl UserAndroid for StaysStarting {
+impl UserGuest for StaysStarting {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         SessionState::Starting
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for StaysStarting {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
@@ -1299,35 +1389,50 @@ impl Reporting {
     }
 }
 
-impl UserAndroid for Reporting {
+impl UserGuest for Reporting {
+    type Subsystem = dsa_host_core::host_api::Dsa;
+
     fn state(&self) -> SessionState {
         SessionState::Active
     }
+
     fn last_reason(&self) -> Option<String> {
         None
     }
+
     fn start(&self) {}
+
     fn stop(&self) {}
+
     fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
         Err(TaskRequestError::Failed("no input here".into()))
     }
+
     fn captured(
         &self,
         _: &dsa_host_core::input::CaptureInput,
     ) -> Result<(), dsa_host_core::tasks::TaskRequestError> {
         Ok(())
     }
+
     fn share_clipboard(&self, _: bool) {}
+}
+
+impl UserAndroid for Reporting {
     fn host_clipboard(&self, _: String) {}
+
     fn watch_clipboard(&self) -> Option<dsa_host_core::queue::Receiver<String>> {
         None
     }
+
     fn guest_memory(&self) -> Option<dsa_host_core::memory::GuestMemoryReport> {
         self.reported
             .lock()
@@ -1337,11 +1442,13 @@ impl UserAndroid for Reporting {
                 age: at.elapsed(),
             })
     }
+
     fn request_guest_memory(&self) -> Result<(), TaskRequestError> {
         self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.asked_bell.ring();
         Ok(())
     }
+
     fn ring_on_memory_change(&self, bell: &dsa_host_core::queue::Bell) {
         self.bells.add(bell.clone());
     }
@@ -1499,7 +1606,7 @@ type FakeDesktop = dsa_host_core::host_api_conformance::FakeGuest<DesktopFake>;
 /// service hands on, and has the caller's guest note who asked.
 struct DesktopPart;
 
-impl dsa_host_core::host_api::GuestApi for DesktopPart {
+impl dsa_host_core::host_api::GuestApi<dyn UserAndroid> for DesktopPart {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -1516,7 +1623,7 @@ impl dsa_host_core::host_api::GuestApi for DesktopPart {
         request: dsa_protocol::host_api::types::Request,
     ) -> Option<(Box<dyn Connection>, dsa_protocol::host_api::types::Response)> {
         use dsa_protocol::host_api::types::{self, response, Response};
-        let guest = service.androids().android(&peer.user).unwrap();
+        let guest = service.guests().guest(&peer.user).unwrap();
         let fake = guest
             .guest_part()
             .and_then(|part| part.downcast_ref::<FakeDesktop>())

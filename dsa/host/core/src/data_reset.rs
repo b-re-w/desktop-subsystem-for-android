@@ -197,7 +197,7 @@ mod tests {
 
     use super::*;
     use crate::android_api::conformance::FakeAndroid;
-    use crate::host_api::stop_every;
+    use crate::host_api::{stop_every, UserGuest};
     use crate::ime::ImeEvent;
     use crate::input::{CaptureInput, PointerEvent};
     use crate::keys::KeyEvent;
@@ -214,14 +214,19 @@ mod tests {
     /// those who follow its status, as a session does.
     struct SlowStop(Arc<FakeAndroid>);
 
-    impl UserAndroid for SlowStop {
+    impl UserGuest for SlowStop {
+        type Subsystem = crate::host_api::Dsa;
+
         fn state(&self) -> SessionState {
             self.0.state()
         }
+
         fn last_reason(&self) -> Option<String> {
             None
         }
+
         fn start(&self) {}
+
         fn stop(&self) {
             self.0.set_state(SessionState::Stopping);
             let android = Arc::clone(&self.0);
@@ -230,23 +235,33 @@ mod tests {
                 android.set_state(SessionState::Stopped);
             });
         }
+
         fn ring_on_status_change(&self, bell: &crate::queue::Bell) {
             self.0.ring_on_status_change(bell);
         }
+
         fn pointer(&self, _: &PointerEvent) -> Result<(), TaskRequestError> {
             Ok(())
         }
+
         fn key(&self, _: &KeyEvent) -> Result<(), TaskRequestError> {
             Ok(())
         }
+
         fn ime(&self, _: &ImeEvent) -> Result<(), TaskRequestError> {
             Ok(())
         }
+
         fn captured(&self, _: &CaptureInput) -> Result<(), TaskRequestError> {
             Ok(())
         }
+
         fn share_clipboard(&self, _: bool) {}
+    }
+
+    impl UserAndroid for SlowStop {
         fn host_clipboard(&self, _: String) {}
+
         fn watch_clipboard(&self) -> Option<Receiver<String>> {
             None
         }

@@ -19,7 +19,7 @@ use dsa_host_core::android_api::conformance::{FakeAndroid, FakeAndroids, Running
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::compositor::window_sizing::{density_for_dpi, min_client_size, rescale};
 use dsa_host_core::compositor::FakeRenderer;
-use dsa_host_core::host_api::{HostApiService, ServiceFacts, UserAndroid, UserAndroids};
+use dsa_host_core::host_api::{HostApiService, ServiceFacts, UserAndroids, UserGuest};
 use dsa_host_core::ime::{ImeCursor, ImeEditor, ImeEvent, InputKind};
 use dsa_host_core::input::{buttons, PointerAction, PointerEvent, PointerTool};
 use dsa_host_core::keys::{keycode, meta, KeyAction, KeyEvent};
