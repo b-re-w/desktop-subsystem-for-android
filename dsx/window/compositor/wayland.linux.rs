@@ -252,7 +252,7 @@ pub struct State {
     pub(crate) output_refresh: HashMap<u32, i32>,
     /// Records the outputs' rates and scales for the subsystem's service.
     pub(crate) output_records: Box<dyn OutputRecords>,
-    pub windows: BTreeMap<i32, Window>,
+    pub(crate) windows: BTreeMap<i32, Window>,
     pub(crate) seat_state: seat::SeatState,
     pub(crate) data_state: data::DataState,
     pub(crate) xkb: Option<Keyboard>,
@@ -267,7 +267,7 @@ pub struct State {
     /// The window menu while it is open.
     pub(crate) menu: Option<menu::Menu>,
     /// The widget windows on the desktop.
-    pub widgets: widgets::Widgets,
+    pub(crate) widgets: widgets::Widgets,
     /// The session's interface language, for the window menu's words.
     pub(crate) language: UiLanguage,
     /// Where each app's overlay windows lie on the desktop, by package.
@@ -401,13 +401,13 @@ impl Desktop {
         self.state.connection.as_fd().as_raw_fd()
     }
 
-    /// Reads and handles whatever the desktop sent, waiting at most `timeout` alongside
-    /// `others` (a file descriptor another thread wakes the loop with, and the loop's own
-    /// watches). Returns whether each of `others` became readable.
+    /// Reads and handles whatever the desktop sent, waiting at most `timeout` (with no limit
+    /// when `None`) alongside `others` (a file descriptor another thread wakes the loop with,
+    /// and the loop's own watches). Returns whether each of `others` became readable.
     pub fn wait(
         &mut self,
         others: &[std::os::fd::RawFd],
-        timeout: Duration,
+        timeout: Option<Duration>,
     ) -> Result<Vec<bool>, String> {
         self.queue
             .dispatch_pending(&mut self.state)
@@ -429,7 +429,9 @@ impl Desktop {
             events: libc::POLLIN,
             revents: 0,
         }));
-        let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
+        let millis = timeout.map_or(-1, |timeout| {
+            timeout.as_millis().min(i32::MAX as u128) as i32
+        });
         // SAFETY: `fds.len()` valid pollfd entries.
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
         if ready > 0 && fds[0].revents & libc::POLLIN != 0 {
@@ -454,10 +456,15 @@ impl Desktop {
         self.state.key_map_tick(now);
     }
 
-    /// When the loop must run next for the key maps (a swipe's step, a repeat's tap,
-    /// a note's end), if before its own tick.
+    /// When the loop must run [`Desktop::tick`] next if no event comes first: a key map's
+    /// step (a swipe's step, a repeat's tap, a note's end), a held key's next repeat, and while
+    /// a widget is being pressed or resized, the widget desk's next look. `None` while nothing
+    /// waits for a time.
     pub fn next_due(&self) -> Option<Instant> {
-        self.state.key_map_due()
+        let mut due = self.state.key_map_due();
+        crate::compositor::manager_looks::earliest(&mut due, self.state.repeat_next());
+        crate::compositor::manager_looks::earliest(&mut due, self.state.widgets_next());
+        due
     }
 
     /// Sends the requests made since the last flush.
@@ -467,6 +474,14 @@ impl Desktop {
 }
 
 impl State {
+    /// What `each` makes of every task window, in task order.
+    pub fn task_windows<T>(&self, mut each: impl FnMut(i32, &Window) -> T) -> Vec<T> {
+        self.windows
+            .iter()
+            .map(|(task_id, window)| each(*task_id, window))
+            .collect()
+    }
+
     pub(crate) fn report(&self, report: FromHost) {
         self.events.send(Event::Report(report));
     }

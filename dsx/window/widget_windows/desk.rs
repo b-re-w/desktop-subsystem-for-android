@@ -39,7 +39,7 @@ use crate::compositor::display_model::DisplayModel;
 use dsx_protocol::host_api::types::PointerAction;
 
 use super::geometry::{
-    all_clear, edit_layout, edit_margin, frame_overdue, hit_test, keep_clickable,
+    all_clear, edit_layout, edit_margin, frame_check_at, frame_overdue, hit_test, keep_clickable,
     max_window_size_for, min_window_size_for, placeholder, placement_for, press_threshold,
     px_of_dip, reachable_origin, to_frame, unscaled, window_size_for, GuestDisplay, Hit,
     ScreenRect, HOLD_TO_MOVE,
@@ -559,6 +559,16 @@ impl<G: GuestDisplay> GuestDesk<G> {
             ) || w.resize_ended
                 || w.keyboard_mode() == Some(KeyboardMode::Size)
         })
+    }
+
+    /// When a window that still waits for its first picture is to be logged as late, for a
+    /// loop that runs [`GuestDesk::tick`] only when something is due. `None` when no window
+    /// waits.
+    pub fn frame_check_due(&self) -> Option<Instant> {
+        self.windows
+            .values()
+            .filter_map(|w| frame_check_at(w.waiting_since, w.noted))
+            .min()
     }
 
     /// The monitors' work areas are `areas` now, on the screen in the host's pixels.

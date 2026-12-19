@@ -16,7 +16,7 @@
 //! of the widget's layer surface or toplevel, or the window menu's X11 window for an X11 widget.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::compositor::caption::scaled;
 use crate::compositor::display_model::DisplayModel;
@@ -56,6 +56,10 @@ use crate::compositor::widget_windows::{
 };
 use crate::compositor::x11_pip::{MenuInput, WidgetInput};
 use crate::program_names::names;
+
+/// How often the widget desk is looked at while a press may become a long press or a resize
+/// has a size to pass on, the pace the compositor's loop always looked at it.
+const WIDGET_LOOK: Duration = Duration::from_millis(16);
 
 /// The user data of a widget's surfaces: the widget's ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,9 +257,35 @@ impl State {
         self.draw_widgets();
     }
 
+    /// What `each` makes of every widget's window on the desk, by widget.
+    pub fn widget_windows<T>(
+        &self,
+        mut each: impl FnMut(i32, &crate::widget_windows::desk::DeskWindow) -> T,
+    ) -> Vec<T> {
+        let desk = &self.widgets.desk;
+        desk.ids()
+            .into_iter()
+            .filter_map(|widget_id| Some(each(widget_id, desk.window(widget_id)?)))
+            .collect()
+    }
+
     /// What the widget windows have for the service.
     pub fn widget_reports(&mut self) -> Vec<WindowReport> {
         self.widgets.desk.take_reports()
+    }
+
+    /// When the widget desk is looked at next: a pace after now while a press on a widget may
+    /// become a long press or a resize has a size to pass on, else when a window that waits for
+    /// its first picture is late, and `None` when nothing is due.
+    pub(crate) fn widgets_next(&self) -> Option<Instant> {
+        if self.widgets.windows.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        if self.widgets.desk.busy(now) {
+            return Some(now + WIDGET_LOOK);
+        }
+        self.widgets.desk.frame_check_due()
     }
 
     /// What is due for the widget windows at `now`.

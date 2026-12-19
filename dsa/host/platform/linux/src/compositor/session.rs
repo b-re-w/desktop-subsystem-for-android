@@ -17,15 +17,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::frame_stall::{
-    restart_in_background, FrameStall, Stall, StallNotice,
-};
-use dsa_host_core::compositor::gpu_reset::{GpuResetWindows, Report};
+use dsa_host_core::compositor::frame_stall::{restart_in_background, Stall, StallNotice};
 use dsa_host_core::compositor::resize_queue::{DrawnFrames, ResizeQueue};
-use dsa_host_core::compositor::shown_windows::ShownWindows;
 use dsa_host_core::compositor::task_watch::{follow_tasks, next_batch, send_request, TaskFeed};
-use dsa_host_core::compositor::task_windows::{TaskWindows, WindowChange};
-use dsa_host_core::compositor::window_hosts::{FromHost, MenuWork};
+use dsa_host_core::compositor::window_manager::{Focus, ManagerEvent};
 use dsa_host_core::drag::{DragOffer, DragOut};
 use dsa_host_core::files::{FileAction, FileTransfer};
 use dsa_host_core::follower::ServiceStarts;
@@ -40,10 +35,9 @@ use dsa_host_unix::socket::UnixLocalConnector;
 use dsa_host_unix::socket_starts::SocketStarts;
 use dsa_transport::Connector;
 
-use super::frames::{LatestFrames, Shown};
+use super::frames::LatestFrames;
 use super::gfxstream::{self, FrameSink};
 use super::wayland::{Desktop, DesktopNames, DesktopSetup, Event, Events, OutputRecords, Wake};
-use super::window_menu::menu_work;
 use crate::accessibility::objects::{widget_facts, window_facts, TitleCommand, WindowFacts};
 use crate::accessibility::watch::{ApiConnect, Shared as Accessibility};
 use crate::input::evdev::{Gamepads, Motors};
@@ -58,7 +52,10 @@ use dsa_host_core::gamepads::{controllers_reach_guest, PadSignals, PadWaits};
 use dsa_host_core::renderer::{spawn_supervisor_for, RendererHandler};
 use dsa_host_core::update::alerts::is_update_key;
 use dsa_host_unix::renderer_launch::{CurrentFds, UnixLauncher};
+use dsx_window::compositor::manager_looks::earliest;
 use dsx_window::program_names::ProgramNames;
+use dsx_window::wm::manager::{desktop, desktop_event, present, ForSide, WaylandManager};
+use dsx_window::wm::own_windows::{OwnWindowsPlatform, OwnWindowsSide};
 
 /// The build this program reports to the service.
 pub const BUILD: &str = env!("CARGO_PKG_VERSION");
@@ -68,9 +65,6 @@ const INPUT_RETRY: Duration = Duration::from_millis(500);
 
 /// How long one call to the service may take.
 const TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How often the main loop looks at the window rules' timers.
-const TICK: Duration = Duration::from_millis(16);
 
 /// The service's local socket: `DSA_SOCKET` when set, else the system service's.
 pub fn socket_path() -> PathBuf {
@@ -202,6 +196,10 @@ enum Message {
     /// The user's window settings for apps, and the full screen choices every app follows,
     /// read when the watch of the status began or the service said settings were saved.
     AppWindows(dsa_host_core::app_windows::AppWindows),
+    /// The renderer made its GPU device again: the window manager looks at it at once.
+    Look,
+    /// The request to end the task of a window the user closed did not reach Android.
+    CloseFailed(i32),
 }
 
 /// What the widget windows' watch calls itself to the service.
@@ -324,7 +322,7 @@ fn send_input(events: Receiver<InputEvent>) {
     });
 }
 
-fn serve_requests(requests: Receiver<Request>, drawn: DrawnFrames) {
+fn serve_requests(requests: Receiver<Request>, drawn: DrawnFrames, to_main: ToMain) {
     std::thread::spawn(move || {
         let mut client: Option<HostApiClient> = None;
         // The sizes of a drag go once a frame of the size before has been drawn, and only the
@@ -354,6 +352,10 @@ fn serve_requests(requests: Receiver<Request>, drawn: DrawnFrames) {
                         "could not ask Android to {}: {why}",
                         request.describe(dsa_host_core::IDENTITY.guest)
                     ));
+                    // The window opens again, as its task goes on.
+                    if let TaskRequest::Close { task_id } = request {
+                        to_main.send(Message::CloseFailed(task_id));
+                    }
                 }
             }
         }
@@ -1010,145 +1012,28 @@ fn recover(stall: &Stall, packages: Vec<String>, icons: Option<PathBuf>) {
     }
 }
 
-/// The main thread's state.
-struct Main {
-    desktop: Desktop,
-    windows: TaskWindows,
-    shown: ShownWindows,
+/// The window manager on the desktop, with DSA's apps.
+type Wm = WaylandManager<AppInfo, PinShortcutRequest>;
+
+/// What DSA adds to the window manager: its requests to Android, the launcher entries of the
+/// apps, the questions about shortcuts to pin, DSA Settings, the renderer and the notice of a
+/// stall, and the game controllers, which reach Android while one of its windows has the focus.
+struct DsaSide {
     requests: Sender<Request>,
-    input: Sender<InputEvent>,
-    clipboard: DesktopCopies,
-    frames: Arc<Mutex<LatestFrames>>,
-    images: Option<gfxstream::GpuImages>,
-    /// The user's controllers under `/dev/input`, whose watch the loop waits on.
-    gamepads: Option<Gamepads>,
+    /// The apps the guest told of, for the launcher entries.
+    apps: BTreeMap<String, AppInfo>,
+    folders: Option<Folders>,
+    /// Where the apps' requests to pin a shortcut go to be asked about.
+    pins: Option<Sender<PinShortcutRequest>>,
+    /// The renderer process, whose word on its GPU device is followed.
+    renderer: Arc<RendererClient>,
     /// Tells the controllers' carrier whether they reach Android.
     pad_signals: PadSignals,
     /// Whether the controllers reach Android now.
     controllers_reach: bool,
-    /// The task window that had the focus last, whose app may keep it.
-    last_focused: Option<i32>,
-    /// The apps the guest told of, for the launcher entries.
-    apps: BTreeMap<String, AppInfo>,
-    folders: Option<Folders>,
-    /// What the guest copied last, so its echo from the desktop is not sent back.
-    guest_clipboard: Option<dsa_host_core::clipboard::Clip>,
-    focused: Option<i32>,
-    /// Where the threads that ask about drags hand their offers.
-    to_main: ToMain,
-    /// Each window's AT-SPI tree, for screen readers.
-    accessibility: Arc<Accessibility>,
-    /// What each window last told its accessibility tree of itself.
-    accessible: HashMap<i32, WindowFacts>,
-    /// Where the apps' requests to pin a shortcut go to be asked about.
-    pins: Option<Sender<PinShortcutRequest>>,
-    /// Where the widget windows' reports go, to the widgets' watch.
-    widget_reports: dsa_host_core::queue::Sender<WindowReport>,
-    /// The renderer process, whose word on its GPU device is followed.
-    renderer: Arc<RendererClient>,
-    /// The renderer's count of device changes last seen: a change is a GPU reset.
-    device_changes: u64,
-    /// The windows kept through a GPU reset, and which task each window shows.
-    resets: GpuResetWindows,
-    /// Whether the guest draws again after a GPU reset.
-    stall: FrameStall,
-    /// How many frames have reached a task window.
-    frames_shown: u64,
-    /// Told of each frame a task window shows, so a size of a drag held back for it may go.
-    drawn: DrawnFrames,
 }
 
-impl Main {
-    fn request(&self, request: TaskRequest) {
-        let _ = self.requests.send(Request::Task(request));
-    }
-
-    fn requests(&self, requests: Vec<TaskRequest>) {
-        for request in requests {
-            self.request(request);
-        }
-    }
-
-    /// The task rules' changes the guest did not cause by ending a task: to the desktop, with
-    /// the IDs of the windows the tasks show.
-    fn changes(&mut self, changes: Vec<WindowChange>) {
-        let changes = self.resets.changes(changes);
-        self.send_to_desktop(changes);
-    }
-
-    /// The task rules' changes after the guest's tasks changed. A task that ended soon after a
-    /// GPU reset keeps its window and its app is started again; the app's new task takes the
-    /// window over.
-    fn guest_changes(&mut self, changes: Vec<WindowChange>) {
-        let now = Instant::now();
-        let outcome = self.resets.guest_changes(changes, now);
-        for window in &outcome.kept {
-            log(&format!(
-                "task window {window}'s task ended right after a GPU reset; the window stays \
-                 open and its app is started again"
-            ));
-        }
-        for package in outcome.relaunch {
-            self.request(TaskRequest::Launch {
-                package_name: package,
-            });
-        }
-        for (task_id, size) in outcome.adopted {
-            log(&format!(
-                "task {task_id} took over task window {} after the GPU reset",
-                self.resets.window_of(task_id)
-            ));
-            // The new task takes the size of the window it shows.
-            if let Some(size) = size {
-                let requests = self.windows.window_resized(task_id, size, now);
-                self.requests(requests);
-            }
-        }
-        self.send_to_desktop(outcome.changes);
-    }
-
-    /// Changes by window ID, to the desktop's windows.
-    fn send_to_desktop(&mut self, changes: Vec<WindowChange>) {
-        for change in changes {
-            let opened = match &change {
-                WindowChange::Open { task_id, .. } => Some(*task_id),
-                _ => None,
-            };
-            self.desktop.state.change(&change);
-            if let Some(task_id) = opened {
-                let dpi = self
-                    .desktop
-                    .state
-                    .windows
-                    .get(&task_id)
-                    .map(|window| window.model.dpi())
-                    .unwrap_or(96);
-                if let Some((size, requests, more)) = self.windows.window_opened(task_id, dpi) {
-                    self.desktop.state.change(&WindowChange::Resize {
-                        task_id,
-                        width: size.0,
-                        height: size.1,
-                    });
-                    // The scale the window shows a task at that keeps its density.
-                    for change in &more {
-                        self.desktop.state.change(change);
-                    }
-                    self.requests(requests);
-                }
-            }
-        }
-        self.after_changes();
-    }
-
-    fn after_changes(&mut self) {
-        if let Some(request) = self.shown.update_tasks(&self.windows.windows()) {
-            self.request(request);
-        }
-        if let Some(request) = self.shown.update(&self.windows.windows()) {
-            self.request(request);
-        }
-    }
-
+impl DsaSide {
     fn sync_entries(&mut self) {
         let (Some(folders), Ok(program)) = (&self.folders, std::env::current_exe()) else {
             return;
@@ -1158,28 +1043,124 @@ impl Main {
             log(&format!("the app menu entries could not be written: {why}"));
         }
     }
+}
+
+impl OwnWindowsSide<AppInfo, PinShortcutRequest> for DsaSide {
+    fn request(&mut self, request: TaskRequest) -> bool {
+        self.requests.send(Request::Task(request)).is_ok()
+    }
+
+    fn installed(&mut self, apps: &[AppInfo]) {
+        let known: Vec<String> = apps.iter().map(|app| app.package_name.clone()).collect();
+        self.apps.retain(|package, _| known.contains(package));
+        for app in apps {
+            self.apps.insert(app.package_name.clone(), app.clone());
+        }
+        self.sync_entries();
+    }
+
+    fn app_changed(&mut self, app: &AppInfo) -> bool {
+        let changed = self.apps.get(&app.package_name) != Some(app);
+        if changed {
+            self.apps.insert(app.package_name.clone(), app.clone());
+            self.sync_entries();
+        }
+        changed
+    }
+
+    fn pin_requested(&mut self, request: &PinShortcutRequest) -> Result<(), TaskRequest> {
+        match &self.pins {
+            Some(pins) => {
+                let _ = pins.send(request.clone());
+                Ok(())
+            }
+            // With no folders to put the shortcut in, the app hears no at once.
+            None => Err(TaskRequest::AnswerPinShortcut {
+                request_id: request.request_id,
+                accepted: false,
+            }),
+        }
+    }
+
+    fn open_app_page(&mut self, package: &str) -> Result<(), String> {
+        open_app_page(package)
+    }
+
+    fn renderer_generation(&mut self) -> u64 {
+        self.renderer.device_changes()
+    }
+
+    fn recover(&mut self, stall: &Stall, packages: Vec<String>) {
+        let icons = self
+            .folders
+            .as_ref()
+            .map(|folders| folders.icons.join("notifications"));
+        recover(stall, packages, icons);
+    }
+
+    /// The controllers reach Android while one of its windows has the focus, and after, while
+    /// the last one shows an app that keeps its focus.
+    fn focus(&mut self, focus: &Focus) {
+        let reach = controllers_reach_guest(focus.windows > 0, focus.kept);
+        if reach != self.controllers_reach {
+            self.controllers_reach = reach;
+            self.pad_signals.active(reach);
+        }
+    }
+}
+
+/// The main thread's state.
+struct Main {
+    /// The window manager, whose platform holds the desktop and its windows.
+    wm: Wm,
+    input: Sender<InputEvent>,
+    requests: Sender<Request>,
+    clipboard: DesktopCopies,
+    frames: Arc<Mutex<LatestFrames>>,
+    images: Option<gfxstream::GpuImages>,
+    /// The user's controllers under `/dev/input`, whose watch the loop waits on.
+    gamepads: Option<Gamepads>,
+    /// What the guest copied last, so its echo from the desktop is not sent back.
+    guest_clipboard: Option<dsa_host_core::clipboard::Clip>,
+    /// Where the threads that ask about drags hand their offers.
+    to_main: ToMain,
+    /// Each window's AT-SPI tree, for screen readers.
+    accessibility: Arc<Accessibility>,
+    /// What each window last told its accessibility tree of itself.
+    accessible: HashMap<i32, WindowFacts>,
+    /// Where the widget windows' reports go, to the widgets' watch.
+    widget_reports: dsa_host_core::queue::Sender<WindowReport>,
+    /// Told of each frame a task window shows, so a size of a drag held back for it may go.
+    drawn: DrawnFrames,
+}
+
+impl Main {
+    fn desktop(&mut self) -> &mut Desktop {
+        desktop(&mut self.wm)
+    }
+
+    /// Hands `event` to the window manager. A failure in the rules must not end the
+    /// compositor; the event is lost.
+    fn handle(&mut self, event: ManagerEvent<(), AppInfo, PinShortcutRequest>) {
+        let wm = &mut self.wm;
+        let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wm.handle(event)));
+        if handled.is_err() {
+            log("an event from Android or a window could not be handled; it is skipped");
+        }
+    }
 
     fn message(&mut self, message: Message) {
         match message {
-            Message::AppWindows(windows) => {
-                let mut changes = self.windows.set_app_windows(&windows.apps);
-                changes.extend(self.windows.set_full_screen_defaults(windows.defaults));
-                self.changes(changes);
-            }
-            Message::Tasks(events) => {
-                let changes = self.windows.sync(&events);
-                self.guest_changes(changes);
-                for event in &events {
-                    self.shell_event(event);
-                }
-                self.shown.retell();
-                self.after_changes();
-            }
-            Message::Task(event) => self.task_event(&event),
+            Message::AppWindows(windows) => self.handle(ManagerEvent::AppWindows(windows)),
+            Message::Tasks(events) => self.handle(ManagerEvent::Sync(events)),
+            Message::Task(event) => self.handle(ManagerEvent::Task(Box::new(event))),
+            // The windows stay until the next watch says otherwise.
             Message::TasksLost => {}
+            Message::Look => self.handle(ManagerEvent::Look),
+            Message::CloseFailed(task_id) => self.handle(ManagerEvent::CloseFailed(task_id)),
             Message::GuestClipboard(clip) => {
                 self.guest_clipboard = Some(clip.clone());
-                self.desktop.state.set_clipboard(clip);
+                self.desktop().state.set_clipboard(clip);
             }
             Message::DragOut {
                 task_id,
@@ -1187,114 +1168,44 @@ impl Main {
                 client,
                 serial,
             } => self
-                .desktop
+                .desktop()
                 .state
                 .start_drag_out(task_id, offer, Box::new(client), serial),
             Message::TitleBar(command) => self
-                .desktop
+                .desktop()
                 .state
                 .title_bar_action(command.task_id, command.action),
-            Message::Widget(command) => self.desktop.state.widget_command(command),
-            Message::WidgetLook { dark, accent } => self.desktop.state.widget_look(dark, accent),
-            Message::KeyMaps(maps) => self.desktop.state.key_map_set_maps(&maps),
-            Message::Pad(pad, connected) => self.desktop.state.key_map_pad(pad, connected),
-        }
-    }
-
-    fn task_event(&mut self, event: &TaskEvent) {
-        self.shell_event(event);
-        let changes = self.windows.apply(event);
-        for note in self.windows.take_notes() {
-            log(&note);
-        }
-        // A press of `dsa key` that no window can take is answered so.
-        let answers = self.windows.take_key_answers();
-        self.requests(answers);
-        self.guest_changes(changes);
-    }
-
-    /// What a task event changes for the desktop's app menu.
-    fn shell_event(&mut self, event: &TaskEvent) {
-        match event {
-            TaskEvent::Installed(apps) => {
-                let known: Vec<String> = apps.iter().map(|app| app.package_name.clone()).collect();
-                self.apps.retain(|package, _| known.contains(package));
-                for app in apps {
-                    self.apps.insert(app.package_name.clone(), app.clone());
-                    self.desktop.state.set_app(app);
-                }
-                self.sync_entries();
-            }
-            TaskEvent::PinShortcut(request) => match &self.pins {
-                Some(pins) => {
-                    let _ = pins.send(request.clone());
-                }
-                // With no folders to put the shortcut in, the app hears no at once.
-                None => self.request(TaskRequest::AnswerPinShortcut {
-                    request_id: request.request_id,
-                    accepted: false,
-                }),
-            },
-            TaskEvent::App(app) => {
-                let changed = self.apps.get(&app.package_name) != Some(app);
-                if changed {
-                    self.apps.insert(app.package_name.clone(), app.clone());
-                    self.desktop.state.set_app(app);
-                    self.sync_entries();
-                }
-            }
-            _ => {}
+            Message::Widget(command) => self.desktop().state.widget_command(command),
+            Message::WidgetLook { dark, accent } => self.desktop().state.widget_look(dark, accent),
+            Message::KeyMaps(maps) => self.desktop().state.key_map_set_maps(&maps),
+            Message::Pad(pad, connected) => self.desktop().state.key_map_pad(pad, connected),
         }
     }
 
     fn event(&mut self, event: Event) {
-        let now = Instant::now();
-        match event {
-            Event::Input(input) => {
-                // A window a task took over after a GPU reset knows only the task it opened
-                // for; its input goes to the task it shows now.
-                let input = match self.resets.task_of(input.task_id()) {
-                    Some(task_id) => input.for_task(task_id),
-                    None => return,
-                };
+        let wm = &mut self.wm;
+        let handled =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| desktop_event(wm, event)));
+        let for_side = match handled {
+            Ok(for_side) => for_side,
+            Err(_) => {
+                log("an event from Android or a window could not be handled; it is skipped");
+                None
+            }
+        };
+        match for_side {
+            Some(ForSide::Input(input)) => {
                 let _ = self.input.send(input);
             }
-            Event::PipInput { task_id, input } => {
-                self.desktop.state.pointer_input(task_id, input);
-            }
-            Event::X11Menu(input) => self.desktop.state.x11_menu_input(input),
-            Event::X11Widget { widget_id, input } => {
-                self.desktop.state.x11_widget_input(widget_id, input)
-            }
-            Event::HostClipboard(clip) => {
+            Some(ForSide::HostClipboard(clip)) => {
                 if self.guest_clipboard.as_ref() != Some(&clip) {
                     self.clipboard.copied(clip);
                 }
             }
-            Event::Outputs(scales) => {
-                // The title bar band a window shows on each output, by its density.
-                let bands: Vec<_> = scales
-                    .into_iter()
-                    .map(|scale| {
-                        let dpi = dsa_host_core::compositor::window_sizing::BASE_DPI * scale;
-                        (
-                            dpi,
-                            super::toplevel::caption_band_at(&dsa_host_core::DISPLAY_MODEL, dpi),
-                        )
-                    })
-                    .collect();
-                self.windows.set_caption_geometry(bands);
-                let requests = self.windows.reconfigures(now);
-                self.requests(requests);
-            }
-            Event::DragOut { mut out, serial } => {
-                let Some(task_id) = self.resets.task_of(out.task_id) else {
-                    return;
-                };
-                out.task_id = task_id;
+            Some(ForSide::DragOut { out, serial }) => {
                 ask_drag_out(self.to_main.clone(), out, serial)
             }
-            Event::Dropped { package, paths, .. } => {
+            Some(ForSide::Dropped { package, paths, .. }) => {
                 for path in paths {
                     match FileTransfer::read(&path, FileAction::Send) {
                         Ok(mut file) => {
@@ -1303,115 +1214,6 @@ impl Main {
                         }
                         Err(why) => log(&format!("{} cannot go to Android: {why}", path.display())),
                     }
-                }
-            }
-            Event::Report(report) => match self.resets.report(report) {
-                Report::Task(report) => self.reported(report, now),
-                Report::CloseKept(close) => {
-                    log("a window kept through a GPU reset was closed before its app came back");
-                    self.send_to_desktop(vec![close]);
-                }
-                Report::Dropped => {}
-            },
-        }
-    }
-
-    /// A window reported what the user did to it, with the ID of the task it shows.
-    fn reported(&mut self, report: FromHost, now: Instant) {
-        match report {
-            FromHost::Closed { task_id } => {
-                if let Some(request) = self.windows.user_closed(task_id) {
-                    self.request(request);
-                }
-            }
-            FromHost::Resized {
-                task_id,
-                width,
-                height,
-            } => {
-                let requests = self.windows.window_resized(task_id, (width, height), now);
-                self.requests(requests);
-            }
-            FromHost::Dpi { task_id, dpi } => {
-                let (changes, requests) = self.windows.window_dpi_changed(task_id, dpi);
-                self.changes(changes);
-                self.requests(requests);
-            }
-            FromHost::Focus { task_id, focused } => {
-                if focused {
-                    self.focused = Some(task_id);
-                    self.last_focused = Some(task_id);
-                } else if self.focused == Some(task_id) {
-                    self.focused = None;
-                }
-                // The controllers reach Android while one of its windows has the focus, and
-                // after, while the last one shows an app that keeps its focus.
-                let kept = self
-                    .last_focused
-                    .is_some_and(|task| self.windows.keeps_focus(task));
-                let reach = controllers_reach_guest(self.focused.is_some(), kept);
-                if reach != self.controllers_reach {
-                    self.controllers_reach = reach;
-                    self.pad_signals.active(reach);
-                }
-            }
-            FromHost::Dragging { task_id, dragging } => {
-                let requests = self.windows.window_dragging(task_id, dragging, now);
-                self.requests(requests);
-            }
-            FromHost::Shown { task_id, shown } => {
-                self.shown.reported(task_id, shown);
-                self.after_changes();
-            }
-            // A maximised or full screen window keeps the size the compositor gave it, and
-            // asks for it once more when its task did not take it in time.
-            FromHost::Held { task_id, held } => self.windows.window_held(task_id, held),
-            FromHost::Room {
-                task_id,
-                width,
-                height,
-            } => self.windows.window_room(task_id, (width, height)),
-            FromHost::Caption { task_id, band } => {
-                let requests = self.windows.window_caption(task_id, band);
-                self.requests(requests);
-            }
-            FromHost::MenuChosen { task_id, action } => {
-                let window = self.resets.window_of(task_id);
-                self.menu_chosen(window, action)
-            }
-            // Only a Windows taskbar preview has media buttons; these windows send none.
-            FromHost::MediaButton { .. } => {}
-            // How a window took the keys of `dsa key`: the service answers the press.
-            FromHost::KeysAnswered {
-                press_id, outcome, ..
-            } => self.request(TaskRequest::AnswerKeys { press_id, outcome }),
-        }
-    }
-
-    /// The user chose `action` in the window menu of window `task_id`.
-    fn menu_chosen(
-        &mut self,
-        task_id: i32,
-        action: dsa_host_core::compositor::window_hosts::MenuAction,
-    ) {
-        let Some(package) = self
-            .desktop
-            .state
-            .windows
-            .get(&task_id)
-            .map(|window| window.model.package.clone())
-        else {
-            return;
-        };
-        let multiple_windows = self
-            .apps
-            .get(&package)
-            .is_some_and(|app| app.multiple_windows);
-        match menu_work(action, &package, multiple_windows) {
-            Some(MenuWork::Request(request)) => self.request(request),
-            Some(MenuWork::AppPage { package }) => {
-                if let Err(why) = open_app_page(&package) {
-                    log(&format!("App info of {package} did not open: {why}"));
                 }
             }
             None => {}
@@ -1433,80 +1235,15 @@ impl Main {
                     .map(|mut images| std::mem::take(&mut *images))
             })
             .unwrap_or_default();
-        for (image, fd) in images {
-            self.desktop.state.add_gpu_image(image, fd);
-        }
-        for (display_id, frame) in frames {
-            let Some(task_id) = self.windows.task_for_display(display_id) else {
-                continue;
-            };
-            // A task that took a window over after a GPU reset draws into that window.
-            let window = self.resets.window_of(task_id);
-            if self.desktop.state.windows.contains_key(&window) {
-                self.frames_shown += 1;
-            }
-            // The app has drawn this size: the next size of a drag may go to it.
-            let size = match &frame {
-                Shown::Pixels(frame) => (frame.width, frame.height),
-                Shown::Gpu(frame) => (frame.width, frame.height),
-            };
-            self.drawn.frame_drawn(task_id, size);
-            match frame {
-                Shown::Pixels(frame) => self.desktop.state.present(window, frame),
-                Shown::Gpu(frame) => self.desktop.state.present_gpu(window, display_id, frame),
-            }
-        }
-        self.desktop.state.draw_waiting();
+        present(&mut self.wm, frames, images, &self.drawn);
     }
 
-    /// Follows the renderer's word on its GPU device: a change is a GPU reset. A task that
-    /// ends soon after one keeps its window, and the windows are watched for the frames that
-    /// follow; when none comes for long, the guest's compositor did not recover, and Android is
-    /// restarted.
-    fn follow_gpu_resets(&mut self, now: Instant) {
-        let changes = self.renderer.device_changes();
-        if changes != self.device_changes {
-            self.device_changes = changes;
-            self.resets.gpu_reset(now);
-            self.stall.gpu_reset(now, self.frames_shown);
-        }
-        let late = self.resets.tick(now);
-        if !late.is_empty() {
-            log(&format!(
-                "{} task window(s) kept through a GPU reset close: their app did not come back",
-                late.len()
-            ));
-            self.send_to_desktop(late);
-        }
-        let shown = self.shown.shown_among(&self.windows.windows());
-        let Some(stall) = self.stall.tick(now, &shown, self.frames_shown) else {
-            return;
-        };
-        log(&stall.reason(dsa_host_core::IDENTITY.guest));
-        let mut packages = self.windows.window_packages();
-        for package in self.resets.kept_packages() {
-            if !packages.contains(&package) {
-                packages.push(package);
-            }
-        }
-        let icons = self
-            .folders
-            .as_ref()
-            .map(|folders| folders.icons.join("notifications"));
-        recover(&stall, packages, icons);
-    }
-
-    fn tick(&mut self, now: Instant) {
-        self.follow_gpu_resets(now);
-        let changes = self.windows.tick(now);
-        if !changes.is_empty() {
-            self.changes(changes);
-        }
-        let requests = self.windows.reconfigures(now);
-        self.requests(requests);
-        self.desktop.tick(now);
+    /// What the desktop has due, and what the widget windows and the windows' trees have to
+    /// pass on after the turn.
+    fn after_turn(&mut self, now: Instant) {
+        self.desktop().tick(now);
         // What the widget windows did since the last turn goes to the service.
-        for report in self.desktop.state.widget_reports() {
+        for report in self.desktop().state.widget_reports() {
             let _ = self.widget_reports.send(report);
         }
         self.sync_accessibility();
@@ -1522,41 +1259,32 @@ impl Main {
             }
             return;
         }
-        let windows = &self.desktop.state.windows;
+        let state = &self.wm.platform().windows().state;
         // The desktop widgets' windows too, each under its own key: a screen reader reads a
         // widget's text, buttons and lists as it reads a task window's.
-        let desk = &self.desktop.state.widgets.desk;
-        let widgets: Vec<(i32, WindowFacts)> = desk
-            .ids()
-            .into_iter()
-            .filter_map(|widget_id| {
-                let window = desk.window(widget_id)?;
-                Some((
-                    crate::accessibility::watch::widget_window_key(widget_id),
-                    widget_facts(window),
-                ))
-            })
-            .collect();
+        let widgets: Vec<(i32, WindowFacts)> = state.widget_windows(|widget_id, window| {
+            (
+                crate::accessibility::watch::widget_window_key(widget_id),
+                widget_facts(window),
+            )
+        });
+        let windows: Vec<(i32, WindowFacts)> = state.task_windows(|task_id, window| {
+            let profile = window.key_map_profile();
+            (
+                task_id,
+                window_facts(&window.model, &window.title_bar, profile),
+            )
+        });
         let accessibility = &self.accessibility;
         self.accessible.retain(|key, _| {
-            let open = windows.contains_key(key) || widgets.iter().any(|(k, _)| k == key);
+            let open =
+                windows.iter().any(|(k, _)| k == key) || widgets.iter().any(|(k, _)| k == key);
             if !open {
                 accessibility.close(*key);
             }
             open
         });
-        for (task_id, window) in windows {
-            let profile = window
-                .key_map_caption
-                .as_ref()
-                .map(|(shown, _)| shown.profile.as_str());
-            let facts = window_facts(&window.model, &window.title_bar, profile);
-            if self.accessible.get(task_id) != Some(&facts) {
-                accessibility.sync(*task_id, facts.clone());
-                self.accessible.insert(*task_id, facts);
-            }
-        }
-        for (key, facts) in widgets {
+        for (key, facts) in windows.into_iter().chain(widgets) {
             if self.accessible.get(&key) != Some(&facts) {
                 accessibility.sync(key, facts.clone());
                 self.accessible.insert(key, facts);
@@ -1658,7 +1386,7 @@ pub fn run() -> Result<(), String> {
     watch_tasks(to_main.clone());
     send_input(input_receiver);
     let drawn = DrawnFrames::new();
-    serve_requests(request_receiver, drawn.clone());
+    serve_requests(request_receiver, drawn.clone(), to_main.clone());
     let clipboard = sync_clipboard(to_main.clone());
     if let Some(folders) = &folders {
         show_notifications(requests.clone(), folders.icons.join("notifications"));
@@ -1671,55 +1399,62 @@ pub fn run() -> Result<(), String> {
         .takes_gpu_frames()
         .then(|| Arc::new(Mutex::new(Vec::new())));
     let renderer = start_renderer(frames.clone(), images.clone(), waker, to_main.clone());
+    // The renderer's word on its device wakes the window manager: any change is a GPU reset,
+    // followed at once.
+    {
+        let to_main = Mutex::new(to_main.clone());
+        renderer.on_device_change(Arc::new(move || {
+            if let Ok(to_main) = to_main.lock() {
+                to_main.send(Message::Look);
+            }
+        }));
+    }
     let accessibility = start_accessibility(to_main.clone());
     let (widget_reports, widget_report_receiver) = dsa_host_core::queue::channel();
     show_widgets(to_main.clone(), widget_report_receiver);
 
     let key_map_saver = follow_key_maps(to_main.clone());
+    let side = DsaSide {
+        requests: requests.clone(),
+        apps: BTreeMap::new(),
+        folders,
+        pins,
+        renderer,
+        pad_signals,
+        controllers_reach: false,
+    };
+    let mut wm = Wm::new(OwnWindowsPlatform::new(desktop, Box::new(side)));
+    // A window that opens with no frame asks the guest for its task's frame until one arrives.
+    wm.watch_frames(drawn.clone());
     let mut main = Main {
-        desktop,
-        windows: TaskWindows::new(),
-        shown: ShownWindows::new(),
-        requests,
+        wm,
         input,
+        requests,
         clipboard,
         frames,
         images,
         gamepads,
-        pad_signals,
-        controllers_reach: false,
-        last_focused: None,
-        apps: BTreeMap::new(),
-        folders,
         guest_clipboard: None,
-        focused: None,
         to_main,
         accessibility,
         accessible: HashMap::new(),
-        pins,
         widget_reports,
-        device_changes: renderer.device_changes(),
-        renderer,
-        resets: GpuResetWindows::new(),
-        stall: FrameStall::new(),
-        frames_shown: 0,
         drawn,
     };
-    main.desktop
+    main.desktop()
         .state
         .set_key_map_saver(Box::new(move |map| key_map_saver.save(map)));
-    // A window that opens with no frame asks the guest for its task's frame until one arrives.
-    main.windows.watch_frames(main.drawn.clone());
     // The user's window settings for apps come as a message (`start_renderer`).
     loop {
-        // The loop wakes at its own tick, or sooner when a key map's touch or note is due.
-        let wait = main.desktop.next_due().map_or(TICK, |due| {
-            due.saturating_duration_since(Instant::now()).min(TICK)
-        });
+        // The loop sleeps until an event comes, or until the window manager or the desktop
+        // has something due; with nothing due it sleeps until an event.
+        let mut due = main.wm.next_wake();
+        earliest(&mut due, main.desktop().next_due());
+        let wait = due.map(|due| due.saturating_duration_since(Instant::now()));
         let gamepad_fd = main.gamepads.as_ref().map(Gamepads::fd);
         let ready = match gamepad_fd {
-            Some(fd) => main.desktop.wait(&[wake_read.as_raw_fd(), fd], wait)?,
-            None => main.desktop.wait(&[wake_read.as_raw_fd()], wait)?,
+            Some(fd) => main.desktop().wait(&[wake_read.as_raw_fd(), fd], wait)?,
+            None => main.desktop().wait(&[wake_read.as_raw_fd()], wait)?,
         };
         drain(&wake_read);
         if ready.get(1).copied().unwrap_or(false) {
@@ -1733,9 +1468,10 @@ pub fn run() -> Result<(), String> {
         while let Ok(event) = event_receiver.try_recv() {
             main.event(event);
         }
+        main.wm.after_wake();
         main.present();
-        main.tick(Instant::now());
-        main.desktop.flush();
+        main.after_turn(Instant::now());
+        main.desktop().flush();
     }
 }
 
