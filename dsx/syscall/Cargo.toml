@@ -13,6 +13,11 @@ path = "lib.rs"
 [dependencies]
 dsx-memory.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The shared memory of a channel and of a line of stops, and what a compartment asks the
+# system beside Hypervisor.framework.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # The Windows Hypervisor Platform, which runs a compartment's code, and the shared memory and
 # events of a channel to the kernel's process.
