@@ -4,7 +4,7 @@
 //! guest is told the physical key too, and a key that types a character goes as text from
 //! the layout instead (see [`super::xkb`]), so every layout types what its keys show.
 
-use dsa_host_core::keys::{keycode, meta};
+use crate::keys::{keycode, meta};
 
 /// The evdev codes the mapping names, from `linux/input-event-codes.h`.
 pub mod evdev_key {
