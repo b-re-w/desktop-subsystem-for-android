@@ -223,6 +223,13 @@
  * reached. Nobody tries on a timer meanwhile. Where the host gave no such program it passes over
  * the check.
  *
+ * Then it checks the host's memory pressure: 50. /proc/pressure/memory opens, says how long
+ * programs stalled, and takes a trigger, which the host watches for; where the host tells no
+ * pressure, the trigger is refused as not supported, and the check passes over the rest.
+ *
+ * Then it checks the host's GPU: 51. the first render node, where the host shows one, answers
+ * which driver it is, through the host's kernel; where it shows none, the check passes over it.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -410,6 +417,9 @@
 #define SHARED_SIZE	(128 << 10)
 #define SHARED_WORD	0x6465726168732121
 #define EBUSY		16
+#define EOPNOTSUPP	95
+/* DRM_IOWR(0x00, struct drm_version), whose 64 bytes are the same on every 64-bit processor. */
+#define DRM_IOCTL_VERSION	0xc0406400
 /* The thirty-seventh check. */
 #define AF_INET6	10
 #define O_NONBLOCK	0x800
@@ -7599,6 +7609,71 @@ g_siginfo:
 	.text
 	.balign	4
 again_done:
+
+	mov	w9, #50
+	str_at	w9, check_now
+	/* 50. The host's memory pressure, and a trigger on it. */
+	mov	x0, #AT_FDCWD
+	addr	x1, pressure_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	mov	w19, #70
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	addr	x1, pressure_room
+	mov	x2, #256
+	call_kernel read
+	mov	w19, #71
+	tbnz	x0, #63, check_failed
+	mov	x0, x22
+	addr	x1, pressure_trigger
+	ldr	x2, =(pressure_trigger_end - pressure_trigger)
+	call_kernel write
+	cmn	x0, #EOPNOTSUPP
+	b.eq	pressure_done
+	mov	w19, #72
+	ldr	x9, =(pressure_trigger_end - pressure_trigger)
+	cmp	x0, x9
+	b.ne	check_failed
+	/* One trigger for each open file, as Linux's own. */
+	mov	x0, x22
+	addr	x1, pressure_trigger
+	ldr	x2, =(pressure_trigger_end - pressure_trigger)
+	call_kernel write
+	mov	w19, #73
+	cmn	x0, #EBUSY
+	b.ne	check_failed
+pressure_done:
+	mov	x0, x22
+	call_kernel close
+
+	mov	w9, #51
+	str_at	w9, check_now
+	/* 51. The host's first render node says which driver it is. */
+	mov	x0, #AT_FDCWD
+	addr	x1, render_path
+	mov	x2, #O_RDWR
+	mov	x3, #0
+	call_kernel openat
+	cmn	x0, #ENOENT
+	b.eq	render_done
+	mov	w19, #74
+	tbnz	x0, #63, check_failed
+	mov	x22, x0
+	ldr	x1, =DRM_IOCTL_VERSION
+	addr	x2, render_version
+	call_kernel ioctl
+	mov	w19, #75
+	cbnz	x0, check_failed
+	/* The name's length: the host's driver has a name. */
+	mov	w19, #76
+	addr	x9, render_version
+	ldr	x10, [x9, #16]
+	cbz	x10, check_failed
+	mov	x0, x22
+	call_kernel close
+render_done:
 	mov	x0, #1
 	addr	x1, line
 	ldr	x2, =(line_end - line)
@@ -8422,6 +8497,14 @@ misc_path:
 	.asciz	"/proc/misc"
 link_path:
 	.asciz	"/to-host"
+pressure_path:
+	.asciz	"/proc/pressure/memory"
+/* A trigger a program without privilege may set on any host: a window of whole seconds by two. */
+pressure_trigger:
+	.ascii	"some 150000 2000000"
+pressure_trigger_end:
+render_path:
+	.asciz	"/dev/dri/renderD128"
 sensors_path:
 	.asciz	"/to-sensors"
 peer_path:
@@ -9028,6 +9111,14 @@ scan:
 /* The check that runs now, from the fortieth on, for what check_failed says. */
 check_now:
 	.skip	4
+	.balign	8
+/* The fiftieth check: what /proc/pressure/memory says. */
+pressure_room:
+	.skip	256
+	.balign	8
+/* The fifty-first check: the render node's struct drm_version, asked with no room for names. */
+render_version:
+	.skip	64
 	.balign	8
 /* The forty-seventh check: the word the child writes, and a word its debugger reads. */
 watch_word:

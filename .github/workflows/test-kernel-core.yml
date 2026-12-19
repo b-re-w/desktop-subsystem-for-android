@@ -331,6 +331,8 @@ jobs:
       DSX_KERNEL_ARCH: arm64
       DSX_KERNEL_OUT: ${{ github.workspace }}/.scratch/kernel-core/out-arm64
       DSX_KERNEL_KEEP_GOING: ${{ inputs.keep_going && '1' || '' }}
+      # With the options Android needs, as the x86-64 kernel with Android's options has them.
+      DSX_KERNEL_CONFIG: ${{ github.workspace }}/dsa/kernel/hosted.config
       # The kernel under test carries one program, tests/init_arm64.S, as its /init.
       DSX_KERNEL_TEST_INIT: "1"
       CCACHE_DIR: ${{ github.workspace }}/.scratch/kernel-core/ccache
@@ -349,7 +351,7 @@ jobs:
       - name: Install the build tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev pahole ccache
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev pahole ccache erofs-utils cpio e2fsprogs
 
       - name: Take the kernel's source from the cache
         uses: actions/cache@v4
@@ -404,12 +406,22 @@ jobs:
           fi
           llvm-size "$kernel"
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Make the disk and the first files for the first program
+        run: bash dsx/kernel/linux/tests/disk.sh "$DSX_KERNEL_OUT/test-init/init" "$DSX_KERNEL_OUT/disk.erofs" "$DSX_KERNEL_OUT/first.cpio" "$DSX_KERNEL_OUT/data.img" "$DATA_KEY"
+
       # The same image is run on Linux and on Windows by the jobs below.
       - name: Upload the kernel
         uses: actions/upload-artifact@v4
         with:
           name: core-kernel-arm64-image
-          path: .scratch/kernel-core/out-arm64/vmlinux
+          path: |
+            .scratch/kernel-core/out-arm64/vmlinux
+            .scratch/kernel-core/out-arm64/disk.erofs
+            .scratch/kernel-core/out-arm64/first.cpio
+            .scratch/kernel-core/out-arm64/data.img
           if-no-files-found: error
           retention-days: 3
 
@@ -537,6 +549,174 @@ jobs:
         run: |
           cargo build -q -p dsx-kernel --example enter
           bash ../.github/scripts/kernel/enter.sh "../.github/scripts/kernel/timed.sh 120" target/debug/examples/enter.exe ../.scratch/kernel-core/out-arm64/vmlinux
+
+      # The kernel's first program, tests/init_arm64.S, in a guest process of its own: its code
+      # runs in its compartment, and its system calls reach the kernel. It makes the same checks
+      # as the x86-64 program, with the same lines, and ends with status 7 as that one does.
+      - name: Run the kernel's first program in a guest process
+        working-directory: dsx
+        env:
+          ECHO_PIPE: '\\.\pipe\dsx.test.echo'
+        run: |
+          cargo build -q -p dsx-process --bins --example lose --example echo
+          # A folder of the host with a file and a folder, which the program mounts.
+          mkdir -p "$RUNNER_TEMP/shared/inner"
+          printf 'from the host\n' > "$RUNNER_TEMP/shared/word.txt"
+          # And the disk it mounts, which the kernel finds in that folder.
+          cp ../.scratch/kernel-core/out-arm64/disk.erofs "$RUNNER_TEMP/shared/"
+          # And one it writes, which is empty.
+          head -c 16384 /dev/zero > "$RUNNER_TEMP/shared/spare.img"
+          # And the ext4 of the guest's data, whose files hold their bytes in the folder
+          # "contents". The run in the container below finds what this one synced there.
+          cp ../.scratch/kernel-core/out-arm64/data.img "$RUNNER_TEMP/shared/"
+          mkdir -p "$RUNNER_TEMP/shared/contents"
+          # The same once more, for the run the host ends at once below.
+          cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
+          status=0
+          # The program of the host also answers on the network, at an address that is not the
+          # guest's own.
+          export PEER_ADDRESS="$RUNNER_TEMP/shared/peer.addr"
+          # The program reads a line from its console: the host process is given it on its
+          # own input, which it passes to the kernel, after the key of the data's disk. A file
+          # in the folder is lost while the program has it mapped.
+          printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out-arm64/first.cpio ../.scratch/kernel-core/out-arm64/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/guest.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
+            echo "the kernel's first program did not run to its end in a guest process" >&2
+            exit 1
+          fi
+          # What the program wrote to its output came out of the host process.
+          if ! grep -q "init: a guest program runs" "$RUNNER_TEMP/guest.txt"; then
+            echo "the line the kernel's first program wrote was not shown" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the pages of a lost file are told as lost" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program was not told that the file it had mapped was lost" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a process with a program from a disk run in it took" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program did not use the disk it was given" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the host's first files are here" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program did not find the first files the host gave" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a word to a program of the host and back took" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program did not reach the program of the host it was to have" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a program of the host that started again was waited for and reached" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program was not told when the program of the host listened again" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a word over the network and back took" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program did not reach the network" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a datagram over the network and back took" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program's datagrams did not reach the network" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the guest knows the host's addresses" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program was not told the host's addresses" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the host's networks are links of the guest's, and folders in /sys/class/net" "$RUNNER_TEMP/guest.txt"; then
+            echo "the host's networks were not among the guest's links, its IPv4 addresses, or /sys/class/net" >&2
+            exit 1
+          fi
+          if ! grep -q "init: what was sent to a group came to its member" "$RUNNER_TEMP/guest.txt"; then
+            echo "the program did not get what was sent to the group it joined" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a connection ended when another program ended it" "$RUNNER_TEMP/guest.txt"; then
+            echo "a connection that left the guest could not be ended by another program" >&2
+            exit 1
+          fi
+          if ! grep -q "init: datagrams through the host ended when another program ended them" "$RUNNER_TEMP/guest.txt"; then
+            echo "a socket for datagrams that left the guest could not be ended by another program" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the host answered an echo request of ICMP" "$RUNNER_TEMP/guest.txt"; then
+            echo "an echo request of ICMP that a guest's program sent was not answered through the host" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the guest's own routes come before the host" "$RUNNER_TEMP/guest.txt"; then
+            echo "a program's network did not go by the guest's own routes" >&2
+            exit 1
+          fi
+          if ! grep -q "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "$RUNNER_TEMP/guest.txt"; then
+            echo "the guest's rules did not tell a forbidden way from one that is the host's" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the host's resolver answered a name" "$RUNNER_TEMP/guest.txt"; then
+            echo "the host did not answer a name that a guest's program asked for" >&2
+            exit 1
+          fi
+          if ! grep -q "init: what goes through the host is counted, and kept back" "$RUNNER_TEMP/guest.txt"; then
+            echo "the guest's rules for packets do not hold for what goes through the host" >&2
+            exit 1
+          fi
+          if ! grep -q "init: the host's proxy answered for the way" "$RUNNER_TEMP/guest.txt"; then
+            echo "the host's proxy did not answer a guest's program" >&2
+            exit 1
+          fi
+          if ! grep -q "init: somebody elsewhere connected to the guest" "$RUNNER_TEMP/guest.txt"; then
+            echo "nobody could connect to where the guest's program listens" >&2
+            exit 1
+          fi
+          if ! grep -q "Free page reporting enabled" "$RUNNER_TEMP/guest.txt"; then
+            echo "the kernel does not tell the host of the memory it frees" >&2
+            exit 1
+          fi
+          # The kernel's code and read-only data are the host's cache of its file: the host says
+          # how much of the image is that, and how much of it is this process's own memory.
+          if ! grep -a "hosted: the kernel's image is" "$RUNNER_TEMP/guest.txt"; then
+            echo "the host did not say how the pages of the kernel's image are held" >&2
+            exit 1
+          fi
+          # What an app's memory took with large folios and without, and where it was.
+          if ! grep -a "init: an app's 32 MiB" "$RUNNER_TEMP/guest.txt"; then
+            echo "the first program did not say what an app's memory took" >&2
+            exit 1
+          fi
+          # The file it made in the host's folder is the host's: a word and a half.
+          if [ "$(cat "$RUNNER_TEMP/shared/inner/moved.txt")" != "$(printf 'from the host\nfrom th')" ]; then
+            echo "the file the program made is not in the host's folder as it wrote it" >&2
+            exit 1
+          fi
+          # What it wrote to its other disk is in that disk's file.
+          if ! grep -qa "init: a word for the disk" "$RUNNER_TEMP/shared/spare.img"; then
+            echo "what the program wrote to a disk is not in the host's file" >&2
+            exit 1
+          fi
+          # And one it wrote as memory.
+          if [ "$(cat "$RUNNER_TEMP/shared/mapped.txt")" != "From the host" ]; then
+            echo "the file the program mapped is not in the host's folder as it wrote it" >&2
+            exit 1
+          fi
+          # The guest's data: what it wrote, synced, read back and removed.
+          for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/guest.txt"; then
+              echo "the guest's data did not do what it should: $line" >&2
+              exit 1
+            fi
+          done
+          # Neither the host's files of the data nor its ext4 hold what the program wrote.
+          if grep -rqa DSXPLAIN "$RUNNER_TEMP/shared/contents" "$RUNNER_TEMP/shared/data.img"; then
+            echo "the guest's data is on the host's disk as plain text" >&2
+            exit 1
+          fi
+          # Nor does the ext4's disk hold a name of it in plain text: the folder that is not
+          # encrypted, nor the one every ext4 has.
+          for name in the-thirty-ninth-checks-folder lost+found; do
+            if grep -qaF "$name" "$RUNNER_TEMP/shared/data.img"; then
+              echo "the disk of the guest's data holds the name $name in plain text" >&2
+              exit 1
+            fi
+          done
 
       - name: Drop what the cache does not need
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
