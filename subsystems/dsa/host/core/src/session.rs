@@ -5607,45 +5607,58 @@ fn send_quietly(shared: &Shared, commands: &Sender<Command>, body: Body) {
     }
 }
 
-/// What the administrator prompt is asked for the su call `request`, with the calling apps'
-/// names and icons as the guest lists them.
+/// The apps `packages`, which asked the prompt something, as the guest lists them, each `None`
+/// that the list leaves out. `asks` builds the prompt's question from the first app.
 ///
-/// The guest names every app of a shared user ID group, since the uid alone is all the kernel
-/// knows of the caller; the prompt shows each of them with its name and icon.
-///
-/// An app can call su before the agent's list names it. While the user's storage is locked, the
+/// An app can ask before the agent's list names it. While the user's storage is locked, the
 /// package manager shows the agent only the apps that run that early, so the list it sends as it
 /// connects leaves the others out. It reads the list again when it hears the storage is
-/// unlocked, and an app that starts once the storage is unlocked can call su before that list
-/// reaches the host. So when the list leaves out an app that asks, the agent is asked for a
-/// fresh list, read while the app runs, and the prompt waits for it, at most
+/// unlocked, and an app that starts once the storage is unlocked can ask before that list
+/// reaches the host. So when the list leaves out an app that asks (not adb shell or Android's
+/// services, which the prompt names in words), the agent is asked for a fresh list, read while
+/// the app runs, and the prompt waits for it, at most
 /// [`APP_LIST_WAIT`](crate::root_approval::APP_LIST_WAIT). An app no launcher lists is still
 /// named by its package.
-fn su_approval_request(
+fn asking_apps(
     shared: &Shared,
     commands: &Sender<Command>,
-    request: &control::SuRequest,
-) -> crate::root_approval::ApprovalRequest {
+    packages: &[&str],
+    asks: impl Fn(Option<&AppInfo>) -> crate::root_approval::ApprovalRequest,
+) -> Vec<Option<AppInfo>> {
     use crate::root_requester::Requester;
-    let packages = crate::root_approval::package_group(&request.package);
     let listed = || -> Vec<Option<AppInfo>> {
         packages
             .iter()
             .map(|package| shared.installed_app(package))
             .collect()
     };
-    let mut apps = listed();
-    let asks = crate::root_approval::ApprovalRequest::from_su(
-        request,
-        apps.first().and_then(Option::as_ref),
-    );
-    let by_an_app = matches!(asks.requester(), Requester::App | Requester::SharedApps);
-    if by_an_app
-        && apps.iter().any(Option::is_none)
-        && shared.fresh_app_list(commands, crate::root_approval::APP_LIST_WAIT)
-    {
-        apps = listed();
+    let apps = listed();
+    if apps.iter().all(Option::is_some) {
+        return apps;
     }
+    let question = asks(apps.first().and_then(Option::as_ref));
+    let by_an_app = matches!(question.requester(), Requester::App | Requester::SharedApps);
+    if by_an_app && shared.fresh_app_list(commands, crate::root_approval::APP_LIST_WAIT) {
+        listed()
+    } else {
+        apps
+    }
+}
+
+/// What the administrator prompt is asked for the su call `request`, with the calling apps'
+/// names and icons as the guest lists them ([`asking_apps`]).
+///
+/// The guest names every app of a shared user ID group, since the uid alone is all the kernel
+/// knows of the caller; the prompt shows each of them with its name and icon.
+fn su_approval_request(
+    shared: &Shared,
+    commands: &Sender<Command>,
+    request: &control::SuRequest,
+) -> crate::root_approval::ApprovalRequest {
+    let packages = crate::root_approval::package_group(&request.package);
+    let apps = asking_apps(shared, commands, &packages, |app| {
+        crate::root_approval::ApprovalRequest::from_su(request, app)
+    });
     let mut approval_request = crate::root_approval::ApprovalRequest::from_su(
         request,
         apps.first().and_then(Option::as_ref),
@@ -6891,14 +6904,14 @@ impl Worker {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let app = self.shared.installed_app(&request.package);
-        let asked =
-            crate::host_lock::user_auth_request(&request, app, &self.shared.prompt_language());
         let Some((approval, commands)) = approval else {
             eprintln!(
                 "user check: refused {}'s request {}: this host cannot check its user",
                 request.package, request.request_id
             );
+            let app = self.shared.installed_app(&request.package);
+            let asked =
+                crate::host_lock::user_auth_request(&request, app, &self.shared.prompt_language());
             self.send_body(Body::UserAuthResult(crate::host_lock::confirm_user(
                 None, asked,
             )));
@@ -6910,6 +6923,13 @@ impl Worker {
         let spawned = thread::Builder::new()
             .name("dsa-user-check".into())
             .spawn(move || {
+                let language = shared.prompt_language();
+                let app = asking_apps(&shared, &commands, &[request.package.as_str()], |app| {
+                    crate::host_lock::user_auth_request(&request, app.cloned(), &language)
+                })
+                .pop()
+                .flatten();
+                let asked = crate::host_lock::user_auth_request(&request, app, &language);
                 let result = crate::host_lock::confirm_user(Some(&approval), asked);
                 for body in crate::host_lock::user_auth_answers(kind, result) {
                     send_quietly(&shared, &commands, body);

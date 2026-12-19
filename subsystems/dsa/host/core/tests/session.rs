@@ -8774,6 +8774,98 @@ fn fr35_an_app_the_list_does_not_name_yet_is_shown_by_its_name_and_icon() {
     assert_eq!(seen[0].icon_png(), &[0x89, b'P', b'N', b'G']);
 }
 
+/// An app that asks Android to confirm the user is there before the agent's list names it is
+/// shown by its name and icon too: the owner check waits for the fresh list as su calls do.
+#[test]
+fn fr36_an_app_the_list_does_not_name_yet_is_shown_by_its_name_in_the_owner_check() {
+    use dsa_host_core::root_approval::{
+        ApprovalPrompt, ApprovalRequest, PromptAnswer, RootApproval,
+    };
+
+    struct OwnerPrompt {
+        seen: Mutex<Vec<ApprovalRequest>>,
+    }
+
+    impl ApprovalPrompt for OwnerPrompt {
+        fn ask(&self, _request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+            PromptAnswer::Denied
+        }
+
+        fn check_owner(&self, request: &ApprovalRequest, _timeout: Duration) -> PromptAnswer {
+            self.seen.lock().unwrap().push(request.clone());
+            PromptAnswer::Approved
+        }
+    }
+
+    let (session, mut agent, _launcher) = active_session();
+    let prompt = Arc::new(OwnerPrompt {
+        seen: Mutex::new(Vec::new()),
+    });
+    session.set_root_approval(Arc::new(RootApproval::with_levels(
+        "user",
+        prompt.clone(),
+        Arc::new(|| (false, Vec::new())),
+        Arc::new(|_: &str| {}),
+    )));
+    // The list the agent sent while the storage was locked leaves the app out.
+    let watch = session.watch_tasks();
+    send_body(
+        &mut agent,
+        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+            package_names: Vec::new(),
+        }),
+    );
+    next_installed(&watch);
+
+    send_body(
+        &mut agent,
+        Body::UserAuthRequest(dsa_protocol::control::UserAuthRequest {
+            request_id: 6,
+            package: "com.late.bank".into(),
+            uid: 10_300,
+            title: "Sign in".into(),
+            description: String::new(),
+            kind: dsa_protocol::control::UserAuthKind::Credential as i32,
+        }),
+    );
+    loop {
+        if let Body::RefreshApps(_) = next_body(&mut agent) {
+            break;
+        }
+    }
+    assert!(
+        prompt.seen.lock().unwrap().is_empty(),
+        "asked before the list came"
+    );
+    send_body(
+        &mut agent,
+        Body::InstalledApp(dsa_protocol::control::InstalledApp {
+            package_name: "com.late.bank".into(),
+            label: "Late Bank".into(),
+            icon_png: vec![0x89, b'P', b'N', b'G'],
+            ..Default::default()
+        }),
+    );
+    send_body(
+        &mut agent,
+        Body::InstalledApps(dsa_protocol::control::InstalledApps {
+            package_names: vec!["com.late.bank".into()],
+        }),
+    );
+    let result = loop {
+        if let Body::UserAuthResult(result) = next_body(&mut agent) {
+            break result;
+        }
+    };
+    assert_eq!(result.request_id, 6);
+    assert!(result.approved, "{result:?}");
+    let seen = prompt.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].package(), "com.late.bank");
+    assert_eq!(seen[0].app_name(), "Late Bank");
+    assert_eq!(seen[0].icon_png(), &[0x89, b'P', b'N', b'G']);
+}
+
 /// An administrator prompt that answers each request with the next of its answers.
 struct ScriptedPrompt {
     answers: Mutex<Vec<dsa_host_core::root_approval::PromptAnswer>>,
