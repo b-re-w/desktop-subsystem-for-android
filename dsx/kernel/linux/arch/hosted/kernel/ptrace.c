@@ -373,3 +373,41 @@ long arch_ptrace(struct task_struct *child, long request,
 	}
 	return ptrace_request(child, request, address, data);
 }
+
+/*
+ * What a task that waits in the kernel is doing, for /proc/<pid>/syscall, also when no debugger
+ * traces it. A system call's number, its arguments and the address after it come with the call,
+ * but its stack pointer does not, nor does anything of a fault the task waits in: the host hands
+ * over the call alone. So those are asked of the host's thread, into a copy, which costs nothing
+ * until somebody asks. The task's own registers stay as they are, since it may run again
+ * meanwhile, which the second look at it finds.
+ */
+int __real_task_current_syscall(struct task_struct *target, struct syscall_info *info);
+
+int __wrap_task_current_syscall(struct task_struct *target, struct syscall_info *info)
+{
+	unsigned long registers[HOSTED_REGISTERS];
+	struct pt_regs *regs = (struct pt_regs *)registers;
+	unsigned long switches;
+	unsigned int state;
+
+	if (target == current) {
+		hosted_regs_whole(current);
+		return __real_task_current_syscall(target, info);
+	}
+	state = READ_ONCE(target->__state);
+	if (unlikely(!state))
+		return -EAGAIN;
+	switches = wait_task_inactive(target, state);
+	if (unlikely(!switches) || __real_task_current_syscall(target, info))
+		return -EAGAIN;
+	if (!target->thread.whole && target->thread.guest) {
+		if (!hosted_host->guest_registers(target->thread.guest, registers))
+			return -EAGAIN;
+		info->sp = regs->sp;
+		info->data.instruction_pointer = regs->ip;
+	}
+	if (unlikely(wait_task_inactive(target, state) != switches))
+		return -EAGAIN;
+	return 0;
+}

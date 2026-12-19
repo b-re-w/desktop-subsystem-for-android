@@ -39,6 +39,10 @@ LDFLAGS_vmlinux += --wrap=unpin_user_page --wrap=unpin_user_pages \
 		   --wrap=unpin_user_folio --wrap=unpin_folio --wrap=unpin_folios \
 		   --wrap=sys_vmsplice
 
+# What a task that waits in the kernel is doing is asked of the host where its registers are not all
+# the kernel's, in kernel/ptrace.c.
+LDFLAGS_vmlinux += --wrap=task_current_syscall
+
 # A page that a plain get_user_pages() brought goes home when the task that took it returns to its
 # program, in mm/own.c.
 LDFLAGS_vmlinux += --wrap=iov_iter_get_pages2 --wrap=iov_iter_get_pages_alloc2

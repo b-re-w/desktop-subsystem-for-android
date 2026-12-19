@@ -162,6 +162,10 @@
  * kernel fill a gigabyte with zeros while a thread of the highest priority sleeps two
  * milliseconds, and the sleeper runs before the filling ends.
  *
+ * Then it checks what anyone may ask of a thread that waits: 41. a thread that nobody traces waits
+ * on a word, and /proc says the call it waits in, the call's arguments, its stack pointer and the
+ * instruction after the call.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -3008,6 +3012,82 @@ probed_fault_after:
 	testq	%rax, %rax
 	jnz	failed
 
+	/*
+	 * 41. The waiter's line, written here as it has to read: its call, the call's six
+	 * arguments, its stack pointer and the instruction after the call. It is read until the
+	 * waiter waits; before, it says the waiter runs.
+	 */
+	movl	$56, %eax		/* clone */
+	movl	$CLONE_THREADS, %edi
+	leaq	stacks + 4 * THREAD_STACK(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jz	waiter
+	movl	$22, %ebx
+	js	failed
+	movq	%rax, %r12
+	leaq	syscall_path(%rip), %rdi
+	leaq	proc_prefix(%rip), %rsi
+	movl	$(proc_prefix_end - proc_prefix), %ecx
+	rep movsb
+	movq	%r12, %rax
+	movl	$10, %r9d
+	call	put_number
+	leaq	syscall_suffix(%rip), %rsi
+	movl	$(syscall_suffix_end - syscall_suffix), %ecx
+	rep movsb
+	leaq	expected_line(%rip), %rdi
+	leaq	futex_number(%rip), %rsi
+	movl	$(futex_number_end - futex_number), %ecx
+	rep movsb
+	leaq	waiter_word(%rip), %rax
+	call	put_hex
+	leaq	futex_rest(%rip), %rsi
+	movl	$(futex_rest_end - futex_rest), %ecx
+	rep movsb
+	leaq	stacks + 4 * THREAD_STACK - 16(%rip), %rax
+	call	put_hex
+	movb	$' ', (%rdi)
+	incq	%rdi
+	leaq	waited(%rip), %rax
+	call	put_hex
+	movb	$'\n', (%rdi)
+	incq	%rdi
+	leaq	expected_line(%rip), %rax
+	subq	%rax, %rdi
+	movq	%rdi, %r13
+5:	leaq	syscall_path(%rip), %rdi
+	call	read_whole
+	movl	$23, %ebx
+	js	failed
+	cmpb	$'2', text(%rip)
+	je	6f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	5b
+6:	movl	$24, %ebx
+	cmpq	%r13, %r15
+	jne	failed
+	leaq	text(%rip), %rsi
+	leaq	expected_line(%rip), %rdi
+	movq	%r13, %rcx
+	repe cmpsb
+	jne	failed
+	movl	$1, waiter_word(%rip)
+	movl	$202, %eax		/* futex */
+	leaq	waiter_word(%rip), %rdi
+	movl	$(FUTEX_WAKE | FUTEX_PRIVATE), %esi
+	movl	$1, %edx
+	syscall
+7:	cmpl	$0, waiter_done(%rip)
+	jne	8f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	7b
+8:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -5574,6 +5654,59 @@ sleeper:
 	syscall
 	ud2
 
+/*
+ * The forty-first check's waiter: with two words on its stack, so that its stack pointer is not
+ * the one it started with, it waits until waiter_word is no longer 0, and then says so.
+ */
+waiter:
+	pushq	$0
+	pushq	$0
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+1:	movl	$202, %eax		/* futex */
+	leaq	waiter_word(%rip), %rdi
+	movl	$(FUTEX_WAIT | FUTEX_PRIVATE), %esi
+	syscall
+waited:
+	cmpl	$0, waiter_word(%rip)
+	je	1b
+	movl	$1, waiter_done(%rip)
+	movl	$60, %eax		/* exit: this thread alone */
+	xorl	%edi, %edi
+	syscall
+	ud2
+
+/* Writes "0x" and rax in hexadecimal at rdi, and leaves rdi behind it. */
+put_hex:
+	movw	$0x7830, (%rdi)		/* "0x" */
+	addq	$2, %rdi
+	movl	$16, %r9d
+	/* Falls through. */
+
+/* Writes rax in base r9 at rdi, and leaves rdi behind it. */
+put_number:
+	movq	%rax, %r8
+	xorl	%ecx, %ecx
+1:	xorl	%edx, %edx		/* how many digits */
+	divq	%r9
+	incl	%ecx
+	testq	%rax, %rax
+	jnz	1b
+	addq	%rcx, %rdi
+	movq	%rdi, %rsi
+	movq	%r8, %rax
+	leaq	digits(%rip), %r8
+2:	xorl	%edx, %edx
+	divq	%r9
+	movb	(%r8,%rdx), %dl
+	decq	%rsi
+	movb	%dl, (%rsi)
+	decl	%ecx
+	jnz	2b
+	ret
+
 /* Installs the action for the signal in edi. */
 act:
 	movl	$13, %eax		/* rt_sigaction */
@@ -6095,6 +6228,20 @@ line:
 line_end:
 zero_path:
 	.asciz	"/dev/zero"
+proc_prefix:
+	.ascii	"/proc/"
+proc_prefix_end:
+syscall_suffix:
+	.asciz	"/syscall"
+syscall_suffix_end:
+futex_number:
+	.ascii	"202 "
+futex_number_end:
+futex_rest:
+	.ascii	" 0x80 0x0 0x0 0x0 0x0 "
+futex_rest_end:
+digits:
+	.ascii	"0123456789abcdef"
 	.balign	8
 two_milliseconds:
 	.quad	0, 2000000
@@ -6546,7 +6693,7 @@ regions:
 	.balign	16
 adder_stacks:
 	.skip	MOST_THREADS * THREAD_STACK
-/* The thirty-ninth and fortieth checks. */
+/* The thirty-ninth to forty-first checks. */
 	.balign	8
 first_cpu:
 	.skip	8
@@ -6560,6 +6707,14 @@ sleeper_ready:
 	.skip	4
 woke:
 	.skip	4
+waiter_word:
+	.skip	4
+waiter_done:
+	.skip	4
 	.balign	16
 pieces:
 	.skip	FILL_PIECES * 16
+expected_line:
+	.skip	256
+syscall_path:
+	.skip	64
