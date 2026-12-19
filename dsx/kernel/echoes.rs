@@ -5,8 +5,10 @@
 //! carries, and the program's own host process sends it ([`serve`]): to the host it is that
 //! program that sends it. Windows' handle for echo requests is that process's alone, so the
 //! kernel's process hands it each request over a pipe, and hears back over the same pipe
-//! ([`asker`]). What came back waits here until the kernel takes it, and the kernel is told when
-//! there is something, once it asked in vain.
+//! ([`asker`]). Linux gives such a program a ping socket, which can be handed over, so there the
+//! kernel's process sends with the socket that the program's process made. What came back
+//! waits here until the kernel takes it, and the kernel is told when there is something, once it
+//! asked in vain.
 
 use crate::links::Shared;
 use std::collections::{BTreeMap, VecDeque};
@@ -16,7 +18,10 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 #[cfg(windows)]
 #[path = "echoes.mingw.rs"]
 mod host;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "echoes.linux.rs"]
+mod host;
+#[cfg(not(any(windows, target_os = "linux")))]
 mod host {
     //! No guest process runs on these hosts yet, so there is no process to send requests.
     use super::Asker;
@@ -31,7 +36,10 @@ mod host {
 }
 
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
-#[cfg_attr(windows, expect(dead_code, reason = "Windows says why itself"))]
+#[cfg_attr(
+    any(windows, target_os = "linux"),
+    expect(dead_code, reason = "the host says why itself")
+)]
 const UNREACHABLE: i32 = 101;
 /// The kernel's error number for what cannot be done without waiting (`EAGAIN`).
 pub const AGAIN: i32 = 11;
