@@ -59,8 +59,8 @@ use dsa_host_core::widget_windows;
 pub use dsa_host_core::widget_windows::geometry::*;
 pub use dsa_host_core::widget_windows::gesture::*;
 pub use dsa_host_core::widget_windows::service::{
-    coalesce, command_of, placed_report, reconfigure, starts_android_at_sign_in, WidgetWindows,
-    WindowCommand, WindowReport,
+    coalesce, command_of, placed_report, placed_report_for, reconfigure, starts_android_at_sign_in,
+    WidgetWindows, WindowCommand, WindowReport,
 };
 use dsa_transport::Connector;
 
@@ -366,12 +366,38 @@ pub struct WindowsWidgetWindows {
 #[cfg(windows)]
 pub type Removed = Box<dyn Fn() + Send>;
 
+/// What the widget windows go by: the names of their thread and window classes, the guest's
+/// display numbers their sizes are measured in, the looks of their accessibility trees, and the
+/// pages of the subsystem's settings their menus open.
+#[derive(Clone, Copy)]
+pub struct WidgetLooks {
+    pub names: &'static crate::window_names::WindowNames,
+    pub model: &'static dsx_window::compositor::display_model::DisplayModel,
+    pub trees: &'static dsx_window::ui_automation::TreeLooks,
+    /// Opens the widget picker, for a stack with the widget of this ID.
+    pub open_widget_picker: fn(i32) -> Result<(), String>,
+    /// Opens the settings at the page of the app of this package.
+    pub open_app_page: fn(&str) -> Result<(), String>,
+}
+
+/// DSA's widget windows: DSA's window names, Android's display numbers, DSA's accessibility
+/// trees and DSA's settings app.
+#[cfg(windows)]
+pub const DSA_WIDGET_LOOKS: WidgetLooks = WidgetLooks {
+    names: &crate::window_names::DSA_WINDOW_NAMES,
+    model: &dsa_host_core::DISPLAY_MODEL,
+    trees: &crate::ui_automation::DSA_TREE_LOOKS,
+    open_widget_picker: crate::compositor::hosts::open_widget_picker,
+    open_app_page: crate::compositor::hosts::open_app_page,
+};
+
 #[cfg(windows)]
 impl WindowsWidgetWindows {
     /// Starts the windows' thread. `trees` dials the service for the widgets' accessibility
     /// trees, which a window watches while a UI Automation client reads it; None reads none.
     /// `removed` is told each time a widget's window is removed.
     pub fn open(
+        looks: WidgetLooks,
         logger: Option<Arc<CompositorLogger>>,
         trees: Option<super::widget_automation::Trees>,
         removed: Option<Removed>,
@@ -382,10 +408,10 @@ impl WindowsWidgetWindows {
         let controller = Arc::new(std::sync::atomic::AtomicIsize::new(0));
         let slot = Arc::clone(&controller);
         let thread = thread::Builder::new()
-            .name("dsa-wm-widget-windows".into())
+            .name(looks.names.thread("wm-widget-windows"))
             .spawn(move || {
                 win::run(
-                    slot, command_rx, report_tx, ready_tx, logger, trees, removed,
+                    looks, slot, command_rx, report_tx, ready_tx, logger, trees, removed,
                 )
             })
             .map_err(|e| format!("could not start the widgets' thread: {e}"))?;
@@ -497,11 +523,11 @@ mod win {
     use super::{
         appear_progress, context_menu_at, draw_edited, edit_layout, edit_look, edit_margin,
         frame_check_at, frame_overdue, hit_test, hold_timer_ms, keep_clickable, key_of_vk, key_use,
-        max_window_size, menu_anchor, menu_closed_by, min_window_size, placed_report, placement_of,
-        press_threshold, reachable_origin, restack_hooks, restack_wanted, right_above_desktop,
-        to_frame, window_size, window_styles, z_place, Below, Cursor, Gesture, Hit, KeyUse, MenuAt,
-        MenuClosed, Press, ResizePoll, ResizeReports, Step, WindowCommand, WindowReport, ZPlace,
-        HOLD_TO_MOVE, NO_FRAME, RESIZE_POLL,
+        max_window_size_for, menu_anchor, menu_closed_by, min_window_size_for, placed_report_for,
+        placement_for, press_threshold, reachable_origin, restack_hooks, restack_wanted,
+        right_above_desktop, to_frame, window_size_for, window_styles, z_place, Below, Cursor,
+        Gesture, Hit, KeyUse, MenuAt, MenuClosed, Press, ResizePoll, ResizeReports, Step,
+        WindowCommand, WindowReport, ZPlace, HOLD_TO_MOVE, NO_FRAME, RESIZE_POLL,
     };
     use crate::compositor::fluent::{read_theme, Theme};
     use crate::compositor::log::{note, CompositorLogger};
@@ -664,6 +690,16 @@ mod win {
 
     thread_local! {
         static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+        /// What the widget windows of this thread go by, apart from their state so that it
+        /// can be read while the state is borrowed.
+        static LOOKS: Cell<Option<super::WidgetLooks>> = const { Cell::new(None) };
+    }
+
+    /// What the widget windows of this thread go by. Set before the first window is made.
+    fn looks() -> super::WidgetLooks {
+        LOOKS
+            .with(Cell::get)
+            .expect("the widget windows' looks are set when their thread starts")
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -875,7 +911,7 @@ mod win {
             let w = s.windows.get_mut(&key)?;
             w.editing?;
             w.keyboard = Some(KeyboardEdit::new(
-                &dsa_host_core::DISPLAY_MODEL,
+                looks().model,
                 mode,
                 widget,
                 &w.widget.provider,
@@ -1040,7 +1076,9 @@ mod win {
 
     /// Opens the controller window, says whether it did, and runs the windows' messages
     /// until it is closed.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn run(
+        looks: super::WidgetLooks,
         slot: Arc<AtomicIsize>,
         commands: Receiver<WindowCommand>,
         reports: dsa_host_core::queue::Sender<WindowReport>,
@@ -1049,6 +1087,7 @@ mod win {
         trees: Option<Trees>,
         removed: Option<super::Removed>,
     ) {
+        LOOKS.with(|cell| cell.set(Some(looks)));
         // Every window of this thread follows its monitor's scale.
         // SAFETY: changes this thread's DPI awareness only.
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -1060,9 +1099,15 @@ mod win {
                 None
             }
         };
-        let controller_class = wide(&format!("DsaWmWidgets_{}", std::process::id()));
-        let class = wide(&format!("DsaWmWidget_{}", std::process::id()));
-        let dots_class = wide(&format!("DsaWmWidgetDots_{}", std::process::id()));
+        let controller_class = looks
+            .names
+            .class(&format!("WmWidgets_{}", std::process::id()));
+        let class = looks
+            .names
+            .class(&format!("WmWidget_{}", std::process::id()));
+        let dots_class = looks
+            .names
+            .class(&format!("WmWidgetDots_{}", std::process::id()));
         // SAFETY: the module handle of this process.
         let instance = unsafe { GetModuleHandleW(null()) };
         for (name, proc_) in [
@@ -1910,7 +1955,7 @@ mod win {
                     return;
                 };
                 let (style, ex_style) = window_styles();
-                let (width, height) = window_size(&widget.placement, 96);
+                let (width, height) = window_size_for(looks().model, &widget.placement, 96);
                 // SAFETY: a popup window owned by the desktop; the names outlive the call.
                 let hwnd = unsafe {
                     CreateWindowExW(
@@ -1964,9 +2009,7 @@ mod win {
                             resize_ended: true,
                             waiting_since: Some(Instant::now()),
                             noted: false,
-                            view: Arc::new(Mutex::new(WidgetView::new(
-                                &crate::ui_automation::DSA_TREE_LOOKS,
-                            ))),
+                            view: Arc::new(Mutex::new(WidgetView::new(looks().trees))),
                             provider: None,
                             tree,
                             editing: None,
@@ -1995,7 +2038,7 @@ mod win {
             }
         });
         let dpi = dpi_of(hwnd);
-        let (width, height) = window_size(&widget.placement, dpi);
+        let (width, height) = window_size_for(looks().model, &widget.placement, dpi);
         let (x, y) = match work_area(hwnd) {
             Some(area) => reachable_origin(
                 widget.placement.x,
@@ -2035,9 +2078,12 @@ mod win {
             if window.hidden {
                 return;
             }
-            let _ = s
-                .reports
-                .send(placed_report(window.widget.widget_id, widget, dpi));
+            let _ = s.reports.send(placed_report_for(
+                looks().model,
+                window.widget.widget_id,
+                widget,
+                dpi,
+            ));
         });
         // The stack's dots follow the widget it shows.
         sync_dots();
@@ -2529,8 +2575,10 @@ mod win {
                 let limits = with_state(|s| {
                     s.windows.get(&key).map(|w| {
                         let room = w.editing.map_or(0, |edit| 2 * edit.margin);
-                        let (min_w, min_h) = min_window_size(&w.widget.provider, dpi);
-                        let (max_w, max_h) = max_window_size(&w.widget.provider, dpi);
+                        let (min_w, min_h) =
+                            min_window_size_for(looks().model, &w.widget.provider, dpi);
+                        let (max_w, max_h) =
+                            max_window_size_for(looks().model, &w.widget.provider, dpi);
                         (min_w + room, min_h + room, max_w + room, max_h + room)
                     })
                 })
@@ -2890,8 +2938,8 @@ mod win {
         with_state(|s| {
             s.windows.get(&(hwnd as isize)).map(|w| {
                 let room = w.editing.map_or(0, |edit| 2 * edit.margin);
-                let (min_w, min_h) = min_window_size(&w.widget.provider, dpi);
-                let (max_w, max_h) = max_window_size(&w.widget.provider, dpi);
+                let (min_w, min_h) = min_window_size_for(looks().model, &w.widget.provider, dpi);
+                let (max_w, max_h) = max_window_size_for(looks().model, &w.widget.provider, dpi);
                 (
                     (min_w + room, min_h + room),
                     (max_w.max(min_w) + room, max_h.max(min_h) + room),
@@ -3113,7 +3161,8 @@ mod win {
         let (anchor, keyboard) = menu_anchor(at, shown_on_screen(hwnd));
         let dpi = dpi_of(hwnd);
         // The size shown as current is the window's own, which a drag may have changed.
-        let shown = placement_of(
+        let shown = placement_for(
+            looks().model,
             rect.left,
             rect.top,
             rect.right - rect.left,
@@ -3141,7 +3190,8 @@ mod win {
             }) => {
                 // The edit ends first, so the window is the widget's own size again.
                 leave_edit(hwnd, true);
-                let (width, height) = window_size(
+                let (width, height) = window_size_for(
+                    looks().model,
                     &Placement {
                         width_dp,
                         height_dp,
@@ -3181,7 +3231,7 @@ mod win {
             Some(MenuChoice::CreateStack) => {
                 // The picker is the settings app's window, which takes the keyboard.
                 leave_edit(hwnd, false);
-                if let Err(why) = crate::compositor::hosts::open_widget_picker(widget_id) {
+                if let Err(why) = (looks().open_widget_picker)(widget_id) {
                     with_state(|s| {
                         note(
                             s.logger.as_deref(),
@@ -3207,7 +3257,7 @@ mod win {
                 // take the keyboard.
                 leave_edit(hwnd, false);
                 let package = package_of(&provider);
-                if let Err(why) = crate::compositor::hosts::open_app_page(&package) {
+                if let Err(why) = (looks().open_app_page)(&package) {
                     with_state(|s| {
                         note(
                             s.logger.as_deref(),
@@ -4932,8 +4982,8 @@ mod tests {
 
         let _only = REAL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         win::PRESENTED.lock().unwrap().clear();
-        let mut windows =
-            WindowsWidgetWindows::open(None, None, None).expect("opening the widget windows");
+        let mut windows = WindowsWidgetWindows::open(DSA_WIDGET_LOOKS, None, None, None)
+            .expect("opening the widget windows");
         let placement = Placement {
             x: 40,
             y: 40,
@@ -5228,6 +5278,7 @@ mod tests {
         let removed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let told = Arc::clone(&removed);
         let mut windows = WindowsWidgetWindows::open(
+            DSA_WIDGET_LOOKS,
             None,
             None,
             Some(Box::new(move || {
