@@ -20,7 +20,9 @@
 #include <linux/uaccess.h>
 
 #include <asm/host.h>
+#include <asm/host_pages.h>
 #include <asm/hw_breakpoint.h>
+#include <asm/pass.h>
 #include <asm/processor.h>
 #include <asm/syscall.h>
 #include <asm/unistd.h>
@@ -83,10 +85,12 @@ static void guest_syscall(struct pt_regs *regs)
 	if (number >= 0 && number < hosted_syscall_count) {
 		number = array_index_nospec(number, hosted_syscall_count);
 		syscall_get_arguments(current, regs, arguments);
+		hosted_pass_before(regs, number);
 		syscall_set_return_value(current, regs, 0,
 					 hosted_syscalls[number](arguments[0], arguments[1],
 								 arguments[2], arguments[3],
 								 arguments[4], arguments[5]));
+		hosted_pass_after(regs, number);
 	} else if (number != -1) {
 		/* A call the processor's Linux does not have. -1 is one a debugger took away. */
 		syscall_set_return_value(current, regs, -ENOSYS, 0);
@@ -129,6 +133,7 @@ static void guest_signals(struct pt_regs *regs)
 				break;
 			}
 			thread->in_syscall = false;
+			thread->broke = false;
 		}
 		/* The handler's frame has the program's own flags, and a step ends at its entry. */
 		if (step)
@@ -147,11 +152,21 @@ static void guest_signals(struct pt_regs *regs)
 			thread->changed = true;
 			break;
 		case -ERESTART_RESTARTBLOCK:
+			/*
+			 * Where the host's kernel carries out restart_syscall itself, it goes on with
+			 * the host's own call: one of this kernel's is made again here instead.
+			 */
+			if (hosted_host->passes && !thread->broke) {
+				hosted_syscall_here(regs);
+				thread->restart_here = true;
+				break;
+			}
 			hosted_syscall_again(regs, true);
 			thread->changed = true;
 			break;
 		}
 		thread->in_syscall = false;
+		thread->broke = false;
 	}
 	restore_saved_sigmask();
 }
@@ -221,11 +236,12 @@ void hosted_guest(void)
 		 */
 		if (!thread->guest) {
 			thread->guest = hosted_host->guest_open(current->mm->context.space);
-			if (!thread->guest || !take_extended(thread)) {
+			if (!thread->guest || !hosted_host_thread_pages() || !take_extended(thread)) {
 				pr_err("hosted: the host cannot run a thread of this process\n");
 				do_group_exit(SIGKILL);
 			}
 		}
+		hosted_pass_enter();
 		local_irq_disable();
 		/* The breakpoints of the processor, when the host thread has others. */
 		if (hosted_debug_owed(current)) {
@@ -258,7 +274,15 @@ void hosted_guest(void)
 			resume_user_mode_work(regs);
 			continue;
 		}
+		/* A call of this kernel's own that a signal broke off, made again as it was. */
+		if (thread->restart_here) {
+			local_irq_enable();
+			thread->restart_here = false;
+			guest_syscall(regs);
+			continue;
+		}
 		thread->in_syscall = false;
+		thread->broke = false;
 		hosted_host->guest_run(thread->guest, (unsigned long *)regs, thread->changed,
 				       &left);
 		thread->whole = false;
@@ -283,6 +307,19 @@ void hosted_guest(void)
 			hosted_guest_fault(regs, &left);
 			break;
 		case HOSTED_LEFT_INTERRUPT:
+			break;
+		case HOSTED_LEFT_BROKEN:
+			/* As if the thread had made the call here and a signal broke it off. */
+			hosted_syscall_broken(regs, left.address, left.detail);
+			thread->in_syscall = true;
+			thread->broke = true;
+			if (!signal_pending(current)) {
+				/* Nothing for the thread: the host's kernel makes the call again. */
+				hosted_syscall_again(regs, false);
+				thread->changed = true;
+				thread->in_syscall = false;
+				thread->broke = false;
+			}
 			break;
 		default:
 			do_group_exit(SIGKILL);

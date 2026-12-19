@@ -34,6 +34,10 @@ mod host;
 mod processor;
 
 pub(crate) use processor::{bring, dsx_kernel_back, resume, Frame};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use processor::{
+    AX, BP, BX, CX, DI, DX, FLAGS, IP, R10, R11, R12, R13, R14, R15, R8, R9, SI, SP,
+};
 #[cfg(target_arch = "aarch64")]
 pub(crate) use processor::{FRAME, PC, PSTATE, SP, X15};
 
@@ -242,4 +246,31 @@ fn set_word(at: u64, value: u64) {
         // SAFETY: as for `word`.
         unsafe { std::ptr::write_volatile(at as *mut u64, value) };
     }
+}
+
+/// What a thread had before it was sent to the kernel's entry for interrupts, when the host
+/// reports a fault of the thread at the entry itself, with its stack pointer at `sp`: the
+/// record there, and its processor takes interrupts again as it did. `None` for a fault
+/// anywhere else.
+///
+/// The entry's first instructions touch no memory, so no fault comes from there. A host that
+/// stops a thread from another one may stop it while the host's kernel still handles a fault
+/// of the thread's instruction, and the address and stack pointer that [`bring`] gives it then
+/// reach the fault's report in place of the instruction's. The fault is the one of the
+/// instruction in the record, which is whole at `sp`: nothing below the record touches it.
+/// A host that brings a thread to its interrupts from the thread's own handler has no such
+/// fault.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn before_entry(ip: u64, sp: u64) -> Option<Frame> {
+    let entry = ENTRY.load(Ordering::Acquire);
+    if entry == 0 || ip != entry {
+        return None;
+    }
+    let end = stack_end(sp)?;
+    let mut frame = [0; processor::FRAME];
+    for (index, value) in frame.iter_mut().enumerate() {
+        *value = word(sp + index as u64 * 8)?;
+    }
+    set_word(end - IRQS_ON_AT, 1);
+    Some(frame)
 }

@@ -24,6 +24,17 @@ typedef struct {
 	bool forked;
 	/* The pieces of memory that hold its pages alone (mm/own.c), under their own lock. */
 	struct list_head pieces;
+	/*
+	 * The descriptors whose calls the host's kernel carries out for the process, where it
+	 * does (kernel/pass.c). NULL until the first is passed.
+	 */
+	struct hosted_passes *passes;
+	/*
+	 * Where the host's own pages of the process are (mm/host.c), 0 for none. Before a program
+	 * is loaded into a space that a host process goes on with, where they were for the old
+	 * program, which the new one has them at too: the host's code runs there.
+	 */
+	unsigned long host_at;
 #ifdef CONFIG_HOSTED_ARM64
 	/*
 	 * Where the page is that a signal's handler returns through when its program named no

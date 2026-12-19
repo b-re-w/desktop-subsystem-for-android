@@ -409,6 +409,27 @@ mod tests {
     }
 
     #[test]
+    fn nfr5_arm64_a_fault_reported_at_the_entry_for_interrupts_is_the_recorded_instructions() {
+        let _one = ONE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        let kernel = Kernel::new();
+        let end = kernel.stack(true);
+        let sp = end - 1024;
+        let before = frame(CODE_AT + 0x500, sp);
+        let (pc, record) = bring(&before).expect("brought");
+        assert_eq!(word(end - IRQS_ON_AT), Some(0));
+        let mut recorded = before;
+        recorded[PSTATE] = (before[PSTATE] & NZCV) | EL1H;
+        assert_eq!(before_entry(pc, record), Some(recorded));
+        // The processor takes interrupts as it did before it was stopped.
+        assert_eq!(word(end - IRQS_ON_AT), Some(1));
+        // A fault anywhere else is the instruction's own.
+        assert_eq!(before_entry(pc + 4, record), None);
+        assert_eq!(before_entry(CODE_AT + 0x500, sp), None);
+    }
+
+    #[test]
     fn fr48_arm64_a_thread_on_its_way_back_from_the_host_looks_again() {
         let _one = ONE_AT_A_TIME
             .lock()

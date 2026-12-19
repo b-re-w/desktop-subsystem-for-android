@@ -9,4 +9,24 @@
 #include <asm/elf_x86_64.h>
 #endif
 
+/* The host's own pages are set aside in every program's memory map (mm/host.c). */
+#define ARCH_HAS_SETUP_ADDITIONAL_PAGES 1
+struct linux_binprm;
+int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp);
+
+/*
+ * On ARM64 a program's handler of a signal that names no way back returns through a page of
+ * the kernel's, set aside in every program's memory map with the host's pages
+ * (kernel/signal_arm64.c). x86-64 has no such way.
+ */
+struct mm_struct;
+#ifdef CONFIG_HOSTED_ARM64
+int hosted_sigpage_setup(struct mm_struct *mm);
+#else
+static inline int hosted_sigpage_setup(struct mm_struct *mm)
+{
+	return 0;
+}
+#endif
+
 #endif

@@ -31,17 +31,21 @@
 /// - `kernel_abi! { extern { fn name(...); } }`;
 /// - `kernel_abi!(type unsafe fn(...) -> T)` in place of a type.
 #[cfg(target_arch = "x86_64")]
+// A macOS host runs no kernel in this process yet, so nothing there uses the convention.
+#[cfg_attr(target_os = "macos", allow(unused_macros))]
 macro_rules! kernel_abi {
     ($($item:tt)*) => { kernel_abi_with! { "sysv64" $($item)* } };
 }
 
 #[cfg(target_arch = "aarch64")]
+#[cfg_attr(target_os = "macos", allow(unused_macros))]
 macro_rules! kernel_abi {
     ($($item:tt)*) => { kernel_abi_with! { "C" $($item)* } };
 }
 
 /// [`kernel_abi!`] with the convention's name first.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg_attr(target_os = "macos", allow(unused_macros))]
 macro_rules! kernel_abi_with {
     ($abi:tt type unsafe fn ($($argument:tt)*) $(-> $returns:ty)?) => {
         unsafe extern $abi fn($($argument)*) $(-> $returns)?

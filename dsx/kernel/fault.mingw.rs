@@ -52,6 +52,11 @@ unsafe extern "system" fn taken(exception: *mut EXCEPTION_POINTERS) -> i32 {
             &mut *(*exception).ContextRecord,
         )
     };
+    // A thread stopped for an interrupt while the system still handled the fault of one of its
+    // instructions: the fault is that instruction's, with the registers it had.
+    if let Some(frame) = crate::interrupt::before_entry(pc(context), sp(context)) {
+        restore(context, &frame);
+    }
     let touched = || (record.NumberParameters >= 2).then(|| record.ExceptionInformation[1] as u64);
     // Whether what is below the thread's stack is as it was.
     let here = std::ptr::from_ref(&touched) as u64;
@@ -121,6 +126,43 @@ fn pc(context: &CONTEXT) -> u64 {
 #[cfg(target_arch = "aarch64")]
 fn sp(context: &CONTEXT) -> u64 {
     context.Sp
+}
+
+/// Gives the thread the registers of a record of the kernel's entry for interrupts.
+#[cfg(target_arch = "x86_64")]
+fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
+    use crate::interrupt::*;
+    context.R15 = frame[R15];
+    context.R14 = frame[R14];
+    context.R13 = frame[R13];
+    context.R12 = frame[R12];
+    context.Rbp = frame[BP];
+    context.Rbx = frame[BX];
+    context.R11 = frame[R11];
+    context.R10 = frame[R10];
+    context.R9 = frame[R9];
+    context.R8 = frame[R8];
+    context.Rax = frame[AX];
+    context.Rcx = frame[CX];
+    context.Rdx = frame[DX];
+    context.Rsi = frame[SI];
+    context.Rdi = frame[DI];
+    context.Rip = frame[IP];
+    context.EFlags = frame[FLAGS] as u32;
+    context.Rsp = frame[SP];
+}
+
+/// Gives the thread the registers of a record of the kernel's entry for interrupts: x0 to x30,
+/// the stack pointer, the address and the condition flags.
+#[cfg(target_arch = "aarch64")]
+fn restore(context: &mut CONTEXT, frame: &crate::interrupt::Frame) {
+    use crate::interrupt::{PC, PSTATE, SP};
+    const NZCV: u64 = 0xf000_0000;
+    // SAFETY: both views of the union are the general registers, as words.
+    unsafe { context.Anonymous.X.copy_from_slice(&frame[..31]) };
+    context.Sp = frame[SP];
+    context.Pc = frame[PC];
+    context.Cpsr = (context.Cpsr & !(NZCV as u32)) | (frame[PSTATE] & NZCV) as u32;
 }
 
 /// The register of a call's second argument: rsi, or x1.

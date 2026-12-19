@@ -50,6 +50,18 @@ void hosted_no_syscall(struct pt_regs *regs)
 	regs->orig_ax = -1;
 }
 
+/* The call's number is at orig_ax, where guest_syscall() reads it. */
+void hosted_syscall_here(struct pt_regs *regs)
+{
+	regs->orig_ax = __NR_restart_syscall;
+}
+
+void hosted_syscall_broken(struct pt_regs *regs, unsigned long number, unsigned long result)
+{
+	regs->orig_ax = number;
+	regs->ax = result;
+}
+
 /* x86-64's page fault and the bits of its error code. */
 #define HOSTED_PAGE_FAULT	14
 #define HOSTED_FAULT_PRESENT	0x1

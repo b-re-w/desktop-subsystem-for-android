@@ -55,6 +55,27 @@ void hosted_no_syscall(struct pt_regs *regs)
 	regs->syscallno = -1;
 }
 
+/*
+ * guest_syscall() takes the call's number from x8 and its first argument from x0, as the host
+ * hands a call over, so both are put where the thread had them when it made the call.
+ */
+void hosted_syscall_here(struct pt_regs *regs)
+{
+	regs->regs[0] = regs->orig_x0;
+	regs->regs[8] = __NR_restart_syscall;
+}
+
+/*
+ * The host wrote the call's arguments, x8 and pc as for a call that comes here: x0 is still the
+ * first argument, which the result takes the place of.
+ */
+void hosted_syscall_broken(struct pt_regs *regs, unsigned long number, unsigned long result)
+{
+	regs->orig_x0 = regs->regs[0];
+	regs->syscallno = number;
+	regs->regs[0] = result;
+}
+
 /* The exception classes of ESR (bits 31 to 26) that a program's code raises at EL0. */
 #define ESR_CLASS(esr)		(((esr) >> 26) & 0x3f)
 #define ESR_UNKNOWN		0x00
