@@ -107,7 +107,7 @@ target_include_directories(dsa-hwcomposer PRIVATE
     src
     ${REPO_DIR}/subsystems/dsa/guest/channel_link
     ${REPO_DIR}/subsystems/dsa/guest/device_ports
-    ${REPO_DIR}/dsa/graphics/include
+    ${REPO_DIR}/dsx/hal/graphics/include
 )
 # Fetched and generated headers, whose warnings are not ours to fix.
 target_include_directories(dsa-hwcomposer SYSTEM PRIVATE

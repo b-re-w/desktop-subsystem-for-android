@@ -20,7 +20,7 @@
 # run's other jobs passed: only DocumentsUI's own build decides that the artifact exists. Needs
 # GH_TOKEN and GITHUB_REPOSITORY. The APK's record names the patches it was built with, and
 # check-image.py refuses an image whose DocumentsUI was built with other patches than the
-# repository's, so a run made before dsa/apps/documentsui changed is caught there.
+# repository's, so a run made before apps/documentsui changed is caught there.
 set -euo pipefail
 
 major="$1"

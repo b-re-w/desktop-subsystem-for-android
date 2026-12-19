@@ -6,7 +6,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-wxs="$root/dsa/host/platform/windows/installer/dsa.wxs"
+wxs="$root/subsystems/dsa/host/platform/windows/installer/dsa.wxs"
 
 fail() {
     echo "fr19 install folder acl: $*" >&2

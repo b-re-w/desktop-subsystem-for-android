@@ -102,18 +102,18 @@ A desinstalação remove tudo o que o DSA gravou, exceto os dados do Android de 
 <details>
 <summary><b>Compilar a partir do código-fonte</b></summary>
 
-Os crates Rust formam um único workspace em `dsa/`:
+Os crates Rust formam um único workspace em `subsystems/dsa/`:
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 As outras partes têm o próprio build, descrito junto delas:
 
-- o instalador: `dsa/host/platform/windows/installer/README.md`
-- o host do Windows: `dsa/host/platform/windows/README.md`
+- o instalador: `subsystems/dsa/host/platform/windows/installer/README.md`
+- o host do Windows: `subsystems/dsa/host/platform/windows/README.md`
 - o kernel do convidado: `dsa/kernel/`
 - a imagem do Android e os componentes do convidado: `subsystems/dsa/guest/`
 - o caminho gráfico: `dsa/graphics/`
@@ -472,10 +472,10 @@ diagnóstico gerado por `dsa logs collect -o diag.zip` ajuda. O
 | Caminho | O que contém |
 |---|---|
 | `dsx/protocol/` | O protocolo de controle entre convidado e host e seus geradores de código |
-| `dsa/host/core/` | O host neutro em relação à plataforma |
-| `dsa/host/cli/` | O comando `dsa` |
-| `dsa/host/platform/windows/` | O host do Windows, o gerenciador de janelas, o instalador e as DSA Settings |
-| `dsa/host/platform/linux/`, `macos/`, `unix/` | Os hosts do Linux e do macOS e o que eles compartilham |
+| `subsystems/dsa/host/core/` | O host neutro em relação à plataforma |
+| `subsystems/dsa/host/cli/` | O comando `dsa` |
+| `subsystems/dsa/host/platform/windows/` | O host do Windows, o gerenciador de janelas, o instalador e as DSA Settings |
+| `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Os hosts do Linux e do macOS e o que eles compartilham |
 | `dsa/graphics/` | Vulkan remoto, a partir do gfxstream |
 | `subsystems/dsa/guest/` | O agente, o hwcomposer, os serviços de HAL e a configuração da imagem |
 | `dsa/kernel/` | A configuração e o build do kernel do convidado |

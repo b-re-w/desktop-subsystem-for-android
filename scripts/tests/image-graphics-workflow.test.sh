@@ -10,7 +10,7 @@ grep -Fq -- '--graphics-library' "$workflow"
 # The booted image runs the Vulkan CTS subset and opens the OpenGL ES and Vulkan test apps in
 # task windows, with the renderer on Lavapipe, and keeps each case's result.
 grep -Fq 'name: Build the graphics test apps' "$workflow"
-grep -Fq 'dsa/graphics/verify/build-test-apps.sh' "$workflow"
+grep -Fq 'subsystems/dsa/graphics/verify/build-test-apps.sh' "$workflow"
 # The boot checks, the graphics one among them, wait for the booted image, the checks'
 # build and the test apps; the list may name more jobs (the kernel they boot with).
 boot_check_needs="$(awk '/^  boot-check:$/ { job = 1; next } job && /^  [a-z-]+:$/ { exit }

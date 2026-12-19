@@ -137,7 +137,7 @@ lowest client layer sits.
   the channel anew, and after reconnecting to a restarted host renderer.
 
 The emulator's host renderer allows eleven displays in all.
-`dsa/graphics/patches/0005-*.patch` raises that to 64 for displays created by ID, which
+`patches/gfxstream/0005-*.patch` raises that to 64 for displays created by ID, which
 gives 63 task windows; past that a task gets no frames and the hwcomposer logs it.
 
 ## Buffers shared between processes
@@ -145,9 +145,9 @@ gives 63 task windows; past that a task gets no frames and the hwcomposer logs i
 An app's buffer has to reach the same host ColorBuffer in the app, in SurfaceFlinger and
 in the hwcomposer. Without virtio-gpu, a gralloc buffer carries no host resource, so every
 process derives the ColorBuffer handle from the buffer ID minigbm writes into the handle
-(`dsa/graphics/include/dsa_shared_color_buffer.h`). The first process to use the buffer
+(`dsx/hal/graphics/include/dsx_shared_color_buffer.h`). The first process to use the buffer
 creates the ColorBuffer with that handle; the others open it. The guest Vulkan driver does
-the same (`dsa/graphics/patches/0002-*.patch`). Whoever creates it gives it the buffer's
+the same (`patches/mesa/0002-*.patch`). Whoever creates it gives it the buffer's
 own format, from the DRM format minigbm writes into the handle, through the same header:
 the driver binds the buffer's VkImage, made in that format, to the ColorBuffer's memory. The hwcomposer closes its reference when
 SurfaceFlinger can no longer show the buffer, and the host frees whatever a process still
@@ -159,14 +159,14 @@ Without virtio-gpu, nothing moves what a CPU writes into a gralloc buffer to its
 ColorBuffer: a video decoder's pictures, a camera's frames and a layer an app draws in
 software stayed in the guest's memory, and a video played its sound over a green picture.
 So the hwcomposer copies them up (`src/cpu_upload.*`, with the rules in
-`dsa/graphics/include/dsa_cpu_upload.h`):
+`dsx/hal/graphics/include/dsx_cpu_upload.h`):
 
 - A buffer whose usage says a CPU writes it and the GPU does not draw it keeps its
   descriptors when SurfaceFlinger first sends it.
 - At each validate, before SurfaceFlinger draws its client layers, each such layer's planes
   are read through a gralloc CPU lock and sent with `rcUpdateColorBuffer`. The lock needs the
   buffer imported from its handle (`AHardwareBuffer_createFromHandle`, cloning it, with the
-  method number in `dsa/graphics/include/dsa_hardware_buffer_import.h`): a wrong method is
+  method number in `dsx/hal/graphics/include/dsx_hardware_buffer_import.h`): a wrong method is
   refused before the mapper sees the buffer, and nothing is copied up. SurfaceFlinger's own
   graphics driver leaves these copies to the hwcomposer, so a failed copy shows a video as
   green. A failure is logged at its first, then once in 600 with its count. A layer whose
@@ -180,12 +180,12 @@ So the hwcomposer copies them up (`src/cpu_upload.*`, with the rules in
   again once the host has read them: if they changed meanwhile, the ColorBuffer may hold
   something else, and the layer keeps its last picture too. The debug line counts both.
 - A YUV buffer gets a YUV ColorBuffer from a host that lists
-  `ANDROID_EMU_dsa_yuv_color_buffers` (`dsa/graphics/patches/0019-*.patch`), and its planes
+  `ANDROID_EMU_dsa_yuv_color_buffers` (`patches/gfxstream/0019-*.patch`), and its planes
   go up packed as the host's image lays them out. The host's compositor samples RGB images
   only, so a YUV layer is composed by SurfaceFlinger (`CLIENT`), from the same ColorBuffer.
 
 The guest Vulkan driver does the same in the other processes that sample such a buffer, a
-`PixelCopy` or a `TextureView` among them (`dsa/graphics/patches/guest/mesa/0008-*.patch`).
+`PixelCopy` or a `TextureView` among them (`patches/mesa/guest/0008-*.patch`).
 
 ## Display
 
@@ -236,10 +236,10 @@ subsystems/dsa/guest/hwcomposer/test.sh
 
 `build.sh` fetches the pinned sources (`fetch.sh`): the frozen composer3 AIDL definitions
 from `hardware/interfaces`, the binder NDK headers from `frameworks/native`, protobuf 3.21.12,
-and the gfxstream guest tree with DSA's patches (through `dsa/graphics/fetch.sh`). It
+and the gfxstream guest tree with DSA's patches (through `subsystems/dsa/graphics/fetch.sh`). It
 generates the binder code with the Android SDK's `aidl` and builds with the NDK. The
 binary links only `libc`, `libdl`, `liblog` and `libbinder_ndk`; C++ is linked in, because
-the NDK's libc++ is not the platform's. `dsa/graphics/check-guest-driver.py --executable`
+the NDK's libc++ is not the platform's. `subsystems/dsa/graphics/check-guest-driver.py --executable`
 checks every import resolves against the image.
 
 `test.sh` runs the task rules (`tests/task_layout_test.cpp`) and the channel messages

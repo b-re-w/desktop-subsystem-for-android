@@ -1,5 +1,5 @@
 //! A pool's room for files: the host's own pages of a file at addresses that follow the pool's.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 use dsx_memory::{FileMemory, Pool, PAGE, VIEW};
 use std::fs::{File, OpenOptions};
@@ -110,6 +110,8 @@ fn fr51_the_last_piece_of_a_file_is_as_long_as_the_file_and_its_place_is_used_ag
 
     // With nothing shown, nothing of the file is held.
     drop(file);
+    // Windows shortens no file while memory of it is shown; Linux does.
+    #[cfg(windows)]
     assert!(on_disk.file.set_len(PAGE).is_err());
     for piece in 0..ROOM / VIEW {
         pool.hide_file(LEN + piece * VIEW).unwrap();
@@ -121,6 +123,7 @@ fn fr51_the_last_piece_of_a_file_is_as_long_as_the_file_and_its_place_is_used_ag
 }
 
 /// Where the host's record of the addresses at `at` begins, and how many bytes it is of.
+#[cfg(windows)]
 fn record(pool: &Pool, at: u64) -> (u64, u64) {
     use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION};
     // SAFETY: the structure is plain data, and zero is a valid value of it.
@@ -134,6 +137,7 @@ fn record(pool: &Pool, at: u64) -> (u64, u64) {
 }
 
 #[test]
+#[cfg(windows)]
 fn nfr1_places_that_show_nothing_any_more_cost_the_host_one_record() {
     let on_disk = Temporary::new("record", 34, 100);
     let pool = Pool::with_room(LEN, ROOM).unwrap();
@@ -197,4 +201,101 @@ fn fr51_a_file_is_shown_only_in_pieces_of_the_room_and_of_the_file() {
         .unwrap()
         .show_file(LEN, &file, 0, false)
         .is_err());
+}
+
+/// Of the bytes from `at` for `len`, as /proc/self/smaps counts them: those in memory, and those
+/// of them that are this process's own (anonymous) rather than the host's cache of a file.
+#[cfg(target_os = "linux")]
+fn held(pool: &Pool, at: u64, len: u64) -> (u64, u64) {
+    let start = pool.address(at) as u64;
+    let end = start + len;
+    let maps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    let (mut inside, mut resident, mut own) = (false, 0, 0);
+    for line in maps.lines() {
+        let range = line
+            .split_once(' ')
+            .and_then(|(range, _)| range.split_once('-'));
+        if let Some((from, to)) = range {
+            if let (Ok(from), Ok(to)) = (u64::from_str_radix(from, 16), u64::from_str_radix(to, 16))
+            {
+                inside = from < end && to > start;
+                continue;
+            }
+        }
+        let kib = |name: &str| {
+            (line.strip_prefix(name))
+                .and_then(|rest| rest.trim().strip_suffix("kB"))
+                .and_then(|kib| kib.trim().parse::<u64>().ok())
+        };
+        if !inside {
+            continue;
+        }
+        if let Some(rss) = kib("Rss:") {
+            resident += rss << 10;
+        } else if let Some(anonymous) = kib("Anonymous:") {
+            own += anonymous << 10;
+        }
+    }
+    (resident, own)
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn fr51_pages_of_a_file_that_are_read_and_written_are_only_the_hosts_cache() {
+    let on_disk = Temporary::new("cache", 32, 0);
+    let pool = Pool::with_room(LEN, ROOM).unwrap();
+    let file = FileMemory::of(&on_disk.file, true).unwrap();
+    pool.show_file(LEN, &file, 0, false).unwrap();
+    pool.show_file(LEN + VIEW, &file, VIEW, true).unwrap();
+    let mut sum = 0u64;
+    for page in 0..2 * VIEW / PAGE {
+        sum += u64::from(peek(&pool, LEN + page * PAGE));
+    }
+    assert_eq!(sum, (0..32).sum::<u64>());
+    // SAFETY: the page is shown for writing.
+    unsafe { pool.address(LEN + VIEW).write_volatile(99) };
+    let (resident, own) = held(&pool, LEN, 2 * VIEW);
+    assert_eq!(
+        resident,
+        2 * VIEW,
+        "every page that was read is the file's, in memory"
+    );
+    assert_eq!(own, 0, "no page is a copy of the process's own");
+
+    // A piece that shows nothing any more holds nothing.
+    pool.hide_file(LEN).unwrap();
+    pool.hide_file(LEN + VIEW).unwrap();
+    assert_eq!(held(&pool, LEN, 2 * VIEW), (0, 0));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn fr51_a_page_of_a_file_that_the_host_cut_short_reads_as_zeros_to_the_kernel() {
+    let on_disk = Temporary::new("cut", 16, 0);
+    let pool = Pool::with_room(LEN, ROOM).unwrap();
+    let file = FileMemory::of(&on_disk.file, true).unwrap();
+    pool.show_file(LEN, &file, 0, true).unwrap();
+    assert_eq!(peek(&pool, LEN + 5 * PAGE), 5);
+    on_disk.file.set_len(2 * PAGE).unwrap();
+    // A page still inside the file is never made zeros: the host refuses it only when it cannot
+    // read it, which stays a fault.
+    assert!(!pool.zero_cut_page(pool.address(LEN + PAGE) as u64));
+    assert!(!pool.zero_cut_page(pool.address(LEN + 2 * PAGE) as u64 - 1));
+    assert_eq!(peek(&pool, LEN + PAGE), 1);
+    // The host faults for the page after the new end; the kernel's fault handler has zeros put
+    // there in its place, and the pages before stay the file's.
+    assert!(pool.zero_cut_page(pool.address(LEN + 5 * PAGE) as u64 + 7));
+    assert_eq!(peek(&pool, LEN + 5 * PAGE), 0);
+    // SAFETY: the page is this process's own now.
+    unsafe { pool.address(LEN + 5 * PAGE).write_volatile(1) };
+    assert_eq!(peek(&pool, LEN + 5 * PAGE), 1);
+    assert_eq!(peek(&pool, LEN + PAGE), 1);
+    // Places that are not the room are not touched.
+    assert!(!pool.zero_cut_page(pool.address(LEN - PAGE) as u64));
+    assert!(!pool.zero_cut_page(pool.address(0) as u64 - 1));
+    assert!(!pool.zero_cut_page(pool.address(LEN) as u64 + ROOM));
+    // Nor is a piece that shows nothing, past any file's end or not.
+    assert!(!pool.zero_cut_page(pool.address(LEN + VIEW) as u64));
+    pool.hide_file(LEN).unwrap();
+    assert!(!pool.zero_cut_page(pool.address(LEN + 6 * PAGE) as u64));
 }
