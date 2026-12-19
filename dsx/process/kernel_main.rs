@@ -49,15 +49,15 @@
 
 use std::process::ExitCode;
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "devices.mingw.rs"]
 mod devices;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[path = "service_pipe.mingw.rs"]
 mod service_pipe;
 
 /// Files of the host the kernel's process reads besides its own.
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 struct Reads<'a> {
     /// The archive of the guest's first files.
     first_files: Option<&'a std::path::Path>,
@@ -65,7 +65,7 @@ struct Reads<'a> {
     app_programs: Option<&'a std::path::Path>,
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn inside(
     name: &str,
     machine: &[String],
@@ -146,7 +146,7 @@ fn inside(
     Ok(ended)
 }
 
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn main() -> ExitCode {
     use dsx_kernel::links::{Keeper, Program};
     use dsx_kernel::start::{run_image, Ended, Options};
@@ -405,7 +405,7 @@ fn main() -> ExitCode {
 /// no guest process maps, which is the kernel's own, and how much guest processes share. With
 /// the private memory of each guest process, that is all the guest uses, each page counted once.
 /// The thread only waits for the event.
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn tell_memory_when_asked(guests: &'static dsx_process::guests::Guests) {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
@@ -444,7 +444,7 @@ fn tell_memory_when_asked(guests: &'static dsx_process::guests::Guests) {
     }
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[cfg(not(all(windows, any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn main() -> ExitCode {
     eprintln!("this host has no compartments to run a guest's processes in yet");
     ExitCode::from(2)

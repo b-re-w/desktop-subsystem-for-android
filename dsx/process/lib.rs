@@ -14,6 +14,8 @@
 //! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
 //!   answers the kernel's calls with host processes.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
+//! - `registers`: a guest thread's registers on the processor this is built for, as the kernel
+//!   keeps them and as its compartment does.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
 //! - [`sign`]: the user's sign-in for a proxy that asks for it, made beside the container.
@@ -24,20 +26,26 @@ pub mod awake;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod contain;
 pub mod follower;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub mod guest;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub mod guests;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 pub mod kernel;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod names;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod proxy;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "registers_x86_64.rs"]
+mod registers;
+#[cfg(all(windows, target_arch = "aarch64"))]
+#[path = "registers_aarch64.rs"]
+mod registers;
 pub mod session;
 #[cfg(windows)]
 pub mod sign;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(all(windows, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod socket;
 mod start;
 #[cfg(windows)]

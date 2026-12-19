@@ -14,11 +14,11 @@
 //! when the kernel reads or writes it or maps it for another process too.
 
 use crate::kernel::Guest;
+use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::owners::{Owner, Owners};
-use dsx_kernel::spaces::{self, Left, Registers, Spaces};
+use dsx_kernel::spaces::{Left, Registers, Spaces, DEBUG_WORDS};
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Socket;
-use dsx_syscall::x86_64::{self, FRAME as GUEST_FRAME};
 use dsx_syscall::{Channel, Frame, Reply, Request};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -26,44 +26,6 @@ use std::os::windows::io::IntoRawHandle;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-
-/// Where each register of a guest thread's frame ([`x86_64::FRAME`]) is among the kernel's.
-const IN_KERNEL: [usize; GUEST_FRAME.len()] = [
-    spaces::AX,
-    spaces::CX,
-    spaces::DX,
-    spaces::BX,
-    spaces::SP,
-    spaces::BP,
-    spaces::SI,
-    spaces::DI,
-    spaces::R8,
-    spaces::R9,
-    spaces::R10,
-    spaces::R11,
-    spaces::R12,
-    spaces::R13,
-    spaces::R14,
-    spaces::R15,
-    spaces::IP,
-    spaces::FLAGS,
-    spaces::FS_BASE,
-    spaces::GS_BASE,
-];
-
-fn to_frame(registers: &Registers) -> Box<Frame> {
-    let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
-    for (word, &place) in frame.iter_mut().zip(&IN_KERNEL) {
-        *word = registers[place];
-    }
-    Box::new(frame)
-}
-
-fn from_frame(frame: &Frame, registers: &mut Registers) {
-    for (&word, &place) in frame.iter().zip(&IN_KERNEL) {
-        registers[place] = word;
-    }
-}
 
 /// The runs of pages as a space is to have them ([`Guests::placed`]), and those of them that
 /// were new to the kernel.
@@ -777,7 +739,7 @@ impl Spaces for Guests {
     }
 
     fn addresses(&self) -> (u64, u64) {
-        (x86_64::USER_START, x86_64::USER_END)
+        registers::ADDRESSES
     }
 
     fn open(&self, queue_at: u64, queue_pages: u64) -> Option<u64> {
@@ -1304,7 +1266,7 @@ impl Spaces for Guests {
         if set {
             known.owed = Owed::Frame(to_frame(registers));
         } else if matches!(known.owed, Owed::Result) {
-            known.owed = Owed::Returned(registers[spaces::AX]);
+            known.owed = Owed::Returned(registers[registers::RESULT]);
         }
         // Before it looks for changes, for `settle`. From here an interrupt takes the
         // thread out of its code, too.
@@ -1332,11 +1294,7 @@ impl Spaces for Guests {
         self.running().remove(&processor);
         match request {
             Some(Request::Syscall(call)) => {
-                registers[spaces::ORIG_AX] = call.number;
-                for (&place, argument) in spaces::ARGUMENTS.iter().zip(call.arguments) {
-                    registers[place] = argument;
-                }
-                registers[spaces::IP] = call.next;
+                registers::take_call(&call, registers);
                 known.owed = Owed::Result;
                 Left::Syscall
             }
@@ -1352,14 +1310,12 @@ impl Spaces for Guests {
                     execute,
                 },
             },
-            Some(Request::Fault { vector }) => Left::Fault {
-                vector: vector.into(),
-            },
-            Some(Request::Debug { status }) => Left::Debug { status },
             // An interrupt took it out, or one did a while ago and the thread had already
             // left for something else: the kernel looks at what waits and runs it again.
             Some(Request::Stopped) => Left::Interrupt,
-            _ => Left::Gone,
+            // The processor's own exception, as its kind of processor tells it.
+            Some(request) => registers::exception(&request).unwrap_or(Left::Gone),
+            None => Left::Gone,
         }
     }
 
@@ -1385,7 +1341,7 @@ impl Spaces for Guests {
         };
         from_frame(&frame, registers);
         if let Owed::Returned(result) = known.owed {
-            registers[spaces::AX] = result;
+            registers[registers::RESULT] = result;
         }
         true
     }
@@ -1418,14 +1374,12 @@ impl Spaces for Guests {
         known.channel.next() == Some(Request::ExtendedSet { taken: true })
     }
 
-    fn set_debug(&self, thread: u64, registers: [u64; 5]) -> bool {
+    fn set_debug(&self, thread: u64, words: [u64; DEBUG_WORDS]) -> bool {
         let Some((_, known)) = self.thread(thread) else {
             return false;
         };
         let known = locked(&known);
-        known.channel.reply(Reply::SetDebug(registers));
+        known.channel.reply(registers::debug_reply(words));
         known.channel.next() == Some(Request::DebugSet { taken: true })
     }
 }
-
-const _: () = assert!(x86_64::USER_START % PAGE == 0 && x86_64::USER_END % PAGE == 0);

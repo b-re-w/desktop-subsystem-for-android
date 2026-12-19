@@ -10,12 +10,12 @@
 //! a thread out of its compartment, and one on the process's control channel, to start the
 //! threads the kernel asks for, and those that answer names.
 
+use crate::registers;
 use crate::socket::HostSocket;
 use crate::Start;
 use crate::{names, proxy};
 use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
-use dsx_syscall::x86_64::{self, Reg, Value};
-use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, Stops, SyscallTrap};
+use dsx_syscall::{Channel, Compartment, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -102,7 +102,8 @@ fn word_op(word: &AtomicU32, op: u32, operand: u32, expected: u32) -> Option<u32
     })
 }
 
-/// More than any processor's XSAVE area: a longer one is not an area.
+/// More than any processor's extended state: an XSAVE area, or an ARM64 thread's records with
+/// SVE registers of 2048 bits. A longer one is not an area.
 const EXTENDED_MOST: u64 = 64 << 10;
 
 fn run(start: Start) -> Result<i32, Failure> {
@@ -217,7 +218,7 @@ fn end_with(ended: Result<Option<i32>, Failure>) {
 /// process ends with; `None` means only this thread ended.
 fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
     let compartment = &process.compartment;
-    let mut thread = compartment.thread(x86_64::USER_START, x86_64::USER_START)?;
+    let mut thread = compartment.thread(registers::START, registers::START)?;
 
     // The last thread that began to wait finds that the others wait for as long already. A wait
     // may end a little early, so this does not ask for all of it.
@@ -242,23 +243,17 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
         // already changed.
         process.apply()?;
         match reply {
-            Reply::Return(result) => thread.set(&[(Reg::Rax, Value::Word(result))])?,
+            Reply::Return(result) => registers::set_result(&thread, result)?,
             Reply::Resume => {}
             Reply::Apply => {
                 request = Request::Applied;
                 continue;
             }
             Reply::WantFrame => {
-                let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
-                frame[..x86_64::FRAME.len()].copy_from_slice(&thread.frame()?);
-                request = Request::Frame(Box::new(frame));
+                request = Request::Frame(registers::frame(&thread)?);
                 continue;
             }
-            Reply::SetFrame(frame) => {
-                let mut registers = [0; x86_64::FRAME.len()];
-                registers.copy_from_slice(&frame[..x86_64::FRAME.len()]);
-                thread.set_frame(&registers)?;
-            }
+            Reply::SetFrame(frame) => registers::set_frame(&mut thread, &frame)?,
             Reply::WantExtended { at, len } => {
                 let area = thread.extended()?;
                 let _awake = compartment.awake()?;
@@ -266,7 +261,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 let fits = area.len() as u64 <= len && process.pool.write(at, &area).is_ok();
                 request = Request::Extended {
                     len: if fits { area.len() as u64 } else { 0 },
-                    features: thread.features(),
+                    features: registers::features(&thread),
                 };
                 continue;
             }
@@ -279,16 +274,18 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 request = Request::ExtendedSet { taken };
                 continue;
             }
-            Reply::SetDebug(registers) => {
-                // A processor that refuses them leaves the thread as it was: the kernel hears so.
+            // A processor that refuses them leaves the thread as it was: the kernel hears so. Each
+            // kind of processor takes its own kernel's registers alone.
+            Reply::SetDebug(words) => {
                 request = Request::DebugSet {
-                    taken: thread.set_debug(registers).unwrap_or(false),
+                    taken: registers::set_debug(&thread, words),
                 };
                 continue;
             }
-            // An ARM64 kernel's registers, which this processor has none of.
-            Reply::SetDebugPairs(_) => {
-                request = Request::DebugSet { taken: false };
+            Reply::SetDebugPairs(pairs) => {
+                request = Request::DebugSet {
+                    taken: registers::set_debug_pairs(&thread, &pairs),
+                };
                 continue;
             }
             Reply::Renew {
@@ -347,34 +344,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             Reply::End => return Ok(None),
             Reply::Exit(status) => return Ok(Some(status)),
         }
-        request = match thread.run()? {
-            Exit::Syscall => {
-                let registers = thread.get(&x86_64::SYSCALL)?;
-                Request::Syscall(Call {
-                    number: registers[0],
-                    arguments: std::array::from_fn(|index| registers[index + 1]),
-                    next: registers[7],
-                })
-            }
-            Exit::Memory {
-                address,
-                write,
-                execute,
-            } => Request::Memory {
-                address,
-                write,
-                execute,
-            },
-            Exit::Fault { vector: 1 } => Request::Debug {
-                status: thread.debug_status(),
-            },
-            Exit::Fault { vector } => Request::Fault { vector },
-            Exit::Stopped => Request::Stopped,
-            Exit::Broken { reason } => {
-                return Err(
-                    format!("the hypervisor cannot run the thread (reason {reason})").into(),
-                )
-            }
-        };
+        let exit = thread.run()?;
+        request = registers::request(&thread, exit)?;
     }
 }
