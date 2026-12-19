@@ -57,11 +57,17 @@ impl WidgetTrees for ServiceTrees {
 pub struct ServiceWatch(pub dsa_host_core::host_api::AccessibilityStream);
 
 /// Sends on a watch over DSA's local API.
-struct ServiceSender<'a>(&'a mut dsa_host_core::host_api::AccessibilitySender);
+pub struct ServiceSender<'a>(pub &'a mut dsa_host_core::host_api::AccessibilitySender);
 
 impl TreeSender for ServiceSender<'_> {
     fn perform(&mut self, action: &ActionRequest) -> Result<(), String> {
         self.0.perform(action).map_err(|why| why.to_string())
+    }
+
+    fn set_listening(&mut self, listening: bool) -> Result<(), String> {
+        self.0
+            .set_listening(listening)
+            .map_err(|why| why.to_string())
     }
 }
 

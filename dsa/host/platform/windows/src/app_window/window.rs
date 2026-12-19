@@ -3234,8 +3234,12 @@ impl Ui {
                 size,
                 self.setup.input.clone(),
                 self.setup.tasks.clone(),
-                self.setup.accessibility.clone(),
+                self.setup.accessibility.clone().map(|connect| {
+                    Arc::new(super::accessibility::ServiceTaskTrees::new(connect))
+                        as crate::ui_automation::AppTrees
+                }),
                 self.setup.logger.clone(),
+                &crate::ui_automation::DSA_TREE_LOOKS,
             )),
             accessibility_due: Cell::new(None),
             max_client: Cell::new(None),

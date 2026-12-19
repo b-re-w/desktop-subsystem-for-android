@@ -25,6 +25,9 @@ pub fn is_content_element(node: &Node, name: &str) -> bool {
 pub const DSA_TREE_LOOKS: TreeLooks = TreeLooks {
     role: android_role,
     framework: "Android",
+    description: "Desktop Subsystem for Android",
+    toast_activity: "dsa.android.toast",
+    announcement_activity: "dsa.android.announcement",
     names: &crate::window_names::DSA_WINDOW_NAMES,
 };
 

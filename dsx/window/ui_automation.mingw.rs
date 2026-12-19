@@ -7,6 +7,7 @@
 
 use crate::accessibility::{ActionRequest, GuestAccessibility, Node, NodeAction, Role};
 use crate::window_names::WindowNames;
+use dsx_process::follower::ServiceStarts;
 use dsx_protocol::queue::Bell;
 use dsx_transport::Stop;
 use std::mem::ManuallyDrop;
@@ -535,6 +536,12 @@ pub struct TreeLooks {
     pub role: fn(&Node) -> Role,
     /// The framework UI Automation names for every node (`UIA_FrameworkIdPropertyId`).
     pub framework: &'static str,
+    /// What a task window's tree says provides it (`UIA_ProviderDescriptionPropertyId`).
+    pub description: &'static str,
+    /// The activity a toast is raised as (`UiaRaiseNotificationEvent`).
+    pub toast_activity: &'static str,
+    /// The activity any other announcement is raised as.
+    pub announcement_activity: &'static str,
     /// The names of the window code, for its threads.
     pub names: &'static WindowNames,
 }
@@ -562,6 +569,8 @@ pub enum TreeTurn {
 pub trait TreeSender {
     /// Asks for an action on a node; its result comes through the watch.
     fn perform(&mut self, action: &ActionRequest) -> Result<(), String>;
+    /// Tells the guest whether a screen reader listens, so it sends changes at once.
+    fn set_listening(&mut self, listening: bool) -> Result<(), String>;
 }
 
 /// What a watch calls with each thing that came ([`TreeWatch::follow`]).
@@ -584,6 +593,17 @@ pub trait TreeWatch: Send {
         turn: &mut TreeTurnFn<'_>,
     ) -> Result<TreeTurn, String>;
 }
+
+/// The subsystem's service, as a task window's accessibility watch reaches it.
+pub trait TaskTrees: Send + Sync {
+    /// The service's starts, which a watch waits for when the service is not there.
+    fn starts(&self) -> Box<dyn ServiceStarts>;
+    /// Watches the tree of task `task_id` on a new connection.
+    fn watch(&self, task_id: i32) -> Result<Box<dyn TreeWatch>, String>;
+}
+
+/// A task window's way to the service's trees, shared by the windows of a program.
+pub type AppTrees = std::sync::Arc<dyn TaskTrees>;
 
 /// Whether Windows says a screen reader is on (`SPI_GETSCREENREADER`, which Narrator, NVDA and
 /// JAWS set).
