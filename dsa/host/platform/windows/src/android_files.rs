@@ -16,6 +16,7 @@
 //! path is checked first ([`reachable`]), and a path that does not answer is an error the user
 //! sees.
 
+#[cfg(windows)]
 pub use dsx_files::guest_view::host::LOCATION;
 
 /// The argument that has the window host open Android's files in Explorer.
@@ -61,6 +62,7 @@ pub const NAVIGATION_SORT_ORDER: u32 = 0x78;
 
 /// The value an earlier version kept beside the entry, with the user's key for a loopback
 /// address that no longer exists: it is removed.
+#[cfg(windows)]
 const OLD_KEY_VALUE: &str = "DsaFilesKey";
 
 /// The value of the entry that holds the DSA release that wrote it. A new release differs,
@@ -403,8 +405,10 @@ mod tests {
 
     #[test]
     fn fr29_android_shows_in_the_navigation_pane_at_the_guest_file_view() {
-        let door = LOCATION.to_string();
-        assert_eq!(door, r"\\dsx\Android");
+        // The file view is served on Windows only; the entry for it is the same text everywhere.
+        let door = r"\\dsx\Android".to_string();
+        #[cfg(windows)]
+        assert_eq!(LOCATION, door);
         let values = navigation_values(r"C:\Program Files\DSA\dsa-app-window.exe", &door);
         let value = |subkey: &str, name: Option<&str>| {
             values
