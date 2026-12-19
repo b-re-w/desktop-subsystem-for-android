@@ -499,7 +499,9 @@ fn fr44_a_copy_for_one_process_is_in_its_own_memory() {
 #[test]
 fn nfr1_the_kernels_own_pieces_are_told_apart_from_those_processes_share() {
     let Some(guest) = Adders::new() else { return };
-    let (_, thread) = guest.process(0);
+    let (space, thread) = guest.process(0);
+    // The code adds to the word at `DATA_AT`, so a page is there, as the process's own.
+    guest.hand_out(space);
     assert_eq!(guest.add(thread), Left::Syscall);
     guest.pool.commit(32 * PAGE, PAGE).unwrap();
     let shared = KernelMemory {
@@ -530,6 +532,8 @@ fn nfr1_the_kernels_own_pieces_are_told_apart_from_those_processes_share() {
 fn nfr1_a_piece_of_one_process_alone_counts_as_its_own() {
     let Some(guest) = Adders::new() else { return };
     let (space, thread) = guest.process(0);
+    // The code adds to the word at `DATA_AT`, so a page is there, as the process's own.
+    guest.hand_out(space);
     assert_eq!(guest.add(thread), Left::Syscall);
     guest.guests.own_piece(0, Some(space));
     assert_eq!(
@@ -541,7 +545,11 @@ fn nfr1_a_piece_of_one_process_alone_counts_as_its_own() {
         },
         "the piece holds the pages of the one process given it"
     );
-    let (_, other) = guest.process(1);
+    let (made, other) = guest.process(1);
+    // A page of the other process's own, in the same piece.
+    let page = PAGE_AT + PAGE;
+    guest.guests.owners().unwrap().set(page, Owner::New);
+    guest.guests.map(made, DATA_AT, 1, page, Access::READ_WRITE);
     assert_eq!(guest.add(other), Left::Syscall);
     assert_eq!(
         guest.guests.memory(),
