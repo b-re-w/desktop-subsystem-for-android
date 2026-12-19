@@ -2,6 +2,60 @@
 //!
 //! On a Linux host a guest process reads that clock without the guest's kernel (the call
 //! passes), so the kernel's clock is that same clock: the two never disagree.
+//!
+//! The timer's wait on Linux is a condition variable's: the standard library's waits on a futex
+//! with a deadline in nanoseconds, which the host's kernel keeps with a high-resolution timer
+//! (late by the thread's timer slack at most, 50 µs by default).
+
+use std::io;
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Instant;
+
+/// What the kernel's timer thread sleeps on until the first time a processor asked for, or
+/// until a processor asks for another.
+pub(super) struct Alarm {
+    rung: Condvar,
+}
+
+impl Alarm {
+    pub(super) fn new() -> io::Result<Alarm> {
+        Ok(Alarm {
+            rung: Condvar::new(),
+        })
+    }
+
+    /// Wakes the timer thread: a processor asked for another time, or the kernel is gone. The
+    /// change it tells of was made under the lock the timer thread waits with, so a timer thread
+    /// that has not begun to wait yet finds it.
+    pub(super) fn ring(&self) {
+        self.rung.notify_one();
+    }
+
+    /// Lets go of `held`, sleeps until `until` (with none, for good) or until [`ring`], and
+    /// takes the lock again. It may also return earlier; the caller looks at the time again.
+    ///
+    /// [`ring`]: Alarm::ring
+    pub(super) fn wait<'a, T>(
+        &self,
+        held: MutexGuard<'a, T>,
+        _lock: &'a Mutex<T>,
+        until: Option<Instant>,
+    ) -> MutexGuard<'a, T> {
+        match until {
+            None => self
+                .rung
+                .wait(held)
+                .unwrap_or_else(|held| held.into_inner()),
+            Some(until) => {
+                let left = until.saturating_duration_since(Instant::now());
+                match self.rung.wait_timeout(held, left) {
+                    Ok((held, _)) => held,
+                    Err(held) => held.into_inner().0,
+                }
+            }
+        }
+    }
+}
 
 /// The host's monotonic clock, in nanoseconds.
 pub(super) fn monotonic() -> u64 {
