@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
-use dsa_host_core::drag::{DragConnection, DragContent, DragOffer};
-use dsx_window::program_names::names;
+use crate::drag::{DragConnection, DragContent, DragOffer};
+use crate::program_names::names;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};

@@ -32,6 +32,7 @@ sha2 = "0.11"
 # The frame surfaces (IOSurface) are made through Objective-C messages, and the Mach service
 # that hands them to window hosts takes only messages from the user's own processes (geteuid).
 objc2 = "0.6"
+block2 = "0.6"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]

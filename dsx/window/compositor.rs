@@ -94,6 +94,9 @@ pub mod grown_window;
 #[path = "compositor/hosts.mingw.rs"]
 pub mod hosts;
 pub mod idle_device;
+#[cfg(target_os = "macos")]
+#[path = "compositor/key_map.macos.rs"]
+pub mod key_map;
 #[cfg(windows)]
 #[path = "compositor/log.mingw.rs"]
 pub mod log;

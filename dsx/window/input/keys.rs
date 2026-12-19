@@ -2,7 +2,7 @@
 //! where it sits on an ANSI keyboard, whatever the layout) as the guest's key code, and its
 //! modifier flags as the guest's locks.
 
-use dsa_host_core::keys::{keycode, meta};
+use crate::keys::{keycode, meta};
 
 /// `NSEventModifierFlagCapsLock`.
 pub const FLAG_CAPS_LOCK: u64 = 1 << 16;

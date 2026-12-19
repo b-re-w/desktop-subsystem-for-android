@@ -1,8 +1,8 @@
 //! The keyboard to touch map on an app's windows: the window host's side of
-//! [`dsa_host_core::key_map_windows::KeyMapWindows`].
+//! [`crate::key_map_windows::KeyMapWindows`].
 //!
 //! The window host watches the user's maps on the service's local API
-//! ([`dsa_host_core::key_map_follow`]), so the Games page's switch, an import or a deletion
+//! ([`crate::key_map_follow`]), so the Games page's switch, an import or a deletion
 //! reaches open windows the moment it is made. What the map does with each key and mouse
 //! button, the shortcuts, the editor and what shows over the game are core's; this file is the
 //! AppKit part. Each task view hands its keys and its right, middle, back and forward buttons
@@ -34,18 +34,18 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use dsa_host_core::input::InputEvent;
-use dsa_host_core::key_map::{
+use crate::input::InputEvent;
+use crate::key_map::{
     EditorPart, KeyMap, KeyMapModel, KeyMapOwner, MapEnd, Modifiers, PadInput, ShortcutStyle,
 };
-use dsa_host_core::key_map_follow::{KeyMapFeed, Log};
-use dsa_host_core::key_map_overlay::{paint_prims, TextImage};
-use dsa_host_core::key_map_windows::{
+use crate::key_map_follow::{KeyMapFeed, Log};
+use crate::key_map_overlay::{paint_prims, TextImage};
+use crate::key_map_windows::KeyMapWindows;
+use crate::key_map_windows::{
     EditorCommand, EditorMenu, EditorMenuEntry, Effects, MouseState, TaskFrame,
 };
+use crate::program_names::names;
 use dsx_base::ui_text::key_map::{hud_text, key_map_text};
-use dsx_window::key_map_windows::KeyMapWindows;
-use dsx_window::program_names::names;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
@@ -79,7 +79,7 @@ struct TitleCells {
     view: Retained<AnyObject>,
     layer: Retained<AnyObject>,
     /// The cells, in the view's pixels from its top left, and the display's scale.
-    laid_out: dsa_host_core::key_map_hud::KeyMapCells,
+    laid_out: crate::key_map_hud::KeyMapCells,
     offset: i32,
     scale: f64,
 }
@@ -332,7 +332,7 @@ pub fn text_field(task_id: i32, focused: bool) {
 }
 
 /// The window can no longer count on hearing the releases of what the map holds: the touches
-/// the map holds lift, as [`dsa_host_core::key_map::TouchMapper::end`] says for `why`.
+/// the map holds lift, as [`crate::key_map::TouchMapper::end`] says for `why`.
 pub fn ended(task_id: i32, why: MapEnd) {
     call(|host, frame| host.ended(task_id, why, frame));
 }
@@ -353,11 +353,7 @@ pub fn view_lost(task_id: i32) {
 /// as the keyboard's would there: through the window's key map, which touches for a key it takes and sends the
 /// others to the app as key events. How the window took them, for the press's answer; `None`
 /// when no key map runs for the window, and the caller sends the keys to the app itself.
-pub fn press_keys(
-    task_id: i32,
-    key_codes: &[u32],
-    down: bool,
-) -> Option<dsa_host_core::keys::KeysOutcome> {
+pub fn press_keys(task_id: i32, key_codes: &[u32], down: bool) -> Option<crate::keys::KeysOutcome> {
     with_state(|state| {
         if !state.host.has(task_id) {
             return None;
@@ -429,7 +425,7 @@ pub fn key(task_id: i32, code: u32, down: bool, flags: u64) -> bool {
     .unwrap_or(false)
 }
 
-/// The bit of [`dsa_host_core::input::buttons`] of AppKit's button `number`, for the buttons a
+/// The bit of [`crate::input::buttons`] of AppKit's button `number`, for the buttons a
 /// map can work: the right one, the middle one, back and forward, and the left one, which works
 /// its control only while the mouse view is on and is the app's click otherwise.
 pub fn map_button(number: isize) -> Option<u32> {
@@ -443,7 +439,7 @@ pub fn map_button(number: isize) -> Option<u32> {
     }
 }
 
-/// A mouse button of the window (a bit of [`dsa_host_core::input::buttons`]) went down or up:
+/// A mouse button of the window (a bit of [`crate::input::buttons`]) went down or up:
 /// whether the map took it. `view_has_mouse` says whether the window's pointer is locked for
 /// the mouse view now, which the left button's control needs.
 pub fn mouse(task_id: i32, button: u32, down: bool, view_has_mouse: bool) -> bool {
@@ -477,9 +473,9 @@ pub fn wheel(task_id: i32, notches: f32) -> bool {
         return false;
     }
     let button = if notches > 0.0 {
-        dsa_host_core::key_map::WHEEL_UP
+        crate::key_map::WHEEL_UP
     } else {
-        dsa_host_core::key_map::WHEEL_DOWN
+        crate::key_map::WHEEL_DOWN
     };
     if editing(task_id) {
         call(|host, _| host.editor_button(task_id, button));
@@ -693,8 +689,8 @@ impl State {
     /// them to the title bar, or takes them away when its app has no map. They stand at the
     /// right end of the title bar, as an accessory of the window's own.
     fn title_cells(&mut self, task_id: i32) {
-        use dsa_host_core::compositor::caption::CaptionLayout;
-        use dsa_host_core::key_map_hud::{shifted, KeyMapCells};
+        use crate::compositor::caption::CaptionLayout;
+        use crate::key_map_hud::{shifted, KeyMapCells};
         let shown = self.host.caption(task_id);
         let words = *self.host.words();
         let Some(window) = self.windows.get_mut(&task_id) else {
@@ -923,10 +919,10 @@ unsafe extern "C-unwind" fn cells_mouse_up(this: &AnyObject, _: Sel, event: *mut
 unsafe fn cells_accessible(
     cells: &TitleCells,
     height: u32,
-    language: dsa_host_core::ui_language::UiLanguage,
+    language: dsx_base::ui_language::UiLanguage,
 ) -> Result<(), String> {
-    use dsa_host_core::compositor::caption::CaptionKind;
-    use dsa_host_core::ui_text::caption::caption_name;
+    use crate::compositor::caption::CaptionKind;
+    use crate::compositor::caption_names::caption_name;
     let element_class = cell_element_class()?;
     let array: Allocated<AnyObject> = msg_send![class(c"NSMutableArray")?, alloc];
     let array: Option<Retained<AnyObject>> = msg_send![array, init];
@@ -963,7 +959,7 @@ unsafe fn cells_accessible(
 
 /// VoiceOver pressed a key map cell of the title bar: it acts as a click on it does.
 unsafe extern "C-unwind" fn cell_press(this: &AnyObject, _: Sel) -> Bool {
-    use dsa_host_core::key_map_hud::KeyMapCell;
+    use crate::key_map_hud::KeyMapCell;
     let identifier: *mut AnyObject = msg_send![this, accessibilityIdentifier];
     let parent: *mut AnyObject = msg_send![this, accessibilityParent];
     let Some(cell) = crate::objc::string_of(identifier)
