@@ -17,7 +17,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::caption::BandSample;
+use crate::compositor::caption::BandSample;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_shm::Format;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
@@ -35,11 +35,11 @@ use wayland_protocols::wp::viewporter::client::{
 use super::shm::ShmBuffer;
 use super::State;
 use crate::compositor::dmabuf_read::{read_linear, DmabufReader, Imported, Rows};
-use crate::compositor::frames::{
+use crate::compositor::drawn_title_bar::rows_band_sample;
+use crate::compositor::task_frames::{
     app_rows, band_probe_rows, Frame, GpuFrame, GpuImage, DRM_FORMAT_MOD_LINEAR,
 };
-use crate::compositor::title_bar::rows_band_sample;
-use dsx_window::program_names::names;
+use crate::program_names::names;
 
 /// How often a GPU frame's band is sampled, at most: the app's top color changes with its
 /// screens, not with every frame, and each sample waits for the GPU.

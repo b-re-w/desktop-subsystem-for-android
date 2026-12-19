@@ -3,12 +3,12 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::caption::{CaptionButton, CaptionHit};
-use dsa_host_core::compositor::window_hosts::FromHost;
-use dsa_host_core::input::{buttons, ContactPhase, PointerTool, WindowInput};
-use dsa_host_core::key_map::MapEnd;
-use dsa_host_core::keys::{keycode, KeyInput};
-use dsa_host_core::pointer_lock::RawMouse;
+use crate::compositor::caption::{CaptionButton, CaptionHit};
+use crate::compositor::window_hosts::FromHost;
+use crate::input::{buttons, ContactPhase, PointerTool, WindowInput};
+use crate::key_map::MapEnd;
+use crate::keys::{keycode, KeyInput};
+use crate::pointer_lock::RawMouse;
 use wayland_client::protocol::{
     wl_keyboard::{self, WlKeyboard},
     wl_pointer::{self, WlPointer},
@@ -37,9 +37,11 @@ use super::menu::{MenuPlace, MenuSurface};
 use super::shm::ShmBuffer;
 use super::widgets::WidgetSurface;
 use super::{task_of, Event, State};
-use crate::compositor::window_menu::{desktop_menu_point, opens_window_menu, size_edge, MoveSize};
-use crate::input::keymap::{self, evdev_key, guest_key};
-use crate::input::pointer::{evdev_button, mouse_button, window_hit, Scroll, WindowHit};
+use crate::compositor::drawn_window_menu::{
+    desktop_menu_point, opens_window_menu, size_edge, MoveSize,
+};
+use crate::input::seat_keys::{self as keymap, evdev_key, guest_key};
+use crate::input::seat_pointer::{evdev_button, mouse_button, window_hit, Scroll, WindowHit};
 use crate::input::xkb::Typed;
 
 /// How long two clicks on the title bar may be apart to count as a double click.
@@ -159,7 +161,7 @@ impl State {
         time.wrapping_add(now.saturating_duration_since(at).as_millis() as u32)
     }
 
-    pub(crate) fn pointer_input(&mut self, task_id: i32, input: WindowInput) {
+    pub fn pointer_input(&mut self, task_id: i32, input: WindowInput) {
         let Some(window) = self.windows.get_mut(&task_id) else {
             return;
         };
@@ -260,11 +262,11 @@ impl State {
         };
         let (x, y) = geometry.to_guest(inside);
         self.events.send(Event::DragOut {
-            out: dsa_host_core::drag::DragOut {
+            out: crate::drag::DragOut {
                 task_id,
                 x,
                 y,
-                tool: dsa_protocol::control::PointerTool::Mouse as i32,
+                tool: dsx_protocol::control::PointerTool::Mouse as i32,
                 pointer_id: 0,
             },
             serial: self.data_state.press_serial,
@@ -525,9 +527,9 @@ impl State {
     pub fn title_bar_action(
         &mut self,
         task_id: i32,
-        action: crate::compositor::title_bar::TitleAction,
+        action: crate::compositor::drawn_title_bar::TitleAction,
     ) {
-        use crate::compositor::title_bar::TitleAction;
+        use crate::compositor::drawn_title_bar::TitleAction;
         if let TitleAction::KeyMap(cell) = action {
             // Only while the band shows the cells, as a click finds them.
             let shown = self.windows.get(&task_id).is_some_and(|window| {
@@ -637,7 +639,7 @@ impl State {
             return;
         };
         self.send_key(task_id, key_code, down, time);
-        if down && dsa_host_core::keys::meta::of_modifier(key_code) == 0 {
+        if down && crate::keys::meta::of_modifier(key_code) == 0 {
             self.start_repeat(code, Repeating::Key(key_code));
         }
     }
@@ -709,7 +711,7 @@ impl State {
         let Some(window) = self.windows.get_mut(&task_id) else {
             return;
         };
-        let mut events: Vec<dsa_host_core::input::InputEvent> = window
+        let mut events: Vec<crate::input::InputEvent> = window
             .keys
             .release_all(time)
             .into_iter()
@@ -763,7 +765,7 @@ impl State {
                 ChangeCause::Other
             });
         }
-        let (hint, purpose) = crate::input::text_input::content_type(kind);
+        let (hint, purpose) = crate::input::text_input_v3::content_type(kind);
         text_input.set_content_type(
             ContentHint::from_bits_truncate(hint),
             ContentPurpose::try_from(purpose).unwrap_or(ContentPurpose::Normal),

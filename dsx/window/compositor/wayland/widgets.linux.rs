@@ -1,5 +1,5 @@
 //! The widget windows on the Wayland desktop: one surface per widget on the desktop's layer,
-//! which the widget desk (`dsa_host_core::widget_windows::desk`) drives.
+//! which the widget desk (`crate::widget_windows::desk`) drives.
 //!
 //! Each widget is a layer surface on the bottom layer where the desktop has a layer shell, an
 //! X11 desktop window through XWayland where it has none (GNOME), else an ordinary toplevel
@@ -12,18 +12,18 @@
 //! which lags behind a move on its way, so each move is followed by a `wl_display.sync`, and
 //! the pointer is measured from the place the desktop had when it gave it.
 //!
-//! The widget's menu is a popup the window draws ([`crate::compositor::widget_menu`]): a popup
+//! The widget's menu is a popup the window draws ([`crate::compositor::drawn_widget_menu`]): a popup
 //! of the widget's layer surface or toplevel, or the window menu's X11 window for an X11 widget.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
-use dsa_host_core::compositor::caption::scaled;
-use dsa_host_core::compositor::display_model::DisplayModel;
-use dsa_host_core::widget_windows::desk::{Anchor, Button, Effect, GuestDesk};
-use dsa_host_core::widget_windows::paint::Image;
-use dsa_host_core::widget_windows::GuestDisplay;
-use dsa_host_core::widget_windows::{WindowCommand, WindowReport};
+use crate::compositor::caption::scaled;
+use crate::compositor::display_model::DisplayModel;
+use crate::widget_windows::desk::{Anchor, Button, Effect, GuestDesk};
+use crate::widget_windows::paint::Image;
+use crate::widget_windows::GuestDisplay;
+use crate::widget_windows::{WindowCommand, WindowReport};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_shm::Format;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
@@ -45,17 +45,17 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 
 use super::shm::ShmBuffer;
 use super::{desktop_names, State};
-use crate::compositor::title_bar::Coverage;
-use crate::compositor::widget_menu::{
+use crate::compositor::drawn_title_bar::Coverage;
+use crate::compositor::drawn_widget_menu::{
     menu_key, paint_widget_menu, rows, MenuKey, WidgetMenuLayout, CHECK,
 };
+use crate::compositor::drawn_window_menu::TEXT_AT_100;
 use crate::compositor::widget_windows::{
     button, cursor_name, desk_local, dpi_of_scale, key, logical_place, logical_size, padded,
     shell_note, widget_shell, x11_button, WidgetShell,
 };
-use crate::compositor::window_menu::TEXT_AT_100;
 use crate::compositor::x11_pip::{MenuInput, WidgetInput};
-use dsx_window::program_names::names;
+use crate::program_names::names;
 
 /// The user data of a widget's surfaces: the widget's ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,10 +181,10 @@ impl Widgets {
     pub fn new(
         layer_shell: bool,
         x11: bool,
-        language: dsa_host_core::ui_language::UiLanguage,
+        language: dsx_base::ui_language::UiLanguage,
     ) -> Widgets {
-        let decode: dsa_host_core::widget_windows::desk::Decode = Box::new(|png: &[u8]| {
-            dsa_host_core::png::decode(png)
+        let decode: crate::widget_windows::desk::Decode = Box::new(|png: &[u8]| {
+            dsx_base::png::decode(png)
                 .map(|image| Image::from_rgba(image.width, image.height, &image.pixels))
         });
         Widgets {
@@ -1036,7 +1036,7 @@ impl State {
         &mut self,
         widget_id: i32,
         anchor: Anchor,
-        entries: &[dsa_host_core::widget_windows::menu::Entry],
+        entries: &[crate::widget_windows::menu::Entry],
     ) {
         self.close_widget_menu(false, false);
         // One menu is open at a time; on X11 both use the one menu window.

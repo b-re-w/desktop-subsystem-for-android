@@ -23,15 +23,15 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use dsa_host_core::input::InputEvent;
-use dsa_host_core::key_map::{
+use crate::input::InputEvent;
+use crate::key_map::{
     KeyMap, KeyMapModel, KeyMapOwner, MapEnd, Modifiers, PadInput, ShortcutStyle,
 };
-use dsa_host_core::key_map_overlay::{paint_prims, TextImage};
-use dsa_host_core::key_map_windows::{EditorCommand, EditorMenu, Effects, MouseState, TaskFrame};
-use dsa_host_core::ui_language::UiLanguage;
-use dsa_host_core::ui_text::key_map::{hud_text, key_map_text};
-use dsx_window::key_map_windows::KeyMapWindows;
+use crate::key_map_overlay::{paint_prims, TextImage};
+use crate::key_map_windows::KeyMapWindows;
+use crate::key_map_windows::{EditorCommand, EditorMenu, Effects, MouseState, TaskFrame};
+use dsx_base::ui_language::UiLanguage;
+use dsx_base::ui_text::key_map::{hud_text, key_map_text};
 use wayland_client::delegate_noop;
 use wayland_client::protocol::wl_region::WlRegion;
 use wayland_client::protocol::wl_shm::Format;
@@ -40,9 +40,9 @@ use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::shm::ShmBuffer;
 use super::State;
-use crate::compositor::window_menu::MenuPlace;
-use crate::input::pointer::{evdev_button, key_map_button};
-use dsx_window::program_names::names;
+use crate::compositor::drawn_window_menu::MenuPlace;
+use crate::input::seat_pointer::{evdev_button, key_map_button};
+use crate::program_names::names;
 
 /// The subsurface over one window.
 struct Overlay {
@@ -159,7 +159,7 @@ impl State {
     pub(crate) fn key_map_caption_click(
         &mut self,
         task_id: i32,
-        cell: dsa_host_core::key_map_hud::KeyMapCell,
+        cell: crate::key_map_hud::KeyMapCell,
     ) {
         let windows = &self.windows;
         let frame = |task_id: i32| frame_of(windows, task_id);
@@ -211,9 +211,9 @@ impl State {
             return false;
         }
         let button = if notches > 0.0 {
-            dsa_host_core::key_map::WHEEL_UP
+            crate::key_map::WHEEL_UP
         } else {
-            dsa_host_core::key_map::WHEEL_DOWN
+            crate::key_map::WHEEL_DOWN
         };
         if self.key_maps.host.editing(task_id) {
             let out = self.key_maps.host.editor_button(task_id, button);
@@ -326,13 +326,11 @@ impl State {
                 .press_keys(task_id, key_codes, down, &frame, Instant::now());
         self.key_map_apply(out);
         if down {
-            self.report(
-                dsa_host_core::compositor::window_hosts::FromHost::KeysAnswered {
-                    task_id,
-                    press_id,
-                    outcome,
-                },
-            );
+            self.report(crate::compositor::window_hosts::FromHost::KeysAnswered {
+                task_id,
+                press_id,
+                outcome,
+            });
         }
     }
 

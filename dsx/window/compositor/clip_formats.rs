@@ -4,7 +4,7 @@
 //! and takes text from an offer under the first of those it has, preferring UTF-8. Images
 //! cross as PNG (`image/png`), both ways; an offer with text and an image gives its text.
 
-use dsa_host_core::clipboard;
+use dsx_hal::clipboard;
 
 /// The names text goes by, best first.
 pub const TEXT_TYPES: [&str; 5] = [

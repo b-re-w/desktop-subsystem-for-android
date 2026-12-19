@@ -12,15 +12,31 @@
 //! The widgets placed on the desktop are surfaces of their own on the desktop's layer
 //! (`widgets`), which the platform-neutral widget desk drives.
 
+#[path = "wayland/data.linux.rs"]
 mod data;
+#[path = "wayland/drag_files.linux.rs"]
+pub mod drag_files;
+#[path = "wayland/dropped_files.linux.rs"]
+pub mod dropped_files;
+#[path = "wayland/gpu.linux.rs"]
 mod gpu;
+#[path = "wayland/key_map.linux.rs"]
 mod key_map;
+#[path = "wayland/menu.linux.rs"]
 mod menu;
+#[path = "wayland/pip.linux.rs"]
 pub mod pip;
+#[path = "wayland/pointer_lock.linux.rs"]
 mod pointer_lock;
+#[path = "wayland/screenshot_folder.linux.rs"]
+pub mod screenshot_folder;
+#[path = "wayland/seat.linux.rs"]
 mod seat;
+#[path = "wayland/shm.linux.rs"]
 mod shm;
-mod widgets;
+#[path = "wayland/widgets.linux.rs"]
+pub mod widgets;
+#[path = "wayland/window.linux.rs"]
 mod window;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -31,11 +47,11 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::display_model::DisplayModel;
-use dsa_host_core::compositor::window_hosts::FromHost;
-use dsa_host_core::input::InputEvent;
-use dsa_host_core::key_map::KeyMapModel;
-use dsa_host_core::ui_language::UiLanguage;
+use crate::compositor::display_model::DisplayModel;
+use crate::compositor::window_hosts::FromHost;
+use crate::input::InputEvent;
+use crate::key_map::KeyMapModel;
+use dsx_base::ui_language::UiLanguage;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_client::protocol::{
@@ -71,7 +87,7 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::ZwlrLayerShellV1;
 
 use crate::input::xkb::Keyboard;
-use dsx_window::program_names::names;
+use crate::program_names::names;
 
 pub use window::{AppLook, Window};
 
@@ -83,11 +99,11 @@ pub enum Event {
     /// Input for the guest.
     Input(InputEvent),
     /// The desktop's clipboard has this text or image.
-    HostClipboard(dsa_host_core::clipboard::Clip),
+    HostClipboard(dsx_hal::clipboard::Clip),
     /// Pointer input on a task's picture-in-picture window outside Wayland (X11).
     PipInput {
         task_id: i32,
-        input: dsa_host_core::input::WindowInput,
+        input: crate::input::WindowInput,
     },
     /// The window menu of a picture-in-picture window outside Wayland (X11): Alt+Space, or
     /// input on the open menu.
@@ -106,7 +122,7 @@ pub enum Event {
     /// A press of the left button left a task's window (`out`), maybe carrying an app's drag;
     /// `serial` is the press's, which a drag on the desktop starts with.
     DragOut {
-        out: dsa_host_core::drag::DragOut,
+        out: crate::drag::DragOut,
         serial: u32,
     },
     /// The outputs came, went or changed their scale: the scale of each now, so the guest is
@@ -236,7 +252,7 @@ pub struct State {
     pub(crate) output_refresh: HashMap<u32, i32>,
     /// Records the outputs' rates and scales for the subsystem's service.
     pub(crate) output_records: Box<dyn OutputRecords>,
-    pub(crate) windows: BTreeMap<i32, Window>,
+    pub windows: BTreeMap<i32, Window>,
     pub(crate) seat_state: seat::SeatState,
     pub(crate) data_state: data::DataState,
     pub(crate) xkb: Option<Keyboard>,
@@ -251,12 +267,12 @@ pub struct State {
     /// The window menu while it is open.
     pub(crate) menu: Option<menu::Menu>,
     /// The widget windows on the desktop.
-    pub(crate) widgets: widgets::Widgets,
+    pub widgets: widgets::Widgets,
     /// The session's interface language, for the window menu's words.
     pub(crate) language: UiLanguage,
     /// Where each app's overlay windows lie on the desktop, by package.
     pub(crate) overlay_planes:
-        HashMap<String, dsa_host_core::compositor::overlay_windows::OverlayPlane>,
+        HashMap<String, crate::compositor::overlay_windows::OverlayPlane>,
     /// The keyboard to touch maps of the task windows.
     pub(crate) key_maps: key_map::KeyMaps,
     /// The tasks whose windows take no input: a dialog of the system about the task is open

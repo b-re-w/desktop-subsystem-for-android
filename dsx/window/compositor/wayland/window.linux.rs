@@ -3,20 +3,18 @@
 
 use std::time::Instant;
 
-use dsa_host_core::compositor::caption::{
+use crate::compositor::caption::{
     scaled, shown_tone, AppTitleBar, BandSample, CaptionButton, CaptionLayout, CaptionState,
     CaptionTone, TITLE_TEXT_AT_100,
 };
-use dsa_host_core::compositor::caption_icon::{
-    background_luminance, caption_icon_source, IconLook,
-};
-use dsa_host_core::compositor::task_windows::WindowChange;
-use dsa_host_core::compositor::window_hosts::FromHost;
-use dsa_host_core::compositor::window_mode::{picture_in_picture_place, WindowMode};
-use dsa_host_core::ime::ImeCursor;
-use dsa_host_core::input::PointerMapper;
-use dsa_host_core::keys::KeyMapper;
-use dsx_window::tasks::AppLook as App;
+use crate::compositor::caption_icon::{background_luminance, caption_icon_source, IconLook};
+use crate::compositor::task_windows::WindowChange;
+use crate::compositor::window_hosts::FromHost;
+use crate::compositor::window_mode::{picture_in_picture_place, WindowMode};
+use crate::ime::ImeCursor;
+use crate::input::PointerMapper;
+use crate::keys::KeyMapper;
+use crate::tasks::AppLook as App;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::{
@@ -27,11 +25,13 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::{self, XdgToplevel};
 
 use super::shm::ShmBuffer;
 use super::State;
-use crate::compositor::frames::Frame;
+use crate::compositor::drawn_title_bar::{
+    frame_band_sample, place_text, BandArt, CaptionIcon, TitleBar,
+};
+use crate::compositor::task_frames::Frame;
 use crate::compositor::text::Text;
-use crate::compositor::title_bar::{frame_band_sample, place_text, BandArt, CaptionIcon, TitleBar};
 use crate::compositor::toplevel::{Reported, States, Toplevel};
-use crate::input::text_input::TextInputV3;
+use crate::input::text_input_v3::TextInputV3;
 
 /// How many buffers a window cycles through, so it can draw while the desktop reads one.
 const BUFFERS: usize = 3;
@@ -62,7 +62,7 @@ pub struct Window {
     pub tone: Option<CaptionTone>,
     pub pointer: PointerMapper,
     /// Whether the pointer is locked, and for what: a pointer capture of the task's app.
-    pub lock: dsa_host_core::pointer_lock::PointerLock,
+    pub lock: crate::pointer_lock::PointerLock,
     /// What holds the pointer while it is locked.
     pub(crate) held: Option<super::pointer_lock::HeldPointer>,
     pub keys: KeyMapper,
@@ -77,7 +77,7 @@ pub struct Window {
     /// The title bar's buttons over a GPU frame, which the CPU cannot draw into.
     pub(crate) caption_layer: Option<super::gpu::CaptionLayer>,
     /// The GPU frame shown last, drawn again when the title bar changes.
-    pub(crate) last_gpu: Option<(u32, crate::compositor::frames::GpuFrame)>,
+    pub(crate) last_gpu: Option<(u32, crate::compositor::task_frames::GpuFrame)>,
     /// The tone the caption glyphs are drawn in now: `tone` when the app asked for one, else
     /// what the pixels under the band call for, and the fill's tone over a band the window
     /// fills ([`shown_tone`]). `None` while neither a sample nor the app has decided it, when
@@ -87,7 +87,7 @@ pub struct Window {
     pub(crate) gpu_band: BandSample,
     pub(crate) band_probed: Option<Instant>,
     /// Move or Size, chosen in the window menu: the next press in the window starts it.
-    pub(crate) armed: Option<crate::compositor::window_menu::MoveSize>,
+    pub(crate) armed: Option<crate::compositor::drawn_window_menu::MoveSize>,
     /// Where the task is shown while in picture-in-picture, instead of its toplevel.
     pub(crate) pip: Option<super::pip::Pip>,
     /// For the window of a dialog of the system about one task (an app not responding): that
@@ -98,9 +98,9 @@ pub struct Window {
     pub title_bar: TitleBar,
     /// What the title bar shows of the app's key map, and the words it shows it in: its cells
     /// stand left of the buttons while the app has a map.
-    pub(crate) key_map_caption: Option<(
-        dsa_host_core::key_map_hud::CaptionKeyMap,
-        dsa_host_core::ui_text::key_map::HudText,
+    pub key_map_caption: Option<(
+        crate::key_map_hud::CaptionKeyMap,
+        dsx_base::ui_text::key_map::HudText,
     )>,
     /// The app's title bar icon: its adaptive icon's foreground, else its whole icon.
     pub(crate) icon: CaptionIcon,
@@ -126,7 +126,7 @@ struct BandKey {
     /// How the icon is drawn: as it is, or on a plate over a band it would vanish into.
     icon: Option<IconLook>,
     /// What the key map cells show.
-    key_map: Option<dsa_host_core::key_map_hud::CaptionKeyMap>,
+    key_map: Option<crate::key_map_hud::CaptionKeyMap>,
 }
 
 /// What a window shows of its app besides its frames.
@@ -214,7 +214,7 @@ impl State {
                 tone: None,
                 pointer: PointerMapper::new(task_id),
                 // The desktop says when the window is activated, in its configure.
-                lock: dsa_host_core::pointer_lock::PointerLock::new(task_id, false),
+                lock: crate::pointer_lock::PointerLock::new(task_id, false),
                 held: None,
                 keys: KeyMapper::new(task_id),
                 ime: TextInputV3::new(task_id),
@@ -746,18 +746,13 @@ impl Window {
     }
 
     /// The title bar's key map cell at the client pixel (`x`, `y`), while the band shows them.
-    pub(crate) fn key_map_cell_at(
-        &self,
-        x: f64,
-        y: f64,
-    ) -> Option<dsa_host_core::key_map_hud::KeyMapCell> {
+    pub(crate) fn key_map_cell_at(&self, x: f64, y: f64) -> Option<crate::key_map_hud::KeyMapCell> {
         let (shown, _) = self.key_map_caption.as_ref()?;
         if self.title_bar.app_drawn || !self.model.has_caption() {
             return None;
         }
         let layout = self.model.caption_layout();
-        dsa_host_core::key_map_hud::KeyMapCells::of(&layout, self.model.dpi(), &shown.profile)
-            .at(x, y)
+        crate::key_map_hud::KeyMapCells::of(&layout, self.model.dpi(), &shown.profile).at(x, y)
     }
 
     /// Lays the app's name out again when it or the room for it changed. An app that draws
@@ -1051,11 +1046,11 @@ fn key_map_cells(
     pixels: &mut [u8],
     layout: &CaptionLayout,
     dpi: u32,
-    shown: &dsa_host_core::key_map_hud::CaptionKeyMap,
-    words: &dsa_host_core::ui_text::key_map::HudText,
+    shown: &crate::key_map_hud::CaptionKeyMap,
+    words: &dsx_base::ui_text::key_map::HudText,
     text: Option<&Text>,
 ) {
-    use dsa_host_core::key_map_hud::{cells_onto_band, shifted, KeyMapCells};
+    use crate::key_map_hud::{cells_onto_band, shifted, KeyMapCells};
     let cells = KeyMapCells::of(layout, dpi, &shown.profile);
     let Some(cover) = cells.cover(dpi) else {
         return;
@@ -1065,14 +1060,13 @@ fn key_map_cells(
         (-cover.0 as f32, 0.0),
     );
     let size = ((cover.1 - cover.0).max(1) as u32, layout.height.max(1));
-    let drawn =
-        dsa_host_core::key_map_overlay::paint_prims(&prims, size, &mut |words, px, bold, width| {
-            let coverage = text?.mono_paragraph(words, f64::from(px), width, bold)?;
-            Some(dsa_host_core::key_map_overlay::TextImage {
-                width: coverage.width,
-                height: coverage.height,
-                alpha: coverage.alpha,
-            })
-        });
+    let drawn = crate::key_map_overlay::paint_prims(&prims, size, &mut |words, px, bold, width| {
+        let coverage = text?.mono_paragraph(words, f64::from(px), width, bold)?;
+        Some(crate::key_map_overlay::TextImage {
+            width: coverage.width,
+            height: coverage.height,
+            alpha: coverage.alpha,
+        })
+    });
     cells_onto_band(pixels, layout.width, 0, layout.height, cover, &drawn);
 }

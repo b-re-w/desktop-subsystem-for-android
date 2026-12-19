@@ -12,7 +12,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use dsa_host_core::drag::{DragChunk, DragContent, DragOffer, DragRead};
+use crate::drag::{DragChunk, DragContent, DragOffer, DragRead};
 
 /// The prefix of each drag's folder.
 const FOLDER_PREFIX: &str = "drag-";
@@ -162,7 +162,7 @@ pub fn uri_list(paths: &[PathBuf]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::drag::DragItem;
+    use crate::drag::DragItem;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("file-drag-{name}-{}", std::process::id()));
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(fs::read(&paths[1]).unwrap(), content(2));
         let list = uri_list(&paths);
         assert!(list.contains("holiday%20photo.jpg"));
-        assert_eq!(crate::shell::file_drop::paths(&list), paths);
+        assert_eq!(super::super::dropped_files::paths(&list), paths);
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -1,5 +1,5 @@
 //! The pointer lock of a task window on Linux: the desktop's protocols behind
-//! `dsa_host_core::pointer_lock`, which decides when the window locks the pointer.
+//! `crate::pointer_lock`, which decides when the window locks the pointer.
 //!
 //! While the pointer is locked the window holds it in place on its surface
 //! (`zwp_pointer_constraints_v1.lock_pointer`, which the desktop activates while the pointer is
@@ -13,9 +13,9 @@
 //! motion then goes to the key map, which drags a touch by it, and the buttons the map works
 //! still touch the game.
 
-use dsa_host_core::input::PointerMapper;
-use dsa_host_core::key_map::MapEnd;
-use dsa_host_core::pointer_lock::{LockStep, PointerLock, RawMouse};
+use crate::input::PointerMapper;
+use crate::key_map::MapEnd;
+use crate::pointer_lock::{LockStep, PointerLock, RawMouse};
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
 use wayland_protocols::wp::pointer_constraints::zv1::client::{
@@ -28,7 +28,7 @@ use wayland_protocols::wp::relative_pointer::zv1::client::{
 };
 
 use super::State;
-use dsx_window::program_names::names;
+use crate::program_names::names;
 
 /// What holds the pointer for one window while it is locked.
 pub struct HeldPointer {

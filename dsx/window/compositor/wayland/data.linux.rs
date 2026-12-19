@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dsa_host_core::drag::DragConnection;
-use dsa_host_core::drag::{DragOffer, LeaveWatch};
+use crate::drag::DragConnection;
+use crate::drag::{DragOffer, LeaveWatch};
 
 use wayland_client::protocol::{
     wl_data_device::{self, WlDataDevice},
@@ -26,12 +26,14 @@ use wayland_client::protocol::{
 use wayland_client::{event_created_child, Connection, Dispatch, Proxy, QueueHandle};
 
 use super::{desktop_names, task_of, Event, State};
-use dsa_host_core::clipboard::Clip;
-use dsx_window::program_names::names;
+use crate::program_names::names;
+use dsx_hal::clipboard::Clip;
 
-use crate::shell::clipboard::{host_image, host_text, selection_type, IMAGE_TYPE, TEXT_TYPES};
-use crate::shell::file_drag;
-use crate::shell::file_drop::{paths, URI_LIST};
+use super::drag_files as file_drag;
+use super::dropped_files::{paths, URI_LIST};
+use crate::compositor::clip_formats::{
+    host_image, host_text, selection_type, IMAGE_TYPE, TEXT_TYPES,
+};
 
 /// The types an offer has, as it announces them.
 pub type OfferTypes = Mutex<Vec<String>>;
@@ -155,10 +157,10 @@ fn pipe() -> Option<(OwnedFd, OwnedFd)> {
 
 /// The most bytes read of an offer of text: four for each byte of UTF-8 that may cross, and
 /// one past it, so text that is too long is seen to be.
-const TEXT_LIMIT: u64 = dsa_host_core::clipboard::MAX_CLIPBOARD_BYTES as u64 * 4 + 1;
+const TEXT_LIMIT: u64 = dsx_hal::clipboard::MAX_CLIPBOARD_BYTES as u64 * 4 + 1;
 
 /// The most bytes read of an offer of an image: one past the longest PNG that crosses.
-const IMAGE_LIMIT: u64 = dsa_host_core::clipboard::MAX_IMAGE_BYTES as u64 + 1;
+const IMAGE_LIMIT: u64 = dsx_hal::clipboard::MAX_IMAGE_BYTES as u64 + 1;
 
 /// Reads at most `limit` bytes of what an offer writes, on a thread of its own so the desktop
 /// never waits on us (or we on ourselves, when the offer is our own).

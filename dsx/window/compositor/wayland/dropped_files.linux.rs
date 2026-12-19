@@ -27,7 +27,7 @@ fn local_path(uri: &str) -> Option<PathBuf> {
     } else {
         rest.strip_prefix("localhost")?
     };
-    let bytes = dsa_host_core::percent::decode(path)?;
+    let bytes = dsx_base::percent::decode(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;

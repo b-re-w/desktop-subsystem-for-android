@@ -20,7 +20,7 @@
 use std::io::Write as _;
 use std::sync::{Arc, OnceLock};
 
-use dsa_host_core::compositor::window_hosts::FromHost;
+use crate::compositor::window_hosts::FromHost;
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_shm::Format;
 use wayland_client::protocol::wl_surface::{self, WlSurface};
@@ -31,21 +31,21 @@ use wayland_protocols::xdg::shell::client::xdg_positioner::{
 };
 use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
 
+use super::screenshot_folder as screenshot;
 use super::shm::ShmBuffer;
 use super::State;
-use crate::compositor::title_bar::Coverage;
-pub use crate::compositor::window_menu::MenuPlace;
-use crate::compositor::window_menu::{
+use crate::compositor::drawn_title_bar::Coverage;
+pub use crate::compositor::drawn_window_menu::MenuPlace;
+use crate::compositor::drawn_window_menu::{
     choice_serial, desktop_menu_point, items, label, menu_text, moveresize_direction, paint_menu,
     work, ChosenBy, MenuItem, MenuLayout, MoveSize, WindowWork, TEXT_AT_100,
 };
 use crate::compositor::x11_pip::MenuInput;
-use crate::shell::png::{self, Rgba};
-use crate::shell::screenshot;
-use dsa_host_core::key_map::{MapEnd, MapShortcut};
-use dsa_host_core::key_map_windows::{EditorMenu, EditorMenuEntry};
-use dsa_host_core::ui_text::key_map::key_map_text;
-use dsx_window::program_names::names;
+use crate::key_map::{MapEnd, MapShortcut};
+use crate::key_map_windows::{EditorMenu, EditorMenuEntry};
+use crate::program_names::names;
+use dsx_base::png::{self, Rgba};
+use dsx_base::ui_text::key_map::key_map_text;
 
 /// The user data of the menu's surfaces, which no task's window has.
 #[derive(Debug, Clone, Copy)]
@@ -133,7 +133,7 @@ impl State {
         let key_map_words = key_map_text(self.language);
         let maximized = window.model.states.maximized && window.pip.is_none();
         let entries = items(maximized, window.model.resizable, window.multiple_windows);
-        let px = f64::from(dsa_host_core::compositor::caption::scaled(TEXT_AT_100, dpi));
+        let px = f64::from(crate::compositor::caption::scaled(TEXT_AT_100, dpi));
         let labels: Vec<Option<Coverage>> = entries
             .iter()
             .map(|item| {
@@ -191,7 +191,7 @@ impl State {
             return false;
         };
         let dpi = window.model.dpi();
-        let px = f64::from(dsa_host_core::compositor::caption::scaled(TEXT_AT_100, dpi));
+        let px = f64::from(crate::compositor::caption::scaled(TEXT_AT_100, dpi));
         let mut entries = Vec::new();
         let mut labels = Vec::new();
         for entry in &menu.entries {
@@ -315,7 +315,7 @@ impl State {
         let Some(origin) = self.x11.as_ref().and_then(|x11| x11.window_origin(task_id)) else {
             return;
         };
-        let dpi = dsa_host_core::compositor::window_sizing::BASE_DPI;
+        let dpi = crate::compositor::window_sizing::BASE_DPI;
         let Some((layout, labels)) = self.menu_entries(task_id, dpi) else {
             if let Some(Err(why)) = self
                 .x11
@@ -411,7 +411,7 @@ impl State {
         let Some(menu) = self.menu.as_mut() else {
             return;
         };
-        let dpi = dsa_host_core::compositor::window_sizing::BASE_DPI * menu.scale;
+        let dpi = crate::compositor::window_sizing::BASE_DPI * menu.scale;
         let size = (menu.layout.width, menu.layout.height);
         match &mut menu.shell {
             Shell::X11 { .. } => {
@@ -652,7 +652,7 @@ impl State {
             MoveSize::Move => window.toplevel._move(&seat, serial),
             MoveSize::Size => {
                 let (width, height) = window.model.to_logical(window.model.shown);
-                let edge = crate::compositor::window_menu::size_edge(
+                let edge = crate::compositor::drawn_window_menu::size_edge(
                     position,
                     (f64::from(width), f64::from(height)),
                 );
