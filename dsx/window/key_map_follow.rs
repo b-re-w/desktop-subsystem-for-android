@@ -235,3 +235,44 @@ impl<S: KeyMapService> KeyMapSaver<S> {
         }
     }
 }
+
+/// How a window program follows the user's key maps, and keeps the ones the user makes.
+pub trait KeyMapFeed: Send {
+    /// Starts following the maps on a thread named `thread`: `on_maps` gets every map once the
+    /// watch begins and each time one changes. Returns what keeps a map the user made.
+    fn follow(
+        self: Box<Self>,
+        thread: &str,
+        on_maps: Box<dyn Fn(Vec<KeyMap>) + Send>,
+        log: Log,
+    ) -> std::io::Result<Box<dyn Fn(KeyMap)>>;
+}
+
+/// The key maps of a subsystem's service, reached through `connect` and watched again as
+/// `starts` says ([`follow`]), with a [`KeyMapSaver`] that keeps what the user makes.
+pub struct ServiceFeed<S> {
+    pub connect: Connect,
+    pub service: S,
+    pub starts: Box<dyn ServiceStarts>,
+}
+
+impl<S: KeyMapService + Clone> KeyMapFeed for ServiceFeed<S> {
+    fn follow(
+        self: Box<Self>,
+        thread: &str,
+        on_maps: Box<dyn Fn(Vec<KeyMap>) + Send>,
+        log: Log,
+    ) -> std::io::Result<Box<dyn Fn(KeyMap)>> {
+        let saver = KeyMapSaver::new(self.connect.clone(), self.service.clone(), log.clone());
+        follow(
+            self.connect,
+            self.starts,
+            self.service,
+            thread,
+            on_maps,
+            saver.clone(),
+            log,
+        )?;
+        Ok(Box::new(move |map| saver.save(map)))
+    }
+}

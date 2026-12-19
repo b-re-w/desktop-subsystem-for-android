@@ -1,8 +1,8 @@
 //! The keyboard to touch map on an app's windows: the window host's side of
-//! [`dsa_host_core::key_map`].
+//! [`crate::key_map`].
 //!
 //! The window host watches the user's maps on the service's local API
-//! ([`dsa_host_core::key_map_follow`]), so the Games page's switch, an import or a deletion
+//! ([`crate::key_map_follow`]), so the Games page's switch, an import or a deletion
 //! reaches open windows the moment it is made. What the map does with each key and mouse button, the shortcuts, the
 //! editor and what the overlay shows are [`KeyMapWindows`]'s; this file is the Windows part:
 //! the UI thread's message loop hands every key and mouse button message of a task window to
@@ -24,7 +24,7 @@
 //!
 //! While a text field of the app has the focus, the map takes no key, so the user can type.
 //!
-//! `dsa key` presses keys in a task window through the window manager ([`press_keys`]): they go
+//! The command line's key command presses keys in a task window through the window manager ([`press_keys`]): they go
 //! through the same map, without the shortcuts, whether or not the window has the focus, and
 //! the window is never activated for them.
 
@@ -34,16 +34,19 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use dsa_host_core::compositor::caption::CaptionLayout;
-use dsa_host_core::input::{InputEvent, PointerEvent};
-use dsa_host_core::key_map::{EditorPart, KeyMap, MapEnd, Modifiers, PadInput, ShortcutStyle};
-use dsa_host_core::key_map_follow::{self, KeyMapSaver};
-use dsa_host_core::key_map_hud::{self, Align, CaptionKeyMap, KeyMapCell, KeyMapCells, Prim};
-use dsa_host_core::key_map_windows::{
-    EditorCommand, EditorMenuEntry, Effects, KeyMapWindows, MouseCapture, MouseState, NOTE_TIME,
+use crate::compositor::caption::CaptionLayout;
+use crate::input::{InputEvent, PointerEvent};
+use crate::key_map::{
+    EditorPart, KeyMap, KeyMapModel, KeyMapOwner, MapEnd, Modifiers, PadInput, ShortcutStyle,
 };
-use dsa_host_core::keys::{KeyEvent, KeysOutcome};
-use dsa_host_core::ui_text::key_map::{hud_text, key_map_text, HudText, KeyMapText};
+use crate::key_map_follow::{self, KeyMapFeed};
+use crate::key_map_hud::{self, Align, CaptionKeyMap, KeyMapCell, KeyMapCells, Prim};
+use crate::key_map_windows::KeyMapWindows;
+use crate::key_map_windows::{
+    EditorCommand, EditorMenuEntry, Effects, MouseCapture, MouseState, NOTE_TIME,
+};
+use crate::keys::{KeyEvent, KeysOutcome};
+use dsx_base::ui_text::key_map::{hud_text, key_map_text, HudText, KeyMapText};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
@@ -69,14 +72,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::accessibility::ApiConnect;
 use super::keys::guest_key;
 use crate::compositor::fluent_menu::{self, MenuEntry, MenuItem};
 use crate::compositor::log::{input_trace, input_trace_on, note, CompositorLogger};
+use crate::window_names::WindowNames;
 
-pub use dsa_host_core::key_map_windows::TaskFrame;
+pub use crate::key_map_windows::TaskFrame;
 
-/// The `WM_SYSCOMMAND` of the window menu's "Key mapping" item, beside the Android items'
+/// The `WM_SYSCOMMAND` of the window menu's "Key mapping" item, beside the guest's items'
 /// (which end at 0xE060), with its low four bits zero as Windows wants.
 pub const MENU_COMMAND: u32 = 0xE070;
 
@@ -87,26 +90,42 @@ const TOUCH_TIMER: usize = 0x4b4d;
 /// The overlay's timer that ends a note.
 const NOTE_TIMER: usize = 0x4b4e;
 
-/// The build the window host names itself by when it watches and saves the maps.
-const BUILD: &str = "dsa-app-window key map";
-
 /// What the window says of its task's frame, by window.
 pub type FrameOf = unsafe fn(HWND) -> Option<TaskFrame>;
 
 /// Locks a window's pointer for its mouse view (`true`), or lets it go.
 pub type ViewLock = unsafe fn(HWND, bool);
 
+/// Whether a window's pointer is locked for the key map's mouse view now.
+pub type ViewHasMouse = unsafe fn(HWND) -> bool;
+
+/// The key maps of this program's subsystem, as [`start`] was given them: their names and the
+/// limits an app's map must meet.
+static MODEL: std::sync::OnceLock<&'static KeyMapModel> = std::sync::OnceLock::new();
+
+/// The key map windows' owner: the subsystem's key maps ([`MODEL`]).
+struct ProgramKeyMaps;
+
+impl KeyMapOwner for ProgramKeyMaps {
+    fn model() -> &'static KeyMapModel {
+        MODEL
+            .get()
+            .expect("the key map windows exist only once the key map has started")
+    }
+}
+
 /// The windows' maps on the UI thread.
 struct State {
     package: String,
-    host: KeyMapWindows<isize>,
+    host: KeyMapWindows<isize, ProgramKeyMaps>,
     /// Where the maps the watch brings wait for the UI thread.
     arrived: Arc<Mutex<Option<Vec<KeyMap>>>>,
     /// Keeps the maps the user makes in the service.
-    saver: KeyMapSaver,
+    save: Box<dyn Fn(KeyMap)>,
     events: Sender<InputEvent>,
     frame_of: FrameOf,
     view_lock: ViewLock,
+    view_has_mouse: ViewHasMouse,
     /// The layered window over each task window, while something shows on it.
     overlays: HashMap<isize, Overlay>,
     painter: Option<Painter>,
@@ -119,23 +138,29 @@ thread_local! {
 
 /// The message the watching thread posts to the UI thread's message window when the maps
 /// changed.
-pub fn map_changed_message() -> u32 {
+pub fn map_changed_message(names: &WindowNames) -> u32 {
     thread_local! {
-        static MESSAGE: u32 = {
-            let name: Vec<u16> = "DSA.KeyMapChanged".encode_utf16().chain([0]).collect();
+        static MESSAGE: std::cell::OnceCell<u32> = const { std::cell::OnceCell::new() };
+    }
+    MESSAGE.with(|message| {
+        *message.get_or_init(|| {
+            // Window message names are compared without case, whatever case the prefix is in.
+            let name: Vec<u16> = format!("{}.KeyMapChanged", names.thread_prefix)
+                .encode_utf16()
+                .chain([0])
+                .collect();
             // SAFETY: a NUL-terminated name.
             unsafe { RegisterWindowMessageW(name.as_ptr()) }
-        };
-    }
-    MESSAGE.with(|message| *message)
+        })
+    })
 }
 
 fn text() -> KeyMapText {
-    key_map_text(crate::ui_language::user_language())
+    key_map_text(dsx_base::ui_language::host::user_language())
 }
 
 fn words() -> HudText {
-    hud_text(crate::ui_language::user_language())
+    hud_text(dsx_base::ui_language::host::user_language())
 }
 
 /// Draws a task window's title bar again, for its key map cells.
@@ -150,21 +175,25 @@ thread_local! {
 }
 
 /// Starts the key map for the windows of `package` on this (the UI) thread: a thread watches
-/// the maps on the local API (`api`) and posts [`map_changed_message`] to `wake` when they
-/// change. Without `api` there is no map.
+/// the maps through `maps` and posts [`map_changed_message`] to `wake` when they change.
+/// Without `maps` there is no map.
 #[allow(clippy::too_many_arguments)]
 pub fn start(
     package: &str,
-    api: Option<ApiConnect>,
+    maps: Option<Box<dyn KeyMapFeed>>,
     events: Sender<InputEvent>,
     frame_of: FrameOf,
     view_lock: ViewLock,
+    view_has_mouse: ViewHasMouse,
     caption_repaint: CaptionRepaint,
     wake: isize,
     logger: Option<Arc<CompositorLogger>>,
+    names: &'static WindowNames,
+    model: &'static KeyMapModel,
 ) {
+    let _ = MODEL.set(model);
     CAPTION_REPAINT.with(|repaint| repaint.set(Some(caption_repaint)));
-    let Some(api) = api else {
+    let Some(maps) = maps else {
         return;
     };
     let arrived: Arc<Mutex<Option<Vec<KeyMap>>>> = Arc::default();
@@ -177,36 +206,29 @@ pub fn start(
         *delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some(maps);
         // SAFETY: posting to a window of another thread; a stale handle only fails.
         unsafe {
-            PostMessageW(wake as HWND, map_changed_message(), 0, 0);
+            PostMessageW(wake as HWND, map_changed_message(names), 0, 0);
         }
     });
-    let saver = KeyMapSaver::new(api.clone(), BUILD, log.clone());
-    // The watch is made again when the Service Control Manager says the service started.
-    let starts = Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME));
-    if let Err(why) = key_map_follow::follow(
-        api,
-        starts,
-        BUILD,
-        "dsa-app-window-key-map",
-        on_maps,
-        saver.clone(),
-        log,
-    ) {
-        note(
-            logger.as_deref(),
-            &format!("key map: could not start watching the maps: {why}"),
-        );
-        return;
-    }
+    let save = match maps.follow(&names.thread("app-window-key-map"), on_maps, log) {
+        Ok(save) => save,
+        Err(why) => {
+            note(
+                logger.as_deref(),
+                &format!("key map: could not start watching the maps: {why}"),
+            );
+            return;
+        }
+    };
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
             package: package.to_string(),
             host: KeyMapWindows::new(ShortcutStyle::Control, text()).with_words(words()),
             arrived,
-            saver,
+            save,
             events,
             frame_of,
             view_lock,
+            view_has_mouse,
             overlays: HashMap::new(),
             painter: None,
             logger,
@@ -394,7 +416,7 @@ pub fn text_field(window: isize, focused: bool) {
 /// The window can no longer count on hearing the releases of what the map holds (it lost the
 /// keyboard focus, a loop of the system's own took over its keys, another window took the
 /// mouse): the touches the map holds lift, as
-/// [`dsa_host_core::key_map::TouchMapper::end`] says for `why`.
+/// [`crate::key_map::TouchMapper::end`] says for `why`.
 pub fn ended(window: isize, why: MapEnd) {
     with_state(|state| {
         let frame_of = state.frame_of;
@@ -432,7 +454,7 @@ pub fn view_lost(window: isize) {
     });
 }
 
-/// Keys `dsa key` presses in a task window (`down`), or releases, as the keyboard's would
+/// Keys the command line's key command presses in a task window (`down`), or releases, as the keyboard's would
 /// there: through the window's key map, which touches for a key it takes and sends the others
 /// to the app as key events. Nothing activates or focuses the window. How the window took
 /// them, for the press's answer; `None` when no key map runs for the window, and the caller
@@ -590,9 +612,9 @@ unsafe fn wheel_message(hwnd: HWND, delta: i16) -> bool {
         return false;
     }
     let button = if delta > 0 {
-        dsa_host_core::key_map::WHEEL_UP
+        crate::key_map::WHEEL_UP
     } else {
-        dsa_host_core::key_map::WHEEL_DOWN
+        crate::key_map::WHEEL_DOWN
     };
     let editing = with_state(|state| {
         if !state.host.editing(hwnd as isize) {
@@ -614,7 +636,7 @@ unsafe fn mouse_message(hwnd: HWND, button: u32, down: bool) -> bool {
             || held(VK_MBUTTON)
             || held(VK_XBUTTON1)
             || held(VK_XBUTTON2),
-        view_has_mouse: super::window::view_has_mouse(hwnd),
+        view_has_mouse: read_state(|state| state.view_has_mouse).is_some_and(|has| has(hwnd)),
     };
     let Some((taken, capture)) = with_state(|state| {
         let frame_of = state.frame_of;
@@ -662,7 +684,7 @@ impl State {
         }
     }
 
-    /// Sends the keys of `dsa key` the map did not take to the guest, after its touches.
+    /// Sends the keys of the key command the map did not take to the guest, after its touches.
     fn send_keys(&self, events: &[KeyEvent]) {
         for event in events {
             let _ = self.events.send(InputEvent::Key(*event));
@@ -681,7 +703,7 @@ impl State {
         self.send(&out.input);
         self.send_keys(&out.keys);
         if let Some(map) = out.save {
-            self.saver.save(map);
+            (self.save)(map);
         }
         // The touches the mouse view lifted are out first; then its pointer lock follows.
         for (window, on) in out.view_lock {
@@ -1488,8 +1510,8 @@ mod tests {
 
     #[test]
     fn fr44_the_editor_is_opened_by_a_window_menu_command_windows_does_not_use() {
-        // An Android item's ID: low four bits zero, below Windows' own 0xF000 commands, and
-        // none of the Android items'.
+        // A guest item's ID: low four bits zero, below Windows' own 0xF000 commands, and
+        // none of the guest's items'.
         const { assert!(MENU_COMMAND & 0xF == 0 && MENU_COMMAND < 0xF000) };
         for item in super::super::system_menu::ALL {
             assert_ne!(super::super::system_menu::command(item), MENU_COMMAND);

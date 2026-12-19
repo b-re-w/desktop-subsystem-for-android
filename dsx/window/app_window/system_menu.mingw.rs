@@ -1,27 +1,27 @@
-//! The Android items of a task window's system menu.
+//! The guest's items of a task window's system menu.
 //!
 //! The system menu (Alt+Space, a right click on the title bar, a click on the app's icon in
 //! it) keeps Windows' own items: Restore, Move, Size, Minimize, Maximize and Close. Under them,
-//! after a separator, come the items an Android desktop window offers in its window menu:
+//! after a separator, come the items a guest's desktop window offers in its window menu:
 //! Full screen (on and off, as F11, whatever the user's setting for the app's full screen), New
 //! window (only for an app that supports several windows), Screenshot, Aspect ratio, Open
 //! by default and App info. They sit where a Windows user looks for what a window can do, and
 //! they take no room in the title bar. The default title bar and one the app draws itself
 //! share the same menu, since Windows opens it from the same window. The window shows it as a
-//! Windows 11 menu ([`super::window_menu`]), whose Android part is these items.
+//! Windows 11 menu ([`super::window_menu`]), whose guest part is these items.
 //!
 //! The window host takes the screenshot itself ([`super::screenshot`]), since it has the
 //! window's frames, and turns full screen on and off itself, as it does for F11. Every other item goes to the window manager as `FromHost::MenuChosen`.
 //!
-//! The items speak the user's display language when DSA has it, else English
-//! ([`crate::ui_language`]).
+//! The items speak the user's display language when the subsystem has it, else English
+//! (`dsx_base::ui_language`).
 
-use dsa_host_core::compositor::window_hosts::MenuAction;
-use dsa_host_core::compositor::window_menu::{android_items, AndroidItem};
-use dsa_host_core::ui_language::UiLanguage;
-use dsa_host_core::ui_text::window_menu::dsa_menu_text;
+use crate::compositor::window_hosts::MenuAction;
+use crate::compositor::window_menu::{guest_items, GuestItem};
+use dsx_base::ui_language::UiLanguage;
+use dsx_base::ui_text::window_menu::menu_text as shared_menu_text;
 
-/// One entry of the Android part of the system menu.
+/// One entry of the guest part of the system menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemMenuItem {
     /// The line between Windows' items and these.
@@ -40,37 +40,37 @@ pub enum SystemMenuItem {
 pub fn items(new_window: bool) -> Vec<SystemMenuItem> {
     let mut items = vec![SystemMenuItem::Separator];
     items.extend(
-        android_items(true, new_window)
+        guest_items(true, new_window)
             .into_iter()
             .map(SystemMenuItem::from),
     );
     items
 }
 
-impl From<AndroidItem> for SystemMenuItem {
-    fn from(item: AndroidItem) -> SystemMenuItem {
+impl From<GuestItem> for SystemMenuItem {
+    fn from(item: GuestItem) -> SystemMenuItem {
         match item {
-            AndroidItem::FullScreen => SystemMenuItem::FullScreen,
-            AndroidItem::NewWindow => SystemMenuItem::NewWindow,
-            AndroidItem::Screenshot => SystemMenuItem::Screenshot,
-            AndroidItem::AspectRatio => SystemMenuItem::AspectRatio,
-            AndroidItem::OpenByDefault => SystemMenuItem::OpenByDefault,
-            AndroidItem::AppInfo => SystemMenuItem::AppInfo,
+            GuestItem::FullScreen => SystemMenuItem::FullScreen,
+            GuestItem::NewWindow => SystemMenuItem::NewWindow,
+            GuestItem::Screenshot => SystemMenuItem::Screenshot,
+            GuestItem::AspectRatio => SystemMenuItem::AspectRatio,
+            GuestItem::OpenByDefault => SystemMenuItem::OpenByDefault,
+            GuestItem::AppInfo => SystemMenuItem::AppInfo,
         }
     }
 }
 
 impl SystemMenuItem {
-    /// The Android item this entry is; `None` for the separator.
-    pub fn android(self) -> Option<AndroidItem> {
+    /// The guest item this entry is; `None` for the separator.
+    pub fn guest(self) -> Option<GuestItem> {
         match self {
             SystemMenuItem::Separator => None,
-            SystemMenuItem::FullScreen => Some(AndroidItem::FullScreen),
-            SystemMenuItem::NewWindow => Some(AndroidItem::NewWindow),
-            SystemMenuItem::Screenshot => Some(AndroidItem::Screenshot),
-            SystemMenuItem::AspectRatio => Some(AndroidItem::AspectRatio),
-            SystemMenuItem::OpenByDefault => Some(AndroidItem::OpenByDefault),
-            SystemMenuItem::AppInfo => Some(AndroidItem::AppInfo),
+            SystemMenuItem::FullScreen => Some(GuestItem::FullScreen),
+            SystemMenuItem::NewWindow => Some(GuestItem::NewWindow),
+            SystemMenuItem::Screenshot => Some(GuestItem::Screenshot),
+            SystemMenuItem::AspectRatio => Some(GuestItem::AspectRatio),
+            SystemMenuItem::OpenByDefault => Some(GuestItem::OpenByDefault),
+            SystemMenuItem::AppInfo => Some(GuestItem::AppInfo),
         }
     }
 }
@@ -113,7 +113,7 @@ pub fn chosen(wparam: usize) -> Option<SystemMenuItem> {
 /// What the window manager does for an entry; `None` for the separator, Screenshot and Full
 /// screen, which the window host takes.
 pub fn action(item: SystemMenuItem) -> Option<MenuAction> {
-    item.android().and_then(AndroidItem::action)
+    item.guest().and_then(GuestItem::action)
 }
 
 /// The menu's words in one language. Each label marks its access key with `&`; the keys
@@ -278,7 +278,7 @@ const KEYS: [[Key; 6]; 14] = [
 ];
 
 /// The menu's words in `language`: the words every host shares
-/// ([`dsa_host_core::ui_text::window_menu::dsa_menu_text`]), each with its access key marked.
+/// ([`dsx_base::ui_text::window_menu::menu_text`]), each with its access key marked.
 pub fn menu_text(language: UiLanguage) -> MenuText {
     use std::sync::OnceLock;
     static TEXTS: OnceLock<Vec<MenuText>> = OnceLock::new();
@@ -286,7 +286,7 @@ pub fn menu_text(language: UiLanguage) -> MenuText {
         UiLanguage::ALL
             .into_iter()
             .map(|language| {
-                let words = dsa_menu_text(language);
+                let words = shared_menu_text(language);
                 let keys = KEYS[language.index()];
                 // A few labels for the whole run: leaked once so the words stay `'static`.
                 let marked = |word: &str, key: Key| -> &'static str {
@@ -323,10 +323,10 @@ pub fn label(text: &MenuText, item: SystemMenuItem) -> Option<&'static str> {
 /// The menu's words in the user's display language.
 #[cfg(windows)]
 pub fn display_text() -> MenuText {
-    menu_text(crate::ui_language::user_language())
+    menu_text(dsx_base::ui_language::host::user_language())
 }
 
-/// Makes the Android part of `hwnd`'s system menu again: the entries [`items`] gives for
+/// Makes the guest part of `hwnd`'s system menu again: the entries [`items`] gives for
 /// `new_window`, after Windows' own. Entries made before are removed first, so the menu
 /// follows the app when it starts or stops supporting several windows.
 ///
@@ -377,9 +377,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr22_the_system_menu_carries_the_android_window_menu() {
+    fn fr22_the_system_menu_carries_the_guests_window_menu() {
         use SystemMenuItem::*;
-        // After Windows' own items: a separator, then the Android window menu in its order.
+        // After Windows' own items: a separator, then the guest's window menu in its order.
         assert_eq!(
             items(true),
             vec![
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn fr17_the_system_menu_speaks_every_language() {
-        use crate::ui_language::assert_translation;
+        use dsx_base::ui_language::host::assert_translation;
         let english = menu_text(UiLanguage::English);
         for language in UiLanguage::ALL {
             let text = menu_text(language);
