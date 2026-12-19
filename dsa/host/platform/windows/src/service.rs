@@ -1384,6 +1384,13 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             None
         }
     };
+    // And each setting of its clock while it is awake, which the SCM tells the service.
+    {
+        let power = Arc::clone(&power);
+        crate::scm::on_clock_set(move |before, after| {
+            power.host_clock_changed(before, after);
+        });
+    }
     let identity_images = updates.as_ref().map(|updates| Arc::clone(&updates.store));
     let translator_images = updates.as_ref().map(|updates| Arc::clone(&updates.store));
     // A data reset makes the fresh disk from the image the next start boots.

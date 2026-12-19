@@ -59,7 +59,9 @@
 //!   and its daemon puts its pending data on disk and says so. When the host wakes
 //!   ([`Session::host_woke`]), the guest's clock is set to the host's, and its screen comes back
 //!   on if it was on, so the session returns to the state it had. Time asleep does not count
-//!   towards the freeze and boot timers.
+//!   towards the freeze and boot timers. When the host's clock is set while it is awake
+//!   ([`Session::host_clock_set`]), the guest's clock is set to it the same way, and nothing
+//!   else changes.
 //! - The guest's power HAL hints at the performance it needs; each hint goes to every
 //!   [`Session::watch_power_hints`] watcher, and [`GuestPower::Stopped`] when the guest stops,
 //!   which ends every mode and boost it asked for.
@@ -978,6 +980,8 @@ enum Command {
     HostSleep(Sender<()>),
     /// The host woke, with its wall clock then.
     HostWoke(SystemTime),
+    /// The host's clock was set while it was awake, with its wall clock then.
+    HostClockSet(SystemTime),
     /// A resize of the guest's memory, run on a thread of its own, finished.
     MemoryResized(ResizeOutcome),
     /// The guest's control daemon connected; the handshake is still to come.
@@ -3733,6 +3737,16 @@ impl Session {
         let _ = self.commands.send(Command::HostWoke(wall_clock));
     }
 
+    /// Says that the host's clock was set while the host was awake (by the user or by the
+    /// host's time service), its wall clock reading `wall_clock`. The guest's clock is set to
+    /// it, now or once the guest can hear (thawed, or its agent connected again); a later
+    /// setting before then replaces this one. Nothing else changes: the guest's state, its
+    /// screen and its timers stay as they are. A stopped guest takes the host's clock when it
+    /// next boots.
+    pub fn host_clock_set(&self, wall_clock: SystemTime) {
+        let _ = self.commands.send(Command::HostClockSet(wall_clock));
+    }
+
     /// Says that the host's clipboard got `text`. It goes to the guest while sharing is on and
     /// the guest is `Active` or `Dozing`; otherwise the latest text waits for the guest to get
     /// there. Taken in every state.
@@ -5964,8 +5978,8 @@ struct Worker {
     offered_reinstalls: HashMap<u32, String>,
     /// Who waits for the guest to say its data is on disk before the host sleeps.
     sleep_waiters: Vec<Sender<()>>,
-    /// The host's wall clock when it woke, and when that was, while the guest has yet to be
-    /// told: it was frozen or its agent was not connected.
+    /// The host's wall clock when it woke or its clock was set, and when that was, while the
+    /// guest has yet to be told: it was frozen or its agent was not connected.
     clock_pending: Option<(SystemTime, Instant)>,
     /// When the guest is asked how `/data` stands (see [`crate::disk::space`]).
     disk_follow: SpaceFollower,
@@ -6096,6 +6110,7 @@ impl Worker {
             }
             // A stopped guest's clock is set when it next boots.
             Command::HostWoke(_) => self.lifecycle.forget_sleep(),
+            Command::HostClockSet(_) => {}
             Command::MemoryResized(outcome) => self.memory_resized(outcome),
             command => self.not_running(command),
         }
@@ -6298,6 +6313,10 @@ impl Worker {
                 self.host_woke(wall_clock);
                 self.running()
             }
+            Command::HostClockSet(wall_clock) => {
+                self.host_clock_set(wall_clock);
+                true
+            }
             Command::MemoryResized(outcome) => {
                 self.memory_resized(outcome);
                 self.running()
@@ -6400,8 +6419,18 @@ impl Worker {
         }
     }
 
-    /// Sends the host's wall clock from when it woke, moved on by the time since, to a guest
-    /// whose agent can set it. A frozen guest or one without its agent is told later.
+    /// The host's clock was set while it was awake. The guest's clock is set to it through the
+    /// same path as on waking, but nothing of a wake happens: the lifecycle, the screen and the
+    /// state stay as they are. A clock still waiting for the guest to hear is replaced, as the
+    /// latest one is the host's.
+    fn host_clock_set(&mut self, wall_clock: SystemTime) {
+        self.clock_pending = Some((wall_clock, Instant::now()));
+        self.send_clock();
+    }
+
+    /// Sends the host's wall clock as last told (on waking, or when it was set), moved on by the
+    /// time since, to a guest whose agent can set it. A frozen guest or one without its agent
+    /// is told later.
     fn send_clock(&mut self) {
         let Some((wall_clock, at)) = self.clock_pending else {
             return;
@@ -8659,6 +8688,10 @@ impl Worker {
             // A guest still connecting is told the clock once its agent is there.
             Command::HostWoke(wall_clock) => {
                 self.lifecycle.forget_sleep();
+                self.clock_pending = Some((wall_clock, Instant::now()));
+                true
+            }
+            Command::HostClockSet(wall_clock) => {
                 self.clock_pending = Some((wall_clock, Instant::now()));
                 true
             }

@@ -120,9 +120,11 @@ class Lifecycle(
     }
 
     /**
-     * The host sleeps or woke. Its screen word comes separately, and the control daemon writes
-     * the guest's data before it sleeps; on waking the guest's clock, which stood still or
-     * drifted while the host slept, is set to the host's.
+     * The host sleeps, woke, or had its clock set. Its screen word comes separately, and the
+     * control daemon writes the guest's data before it sleeps. Without `asleep` the message
+     * carries the host's clock: on waking (the guest's stood still or drifted while the host
+     * slept) and when the host's clock was set while it was awake. The guest's clock is set to
+     * it; nothing else changes.
      */
     private fun hostSleep(sleep: HostSleep) {
         if (sleep.asleep) {
@@ -130,7 +132,7 @@ class Lifecycle(
             return
         }
         if (sleep.hostUnixTimeMs <= 0L) return
-        log.info("the host woke: setting the clock to the host's")
+        log.info("setting the clock to the host's")
         attempt("setting the clock") { power.setTime(sleep.hostUnixTimeMs) }
     }
 

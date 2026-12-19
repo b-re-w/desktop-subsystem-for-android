@@ -3,7 +3,8 @@
 //! [`run_as_service`] hands the process to the SCM, reports the service as starting until
 //! `body` says its local API listens ([`report_listening`]) and running from then, turns a
 //! stop or shutdown request into the stop flag `body` watches, and reports the service
-//! stopped, with an exit code, once `body` returns.
+//! stopped, with an exit code, once `body` returns. The SCM also tells the service each time
+//! the computer's clock is set, which goes to the hook given to [`on_clock_set`].
 //!
 //! [`ServiceStartWatch`] lets a client of the local API wait for the service to start
 //! listening, through the SCM's own notification of the service's state.
@@ -14,7 +15,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dsa_transport::Stop;
 
@@ -30,16 +31,17 @@ use windows_sys::Win32::System::Services::{
     QueryServiceConfigW, QueryServiceStatus, RegisterServiceCtrlHandlerExW, SetServiceStatus,
     StartServiceCtrlDispatcherW, StartServiceW, QUERY_SERVICE_CONFIGW, SC_HANDLE,
     SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SERVICE_ACCEPT_PRESHUTDOWN,
-    SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_AUTO_START, SERVICE_CHANGE_CONFIG,
-    SERVICE_CONFIG_PRESHUTDOWN_INFO, SERVICE_CONTINUE_PENDING, SERVICE_CONTROL_INTERROGATE,
-    SERVICE_CONTROL_PRESHUTDOWN, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DISABLED,
-    SERVICE_ERROR_NORMAL, SERVICE_NOTIFY_2W, SERVICE_NOTIFY_CONTINUE_PENDING,
-    SERVICE_NOTIFY_PAUSED, SERVICE_NOTIFY_PAUSE_PENDING, SERVICE_NOTIFY_RUNNING,
-    SERVICE_NOTIFY_START_PENDING, SERVICE_NOTIFY_STATUS_CHANGE, SERVICE_NOTIFY_STOPPED,
-    SERVICE_NOTIFY_STOP_PENDING, SERVICE_NO_CHANGE, SERVICE_PAUSED, SERVICE_PAUSE_PENDING,
-    SERVICE_PRESHUTDOWN_INFO, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
-    SERVICE_START, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOP,
-    SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+    SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ACCEPT_TIMECHANGE, SERVICE_AUTO_START,
+    SERVICE_CHANGE_CONFIG, SERVICE_CONFIG_PRESHUTDOWN_INFO, SERVICE_CONTINUE_PENDING,
+    SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_PRESHUTDOWN, SERVICE_CONTROL_SHUTDOWN,
+    SERVICE_CONTROL_STOP, SERVICE_CONTROL_TIMECHANGE, SERVICE_DISABLED, SERVICE_ERROR_NORMAL,
+    SERVICE_NOTIFY_2W, SERVICE_NOTIFY_CONTINUE_PENDING, SERVICE_NOTIFY_PAUSED,
+    SERVICE_NOTIFY_PAUSE_PENDING, SERVICE_NOTIFY_RUNNING, SERVICE_NOTIFY_START_PENDING,
+    SERVICE_NOTIFY_STATUS_CHANGE, SERVICE_NOTIFY_STOPPED, SERVICE_NOTIFY_STOP_PENDING,
+    SERVICE_NO_CHANGE, SERVICE_PAUSED, SERVICE_PAUSE_PENDING, SERVICE_PRESHUTDOWN_INFO,
+    SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START,
+    SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOP, SERVICE_STOPPED,
+    SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW, SERVICE_TIMECHANGE_INFO, SERVICE_WIN32_OWN_PROCESS,
 };
 
 /// The name DSA's service is installed under.
@@ -92,12 +94,58 @@ fn wide(text: &str) -> Vec<u16> {
 /// What the SCM may ask of the service in `state`. Windows shutting down is heard as the
 /// preshutdown, which Windows waits for as long as the service said it may take
 /// ([`allow_shutdown_time`]): the shutdown after it leaves a service some five seconds, too few
-/// for Android to shut down in. A service takes that too, should Windows send it alone.
+/// for Android to shut down in. A service takes that too, should Windows send it alone. A
+/// running service also hears each setting of the computer's clock ([`on_clock_set`]).
 fn accepted_controls(state: u32) -> u32 {
     if state == SERVICE_RUNNING {
-        SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SHUTDOWN
+        SERVICE_ACCEPT_STOP
+            | SERVICE_ACCEPT_PRESHUTDOWN
+            | SERVICE_ACCEPT_SHUTDOWN
+            | SERVICE_ACCEPT_TIMECHANGE
     } else {
         0
+    }
+}
+
+/// What a setting of the computer's clock calls: the clock's reading just before and just
+/// after it was set.
+type ClockSetHook = Box<dyn Fn(SystemTime, SystemTime) + Send + Sync>;
+
+static CLOCK_SET: Mutex<Option<ClockSetHook>> = Mutex::new(None);
+
+/// Calls `hook` each time the computer's clock is set while the service runs (by a person, a
+/// program, or Windows' time service), with the clock's reading just before and just after.
+/// Windows says so itself, through the SCM; nothing watches the clock. A process the SCM did
+/// not start never calls it.
+pub fn on_clock_set(hook: impl Fn(SystemTime, SystemTime) + Send + Sync + 'static) {
+    *CLOCK_SET.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(hook));
+}
+
+/// 100-nanosecond intervals from 1601-01-01, where a `FILETIME` counts from, to 1970-01-01.
+const FILE_TIME_TO_UNIX: i64 = 116_444_736_000_000_000;
+
+/// The time a `FILETIME` count (100-nanosecond intervals since 1601-01-01, UTC) stands for.
+pub fn system_time_from_file_time(ticks: i64) -> SystemTime {
+    let since_unix = i128::from(ticks) - i128::from(FILE_TIME_TO_UNIX);
+    let nanos = since_unix.unsigned_abs().saturating_mul(100);
+    let span = Duration::new(
+        (nanos / 1_000_000_000).min(u128::from(u64::MAX)) as u64,
+        (nanos % 1_000_000_000) as u32,
+    );
+    if since_unix >= 0 {
+        UNIX_EPOCH.checked_add(span).unwrap_or(UNIX_EPOCH)
+    } else {
+        UNIX_EPOCH.checked_sub(span).unwrap_or(UNIX_EPOCH)
+    }
+}
+
+/// Hands the SCM's word that the clock was set, a `SERVICE_TIMECHANGE_INFO`, to the hook.
+fn clock_set(info: &SERVICE_TIMECHANGE_INFO) {
+    let before = system_time_from_file_time(info.liOldTime);
+    let after = system_time_from_file_time(info.liNewTime);
+    let hook = CLOCK_SET.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(hook) = hook.as_ref() {
+        hook(before, after);
     }
 }
 
@@ -205,10 +253,21 @@ fn keep_reporting_stop_pending() {
 unsafe extern "system" fn control_handler(
     control: u32,
     _event_type: u32,
-    _event_data: *mut c_void,
+    event_data: *mut c_void,
     _context: *mut c_void,
 ) -> u32 {
     match control {
+        SERVICE_CONTROL_TIMECHANGE => {
+            if !event_data.is_null() {
+                // SAFETY: for this control the SCM passes a SERVICE_TIMECHANGE_INFO, valid
+                // for the call.
+                let info: SERVICE_TIMECHANGE_INFO =
+                    unsafe { std::ptr::read_unaligned(event_data.cast()) };
+                // A panic must not cross into Windows.
+                let _ = std::panic::catch_unwind(|| clock_set(&info));
+            }
+            NO_ERROR
+        }
         control if stops(control) => {
             let first = STATE.get().is_some_and(|shared| {
                 shared.stop.stop();
@@ -1028,5 +1087,52 @@ mod tests {
             assert!(stops(control));
         }
         assert!(!stops(SERVICE_CONTROL_INTERROGATE));
+    }
+
+    #[test]
+    fn fr54_the_service_hears_when_the_computers_clock_is_set() {
+        assert_ne!(
+            accepted_controls(SERVICE_RUNNING) & SERVICE_ACCEPT_TIMECHANGE,
+            0
+        );
+        assert!(!stops(SERVICE_CONTROL_TIMECHANGE));
+        // The SCM's times count 100 ns from 1601.
+        assert_eq!(system_time_from_file_time(FILE_TIME_TO_UNIX), UNIX_EPOCH);
+        assert_eq!(
+            system_time_from_file_time(FILE_TIME_TO_UNIX + 17_660_000_000_000_005),
+            UNIX_EPOCH + Duration::new(1_766_000_000, 500)
+        );
+        assert_eq!(
+            system_time_from_file_time(FILE_TIME_TO_UNIX - 10_000_000),
+            UNIX_EPOCH - Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn fr54_a_setting_of_the_clock_reaches_the_hook_with_the_times_before_and_after() {
+        let heard = std::sync::Arc::new(Mutex::new(Vec::new()));
+        {
+            let heard = std::sync::Arc::clone(&heard);
+            on_clock_set(move |before, after| heard.lock().unwrap().push((before, after)));
+        }
+        let info = SERVICE_TIMECHANGE_INFO {
+            liOldTime: FILE_TIME_TO_UNIX,
+            liNewTime: FILE_TIME_TO_UNIX + 36_000_000_000,
+        };
+        // SAFETY: the control handler reads the info it is given and nothing else.
+        let answer = unsafe {
+            control_handler(
+                SERVICE_CONTROL_TIMECHANGE,
+                0,
+                (&raw const info).cast_mut().cast(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(answer, NO_ERROR);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [(UNIX_EPOCH, UNIX_EPOCH + Duration::from_secs(3600))]
+        );
+        *CLOCK_SET.lock().unwrap() = None;
     }
 }
