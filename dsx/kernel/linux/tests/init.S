@@ -6900,18 +6900,6 @@ data_returned_end:
 reads_word:
 	.ascii	"fstype hosted_data reads "
 reads_word_end:
-	.balign	8
-/* struct fscrypt_add_key_arg: a key named by its identifier, 64 bytes of it. */
-add_key:
-	.long	2, 0
-	.skip	32
-	.long	64, 0
-	.skip	32
-	.ascii	"the key of the thirty-ninth check, the same in each run it makes"
-/* struct fscrypt_policy_v2: AES-256-XTS and AES-256-CTS, the identifier filled in. */
-policy:
-	.byte	2, 1, 4, 0, 0, 0, 0, 0
-	.skip	16
 spare_file:
 	.asciz	"/host/spare.img"
 spare_word:
@@ -7037,6 +7025,21 @@ one_processor:
 	.quad	1
 
 	.data
+	.balign	8
+/*
+ * struct fscrypt_add_key_arg: a key named by its identifier, 64 bytes of it. Written: the
+ * kernel puts the identifier in it, which the policy takes.
+ */
+add_key:
+	.long	2, 0
+	.skip	32
+	.long	64, 0
+	.skip	32
+	.ascii	"the key of the thirty-ninth check, the same in each run it makes"
+/* struct fscrypt_policy_v2: AES-256-XTS and AES-256-CTS, the identifier filled in. */
+policy:
+	.byte	2, 1, 4, 0, 0, 0, 0, 0
+	.skip	16
 	.balign	8
 /* Two iovecs: the twenty-first check copies from the lost file to text. */
 lost_to:
