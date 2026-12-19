@@ -1,18 +1,20 @@
-//! How the kernel's process starts a guest process and reaches it.
+//! How the kernel's process starts a guest process on Windows and reaches it: the host process
+//! runs the guest's code in a compartment, and is handed handles of its own to the pieces of
+//! the pool it maps, to its threads' channels and to its line of stops.
 
+use super::{ask_socket, Control, Watch};
 use crate::names;
 use crate::tie::Tie;
 use crate::Start;
 use dsx_memory::{Changes, Peer, Pool, PAGE, VIEW};
 use dsx_syscall::channel::{Names, Socket};
-use dsx_syscall::{Channel, Reply, Request, Stops};
+use dsx_syscall::{Channel, Reply, Stops};
 use std::collections::BTreeMap;
 use std::io::{Result, Write};
-use std::os::windows::io::OwnedHandle;
+use std::os::windows::io::{IntoRawHandle, OwnedHandle};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 /// A guest process, from the kernel's side.
 pub struct Guest {
@@ -30,15 +32,12 @@ pub struct Guest {
     /// The process lives while this does: it ends when the kernel's side drops it, and when
     /// the kernel's process ends, however that happens.
     _tie: Tie,
-    /// The process's control channel: one thread of the process waits on it, apart from the
-    /// guest's threads. It starts a thread, or applies the queued changes, when the kernel's
-    /// side asks. One caller at a time.
-    control: Mutex<Arc<Channel>>,
+    /// The process's control channel.
+    control: Control,
     /// The process's line of stops.
     stops: Stops,
-    /// The channels of the process's threads, for as long as the kernel's side holds them.
-    channels: Arc<Mutex<Vec<Weak<Channel>>>>,
-    ended: Mutex<Receiver<Result<ExitStatus>>>,
+    /// The process's end, and the channels of its threads that it closes.
+    watch: Watch,
 }
 
 impl Guest {
@@ -77,27 +76,7 @@ impl Guest {
         };
         // When the process ends, for whatever reason, no thread of the kernel that waits for
         // a request of one of its threads must wait for ever.
-        let channels = Arc::new(Mutex::new(vec![
-            Arc::downgrade(&channel),
-            Arc::downgrade(&control),
-        ]));
-        let (send, ended) = mpsc::channel();
-        let watched = channels.clone();
-        std::thread::Builder::new()
-            .name("guest process watch".into())
-            .spawn(move || {
-                let status = child.wait();
-                for channel in watched
-                    .lock()
-                    .unwrap_or_else(|held| held.into_inner())
-                    .iter()
-                {
-                    if let Some(channel) = channel.upgrade() {
-                        channel.close();
-                    }
-                }
-                let _ = send.send(status);
-            })?;
+        let watch = Watch::start(child, &[&channel, &control])?;
         Ok(Self {
             channel,
             changes: Changes::new(pool.clone(), changes_at, changes_pages),
@@ -105,10 +84,9 @@ impl Guest {
             own_at,
             pieces: Mutex::new(BTreeMap::from([queue_piece])),
             _tie: tie,
-            control: Mutex::new(control),
+            control: Control::new(control),
             stops,
-            channels,
-            ended: Mutex::new(ended),
+            watch,
         })
     }
 
@@ -199,28 +177,16 @@ impl Guest {
     /// Starts another thread of the process and returns its channel. The new thread sends
     /// [`dsx_syscall::Request::Start`] on it and waits for its registers.
     ///
-    /// The process is asked on its control channel, not on a channel of one of its threads:
-    /// those belong to whoever runs that thread, and with more than one processor another
-    /// one may be running it right now. The control's thread says
-    /// [`dsx_syscall::Request::Spawned`] whenever it waits for the next thread to start.
+    /// The process is asked on its control channel ([`Control`]).
     pub fn thread(&self) -> Result<Arc<Channel>> {
         let channel = Arc::new(Channel::create(Channel::SPIN)?);
         let handles = give(&self.peer, &channel)?;
-        {
-            let mut channels = self
-                .channels
-                .lock()
-                .unwrap_or_else(|held| held.into_inner());
-            channels.retain(|known| known.strong_count() > 0);
-            channels.push(Arc::downgrade(&channel));
-        }
-        let control = self.control.lock().unwrap_or_else(|held| held.into_inner());
-        if control.next() != Some(dsx_syscall::Request::Spawned) {
+        self.watch.add(&channel);
+        if !self.control.ask(Reply::Spawn(handles)) {
             return Err(std::io::Error::other(
                 "the guest process does not take new threads",
             ));
         }
-        control.reply(Reply::Spawn(handles));
         Ok(channel)
     }
 
@@ -228,16 +194,7 @@ impl Guest {
     /// the changes then hold for all its threads, also for those whose code runs, which go on
     /// running. `false` when the process is gone, and with it whatever its threads had.
     pub fn settle(&self) -> bool {
-        let control = self.control.lock().unwrap_or_else(|held| held.into_inner());
-        if control.next() != Some(Request::Spawned) {
-            return false;
-        }
-        control.reply(Reply::Apply);
-        if control.next() != Some(Request::Applied) {
-            return false;
-        }
-        control.reply(Reply::Resume);
-        true
+        self.control.settle()
     }
 
     /// Gives the process a handle of its own to the file that this process's `file` names
@@ -256,12 +213,7 @@ impl Guest {
     /// Asks for a socket of the process's on `channel`, whose thread waits for the kernel's
     /// answer, and returns a handle of this process's own to it. The thread waits again then.
     pub fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
-        channel.reply(Reply::Socket(kind));
-        match channel.next() {
-            Some(Request::Socket(Ok(socket))) => self.peer.fetch(socket),
-            Some(Request::Socket(Err(error))) => Err(std::io::Error::from_raw_os_error(error)),
-            _ => Err(std::io::ErrorKind::BrokenPipe.into()),
-        }
+        self.peer.fetch(ask_socket(channel, kind)?)
     }
 
     /// Has the process answer names that a program asks for, in datagrams or in a stream, and
@@ -270,11 +222,9 @@ impl Guest {
     pub fn names(&self, datagrams: bool) -> Result<OwnedHandle> {
         let (ours, theirs) = names::pair()?;
         let pipe = self.peer.give(names::value(&theirs))?;
-        let control = self.control.lock().unwrap_or_else(|held| held.into_inner());
-        if control.next() != Some(Request::Spawned) {
+        if !self.control.ask(Reply::Names(Names { pipe, datagrams })) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
-        control.reply(Reply::Names(Names { pipe, datagrams }));
         Ok(ours)
     }
 
@@ -283,11 +233,9 @@ impl Guest {
     pub fn proxy(&self) -> Result<OwnedHandle> {
         let (ours, theirs) = names::pair()?;
         let pipe = self.peer.give(names::value(&theirs))?;
-        let control = self.control.lock().unwrap_or_else(|held| held.into_inner());
-        if control.next() != Some(Request::Spawned) {
+        if !self.control.ask(Reply::Proxy(pipe)) {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
-        control.reply(Reply::Proxy(pipe));
         Ok(ours)
     }
 
@@ -298,11 +246,91 @@ impl Guest {
 
     /// Waits for the process to end and returns how it ended.
     pub fn wait(self) -> Result<ExitStatus> {
-        self.ended
-            .into_inner()
-            .unwrap_or_else(|held| held.into_inner())
-            .recv()
-            .unwrap_or_else(|_| Err(std::io::Error::other("the watch of the process is gone")))
+        self.watch.wait()
+    }
+}
+
+/// The guest process as the host's bookkeeping of the guest's processes reaches it.
+impl crate::guests::Process for Guest {
+    fn channel(&self) -> Arc<Channel> {
+        self.channel.clone()
+    }
+
+    fn thread(&self) -> Result<Arc<Channel>> {
+        Guest::thread(self)
+    }
+
+    fn settle(&self) -> bool {
+        Guest::settle(self)
+    }
+
+    fn stop(&self, place: u32) {
+        Guest::stop(self, place)
+    }
+
+    fn own_read(&self, at: u64, into: &mut [u8]) -> Result<()> {
+        Guest::own_read(self, at, into)
+    }
+
+    fn own_write(&self, at: u64, bytes: &[u8]) -> Result<()> {
+        Guest::own_write(self, at, bytes)
+    }
+
+    fn give_file(&self, file: u32) -> Result<u32> {
+        Guest::give_file(self, file)
+    }
+
+    fn take_file(&self, file: u32) {
+        Guest::take_file(self, file)
+    }
+
+    fn holds_piece(&self, pool: &Pool, piece: u64) -> bool {
+        (pool.piece(piece)).is_some_and(|(_, made)| self.has_piece(piece, made))
+    }
+
+    fn piece_to_give(&self, pool: &Pool, piece: u64) -> Option<(usize, u64)> {
+        if pool.piece(piece).is_none() {
+            // The kernel committed the pages before it named them; a piece that went since
+            // is made again, as the kernel's own touch would.
+            let _ = pool.commit(piece, VIEW.min(pool.len() - piece));
+        }
+        (pool.piece(piece)).filter(|&(_, made)| !self.has_piece(piece, made))
+    }
+
+    fn give_piece(&self, piece: u64, handle: usize, made: u64) -> Result<u64> {
+        Guest::give_piece(self, piece, handle, made)
+    }
+
+    fn has_any_piece(&self, piece: u64) -> bool {
+        Guest::has_any_piece(self, piece)
+    }
+
+    fn piece_taken(&self, piece: u64) {
+        Guest::piece_taken(self, piece)
+    }
+
+    fn piece_gone(&self, piece: u64, made: u64) -> bool {
+        Guest::piece_gone(self, piece, made)
+    }
+
+    fn given(&self) -> Vec<u64> {
+        Guest::given(self)
+    }
+
+    fn socket(&self, channel: &Channel, kind: Socket) -> Result<usize> {
+        Guest::socket(self, channel, kind)
+    }
+
+    fn names(&self, datagrams: bool) -> Result<usize> {
+        Ok(Guest::names(self, datagrams)?.into_raw_handle() as usize)
+    }
+
+    fn proxy(&self) -> Result<usize> {
+        Ok(Guest::proxy(self)?.into_raw_handle() as usize)
+    }
+
+    fn fetch(&self, handle: usize) -> Result<usize> {
+        Guest::fetch(self, handle)
     }
 }
 

@@ -14,7 +14,8 @@
 //!   to be reachable again, the connection that runs both ways, and their threads.
 //! - [`guest`]: what runs inside the host process of a guest process.
 //! - `guests`: the guest's processes as the host of the guest's kernel runs them: what
-//!   answers the kernel's calls with host processes.
+//!   answers the kernel's calls with host processes, over what each host does to start and
+//!   reach one.
 //! - [`kernel`]: how the kernel's process starts such a process and reaches it.
 //! - [`session`]: a guest's session as the host sees it: its states and the rules that move it
 //!   from one to the next.
@@ -28,14 +29,11 @@ pub mod contain;
 #[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
 pub mod devices;
 pub mod follower;
-#[cfg(all(windows, target_arch = "x86_64"))]
-#[path = "guest.mingw.rs"]
+#[cfg(any(all(windows, target_arch = "x86_64"), target_os = "linux"))]
 pub mod guest;
 #[cfg(all(windows, target_arch = "x86_64"))]
-#[path = "guests.mingw.rs"]
 pub mod guests;
-#[cfg(all(windows, target_arch = "x86_64"))]
-#[path = "kernel.mingw.rs"]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod kernel;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod names;

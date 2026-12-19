@@ -1,15 +1,12 @@
-//! What runs inside the host process of a guest process.
-//!
-//! One host thread for each guest thread, and one loop in each: run the code in the
-//! compartment until it needs the kernel, tell the kernel's process why it stopped, do what
-//! the kernel answers, and run again. Nothing here decides anything about the guest; the
-//! kernel does.
+//! What runs inside the host process of a guest process on Windows: each guest thread's code
+//! runs in the process's compartment.
 //!
 //! Two more host threads wait for the kernel's word while every guest thread may be busy
 //! with its code: one sleeps on the process's line of stops, since only this process can take
 //! a thread out of its compartment, and one on the process's control channel, to start the
 //! threads the kernel asks for, and those that answer names.
 
+use super::{end_with, live, word_op, Failure, EXTENDED_MOST, FAILED};
 use crate::socket::HostSocket;
 use crate::Start;
 use crate::{names, proxy};
@@ -17,13 +14,9 @@ use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-/// The status of a guest process whose host process could not run it: the kernel's process
-/// is gone, or the host refused something the process cannot run without.
-pub const FAILED: i32 = 125;
 
 /// A host thread runs a guest thread's code in the compartment and waits; what it needs of
 /// its own stack is small and does not grow with the guest's. The threads that sleep on the
@@ -40,27 +33,10 @@ const HOST_STACK: usize = 256 << 10;
 /// goes on for as long as it takes.
 const LONG: Duration = Duration::from_secs(30);
 
-type Failure = Box<dyn std::error::Error>;
-
 /// The whole life of a guest process's host process, from the line the kernel's process
 /// started it with to the status it ends with.
-pub fn main(mut input: impl BufRead) -> i32 {
-    let mut line = String::new();
-    let start = match input.read_line(&mut line) {
-        Ok(_) => Start::from_line(&line),
-        Err(_) => None,
-    };
-    let Some(start) = start else {
-        eprintln!("this program is started by a guest's kernel, not by hand");
-        return FAILED;
-    };
-    match run(start) {
-        Ok(status) => status,
-        Err(error) => {
-            eprintln!("the guest process cannot run: {error}");
-            FAILED
-        }
-    }
+pub fn main(input: impl BufRead) -> i32 {
+    live(input, run)
 }
 
 /// What the threads of a guest process share.
@@ -83,27 +59,6 @@ impl Process {
         Ok(changes.apply(|taken| space.apply(&self.compartment, taken))?)
     }
 }
-
-/// A futex's operation on `word`, or a compare and exchange, and what the word held before.
-/// `None` for an operation there is none of.
-fn word_op(word: &AtomicU32, op: u32, operand: u32, expected: u32) -> Option<u32> {
-    use dsx_kernel::spaces::{WORD_ADD, WORD_ANDN, WORD_CMPXCHG, WORD_OR, WORD_SET, WORD_XOR};
-    let order = Ordering::SeqCst;
-    Some(match op {
-        WORD_SET => word.swap(operand, order),
-        WORD_ADD => word.fetch_add(operand, order),
-        WORD_OR => word.fetch_or(operand, order),
-        WORD_ANDN => word.fetch_and(!operand, order),
-        WORD_XOR => word.fetch_xor(operand, order),
-        WORD_CMPXCHG => match word.compare_exchange(expected, operand, order, order) {
-            Ok(held) | Err(held) => held,
-        },
-        _ => return None,
-    })
-}
-
-/// More than any processor's XSAVE area: a longer one is not an area.
-const EXTENDED_MOST: u64 = 64 << 10;
 
 fn run(start: Start) -> Result<i32, Failure> {
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
@@ -193,24 +148,6 @@ fn spawn(process: &Arc<Process>, handles: [usize; 3]) -> Result<(), Failure> {
         .stack_size(HOST_STACK)
         .spawn(move || end_with(thread(&process, channel)))?;
     Ok(())
-}
-
-/// Ends the process if that is how a thread's loop ended; returns when only the thread ended.
-///
-/// A process none of whose threads runs is not over: the kernel may have made another that it
-/// has not started here yet. The kernel lets go of the process when it is over, and this
-/// process ends with that.
-fn end_with(ended: Result<Option<i32>, Failure>) {
-    match ended {
-        Ok(None) => {}
-        // The other threads stop here with the process, wherever they are: that is what the
-        // kernel decided, or there is nothing they could go on with.
-        Ok(Some(status)) => std::process::exit(status),
-        Err(error) => {
-            eprintln!("the guest process cannot run: {error}");
-            std::process::exit(FAILED)
-        }
-    }
 }
 
 /// One guest thread, from its first request to its end. `Some` is the status the whole
