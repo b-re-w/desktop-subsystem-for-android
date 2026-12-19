@@ -38,10 +38,10 @@ pub mod clipboard;
 pub mod committed;
 pub use dsx_window::compositor::device_recovery;
 // The Windows calls behind the render GPU choice, in the shared device layer.
-pub use dsx_hal::render_gpu::host as display_gpu;
-pub use dsx_window::compositor::{fluent, fluent_dialog, fluent_menu};
-pub mod frames;
 pub use dsx_hal::gamepads::host::game_input;
+pub use dsx_hal::render_gpu::host as display_gpu;
+pub use dsx_window::compositor::frames;
+pub use dsx_window::compositor::{fluent, fluent_dialog, fluent_menu};
 pub mod gamepads;
 pub mod geocode;
 pub use dsx_window::compositor::gpu;

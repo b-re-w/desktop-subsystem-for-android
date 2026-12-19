@@ -43,7 +43,8 @@
 //!
 //! On Windows, `present` shows a task's frames in its window through DirectComposition, `surfaces`
 //! holds a window's swapchains on the window manager's devices, `gpu` makes those devices and
-//! `device_recovery` makes them again after a GPU reset; `log` is the window programs' log,
+//! `device_recovery` makes them again after a GPU reset, `frames` routes each display's frames
+//! from the renderer to its window; `log` is the window programs' log,
 //! `window_marks` the marks other processes read on a window, `occlusion` which windows are
 //! covered, `shutdown` ends the window manager at sign-out or when asked, `fluent`, `fluent_menu`
 //! and `fluent_dialog` are the Fluent menus and dialogs, and `widget_card` and `widget_menu` a
@@ -73,6 +74,9 @@ pub mod frame_buffers;
 pub mod frame_follow;
 pub mod frame_requests;
 pub mod frame_stall;
+#[cfg(windows)]
+#[path = "compositor/frames.mingw.rs"]
+pub mod frames;
 #[cfg(windows)]
 #[path = "compositor/gpu.mingw.rs"]
 pub mod gpu;

@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::queue::Bell;
-use dsa_host_core::still_frames::{StillFired, StillFrames};
+use crate::still_frames::{StillFired, StillFrames};
+use dsx_protocol::queue::Bell;
 use windows_sys::Win32::System::Threading::{
     CloseThreadpoolTimer, CreateThreadpoolTimer, SetThreadpoolTimer,
     WaitForThreadpoolTimerCallbacks, PTP_CALLBACK_INSTANCE, PTP_TIMER,
