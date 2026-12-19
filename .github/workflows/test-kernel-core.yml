@@ -168,6 +168,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-linux-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}
+          restore-keys: |
+            core-kernel-cargo-linux-${{ runner.os }}-
+
       - name: Install the tools that read the kernel
         run: |
           sudo apt-get update -q
@@ -248,6 +262,16 @@ jobs:
             echo "the kernel did not get to starting its first program" >&2
             exit 1
           fi
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
 
   build-tests:
     name: Build the kernel that tests itself (x86_64)
@@ -436,6 +460,20 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}
+          restore-keys: |
+            core-kernel-cargo-windows-${{ runner.os }}-
 
       - name: Download the kernel
         uses: actions/download-artifact@v4
@@ -681,6 +719,16 @@ jobs:
             fi
           done
 
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
   windows-tests:
     name: Run the kernel's own tests of BPF's programs, its memory and its mappings (windows, x64)
     needs: build-tests
@@ -691,6 +739,20 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-tests-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}
+          restore-keys: |
+            core-kernel-cargo-windows-tests-${{ runner.os }}-
 
       - name: Download the kernel that tests itself
         uses: actions/download-artifact@v4
@@ -731,6 +793,16 @@ jobs:
             exit 1
           fi
 
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
   windows-binder:
     name: Call another guest process through binder (windows, x64)
     needs: build-android
@@ -741,6 +813,20 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+
+      # Each job keeps its own target folder: jobs that run at once never share one. The
+      # newest cache of the same job is the start when Cargo.lock changed.
+      - name: Take the cargo cache
+        id: cargo
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: core-kernel-cargo-windows-binder-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}
+          restore-keys: |
+            core-kernel-cargo-windows-binder-${{ runner.os }}-
 
       - name: Download the kernel with Android's options
         uses: actions/download-artifact@v4
@@ -766,3 +852,13 @@ jobs:
             echo "the program did not say how long a call took" >&2
             exit 1
           fi
+
+      - name: Keep the cargo cache
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            dsx/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
