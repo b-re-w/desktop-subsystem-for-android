@@ -27,7 +27,6 @@
 #include <linux/uaccess.h>
 
 #include <asm/archrandom.h>
-#include <asm/grow.h>
 #include <asm/host.h>
 #include <asm/pgtable.h>
 #include <asm/sections.h>
@@ -121,13 +120,10 @@ void __init setup_arch(char **command_line)
 		dac_mmap_min_addr = hosted_user_start;
 
 	/*
-	 * Physical memory is the one range the host process gave, from address 0. The kernel may
-	 * start with the first part of it and take up the rest as it needs it.
+	 * Physical memory is the one range the host process gave, from address 0, all of it from
+	 * the start. It is addresses: the host gives a page memory only while the kernel uses it.
 	 */
 	high_memory = (void *)(hosted_memory_base + memory);
-	if (IS_ENABLED(CONFIG_MEMORY_HOTPLUG))
-		memory = hosted_memory_first(memory, hosted_host->first_files +
-						     hosted_host->first_files_size);
 	memblock_add(0, memory);
 	min_low_pfn = 0;
 	max_low_pfn = PFN_DOWN(memory);

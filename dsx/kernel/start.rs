@@ -262,9 +262,8 @@ pub struct Options {
     /// (a named pipe's whole name on Windows).
     pub links: Vec<Program>,
     /// The guest's first files, as the archive the kernel unpacks (cpio, or several one after
-    /// another, each compressed or not). They are put in its memory, which it has back once
-    /// they are unpacked: at the end of the first GiB, since a kernel may start with that much
-    /// and take up the rest when it needs it. Empty when the kernel carries what it needs inside itself.
+    /// another, each compressed or not). They are put at the end of its memory, which it has
+    /// back once they are unpacked. Empty when the kernel carries what it needs inside itself.
     pub first_files: Vec<u8>,
     /// Called once when the kernel's code faults, on the thread of the processor that did. The
     /// kernel's other processors go on without that one, and may wait for ever for what it
@@ -1836,9 +1835,6 @@ global_asm!(
     at = sym entered_at,
 );
 
-/// How much of its memory a kernel starts with at the least.
-const FIRST_MEMORY: usize = 1 << 30;
-
 /// Places the kernel in `file`, enters it, and returns how it ended. What the kernel prints
 /// goes to `output` as it is printed.
 ///
@@ -1884,11 +1880,7 @@ pub fn run_with(
     );
     // The rest of the memory is committed when it is first touched.
     memory.commit(0, span as u64).map_err(StartError::Memory)?;
-    let first_memory = match options.memory.min(FIRST_MEMORY) {
-        first if needed < first => first,
-        _ => options.memory,
-    };
-    let first_files_at = (first_memory - first_files_room) as u64;
+    let first_files_at = (options.memory - first_files_room) as u64;
     if first_files > 0 {
         memory
             .commit(first_files_at, first_files as u64)

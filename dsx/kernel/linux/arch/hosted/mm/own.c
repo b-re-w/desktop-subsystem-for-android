@@ -18,7 +18,6 @@
 #include <linux/preempt.h>
 #include <linux/sched.h>
 
-#include <asm/grow.h>
 #include <asm/host.h>
 
 /*
@@ -74,8 +73,6 @@ void arch_alloc_page(struct page *page, int order)
 	unsigned long length = PAGE_SIZE << order;
 	unsigned long part;
 
-	if (IS_ENABLED(CONFIG_MEMORY_HOTPLUG))
-		hosted_memory_used();
 	if (!ready)
 		return;
 	/* What the allocation itself allocates, as it finds memory to free, is the kernel's. */

@@ -563,7 +563,7 @@ fn fr48_the_kernel_finds_the_guests_first_files_in_its_memory() {
 }
 
 #[test]
-fn nfr1_the_first_files_are_in_the_memory_a_kernel_starts_with() {
+fn nfr1_the_kernel_has_all_its_memory_from_the_start() {
     let _alone = alone();
     // Prints the table's word that says where the first files are, and halts with 7.
     let code = [
@@ -576,8 +576,8 @@ fn nfr1_the_first_files_are_in_the_memory_a_kernel_starts_with() {
         0xff, 0x53, 0x30, // call [rbx + 48]: halt
         0x0f, 0x0b, // ud2
     ];
-    // Of more memory, the kernel takes up what follows the first GiB later.
-    for (memory, end) in [(4usize << 30, 1u64 << 30), (1 << 29, 1 << 29)] {
+    // It takes up no part of its memory later: the first files are at the end of all of it.
+    for (memory, end) in [(4usize << 30, 4u64 << 30), (1 << 29, 1 << 29)] {
         let options = Options {
             memory,
             first_files: vec![1; 5000],
