@@ -440,6 +440,10 @@ jobs:
             echo "a socket for datagrams that left the guest could not be ended by another program" >&2
             exit 1
           fi
+          if ! grep -q "init: the host answered an echo request of ICMP" "$RUNNER_TEMP/guest.txt"; then
+            echo "an echo request of ICMP that a guest's program sent was not answered through the host" >&2
+            exit 1
+          fi
           if ! grep -q "init: the guest's own routes come before the host" "$RUNNER_TEMP/guest.txt"; then
             echo "a program's network did not go by the guest's own routes" >&2
             exit 1

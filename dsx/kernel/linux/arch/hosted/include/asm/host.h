@@ -84,6 +84,23 @@ struct hosted_address {
 };
 
 /*
+ * An echo request of ICMP that goes through the host, or what came back for one. The host makes
+ * the request's header itself and has no socket for it, so the guest says the parts it numbers.
+ */
+struct hosted_echo {
+	struct hosted_address peer;	/* where it goes, or who answered or told of an error */
+	struct hosted_address target;	/* where the request that came back went */
+	unsigned short sequence;	/* the request's, as the program numbered it */
+	unsigned char ttl;		/* hops it may take, or the answer had left (0: unsaid) */
+	unsigned char tos;
+	unsigned char dont_fragment;
+	unsigned char type;		/* of the answer, as ICMP or ICMPv6 has it */
+	unsigned char code;
+	unsigned char unused;
+	unsigned int info;		/* what an error says more: the size that fits, or 0 */
+};
+
+/*
  * An address of the host's on one of its networks. The network has the number `index` with the
  * host and is called `name` in the guest.
  */
@@ -498,6 +515,20 @@ struct hosted_host {
 	 * way there as the host's settings have it, and the connection goes there from then on.
 	 */
 	long (*proxy_open)(unsigned long thread);
+	/*
+	 * Echo requests of ICMP (IPv4) or ICMPv6 (`ipv6`), which the process of the guest thread
+	 * `thread` sends to the host, any one there is. echo_open returns a number as for a
+	 * connection, or a negative error number; link_close is as for one, and the same interrupt
+	 * tells of news. echo_send sends `length` bytes after the request's header, as `echo` says:
+	 * 0, or a negative error number. echo_receive takes what came back for one into `echo`, and
+	 * the bytes of an answer into `to`: their length, or a negative error number. -EAGAIN when
+	 * nothing is there; only such a call has the interrupt tell of the next one.
+	 */
+	long (*echo_open)(unsigned long thread, unsigned long ipv6);
+	long (*echo_send)(unsigned long link, const struct hosted_echo *echo, const void *bytes,
+			  unsigned long length);
+	long (*echo_receive)(unsigned long link, struct hosted_echo *echo, void *to,
+			     unsigned long room);
 };
 
 #define HOSTED_LINK_BYTES	1UL	/* some came and wait */

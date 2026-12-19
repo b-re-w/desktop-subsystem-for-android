@@ -71,6 +71,9 @@ void hosted_peer(struct sock *sk, struct hosted_address *to);
 /* Something came for a UDP socket. Called in an interrupt (datagram.c). */
 void hosted_datagrams_came(struct sock *sk);
 
+/* Something came for a ping socket. Called in an interrupt (echo.c). */
+void hosted_echoes_came(struct sock *sk);
+
 /*
  * A datagram of `length` bytes from `from` comes to the UDP socket, as if a device had brought
  * it. Called with interrupts' bottom halves off.

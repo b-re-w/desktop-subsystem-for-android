@@ -385,6 +385,7 @@ fn nfr1_a_guest_process_loads_what_reaches_the_network_when_it_first_does() {
     let kind = dsx_syscall::channel::Socket {
         ipv6: false,
         datagrams: false,
+        echoes: false,
     };
     let socket = guest.socket(&second, kind).unwrap();
     assert_ne!(socket, 0);

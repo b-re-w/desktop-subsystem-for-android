@@ -12,6 +12,7 @@
  */
 
 #include <linux/file.h>
+#include <linux/in6.h>
 #include <linux/init.h>
 #include <linux/miscdevice.h>
 #include <linux/net.h>
@@ -130,8 +131,13 @@ void hosted_link_interrupt(void)
 			xa_lock(&links);
 			sk = xa_load(&links, numbers[i]);
 			if (sk) {
-				if (sk->sk_protocol == IPPROTO_UDP && sk->sk_family != PF_UNSPEC)
+				if (sk->sk_family == PF_UNSPEC)
+					link_learn(sk, numbers[i]);
+				else if (sk->sk_protocol == IPPROTO_UDP)
 					hosted_datagrams_came(sk);
+				else if (sk->sk_protocol == IPPROTO_ICMP ||
+					 sk->sk_protocol == IPPROTO_ICMPV6)
+					hosted_echoes_came(sk);
 				else
 					link_learn(sk, numbers[i]);
 				link_wake(sk);

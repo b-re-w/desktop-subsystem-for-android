@@ -1,0 +1,377 @@
+//! Echo requests through Windows' ICMP functions, with a handle that a guest process opened.
+//!
+//! Each request has an event that Windows sets when its answer came or it gave up, and the
+//! thread pool waits for that event: nothing here waits or looks again.
+
+use super::{Came, Place, Request, What, GONE};
+use crate::links::sockets::error_number;
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_IO_PENDING, HANDLE};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpParseReplies, IcmpSendEcho2,
+    ICMPV6_ECHO_REPLY_LH, ICMP_ECHO_REPLY, IP_DEST_ADDR_UNREACHABLE, IP_DEST_NET_UNREACHABLE,
+    IP_DEST_PORT_UNREACHABLE, IP_DEST_PROHIBITED, IP_DEST_SCOPE_MISMATCH, IP_DEST_UNREACHABLE,
+    IP_FLAG_DF, IP_OPTION_INFORMATION, IP_PACKET_TOO_BIG, IP_PARAM_PROBLEM, IP_SOURCE_QUENCH,
+    IP_SUCCESS, IP_TTL_EXPIRED_REASSEM, IP_TTL_EXPIRED_TRANSIT,
+};
+use windows_sys::Win32::Networking::WinSock::{AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6};
+use windows_sys::Win32::System::Threading::{
+    CloseThreadpoolWait, CreateEventW, CreateThreadpoolWait, SetThreadpoolWait,
+    PTP_CALLBACK_INSTANCE, PTP_WAIT,
+};
+
+/// How long Windows waits for an answer, in milliseconds: as long as a packet may live on the
+/// network by the rules of IP, at most 255 seconds. Its functions need some time to give up after,
+/// and an answer that comes later than that could not have come at all.
+const LONGEST_WAIT: u32 = 255_000;
+
+/// The kernel's error numbers for a network or a computer that cannot be reached.
+const NETWORK_UNREACHABLE: i32 = 101;
+const HOST_UNREACHABLE: i32 = 113;
+/// The kernel's error number for a message too long to send (`EMSGSIZE`).
+const TOO_LONG: i32 = 90;
+
+pub(super) struct Handle {
+    /// Gone once closed. Held while a request is being given to Windows.
+    handle: Mutex<Option<usize>>,
+    ipv6: bool,
+}
+
+/// A request that waits for its answer. Windows writes the answer into `answer`, so it stays
+/// where it is until the event is set.
+struct Waiting {
+    place: Arc<Place>,
+    event: HANDLE,
+    answer: Vec<u8>,
+    request: Request,
+    length: usize,
+}
+
+/// Room for one answer: the answer's own head, the bytes, and what Windows says it needs more
+/// (an error's eight bytes, and the state of the call).
+fn answer_room(ipv6: bool, length: usize) -> usize {
+    let head = if ipv6 {
+        size_of::<ICMPV6_ECHO_REPLY_LH>()
+    } else {
+        size_of::<ICMP_ECHO_REPLY>()
+    };
+    head + length + 8 + 2 * size_of::<usize>()
+}
+
+fn v6(to: SocketAddr) -> SOCKADDR_IN6 {
+    // SAFETY: zeros are an address of nobody, which this fills.
+    let mut address: SOCKADDR_IN6 = unsafe { std::mem::zeroed() };
+    address.sin6_family = AF_INET6;
+    if let SocketAddr::V6(to) = to {
+        address.sin6_addr = IN6_ADDR {
+            u: IN6_ADDR_0 {
+                Byte: to.ip().octets(),
+            },
+        };
+        address.Anonymous.sin6_scope_id = to.scope_id();
+    }
+    address
+}
+
+impl Handle {
+    pub(super) fn new(handle: usize, ipv6: bool) -> Result<Self, i32> {
+        Ok(Self {
+            handle: Mutex::new(Some(handle)),
+            ipv6,
+        })
+    }
+
+    pub(super) fn send(
+        &self,
+        place: &Arc<Place>,
+        request: &Request,
+        bytes: &[u8],
+    ) -> Result<(), i32> {
+        let length = bytes.len();
+        let room = answer_room(self.ipv6, length);
+        place.wait(room)?;
+        // SAFETY: the call takes values only. The event is reset by hand, so it stays set for
+        // the wait that is set after the request went.
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            place.answered(room, None);
+            // SAFETY: the call only answers.
+            return Err(error_number(unsafe { GetLastError() }));
+        }
+        let waiting = Box::into_raw(Box::new(Waiting {
+            place: place.clone(),
+            event,
+            answer: vec![0; room],
+            request: *request,
+            length,
+        }));
+        // The wait is made first, so a request that Windows has always has one.
+        // SAFETY: the callback takes the request back once, when the event is set.
+        let wait =
+            unsafe { CreateThreadpoolWait(Some(answered), waiting.cast(), std::ptr::null()) };
+        let given = match wait {
+            0 => Err(error_number(unsafe { GetLastError() })),
+            wait => self.give(waiting, bytes).inspect_err(|_| {
+                // SAFETY: the wait was never set, so its callback never runs.
+                unsafe { CloseThreadpoolWait(wait) };
+            }),
+        };
+        if let Err(error) = given {
+            // SAFETY: Windows did not take the request, so nothing else has it.
+            let waiting = unsafe { Box::from_raw(waiting) };
+            // SAFETY: the event is this request's own.
+            unsafe { CloseHandle(waiting.event) };
+            place.answered(room, None);
+            return Err(error);
+        }
+        // Windows has the request: the answer is the thread pool's to take from here on, also
+        // one that came at once, as the event is set then too.
+        // SAFETY: the wait and the event are this request's own.
+        unsafe { SetThreadpoolWait(wait, event, std::ptr::null()) };
+        Ok(())
+    }
+
+    /// Gives Windows the request.
+    fn give(&self, waiting: *mut Waiting, bytes: &[u8]) -> Result<(), i32> {
+        let handle = self.handle.lock().unwrap_or_else(|held| held.into_inner());
+        let handle = handle.ok_or(GONE)? as HANDLE;
+        // SAFETY: the request is this function's until Windows took it.
+        let (event, answer, request) = unsafe {
+            let it = &mut *waiting;
+            (it.event, it.answer.as_mut_ptr(), it.request)
+        };
+        let room = answer_room(self.ipv6, bytes.len()) as u32;
+        let options = IP_OPTION_INFORMATION {
+            Ttl: request.hops,
+            Tos: request.tos,
+            Flags: if request.whole { IP_FLAG_DF as u8 } else { 0 },
+            OptionsSize: 0,
+            OptionsData: std::ptr::null_mut(),
+        };
+        let length = u16::try_from(bytes.len()).map_err(|_| TOO_LONG)?;
+        // SAFETY: the answer's room stays where it is until the event is set, which the thread
+        // pool waits for; the rest is read before the call returns.
+        let sent = unsafe {
+            match request.to.ip() {
+                IpAddr::V6(_) => {
+                    let from = v6((Ipv6Addr::UNSPECIFIED, 0).into());
+                    let to = v6(request.to);
+                    Icmp6SendEcho2(
+                        handle,
+                        event,
+                        None,
+                        std::ptr::null(),
+                        &from,
+                        &to,
+                        bytes.as_ptr().cast(),
+                        length,
+                        &options,
+                        answer.cast(),
+                        room,
+                        LONGEST_WAIT,
+                    )
+                }
+                IpAddr::V4(to) => IcmpSendEcho2(
+                    handle,
+                    event,
+                    None,
+                    std::ptr::null(),
+                    u32::from_ne_bytes(to.octets()),
+                    bytes.as_ptr().cast(),
+                    length,
+                    &options,
+                    answer.cast(),
+                    room,
+                    LONGEST_WAIT,
+                ),
+            }
+        };
+        // SAFETY: the call only answers.
+        let error = unsafe { GetLastError() };
+        if sent == 0 && error != ERROR_IO_PENDING {
+            return Err(refused(error));
+        }
+        Ok(())
+    }
+
+    pub(super) fn close(&self) {
+        let handle = self
+            .handle
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .take();
+        if let Some(handle) = handle {
+            // SAFETY: this value's own, open, and nobody gives Windows a request with it any
+            // more. Requests that wait for an answer end with it, and their events are set.
+            unsafe { IcmpCloseHandle(handle as HANDLE) };
+        }
+    }
+}
+
+/// Why Windows did not take a request, as the kernel numbers it.
+fn refused(error: u32) -> i32 {
+    match error {
+        IP_DEST_NET_UNREACHABLE => NETWORK_UNREACHABLE,
+        IP_DEST_ADDR_UNREACHABLE | IP_DEST_UNREACHABLE => HOST_UNREACHABLE,
+        error => error_number(error),
+    }
+}
+
+unsafe extern "system" fn answered(
+    _: PTP_CALLBACK_INSTANCE,
+    waiting: *mut c_void,
+    wait: PTP_WAIT,
+    _: u32,
+) {
+    // SAFETY: the wait is this request's own, and is not set again.
+    unsafe {
+        CloseThreadpoolWait(wait);
+        take(waiting.cast());
+    }
+}
+
+/// Takes the answer of a request whose event was set.
+///
+/// # Safety
+/// `waiting` is a request that Windows is done with, and nothing else has it.
+unsafe fn take(waiting: *mut Waiting) {
+    // SAFETY: as the caller says.
+    let mut waiting = unsafe { Box::from_raw(waiting) };
+    // SAFETY: the event is this request's own.
+    unsafe { CloseHandle(waiting.event) };
+    let room = waiting.answer.len();
+    let came = read(&mut waiting);
+    waiting.place.answered(room, came);
+}
+
+/// What came back, if anything did before Windows gave up.
+fn read(waiting: &mut Waiting) -> Option<Came> {
+    let request = waiting.request;
+    let room = waiting.answer.len() as u32;
+    let answer = waiting.answer.as_mut_ptr();
+    match request.to {
+        SocketAddr::V6(to) => {
+            // SAFETY: Windows wrote the answer into the room, which is long enough for it.
+            let (count, reply) = unsafe {
+                let count = Icmp6ParseReplies(answer.cast(), room);
+                (
+                    count,
+                    answer.cast::<ICMPV6_ECHO_REPLY_LH>().read_unaligned(),
+                )
+            };
+            if count == 0 {
+                return None;
+            }
+            let from = reply.Address;
+            let words = from.sin6_addr;
+            let mut octets = [0; 16];
+            for (pair, word) in octets.chunks_exact_mut(2).zip(words) {
+                pair.copy_from_slice(&word.to_ne_bytes());
+            }
+            let scope = from.sin6_scope_id;
+            let from = SocketAddr::new(Ipv6Addr::from(octets).into(), 0);
+            let from = match from {
+                SocketAddr::V6(mut it) => {
+                    it.set_scope_id(scope);
+                    it.into()
+                }
+                it => it,
+            };
+            let what = what_v6(reply.Status)?;
+            let at = size_of::<ICMPV6_ECHO_REPLY_LH>();
+            // The bytes of an answer come after its head, as many as were sent.
+            let bytes = match what {
+                What::Reply => waiting.answer[at..at + waiting.length].to_vec(),
+                What::Error { .. } => Vec::new(),
+            };
+            Some(Came {
+                from,
+                to: SocketAddr::V6(to),
+                sequence: request.sequence,
+                hops: 0,
+                what,
+                bytes,
+            })
+        }
+        SocketAddr::V4(to) => {
+            // SAFETY: as above.
+            let (count, reply) = unsafe {
+                let count = IcmpParseReplies(answer.cast(), room);
+                (count, answer.cast::<ICMP_ECHO_REPLY>().read_unaligned())
+            };
+            if count == 0 {
+                return None;
+            }
+            let what = what_v4(reply.Status)?;
+            let bytes = match what {
+                What::Reply => {
+                    let at = (reply.Data as usize).wrapping_sub(answer as usize);
+                    let length = usize::from(reply.DataSize);
+                    (waiting.answer.get(at..at + length))
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default()
+                }
+                What::Error { .. } => Vec::new(),
+            };
+            Some(Came {
+                from: (Ipv4Addr::from(reply.Address.to_ne_bytes()), 0).into(),
+                to: SocketAddr::V4(to),
+                sequence: request.sequence,
+                hops: reply.Options.Ttl,
+                what,
+                bytes,
+            })
+        }
+    }
+}
+
+/// What an answer of IPv4 says, as ICMP numbers it. `None`: nothing came.
+fn what_v4(status: u32) -> Option<What> {
+    let error = |kind, code| {
+        Some(What::Error {
+            kind,
+            code,
+            info: 0,
+        })
+    };
+    match status {
+        IP_SUCCESS => Some(What::Reply),
+        IP_DEST_NET_UNREACHABLE => error(3, 0),
+        IP_DEST_ADDR_UNREACHABLE | IP_DEST_UNREACHABLE => error(3, 1),
+        IP_DEST_PROHIBITED => error(3, 2),
+        IP_DEST_PORT_UNREACHABLE => error(3, 3),
+        IP_PACKET_TOO_BIG => error(3, 4),
+        IP_SOURCE_QUENCH => error(4, 0),
+        IP_TTL_EXPIRED_TRANSIT => error(11, 0),
+        IP_TTL_EXPIRED_REASSEM => error(11, 1),
+        IP_PARAM_PROBLEM => error(12, 0),
+        _ => None,
+    }
+}
+
+/// What an answer of IPv6 says, as ICMPv6 numbers it. `None`: nothing came.
+fn what_v6(status: u32) -> Option<What> {
+    let error = |kind, code| {
+        Some(What::Error {
+            kind,
+            code,
+            info: 0,
+        })
+    };
+    match status {
+        IP_SUCCESS => Some(What::Reply),
+        IP_DEST_NET_UNREACHABLE => error(1, 0),
+        IP_DEST_PROHIBITED => error(1, 1),
+        IP_DEST_SCOPE_MISMATCH => error(1, 2),
+        IP_DEST_ADDR_UNREACHABLE | IP_DEST_UNREACHABLE => error(1, 3),
+        IP_DEST_PORT_UNREACHABLE => error(1, 4),
+        IP_PACKET_TOO_BIG => error(2, 0),
+        IP_TTL_EXPIRED_TRANSIT => error(3, 0),
+        IP_TTL_EXPIRED_REASSEM => error(3, 1),
+        IP_PARAM_PROBLEM => error(4, 0),
+        _ => None,
+    }
+}

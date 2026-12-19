@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use crate::datagrams::Wanted;
+use crate::echoes::{Request, What};
 use crate::fault::{Fault, Watch};
 use crate::image::{Image, ImageError};
 use crate::links::{Group, KeepAlive, Links, Program, Setting, BYTES};
@@ -219,6 +220,15 @@ pub struct HostTable {
     datagram_group: unsafe extern "sysv64" fn(link: u64, group: *const Address, join: u64) -> i64,
     names_open: unsafe extern "sysv64" fn(thread: u64, datagrams: u64) -> i64,
     proxy_open: unsafe extern "sysv64" fn(thread: u64) -> i64,
+    echo_open: unsafe extern "sysv64" fn(thread: u64, ipv6: u64) -> i64,
+    echo_send: unsafe extern "sysv64" fn(
+        link: u64,
+        echo: *const Echo,
+        bytes: *const u8,
+        length: u64,
+    ) -> i64,
+    echo_receive:
+        unsafe extern "sysv64" fn(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -784,6 +794,82 @@ extern "sysv64" fn names_open(thread: u64, datagrams: u64) -> i64 {
     (spaces.names(thread, datagrams != 0))
         .and_then(|pipe| links.over(pipe))
         .map_or(NO_SOCKET, |link| link as i64)
+}
+
+/// An echo request of ICMP, or what came back for one, as the kernel's `struct hosted_echo` lays
+/// it out.
+#[repr(C)]
+struct Echo {
+    peer: Address,
+    target: Address,
+    sequence: u16,
+    ttl: u8,
+    tos: u8,
+    dont_fragment: u8,
+    kind: u8,
+    code: u8,
+    unused: u8,
+    info: u32,
+}
+
+extern "sysv64" fn echo_open(thread: u64, ipv6: u64) -> i64 {
+    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
+    else {
+        return NO_SOCKET;
+    };
+    let Ok(handle) = spaces.echoes(thread, ipv6 != 0) else {
+        return NO_SOCKET;
+    };
+    match links.echoes(handle, ipv6 != 0) {
+        Ok(link) => link as i64,
+        Err(error) => -i64::from(error),
+    }
+}
+
+extern "sysv64" fn echo_send(link: u64, echo: *const Echo, bytes: *const u8, length: u64) -> i64 {
+    // SAFETY: the kernel passes a request and bytes it keeps until this returns.
+    let (echo, bytes) = unsafe { (&*echo, std::slice::from_raw_parts(bytes, length as usize)) };
+    let request = Request {
+        to: echo.peer.get(),
+        sequence: echo.sequence,
+        hops: echo.ttl,
+        tos: echo.tos,
+        whole: echo.dont_fragment != 0,
+    };
+    links()
+        .map_or(Ok(()), |links| links.echo(link, &request, bytes))
+        .map_or_else(|error| -i64::from(error), |()| 0)
+}
+
+extern "sysv64" fn echo_receive(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64 {
+    let came = match links().map(|links| links.echoed(link)) {
+        Some(Ok(came)) => came,
+        Some(Err(error)) => return -i64::from(error),
+        None => return -i64::from(crate::echoes::AGAIN),
+    };
+    let (kind, code, info) = match came.what {
+        What::Reply => (What::reply_kind(came.to.is_ipv6()), 0, 0),
+        What::Error { kind, code, info } => (kind, code, info),
+    };
+    let length = came.bytes.len().min(room as usize);
+    // SAFETY: the kernel passes room of its own that nothing else uses meanwhile, `room` bytes
+    // of it for the answer's.
+    unsafe {
+        std::ptr::copy_nonoverlapping(came.bytes.as_ptr(), to, length);
+        *echo = Echo {
+            peer: Address::of(came.from),
+            target: Address::of(came.to),
+            sequence: came.sequence,
+            ttl: came.hops,
+            tos: 0,
+            dont_fragment: 0,
+            kind,
+            code,
+            unused: 0,
+            info,
+        };
+    }
+    length as i64
 }
 
 extern "sysv64" fn socket_accept(thread: u64, place: u64, from: *mut Address) -> i64 {
@@ -1684,6 +1770,9 @@ on_the_hosts_stack! {
     table_datagram_group => datagram_group;
     table_names_open => names_open;
     table_proxy_open => proxy_open;
+    table_echo_open => echo_open;
+    table_echo_send => echo_send;
+    table_echo_receive => echo_receive;
 }
 
 extern "sysv64" {
@@ -1791,6 +1880,9 @@ extern "sysv64" {
     fn table_datagram_group(link: u64, group: *const Address, join: u64) -> i64;
     fn table_names_open(thread: u64, datagrams: u64) -> i64;
     fn table_proxy_open(thread: u64) -> i64;
+    fn table_echo_open(thread: u64, ipv6: u64) -> i64;
+    fn table_echo_send(link: u64, echo: *const Echo, bytes: *const u8, length: u64) -> i64;
+    fn table_echo_receive(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -2045,6 +2137,9 @@ pub fn run_with(
         datagram_group: table_datagram_group,
         names_open: table_names_open,
         proxy_open: table_proxy_open,
+        echo_open: table_echo_open,
+        echo_send: table_echo_send,
+        echo_receive: table_echo_receive,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());
