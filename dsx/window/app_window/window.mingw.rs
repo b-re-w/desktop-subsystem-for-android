@@ -15,9 +15,9 @@
 //! A window reports its client size, its monitor's scale (once when it opens, then on every
 //! move to another monitor) and the start and end of a drag; the window manager turns them
 //! into the task's size and density. It never grows past the size the window manager says
-//! Android can draw, not even when maximised: on a monitor larger than that, a maximised
+//! The guest can draw, not even when maximised: on a monitor larger than that, a maximised
 //! window takes that size, centred on the work area, so the task stays 1:1, and it never
-//! shrinks below the smallest size an Android task is given. Its size changes only together
+//! shrinks below the smallest size a guest task is given. Its size changes only together
 //! with a frame of that size: a size the user drags to goes to the guest, the window keeps the
 //! size of the frame it shows until the app has drawn a new one, and then takes that frame's
 //! size and shows it in the same commit. It follows the mouse as fast as the app draws, and a
@@ -41,9 +41,9 @@
 //! Each change of mode proposes the new size like any
 //! other, so the window takes it together with a frame of that size. A window the user's
 //! settings for the app make fixed in size cannot be resized or maximized by the user; it
-//! still takes the sizes Android gives it.
+//! still takes the sizes the guest gives it.
 //!
-//! Each window's system menu carries the Android window menu after Windows' own items
+//! Each window's system menu carries the guest's window menu after Windows' own items
 //! ([`super::system_menu`]), and is shown as a Windows 11 menu rather than the classic one
 //! ([`super::window_menu`]). Its Screenshot is taken here ([`super::screenshot`]); every other
 //! item is reported to the window manager, which carries it out.
@@ -55,23 +55,23 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::compositor::caption::BandSample;
-use dsa_host_core::compositor::grown_window::ScreenRect;
-use dsa_host_core::compositor::task_windows::fit_within;
-use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
-use dsa_host_core::compositor::window_mode::{
+use crate::compositor::caption::BandSample;
+use crate::compositor::grown_window::ScreenRect;
+use crate::compositor::task_windows::fit_within;
+use crate::compositor::window_hosts::{FromHost, ToHost};
+use crate::compositor::window_mode::{
     caption_on_screen, picture_in_picture_place, pointer_reveals_caption, ModeState, WindowMode,
 };
-use dsa_host_core::compositor::window_monitor::{placed_on, Area, DesktopMonitor};
-use dsa_host_core::compositor::window_sizing::{
+use crate::compositor::window_monitor::{placed_on, Area, DesktopMonitor};
+use crate::compositor::window_sizing::{
     edge_drag_proposal, frame_rect, is_edge_drag, kept_frame_action, maximized_outer,
     maximized_position, rescaled_rect, size_is_held, to_task_position, to_task_size,
     to_window_position, turned_rect, FrameRectRequest, KeptFrame, LoopKind, MoveLoop, SizeProposal,
 };
-use dsa_host_core::compositor::window_tasks::WindowTasks;
-use dsa_host_core::ime::ImeCursor;
-use dsa_host_core::input::InputEvent;
-use dsa_host_core::key_map::MapEnd;
+use crate::compositor::window_tasks::WindowTasks;
+use crate::ime::ImeCursor;
+use crate::input::InputEvent;
+use crate::key_map::MapEnd;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -136,11 +136,11 @@ use super::pointer::PointerWindow;
 use super::system_menu::{self, SystemMenuItem};
 use super::tsf;
 use super::window_menu::{self, MenuMessage};
+use crate::app_window::AppWindowLooks;
+use crate::key_map::KeyMapModel;
+use crate::key_map_follow::KeyMapFeed;
+use crate::records::AppPlaces;
 use crate::ui_automation::AppTrees;
-use dsa_host_core::key_map::KeyMapModel;
-use dsa_host_core::key_map_follow::KeyMapFeed;
-use dsx_window::app_window::AppWindowLooks;
-use dsx_window::records::AppPlaces;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, SendMessageW, SetForegroundWindow, SC_CLOSE,
 };
@@ -153,10 +153,10 @@ pub struct OpenWindow {
     pub hwnd: isize,
     /// Where the window places the input method's windows: the cursor of the task's focused
     /// editor, as the guest last reported it.
-    pub ime_cursor: Option<dsa_host_core::ime::ImeCursor>,
+    pub ime_cursor: Option<crate::ime::ImeCursor>,
     /// The guest's focused editor as the window's input method reads it, as the guest last
     /// described it.
-    pub ime_editor: Option<dsa_host_core::ime::ImeEditor>,
+    pub ime_editor: Option<crate::ime::ImeEditor>,
 }
 
 /// Where a report about a window goes: to the window manager.
@@ -298,7 +298,7 @@ const TICK_TIMER: usize = 1;
 const WM_APP_TICK: u32 = WM_APP + 6;
 
 /// Rings the UI thread whose message window is `message_window` for a tick.
-pub(crate) fn ring_tick(message_window: isize) {
+pub fn ring_tick(message_window: isize) {
     // SAFETY: posting to a window of any thread; a stale handle only fails.
     unsafe { PostMessageW(message_window as HWND, WM_APP_TICK, 0, 0) };
 }
@@ -320,7 +320,7 @@ fn timer_delay(at: Instant, now: Instant) -> u32 {
 
 /// Whether something due at `at` rings for a tick while one is coming at `coming`: only
 /// when it comes due sooner, so a burst of events rings once.
-pub(crate) fn rings_for(coming: Option<Instant>, at: Instant) -> bool {
+pub fn rings_for(coming: Option<Instant>, at: Instant) -> bool {
     coming.is_none_or(|coming| at < coming)
 }
 
@@ -373,10 +373,10 @@ const ICON_ID: usize = 1;
 /// with its height over an app that draws its own title bar: the band a window there reports
 /// when it opens ([`super::caption::CaptionWindow::report_height`]), which the window manager
 /// tells the guest for each monitor before any window opens on it.
-pub fn caption_band_at(dpi: u32) -> dsa_host_core::compositor::caption::CaptionBand {
+pub fn caption_band_at(dpi: u32) -> crate::compositor::caption::CaptionBand {
     let dpi = dpi.max(96);
     let height = super::caption::title_bar_height(TASK_STYLE, TASK_EX_STYLE, dpi);
-    dsx_window::compositor::caption::window_band(height, dpi, false, looks().window.model)
+    crate::compositor::caption::window_band(height, dpi, false, looks().window.model)
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -412,7 +412,7 @@ impl UiHandle {
     /// UI thread's queue is full while it is busy, serving a UI Automation client, say) does
     /// not: the command waits in the channel, and the wake-up goes as a sent notification,
     /// which the queue's limit on posted messages does not hold back. Ending here would close
-    /// every window of the app, and Android would end their tasks.
+    /// every window of the app, and the guest would end their tasks.
     pub fn send(&self, command: ToHost) -> bool {
         if self.commands.send(command).is_err() {
             return false;
@@ -444,7 +444,7 @@ impl Drop for UiHandle {
 }
 
 /// What is done once the app's first window has opened, such as closing the window shown
-/// while Android started.
+/// while the guest started.
 pub type FirstWindow = Box<dyn FnOnce() + Send>;
 
 /// Told on the UI thread each time it has listed the windows that are open
@@ -538,10 +538,10 @@ struct WindowData {
     accessibility_due: Cell<Option<Instant>>,
     /// The title bar the window draws over the app's top, and its buttons.
     caption: CaptionWindow,
-    /// The largest client area Android can draw for the task, as the window manager last
+    /// The largest client area the guest can draw for the task, as the window manager last
     /// said, for WM_GETMINMAXINFO.
     max_client: Cell<Option<(u32, u32)>>,
-    /// The smallest size Android gives the task, as the window manager last said, for
+    /// The smallest size the guest gives the task, as the window manager last said, for
     /// WM_GETMINMAXINFO.
     min_client: Cell<Option<(u32, u32)>>,
     /// How large the window shows each of its task's pixels (window pixels per task pixels),
@@ -577,7 +577,7 @@ struct WindowData {
     sizing: Cell<bool>,
     /// Whether the window holds the size the desktop gave it (maximised, snapped, full
     /// screen) and shows a frame of another size in its middle, rather than take the size of
-    /// the frames Android draws for it ([`size_is_held`]).
+    /// the frames the guest draws for it ([`size_is_held`]).
     held: Cell<bool>,
     /// Whether the window manager was last told the window keeps its size ([`report_held`]).
     reported_held: Cell<bool>,
@@ -607,7 +607,7 @@ struct WindowData {
     /// Where an ordinary window was before it filled its monitor or went into
     /// picture-in-picture, for when it comes back.
     restore: Cell<Option<WINDOWPLACEMENT>>,
-    /// Whether the window is sizing itself (for Android, or for a change of mode) rather than
+    /// Whether the window is sizing itself (for the guest, or for a change of mode) rather than
     /// being sized by the user.
     self_sizing: Cell<bool>,
     /// Whether the window is taking the size the desktop suggests for its monitor's new scale,
@@ -956,7 +956,7 @@ unsafe fn key_map_caption(hwnd: HWND) {
     }
 }
 
-/// The registered message dsa tap sends before a press it injects through the local API.
+/// The registered message a tap tool sends before a press it injects through the local API.
 fn trace_press_message() -> u32 {
     thread_local! {
         static MESSAGE: u32 = window_marks::trace_press_message_of(looks().window.names);
@@ -1028,7 +1028,7 @@ unsafe extern "system" fn task_window_proc(
             }
             _ => {}
         }
-        // The Android items of the system menu; Windows' own commands go on below.
+        // The guest's items of the system menu; Windows' own commands go on below.
         if message == WM_SYSCOMMAND {
             if (wparam & 0xfff0) as u32 == super::key_mapping::MENU_COMMAND {
                 super::key_mapping::toggle_editor(hwnd as isize);
@@ -1130,7 +1130,7 @@ unsafe extern "system" fn task_window_proc(
         }
         WM_SIZE => {
             // Minimizing hides the window, and restoring it shows it again: the window manager
-            // lets Android sleep once no window is shown.
+            // lets the guest sleep once no window is shown.
             if let Some(data) = window_data(hwnd) {
                 let minimized = wparam as u32 == SIZE_MINIMIZED;
                 // A minimized window lets a pointer capture go, and holds the pointer for one
@@ -1308,12 +1308,12 @@ unsafe extern "system" fn task_window_proc(
             let info = &mut *(lparam as *mut MINMAXINFO);
             let max = data.max_client.get();
             // No largest size: a maximised, snapped or full screen window takes the size the
-            // desktop gives it on its own monitor, and shows the largest frame Android draws in
+            // desktop gives it on its own monitor, and shows the largest frame the guest draws in
             // its middle when the guest's display holds less (size_is_held, frame_placement).
             // Windows keeps every size it applies within the tracking sizes, a maximised
             // window's too, so a largest tracking size would keep it from filling its monitor.
-            // A window the user drags larger than Android can draw keeps the size of the
-            // largest frame Android draws instead (keep_to_frame).
+            // A window the user drags larger than the guest can draw keeps the size of the
+            // largest frame the guest draws instead (keep_to_frame).
             //
             // A maximised window fills its own monitor's work area and no more: left to
             // Windows, its client area, which reaches under the title bar, could be the whole
@@ -1331,9 +1331,9 @@ unsafe extern "system" fn task_window_proc(
                     };
                 }
             }
-            // Never smaller than Android gives this task, which its app may declare: the guest
+            // Never smaller than the guest gives this task, which its app may declare: the guest
             // would keep the task larger than the window, and no frame could show 1:1.
-            let min = dsx_window::compositor::window_sizing::min_client_size(
+            let min = crate::compositor::window_sizing::min_client_size(
                 looks().window.model,
                 dpi,
                 max,
@@ -1362,7 +1362,7 @@ unsafe extern "system" fn task_window_proc(
             let mut last = asked;
             step(pos, &mut last, "min_max");
             // A window fixed in size takes no size the user proposes (a snap, say); the sizes
-            // it gives itself, for Android or for a change of mode, still apply.
+            // it gives itself, for the guest or for a change of mode, still apply.
             if let Some(data) = window_data(hwnd) {
                 let user = !data.self_sizing.get() && !data.following.get();
                 let normal = data.shown_mode.get() == WindowMode::Normal;
@@ -1519,14 +1519,14 @@ unsafe extern "system" fn task_window_proc(
             }
             // A per-monitor aware window is handed the rectangle that keeps its size in
             // points on the new monitor, and takes it at once (keep_to_frame), within what
-            // Android can draw and the new monitor's work area. The guest's display can be
+            // the guest can draw and the new monitor's work area. The guest's display can be
             // larger than any monitor, and a window larger than its monitor reaches onto the
             // next one, which can change its scale again.
             let suggested = &*(lparam as *const RECT);
             let zoomed = IsZoomed(hwnd) != 0;
             let mut limit = (i32::MAX, i32::MAX);
             // A window that holds the size the desktop gives it (maximised, snapped, full
-            // screen) takes the suggested size whole, and shows the largest frame Android draws
+            // screen) takes the suggested size whole, and shows the largest frame the guest draws
             // in its middle.
             let held = zoomed || data.is_some_and(|data| data.held.get());
             if let Some(max) = data
@@ -1659,7 +1659,7 @@ unsafe extern "system" fn task_window_proc(
             0
         }
         WM_CLOSE => {
-            // The window manager asks Android to end the task and closes the window.
+            // The window manager asks the guest to end the task and closes the window.
             if let Some(data) = window_data(hwnd) {
                 data.pointer.close_requested(hwnd);
                 (data.report)(FromHost::Closed {
@@ -1680,7 +1680,7 @@ unsafe extern "system" fn task_window_proc(
         }
         WM_APP_KEY_MAP_CELL => {
             // A screen reader pressed a key map cell of the title bar.
-            if let Some(cell) = dsa_host_core::key_map_hud::KeyMapCell::from_index(wparam) {
+            if let Some(cell) = crate::key_map_hud::KeyMapCell::from_index(wparam) {
                 super::key_mapping::caption_click(hwnd as isize, cell);
             }
             0
@@ -1768,8 +1768,8 @@ unsafe fn menu_chosen(hwnd: HWND, data: &WindowData, item: SystemMenuItem) {
         return;
     }
     if let Some(action) = system_menu::action(item) {
-        // Each of these opens a window in another program (the app's new task, Android's
-        // settings, DSA's settings), which the window manager opens or starts. The user asked
+        // Each of these opens a window in another program (the app's new task, the guest's
+        // settings, the subsystem's settings), which the window manager opens or starts. The user asked
         // for it here, so this window passes its right to take the foreground to the window
         // manager, which passes it to the program that opens the window.
         crate::foreground::pass_to_window_manager_of(looks().window.names);
@@ -1906,7 +1906,7 @@ unsafe fn set_held(hwnd: HWND, data: &WindowData, held: bool) {
 
 /// Tells the window manager whether the window keeps the size the desktop gave it, when that
 /// changed: maximised or holding its size ([`apply_size`] ignores the sizes it is given then).
-/// The window manager then asks Android for the window's size once more when the task did not
+/// The window manager then asks the guest for the window's size once more when the task did not
 /// take it in time, rather than give the window the task's size.
 unsafe fn report_held(hwnd: HWND, data: &WindowData) {
     if !data.reporting.get() {
@@ -2007,7 +2007,7 @@ unsafe fn take_kept_frame(hwnd: HWND, data: &WindowData) {
             current.top
         },
     );
-    // A window that fills its monitor is centred on it when Android cannot draw that much.
+    // A window that fills its monitor is centred on it when the guest cannot draw that much.
     if !titled(data) {
         if let Some(monitor) = monitor_rect(hwnd) {
             (x, y) = centred(&monitor, (width as u32, height as u32));
@@ -2400,7 +2400,7 @@ unsafe fn placement_worth_tracing(data: &WindowData, flags: u32, size: (u32, u32
     resized || !data.in_move_loop.get()
 }
 
-/// Logs `win.pos_changing`: the rectangle Windows `asked` for and, when DSA changed it,
+/// Logs `win.pos_changing`: the rectangle Windows `asked` for and, when the window host changed it,
 /// the one it lets through (`gave`) and the steps that changed it.
 unsafe fn trace_pos_changing(
     hwnd: HWND,
@@ -2472,7 +2472,7 @@ unsafe fn placement_words(hwnd: HWND) -> String {
     )
 }
 
-/// `SetWindowPos` by DSA itself, with the window's rectangle before and after in the resize
+/// `SetWindowPos` by the window host itself, with the window's rectangle before and after in the resize
 /// trace (`wm.set_pos`) and `why` it was placed.
 unsafe fn set_pos_traced(
     hwnd: HWND,
@@ -2485,7 +2485,7 @@ unsafe fn set_pos_traced(
     let traced = data.filter(|_| trace_detailed());
     let before = window_rect(hwnd);
     SetWindowPos(hwnd, after, rect.0, rect.1, rect.2, rect.3, flags);
-    // Every size DSA gives a window itself is logged with its reason, trace or no trace: a
+    // Every size the window host gives a window itself is logged with its reason, trace or no trace: a
     // window that changes size without the user is the first thing a report asks about.
     if let Some(data) = data {
         let after_size = window_rect(hwnd).1;
@@ -2518,7 +2518,7 @@ unsafe fn set_pos_traced(
     }
 }
 
-/// Why DSA gave a window a size itself, in words, for the `why` [`set_pos_traced`] is called
+/// Why the window host gave a window a size itself, in words, for the `why` [`set_pos_traced`] is called
 /// with. The tag itself follows, so the line can be matched with the resize trace.
 fn size_change_reason(why: &str) -> String {
     let words = match why {
@@ -2527,8 +2527,8 @@ fn size_change_reason(why: &str) -> String {
              suggests there, which keeps it the same size to the eye"
         }
         "frame_arrived" => "the app drew a frame of another size, and the window took its size",
-        "guest_size" => "Android gave the task another size",
-        "guest_size_fullscreen" => "Android gave the task another size in full screen",
+        "guest_size" => "The guest gave the task another size",
+        "guest_size_fullscreen" => "The guest gave the task another size in full screen",
         "turn" => {
             "the activity on top of the task declares another orientation, or the one that did \
              finished, and the window turned about its centre"
@@ -2536,7 +2536,7 @@ fn size_change_reason(why: &str) -> String {
         "mode_titled" => "the window got its title bar back",
         "mode_untopmost" => "the window left picture in picture",
         "mode_pip" => "the window went to picture in picture",
-        _ => "DSA placed the window",
+        _ => "the window host placed the window",
     };
     format!("{words} ({why})")
 }
@@ -2763,7 +2763,7 @@ unsafe fn usable_client_area(hwnd: HWND, dpi: u32) -> (u32, u32) {
 
 /// Tells the window manager the largest client area `hwnd` can have within its monitor's work
 /// area with its title bar's frame around it, when that changed since it last said: a window
-/// that turns ([`apply_turn`]) takes no more, so the size Android is told in advance for a turn
+/// that turns ([`apply_turn`]) takes no more, so the size the guest is told in advance for a turn
 /// is the size the window takes. Nothing is said before the window reports its size.
 unsafe fn report_room(hwnd: HWND, data: &WindowData) {
     if !data.reporting.get() {
@@ -2789,7 +2789,7 @@ unsafe fn report_room(hwnd: HWND, data: &WindowData) {
 /// Turns `hwnd` to a client area of `size` pixels, the orientation its task's top activity
 /// declares or back from it: the window keeps its centre and fits its monitor's work area
 /// ([`turned_rect`]). It reports the size it takes as any size it gives itself, which asks
-/// Android for it. A maximized, snapped or full screen window keeps the size the desktop gave
+/// the guest for it. A maximized, snapped or full screen window keeps the size the desktop gave
 /// it; the window manager does not turn one, and one that became so meanwhile stays as it is.
 unsafe fn apply_turn(hwnd: HWND, size: (u32, u32)) {
     if IsZoomed(hwnd) != 0 || window_data(hwnd).is_some_and(|data| data.held.get() || !titled(data))
@@ -3058,7 +3058,7 @@ impl Ui {
                             }
                         }
                     }
-                    // `dsa key`: the window's key map takes the keys as the keyboard's, and the
+                    // a key tool: the window's key map takes the keys as the keyboard's, and the
                     // window is neither activated nor focused for them.
                     ToHost::Keys {
                         task_id,
@@ -3066,7 +3066,7 @@ impl Ui {
                         down,
                         press_id,
                     } => {
-                        use dsa_host_core::keys::{KeysOutcome, PressedKeys};
+                        use crate::keys::{KeysOutcome, PressedKeys};
                         let outcome = match self.open.get(&task_id) {
                             None => KeysOutcome::NoWindow,
                             Some(hwnd) => {
@@ -3118,7 +3118,7 @@ impl Ui {
                         if let Some(hwnd) = self.open.get(&task_id) {
                             super::key_mapping::pad(
                                 *hwnd as isize,
-                                dsa_host_core::key_map::PadInput::of(pad_id, buttons, left, right),
+                                crate::key_map::PadInput::of(pad_id, buttons, left, right),
                                 connected,
                             );
                         }
@@ -3348,7 +3348,7 @@ impl Ui {
         }
         window_marks::mark_task_of(self.setup.looks.window.names, hwnd as isize, task_id);
         super::key_mapping::window_opened(hwnd as isize, task_id);
-        // The Android window menu, under Windows' own items.
+        // The guest's window menu, under Windows' own items.
         system_menu::apply(hwnd, self.new_window);
         // The app's icon, when it changed after the program was made.
         if let Some(data) = window_data(hwnd) {
@@ -3823,7 +3823,7 @@ mod tests {
 
     #[test]
     fn fr22_a_still_window_whose_only_frame_has_a_light_band_ends_with_dark_glyphs() {
-        use dsa_host_core::compositor::caption::{frame_band_sample, CaptionTone};
+        use crate::compositor::caption::{frame_band_sample, CaptionTone};
         // MX Player's settings screen in R51's window: 1439 task pixels wide, a band of 58, a
         // light grey bar (#E0E0E0) over the first 105 rows, and an app that never asks for
         // dark status bar icons, which is read as a dark bar.
@@ -3846,7 +3846,7 @@ mod tests {
             TASK_EX_STYLE,
             ICON_ID,
             input,
-            &crate::app_window::DSA_APP_WINDOW_LOOKS,
+            &crate::app_window::test_looks::LOOKS,
         );
         let lines = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
         let told = std::rc::Rc::clone(&lines);
@@ -3893,7 +3893,7 @@ mod tests {
     fn fr3_a_command_whose_wake_up_cannot_be_posted_does_not_end_the_windows() {
         // A message window that cannot be posted to stands for a UI thread whose queue is
         // full. The command still waits for the UI thread, and the program goes on, so the
-        // app's windows stay open and Android does not end their tasks.
+        // app's windows stay open and the guest does not end their tasks.
         let (commands, received) = std::sync::mpsc::channel();
         let handle = UiHandle {
             message_window: 1,

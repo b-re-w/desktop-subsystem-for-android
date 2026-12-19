@@ -14,6 +14,8 @@
 //! taskbar thumbnail, and `screenshot` takes a picture of the window's app.
 //! `key_mapping` turns keys into touches on the app's window by the user's key map, and
 //! `system_menu` and `window_menu` are the window's menu, Windows' items and the guest's.
+//! `window` is the window host's UI thread, which opens, sizes and closes the task windows as
+//! the window manager says, and `overlay` the windows of an app's overlays over other apps.
 
 #[path = "app_window/accessibility.mingw.rs"]
 pub mod accessibility;
@@ -31,6 +33,8 @@ pub mod key_mapping;
 pub mod keys;
 #[path = "app_window/live_icon.mingw.rs"]
 pub mod live_icon;
+#[path = "app_window/overlay.mingw.rs"]
+pub mod overlay;
 #[path = "app_window/pointer.mingw.rs"]
 pub mod pointer;
 #[path = "app_window/pointer_lock.mingw.rs"]
@@ -47,6 +51,8 @@ pub mod text_store;
 pub mod thumb_bar;
 #[path = "app_window/tsf.mingw.rs"]
 pub mod tsf;
+#[path = "app_window/window.mingw.rs"]
+pub mod window;
 #[path = "app_window/window_menu.mingw.rs"]
 pub mod window_menu;
 
@@ -59,4 +65,47 @@ pub struct AppWindowLooks {
     pub window: &'static crate::compositor::present::WindowLooks,
     pub tree: &'static crate::ui_automation::TreeLooks,
     pub icons: splash::ProgramIcons,
+}
+
+/// The names and looks a test's windows go by, with the traced display model.
+#[cfg(test)]
+pub mod test_looks {
+    use super::AppWindowLooks;
+    use crate::window_names::WindowNames;
+
+    /// The names of a test's window code.
+    pub const NAMES: WindowNames = WindowNames {
+        task_window_class: "TestAppWindow",
+        task_property: "TestTaskId",
+        first_frame_property: "TestFirstFramePresented",
+        first_shown_property: "TestFirstFrameShown",
+        trace_press_message: "TestTracePress",
+        marks_event: r"Local\test-window-marks",
+        window_manager_class: "TestWindowManager",
+        pass_to_window_manager: "TestPassForeground",
+        quit_event: r"Local\test-quit",
+        thread_prefix: "test",
+        class_prefix: "Test",
+    };
+
+    /// A test's app windows.
+    pub const LOOKS: AppWindowLooks = AppWindowLooks {
+        window: &crate::compositor::present::WindowLooks {
+            names: &NAMES,
+            model: &crate::compositor::display_model::TRACED,
+            dark_mode: || false,
+        },
+        tree: &crate::ui_automation::TreeLooks {
+            role: |_| crate::accessibility::Role::Text,
+            framework: "Guest",
+            description: "A guest",
+            toast_activity: "guest.toast",
+            announcement_activity: "guest.announcement",
+            names: &NAMES,
+        },
+        icons: super::splash::ProgramIcons {
+            splash: 1,
+            caption: 2,
+        },
+    };
 }

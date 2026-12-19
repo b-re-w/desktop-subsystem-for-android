@@ -30,7 +30,7 @@ pub use dsx_window::app_window::keys;
 pub mod launch;
 pub use dsx_window::app_window::live_icon;
 pub mod messages;
-pub mod overlay;
+pub use dsx_window::app_window::overlay;
 pub use dsx_window::app_window::pointer;
 pub use dsx_window::app_window::pointer_lock;
 pub use dsx_window::app_window::screenshot;
@@ -40,7 +40,7 @@ pub use dsx_window::app_window::system_menu;
 pub use dsx_window::app_window::text_store;
 pub use dsx_window::app_window::thumb_bar;
 pub mod tsf;
-pub mod window;
+pub use dsx_window::app_window::window;
 pub use dsx_window::app_window::window_menu;
 
 use std::collections::HashSet;
