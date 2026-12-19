@@ -5,7 +5,7 @@ index 8fc4728a8..2e637e22a 100644
 @@ -24,12 +24,15 @@
  #include <limits.h>
  
-+#include "dsa_reply_buffer.h"
++#include "dsx_reply_buffer.h"
 +
  namespace gfxstream {
  
@@ -26,9 +26,9 @@ index 8fc4728a8..2e637e22a 100644
  
      const size_t minSizeToRead = minSize - m_validData;
 +    // A batch larger than the first size keeps the buffer; one that fits gives it back once
-+    // no larger batch has come for a while (dsa_reply_buffer.h), so a video's large uploads
++    // no larger batch has come for a while (dsx_reply_buffer.h), so a video's large uploads
 +    // on every frame never free and make it again.
-+    m_shrinkDue = dsa::bufferShrinks(minSize, m_size, m_initialSize, dsa::ReplyClock::now(),
++    m_shrinkDue = dsx::bufferShrinks(minSize, m_size, m_initialSize, dsx::ReplyClock::now(),
 +                                     m_lastLargeRead, m_seenLargeRead);
      const size_t neededFreeTailThisTime =
          std::max(minSizeToRead,
@@ -90,7 +90,7 @@ index fb0c56f35..a5d366603 100644
 +    // The buffer grows to twice the largest batch of commands a guest thread sent (a guest's
 +    // copy of host-visible memory travels in one), and it used to stay that size for the
 +    // thread's whole life. Once it holds no data after a batch that fits its first size, and
-+    // no larger batch has come for 2 s, it goes back to its first size (dsa_reply_buffer.h,
++    // no larger batch has come for 2 s, it goes back to its first size (dsx_reply_buffer.h,
 +    // the rule the Vulkan reply buffer follows). Batches that stay large, as a video's uploads
 +    // are on every frame, keep it. ReadBuffer.cpp alone includes the rule's header; this one,
 +    // which other libraries include too, keeps its state as plain members.

@@ -66,7 +66,7 @@ git -C $GfxstreamDir clean -fdx
 # at each fence, so every frame of every app waited for tens of megabytes to cross the socket.
 # Without 0021 the renderer makes its lost device again while holding its lock, so every guest
 # call that touches a ColorBuffer waits for the GPU to come back from its reset (13 s on an
-# Intel Arc), and Android ends the app whose input went unanswered. Without 0022 a ColorBuffer
+# Intel Arc), and the guest ends the app whose input went unanswered. Without 0022 a ColorBuffer
 # read back or written whole is one GPU job however large the window, 2880x2048 and more for a
 # window maximized on a 200% monitor. Without 0023 the renderer's memory count follows neither the
 # device it makes again after a GPU reset nor any guest's device, so after a reset it reads 0.
@@ -110,7 +110,7 @@ git -C $GfxstreamDir clean -fdx
 # app that outlived a renderer restart) ends the guest's whole stream instead of failing.
 # Without 0043 every buffer a guest makes an image of fails to import on macOS, because MoltenVK
 # refuses to bind the guest's image to memory dedicated to the ColorBuffer's own image.
-# Without 0044 a buffer the last Android left behind is opened under a new buffer's number, at
+# Without 0044 a buffer the last guest left behind is opened under a new buffer's number, at
 # the old size, and a window stays black.
 # Without 0045 a video layer whose ColorBuffer holds no finished upload is composed, and its
 # zeros show as a solid green frame.
@@ -124,7 +124,7 @@ git -C $GfxstreamDir clean -fdx
 # Without 0049 the renderer cannot hand back what its command pool grew to, so after an app
 # closes while other windows stay open, that memory stays.
 # Without 0050 the renderer cannot tell whether its trim still has something to wait for, so it
-# would have to look every second for as long as it runs, Android dozing or not.
+# would have to look every second for as long as it runs, the guest dozing or not.
 # Without 0051 the guest sees every memory heap over 2 GiB as 2 GiB, and a game's allocator runs
 # out of memory the GPU still has.
 # Without 0052 a driver that reports every device-local type host visible leaves the guest no type

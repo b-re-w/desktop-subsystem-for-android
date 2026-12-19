@@ -36,7 +36,7 @@ class SharedColorBufferDropPatchTests(unittest.TestCase):
         self.assertIn("} else {\n            ++it;", self.added)
 
     def test_fr4_the_backend_drops_them_when_the_last_process_pipe_ends(self):
-        backend = read(HOST / "dsa_gfx_backend.cpp")
+        backend = read(HOST / "dsx_gfx_backend.cpp")
         self.assertIn("s_live_processes", backend)
         self.assertIn("dropSharedColorBuffers()", backend)
 

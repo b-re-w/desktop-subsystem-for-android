@@ -10,7 +10,7 @@
 //! ColorBuffer again under the same handle and size, and its next frame reaches the window.
 //!
 //! The frame tests need gfxstream linked into this test program (the `gfxstream` feature, with
-//! `DSA_GFX_BACKEND_DIR` naming the renderer's static library), and are skipped without it.
+//! `DSX_GFX_BACKEND_DIR` naming the renderer's static library), and are skipped without it.
 //! The restart test runs everywhere, with no renderer started.
 
 #![cfg(windows)]
@@ -55,13 +55,13 @@ fn nfr5_renderer_child_process() {
 
 /// gfxstream, linked into this test program.
 #[cfg(feature = "gfxstream")]
-fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
-    Some(dsa_gfx_sys::linked!())
+fn linked() -> Option<&'static dsx_gfx_sys::EntryPoints> {
+    Some(dsx_gfx_sys::linked!())
 }
 
 /// gfxstream is not linked into this test program.
 #[cfg(not(feature = "gfxstream"))]
-fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
+fn linked() -> Option<&'static dsx_gfx_sys::EntryPoints> {
     None
 }
 
@@ -447,7 +447,7 @@ fn renderer_linked() -> bool {
     if !linked {
         eprintln!(
             "skipping: gfxstream is not linked into this test (build it with the gfxstream \
-             feature and DSA_GFX_BACKEND_DIR)"
+             feature and DSX_GFX_BACKEND_DIR)"
         );
     }
     linked

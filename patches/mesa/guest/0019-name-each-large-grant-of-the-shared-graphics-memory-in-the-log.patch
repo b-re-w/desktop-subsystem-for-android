@@ -5,7 +5,7 @@ size and memory type, but not what the guest made it for, so a 64 MiB grant on S
 device could not be traced to the code that asked. The driver's totals line (0016) also left
 out the staging grants a device keeps for gralloc buffers' CPU copies (0015).
 
-A grant over 16 MiB (dsa::isLargeGrant) now gets a line of its own when it is made and when it
+A grant over 16 MiB (dsx::isLargeGrant) now gets a line of its own when it is made and when it
 goes: "dsa-vk large grant: <process> made|let go of <size> of the shared graphics memory, memory
 type <n> (<flags>), for <purpose>", where the purpose is an app's host-visible allocation, or a
 CPU read back or upload of a <width>x<height> gralloc buffer through the staging grant. The
@@ -21,21 +21,21 @@ index 97a95e6..831ab93 100644
  
  #include "ResourceTracker.h"
  
-+#include "dsa_allocation_note.h"
- #include "dsa_dirty_pages.h"
- #include "dsa_driver_memory.h"
- #include "dsa_shadow_blocks.h"
++#include "dsx_allocation_note.h"
+ #include "dsx_dirty_pages.h"
+ #include "dsx_driver_memory.h"
+ #include "dsx_shadow_blocks.h"
 @@ -1646,6 +1647,25 @@ static void logDriverMemory() {
                                      [](const char* line) { mesa_logi("%s", line); });
  }
  
-+// A grant over 16 MiB, made or let go of, on a line of its own (dsa_driver_memory.h).
++// A grant over 16 MiB, made or let go of, on a line of its own (dsx_driver_memory.h).
 +static void logLargeGrant(bool made, uint64_t bytes, uint32_t typeIndex, uint32_t typeFlags,
 +                          const char* purpose) {
-+    if (!dsa::isLargeGrant(bytes)) return;
++    if (!dsx::isLargeGrant(bytes)) return;
 +    char line[512];
-+    dsa::largeGrantLine(line, sizeof(line), made, dsa::thisProcessName(), bytes, typeIndex,
-+                        dsa::memoryTypeText(typeFlags).c_str(), purpose);
++    dsx::largeGrantLine(line, sizeof(line), made, dsx::thisProcessName(), bytes, typeIndex,
++                        dsx::memoryTypeText(typeFlags).c_str(), purpose);
 +    mesa_logi("%s", line);
 +}
 +
@@ -73,8 +73,8 @@ index 97a95e6..831ab93 100644
          // Into the process's staging grant of the graphics memory the host shares, where it
          // has one, rather than through the stream.
          std::lock_guard<std::mutex> stagingLock(mSharedStagingMutex);
--        const dsa::SharedStaging* staging = sharedStagingLocked(enc, device, largest);
-+        const dsa::SharedStaging* staging = sharedStagingLocked(enc, device, largest, purpose);
+-        const dsx::SharedStaging* staging = sharedStagingLocked(enc, device, largest);
++        const dsx::SharedStaging* staging = sharedStagingLocked(enc, device, largest, purpose);
          for (AHardwareBuffer* ahb : buffers) {
              mGralloc->readBackForCpu(mGralloc->getNativeHandle(ahb), staging);
          }
@@ -100,7 +100,7 @@ index 97a95e6..831ab93 100644
      // Packed into the process's staging grant of the graphics memory the host shares, where it
      // has one, rather than sent through the stream.
      std::lock_guard<std::mutex> stagingLock(mSharedStagingMutex);
-     const dsa::SharedStaging* staging =
+     const dsx::SharedStaging* staging =
 -        device != VK_NULL_HANDLE ? sharedStagingLocked(enc, device, largest) : nullptr;
 +        device != VK_NULL_HANDLE ? sharedStagingLocked(enc, device, largest, purpose) : nullptr;
      for (AHardwareBuffer* ahb : buffers) {
@@ -109,14 +109,14 @@ index 97a95e6..831ab93 100644
 @@ -2032,7 +2074,8 @@ uint8_t* ResourceTracker::mapSharedMemory(VkEncoder* enc, VkDevice device, VkDev
  }
  
- const dsa::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, VkDevice device,
+ const dsx::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, VkDevice device,
 -                                                               uint64_t size) {
 +                                                               uint64_t size,
 +                                                               const char* purpose) {
      if (size == 0) return nullptr;
      auto found = mSharedStaging.find(device);
      if (found != mSharedStaging.end() && found->second.grant.holds(size)) {
-@@ -2040,6 +2083,7 @@ const dsa::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, V
+@@ -2040,6 +2083,7 @@ const dsx::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, V
      }
      if (!askSharedMemory(enc, device)) return nullptr;
      uint32_t typeIndex = UINT32_MAX;
@@ -124,7 +124,7 @@ index 97a95e6..831ab93 100644
      {
          std::lock_guard<std::recursive_mutex> lock(mLock);
          auto it = info_VkDevice.find(device);
-@@ -2050,6 +2094,7 @@ const dsa::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, V
+@@ -2050,6 +2094,7 @@ const dsx::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, V
          for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
              if ((memProps.memoryTypes[i].propertyFlags & kWanted) == kWanted) {
                  typeIndex = i;
@@ -132,11 +132,11 @@ index 97a95e6..831ab93 100644
                  break;
              }
          }
-@@ -2058,10 +2103,7 @@ const dsa::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, V
+@@ -2058,10 +2103,7 @@ const dsx::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, V
      // A smaller grant goes first; the new one is the next MiB up, so a stream of pictures of
      // one size makes it once.
      if (found != mSharedStaging.end()) {
--        if (auto* shared = dsa::GraphicsMemoryDevice::get()) {
+-        if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
 -            shared->unmap(found->second.grant.ptr, found->second.grant.offset,
 -                          found->second.grant.length);
 -        }
@@ -144,7 +144,7 @@ index 97a95e6..831ab93 100644
          enc->vkFreeMemory(device, found->second.memory, nullptr, true /* do lock */);
          mSharedStaging.erase(found);
      }
-@@ -2074,26 +2116,40 @@ const dsa::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, V
+@@ -2074,26 +2116,40 @@ const dsx::SharedStaging* ResourceTracker::sharedStagingLocked(VkEncoder* enc, V
      DeviceStaging staging;
      staging.memory = memory;
      staging.allocationSize = info.allocationSize;
@@ -158,7 +158,7 @@ index 97a95e6..831ab93 100644
          return nullptr;
      }
 +    // Counted among the process's grants, and named on its own line when it is large.
-+    dsa::driverMemoryLog().grantMapped(staging.grant.length);
++    dsx::driverMemoryLog().grantMapped(staging.grant.length);
 +    logLargeGrant(true, staging.grant.length, typeIndex, typeFlags, staging.purpose.c_str());
 +    logDriverMemory();
      auto& stored = mSharedStaging[device] = staging;
@@ -167,10 +167,10 @@ index 97a95e6..831ab93 100644
  
 +void ResourceTracker::forgetStagingLocked(const DeviceStaging& staging) {
 +    // Unmapped before the host hears of the free, so it takes the granules back at once.
-+    if (auto* shared = dsa::GraphicsMemoryDevice::get()) {
++    if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
 +        shared->unmap(staging.grant.ptr, staging.grant.offset, staging.grant.length);
 +    }
-+    dsa::driverMemoryLog().grantUnmapped(staging.grant.length);
++    dsx::driverMemoryLog().grantUnmapped(staging.grant.length);
 +    logLargeGrant(false, staging.grant.length, staging.typeIndex, staging.typeFlags,
 +                  staging.purpose.c_str());
 +    logDriverMemory();
@@ -178,11 +178,11 @@ index 97a95e6..831ab93 100644
 +
  void ResourceTracker::releaseLargeStagingLocked(VkEncoder* enc, VkDevice device) {
      auto found = mSharedStaging.find(device);
-     if (found == mSharedStaging.end() || dsa::keepStagingGrant(found->second.allocationSize)) {
+     if (found == mSharedStaging.end() || dsx::keepStagingGrant(found->second.allocationSize)) {
          return;
      }
 -    // Unmapped before the host hears of the free, so it takes the granules back at once.
--    if (auto* shared = dsa::GraphicsMemoryDevice::get()) {
+-    if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
 -        shared->unmap(found->second.grant.ptr, found->second.grant.offset,
 -                      found->second.grant.length);
 -    }
@@ -194,7 +194,7 @@ index 97a95e6..831ab93 100644
          std::lock_guard<std::mutex> stagingLock(mSharedStagingMutex);
          auto staging = mSharedStaging.find(device);
          if (staging != mSharedStaging.end()) {
--            if (auto* shared = dsa::GraphicsMemoryDevice::get()) {
+-            if (auto* shared = dsx::GraphicsMemoryDevice::get()) {
 -                shared->unmap(staging->second.grant.ptr, staging->second.grant.offset,
 -                              staging->second.grant.length);
 -            }
@@ -205,7 +205,7 @@ index 97a95e6..831ab93 100644
 @@ -3775,6 +3828,9 @@ VkResult ResourceTracker::allocateCoherentMemory(VkDevice device,
          if (uint8_t* shared =
                  mapSharedMemory(enc, device, mem, &sharedOffset, &sharedLength, &why)) {
-             dsa::driverMemoryLog().grantMapped(sharedLength);
+             dsx::driverMemoryLog().grantMapped(sharedLength);
 +            logLargeGrant(true, sharedLength, hostAllocationInfo.memoryTypeIndex,
 +                          memoryTypeFlags(device, hostAllocationInfo.memoryTypeIndex),
 +                          kAllocationPurpose);
@@ -215,7 +215,7 @@ index 97a95e6..831ab93 100644
 @@ -4746,6 +4802,8 @@ void ResourceTracker::on_vkFreeMemory(void* context, VkDevice device, VkDeviceMe
                  shared->unmap(info.ptr, info.sharedOffset, info.sharedLength);
              }
-             dsa::driverMemoryLog().grantUnmapped(info.sharedLength);
+             dsx::driverMemoryLog().grantUnmapped(info.sharedLength);
 +            logLargeGrant(false, info.sharedLength, info.memoryTypeIndex,
 +                          memoryTypeFlags(device, info.memoryTypeIndex), kAllocationPurpose);
              info_VkDeviceMemory.erase(it);
@@ -226,20 +226,20 @@ index bb8c02d..4c5949f 100644
 --- a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
 +++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.h
 @@ -598,9 +598,13 @@ class ResourceTracker {
-                              dsa::CopyReason* why = nullptr);
+                              dsx::CopyReason* why = nullptr);
      // A staging grant of the shared graphics memory for gralloc buffers' CPU uploads and read
      // backs, at least `size` bytes, from `device`'s host-visible memory; null when there is
 -    // none. The caller holds mSharedStagingMutex while it uses the grant.
 +    // none. The caller holds mSharedStagingMutex while it uses the grant. `purpose` says what
-+    // the copy is, for the log line of a grant over 16 MiB (dsa_driver_memory.h).
-     const dsa::SharedStaging* sharedStagingLocked(VkEncoder* enc, VkDevice device,
++    // the copy is, for the log line of a grant over 16 MiB (dsx_driver_memory.h).
+     const dsx::SharedStaging* sharedStagingLocked(VkEncoder* enc, VkDevice device,
 -                                                  uint64_t size);
 +                                                  uint64_t size, const char* purpose = nullptr);
 +    // The flags of `device`'s memory type `typeIndex`, as the driver keeps them for the device
 +    // (the index the host allocates with); 0 when unknown.
 +    uint32_t memoryTypeFlags(VkDevice device, uint32_t typeIndex);
      // Lets go of `device`'s staging grant once a copy through it is done, when it is larger
-     // than a device keeps (dsa::keepStagingGrant). The caller holds mSharedStagingMutex.
+     // than a device keeps (dsx::keepStagingGrant). The caller holds mSharedStagingMutex.
      void releaseLargeStagingLocked(VkEncoder* enc, VkDevice device);
 @@ -1020,9 +1024,16 @@ class ResourceTracker {
          VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -249,7 +249,7 @@ index bb8c02d..4c5949f 100644
 +        uint32_t typeIndex = 0;
 +        uint32_t typeFlags = 0;
 +        std::string purpose;
-         dsa::SharedStaging grant;
+         dsx::SharedStaging grant;
      };
      std::unordered_map<VkDevice, DeviceStaging> mSharedStaging;
 +    // Unmaps `staging`'s grant and counts it gone, before its memory is freed or its device

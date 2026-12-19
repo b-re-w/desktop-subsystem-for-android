@@ -4,7 +4,7 @@ layer drawn in software were only in the guest's memory: a video played its soun
 green picture (media boot check, Image test run 42724126311). The host makes YUV ColorBuffers
 (patches/0019), the guest Vulkan driver copies a buffer up before a submit
 (patches/mesa/guest/0008), and the hwcomposer copies every layer it is handed. The rules are
-in include/dsa_cpu_upload.h, tested by tests/cpu_upload_test.cpp."""
+in include/dsx_cpu_upload.h, tested by tests/cpu_upload_test.cpp."""
 
 import re
 import unittest
@@ -13,7 +13,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOST_PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0019-*.patch"))
 GUEST_PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0008-*.patch"))
-SHARED = HERE.parents[2] / "dsx/hal/graphics/include/dsa_shared_color_buffer.h"
+SHARED = HERE.parents[2] / "dsx/hal/graphics/include/dsx_shared_color_buffer.h"
 TESTS = HERE / "tests/test.sh"
 
 
@@ -30,10 +30,10 @@ class CpuUploadPatchTests(unittest.TestCase):
     def test_pr4_the_host_and_guest_agree_on_the_yuv_formats_and_extension(self):
         shared = SHARED.read_text(encoding="utf-8")
         host = "\n".join(file_hunks(HOST_PATCH, "host/RenderControl.cpp"))
-        name = re.search(r'#define DSA_YUV_COLOR_BUFFERS_EXTENSION "([^"]+)"', shared).group(1)
+        name = re.search(r'#define DSX_YUV_COLOR_BUFFERS_EXTENSION "([^"]+)"', shared).group(1)
         self.assertIn(f'kDsaYuvColorBuffers = "{name}"', host)
-        three = re.search(r"#define DSA_COLOR_BUFFER_YUV420_THREE_PLANE (0x[0-9A-Fa-f]+)u", shared).group(1)
-        two = re.search(r"#define DSA_COLOR_BUFFER_YUV420_TWO_PLANE (0x[0-9A-Fa-f]+)u", shared).group(1)
+        three = re.search(r"#define DSX_COLOR_BUFFER_YUV420_THREE_PLANE (0x[0-9A-Fa-f]+)u", shared).group(1)
+        two = re.search(r"#define DSX_COLOR_BUFFER_YUV420_TWO_PLANE (0x[0-9A-Fa-f]+)u", shared).group(1)
         self.assertIn(f"kDsaYuv420ThreePlane = {three};", host)
         self.assertIn(f"kDsaYuv420TwoPlane = {two};", host)
 
@@ -63,7 +63,7 @@ class CpuUploadPatchTests(unittest.TestCase):
     def test_pr4_the_guest_reads_the_planes_through_a_gralloc_lock(self):
         gralloc = "\n".join(file_hunks(GUEST_PATCH, "src/gfxstream/guest/android/GrallocMinigbm.cpp"))
         self.assertIn("AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN", gralloc)
-        self.assertIn("dsa_shared_color_buffer_create_format(", gralloc)
+        self.assertIn("dsx_shared_color_buffer_create_format(", gralloc)
         self.assertIn("mesa_logd(", gralloc)
 
     def test_pr4_the_header_test_runs_with_the_graphics_tests(self):

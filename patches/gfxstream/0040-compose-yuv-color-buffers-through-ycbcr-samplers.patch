@@ -72,7 +72,7 @@ index 33d121b72..f6ed52eab 100644
 +
      // DSA: the guest may map its host-visible memory from the graphics memory shared with it,
      // and send gralloc buffers' CPU uploads and read backs through staging grants there
-     // (dsa_graphics_memory.h).
+     // (dsx_graphics_memory.h).
 diff --git a/host/vulkan/CompositorVk.cpp b/host/vulkan/CompositorVk.cpp
 index 7617622fa..562f9981f 100644
 --- a/host/vulkan/CompositorVk.cpp

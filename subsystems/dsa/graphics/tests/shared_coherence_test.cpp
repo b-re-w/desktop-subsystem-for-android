@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Which grants of the shared graphics memory need no flush or invalidate
-// (dsa_shared_coherence.h, host patch 0054, guest/mesa 0020).
+// (dsx_shared_coherence.h, host patch 0054, guest/mesa 0020).
 
-#include "dsa_shared_coherence.h"
+#include "dsx_shared_coherence.h"
 
 #include <cstdio>
 #include <vector>
@@ -29,28 +29,28 @@ struct Range {
 static void pr7_a_guest_that_asks_learns_the_host_type_is_coherent() {
     const unsigned long long offset = 37ULL * 64 * 1024;
     const unsigned long long coherent =
-        dsa::answerGrantOffset(offset, dsa::kGraphicsGrantAsksCoherence, true);
-    EXPECT(dsa::grantIsCoherent(coherent));
-    EXPECT(dsa::grantOffset(coherent) == offset);
+        dsx::answerGrantOffset(offset, dsx::kGraphicsGrantAsksCoherence, true);
+    EXPECT(dsx::grantIsCoherent(coherent));
+    EXPECT(dsx::grantOffset(coherent) == offset);
 
     const unsigned long long cached =
-        dsa::answerGrantOffset(offset, dsa::kGraphicsGrantAsksCoherence, false);
-    EXPECT(!dsa::grantIsCoherent(cached));
-    EXPECT(dsa::grantOffset(cached) == offset);
+        dsx::answerGrantOffset(offset, dsx::kGraphicsGrantAsksCoherence, false);
+    EXPECT(!dsx::grantIsCoherent(cached));
+    EXPECT(dsx::grantOffset(cached) == offset);
 }
 
 static void pr7_mixed_versions_keep_sending_every_range() {
     const unsigned long long offset = 5ULL * 64 * 1024;
     // A guest that does not ask (it leaves 0 there) gets the offset alone, which its kernel
     // driver maps as before.
-    EXPECT(dsa::answerGrantOffset(offset, 0, true) == offset);
+    EXPECT(dsx::answerGrantOffset(offset, 0, true) == offset);
     // A renderer that does not know the question answers the offset alone: not coherent.
-    EXPECT(!dsa::grantIsCoherent(offset));
-    EXPECT(dsa::grantOffset(offset) == offset);
+    EXPECT(!dsx::grantIsCoherent(offset));
+    EXPECT(dsx::grantOffset(offset) == offset);
 }
 
 static void pr7_only_ranges_of_coherent_grants_stay_in_the_guest() {
-    dsa::CoherentGrants grants;
+    dsx::CoherentGrants grants;
     int coherentGrant = 0;
     int nonCoherentGrant = 0;
     int copied = 0;
@@ -83,7 +83,7 @@ static void pr7_only_ranges_of_coherent_grants_stay_in_the_guest() {
 // and flush it, record the upload, the dispatch and the copy back, submit with a fence, wait for
 // the fence, invalidate the output and read it. The guest waits for the host at each call that
 // goes to it with an answer; the submit is asynchronous and goes without one.
-static int roundTripsOfAFrame(const dsa::CoherentGrants& grants, const void* input,
+static int roundTripsOfAFrame(const dsx::CoherentGrants& grants, const void* input,
                               const void* output) {
     int trips = 0;
     std::vector<Range> needed;
@@ -96,7 +96,7 @@ static int roundTripsOfAFrame(const dsa::CoherentGrants& grants, const void* inp
 }
 
 static void pr3_a_compute_frame_on_coherent_shared_memory_waits_only_for_its_fence() {
-    dsa::CoherentGrants grants;
+    dsx::CoherentGrants grants;
     int input = 0;
     int output = 0;
     // Before: a flush and an invalidate that went to the host, besides the fence.
@@ -111,7 +111,7 @@ static void pr3_a_compute_frame_on_coherent_shared_memory_waits_only_for_its_fen
 }
 
 static void pr7_the_grants_are_one_table_for_the_driver() {
-    EXPECT(&dsa::coherentGrants() == &dsa::coherentGrants());
+    EXPECT(&dsx::coherentGrants() == &dsx::coherentGrants());
 }
 
 int main() {

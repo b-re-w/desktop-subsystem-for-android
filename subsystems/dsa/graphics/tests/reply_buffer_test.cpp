@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // When a render thread's Vulkan reply buffer goes back to its normal size
-// (dsa_reply_buffer.h, patch 0028), run on the build machine against a buffer that grows the
+// (dsx_reply_buffer.h, patch 0028), run on the build machine against a buffer that grows the
 // way VulkanStream's write buffer does.
 
-#include "dsa_reply_buffer.h"
+#include "dsx_reply_buffer.h"
 
 #include <chrono>
 #include <cstdint>
@@ -32,7 +32,7 @@ constexpr size_t kMiB = 1024 * 1024;
 struct ReplyStream {
     std::vector<uint8_t> buffer;
     size_t pos = 0;
-    dsa::ReplyClock::time_point lastLarge{};
+    dsx::ReplyClock::time_point lastLarge{};
     bool seenLarge = false;
     int reallocations = 0;
 
@@ -45,16 +45,16 @@ struct ReplyStream {
         pos += size;
     }
 
-    void commit(dsa::ReplyClock::time_point now) {
+    void commit(dsx::ReplyClock::time_point now) {
         const size_t sent = pos;
         pos = 0;
-        if (dsa::replyBufferShrinks(sent, buffer.capacity(), now, lastLarge, seenLarge)) {
-            dsa::shrinkReplyBuffer(buffer);
+        if (dsx::replyBufferShrinks(sent, buffer.capacity(), now, lastLarge, seenLarge)) {
+            dsx::shrinkReplyBuffer(buffer);
             ++reallocations;
         }
     }
 
-    void reply(size_t size, dsa::ReplyClock::time_point now) {
+    void reply(size_t size, dsx::ReplyClock::time_point now) {
         write(size);
         commit(now);
     }
@@ -63,17 +63,17 @@ struct ReplyStream {
 // nfr1: a large readback (a 32 MiB copy of host-visible memory) and then a quiet while: the
 // next small reply gives the buffer back to its normal size.
 static void nfr1_a_large_reply_then_idle_gives_the_buffer_back() {
-    const auto start = dsa::ReplyClock::now();
+    const auto start = dsx::ReplyClock::now();
     ReplyStream stream;
     stream.reply(4 * 1024, start);
     stream.reply(32 * kMiB, start + 10ms);
     EXPECT(stream.buffer.capacity() >= 64 * kMiB);
-    stream.reply(4 * 1024, start + 10ms + dsa::kReplyQuietFor);
-    EXPECT(stream.buffer.capacity() == dsa::kReplyKeepBytes);
-    EXPECT(stream.buffer.size() == dsa::kReplyKeepBytes);
+    stream.reply(4 * 1024, start + 10ms + dsx::kReplyQuietFor);
+    EXPECT(stream.buffer.capacity() == dsx::kReplyKeepBytes);
+    EXPECT(stream.buffer.size() == dsx::kReplyKeepBytes);
     // The buffer still works at its normal size, and grows again when it must.
     stream.reply(200 * 1024, start + 3s);
-    EXPECT(stream.buffer.capacity() == dsa::kReplyKeepBytes);
+    EXPECT(stream.buffer.capacity() == dsx::kReplyKeepBytes);
     stream.reply(8 * kMiB, start + 4s);
     EXPECT(stream.buffer.capacity() >= 16 * kMiB);
 }
@@ -81,18 +81,18 @@ static void nfr1_a_large_reply_then_idle_gives_the_buffer_back() {
 // nfr1: a small reply soon after a large one keeps the buffer: the next large one would only
 // make it again.
 static void nfr1_a_small_reply_soon_after_a_large_one_keeps_the_buffer() {
-    const auto start = dsa::ReplyClock::now();
+    const auto start = dsx::ReplyClock::now();
     ReplyStream stream;
     stream.reply(32 * kMiB, start);
     const size_t grown = stream.buffer.capacity();
-    stream.reply(4 * 1024, start + dsa::kReplyQuietFor - 1ms);
+    stream.reply(4 * 1024, start + dsx::kReplyQuietFor - 1ms);
     EXPECT(stream.buffer.capacity() == grown);
 }
 
 // nfr1: a video's steady frames, each with a large readback and small replies between, never
 // reallocate once the buffer has grown.
 static void nfr1_steady_frames_do_not_reallocate() {
-    const auto start = dsa::ReplyClock::now();
+    const auto start = dsx::ReplyClock::now();
     ReplyStream stream;
     stream.reply(32 * kMiB, start);
     const int afterFirst = stream.reallocations;
@@ -110,7 +110,7 @@ static void nfr1_steady_frames_do_not_reallocate() {
 // nfr1: replies that never went past the normal size, and commits that sent nothing, change
 // nothing.
 static void nfr1_small_replies_and_empty_commits_change_nothing() {
-    const auto start = dsa::ReplyClock::now();
+    const auto start = dsx::ReplyClock::now();
     ReplyStream stream;
     for (int i = 0; i < 100; ++i) {
         stream.reply(64 * 1024, start + i * 16ms);
@@ -129,13 +129,13 @@ static void nfr1_small_replies_and_empty_commits_change_nothing() {
 struct ReadStream {
     static constexpr size_t kFirst = 128 * 1024;
     size_t size = kFirst;
-    dsa::ReplyClock::time_point lastLarge{};
+    dsx::ReplyClock::time_point lastLarge{};
     bool seenLarge = false;
     int reallocations = 0;
 
-    void batch(size_t bytes, dsa::ReplyClock::time_point now) {
+    void batch(size_t bytes, dsx::ReplyClock::time_point now) {
         const bool shrinkDue =
-            dsa::bufferShrinks(bytes, size, kFirst, now, lastLarge, seenLarge);
+            dsx::bufferShrinks(bytes, size, kFirst, now, lastLarge, seenLarge);
         if (bytes > size) {
             size = 2 * bytes > 2 * size ? 2 * bytes : 2 * size;
             ++reallocations;
@@ -151,7 +151,7 @@ struct ReadStream {
 // nfr1: a video's large upload on every frame, with small batches between, keeps the read
 // buffer: 600 steady frames never free and make it again.
 static void nfr1_steady_large_reads_keep_the_read_buffer() {
-    const auto start = dsa::ReplyClock::now();
+    const auto start = dsx::ReplyClock::now();
     ReadStream stream;
     stream.batch(12 * kMiB, start);
     const int afterFirst = stream.reallocations;
@@ -169,12 +169,12 @@ static void nfr1_steady_large_reads_keep_the_read_buffer() {
 // nfr1: once the uploads stop, the first small batch 2 s later gives the read buffer back, and
 // one sooner does not.
 static void nfr1_the_read_buffer_goes_back_once_the_large_reads_stop() {
-    const auto start = dsa::ReplyClock::now();
+    const auto start = dsx::ReplyClock::now();
     ReadStream stream;
     stream.batch(12 * kMiB, start);
-    stream.batch(1024, start + dsa::kReplyQuietFor - 1ms);
+    stream.batch(1024, start + dsx::kReplyQuietFor - 1ms);
     EXPECT(stream.size > ReadStream::kFirst);
-    stream.batch(1024, start + dsa::kReplyQuietFor);
+    stream.batch(1024, start + dsx::kReplyQuietFor);
     EXPECT(stream.size == ReadStream::kFirst);
 }
 

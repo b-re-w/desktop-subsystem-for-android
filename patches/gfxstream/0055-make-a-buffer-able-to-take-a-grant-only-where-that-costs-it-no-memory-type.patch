@@ -6,13 +6,13 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
              VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
          // DSA: a buffer of a device whose host-visible memory may be a grant of the graphics
 -        // memory shared with the guest, which is imported host memory: the buffer must say so
--        // to be bound to it (dsa_graphics_memory.h).
+-        // to be bound to it (dsx_graphics_memory.h).
 -        if (m_vkEmulation->getFeatures().VulkanAllocateHostMemory.enabled ||
 -            (dsaDeviceMapsSharedMemory(device) &&
 -             !vk_find_struct<VkExternalMemoryBufferCreateInfo>(pCreateInfo))) {
 +        // memory shared with the guest, which is imported host memory, must say so to be bound
-+        // to it (dsa_graphics_memory.h); where saying so would cost the buffer a memory type the
-+        // guest may want, it is made plain and never meets a grant (dsa_buffer_import.h).
++        // to it (dsx_graphics_memory.h); where saying so would cost the buffer a memory type the
++        // guest may want, it is made plain and never meets a grant (dsx_buffer_import.h).
 +        const bool dsaShares = dsaDeviceMapsSharedMemory(device) &&
 +                               !vk_find_struct<VkExternalMemoryBufferCreateInfo>(pCreateInfo);
 +        if (dsaShares && !m_vkEmulation->getFeatures().VulkanAllocateHostMemory.enabled) {
@@ -28,7 +28,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
  
 +    // DSA: makes a buffer of a device whose host-visible memory may be a grant of the graphics
 +    // memory shared with the guest, with the host-allocation handle type where that costs it no
-+    // memory type and plain where it would (dsa_buffer_import.h). Which way is asked of the
++    // memory type and plain where it would (dsx_buffer_import.h). Which way is asked of the
 +    // driver once for each flags and usage on the device, by making the buffer both ways.
 +    VkResult dsaCreateSharingBuffer(VkDevice device, VulkanDispatch* vk,
 +                                    const VkBufferCreateInfo* pCreateInfo,
@@ -43,7 +43,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +        const bool keyed = pCreateInfo->pNext == nullptr;
 +        const uint64_t key = (static_cast<uint64_t>(pCreateInfo->flags) << 32) |
 +                             static_cast<uint64_t>(pCreateInfo->usage);
-+        std::optional<dsa::BufferImportChoice> known;
++        std::optional<dsx::BufferImportChoice> known;
 +        uint32_t importTypes = 0;
 +        {
 +            std::lock_guard<std::mutex> lock(mMutex);
@@ -56,7 +56,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +            }
 +        }
 +        VkResult result = VK_SUCCESS;
-+        dsa::BufferImportChoice choice;
++        dsx::BufferImportChoice choice;
 +        if (known) {
 +            choice = *known;
 +            result = vk->vkCreateBuffer(device, choice.external ? &externalInfo : pCreateInfo,
@@ -95,7 +95,7 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +                        }
 +                    }
 +                }
-+                choice = dsa::chooseBufferImport(plainReqs.memoryTypeBits,
++                choice = dsx::chooseBufferImport(plainReqs.memoryTypeBits,
 +                                                 externalReqs.memoryTypeBits, importTypes,
 +                                                 typeFlags, typeCount);
 +                if (!choice.external) {
@@ -164,36 +164,36 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
          if (!maps) {
              // This one used to go without a word.
 @@ -5956,6 +6068,15 @@ class VkDecoderGlobalState::Impl {
-             dsa::noteAllocation(dsa::AllocationWhy::ImportAlignment);
+             dsx::noteAllocation(dsx::AllocationWhy::ImportAlignment);
              return std::nullopt;
          }
 +        // Only a type the device's buffers made plain are kept from may be a grant, so no
-+        // plain buffer is ever bound to one (dsa_buffer_import.h). A type the driver imports
++        // plain buffer is ever bound to one (dsx_buffer_import.h). A type the driver imports
 +        // host memory into is always one of them; this refuses before the region is touched.
 +        if (!(importTypes & (1u << allocInfo.memoryTypeIndex))) {
 +            dsaSayCopied(8, "the driver does not take the shared memory for the memory type "
 +                            "asked for");
-+            dsa::noteAllocation(dsa::AllocationWhy::TypeRefused);
++            dsx::noteAllocation(dsx::AllocationWhy::TypeRefused);
 +            return std::nullopt;
 +        }
-         dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
-         auto grant = dsa::graphicsMemory().allocate(allocInfo.allocationSize, owner, &why);
+         dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
+         auto grant = dsx::graphicsMemory().allocate(allocInfo.allocationSize, owner, &why);
          if (!grant) {
 @@ -6421,6 +6542,24 @@ class VkDecoderGlobalState::Impl {
                  if (!deviceInfo) return VK_ERROR_DEVICE_LOST;
                  deviceInfo->dsaMapsSharedMemory = true;
-                 deviceInfo->dsaGuestProcess = dsa::currentGraphicsOwner();
+                 deviceInfo->dsaGuestProcess = dsx::currentGraphicsOwner();
 +                // Which types the driver imports the shared memory into, asked once of the
 +                // table the service shares as it shares the window: a grant is only ever one
-+                // of them, and a buffer made plain is kept from them (dsa_buffer_import.h).
++                // of them, and a buffer made plain is kept from them (dsx_buffer_import.h).
 +                auto vk = dispatch_VkDevice(boxed_device);
 +                VkMemoryHostPointerPropertiesEXT hostPointer = {
 +                    VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT, nullptr, 0};
 +                if (m_vkEmulation->supportsExternalMemoryHostProperties() &&
-+                    vk->vkGetMemoryHostPointerPropertiesEXT && dsa::graphicsMemory().table() &&
++                    vk->vkGetMemoryHostPointerPropertiesEXT && dsx::graphicsMemory().table() &&
 +                    vk->vkGetMemoryHostPointerPropertiesEXT(
 +                        device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
-+                        dsa::graphicsMemory().table(), &hostPointer) == VK_SUCCESS) {
++                        dsx::graphicsMemory().table(), &hostPointer) == VK_SUCCESS) {
 +                    deviceInfo->dsaImportTypes = hostPointer.memoryTypeBits;
 +                } else {
 +                    // Not known before a grant: every type may be one, each allocation asks
@@ -201,9 +201,9 @@ diff --git a/host/vulkan/VkDecoderGlobalState.cpp b/host/vulkan/VkDecoderGlobalS
 +                    // made so, as before the driver was asked here.
 +                    deviceInfo->dsaImportTypes = ~0u;
 +                }
-                 *pAddress = dsa::kGraphicsMemoryHello;
-                 *pSize = dsa::graphicsMemory().length();
-                 *pHostmemId = dsa::graphicsMemory().regionId();
+                 *pAddress = dsx::kGraphicsMemoryHello;
+                 *pSize = dsx::graphicsMemory().length();
+                 *pHostmemId = dsx::graphicsMemory().regionId();
 diff --git a/host/vulkan/VkDecoderInternalStructs.h b/host/vulkan/VkDecoderInternalStructs.h
 --- a/host/vulkan/VkDecoderInternalStructs.h
 +++ b/host/vulkan/VkDecoderInternalStructs.h
@@ -211,7 +211,7 @@ diff --git a/host/vulkan/VkDecoderInternalStructs.h b/host/vulkan/VkDecoderInter
  #include "Handle.h"
  #include "VkEmulatedPhysicalDeviceMemory.h"
  #include "VkEmulatedPhysicalDeviceQueue.h"
-+#include "dsa_buffer_import.h"
++#include "dsx_buffer_import.h"
  #include "aemu/base/files/Stream.h"
  #include "aemu/base/memory/SharedMemory.h"
  #include "aemu/base/synchronization/ConditionVariable.h"
@@ -221,12 +221,12 @@ diff --git a/host/vulkan/VkDecoderInternalStructs.h b/host/vulkan/VkDecoderInter
      uint64_t dsaGuestProcess = 0;
 +    // The host memory types the driver imports the shared graphics memory into, asked when the
 +    // guest said it maps it: the only types a grant may be, and the ones a buffer made without
-+    // the host-allocation handle type is not offered (dsa_buffer_import.h).
++    // the host-allocation handle type is not offered (dsx_buffer_import.h).
 +    uint32_t dsaImportTypes = 0;
 +    // How buffers of each flags and usage are made on this device, which the Vulkan
 +    // specification makes the same for every buffer of those flags and usage: the key is
 +    // flags << 32 | usage.
-+    std::unordered_map<uint64_t, dsa::BufferImportChoice> dsaBufferImports;
++    std::unordered_map<uint64_t, dsx::BufferImportChoice> dsaBufferImports;
  
      // True if this is a compressed image that needs to be decompressed on the GPU (with our
      // compute shader)
@@ -235,7 +235,7 @@ diff --git a/host/vulkan/VkDecoderInternalStructs.h b/host/vulkan/VkDecoderInter
      VkDeviceSize size;
      std::shared_ptr<bool> alive{new bool(true)};
 +    // DSA: memory types the guest is not offered for this buffer, which was made without the
-+    // host-allocation handle type and so may never be bound to a grant (dsa_buffer_import.h).
++    // host-allocation handle type and so may never be bound to a grant (dsx_buffer_import.h).
 +    uint32_t dsaHiddenTypes = 0;
  };
  

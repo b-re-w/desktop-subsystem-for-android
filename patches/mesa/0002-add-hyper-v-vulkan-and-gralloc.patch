@@ -9,7 +9,7 @@ index 0401a87..7a61f72 100644
 +#include "GfxStreamConnectionManager.h"
 +#include "GfxStreamRenderControl.h"
 +#include "ExtendedRenderControl.h"
-+#include "dsa_shared_color_buffer.h"
++#include "dsx_shared_color_buffer.h"
 +#include <gralloc_cb_bp.h>
 +
  #include <cros_gralloc/cros_gralloc_handle.h>
@@ -119,7 +119,7 @@ index 0401a87..7a61f72 100644
 +    // there is no virtio-gpu device. Every process that uses one gralloc buffer (the app
 +    // that draws it, SurfaceFlinger, the hwcomposer) must still reach the same host
 +    // ColorBuffer, so its handle is derived from the buffer ID the allocator writes into
-+    // the gralloc handle (dsa_shared_color_buffer.h). The first process to use the buffer
++    // the gralloc handle (dsx_shared_color_buffer.h). The first process to use the buffer
 +    // creates the ColorBuffer with that handle; the others open it. Each process holds one
 +    // reference, cached per buffer ID and dropped with rcCloseColorBuffer on release.
 +    const uint32_t bufferId = cros_handle->id;
@@ -141,10 +141,10 @@ index 0401a87..7a61f72 100644
 +    // The ColorBuffer has the buffer's own format: the VkImage the guest binds to it is
 +    // made in that format, and an RGBA ColorBuffer under an R8 or RGB565 image is a
 +    // different size and layout.
-+    const uint32_t glFormat = dsa_shared_color_buffer_gl_format(cros_handle->format);
++    const uint32_t glFormat = dsx_shared_color_buffer_gl_format(cros_handle->format);
 +    const uint32_t width = cros_handle->width ? cros_handle->width : 1;
 +    const uint32_t height = cros_handle->height ? cros_handle->height : 1;
-+    const uint32_t hostHandle = dsa_shared_color_buffer_handle(bufferId);
++    const uint32_t hostHandle = dsx_shared_color_buffer_handle(bufferId);
 +    if (rcEnc->rcOpenColorBuffer2(rcEnc, hostHandle) != 0) {
 +        rcEnc->rcCreateColorBufferWithHandle(rcEnc, width, height, glFormat, hostHandle);
 +        if (rcEnc->rcOpenColorBuffer2(rcEnc, hostHandle) != 0) {

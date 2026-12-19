@@ -3,9 +3,9 @@
 The driver keeps a copy of each host-visible allocation the app maps and sends the host what the
 app wrote before each submit. It found that by hashing every block of every mapped copy, so a
 submit read all of the app's mapped memory: a game that maps a few hundred megabytes spent two
-thirds of its render thread in the hash (dsa::shadowBlockHash) and never finished loading.
+thirds of its render thread in the hash (dsx::shadowBlockHash) and never finished loading.
 
-Patch 0014 asks the kernel instead (dsa_dirty_pages.h, tested in tests/dirty_pages_test.cpp):
+Patch 0014 asks the kernel instead (dsx_dirty_pages.h, tested in tests/dirty_pages_test.cpp):
 userfaultfd's asynchronous write protection with PAGEMAP_SCAN, then soft-dirty bits, then the
 hashing as before. The guest kernel and the image's SELinux policy give it what it needs."""
 
@@ -18,7 +18,7 @@ PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0014-*.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 HEADER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
-DIRTY = (HERE.parents[2] / "dsx/hal/graphics/include/dsa_dirty_pages.h").read_text(encoding="utf-8")
+DIRTY = (HERE.parents[2] / "dsx/hal/graphics/include/dsx_dirty_pages.h").read_text(encoding="utf-8")
 ROOT = HERE.parents[2]
 
 
@@ -37,16 +37,16 @@ class DirtyTrackingPatchTests(unittest.TestCase):
     def test_nfr2_a_flush_compares_only_what_the_kernel_saw_written(self):
         added, removed = file_hunks(PATCH, TRACKER)
         text = "\n".join(added)
-        self.assertIn("            for (const dsa::ShadowBlocks::Range& range : "
+        self.assertIn("            for (const dsx::ShadowBlocks::Range& range : "
                       "info.shadowBlocks->changed(info.ptr)) {", removed)
         self.assertIn("            scanned += info.shadowBlocks->size();", removed)
         self.assertNotIn("shadowBlocks->changed(", text)
-        self.assertIn("dsa::changedShadow(\n"
+        self.assertIn("dsx::changedShadow(\n"
                       "                     dirty, info.shadowRegion, *info.shadowBlocks, info.ptr, "
                       "&scanned)", text)
         # Soft-dirty bits are read and cleared once for all of the device's copies.
-        self.assertLess(text.index("dirty.beginFlush();"), text.index("dsa::changedShadow("))
-        self.assertLess(text.index("dsa::changedShadow("), text.index("dirty.endFlush();"))
+        self.assertLess(text.index("dirty.beginFlush();"), text.index("dsx::changedShadow("))
+        self.assertLess(text.index("dsx::changedShadow("), text.index("dirty.endFlush();"))
         # The trace's scanned bytes are the bytes hashed now.
         self.assertIn("&scanned)", text)
 
@@ -54,8 +54,8 @@ class DirtyTrackingPatchTests(unittest.TestCase):
         added, removed = file_hunks(PATCH, TRACKER)
         raw = PATCH.read_text(encoding="utf-8")
         text = "\n".join(added)
-        self.assertIn("            deviceMemoryInfo.shadowRegion = dsa::dirtyPages(logDirtyTracking)", added)
-        self.assertIn("dsa::shadowMemoryLength(", text)
+        self.assertIn("            deviceMemoryInfo.shadowRegion = dsx::dirtyPages(logDirtyTracking)", added)
+        self.assertIn("dsx::shadowMemoryLength(", text)
         # Tracked once, before the read back writes the copy, so its writes count.
         track = raw.index("+            deviceMemoryInfo.shadowTracked = true;")
         self.assertLess(raw.index("+        if (!deviceMemoryInfo.shadowTracked) {"), track)
@@ -65,21 +65,21 @@ class DirtyTrackingPatchTests(unittest.TestCase):
         # The read back is settled by hashing what it wrote, not every block.
         self.assertIn("                deviceMemoryInfo.shadowBlocks->refresh(deviceMemoryInfo.ptr);",
                       removed)
-        self.assertIn("                dsa::refreshShadow(dsa::dirtyPages(logDirtyTracking),", added)
-        self.assertLess(raw.index("+                dsa::refreshShadow("),
+        self.assertIn("                dsx::refreshShadow(dsx::dirtyPages(logDirtyTracking),", added)
+        self.assertLess(raw.index("+                dsx::refreshShadow("),
                         raw.index("         deviceMemoryInfo.shadowMapping.mapped();"))
 
     def test_nfr2_a_freed_copy_is_untracked_before_its_pages_go(self):
         added, _ = file_hunks(PATCH, TRACKER)
         raw = PATCH.read_text(encoding="utf-8")
         self.assertIn("            if (info.shadowRegion) "
-                      "dsa::dirtyPages(logDirtyTracking).untrack(info.shadowRegion);", added)
+                      "dsx::dirtyPages(logDirtyTracking).untrack(info.shadowRegion);", added)
         self.assertLess(raw.index("untrack(info.shadowRegion);"),
-                        raw.index("             dsa::freeShadowMemory(info.ptr, info.shadowSize);"))
+                        raw.index("             dsx::freeShadowMemory(info.ptr, info.shadowSize);"))
 
     def test_nfr2_the_tracking_logs_through_the_drivers_log(self):
         added, _ = file_hunks(PATCH, TRACKER)
-        self.assertIn('#include "dsa_dirty_pages.h"', added)
+        self.assertIn('#include "dsx_dirty_pages.h"', added)
         self.assertIn('static void logDirtyTracking(const char* message) { mesa_logi("%s", message); }',
                       added)
 

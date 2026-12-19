@@ -9,7 +9,7 @@ another window opened, which on the owner's PC (Intel Arc, where GPU memory is t
 private memory) kept the renderer's private bytes from falling when windows closed.
 
 Patch 0025 gives the emulation freeFinishedRetired(), and the renderer's trim thread
-(dsa_gfx_memory.cpp) calls it once a second. The run on a GPU (software Vulkan in CI) is
+(dsx_gfx_memory.cpp) calls it once a second. The run on a GPU (software Vulkan in CI) is
 nfr2_a_destroyed_color_buffer_is_freed_without_another_call in
 dsa/host/platform/windows/tests/window_manager.rs."""
 
@@ -19,7 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0025-*.patch"))
-MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_memory.cpp"
+MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_memory.cpp"
 
 
 def added(patch, name):
@@ -50,10 +50,10 @@ class FreeRetiredPatchTests(unittest.TestCase):
         # The trim thread looks whenever work came, and a second later while some waits.
         self.assertIn("s_trim_wake.run(trim_look);", source)
         self.assertIn("waiting |= emu->hasRetiredOrStaging();", run)
-        install = source[source.index("void dsa_gfx_memory_install(void) {"):]
+        install = source[source.index("void dsx_gfx_memory_install(void) {"):]
         self.assertIn("start_trim();", install[:install.index("\n}\n")])
         # It ends before the renderer is torn down.
-        uninstall = source[source.index("void dsa_gfx_memory_uninstall(void) {"):]
+        uninstall = source[source.index("void dsx_gfx_memory_uninstall(void) {"):]
         uninstall = uninstall[:uninstall.index("\n}\n")]
         self.assertLess(uninstall.index("stop_trim();"), uninstall.index("lock(s_mutex)"))
 

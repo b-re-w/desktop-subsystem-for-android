@@ -5724,8 +5724,8 @@ HOST_PROGRAM_CONTEXTS = [f"/dev/host-{name} u:object_r:{label}:s0"
 HOST_PROGRAM_UEVENTD_RULES = [f"/dev/host-{name} {who}" for name, (_, who) in HOST_PROGRAM_DEVICES.items()]
 SYNC_DEVICE_CONTEXT = "/dev/dsa_sync u:object_r:gpu_device:s0"
 # Text the guest Vulkan driver carries only when it has the two fixes app processes need: it
-# opens its own /proc/self/pagemap while the app is not dumpable (dsa_dirty_pages.h), and it says
-# why /dev/dsa_graphics_memory could not be opened (dsa_graphics_memory_device.h).
+# opens its own /proc/self/pagemap while the app is not dumpable (dsx_dirty_pages.h), and it says
+# why /dev/dsa_graphics_memory could not be opened (dsx_graphics_memory_device.h).
 VULKAN_DRIVER_PAGEMAP_TEXT = b"process made dumpable for the open"
 VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT = b"/dev/dsa_graphics_memory could not be opened (No such device"
 

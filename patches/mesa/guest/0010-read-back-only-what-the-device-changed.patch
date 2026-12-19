@@ -3,8 +3,8 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 @@ -7,6 +7,9 @@
  
- #include "dsa_shadow_blocks.h"
- #include "dsa_shadow_memory.h"
+ #include "dsx_shadow_blocks.h"
+ #include "dsx_shadow_memory.h"
 +
 +#include <algorithm>
 +#include <atomic>
@@ -35,7 +35,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +        return;
 +    }
 +    // Block by block: what the device changed comes in, what the app wrote since its last
-+    // submit stays and goes to the host at the next one (dsa_shadow_blocks.h).
++    // submit stays and goes to the host at the next one (dsx_shadow_blocks.h).
 +    sReadBackTaken.fetch_add(info.shadowBlocks->receive(info.ptr, offset, data, size),
 +                             std::memory_order_relaxed);
 +}

@@ -11,7 +11,7 @@
 //! the same handle and size, and its next frame reaches the window.
 //!
 //! The frame tests need gfxstream linked into this test program (the `gfxstream` feature, with
-//! `DSA_GFX_BACKEND_DIR` naming the renderer's static library), and are skipped without it.
+//! `DSX_GFX_BACKEND_DIR` naming the renderer's static library), and are skipped without it.
 //! The restart test runs everywhere, with no renderer started.
 
 #![cfg(target_os = "linux")]
@@ -21,7 +21,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
-use dsa_gfx_sys::EntryPoints;
+use dsx_gfx_sys::EntryPoints;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -59,7 +59,7 @@ fn nfr5_renderer_child_process() {
 /// gfxstream, linked into this test program.
 #[cfg(feature = "gfxstream")]
 fn linked() -> Option<&'static EntryPoints> {
-    Some(dsa_gfx_sys::linked!())
+    Some(dsx_gfx_sys::linked!())
 }
 
 /// gfxstream is not linked into this test program.
@@ -74,7 +74,7 @@ fn linked_or_skip() -> Option<&'static EntryPoints> {
     if linked.is_none() {
         eprintln!(
             "skipping: gfxstream is not linked into this test (build it with the gfxstream \
-             feature and DSA_GFX_BACKEND_DIR)"
+             feature and DSX_GFX_BACKEND_DIR)"
         );
     }
     linked

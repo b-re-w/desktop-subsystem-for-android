@@ -4,7 +4,7 @@ Without memory the guest and the host share (a Hyper-V VM), guest/mesa 0005 repo
 cached host-visible type coherent, which Vulkan requires a type to be, and read the device's
 writes back at every point an app learns its work finished. Every app paid that at every frame,
 the ones that never need coherence too: ANGLE's upload staging asks for cached memory and
-flushes it itself. guest/mesa 0012 reports that type twice (include/dsa_memory_types.h, tested
+flushes it itself. guest/mesa 0012 reports that type twice (include/dsx_memory_types.h, tested
 by tests/memory_types_test.cpp): as the host reports it, non-coherent and read back only when the
 app invalidates, first; and as a coherent twin after the host's types, read back at completion.
 """
@@ -16,7 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0012-*.patch"))
-HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_memory_types.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsx_memory_types.h"
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 TRACKER_H = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
 ENCODER = "src/gfxstream/guest/vulkan_enc/VkEncoder.cpp"
@@ -45,11 +45,11 @@ class NonCoherentMemoryPatchTests(unittest.TestCase):
         self.assertIn("mMemoryTypeSplit.split(properties->memoryTypes, &properties->memoryTypeCount);",
                       text)
         # The header's bits are Vulkan's.
-        self.assertIn("dsa::kMemoryHostCoherent == VK_MEMORY_PROPERTY_HOST_COHERENT_BIT", text)
-        self.assertIn("dsa::kMaxMemoryTypes == VK_MAX_MEMORY_TYPES", text)
+        self.assertIn("dsx::kMemoryHostCoherent == VK_MEMORY_PROPERTY_HOST_COHERENT_BIT", text)
+        self.assertIn("dsx::kMaxMemoryTypes == VK_MAX_MEMORY_TYPES", text)
         header, _ = file_hunks(PATCH, TRACKER_H)
-        self.assertIn('#include "dsa_memory_types.h"', header)
-        self.assertIn("    dsa::MemoryTypeSplit mMemoryTypeSplit;", header)
+        self.assertIn('#include "dsx_memory_types.h"', header)
+        self.assertIn("    dsx::MemoryTypeSplit mMemoryTypeSplit;", header)
 
     def test_pr3_type_indices_and_masks_are_translated_both_ways(self):
         added, removed = file_hunks(PATCH, TRACKER)
@@ -80,7 +80,7 @@ class NonCoherentMemoryPatchTests(unittest.TestCase):
         # vkDeviceWaitIdle, the semaphore waits) goes through invalidateShadowedMemory.
         self.assertIn("                  VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {", removed)
         text = "\n".join(added)
-        self.assertIn("!dsa::readBackAtCompletion(", text)
+        self.assertIn("!dsx::readBackAtCompletion(", text)
         self.assertIn("memProps.memoryTypes[info.memoryTypeIndex].propertyFlags)) {", text)
         header = HEADER.read_text(encoding="utf-8")
         self.assertIn("return (guestFlags & kMemoryHostVisible) && (guestFlags & kMemoryHostCoherent);",

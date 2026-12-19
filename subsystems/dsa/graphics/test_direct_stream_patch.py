@@ -3,7 +3,7 @@
 Each guest call the guest waits on (vkWaitForFences, vkGetFenceStatus, a memory query, a handle
 it gets back) used to wake three renderer threads in turn: the embedder's reader, which queued
 the bytes on the render channel, the render thread, and the embedder's reply thread, which took
-the answer off the channel and sent it. The rule is dsa_direct_stream.h, tested in
+the answer off the channel and sent it. The rule is dsx_direct_stream.h, tested in
 tests/direct_stream_test.cpp; the round trips are timed on the build machine's Vulkan device by
 host/test_host_renderer.py. These check that the renderer and the backend use it."""
 
@@ -13,8 +13,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0053-*.patch"))
-HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_direct_stream.h"
-BACKEND = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_backend.cpp"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_direct_stream.h"
+BACKEND = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_backend.cpp"
 
 
 def read(path):
@@ -44,15 +44,15 @@ class DirectStreamPatchTests(unittest.TestCase):
 
     def test_pr3_the_render_thread_writes_its_answer_to_the_guest_itself(self):
         text = added(self.patch)
-        self.assertIn('#include "dsa_direct_stream.h"', text)
-        self.assertIn("static thread_local dsa::DirectStreamLookup tDirectStream;", text)
-        self.assertIn("dsa::writeAll(*direct, mWriteBuffer.data(), size)", text)
+        self.assertIn('#include "dsx_direct_stream.h"', text)
+        self.assertIn("static thread_local dsx::DirectStreamLookup tDirectStream;", text)
+        self.assertIn("dsx::writeAll(*direct, mWriteBuffer.data(), size)", text)
         # The answer is not queued for another thread.
         self.assertNotIn("writeToGuest", text)
 
     def test_pr3_the_render_thread_reads_the_guest_into_its_own_buffer(self):
         text = added(self.patch)
-        self.assertIn("count = dsa::readSome(*direct, dst, wanted);", text)
+        self.assertIn("count = dsx::readSome(*direct, dst, wanted);", text)
         # It waits only when nothing has come yet, as the channel read did.
         self.assertIn("if (count > 0) {\n                break;", text)
         # The end of the stream ends the channel, which wakes the serving thread.
@@ -68,7 +68,7 @@ class ServeStreamTests(unittest.TestCase):
     def setUp(self):
         self.backend = read(BACKEND)
         self.serve = function(self.backend,
-                              "extern \"C\" DSA_GFX_EXPORT int dsa_gfx_serve_stream(")
+                              "extern \"C\" DSX_GFX_EXPORT int dsx_gfx_serve_stream(")
 
     def test_pr3_no_thread_pumps_a_guest_stream(self):
         self.assertNotIn("std::thread", self.serve)
@@ -77,14 +77,14 @@ class ServeStreamTests(unittest.TestCase):
         self.assertNotIn("read_cb(user_data", self.serve)
 
     def test_pr3_the_stream_is_registered_before_the_render_thread_is_woken(self):
-        add = self.serve.index("dsa::directStreams().add(impl, &direct);")
+        add = self.serve.index("dsx::directStreams().add(impl, &direct);")
         wake = self.serve.index("channel->tryWrite(gfxstream::RenderChannel::Buffer());")
         self.assertLess(add, wake)
 
     def test_nfr5_no_callback_is_called_after_the_stream_is_served(self):
         close = self.serve.index("write_cb(user_data, nullptr, 0);")
         finished = self.serve.index("impl->renderThread()->waitForFinished();")
-        removed = self.serve.index("dsa::directStreams().remove(impl);")
+        removed = self.serve.index("dsx::directStreams().remove(impl);")
         self.assertLess(close, finished)
         self.assertLess(finished, removed)
 

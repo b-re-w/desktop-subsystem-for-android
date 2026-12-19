@@ -6,7 +6,7 @@ an answer every 10 ms, each stream's read gave up every 50 ms to be asked again,
 looked every second. Now the reply pump waits on its channel, the reads wait for the guest with
 no time limit (the renderer ends a stream by writing nothing, which closes it), and the trim
 sleeps until something can leave it work, looking a second later only while a look left
-something waiting (dsa_trim_wake.h, tested in tests/trim_wake_test.cpp). Patch 0050 lets it ask
+something waiting (dsx_trim_wake.h, tested in tests/trim_wake_test.cpp). Patch 0050 lets it ask
 whether gfxstream still holds something for it."""
 
 import re
@@ -15,12 +15,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0050-*.patch"))
-BACKEND = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_backend.cpp"
-HEADER = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_backend.h"
-MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_memory.cpp"
-DISPLAY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_display.cpp"
-SHARED = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_shared_memory.cpp"
-WAKE = HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_trim_wake.h"
+BACKEND = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_backend.cpp"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_backend.h"
+MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_memory.cpp"
+DISPLAY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_display.cpp"
+SHARED = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_shared_memory.cpp"
+WAKE = HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_trim_wake.h"
 
 
 def read(path):
@@ -77,7 +77,7 @@ class TrimWakeTests(unittest.TestCase):
 
     def test_nfr3_the_serving_thread_waits_on_its_channel_with_no_time_limit(self):
         backend = read(BACKEND)
-        serve = function(backend, "extern \"C\" DSA_GFX_EXPORT int dsa_gfx_serve_stream(")
+        serve = function(backend, "extern \"C\" DSX_GFX_EXPORT int dsx_gfx_serve_stream(")
         self.assertNotIn("readBefore", serve)
         self.assertNotIn("kWaitUs", serve)
         self.assertNotIn("getUnixTimeUs", serve)
@@ -87,55 +87,56 @@ class TrimWakeTests(unittest.TestCase):
         # The guest's commands may leave the trim work: each read of the render thread's wakes
         # it.
         reader = function(backend, "static int direct_stream_read(")
-        self.assertIn("dsa_gfx_trim_work();", reader)
+        self.assertIn("dsx_gfx_trim_work();", reader)
         header = read(HEADER)
         self.assertIn("A write of nothing with a null `buf` closes the stream", header)
         self.assertIn("Waits with no time limit until bytes", header)
 
     def test_nfr3_the_trim_sleeps_until_work_comes(self):
         memory = read(MEMORY)
-        self.assertIn('#include "dsa_trim_wake.h"', memory)
+        self.assertIn('#include "dsx_trim_wake.h"', memory)
         self.assertNotIn("kTrimInterval", memory)
         self.assertNotIn("wait_for(", memory)
         self.assertIn("s_trim_wake.run(trim_look);", memory)
-        self.assertIn("dsa_gfx_name_thread(\"dsa-gfx-trim\");", memory)
+        # The thread goes by the program's name and "-trim": dsa-gfx-trim in DSA.
+        self.assertIn('std::string(dsx_gfx_program_name()) + "-trim";', memory)
         look = function(memory, "bool trim_look() {")
         for question in ("fb->hasDelayedColorBuffers()", "emu->hasRetiredOrStaging()",
                          "s_gone.pending()"):
             self.assertIn(question, look)
         # Shared graphics memory a guest file still holds waits for no time: the guest kernel's
         # note wakes the look that takes it back.
-        self.assertIn("dsa::graphicsMemory().reclaim();", look)
+        self.assertIn("dsx::graphicsMemory().reclaim();", look)
         self.assertNotIn("heldBytes", look)
         # What can leave it work says so.
-        self.assertIn("dsa_gfx_trim_work();",
+        self.assertIn("dsx_gfx_trim_work();",
                       function(memory, "VKAPI_ATTR void VKAPI_CALL counted_destroy_through_decoder("))
-        self.assertIn("dsa_gfx_trim_work();",
-                      function(memory, "void dsa_gfx_memory_process_ended(void) {"))
-        self.assertIn("dsa_gfx_trim_work();", read(DISPLAY))
-        self.assertIn("dsa_gfx_trim_work();", read(SHARED))
+        self.assertIn("dsx_gfx_trim_work();",
+                      function(memory, "void dsx_gfx_memory_process_ended(void) {"))
+        self.assertIn("dsx_gfx_trim_work();", read(DISPLAY))
+        self.assertIn("dsx_gfx_trim_work();", read(SHARED))
         wake = read(WAKE)
         self.assertIn("static constexpr std::chrono::milliseconds kInterval{1000};", wake)
         self.assertIn("trim_wake_test.cpp", read(HERE / "tests" / "test.sh"))
 
     def test_nfr3_a_revoke_of_shared_graphics_memory_wakes_the_trim(self):
         memory = read(MEMORY)
-        install = function(memory, "void dsa_gfx_memory_install(")
-        self.assertIn("dsa::graphicsMemory().setRevokeWake([] { dsa_gfx_trim_work(); });", install)
-        uninstall = function(memory, "void dsa_gfx_memory_uninstall(void) {")
+        install = function(memory, "void dsx_gfx_memory_install(")
+        self.assertIn("dsx::graphicsMemory().setRevokeWake([] { dsx_gfx_trim_work(); });", install)
+        uninstall = function(memory, "void dsx_gfx_memory_uninstall(void) {")
         self.assertLess(uninstall.index("setRevokeWake(nullptr);"), uninstall.index("stop_trim();"))
 
     def test_nfr3_the_guest_kernels_release_notes_wake_the_trim(self):
-        pipe = function(read(BACKEND), "extern \"C\" DSA_GFX_EXPORT int dsa_gfx_process_pipe(")
+        pipe = function(read(BACKEND), "extern \"C\" DSX_GFX_EXPORT int dsx_gfx_process_pipe(")
         # Its connection is told apart by its first word, before a process's confirm is checked.
-        self.assertLess(pipe.index("confirm == dsa::kReleaseNotesHello"), pipe.index("confirm != 100"))
-        notes = pipe[pipe.index("confirm == dsa::kReleaseNotesHello"):pipe.index("confirm != 100")]
-        self.assertIn("note == dsa::kReleasedNote", notes)
-        self.assertIn("dsa_gfx_trim_work();", notes)
+        self.assertLess(pipe.index("confirm == dsx::kReleaseNotesHello"), pipe.index("confirm != 100"))
+        notes = pipe[pipe.index("confirm == dsx::kReleaseNotesHello"):pipe.index("confirm != 100")]
+        self.assertIn("note == dsx::kReleasedNote", notes)
+        self.assertIn("dsx_gfx_trim_work();", notes)
         # It is no process: no puid, no registration, nothing written back.
         self.assertNotIn("puid", notes)
         self.assertNotIn("write_cb", notes)
-        header = read(HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_graphics_memory.h")
+        header = read(HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_graphics_memory.h")
         self.assertIn("inline constexpr int32_t kReleaseNotesHello = 101;", header)
         self.assertIn("inline constexpr uint32_t kReleasedNote = 0x31525344;  // \"DSR1\"", header)
 

@@ -12,8 +12,8 @@
 #include <vector>
 
 #include "cpu_upload_policy.h"
-#include "dsa_hardware_buffer_import.h"
-#include "dsa_shared_color_buffer.h"
+#include "dsx_hardware_buffer_import.h"
+#include "dsx_shared_color_buffer.h"
 #include "test_main.h"
 
 namespace {
@@ -202,18 +202,18 @@ TEST(pr4_a_layer_whose_buffer_changes_holds_a_new_picture) {
 
 TEST(pr4_a_yuv_buffer_gets_a_yuv_color_buffer_only_from_a_host_that_makes_them) {
     const uint32_t yv12 = fourcc('9', '9', '9', '7');
-    EXPECT_EQ(dsa_shared_color_buffer_create_format(yv12, 426, 240, 1),
-              DSA_COLOR_BUFFER_YUV420_THREE_PLANE);
-    EXPECT_EQ(dsa_shared_color_buffer_create_format(fourcc('N', 'V', '1', '2'), 360, 640, 1),
-              DSA_COLOR_BUFFER_YUV420_TWO_PLANE);
+    EXPECT_EQ(dsx_shared_color_buffer_create_format(yv12, 426, 240, 1),
+              DSX_COLOR_BUFFER_YUV420_THREE_PLANE);
+    EXPECT_EQ(dsx_shared_color_buffer_create_format(fourcc('N', 'V', '1', '2'), 360, 640, 1),
+              DSX_COLOR_BUFFER_YUV420_TWO_PLANE);
     // A host without them, and a size a 4:2:0 image cannot have, keep RGBA as before.
-    EXPECT_EQ(dsa_shared_color_buffer_create_format(yv12, 426, 240, 0), 0x1908u);
-    EXPECT_EQ(dsa_shared_color_buffer_create_format(yv12, 427, 240, 1), 0x1908u);
-    EXPECT_EQ(dsa_shared_color_buffer_create_format(yv12, 426, 241, 1), 0x1908u);
+    EXPECT_EQ(dsx_shared_color_buffer_create_format(yv12, 426, 240, 0), 0x1908u);
+    EXPECT_EQ(dsx_shared_color_buffer_create_format(yv12, 427, 240, 1), 0x1908u);
+    EXPECT_EQ(dsx_shared_color_buffer_create_format(yv12, 426, 241, 1), 0x1908u);
     // RGB buffers are unchanged.
-    EXPECT_EQ(dsa_shared_color_buffer_create_format(fourcc('A', 'B', '2', '4'), 427, 241, 1),
+    EXPECT_EQ(dsx_shared_color_buffer_create_format(fourcc('A', 'B', '2', '4'), 427, 241, 1),
               0x1908u);
-    EXPECT_EQ(dsa_shared_color_buffer_create_format(fourcc('R', 'G', '1', '6'), 64, 64, 1),
+    EXPECT_EQ(dsx_shared_color_buffer_create_format(fourcc('R', 'G', '1', '6'), 64, 64, 1),
               0x8D62u);
 }
 
@@ -221,19 +221,19 @@ TEST(fr26_a_decoders_picture_buffer_is_imported_with_the_platforms_clone_method)
     // AHardwareBuffer_createFromHandle refuses any method but REGISTER (2) and CLONE (3) with
     // BAD_VALUE before the mapper sees the buffer. A 1 here failed every import, so no picture
     // a decoder wrote reached the host and every video was green.
-    EXPECT_EQ(dsa::kAhbCreateFromHandleRegister, 2);
-    EXPECT_EQ(dsa::kAhbCreateFromHandleClone, 3);
+    EXPECT_EQ(dsx::kAhbCreateFromHandleRegister, 2);
+    EXPECT_EQ(dsx::kAhbCreateFromHandleClone, 3);
 
     // A 640x360 YV12 picture from the codec HAL, as minigbm describes it: the mapper compares
     // width, height, requested format, layers and stride with these, and refuses a mismatch.
-    dsa::GrallocBufferFacts facts;
+    dsx::GrallocBufferFacts facts;
     facts.width = 640;
     facts.height = 360;
-    facts.androidFormat = 0x32315659;  // YV12
+    facts.requestedFormat = 0x32315659;  // YV12
     facts.usage = 0x930;               // CPU_WRITE_OFTEN | GPU_SAMPLED_IMAGE | COMPOSER_OVERLAY
     facts.pixelStride = 640;
-    const dsa::HardwareBufferImport import = dsa::cloneImportFor(facts);
-    EXPECT_EQ(import.method, dsa::kAhbCreateFromHandleClone);
+    const dsx::HardwareBufferImport import = dsx::cloneImportFor(facts);
+    EXPECT_EQ(import.method, dsx::kAhbCreateFromHandleClone);
     EXPECT_EQ(import.width, 640u);
     EXPECT_EQ(import.height, 360u);
     EXPECT_EQ(import.layers, 1u);
@@ -244,7 +244,7 @@ TEST(fr26_a_decoders_picture_buffer_is_imported_with_the_platforms_clone_method)
     // A row padded past the picture keeps the allocation's stride, not the width.
     facts.width = 426;
     facts.pixelStride = 432;
-    EXPECT_EQ(dsa::cloneImportFor(facts).stride, 432u);
+    EXPECT_EQ(dsx::cloneImportFor(facts).stride, 432u);
 }
 
 TEST(fr26_a_copy_up_that_fails_on_every_picture_keeps_being_logged) {
@@ -264,8 +264,8 @@ TEST(fr26_a_copy_up_that_fails_on_every_picture_keeps_being_logged) {
 // copy, which is empty when the planes go through the graphics memory the host shares, so a
 // 1080x1920 Short's 30 copies a second read "copied 0 KiB".
 TEST(fr26_the_upload_line_counts_what_reached_the_host_on_either_path) {
-    const dsa::UploadLayout layout =
-        dsa::uploadLayout(fourcc('N', 'V', '1', '2'), 1080, 1920, true);
+    const dsx::UploadLayout layout =
+        dsx::uploadLayout(fourcc('N', 'V', '1', '2'), 1080, 1920, true);
     EXPECT_EQ(layout.packedSize(), size_t(1080) * 1920 * 3 / 2);
     dsa::hwc::UploadTally tally;
     std::string line;
@@ -281,7 +281,7 @@ TEST(fr26_the_upload_line_counts_what_reached_the_host_on_either_path) {
 // fr26: a picture kept from the host (zeros, or changed while the host read it) is said in the
 // next line, so a green frame can be traced to where its zeros came from.
 TEST(fr26_the_upload_line_says_which_pictures_were_kept_from_the_host) {
-    const dsa::UploadLayout layout = dsa::uploadLayout(fourcc('N', 'V', '1', '2'), 720, 1280, true);
+    const dsx::UploadLayout layout = dsx::uploadLayout(fourcc('N', 'V', '1', '2'), 720, 1280, true);
     dsa::hwc::UploadTally tally;
     std::string line;
     tally.heldNoPicture();

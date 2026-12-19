@@ -13,8 +13,8 @@ import time
 import unittest
 from pathlib import Path
 
-DSA_GFX_GPU_LUID = 1
-DSA_GFX_GPU_NAME = 4
+DSX_GFX_GPU_LUID = 1
+DSX_GFX_GPU_NAME = 4
 
 
 class GpuInfo(ctypes.Structure):
@@ -34,26 +34,26 @@ def probe_gpu_selection(dll_path, rule, argument):
     if hasattr(os, "add_dll_directory"):
         os.add_dll_directory(str(Path(dll_path).parent))
     lib = ctypes.CDLL(dll_path)
-    lib.dsa_gfx_select_gpu.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_char_p]
-    lib.dsa_gfx_select_gpu.restype = ctypes.c_int
-    lib.dsa_gfx_init.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-    lib.dsa_gfx_init.restype = ctypes.c_int
-    lib.dsa_gfx_get_gpu_info.argtypes = [ctypes.POINTER(GpuInfo)]
-    lib.dsa_gfx_get_gpu_info.restype = ctypes.c_int
-    lib.dsa_gfx_teardown.argtypes = []
-    lib.dsa_gfx_teardown.restype = None
+    lib.dsx_gfx_select_gpu.argtypes = [ctypes.c_uint32, ctypes.c_void_p, ctypes.c_char_p]
+    lib.dsx_gfx_select_gpu.restype = ctypes.c_int
+    lib.dsx_gfx_init.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    lib.dsx_gfx_init.restype = ctypes.c_int
+    lib.dsx_gfx_get_gpu_info.argtypes = [ctypes.POINTER(GpuInfo)]
+    lib.dsx_gfx_get_gpu_info.restype = ctypes.c_int
+    lib.dsx_gfx_teardown.argtypes = []
+    lib.dsx_gfx_teardown.restype = None
 
-    luid = (ctypes.c_uint8 * 8)(*bytes.fromhex(argument)) if rule == DSA_GFX_GPU_LUID else None
-    name = argument.encode() if rule == DSA_GFX_GPU_NAME else None
-    result = {"select": lib.dsa_gfx_select_gpu(rule, luid and ctypes.addressof(luid), name)}
-    result["init"] = lib.dsa_gfx_init(256, 256)
+    luid = (ctypes.c_uint8 * 8)(*bytes.fromhex(argument)) if rule == DSX_GFX_GPU_LUID else None
+    name = argument.encode() if rule == DSX_GFX_GPU_NAME else None
+    result = {"select": lib.dsx_gfx_select_gpu(rule, luid and ctypes.addressof(luid), name)}
+    result["init"] = lib.dsx_gfx_init(256, 256)
     info = GpuInfo()
-    result["info"] = lib.dsa_gfx_get_gpu_info(ctypes.byref(info))
+    result["info"] = lib.dsx_gfx_get_gpu_info(ctypes.byref(info))
     result["name"] = info.name.decode(errors="replace")
     result["matched"] = info.preference_matched
     # Too late: the renderer has already chosen.
-    result["select_after_init"] = lib.dsa_gfx_select_gpu(DSA_GFX_GPU_NAME, None, b"x")
-    lib.dsa_gfx_teardown()
+    result["select_after_init"] = lib.dsx_gfx_select_gpu(DSX_GFX_GPU_NAME, None, b"x")
+    lib.dsx_gfx_teardown()
     print(json.dumps(result))
 
 
@@ -241,24 +241,24 @@ def probe_memory_stats(dll_path):
     if hasattr(os, "add_dll_directory"):
         os.add_dll_directory(str(Path(dll_path).parent))
     lib = ctypes.CDLL(dll_path)
-    lib.dsa_gfx_init.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-    lib.dsa_gfx_init.restype = ctypes.c_int
-    lib.dsa_gfx_get_memory_stats.argtypes = [ctypes.POINTER(MemoryStats)]
-    lib.dsa_gfx_get_memory_stats.restype = ctypes.c_int
-    lib.dsa_gfx_get_memory_owners.argtypes = [ctypes.POINTER(MemoryOwners)]
-    lib.dsa_gfx_get_memory_owners.restype = ctypes.c_int
-    lib.dsa_gfx_teardown.argtypes = []
-    lib.dsa_gfx_teardown.restype = None
-    before = lib.dsa_gfx_get_memory_stats(ctypes.byref(MemoryStats()))
-    owners_before = lib.dsa_gfx_get_memory_owners(ctypes.byref(MemoryOwners()))
-    init = lib.dsa_gfx_init(256, 256)
+    lib.dsx_gfx_init.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    lib.dsx_gfx_init.restype = ctypes.c_int
+    lib.dsx_gfx_get_memory_stats.argtypes = [ctypes.POINTER(MemoryStats)]
+    lib.dsx_gfx_get_memory_stats.restype = ctypes.c_int
+    lib.dsx_gfx_get_memory_owners.argtypes = [ctypes.POINTER(MemoryOwners)]
+    lib.dsx_gfx_get_memory_owners.restype = ctypes.c_int
+    lib.dsx_gfx_teardown.argtypes = []
+    lib.dsx_gfx_teardown.restype = None
+    before = lib.dsx_gfx_get_memory_stats(ctypes.byref(MemoryStats()))
+    owners_before = lib.dsx_gfx_get_memory_owners(ctypes.byref(MemoryOwners()))
+    init = lib.dsx_gfx_init(256, 256)
     stats = MemoryStats()
-    running = lib.dsa_gfx_get_memory_stats(ctypes.byref(stats))
+    running = lib.dsx_gfx_get_memory_stats(ctypes.byref(stats))
     owners = MemoryOwners()
-    owners_running = lib.dsa_gfx_get_memory_owners(ctypes.byref(owners))
-    lib.dsa_gfx_teardown()
-    after = lib.dsa_gfx_get_memory_stats(ctypes.byref(MemoryStats()))
-    owners_after = lib.dsa_gfx_get_memory_owners(ctypes.byref(MemoryOwners()))
+    owners_running = lib.dsx_gfx_get_memory_owners(ctypes.byref(owners))
+    lib.dsx_gfx_teardown()
+    after = lib.dsx_gfx_get_memory_stats(ctypes.byref(MemoryStats()))
+    owners_after = lib.dsx_gfx_get_memory_owners(ctypes.byref(MemoryOwners()))
     counted = [stats.device_local_bytes, stats.host_visible_bytes, stats.imported_bytes]
     by_owner = [owners.renderer_bytes[k] + owners.guest_bytes[k] for k in range(3)]
     print(json.dumps({
@@ -351,13 +351,13 @@ class RenderGpuSelectionTests(unittest.TestCase):
 
     def test_pr3_renderer_runs_on_the_gpu_asked_for(self):
         # Asked in another case, so the match is not case sensitive.
-        result = self.run_probe(DSA_GFX_GPU_NAME, self.gpu_name.upper())
+        result = self.run_probe(DSX_GFX_GPU_NAME, self.gpu_name.upper())
         self.assertEqual(result["matched"], 1)
         self.assertIn(self.gpu_name, result["name"].lower())
 
     def test_pr3_renderer_ranks_the_gpus_when_none_matches(self):
         # No GPU has this LUID, so the renderer ranks them and says it did.
-        result = self.run_probe(DSA_GFX_GPU_LUID, "ffffffffffffff7f")
+        result = self.run_probe(DSX_GFX_GPU_LUID, "ffffffffffffff7f")
         self.assertEqual(result["matched"], 0)
         self.assertIn(self.gpu_name, result["name"].lower())
 
@@ -402,14 +402,14 @@ def probe_round_trips(dll_path):
     if hasattr(os, "add_dll_directory"):
         os.add_dll_directory(str(Path(dll_path).parent))
     lib = ctypes.CDLL(dll_path)
-    lib.dsa_gfx_init.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-    lib.dsa_gfx_init.restype = ctypes.c_int
-    lib.dsa_gfx_serve_stream.argtypes = [STREAM_READ_FN, STREAM_WRITE_FN, ctypes.c_void_p]
-    lib.dsa_gfx_serve_stream.restype = ctypes.c_int
-    lib.dsa_gfx_teardown.argtypes = []
-    lib.dsa_gfx_teardown.restype = None
+    lib.dsx_gfx_init.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    lib.dsx_gfx_init.restype = ctypes.c_int
+    lib.dsx_gfx_serve_stream.argtypes = [STREAM_READ_FN, STREAM_WRITE_FN, ctypes.c_void_p]
+    lib.dsx_gfx_serve_stream.restype = ctypes.c_int
+    lib.dsx_gfx_teardown.argtypes = []
+    lib.dsx_gfx_teardown.restype = None
 
-    init = lib.dsa_gfx_init(256, 256)
+    init = lib.dsx_gfx_init(256, 256)
     if init != 0:
         print(json.dumps({"init": init}))
         return
@@ -449,7 +449,7 @@ def probe_round_trips(dll_path):
 
     def serve():
         served["thread"] = threading.get_native_id()
-        served["result"] = lib.dsa_gfx_serve_stream(read_cb, write_cb, None)
+        served["result"] = lib.dsx_gfx_serve_stream(read_cb, write_cb, None)
 
     server = threading.Thread(target=serve)
     server.start()
@@ -501,7 +501,7 @@ def probe_round_trips(dll_path):
     finally:
         guest.close()
         server.join(timeout=60)
-        lib.dsa_gfx_teardown()
+        lib.dsx_gfx_teardown()
 
     result["served"] = served.get("result")
     result["serving_thread"] = served.get("thread")

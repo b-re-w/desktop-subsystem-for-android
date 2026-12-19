@@ -1,12 +1,12 @@
 // Copyright 2026 The DSA Authors
 // SPDX-License-Identifier: Apache-2.0
 //
-// The graphics memory the host shares with the guest (dsa_graphics_memory.h): the renderer's
+// The graphics memory the host shares with the guest (dsx_graphics_memory.h): the renderer's
 // allocator, which backs a piece of the window for each grant and drops it once the guest lets
 // go, and the guest kernel's grants, over a fake table, fake slots and a fake platform, run on
 // the build machine.
 
-#include "dsa_graphics_memory.h"
+#include "dsx_graphics_memory.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -29,7 +29,7 @@ static int failures = 0;
 
 constexpr uint64_t kMiB = 1024 * 1024;
 constexpr uint64_t kGiB = 1024 * kMiB;
-constexpr uint64_t kGranule = dsa::kGraphicsGranule;
+constexpr uint64_t kGranule = dsx::kGraphicsGranule;
 
 // The platform's fake: what it backs now and what it was asked. Nothing touches the window's
 // memory, so the window is only an address range here.
@@ -58,27 +58,27 @@ struct FakeHost {
 static int fakeGrow(void* context, uint64_t offset, uint64_t length) {
     FakeHost* host = static_cast<FakeHost*>(context);
     ++host->grows;
-    if (host->cap && host->backed + length > host->cap) return dsa::kGrowCapReached;
-    if (host->limit && host->backed + length > host->limit) return dsa::kGrowCommitRefused;
-    if (host->pieces.count(offset)) return dsa::kGrowFailed;
+    if (host->cap && host->backed + length > host->cap) return dsx::kGrowCapReached;
+    if (host->limit && host->backed + length > host->limit) return dsx::kGrowCommitRefused;
+    if (host->pieces.count(offset)) return dsx::kGrowFailed;
     host->pieces[offset] = length;
     host->backed += length;
-    return dsa::kGrowDone;
+    return dsx::kGrowDone;
 }
 
 static int fakeGrowTable(void* context, uint64_t unit) {
     FakeHost* host = static_cast<FakeHost*>(context);
     ++host->tableGrows;
-    if (unit != host->tableUnits) return dsa::kGrowFailed;
+    if (unit != host->tableUnits) return dsx::kGrowFailed;
     if (host->tableLimit >= 0 && static_cast<int>(host->tableUnits - 1) >= host->tableLimit) {
-        return dsa::kGrowCommitRefused;
+        return dsx::kGrowCommitRefused;
     }
     if (host->grants) {
-        std::memset(host->grants->data() + unit * dsa::kUnitTableBytes, 0, dsa::kUnitTableBytes);
-        std::memset(host->slots->data() + unit * dsa::kUnitSlotBytes, 0, dsa::kUnitSlotBytes);
+        std::memset(host->grants->data() + unit * dsx::kUnitTableBytes, 0, dsx::kUnitTableBytes);
+        std::memset(host->slots->data() + unit * dsx::kUnitSlotBytes, 0, dsx::kUnitSlotBytes);
     }
     ++host->tableUnits;
-    return dsa::kGrowDone;
+    return dsx::kGrowDone;
 }
 
 static void fakeShrinkTable(void* context, uint64_t unit, int tell) {
@@ -114,21 +114,21 @@ struct FakeVm {
     uint8_t* window = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(0x100000000ull));
 
     explicit FakeVm(uint64_t windowLength, uint64_t id = 0x51)
-        : grants(dsa::tableUnitsMax(windowLength) * dsa::kUnitTableBytes, 0),
-          slots(dsa::tableUnitsMax(windowLength) * dsa::kUnitSlotBytes, 0),
+        : grants(dsx::tableUnitsMax(windowLength) * dsx::kUnitTableBytes, 0),
+          slots(dsx::tableUnitsMax(windowLength) * dsx::kUnitSlotBytes, 0),
           length(windowLength) {
-        dsa::writeGrantsHeader(grants.data(), id, windowLength);
+        dsx::writeGrantsHeader(grants.data(), id, windowLength);
     }
 
     // Entry `slot` of the table, and its release slot.
-    uint8_t* entry(uint64_t slot) { return grants.data() + dsa::grantEntryAt(slot); }
-    uint8_t* slot(uint64_t slot) { return slots.data() + dsa::releaseSlotAt(slot); }
+    uint8_t* entry(uint64_t slot) { return grants.data() + dsx::grantEntryAt(slot); }
+    uint8_t* slot(uint64_t slot) { return slots.data() + dsx::releaseSlotAt(slot); }
 
-    dsa::GuestGrantTable guest() { return dsa::GuestGrantTable(slots.data(), grants.data()); }
+    dsx::GuestGrantTable guest() { return dsx::GuestGrantTable(slots.data(), grants.data()); }
 };
 
 // `cap` is the cap the renderer is told of (0: none, as before it was told one).
-static bool attach(dsa::GraphicsMemory& memory, FakeVm& vm, FakeHost& host,
+static bool attach(dsx::GraphicsMemory& memory, FakeVm& vm, FakeHost& host,
                    const std::vector<std::pair<uint64_t, uint64_t>>& pieces = {},
                    uint64_t cap = 0) {
     std::vector<uint64_t> offsets;
@@ -150,7 +150,7 @@ static bool attach(dsa::GraphicsMemory& memory, FakeVm& vm, FakeHost& host,
 // (dsa-host-core's pr7 tests check the service's side gives the same).
 static uint64_t cappedWindow(uint64_t cap) {
     uint64_t window = 1;
-    while (window < dsa::capLayoutBytes(cap)) window <<= 1;
+    while (window < dsx::capLayoutBytes(cap)) window <<= 1;
     return window;
 }
 
@@ -159,13 +159,13 @@ static uint64_t cappedWindow(uint64_t cap) {
 static void pr7_the_window_grows_past_512_mib_without_the_copy_path() {
     FakeVm vm(16 * kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     for (int block = 0; block < 48; ++block) {
-        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+        dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
         auto grant = memory.allocate(64 * kMiB, 100, &why);
         EXPECT(grant.has_value());
-        EXPECT(why == dsa::GrantRefusal::NotRefused);
+        EXPECT(why == dsx::GrantRefusal::NotRefused);
     }
     EXPECT(host.backed == 3 * kGiB);
     EXPECT(memory.stats().committedBytes == 3 * kGiB);
@@ -177,7 +177,7 @@ static void pr7_the_window_grows_past_512_mib_without_the_copy_path() {
 static void pr7_a_grant_is_backed_before_the_guest_can_see_it() {
     FakeVm vm(kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     auto grant = memory.allocate(100, 100);
     EXPECT(grant && grant->length == kGranule && grant->offset % kGranule == 0);
@@ -192,22 +192,22 @@ static void pr7_a_piece_the_host_will_not_back_takes_the_copy_path() {
     FakeVm vm(kGiB);
     FakeHost host;
     host.cap = 64 * kMiB;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     EXPECT(memory.allocate(48 * kMiB, 100).has_value());
-    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+    dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(32 * kMiB, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::CapReached);
+    EXPECT(why == dsx::GrantRefusal::CapReached);
     host.cap = 0;
     host.limit = 64 * kMiB;
     EXPECT(!memory.allocate(32 * kMiB, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::CommitFailed);
+    EXPECT(why == dsx::GrantRefusal::CommitFailed);
     // The refused ranges went back: what fits still gets the next free range.
     auto small = memory.allocate(16 * kMiB, 100, &why);
     EXPECT(small && small->offset == 48 * kMiB);
     EXPECT(!memory.allocate(2 * kGiB, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::TooLarge);
-    EXPECT(std::strstr(dsa::grantRefusalText(dsa::GrantRefusal::CapReached), "cap") != nullptr);
+    EXPECT(why == dsx::GrantRefusal::TooLarge);
+    EXPECT(std::strstr(dsx::grantRefusalText(dsx::GrantRefusal::CapReached), "cap") != nullptr);
 }
 
 // nfr2: a grant the guest let go of gives its memory back, commit and pages, while the VM
@@ -215,7 +215,7 @@ static void pr7_a_piece_the_host_will_not_back_takes_the_copy_path() {
 static void nfr2_a_grant_let_go_gives_its_memory_back_while_the_vm_runs() {
     FakeVm vm(kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     auto guest = vm.guest();
     auto grant = memory.allocate(256 * kMiB, 100);
@@ -238,7 +238,7 @@ static void nfr2_a_grant_let_go_gives_its_memory_back_while_the_vm_runs() {
 static void pr7_the_guest_maps_only_a_grant_it_has_the_key_of() {
     FakeVm vm(kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     auto guest = vm.guest();
     auto a = memory.allocate(kMiB, 100);
@@ -259,7 +259,7 @@ static void pr7_the_guest_maps_only_a_grant_it_has_the_key_of() {
 static void pr7_a_held_grant_is_not_dropped_or_granted_again_until_the_guest_lets_go() {
     FakeVm vm(4 * kMiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     auto guest = vm.guest();
     auto grant = memory.allocate(4 * kMiB, 100);
@@ -267,8 +267,8 @@ static void pr7_a_held_grant_is_not_dropped_or_granted_again_until_the_guest_let
     memory.release(grant->offset);
     EXPECT(memory.reclaim() == 0);
     EXPECT(host.backed == 4 * kMiB && host.shrinks == 0);
-    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
-    EXPECT(!memory.allocate(kGranule, 101, &why).has_value() && why == dsa::GrantRefusal::Full);
+    dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(kGranule, 101, &why).has_value() && why == dsx::GrantRefusal::Full);
     EXPECT(memory.stats().heldBytes == 4 * kMiB);
     guest.close(1);
     EXPECT(memory.reclaim() == 4 * kMiB);
@@ -280,7 +280,7 @@ static void pr7_a_held_grant_is_not_dropped_or_granted_again_until_the_guest_let
 static void pr7_an_ended_process_gives_back_every_grant() {
     FakeVm vm(kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     memory.allocate(kMiB, 100);
     memory.allocate(2 * kMiB, 100);
@@ -299,7 +299,7 @@ static void pr7_a_restarted_renderer_recovers_every_piece() {
     std::vector<std::pair<uint64_t, uint64_t>> pieces;
     uint64_t heldAt = 0;
     {
-        dsa::GraphicsMemory before;
+        dsx::GraphicsMemory before;
         EXPECT(attach(before, vm, host));
         auto guest = vm.guest();
         auto held = before.allocate(kMiB, 100);
@@ -307,13 +307,13 @@ static void pr7_a_restarted_renderer_recovers_every_piece() {
         EXPECT(held && idle && guest.bind(1, held->offset, held->length, held->key) == 0);
         heldAt = held->offset;
         // A piece backed for a grant the old renderer never wrote (it ended in between).
-        EXPECT(fakeGrow(&host, 512 * kMiB, kMiB) == dsa::kGrowDone);
+        EXPECT(fakeGrow(&host, 512 * kMiB, kMiB) == dsx::kGrowDone);
         for (const auto& piece : host.pieces) pieces.push_back(piece);
         EXPECT(host.backed == 4 * kMiB);
         // The renderer ends: its process's views go, nothing is told.
     }
     host.shrinks = 0;
-    dsa::GraphicsMemory after;
+    dsx::GraphicsMemory after;
     EXPECT(attach(after, vm, host, pieces));
     EXPECT(host.shrinks == 2);
     EXPECT(host.backed == kMiB && host.pieces.count(heldAt));
@@ -326,15 +326,15 @@ static void pr7_a_restarted_renderer_recovers_every_piece() {
     // The guest lets go of it (its kernel writes "released" in the slot, and its note wakes the
     // trim): it goes back too.
     bool found = false;
-    for (uint64_t slot = 0; slot < dsa::sharedLoad(vm.grants.data() + dsa::kGrantsSlotsAt);
+    for (uint64_t slot = 0; slot < dsx::sharedLoad(vm.grants.data() + dsx::kGrantsSlotsAt);
          ++slot) {
         const uint8_t* at = vm.entry(slot);
-        if (dsa::sharedLoad(at + dsa::kGrantOffsetAt) == heldAt &&
-            dsa::sharedLoad(at + dsa::kGrantLengthAt) == kMiB) {
+        if (dsx::sharedLoad(at + dsx::kGrantOffsetAt) == heldAt &&
+            dsx::sharedLoad(at + dsx::kGrantLengthAt) == kMiB) {
             found = true;
-            dsa::sharedStore(vm.slot(slot),
-                             dsa::slotValue(dsa::sharedLoad(at + dsa::kGrantSeqAt),
-                                            dsa::kSlotReleased));
+            dsx::sharedStore(vm.slot(slot),
+                             dsx::slotValue(dsx::sharedLoad(at + dsx::kGrantSeqAt),
+                                            dsx::kSlotReleased));
         }
     }
     EXPECT(found);
@@ -347,7 +347,7 @@ static void pr7_a_restarted_renderer_recovers_every_piece() {
 static void nfr2_nothing_grows_or_shrinks_without_an_allocation_or_a_release() {
     FakeVm vm(kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     EXPECT(memory.reclaim() == 0);
     (void)memory.stats();
@@ -364,7 +364,7 @@ static void nfr2_nothing_grows_or_shrinks_without_an_allocation_or_a_release() {
 static void pr7_the_next_boot_unmaps_the_last_boots_pieces_here_only() {
     FakeVm first(kGiB, 1);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, first, host));
     memory.allocate(kMiB, 100);
     memory.allocate(kMiB, 100);
@@ -378,22 +378,22 @@ static void pr7_the_next_boot_unmaps_the_last_boots_pieces_here_only() {
 static void pr7_a_table_that_is_not_the_services_is_refused() {
     FakeVm vm(kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     vm.grants[0] = 'X';
     EXPECT(!attach(memory, vm, host));
     FakeVm other(kGiB);
     other.length = 2 * kGiB;
     EXPECT(!attach(memory, other, host));
     EXPECT(!memory.attached());
-    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
-    EXPECT(!memory.allocate(kMiB, 1, &why).has_value() && why == dsa::GrantRefusal::NoRegion);
+    dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
+    EXPECT(!memory.allocate(kMiB, 1, &why).has_value() && why == dsx::GrantRefusal::NoRegion);
 }
 
 // pr7: a staging copy the guest names stays inside a live grant of its own process.
 static void pr7_a_staging_copy_stays_inside_its_own_grant() {
     FakeVm vm(kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     auto grant = memory.allocate(2 * kMiB, 100);
     uint8_t* at = memory.pointer(grant->offset);
@@ -406,22 +406,22 @@ static void pr7_a_staging_copy_stays_inside_its_own_grant() {
 }
 
 static void pr7_the_layout_is_the_kernels() {
-    EXPECT(dsa::kGraphicsGranule == 65536);
-    EXPECT(std::memcmp(dsa::kGrantsMagic, "DSAGRNT3", 8) == 0);
-    EXPECT(dsa::kGrantsHeaderBytes == 64 && dsa::kGrantEntryBytes == 64);
-    EXPECT(dsa::kUnitSlots == 8192 && dsa::kUnitTableBytes == 512 * 1024);
-    EXPECT(dsa::kUnitSlotBytes == 64 * 1024 && dsa::kTableUnitBytes == 576 * 1024);
-    EXPECT(dsa::grantEntryAt(0) == 64 && dsa::releaseSlotAt(0) == 8);
-    EXPECT(dsa::tableSlots(1) == 8191 && dsa::tableSlots(2) == 16383);
-    EXPECT(dsa::tableUnitOf(8190) == 0 && dsa::tableUnitOf(8191) == 1);
-    EXPECT(dsa::slotValue(5, dsa::kSlotBound) == 21 && dsa::slotValue(5, dsa::kSlotReleased) == 22);
+    EXPECT(dsx::kGraphicsGranule == 65536);
+    EXPECT(std::memcmp(dsx::kGrantsMagic, "DSAGRNT3", 8) == 0);
+    EXPECT(dsx::kGrantsHeaderBytes == 64 && dsx::kGrantEntryBytes == 64);
+    EXPECT(dsx::kUnitSlots == 8192 && dsx::kUnitTableBytes == 512 * 1024);
+    EXPECT(dsx::kUnitSlotBytes == 64 * 1024 && dsx::kTableUnitBytes == 576 * 1024);
+    EXPECT(dsx::grantEntryAt(0) == 64 && dsx::releaseSlotAt(0) == 8);
+    EXPECT(dsx::tableSlots(1) == 8191 && dsx::tableSlots(2) == 16383);
+    EXPECT(dsx::tableUnitOf(8190) == 0 && dsx::tableUnitOf(8191) == 1);
+    EXPECT(dsx::slotValue(5, dsx::kSlotBound) == 21 && dsx::slotValue(5, dsx::kSlotReleased) == 22);
 }
 
 // pr7: the table is never what refuses a grant while the window has room: it may grow to hold
 // a grant of one granule, the smallest, for every granule of the window.
 static void pr7_the_table_holds_a_grant_of_every_granule_of_the_window() {
     for (uint64_t window = 16 * kMiB; window <= 1024 * kGiB; window *= 2) {
-        EXPECT(dsa::tableSlots(dsa::tableUnitsMax(window)) >= window / kGranule);
+        EXPECT(dsx::tableSlots(dsx::tableUnitsMax(window)) >= window / kGranule);
     }
 }
 
@@ -431,20 +431,20 @@ static void pr7_the_table_holds_a_grant_of_every_granule_of_the_window() {
 static void pr7_the_table_grows_past_16383_grants_without_the_copy_path() {
     FakeVm vm(4 * kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
-    EXPECT(dsa::sharedLoad(vm.grants.data() + dsa::kGrantsSlotsAt) == 8191);
-    std::vector<dsa::GraphicsGrant> grants;
+    EXPECT(dsx::sharedLoad(vm.grants.data() + dsx::kGrantsSlotsAt) == 8191);
+    std::vector<dsx::GraphicsGrant> grants;
     for (int i = 0; i < 16400; ++i) {
-        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+        dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
         auto grant = memory.allocate(kGranule, 100, &why);
-        EXPECT(grant.has_value() && why == dsa::GrantRefusal::NotRefused);
+        EXPECT(grant.has_value() && why == dsx::GrantRefusal::NotRefused);
         if (grant) grants.push_back(*grant);
     }
     EXPECT(grants.size() == 16400);
     EXPECT(host.tableUnits == 3 && host.tableGrows == 2);
     EXPECT(memory.stats().tableUnits == 3 && memory.stats().grants == 16400);
-    EXPECT(dsa::sharedLoad(vm.grants.data() + dsa::kGrantsSlotsAt) == 24575);
+    EXPECT(dsx::sharedLoad(vm.grants.data() + dsx::kGrantsSlotsAt) == 24575);
     auto guest = vm.guest();
     EXPECT(guest.bind(1, grants.back().offset, grants.back().length, grants.back().key) == 0);
     EXPECT(guest.mayMap(1, grants.back().offset, kGranule));
@@ -455,9 +455,9 @@ static void pr7_the_table_grows_past_16383_grants_without_the_copy_path() {
 static void nfr2_a_table_unit_let_go_returns_its_commit_while_the_vm_runs() {
     FakeVm vm(4 * kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
-    std::vector<dsa::GraphicsGrant> grants;
+    std::vector<dsx::GraphicsGrant> grants;
     for (int i = 0; i < 16400; ++i) grants.push_back(*memory.allocate(kGranule, 100));
     EXPECT(host.tableUnits == 3);
     auto guest = vm.guest();
@@ -470,7 +470,7 @@ static void nfr2_a_table_unit_let_go_returns_its_commit_while_the_vm_runs() {
     memory.reclaim();
     EXPECT(host.tableUnits == 1 && host.tableShrinks == 2);
     EXPECT(memory.stats().tableUnits == 1);
-    EXPECT(dsa::sharedLoad(vm.grants.data() + dsa::kGrantsSlotsAt) == 8191);
+    EXPECT(dsx::sharedLoad(vm.grants.data() + dsx::kGrantsSlotsAt) == 8191);
     EXPECT(host.backed == 0);
     // And it grows again when it is needed.
     for (int i = 0; i < 8192; ++i) EXPECT(memory.allocate(kGranule, 200).has_value());
@@ -483,12 +483,12 @@ static void pr7_a_table_unit_the_host_will_not_commit_takes_the_copy_path() {
     FakeVm vm(4 * kGiB);
     FakeHost host;
     host.tableLimit = 0;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     for (int i = 0; i < 8191; ++i) EXPECT(memory.allocate(kGranule, 100).has_value());
-    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+    dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(kGranule, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::CommitFailed);
+    EXPECT(why == dsx::GrantRefusal::CommitFailed);
     EXPECT(host.backed == 8191 * kGranule);
 }
 
@@ -498,9 +498,9 @@ static void pr7_a_restarted_renderer_takes_the_tables_units_over() {
     FakeVm vm(4 * kGiB);
     FakeHost host;
     std::vector<std::pair<uint64_t, uint64_t>> pieces;
-    dsa::GraphicsGrant held{};
+    dsx::GraphicsGrant held{};
     {
-        dsa::GraphicsMemory before;
+        dsx::GraphicsMemory before;
         EXPECT(attach(before, vm, host));
         for (int i = 0; i < 8200; ++i) held = *before.allocate(kGranule, 100);
         auto guest = vm.guest();
@@ -508,7 +508,7 @@ static void pr7_a_restarted_renderer_takes_the_tables_units_over() {
         EXPECT(host.tableUnits == 2);
         for (const auto& piece : host.pieces) pieces.push_back(piece);
     }
-    dsa::GraphicsMemory after;
+    dsx::GraphicsMemory after;
     EXPECT(attach(after, vm, host, pieces));
     // The held grant lies in the second unit, which stays; the rest went back.
     EXPECT(host.tableUnits == 2 && host.backed == kGranule);
@@ -519,16 +519,16 @@ static void pr7_a_restarted_renderer_takes_the_tables_units_over() {
 // its device: a 4096x4096 capture's 64 MiB goes back once its copy is done, while a 4K video
 // picture and a 2560x1440 window, which come in streams, keep theirs.
 static void nfr1_a_staging_grant_larger_than_16_mib_is_not_kept() {
-    EXPECT(dsa::stagingGrantBytes(1) == kMiB);
-    EXPECT(dsa::stagingGrantBytes(kMiB) == kMiB);
-    EXPECT(dsa::stagingGrantBytes(kMiB + 1) == 2 * kMiB);
-    const uint64_t display = dsa::stagingGrantBytes(4096ull * 4096 * 4);
+    EXPECT(dsx::stagingGrantBytes(1) == kMiB);
+    EXPECT(dsx::stagingGrantBytes(kMiB) == kMiB);
+    EXPECT(dsx::stagingGrantBytes(kMiB + 1) == 2 * kMiB);
+    const uint64_t display = dsx::stagingGrantBytes(4096ull * 4096 * 4);
     EXPECT(display == 64 * kMiB);
-    EXPECT(!dsa::keepStagingGrant(display));
-    EXPECT(dsa::keepStagingGrant(dsa::stagingGrantBytes(3840ull * 2160 * 3 / 2)));
-    EXPECT(dsa::keepStagingGrant(dsa::stagingGrantBytes(2560ull * 1440 * 4)));
-    EXPECT(dsa::keepStagingGrant(16 * kMiB));
-    EXPECT(!dsa::keepStagingGrant(17 * kMiB));
+    EXPECT(!dsx::keepStagingGrant(display));
+    EXPECT(dsx::keepStagingGrant(dsx::stagingGrantBytes(3840ull * 2160 * 3 / 2)));
+    EXPECT(dsx::keepStagingGrant(dsx::stagingGrantBytes(2560ull * 1440 * 4)));
+    EXPECT(dsx::keepStagingGrant(16 * kMiB));
+    EXPECT(!dsx::keepStagingGrant(17 * kMiB));
 }
 
 static int s_revoke_wakes = 0;
@@ -539,7 +539,7 @@ static void countRevokeWake() { ++s_revoke_wakes; }
 static void nfr3_a_revoke_wakes_the_trim_and_a_grant_let_go_first_needs_no_note() {
     FakeVm vm(kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     memory.setRevokeWake(countRevokeWake);
     s_revoke_wakes = 0;
@@ -561,7 +561,7 @@ static void nfr3_a_revoke_wakes_the_trim_and_a_grant_let_go_first_needs_no_note(
 static void nfr3_the_guest_kernel_tells_the_renderer_when_it_lets_go_of_a_revoked_grant() {
     FakeVm vm(kGiB);
     FakeHost host;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host));
     auto guest = vm.guest();
     auto grant = memory.allocate(kMiB, 100);
@@ -579,21 +579,21 @@ static void nfr3_the_guest_kernel_tells_the_renderer_when_it_lets_go_of_a_revoke
 // (committed) before its key is written and given back after the guest lets go: host-visible
 // memory is mapped, not copied.
 static void pr7_a_fixed_region_never_grants_its_release_slots() {
-    const uint64_t slots = 2 * dsa::kUnitSlotBytes;
+    const uint64_t slots = 2 * dsx::kUnitSlotBytes;
     FakeVm vm(512 * kMiB);
-    dsa::writeGrantsHeader(vm.grants.data(), 0x52, 512 * kMiB, slots);
+    dsx::writeGrantsHeader(vm.grants.data(), 0x52, 512 * kMiB, slots);
     FakeHost host;
     host.tableUnits = 2;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     // A piece a renderer before named at the slots is not taken as a grant's.
     EXPECT(attach(memory, vm, host, {{0, kGranule}}));
     uint64_t lowest = UINT64_MAX;
     uint64_t granted = 0;
     for (;;) {
-        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+        dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
         auto grant = memory.allocate(16 * kMiB, 100, &why);
         if (!grant) {
-            EXPECT(why == dsa::GrantRefusal::Full);
+            EXPECT(why == dsx::GrantRefusal::Full);
             break;
         }
         lowest = std::min(lowest, grant->offset);
@@ -606,9 +606,9 @@ static void pr7_a_fixed_region_never_grants_its_release_slots() {
     EXPECT(host.tableGrows == 0);
     // Release slots that are not whole granules, or the whole region, are refused.
     FakeVm odd(512 * kMiB);
-    dsa::writeGrantsHeader(odd.grants.data(), 0x53, 512 * kMiB, kGranule / 2);
+    dsx::writeGrantsHeader(odd.grants.data(), 0x53, 512 * kMiB, kGranule / 2);
     FakeHost other;
-    dsa::GraphicsMemory refused;
+    dsx::GraphicsMemory refused;
     EXPECT(!attach(refused, odd, other));
 }
 
@@ -624,20 +624,20 @@ static void pr7_a_1023_mib_cap_refuses_a_grant_past_it_for_the_cap_not_a_free_ra
         FakeVm vm(windowLength);
         FakeHost host;
         host.cap = cap;
-        dsa::GraphicsMemory memory;
+        dsx::GraphicsMemory memory;
         EXPECT(attach(memory, vm, host, {}, cap));
         for (int i = 0; i < 1023; ++i) EXPECT(memory.allocate(kMiB, 100).has_value());
         EXPECT(host.backed == cap);
-        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+        dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
         EXPECT(!memory.allocate(16 * kMiB, 100, &why).has_value());
-        EXPECT(why == dsa::GrantRefusal::CapReached);
-        why = dsa::GrantRefusal::NotRefused;
+        EXPECT(why == dsx::GrantRefusal::CapReached);
+        why = dsx::GrantRefusal::NotRefused;
         EXPECT(!memory.allocate(kGranule, 100, &why).has_value());
-        EXPECT(why == dsa::GrantRefusal::CapReached);
+        EXPECT(why == dsx::GrantRefusal::CapReached);
         // Larger than the cap itself: never under it, whatever the window holds.
-        why = dsa::GrantRefusal::NotRefused;
+        why = dsx::GrantRefusal::NotRefused;
         EXPECT(!memory.allocate(cap + kGranule, 100, &why).has_value());
-        EXPECT(why == dsa::GrantRefusal::CapReached);
+        EXPECT(why == dsx::GrantRefusal::CapReached);
         EXPECT(host.backed == cap);
     }
 }
@@ -652,9 +652,9 @@ static void pr7_a_window_cut_up_below_a_1023_mib_cap_still_grants_what_fits_unde
     FakeVm vm(cappedWindow(cap));
     FakeHost host;
     host.cap = cap;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host, {}, cap));
-    std::vector<dsa::GraphicsGrant> grants;
+    std::vector<dsx::GraphicsGrant> grants;
     for (int i = 0; i < 1023; ++i) {
         auto grant = memory.allocate(kMiB, 100);
         EXPECT(grant.has_value());
@@ -663,12 +663,12 @@ static void pr7_a_window_cut_up_below_a_1023_mib_cap_still_grants_what_fits_unde
     EXPECT(grants.size() == 1023);
     if (grants.size() != 1023) return;
     for (int i : {100, 300, 500, 700}) memory.release(grants[i].offset);
-    dsa::GrantRefusal why = dsa::GrantRefusal::Full;
+    dsx::GrantRefusal why = dsx::GrantRefusal::Full;
     auto four = memory.allocate(4 * kMiB, 100, &why);
-    EXPECT(four.has_value() && why == dsa::GrantRefusal::NotRefused);
+    EXPECT(four.has_value() && why == dsx::GrantRefusal::NotRefused);
     EXPECT(host.backed == cap);
     // The cap is reached again, and is what refuses the next grant.
-    EXPECT(!memory.allocate(kMiB, 100, &why).has_value() && why == dsa::GrantRefusal::CapReached);
+    EXPECT(!memory.allocate(kMiB, 100, &why).has_value() && why == dsx::GrantRefusal::CapReached);
 }
 
 // pr7: with the cap's layout, whatever grants of whatever sizes come and go, a grant is refused
@@ -681,10 +681,10 @@ static void pr7_with_a_cap_only_the_cap_refuses_a_grant_however_grants_come_and_
     EXPECT(vm.length == 512 * kMiB);
     FakeHost host;
     host.cap = cap;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, vm, host, {}, cap));
     std::mt19937_64 rng(11);
-    std::vector<dsa::GraphicsGrant> live;
+    std::vector<dsx::GraphicsGrant> live;
     int granted = 0;
     int refused = 0;
     for (int step = 0; step < 20000; ++step) {
@@ -697,19 +697,19 @@ static void pr7_with_a_cap_only_the_cap_refuses_a_grant_however_grants_come_and_
         }
         // A size class at random, then a size in it, so grants of one granule and of the whole
         // cap, and every size between, come and go together.
-        const uint64_t cls = rng() % dsa::capClassCount(capGranules);
+        const uint64_t cls = rng() % dsx::capClassCount(capGranules);
         const uint64_t top = uint64_t(1) << cls;
         const uint64_t low = top / 2 + 1;
         const uint64_t granules = low + rng() % (top - low + 1);
         // What was let go of goes back first, as the allocation does before it looks.
         memory.reclaim();
         const bool fits = host.backed + granules * kGranule <= cap;
-        dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+        dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
         auto grant = memory.allocate(granules * kGranule, 100, &why);
         if (fits) {
-            EXPECT(grant.has_value() && why == dsa::GrantRefusal::NotRefused);
+            EXPECT(grant.has_value() && why == dsx::GrantRefusal::NotRefused);
         } else {
-            EXPECT(!grant.has_value() && why == dsa::GrantRefusal::CapReached);
+            EXPECT(!grant.has_value() && why == dsx::GrantRefusal::CapReached);
         }
         if (grant) {
             live.push_back(*grant);
@@ -732,18 +732,18 @@ struct FixedRegion {
     FakeVm vm;
     FakeHost host;
     static constexpr uint64_t kUnits = 2;
-    static constexpr uint64_t kSlots = kUnits * dsa::kUnitSlotBytes;
+    static constexpr uint64_t kSlots = kUnits * dsx::kUnitSlotBytes;
 
     explicit FixedRegion(uint64_t cap) : vm(regionFor(cap)) {
         vm.grants.assign(2 * kMiB, 0);
         vm.slots.assign(kSlots, 0);
-        dsa::writeGrantsHeader(vm.grants.data(), 0x54, vm.length, kSlots);
+        dsx::writeGrantsHeader(vm.grants.data(), 0x54, vm.length, kSlots);
         host.tableUnits = kUnits;
     }
 
     static uint64_t regionFor(uint64_t cap) {
         const uint64_t unit = 2 * kMiB;
-        const uint64_t most = 2 * dsa::kUnitSlots * kGranule - unit;
+        const uint64_t most = 2 * dsx::kUnitSlots * kGranule - unit;
         return std::min((cap + unit - 1) / unit * unit, most);
     }
 };
@@ -757,7 +757,7 @@ static void pr7_a_fixed_region_under_512_mib_is_taken_not_refused() {
     for (uint64_t cap : {16 * kMiB, 100 * kMiB, 101 * kMiB, 256 * kMiB, 510 * kMiB, 512 * kMiB,
                          4 * kGiB}) {
         FixedRegion region(cap);
-        dsa::GraphicsMemory memory;
+        dsx::GraphicsMemory memory;
         EXPECT(attach(memory, region.vm, region.host, {}, cap));
         auto grant = memory.allocate(kGranule, 100);
         EXPECT(grant && grant->offset == FixedRegion::kSlots);
@@ -766,11 +766,11 @@ static void pr7_a_fixed_region_under_512_mib_is_taken_not_refused() {
     // A window of 102 MiB whose table claims two units is not the service's.
     FakeVm vm(102 * kMiB);
     vm.grants.assign(2 * kMiB, 0);
-    vm.slots.assign(2 * dsa::kUnitSlotBytes, 0);
-    dsa::writeGrantsHeader(vm.grants.data(), 0x55, vm.length);
+    vm.slots.assign(2 * dsx::kUnitSlotBytes, 0);
+    dsx::writeGrantsHeader(vm.grants.data(), 0x55, vm.length);
     FakeHost host;
     host.tableUnits = 2;
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(!attach(memory, vm, host));
 }
 
@@ -783,27 +783,27 @@ static void pr7_a_fixed_region_larger_than_its_cap_refuses_a_grant_past_it_for_t
     const uint64_t cap = 101 * kMiB;
     FixedRegion region(cap);
     EXPECT(region.vm.length == 102 * kMiB);
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, region.vm, region.host, {}, cap));
-    std::vector<dsa::GraphicsGrant> grants;
+    std::vector<dsx::GraphicsGrant> grants;
     for (int i = 0; i < 101; ++i) {
         auto grant = memory.allocate(kMiB, 100);
         EXPECT(grant.has_value());
         if (grant) grants.push_back(*grant);
     }
     EXPECT(region.host.backed == cap);
-    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+    dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(kGranule, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::CapReached);
-    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(why == dsx::GrantRefusal::CapReached);
+    why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(512 * 1024, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::CapReached);
+    EXPECT(why == dsx::GrantRefusal::CapReached);
     EXPECT(region.host.backed == cap && region.host.grows == 101);
     // What was let go of makes room under the cap again.
     if (grants.size() != 101) return;
     memory.release(grants[50].offset);
     auto again = memory.allocate(kMiB, 100, &why);
-    EXPECT(again.has_value() && why == dsa::GrantRefusal::NotRefused);
+    EXPECT(again.has_value() && why == dsx::GrantRefusal::NotRefused);
     EXPECT(region.host.backed == cap);
 }
 
@@ -816,28 +816,28 @@ static void pr7_a_fixed_region_says_the_cap_past_it_and_full_below_it() {
     const uint64_t cap = 512 * kMiB;
     FixedRegion region(cap);
     EXPECT(region.vm.length == cap);
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, region.vm, region.host, {}, cap));
     for (int i = 0; i < 511; ++i) EXPECT(memory.allocate(kMiB, 100).has_value());
     // 511 MiB held; 896 KiB of free range left at the end, past the slots' 128 KiB.
     EXPECT(region.host.backed == 511 * kMiB);
-    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+    dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(2 * kMiB, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::CapReached);
-    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(why == dsx::GrantRefusal::CapReached);
+    why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(kMiB, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::Full);
+    EXPECT(why == dsx::GrantRefusal::Full);
     // What fits in the free range left is granted, up to the region's end.
     for (int i = 0; i < 14; ++i) EXPECT(memory.allocate(kGranule, 100).has_value());
     EXPECT(region.host.backed == cap - FixedRegion::kSlots);
-    why = dsa::GrantRefusal::NotRefused;
+    why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(kGranule, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::Full);
-    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(why == dsx::GrantRefusal::Full);
+    why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(3 * kGranule, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::CapReached);
-    EXPECT(std::strstr(dsa::grantRefusalText(dsa::GrantRefusal::Full), "long enough") != nullptr);
-    EXPECT(std::strstr(dsa::grantRefusalText(dsa::GrantRefusal::Full), "less than") != nullptr);
+    EXPECT(why == dsx::GrantRefusal::CapReached);
+    EXPECT(std::strstr(dsx::grantRefusalText(dsx::GrantRefusal::Full), "long enough") != nullptr);
+    EXPECT(std::strstr(dsx::grantRefusalText(dsx::GrantRefusal::Full), "less than") != nullptr);
 }
 
 // pr7: with a cap past the largest fixed region (4 GiB against 1022 MiB), the region's end, not
@@ -848,18 +848,18 @@ static void pr7_a_fixed_region_smaller_than_its_cap_refuses_at_its_end_as_it_is(
     const uint64_t cap = 4 * kGiB;
     FixedRegion region(cap);
     EXPECT(region.vm.length == 1022 * kMiB);
-    dsa::GraphicsMemory memory;
+    dsx::GraphicsMemory memory;
     EXPECT(attach(memory, region.vm, region.host, {}, cap));
-    dsa::GrantRefusal why = dsa::GrantRefusal::NotRefused;
+    dsx::GrantRefusal why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(2 * kGiB, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::TooLarge);
-    why = dsa::GrantRefusal::NotRefused;
+    EXPECT(why == dsx::GrantRefusal::TooLarge);
+    why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(cap + kGranule, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::CapReached);
+    EXPECT(why == dsx::GrantRefusal::CapReached);
     for (int i = 0; i < 1021; ++i) EXPECT(memory.allocate(kMiB, 100).has_value());
-    why = dsa::GrantRefusal::NotRefused;
+    why = dsx::GrantRefusal::NotRefused;
     EXPECT(!memory.allocate(kMiB, 100, &why).has_value());
-    EXPECT(why == dsa::GrantRefusal::Full);
+    EXPECT(why == dsx::GrantRefusal::Full);
 }
 
 int main() {

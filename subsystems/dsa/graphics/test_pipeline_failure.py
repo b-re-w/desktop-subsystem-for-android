@@ -5,7 +5,7 @@ VK_ERROR_INITIALIZATION_FAILED from vkCreateGraphicsPipelines once every 20 s, w
 showed the page without its video and stopped updating. The renderer handed the driver's result
 back without a log line.
 
-The rule itself (dsa_pipeline_failure.h) is tested in C++ against a fake driver
+The rule itself (dsx_pipeline_failure.h) is tested in C++ against a fake driver
 (tests/pipeline_failure_test.cpp). These check that the renderer's wrapper of every device's
 table uses it: the pipeline is made again without the app's cache, a refused cache is left out
 afterwards and forgotten with its handle, no device is reported lost that the driver did not
@@ -31,8 +31,8 @@ def function(source, signature):
 
 class PipelineFailureTests(unittest.TestCase):
     def setUp(self):
-        self.memory = read(HOST / "dsa_gfx_memory.cpp")
-        self.rule = read(HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_pipeline_failure.h")
+        self.memory = read(HOST / "dsx_gfx_memory.cpp")
+        self.rule = read(HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_pipeline_failure.h")
 
     def test_pr3_both_pipeline_calls_go_through_the_rule(self):
         for name, entry in (("counted_graphics_pipelines(", "entries.graphics("),
@@ -42,7 +42,7 @@ class PipelineFailureTests(unittest.TestCase):
             # The driver is called with the cache the rule chose, not the app's.
             self.assertIn(entry + "device, with, count, infos, callbacks", body)
         create = function(self.memory, "VkResult create_pipelines(")
-        self.assertIn("dsa::createPipelines(", create)
+        self.assertIn("dsx::createPipelines(", create)
         self.assertIn("with_cache ? cache : VK_NULL_HANDLE", create)
 
     def test_pr3_a_refused_cache_is_left_out_until_the_app_destroys_it(self):
@@ -89,10 +89,10 @@ class PipelineFailureTests(unittest.TestCase):
         log = function(self.memory, "void log_pipeline_failure(")
         self.assertIn("state.devicePipelines = held != s_device_pipelines.end() ? held->second : -1;", log)
         self.assertIn("driver_heap_state(&state);", log)
-        self.assertIn("dsa::pipelineStateText(state).c_str()", log)
+        self.assertIn("dsx::pipelineStateText(state).c_str()", log)
         # The driver is asked for its budget outside the lock, and only for this line.
         self.assertLess(log.index("}\n    /* Asked once"), log.index("driver_heap_state(&state);"))
-        heap = function(self.memory, "void driver_heap_state(dsa::PipelineState* state)")
+        heap = function(self.memory, "void driver_heap_state(dsx::PipelineState* state)")
         self.assertIn("VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT", heap)
         self.assertIn("if (!s_memory_budget || !emu) {", heap)
         self.assertIn("s_memory_budget = reports_memory_budget(", self.memory)
@@ -112,15 +112,15 @@ class PipelineFailureTests(unittest.TestCase):
     def test_nfr5_a_refused_pipeline_is_logged_once_per_process(self):
         log = function(self.memory, "void log_pipeline_failure(")
         self.assertIn("if (!s_pipeline_failures.first(process)) {", log)
-        self.assertIn("dsa_gfx_log_line('W', line);", log)
+        self.assertIn("dsx_gfx_log_line('W', line);", log)
         # The line is written outside the lock.
         self.assertLess(log.index("label = process_label_locked(process);"),
                         log.index("std::snprintf("))
-        forget = function(self.memory, "void dsa_gfx_memory_process_forget(")
+        forget = function(self.memory, "void dsx_gfx_memory_process_forget(")
         self.assertIn("s_pipeline_failures.forget(puid);", forget)
         create = function(self.memory, "VkResult create_pipelines(")
         # A pipeline made at the first try writes nothing.
-        self.assertLess(create.index("if (outcome.recovery == dsa::PipelineRecovery::FirstTry) {"),
+        self.assertLess(create.index("if (outcome.recovery == dsx::PipelineRecovery::FirstTry) {"),
                         create.index("log_pipeline_failure("))
 
     def test_nfr5_no_silent_refusal_by_the_renderer_itself(self):

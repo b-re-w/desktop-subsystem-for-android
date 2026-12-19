@@ -15,11 +15,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOST_PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0037-*.patch"))
 MESA_PATCH = next((HERE.parents[2] / "patches" / "mesa" / "guest").glob("0015-*.patch"))
-HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_graphics_memory.h"
-DEVICE = HERE.parents[2] / "dsx/hal/graphics/include" / "dsa_graphics_memory_device.h"
-BACKEND = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_backend.cpp"
-SHARED = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_shared_memory.cpp"
-MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_memory.cpp"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_graphics_memory.h"
+DEVICE = HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_graphics_memory_device.h"
+BACKEND = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_backend.cpp"
+SHARED = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_shared_memory.cpp"
+MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_memory.cpp"
 HWC = HERE.parents[2] / "subsystems/dsa/guest" / "hwcomposer" / "src"
 
 
@@ -43,14 +43,14 @@ class HostPatchTests(unittest.TestCase):
 
     def test_pr7_host_visible_memory_is_imported_from_the_shared_region(self):
         code = added(HOST_PATCH, "host/vulkan/VkDecoderGlobalState.cpp")
-        self.assertIn("dsa::graphicsMemory().allocate(allocInfo.allocationSize, owner, &why)", code)
+        self.assertIn("dsx::graphicsMemory().allocate(allocInfo.allocationSize, owner, &why)", code)
         self.assertIn("VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT", code)
         # The driver is asked whether it takes the pointer for the memory type, per allocation,
         # and a refusal gives the grant back and takes the copy path.
         self.assertIn("vk->vkGetMemoryHostPointerPropertiesEXT(", code)
         self.assertIn("!(properties.memoryTypeBits & (1u << allocInfo.memoryTypeIndex))", code)
         refusal = code[code.index("!(properties.memoryTypeBits"):]
-        self.assertLess(refusal.index("dsa::graphicsMemory().release(grant->offset);"),
+        self.assertLess(refusal.index("dsx::graphicsMemory().release(grant->offset);"),
                         refusal.index("return std::nullopt;"))
         # Only for a device whose guest maps the region, and never an image's own memory.
         self.assertIn("if (!deviceInfo || !deviceInfo->dsaMapsSharedMemory) return std::nullopt;", code)
@@ -63,44 +63,44 @@ class HostPatchTests(unittest.TestCase):
     def test_pr7_a_freed_allocation_gives_its_grant_back(self):
         patch = read(HOST_PATCH)
         free = patch[patch.index(" deviceDispatch->vkFreeMemory(device, memory, pAllocator);\n+"):]
-        self.assertIn("dsa::graphicsMemory().release(memoryInfo.dsaSharedOffset,", free[:400])
+        self.assertIn("dsx::graphicsMemory().release(memoryInfo.dsaSharedOffset,", free[:400])
         # Only a grant of the region as it is now: one from before a take over is not its to
         # revoke.
         self.assertIn("memoryInfo.dsaSharedGeneration);", free[:500])
 
     def test_pr7_the_grant_goes_only_to_the_memorys_own_device(self):
         code = added(HOST_PATCH, "host/vulkan/VkDecoderGlobalState.cpp")
-        self.assertIn("*pAddress = dsa::kGraphicsMemoryHello;", code)
-        self.assertIn("deviceInfo->dsaGuestProcess = dsa::currentGraphicsOwner();", code)
+        self.assertIn("*pAddress = dsx::kGraphicsMemoryHello;", code)
+        self.assertIn("deviceInfo->dsaGuestProcess = dsx::currentGraphicsOwner();", code)
         self.assertIn("if (!info || !info->dsaShared || info->device != device) {", code)
         self.assertIn("*pHostmemId = info->dsaSharedKey;", code)
 
     def test_pr7_no_bytes_cross_the_stream_for_shared_memory(self):
         code = added(HOST_PATCH, "host/vulkan/VkDecoder.cpp")
         # A flush of shared memory copies nothing; an invalidate sends size 0.
-        self.assertEqual(code.count("if (dsa::graphicsMemory().offsetOf(hostPtr)) {"), 2)
+        self.assertEqual(code.count("if (dsx::graphicsMemory().offsetOf(hostPtr)) {"), 2)
         self.assertIn("*readStreamPtrPtr += readStream;\n                            continue;", code)
         self.assertIn("vkStream->write(&writeStream, sizeof(uint64_t));\n                            continue;", code)
 
     def test_pr7_a_staging_copy_touches_only_the_callers_own_grant(self):
         code = added(HOST_PATCH, "host/RenderControl.cpp")
-        self.assertIn("dsa::graphicsMemory().owns(pixels, needed, info->m_puid)", code)
+        self.assertIn("dsx::graphicsMemory().owns(pixels, needed, info->m_puid)", code)
         self.assertIn("!dsaOwnsPixels(pixels, pixels_size, width, height, format, type)", code)
-        self.assertIn("glStr += dsa::kGraphicsMemoryExtension;", code)
+        self.assertIn("glStr += dsx::kGraphicsMemoryExtension;", code)
         stream = added(HOST_PATCH, "host/ChannelStream.cpp")
-        self.assertIn("(guest_paddr & dsa::kGraphicsDmaTagMask) == dsa::kGraphicsDmaTag", stream)
+        self.assertIn("(guest_paddr & dsx::kGraphicsDmaTagMask) == dsx::kGraphicsDmaTag", stream)
 
 
 class BackendTests(unittest.TestCase):
     def test_pr7_the_embedder_hands_the_renderer_the_window_and_its_pieces(self):
-        self.assertIn("dsa_gfx_set_shared_graphics_memory4", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_backend.h"))
+        self.assertIn("dsx_gfx_set_shared_graphics_memory4", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_backend.h"))
         shared = read(SHARED)
         self.assertIn("memory.attach(grants, grants_length, slots, slots_length, table_units, window,", shared)
         self.assertIn("grow_table, shrink_table, context, &failure)", shared)
         # No scrub and no high-water mark: a new grant always gets new memory.
         self.assertNotIn("DiscardVirtualMemory", shared)
         self.assertNotIn("MEM_COMMIT", shared)
-        self.assertIn("dsa_gfx_shared_memory.cpp", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "CMakeLists.txt"))
+        self.assertIn("dsx_gfx_shared_memory.cpp", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "CMakeLists.txt"))
 
     def test_pr7_a_grant_is_backed_before_its_key_and_dropped_after_the_guest_lets_go(self):
         windows = HERE.parents[2] / "dsa" / "host" / "platform" / "windows" / "src"
@@ -137,15 +137,15 @@ class BackendTests(unittest.TestCase):
         reclaim = header[header.index("uint64_t reclaim() {"):]
         self.assertIn("!grant.live && !guestHoldsLocked(grant.slot, grant.seq)", reclaim)
         # Its own one-time log line in the Vulkan path, apart from the other reasons.
-        self.assertIn("dsaSayCopied(10 + static_cast<int>(why), dsa::grantRefusalText(why));",
+        self.assertIn("dsaSayCopied(10 + static_cast<int>(why), dsx::grantRefusalText(why));",
                       added(HOST_PATCH, "host/vulkan/VkDecoderGlobalState.cpp"))
 
     def test_pr7_an_ended_process_and_the_trim_take_grants_back(self):
         backend = read(BACKEND)
-        self.assertIn("dsa::graphicsMemory().releaseOwner(puid);", backend)
-        self.assertIn("dsa::graphicsOwnerLookup().store(render_thread_process);", backend)
-        self.assertIn("if (op != dsa::kStagingRequest) {", backend)
-        self.assertIn("dsa::graphicsMemory().reclaim();", read(MEMORY))
+        self.assertIn("dsx::graphicsMemory().releaseOwner(puid);", backend)
+        self.assertIn("dsx::graphicsOwnerLookup().store(render_thread_process);", backend)
+        self.assertIn("if (op != dsx::kStagingRequest) {", backend)
+        self.assertIn("dsx::graphicsMemory().reclaim();", read(MEMORY))
 
 
 class GuestPatchTests(unittest.TestCase):
@@ -213,7 +213,7 @@ class GuestPatchTests(unittest.TestCase):
         self.assertIn("hostSharesGraphicsMemory(rcEnc)", gralloc)
         hwc = read(HWC / "host_renderer.cpp")
         self.assertIn("rc->rcUpdateColorBufferDMA(", hwc)
-        self.assertIn("const dsa::StagingRequest request{dsa::kStagingRequest, 0, size};", hwc)
+        self.assertIn("const dsx::StagingRequest request{dsx::kStagingRequest, 0, size};", hwc)
         self.assertIn("packed = host.stagingFor(layout.packedSize());", read(HWC / "cpu_upload.cpp"))
 
     def test_pr7_the_patches_are_lf_and_end_with_a_newline(self):

@@ -2303,9 +2303,9 @@ jobs:
           New-Item -ItemType Directory -Force .scratch\host-gfxstream | Out-Null
           Invoke-WebRequest -Uri "https://api.github.com/repos/$env:REPO/actions/artifacts/$env:RENDERER_ARTIFACT/zip" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" } -OutFile .scratch\host-gfxstream.zip
           Expand-Archive -Force .scratch\host-gfxstream.zip .scratch\host-gfxstream
-          $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsa_gfx_backend.lib | Select-Object -First 1
-          if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable dsa_gfx_backend.lib" }
-          Write-Host "dsa_gfx_backend.lib from graphics run $run ($($lib.Length) bytes)"
+          $lib = Get-ChildItem -Recurse -File .scratch\host-gfxstream -Filter dsx_gfx_backend.lib | Select-Object -First 1
+          if (-not $lib -or $lib.Length -eq 0) { throw "run $run has no usable dsx_gfx_backend.lib" }
+          Write-Host "dsx_gfx_backend.lib from graphics run $run ($($lib.Length) bytes)"
           "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
 
       - name: Take the kernel and the trust key from the published images

@@ -8,12 +8,12 @@
 #include <cstdlib>
 #include <vector>
 
-#include "dsa_shadow_blocks.h"
+#include "dsx_shadow_blocks.h"
 
 namespace {
 
-using dsa::kShadowBlockSize;
-using dsa::ShadowBlocks;
+using dsx::kShadowBlockSize;
+using dsx::ShadowBlocks;
 
 int failures = 0;
 
@@ -183,7 +183,7 @@ void fr4_a_read_back_past_the_end_is_cut_at_the_end() {
     check(blocks.changed(memory.data()).empty(), test, "and is known to match");
 }
 
-// The kernel says which bytes were written (dsa_dirty_pages.h): only their blocks are hashed.
+// The kernel says which bytes were written (dsx_dirty_pages.h): only their blocks are hashed.
 void nfr2_only_the_blocks_the_kernel_saw_written_are_compared() {
     const char* test = __func__;
     std::vector<uint8_t> memory(16 * kShadowBlockSize, 0);

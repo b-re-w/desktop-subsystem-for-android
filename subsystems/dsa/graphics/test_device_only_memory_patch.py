@@ -3,7 +3,7 @@
 Memory an app never maps must not take the graphics memory the host shares with the guest. A
 driver that reports every device-local type host visible left the guest no other type, so the
 renderer adds one, device local and nothing else, and allocates its memory as memory only the
-GPU sees. The rule is dsa_host_memory_view.h, tested in tests/host_memory_view_test.cpp; these
+GPU sees. The rule is dsx_host_memory_view.h, tested in tests/host_memory_view_test.cpp; these
 check that the renderer uses it everywhere a memory type index or mask crosses to the guest."""
 
 import re
@@ -36,10 +36,10 @@ class DeviceOnlyMemoryTests(unittest.TestCase):
 
     def test_pr7_the_guest_list_gets_the_type_and_both_index_maps_follow(self):
         view = added("host/vulkan/VkEmulatedPhysicalDeviceMemory.cpp")
-        self.assertIn("dsa::planDeviceOnlyType(", view)
-        self.assertIn("dsa::insertDeviceOnlyType(mGuestMemoryProperties.memoryTypes", view)
-        self.assertIn("dsa::hostIndexOfGuestType(guest, mDsaDeviceOnly)", view)
-        self.assertIn("dsa::guestIndexOfHostType(host, mDsaDeviceOnly)", view)
+        self.assertIn("dsx::planDeviceOnlyType(", view)
+        self.assertIn("dsx::insertDeviceOnlyType(mGuestMemoryProperties.memoryTypes", view)
+        self.assertIn("dsx::hostIndexOfGuestType(guest, mDsaDeviceOnly)", view)
+        self.assertIn("dsx::guestIndexOfHostType(host, mDsaDeviceOnly)", view)
         # The ColorBuffer's type moves with the others.
         self.assertIn("mHostToGuestMemoryTypeIndexMap[hostColorBufferMemoryTypeIndex]", view)
         # The AHB type gfxstream may add keeps its place.
@@ -72,7 +72,7 @@ class DeviceOnlyMemoryTests(unittest.TestCase):
     def test_pr7_the_header_answers_which_guest_type_is_device_only(self):
         header = added("host/vulkan/VkEmulatedPhysicalDeviceMemory.h")
         self.assertIn("bool isDsaDeviceOnlyGuestMemoryType(uint32_t guestMemoryTypeIndex) const", header)
-        self.assertIn("dsa::DeviceOnlyType mDsaDeviceOnly;", header)
+        self.assertIn("dsx::DeviceOnlyType mDsaDeviceOnly;", header)
 
     def test_pr7_the_fetch_applies_0052_after_0051(self):
         self.assertIn(" 0051 0052", read(HERE.parents[2] / "dsx/hal/graphics/renderer" / "fetch.sh"))

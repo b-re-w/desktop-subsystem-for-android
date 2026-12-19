@@ -5,5 +5,5 @@ include!("../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");
-    link_renderer();
+    link_renderer("dsa-gfx");
 }

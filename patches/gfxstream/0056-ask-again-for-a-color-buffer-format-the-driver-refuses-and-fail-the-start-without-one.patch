@@ -25,9 +25,9 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
  #include "VkDecoderGlobalState.h"
 +#include <set>
 +
-+#include "dsa_color_buffer_formats.h"
- #include "dsa_color_buffer_tiling.h"
- #include "dsa_copy_bands.h"
++#include "dsx_color_buffer_formats.h"
+ #include "dsx_color_buffer_tiling.h"
+ #include "dsx_copy_bands.h"
  #include "VkEmulatedPhysicalDeviceMemory.h"
 @@ -510,9 +513,38 @@ static bool formatRequiresYcbcrConversion(VkFormat format) {
      }
@@ -35,7 +35,7 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
  
 +// DSA: asks again with less where the driver refuses the format as gfxstream asks for it:
 +// without the create flags, then without the external memory handle type, then without both
-+// (dsa_color_buffer_formats.h). The first query the driver takes is the one the format is made
++// (dsx_color_buffer_formats.h). The first query the driver takes is the one the format is made
 +// with.
  bool VkEmulation::populateImageFormatExternalMemorySupportInfo(VulkanDispatch* vk,
                                                                 VkPhysicalDevice physdev,
@@ -43,11 +43,11 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
 +    const VkImageCreateFlags asked = info->createFlags;
 +    info->dsaAskedCreateFlags = asked;
 +    bool answered = false;
-+    for (int i = 0; i < dsa::kFormatQueryCount; ++i) {
-+        if (!dsa::formatQueryAsked(i, asked, mInstanceSupportsExternalMemoryCapabilities)) {
++    for (int i = 0; i < dsx::kFormatQueryCount; ++i) {
++        if (!dsx::formatQueryAsked(i, asked, mInstanceSupportsExternalMemoryCapabilities)) {
 +            continue;
 +        }
-+        const dsa::FormatQuery& query = dsa::kFormatQueries[i];
++        const dsx::FormatQuery& query = dsx::kFormatQueries[i];
 +        info->createFlags = query.createFlags ? asked : 0;
 +        info->supported = false;
 +        info->supportsExternalMemory = false;
@@ -82,7 +82,7 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
                                                                  &emulation->mImageSupportInfo[i]);
      }
 +    // DSA: says once for each format what the driver took it only without, so a log shows why
-+    // its ColorBuffers are not shared or not mutable (dsa_color_buffer_formats.h).
++    // its ColorBuffers are not shared or not mutable (dsx_color_buffer_formats.h).
 +    {
 +        std::set<VkFormat> withoutExternal;
 +        std::set<VkFormat> withoutFlags;
@@ -165,7 +165,7 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
      const VkEmulation::ImageSupportInfo& imageSupportInfo = *maybeImageSupportInfo;
      const VkFormatProperties& formatProperties = imageSupportInfo.formatProps2.formatProperties;
 +    // DSA: only the create flags every usage of this tiling was taken with: a driver may take
-+    // the format only without them for some (dsa_color_buffer_formats.h).
++    // the format only without them for some (dsx_color_buffer_formats.h).
 +    VkImageCreateFlags createFlags = imageSupportInfo.createFlags;
 +    for (const auto& supportInfo : mImageSupportInfo) {
 +        if (supportInfo.format == format && supportInfo.supported && supportInfo.tiling == tiling) {
@@ -190,7 +190,7 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
  
 -    if (extMemHandleInfo || mDeviceInfo.supportsExternalMemoryExport) {
 +    // DSA: a format the driver takes only without the handle type is made without it
-+    // (dsa_color_buffer_formats.h).
++    // (dsx_color_buffer_formats.h).
 +    const bool dsaExportable =
 +        mDeviceInfo.supportsExternalMemoryExport && dsaFormatExportableLocked(vkFormat);
 +    if (extMemHandleInfo || dsaExportable) {
@@ -233,7 +233,7 @@ diff --git a/host/vulkan/VkCommonOperations.h b/host/vulkan/VkCommonOperations.h
          bool supportsExternalMemory = false;
          bool requiresDedicatedAllocation = false;
 +        // DSA: supported only when asked without the external memory handle type ColorBuffers
-+        // are shared with (dsa_color_buffer_formats.h), so a ColorBuffer of this format is
++        // are shared with (dsx_color_buffer_formats.h), so a ColorBuffer of this format is
 +        // made without it.
 +        bool dsaWithoutExternal = false;
 +        // DSA: the create flags the format asked for, which createFlags lacks when the driver

@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0034-*.patch"))
-TRIM = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_memory.cpp"
+TRIM = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_memory.cpp"
 
 
 def added(patch, name):

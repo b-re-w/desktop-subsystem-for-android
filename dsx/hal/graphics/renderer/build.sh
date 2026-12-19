@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds gfxstream's host renderer on Linux as one static library,
-# dist/lib/libdsa_gfx_backend.a, as build.ps1 does on Windows. dsa-gfx links it
+# dist/lib/libdsx_gfx_backend.a, as build.ps1 does on Windows. The renderer program links it
 # (dsx/hal/graphics/renderer/sys) to run the guest's Vulkan on the host GPU;
-# dist/lib/dsa_gfx_backend.link names the system libraries it needs.
+# dist/lib/dsx_gfx_backend.link names the system libraries it needs.
 #
 # Usage: build.sh [scratch dir] [out dir] [config] [--test-library]
 #
@@ -51,8 +51,8 @@ if [[ "$test_library" == 1 ]]; then
     }
 fi
 
-library="$out/dist/lib/libdsa_gfx_backend.a"
-for made in "$library" "$out/dist/lib/dsa_gfx_backend.link"; do
+library="$out/dist/lib/libdsx_gfx_backend.a"
+for made in "$library" "$out/dist/lib/dsx_gfx_backend.link"; do
     [[ -f "$made" ]] || { echo "the build finished but $made was not made" >&2; exit 1; }
 done
 echo "Built host graphics renderer: $library ($(du -h "$library" | cut -f1))"

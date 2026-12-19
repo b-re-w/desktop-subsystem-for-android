@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // What the host renderer lets through of a guest app's YCbCr sampler conversion
-// (dsa_ycbcr_conversion.h), run on the build machine.
+// (dsx_ycbcr_conversion.h), run on the build machine.
 
-#include "dsa_ycbcr_conversion.h"
+#include "dsx_ycbcr_conversion.h"
 
 #include <cstdio>
 
@@ -18,7 +18,7 @@ static int failures = 0;
         }                                                                           \
     } while (0)
 
-using namespace dsa::ycbcr;
+using namespace dsx::ycbcr;
 
 namespace {
 

@@ -1,7 +1,7 @@
 """Tests for the guest Vulkan driver's copy of what the GPU drew back into a gralloc buffer's
 memory, for a CPU that reads it. A Hyper-V VM has no virtio-gpu device, so the drawing is only
 in the host ColorBuffer: screencap, an IDE's screenshot and an ImageReader read zeros without
-it. The policy itself is in include/dsa_cpu_readback.h, tested by tests/cpu_readback_test.cpp."""
+it. The policy itself is in include/dsx_cpu_readback.h, tested by tests/cpu_readback_test.cpp."""
 
 import re
 import unittest
@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0002-*.patch"))
 LOCK_PATCH = next((HERE.parents[2] / "patches/mesa/guest").glob("0006-*.patch"))
 FETCH = HERE / "fetch.sh"
-HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_cpu_readback.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsx_cpu_readback.h"
 TESTS = HERE / "tests/test.sh"
 
 
@@ -40,8 +40,8 @@ class CpuReadbackPatchTests(unittest.TestCase):
         wants = function(added, "bool MinigbmGralloc::wantsCpuReadback(")
         # Only without virtio-gpu, whose kernel moves the drawing itself.
         self.assertIn("if (mDevice || !handle) {", wants)
-        self.assertIn("dsa::wantsCpuReadback(static_cast<uint64_t>(cros_handle->usage))", wants)
-        self.assertIn("dsa::readbackFormat(cros_handle->format, &format)", wants)
+        self.assertIn("dsx::wantsCpuReadback(static_cast<uint64_t>(cros_handle->usage))", wants)
+        self.assertIn("dsx::readbackFormat(cros_handle->format, &format)", wants)
 
         read = function(added, "int MinigbmGralloc::readBackForCpu(")
         self.assertIn("const uint32_t hostHandle = getHostHandle(handle);", read)
@@ -50,10 +50,10 @@ class CpuReadbackPatchTests(unittest.TestCase):
         # Into the memory a CPU lock maps, at the buffer's offset and stride.
         self.assertIn("mmap(nullptr, mapSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)", read)
         self.assertIn("const size_t stride = cros_handle->strides[0];", read)
-        self.assertIn("dsa::copyReadbackRows(", read)
+        self.assertIn("dsx::copyReadbackRows(", read)
         self.assertIn("DMA_BUF_IOCTL_SYNC", read)
         self.assertIn("munmap(mapped, mapSize);", read)
-        self.assertIn('#include "dsa_cpu_readback.h"', added)
+        self.assertIn('#include "dsx_cpu_readback.h"', added)
 
     def test_pr3_the_drawing_is_written_through_the_lock_screencap_reads_with(self):
         # Image test run 42562909966: the read back ran for SurfaceFlinger's capture, but the
@@ -68,7 +68,7 @@ class CpuReadbackPatchTests(unittest.TestCase):
         self.assertIn("AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &mapped);",
                       write)
         self.assertIn("const size_t stride = cros_handle->strides[0];", write)
-        self.assertIn("dsa::copyReadbackRows(", write)
+        self.assertIn("dsx::copyReadbackRows(", write)
         self.assertLess(write.index("AHardwareBuffer_unlock(ahb, nullptr);"),
                         write.index("AHardwareBuffer_release(ahb);"))
         # Tried first; the dma-buf mapping stays for a gralloc that cannot lock it.
@@ -140,8 +140,8 @@ class CpuReadbackPatchTests(unittest.TestCase):
                         read.index("vkDeviceWaitIdle"))
         self.assertLess(read.index("if (buffers.empty()) return;"), read.index("vkDeviceWaitIdle"))
         added, _ = file_hunks(PATCH, "src/gfxstream/guest/vulkan_enc/ResourceTracker.h")
-        self.assertIn('#include "dsa_cpu_readback.h"', added)
-        self.assertIn("    dsa::CpuReadbackSet mCpuReadback;", added)
+        self.assertIn('#include "dsx_cpu_readback.h"', added)
+        self.assertIn("    dsx::CpuReadbackSet mCpuReadback;", added)
         self.assertIn("class CpuReadbackSet {", HEADER.read_text(encoding="utf-8"))
 
     def test_pr3_fetch_applies_it_after_the_patches_it_builds_on_and_its_test_runs(self):

@@ -13,7 +13,7 @@ copy into the task window, screencap's readback and SurfaceFlinger, which read t
 through images on other devices, take it as it lies. The same build on Intel Arc (101.9150)
 and an NVIDIA RTX 4050 is right.
 
-Now on Intel's Gen9 to Gen11 GPUs (dsa_color_buffer_tiling.h lists them by PCI device ID), an
+Now on Intel's Gen9 to Gen11 GPUs (dsx_color_buffer_tiling.h lists them by PCI device ID), an
 RGB ColorBuffer is linear whenever the device can draw into, sample, copy and blit it linear
 with the same uses an optimal one has, at its size and with exported memory. A linear image has
 no compression state, so every clear reaches memory. The renderer says once per format which
@@ -33,7 +33,7 @@ diff --git a/host/vulkan/VkAndroidNativeBuffer.cpp b/host/vulkan/VkAndroidNative
  #include "VulkanDispatch.h"
  #include "cereal/common/goldfish_vk_deepcopy.h"
  #include "cereal/common/goldfish_vk_extension_structs.h"
-+#include "dsa_color_buffer_tiling.h"
++#include "dsx_color_buffer_tiling.h"
  #include "gfxstream/host/BackendCallbacks.h"
  #include "gfxstream/host/Tracing.h"
  #include "goldfish_vk_private_defs.h"
@@ -44,11 +44,11 @@ diff --git a/host/vulkan/VkAndroidNativeBuffer.cpp b/host/vulkan/VkAndroidNative
 +        // And its tiling: the image reads the ColorBuffer's memory as the ColorBuffer's own
 +        // image lays it out, and some ColorBuffers are linear (VkEmulation::colorBufferTiling)
 +        // while a guest asks for optimal. A linear image also takes the ColorBuffer's size,
-+        // since its row pitch follows its width (dsa_color_buffer_tiling.h); the guest's own
++        // since its row pitch follows its width (dsx_color_buffer_tiling.h); the guest's own
 +        // extent stays in mExtent.
 +        const VkImageCreateInfo& colorBufferCi = importedColorBufferInfo.imageCreateInfoShallow;
 +        createImageCi.tiling = colorBufferCi.tiling;
-+        const dsa::ImageSize size = dsa::imageSizeOnColorBuffer(
++        const dsx::ImageSize size = dsx::imageSizeOnColorBuffer(
 +            createImageCi.tiling == VK_IMAGE_TILING_LINEAR,
 +            {createImageCi.extent.width, createImageCi.extent.height},
 +            {colorBufferCi.extent.width, colorBufferCi.extent.height});
@@ -64,8 +64,8 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
  #include <unordered_set>
  
  #include "VkDecoderGlobalState.h"
-+#include "dsa_color_buffer_tiling.h"
- #include "dsa_copy_bands.h"
++#include "dsx_color_buffer_tiling.h"
+ #include "dsx_copy_bands.h"
  #include "VkEmulatedPhysicalDeviceMemory.h"
  #include "VkFormatUtils.h"
 @@ -3279,7 +3280,7 @@ bool VkEmulation::createVkColorBufferLocked(uint32_t width, uint32_t height, GLe
@@ -92,7 +92,7 @@ diff --git a/host/vulkan/VkCommonOperations.cpp b/host/vulkan/VkCommonOperations
 +    // parts of earlier frames, in every app, and `adb screencap` showed the same. A linear
 +    // image has no compression state, so its clears are written to memory.
 +    const VkPhysicalDeviceProperties& props = mDeviceInfo.physdevProps;
-+    if (!dsa::rgbColorBuffersAreLinear(props.vendorID, props.deviceID) ||
++    if (!dsx::rgbColorBuffersAreLinear(props.vendorID, props.deviceID) ||
 +        gfxstream::vk::formatIsDepthOrStencil(format) ||
 +        format == VK_FORMAT_G8_B8R8_2PLANE_422_UNORM ||
 +        format == VK_FORMAT_G8_B8_R8_3PLANE_422_UNORM ||
@@ -188,7 +188,7 @@ diff --git a/host/vulkan/VkCommonOperations.h b/host/vulkan/VkCommonOperations.h
 -    // pictures compressed; optimal otherwise.
 -    VkImageTiling colorBufferTiling(VkFormat format) const;
 +    // pictures compressed. On GPUs whose driver keeps an optimal image's fast clears where an
-+    // image on another device does not see them (dsa_color_buffer_tiling.h), an RGB
++    // image on another device does not see them (dsx_color_buffer_tiling.h), an RGB
 +    // ColorBuffer is linear too, where the device can make it so at `width` x `height`.
 +    // Optimal otherwise.
 +    VkImageTiling colorBufferTiling(VkFormat format, uint32_t width, uint32_t height) const;

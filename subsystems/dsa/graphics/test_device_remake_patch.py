@@ -8,7 +8,7 @@ YouTube's input went unanswered, and Android ended it. A memory report 6.3 s int
 counted no ColorBuffer left and none made yet, and the window manager could make its own
 Direct3D device only 26 ms after the renderer's: the GPU was not back from its reset.
 
-Patch 0021 makes the device again on a thread of its own (dsa_device_remake.h): what needs it
+Patch 0021 makes the device again on a thread of its own (dsx_device_remake.h): what needs it
 fails at once meanwhile, the slow steps run without the lock, and each ColorBuffer is made
 again under the lock on its own. Every wait for the GPU under the lock is bounded, and the
 suspect check no longer waits for the queue to go idle. The C++ half is tested in
@@ -83,7 +83,7 @@ class DeviceRemakePatchTests(unittest.TestCase):
         # One lock scope closes before the destroy, the next opens after the make.
         self.assertEqual(between.count("std::lock_guard<std::mutex> lock(mMutex);"), 1)
         # A device that cannot be made yet is tried again soon, not at the next operation.
-        self.assertIn("std::this_thread::sleep_for(dsa::remake_retry_delay(failures++));", remake)
+        self.assertIn("std::this_thread::sleep_for(dsx::remake_retry_delay(failures++));", remake)
         # Each ColorBuffer under the lock on its own.
         loop = remake[remake.index("One ColorBuffer at a time"):]
         self.assertIn("std::lock_guard<std::mutex> lock(mMutex);\n            if (mLostColorBuffers.empty()", loop)
@@ -99,16 +99,16 @@ class DeviceRemakePatchTests(unittest.TestCase):
         self.assertIn("        result = mDvk->vkQueueWaitIdle(mQueue);", self.removed)
         self.assertNotIn("ANB_MAX_WAIT_NS", self.text)
         self.assertNotIn("vkQueueWaitIdle(mQueue)", function(self.after, "bool VkEmulation::deviceLostLocked()"))
-        self.assertIn("dsa::kSuspectProbeNs", self.text)
+        self.assertIn("dsx::kSuspectProbeNs", self.text)
         self.assertEqual(self.text.count("waitForFenceBounded(vk, "), 5)
         wait = function(self.after, "VkResult VkEmulation::waitForFenceBounded(")
-        self.assertIn("dsa::wait_bounded(", wait)
+        self.assertIn("dsx::wait_bounded(", wait)
         self.assertIn("[this] { return mRemake.isLost(); }", wait)
 
     def test_nfr5_the_header_counts_losses_and_the_end_waits_for_the_thread(self):
         added, _ = file_hunks(PATCH, HEADER)
         header = "\n".join(added)
-        self.assertIn('#include "dsa_device_remake.h"', header)
+        self.assertIn('#include "dsx_device_remake.h"', header)
         self.assertIn("uint64_t deviceLosses() const { return mRemake.losses(); }", header)
         self.assertIn("bool deviceUsable() const { return mRemake.usable(); }", header)
         self.assertIn("mEnding.store(true);", self.text)
@@ -119,8 +119,8 @@ class DeviceRemakePatchTests(unittest.TestCase):
             self.assertIn("0021", script.read_text(encoding="utf-8"))
         cmake = (HERE.parents[2] / "dsx/hal/graphics/renderer/CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("target_include_directories(gfxstream-vulkan-server PUBLIC", cmake)
-        backend = (HERE.parents[2] / "dsx/hal/graphics/renderer/dsa_gfx_backend.cpp").read_text(encoding="utf-8")
-        self.assertIn("uint64_t dsa_gfx_device_losses(void)", backend)
+        backend = (HERE.parents[2] / "dsx/hal/graphics/renderer/dsx_gfx_backend.cpp").read_text(encoding="utf-8")
+        self.assertIn("uint64_t dsx_gfx_device_losses(void)", backend)
         tests = (HERE / "tests/test.sh").read_text(encoding="utf-8")
         self.assertIn('"$here/device_remake_test.cpp"', tests)
 
@@ -128,14 +128,14 @@ class DeviceRemakePatchTests(unittest.TestCase):
         # A quiet renderer's device-state thread sleeps until the renderer calls: the counts'
         # changes call the listener, the backend hands the embedder's call to it, and the host
         # thread waits for that call with no time limit.
-        remake = (HERE.parents[2] / "dsx/hal/graphics/include/dsa_device_remake.h").read_text(encoding="utf-8")
+        remake = (HERE.parents[2] / "dsx/hal/graphics/include/dsx_device_remake.h").read_text(encoding="utf-8")
         self.assertEqual(remake.count("DeviceStateListener::changed();"), 2)
-        backend = (HERE.parents[2] / "dsx/hal/graphics/renderer/dsa_gfx_backend.cpp").read_text(encoding="utf-8")
-        self.assertIn("dsa::DeviceStateListener::set(cb, context);", backend)
-        header = (HERE.parents[2] / "dsx/hal/graphics/renderer/dsa_gfx_backend.h").read_text(encoding="utf-8")
-        self.assertIn("void dsa_gfx_set_device_state_callback(", header)
+        backend = (HERE.parents[2] / "dsx/hal/graphics/renderer/dsx_gfx_backend.cpp").read_text(encoding="utf-8")
+        self.assertIn("dsx::DeviceStateListener::set(cb, context);", backend)
+        header = (HERE.parents[2] / "dsx/hal/graphics/renderer/dsx_gfx_backend.h").read_text(encoding="utf-8")
+        self.assertIn("void dsx_gfx_set_device_state_callback(", header)
         table = (HERE.parents[2] / "dsx/hal/graphics/renderer/sys/src/lib.rs").read_text(encoding="utf-8")
-        self.assertIn("set_device_state_callback: dsa_gfx_set_device_state_callback,", table)
+        self.assertIn("set_device_state_callback: dsx_gfx_set_device_state_callback,", table)
         core = (HERE.parents[2] / "dsa" / "host/core/src/renderer.rs").read_text(encoding="utf-8")
         follow = core[core.index("pub fn follow_device_state("):]
         follow = follow[: follow.index("\n}\n")]
@@ -146,7 +146,7 @@ class DeviceRemakePatchTests(unittest.TestCase):
 
 class BoundedCopiesPatchTests(unittest.TestCase):
     """Patch 0022: a ColorBuffer read back or written whole goes in jobs of at most
-    dsa::kMaxCopyPixels, each submitted and waited for on its own, so none grows with a
+    dsx::kMaxCopyPixels, each submitted and waited for on its own, so none grows with a
     window maximized on a 200% monitor (2880x2048 and more)."""
 
     def setUp(self):
@@ -156,10 +156,10 @@ class BoundedCopiesPatchTests(unittest.TestCase):
 
     def test_nfr5_a_whole_colorbuffer_copy_is_cut_into_bands_of_rows(self):
         cut = function(self.after, "std::vector<std::vector<VkBufferImageCopy>> boundedCopies(")
-        self.assertIn("dsa::copy_bands(whole.imageExtent.width, height)", cut)
+        self.assertIn("dsx::copy_bands(whole.imageExtent.width, height)", cut)
         self.assertIn("part.bufferOffset = rowBytes * band.y;", cut)
         self.assertIn("part.imageExtent.height = band.rows;", cut)
-        self.assertIn('#include "dsa_copy_bands.h"', self.added)
+        self.assertIn('#include "dsx_copy_bands.h"', self.added)
 
     def test_nfr5_each_band_is_its_own_submission_and_wait(self):
         text = "\n".join(self.after)
@@ -177,7 +177,7 @@ class BoundedCopiesPatchTests(unittest.TestCase):
         text = "\n".join(self.added)
         self.assertEqual(text.count("    for (uint64_t done = 0; done < size;) {"), 2)
         self.assertEqual(
-            text.count("const uint64_t chunk = std::min<uint64_t>(size - done, dsa::kMaxCopyBytes);"),
+            text.count("const uint64_t chunk = std::min<uint64_t>(size - done, dsx::kMaxCopyBytes);"),
             2)
         self.assertIn("            .size = chunk,", self.added)
 

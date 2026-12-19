@@ -11,7 +11,7 @@
 //! size, and its next frame reaches the window.
 //!
 //! The frame test needs gfxstream linked into this test program (the `gfxstream` feature, with
-//! `DSA_GFX_BACKEND_DIR` naming the renderer's static library), and is skipped without it.
+//! `DSX_GFX_BACKEND_DIR` naming the renderer's static library), and is skipped without it.
 //! The restart test runs everywhere, with no renderer started.
 
 #![cfg(target_os = "macos")]
@@ -50,13 +50,13 @@ const WITH_RENDERER: &str = "DSA_TEST_WITH_RENDERER";
 
 /// gfxstream, linked into this test program.
 #[cfg(feature = "gfxstream")]
-fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
-    Some(dsa_gfx_sys::linked!())
+fn linked() -> Option<&'static dsx_gfx_sys::EntryPoints> {
+    Some(dsx_gfx_sys::linked!())
 }
 
 /// gfxstream is not linked into this test program.
 #[cfg(not(feature = "gfxstream"))]
-fn linked() -> Option<&'static dsa_gfx_sys::EntryPoints> {
+fn linked() -> Option<&'static dsx_gfx_sys::EntryPoints> {
     None
 }
 
@@ -382,7 +382,7 @@ fn nfr5_killing_the_renderer_keeps_the_window_and_its_frame_and_frames_resume() 
     if linked().is_none() {
         eprintln!(
             "skipping: gfxstream is not linked into this test (build it with the gfxstream \
-             feature and DSA_GFX_BACKEND_DIR)"
+             feature and DSX_GFX_BACKEND_DIR)"
         );
         return;
     }

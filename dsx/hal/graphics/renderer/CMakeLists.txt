@@ -3,25 +3,32 @@
 
 cmake_minimum_required(VERSION 3.22)
 
-# The oldest macOS the renderer's archive is built for: the one DSA's macOS app declares
-# (LSMinimumSystemVersion). dsa-gfx is linked for the same one (the link list says it, and
-# sys/build.rs hands it to rustc), so no object in the link is newer than the program. It is
-# read before project(), which takes it; other hosts ignore it.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../../../../dsa/host/platform/macos/packaging/Info.plist"
-    DSA_GFX_APP_PLIST)
-if(NOT DSA_GFX_APP_PLIST MATCHES
-        "<key>LSMinimumSystemVersion</key>[ \t\r\n]*<string>([0-9.]+)</string>")
-    message(FATAL_ERROR "the macOS app's Info.plist names no LSMinimumSystemVersion")
+# The oldest macOS the renderer's archive is built for: the one the subsystem's macOS app declares
+# (LSMinimumSystemVersion in the Info.plist that DSX_GFX_APP_PLIST names, which the subsystem's
+# build passes). The program that links the renderer is linked for the same one (the link list
+# says it, and sys/build.rs hands it to rustc), so no object in the link is newer than the
+# program. It is read before project(), which takes it; other hosts build no macOS archive.
+if(CMAKE_HOST_APPLE)
+    if(NOT DSX_GFX_APP_PLIST)
+        message(FATAL_ERROR "DSX_GFX_APP_PLIST names no Info.plist: the macOS renderer is built "
+            "for the macOS the subsystem's app declares")
+    endif()
+    file(READ "${DSX_GFX_APP_PLIST}" DSX_GFX_APP_PLIST_TEXT)
+    if(NOT DSX_GFX_APP_PLIST_TEXT MATCHES
+            "<key>LSMinimumSystemVersion</key>[ \t\r\n]*<string>([0-9.]+)</string>")
+        message(FATAL_ERROR "the macOS app's Info.plist names no LSMinimumSystemVersion")
+    endif()
+    set(DSX_GFX_MACOS_TARGET "${CMAKE_MATCH_1}")
+    if(DEFINED CMAKE_OSX_DEPLOYMENT_TARGET AND NOT CMAKE_OSX_DEPLOYMENT_TARGET STREQUAL ""
+            AND NOT CMAKE_OSX_DEPLOYMENT_TARGET STREQUAL DSX_GFX_MACOS_TARGET)
+        message(FATAL_ERROR
+            "the renderer is built for macOS ${CMAKE_OSX_DEPLOYMENT_TARGET}, but the macOS app "
+            "declares ${DSX_GFX_MACOS_TARGET}: the renderer program would link objects newer "
+            "than itself")
+    endif()
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${DSX_GFX_MACOS_TARGET}" CACHE STRING
+        "The oldest macOS the renderer runs on, as the macOS app declares it" FORCE)
 endif()
-set(DSA_GFX_MACOS_TARGET "${CMAKE_MATCH_1}")
-if(DEFINED CMAKE_OSX_DEPLOYMENT_TARGET AND NOT CMAKE_OSX_DEPLOYMENT_TARGET STREQUAL ""
-        AND NOT CMAKE_OSX_DEPLOYMENT_TARGET STREQUAL DSA_GFX_MACOS_TARGET)
-    message(FATAL_ERROR
-        "the renderer is built for macOS ${CMAKE_OSX_DEPLOYMENT_TARGET}, but the macOS app "
-        "declares ${DSA_GFX_MACOS_TARGET}: dsa-gfx would link objects newer than itself")
-endif()
-set(CMAKE_OSX_DEPLOYMENT_TARGET "${DSA_GFX_MACOS_TARGET}" CACHE STRING
-    "The oldest macOS the renderer runs on, as the macOS app declares it" FORCE)
 
 project(host_gfxstream LANGUAGES C CXX)
 
@@ -63,19 +70,19 @@ if(WIN32)
 endif()
 
 # On macOS and Linux, debug information as line tables only, in place of the -g3 gfxstream
-# sets for itself: the static archive carries it into dsa-gfx's link and into a CI artifact
+# sets for itself: the static archive carries it into the renderer program's link and into a CI artifact
 # and cache, where full DWARF with macros would take gigabytes, while neither host's shipped
-# dsa-gfx keeps more (macOS leaves DWARF in the objects; the release build strips it on
+# the renderer program keeps more (macOS leaves DWARF in the objects; the release build strips it on
 # Linux) and a crash's functions and lines stay readable. Windows keeps the full information
-# (/Z7), from which dsa-gfx.exe's PDB is written. The option comes after gfxstream's own
+# (/Z7), from which the renderer program's PDB is written. The option comes after gfxstream's own
 # flags, so it decides the kind.
-set(DSA_GFX_DEBUG_INFO "")
+set(DSX_GFX_DEBUG_INFO "")
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
-    set(DSA_GFX_DEBUG_INFO -gline-tables-only)
+    set(DSX_GFX_DEBUG_INFO -gline-tables-only)
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    set(DSA_GFX_DEBUG_INFO -g1)
+    set(DSX_GFX_DEBUG_INFO -g1)
 endif()
-add_compile_options(${DSA_GFX_DEBUG_INFO})
+add_compile_options(${DSX_GFX_DEBUG_INFO})
 
 # AEMU base configuration for gfxstream
 set(AEMU_COMMON_BUILD_CONFIG "gfxstream" CACHE STRING "" FORCE)
@@ -105,7 +112,7 @@ if(NOT TARGET gfxstream_egl_headers)
     )
 endif()
 
-# Options to omit components DSA does not need
+# Options to omit components the renderer does not need
 set(ENABLE_VKCEREAL_TESTS OFF CACHE BOOL "" FORCE)
 set(BUILD_GRAPHICS_DETECTOR OFF CACHE BOOL "" FORCE)
 set(ASTC_CPU_DECODING OFF CACHE BOOL "" FORCE)
@@ -119,43 +126,44 @@ add_subdirectory("${GFXSTREAM_DIR}" gfxstream_build EXCLUDE_FROM_ALL)
 # Stub emulator symbol missing in standalone Windows host build
 if(TARGET gfxstream_backend_static)
     target_sources(gfxstream_backend_static PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/emugl_config_stub.cpp")
-    # The render thread's read buffer follows the reply buffer's rule (dsa_reply_buffer.h,
+    # The render thread's read buffer follows the reply buffer's rule (dsx_reply_buffer.h,
     # patch 0027), in whichever backend ReadBuffer.cpp is built into.
     target_include_directories(gfxstream_backend_static PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 endif()
 
-# DSA's entry points (dsa_gfx_*), with gfxstream's own entry points beside them.
-set(DSA_GFX_SOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/dsa_gfx_backend.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/dsa_gfx_display.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/dsa_gfx_memory.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/dsa_gfx_heap_trim.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/dsa_gfx_shared_memory.cpp")
+# The renderer's own entry points (dsx_gfx_*), with gfxstream's own entry points beside them.
+set(DSX_GFX_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_backend.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_memory.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_shared_memory.cpp")
 
-# The renderer DSA ships: one static library that dsa-gfx links, so the installed renderer is
-# a program DSA builds and no library sits beside it. It holds the same code the shared
-# library gfxstream_backend is linked from: gfxstream's two entry point files, DSA's entry
-# points, and every static library they link, merged into one archive (below).
-add_library(dsa_gfx_renderer STATIC
+# The renderer a subsystem ships: one static library its renderer program links, so the
+# installed renderer is a program the subsystem builds and no library sits beside it. It holds
+# the same code the shared library gfxstream_backend is linked from: gfxstream's two entry
+# point files, the renderer's entry points, and every static library they link, merged into
+# one archive (below).
+add_library(dsx_gfx_renderer STATIC
     "${GFXSTREAM_DIR}/host/render_api.cpp"
     "${GFXSTREAM_DIR}/host/virtio-gpu-gfxstream-renderer.cpp"
-    ${DSA_GFX_SOURCES})
-target_link_libraries(dsa_gfx_renderer PUBLIC
+    ${DSX_GFX_SOURCES})
+target_link_libraries(dsx_gfx_renderer PUBLIC
     gfxstream_common_utils
     gfxstream_backend_common
     gfxstream_features
     gfxstream_host_tracing
     gfxstream_backend_static)
 if(BUILD_STANDALONE)
-    target_link_libraries(dsa_gfx_renderer PRIVATE gfxstream-gl-host-common)
+    target_link_libraries(dsx_gfx_renderer PRIVATE gfxstream-gl-host-common)
 endif()
 # gfxstream_backend is made in gfxstream's own folder, whose definitions and flags (the
 # Vulkan platform, GLM's layout, the unstable renderer API, the debug information) its files
 # are compiled with; this target is made here, so it takes them over.
 get_directory_property(GFXSTREAM_HOST_DEFINITIONS DIRECTORY "${GFXSTREAM_DIR}/host" COMPILE_DEFINITIONS)
 get_directory_property(GFXSTREAM_HOST_OPTIONS DIRECTORY "${GFXSTREAM_DIR}/host" COMPILE_OPTIONS)
-target_compile_definitions(dsa_gfx_renderer PRIVATE ${GFXSTREAM_HOST_DEFINITIONS} DSA_GFX_STATIC)
-target_compile_options(dsa_gfx_renderer PRIVATE ${GFXSTREAM_HOST_OPTIONS})
+target_compile_definitions(dsx_gfx_renderer PRIVATE ${GFXSTREAM_HOST_DEFINITIONS} DSX_GFX_STATIC)
+target_compile_options(dsx_gfx_renderer PRIVATE ${GFXSTREAM_HOST_OPTIONS})
 foreach(flags CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_RELEASE)
     get_directory_property(gfxstream_flags DIRECTORY "${GFXSTREAM_DIR}" DEFINITION ${flags})
     set(gfxstream_extra "${gfxstream_flags}")
@@ -164,17 +172,17 @@ foreach(flags CMAKE_CXX_FLAGS CMAKE_CXX_FLAGS_RELEASE)
     endif()
     separate_arguments(gfxstream_extra NATIVE_COMMAND "${gfxstream_extra}")
     if(flags STREQUAL "CMAKE_CXX_FLAGS_RELEASE")
-        target_compile_options(dsa_gfx_renderer PRIVATE "$<$<CONFIG:Release>:${gfxstream_extra}>")
+        target_compile_options(dsx_gfx_renderer PRIVATE "$<$<CONFIG:Release>:${gfxstream_extra}>")
     else()
-        target_compile_options(dsa_gfx_renderer PRIVATE ${gfxstream_extra})
+        target_compile_options(dsx_gfx_renderer PRIVATE ${gfxstream_extra})
     endif()
 endforeach()
 # gfxstream's own debug flags came last; the line tables decide here too.
-target_compile_options(dsa_gfx_renderer PRIVATE ${DSA_GFX_DEBUG_INFO})
-target_include_directories(dsa_gfx_renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-# The presentation cuts its copies into bands (dsa_copy_bands.h) and follows the device's
-# state (dsa_device_remake.h).
-target_include_directories(dsa_gfx_renderer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
+target_compile_options(dsx_gfx_renderer PRIVATE ${DSX_GFX_DEBUG_INFO})
+target_include_directories(dsx_gfx_renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+# The presentation cuts its copies into bands (dsx_copy_bands.h) and follows the device's
+# state (dsx_device_remake.h).
+target_include_directories(dsx_gfx_renderer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 # On macOS the frames are copied into the window manager's IOSurfaces, which the
 # presentation holds (CFRetain) while it has them imported.
 #
@@ -184,13 +192,13 @@ target_include_directories(dsa_gfx_renderer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}
 # those calls to whatever loaded OpenGL. A program that links the archive must name the
 # framework, or its link stops at _glBindTexture, _CGLTexImageIOSurface2D and the rest.
 if(APPLE)
-    target_link_libraries(dsa_gfx_renderer PRIVATE "-framework CoreFoundation" "-framework OpenGL")
+    target_link_libraries(dsx_gfx_renderer PRIVATE "-framework CoreFoundation" "-framework OpenGL")
 endif()
 
 # The shared library, built only for the renderer's own tests (test_host_renderer.py calls its
 # entry points through ctypes). Nothing ships it.
 if(TARGET gfxstream_backend)
-    target_sources(gfxstream_backend PRIVATE ${DSA_GFX_SOURCES})
+    target_sources(gfxstream_backend PRIVATE ${DSX_GFX_SOURCES})
     target_include_directories(gfxstream_backend PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
     target_include_directories(gfxstream_backend PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../include")
     if(APPLE)
@@ -204,8 +212,8 @@ set(SUPPRESS_FLAGS -Wno-error -Wno-c++98-compat -Wno-c++98-compat-pedantic)
 if(TARGET gfxstream-vulkan-server)
     target_compile_options(gfxstream-vulkan-server PRIVATE ${SUPPRESS_FLAGS})
     # The decoder keeps what each guest's copy of host-visible memory holds
-    # (dsa_shadow_record.h, patch 0020), and the emulation's header names its device's state
-    # (dsa_device_remake.h, patch 0021), so whatever includes that header needs the folder too.
+    # (dsx_shadow_record.h, patch 0020), and the emulation's header names its device's state
+    # (dsx_device_remake.h, patch 0021), so whatever includes that header needs the folder too.
     target_include_directories(gfxstream-vulkan-server PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 endif()
@@ -215,23 +223,23 @@ endif()
 if(TARGET gfxstream_backend)
     target_compile_options(gfxstream_backend PRIVATE ${SUPPRESS_FLAGS})
 endif()
-target_compile_options(dsa_gfx_renderer PRIVATE ${SUPPRESS_FLAGS})
+target_compile_options(dsx_gfx_renderer PRIVATE ${SUPPRESS_FLAGS})
 
-# The static libraries dsa_gfx_renderer links, itself first, and the system libraries they
+# The static libraries dsx_gfx_renderer links, itself first, and the system libraries they
 # need, collected by walking the link items CMake records for each target. A static library
 # keeps a private dependency as $<LINK_ONLY:...> in its interface, and a target linked from
 # another folder carries ::@ markers; both are unwrapped or skipped. A shared library in the
-# closure would have to be shipped beside dsa-gfx, so it stops the configuration.
-set_property(GLOBAL PROPERTY DSA_GFX_VISITED "")
-set_property(GLOBAL PROPERTY DSA_GFX_ARCHIVES "")
-set_property(GLOBAL PROPERTY DSA_GFX_OBJECTS "")
-set_property(GLOBAL PROPERTY DSA_GFX_BUILT "")
-set_property(GLOBAL PROPERTY DSA_GFX_SYSTEM_LIBRARIES "")
-set_property(GLOBAL PROPERTY DSA_GFX_FRAMEWORKS "")
+# closure would have to be shipped beside the renderer program, so it stops the configuration.
+set_property(GLOBAL PROPERTY DSX_GFX_VISITED "")
+set_property(GLOBAL PROPERTY DSX_GFX_ARCHIVES "")
+set_property(GLOBAL PROPERTY DSX_GFX_OBJECTS "")
+set_property(GLOBAL PROPERTY DSX_GFX_BUILT "")
+set_property(GLOBAL PROPERTY DSX_GFX_SYSTEM_LIBRARIES "")
+set_property(GLOBAL PROPERTY DSX_GFX_FRAMEWORKS "")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/link_list.cmake")
 
-function(dsa_gfx_collect item)
+function(dsx_gfx_collect item)
     if(item MATCHES "^::@" OR item MATCHES "^\\$<INSTALL_INTERFACE:")
         return()
     endif()
@@ -242,34 +250,34 @@ function(dsa_gfx_collect item)
         return()
     endif()
     if(NOT TARGET "${item}")
-        dsa_gfx_add_system_library("${item}")
+        dsx_gfx_add_system_library("${item}")
         return()
     endif()
     get_target_property(aliased "${item}" ALIASED_TARGET)
     if(aliased)
         set(item "${aliased}")
     endif()
-    get_property(visited GLOBAL PROPERTY DSA_GFX_VISITED)
+    get_property(visited GLOBAL PROPERTY DSX_GFX_VISITED)
     if("${item}" IN_LIST visited)
         return()
     endif()
-    set_property(GLOBAL APPEND PROPERTY DSA_GFX_VISITED "${item}")
+    set_property(GLOBAL APPEND PROPERTY DSX_GFX_VISITED "${item}")
     get_target_property(type "${item}" TYPE)
     get_target_property(imported "${item}" IMPORTED)
     if(type STREQUAL "STATIC_LIBRARY")
-        set_property(GLOBAL APPEND PROPERTY DSA_GFX_ARCHIVES "$<TARGET_LINKER_FILE:${item}>")
+        set_property(GLOBAL APPEND PROPERTY DSX_GFX_ARCHIVES "$<TARGET_LINKER_FILE:${item}>")
     elseif(type STREQUAL "OBJECT_LIBRARY")
-        set_property(GLOBAL APPEND PROPERTY DSA_GFX_OBJECTS "$<TARGET_OBJECTS:${item}>")
+        set_property(GLOBAL APPEND PROPERTY DSX_GFX_OBJECTS "$<TARGET_OBJECTS:${item}>")
     elseif(imported AND NOT type STREQUAL "INTERFACE_LIBRARY")
         # A library of the system's, such as the Vulkan loader's link library.
-        dsa_gfx_add_system_library("$<TARGET_LINKER_FILE:${item}>")
+        dsx_gfx_add_system_library("$<TARGET_LINKER_FILE:${item}>")
     elseif(NOT type STREQUAL "INTERFACE_LIBRARY")
         message(FATAL_ERROR
-            "the renderer links ${item}, a ${type}, which would have to ship beside dsa-gfx; "
+            "the renderer links ${item}, a ${type}, which would have to ship beside the renderer program; "
             "it must be a static library")
     endif()
     if(NOT imported AND (type STREQUAL "STATIC_LIBRARY" OR type STREQUAL "OBJECT_LIBRARY"))
-        set_property(GLOBAL APPEND PROPERTY DSA_GFX_BUILT "${item}")
+        set_property(GLOBAL APPEND PROPERTY DSX_GFX_BUILT "${item}")
     endif()
     set(properties INTERFACE_LINK_LIBRARIES)
     if(NOT imported AND NOT type STREQUAL "INTERFACE_LIBRARY")
@@ -279,79 +287,79 @@ function(dsa_gfx_collect item)
         get_target_property(links "${item}" ${property})
         if(links)
             foreach(link IN LISTS links)
-                dsa_gfx_collect("${link}")
+                dsx_gfx_collect("${link}")
             endforeach()
         endif()
     endforeach()
 endfunction()
 
-dsa_gfx_collect(dsa_gfx_renderer)
-get_property(DSA_GFX_ARCHIVES GLOBAL PROPERTY DSA_GFX_ARCHIVES)
-get_property(DSA_GFX_OBJECTS GLOBAL PROPERTY DSA_GFX_OBJECTS)
-get_property(DSA_GFX_BUILT GLOBAL PROPERTY DSA_GFX_BUILT)
-dsa_gfx_link_arguments(DSA_GFX_SYSTEM_LIBRARIES)
+dsx_gfx_collect(dsx_gfx_renderer)
+get_property(DSX_GFX_ARCHIVES GLOBAL PROPERTY DSX_GFX_ARCHIVES)
+get_property(DSX_GFX_OBJECTS GLOBAL PROPERTY DSX_GFX_OBJECTS)
+get_property(DSX_GFX_BUILT GLOBAL PROPERTY DSX_GFX_BUILT)
+dsx_gfx_link_arguments(DSX_GFX_SYSTEM_LIBRARIES)
 
 # Staging distribution target
 set(DIST_DIR "${CMAKE_BINARY_DIR}/dist" CACHE PATH "Distribution directory")
-set(DSA_GFX_ARCHIVE
-    "${DIST_DIR}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}dsa_gfx_backend${CMAKE_STATIC_LIBRARY_SUFFIX}")
+set(DSX_GFX_ARCHIVE
+    "${DIST_DIR}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}dsx_gfx_backend${CMAKE_STATIC_LIBRARY_SUFFIX}")
 
 # What a program that links the archive must also link, one linker argument a line, in the
 # form its linker takes (dsx/hal/graphics/renderer/sys/build.rs reads it).
 # On macOS its first line also says which macOS the archive was built for, which the program
 # must be linked for too.
-list(JOIN DSA_GFX_SYSTEM_LIBRARIES "\n" DSA_GFX_LINK_LINES)
-set(DSA_GFX_LINK_HEAD "")
+list(JOIN DSX_GFX_SYSTEM_LIBRARIES "\n" DSX_GFX_LINK_LINES)
+set(DSX_GFX_LINK_HEAD "")
 if(APPLE)
-    set(DSA_GFX_LINK_HEAD "# macos-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}\n")
+    set(DSX_GFX_LINK_HEAD "# macos-deployment-target ${CMAKE_OSX_DEPLOYMENT_TARGET}\n")
 endif()
-file(GENERATE OUTPUT "${DIST_DIR}/lib/dsa_gfx_backend.link"
-    CONTENT "${DSA_GFX_LINK_HEAD}${DSA_GFX_LINK_LINES}\n")
+file(GENERATE OUTPUT "${DIST_DIR}/lib/dsx_gfx_backend.link"
+    CONTENT "${DSX_GFX_LINK_HEAD}${DSX_GFX_LINK_LINES}\n")
 
 # One archive from all of them. Each tool keeps every member, also those of the same name in
 # two libraries: lib.exe (or llvm-lib) on Windows, libtool on macOS, and an ar script
 # elsewhere.
 if(MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
-    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/dsa_gfx_backend.rsp"
-        CONTENT "\"$<JOIN:${DSA_GFX_ARCHIVES};${DSA_GFX_OBJECTS},\"\n\">\"\n")
-    set(DSA_GFX_MERGE
-        COMMAND "${CMAKE_AR}" /NOLOGO "/OUT:${DSA_GFX_ARCHIVE}"
-                "@${CMAKE_BINARY_DIR}/dsa_gfx_backend.rsp")
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/dsx_gfx_backend.rsp"
+        CONTENT "\"$<JOIN:${DSX_GFX_ARCHIVES};${DSX_GFX_OBJECTS},\"\n\">\"\n")
+    set(DSX_GFX_MERGE
+        COMMAND "${CMAKE_AR}" /NOLOGO "/OUT:${DSX_GFX_ARCHIVE}"
+                "@${CMAKE_BINARY_DIR}/dsx_gfx_backend.rsp")
 elseif(APPLE)
-    find_program(DSA_GFX_LIBTOOL libtool REQUIRED)
-    set(DSA_GFX_MERGE
-        COMMAND "${CMAKE_COMMAND}" -E rm -f "${DSA_GFX_ARCHIVE}"
-        COMMAND "${DSA_GFX_LIBTOOL}" -static -no_warning_for_no_symbols
-                -o "${DSA_GFX_ARCHIVE}" ${DSA_GFX_ARCHIVES} ${DSA_GFX_OBJECTS})
+    find_program(DSX_GFX_LIBTOOL libtool REQUIRED)
+    set(DSX_GFX_MERGE
+        COMMAND "${CMAKE_COMMAND}" -E rm -f "${DSX_GFX_ARCHIVE}"
+        COMMAND "${DSX_GFX_LIBTOOL}" -static -no_warning_for_no_symbols
+                -o "${DSX_GFX_ARCHIVE}" ${DSX_GFX_ARCHIVES} ${DSX_GFX_OBJECTS})
 else()
-    set(DSA_GFX_MRI "CREATE ${DSA_GFX_ARCHIVE}\nADDLIB $<JOIN:${DSA_GFX_ARCHIVES},\nADDLIB >\n")
-    if(DSA_GFX_OBJECTS)
-        string(APPEND DSA_GFX_MRI "ADDMOD $<JOIN:${DSA_GFX_OBJECTS},\nADDMOD >\n")
+    set(DSX_GFX_MRI "CREATE ${DSX_GFX_ARCHIVE}\nADDLIB $<JOIN:${DSX_GFX_ARCHIVES},\nADDLIB >\n")
+    if(DSX_GFX_OBJECTS)
+        string(APPEND DSX_GFX_MRI "ADDMOD $<JOIN:${DSX_GFX_OBJECTS},\nADDMOD >\n")
     endif()
-    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/dsa_gfx_backend.mri"
-        CONTENT "${DSA_GFX_MRI}SAVE\nEND\n")
-    set(DSA_GFX_MERGE
-        COMMAND "${CMAKE_COMMAND}" -E rm -f "${DSA_GFX_ARCHIVE}"
-        COMMAND sh -c "\"${CMAKE_AR}\" -M < \"${CMAKE_BINARY_DIR}/dsa_gfx_backend.mri\""
-        COMMAND "${CMAKE_AR}" s "${DSA_GFX_ARCHIVE}")
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/dsx_gfx_backend.mri"
+        CONTENT "${DSX_GFX_MRI}SAVE\nEND\n")
+    set(DSX_GFX_MERGE
+        COMMAND "${CMAKE_COMMAND}" -E rm -f "${DSX_GFX_ARCHIVE}"
+        COMMAND sh -c "\"${CMAKE_AR}\" -M < \"${CMAKE_BINARY_DIR}/dsx_gfx_backend.mri\""
+        COMMAND "${CMAKE_AR}" s "${DSX_GFX_ARCHIVE}")
 endif()
 
 add_custom_target(dist_host_gfxstream ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory "${DIST_DIR}/lib"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${DIST_DIR}/include/gfxstream"
-    ${DSA_GFX_MERGE}
+    ${DSX_GFX_MERGE}
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/dsa_gfx_backend.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_backend.h"
         "${GFXSTREAM_DIR}/host/include/gfxstream/virtio-gpu-gfxstream-renderer.h"
         "${GFXSTREAM_DIR}/host/include/gfxstream/virtio-gpu-gfxstream-renderer-unstable.h"
         "${GFXSTREAM_DIR}/host/include/gfxstream/virtio-gpu-gfxstream-renderer-goldfish.h"
         "${DIST_DIR}/include/gfxstream/"
-    DEPENDS dsa_gfx_renderer
+    DEPENDS dsx_gfx_renderer
     VERBATIM
     COMMAND_EXPAND_LISTS
 )
 # Every library merged is built first.
-add_dependencies(dist_host_gfxstream ${DSA_GFX_BUILT})
+add_dependencies(dist_host_gfxstream ${DSX_GFX_BUILT})
 
 # The shared library for the renderer's tests, in its own folder so nothing takes it for what
 # ships.

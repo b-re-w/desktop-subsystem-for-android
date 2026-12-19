@@ -23,8 +23,8 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("dist_host_gfxstream", script)
         # What ships is the static library dsa-gfx.exe links, with its link list; the shared
         # library is built only for the renderer's tests, into a folder of its own.
-        self.assertIn('"lib/dsa_gfx_backend.lib"', script)
-        self.assertIn('"lib/dsa_gfx_backend.link"', script)
+        self.assertIn('"lib/dsx_gfx_backend.lib"', script)
+        self.assertIn('"lib/dsx_gfx_backend.link"', script)
         self.assertIn("dist_host_gfxstream_test_library", script)
         self.assertIn('"test/gfxstream_backend.dll"', script)
         self.assertNotIn("bin/gfxstream_backend.dll", script)
@@ -39,10 +39,10 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertNotIn('"ProgramDatabase"', script)
         self.assertIn("CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=$DebugInformationFormat", script)
         cmake = CMAKE_FILE.read_text(encoding="utf-8")
-        self.assertIn("set(DSA_GFX_DEBUG_INFO -gline-tables-only)", cmake)
+        self.assertIn("set(DSX_GFX_DEBUG_INFO -gline-tables-only)", cmake)
         self.assertIn('AND NOT CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")', cmake)
-        self.assertIn("set(DSA_GFX_DEBUG_INFO -g1)", cmake)
-        self.assertLess(cmake.index("add_compile_options(${DSA_GFX_DEBUG_INFO})"),
+        self.assertIn("set(DSX_GFX_DEBUG_INFO -g1)", cmake)
+        self.assertLess(cmake.index("add_compile_options(${DSX_GFX_DEBUG_INFO})"),
                         cmake.index('add_subdirectory("${AEMU_DIR}" aemu_build)'))
         build_rs = (HERE.parents[2] / "dsa" / "host" / "platform" / "windows" / "build.rs").read_text(
             encoding="utf-8")
@@ -52,20 +52,20 @@ class HostGraphicsBuildTests(unittest.TestCase):
         cmake = CMAKE_FILE.read_text(encoding="utf-8")
         # The same files the shared library is linked from: gfxstream's entry points, DSA's,
         # and every static library they link.
-        self.assertIn("add_library(dsa_gfx_renderer STATIC", cmake)
+        self.assertIn("add_library(dsx_gfx_renderer STATIC", cmake)
         self.assertIn('"${GFXSTREAM_DIR}/host/render_api.cpp"', cmake)
         self.assertIn('"${GFXSTREAM_DIR}/host/virtio-gpu-gfxstream-renderer.cpp"', cmake)
         self.assertIn("gfxstream_backend_static)", cmake)
         # Compiled with the definitions of gfxstream's own folder, and exporting nothing.
         self.assertIn('get_directory_property(GFXSTREAM_HOST_DEFINITIONS DIRECTORY "${GFXSTREAM_DIR}/host" COMPILE_DEFINITIONS)', cmake)
-        self.assertIn("DSA_GFX_STATIC)", cmake)
-        header = (RENDERER / "dsa_gfx_backend.h").read_text(encoding="utf-8")
-        self.assertIn("#if defined(DSA_GFX_STATIC)\n#define DSA_GFX_EXPORT\n", header)
+        self.assertIn("DSX_GFX_STATIC)", cmake)
+        header = (RENDERER / "dsx_gfx_backend.h").read_text(encoding="utf-8")
+        self.assertIn("#if defined(DSX_GFX_STATIC)\n#define DSX_GFX_EXPORT\n", header)
         # Merged into one archive, with the system libraries it needs listed beside it; a
         # shared library in the closure stops the build.
-        self.assertIn("dsa_gfx_collect(dsa_gfx_renderer)", cmake)
-        self.assertIn('"${DIST_DIR}/lib/dsa_gfx_backend.link"', cmake)
-        self.assertIn('"/OUT:${DSA_GFX_ARCHIVE}"', cmake)
+        self.assertIn("dsx_gfx_collect(dsx_gfx_renderer)", cmake)
+        self.assertIn('"${DIST_DIR}/lib/dsx_gfx_backend.link"', cmake)
+        self.assertIn('"/OUT:${DSX_GFX_ARCHIVE}"', cmake)
         self.assertIn("-static -no_warning_for_no_symbols", cmake)
         self.assertIn('"${CMAKE_AR}\\" -M <', cmake)
         self.assertIn("which would have to ship beside dsa-gfx", cmake)
@@ -77,17 +77,17 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("add_custom_target(dist_host_gfxstream_test_library", cmake)
         for script in (RENDERER / "build.sh", RENDERER / "build-macos.sh"):
             text = script.read_text(encoding="utf-8")
-            self.assertIn('library="$out/dist/lib/libdsa_gfx_backend.a"', text)
+            self.assertIn('library="$out/dist/lib/libdsx_gfx_backend.a"', text)
             self.assertIn("--test-library", text)
 
     def test_pr3_dsa_gfx_alone_links_the_renderer(self):
         sys_dir = RENDERER / "sys"
         build = (sys_dir / "build.rs").read_text(encoding="utf-8")
-        self.assertIn("DSA_GFX_BACKEND_DIR", build)
-        self.assertIn('"dsa_gfx_backend.lib"', build)
-        self.assertIn('"libdsa_gfx_backend.a"', build)
+        self.assertIn("DSX_GFX_BACKEND_DIR", build)
+        self.assertIn('"dsx_gfx_backend.lib"', build)
+        self.assertIn('"libdsx_gfx_backend.a"', build)
         rule = (sys_dir / "link_renderer.rs").read_text(encoding="utf-8")
-        self.assertIn("cargo:rustc-link-arg-bin=dsa-gfx={arg}", rule)
+        self.assertIn("cargo:rustc-link-arg-bin={program}={arg}", rule)
         self.assertIn("cargo:rustc-link-arg-tests={arg}", rule)
         self.assertNotIn("cargo:rustc-link-lib", rule)
         self.assertNotIn("cargo:rustc-link-lib", build)
@@ -102,17 +102,20 @@ class HostGraphicsBuildTests(unittest.TestCase):
         for host in ("windows", "linux", "macos"):
             platform = HERE.parents[2] / "dsa" / "host" / "platform" / host
             with self.subTest(host):
+                build_rs = (platform / "build.rs").read_text(encoding="utf-8")
                 self.assertIn('include!("../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");',
-                              (platform / "build.rs").read_text(encoding="utf-8"))
-                self.assertIn('gfxstream = ["dsa-gfx-sys/link"]',
+                              build_rs)
+                # The shared core's rule links the program DSA names: dsa-gfx.
+                self.assertIn('link_renderer("dsa-gfx")', build_rs)
+                self.assertIn('gfxstream = ["dsx-gfx-sys/link"]',
                               (platform / "Cargo.toml").read_text(encoding="utf-8"))
                 main = (platform / "src" / "bin" / "dsa-gfx.rs").read_text(encoding="utf-8")
-                self.assertIn("Some(dsa_gfx_sys::linked!())", main)
+                self.assertIn("Some(dsx_gfx_sys::linked!())", main)
                 # The run-time loading is gone: no library is opened or looked up.
                 for source in (platform / "src").rglob("*.rs"):
                     text = source.read_text(encoding="utf-8")
                     for loader in ("LoadLibraryW(wide_path", "GFXSTREAM_BACKEND_PATH",
-                                   'b"dsa_gfx_init\\0"', 'symbol(library, "dsa_gfx_init")',
+                                   'b"dsx_gfx_init\\0"', 'symbol(library, "dsx_gfx_init")',
                                    "libgfxstream_backend", "gfxstream_backend.dll"):
                         self.assertNotIn(loader, text, source)
 
@@ -151,10 +154,10 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("host/vulkan/VkCommonOperations.cpp", text)
         self.assertIn("idProps.deviceLUID, preference.luid, VK_LUID_SIZE", text)
         self.assertIn("void setGpuPreference(const GpuPreference& preference)", text)
-        header = (RENDERER / "dsa_gfx_backend.h").read_text(encoding="utf-8")
-        self.assertIn("dsa_gfx_select_gpu", header)
-        self.assertIn("dsa_gfx_get_gpu_info", header)
-        source = (RENDERER / "dsa_gfx_backend.cpp").read_text(encoding="utf-8")
+        header = (RENDERER / "dsx_gfx_backend.h").read_text(encoding="utf-8")
+        self.assertIn("dsx_gfx_select_gpu", header)
+        self.assertIn("dsx_gfx_get_gpu_info", header)
+        source = (RENDERER / "dsx_gfx_backend.cpp").read_text(encoding="utf-8")
         self.assertIn("gfxstream::vk::setGpuPreference(preference)", source)
         self.assertIn("gfxstream::vk::gpuPreferenceMatched()", source)
 
@@ -207,10 +210,10 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("+        }", between)
 
     def test_fr3_each_display_is_copied_into_its_window_on_the_gpu(self):
-        header = (RENDERER / "dsa_gfx_backend.h").read_text(encoding="utf-8")
-        self.assertIn("dsa_gfx_set_display_callbacks2", header)
-        self.assertIn("dsa_gfx_get_adapter_luid", header)
-        source = (RENDERER / "dsa_gfx_display.cpp").read_text(encoding="utf-8")
+        header = (RENDERER / "dsx_gfx_backend.h").read_text(encoding="utf-8")
+        self.assertIn("dsx_gfx_set_display_callbacks2", header)
+        self.assertIn("dsx_gfx_get_adapter_luid", header)
+        source = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
         # The frame goes into the window's Direct3D texture without a trip through the CPU.
         self.assertIn("VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT", source)
         self.assertIn("vkCmdBlitImage", source)
@@ -219,40 +222,40 @@ class HostGraphicsBuildTests(unittest.TestCase):
         windows = source[source.index("#ifdef _WIN32"):source.index("#else /* !_WIN32 */")]
         self.assertNotIn("readColorBuffer", windows)
         self.assertIn("setDisplayColorBuffer", source)
-        self.assertIn("dsa_gfx_display.cpp", CMAKE_FILE.read_text(encoding="utf-8"))
+        self.assertIn("dsx_gfx_display.cpp", CMAKE_FILE.read_text(encoding="utf-8"))
 
     def test_nfr2_a_display_that_lost_its_window_lets_its_texture_go_at_once(self):
-        source = (RENDERER / "dsa_gfx_display.cpp").read_text(encoding="utf-8")
+        source = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
         windows = source[source.index("#ifdef _WIN32"):source.index("#else /* !_WIN32 */")]
         # Windows has a real forget, not a stub: the import is destroyed on the next pass.
-        self.assertNotIn("dsa_gfx_forget_display(uint32_t) {}", windows)
-        self.assertIn("dsa_gfx_forget_display(uint32_t display_id)", windows)
+        self.assertNotIn("dsx_gfx_forget_display(uint32_t) {}", windows)
+        self.assertIn("dsx_gfx_forget_display(uint32_t display_id)", windows)
         self.assertIn("presenter->forget.empty()", windows)
         self.assertIn("presenter->targets.erase(it);", windows)
 
     def test_nfr2_the_renderer_says_what_its_vulkan_memory_holds(self):
-        header = (RENDERER / "dsa_gfx_backend.h").read_text(encoding="utf-8")
-        self.assertIn("dsa_gfx_get_memory_stats(dsa_gfx_memory_stats* stats)", header)
-        source = (RENDERER / "dsa_gfx_memory.cpp").read_text(encoding="utf-8")
+        header = (RENDERER / "dsx_gfx_backend.h").read_text(encoding="utf-8")
+        self.assertIn("dsx_gfx_get_memory_stats(dsx_gfx_memory_stats* stats)", header)
+        source = (RENDERER / "dsx_gfx_memory.cpp").read_text(encoding="utf-8")
         # Every allocation and free of each device dispatch table (the renderer's and every
         # guest's) is counted by kind.
         self.assertIn("dispatch->vkAllocateMemory = counted_allocate;", source)
         self.assertIn("dispatch->vkFreeMemory = counted_free;", source)
         self.assertIn("VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT", source)
-        backend = (RENDERER / "dsa_gfx_backend.cpp").read_text(encoding="utf-8")
-        self.assertIn("dsa_gfx_memory_install();", backend)
-        self.assertIn("dsa_gfx_memory_uninstall();", backend)
+        backend = (RENDERER / "dsx_gfx_backend.cpp").read_text(encoding="utf-8")
+        self.assertIn("dsx_gfx_memory_install();", backend)
+        self.assertIn("dsx_gfx_memory_uninstall();", backend)
         # A process is counted once its ID has gone out and uncounted when its pipe closes; a
         # process whose ID never went out was never counted, so that path has no end to count.
-        self.assertEqual(backend.count("dsa_gfx_memory_process_started();"), 1)
-        self.assertEqual(backend.count("dsa_gfx_memory_process_ended();"), 1)
-        self.assertIn("dsa_gfx_memory.cpp", CMAKE_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(backend.count("dsx_gfx_memory_process_started();"), 1)
+        self.assertEqual(backend.count("dsx_gfx_memory_process_ended();"), 1)
+        self.assertIn("dsx_gfx_memory.cpp", CMAKE_FILE.read_text(encoding="utf-8"))
 
     def test_nfr1_the_renderer_says_whose_its_vulkan_memory_is(self):
-        header = (RENDERER / "dsa_gfx_backend.h").read_text(encoding="utf-8")
-        self.assertIn("dsa_gfx_get_memory_owners(dsa_gfx_memory_owners* owners)", header)
-        source = (RENDERER / "dsa_gfx_memory.cpp").read_text(encoding="utf-8")
-        owners = source[source.index("dsa_gfx_get_memory_owners(dsa_gfx_memory_owners* out)"):]
+        header = (RENDERER / "dsx_gfx_backend.h").read_text(encoding="utf-8")
+        self.assertIn("dsx_gfx_get_memory_owners(dsx_gfx_memory_owners* owners)", header)
+        source = (RENDERER / "dsx_gfx_memory.cpp").read_text(encoding="utf-8")
+        owners = source[source.index("dsx_gfx_get_memory_owners(dsx_gfx_memory_owners* out)"):]
         # The renderer's own device (its color buffers and window textures) against every guest
         # process's device, read under the same lock as the count.
         self.assertIn("const VkDevice own = emu ? emu->getDevice() : VK_NULL_HANDLE;", owners)
@@ -260,12 +263,12 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("std::lock_guard<std::mutex> lock(s_mutex);", owners)
 
     def test_fr4_only_the_region_a_frame_fills_is_copied(self):
-        source = (RENDERER / "dsa_gfx_display.cpp").read_text(encoding="utf-8")
+        source = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
         # The guest's buffers keep their size while a window is resized; the display's size
         # says how much of the buffer the frame fills, and only that is copied and shown.
         self.assertIn("operations.getDisplayPose", source)
-        # In bands of rows of the region, none past the frame (dsa_copy_bands.h).
-        self.assertIn("dsa::copy_bands(content_width, content_height);", source)
+        # In bands of rows of the region, none past the frame (dsx_copy_bands.h).
+        self.assertIn("dsx::copy_bands(content_width, content_height);", source)
         self.assertIn("region.srcOffsets[1] = {copy_width, bottom, 1};", source)
         self.assertIn("region.dstOffsets[1] = {copy_width, bottom, 1};", source)
         self.assertIn(
@@ -325,8 +328,8 @@ class HostGraphicsBuildTests(unittest.TestCase):
         patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0017-open-a-shared-color-buffer-without-an-error-when-it-is-new.patch").read_text(encoding="utf-8")
         self.assertIn("+            if (!(p_colorbuffer & 0x80000000u)) {", patch)
-        header = (INCLUDE / "dsa_shared_color_buffer.h").read_text(encoding="utf-8")
-        self.assertIn("#define DSA_SHARED_COLOR_BUFFER_BIT 0x80000000u", header)
+        header = (INCLUDE / "dsx_shared_color_buffer.h").read_text(encoding="utf-8")
+        self.assertIn("#define DSX_SHARED_COLOR_BUFFER_BIT 0x80000000u", header)
 
     def test_nfr5_a_release_fence_the_gpu_has_not_signaled_is_never_used_again(self):
         # v0.2.1 on an Intel Arc GPU: "VkAndroidNativeBuffer.cpp:893: Timeout when waiting for
@@ -353,7 +356,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # A copy the GPU did not finish in a second was waited for with UINT64_MAX, so a hung
         # GPU held the renderer's device, and every task window's frames, until Windows reset
         # it.
-        display = (RENDERER / "dsa_gfx_display.cpp").read_text(encoding="utf-8")
+        display = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
         self.assertNotIn("UINT64_MAX", display)
         # Each band of a copy is waited for on its own: on Windows in the frame copy, on Linux
         # and macOS in the one copy the dmabuf and IOSurface paths share.
@@ -367,9 +370,9 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The owner's GPU was reset on 2026-11-12 just after a window was maximized to
         # 2880x1800 on a 200% monitor and back. Each band is a submission of its own, waited
         # for before the next, and the wait ends the moment the device is found lost.
-        display = (RENDERER / "dsa_gfx_display.cpp").read_text(encoding="utf-8")
+        display = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
         windows = display[display.index("#ifdef _WIN32"):display.index("#else /* !_WIN32 */")]
-        self.assertIn('#include "dsa_copy_bands.h"', display)
+        self.assertIn('#include "dsx_copy_bands.h"', display)
         self.assertIn("for (size_t band = 0; band < bands.size(); ++band) {", windows)
         loop = windows[windows.index("for (size_t band = 0;"):]
         self.assertLess(loop.index("vkQueueSubmit"), loop.index("finish_copy("))
@@ -383,10 +386,10 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The dmabuf (Linux) and IOSurface (macOS) copies were one GPU job each, the size of
         # the window, as the Windows one was before. They now go through one banded copy, each
         # band submitted and waited for before the next, with the same 2 Mpixel limit.
-        display = (RENDERER / "dsa_gfx_display.cpp").read_text(encoding="utf-8")
+        display = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
         unix = display[display.index("#else /* !_WIN32 */"):]
         banded = unix[unix.index("bool copy_in_bands("):unix.index("bool present_dmabuf(")]
-        self.assertIn("dsa::copy_bands(width, height);", banded)
+        self.assertIn("dsx::copy_bands(width, height);", banded)
         loop = banded[banded.index("for (size_t band = 0; band < bands.size(); ++band) {"):]
         self.assertLess(loop.index("vkQueueSubmit"), loop.index("finish_copy("))
         # Each band covers its own rows of the frame, in the copy and in the blit.
@@ -444,7 +447,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The render thread stops a guest's channel from the host after a fatal command, and
         # the channel calls its event callback on a stop: an empty one threw
         # std::bad_function_call out of the render thread and ended the process.
-        backend = (RENDERER / "dsa_gfx_backend.cpp").read_text(encoding="utf-8")
+        backend = (RENDERER / "dsx_gfx_backend.cpp").read_text(encoding="utf-8")
         self.assertEqual(backend.count("createRenderChannel("), 1)
         self.assertIn("channel->setEventCallback(", backend)
         self.assertEqual(backend.count("create_channel(renderer)"), 2)
@@ -454,7 +457,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0007-select-the-gpu-the-embedder-asks-for.patch").read_text(encoding="utf-8")
         self.assertNotIn("Rule::None", patch)
-        self.assertNotIn("Rule::None", (RENDERER / "dsa_gfx_backend.cpp").read_text(encoding="utf-8"))
+        self.assertNotIn("Rule::None", (RENDERER / "dsx_gfx_backend.cpp").read_text(encoding="utf-8"))
 
     def test_nfr1_renderer_headers_name_no_x11_macro(self):
         # The renderer's own headers go into files that include X11/X.h on Linux, where
@@ -474,7 +477,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
 
 
 class LinkListTests(unittest.TestCase):
-    """The renderer's link list (dsa_gfx_backend.link): one linker argument a line, every
+    """The renderer's link list (dsx_gfx_backend.link): one linker argument a line, every
     library and framework the archive's objects need, for the macOS the app declares."""
 
     def link_list(self, platform: str, items: list) -> list:
@@ -482,8 +485,8 @@ class LinkListTests(unittest.TestCase):
         if not cmake:
             self.skipTest("cmake is not installed")
         run = subprocess.run(
-            [cmake, f"-DDSA_GFX_LINK_PLATFORM={platform}",
-             "-DDSA_GFX_LINK_ITEMS=" + ";".join(items), "-P", str(RENDERER / "link_list.cmake")],
+            [cmake, f"-DDSX_GFX_LINK_PLATFORM={platform}",
+             "-DDSX_GFX_LINK_ITEMS=" + ";".join(items), "-P", str(RENDERER / "link_list.cmake")],
             capture_output=True, text=True, check=True)
         out = run.stdout + run.stderr
         body = out[out.index("LINK LIST BEGIN") + len("LINK LIST BEGIN"):out.index("LINK LIST END")]
@@ -525,7 +528,7 @@ class LinkListTests(unittest.TestCase):
         cmake = CMAKE_FILE.read_text(encoding="utf-8")
         self.assertIn('"-framework CoreFoundation" "-framework OpenGL"', cmake)
         self.assertIn('include("${CMAKE_CURRENT_SOURCE_DIR}/link_list.cmake")', cmake)
-        self.assertIn("dsa_gfx_link_arguments(DSA_GFX_SYSTEM_LIBRARIES)", cmake)
+        self.assertIn("dsx_gfx_link_arguments(DSX_GFX_SYSTEM_LIBRARIES)", cmake)
 
     def test_pr3_the_archive_and_dsa_gfx_are_built_for_the_macos_the_app_declares(self):
         cmake = CMAKE_FILE.read_text(encoding="utf-8")
@@ -537,7 +540,7 @@ class LinkListTests(unittest.TestCase):
         self.assertIn('"# macos-deployment-target "', build)
         self.assertIn("cargo:macos_deployment_target={target}", build)
         rule = (sys_dir / "link_renderer.rs").read_text(encoding="utf-8")
-        self.assertIn("DEP_DSA_GFX_BACKEND_MACOS_DEPLOYMENT_TARGET", rule)
+        self.assertIn("DEP_DSX_GFX_BACKEND_MACOS_DEPLOYMENT_TARGET", rule)
         self.assertIn("cargo:rustc-env=MACOSX_DEPLOYMENT_TARGET={target}", rule)
 
     def test_pr3_the_build_script_refuses_a_line_with_several_flags(self):

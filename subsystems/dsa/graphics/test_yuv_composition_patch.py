@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0040-*.patch"))
-HEADER = (HERE.parents[2] / "dsx/hal/graphics/include/dsa_shared_color_buffer.h").read_text(encoding="utf-8")
+HEADER = (HERE.parents[2] / "dsx/hal/graphics/include/dsx_shared_color_buffer.h").read_text(encoding="utf-8")
 POLICY = (HERE.parents[2] / "subsystems/dsa/guest/hwcomposer/src/cpu_upload_policy.cpp").read_text(encoding="utf-8")
 
 
@@ -30,7 +30,7 @@ class YuvCompositionPatchTests(unittest.TestCase):
 
     def test_pr3_host_and_guest_name_the_same_extension(self):
         name = re.search(r'kDsaYuvComposition = "([^"]+)"', self.added).group(1)
-        self.assertIn(f'#define DSA_YUV_COMPOSITION_EXTENSION "{name}"', HEADER)
+        self.assertIn(f'#define DSX_YUV_COMPOSITION_EXTENSION "{name}"', HEADER)
         self.assertIn("return m_useVulkanComposition && supportsDsaYuvColorBuffers() &&\n"
                       "           m_emulationVk->supportsSamplerYcbcrConversion();", self.added)
 

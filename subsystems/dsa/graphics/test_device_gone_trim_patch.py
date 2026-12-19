@@ -27,7 +27,7 @@ def added(text):
 class DeviceGoneTrimTests(unittest.TestCase):
     def setUp(self):
         self.patch = read(next(PATCHES.glob("0049-*.patch")))
-        self.memory = read(HOST / "dsa_gfx_memory.cpp")
+        self.memory = read(HOST / "dsx_gfx_memory.cpp")
 
     def test_nfr1_the_command_pool_is_trimmed_under_the_emulations_lock(self):
         body = added(self.patch)
@@ -54,22 +54,22 @@ class DeviceGoneTrimTests(unittest.TestCase):
         trim = self.memory[self.memory.index("void trim_after_devices_gone()"):]
         trim = trim[:trim.index("\nbool trim_look()")]
         self.assertIn("emu->trimCommandPool();", trim)
-        self.assertIn("dsa_gfx_compact_heaps();", trim)
-        self.assertIn("dsa_gfx_log_line('N', line);", trim)
+        self.assertIn("dsx_gfx_compact_heaps();", trim)
+        self.assertIn("dsx_gfx_log_line('N', line);", trim)
         self.assertIn("given back", trim)
         # Windows are open: the working set is not emptied.
         self.assertNotIn("EmptyWorkingSet", trim)
 
     def test_nfr1_every_heap_is_compacted_on_each_host(self):
-        heaps = read(HOST / "dsa_gfx_heap_trim.cpp")
+        heaps = read(HOST / "dsx_gfx_heap_trim.cpp")
         self.assertIn("HeapCompact(heaps[i], 0);", heaps)
         self.assertIn("malloc_trim(0);", heaps)
         self.assertIn("malloc_zone_pressure_relief(nullptr, 0);", heaps)
         self.assertIn("K32GetProcessMemoryInfo", heaps)
-        self.assertIn("dsa_gfx_heap_trim.cpp", read(HOST / "CMakeLists.txt"))
+        self.assertIn("dsx_gfx_heap_trim.cpp", read(HOST / "CMakeLists.txt"))
 
     def test_nfr1_the_policy_has_its_test(self):
-        self.assertIn("kSettle{2000}", read(INCLUDE / "dsa_device_gone_trim.h"))
+        self.assertIn("kSettle{2000}", read(INCLUDE / "dsx_device_gone_trim.h"))
         self.assertIn("device_gone_trim_test.cpp", read(HERE / "tests" / "test.sh"))
 
     def test_nfr1_the_note_reaches_the_window_managers_log(self):

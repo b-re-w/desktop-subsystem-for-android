@@ -133,7 +133,8 @@ class PackagedRendererTests(unittest.TestCase):
 
     def test_pr3_the_app_and_its_helpers_declare_one_macos(self):
         # The renderer's archive is built for the version the app's Info.plist declares
-        # (dsx/hal/graphics/renderer/CMakeLists.txt reads it); every other bundle DSA makes says the same.
+        # (subsystems/dsa/graphics/build.sh names it and dsx/hal/graphics/renderer/CMakeLists.txt
+        # reads it); every other bundle DSA makes says the same.
         declared = check.app_macos_version()
         macos = HERE.parents[2] / "dsa/host/platform/macos"
         for plist in sorted((macos / "packaging").glob("*Info.plist")):
@@ -144,8 +145,11 @@ class PackagedRendererTests(unittest.TestCase):
         stubs = (macos / "src/shell/app_stubs.rs").read_text(encoding="utf-8")
         self.assertEqual(stubs.count(f"<string>{declared}</string>"),
                          stubs.count("<key>LSMinimumSystemVersion</key>"))
+        # DSA's build names the app's Info.plist; the renderer's CMakeLists.txt reads it.
+        self.assertIn("dsa/host/platform/macos/packaging/Info.plist",
+                      (HERE / "build.sh").read_text(encoding="utf-8"))
         cmake = (RENDERER / "CMakeLists.txt").read_text(encoding="utf-8")
-        self.assertIn("packaging/Info.plist", cmake)
+        self.assertIn('file(READ "${DSX_GFX_APP_PLIST}"', cmake)
         self.assertNotIn("CMAKE_OSX_DEPLOYMENT_TARGET=",
                          (RENDERER / "build-macos.sh").read_text(encoding="utf-8"))
 
@@ -168,7 +172,7 @@ class PackagedRendererTests(unittest.TestCase):
     def test_pr3_a_gfxstream_library_beside_dsa_gfx_fails(self):
         for library in ("DSA/gfxstream_backend.dll", "usr/lib/dsa/bin/libgfxstream_backend.so",
                         "DSA.app/Contents/Frameworks/libgfxstream_backend.dylib",
-                        "DSA/dsa_gfx_backend.lib"):
+                        "DSA/dsx_gfx_backend.lib"):
             with self.subTest(library):
                 folder = self.folder({
                     "dsa-gfx.exe": pe_with_imports(["KERNEL32.dll"], True),
@@ -206,7 +210,7 @@ class PackagedRendererTests(unittest.TestCase):
         self.assertIn("there is no dsa-gfx", problems[0])
 
     def test_pr3_headers_and_other_files_are_not_taken_for_libraries(self):
-        for name in ("include/gfxstream/dsa_gfx_backend.h", "licenses/gfxstream.txt",
+        for name in ("include/gfxstream/dsx_gfx_backend.h", "licenses/gfxstream.txt",
                      "libvulkan.dylib", "libMoltenVK.dylib"):
             with self.subTest(name):
                 self.assertFalse(check.is_library(name))

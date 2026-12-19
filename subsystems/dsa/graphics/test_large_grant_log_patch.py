@@ -1,12 +1,12 @@
 """Tests for naming each large grant of the shared graphics memory (patches/mesa/guest/0019 and
-host/dsa_gfx_memory.cpp).
+host/dsx_gfx_memory.cpp).
 
 The renderer's memory report listed a 64 MiB grant on SurfaceFlinger's device with its process,
 size and memory type, but nothing said what the guest made it for. The guest driver now logs a
 line for every grant over 16 MiB when it is made and when it goes, with its purpose, and the
 renderer's report names the same grants above its list with their age, so one run on the PC
-matches the two. The line formats are in include/dsa_driver_memory.h and
-include/dsa_allocation_note.h, tested by tests/driver_memory_test.cpp and
+matches the two. The line formats are in include/dsx_driver_memory.h and
+include/dsx_allocation_note.h, tested by tests/driver_memory_test.cpp and
 tests/allocation_note_test.cpp."""
 
 import re
@@ -16,9 +16,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCHES = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCHES.glob("0019-*.patch"))
-DRIVER_HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_driver_memory.h"
-NOTE_HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_allocation_note.h"
-HOST = HERE.parents[2] / "dsx/hal/graphics/renderer/dsa_gfx_memory.cpp"
+DRIVER_HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsx_driver_memory.h"
+NOTE_HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsx_allocation_note.h"
+HOST = HERE.parents[2] / "dsx/hal/graphics/renderer/dsx_gfx_memory.cpp"
 TESTS = HERE / "tests/test.sh"
 
 
@@ -44,9 +44,9 @@ class LargeGrantLogTests(unittest.TestCase):
 
     def test_nfr1_every_grant_over_16_mib_is_logged_when_made_and_when_it_goes(self):
         cpp = "\n".join(added("src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"))
-        self.assertIn('#include "dsa_allocation_note.h"', cpp)
-        self.assertIn("if (!dsa::isLargeGrant(bytes)) return;", cpp)
-        self.assertIn("dsa::largeGrantLine(line, sizeof(line), made, dsa::thisProcessName()", cpp)
+        self.assertIn('#include "dsx_allocation_note.h"', cpp)
+        self.assertIn("if (!dsx::isLargeGrant(bytes)) return;", cpp)
+        self.assertIn("dsx::largeGrantLine(line, sizeof(line), made, dsx::thisProcessName()", cpp)
         # An app's allocation, made and freed.
         self.assertIn("logLargeGrant(true, sharedLength, hostAllocationInfo.memoryTypeIndex,", cpp)
         self.assertIn("logLargeGrant(false, info.sharedLength, info.memoryTypeIndex,", cpp)
@@ -62,8 +62,8 @@ class LargeGrantLogTests(unittest.TestCase):
 
     def test_nfr1_staging_grants_count_among_the_process_grants(self):
         cpp = "\n".join(added("src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"))
-        self.assertIn("dsa::driverMemoryLog().grantMapped(staging.grant.length);", cpp)
-        self.assertIn("dsa::driverMemoryLog().grantUnmapped(staging.grant.length);", cpp)
+        self.assertIn("dsx::driverMemoryLog().grantMapped(staging.grant.length);", cpp)
+        self.assertIn("dsx::driverMemoryLog().grantUnmapped(staging.grant.length);", cpp)
         # Every path that lets a staging grant go goes through forgetStagingLocked.
         self.assertGreaterEqual(cpp.count("forgetStagingLocked(found->second);"), 2)
         self.assertIn("forgetStagingLocked(staging->second);", cpp)
@@ -71,8 +71,8 @@ class LargeGrantLogTests(unittest.TestCase):
     def test_nfr1_the_renderer_report_names_large_grants_with_their_age(self):
         host = HOST.read_text(encoding="utf-8")
         self.assertIn("allocation.created_us = android::base::getUnixTimeUs();", host)
-        self.assertIn("if (dsa::isLargeGrantRecord(record)) {", host)
-        self.assertIn("notes += dsa::largeGrantNote(label, record, age) + \"\\n\";", host)
+        self.assertIn("if (dsx::isLargeGrantRecord(record)) {", host)
+        self.assertIn("notes += dsx::largeGrantNote(label, record, age) + \"\\n\";", host)
         self.assertIn('"device\\tprocess\\tkind\\tbytes\\tmemory_type\\ttype_flags\\tdedicated\\twhy\\tage_s\\n"',
                       host)
         # The notes come before the column header, the lines after it.

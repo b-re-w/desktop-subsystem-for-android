@@ -379,7 +379,7 @@ pub fn renderer_memory_line(
 }
 
 /// One guest process's Vulkan device and what it cost the renderer beside its allocations, as
-/// the renderer lists it (`dsa_gfx_describe_device_costs`).
+/// the renderer lists it (`dsx_gfx_describe_device_costs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceCost {
     pub pid: u32,

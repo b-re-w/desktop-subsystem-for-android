@@ -106,7 +106,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.h b/src/gfxstream/gu
 +    void readBackAfterSemaphoreValue(VkEncoder* enc, VkDevice device, VkSemaphore semaphore,
 +                                     uint64_t value);
      // Copies what the GPU drew into the device's buffers a CPU reads back to their memory
-     // (dsa_cpu_readback.h), once the device's work is done.
+     // (dsx_cpu_readback.h), once the device's work is done.
      void readBackForCpu(VkEncoder* enc, VkDevice device);
 @@ -838,6 +846,8 @@
          zx_handle_t eventHandle = ZX_HANDLE_INVALID;

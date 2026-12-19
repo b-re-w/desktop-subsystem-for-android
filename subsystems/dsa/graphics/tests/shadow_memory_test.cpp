@@ -12,14 +12,14 @@
 #include <cstdlib>
 #include <vector>
 
-#include "dsa_shadow_blocks.h"
-#include "dsa_shadow_memory.h"
+#include "dsx_shadow_blocks.h"
+#include "dsx_shadow_memory.h"
 
 namespace {
 
-using dsa::allocateShadowMemory;
-using dsa::freeShadowMemory;
-using dsa::ShadowMapping;
+using dsx::allocateShadowMemory;
+using dsx::freeShadowMemory;
+using dsx::ShadowMapping;
 
 int failures = 0;
 
@@ -76,7 +76,7 @@ void nfr1_a_copy_is_aligned_and_starts_as_zero() {
         zero = zero && memory[size - 1] == 0;
         check(zero, test, "the copy reads as zero");
         // The hashes a new allocation starts with are of zeros: nothing to send.
-        dsa::ShadowBlocks blocks(size);
+        dsx::ShadowBlocks blocks(size);
         check(blocks.changed(memory).empty(), test, "an untouched copy has nothing to send");
         // The whole size can be written.
         memory[size - 1] = 1;

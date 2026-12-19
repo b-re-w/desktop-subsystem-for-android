@@ -2,7 +2,7 @@
 
 Under Dozen on a Snapdragon X the renderer's instance had no ID properties, gfxstream read the
 missing device UUID anyway, no guest device matched it, and ANGLE failed every display with
-VK_ERROR_INITIALIZATION_FAILED. The rule is dsa_device_match.h, tested in
+VK_ERROR_INITIALIZATION_FAILED. The rule is dsx_device_match.h, tested in
 tests/device_match_test.cpp; these check that the renderer uses it."""
 
 import re
@@ -34,10 +34,10 @@ class PatchTests(unittest.TestCase):
 
     def test_pr3_the_missing_uuid_is_never_read(self):
         self.assertIn("*m_vkEmulation->getDeviceUuid();", removed(self.patch))
-        self.assertIn("return !dsa::isRendererDevice(rendererDevice, candidate);", self.text)
+        self.assertIn("return !dsx::isRendererDevice(rendererDevice, candidate);", self.text)
 
     def test_pr3_a_vulkan_1_1_instance_asks_for_id_properties(self):
-        self.assertIn("dsa::instanceHasIdProperties(", self.text)
+        self.assertIn("dsx::instanceHasIdProperties(", self.text)
 
     def test_pr3_the_patch_changes_only_the_device_lookup(self):
         files = re.findall(r"^diff --git a/(\S+) ", self.patch, flags=re.M)

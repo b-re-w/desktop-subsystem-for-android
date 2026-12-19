@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The guest Vulkan driver's line for a large grant of the shared graphics memory
-// (dsa_driver_memory.h), run on the build machine.
+// (dsx_driver_memory.h), run on the build machine.
 
-#include "dsa_driver_memory.h"
+#include "dsx_driver_memory.h"
 
 #include <cstdio>
 #include <cstring>
@@ -21,17 +21,17 @@ static int failures = 0;
 
 // nfr1: only a grant over 16 MiB gets a line of its own.
 static void nfr1_only_a_grant_over_16_mib_is_logged_on_its_own() {
-    EXPECT(!dsa::isLargeGrant(uint64_t(16) << 20));
-    EXPECT(dsa::isLargeGrant((uint64_t(16) << 20) + 1));
-    EXPECT(!dsa::isLargeGrant(1114112));
-    EXPECT(dsa::isLargeGrant(uint64_t(64) << 20));
+    EXPECT(!dsx::isLargeGrant(uint64_t(16) << 20));
+    EXPECT(dsx::isLargeGrant((uint64_t(16) << 20) + 1));
+    EXPECT(!dsx::isLargeGrant(1114112));
+    EXPECT(dsx::isLargeGrant(uint64_t(64) << 20));
 }
 
 // nfr1: the line names the process, the size, the memory type and what it is for, so a large
 // grant in the renderer's report can be traced to its caller.
 static void nfr1_the_line_names_process_size_type_and_purpose() {
     char line[400];
-    dsa::largeGrantLine(line, sizeof(line), true, "/system/bin/surfaceflinger", uint64_t(64) << 20,
+    dsx::largeGrantLine(line, sizeof(line), true, "/system/bin/surfaceflinger", uint64_t(64) << 20,
                         2, "host-visible coherent cached",
                         "a CPU read back of a 4096x4096 gralloc buffer (staging)");
     EXPECT(std::strcmp(line,
@@ -39,7 +39,7 @@ static void nfr1_the_line_names_process_size_type_and_purpose() {
                        "bytes) of the shared graphics memory, memory type 2 (host-visible "
                        "coherent cached), for a CPU read back of a 4096x4096 gralloc buffer "
                        "(staging)") == 0);
-    dsa::largeGrantLine(line, sizeof(line), false, "com.example", uint64_t(20) << 20, 1,
+    dsx::largeGrantLine(line, sizeof(line), false, "com.example", uint64_t(20) << 20, 1,
                         "host-visible coherent", "an app's host-visible allocation");
     EXPECT(std::strstr(line, "com.example let go of 20.0 MiB (20971520 bytes)") != nullptr);
 }
@@ -48,16 +48,16 @@ static void nfr1_the_line_names_process_size_type_and_purpose() {
 static void nfr1_the_process_is_the_first_word_of_its_command_line() {
     char name[32];
     const char app[] = "com.android.settings\0\0\0";
-    EXPECT(std::strcmp(dsa::processNameFromCmdline(app, sizeof(app), name, sizeof(name)),
+    EXPECT(std::strcmp(dsx::processNameFromCmdline(app, sizeof(app), name, sizeof(name)),
                        "com.android.settings") == 0);
     const char flinger[] = "/system/bin/surfaceflinger\0";
-    EXPECT(std::strcmp(dsa::processNameFromCmdline(flinger, sizeof(flinger), name, sizeof(name)),
+    EXPECT(std::strcmp(dsx::processNameFromCmdline(flinger, sizeof(flinger), name, sizeof(name)),
                        "/system/bin/surfaceflinger") == 0);
-    EXPECT(std::strcmp(dsa::processNameFromCmdline("", 0, name, sizeof(name)), "?") == 0);
+    EXPECT(std::strcmp(dsx::processNameFromCmdline("", 0, name, sizeof(name)), "?") == 0);
     char small[5];
-    EXPECT(std::strcmp(dsa::processNameFromCmdline(app, sizeof(app), small, sizeof(small)),
+    EXPECT(std::strcmp(dsx::processNameFromCmdline(app, sizeof(app), small, sizeof(small)),
                        "com.") == 0);
-    EXPECT(dsa::thisProcessName()[0] != '\0');
+    EXPECT(dsx::thisProcessName()[0] != '\0');
 }
 
 int main() {

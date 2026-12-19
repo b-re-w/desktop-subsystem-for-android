@@ -3,7 +3,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 +++ b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 @@ -1769,9 +1769,10 @@
  void ResourceTracker::invalidateShadowedMemory(VkEncoder* enc, VkDevice device) {
-     // Only memory of a type the guest reports coherent comes back (dsa_memory_types.h): the
+     // Only memory of a type the guest reports coherent comes back (dsx_memory_types.h): the
      // app never invalidates it. A non-coherent type comes back when the app invalidates it,
 -    // as Vulkan asks, so its user does not wait for a read back at every fence. A type the
 -    // host does not cache is never coherent: reading back memory the guest only writes
@@ -20,11 +20,11 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
          }
          // The guest's copy was not kept in step while the app had not mapped it, so the
 -        // device's writes are read back first, for a type the host caches, as every later
--        // read back is (dsa_shadow_memory.h).
+-        // read back is (dsx_shadow_memory.h).
 -        bool cached = false;
 +        // device's writes are read back first, for a type the host caches or the guest
-+        // reports coherent, as every later read back is (dsa_shadow_memory.h,
-+        // dsa_memory_types.h).
++        // reports coherent, as every later read back is (dsx_shadow_memory.h,
++        // dsx_memory_types.h).
 +        bool readBack = false;
          auto deviceIt = info_VkDevice.find(device);
          if (deviceIt != info_VkDevice.end() &&
@@ -32,7 +32,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
 -            cached = deviceIt->second.memProps.memoryTypes[deviceMemoryInfo.memoryTypeIndex]
 -                         .propertyFlags &
 -                     VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-+            readBack = dsa::readBackAtFirstMap(
++            readBack = dsx::readBackAtFirstMap(
 +                deviceIt->second.memProps.memoryTypes[deviceMemoryInfo.memoryTypeIndex]
 +                    .propertyFlags);
          }
@@ -57,12 +57,12 @@ diff --git a/src/gfxstream/guest/vulkan_enc/goldfish_vk_transform_guest.cpp b/sr
      // type that fits takes; and after the host's types as a coherent twin, read back
      // whenever the app learns that the device's work finished (a fence, a semaphore or a
 -    // wait for the queue or the device), which is what coherence promises
--    // (dsa_memory_types.h). A type the host does not cache is not read back, so it stays as
+-    // (dsx_memory_types.h). A type the host does not cache is not read back, so it stays as
 -    // the host said, and the app invalidates it itself.
 +    // wait for the queue or the device), which is what coherence promises. A type the host
 +    // does not cache gets a twin too unless a cached type already has its flags, so a
 +    // discrete GPU's device-local host-visible memory is there coherent, as an engine that
-+    // takes every device unified (Unreal Engine on Android) asks for (dsa_memory_types.h).
++    // takes every device unified (Unreal Engine on Android) asks for (dsx_memory_types.h).
      if (resourceTracker && !resourceTracker->usingDirectMapping()) {
          resourceTracker->splitMemoryTypes(toTransform);
      }

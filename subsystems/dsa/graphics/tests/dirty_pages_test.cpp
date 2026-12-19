@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // How the guest's Vulkan driver learns which pages of its copies of host-visible memory the
-// app wrote, so a submit compares and sends only those (dsa_dirty_pages.h). A fake kernel
+// app wrote, so a submit compares and sends only those (dsx_dirty_pages.h). A fake kernel
 // stands in for userfaultfd, PAGEMAP_SCAN and the soft-dirty bits; the last tests ask the
 // kernel the tests run on, where it allows.
 
@@ -16,14 +16,14 @@
 #include <string>
 #include <vector>
 
-#include "dsa_dirty_pages.h"
+#include "dsx_dirty_pages.h"
 
 namespace {
 
-using dsa::DirtyPages;
-using dsa::DirtyTracking;
-using dsa::kShadowBlockSize;
-using dsa::ShadowBlocks;
+using dsx::DirtyPages;
+using dsx::DirtyTracking;
+using dsx::kShadowBlockSize;
+using dsx::ShadowBlocks;
 using Range = ShadowBlocks::Range;
 
 int failures = 0;
@@ -39,7 +39,7 @@ constexpr uint64_t kPage = 4096;
 
 // A kernel that keeps, for each page, whether it was written since it was protected (write
 // protection) and its soft-dirty bit, and counts what it is asked.
-class FakeKernel final : public dsa::DirtyKernel {
+class FakeKernel final : public dsx::DirtyKernel {
    public:
     int writeProtectError = 0;
     int softDirtyError = 0;
@@ -74,7 +74,7 @@ class FakeKernel final : public dsa::DirtyKernel {
         unprotects++;
         for (uint64_t at = start; at < start + length; at += kPage) protected_.erase(at);
     }
-    long takeWritten(uint64_t start, uint64_t end, dsa::WrittenRun* runs, size_t capacity,
+    long takeWritten(uint64_t start, uint64_t end, dsx::WrittenRun* runs, size_t capacity,
                      uint64_t* scanned) override {
         scans++;
         if (scanError) return scanError;
@@ -88,7 +88,7 @@ class FakeKernel final : public dsa::DirtyKernel {
                 *scanned = at;
                 return static_cast<long>(count);
             } else {
-                runs[count++] = dsa::WrittenRun{at, at + kPage};
+                runs[count++] = dsx::WrittenRun{at, at + kPage};
             }
             written_[at] = false;
         }
@@ -108,7 +108,7 @@ class FakeKernel final : public dsa::DirtyKernel {
     long readPagemap(uint64_t start, uint64_t* entries, size_t count) override {
         pagemapReads++;
         for (size_t i = 0; i < count; i++) {
-            entries[i] = softDirty_[start + i * kPage] ? dsa::kPagemapSoftDirty : 0;
+            entries[i] = softDirty_[start + i * kPage] ? dsx::kPagemapSoftDirty : 0;
         }
         return static_cast<long>(count);
     }
@@ -152,7 +152,7 @@ void nfr2_a_flush_with_nothing_written_hashes_and_sends_nothing() {
     check(region != 0, test, "the copy is tracked");
     check(pages.tracking() == DirtyTracking::kWriteProtect, test, "with write protection");
     uint64_t compared = 0;
-    const auto ranges = dsa::changedShadow(pages, region, blocks, copy.memory, &compared);
+    const auto ranges = dsx::changedShadow(pages, region, blocks, copy.memory, &compared);
     check(ranges.empty(), test, "nothing to send");
     check(compared == 0, test, "and not one block hashed");
 }
@@ -190,7 +190,7 @@ void nfr2_only_written_blocks_whose_bytes_changed_are_sent() {
     // Written with what it held: the kernel says written, the hash says unchanged.
     kernel.write(copy.memory, 9 * kPage, 0);
     uint64_t compared = 0;
-    const auto ranges = dsa::changedShadow(pages, region, blocks, copy.memory, &compared);
+    const auto ranges = dsx::changedShadow(pages, region, blocks, copy.memory, &compared);
     check(ranges.size() == 1 && ranges[0].offset == 7 * kShadowBlockSize &&
               ranges[0].size == kShadowBlockSize,
           test, "the changed block alone goes");
@@ -259,7 +259,7 @@ void nfr2_without_tracking_every_block_is_compared_and_the_reason_is_logged_once
     pages.track(copy.memory, copy.size);
     copy.memory[3 * kPage] = 1;
     uint64_t compared = 0;
-    const auto ranges = dsa::changedShadow(pages, region, blocks, copy.memory, &compared);
+    const auto ranges = dsx::changedShadow(pages, region, blocks, copy.memory, &compared);
     check(ranges.size() == 1 && ranges[0].offset == 3 * kShadowBlockSize, test,
           "a write is still found");
     check(compared == copy.size, test, "by hashing every block");
@@ -277,7 +277,7 @@ void nfr2_a_forked_child_compares_every_block_and_never_asks_the_parents_kernel_
     const int scans = kernel.scans;
     copy.memory[2 * kPage] = 9;
     uint64_t compared = 0;
-    const auto ranges = dsa::changedShadow(pages, region, blocks, copy.memory, &compared);
+    const auto ranges = dsx::changedShadow(pages, region, blocks, copy.memory, &compared);
     check(ranges.size() == 1 && ranges[0].offset == 2 * kShadowBlockSize, test,
           "the child's write is found");
     check(compared == copy.size, test, "by hashing every block");
@@ -298,7 +298,7 @@ void nfr2_a_failed_scan_leaves_that_copy_to_hashing() {
     copy.memory[kPage] = 4;
     for (int flush = 0; flush < 3; flush++) {
         uint64_t compared = 0;
-        const auto ranges = dsa::changedShadow(pages, region, blocks, copy.memory, &compared);
+        const auto ranges = dsx::changedShadow(pages, region, blocks, copy.memory, &compared);
         check(compared == copy.size, test, "every block is compared");
         if (flush == 0) check(ranges.size() == 1, test, "the write is not lost");
     }
@@ -332,15 +332,15 @@ void nfr2_soft_dirty_bits_are_read_and_cleared_once_for_a_flush_of_several_copie
     const uint64_t b = pages.track(second.memory, second.size);
     // The sweep's first slice covers these copies; take it before the test.
     pages.beginFlush();
-    dsa::changedShadow(pages, a, firstBlocks, first.memory);
-    dsa::changedShadow(pages, b, secondBlocks, second.memory);
+    dsx::changedShadow(pages, a, firstBlocks, first.memory);
+    dsx::changedShadow(pages, b, secondBlocks, second.memory);
     pages.endFlush();
     kernel.write(first.memory, 10 * kPage, 1);
     kernel.write(second.memory, 20 * kPage, 2);
     const int clears = kernel.clears;
     pages.beginFlush();
-    const auto one = dsa::changedShadow(pages, a, firstBlocks, first.memory);
-    const auto two = dsa::changedShadow(pages, b, secondBlocks, second.memory);
+    const auto one = dsx::changedShadow(pages, a, firstBlocks, first.memory);
+    const auto two = dsx::changedShadow(pages, b, secondBlocks, second.memory);
     pages.endFlush();
     check(kernel.clears == clears + 1, test, "one clear for the flush");
     check(one.size() == 1 && one[0].offset == 10 * kShadowBlockSize, test, "the first copy's write");
@@ -361,10 +361,10 @@ void nfr2_soft_dirty_bits_of_a_copy_another_flush_cleared_are_kept_for_it() {
     kernel.write(second.memory, 299 * kPage, 7);
     // Another device's flush clears the process's bits; the second copy is not in it.
     pages.beginFlush();
-    dsa::changedShadow(pages, a, firstBlocks, first.memory);
+    dsx::changedShadow(pages, a, firstBlocks, first.memory);
     pages.endFlush();
     pages.beginFlush();
-    const auto ranges = dsa::changedShadow(pages, b, secondBlocks, second.memory);
+    const auto ranges = dsx::changedShadow(pages, b, secondBlocks, second.memory);
     pages.endFlush();
     bool found = false;
     for (const Range& range : ranges) {
@@ -389,7 +389,7 @@ void nfr2_the_soft_dirty_sweep_compares_a_bounded_slice_and_reaches_every_page()
     uint64_t most = 0;
     for (int flush = 0; flush < 8 && !sent; flush++) {
         uint64_t compared = 0;
-        const auto ranges = dsa::changedShadow(pages, region, blocks, copy.memory, &compared);
+        const auto ranges = dsx::changedShadow(pages, region, blocks, copy.memory, &compared);
         if (compared > most) most = compared;
         for (const Range& range : ranges) sent |= range.offset == 777 * kShadowBlockSize;
     }
@@ -411,9 +411,9 @@ void pr3_a_read_back_is_settled_by_hashing_only_what_it_wrote() {
     blocks.receive(copy.memory, 0, host.data(), host.size());
     kernel.write(copy.memory, 4 * kPage, 8);
     kernel.write(copy.memory, 30 * kPage + 1, 6);
-    dsa::refreshShadow(pages, region, blocks, copy.memory);
+    dsx::refreshShadow(pages, region, blocks, copy.memory);
     uint64_t compared = 0;
-    check(dsa::changedShadow(pages, region, blocks, copy.memory, &compared).empty(), test,
+    check(dsx::changedShadow(pages, region, blocks, copy.memory, &compared).empty(), test,
           "what the host sent is not sent back");
     check(compared == 0, test, "and the next flush hashes nothing");
 }
@@ -430,7 +430,7 @@ void pr3_an_apps_write_kept_through_a_read_back_still_goes() {
     host[2 * kPage + 5] = 9;  // the device wrote block 2
     blocks.receive(copy.memory, 0, host.data(), host.size());
     kernel.write(copy.memory, 2 * kPage + 5, 9);  // what receive copied in
-    const auto ranges = dsa::changedShadow(pages, region, blocks, copy.memory);
+    const auto ranges = dsx::changedShadow(pages, region, blocks, copy.memory);
     check(ranges.size() == 1 && ranges[0].offset == 0 && ranges[0].size == kShadowBlockSize, test,
           "only the app's write goes");
 }
@@ -439,11 +439,11 @@ void pr3_an_apps_write_kept_through_a_read_back_still_goes() {
 void nfr2_the_kernel_reports_exactly_the_pages_written() {
     const char* test = __func__;
     std::string reason;
-    if (dsa::LinuxDirtyKernel().openWriteProtect(&reason) != 0) {
+    if (dsx::LinuxDirtyKernel().openWriteProtect(&reason) != 0) {
         std::printf("%s: skipped, %s\n", test, reason.c_str());
         return;
     }
-    dsa::LinuxDirtyKernel kernel;
+    dsx::LinuxDirtyKernel kernel;
     DirtyPages pages(kernel);
     check(pages.tracking() == DirtyTracking::kWriteProtect, test, "write protection is chosen");
     const uint64_t page = kernel.pageSize();
@@ -476,7 +476,7 @@ void nfr2_the_kernel_reports_exactly_the_pages_written() {
 
 void nfr2_the_kernel_keeps_soft_dirty_bits_where_it_has_them() {
     const char* test = __func__;
-    dsa::LinuxDirtyKernel kernel;
+    dsx::LinuxDirtyKernel kernel;
     std::string reason;
     if (kernel.openSoftDirty(&reason) != 0) {
         std::printf("%s: skipped, %s\n", test, reason.c_str());
@@ -493,8 +493,8 @@ void nfr2_the_kernel_keeps_soft_dirty_bits_where_it_has_them() {
     memory[5 * page] = 1;
     uint64_t entries[8] = {};
     check(kernel.readPagemap(start, entries, 8) == 8, test, "pagemap reads");
-    check(!(entries[0] & dsa::kPagemapSoftDirty), test, "a page untouched since the clear is clean");
-    check(entries[5] & dsa::kPagemapSoftDirty, test, "a page written since is soft-dirty");
+    check(!(entries[0] & dsx::kPagemapSoftDirty), test, "a page untouched since the clear is clean");
+    check(entries[5] & dsx::kPagemapSoftDirty, test, "a page written since is soft-dirty");
     munmap(at, length);
 }
 

@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "dsa_buffer_import.h"
+#include "dsx_buffer_import.h"
 
 namespace {
 
@@ -35,7 +35,7 @@ const uint32_t kAdrenoTypes[] = {
     kDeviceLocal | kHostVisible | kHostCoherent | kHostCached,
 };
 
-bool offers(const dsa::BufferImportChoice& choice, uint32_t plainBits, uint32_t externalBits,
+bool offers(const dsx::BufferImportChoice& choice, uint32_t plainBits, uint32_t externalBits,
             uint32_t type) {
     const uint32_t offered = choice.external ? externalBits : plainBits & ~choice.hiddenTypes;
     return offered & (1u << type);
@@ -44,7 +44,7 @@ bool offers(const dsa::BufferImportChoice& choice, uint32_t plainBits, uint32_t 
 void pr7_a_driver_that_keeps_every_type_gets_the_handle_type() {
     const char* test = __func__;
     // NVIDIA, AMD and Intel: the handle type changes nothing.
-    const auto choice = dsa::chooseBufferImport(0b111, 0b111, 0b110, kAdrenoTypes, 3);
+    const auto choice = dsx::chooseBufferImport(0b111, 0b111, 0b110, kAdrenoTypes, 3);
     check(choice.external, test, "the buffer may be bound to a grant");
     check(choice.hiddenTypes == 0, test, "no type is hidden");
 }
@@ -53,7 +53,7 @@ void pr7_adreno_buffer_keeps_its_coherent_type_and_is_never_shared() {
     const char* test = __func__;
     // Imported host memory only in the cached type, and a buffer for it kept to that type.
     const uint32_t plain = 0b111, external = 0b100, imports = 0b100;
-    const auto choice = dsa::chooseBufferImport(plain, external, imports, kAdrenoTypes, 3);
+    const auto choice = dsx::chooseBufferImport(plain, external, imports, kAdrenoTypes, 3);
     check(!choice.external, test, "made plain");
     check(offers(choice, plain, external, 1), test, "the coherent type is offered");
     check(offers(choice, plain, external, 0), test, "the device-local type is offered");
@@ -67,7 +67,7 @@ void pr7_a_plain_buffer_is_never_offered_a_type_a_grant_may_be() {
         for (uint32_t external = 0; external < 8; ++external) {
             for (uint32_t imports = 0; imports < 8; ++imports) {
                 const auto choice =
-                    dsa::chooseBufferImport(plain, external, imports, kAdrenoTypes, 3);
+                    dsx::chooseBufferImport(plain, external, imports, kAdrenoTypes, 3);
                 if (choice.external) continue;
                 if ((plain & ~choice.hiddenTypes) & imports) {
                     std::fprintf(stderr, "%s: plain %u external %u imports %u\n", test, plain,
@@ -82,7 +82,7 @@ void pr7_a_plain_buffer_is_never_offered_a_type_a_grant_may_be() {
 void pr7_a_buffer_no_grant_can_back_keeps_all_its_types() {
     const char* test = __func__;
     // The buffer's types take no grant at all.
-    const auto choice = dsa::chooseBufferImport(0b011, 0b000, 0b100, kAdrenoTypes, 3);
+    const auto choice = dsx::chooseBufferImport(0b011, 0b000, 0b100, kAdrenoTypes, 3);
     check(!choice.external, test, "made plain");
     check(choice.hiddenTypes == 0, test, "nothing hidden");
 }
@@ -98,7 +98,7 @@ void pr7_when_both_ways_lose_a_type_the_one_keeping_more_flags_wins() {
         kDeviceLocal | kHostVisible | kHostCoherent,
     };
     const uint32_t plain = 0b1111, external = 0b1101, imports = 0b0110;
-    const auto choice = dsa::chooseBufferImport(plain, external, imports, types, 4);
+    const auto choice = dsx::chooseBufferImport(plain, external, imports, types, 4);
     check(choice.external, test, "external offers every flag set the buffer has");
 }
 

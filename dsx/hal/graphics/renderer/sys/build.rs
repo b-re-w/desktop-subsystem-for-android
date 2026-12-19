@@ -2,16 +2,16 @@
 //! hands the link arguments on to the platform crates' build scripts.
 //!
 //! The arguments are not given to every program here: a platform crate builds several programs
-//! (the service, the window manager and others), and only dsa-gfx and the tests that play it
+//! (the service, the window manager and others), and only the renderer program and the tests that play it
 //! call the renderer. The platform crate's build script gives them to those alone
-//! (`cargo:rustc-link-arg-bin=dsa-gfx=...` and `cargo:rustc-link-arg-tests=...`), so no other
+//! (`cargo:rustc-link-arg-bin=<program>=...` and `cargo:rustc-link-arg-tests=...`), so no other
 //! program's link even sees the archive or the system libraries it needs.
 
 use std::path::PathBuf;
 
 /// The variable that names the folder with the static library. It is set for the one cargo
 /// command that builds with the renderer, never for the session.
-const DIR_VARIABLE: &str = "DSA_GFX_BACKEND_DIR";
+const DIR_VARIABLE: &str = "DSX_GFX_BACKEND_DIR";
 
 fn main() {
     println!("cargo:rerun-if-env-changed={DIR_VARIABLE}");
@@ -20,19 +20,19 @@ fn main() {
     }
     let Some(dir) = std::env::var_os(DIR_VARIABLE).filter(|dir| !dir.is_empty()) else {
         panic!(
-            "dsa-gfx is built with the renderer (feature `link`), but {DIR_VARIABLE} is not set: \
+            "the renderer program is built with the renderer (feature `link`), but {DIR_VARIABLE} is not set: \
              set it to the folder dsx/hal/graphics/renderer/build.ps1, build.sh or build-macos.sh put \
-             dsa_gfx_backend.lib or libdsa_gfx_backend.a in (their dist/lib)"
+             dsx_gfx_backend.lib or libdsx_gfx_backend.a in (their dist/lib)"
         );
     };
     let dir = PathBuf::from(dir);
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     let archive = dir.join(if msvc {
-        "dsa_gfx_backend.lib"
+        "dsx_gfx_backend.lib"
     } else {
-        "libdsa_gfx_backend.a"
+        "libdsx_gfx_backend.a"
     });
-    let list = dir.join("dsa_gfx_backend.link");
+    let list = dir.join("dsx_gfx_backend.link");
     for file in [&archive, &list] {
         if !file.is_file() {
             panic!(
@@ -52,7 +52,7 @@ fn main() {
     println!("cargo:link_args={}", args.join("\t"));
     println!("cargo:archive={}", archive.display());
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        // The platform crate links dsa-gfx for the macOS the archive was built for; rustc's
+        // The platform crate links the renderer program for the macOS the archive was built for; rustc's
         // own default (11.0 on arm64) is older, and the linker then warns on every object.
         let Some(target) = macos_deployment_target(&text) else {
             panic!(

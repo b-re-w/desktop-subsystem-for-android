@@ -737,10 +737,10 @@ jobs:
         working-directory: dsa
         run: |
           renderer="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream"
-          DSA_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
+          DSX_GFX_BACKEND_DIR="$renderer" cargo test -p dsa-host-linux --features gfxstream \
             --test widgets --test system_screens --test media --test graphics --test resize --test dns --test disk --test overlays --no-run \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/boot-checks.json"
-          DSA_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
+          DSX_GFX_BACKEND_DIR="$renderer" cargo build -p dsa-host-linux --features gfxstream --bin dsa-compositor \
             --message-format=json-render-diagnostics >> "$RUNNER_TEMP/boot-checks.json"
           out="$GITHUB_WORKSPACE/.scratch/boot-checks"
           mkdir -p "$out/tests" "$out/bin"

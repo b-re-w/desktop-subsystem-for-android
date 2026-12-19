@@ -15,7 +15,7 @@ out="${1:?name the output folder}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 
-if [[ -x "$out/crosvm" && -x "$out/passt" && -f "$out/gfxstream/libdsa_gfx_backend.a" &&
+if [[ -x "$out/crosvm" && -x "$out/passt" && -f "$out/gfxstream/libdsx_gfx_backend.a" &&
       -f "$out/crosvm-crates.txt" && -f "$out/passt-source.tar.gz" ]]; then
     echo "the VM programs are already built"
     ls -l "$out"
@@ -31,7 +31,7 @@ sudo apt-get install -y --no-install-recommends \
 bash "$root/dsx/hal/graphics/renderer/fetch.sh" "$root/.scratch"
 bash "$root/dsx/hal/graphics/renderer/build.sh" "$root/.scratch" "$root/.scratch/build-host"
 mkdir -p "$out/gfxstream"
-install -m 0644 "$root/.scratch/build-host/dist/lib/libdsa_gfx_backend.a" \
-    "$root/.scratch/build-host/dist/lib/dsa_gfx_backend.link" "$out/gfxstream/"
+install -m 0644 "$root/.scratch/build-host/dist/lib/libdsx_gfx_backend.a" \
+    "$root/.scratch/build-host/dist/lib/dsx_gfx_backend.link" "$out/gfxstream/"
 
 bash "$root/dsa/host/platform/linux/crosvm/build.sh" --out "$out"

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds gfxstream's host renderer on macOS as one static library,
-# dist/lib/libdsa_gfx_backend.a, as build.sh does on Linux and build.ps1 on Windows. dsa-gfx
-# links it (dsx/hal/graphics/renderer/sys); dist/lib/dsa_gfx_backend.link names the system libraries
+# dist/lib/libdsx_gfx_backend.a, as build.sh does on Linux and build.ps1 on Windows. The
+# renderer program links it (dsx/hal/graphics/renderer/sys); dist/lib/dsx_gfx_backend.link names the system libraries
 # and frameworks it needs. The renderer runs on Vulkan, which macOS provides through MoltenVK
 # over Metal; the Vulkan loader, its headers and MoltenVK come from Homebrew (vulkan-loader,
 # vulkan-headers, molten-vk). Each task's frames reach the window manager in IOSurfaces it
-# hands over, or by read-back (dsa_gfx_set_display_pixels_callback).
+# hands over, or by read-back (dsx_gfx_set_display_pixels_callback).
 #
 # Usage: build-macos.sh [scratch dir] [out dir] [config] [--test-library]
 #
@@ -47,12 +47,18 @@ if command -v ninja >/dev/null; then
     generator=(-G Ninja)
 fi
 
-# The macOS the archive is built for comes from the app's Info.plist (CMakeLists.txt reads
-# it), and its link list says it, so dsa-gfx is linked for the same one.
+# The macOS the archive is built for comes from the app's Info.plist, which the subsystem's
+# build names in DSX_GFX_APP_PLIST (CMakeLists.txt reads it), and its link list says it, so the
+# renderer program is linked for the same one.
+if [[ -z "${DSX_GFX_APP_PLIST:-}" ]]; then
+    echo "DSX_GFX_APP_PLIST must name the Info.plist of the app the renderer ships in" >&2
+    exit 1
+fi
 cmake -B "$out" -S "$here" ${generator[@]+"${generator[@]}"} \
     -DCMAKE_BUILD_TYPE="$config" \
     -DCMAKE_PREFIX_PATH="$brew_prefix" \
     -DSCRATCH_DIR="$scratch" \
+    -DDSX_GFX_APP_PLIST="$DSX_GFX_APP_PLIST" \
     -DDIST_DIR="$out/dist"
 cmake --build "$out" --config "$config" --target dist_host_gfxstream
 if [[ "$test_library" == 1 ]]; then
@@ -63,8 +69,8 @@ if [[ "$test_library" == 1 ]]; then
     }
 fi
 
-library="$out/dist/lib/libdsa_gfx_backend.a"
-for made in "$library" "$out/dist/lib/dsa_gfx_backend.link"; do
+library="$out/dist/lib/libdsx_gfx_backend.a"
+for made in "$library" "$out/dist/lib/dsx_gfx_backend.link"; do
     [[ -f "$made" ]] || { echo "the build finished but $made was not made" >&2; exit 1; }
 done
 echo "Built host graphics renderer: $library ($(du -h "$library" | cut -f1))"

@@ -17,17 +17,17 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 -            // VkImage on the same buffer may still hold it.
 -            uint32_t hostHandle = 0;
 +            // VkImage on the same buffer may still hold it, and the process may still have
-+            // the buffer (dsa_color_buffer_refs.h). A process in the background submits
++            // the buffer (dsx_color_buffer_refs.h). A process in the background submits
 +            // nothing, so the buffers it let go of since its last submit close here too, as
 +            // its Vulkan objects go, rather than never.
-+            std::vector<dsa::ColorBufferRefs::Closed> closed;
++            std::vector<dsx::ColorBufferRefs::Closed> closed;
              {
                  std::lock_guard<std::mutex> lock(mColorBufferMutex);
 -                hostHandle = dropLocked(cros_handle->id);
 -            }
 -            if (hostHandle != 0) {
 -                closeHostHandle(cros_handle->id, hostHandle);
-+                const dsa::ColorBufferRefs::Closed dropped = mColorBufferRefs.drop(bufferId);
++                const dsx::ColorBufferRefs::Closed dropped = mColorBufferRefs.drop(bufferId);
 +                if (dropped.hostHandle != 0) {
 +                    closed.push_back(dropped);
 +                }
@@ -47,7 +47,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 -    }
 -    if (it->second.holders > 0) {
 -        it->second.holders--;
-+void MinigbmGralloc::closeLocked(const std::vector<dsa::ColorBufferRefs::Closed>& closed) {
++void MinigbmGralloc::closeLocked(const std::vector<dsx::ColorBufferRefs::Closed>& closed) {
 +    if (closed.empty()) {
 +        return;
      }
@@ -59,7 +59,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +    // another thread's open took that open out of the record, so the reference the open
 +    // made could never be closed and the ColorBuffer stayed on the host.
 +    if (auto* rcEnc = renderControl()) {
-+        for (const dsa::ColorBufferRefs::Closed& one : closed) {
++        for (const dsx::ColorBufferRefs::Closed& one : closed) {
 +            rcEnc->rcCloseColorBuffer(rcEnc, one.hostHandle);
 +        }
      }
@@ -71,18 +71,18 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 -void MinigbmGralloc::closeHostHandle(uint32_t bufferId, uint32_t hostHandle) {
 -    if (auto* rcEnc = renderControl()) {
 -        rcEnc->rcCloseColorBuffer(rcEnc, hostHandle);
-+void MinigbmGralloc::forgetUploads(const std::vector<dsa::ColorBufferRefs::Closed>& closed) {
++void MinigbmGralloc::forgetUploads(const std::vector<dsx::ColorBufferRefs::Closed>& closed) {
 +    if (closed.empty()) {
 +        return;
      }
      std::lock_guard<std::mutex> lock(mUploadMutex);
 -    mUploads.forget(bufferId);
-+    for (const dsa::ColorBufferRefs::Closed& one : closed) {
++    for (const dsx::ColorBufferRefs::Closed& one : closed) {
 +        mUploads.forget(one.bufferId);
 +    }
 +}
 +
-+void MinigbmGralloc::sweepLocked(std::vector<dsa::ColorBufferRefs::Closed>* closed) {
++void MinigbmGralloc::sweepLocked(std::vector<dsx::ColorBufferRefs::Closed>* closed) {
 +    if (mDevice || mColorBufferRefs.size() == 0) {
 +        return;
 +    }
@@ -92,7 +92,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +    if (!mColorBufferRefs.sweepDue(nowNs)) {
 +        return;
 +    }
-+    for (const dsa::ColorBufferRefs::Closed& one : mColorBufferRefs.sweep()) {
++    for (const dsx::ColorBufferRefs::Closed& one : mColorBufferRefs.sweep()) {
 +        closed->push_back(one);
 +    }
 +}
@@ -101,7 +101,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +    if (mDevice) {
 +        return;
 +    }
-+    std::vector<dsa::ColorBufferRefs::Closed> closed;
++    std::vector<dsx::ColorBufferRefs::Closed> closed;
 +    {
 +        std::lock_guard<std::mutex> lock(mColorBufferMutex);
 +        sweepLocked(&closed);
@@ -137,7 +137,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
      }
 -    uint32_t bufferId = 0;
 -    uint32_t toClose = 0;
-+    std::vector<dsa::ColorBufferRefs::Closed> closed;
++    std::vector<dsx::ColorBufferRefs::Closed> closed;
      {
          std::lock_guard<std::mutex> lock(mColorBufferMutex);
 -        for (const auto& [id, open] : mBufferIdToColorBuffer) {
@@ -154,7 +154,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 -    }
 -    if (toClose != 0) {
 -        closeHostHandle(bufferId, toClose);
-+        const dsa::ColorBufferRefs::Closed dropped = mColorBufferRefs.drop(bufferId);
++        const dsx::ColorBufferRefs::Closed dropped = mColorBufferRefs.drop(bufferId);
 +        if (dropped.hostHandle != 0) {
 +            closed.push_back(dropped);
 +        }
@@ -178,13 +178,13 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
      // there is no virtio-gpu device. Every process that uses one gralloc buffer (the app
      // that draws it, SurfaceFlinger, the hwcomposer) must still reach the same host
      // ColorBuffer, so its handle is derived from the buffer ID the allocator writes into
-     // the gralloc handle (dsa_shared_color_buffer.h). The first process to use the buffer
+     // the gralloc handle (dsx_shared_color_buffer.h). The first process to use the buffer
      // creates the ColorBuffer with that handle; the others open it. Each process holds one
 -    // reference, cached per buffer ID and dropped with rcCloseColorBuffer when its last
 -    // holder goes (release of the memory that imported it, dropHostHandle of a VkImage).
 +    // reference, cached per buffer ID and dropped with rcCloseColorBuffer once its last
 +    // holder has gone (release of the memory that imported it, dropHostHandle of a VkImage)
-+    // and the process no longer has the buffer (dsa_color_buffer_refs.h): the host frees
++    // and the process no longer has the buffer (dsx_color_buffer_refs.h): the host frees
 +    // the ColorBuffer, and a GPU's writes into it, when no process has it open.
 +    cros_gralloc_handle const* cros_handle = reinterpret_cast<cros_gralloc_handle const*>(handle);
      const uint32_t bufferId = cros_handle->id;
@@ -208,9 +208,9 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 -    // them, so what a CPU writes into it can be copied up as it is.
 -    const uint32_t width = cros_handle->width ? cros_handle->width : 1;
 -    const uint32_t height = cros_handle->height ? cros_handle->height : 1;
--    const uint32_t glFormat = dsa_shared_color_buffer_create_format(
+-    const uint32_t glFormat = dsx_shared_color_buffer_create_format(
 -        cros_handle->format, width, height, hostHasYuv(rcEnc) ? 1 : 0);
--    const uint32_t hostHandle = dsa_shared_color_buffer_handle(bufferId);
+-    const uint32_t hostHandle = dsx_shared_color_buffer_handle(bufferId);
 -    if (rcEnc->rcOpenColorBuffer2(rcEnc, hostHandle) != 0) {
 -        rcEnc->rcCreateColorBufferWithHandle(rcEnc, width, height, glFormat, hostHandle);
 -        if (rcEnc->rcOpenColorBuffer2(rcEnc, hostHandle) != 0) {
@@ -238,9 +238,9 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/gues
 +        // makes them, so what a CPU writes into it can be copied up as it is.
 +        const uint32_t width = cros_handle->width ? cros_handle->width : 1;
 +        const uint32_t height = cros_handle->height ? cros_handle->height : 1;
-+        const uint32_t glFormat = dsa_shared_color_buffer_create_format(
++        const uint32_t glFormat = dsx_shared_color_buffer_create_format(
 +            cros_handle->format, width, height, hostHasYuv(rcEnc) ? 1 : 0);
-+        hostHandle = dsa_shared_color_buffer_handle(bufferId);
++        hostHandle = dsx_shared_color_buffer_handle(bufferId);
 +        if (rcEnc->rcOpenColorBuffer2(rcEnc, hostHandle) != 0) {
 +            rcEnc->rcCreateColorBufferWithHandle(rcEnc, width, height, glFormat, hostHandle);
 +            if (rcEnc->rcOpenColorBuffer2(rcEnc, hostHandle) != 0) {
@@ -264,8 +264,8 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.h b/src/gfxstream/guest/
  #include <unordered_map>
  #include <vector>
  
-+#include "dsa_color_buffer_refs.h"
- #include "dsa_cpu_upload.h"
++#include "dsx_color_buffer_refs.h"
+ #include "dsx_cpu_upload.h"
  
  #include "VirtGpu.h"
 @@ -69,21 +70,20 @@
@@ -294,11 +294,11 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.h b/src/gfxstream/guest/
 +    uint32_t sharedHostHandle(const native_handle_t* handle, bool hold);
 +    // Adds to `closed` the references a due sweep takes out. Called with mColorBufferMutex
 +    // held.
-+    void sweepLocked(std::vector<dsa::ColorBufferRefs::Closed>* closed);
++    void sweepLocked(std::vector<dsx::ColorBufferRefs::Closed>* closed);
 +    // Closes these references with the host. Called with mColorBufferMutex held.
-+    void closeLocked(const std::vector<dsa::ColorBufferRefs::Closed>& closed);
++    void closeLocked(const std::vector<dsx::ColorBufferRefs::Closed>& closed);
 +    // Forgets what was uploaded into these buffers. Called without mColorBufferMutex.
-+    void forgetUploads(const std::vector<dsa::ColorBufferRefs::Closed>& closed);
++    void forgetUploads(const std::vector<dsx::ColorBufferRefs::Closed>& closed);
  
      // The renderControl encoder of the calling thread's host connection.
      ExtendedRCEncoderContext* renderControl();
@@ -315,7 +315,7 @@ diff --git a/src/gfxstream/guest/android/GrallocMinigbm.h b/src/gfxstream/guest/
 +    // buffer) and whether the process still has the buffer. A window's buffers do not stay
 +    // on the host after they are freed, and a buffer the GPU filled keeps its pixels while
 +    // the process has it, between one import and the next.
-+    dsa::ColorBufferRefs mColorBufferRefs;
++    dsx::ColorBufferRefs mColorBufferRefs;
      // -1 until asked, then 0 or 1.
      std::atomic<int> mHostYuv{-1};
      // Guards the upload state: what each buffer was last uploaded with, the staging copy and
@@ -345,7 +345,7 @@ diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/
      uploadForGpu();
 +#ifdef VK_USE_PLATFORM_ANDROID_KHR
 +    // A ColorBuffer stays open while the process has its buffer, past its last Vulkan object
-+    // (dsa_color_buffer_refs.h); the ones it let go of close here.
++    // (dsx_color_buffer_refs.h); the ones it let go of close here.
 +    if (mGralloc) mGralloc->closeReleasedBuffers();
 +#endif
      flushStagingStreams(context, queue, submitCount, pSubmits);

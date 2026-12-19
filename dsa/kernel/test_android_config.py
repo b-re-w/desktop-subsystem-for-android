@@ -164,8 +164,8 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+obj-$(CONFIG_DSA_SHARED_MEMORY)\t+= dsa_graphics_memory.o", patch)
         self.assertIn("+module_param_cb(graphics_memory, &dsa_graphics_memory_ops, NULL, 0644);", patch)
         self.assertIn('+\t.name = "dsa_graphics_memory",', patch)
-        # The layout dsx/hal/graphics/include/dsa_graphics_memory.h gives the renderer.
-        header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
+        # The layout dsx/hal/graphics/include/dsx_graphics_memory.h gives the renderer.
+        header = (Path(__file__).parents[2] / "dsx" / "hal" / "graphics" / "include" / "dsx_graphics_memory.h").read_text()
         self.assertIn("kGrantsMagic[8] = {'D', 'S', 'A', 'G', 'R', 'N', 'T', '3'}", header)
         self.assertIn('+#define DSA_GRANTS_MAGIC "DSAGRNT3"', patch)
         for name, value in [("kGraphicsGranule", "64 * 1024"), ("kGrantsHeaderBytes", "64"),
@@ -269,7 +269,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         self.assertIn("+static DEFINE_XARRAY(dsa_gfx_bound);", body)
         self.assertNotIn("bitmap_zalloc", body)
         # The unit size is the renderer's.
-        header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
+        header = (Path(__file__).parents[2] / "dsx" / "hal" / "graphics" / "include" / "dsx_graphics_memory.h").read_text()
         self.assertIn("inline constexpr uint64_t kUnitSlots = 8192;", header)
         self.assertIn("+#define DSA_UNIT_TABLE_BYTES (DSA_UNIT_SLOTS * DSA_GRANT_ENTRY_BYTES)", body)
         self.assertIn("+#define DSA_UNIT_SLOT_BYTES (DSA_UNIT_SLOTS * DSA_RELEASE_SLOT_ENTRY_BYTES)", body)
@@ -281,7 +281,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         patch = (PATCHES / "dsa-shared-memory.patch").read_text()
         body = patch[patch.index("+++ b/drivers/misc/dsa_graphics_memory.c"):
                      patch.index("+++ b/drivers/misc/dsa_print_documents.c")]
-        header = (Path(__file__).parent.parent / "graphics" / "include" / "dsa_graphics_memory.h").read_text()
+        header = (Path(__file__).parents[2] / "dsx" / "hal" / "graphics" / "include" / "dsx_graphics_memory.h").read_text()
         # The words the renderer reads, and the port it serves processes on.
         self.assertIn("+#define DSA_GFX_NOTE_HELLO 101", body)
         self.assertIn("inline constexpr int32_t kReleaseNotesHello = 101;", header)

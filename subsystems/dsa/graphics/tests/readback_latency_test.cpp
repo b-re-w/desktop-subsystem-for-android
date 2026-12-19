@@ -7,7 +7,7 @@
 //
 // A Hyper-V VM has no memory the guest and the host share, so the guest driver keeps a copy of
 // each mapped host-visible allocation. Before each submit it sends the blocks the app changed
-// (dsa_shadow_blocks.h), and at each fence the app sees signalled it reads the device's writes
+// (dsx_shadow_blocks.h), and at each fence the app sees signalled it reads the device's writes
 // back. In v0.2.1 and v0.2.2 that read back sent every mapped byte at every fence, so each
 // frame of an app waited for its mapped memory to cross the socket: Google Play drew at about
 // 7 frames a second (150 ms median, almost all of it issuing draw commands), and a resized
@@ -31,14 +31,14 @@
 #include <random>
 #include <vector>
 
-#include "dsa_shadow_blocks.h"
-#include "dsa_shadow_record.h"
+#include "dsx_shadow_blocks.h"
+#include "dsx_shadow_record.h"
 
 namespace {
 
-using dsa::kShadowBlockSize;
-using dsa::ShadowBlocks;
-using dsa::ShadowRecord;
+using dsx::kShadowBlockSize;
+using dsx::ShadowBlocks;
+using dsx::ShadowRecord;
 
 int failures = 0;
 

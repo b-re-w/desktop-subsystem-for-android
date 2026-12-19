@@ -441,6 +441,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsx-gfx-sys"
+version = "0.1.0"
+dependencies = [
+ "dsx-hal",
+]
+
+[[package]]
 name = "dsx-hal"
 version = "0.1.0"
 dependencies = [

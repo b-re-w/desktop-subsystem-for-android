@@ -32,13 +32,13 @@ import struct
 import sys
 from pathlib import Path
 
-# The renderer features dsa_gfx_init starts gfxstream with (dsa_gfx_backend.cpp): dsa-gfx holds
+# The renderer features dsx_gfx_init starts gfxstream with (dsx_gfx_backend.cpp): dsa-gfx holds
 # this text once the renderer is linked into it.
 RENDERER_MARKER = b"VirtioGpuNext:disabled"
 
 # What a gfxstream library is called on any host, as a file or as an import.
 LIBRARY = re.compile(
-    r"(^|[\\/])(lib)?(gfxstream_backend|dsa_gfx_backend)[^\\/]*\.(dll|so(\.\d+)*|dylib|lib|a)$",
+    r"(^|[\\/])(lib)?(gfxstream_backend|dsx_gfx_backend)[^\\/]*\.(dll|so(\.\d+)*|dylib|lib|a)$",
     re.IGNORECASE)
 
 PROGRAMS = ("dsa-gfx.exe", "dsa-gfx")

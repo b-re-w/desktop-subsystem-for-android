@@ -8,7 +8,7 @@ read 195 to 201 MiB with no guest connected, and the buffer was most of it.
 
 Patch 0026 makes the buffer in ensureStagingLocked() when a copy needs it, as large as the copy
 (rounded up to 4 MiB, never more than the old size), and releaseIdleStaging() frees it once no
-copy used it for a while; the renderer's trim thread (dsa_gfx_memory.cpp) calls it every
+copy used it for a while; the renderer's trim thread (dsx_gfx_memory.cpp) calls it every
 second with five seconds of idle. The run on a GPU (software Vulkan in CI) is
 nfr1_the_staging_buffer_is_made_for_a_copy_and_freed_when_idle in
 dsa/host/platform/windows/tests/window_manager.rs."""
@@ -19,7 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0026-*.patch"))
-MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsa_gfx_memory.cpp"
+MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_memory.cpp"
 
 
 def sides(patch, name):

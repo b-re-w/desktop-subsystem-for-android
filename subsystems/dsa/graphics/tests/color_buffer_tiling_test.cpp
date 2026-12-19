@@ -11,7 +11,7 @@
 #include <cstdlib>
 #include <initializer_list>
 
-#include "dsa_color_buffer_tiling.h"
+#include "dsx_color_buffer_tiling.h"
 
 namespace {
 
@@ -27,9 +27,9 @@ void check(bool ok, const char* test, const char* what) {
 void pr3_ice_lake_uhd_graphics_gets_linear_color_buffers() {
     const char* test = __func__;
     // The GPU of the report: Intel UHD Graphics, Core i3-1005G1.
-    check(dsa::rgbColorBuffersAreLinear(0x8086, 0x8A56), test, "0x8A56");
-    check(dsa::rgbColorBuffersAreLinear(0x8086, 0x8A52), test, "Iris Plus G7");
-    check(dsa::rgbColorBuffersAreLinear(0x8086, 0x8A5A), test, "Iris Plus G4");
+    check(dsx::rgbColorBuffersAreLinear(0x8086, 0x8A56), test, "0x8A56");
+    check(dsx::rgbColorBuffersAreLinear(0x8086, 0x8A52), test, "Iris Plus G7");
+    check(dsx::rgbColorBuffersAreLinear(0x8086, 0x8A5A), test, "Iris Plus G4");
 }
 
 void pr3_every_gen9_to_gen11_intel_gpu_gets_linear_color_buffers() {
@@ -44,7 +44,7 @@ void pr3_every_gen9_to_gen11_intel_gpu_gets_linear_color_buffers() {
         0x4E55, 0x4E61, 0x4571, 0x4541,  // Jasper Lake, Elkhart Lake
     };
     for (uint32_t id : ids) {
-        if (!dsa::rgbColorBuffersAreLinear(0x8086, id)) {
+        if (!dsx::rgbColorBuffersAreLinear(0x8086, id)) {
             std::fprintf(stderr, "%s: 0x%04X is Gen9 to Gen11\n", test, id);
             failures++;
         }
@@ -65,15 +65,15 @@ void pr3_newer_intel_and_other_vendors_keep_optimal_color_buffers() {
         0xE20B,          // Battlemage
     };
     for (uint32_t id : ids) {
-        if (dsa::rgbColorBuffersAreLinear(0x8086, id)) {
+        if (dsx::rgbColorBuffersAreLinear(0x8086, id)) {
             std::fprintf(stderr, "%s: 0x%04X is Gen12 or later\n", test, id);
             failures++;
         }
     }
     // The same device IDs from another vendor say nothing about the GPU.
-    check(!dsa::rgbColorBuffersAreLinear(0x10DE, 0x8A56), test, "NVIDIA");
-    check(!dsa::rgbColorBuffersAreLinear(0x1002, 0x1912), test, "AMD");
-    check(!dsa::rgbColorBuffersAreLinear(0x10DE, 0x28E1), test, "RTX 4050");
+    check(!dsx::rgbColorBuffersAreLinear(0x10DE, 0x8A56), test, "NVIDIA");
+    check(!dsx::rgbColorBuffersAreLinear(0x1002, 0x1912), test, "AMD");
+    check(!dsx::rgbColorBuffersAreLinear(0x10DE, 0x28E1), test, "RTX 4050");
 }
 
 // A driver's row pitch for a linear image: the row's bytes rounded up to its alignment.
@@ -85,7 +85,7 @@ uint64_t rowPitch(uint32_t width, uint32_t alignment) {
 // Writes a `cb` sized RGBA frame into linear memory as the ColorBuffer's image lays it out,
 // then reads it back through an image of `reader` size on the same memory, as the driver lays
 // that one out. True when every pixel of the guest's `frame` reads back as written.
-bool readsBack(dsa::ImageSize cb, dsa::ImageSize reader, dsa::ImageSize frame,
+bool readsBack(dsx::ImageSize cb, dsx::ImageSize reader, dsx::ImageSize frame,
                uint32_t alignment) {
     const uint64_t writePitch = rowPitch(cb.width, alignment);
     const uint64_t readPitch = rowPitch(reader.width, alignment);
@@ -106,10 +106,10 @@ void pr3_a_linear_window_image_reads_rows_at_the_color_buffers_pitch() {
     // The report's window: a 422x916 frame in a ColorBuffer whose width the guest rounded up,
     // on drivers whose linear rows are aligned to 64, 256 or 512 bytes. A 422-pixel row is
     // 1688 bytes; a 512-pixel one 2048.
-    const dsa::ImageSize frame{422, 916};
-    const dsa::ImageSize cb{512, 1024};
+    const dsx::ImageSize frame{422, 916};
+    const dsx::ImageSize cb{512, 1024};
     for (uint32_t alignment : {64u, 256u, 512u}) {
-        const dsa::ImageSize linear = dsa::imageSizeOnColorBuffer(true, frame, cb);
+        const dsx::ImageSize linear = dsx::imageSizeOnColorBuffer(true, frame, cb);
         check(linear.width == cb.width && linear.height == cb.height, test,
               "a linear image takes the ColorBuffer's size");
         check(readsBack(cb, linear, frame, alignment), test,
@@ -125,7 +125,7 @@ void pr3_a_linear_window_image_reads_rows_at_the_color_buffers_pitch() {
     check(rowPitch(422, 256) == 1792 && rowPitch(422, 512) == 2048 && rowPitch(512, 256) == 2048,
           test, "pitches of the report's sizes");
     // An optimal image keeps the guest's size, as it always has.
-    const dsa::ImageSize optimal = dsa::imageSizeOnColorBuffer(false, frame, cb);
+    const dsx::ImageSize optimal = dsx::imageSizeOnColorBuffer(false, frame, cb);
     check(optimal.width == frame.width && optimal.height == frame.height, test,
           "an optimal image keeps the guest's size");
 }

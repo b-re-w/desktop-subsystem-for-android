@@ -60,7 +60,7 @@ add_library(OpenglSystemCommon SHARED ${SOURCES})
 
 target_include_directories(OpenglSystemCommon PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
-    # DSA's own headers, for the patched stream (dsa_spare_pages.h).
+    # DSA's own headers, for the patched stream (dsx_spare_pages.h).
     ${GRAPHICS_INCLUDE_DIR}
     ${REPO_DIR}/subsystems/dsa/guest/device_ports
     ${GFXSTREAM_DIR}/guest/OpenglSystemCommon

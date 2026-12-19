@@ -1,10 +1,10 @@
 """Tests for the guest Vulkan driver reading a coherent twin back at its first map.
 
-include/dsa_memory_types.h gives every host-visible type a coherent twin, a discrete GPU's
+include/dsx_memory_types.h gives every host-visible type a coherent twin, a discrete GPU's
 uncached device-local host-visible memory included (tested by tests/memory_types_test.cpp).
 guest/mesa 0007 read an allocation back at its first map only for a type the host caches, so a
 coherent twin of an uncached type would start with a copy that does not hold what the device
-wrote. guest/mesa 0023 asks dsa::readBackAtFirstMap instead, which also takes a coherent type.
+wrote. guest/mesa 0023 asks dsx::readBackAtFirstMap instead, which also takes a coherent type.
 """
 
 import re
@@ -33,11 +33,11 @@ class CoherentTwinFirstMapPatchTests(unittest.TestCase):
     def test_pr3_a_coherent_twin_is_read_back_at_its_first_map(self):
         added, removed = file_hunks(PATCH, TRACKER)
         self.assertIn("                     VK_MEMORY_PROPERTY_HOST_CACHED_BIT;", removed)
-        self.assertIn("            readBack = dsa::readBackAtFirstMap(", added)
+        self.assertIn("            readBack = dsx::readBackAtFirstMap(", added)
         self.assertIn("        if (readBack) {", added)
 
     def test_pr3_the_header_reads_a_coherent_uncached_type_back_at_its_first_map(self):
-        header = (HERE.parents[2] / "dsx/hal/graphics/include/dsa_memory_types.h").read_text(encoding="utf-8")
+        header = (HERE.parents[2] / "dsx/hal/graphics/include/dsx_memory_types.h").read_text(encoding="utf-8")
         self.assertIn("((guestFlags & kMemoryHostCached) || (guestFlags & kMemoryHostCoherent))",
                       header)
 
@@ -48,7 +48,7 @@ class CoherentTwinFirstMapPatchTests(unittest.TestCase):
 
     def test_pr3_it_applies_after_the_patches_it_builds_on_and_its_tests_run(self):
         names = sorted(p.name for p in PATCH_DIR.glob("*.patch"))
-        # After 0007 (the first map) and 0012 (the twins and dsa_memory_types.h).
+        # After 0007 (the first map) and 0012 (the twins and dsx_memory_types.h).
         for before in ("0007-", "0012-"):
             self.assertGreater(names.index(PATCH.name),
                                names.index(next(n for n in names if n.startswith(before))))

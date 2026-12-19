@@ -5,7 +5,7 @@ diff --git a/host/vulkan/VkDecoder.cpp b/host/vulkan/VkDecoder.cpp
  #include "VulkanBoxedHandles.h"
  #include "VulkanDispatch.h"
  #include "VulkanStream.h"
-+#include "dsa_shadow_record.h"
++#include "dsx_shadow_record.h"
  #include "aemu/base/BumpPool.h"
  #include "aemu/base/Metrics.h"
  #include "aemu/base/system/System.h"
@@ -13,7 +13,7 @@ diff --git a/host/vulkan/VkDecoder.cpp b/host/vulkan/VkDecoder.cpp
                      m_state->on_vkFreeMemory(&m_pool, snapshotApiCallInfo, device, memory,
                                               pAllocator);
                  }
-+                dsa::shadowRecord().forget((uint64_t)memory);
++                dsx::shadowRecord().forget((uint64_t)memory);
                  vkStream->unsetHandleMapping();
                  if (m_snapshotsEnabled) {
                      m_state->snapshot()->vkFreeMemory(&m_pool, snapshotApiCallInfo, packet,
@@ -23,7 +23,7 @@ diff --git a/host/vulkan/VkDecoder.cpp b/host/vulkan/VkDecoder.cpp
                          memcpy(targetRange, *readStreamPtrPtr, readStream);
 +                        // The guest's copy holds these bytes now; a read back leaves them
 +                        // out until the device changes them.
-+                        dsa::shadowRecord().flushed((uint64_t)memory, mappedSize, offset,
++                        dsx::shadowRecord().flushed((uint64_t)memory, mappedSize, offset,
 +                                                    *readStreamPtrPtr, readStream);
                          *readStreamPtrPtr += readStream;
                      }
@@ -32,7 +32,7 @@ diff --git a/host/vulkan/VkDecoder.cpp b/host/vulkan/VkDecoder.cpp
                              continue;
                          };
                          uint8_t* targetRange = hostPtr + offset;
-+                        if (!dsa::shadowRecord().mustSend((uint64_t)memory, hostPtr, mappedSize,
++                        if (!dsx::shadowRecord().mustSend((uint64_t)memory, hostPtr, mappedSize,
 +                                                          offset, actualSize)) {
 +                            // The device changed nothing in the range since the guest last
 +                            // had it: size 0 leaves the guest's copy as it is.

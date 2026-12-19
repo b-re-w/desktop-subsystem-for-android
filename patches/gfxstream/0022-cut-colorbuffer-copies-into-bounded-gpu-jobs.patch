@@ -6,7 +6,7 @@ index 6acce55..6d37570 100644
  #include <unordered_set>
  
  #include "VkDecoderGlobalState.h"
-+#include "dsa_copy_bands.h"
++#include "dsx_copy_bands.h"
  #include "VkEmulatedPhysicalDeviceMemory.h"
  #include "VkFormatUtils.h"
  #include "VulkanDispatch.h"
@@ -15,7 +15,7 @@ index 6acce55..6d37570 100644
  using emugl::FatalError;
  
 +// The copies of a whole ColorBuffer between it and the staging buffer, cut into jobs of at
-+// most dsa::kMaxCopyPixels each (dsa_copy_bands.h): a single-plane image in bands of rows, each
++// most dsx::kMaxCopyPixels each (dsx_copy_bands.h): a single-plane image in bands of rows, each
 +// plane of a multi-plane one on its own. A ColorBuffer of a window maximized on a 200% monitor
 +// is 2880x2048 and more, and Windows resets a GPU whose work does not yield for two seconds.
 +std::vector<std::vector<VkBufferImageCopy>> boundedCopies(
@@ -32,7 +32,7 @@ index 6acce55..6d37570 100644
 +                            height > 0 && bufferSize % height == 0;
 +        if (packed) {
 +            const VkDeviceSize rowBytes = bufferSize / height;
-+            for (const dsa::CopyBand& band : dsa::copy_bands(whole.imageExtent.width, height)) {
++            for (const dsx::CopyBand& band : dsx::copy_bands(whole.imageExtent.width, height)) {
 +                VkBufferImageCopy part = whole;
 +                part.bufferOffset = rowBytes * band.y;
 +                part.imageOffset.y = static_cast<int32_t>(band.y);
@@ -441,10 +441,10 @@ index 6acce55..6d37570 100644
          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
      };
 -    VK_EMU_TRY(vk->vkBeginCommandBuffer(mCommandBuffer, &beginInfo), false);
-+    // In bounded jobs of at most dsa::kMaxCopyBytes, each submitted and waited for on
++    // In bounded jobs of at most dsx::kMaxCopyBytes, each submitted and waited for on
 +    // its own, so no single GPU job grows with what the guest asked for.
 +    for (uint64_t done = 0; done < size;) {
-+        const uint64_t chunk = std::min<uint64_t>(size - done, dsa::kMaxCopyBytes);
++        const uint64_t chunk = std::min<uint64_t>(size - done, dsx::kMaxCopyBytes);
 +        VK_EMU_TRY(vk->vkBeginCommandBuffer(mCommandBuffer, &beginInfo), false);
 +
 +        mDebugUtilsHelper.cmdBeginDebugLabel(mCommandBuffer, "readBufferToBytes(Buffer:%d)",
@@ -522,10 +522,10 @@ index 6acce55..6d37570 100644
          .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
      };
 -    VK_EMU_TRY(vk->vkBeginCommandBuffer(mCommandBuffer, &beginInfo), false);
-+    // In bounded jobs of at most dsa::kMaxCopyBytes, each submitted and waited for on
++    // In bounded jobs of at most dsx::kMaxCopyBytes, each submitted and waited for on
 +    // its own, so no single GPU job grows with what the guest asked for.
 +    for (uint64_t done = 0; done < size;) {
-+        const uint64_t chunk = std::min<uint64_t>(size - done, dsa::kMaxCopyBytes);
++        const uint64_t chunk = std::min<uint64_t>(size - done, dsx::kMaxCopyBytes);
 +        VK_EMU_TRY(vk->vkBeginCommandBuffer(mCommandBuffer, &beginInfo), false);
 +
 +        mDebugUtilsHelper.cmdBeginDebugLabel(mCommandBuffer, "updateBufferFromBytes(Buffer:%d)",

@@ -144,13 +144,13 @@ mkdir -p "$out"
     "$here/allocation_note_test.cpp" -o "$out/allocation_note_test"
 "$out/allocation_note_test"
 
-# When the renderer trims what a guest's device left behind (patch 0049, dsa_gfx_memory.cpp).
+# When the renderer trims what a guest's device left behind (patch 0049, dsx_gfx_memory.cpp).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -I"$include" \
     "$here/device_gone_trim_test.cpp" -o "$out/device_gone_trim_test"
 "$out/device_gone_trim_test"
 
 # When the renderer's trim thread looks: with no new work it sleeps with no time limit
-# (dsa_trim_wake.h, dsa_gfx_memory.cpp).
+# (dsx_trim_wake.h, dsx_gfx_memory.cpp).
 "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -pthread -I"$include" \
     "$here/trim_wake_test.cpp" -o "$out/trim_wake_test"
 "$out/trim_wake_test"

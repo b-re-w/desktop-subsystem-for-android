@@ -88,7 +88,7 @@ runs:
         fi
         # gfxstream is linked into dsa-gfx from its static library; the folder is in the
         # environment of this one cargo command only.
-        DSA_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream" \
+        DSX_GFX_BACKEND_DIR="$GITHUB_WORKSPACE/.scratch/vm-programs/gfxstream" \
           cargo build --release -p dsa-cli -p dsa-host-linux -p dsa-settings-linux \
             --features dsa-host-linux/gfxstream
 

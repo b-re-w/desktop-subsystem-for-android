@@ -9,7 +9,7 @@ again when it first draws the bitmap, so a bitmap decoded ahead of drawing came 
 empty ColorBuffer: every thumbnail, ad and avatar in YouTube was an empty grey box.
 
 Now the reference also lasts while the process still has one of the buffer's files open, asked of
-every descriptor the process has (include/dsa_color_buffer_refs.h, tested by
+every descriptor the process has (include/dsx_color_buffer_refs.h, tested by
 tests/color_buffer_refs_test.cpp), and the ones the process let go of are closed at a submit or as
 one of its Vulkan objects on a buffer goes, at most once a second.
 
@@ -27,7 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCH_DIR = HERE.parents[2] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0013-*.patch"))
-HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsa_color_buffer_refs.h"
+HEADER = HERE.parents[2] / "dsx/hal/graphics/include/dsx_color_buffer_refs.h"
 GRALLOC = "src/gfxstream/guest/android/GrallocMinigbm.cpp"
 GRALLOC_HEADER = "src/gfxstream/guest/android/GrallocMinigbm.h"
 INTERFACE = "src/gfxstream/guest/android/include/gfxstream/guest/GfxStreamGralloc.h"
@@ -135,7 +135,7 @@ class ColorBufferRefsPatchTests(unittest.TestCase):
             self.assertLess(lock, close, signature)
             self.assertLess(close, scope_end, signature)
             self.assertLess(scope_end, forget, signature)
-        close = function(text, "void MinigbmGralloc::closeLocked(const std::vector<dsa::ColorBufferRefs::Closed>& closed) {")
+        close = function(text, "void MinigbmGralloc::closeLocked(const std::vector<dsx::ColorBufferRefs::Closed>& closed) {")
         self.assertIn("rcEnc->rcCloseColorBuffer(rcEnc, one.hostHandle);", close)
         self.assertNotIn("mUploadMutex", close)
         self.assertNotIn("closeHostHandle(", text)
@@ -145,7 +145,7 @@ class ColorBufferRefsPatchTests(unittest.TestCase):
         # Released first, so a buffer the memory held last closes at once, not a sweep later.
         release = added.index("        AHardwareBuffer_release(ahb);")
         drop = added.index(
-            "                const dsa::ColorBufferRefs::Closed dropped = mColorBufferRefs.drop(bufferId);")
+            "                const dsx::ColorBufferRefs::Closed dropped = mColorBufferRefs.drop(bufferId);")
         self.assertLess(release, drop)
         self.assertIn("        AHardwareBuffer_release(ahb);", removed)
 
@@ -153,9 +153,9 @@ class ColorBufferRefsPatchTests(unittest.TestCase):
         added, _ = file_hunks(PATCH, TRACKER)
         self.assertIn("    if (mGralloc) mGralloc->closeReleasedBuffers();", added)
         text = after(PATCH, GRALLOC)
-        sweep = function(text, "void MinigbmGralloc::sweepLocked(std::vector<dsa::ColorBufferRefs::Closed>* closed) {")
+        sweep = function(text, "void MinigbmGralloc::sweepLocked(std::vector<dsx::ColorBufferRefs::Closed>* closed) {")
         self.assertIn("if (!mColorBufferRefs.sweepDue(nowNs)) {", sweep)
-        self.assertIn("for (const dsa::ColorBufferRefs::Closed& one : mColorBufferRefs.sweep()) {", sweep)
+        self.assertIn("for (const dsx::ColorBufferRefs::Closed& one : mColorBufferRefs.sweep()) {", sweep)
         released = function(text, "void MinigbmGralloc::closeReleasedBuffers() {")
         self.assertIn("sweepLocked(&closed);", released)
         self.assertIn("static constexpr uint64_t kSweepIntervalNs = 1000000000ULL;", header())
@@ -181,8 +181,8 @@ class ColorBufferRefsPatchTests(unittest.TestCase):
         self.assertIn("    virtual void closeReleasedBuffers() {}", added)
         added, _ = file_hunks(PATCH, GRALLOC_HEADER)
         self.assertIn("    void closeReleasedBuffers() override;", added)
-        self.assertIn('#include "dsa_color_buffer_refs.h"', added)
-        self.assertIn("    dsa::ColorBufferRefs mColorBufferRefs;", added)
+        self.assertIn('#include "dsx_color_buffer_refs.h"', added)
+        self.assertIn("    dsx::ColorBufferRefs mColorBufferRefs;", added)
         self.assertIn("    uint32_t sharedHostHandle(const native_handle_t* handle, bool hold);", added)
 
     def test_nfr1_a_buffer_is_kept_by_the_file_its_descriptor_names_not_by_its_number(self):

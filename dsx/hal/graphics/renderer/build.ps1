@@ -1,6 +1,6 @@
-# Builds gfxstream's host renderer on Windows as one static library, dist/lib/dsa_gfx_backend.lib,
-# which dsa-gfx.exe links (dsx/hal/graphics/renderer/sys), with dist/lib/dsa_gfx_backend.link naming
-# the system libraries it needs. Nothing beside dsa-gfx.exe is loaded at run time.
+# Builds gfxstream's host renderer on Windows as one static library, dist/lib/dsx_gfx_backend.lib,
+# which the subsystem's renderer program links (dsx/hal/graphics/renderer/sys), with dist/lib/dsx_gfx_backend.link naming
+# the system libraries it needs. Nothing beside the program is loaded at run time.
 #
 # -TestLibrary also builds the shared library the renderer's own tests load
 # (dist/test/gfxstream_backend.dll). Nothing ships it.
@@ -114,8 +114,8 @@ if ($VsPath) {
 $HasClangCl = [bool](Get-Command clang-cl.exe -ErrorAction SilentlyContinue)
 
 # Each object carries its own debug information (/Z7): the static library is linked into
-# dsa-gfx.exe elsewhere, often in another CI job, where a compile-time PDB would not be found,
-# and a compiler cache (ccache in CI) can cache such objects. dsa-gfx.exe's PDB is written from
+# the renderer program elsewhere, often in another CI job, where a compile-time PDB would not be found,
+# and a compiler cache (ccache in CI) can cache such objects. the program's PDB is written from
 # them, as gfxstream_backend.pdb was, so a crash in the renderer, or in a GPU driver it calls,
 # can be read with the debugger. The test library gets a PDB of its own.
 $DebugInformationFormat = "Embedded"
@@ -165,8 +165,8 @@ if ($TestLibrary) {
     }
 }
 
-$LibOutput = Join-Path $DistDir "lib/dsa_gfx_backend.lib"
-$LinkList = Join-Path $DistDir "lib/dsa_gfx_backend.link"
+$LibOutput = Join-Path $DistDir "lib/dsx_gfx_backend.lib"
+$LinkList = Join-Path $DistDir "lib/dsx_gfx_backend.link"
 foreach ($Made in @($LibOutput, $LinkList)) {
     if (-not (Test-Path $Made)) {
         throw "Build finished but $Made was not made."

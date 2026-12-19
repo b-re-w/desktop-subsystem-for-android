@@ -19,14 +19,14 @@ def read(path):
 
 class WindowStencilNoteTests(unittest.TestCase):
     def test_nfr1_the_renderer_says_which_stencil_buffer_a_window_surface_gets(self):
-        memory = read(HOST / "dsa_gfx_memory.cpp")
+        memory = read(HOST / "dsx_gfx_memory.cpp")
         self.assertIn("say_window_stencil(ivk, emu->getPhysicalDevice());", memory)
         self.assertIn("renders(VK_FORMAT_S8_UINT)", memory)
         self.assertIn("VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT", memory)
-        self.assertIn("dsa_gfx_log_line('N', note.c_str());", memory)
+        self.assertIn("dsx_gfx_log_line('N', note.c_str());", memory)
 
     def test_nfr1_the_note_names_the_format_and_its_bytes_a_pixel(self):
-        header = read(INCLUDE / "dsa_stencil_format.h")
+        header = read(INCLUDE / "dsx_stencil_format.h")
         self.assertIn("VK_FORMAT_S8_UINT, 1 byte", header)
         self.assertIn("VK_FORMAT_D24_UNORM_S8_UINT, 4 bytes", header)
         self.assertIn("stencil_format_test.cpp", read(HERE / "tests" / "test.sh"))

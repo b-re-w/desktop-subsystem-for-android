@@ -34,7 +34,7 @@ dsx-api = { path = "api" }
 dsx-base = { path = "base" }
 dsx-files = { path = "files" }
 dsx-hal = { path = "hal" }
-dsa-gfx-sys = { path = "hal/graphics/renderer/sys" }
+dsx-gfx-sys = { path = "hal/graphics/renderer/sys" }
 dsx-kernel = { path = "kernel" }
 dsx-memory = { path = "memory" }
 dsx-names = { path = "hal/names" }
