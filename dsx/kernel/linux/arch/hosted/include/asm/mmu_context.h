@@ -27,16 +27,24 @@ static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
 #define activate_mm hosted_activate_mm
 void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next);
 
+/* The host's pages of `mm`, made by fork from `oldmm`, are where `oldmm` has them (mm/host.c). */
+void hosted_host_pages_dup(struct mm_struct *oldmm, struct mm_struct *mm);
+
 /* The pages of `oldmm` are `mm`'s as well now, until either writes to them. */
 static inline int arch_dup_mmap(struct mm_struct *oldmm, struct mm_struct *mm)
 {
 	oldmm->context.forked = true;
+	hosted_host_pages_dup(oldmm, mm);
 	return 0;
 }
 
 static inline void arch_exit_mmap(struct mm_struct *mm)
 {
 }
+
+/* The task leaves `mm`, as it ends or runs another program: its own host pages go. */
+#define deactivate_mm hosted_deactivate_mm
+void hosted_deactivate_mm(struct task_struct *task, struct mm_struct *mm);
 
 static inline bool arch_vma_access_permitted(struct vm_area_struct *vma, bool write,
 					     bool execute, bool foreign)

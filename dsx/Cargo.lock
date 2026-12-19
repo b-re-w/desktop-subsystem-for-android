@@ -518,6 +518,7 @@ dependencies = [
  "dsx-proxy",
  "dsx-syscall",
  "dsx-transport",
+ "libc",
  "windows-sys 0.61.2",
 ]
 
@@ -559,6 +560,7 @@ name = "dsx-syscall"
 version = "0.1.0"
 dependencies = [
  "dsx-memory",
+ "libc",
  "windows-sys 0.61.2",
 ]
 

@@ -2,7 +2,7 @@
 always-$(KBUILD_BUILTIN) := vmlinux.lds
 
 obj-y := setup.o process.o switch.o interrupt.o time.o irq.o ptrace.o stacktrace.o \
-	 guest.o signal.o syscall.o syscall_table.o
+	 guest.o signal.o syscall.o syscall_table.o pass.o
 obj-$(CONFIG_TTY) += console.o
 obj-$(CONFIG_SMP) += smp.o
 obj-$(CONFIG_PROC_FS) += cpuinfo.o capflags.o
