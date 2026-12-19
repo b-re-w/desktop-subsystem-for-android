@@ -22,6 +22,7 @@ fn main() -> std::process::ExitCode {
         support_folder, window_manager_socket, HostSetup,
     };
 
+    dsx_window::program_names::set(dsa_host_macos::program_names::APP_WINDOW_NAMES);
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Started by the settings app's About page: the waiting window plays the boot animation
     // until the user closes it, and the program ends with it. It starts nothing and asks the

@@ -372,7 +372,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
                 width: 2,
                 height: 2,
                 stride: 2,
-                nv12: vec![0x10, 0x10, 0x10, 0x10, 0x80, 0x80],
+                nv12: vec![0x10, 0x10, 0x10, 0x10, 0x80, 0x80].into(),
             })),
         ),
         (
@@ -417,7 +417,7 @@ fn cases() -> BTreeMap<&'static str, Envelope> {
             wrap(Body::VideoPacket(VideoPacket {
                 frame_index: 3,
                 timestamp_us: 100_000,
-                data: vec![0, 0, 0, 1, 0x65],
+                data: vec![0, 0, 0, 1, 0x65].into(),
                 codec_config: false,
                 end_of_stream: false,
             })),

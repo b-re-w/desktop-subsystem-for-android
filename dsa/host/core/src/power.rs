@@ -29,6 +29,7 @@ use std::sync::mpsc;
 use std::time::SystemTime;
 
 use crate::session::Session;
+use dsx_process::session::SessionState;
 
 pub use dsx_hal::power::{
     follow_memory, HostMemorySource, MemoryFollow, MemoryMoment, MemoryMomentHook, MemoryPressure,
@@ -61,5 +62,39 @@ impl PowerFollower for Session {
 
     fn on_memory_moment(&self, hook: MemoryMomentHook) {
         Session::on_memory_moment(self, hook);
+    }
+}
+
+/// The memory moment a session's change from `from` to `to` is, if it is one: the session's
+/// states are the process layer's, and the moments the device layer's, which does not depend on
+/// it.
+pub fn memory_moment_of_change(from: SessionState, to: SessionState) -> Option<MemoryMoment> {
+    if from == to {
+        return None;
+    }
+    match (from, to) {
+        (_, SessionState::Dozing) => Some(MemoryMoment::DozeEntered),
+        (SessionState::Dozing, _) => Some(MemoryMoment::DozeLeft),
+        (_, SessionState::Starting) => Some(MemoryMoment::VmStarted),
+        (_, SessionState::Stopped) => Some(MemoryMoment::VmStopped),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nfr2_doze_and_the_vms_start_and_stop_are_memory_moments() {
+        use SessionState::*;
+        let moment = memory_moment_of_change;
+        assert_eq!(moment(Active, Dozing), Some(MemoryMoment::DozeEntered));
+        assert_eq!(moment(Dozing, Active), Some(MemoryMoment::DozeLeft));
+        assert_eq!(moment(Dozing, Frozen), Some(MemoryMoment::DozeLeft));
+        assert_eq!(moment(Stopped, Starting), Some(MemoryMoment::VmStarted));
+        assert_eq!(moment(Stopping, Stopped), Some(MemoryMoment::VmStopped));
+        assert_eq!(moment(Starting, Active), None);
+        assert_eq!(moment(Active, Active), None);
     }
 }

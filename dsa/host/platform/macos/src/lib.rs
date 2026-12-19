@@ -57,6 +57,7 @@ pub mod org_policy;
 #[cfg(target_os = "macos")]
 pub mod power;
 pub mod print_region;
+pub mod program_names;
 pub mod root_approval;
 pub mod secure_enclave;
 pub mod shell;

@@ -24,6 +24,7 @@
 #include "capture_queue.h"
 #include "input_stream_logic.h"
 #include "port_news.h"
+#include "shared_frames.h"
 #include "unique_fd.h"
 
 namespace dsa::audio {
@@ -64,6 +65,9 @@ class InputLink final : public CaptureSource {
     const uint32_t mFramesPerBurst;
     std::function<int()> mConnect;
     CaptureQueue mQueue;
+    // The memory the connection maps with the host, where the sound comes when it has some.
+    // Only the thread that reads the connection uses it.
+    device_ports::SharedFrames mShared;
     std::mutex mLock;
     device_ports::PortNews& mNews;
     std::atomic<bool> mStopping{false};

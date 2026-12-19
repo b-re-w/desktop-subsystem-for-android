@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "shared_frames.h"
+
 namespace dsa::audio {
 
 // The largest frame the host may send the HAL.
@@ -26,5 +28,9 @@ bool readAll(int fd, uint8_t* out, size_t size);
 // Reads one frame from the host. False when the socket failed or closed, or the frame is
 // larger than kMaxHostFrame.
 bool readFrame(int fd, std::vector<uint8_t>* frame);
+
+// As above, for a connection that maps `shared` with the host: a frame the stream says is in
+// that memory is read from there.
+bool readFrame(int fd, std::vector<uint8_t>* frame, device_ports::SharedFrames& shared);
 
 }  // namespace dsa::audio

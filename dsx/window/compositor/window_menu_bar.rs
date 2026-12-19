@@ -1,26 +1,26 @@
 //! The menu bar of an app's window host: the app menu and the Window menu.
 //!
-//! A Mac app's window commands live in its Window menu, so that is where the items of an
-//! Android desktop window's window menu go. After macOS's own items (Minimize, Zoom) and a
+//! A Mac app's window commands live in its Window menu, so that is where the items of the
+//! guest's window menu go. After macOS's own items (Minimize, Zoom) and a
 //! separator come New Window (only for an app that supports several windows), Screenshot,
 //! Aspect Ratio, Open by Default, App Info and Key Mapping, then another separator, Bring All
 //! to Front, and the list of the app's windows, which AppKit keeps. The same items open from a
 //! secondary click on the band of a window whose app draws its own title bar, where the
 //! window has no title of macOS's own to click.
 //!
-//! Each Android item acts on the app's front window. The window host takes the screenshot
+//! Each guest item acts on the app's front window. The window host takes the screenshot
 //! itself, since it has the window's frames, and opens the key map's editor over the game
 //! itself, since it has the window's keys; every other item goes to the window manager as
 //! `FromHost::MenuChosen`.
 //!
-//! The words are in the first of the user's preferred languages DSA has a translation for,
-//! else English ([`crate::ui_language`]).
+//! The words are in the first of the user's preferred languages the subsystem has a translation for,
+//! else English ([`dsx_base::ui_language::host`]).
 
-use dsa_host_core::compositor::window_hosts::MenuAction;
-use dsa_host_core::compositor::window_menu::{android_items as shared_items, AndroidItem};
-use dsa_host_core::ui_language::UiLanguage;
-use dsa_host_core::ui_text::key_map::key_map_text;
-use dsa_host_core::ui_text::window_menu::dsa_menu_text;
+use crate::compositor::window_hosts::MenuAction;
+use crate::compositor::window_menu::{guest_items as shared_items, GuestItem};
+use dsx_base::ui_language::UiLanguage;
+use dsx_base::ui_text::key_map::key_map_text;
+use dsx_base::ui_text::window_menu::menu_text as shared_menu_text;
 
 /// One entry of the Window menu, before the window list AppKit adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,50 +46,50 @@ pub fn window_menu(new_window: bool) -> Vec<WindowMenuItem> {
         WindowMenuItem::Zoom,
         WindowMenuItem::Separator,
     ];
-    items.extend(android_items(new_window));
+    items.extend(guest_items(new_window));
     items.extend([WindowMenuItem::Separator, WindowMenuItem::BringAllToFront]);
     items
 }
 
-/// The Android desktop window's items alone, as the band's secondary click shows them after
+/// The guest's window items alone, as the band's secondary click shows them after
 /// Minimize and Zoom.
-pub fn android_items(new_window: bool) -> Vec<WindowMenuItem> {
+pub fn guest_items(new_window: bool) -> Vec<WindowMenuItem> {
     let mut items: Vec<WindowMenuItem> = shared_items(false, new_window)
         .into_iter()
-        .filter_map(WindowMenuItem::of_android)
+        .filter_map(WindowMenuItem::of_guest)
         .collect();
     items.push(WindowMenuItem::KeyMapping);
     items
 }
 
 impl WindowMenuItem {
-    /// The entry of an Android item; `None` for Full screen, which macOS has of its own (the
+    /// The entry of a guest item; `None` for Full screen, which macOS has of its own (the
     /// green button and the View menu).
-    fn of_android(item: AndroidItem) -> Option<WindowMenuItem> {
+    fn of_guest(item: GuestItem) -> Option<WindowMenuItem> {
         match item {
-            AndroidItem::FullScreen => None,
-            AndroidItem::NewWindow => Some(WindowMenuItem::NewWindow),
-            AndroidItem::Screenshot => Some(WindowMenuItem::Screenshot),
-            AndroidItem::AspectRatio => Some(WindowMenuItem::AspectRatio),
-            AndroidItem::OpenByDefault => Some(WindowMenuItem::OpenByDefault),
-            AndroidItem::AppInfo => Some(WindowMenuItem::AppInfo),
+            GuestItem::FullScreen => None,
+            GuestItem::NewWindow => Some(WindowMenuItem::NewWindow),
+            GuestItem::Screenshot => Some(WindowMenuItem::Screenshot),
+            GuestItem::AspectRatio => Some(WindowMenuItem::AspectRatio),
+            GuestItem::OpenByDefault => Some(WindowMenuItem::OpenByDefault),
+            GuestItem::AppInfo => Some(WindowMenuItem::AppInfo),
         }
     }
 
-    /// The Android item this entry is; `None` for macOS's own entries and the separator.
-    pub fn android(self) -> Option<AndroidItem> {
+    /// The guest item this entry is; `None` for macOS's own entries and the separator.
+    pub fn guest(self) -> Option<GuestItem> {
         match self {
-            WindowMenuItem::NewWindow => Some(AndroidItem::NewWindow),
-            WindowMenuItem::Screenshot => Some(AndroidItem::Screenshot),
-            WindowMenuItem::AspectRatio => Some(AndroidItem::AspectRatio),
-            WindowMenuItem::OpenByDefault => Some(AndroidItem::OpenByDefault),
-            WindowMenuItem::AppInfo => Some(AndroidItem::AppInfo),
+            WindowMenuItem::NewWindow => Some(GuestItem::NewWindow),
+            WindowMenuItem::Screenshot => Some(GuestItem::Screenshot),
+            WindowMenuItem::AspectRatio => Some(GuestItem::AspectRatio),
+            WindowMenuItem::OpenByDefault => Some(GuestItem::OpenByDefault),
+            WindowMenuItem::AppInfo => Some(GuestItem::AppInfo),
             _ => None,
         }
     }
 }
 
-/// The menu item tag that names an Android entry when it is chosen; 0 for macOS's own entries
+/// The menu item tag that names a guest entry when it is chosen; 0 for macOS's own entries
 /// and the separator, which AppKit carries out itself.
 pub fn tag(item: WindowMenuItem) -> isize {
     match item {
@@ -103,7 +103,7 @@ pub fn tag(item: WindowMenuItem) -> isize {
     }
 }
 
-/// The Android entry a chosen menu item's tag names.
+/// The guest entry a chosen menu item's tag names.
 pub fn from_tag(tag: isize) -> Option<WindowMenuItem> {
     [
         WindowMenuItem::NewWindow,
@@ -120,11 +120,11 @@ pub fn from_tag(tag: isize) -> Option<WindowMenuItem> {
 /// What the window manager does for an entry; `None` for Screenshot and Key Mapping, which the
 /// window host carries out, and for macOS's own entries.
 pub fn action(item: WindowMenuItem) -> Option<MenuAction> {
-    item.android().and_then(AndroidItem::action)
+    item.guest().and_then(GuestItem::action)
 }
 
 /// The AppKit action macOS's own entries send down the responder chain; `None` for the
-/// separator and the Android entries.
+/// separator and the guest entries.
 pub fn system_action(item: WindowMenuItem) -> Option<&'static str> {
     match item {
         WindowMenuItem::Minimize => Some("performMiniaturize:"),
@@ -173,8 +173,8 @@ struct OsWords {
     quit_app: &'static str,
 }
 
-/// The items where a Mac says DSA's word another way than the words every host shares
-/// ([`dsa_menu_text`]): the capitals its menus use for each word, and the words macOS itself
+/// The items where a Mac says a word another way than the words every host shares
+/// ([`shared_menu_text`]): the capitals its menus use for each word, and the words macOS itself
 /// picked for the same thing. In the order of [`UiLanguage::ALL`]: New window, Screenshot,
 /// Aspect ratio, Open by default and App info. `None` takes the shared word.
 const OWN_WORDS: [[Option<&str>; 5]; 14] = [
@@ -230,7 +230,7 @@ const OWN_WORDS: [[Option<&str>; 5]; 14] = [
     ], // Turkish
 ];
 
-/// The menu bar's words in `lang`, as macOS's own menus say them: its own words, DSA's shared
+/// The menu bar's words in `lang`, as macOS's own menus say them: its own words, the shared
 /// words in the Mac's usual form, and an ellipsis after the items that ask for more, as on
 /// every Mac.
 pub fn menu_text(lang: UiLanguage) -> MenuText {
@@ -241,7 +241,7 @@ pub fn menu_text(lang: UiLanguage) -> MenuText {
             .into_iter()
             .map(|lang| {
                 let os = os_words(lang);
-                let shared = dsa_menu_text(lang);
+                let shared = shared_menu_text(lang);
                 let own = OWN_WORDS[lang.index()];
                 // Leaked once for the whole run, so the words stay `'static`.
                 let word =
@@ -471,7 +471,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fr22_the_window_menu_carries_the_android_window_menu() {
+    fn fr22_the_window_menu_carries_the_guest_window_menu() {
         use WindowMenuItem::*;
         assert_eq!(
             window_menu(true),
@@ -494,16 +494,16 @@ mod tests {
     #[test]
     fn fr22_new_window_is_left_out_for_an_app_with_one_window() {
         assert!(!window_menu(false).contains(&WindowMenuItem::NewWindow));
-        assert!(!android_items(false).contains(&WindowMenuItem::NewWindow));
+        assert!(!guest_items(false).contains(&WindowMenuItem::NewWindow));
         assert_eq!(
-            android_items(false).first(),
+            guest_items(false).first(),
             Some(&WindowMenuItem::Screenshot)
         );
     }
 
     #[test]
-    fn fr22_each_android_item_is_carried_out_where_it_belongs() {
-        for item in android_items(true) {
+    fn fr22_each_guest_item_is_carried_out_where_it_belongs() {
+        for item in guest_items(true) {
             assert_eq!(from_tag(tag(item)), Some(item));
         }
         assert_eq!(from_tag(0), None);
@@ -569,19 +569,22 @@ mod tests {
             }
             for word in &words {
                 assert!(!word.trim().is_empty(), "{lang:?} has an empty entry");
-                assert!(!crate::ui_language::has_em_dash(word), "{lang:?}: {word}");
+                assert!(
+                    !word.contains(char::from_u32(0x2014).unwrap()),
+                    "{lang:?}: {word}"
+                );
             }
             // Hide and Quit name the app, wherever the language puts its name.
             for named in [text.hide_app, text.quit_app] {
                 assert_eq!(
-                    dsa_host_core::ui_language::placeholders(named),
+                    dsx_base::ui_language::placeholders(named),
                     ["app"],
                     "{lang:?}: {named}"
                 );
             }
             for unnamed in [text.hide_others, text.show_all, text.window] {
                 assert!(
-                    dsa_host_core::ui_language::placeholders(unnamed).is_empty(),
+                    dsx_base::ui_language::placeholders(unnamed).is_empty(),
                     "{lang:?}: {unnamed}"
                 );
             }

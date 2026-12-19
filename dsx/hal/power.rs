@@ -39,7 +39,6 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
-use dsx_process::session::SessionState;
 use dsx_protocol::control;
 use dsx_protocol::queue::Bell;
 
@@ -353,22 +352,6 @@ pub enum MemoryMoment {
     VmStopped,
     /// The host woke from sleep, after which every program's memory may be elsewhere.
     HostWoke,
-}
-
-impl MemoryMoment {
-    /// The moment a session's change from `from` to `to` is, if it is one.
-    pub fn for_state_change(from: SessionState, to: SessionState) -> Option<MemoryMoment> {
-        if from == to {
-            return None;
-        }
-        match (from, to) {
-            (_, SessionState::Dozing) => Some(MemoryMoment::DozeEntered),
-            (SessionState::Dozing, _) => Some(MemoryMoment::DozeLeft),
-            (_, SessionState::Starting) => Some(MemoryMoment::VmStarted),
-            (_, SessionState::Stopped) => Some(MemoryMoment::VmStopped),
-            _ => None,
-        }
-    }
 }
 
 /// What the platform does at a [`MemoryMoment`]: asks for a reading of the host's memory. It
@@ -850,19 +833,6 @@ mod tests {
             MemoryPressure::change_line(2048, 1024, false),
             "host memory: 1 MiB of 2 MiB available, no longer short"
         );
-    }
-
-    #[test]
-    fn nfr2_doze_and_the_vms_start_and_stop_are_memory_moments() {
-        use SessionState::*;
-        let moment = MemoryMoment::for_state_change;
-        assert_eq!(moment(Active, Dozing), Some(MemoryMoment::DozeEntered));
-        assert_eq!(moment(Dozing, Active), Some(MemoryMoment::DozeLeft));
-        assert_eq!(moment(Dozing, Frozen), Some(MemoryMoment::DozeLeft));
-        assert_eq!(moment(Stopped, Starting), Some(MemoryMoment::VmStarted));
-        assert_eq!(moment(Stopping, Stopped), Some(MemoryMoment::VmStopped));
-        assert_eq!(moment(Starting, Active), None);
-        assert_eq!(moment(Active, Active), None);
     }
 
     #[test]

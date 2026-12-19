@@ -385,7 +385,7 @@ fn pr4_the_guests_sound_reaches_the_device() {
             guest.as_mut(),
             Body::AudioPcm(AudioPcm {
                 position: burst * 960,
-                data: pcm(960, 11),
+                data: pcm(960, 11).into(),
             }),
         );
     }
@@ -460,7 +460,7 @@ fn pr4_a_piece_that_is_not_whole_frames_ends_the_stream() {
         guest.as_mut(),
         Body::AudioPcm(AudioPcm {
             position: 0,
-            data: vec![1, 2, 3],
+            data: vec![1, 2, 3].into(),
         }),
     );
     let end = handle.join().unwrap().unwrap();
@@ -803,7 +803,7 @@ fn fr26_volume_is_controlled_on_the_host_only() {
             guest.as_mut(),
             Body::AudioPcm(AudioPcm {
                 position: burst * 960,
-                data: pcm(960, 8000),
+                data: pcm(960, 8000).into(),
             }),
         );
     }

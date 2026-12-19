@@ -141,7 +141,7 @@ fn packet(frame_index: u64, value: u8) -> Body {
     Body::VideoPacket(VideoPacket {
         frame_index,
         timestamp_us: frame_index as i64 * 16_666,
-        data: vec![value],
+        data: vec![value].into(),
         codec_config: false,
         end_of_stream: false,
     })
@@ -775,4 +775,118 @@ fn pr7_the_region_header_names_the_region_both_sides_map() {
     assert_eq!(PictureSlots::open(whole).map(|s| s.id()), Ok(REGION_ID));
     let tiny: Arc<dyn SharedRegion> = Arc::new(MemoryRegion::new(SLOTS_START, REGION_ID));
     assert!(PictureSlots::open(tiny).is_err());
+}
+
+/// The host's end of a connection whose guest mapped memory with it, as the kernel's own
+/// devices have it: the in-memory transport, and the memory.
+struct SharingConnection {
+    inner: Box<dyn Connection>,
+    memory: Arc<dyn dsx_transport::SharedMemory>,
+}
+
+impl Connection for SharingConnection {
+    fn send(&mut self, frame: &[u8]) -> Result<(), dsx_transport::TransportError> {
+        self.inner.send(frame)
+    }
+    fn recv(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<Vec<u8>, dsx_transport::TransportError> {
+        self.inner.recv(timeout)
+    }
+    fn close(&mut self) {
+        self.inner.close();
+    }
+    fn try_clone_sender(&self) -> Option<Box<dyn dsx_transport::FrameSender>> {
+        self.inner.try_clone_sender()
+    }
+    fn closer(&self) -> Result<dsx_transport::Closer, dsx_transport::TransportError> {
+        self.inner.closer()
+    }
+    fn shared_memory(&self) -> Option<Arc<dyn dsx_transport::SharedMemory>> {
+        Some(Arc::clone(&self.memory))
+    }
+}
+
+/// The memory of one connection: its header, two small rings, and the pictures after them.
+struct ConnectionMemory(MemoryRegion);
+
+impl dsx_transport::SharedMemory for ConnectionMemory {
+    fn as_ptr(&self) -> *mut u8 {
+        SharedRegion::as_ptr(&self.0)
+    }
+    fn len(&self) -> usize {
+        SharedRegion::len(&self.0)
+    }
+}
+
+#[test]
+fn d5_a_stream_uses_the_pictures_of_the_memory_its_own_connection_shares() {
+    use dsx_transport::shared::{Layout, HEADER};
+    // The rings end before the pictures, which begin at a whole 64 KiB as the guest places them.
+    const RINGS: usize = (SLOTS_START - HEADER) / 2;
+    let start = SLOTS_START;
+    let memory = Arc::new(ConnectionMemory(MemoryRegion::new(start + REGION_BYTES, 0)));
+    // The guest's codec lays the memory out, and writes the pictures' header with its id.
+    Layout::write(&*memory, RINGS, RINGS).unwrap();
+    // SAFETY: the memory is this test's, and nothing else uses it yet.
+    let all = unsafe {
+        std::slice::from_raw_parts_mut(
+            dsx_transport::SharedMemory::as_ptr(&*memory),
+            start + REGION_BYTES,
+        )
+    };
+    all[56..64].copy_from_slice(&(start as u64).to_le_bytes());
+    assert_eq!(
+        Layout::read(&*memory).unwrap().rest,
+        start..start + REGION_BYTES
+    );
+    write_header(&mut all[start..], REGION_ID, REGION_BYTES as u64);
+
+    let (mut listener, mut connector) = memory::pair();
+    let shared: Arc<dyn dsx_transport::SharedMemory> = memory.clone();
+    let host = thread::spawn(move || {
+        let connection = Box::new(SharingConnection {
+            inner: listener.accept(Some(WAIT)).expect("accepts"),
+            memory: shared,
+        });
+        // These decoders know of no region: the pictures go where the connection's are.
+        let decoders = SharedDecoders {
+            slots: None,
+            direct: true,
+        };
+        serve_connection(connection, &decoders, "host test")
+    });
+    let mut guest = connector.connect(WAIT).expect("connects");
+    send(
+        guest.as_mut(),
+        Body::Hello(local_hello(Role::GuestVideo, "guest video test")),
+    );
+    assert!(matches!(next(guest.as_mut()), Body::HelloAccepted(_)));
+    assert!(matches!(next(guest.as_mut()), Body::VideoCapabilities(_)));
+    send(
+        guest.as_mut(),
+        Body::VideoDecoderOpen(VideoDecoderOpen {
+            codec: VideoCodec::Av1 as i32,
+            width: 3840,
+            height: 1920,
+            picture_region_id: REGION_ID,
+        }),
+    );
+    match next(guest.as_mut()) {
+        Body::VideoDecoderOpened(opened) => assert!(opened.ok && opened.shared_pictures),
+        other => panic!("expected the answer, got {other:?}"),
+    }
+    send(guest.as_mut(), packet(1, 0x43));
+    let picture = frame(next(guest.as_mut()));
+    assert_ne!(picture.slot, 0, "the picture names a slot");
+    assert!(picture.nv12.is_empty(), "no picture bytes in the message");
+    assert_eq!(
+        memory
+            .0
+            .read(start + picture.slot_offset as usize, PICTURE_BYTES),
+        vec![0x43; PICTURE_BYTES]
+    );
+    guest.close();
+    assert_eq!(host.join().unwrap(), VideoEnd::Closed);
 }
