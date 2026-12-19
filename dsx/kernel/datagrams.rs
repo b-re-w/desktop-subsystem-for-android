@@ -80,7 +80,7 @@ pub struct Wanted {
 /// How many bytes the host keeps for a socket until the guest's kernel takes them. The kernel
 /// counts what it keeps for the program by itself.
 #[cfg_attr(
-    not(any(windows, target_os = "linux", test)),
+    not(any(windows, target_os = "linux")),
     expect(dead_code, reason = "only a host with sockets keeps bytes")
 )]
 const ROOM: u32 = 1 << 20;
