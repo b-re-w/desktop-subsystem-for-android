@@ -9,6 +9,7 @@
 #include <linux/irq.h>
 #include <linux/irq_work.h>
 #include <linux/irqflags.h>
+#include <linux/preempt.h>
 #include <linux/reboot.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
@@ -52,47 +53,71 @@ static int __init hosted_power_ready(void)
 }
 late_initcall_sync(hosted_power_ready);
 
+/* Each interrupt in `waiting`, as on any machine: with interrupts off, inside irq_enter(). */
+static void hosted_irq_handle(unsigned long waiting, struct pt_regs *regs)
+{
+	struct pt_regs *before;
+
+	irq_enter();
+	before = set_irq_regs(regs);
+
+	if (waiting & HOSTED_IRQ_STOP)
+		hosted_stop_this_cpu();
+	if (waiting & HOSTED_IRQ_TIMER)
+		hosted_timer_interrupt();
+	if (waiting & HOSTED_IRQ_RESCHEDULE)
+		scheduler_ipi();
+	if (waiting & HOSTED_IRQ_CALL)
+		generic_smp_call_function_interrupt();
+	if (waiting & HOSTED_IRQ_INPUT)
+		hosted_console_input();
+	if (waiting & HOSTED_IRQ_WORK)
+		irq_work_run();
+	if (waiting & HOSTED_IRQ_LINK)
+		hosted_link_interrupt();
+	if (waiting & HOSTED_IRQ_NETWORK)
+		hosted_network_interrupt();
+	if (waiting & HOSTED_IRQ_POWER)
+		hosted_power_button();
+
+	set_irq_regs(before);
+	irq_exit();
+}
+
 /*
- * Called when the processor takes interrupts again and some wait. Each is handled as on any
- * machine: with interrupts off, between irq_enter() and irq_exit(). More may arrive meanwhile,
+ * Called when the processor takes interrupts again and some wait. More may arrive meanwhile,
  * so it goes round until none waits.
  */
 void hosted_irq_deliver_pending(void)
 {
 	unsigned long waiting;
-	struct pt_regs *before, *regs = &hosted_kernel_regs;
+	struct pt_regs *regs = &hosted_kernel_regs;
 
 	/* What a processor was doing is asked when its time is shared out. */
 	if (current->thread.broken_off && !in_interrupt())
 		regs = current_pt_regs();
 	while ((waiting = xchg(hosted_irq_mine, 0)) != 0) {
 		hosted_irqs_on = 0;
-		irq_enter();
-		before = set_irq_regs(regs);
-
-		if (waiting & HOSTED_IRQ_STOP)
-			hosted_stop_this_cpu();
-		if (waiting & HOSTED_IRQ_TIMER)
-			hosted_timer_interrupt();
-		if (waiting & HOSTED_IRQ_RESCHEDULE)
-			scheduler_ipi();
-		if (waiting & HOSTED_IRQ_CALL)
-			generic_smp_call_function_interrupt();
-		if (waiting & HOSTED_IRQ_INPUT)
-			hosted_console_input();
-		if (waiting & HOSTED_IRQ_WORK)
-			irq_work_run();
-		if (waiting & HOSTED_IRQ_LINK)
-			hosted_link_interrupt();
-		if (waiting & HOSTED_IRQ_NETWORK)
-			hosted_network_interrupt();
-		if (waiting & HOSTED_IRQ_POWER)
-			hosted_power_button();
-
-		set_irq_regs(before);
-		irq_exit();
+		hosted_irq_handle(waiting, regs);
 		hosted_irqs_on = 1;
 	}
+}
+
+/*
+ * The host brought the processor here from the kernel's own code, which ran with interrupts
+ * on, and turned them off (kernel/interrupt.S). `regs` is what that code had. The interrupts
+ * are handled, and the task that ran gives way here if another should run, as it does when a
+ * machine's interrupt returns to the kernel. It returns with interrupts off, and the code it
+ * came from goes on.
+ */
+asmlinkage __visible void hosted_interrupt(struct pt_regs *regs)
+{
+	unsigned long waiting;
+
+	while ((waiting = xchg(hosted_irq_mine, 0)) != 0)
+		hosted_irq_handle(waiting, regs);
+	if (IS_ENABLED(CONFIG_PREEMPTION) && !preempt_count() && need_resched())
+		preempt_schedule_irq();
 }
 
 /*
@@ -109,11 +134,24 @@ void arch_irq_work_raise(void)
 	local_irq_restore(flags);
 }
 
+/* Where the kernel's own code takes an interrupt (kernel/interrupt.S). */
+void hosted_interrupt_entry(void);
+void hosted_interrupt_on(void);
+void hosted_interrupt_out(void);
+void hosted_interrupt_flags(void);
+void hosted_interrupt_return(void);
+
 /*
- * There is nothing to set up: no interrupt controller exists here, and no device with an
- * interrupt line. What interrupts the kernel is an event of the host process (a timer that
- * ran out, another processor's request), which arrives through hosted_irq_pending.
+ * No interrupt controller exists here, and no device with an interrupt line. What interrupts
+ * the kernel is an event of the host process (a timer that ran out, another processor's
+ * request), which arrives through hosted_irq_pending. The host is told where a processor
+ * that runs the kernel's own code takes one.
  */
 void __init init_IRQ(void)
 {
+	hosted_host->interrupt_entry((unsigned long)hosted_interrupt_entry,
+				     (unsigned long)hosted_interrupt_on,
+				     (unsigned long)hosted_interrupt_out,
+				     (unsigned long)hosted_interrupt_flags,
+				     (unsigned long)hosted_interrupt_return);
 }

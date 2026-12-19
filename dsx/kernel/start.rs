@@ -240,6 +240,8 @@ pub struct HostTable {
     /// A piece of the kernel's memory holds pages of one process alone, or does not any more
     /// ([`Spaces::own_piece`]).
     piece_own: unsafe extern "sysv64" fn(at: u64, space: u64),
+    /// Where the kernel's code takes an interrupt (`crate::interrupt`).
+    interrupt_entry: unsafe extern "sysv64" fn(entry: u64, on: u64, out: u64, flags: u64, ret: u64),
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -1227,6 +1229,10 @@ extern "sysv64" fn fault_continue(from: u64, to: u64, at: u64) {
     crate::fault::go_on(from, to, at);
 }
 
+extern "sysv64" fn interrupt_entry(entry: u64, on: u64, out: u64, flags: u64, ret: u64) {
+    crate::interrupt::told(entry, on, out, flags, ret);
+}
+
 /// The range of addresses the kernel maps its own memory in a second time, and the memory.
 ///
 /// The kernel's code is code of this process, so an address the kernel maps a page at has to
@@ -1551,11 +1557,13 @@ extern "sysv64" fn guest_set_extended(thread: u64, at: u64, len: u64) -> u64 {
 }
 
 /// An interrupt waits for the kernel's `processor`: a thread whose code runs on it is brought
-/// back for it. The kernel's timer calls this from its own thread.
+/// back for it, and the processor is brought to it if it runs the kernel's own code. The
+/// kernel's timer calls this from its own thread.
 pub(crate) fn interrupted(processor: usize) {
     if let Some(spaces) = spaces() {
         spaces.interrupt(processor);
     }
+    crate::interrupt::reach(processor);
 }
 
 /// The code the kernel halted with, from whichever processor halted it, with
@@ -1620,9 +1628,11 @@ extern "sysv64" fn processor_start(processor: u64, entry: u64) -> u64 {
         .name(format!("kernel processor {processor}"))
         .spawn(move || {
             set_processor(processor as usize);
+            let begun = crate::interrupt::begin(processor as usize);
             // SAFETY: `entry` is the kernel's, and the table and all it points at live until
             // `run` has waited for this thread.
             unsafe { kernel_enter(entry, table as *const HostTable) };
+            drop(begun);
             tell_fault();
         });
     match spawned {
@@ -1653,7 +1663,9 @@ extern "sysv64" {
 // than a call into the host may need. So each call the table offers moves to the host
 // thread's own stack first, below where it stood when it entered the kernel, and back when
 // the call returns. The arguments are in registers and stay there. Calls do not nest: the
-// host never calls the kernel back.
+// host never calls the kernel back. The processor counts as in the host from the start of the
+// call, and it goes back into the kernel's code through `dsx_kernel_back`, which takes the
+// interrupts that came meanwhile (`crate::interrupt`).
 //
 // A caller that is on the host thread's stack already stays where it is: the kernel's first
 // instructions run there, before it has a stack of its own, and moving up would overwrite
@@ -1692,10 +1704,11 @@ macro_rules! on_the_hosts_stack {
             "call {answer}",
             "mov rsp, rbp",
             "pop rbp",
-            "ret",
+            "jmp {back}",
             from_kernel = sym $from_kernel,
             answer = sym $answer,
-            entered = sym entered_from,
+            entered = sym crate::interrupt::call_entered,
+            back = sym crate::interrupt::dsx_kernel_back,
             near = const ON_THE_HOSTS_STACK,
         );
     )*};
@@ -1784,6 +1797,7 @@ on_the_hosts_stack! {
     table_user_word => user_word;
     table_page_home => page_home;
     table_piece_own => piece_own;
+    table_interrupt_entry => interrupt_entry;
 }
 
 extern "sysv64" {
@@ -1897,6 +1911,7 @@ extern "sysv64" {
     fn table_user_word(thread: u64, address: u64, op: u64, operand: u64, expected: u64) -> u64;
     fn table_page_home(at: u64, space: u64, guest: u64) -> u64;
     fn table_piece_own(at: u64, space: u64);
+    fn table_interrupt_entry(entry: u64, on: u64, out: u64, flags: u64, ret: u64);
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -2041,6 +2056,20 @@ pub fn run_with(
             return Err(StartError::Memory(why));
         }
     };
+    // A processor that runs the kernel's own code is brought to its interrupts as they come.
+    let interrupts = match crate::interrupt::Interrupts::new(
+        address..address + memory.len(),
+        address..address + span as u64,
+        map_start..map_start + mapped.window.len(),
+        time.shared().pending(),
+        time.shared().processors(),
+    ) {
+        Ok(interrupts) => interrupts,
+        Err(why) => {
+            OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
+            return Err(StartError::Memory(why));
+        }
+    };
     TIME.store(
         std::ptr::from_ref(time.shared()).cast_mut(),
         Ordering::Release,
@@ -2150,6 +2179,7 @@ pub fn run_with(
         user_word: table_user_word,
         page_home: table_page_home,
         piece_own: table_piece_own,
+        interrupt_entry: table_interrupt_entry,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());
@@ -2192,7 +2222,9 @@ pub fn run_with(
             time.shared().raise(0, IRQ_POWER);
         }
     }
+    let begun = crate::interrupt::begin(0);
     let first = unsafe { kernel_enter(placed.entry, &table) };
+    drop(begun);
     tell_fault();
     // The kernel ends on every processor before anything it uses goes: a processor that
     // halts the kernel has stopped the others, and their threads leave it.
@@ -2230,6 +2262,8 @@ pub fn run_with(
     SHOWN.store(std::ptr::null_mut(), Ordering::Release);
     TIME.store(std::ptr::null_mut(), Ordering::Release);
     drop(time);
+    // After the timer's thread, the last to bring a processor to an interrupt.
+    drop(interrupts);
     OUTPUT.store(std::ptr::null_mut(), Ordering::Release);
     Ok(match fault {
         Some(fault) => Ended::Faulted(fault),

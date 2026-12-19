@@ -35,9 +35,10 @@ struct pt_regs {
 };
 
 /*
- * Kernel code is never interrupted into a pt_regs of its own: only a guest process has one.
- * An interrupt that the kernel takes while running its own code is given this one, which
- * holds nothing and only says "not a guest process": a guest process always has a code segment.
+ * An interrupt that the host brings to the kernel's own code has a pt_regs of what that code
+ * had, on its stack (kernel/interrupt.S). One that the kernel takes as it turns interrupts on
+ * is given this one, which holds nothing and only says "not a guest process": a guest process
+ * always has a code segment, and the kernel's code has none.
  */
 extern struct pt_regs hosted_kernel_regs;
 #define user_mode(regs)			((regs)->cs != 0)

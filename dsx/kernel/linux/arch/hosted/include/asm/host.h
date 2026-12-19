@@ -545,6 +545,17 @@ struct hosted_host {
 	 * 0 it does not any more.
 	 */
 	void (*piece_own)(unsigned long at, unsigned long space);
+	/*
+	 * Where a processor that runs the kernel's own code with interrupts on goes when one waits
+	 * for it (kernel/interrupt.S). The host turns its interrupts off, writes the flags and the
+	 * address it was at below its stack pointer and its registers as a struct pt_regs below
+	 * those, and has it go on at `entry` with the stack pointer at that record. From `on`, the
+	 * processor takes interrupts again; `out`, `flags` and `ret` are its last three
+	 * instructions. A processor at one of those is not given a second record. The kernel says
+	 * it once, before it first takes interrupts.
+	 */
+	void (*interrupt_entry)(unsigned long entry, unsigned long on, unsigned long out,
+				unsigned long flags, unsigned long ret);
 };
 
 /* A piece of the kernel's memory, which the host gives a process as a whole. */

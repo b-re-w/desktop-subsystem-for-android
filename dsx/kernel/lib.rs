@@ -7,6 +7,7 @@
 //!
 //! - [`image`]: reading the kernel's image and placing it in memory.
 //! - [`fault`]: a fault in the kernel's code, taken and reported instead of ending the process.
+//! - `interrupt`: interrupts that reach a processor while it runs the kernel's own code.
 //! - [`links`]: connections between programs of the guest and programs of the host.
 //! - [`listens`]: where others connect to a program of the guest.
 //! - [`networks`]: the host's addresses, for the guest's programs that ask.
@@ -23,6 +24,8 @@ pub mod datagrams;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod fault;
 pub mod image;
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+mod interrupt;
 pub mod links;
 pub mod listens;
 pub mod networks;

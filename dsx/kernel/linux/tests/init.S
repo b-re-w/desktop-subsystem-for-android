@@ -153,6 +153,15 @@
  * finds that half zeros and the rest as written, and unmaps it all. Memory the kernel frees goes
  * back to the host, and what the program sees stays what it wrote.
  *
+ * Then it checks that the kernel's own code takes interrupts: 39. two threads on two processors
+ * each have the kernel make the other pass a barrier, again and again, at the same time, so that
+ * each waits in the kernel for the other while the other asks it for the same. Without a second
+ * processor it passes over the check.
+ *
+ * Then it checks that the kernel's own code gives way: 40. on one processor, a thread has the
+ * kernel fill a gigabyte with zeros while a thread of the highest priority sleeps two
+ * milliseconds, and the sleeper runs before the filling ends.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -301,6 +310,17 @@
 #define CYCLES		64
 #define CYCLE_PAGES	256
 #define CYCLE_SIZE	(CYCLE_PAGES * PAGE)
+/* The thirty-ninth check: how often each thread has the kernel pass the barrier. */
+#define MEMBARRIER			324
+#define MEMBARRIER_PRIVATE_EXPEDITED	8
+#define MEMBARRIER_REGISTER		16
+#define BARRIERS			10000
+/* The fortieth check: what the kernel fills, as many pieces of one mapping. */
+#define FILL_PIECE	(1 << 20)
+#define FILL_PIECES	1024
+#define A_CHARACTER_DEVICE	0020666
+#define ZERO_DEVICE	0x105		/* 1:5 */
+#define SCHED_FIFO	1
 /* The eighteenth check: how often each thing is done, and where struct stat has what. */
 #define LOOKS		500
 #define O_DIRECTORY	0x10000
@@ -2822,6 +2842,172 @@ probed_fault_after:
 	incl	%r12d
 	cmpl	$CYCLES, %r12d
 	jb	2b
+
+	/*
+	 * 39. Two threads, each on a processor of its own, each have the kernel interrupt the other's
+	 * processor and wait until it answered. The kernel waits with interrupts on, so each answers
+	 * the other while it waits. The checks from here on use the status numbers of the first ones
+	 * again, as there are no more.
+	 */
+	movq	cpus(%rip), %rax
+	bsfq	%rax, %rcx
+	movl	$1, %edx
+	shlq	%cl, %rdx
+	movq	%rdx, first_cpu(%rip)
+	xorq	%rdx, %rax
+	jz	9f			/* one processor: nobody to interrupt */
+	bsfq	%rax, %rcx
+	movl	$1, %edx
+	shlq	%cl, %rdx
+	movq	%rdx, second_cpu(%rip)
+	movl	$MEMBARRIER, %eax
+	movl	$MEMBARRIER_REGISTER, %edi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$9, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$56, %eax		/* clone */
+	movl	$CLONE_THREADS, %edi
+	leaq	stacks + 2 * THREAD_STACK(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jz	barrier_thread
+	movl	$10, %ebx
+	js	failed
+	leaq	first_cpu(%rip), %rdx
+	call	barriers
+	movl	$11, %ebx
+	testq	%rax, %rax
+	jnz	failed
+1:	cmpl	$0, barrier_done(%rip)
+	jne	2f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	1b
+2:	movl	$12, %ebx
+	cmpl	$1, barrier_done(%rip)
+	jne	failed
+9:
+	/*
+	 * 40. Both threads on one processor. The sleeper has the highest priority, so it runs as soon
+	 * as it wakes, and the other is in the kernel then, filling its gigabyte.
+	 */
+	movl	$203, %eax		/* sched_setaffinity */
+	xorl	%edi, %edi
+	movl	$8, %esi
+	leaq	first_cpu(%rip), %rdx
+	syscall
+	movl	$13, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$133, %eax		/* mknod */
+	leaq	zero_path(%rip), %rdi
+	movl	$A_CHARACTER_DEVICE, %esi
+	movl	$ZERO_DEVICE, %edx
+	syscall
+	movl	$14, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open, to read */
+	leaq	zero_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$15, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$FILL_PIECE, %esi
+	movl	$READ_WRITE, %edx
+	movl	$MAP_OWN, %r10d
+	movq	$-1, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$16, %ebx
+	cmpq	$-4095, %rax
+	jae	failed
+	movq	%rax, %r13
+	/* Every page is there before the filling starts, and every piece is the same mapping. */
+	xorl	%ecx, %ecx
+1:	movb	$1, (%r13,%rcx)
+	addq	$PAGE, %rcx
+	cmpq	$FILL_PIECE, %rcx
+	jb	1b
+	leaq	pieces(%rip), %rdi
+	xorl	%ecx, %ecx
+2:	movq	%r13, (%rdi)
+	movq	$FILL_PIECE, 8(%rdi)
+	addq	$16, %rdi
+	incl	%ecx
+	cmpl	$FILL_PIECES, %ecx
+	jb	2b
+	movl	$56, %eax		/* clone */
+	movl	$CLONE_THREADS, %edi
+	leaq	stacks + 3 * THREAD_STACK(%rip), %rsi
+	xorl	%edx, %edx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jz	sleeper
+	movl	$17, %ebx
+	js	failed
+3:	cmpl	$0, sleeper_ready(%rip)
+	jne	4f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	3b
+4:	movl	$19, %eax		/* readv */
+	movq	%r12, %rdi
+	leaq	pieces(%rip), %rsi
+	movl	$FILL_PIECES, %edx
+	syscall
+	movq	%rax, %r14
+	leaq	ended(%rip), %rsi
+	call	now
+	movl	$18, %ebx
+	cmpq	$(FILL_PIECE * FILL_PIECES), %r14
+	jne	failed
+5:	cmpl	$0, woke(%rip)
+	jne	6f
+	movl	$24, %eax		/* sched_yield */
+	syscall
+	jmp	5b
+6:	movl	$19, %ebx
+	cmpl	$1, woke(%rip)
+	jne	failed
+	/* The sleeper woke before the filling ended. */
+	movl	$20, %ebx
+	movq	woke_at(%rip), %rax
+	cmpq	ended(%rip), %rax
+	jl	7f
+	jg	failed
+	movq	woke_at + 8(%rip), %rax
+	cmpq	ended + 8(%rip), %rax
+	jge	failed
+7:	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$FILL_PIECE, %esi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$203, %eax		/* sched_setaffinity: every processor again */
+	xorl	%edi, %edi
+	movl	$8, %esi
+	leaq	cpus(%rip), %rdx
+	syscall
+	movl	$21, %ebx
+	testq	%rax, %rax
+	jnz	failed
+
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -5320,6 +5506,74 @@ turns:
 	jmp	3b
 5:	ret
 
+/*
+ * The thirty-ninth check's second thread: it has the kernel pass the barrier on its processor,
+ * and says how that went in barrier_done, 1 when it did.
+ */
+barrier_thread:
+	leaq	second_cpu(%rip), %rdx
+	call	barriers
+	movl	$1, %ecx
+	testq	%rax, %rax
+	jz	1f
+	movl	$2, %ecx
+1:	movl	%ecx, barrier_done(%rip)
+	movl	$60, %eax		/* exit: this thread alone */
+	xorl	%edi, %edi
+	syscall
+	ud2
+
+/*
+ * Runs on the processor whose mask is at rdx, and has the kernel make every other processor
+ * that runs this program pass a barrier, BARRIERS times. 0, or the result that failed.
+ */
+barriers:
+	movl	$203, %eax		/* sched_setaffinity */
+	xorl	%edi, %edi
+	movl	$8, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	2f
+	movl	$BARRIERS, %r9d
+1:	movl	$MEMBARRIER, %eax
+	movl	$MEMBARRIER_PRIVATE_EXPEDITED, %edi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	2f
+	decl	%r9d
+	jnz	1b
+2:	ret
+
+/*
+ * The fortieth check's sleeper: of the highest priority, it says it is ready, sleeps two
+ * milliseconds and notes when it woke. woke is 1 then, 2 when it could not have its priority.
+ */
+sleeper:
+	movl	$144, %eax		/* sched_setscheduler */
+	xorl	%edi, %edi
+	movl	$SCHED_FIFO, %esi
+	leaq	fifo_priority(%rip), %rdx
+	syscall
+	movl	$2, %ecx
+	testq	%rax, %rax
+	jnz	1f
+	movl	$1, sleeper_ready(%rip)
+	movl	$35, %eax		/* nanosleep */
+	leaq	two_milliseconds(%rip), %rdi
+	xorl	%esi, %esi
+	syscall
+	leaq	woke_at(%rip), %rsi
+	call	now
+	movl	$1, %ecx
+1:	movl	%ecx, woke(%rip)
+	movl	$1, sleeper_ready(%rip)
+	movl	$60, %eax		/* exit: this thread alone */
+	xorl	%edi, %edi
+	syscall
+	ud2
+
 /* Installs the action for the signal in edi. */
 act:
 	movl	$13, %eax		/* rt_sigaction */
@@ -5839,6 +6093,13 @@ inner_name_end:
 line:
 	.ascii	"init: a guest program runs\n"
 line_end:
+zero_path:
+	.asciz	"/dev/zero"
+	.balign	8
+two_milliseconds:
+	.quad	0, 2000000
+fifo_priority:
+	.long	1
 letter:
 	.ascii	"x"
 	.balign	8
@@ -6285,3 +6546,20 @@ regions:
 	.balign	16
 adder_stacks:
 	.skip	MOST_THREADS * THREAD_STACK
+/* The thirty-ninth and fortieth checks. */
+	.balign	8
+first_cpu:
+	.skip	8
+second_cpu:
+	.skip	8
+woke_at:
+	.skip	16
+barrier_done:
+	.skip	4
+sleeper_ready:
+	.skip	4
+woke:
+	.skip	4
+	.balign	16
+pieces:
+	.skip	FILL_PIECES * 16
