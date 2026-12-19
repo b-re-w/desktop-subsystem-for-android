@@ -83,6 +83,9 @@ pub mod frames;
 pub mod gpu;
 pub mod gpu_reset;
 pub mod grown_window;
+#[cfg(windows)]
+#[path = "compositor/hosts.mingw.rs"]
+pub mod hosts;
 pub mod idle_device;
 #[cfg(windows)]
 #[path = "compositor/log.mingw.rs"]
