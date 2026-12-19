@@ -1,42 +1,52 @@
 //! The window host's Dock menu: the app's launcher shortcuts (a messenger's "New chat"),
 //! above the Dock's own items, as a launcher shows them on a long press.
 //!
-//! The shortcuts are the ones the window manager last wrote into the app's bundle
-//! ([`crate::shell::app_stubs::SHORTCUTS_KEY`]). The bundle's `Info.plist` is read again each
-//! time the menu opens, rather than the copy macOS loaded when the program started, so a
-//! shortcut the app published since is there. Choosing one asks the service to start it in
-//! Android, whose task then opens in a window of this program.
+//! The shortcuts are the ones the subsystem last wrote into the app's bundle, which its
+//! [`DockShortcuts`] reads again each time the menu opens, rather than the copy macOS loaded
+//! when the program started, so a shortcut the app published since is there. Choosing one asks
+//! the subsystem to start it in the guest, whose task then opens in a window of this program.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use dsa_host_core::host_api::HostApiClient;
-use dsa_host_unix::socket::UnixLocalConnector;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, Sel};
 use objc2::sel;
 
+use dsa_host_core::host_api::HostApiClient;
+use dsa_host_unix::socket::UnixLocalConnector;
+
 use super::window_host::BUILD;
 use crate::objc::{class, ns_string, string_of};
-use crate::shell::app_stubs::{shortcuts_in, StubShortcut};
+use crate::shell::app_stubs::shortcuts_in;
+use dsx_window::program_names::names;
 
-/// How long the request to start a shortcut may take.
-const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The app the menu is for, and the service's socket.
-struct Place {
-    package: String,
-    host_api: PathBuf,
+/// One of an app's shortcuts, as its Dock menu lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockShortcut {
+    /// The guest's ID of the shortcut.
+    pub id: String,
+    /// What the menu says.
+    pub label: String,
 }
 
-static PLACE: OnceLock<Place> = OnceLock::new();
+/// Where an app's shortcuts come from, and how one is started: the subsystem's part of the Dock
+/// menu.
+pub trait DockShortcuts: Send + Sync {
+    /// The shortcuts written into the app's bundle at `bundle` (its folder) now.
+    fn listed(&self, bundle: &Path) -> Vec<DockShortcut>;
+    /// Starts the shortcut `id`. Called off the main thread.
+    fn start(&self, id: &str) -> Result<(), String>;
+}
+
+static SOURCE: OnceLock<Box<dyn DockShortcuts>> = OnceLock::new();
 
 /// The shortcuts the menu last showed, by their items' tags.
-static SHOWN: Mutex<Vec<StubShortcut>> = Mutex::new(Vec::new());
+static SHOWN: Mutex<Vec<DockShortcut>> = Mutex::new(Vec::new());
 
 /// The shortcuts listed in this program's bundle now.
-fn shortcuts() -> Vec<StubShortcut> {
+fn shortcuts() -> Vec<DockShortcut> {
     let path = unsafe {
         let Ok(bundle_class) = class(c"NSBundle") else {
             return Vec::new();
@@ -50,30 +60,25 @@ fn shortcuts() -> Vec<StubShortcut> {
     if path.is_empty() {
         return Vec::new();
     }
-    std::fs::read_to_string(PathBuf::from(path).join("Contents/Info.plist"))
-        .map(|plist| shortcuts_in(&plist))
+    SOURCE
+        .get()
+        .map(|source| source.listed(&PathBuf::from(path)))
         .unwrap_or_default()
 }
 
-/// Asks the service to start the shortcut `id` of the app, off the main thread.
+/// Starts the shortcut `id` of the app, off the main thread.
 fn start(id: String) {
-    let Some(place) = PLACE.get() else {
-        return;
-    };
-    let (package, host_api) = (place.package.clone(), place.host_api.clone());
     let _ = std::thread::Builder::new()
-        .name("dsa-app-window-shortcut".into())
+        .name(names().thread("shortcut"))
         .spawn(move || {
-            let mut connector = UnixLocalConnector { path: host_api };
-            let started = HostApiClient::connect(&mut connector, BUILD, TIMEOUT)
-                .and_then(|mut client| client.launch_shortcut(&package, &id))
-                .map_err(|e| e.to_string());
-            if let Err(why) = started {
-                eprintln!("dsa-app-window: the shortcut {id:?} of {package} did not start: {why}");
+            let Some(source) = SOURCE.get() else {
+                return;
+            };
+            if let Err(why) = source.start(&id) {
+                names().log(&format!("the shortcut {id:?} did not start: {why}"));
             }
         });
 }
-
 unsafe extern "C-unwind" fn dock_menu(
     _this: &AnyObject,
     _: Sel,
@@ -134,8 +139,9 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
     static CLASS: OnceLock<Result<&'static AnyClass, String>> = OnceLock::new();
     CLASS
         .get_or_init(|| unsafe {
-            let mut builder = ClassBuilder::new(c"DSAAppWindowDelegate", class(c"NSObject")?)
-                .ok_or("the window host's application delegate class is already defined")?;
+            let mut builder =
+                ClassBuilder::new(&names().class("AppWindowDelegate"), class(c"NSObject")?)
+                    .ok_or("the window host's application delegate class is already defined")?;
             builder.add_method(
                 sel!(applicationDockMenu:),
                 dock_menu as unsafe extern "C-unwind" fn(_, _, _) -> _,
@@ -155,13 +161,10 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Gives the application a delegate whose Dock menu lists `package`'s shortcuts, started
-/// through the service at `host_api`. On the main thread, before the application runs.
-pub fn install(package: &str, host_api: PathBuf) -> Result<(), String> {
-    let _ = PLACE.set(Place {
-        package: package.to_string(),
-        host_api,
-    });
+/// Gives the application a delegate whose Dock menu lists the app's shortcuts from `source`,
+/// which also starts them. On the main thread, before the application runs.
+pub fn install(source: Box<dyn DockShortcuts>) -> Result<(), String> {
+    let _ = SOURCE.set(source);
     unsafe {
         let delegate: Option<Retained<AnyObject>> = msg_send![delegate_class()?, new];
         let delegate = delegate.ok_or("no application delegate could be made")?;
@@ -170,4 +173,40 @@ pub fn install(package: &str, host_api: PathBuf) -> Result<(), String> {
         DELEGATE.with(|held| *held.borrow_mut() = Some(delegate));
     }
     Ok(())
+}
+
+/// How long the request to start a shortcut may take.
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// DSA's shortcuts of `package`: the ones the window manager last wrote into the app's bundle
+/// ([`crate::shell::app_stubs::SHORTCUTS_KEY`] in its `Info.plist`), started in Android through
+/// the service at `host_api`.
+pub struct ServiceShortcuts {
+    pub package: String,
+    pub host_api: PathBuf,
+}
+
+impl DockShortcuts for ServiceShortcuts {
+    fn listed(&self, bundle: &Path) -> Vec<DockShortcut> {
+        std::fs::read_to_string(bundle.join("Contents/Info.plist"))
+            .map(|plist| {
+                shortcuts_in(&plist)
+                    .into_iter()
+                    .map(|shortcut| DockShortcut {
+                        id: shortcut.id,
+                        label: shortcut.label,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn start(&self, id: &str) -> Result<(), String> {
+        let mut connector = UnixLocalConnector {
+            path: self.host_api.clone(),
+        };
+        HostApiClient::connect(&mut connector, BUILD, TIMEOUT)
+            .and_then(|mut client| client.launch_shortcut(&self.package, id))
+            .map_err(|e| format!("{e} (of {})", self.package))
+    }
 }
