@@ -617,6 +617,18 @@ Android и его приложения продолжат работать.</val
   <data name="AndroidFilesCard.Description" xml:space="preserve">
     <value>Открывает в проводнике файлы, сохранённые приложениями Android, например фото и загрузки. Android запустится, если он не запущен. Их также открывает пункт Android в области навигации проводника.</value>
   </data>
+  <data name="WinFsp_Missing" xml:space="preserve">
+    <value>WinFsp, который показывает файлы Android в проводнике, не установлен на этом компьютере. Установить сейчас? Windows запросит согласие администратора.</value>
+  </data>
+  <data name="WinFsp_NoPackage" xml:space="preserve">
+    <value>WinFsp, который показывает файлы Android в проводнике, не установлен, а его установщика нет рядом с DSA. Установите DSA заново с помощью программы установки.</value>
+  </data>
+  <data name="WinFsp_Install" xml:space="preserve">
+    <value>Установить WinFsp</value>
+  </data>
+  <data name="WinFsp_Failed" xml:space="preserve">
+    <value>Не удалось установить WinFsp.</value>
+  </data>
   <data name="FilesDropCard.Header" xml:space="preserve">
     <value>Отправка файлов в приложения Android</value>
   </data>

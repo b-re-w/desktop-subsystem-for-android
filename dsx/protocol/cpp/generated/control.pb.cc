@@ -2091,20 +2091,6 @@ struct FileSharingDefaultTypeInternal {
   };
 };
 PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 FileSharingDefaultTypeInternal _FileSharing_default_instance_;
-PROTOBUF_CONSTEXPR AndroidFiles::AndroidFiles(
-    ::_pbi::ConstantInitialized): _impl_{
-    /*decltype(_impl_.token_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
-  , /*decltype(_impl_.port_)*/0u
-  , /*decltype(_impl_._cached_size_)*/{}} {}
-struct AndroidFilesDefaultTypeInternal {
-  PROTOBUF_CONSTEXPR AndroidFilesDefaultTypeInternal()
-      : _instance(::_pbi::ConstantInitialized{}) {}
-  ~AndroidFilesDefaultTypeInternal() {}
-  union {
-    AndroidFiles _instance;
-  };
-};
-PROTOBUF_ATTRIBUTE_NO_DESTROY PROTOBUF_CONSTINIT PROTOBUF_ATTRIBUTE_INIT_PRIORITY1 AndroidFilesDefaultTypeInternal _AndroidFiles_default_instance_;
 PROTOBUF_CONSTEXPR DragItem::DragItem(
     ::_pbi::ConstantInitialized): _impl_{
     /*decltype(_impl_.name_)*/{&::_pbi::fixed_address_empty_string, ::_pbi::ConstantInitialized{}}
@@ -45363,238 +45349,6 @@ void FileSharing::InternalSwap(FileSharing* other) {
 
 std::string FileSharing::GetTypeName() const {
   return "dsa.control.v1.FileSharing";
-}
-
-
-// ===================================================================
-
-class AndroidFiles::_Internal {
- public:
-};
-
-AndroidFiles::AndroidFiles(::PROTOBUF_NAMESPACE_ID::Arena* arena,
-                         bool is_message_owned)
-  : ::PROTOBUF_NAMESPACE_ID::MessageLite(arena, is_message_owned) {
-  SharedCtor(arena, is_message_owned);
-  // @@protoc_insertion_point(arena_constructor:dsa.control.v1.AndroidFiles)
-}
-AndroidFiles::AndroidFiles(const AndroidFiles& from)
-  : ::PROTOBUF_NAMESPACE_ID::MessageLite() {
-  AndroidFiles* const _this = this; (void)_this;
-  new (&_impl_) Impl_{
-      decltype(_impl_.token_){}
-    , decltype(_impl_.port_){}
-    , /*decltype(_impl_._cached_size_)*/{}};
-
-  _internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-  _impl_.token_.InitDefault();
-  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.token_.Set("", GetArenaForAllocation());
-  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-  if (!from._internal_token().empty()) {
-    _this->_impl_.token_.Set(from._internal_token(), 
-      _this->GetArenaForAllocation());
-  }
-  _this->_impl_.port_ = from._impl_.port_;
-  // @@protoc_insertion_point(copy_constructor:dsa.control.v1.AndroidFiles)
-}
-
-inline void AndroidFiles::SharedCtor(
-    ::_pb::Arena* arena, bool is_message_owned) {
-  (void)arena;
-  (void)is_message_owned;
-  new (&_impl_) Impl_{
-      decltype(_impl_.token_){}
-    , decltype(_impl_.port_){0u}
-    , /*decltype(_impl_._cached_size_)*/{}
-  };
-  _impl_.token_.InitDefault();
-  #ifdef PROTOBUF_FORCE_COPY_DEFAULT_STRING
-    _impl_.token_.Set("", GetArenaForAllocation());
-  #endif // PROTOBUF_FORCE_COPY_DEFAULT_STRING
-}
-
-AndroidFiles::~AndroidFiles() {
-  // @@protoc_insertion_point(destructor:dsa.control.v1.AndroidFiles)
-  if (auto *arena = _internal_metadata_.DeleteReturnArena<std::string>()) {
-  (void)arena;
-    return;
-  }
-  SharedDtor();
-}
-
-inline void AndroidFiles::SharedDtor() {
-  GOOGLE_DCHECK(GetArenaForAllocation() == nullptr);
-  _impl_.token_.Destroy();
-}
-
-void AndroidFiles::SetCachedSize(int size) const {
-  _impl_._cached_size_.Set(size);
-}
-
-void AndroidFiles::Clear() {
-// @@protoc_insertion_point(message_clear_start:dsa.control.v1.AndroidFiles)
-  uint32_t cached_has_bits = 0;
-  // Prevent compiler warnings about cached_has_bits being unused
-  (void) cached_has_bits;
-
-  _impl_.token_.ClearToEmpty();
-  _impl_.port_ = 0u;
-  _internal_metadata_.Clear<std::string>();
-}
-
-const char* AndroidFiles::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx) {
-#define CHK_(x) if (PROTOBUF_PREDICT_FALSE(!(x))) goto failure
-  while (!ctx->Done(&ptr)) {
-    uint32_t tag;
-    ptr = ::_pbi::ReadTag(ptr, &tag);
-    switch (tag >> 3) {
-      // uint32 port = 1;
-      case 1:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 8)) {
-          _impl_.port_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint32(&ptr);
-          CHK_(ptr);
-        } else
-          goto handle_unusual;
-        continue;
-      // string token = 2;
-      case 2:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
-          auto str = _internal_mutable_token();
-          ptr = ::_pbi::InlineGreedyStringParser(str, ptr, ctx);
-          CHK_(ptr);
-          CHK_(::_pbi::VerifyUTF8(str, nullptr));
-        } else
-          goto handle_unusual;
-        continue;
-      default:
-        goto handle_unusual;
-    }  // switch
-  handle_unusual:
-    if ((tag == 0) || ((tag & 7) == 4)) {
-      CHK_(ptr);
-      ctx->SetLastTag(tag);
-      goto message_done;
-    }
-    ptr = UnknownFieldParse(
-        tag,
-        _internal_metadata_.mutable_unknown_fields<std::string>(),
-        ptr, ctx);
-    CHK_(ptr != nullptr);
-  }  // while
-message_done:
-  return ptr;
-failure:
-  ptr = nullptr;
-  goto message_done;
-#undef CHK_
-}
-
-uint8_t* AndroidFiles::_InternalSerialize(
-    uint8_t* target, ::PROTOBUF_NAMESPACE_ID::io::EpsCopyOutputStream* stream) const {
-  // @@protoc_insertion_point(serialize_to_array_start:dsa.control.v1.AndroidFiles)
-  uint32_t cached_has_bits = 0;
-  (void) cached_has_bits;
-
-  // uint32 port = 1;
-  if (this->_internal_port() != 0) {
-    target = stream->EnsureSpace(target);
-    target = ::_pbi::WireFormatLite::WriteUInt32ToArray(1, this->_internal_port(), target);
-  }
-
-  // string token = 2;
-  if (!this->_internal_token().empty()) {
-    ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::VerifyUtf8String(
-      this->_internal_token().data(), static_cast<int>(this->_internal_token().length()),
-      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::SERIALIZE,
-      "dsa.control.v1.AndroidFiles.token");
-    target = stream->WriteStringMaybeAliased(
-        2, this->_internal_token(), target);
-  }
-
-  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
-    target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
-        static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
-  }
-  // @@protoc_insertion_point(serialize_to_array_end:dsa.control.v1.AndroidFiles)
-  return target;
-}
-
-size_t AndroidFiles::ByteSizeLong() const {
-// @@protoc_insertion_point(message_byte_size_start:dsa.control.v1.AndroidFiles)
-  size_t total_size = 0;
-
-  uint32_t cached_has_bits = 0;
-  // Prevent compiler warnings about cached_has_bits being unused
-  (void) cached_has_bits;
-
-  // string token = 2;
-  if (!this->_internal_token().empty()) {
-    total_size += 1 +
-      ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::StringSize(
-        this->_internal_token());
-  }
-
-  // uint32 port = 1;
-  if (this->_internal_port() != 0) {
-    total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_port());
-  }
-
-  if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
-    total_size += _internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size();
-  }
-  int cached_size = ::_pbi::ToCachedSize(total_size);
-  SetCachedSize(cached_size);
-  return total_size;
-}
-
-void AndroidFiles::CheckTypeAndMergeFrom(
-    const ::PROTOBUF_NAMESPACE_ID::MessageLite& from) {
-  MergeFrom(*::_pbi::DownCast<const AndroidFiles*>(
-      &from));
-}
-
-void AndroidFiles::MergeFrom(const AndroidFiles& from) {
-  AndroidFiles* const _this = this;
-  // @@protoc_insertion_point(class_specific_merge_from_start:dsa.control.v1.AndroidFiles)
-  GOOGLE_DCHECK_NE(&from, _this);
-  uint32_t cached_has_bits = 0;
-  (void) cached_has_bits;
-
-  if (!from._internal_token().empty()) {
-    _this->_internal_set_token(from._internal_token());
-  }
-  if (from._internal_port() != 0) {
-    _this->_internal_set_port(from._internal_port());
-  }
-  _this->_internal_metadata_.MergeFrom<std::string>(from._internal_metadata_);
-}
-
-void AndroidFiles::CopyFrom(const AndroidFiles& from) {
-// @@protoc_insertion_point(class_specific_copy_from_start:dsa.control.v1.AndroidFiles)
-  if (&from == this) return;
-  Clear();
-  MergeFrom(from);
-}
-
-bool AndroidFiles::IsInitialized() const {
-  return true;
-}
-
-void AndroidFiles::InternalSwap(AndroidFiles* other) {
-  using std::swap;
-  auto* lhs_arena = GetArenaForAllocation();
-  auto* rhs_arena = other->GetArenaForAllocation();
-  _internal_metadata_.InternalSwap(&other->_internal_metadata_);
-  ::PROTOBUF_NAMESPACE_ID::internal::ArenaStringPtr::InternalSwap(
-      &_impl_.token_, lhs_arena,
-      &other->_impl_.token_, rhs_arena
-  );
-  swap(_impl_.port_, other->_impl_.port_);
-}
-
-std::string AndroidFiles::GetTypeName() const {
-  return "dsa.control.v1.AndroidFiles";
 }
 
 
@@ -92079,7 +91833,6 @@ class Envelope::_Internal {
   static const ::dsa::control::v1::GamepadState& gamepad_state(const Envelope* msg);
   static const ::dsa::control::v1::GamepadRumble& gamepad_rumble(const Envelope* msg);
   static const ::dsa::control::v1::FileSharing& file_sharing(const Envelope* msg);
-  static const ::dsa::control::v1::AndroidFiles& android_files(const Envelope* msg);
   static const ::dsa::control::v1::DragOut& drag_out(const Envelope* msg);
   static const ::dsa::control::v1::DragOffer& drag_offer(const Envelope* msg);
   static const ::dsa::control::v1::DragRead& drag_read(const Envelope* msg);
@@ -92844,10 +92597,6 @@ Envelope::_Internal::gamepad_rumble(const Envelope* msg) {
 const ::dsa::control::v1::FileSharing&
 Envelope::_Internal::file_sharing(const Envelope* msg) {
   return *msg->_impl_.body_.file_sharing_;
-}
-const ::dsa::control::v1::AndroidFiles&
-Envelope::_Internal::android_files(const Envelope* msg) {
-  return *msg->_impl_.body_.android_files_;
 }
 const ::dsa::control::v1::DragOut&
 Envelope::_Internal::drag_out(const Envelope* msg) {
@@ -95734,21 +95483,6 @@ void Envelope::set_allocated_file_sharing(::dsa::control::v1::FileSharing* file_
   }
   // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.file_sharing)
 }
-void Envelope::set_allocated_android_files(::dsa::control::v1::AndroidFiles* android_files) {
-  ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
-  clear_body();
-  if (android_files) {
-    ::PROTOBUF_NAMESPACE_ID::Arena* submessage_arena =
-      ::PROTOBUF_NAMESPACE_ID::Arena::InternalGetOwningArena(android_files);
-    if (message_arena != submessage_arena) {
-      android_files = ::PROTOBUF_NAMESPACE_ID::internal::GetOwnedMessage(
-          message_arena, android_files, submessage_arena);
-    }
-    set_has_android_files();
-    _impl_.body_.android_files_ = android_files;
-  }
-  // @@protoc_insertion_point(field_set_allocated:dsa.control.v1.Envelope.android_files)
-}
 void Envelope::set_allocated_drag_out(::dsa::control::v1::DragOut* drag_out) {
   ::PROTOBUF_NAMESPACE_ID::Arena* message_arena = GetArenaForAllocation();
   clear_body();
@@ -98026,11 +97760,6 @@ Envelope::Envelope(const Envelope& from)
           from._internal_file_sharing());
       break;
     }
-    case kAndroidFiles: {
-      _this->_internal_mutable_android_files()->::dsa::control::v1::AndroidFiles::MergeFrom(
-          from._internal_android_files());
-      break;
-    }
     case kDragOut: {
       _this->_internal_mutable_drag_out()->::dsa::control::v1::DragOut::MergeFrom(
           from._internal_drag_out());
@@ -99547,12 +99276,6 @@ void Envelope::clear_body() {
     case kFileSharing: {
       if (GetArenaForAllocation() == nullptr) {
         delete _impl_.body_.file_sharing_;
-      }
-      break;
-    }
-    case kAndroidFiles: {
-      if (GetArenaForAllocation() == nullptr) {
-        delete _impl_.body_.android_files_;
       }
       break;
     }
@@ -101234,14 +100957,6 @@ const char* Envelope::_InternalParse(const char* ptr, ::_pbi::ParseContext* ctx)
       case 290:
         if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 18)) {
           ptr = ctx->ParseMessage(_internal_mutable_file_sharing(), ptr);
-          CHK_(ptr);
-        } else
-          goto handle_unusual;
-        continue;
-      // .dsa.control.v1.AndroidFiles android_files = 291;
-      case 291:
-        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 26)) {
-          ptr = ctx->ParseMessage(_internal_mutable_android_files(), ptr);
           CHK_(ptr);
         } else
           goto handle_unusual;
@@ -103233,13 +102948,6 @@ uint8_t* Envelope::_InternalSerialize(
     target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
       InternalWriteMessage(290, _Internal::file_sharing(this),
         _Internal::file_sharing(this).GetCachedSize(), target, stream);
-  }
-
-  // .dsa.control.v1.AndroidFiles android_files = 291;
-  if (_internal_has_android_files()) {
-    target = ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::
-      InternalWriteMessage(291, _Internal::android_files(this),
-        _Internal::android_files(this).GetCachedSize(), target, stream);
   }
 
   // .dsa.control.v1.SystemSettings system_settings = 340;
@@ -105310,13 +105018,6 @@ size_t Envelope::ByteSizeLong() const {
           *_impl_.body_.file_sharing_);
       break;
     }
-    // .dsa.control.v1.AndroidFiles android_files = 291;
-    case kAndroidFiles: {
-      total_size += 2 +
-        ::PROTOBUF_NAMESPACE_ID::internal::WireFormatLite::MessageSize(
-          *_impl_.body_.android_files_);
-      break;
-    }
     // .dsa.control.v1.DragOut drag_out = 350;
     case kDragOut: {
       total_size += 2 +
@@ -106843,11 +106544,6 @@ void Envelope::MergeFrom(const Envelope& from) {
           from._internal_file_sharing());
       break;
     }
-    case kAndroidFiles: {
-      _this->_internal_mutable_android_files()->::dsa::control::v1::AndroidFiles::MergeFrom(
-          from._internal_android_files());
-      break;
-    }
     case kDragOut: {
       _this->_internal_mutable_drag_out()->::dsa::control::v1::DragOut::MergeFrom(
           from._internal_drag_out());
@@ -107881,10 +107577,6 @@ Arena::CreateMaybeMessage< ::dsa::control::v1::FileProgress >(Arena* arena) {
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::FileSharing*
 Arena::CreateMaybeMessage< ::dsa::control::v1::FileSharing >(Arena* arena) {
   return Arena::CreateMessageInternal< ::dsa::control::v1::FileSharing >(arena);
-}
-template<> PROTOBUF_NOINLINE ::dsa::control::v1::AndroidFiles*
-Arena::CreateMaybeMessage< ::dsa::control::v1::AndroidFiles >(Arena* arena) {
-  return Arena::CreateMessageInternal< ::dsa::control::v1::AndroidFiles >(arena);
 }
 template<> PROTOBUF_NOINLINE ::dsa::control::v1::DragItem*
 Arena::CreateMaybeMessage< ::dsa::control::v1::DragItem >(Arena* arena) {

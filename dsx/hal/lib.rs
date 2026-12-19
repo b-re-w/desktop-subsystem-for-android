@@ -38,6 +38,8 @@
 //! - [`render_gpu`]: which GPU the user wants the host renderer on, and the request for it.
 //! - [`sensors`]: the host's motion, light and environment sensors, read by the guest's sensors
 //!   HAL.
+//! - [`self_run`]: what a HAL asks of a child of its own program, which every program serving
+//!   the HALs answers.
 //! - [`video`]: the guest's video, decoded on the host's hardware decoder, with
 //!   [`video_keyframe`], [`video_layout`], [`video_nal`], [`video_restore`] and [`video_slots`].
 
@@ -65,6 +67,7 @@ pub mod print;
 pub mod print_job;
 pub mod print_region;
 pub mod render_gpu;
+pub mod self_run;
 pub mod sensors;
 pub mod video;
 pub mod video_keyframe;

@@ -23,6 +23,7 @@ path = "src/su.rs"
 dsa-ext4.workspace = true
 dsa-transport.workspace = true
 dsa-protocol.workspace = true
+dsx-files.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 dsa-guest-transport = { path = "../transport" }

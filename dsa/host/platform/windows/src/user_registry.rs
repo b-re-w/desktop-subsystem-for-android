@@ -85,7 +85,7 @@ fn remove_from(classes: HKEY) -> Vec<String> {
         &[PROTOCOL, OLD_PROTOCOL],
         &[APP_ID_PREFIX, OLD_APP_ID_PREFIX],
     );
-    // "Android" in Explorer's navigation pane, with the user's key for the files door.
+    // "Android" in Explorer's navigation pane.
     if let Err(why) = delete_tree(classes, &crate::android_files::navigation_key()) {
         problems.push(why);
     }

@@ -617,6 +617,18 @@ Android 與其應用程式會繼續執行。</value>
   <data name="AndroidFilesCard.Description" xml:space="preserve">
     <value>在檔案總管中開啟 Android 應用程式儲存的檔案，例如相片與下載項目。若 Android 未在執行，會先啟動它。也可以從檔案總管瀏覽窗格中的 Android 開啟這些檔案。</value>
   </data>
+  <data name="WinFsp_Missing" xml:space="preserve">
+    <value>在檔案總管中顯示 Android 檔案的 WinFsp 未安裝在這部電腦上。要現在安裝嗎？Windows 會要求系統管理員核准。</value>
+  </data>
+  <data name="WinFsp_NoPackage" xml:space="preserve">
+    <value>在檔案總管中顯示 Android 檔案的 WinFsp 未安裝，DSA 旁邊也沒有它的安裝程式。請用安裝程式重新安裝 DSA。</value>
+  </data>
+  <data name="WinFsp_Install" xml:space="preserve">
+    <value>安裝 WinFsp</value>
+  </data>
+  <data name="WinFsp_Failed" xml:space="preserve">
+    <value>無法安裝 WinFsp。</value>
+  </data>
   <data name="FilesDropCard.Header" xml:space="preserve">
     <value>傳送檔案給 Android 應用程式</value>
   </data>

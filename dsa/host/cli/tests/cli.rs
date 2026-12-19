@@ -5026,20 +5026,6 @@ fn fr31_dsa_reset_data_says_what_is_lost_and_resets_only_with_yes() {
 }
 
 #[test]
-fn fr29_android_files_open_as_a_dav_location_on_linux() {
-    assert_eq!(
-        dsa_cli::dav_location("http://127.0.0.1:50000/token/"),
-        "dav://127.0.0.1:50000/token/"
-    );
-    assert_eq!(dsa_cli::dav_location("dav://a/"), "dav://a/");
-    #[cfg(target_os = "linux")]
-    assert_eq!(
-        dsa_cli::files_path("http://127.0.0.1:50000/token/"),
-        "dav://127.0.0.1:50000/token/"
-    );
-}
-
-#[test]
 fn fr15_settings_say_where_program_updates_come_from() {
     use dsa_host_core::android_api::SettingsReport;
     use dsa_host_core::host_api::ServiceFacts;
@@ -5985,4 +5971,20 @@ fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_m
         text.contains("Developer mode: off (adb port 58526) [managed by your organization]"),
         "{text}"
     );
+}
+
+#[test]
+fn fr29_dsa_files_says_whether_winfsp_is_installed_without_the_service() {
+    let asked = dsa_cli::parse(&args("files winfsp --json")).unwrap();
+    assert_eq!(asked.command, Cmd::FilesWinFsp);
+    let install = dsa_cli::parse(&args("files install-winfsp")).unwrap();
+    assert_eq!(install.command, Cmd::FilesInstallWinFsp);
+    // Answered here: the service is never reached.
+    let mut nothing = dsa_cli::connector(Some("dsa-no-such-endpoint")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&dsa_cli::run_with_starter(&asked, &mut *nothing, None).unwrap())
+            .unwrap();
+    assert_eq!(json["needed"], cfg!(windows));
+    assert!(json["installed"].is_boolean());
+    assert!(dsa_cli::USAGE.contains("files [open | winfsp | install-winfsp]"));
 }

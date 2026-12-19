@@ -54,9 +54,7 @@
 //!   platform's switch ([`Router::on_power_off`]) has init power the VM off instead.
 //! - The host's `FileSharing` goes to the platform's file sharing switch
 //!   ([`Router::on_file_sharing`]), which has init mount or take away the host's folders, and
-//!   on to the listeners too: the agent has the media scanner look at the folders. Its
-//!   `AndroidFiles` goes to the switch alone ([`Router::on_android_files`]), which has init
-//!   serve the shared storage to the host.
+//!   on to the listeners too: the agent has the media scanner look at the folders.
 //! - The host's `HostCertificates` goes to the platform's certificate installer
 //!   ([`Router::on_host_certificates`]), which adds the roots the host names to Android's
 //!   system certificates and takes away those it no longer names, and then on to the
@@ -92,8 +90,8 @@ use std::time::Duration;
 
 use dsa_protocol::control::envelope::Body;
 use dsa_protocol::control::{
-    AddonImage, AddonImagePart, AddonImageRead, AndroidFiles, ArmTranslationState, BluetoothUse,
-    Envelope, FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestDiskSpace, GuestMemory,
+    AddonImage, AddonImagePart, AddonImageRead, ArmTranslationState, BluetoothUse, Envelope,
+    FileSharing, GappsState, GoogleDeviceId, GuestBoot, GuestDiskSpace, GuestMemory,
     GuestSharedMemory, HostCertificates, LocationRequest, PowerHintKind, RootElevationConfig,
 };
 
@@ -450,8 +448,6 @@ pub struct Router {
     power_off: Option<PowerOffSwitch>,
     /// Mounts or takes away the host's folders, as the host says.
     file_sharing: Option<FileSharingSwitch>,
-    /// Serves the shared storage to the host, as the host asks.
-    android_files: Option<AndroidFilesSwitch>,
     /// Adds the host's root certificates to Android's system certificates.
     host_certificates: Option<HostCertificatesSwitch>,
     /// Hands the memory the host shares with the guest to the kernel.
@@ -532,9 +528,6 @@ type PowerOffSwitch = Box<dyn Fn() + Send + Sync>;
 /// Mounts the host's folders the host shares, and takes the others away.
 type FileSharingSwitch = Box<dyn Fn(&FileSharing) + Send + Sync>;
 
-/// Serves the shared storage to the host on the port, with the token, it names.
-type AndroidFilesSwitch = Box<dyn Fn(&AndroidFiles) + Send + Sync>;
-
 /// Makes Android's system certificates hold the host's root certificates it names.
 type HostCertificatesSwitch = Box<dyn Fn(&HostCertificates) + Send + Sync>;
 
@@ -574,7 +567,6 @@ impl Router {
             device_port: None,
             power_off: None,
             file_sharing: None,
-            android_files: None,
             host_certificates: None,
             shared_memory: None,
             arm_translation: None,
@@ -761,15 +753,6 @@ impl Router {
         switch: impl Fn(&FileSharing) + Send + Sync + 'static,
     ) -> Router {
         self.file_sharing = Some(Box::new(switch));
-        self
-    }
-
-    /// Hands the host's request for the shared storage to `switch`.
-    pub fn on_android_files(
-        mut self,
-        switch: impl Fn(&AndroidFiles) + Send + Sync + 'static,
-    ) -> Router {
-        self.android_files = Some(Box::new(switch));
         self
     }
 
@@ -1264,13 +1247,6 @@ impl Router {
         }
         if let Some(Body::PowerOff(off)) = &body {
             self.host_stops_android(off.at_once, frame);
-            return;
-        }
-        if let Some(Body::AndroidFiles(files)) = &body {
-            // For the daemon alone, like developer mode.
-            if let Some(switch) = &self.android_files {
-                switch(files);
-            }
             return;
         }
         if let Some(Body::FileSharing(sharing)) = &body {

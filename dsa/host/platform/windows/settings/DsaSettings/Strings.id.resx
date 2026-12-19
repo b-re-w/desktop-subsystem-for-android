@@ -617,6 +617,18 @@ Layanan DSA dimulai ulang setelah penyiapan selesai.</value>
   <data name="AndroidFilesCard.Description" xml:space="preserve">
     <value>Membuka file yang disimpan aplikasi Android, seperti foto dan unduhan, di File Explorer. Android dimulai jika tidak berjalan. Android di panel navigasi File Explorer juga membukanya.</value>
   </data>
+  <data name="WinFsp_Missing" xml:space="preserve">
+    <value>WinFsp, yang menampilkan file Android di File Explorer, belum terpasang di komputer ini. Pasang sekarang? Windows akan meminta persetujuan administrator.</value>
+  </data>
+  <data name="WinFsp_NoPackage" xml:space="preserve">
+    <value>WinFsp, yang menampilkan file Android di File Explorer, belum terpasang, dan penginstalnya tidak ada di samping DSA. Pasang ulang DSA dengan program penyiapannya.</value>
+  </data>
+  <data name="WinFsp_Install" xml:space="preserve">
+    <value>Pasang WinFsp</value>
+  </data>
+  <data name="WinFsp_Failed" xml:space="preserve">
+    <value>WinFsp tidak dapat dipasang.</value>
+  </data>
   <data name="FilesDropCard.Header" xml:space="preserve">
     <value>Kirim file ke aplikasi Android</value>
   </data>

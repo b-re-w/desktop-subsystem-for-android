@@ -145,8 +145,8 @@ fn main() -> ExitCode {
     use std::io::Write;
 
     let given: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // The video decoders ask a child of this program which formats this computer decodes.
-    if let Some(answer) = devices::probe(&given) {
+    // The video decoders and the cameras ask a child of this program what this computer has.
+    if let Some(answer) = devices::child_answer(&given) {
         print!("{answer}");
         return ExitCode::SUCCESS;
     }

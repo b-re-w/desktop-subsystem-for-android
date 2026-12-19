@@ -221,16 +221,9 @@ pub trait UserAndroid: UserGuest<Subsystem = Dsa> {
             "this Android does not take files".into(),
         ))
     }
-    /// The address (a WebDAV URL on the loopback address) the host's file manager opens this
-    /// Android's shared storage at. It starts this Android when it is stopped.
+    /// Where the host's programs open this Android's whole file tree by path
+    /// (`\\dsx\Android` on Windows). It starts this Android when it is stopped.
     fn android_files(&self) -> Result<String, String> {
-        Err("this Android does not show its files on the host".into())
-    }
-    /// As [`UserAndroid::android_files`], with the shared storage served under `token`, the
-    /// first segment of every path, instead of one the session makes up. The files door uses
-    /// the user's own key here, so the address it keeps does not change between sessions.
-    fn android_files_with_token(&self, token: &str) -> Result<String, String> {
-        let _ = token;
         Err("this Android does not show its files on the host".into())
     }
     /// The notifications of this Android from now on. `None` when it does not report them.
@@ -798,10 +791,6 @@ impl UserAndroid for Session {
 
     fn android_files(&self) -> Result<String, String> {
         Session::android_files(self)
-    }
-
-    fn android_files_with_token(&self, token: &str) -> Result<String, String> {
-        Session::android_files_with_token(self, token)
     }
 
     fn watch_notifications(&self) -> Option<Receiver<NotificationEvent>> {
@@ -1422,8 +1411,8 @@ impl HostApiClient {
         identity_report(self.exchange(body, self.timeout())?)
     }
 
-    /// The address (a WebDAV URL on the loopback address) the host's file manager opens the
-    /// caller's Android shared storage at. The service starts the caller's Android when it is
+    /// The path every program of the caller opens their Android's whole file tree at
+    /// (`\\dsx\Android` on Windows). The service starts the caller's Android when it is
     /// stopped.
     pub fn android_files(&mut self) -> Result<String, ClientError> {
         let body = request::Body::GetAndroidFiles(types::GetAndroidFiles {});

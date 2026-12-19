@@ -56,7 +56,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::{VARIANT, VT_R4};
 
-use crate::camera::{frame_rate, LIST_ARGUMENT};
+use crate::camera::frame_rate;
 use crate::video_layout::picture_from_planes;
 
 /// Whether the camera consent values Windows keeps (`Value` under the `webcam` consent
@@ -631,9 +631,9 @@ impl Drop for CameraChanges {
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Lists the cameras in this process and returns them as text, one line each: what the
-/// host program runs when started with [`LIST_ARGUMENT`]. The cameras of `known` are not
-/// opened, and are listed with no modes; the caller has them. Lines on why a camera is not
-/// offered go to the standard error.
+/// host program runs when started with [`LIST_ARGUMENT`](crate::camera::LIST_ARGUMENT). The
+/// cameras of `known` are not opened, and are listed with no modes; the caller has them. Lines
+/// on why a camera is not offered go to the standard error.
 pub fn list_here(known: &[String]) -> String {
     let cameras = MediaFoundationCameras::new(Box::new(|line: &str| eprintln!("{line}")));
     {
@@ -647,7 +647,7 @@ pub fn list_here(known: &[String]) -> String {
 
 /// The computer's cameras, through Media Foundation.
 ///
-/// They are listed in a child process ([`LIST_ARGUMENT`](LIST_ARGUMENT)), so the
+/// They are listed in a child process ([`LIST_ARGUMENT`](crate::camera::LIST_ARGUMENT)), so the
 /// camera stack loads into this one only when an app opens a camera. The modes of each
 /// camera are found the first time it is listed, by opening it once, and kept while it
 /// stays plugged in; listing again opens no camera.
@@ -724,7 +724,7 @@ impl MediaFoundationCameras {
 
 impl Cameras for MediaFoundationCameras {
     fn list(&self) -> Vec<Camera> {
-        let mut args = vec![LIST_ARGUMENT.to_string()];
+        let mut args = vec![crate::self_run::SelfRun::Cameras.argument().to_string()];
         args.extend(
             self.modes
                 .lock()

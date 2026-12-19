@@ -686,22 +686,30 @@ request is served impersonating the signed-in user (`dsx/files/file_share.mingw.
 user's own rights. Names that leave a folder (`..`, separators, device names) and links that
 point outside it are refused.
 
-The other way, Android's shared storage opens in Explorer from the "Android files" button in
-DSA Settings or `dsa files open`. It has no Start menu entry, so Windows search does not find
-it. The guest serves its storage as WebDAV on vsock port 5591, the service bridges a loopback port to it, and Explorer
-opens it through Windows' WebDAV redirector as `\\127.0.0.1@<port>\<token>`
-(`src/android_files.rs`). The token changes with each session. The redirector is the WebClient
-service, which Windows starts the first time such a path is opened.
+The other way, Android's whole file tree is at `\\dsx\Android`, a path every program opens, as
+WSL's distributions are at `\\wsl$`. The service shows it with WinFsp
+(`dsx/files/guest_view.mingw.rs`): each request goes to the Android of the account that made
+it, so an account sees only its own Android there. Inside Android, a program of the guest serves
+the tree as Android's `media_rw` user, so Android decides what may be done: the system is read
+only, apps' data does not open, and the shared storage (`sdcard`) is read and written, with
+Android's own owner and modes. Nothing is cached on Windows. The "Android files" button in DSA
+Settings and `dsa files open` start Android when it is stopped and open the path in Explorer.
+It has no Start menu entry, so Windows search does not find it.
 
-Android's storage also has its own entry, "Android", in Explorer's navigation pane, directly
-below WSL's "Linux" (`SortOrderIndex` 120 to its 119). It is a shell folder shortcut whose target is the service's files door,
-`\\127.0.0.1@47591\<key>`: one loopback port the service opens when it starts, so the address
-holds while Android is stopped and across restarts. Opening it starts Android and waits for its
-storage. The key is the user's own, made by the window manager the first time it runs and kept
-beside the entry in the user's classes (`HKCU\Software\Classes\CLSID\{6F1D4E2A-...}`), which
-only that user and the service can read; the door answers a key nobody has with 403. The
-installer registers the entry for the machine and uninstalling removes it, with each user's own
-copy.
+The path also has its own entry, "Android", in Explorer's navigation pane, directly below WSL's
+"Linux" (`SortOrderIndex` 120 to its 119): a shell folder shortcut whose target is
+`\\dsx\Android`. Opening it does not start a stopped Android, since Explorer itself and search
+indexers open it too. The installer registers the entry for the machine, the window manager
+corrects each user's own copy, and uninstalling removes both.
+
+setup.exe installs WinFsp's official package (the version and SHA-256 `installer/winfsp.json`
+pins) before DSA's own, unless the computer has that version of WinFsp or a newer one already.
+Uninstalling DSA leaves WinFsp, which other programs may use; its own entry in the installed
+programs removes it. Without WinFsp, the "Android files" button offers to install it from
+`winfsp.msi` in DSA's program folder.
+
+WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos.
+<https://github.com/winfsp/winfsp>
 
 The Start menu entry opens the same place, and checks first that it answers: given a path that
 does not answer, Explorer opens the user's Documents instead and says nothing, so DSA shows an

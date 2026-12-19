@@ -365,7 +365,8 @@ public class ViewModelTests
         var cli = new FakeCli()
             .Answer("settings --json", Settings)
             .Fail("gpus --json", "dsa: no GPU list")
-            .Answer("files open --json", "{\"url\":\"http://127.0.0.1:5/t/\",\"path\":\"\\\\\\\\127.0.0.1@5\\\\t\"}");
+            .Answer("files winfsp --json", WinFspInstalled)
+            .Answer("files open --json", "{\"path\":\"\\\\\\\\dsx\\\\Android\"}");
         var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
         await vm.LoadAsync();
         await vm.OpenAndroidFilesAsync();
@@ -375,11 +376,72 @@ public class ViewModelTests
         var failing = new FakeCli()
             .Answer("settings --json", Settings)
             .Fail("gpus --json", "dsa: no GPU list")
+            .Answer("files winfsp --json", WinFspInstalled)
             .Fail("files open --json", "dsa: this host cannot reach Android's files");
         var broken = new SettingsViewModel(new DsaService(failing), new KeyText());
         await broken.LoadAsync();
         await broken.OpenAndroidFilesAsync();
         Assert.True(broken.HasError);
+    }
+
+    private const string WinFspInstalled = "{\"needed\":true,\"installed\":true,\"package\":null}";
+
+    private const string WinFspMissing =
+        "{\"needed\":true,\"installed\":false,\"package\":\"C:\\\\Program Files\\\\DSA\\\\winfsp.msi\"}";
+
+    /// <summary>Answers the WinFsp dialog and the administrator prompt as a test sets.</summary>
+    private sealed class FakeWinFspUi : IWinFspUi
+    {
+        public bool Confirm { get; init; } = true;
+        public ElevatedRun Run { get; init; } = new(0, false, null);
+        public List<string> Ran { get; } = new();
+
+        public Task<bool> ConfirmAsync(string title, string text, string action) => Task.FromResult(Confirm);
+
+        public Task<ElevatedRun> RunElevatedAsync(IReadOnlyList<string> args)
+        {
+            Ran.Add(string.Join(" ", args));
+            return Task.FromResult(Run);
+        }
+    }
+
+    [Fact]
+    public async Task Fr29_without_winfsp_the_android_files_button_offers_to_install_it_then_opens_them()
+    {
+        var cli = new FakeCli()
+            .Answer("settings --json", Settings)
+            .Fail("gpus --json", "dsa: no GPU list")
+            .Answer("files winfsp --json", WinFspMissing)
+            .Answer("files open --json", "{\"path\":\"x\"}");
+        var vm = new SettingsViewModel(new DsaService(cli), new KeyText());
+        await vm.LoadAsync();
+        var ui = new FakeWinFspUi();
+        await vm.OpenAndroidFilesAsync(ui);
+        Assert.Equal(new[] { "files install-winfsp" }, ui.Ran);
+        Assert.Contains("files open --json", cli.Calls);
+        Assert.False(vm.HasError);
+
+        // Declined at the dialog: nothing is installed or opened, and nothing is an error.
+        var declinedCli = new FakeCli()
+            .Answer("settings --json", Settings)
+            .Fail("gpus --json", "dsa: no GPU list")
+            .Answer("files winfsp --json", WinFspMissing);
+        var declined = new SettingsViewModel(new DsaService(declinedCli), new KeyText());
+        await declined.LoadAsync();
+        var no = new FakeWinFspUi { Confirm = false };
+        await declined.OpenAndroidFilesAsync(no);
+        Assert.Empty(no.Ran);
+        Assert.DoesNotContain("files open --json", declinedCli.Calls);
+        Assert.False(declined.HasError);
+
+        // An installation that fails says so.
+        var failing = new SettingsViewModel(new DsaService(new FakeCli()
+            .Answer("settings --json", Settings)
+            .Fail("gpus --json", "dsa: no GPU list")
+            .Answer("files winfsp --json", WinFspMissing)), new KeyText());
+        await failing.LoadAsync();
+        await failing.OpenAndroidFilesAsync(new FakeWinFspUi { Run = new(1, false, null) });
+        Assert.True(failing.HasError);
     }
 
     [Fact]

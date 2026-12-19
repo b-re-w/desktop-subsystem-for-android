@@ -210,7 +210,8 @@ dsa logs collect -o diag.zip        # 문제 보고에 필요한 모든 것을 z
 - 바탕 화면에 놓는 Android 위젯. 위젯마다 자기 창이 있습니다.
 - 양방향 텍스트와 이미지 클립보드, Windows 브라우저로 여는 웹 링크, Android 앱으로 열고 공유하는
   Windows 파일, Android와 공유하는 Windows 폴더.
-- 파일 탐색기 탐색 창의 **Android** 아래에 있는 Android 파일.
+- 파일 탐색기 탐색 창의 **Android** 아래에 있는 Android 파일. 모든 프로그램이
+  `\\dsx\Android`에서 엽니다. WSL의 배포판이 `\\wsl$`에 있는 것과 같습니다.
 - 두 번 클릭, 상황에 맞는 메뉴, 창에 파일 끌어 놓기, `dsa install`로 하는 APK 설치. Android가
   시작하기 전에 APK가 무엇인지 보여 주는 창이 뜹니다.
 - Android 공유 시트의 "PC에서 공유". 텍스트, 링크, 파일을 근거리 공유를 포함한 Windows 공유
@@ -479,6 +480,10 @@ DSA는 아직 초기이고 안정화 중이라, 고칠 방법을 몰라도 알�
 
 [Apache-2.0](https://github.com/thisisthepy/desktop-subsystem-for-android/blob/main/LICENSE).
 함께 배포하는 서드파티 구성 요소는 각자의 라이선스를 따르며, 설치 프로그램에 목록이 있습니다.
+
+Windows에서는 설치 프로그램이 WinFsp를 설치합니다. WinFsp는 Android 파일을 `\\dsx\Android`에
+보입니다. WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
+([github.com/winfsp/winfsp](https://github.com/winfsp/winfsp)).
 
 ## 상표
 

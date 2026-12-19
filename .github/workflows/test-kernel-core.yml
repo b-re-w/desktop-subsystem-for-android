@@ -194,12 +194,18 @@ jobs:
           name: core-kernel-image
           path: .scratch/kernel-core/out
 
+      # The tests of every package the kernel's work changes, in one run that shares one build:
+      # a change to the kernel's memory, processes, files or devices is tested where it is
+      # made, not first on develop. A test that needs the computer's hypervisor skips itself
+      # where there is none, as in the full test.
+      - name: Test the kernel and the packages around it
+        working-directory: dsx
+        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
+
       # The host process places the kernel in its own memory and calls it.
       - name: Enter the kernel in a host process
         working-directory: dsx
         run: |
-          cargo test -q -p dsx-kernel
-          cargo test -q -p dsx-files --test folder
           cargo build -q -p dsx-kernel --example enter
           status=0
           timeout 120 target/debug/examples/enter "$DSX_KERNEL_OUT/vmlinux" "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
@@ -526,12 +532,17 @@ jobs:
           name: core-kernel-image
           path: .scratch/kernel-core/out
 
+      # The tests of every package the kernel's work changes, as on Linux. The runner's
+      # hypervisor runs the tests of guest processes in their compartments.
+      - name: Test the kernel and the packages around it
+        working-directory: dsx
+        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
+
       # The kernel is the image the build job made, not one built here: the same bytes start
       # on every host, and only the host process around them differs.
       - name: Enter the kernel in a host process
         working-directory: dsx
         run: |
-          cargo test -q -p dsx-kernel
           cargo build -q -p dsx-kernel --example enter
           status=0
           ../.github/scripts/kernel/timed.sh 120 target/debug/examples/enter.exe ../.scratch/kernel-core/out/vmlinux "rdinit=/none" > "$RUNNER_TEMP/kernel.txt" 2>&1 || status=$?
@@ -629,7 +640,6 @@ jobs:
           cp ../.scratch/kernel-core/out/disk.erofs "$RUNNER_TEMP/shared/"
           # And one it writes, which is empty.
           head -c 16384 /dev/zero > "$RUNNER_TEMP/shared/spare.img"
-          cargo test -q -p dsx-files --test folder
           status=0
           # The program of the host also answers on the network, at an address that is not the
           # guest's own.

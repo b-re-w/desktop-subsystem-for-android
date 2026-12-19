@@ -1,26 +1,18 @@
 ; Desktop Subsystem for Android (DSA)
 ; File sharing. The user's host folders are mounted in Android's shared storage
-; (/data/media/0/<location>/<folder>) with the kernel's 9p file system, and the shared storage
-; is served to the host as WebDAV. Both are dsa-channeld run by init for one job each
-; (dsa-channeld.rc), in a domain of its own: dsa_sharemount mounts, as root; dsa_files
-; serves, as media_rw. dsa-channeld only sets the two properties that start them.
+; (/data/media/0/<location>/<folder>) with the kernel's 9p file system, by dsa-channeld run by
+; init as root in a domain of its own (dsa_sharemount). Android's whole file tree is shown to the
+; host's programs by dsa-channeld run as media_rw in another (dsa_files). dsa-channeld only sets
+; the property that starts the mounts.
 
-; vendor.dsa.shares and vendor.dsa.files (vendor_property_contexts): what the host shares, and
-; the port and token the shared storage is served on. Only the daemon sets them.
+; vendor.dsa.shares (vendor_property_contexts): what the host shares. Only the daemon sets it.
 (type dsa_shares_prop)
 (roletype object_r dsa_shares_prop)
 (typeattributeset property_type (dsa_shares_prop))
 (typeattributeset vendor_property_type (dsa_shares_prop))
-(type dsa_files_prop)
-(roletype object_r dsa_files_prop)
-(typeattributeset property_type (dsa_files_prop))
-(typeattributeset vendor_property_type (dsa_files_prop))
 (allow dsa_channeld dsa_shares_prop (property_service (set)))
 (allow dsa_channeld dsa_shares_prop (file (read open getattr map)))
-(allow dsa_channeld dsa_files_prop (property_service (set)))
-(allow dsa_channeld dsa_files_prop (file (read open getattr map)))
 (allow vendor_init dsa_shares_prop (file (read open getattr map)))
-(allow vendor_init dsa_files_prop (file (read open getattr map)))
 
 ; The mounts, made while the host shares folders and taken away as Android shuts down.
 (type dsa_sharemount)
@@ -57,7 +49,10 @@
 (allow media_rw_data_file media_rw_data_file (filesystem (associate)))
 (allow dsa_sharemount media_rw_data_file (filesystem (mount unmount)))
 
-; Serving the shared storage to the host.
+; Android's whole file tree, served to the host's programs (dsa-channeld --guest-files). The
+; guest's kernel decides what the host may do, so the rules here are only what its user, media_rw,
+; needs to walk the tree, read the system and keep the shared storage: nothing writes the system,
+; and nothing reaches apps' data, which the host is refused.
 (type dsa_files)
 (roletype object_r dsa_files)
 (typeattributeset domain (dsa_files))
@@ -67,15 +62,24 @@
 (allow dsa_files init (fd (use)))
 (allow dsa_files kmsg_device (chr_file (write append getattr)))
 (allow dsa_files kmsg_debug_device (chr_file (write append getattr)))
-(allow dsa_files dsa_files_prop (file (read open getattr map)))
-(allow dsa_files dsa_shares_prop (file (read open getattr map)))
-(allow dsa_files self (vsock_socket (create bind listen accept read write getattr setattr getopt setopt shutdown)))
-; The way down to the shared storage: /data and /data/media each carry a label of their own.
-; Refused /data/media, every request failed and the host asked again and again.
+; The connection to the host's program, which the kernel's device for it gives (memory.cil) as a
+; socket of the caller's own.
+(allow dsa_files dsa_host_files_device (chr_file (open read write ioctl getattr)))
+(allow dsa_files self (unix_stream_socket (create read write getattr setopt getopt shutdown)))
+; The top of the tree and the system, read only: listed, walked and read.
+(allow dsa_files rootfs (dir (search getattr read open)))
+(allow dsa_files rootfs (file (getattr read open)))
+(allow dsa_files rootfs (lnk_file (read getattr)))
+(allow dsa_files system_file (dir (search getattr read open)))
+(allow dsa_files system_file (file (getattr read open)))
+(allow dsa_files system_file (lnk_file (read getattr)))
+; The space of the file system that holds a file.
+(allow dsa_files fs_type (filesystem (getattr)))
+; /data is seen, and that is all: its owner's mode keeps media_rw out.
 (allow dsa_files system_data_root_file (dir (search getattr)))
-(allow dsa_files media_userdir_file (dir (search)))
-; Listing, reading, writing, copying, moving and deleting in the storage. A copy sets the new
-; file's mode (setattr); links are read by hand to keep every path inside the storage.
-(allow dsa_files media_rw_data_file (dir (search getattr read open create write add_name remove_name rmdir rename reparent)))
-(allow dsa_files media_rw_data_file (file (create read write open getattr setattr unlink rename)))
+; The shared storage: /data/media is a label of its own; the user's folder is the storage, read
+; and written, with modes and times kept as the host asks.
+(allow dsa_files media_userdir_file (dir (search getattr)))
+(allow dsa_files media_rw_data_file (dir (search getattr setattr read open create write add_name remove_name rmdir rename reparent)))
+(allow dsa_files media_rw_data_file (file (create read write open getattr setattr append unlink rename)))
 (allow dsa_files media_rw_data_file (lnk_file (read getattr unlink rename)))

@@ -1507,7 +1507,7 @@ impl Compositor {
                 &format!("a registry key an earlier version wrote stays: {why}"),
             );
         }
-        // "Android" in Explorer's navigation pane, kept pointing at this user's files door.
+        // "Android" in Explorer's navigation pane, kept pointing at Android's files.
         // A portable installation registers nothing in Explorer.
         let portable = crate::paths::app_shortcuts_folder().is_some();
         if let Err(why) = (!portable)

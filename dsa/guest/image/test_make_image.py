@@ -640,8 +640,8 @@ class ImageLayoutTests(unittest.TestCase):
         # --zram-writeback).
         "zram_backing.rs": ("dsa_zram_backing", "memory.cil"),
         "share_mount.rs": ("dsa_sharemount", "files.cil"),
-        "android_files.rs": ("dsa_files", "files.cil"),
-        "webdav.rs": ("dsa_files", "files.cil"),
+        # Android's whole file tree, served to the host (dsa-channeld --guest-files).
+        "guest_files.rs": ("dsa_files", "files.cil"),
         # The elevation helper (dsa-channeld --su-relay) and the commands it starts.
         "su_helper.rs": ("dsa_su", "su.cil"),
         "su_process.rs": ("dsa_su", "su.cil"),
@@ -769,29 +769,23 @@ class ImageLayoutTests(unittest.TestCase):
     # (media_rw_data_file), as {class: permissions}. A call not listed here fails the test, so
     # a new operation cannot ship without its rule.
     STORAGE_CALLS = {
+        # Android's whole tree, served to the host (dsx/files/guest_view.rs).
         "dsa_files": {
+            "fs::metadata": {"dir": "search getattr", "file": "getattr", "lnk_file": "read"},
             "fs::symlink_metadata": {"dir": "getattr", "file": "getattr", "lnk_file": "getattr"},
-            "fs::metadata": {"dir": "search getattr", "file": "getattr"},
-            ".is_dir": {"dir": "getattr", "file": "getattr"},
-            ".exists": {"dir": "getattr", "file": "getattr"},
-            "fs::read_link": {"lnk_file": "read"},
+            "fs::set_permissions": {"dir": "setattr", "file": "setattr"},
+            ".is_dir": {},
             "fs::read_dir": {"dir": "search read open"},
             "File::open": {"file": "read open"},
-            "File::create": {"dir": "search write add_name", "file": "create write open"},
-            "fs::create_dir": {"dir": "create write add_name"},
+            "OpenOptions::new": {"dir": "write add_name", "file": "create read write open append"},
+            "DirBuilder::new": {"dir": "search create write add_name"},
+            "fs::remove_dir": {"dir": "write remove_name rmdir"},
             "fs::remove_file": {"dir": "write remove_name", "file": "unlink", "lnk_file": "unlink"},
-            "fs::remove_dir_all": {
-                "dir": "search read open write remove_name rmdir",
-                "file": "unlink",
-                "lnk_file": "unlink",
-            },
             "fs::rename": {
                 "dir": "write add_name remove_name rename reparent",
                 "file": "rename",
                 "lnk_file": "rename",
             },
-            "fs::copy": {"dir": "write add_name", "file": "create read write open getattr setattr"},
-            "File::from": {},
         },
         "dsa_sharemount": {
             ".is_dir": {"dir": "getattr"},
@@ -855,15 +849,23 @@ class ImageLayoutTests(unittest.TestCase):
                         )
         self.assertGreaterEqual(found, 2, "the scan found none of the daemon's places on /data")
 
+    # Sources of a file sharing job outside the daemon's own: the guest's side of the host's view
+    # of Android's files is in the shared core.
+    STORAGE_SOURCES_ELSEWHERE = {
+        "dsa_files": [Path(__file__).parents[3] / "dsx" / "files" / "guest_view.rs"],
+    }
+
     def test_fr29_the_file_sharing_jobs_are_allowed_exactly_the_storage_calls_they_make(self):
         here = Path(__file__).parent
         policy = (here / "sepolicy" / "files.cil").read_text()
-        call = re.compile(r"(\b(?:fs|File|DirBuilder|libc)::\w+|\.is_dir|\.exists|\bchown)\(")
+        call = re.compile(r"(\b(?:fs|File|DirBuilder|libc)::\w+|\bOpenOptions::new|\.is_dir|\.exists|\bchown)\(")
         for domain, calls in self.STORAGE_CALLS.items():
             needed = {}
-            sources = [s for s, (d, _) in self.CHANNELD_SOURCE_DOMAINS.items() if d == domain]
-            for name in sources:
-                source = here.parent / "channeld" / "src" / name
+            sources = [here.parent / "channeld" / "src" / s
+                       for s, (d, _) in self.CHANNELD_SOURCE_DOMAINS.items() if d == domain]
+            sources += self.STORAGE_SOURCES_ELSEWHERE.get(domain, [])
+            for source in sources:
+                name = source.name
                 for number, line in self._production_lines(source):
                     if line.lstrip().startswith("use "):
                         continue
@@ -4843,7 +4845,6 @@ class GuestMemoryTests(unittest.TestCase):
             + make_image.BOOT_PROPERTY_CONTEXT + "\n"
             + make_image.ADB_PROPERTY_CONTEXT + "\n"
             + make_image.SHARES_PROPERTY_CONTEXT + "\n"
-            + make_image.FILES_PROPERTY_CONTEXT + "\n"
             + make_image.ROOT_ELEVATION_PROPERTY_CONTEXT + "\n"
             + make_image.DNS_PROPERTY_CONTEXT + "\n"
             + make_image.DEVICE_PORTS_PROPERTY_CONTEXT + "\n"
@@ -6407,22 +6408,47 @@ class DeveloperModeTests(unittest.TestCase):
         self.assertEqual(re.findall(r"\(allow (\S+) adbd \(unix_stream_socket \(connectto\)\)\)", policy),
                          ["dsa_channeld"])
 
-    def test_fr29_the_host_folders_are_mounted_and_the_storage_served_through_properties_only_the_daemon_sets(self):
+    def test_fr29_the_host_folders_are_mounted_through_a_property_only_the_daemon_sets(self):
         rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
         self.assertIn("on property:vendor.dsa.shares=* && property:sys.boot_completed=1\n    start dsa_sharemount", rc)
         self.assertIn("service dsa_sharemount /vendor/bin/dsa-channeld --share-mount", rc)
         self.assertIn("seclabel u:r:dsa_sharemount:s0", rc)
-        self.assertIn("on property:vendor.dsa.files=* && property:sys.boot_completed=1\n    restart dsa_files", rc)
-        files_service = rc[rc.index("service dsa_files"):]
-        self.assertIn("user media_rw", files_service)
         contexts = make_image.update_vendor_property_contexts("")
         self.assertIn("vendor.dsa.shares u:object_r:dsa_shares_prop:s0 exact string", contexts)
-        self.assertIn("vendor.dsa.files u:object_r:dsa_files_prop:s0 exact string", contexts)
+        self.assertNotIn("vendor.dsa.files", contexts)
         files = (Path(__file__).parent / "sepolicy/files.cil").read_text()
-        setters = re.findall(r"\(allow (\S+) dsa_(?:shares|files)_prop \(property_service \(set\)\)\)", files)
+        setters = re.findall(r"\(allow (\S+) dsa_shares_prop \(property_service \(set\)\)\)", files)
         self.assertEqual(sorted(set(setters)), ["dsa_channeld"])
         # The host's folders carry the shared storage's label, so the media provider serves them.
         self.assertIn('(genfscon 9p "/" (u object_r media_rw_data_file ((s0) (s0))))', files)
+
+    def test_fr29_guest_files_are_served_by_the_storages_owner_with_no_way_into_app_data(self):
+        # Android's whole tree goes to the host through the kernel's device for the host's
+        # program, from a service that runs as media_rw in a domain of its own, once Android has
+        # booted. The guest's kernel decides what the host may do, so the domain has no rule for
+        # apps' data and none that writes the system.
+        rc = (Path(__file__).with_name("dsa-channeld.rc")).read_text()
+        self.assertIn("on property:sys.boot_completed=1\n    start dsa_files", rc)
+        service = rc[rc.index("service dsa_files"):]
+        service = service[:service.index("\n\n")]
+        self.assertIn("service dsa_files /vendor/bin/dsa-channeld --guest-files", service)
+        self.assertIn("user media_rw", service)
+        self.assertIn("seclabel u:r:dsa_files:s0", service)
+        self.assertIn("oneshot", service)
+        self.assertNotIn("WebDAV", rc)
+        self.assertEqual(make_image.HOST_PROGRAM_DEVICES["files"],
+                         ("dsa_host_files_device", "0600 media_rw media_rw"))
+        files = (Path(__file__).parent / "sepolicy/files.cil").read_text()
+        self.assertIn("(allow dsa_files dsa_host_files_device (chr_file (open read write ioctl getattr)))", files)
+        rules = re.findall(r"\(allow dsa_files (\S+) \((\S+) \(([^)]*)\)\)\)", files)
+        self.assertNotIn("app_data_file", [label for label, _, _ in rules])
+        self.assertNotIn("dsa_files_prop", files)
+        for label, kind, permissions in rules:
+            if label in ("rootfs", "system_file", "system_data_root_file"):
+                self.assertFalse({"write", "create", "add_name", "remove_name", "unlink", "setattr"}
+                                 & set(permissions.split()), (label, kind, permissions))
+        memory = (Path(__file__).parent / "sepolicy/memory.cil").read_text()
+        self.assertIn("(typeattributeset dev_type (dsa_host_files_device))", memory)
 
     def test_fr20_adbd_may_listen_on_vsock(self):
         with tempfile.TemporaryDirectory() as tmp:

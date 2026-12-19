@@ -576,14 +576,45 @@ public sealed partial class SettingsViewModel : ObservableObject
         return ChangeAsync(() => _service.SetSharedFoldersAsync(wanted));
     }
 
-    /// <summary>Opens Android's shared storage in Explorer. A failure shows as the page's
-    /// error.</summary>
-    public async Task OpenAndroidFilesAsync()
+    /// <summary>Opens Android's files in Explorer. Without WinFsp, which shows them, it says so
+    /// and offers to install WinFsp from its package beside DSA, through Windows' administrator
+    /// prompt, then opens them. A failure shows as the page's error.</summary>
+    public async Task OpenAndroidFilesAsync(IWinFspUi? ui = null)
     {
         _error = null;
         ChangedAll();
         try
         {
+            var winFsp = await _service.WinFspAsync().ConfigureAwait(true);
+            if (!winFsp.Installed)
+            {
+                if (ui is null || !winFsp.PackageBeside)
+                {
+                    _error = _text.Get(winFsp.PackageBeside ? "WinFsp_Missing" : "WinFsp_NoPackage");
+                    ChangedAll();
+                    return;
+                }
+                var title = _text.Get("AndroidFilesCard.Header");
+                if (!await ui.ConfirmAsync(title, _text.Get("WinFsp_Missing"), _text.Get("WinFsp_Install")).ConfigureAwait(true))
+                {
+                    ChangedAll();
+                    return;
+                }
+                var run = await ui.RunElevatedAsync(DsaService.InstallWinFspArguments).ConfigureAwait(true);
+                if (run.Declined)
+                {
+                    ChangedAll();
+                    return;
+                }
+                if (run.ExitCode != 0)
+                {
+                    _error = run.Error is null
+                        ? _text.Get("WinFsp_Failed")
+                        : $"{_text.Get("WinFsp_Failed")} ({run.Error})";
+                    ChangedAll();
+                    return;
+                }
+            }
             await _service.OpenAndroidFilesAsync().ConfigureAwait(true);
         }
         catch (Exception e)

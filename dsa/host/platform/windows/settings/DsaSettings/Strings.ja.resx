@@ -617,6 +617,18 @@ Android とアプリは実行を続けます。</value>
   <data name="AndroidFilesCard.Description" xml:space="preserve">
     <value>Android アプリが保存した写真やダウンロードなどのファイルを、エクスプローラーで開きます。Android が実行されていない場合は開始します。エクスプローラーのナビゲーション ウィンドウの Android からも開けます。</value>
   </data>
+  <data name="WinFsp_Missing" xml:space="preserve">
+    <value>エクスプローラーに Android のファイルを表示する WinFsp がこのコンピューターにインストールされていません。今すぐインストールしますか? Windows が管理者の承認を求めます。</value>
+  </data>
+  <data name="WinFsp_NoPackage" xml:space="preserve">
+    <value>エクスプローラーに Android のファイルを表示する WinFsp がインストールされておらず、そのインストーラーも DSA の横にありません。DSA をセットアップ プログラムで再インストールしてください。</value>
+  </data>
+  <data name="WinFsp_Install" xml:space="preserve">
+    <value>WinFsp をインストール</value>
+  </data>
+  <data name="WinFsp_Failed" xml:space="preserve">
+    <value>WinFsp をインストールできませんでした。</value>
+  </data>
   <data name="FilesDropCard.Header" xml:space="preserve">
     <value>Android アプリにファイルを送る</value>
   </data>
