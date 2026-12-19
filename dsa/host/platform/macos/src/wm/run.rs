@@ -122,6 +122,9 @@ pub fn bundled_vulkan_driver() -> Option<PathBuf> {
 /// What the manager's events are on a Mac: each window host's connection is its link.
 pub type Event = ManagerEvent<Arc<HostLink>, AppInfo, PinShortcutRequest>;
 
+/// The build the widgets' watch names itself by to the service.
+const WIDGETS_BUILD: &str = "dsa-wm widgets";
+
 /// What wakes the window manager's loop on a Mac.
 pub type Wake = hosts::Wake<AppInfo, PinShortcutRequest>;
 
@@ -570,8 +573,27 @@ pub fn run(places: Places, stop: Stop) -> Result<(), String> {
             })
             .map_err(|e| format!("the window manager could not start: {e}"))?
     };
-    // The widget panels run until the window manager stops or its manager ends.
-    if let Err(why) = super::widgets::run_main(host_api, stop.clone(), Arc::clone(&done)) {
+    // The widget panels run until the window manager stops or its manager ends; the widgets'
+    // watch follows them through the service's local API.
+    let start = super::widgets::PanelsStart {
+        model: &dsa_host_core::DISPLAY_MODEL,
+        guest: dsa_host_core::IDENTITY.guest,
+        picker_url: super::settings_links::widget_picker_url,
+    };
+    let watch_stop = stop.clone();
+    let watch: super::widgets::WidgetsWatch = Box::new(move |panels| {
+        let mut starts = dsa_host_unix::socket_starts::SocketStarts::new(host_api.clone());
+        let connector = UnixLocalConnector { path: host_api };
+        dsa_host_core::widget_windows::sync(
+            Box::new(connector),
+            &mut starts,
+            panels,
+            &watch_stop,
+            WIDGETS_BUILD,
+            Arc::new(log),
+        );
+    });
+    if let Err(why) = super::widgets::run_main(start, watch, stop.clone(), Arc::clone(&done)) {
         log(&format!("the widgets are not shown on the desktop: {why}"));
     }
     manager

@@ -17,31 +17,31 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use block2::RcBlock;
-use dsa_host_core::widget_windows::desk::{Anchor, Desk, Effect};
+use dsa_host_core::compositor::display_model::DisplayModel;
+use dsa_host_core::widget_windows::desk::{Anchor, Effect, GuestDesk};
 use dsa_host_core::widget_windows::menu::Entry;
 use dsa_host_core::widget_windows::paint::Image;
+use dsa_host_core::widget_windows::GuestDisplay;
 use dsa_host_core::widget_windows::{WidgetWindows, WindowCommand, WindowReport};
-use dsa_host_unix::socket::UnixLocalConnector;
 use dsa_transport::Closer;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
 use objc2::sel;
 
-use super::log;
 use super::widget_panels::{
     argb_of, button, desk_point, dpi_of_backing, force_click, key, look, menu_closed_by_key,
     menu_items, panel_frame, widget_level, MenuItem, COLLECTION_BEHAVIOR, DESKTOP_ICON_LEVEL_KEY,
     ESCAPE_KEY, STYLE,
 };
 use crate::objc::{class, ns_string, on_main, CGPoint, CGRect, CGSize};
-use crate::ui_language::current as ui_language;
+use dsx_base::ui_language::host::user_language as ui_language;
+use dsx_window::program_names::names;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -71,11 +71,46 @@ const COMBINED_SESSION_STATE: i32 = 0;
 const BITMAP_BGRA: u32 = 2 | (2 << 12);
 
 /// What the window manager calls itself to the service for the widgets.
-const BUILD: &str = "dsa-wm widgets";
-
 /// How often the desk is looked at while a press may become a long press or a resize has a
 /// size to pass on.
 const TICK: f64 = 1.0 / 30.0;
+
+/// What the subsystem hands the widget panels: its guest's display numbers and name, the link
+/// that opens its settings as the picker of a widget that joins a stack (`None` for an ID that
+/// is no widget's).
+pub struct PanelsStart {
+    pub model: &'static DisplayModel,
+    pub guest: &'static str,
+    pub picker_url: fn(i32) -> Option<String>,
+}
+
+/// The widgets' watch: it drives the panels it is handed until the window manager stops.
+pub type WidgetsWatch = Box<dyn FnOnce(&mut dyn WidgetWindows) + Send>;
+
+/// The window manager's guest, for the panels' desk, set once when the panels start.
+static PANELS_START: OnceLock<PanelsStart> = OnceLock::new();
+
+/// The guest the panels show the widgets of, as [`PANELS_START`] says.
+struct PanelsGuest;
+
+impl GuestDisplay for PanelsGuest {
+    fn model() -> &'static DisplayModel {
+        PANELS_START
+            .get()
+            .expect("the panels' guest is set before the desk is made")
+            .model
+    }
+
+    fn name() -> &'static str {
+        PANELS_START
+            .get()
+            .expect("the panels' guest is set before the desk is made")
+            .guest
+    }
+}
+
+/// The widget panels' desk.
+type Desk = GuestDesk<PanelsGuest>;
 
 /// One widget's panel.
 struct Panel {
@@ -327,7 +362,9 @@ unsafe extern "C-unwind" fn scroll_wheel(this: &AnyObject, _: Sel, event: *mut A
 /// widget `stack_with`, through the settings app's URL scheme, which reaches it whether it
 /// runs already or has to start.
 fn open_widget_picker(stack_with: i32) -> Result<(), String> {
-    let url = super::settings_links::widget_picker_url(stack_with)
+    let picker_url = PANELS_START.get().map(|start| start.picker_url);
+    let url = picker_url
+        .and_then(|picker_url| picker_url(stack_with))
         .ok_or_else(|| format!("{stack_with} is not a widget"))?;
     let mut child = std::process::Command::new("/usr/bin/open")
         .arg(&url)
@@ -335,7 +372,7 @@ fn open_widget_picker(stack_with: i32) -> Result<(), String> {
         .map_err(|e| format!("could not open {url}: {e}"))?;
     // Waited for apart from the panels, so it leaves no zombie and holds nothing up.
     let _ = std::thread::Builder::new()
-        .name("dsa-wm-widget-picker".into())
+        .name(names().thread("widget-picker"))
         .spawn(move || {
             let _ = child.wait();
         });
@@ -400,7 +437,7 @@ fn view_class() -> Result<&'static AnyClass, String> {
     CLASS
         .get_or_init(|| unsafe {
             type Event<'a> = unsafe extern "C-unwind" fn(&'a AnyObject, Sel, *mut AnyObject);
-            let mut b = ClassBuilder::new(c"DSAWidgetView", class(c"NSView")?)
+            let mut b = ClassBuilder::new(&names().class("WidgetView"), class(c"NSView")?)
                 .ok_or("the widget view class is already defined")?;
             for selector in [sel!(mouseDown:), sel!(rightMouseDown:)] {
                 b.add_method(selector, mouse_down as Event<'_>);
@@ -438,7 +475,7 @@ fn panel_class() -> Result<&'static AnyClass, String> {
     static CLASS: OnceLock<Result<&'static AnyClass, String>> = OnceLock::new();
     CLASS
         .get_or_init(|| unsafe {
-            let mut b = ClassBuilder::new(c"DSAWidgetPanel", class(c"NSPanel")?)
+            let mut b = ClassBuilder::new(&names().class("WidgetPanel"), class(c"NSPanel")?)
                 .ok_or("the widget panel class is already defined")?;
             // A borderless panel takes the keyboard only when it says it can: while its
             // widget is edited, for Escape.
@@ -467,7 +504,7 @@ fn target_class() -> Result<&'static AnyClass, String> {
     static CLASS: OnceLock<Result<&'static AnyClass, String>> = OnceLock::new();
     CLASS
         .get_or_init(|| unsafe {
-            let mut b = ClassBuilder::new(c"DSAWidgetMenuTarget", class(c"NSObject")?)
+            let mut b = ClassBuilder::new(&names().class("WidgetMenuTarget"), class(c"NSObject")?)
                 .ok_or("the widget menu's target class is already defined")?;
             b.add_method(
                 sel!(chooseWidgetItem:),
@@ -609,7 +646,7 @@ unsafe fn show_menu(widget_id: i32, anchor: Anchor, entries: Vec<Entry>) {
     let (menu, _target) = match made {
         Ok(made) => made,
         Err(why) => {
-            log(&format!(
+            names().log(&format!(
                 "the menu of widget {widget_id} did not open: {why}"
             ));
             with_panels(|panels| panels.desk.menu_closed(widget_id, None, false, false));
@@ -792,7 +829,7 @@ fn after_input() {
                                     }
                                     panels.panels.insert(widget_id, panel);
                                 }
-                                Err(why) => log(&format!(
+                                Err(why) => names().log(&format!(
                                     "the panel of widget {widget_id} did not open: {why}"
                                 )),
                             }
@@ -840,12 +877,12 @@ fn after_input() {
                     }
                     Effect::PickWidget { stack_with } => {
                         if let Err(why) = open_widget_picker(stack_with) {
-                            log(&format!(
+                            names().log(&format!(
                                 "the widget picker for the stack of widget {stack_with} did not open: {why}"
                             ));
                         }
                     }
-                    Effect::Log(line) => log(&line),
+                    Effect::Log(line) => names().log(&line),
                 }
             }
         }
@@ -925,19 +962,23 @@ impl WidgetWindows for MainPanels {
     }
 }
 
-/// Runs the widget panels on this thread, the main one, until `stop` is set or [`end`] is called
-/// (`done` says whether the rest of the window manager has ended already): AppKit as an accessory app, and the widgets' watch on
-/// a thread of its own through the local API at `host_api`.
+/// Runs the widget panels on this thread, the main one, until `stop` is set or [`end`] is
+/// called (`done` says whether the rest of the window manager has ended already): AppKit as an
+/// accessory app, with `start`'s guest, and the widgets' watch on a thread of its own:
+/// `watch`, which drives the panels it is handed until `stop` is set.
 pub fn run_main(
-    host_api: PathBuf,
+    start: PanelsStart,
+    watch: WidgetsWatch,
     stop: dsa_transport::Stop,
     done: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let watch_stop = stop.clone();
     let app_stop = stop.clone();
     let stop = stop.shared_flag();
     if !crate::objc::is_main_thread() {
         return Err("the widget panels must run on the main thread".into());
+    }
+    if PANELS_START.set(start).is_err() {
+        return Err("the widget panels run already".into());
     }
     // The screens and the title bar band on each, measured here, on the thread that runs
     // AppKit.
@@ -958,25 +999,10 @@ pub fn run_main(
             timer: None,
         })
     });
-    {
-        let stop = watch_stop;
-        std::thread::Builder::new()
-            .name("dsa-wm-widgets".into())
-            .spawn(move || {
-                let mut panels = MainPanels { reports: received };
-                let mut starts = dsa_host_unix::socket_starts::SocketStarts::new(host_api.clone());
-                let connector = UnixLocalConnector { path: host_api };
-                dsa_host_core::widget_windows::sync(
-                    Box::new(connector),
-                    &mut starts,
-                    &mut panels,
-                    &stop,
-                    BUILD,
-                    Arc::new(log),
-                );
-            })
-            .map_err(|e| format!("the widgets' watch could not start: {e}"))?;
-    }
+    std::thread::Builder::new()
+        .name(names().thread("widgets"))
+        .spawn(move || watch(&mut MainPanels { reports: received }))
+        .map_err(|e| format!("the widgets' watch could not start: {e}"))?;
     unsafe {
         let app: *mut AnyObject = msg_send![class(c"NSApplication")?, sharedApplication];
         // An accessory: no Dock icon and no menu bar, and its panels never take the focus
@@ -1039,8 +1065,11 @@ fn appearance_observer_class() -> Result<&'static AnyClass, String> {
     static CLASS: OnceLock<Result<&'static AnyClass, String>> = OnceLock::new();
     CLASS
         .get_or_init(|| unsafe {
-            let mut b = ClassBuilder::new(c"DSAWidgetAppearanceObserver", class(c"NSObject")?)
-                .ok_or("the widgets' appearance observer class is already defined")?;
+            let mut b = ClassBuilder::new(
+                &names().class("WidgetAppearanceObserver"),
+                class(c"NSObject")?,
+            )
+            .ok_or("the widgets' appearance observer class is already defined")?;
             b.add_method(
                 sel!(observeValueForKeyPath:ofObject:change:context:),
                 appearance_observed as unsafe extern "C-unwind" fn(_, _, _, _, _, _),
@@ -1070,7 +1099,7 @@ unsafe fn follow_appearance_changes(app: *mut AnyObject) {
                 std::mem::forget(observer);
             }
         }
-        Err(why) => log(&format!("the widgets do not follow the appearance: {why}")),
+        Err(why) => names().log(&format!("the widgets do not follow the appearance: {why}")),
     }
     let Ok(centers) = class(c"NSNotificationCenter") else {
         return;
