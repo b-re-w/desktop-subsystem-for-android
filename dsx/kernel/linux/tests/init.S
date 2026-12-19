@@ -139,7 +139,8 @@
  * program that sends back what it is sent: 37. one is made, waited for or not, carries much at
  * once and one word, and ends in one direction and then the other. Where nobody takes a
  * connection the program hears so. Where the host gave the address of another computer, that one
- * answers. It finds a connection and a socket for datagrams among those the kernel tells of, and
+ * answers. The host's networks are among the links and the IPv4 addresses the kernel tells of,
+ * after its own, and each has a folder in /sys/class/net. It finds a connection and a socket for datagrams among those the kernel tells of, and
  * ends each as one program may another's: the socket for datagrams then has no way out that it
  * had. It also listens itself, and is told of who comes from elsewhere as of who comes from
  * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
@@ -257,6 +258,7 @@
 #define AF_UNIX		1
 #define AF_NETLINK	16
 #define SOCK_RAW	3
+#define RTM_NEWLINK	16
 #define RTM_NEWADDR	20
 #define RTM_NEWROUTE	24
 #define EHOSTUNREACH	113
@@ -3922,6 +3924,64 @@ see_networks:
 	addq	$40, %r13
 	jmp	9b
 9:
+	/*
+	 * The same network among the kernel's answers to who asks for IPv4's addresses alone, and
+	 * for the links, after the kernel's own loopback device. It has a folder in /sys/class/net,
+	 * whose ifindex is its number.
+	 */
+	movb	$'[', %r15b
+	leaq	which_v4(%rip), %rsi
+	movl	$RTM_NEWADDR, %edx
+	call	find_network
+	testl	%r8d, %r8d
+	jz	not_outside
+	movb	$']', %r15b
+	leaq	which_links(%rip), %rsi
+	movl	$RTM_NEWLINK, %edx
+	call	find_network
+	testl	%r8d, %r8d
+	jz	not_outside
+	testl	%r9d, %r9d
+	jz	not_outside
+	movb	$'{', %r15b
+	leaq	link_path(%rip), %rdi
+	leaq	class_net_path(%rip), %rsi
+	movl	$(class_net_path_end - class_net_path), %ecx
+	rep movsb
+	leaq	network(%rip), %rsi
+	movl	$16, %ecx
+1:	lodsb
+	testb	%al, %al
+	jz	2f
+	stosb
+	loop	1b
+2:	leaq	ifindex_name(%rip), %rsi
+	movl	$(ifindex_name_end - ifindex_name), %ecx
+	rep movsb
+	leaq	link_path(%rip), %rdi
+	call	read_whole
+	movb	$'{', %r15b
+	js	not_outside
+	movb	$'}', %r15b
+	leaq	text(%rip), %rsi
+	xorl	%eax, %eax
+3:	movzbl	(%rsi), %edx
+	incq	%rsi
+	cmpl	$'\n', %edx
+	je	4f
+	subl	$'0', %edx
+	cmpl	$9, %edx
+	ja	not_outside
+	imull	$10, %eax, %eax
+	addl	%edx, %eax
+	jmp	3b
+4:	cmpl	%ebx, %eax
+	jne	not_outside
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	links_line(%rip), %rsi
+	movl	$(links_line_end - links_line), %edx
+	syscall
 	cmpw	$0, peer(%rip)
 	je	8f
 	movb	$'7', %r15b
@@ -4667,6 +4727,66 @@ is_answer:
 	jns	1b
 	jmp	not_outside
 2:	ret
+
+/*
+ * Sends the question of rtnetlink at rsi, whose length is its first word, and reads the answer to
+ * its end. Each message of it is of the kind edx, with a network's number in the place where
+ * ifaddrmsg and ifinfomsg have it. r8d: the number ebx is among them, r9d: the loopback's is.
+ */
+find_network:
+	pushq	%rdx
+	movq	%rsi, %r10
+	xorl	%r8d, %r8d
+	xorl	%r9d, %r9d
+	movl	$41, %eax		/* socket */
+	movl	$AF_NETLINK, %edi
+	movl	$SOCK_RAW, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r13
+	movl	$1, %eax		/* write */
+	movq	%r13, %rdi
+	movq	%r10, %rsi
+	movl	(%r10), %edx
+	syscall
+	cmpl	(%r10), %eax
+	jne	not_outside
+1:	xorl	%eax, %eax		/* read */
+	movq	%r13, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	testq	%rax, %rax
+	jle	not_outside
+	movq	%rax, %r14
+	leaq	text(%rip), %r10
+2:	movzwl	4(%r10), %eax		/* what the message is */
+	cmpl	$NLMSG_DONE, %eax
+	je	5f
+	cmpl	(%rsp), %eax
+	jne	not_outside
+	movl	20(%r10), %eax		/* ifa_index, ifi_index */
+	cmpl	%ebx, %eax
+	jne	3f
+	movl	$1, %r8d
+3:	cmpl	$1, %eax
+	jne	4f
+	movl	$1, %r9d
+4:	movl	(%r10), %eax
+	addl	$3, %eax
+	andl	$-4, %eax
+	jz	not_outside
+	addq	%rax, %r10
+	subq	%rax, %r14
+	ja	2b
+	jmp	1b
+5:	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	popq	%rdx
+	ret
 
 /* Asks what `connections` says. The answer goes to `text`, and its length to r14. */
 ask_connections:
@@ -6067,6 +6187,15 @@ names_line_end:
 networks_line:
 	.ascii	"init: the guest knows the host's addresses\n"
 networks_line_end:
+links_line:
+	.ascii	"init: the host's networks are links of the guest's, and folders in /sys/class/net\n"
+links_line_end:
+class_net_path:
+	.ascii	"/sys/class/net/"
+class_net_path_end:
+ifindex_name:
+	.asciz	"/ifindex"
+ifindex_name_end:
 group_line:
 	.ascii	"init: what was sent to a group came to its member\n"
 group_line_end:
@@ -6112,6 +6241,18 @@ which_addresses:
 	.long	24
 	.short	22, 0x301
 	.long	1, 0, 0, 0
+/* RTM_GETADDR for IPv4's alone, and RTM_GETLINK for all links. */
+which_v4:
+	.long	24
+	.short	22, 0x301
+	.long	1, 0
+	.byte	AF_INET, 0, 0, 0
+	.long	0
+which_links:
+	.long	32
+	.short	18, 0x301
+	.long	1, 0
+	.long	0, 0, 0, 0
 /* All TCP connections of IPv4 that are established. */
 connections:
 	.long	72
@@ -6357,6 +6498,9 @@ hosts_address:
 /* struct ifreq */
 network:
 	.skip	40
+/* The path of a file in a network's folder in /sys/class/net. */
+link_path:
+	.skip	48
 called_at:
 	.skip	8
 	.balign	8

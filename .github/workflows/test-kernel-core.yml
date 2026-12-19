@@ -424,6 +424,10 @@ jobs:
             echo "the program was not told the host's addresses" >&2
             exit 1
           fi
+          if ! grep -q "init: the host's networks are links of the guest's, and folders in /sys/class/net" "$RUNNER_TEMP/guest.txt"; then
+            echo "the host's networks were not among the guest's links, its IPv4 addresses, or /sys/class/net" >&2
+            exit 1
+          fi
           if ! grep -q "init: what was sent to a group came to its member" "$RUNNER_TEMP/guest.txt"; then
             echo "the program did not get what was sent to the group it joined" >&2
             exit 1
