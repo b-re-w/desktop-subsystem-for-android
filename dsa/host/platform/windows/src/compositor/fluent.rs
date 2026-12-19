@@ -518,10 +518,18 @@ pub fn premultiplied(color: Argb, coverage: f32) -> [u8; 4] {
     dsa_host_core::color::premultiplied(color, f64::from(coverage)).map(|value| value.round() as u8)
 }
 
+/// The accent color as `0xAARRGGBB`, from DWM's `AccentColor`, which is `0xAABBGGRR`. The
+/// accent is always opaque.
+pub fn accent_from_dwm(value: u32) -> u32 {
+    let red = value & 0xff;
+    let green = (value >> 8) & 0xff;
+    let blue = (value >> 16) & 0xff;
+    0xff00_0000 | (red << 16) | (green << 8) | blue
+}
+
 /// Reads the user's theme now.
 #[cfg(windows)]
 pub fn read_theme() -> Theme {
-    use super::system_settings::accent_from_dwm;
     const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     const ACCENT: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
     const DWM: &str = r"Software\Microsoft\Windows\DWM";
@@ -538,7 +546,7 @@ pub fn read_theme() -> Theme {
         transparency: transparency != Some(0),
         high_contrast: high_contrast(),
         accent,
-        build: crate::android_vm::windows_build()
+        build: crate::windows_build::windows_build()
             .map(|(build, _)| build)
             .unwrap_or(0),
     }

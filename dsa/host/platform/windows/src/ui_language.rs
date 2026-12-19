@@ -1,16 +1,16 @@
-//! The language the window manager, the app windows and DSA's other Windows programs show
-//! their own words in: the user's Windows display language when DSA has a translation for it,
-//! else English.
+//! The language the window manager, the app windows and the subsystem's other Windows programs
+//! show their own words in: the user's Windows display language when there is a translation for
+//! it, else English.
 //!
 //! [`user_language`] reads the user's preferred display languages
 //! (`GetUserPreferredUILanguages`, as names such as `ko-KR` or `zh-Hant-HK`), most preferred
-//! first, and takes the first one DSA has; when Windows gives no names it maps the display
+//! first, and takes the first one there is a translation for; when Windows gives no names it maps the display
 //! language's ID (`GetUserDefaultUILanguage`) through [`from_langid`]. Every menu, notice,
 //! accessibility name and prompt of the Windows host asks it, so they all speak one language.
 
 pub use dsa_host_core::ui_language::UiLanguage;
 
-/// The interface language for a Windows language ID (LANGID), English when DSA has no
+/// The interface language for a Windows language ID (LANGID), English when there is no
 /// translation for it.
 ///
 /// The primary language is the low ten bits. Chinese follows its sublanguage: Taiwan (1),
@@ -45,8 +45,8 @@ pub fn from_langid(langid: u16) -> UiLanguage {
 }
 
 /// The interface language for the user's preferred display language names, most preferred
-/// first: the first one DSA has a translation for, else `fallback` when Windows gave no names.
-/// A list of names none of which DSA has is English.
+/// first: the first one there is a translation for, else `fallback` when Windows gave no names.
+/// A list of names none of which has a translation is English.
 pub fn from_preferred(names: &[String], fallback: impl FnOnce() -> UiLanguage) -> UiLanguage {
     if names.iter().all(|name| name.trim().is_empty()) {
         return fallback();
@@ -54,8 +54,8 @@ pub fn from_preferred(names: &[String], fallback: impl FnOnce() -> UiLanguage) -
     UiLanguage::first_supported(names.iter().map(String::as_str))
 }
 
-/// The language the user reads Windows in, as DSA shows its own words: the first of their
-/// preferred display languages DSA has, else English.
+/// The language the user reads Windows in, as the subsystem shows its own words: the first of
+/// their preferred display languages there is a translation for, else English.
 #[cfg(windows)]
 pub fn user_language() -> UiLanguage {
     from_preferred(&preferred_names(), || {
@@ -178,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn fr17_a_windows_language_dsa_has_no_translation_for_is_english() {
+    fn fr17_a_windows_language_with_no_translation_is_english() {
         // Dutch, Polish, Swedish and Arabic.
         for langid in [0x0413, 0x0415, 0x041D, 0x0401] {
             assert_eq!(from_langid(langid), UiLanguage::English, "{langid:#06x}");
@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn fr17_the_first_preferred_display_language_dsa_has_wins() {
+    fn fr17_the_first_preferred_display_language_with_a_translation_wins() {
         let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         fn unused() -> UiLanguage {
             panic!("the language ID is read only when Windows gives no names")

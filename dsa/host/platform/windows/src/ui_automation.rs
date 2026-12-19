@@ -1,12 +1,18 @@
-//! What a task window's UI Automation tree says about each Android accessibility node: its
+//! What a task window's UI Automation tree says about each guest accessibility node: its
 //! control type, the patterns it supports, and whether a client lists it.
 //!
-//! The UI Automation provider of the app window host ([`crate::app_window::accessibility`])
-//! asks these questions; the answers are plain values, so they are tested on every host. The
+//! The UI Automation provider of the app window host asks these questions; the answers are plain values, so they are tested on every host. The
 //! numbers are UI Automation's own (UIAutomationClient.h): control type IDs from 50000,
 //! pattern IDs from 10000.
 
 use dsa_host_core::accessibility::{GuestRole, Node, NodeAction, Role};
+use std::mem::ManuallyDrop;
+use windows::core::{Error, BSTR, HRESULT};
+use windows::Win32::Foundation::VARIANT_BOOL;
+use windows::Win32::System::Com::SAFEARRAY;
+use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
+use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_BSTR, VT_EMPTY, VT_I4, VT_R8};
+use windows::Win32::UI::Accessibility::UIA_E_ELEMENTNOTAVAILABLE;
 
 /// UI Automation control type IDs.
 pub mod control_type {
@@ -138,9 +144,8 @@ pub fn control_type_of(role: Role) -> i32 {
     }
 }
 
-/// The patterns a node supports, from what it can do and what it is.
-pub fn patterns_of(node: &Node) -> Vec<Pattern> {
-    let role = node.role();
+/// The patterns a node supports, from what it can do and what it is (its guest's role for it).
+pub fn patterns_for(node: &Node, role: Role) -> Vec<Pattern> {
     let mut patterns = Vec::new();
     let toggles = node.states.checkable || role == Role::Switch || role == Role::CheckBox;
     let selects =
@@ -253,8 +258,7 @@ pub fn row_at_percent(rows: i32, percent: f64) -> i32 {
 /// Whether UI Automation's control view lists the node: everything but a layout that only
 /// groups others and that the user cannot act on, which would make a screen reader stop on
 /// every row's empty frame.
-pub fn is_control_element(node: &Node, name: &str) -> bool {
-    let role = node.role();
+pub fn is_control_element_for(node: &Node, role: Role, name: &str) -> bool {
     if matches!(role, Role::Group | Role::Unknown) {
         return !name.is_empty() || node.states.focusable || node.states.clickable;
     }
@@ -262,8 +266,24 @@ pub fn is_control_element(node: &Node, name: &str) -> bool {
 }
 
 /// Whether the content view lists the node: a control that carries something to read or do.
+pub fn is_content_element_for(node: &Node, role: Role, name: &str) -> bool {
+    is_control_element_for(node, role, name)
+        && (!name.is_empty() || !patterns_for(node, role).is_empty())
+}
+
+/// [`patterns_for`] an Android node.
+pub fn patterns_of(node: &Node) -> Vec<Pattern> {
+    patterns_for(node, node.role())
+}
+
+/// [`is_control_element_for`] an Android node.
+pub fn is_control_element(node: &Node, name: &str) -> bool {
+    is_control_element_for(node, node.role(), name)
+}
+
+/// [`is_content_element_for`] an Android node.
 pub fn is_content_element(node: &Node, name: &str) -> bool {
-    is_control_element(node, name) && (!name.is_empty() || !patterns_of(node).is_empty())
+    is_content_element_for(node, node.role(), name)
 }
 
 /// The text units an editable node's TextPattern moves by. UI Automation's other units fall
@@ -425,5 +445,88 @@ pub fn scroll_action(amount: i32) -> Option<NodeAction> {
         0 | 1 => Some(NodeAction::ScrollBackward),
         3 | 4 => Some(NodeAction::ScrollForward),
         _ => None,
+    }
+}
+
+/// The element is gone: UI Automation's UIA_E_ELEMENTNOTAVAILABLE.
+pub fn not_available() -> Error {
+    Error::from_hresult(HRESULT(UIA_E_ELEMENTNOTAVAILABLE as i32))
+}
+
+/// No element: S_OK with a null pointer, as UI Automation expects for "nothing there".
+pub fn none<T>() -> windows::core::Result<T> {
+    Err(Error::empty())
+}
+
+pub fn variant_i4(value: i32) -> VARIANT {
+    let mut variant = VARIANT::default();
+    // SAFETY: writing the tag and the matching member of a fresh VARIANT.
+    unsafe {
+        let inner = &mut *variant.Anonymous.Anonymous;
+        inner.vt = VT_I4;
+        inner.Anonymous.lVal = value;
+    }
+    variant
+}
+
+pub fn variant_bool(value: bool) -> VARIANT {
+    let mut variant = VARIANT::default();
+    // SAFETY: as above.
+    unsafe {
+        let inner = &mut *variant.Anonymous.Anonymous;
+        inner.vt = VT_BOOL;
+        inner.Anonymous.boolVal = VARIANT_BOOL(if value { -1 } else { 0 });
+    }
+    variant
+}
+
+pub fn variant_str(value: &str) -> VARIANT {
+    let mut variant = VARIANT::default();
+    // SAFETY: as above; the caller owns the string with the VARIANT.
+    unsafe {
+        let inner = &mut *variant.Anonymous.Anonymous;
+        inner.vt = VT_BSTR;
+        inner.Anonymous.bstrVal = ManuallyDrop::new(BSTR::from(value));
+    }
+    variant
+}
+
+pub fn variant_r8(value: f64) -> VARIANT {
+    let mut variant = VARIANT::default();
+    // SAFETY: as above.
+    unsafe {
+        let inner = &mut *variant.Anonymous.Anonymous;
+        inner.vt = VT_R8;
+        inner.Anonymous.dblVal = value;
+    }
+    variant
+}
+
+pub fn variant_empty() -> VARIANT {
+    let mut variant = VARIANT::default();
+    // SAFETY: as above.
+    unsafe {
+        (*variant.Anonymous.Anonymous).vt = VT_EMPTY;
+    }
+    variant
+}
+
+/// A new SAFEARRAY of 4-byte integers holding `values`.
+pub fn safe_array(values: &[i32]) -> windows::core::Result<*mut SAFEARRAY> {
+    // SAFETY: a new vector of 4-byte integers, each element written once.
+    unsafe {
+        let array = SafeArrayCreateVector(VT_I4, 0, values.len() as u32);
+        if array.is_null() {
+            return Err(Error::from_hresult(HRESULT(0x8007000Eu32 as i32)));
+        }
+        for (index, value) in values.iter().enumerate() {
+            let index = index as i32;
+            SafeArrayPutElement(
+                array,
+                &index,
+                value as *const i32 as *const core::ffi::c_void,
+            )?;
+        }
+        Ok(array)
     }
 }
