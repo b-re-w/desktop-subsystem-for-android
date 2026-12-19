@@ -31,4 +31,12 @@
 	unsigned long debug_status;					\
 	unsigned long debug_given[HOSTED_DEBUG_WORDS];
 
+#ifndef __ASSEMBLY__
+struct pt_regs;
+/* x86-64's trap flag stays set from one instruction to the next: nothing is set again. */
+static inline void hosted_step_prepare(struct pt_regs *regs)
+{
+}
+#endif
+
 #endif

@@ -28,15 +28,20 @@
  * said of it (ESR, fault_code) and the address it was about (FAR, fault_address).
  *
  * A debugger's breakpoints and watchpoints of the thread, as ptrace's NT_ARM_HW_BREAK and
- * NT_ARM_HW_WATCH set them. debug_given is what the thread's host thread has
- * (kernel/hw_breakpoint_arm64.c).
+ * NT_ARM_HW_WATCH set them. debug_given is what the thread's host thread has, and debug_any
+ * whether any of it is on (kernel/hw_breakpoint_arm64.c). debug_skip: the thread runs one
+ * instruction with none of them on, past a breakpoint or a watchpoint of perf's that it met.
+ * debug_hit: a debugger's breakpoint or watchpoint was met, and is the debugger's signal.
  */
 #define HOSTED_THREAD_CPU						\
 	unsigned long fault_address;					\
 	unsigned long fault_code;					\
 	struct perf_event *ptrace_bps[HOSTED_BREAKPOINTS_MOST];		\
 	struct perf_event *ptrace_wps[HOSTED_WATCHPOINTS_MOST];		\
-	unsigned long debug_given[HOSTED_DEBUG_WORDS];
+	unsigned long debug_given[HOSTED_DEBUG_WORDS];			\
+	bool debug_any;							\
+	bool debug_skip;						\
+	bool debug_hit;
 
 #ifndef __ASSEMBLY__
 struct pt_regs;
@@ -46,6 +51,20 @@ struct pt_regs;
  * False when it is not one of those.
  */
 bool hosted_emulate_system(struct pt_regs *regs, unsigned long esr);
+
+/*
+ * A thread that runs one instruction at a time (TIF_SINGLESTEP) runs each with PSTATE.SS set,
+ * which the processor clears when it leaves the thread's code: it is set again before each run
+ * (kernel/ptrace_arm64.c).
+ */
+void hosted_step_prepare(struct pt_regs *regs);
+
+struct task_struct;
+/*
+ * A state (PSTATE) given by a program or its debugger, as a program may have it: EL0 with no
+ * exception masked, stepping exactly while the thread steps (kernel/signal_arm64.c).
+ */
+u64 hosted_user_pstate(struct task_struct *task, u64 pstate);
 #endif
 
 #endif

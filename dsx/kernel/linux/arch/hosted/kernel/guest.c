@@ -242,6 +242,8 @@ void hosted_guest(void)
 			}
 		}
 		hosted_pass_enter();
+		if (test_thread_flag(TIF_SINGLESTEP))
+			hosted_step_prepare(regs);
 		local_irq_disable();
 		/* The breakpoints of the processor, when the host thread has others. */
 		if (hosted_debug_owed(current)) {

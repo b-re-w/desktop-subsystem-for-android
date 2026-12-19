@@ -15,7 +15,6 @@
  */
 
 #include <linux/build_bug.h>
-#include <linux/dax.h>
 #include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/fs.h>
@@ -426,28 +425,4 @@ bool arch_uretprobe_is_alive(struct return_instance *ret, enum rp_check when,
 	if (when == RP_CHECK_CHAIN_CALL)
 		return regs->sp <= ret->stack;
 	return regs->sp < ret->stack;
-}
-
-/* asm/kdebug.h says what this is for. */
-#undef read_mapping_page
-struct page *hosted_read_file_page(struct address_space *mapping, pgoff_t index,
-				   struct file *file)
-{
-	loff_t at = (loff_t)index << PAGE_SHIFT;
-	struct page *page;
-	ssize_t got;
-
-	if (!dax_mapping(mapping))
-		return read_mapping_page(mapping, index, file);
-	if (!file)
-		return ERR_PTR(-EIO);
-	page = alloc_page(GFP_KERNEL | __GFP_ZERO);
-	if (!page)
-		return ERR_PTR(-ENOMEM);
-	got = kernel_read(file, page_address(page), PAGE_SIZE, &at);
-	if (got <= 0) {
-		__free_page(page);
-		return ERR_PTR(got ? got : -EIO);
-	}
-	return page;
 }
