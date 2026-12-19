@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches/guest/mesa").glob("0002-*.patch"))
-LOCK_PATCH = next((HERE / "patches/guest/mesa").glob("0006-*.patch"))
+PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0002-*.patch"))
+LOCK_PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0006-*.patch"))
 FETCH = HERE / "fetch.sh"
 HEADER = HERE / "include/dsa_cpu_readback.h"
 TESTS = HERE / "tests/test.sh"
@@ -79,7 +79,7 @@ class CpuReadbackPatchTests(unittest.TestCase):
         # The driver links against a stub of libnativewindow that has the vendor-only call.
         stub = (HERE / "cmake/nativewindow_stub.c").read_text(encoding="utf-8")
         self.assertIn("int AHardwareBuffer_createFromHandle(", stub)
-        names = sorted(p.name for p in (HERE / "patches/guest/mesa").glob("*.patch"))
+        names = sorted(p.name for p in (HERE.parents[1] / "patches/mesa/guest").glob("*.patch"))
         self.assertGreater(names.index(LOCK_PATCH.name), names.index(PATCH.name))
 
     def test_pr3_every_gralloc_offers_the_read_back_and_only_minigbm_does_it(self):
@@ -118,7 +118,7 @@ class CpuReadbackPatchTests(unittest.TestCase):
     def test_pr3_no_thread_says_the_drawing_is_there_while_another_writes_it(self):
         # One thread had taken the buffers and was still reading when the
         # next found none pending and gave out its fence: screencap read zeros.
-        patch = next((HERE / "patches/guest/mesa").glob("0024-*.patch"))
+        patch = next((HERE.parents[1] / "patches/mesa/guest").glob("0024-*.patch"))
         added, _ = file_hunks(patch, "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp")
         text = patch.read_text(encoding="utf-8")
         turn = text.index("+    std::lock_guard<std::mutex> turn(mCpuReadbackTurn);")
@@ -146,9 +146,9 @@ class CpuReadbackPatchTests(unittest.TestCase):
 
     def test_pr3_fetch_applies_it_after_the_patches_it_builds_on_and_its_test_runs(self):
         script = FETCH.read_text(encoding="utf-8")
-        self.assertIn('for patch in "$patch_dir"/guest/mesa/*.patch; do', script)
-        self.assertLess(script.index('"$patch_dir"/0008-*.patch'), script.index('"$patch_dir"/guest/mesa/*.patch'))
-        names = sorted(p.name for p in (HERE / "patches/guest/mesa").glob("*.patch"))
+        self.assertIn('for patch in "$mesa_patch_dir"/guest/*.patch; do', script)
+        self.assertLess(script.index('"$mesa_patch_dir"/0008-*.patch'), script.index('"$mesa_patch_dir"/guest/*.patch'))
+        names = sorted(p.name for p in (HERE.parents[1] / "patches/mesa/guest").glob("*.patch"))
         # After the lost-stream patch, whose tree it is made on.
         self.assertEqual(names[names.index(PATCH.name) - 1][:5], "0001-")
         self.assertIn('"$here/cpu_readback_test.cpp"', TESTS.read_text(encoding="utf-8"))

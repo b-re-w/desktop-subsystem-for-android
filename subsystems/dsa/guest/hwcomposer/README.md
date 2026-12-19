@@ -137,7 +137,7 @@ lowest client layer sits.
   the channel anew, and after reconnecting to a restarted host renderer.
 
 The emulator's host renderer allows eleven displays in all.
-`dsa/graphics/patches/0005-*.patch` raises that to 64 for displays created by ID, which
+`patches/gfxstream/0005-*.patch` raises that to 64 for displays created by ID, which
 gives 63 task windows; past that a task gets no frames and the hwcomposer logs it.
 
 ## Buffers shared between processes
@@ -147,7 +147,7 @@ in the hwcomposer. Without virtio-gpu, a gralloc buffer carries no host resource
 process derives the ColorBuffer handle from the buffer ID minigbm writes into the handle
 (`dsa/graphics/include/dsa_shared_color_buffer.h`). The first process to use the buffer
 creates the ColorBuffer with that handle; the others open it. The guest Vulkan driver does
-the same (`dsa/graphics/patches/0002-*.patch`). Whoever creates it gives it the buffer's
+the same (`patches/mesa/0002-*.patch`). Whoever creates it gives it the buffer's
 own format, from the DRM format minigbm writes into the handle, through the same header:
 the driver binds the buffer's VkImage, made in that format, to the ColorBuffer's memory. The hwcomposer closes its reference when
 SurfaceFlinger can no longer show the buffer, and the host frees whatever a process still
@@ -180,12 +180,12 @@ So the hwcomposer copies them up (`src/cpu_upload.*`, with the rules in
   again once the host has read them: if they changed meanwhile, the ColorBuffer may hold
   something else, and the layer keeps its last picture too. The debug line counts both.
 - A YUV buffer gets a YUV ColorBuffer from a host that lists
-  `ANDROID_EMU_dsa_yuv_color_buffers` (`dsa/graphics/patches/0019-*.patch`), and its planes
+  `ANDROID_EMU_dsa_yuv_color_buffers` (`patches/gfxstream/0019-*.patch`), and its planes
   go up packed as the host's image lays them out. The host's compositor samples RGB images
   only, so a YUV layer is composed by SurfaceFlinger (`CLIENT`), from the same ColorBuffer.
 
 The guest Vulkan driver does the same in the other processes that sample such a buffer, a
-`PixelCopy` or a `TextureView` among them (`dsa/graphics/patches/guest/mesa/0008-*.patch`).
+`PixelCopy` or a `TextureView` among them (`patches/mesa/guest/0008-*.patch`).
 
 ## Display
 

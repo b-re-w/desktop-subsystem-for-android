@@ -58,7 +58,7 @@ constexpr uint64_t kAllocationSize = 2 * 1024 * 1024;
 constexpr int kRunsPerFrame = 4;
 constexpr uint64_t kRunSize = 32 * 1024;
 constexpr int kSubmitsPerFrame = 2;
-// The pieces the guest asks for (patches/guest/mesa/0010).
+// The pieces the guest asks for (patches/mesa/guest/0010).
 constexpr uint64_t kReadBackPiece = 64 * 1024;
 // A Hyper-V socket carries less than this, and a guest processor hashes faster: the model
 // is generous to the old read back on both counts.

@@ -135,7 +135,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The script is in dsa/graphics/host, three levels below the repository root.
         self.assertIn('"$PSScriptRoot/../../.."', script)
         self.assertIn("throw", script)
-        patch = (HERE.parent / "patches" / "0004-expose-the-vulkan-queue-to-the-host-backend.patch")
+        patch = (HERE.parents[2] / "patches" / "gfxstream" / "0004-expose-the-vulkan-queue-to-the-host-backend.patch")
         text = patch.read_text(encoding="utf-8")
         self.assertIn("host/vulkan/VkCommonOperations.h", text)
         self.assertIn("getQueueLock", text)
@@ -143,7 +143,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
     def test_pr3_host_renderer_can_be_asked_for_the_gpu_that_drives_the_display(self):
         script = FETCH_SCRIPT.read_text(encoding="utf-8")
         self.assertIn('"0007-*.patch"', script)
-        patch = (HERE.parent / "patches" / "0007-select-the-gpu-the-embedder-asks-for.patch")
+        patch = (HERE.parents[2] / "patches" / "gfxstream" / "0007-select-the-gpu-the-embedder-asks-for.patch")
         text = patch.read_text(encoding="utf-8")
         self.assertIn("host/vulkan/VkCommonOperations.cpp", text)
         self.assertIn("idProps.deviceLUID, preference.luid, VK_LUID_SIZE", text)
@@ -161,7 +161,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # a destroy that waits for the queue to go idle stalls the guest's allocator.
         script = FETCH_SCRIPT.read_text(encoding="utf-8")
         self.assertIn('"0009-*.patch"', script)
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0009-free-vulkan-resources-without-waiting-for-the-queue.patch")
         text = patch.read_text(encoding="utf-8")
         self.assertIn("host/vulkan/VkCommonOperations.cpp", text)
@@ -183,7 +183,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # the buffer before the app's drawing has run, and a buffer new to a resize shows black.
         script = FETCH_SCRIPT.read_text(encoding="utf-8")
         self.assertIn('"0010-*.patch"', script)
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0010-answer-an-image-release-once-the-gpu-has-finished.patch")
         lines = patch.read_text(encoding="utf-8").splitlines()
         added = "\n".join(line for line in lines if line.startswith("+"))
@@ -280,12 +280,12 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("aarch64-pc-windows-msvc", script)
         fetch = FETCH_SCRIPT.read_text(encoding="utf-8")
         self.assertIn('"0011-*.patch"', fetch)
-        self.assertIn('Join-Path $PatchDir "aemu"', fetch)
-        aemu = (HERE.parent / "patches" / "aemu" /
+        self.assertIn('Join-Path $RepoRoot "patches/aemu"', fetch)
+        aemu = (HERE.parents[2] / "patches" / "aemu" /
                 "0001-yield-without-the-x86-pause-instruction.patch").read_text(encoding="utf-8")
         self.assertIn("-    _mm_pause();", aemu)
         self.assertIn("+    YieldProcessor();", aemu)
-        gfx = (HERE.parent / "patches" /
+        gfx = (HERE.parents[2] / "patches" / "gfxstream" /
                "0011-build-and-spin-on-arm64-windows.patch").read_text(encoding="utf-8")
         self.assertIn("+                        __builtin_arm_yield();", gfx)
         self.assertIn('+        setIcdPaths("lvp_icd.aarch64.json");', gfx)
@@ -296,7 +296,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # destructor used to call through the device dispatch it never got.
         for script in (FETCH_SCRIPT, HERE / "fetch.sh"):
             self.assertIn("0012", script.read_text(encoding="utf-8"))
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0012-survive-a-host-without-a-vulkan-driver.patch").read_text(encoding="utf-8")
         self.assertIn("+    if (mDvk && mDevice != VK_NULL_HANDLE) {", patch)
         self.assertIn("+    if (mGvk && mInstance != VK_NULL_HANDLE) {", patch)
@@ -308,7 +308,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # state, its age printed with the sign turned round.
         for script in (FETCH_SCRIPT, HERE / "fetch.sh"):
             self.assertIn("0016", script.read_text(encoding="utf-8"))
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0016-destroy-vulkan-garbage-whose-work-finished.patch").read_text(encoding="utf-8")
         self.assertIn("+            if (pendingGarbage.timepoint < old && !IsDone(pendingGarbage.waitable)) {", patch)
         self.assertIn("+                    now - pendingGarbage.timepoint);", patch)
@@ -319,7 +319,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # handle -2147483645 not found" errors that were not errors.
         for script in (FETCH_SCRIPT, HERE / "fetch.sh"):
             self.assertIn("0017", script.read_text(encoding="utf-8"))
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0017-open-a-shared-color-buffer-without-an-error-when-it-is-new.patch").read_text(encoding="utf-8")
         self.assertIn("+            if (!(p_colorbuffer & 0x80000000u)) {", patch)
         header = (HERE.parent / "include" / "dsa_shared_color_buffer.h").read_text(encoding="utf-8")
@@ -331,7 +331,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # next release reset it and submitted with it again.
         for script in (FETCH_SCRIPT, HERE / "fetch.sh"):
             self.assertIn("0018", script.read_text(encoding="utf-8"))
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0018-leave-a-release-fence-the-gpu-has-not-signaled.patch").read_text(encoding="utf-8")
         self.assertIn("+                mQsriWaitFencePool->abandonFence(qsriFence);", patch)
         self.assertIn("+                emu->suspectDeviceLost();", patch)
@@ -342,7 +342,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # a YUV gralloc buffer had an RGBA ColorBuffer nothing wrote.
         for script in (FETCH_SCRIPT, HERE / "fetch.sh"):
             self.assertIn("0019", script.read_text(encoding="utf-8"))
-        patch = next((HERE.parent / "patches").glob("0019-*.patch")).read_text(encoding="utf-8")
+        patch = next((HERE.parents[2] / "patches" / "gfxstream").glob("0019-*.patch")).read_text(encoding="utf-8")
         self.assertIn("+bool FrameBuffer::updateColorBufferFromDsaPackedYuv(", patch)
         self.assertIn("+bool VkEmulation::supportsYuvColorBuffer(", patch)
 
@@ -406,7 +406,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # VK_ERROR_INCOMPATIBLE_DRIVER on every Mac.
         for script in (FETCH_SCRIPT, HERE / "fetch.sh"):
             self.assertIn("0013", script.read_text(encoding="utf-8"))
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0013-use-moltenvk-when-the-host-vulkan-is-asked-for.patch").read_text(encoding="utf-8")
         self.assertIn('+        (vulkanIcd == "moltenvk") || (vulkanIcd.empty() && moltenVKSupported);', patch)
         self.assertIn('-    const bool moltenVKEnabled = (vulkanIcd == "moltenvk");', patch)
@@ -416,7 +416,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # the GL compositor was taken from the GL emulation that was never made (exit 139).
         for script in (FETCH_SCRIPT, HERE / "fetch.sh"):
             self.assertIn("0014", script.read_text(encoding="utf-8"))
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0014-fail-the-start-when-no-graphics-api-starts.patch").read_text(encoding="utf-8")
         self.assertIn("+    if (!fb->m_emulationVk && !fb->m_emulationGl) {", patch)
         self.assertIn("+        return false;", patch)
@@ -426,13 +426,13 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # one guest's bad command did through the decoders' aborts.
         for script in (FETCH_SCRIPT, HERE / "fetch.sh"):
             self.assertIn("0015", script.read_text(encoding="utf-8"))
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0015-survive-a-lost-device-and-a-fatal-guest-error.patch").read_text(encoding="utf-8")
         self.assertIn("-        GFXSTREAM_ABORT(FatalError(VK_ERROR_DEVICE_LOST));", patch)
         self.assertIn("+    } catch (const emugl::GuestFatalError& error) {", patch)
         self.assertIn("+bool VkEmulation::remakeDeviceLocked() {", patch)
         self.assertNotIn("+            VK_CHECK(", patch)
-        aemu = (HERE.parent / "patches" / "aemu" /
+        aemu = (HERE.parents[2] / "patches" / "aemu" /
                 "0002-end-a-guest-stream-rather-than-the-host-on-a-fatal-error.patch").read_text(encoding="utf-8")
         self.assertIn("+        throw GuestFatalError(mOss.str());", aemu)
         self.assertIn('+    OutputLog(stderr, \'F\', mFile, mLine, 0, "%s", mOss.str().c_str());', aemu)
@@ -448,7 +448,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
 
     def test_pr3_gpu_preference_names_clear_x11_macros(self):
         # X11/X.h, which EGL pulls in on Linux, defines None as a macro.
-        patch = (HERE.parent / "patches" /
+        patch = (HERE.parents[2] / "patches" / "gfxstream" /
                  "0007-select-the-gpu-the-embedder-asks-for.patch").read_text(encoding="utf-8")
         self.assertNotIn("Rule::None", patch)
         self.assertNotIn("Rule::None", (HERE / "dsa_gfx_backend.cpp").read_text(encoding="utf-8"))

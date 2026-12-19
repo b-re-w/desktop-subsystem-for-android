@@ -1,6 +1,6 @@
 """Tests for handing back the spare pages of the guest's reused transfer buffers: each thread's
-stream to the host renderer (patches/guest/gfxstream/0002, on the stream of patches/0001), the
-guest Vulkan driver's copy of what a CPU wrote (patches/guest/mesa/0011, on 0008) and the
+stream to the host renderer (patches/gfxstream/guest/0002, on the stream of patches/0001), the
+guest Vulkan driver's copy of what a CPU wrote (patches/mesa/guest/0011, on 0008) and the
 hwcomposer's (subsystems/dsa/guest/hwcomposer/src/cpu_upload.cpp). Each grew to its largest transfer and
 kept it resident for the process's life. The rule is in include/dsa_spare_pages.h, tested by
 tests/spare_pages_test.cpp."""
@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-STREAM_PATCH = next((HERE / "patches/guest/gfxstream").glob("0002-*.patch"))
-UPLOAD_PATCH = next((HERE / "patches/guest/mesa").glob("0011-*.patch"))
+STREAM_PATCH = next((HERE.parents[1] / "patches/gfxstream/guest").glob("0002-*.patch"))
+UPLOAD_PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0011-*.patch"))
 HEADER = HERE / "include/dsa_spare_pages.h"
 TESTS = HERE / "tests/test.sh"
 CMAKE = HERE / "cmake/CMakeLists.txt"

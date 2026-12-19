@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches").glob("0050-*.patch"))
+PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0050-*.patch"))
 BACKEND = HERE / "host" / "dsa_gfx_backend.cpp"
 HEADER = HERE / "host" / "dsa_gfx_backend.h"
 MEMORY = HERE / "host" / "dsa_gfx_memory.cpp"

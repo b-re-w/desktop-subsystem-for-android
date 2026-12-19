@@ -10,7 +10,7 @@ upload as done. Each buffer is opened, and what the CPU wrote copied up, the nex
 The references' holders stay counted, since the objects of the lost device are still destroyed one
 by one.
 
-Applies after 0025 in patches/guest/mesa, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
+Applies after 0025 in patches/mesa/guest, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
 ---
 diff --git a/src/gfxstream/guest/android/GrallocMinigbm.cpp b/src/gfxstream/guest/android/GrallocMinigbm.cpp
 --- a/src/gfxstream/guest/android/GrallocMinigbm.cpp

@@ -26,6 +26,7 @@ on:
   #   paths:
   #     - "subsystems/dsa/guest/image/**"
   #     - "dsa/graphics/**"
+  #     - "patches/**"
   #     - "dsa/kernel/**"
   #     - "subsystems/dsa/guest/channeld/**"
   #     - "subsystems/dsa/guest/hwcomposer/**"
@@ -222,7 +223,7 @@ jobs:
       # The pinned upstream revisions, the patches and the build scripts decide what the
       # compiler cache holds, so they name it.
       - name: Name the compiler cache
-        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'dsa/graphics/patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
 
       - name: Restore the compiler cache
         id: ccache
@@ -697,7 +698,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'dsa/graphics/patches/**', '.github/scripts/linux-vm/**') }}
+          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'patches/**', '.github/scripts/linux-vm/**') }}
 
       # crosvm's build script runs a uv script; a cache miss is the only time it runs here.
       - name: Set up uv

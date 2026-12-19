@@ -11,7 +11,7 @@ type <n> (<flags>), for <purpose>", where the purpose is an app's host-visible a
 CPU read back or upload of a <width>x<height> gralloc buffer through the staging grant. The
 staging grants now count among the process's grants in the totals line.
 
-Applies after 0018 in patches/guest/mesa, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
+Applies after 0018 in patches/mesa/guest, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
 ---
 diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 index 97a95e6..831ab93 100644

@@ -54,7 +54,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: .scratch/vm-programs
-        key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'dsa/graphics/patches/**', '.github/scripts/linux-vm/**') }}
+        key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'patches/**', '.github/scripts/linux-vm/**') }}
 
     # Fails when anything crosvm links is GPL, LGPL or AGPL (check-licenses.py).
     - name: Build crosvm, passt and gfxstream's renderer, and check crosvm's licences

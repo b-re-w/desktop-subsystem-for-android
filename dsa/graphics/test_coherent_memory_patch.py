@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH_DIR = HERE / "patches/guest/mesa"
+PATCH_DIR = HERE.parents[1] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0005-*.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 HEADER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
@@ -48,7 +48,7 @@ class CoherentMemoryPatchTests(unittest.TestCase):
         self.assertIn("(flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)", text)
         self.assertIn("flags |= VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;", text)
         # The rule the read back follows is the same: a type the host caches.
-        tracker = PATCH_DIR.parent.parent / "0003-copy-host-visible-memory-without-shared-memory.patch"
+        tracker = PATCH_DIR.parent / "0003-copy-host-visible-memory-without-shared-memory.patch"
         self.assertIn("VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) {", tracker.read_text(encoding="utf-8"))
 
     def test_pr3_every_way_an_app_learns_the_device_finished_reads_the_writes_back(self):
@@ -89,7 +89,7 @@ class CoherentMemoryPatchTests(unittest.TestCase):
         names = sorted(p.name for p in PATCH_DIR.glob("*.patch"))
         # The shadow copy (patches/0003) and the CPU read back (guest/mesa/0002) are in its tree.
         self.assertEqual(names[names.index(PATCH.name) - 1][:5], "0004-")
-        self.assertIn('for patch in "$patch_dir"/guest/mesa/*.patch; do',
+        self.assertIn('for patch in "$mesa_patch_dir"/guest/*.patch; do',
                       (HERE / "fetch.sh").read_text(encoding="utf-8"))
 
 

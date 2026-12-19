@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE / "patches"
+PATCHES = HERE.parents[1] / "patches" / "gfxstream"
 PATCH = next(PATCHES.glob("0036-*.patch"))
 OPERATIONS = "host/vulkan/VkCommonOperations.cpp"
 HEADER = "host/vulkan/VkCommonOperations.h"
@@ -60,7 +60,7 @@ class AstcGpuDecodingPatchTests(unittest.TestCase):
     def test_pr3_the_renderer_decodes_astc_on_the_gpu_and_never_on_the_cpu(self):
         # FrameBuffer's default (AstcEmulationMode::Gpu) is what DSA runs with: no patch may
         # change it, and the CPU decoder stays out of the build.
-        for patch in sorted(PATCHES.rglob("*.patch")):
+        for patch in sorted(PATCHES.parent.rglob("*.patch")):
             for line in changed_lines(patch):
                 self.assertNotIn("astcLdrEmulationMode", line, patch.name)
                 self.assertNotIn("AstcEmulationMode::Cpu", line, patch.name)
@@ -72,7 +72,7 @@ class AstcGpuDecodingPatchTests(unittest.TestCase):
     def test_pr3_no_other_patch_hides_astc_from_apps(self):
         # The guest driver passes the host's features and format properties through; no host
         # or guest patch may filter ASTC out of them.
-        for patch in sorted(PATCHES.rglob("*.patch")):
+        for patch in sorted(PATCHES.parent.rglob("*.patch")):
             if patch == PATCH:
                 continue
             for line in changed_lines(patch):

@@ -386,7 +386,7 @@ jobs:
       # The pinned upstream revisions, the patches and the build scripts decide what the
       # compiler cache holds, so they name it.
       - name: Name the compiler cache
-        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'dsa/graphics/patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
+        run: echo "COMPILER_CACHE_KEY=ccache-guest-programs-${{ matrix.arch }}-${{ hashFiles('dsa/graphics/fetch.sh', 'dsa/graphics/build.sh', 'patches/**', 'subsystems/dsa/guest/*/fetch.sh', 'subsystems/dsa/guest/*/build.sh') }}" >> "$GITHUB_ENV"
 
       - name: Restore the compiler cache
         id: ccache

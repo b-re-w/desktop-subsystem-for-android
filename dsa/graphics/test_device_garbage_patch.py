@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches").glob("0024-*.patch"))
+PATCH = next((HERE.parents[1] / "patches" / "gfxstream").glob("0024-*.patch"))
 
 
 def file_side(patch, name):

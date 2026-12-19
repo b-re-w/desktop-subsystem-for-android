@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE / "patches"
+PATCHES = HERE.parents[1] / "patches" / "gfxstream"
 INCLUDE = HERE / "include"
 HOST = HERE / "host"
 
@@ -25,8 +25,8 @@ def added(text):
 class MemoryDiagnosticsPatchTests(unittest.TestCase):
     def setUp(self):
         self.host = read(next(PATCHES.glob("0041-*.patch")))
-        self.identity = read(next((PATCHES / "guest/gfxstream").glob("0003-*.patch")))
-        self.driver = read(next((PATCHES / "guest/mesa").glob("0016-*.patch")))
+        self.identity = read(next((PATCHES / "guest").glob("0003-*.patch")))
+        self.driver = read(next((PATCHES.parent / "mesa" / "guest").glob("0016-*.patch")))
 
     def test_nfr1_every_color_buffer_is_described_under_the_tables_locks(self):
         body = added(self.host)

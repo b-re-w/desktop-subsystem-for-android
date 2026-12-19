@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH = next((HERE / "patches/guest/mesa").glob("0021-*.patch"))
+PATCH = next((HERE.parents[1] / "patches/mesa/guest").glob("0021-*.patch"))
 HEADER = HERE / "include/dsa_shared_color_buffer.h"
 BUILD = HERE / "build.sh"
 

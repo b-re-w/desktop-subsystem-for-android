@@ -12,7 +12,7 @@ the read back or upload that needed it is done, so the host takes its granules b
 pages go back to the system. A grant up to 16 MiB stays for the next copy as before, so a 4K
 video picture or a 2560x1440 window, which come in streams, still ask for it once.
 
-Applies after 0017 in patches/guest/mesa, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
+Applies after 0017 in patches/mesa/guest, on Mesa 224e91e39836d3ca31f80df2e0379e55c70574f8.
 ---
 diff --git a/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp b/src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp
 index 22d00ae..97a95e6 100644

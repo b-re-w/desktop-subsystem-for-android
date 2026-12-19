@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCH_DIR = HERE / "patches/guest/mesa"
+PATCH_DIR = HERE.parents[1] / "patches/mesa/guest"
 PATCH = next(PATCH_DIR.glob("0007-*.patch"))
 TRACKER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.cpp"
 HEADER = "src/gfxstream/guest/vulkan_enc/ResourceTracker.h"
@@ -86,7 +86,7 @@ class MappedMemoryPatchTests(unittest.TestCase):
     def test_nfr1_it_applies_after_the_coherent_memory_patch_and_its_unit_test_runs(self):
         names = sorted(p.name for p in PATCH_DIR.glob("*.patch"))
         self.assertEqual(names[names.index(PATCH.name) - 1][:5], "0006-")
-        self.assertIn('for patch in "$patch_dir"/guest/mesa/*.patch; do',
+        self.assertIn('for patch in "$mesa_patch_dir"/guest/*.patch; do',
                       (HERE / "fetch.sh").read_text(encoding="utf-8"))
         tests = (HERE / "tests/test.sh").read_text(encoding="utf-8")
         self.assertIn('"$out/shadow_memory_test"', tests)

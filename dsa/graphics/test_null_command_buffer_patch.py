@@ -14,8 +14,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PATCHES = HERE / "patches"
-PATCH = next((PATCHES / "guest/mesa").glob("0017-*.patch"))
+PATCHES = HERE.parents[1] / "patches" / "gfxstream"
+PATCH = next((PATCHES.parent / "mesa" / "guest").glob("0017-*.patch"))
 TABLE = "src/gfxstream/guest/vulkan_enc/func_table.cpp"
 COMMANDS = "src/gfxstream/guest/vulkan/gfxstream_vk_cmd.cpp"
 PRIVATE = "src/gfxstream/guest/vulkan_enc/gfxstream_vk_private.h"
@@ -99,11 +99,11 @@ class NullCommandBufferPatchTests(unittest.TestCase):
         self.assertNotIn("result = VK_SUCCESS", failure, "the error reaches the caller")
 
     def test_nfr5_the_fetch_applies_it_after_0016(self):
-        names = sorted(p.name for p in (PATCHES / "guest/mesa").glob("00*.patch"))
+        names = sorted(p.name for p in (PATCHES.parent / "mesa" / "guest").glob("00*.patch"))
         self.assertEqual(names.index(PATCH.name),
                          names.index(next(n for n in names if n.startswith("0016-"))) + 1)
         fetch = (HERE / "fetch.sh").read_text(encoding="utf-8")
-        self.assertIn('for patch in "$patch_dir"/guest/mesa/*.patch; do', fetch)
+        self.assertIn('for patch in "$mesa_patch_dir"/guest/*.patch; do', fetch)
 
 
 if __name__ == "__main__":
