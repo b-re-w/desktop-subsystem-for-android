@@ -10,7 +10,7 @@
 //! ([`DisplaySink::pixel_target`]) and writes the frame into the window's texture when it is
 //! there.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -159,6 +159,13 @@ pub struct FrameRouter<T: FrameTarget> {
     /// The section each display's read-back frames come in, for a renderer whose driver
     /// refused the textures; reused while a frame fits, and dropped with the display's route.
     sections: Mutex<HashMap<u32, FrameSection>>,
+    /// Makes a section of the given size: `FrameSection::new`, or a failing one in a test.
+    make_section: fn(usize) -> Result<FrameSection, String>,
+    /// The displays whose section could not be made, said once until one is made again.
+    section_refused: Mutex<HashSet<u32>>,
+    /// Where the router's own lines go: the window manager's log.
+    #[allow(clippy::type_complexity)]
+    note: Mutex<Option<Box<dyn Fn(&str) + Send + Sync>>>,
     /// Told of each display that lost its window, so the renderer lets go of its copy of the
     /// display's texture at once rather than when a frame that never comes would replace it.
     #[allow(clippy::type_complexity)]
@@ -183,6 +190,9 @@ impl<T: FrameTarget> Default for FrameRouter<T> {
             routes: Mutex::new(HashMap::new()),
             given: Mutex::new(HashMap::new()),
             sections: Mutex::new(HashMap::new()),
+            make_section: FrameSection::new,
+            section_refused: Mutex::new(HashSet::new()),
+            note: Mutex::new(None),
             forget: Mutex::new(None),
             clock: Arc::new(FrameClock {
                 start: Instant::now(),
@@ -242,6 +252,17 @@ impl<T: FrameTarget> FrameRouter<T> {
     /// How many frames have been shown in a window so far.
     pub fn frames_shown(&self) -> u64 {
         self.frames_shown.load(Ordering::Relaxed)
+    }
+
+    /// Sets where the router's own lines go (the window manager's log).
+    pub fn on_note(&self, note: Box<dyn Fn(&str) + Send + Sync>) {
+        *self.note.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
+    }
+
+    fn say(&self, line: &str) {
+        if let Some(note) = self.note.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            note(line);
+        }
     }
 
     /// Sets what is told of each display that lost its window.
@@ -426,12 +447,29 @@ impl<T: FrameTarget + 'static> DisplaySink for FrameRouter<T> {
         {
             // Made at the frame's size; a larger frame makes a larger one. The renderer keeps
             // its view of the old one until it is handed the new one.
-            match FrameSection::new(bytes) {
+            match (self.make_section)(bytes) {
                 Ok(section) => {
                     sections.insert(display_id, section);
+                    self.section_refused
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&display_id);
                 }
-                Err(_) => {
+                Err(why) => {
                     sections.remove(&display_id);
+                    drop(sections);
+                    let first = self
+                        .section_refused
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(display_id);
+                    if first {
+                        self.say(&format!(
+                            "display {display_id}'s read-back frame of {width}x{height} \
+                             ({bytes} bytes) has no memory to cross into: {why}; its window \
+                             keeps its last frame"
+                        ));
+                    }
                     return None;
                 }
             }
@@ -687,5 +725,27 @@ mod tests {
             frame.to_vec()
         );
         assert_eq!(clock.shown.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn pr3_a_read_back_frame_without_memory_is_said_once_not_dropped_silently() {
+        let mut router = FrameRouter::new();
+        router.make_section = |_| Err("Not enough memory resources (os error 8)".into());
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&said);
+        router.on_note(Box::new(move |line: &str| {
+            into.lock().unwrap().push(line.to_string())
+        }));
+        let clock = Window::new(1000);
+        router.set_routes([(3, Arc::clone(&clock))]);
+        assert_eq!(router.pixel_target(3, 640, 480), None);
+        assert_eq!(router.pixel_target(3, 640, 480), None);
+        let said = said.lock().unwrap();
+        assert_eq!(said.len(), 1, "said once for the display");
+        assert!(said[0].contains("display 3"));
+        assert!(said[0].contains("640x480"));
+        assert!(said[0].contains("1228800 bytes"));
+        assert!(said[0].contains("os error 8"));
+        assert!(said[0].contains("keeps its last frame"));
     }
 }

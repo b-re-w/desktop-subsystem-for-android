@@ -1559,6 +1559,10 @@ impl Compositor {
             gestures
         });
         let router = Arc::new(FrameRouter::new());
+        {
+            let logger = logger.clone();
+            router.on_note(Box::new(move |line: &str| note(logger.as_deref(), line)));
+        }
         if let Some(presenter) = &self.presenter {
             let presenter = Arc::clone(presenter);
             router.on_forget(Box::new(move |display| presenter.forget_display(display)));
