@@ -18,7 +18,7 @@ PATCH = next((HERE.parents[2] / "patches" / "gfxstream").glob("0050-*.patch"))
 BACKEND = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_backend.cpp"
 HEADER = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_backend.h"
 MEMORY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_memory.cpp"
-DISPLAY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_display.cpp"
+DISPLAY = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_display.mingw.cpp"
 SHARED = HERE.parents[2] / "dsx/hal/graphics/renderer" / "dsx_gfx_shared_memory.cpp"
 WAKE = HERE.parents[2] / "dsx/hal/graphics/include" / "dsx_trim_wake.h"
 

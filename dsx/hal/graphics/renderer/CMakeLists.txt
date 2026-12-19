@@ -134,7 +134,7 @@ endif()
 # The renderer's own entry points (dsx_gfx_*), with gfxstream's own entry points beside them.
 set(DSX_GFX_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_backend.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display.mingw.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_memory.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_shared_memory.cpp")
 # What touches the host system's heaps and threads: one file for each host.

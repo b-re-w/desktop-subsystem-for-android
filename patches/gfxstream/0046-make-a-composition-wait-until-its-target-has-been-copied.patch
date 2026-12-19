@@ -8,7 +8,7 @@ turn: writing the one the presentation was still reading would show half of one 
 of the next, or the next frame at the size of the one before.
 
 The presentation now counts, for each ColorBuffer, the frames that wait for or are in their copy
-(dsx_gfx_display.cpp), and sets dsx_compose_target_guard (dsx_compose_guard.h). With it set:
+(dsx_gfx_display.mingw.cpp), and sets dsx_compose_target_guard (dsx_compose_guard.h). With it set:
 
 - rcComposeWithoutPost reads the target of a ComposeDevice_v2 request and waits, for at most
   DSX_COMPOSE_GUARD_WAIT_MS, until none of its frames does. If one still does by then, nothing

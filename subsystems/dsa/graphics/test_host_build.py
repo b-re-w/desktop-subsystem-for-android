@@ -213,7 +213,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         header = (RENDERER / "dsx_gfx_backend.h").read_text(encoding="utf-8")
         self.assertIn("dsx_gfx_set_display_callbacks2", header)
         self.assertIn("dsx_gfx_get_adapter_luid", header)
-        source = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
+        source = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
         # The frame goes into the window's Direct3D texture without a trip through the CPU.
         self.assertIn("VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D11_TEXTURE_BIT", source)
         self.assertIn("vkCmdBlitImage", source)
@@ -222,10 +222,10 @@ class HostGraphicsBuildTests(unittest.TestCase):
         windows = source[source.index("#ifdef _WIN32"):source.index("#else /* !_WIN32 */")]
         self.assertNotIn("readColorBuffer", windows)
         self.assertIn("setDisplayColorBuffer", source)
-        self.assertIn("dsx_gfx_display.cpp", CMAKE_FILE.read_text(encoding="utf-8"))
+        self.assertIn("dsx_gfx_display.mingw.cpp", CMAKE_FILE.read_text(encoding="utf-8"))
 
     def test_nfr2_a_display_that_lost_its_window_lets_its_texture_go_at_once(self):
-        source = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
+        source = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
         windows = source[source.index("#ifdef _WIN32"):source.index("#else /* !_WIN32 */")]
         # Windows has a real forget, not a stub: the import is destroyed on the next pass.
         self.assertNotIn("dsx_gfx_forget_display(uint32_t) {}", windows)
@@ -263,7 +263,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn("std::lock_guard<std::mutex> lock(s_mutex);", owners)
 
     def test_fr4_only_the_region_a_frame_fills_is_copied(self):
-        source = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
+        source = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
         # The guest's buffers keep their size while a window is resized; the display's size
         # says how much of the buffer the frame fills, and only that is copied and shown.
         self.assertIn("operations.getDisplayPose", source)
@@ -356,7 +356,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # A copy the GPU did not finish in a second was waited for with UINT64_MAX, so a hung
         # GPU held the renderer's device, and every task window's frames, until Windows reset
         # it.
-        display = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
+        display = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
         self.assertNotIn("UINT64_MAX", display)
         # Each band of a copy is waited for on its own: on Windows in the frame copy, on Linux
         # and macOS in the one copy the dmabuf and IOSurface paths share.
@@ -370,7 +370,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The owner's GPU was reset on 2026-11-12 just after a window was maximized to
         # 2880x1800 on a 200% monitor and back. Each band is a submission of its own, waited
         # for before the next, and the wait ends the moment the device is found lost.
-        display = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
+        display = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
         windows = display[display.index("#ifdef _WIN32"):display.index("#else /* !_WIN32 */")]
         self.assertIn('#include "dsx_copy_bands.h"', display)
         self.assertIn("for (size_t band = 0; band < bands.size(); ++band) {", windows)
@@ -386,7 +386,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         # The dmabuf (Linux) and IOSurface (macOS) copies were one GPU job each, the size of
         # the window, as the Windows one was before. They now go through one banded copy, each
         # band submitted and waited for before the next, with the same 2 Mpixel limit.
-        display = (RENDERER / "dsx_gfx_display.cpp").read_text(encoding="utf-8")
+        display = (RENDERER / "dsx_gfx_display.mingw.cpp").read_text(encoding="utf-8")
         unix = display[display.index("#else /* !_WIN32 */"):]
         banded = unix[unix.index("bool copy_in_bands("):unix.index("bool present_dmabuf(")]
         self.assertIn("dsx::copy_bands(width, height);", banded)
