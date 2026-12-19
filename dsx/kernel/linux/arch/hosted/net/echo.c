@@ -232,7 +232,8 @@ static int send_out(struct sock *sk, struct msghdr *msg, size_t len,
 	lock_sock(sk);
 	error = error ?: reach_out(sk) ?: hosted_packet_sends(sk, &echo.peer, length);
 	if (!error)
-		error = hosted_host->echo_send(link_of(sk), &echo, bytes, length);
+		error = hosted_host->echo_send(link_of(sk), current->thread.guest, &echo, bytes,
+						length);
 	release_sock(sk);
 	kvfree(bytes);
 	return error ?: len;

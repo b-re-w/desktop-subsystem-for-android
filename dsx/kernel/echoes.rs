@@ -17,8 +17,7 @@ mod host;
 #[cfg(not(windows))]
 mod host {
     //! No guest process runs on these hosts yet, so there is no handle of one.
-    use super::{Place, Request};
-    use std::sync::Arc;
+    use super::{Answer, Asker, Request};
 
     pub(super) enum Handle {}
 
@@ -26,10 +25,16 @@ mod host {
         pub(super) fn new(_: usize, _: bool) -> Result<Self, i32> {
             Err(super::UNREACHABLE)
         }
-        pub(super) fn send(&self, _: &Arc<Place>, _: &Request, _: &[u8]) -> Result<(), i32> {
+    }
+
+    impl Asker for Handle {
+        fn room(&self, _: usize) -> usize {
             match *self {}
         }
-        pub(super) fn close(&self) {
+        fn send(&self, _: &Request, _: &[u8], _: Answer) -> Result<(), i32> {
+            match *self {}
+        }
+        fn close(&self) {
             match *self {}
         }
     }
@@ -42,12 +47,6 @@ const UNREACHABLE: i32 = 101;
 pub const AGAIN: i32 = 11;
 /// The kernel's error number for a socket that is not there (`EBADF`).
 const GONE: i32 = 9;
-/// The kernel's error number for a socket with no room for more (`ENOBUFS`).
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only a host that sends waits for answers")
-)]
-const FULL: i32 = 105;
 
 /// The most bytes of options that an IPv4 header has.
 pub const OPTIONS: usize = 40;
@@ -70,10 +69,8 @@ pub struct Request {
     pub options: [u8; OPTIONS],
     pub options_length: usize,
     /// How many bytes the requests of its socket that wait for their answers may keep: the
-    /// socket's send buffer, as its program set it. A request waits until its answer comes or
-    /// the socket is closed, as a ping socket of the kernel's own takes an answer whenever it
-    /// comes, so a program that sends more to a computer that never answers is told that there
-    /// is no room, as the kernel tells it of a socket whose buffer is full.
+    /// socket's send buffer, as its program set it. When they keep that much, the oldest are
+    /// given up on.
     pub room: usize,
 }
 
@@ -118,12 +115,57 @@ impl What {
     }
 }
 
+/// The host's side of a socket's echo requests: one handle of the host's, whose requests end
+/// together when it is closed. A socket has one or a few: requests go out with the newest, and
+/// closing the oldest is how the room that requests keep while they wait is given back.
+pub trait Asker: Send + Sync {
+    /// How many bytes a request with `length` bytes after its header keeps while it waits.
+    fn room(&self, length: usize) -> usize;
+    /// Sends the request with `bytes` after its header. `answer` is given what came back, or
+    /// nothing, once the host is done with the request: also when this is closed meanwhile.
+    fn send(&self, request: &Request, bytes: &[u8], answer: Answer) -> Result<(), i32>;
+    /// Ends every request that still waits, and the handle.
+    fn close(&self);
+}
+
+/// Where what came back for one request goes. Dropped without [`Answer::give`], nothing came.
+pub struct Answer {
+    place: Arc<Place>,
+    generation: u64,
+    room: usize,
+    given: bool,
+}
+
+impl Answer {
+    /// This came back for the request, if anything did.
+    pub fn give(mut self, came: Option<Came>) {
+        self.given = true;
+        self.place.answered(self.generation, self.room, came);
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        if !self.given {
+            self.place.answered(self.generation, self.room, None);
+        }
+    }
+}
+
+/// A handle of the host's for a socket's requests, and the room its waiting requests keep.
+struct Generation {
+    number: u64,
+    asker: Arc<dyn Asker>,
+    waiting: usize,
+}
+
 struct State {
     came: VecDeque<Came>,
     /// The kernel asked in vain, and is to be told of what comes next.
     watching: bool,
-    /// How many bytes the requests that wait for an answer keep.
-    waiting: usize,
+    /// The handles whose requests may still be answered, the newest last.
+    live: VecDeque<Generation>,
+    next: u64,
     over: bool,
 }
 
@@ -131,39 +173,84 @@ struct State {
 struct Place {
     number: u64,
     links: Weak<Shared>,
-    handle: host::Handle,
     state: Mutex<State>,
 }
 
-#[cfg_attr(
-    not(windows),
-    expect(dead_code, reason = "only a host that sends waits for answers")
-)]
 impl Place {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    /// A request is to wait for its answer with `room` bytes, of the `most` that the socket's
-    /// requests may keep. [`FULL`] when there are too many.
-    fn wait(&self, room: usize, most: usize) -> Result<(), i32> {
+    fn add(&self, asker: Arc<dyn Asker>) {
         let mut state = self.state();
-        if state.over {
-            return Err(GONE);
-        }
-        // As the kernel lets a socket send while what it sent before keeps less than its buffer.
-        if state.waiting >= most {
-            return Err(FULL);
-        }
-        state.waiting += room;
-        Ok(())
+        let number = state.next;
+        state.next += 1;
+        state.live.push_back(Generation {
+            number,
+            asker,
+            waiting: 0,
+        });
     }
 
-    /// The request that waited with `room` bytes waits no more, and this came back for it, if
-    /// anything did.
-    fn answered(&self, room: usize, came: Option<Came>) {
+    /// Sends the request. A ping socket of the kernel's own keeps nothing of a request once it
+    /// went, and takes an answer whenever it comes; here a request keeps room until its answer
+    /// comes. So when the room that the socket's send buffer gives (`request.room`) is used up,
+    /// the oldest requests are given up on, by closing the handle they went with, and sending
+    /// never fails for it. Once the newest handle's requests keep half of that room, the next
+    /// go with a new handle, from `open`, so that there is an older one to close.
+    fn send(
+        self: &Arc<Self>,
+        request: &Request,
+        bytes: &[u8],
+        open: &mut dyn FnMut() -> Result<Box<dyn Asker>, i32>,
+    ) -> Result<(), i32> {
+        let half = (request.room / 2).max(1);
+        let fresh = {
+            let state = self.state();
+            if state.over {
+                return Err(GONE);
+            }
+            state
+                .live
+                .back()
+                .is_none_or(|newest| newest.waiting >= half)
+        };
+        if fresh {
+            self.add(Arc::from(open()?));
+        }
+        let mut retired = Vec::new();
+        let (answer, asker) = {
+            let mut state = self.state();
+            let newest = state.live.back().ok_or(GONE)?;
+            let room = newest.asker.room(bytes.len());
+            let kept = |state: &State| state.live.iter().map(|it| it.waiting).sum::<usize>();
+            while state.live.len() > 1 && kept(&state) + room > request.room {
+                retired.extend(state.live.pop_front().map(|oldest| oldest.asker));
+            }
+            let newest = state.live.back_mut().ok_or(GONE)?;
+            newest.waiting += room;
+            let answer = Answer {
+                place: self.clone(),
+                generation: newest.number,
+                room,
+                given: false,
+            };
+            (answer, newest.asker.clone())
+        };
+        // Their requests end with them, and give their room back as they do.
+        for asker in retired {
+            asker.close();
+        }
+        asker.send(request, bytes, answer)
+    }
+
+    /// The request that waited with `room` bytes on the handle `generation` waits no more,
+    /// and this came back for it, if anything did.
+    fn answered(&self, generation: u64, room: usize, came: Option<Came>) {
         let mut state = self.state();
-        state.waiting -= room;
+        if let Some(it) = state.live.iter_mut().find(|it| it.number == generation) {
+            it.waiting -= room;
+        }
         let Some(came) = came.filter(|_| !state.over) else {
             return;
         };
@@ -175,6 +262,12 @@ impl Place {
             }
         }
     }
+}
+
+/// The host's side of echo requests with `handle`, which a guest process opened for echo
+/// requests of IPv6 or of IPv4, and which this takes over.
+pub fn asker(handle: usize, ipv6: bool) -> Result<Box<dyn Asker>, i32> {
+    Ok(Box::new(host::Handle::new(handle, ipv6)?))
 }
 
 /// The ping sockets of one kernel.
@@ -190,32 +283,37 @@ impl Echoes {
         self.places().get(&number).cloned()
     }
 
-    /// Sends requests with `handle`, which a guest process opened for echo requests of IPv6 or
-    /// of IPv4, and which this takes over.
-    pub(crate) fn open(&self, links: &Arc<Shared>, handle: usize, ipv6: bool) -> Result<u64, i32> {
-        let handle = host::Handle::new(handle, ipv6)?;
+    /// Sends requests with `asker` first.
+    pub(crate) fn open(&self, links: &Arc<Shared>, asker: Box<dyn Asker>) -> u64 {
         let place = Arc::new(Place {
             number: links.number(),
             links: Arc::downgrade(links),
-            handle,
             state: Mutex::new(State {
                 came: VecDeque::new(),
                 watching: false,
-                waiting: 0,
+                live: VecDeque::new(),
+                next: 0,
                 over: false,
             }),
         });
+        place.add(Arc::from(asker));
         self.places().insert(place.number, place.clone());
-        Ok(place.number)
+        place.number
     }
 
     pub(crate) fn has(&self, number: u64) -> bool {
         self.places().contains_key(&number)
     }
 
-    pub(crate) fn send(&self, number: u64, request: &Request, bytes: &[u8]) -> Result<(), i32> {
+    pub(crate) fn send(
+        &self,
+        number: u64,
+        request: &Request,
+        bytes: &[u8],
+        open: &mut dyn FnMut() -> Result<Box<dyn Asker>, i32>,
+    ) -> Result<(), i32> {
         let place = self.place(number).ok_or(GONE)?;
-        place.handle.send(&place, request, bytes)
+        place.send(request, bytes, open)
     }
 
     /// Takes what came back next. [`AGAIN`] when nothing is there: the kernel is told of the
@@ -245,8 +343,11 @@ fn end(place: &Place) {
     let mut state = place.state();
     state.over = true;
     state.came.clear();
+    let live = std::mem::take(&mut state.live);
     drop(state);
-    place.handle.close();
+    for generation in live {
+        generation.asker.close();
+    }
 }
 
 impl Drop for Echoes {

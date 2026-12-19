@@ -3,12 +3,12 @@
 //! Each request has an event that Windows sets when its answer came or it gave up, and the
 //! thread pool waits for that event: nothing here waits or looks again.
 
-use super::{Came, Place, Request, What, GONE, OPTIONS};
+use super::{Answer, Asker, Came, Request, What, GONE, OPTIONS};
 use crate::links::sockets::error_number;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_IO_PENDING, HANDLE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpParseReplies, IcmpSendEcho2,
@@ -41,12 +41,12 @@ pub(super) struct Handle {
     ipv6: bool,
 }
 
-/// A request that waits for its answer. Windows writes the answer into `answer`, so it stays
+/// A request that waits for its answer. Windows writes the answer into `reply`, so it stays
 /// where it is until the event is set.
 struct Waiting {
-    place: Arc<Place>,
+    answer: Answer,
     event: HANDLE,
-    answer: Vec<u8>,
+    reply: Vec<u8>,
     request: Request,
     length: usize,
 }
@@ -85,27 +85,20 @@ impl Handle {
         })
     }
 
-    pub(super) fn send(
-        &self,
-        place: &Arc<Place>,
-        request: &Request,
-        bytes: &[u8],
-    ) -> Result<(), i32> {
+    /// Sends the request, which waits for its answer with `answer`.
+    fn ask(&self, request: &Request, bytes: &[u8], answer: Answer) -> Result<(), i32> {
         let length = bytes.len();
-        let room = answer_room(self.ipv6, length);
-        place.wait(room, request.room)?;
         // SAFETY: the call takes values only. The event is reset by hand, so it stays set for
         // the wait that is set after the request went.
         let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         if event.is_null() {
-            place.answered(room, None);
             // SAFETY: the call only answers.
             return Err(error_number(unsafe { GetLastError() }));
         }
         let waiting = Box::into_raw(Box::new(Waiting {
-            place: place.clone(),
+            answer,
             event,
-            answer: vec![0; room],
+            reply: vec![0; answer_room(self.ipv6, length)],
             request: *request,
             length,
         }));
@@ -121,11 +114,11 @@ impl Handle {
             }),
         };
         if let Err(error) = given {
-            // SAFETY: Windows did not take the request, so nothing else has it.
+            // SAFETY: Windows did not take the request, so nothing else has it. Its answer is
+            // nothing, which gives its room back.
             let waiting = unsafe { Box::from_raw(waiting) };
             // SAFETY: the event is this request's own.
             unsafe { CloseHandle(waiting.event) };
-            place.answered(room, None);
             return Err(error);
         }
         // Windows has the request: the answer is the thread pool's to take from here on, also
@@ -142,7 +135,7 @@ impl Handle {
         // SAFETY: the request is this function's until Windows took it.
         let (event, answer, request) = unsafe {
             let it = &mut *waiting;
-            (it.event, it.answer.as_mut_ptr(), it.request)
+            (it.event, it.reply.as_mut_ptr(), it.request)
         };
         let room = answer_room(self.ipv6, bytes.len()) as u32;
         // Windows reads the options before the call returns. IPv6 has none for an echo request.
@@ -207,7 +200,7 @@ impl Handle {
         Ok(())
     }
 
-    pub(super) fn close(&self) {
+    fn shut(&self) {
         let handle = self
             .handle
             .lock()
@@ -218,6 +211,20 @@ impl Handle {
             // more. Requests that wait for an answer end with it, and their events are set.
             unsafe { IcmpCloseHandle(handle as HANDLE) };
         }
+    }
+}
+
+impl Asker for Handle {
+    fn room(&self, length: usize) -> usize {
+        answer_room(self.ipv6, length)
+    }
+
+    fn send(&self, request: &Request, bytes: &[u8], answer: Answer) -> Result<(), i32> {
+        self.ask(request, bytes, answer)
+    }
+
+    fn close(&self) {
+        self.shut();
     }
 }
 
@@ -252,16 +259,15 @@ unsafe fn take(waiting: *mut Waiting) {
     let mut waiting = unsafe { Box::from_raw(waiting) };
     // SAFETY: the event is this request's own.
     unsafe { CloseHandle(waiting.event) };
-    let room = waiting.answer.len();
     let came = read(&mut waiting);
-    waiting.place.answered(room, came);
+    waiting.answer.give(came);
 }
 
 /// What came back, if anything did before Windows gave up.
 fn read(waiting: &mut Waiting) -> Option<Came> {
     let request = waiting.request;
-    let room = waiting.answer.len() as u32;
-    let answer = waiting.answer.as_mut_ptr();
+    let room = waiting.reply.len() as u32;
+    let answer = waiting.reply.as_mut_ptr();
     match request.to {
         SocketAddr::V6(to) => {
             // SAFETY: Windows wrote the answer into the room, which is long enough for it.
@@ -294,7 +300,7 @@ fn read(waiting: &mut Waiting) -> Option<Came> {
             let at = size_of::<ICMPV6_ECHO_REPLY_LH>();
             // The bytes of an answer come after its head, as many as were sent.
             let bytes = match what {
-                What::Reply => waiting.answer[at..at + waiting.length].to_vec(),
+                What::Reply => waiting.reply[at..at + waiting.length].to_vec(),
                 What::Error { .. } => Vec::new(),
             };
             Some(Came {
@@ -326,7 +332,7 @@ fn read(waiting: &mut Waiting) -> Option<Came> {
             // Windows puts what came after the answer's head in the room, and says where.
             let within = |at: *const u8, length: usize| {
                 let at = (at as usize).wrapping_sub(answer as usize);
-                (waiting.answer.get(at..at + length))
+                (waiting.reply.get(at..at + length))
                     .map(<[u8]>::to_vec)
                     .unwrap_or_default()
             };

@@ -1,10 +1,12 @@
 //! Echo requests of ICMP that leave the guest through the host, as `ping` sends them.
 #![cfg(windows)]
 
-use dsx_kernel::echoes::{Request, What, AGAIN, OPTIONS};
+use dsx_kernel::echoes::{asker, Answer, Asker, Request, What, AGAIN, OPTIONS};
 use dsx_kernel::links::{Links, MADE, SPACE};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::NetworkManagement::IpHelper::{Icmp6CreateFile, IcmpCreateFile};
@@ -18,6 +20,11 @@ fn links() -> (Links, Receiver<()>) {
         let _ = raise.lock().unwrap().send(());
     });
     (links, raised)
+}
+
+/// The host's side of echo requests, with a handle as a guest process opens one.
+fn windows(ipv6: bool) -> Result<Box<dyn Asker>, i32> {
+    asker(handle(ipv6), ipv6)
 }
 
 /// A handle for echo requests, as a guest process opens one.
@@ -56,7 +63,7 @@ fn fr28_an_echo_request_through_the_host_comes_back_answered() {
         IpAddr::V4(Ipv4Addr::LOCALHOST),
         IpAddr::V6(Ipv6Addr::LOCALHOST),
     ] {
-        let link = links.echoes(handle(at.is_ipv6()), at.is_ipv6()).unwrap();
+        let link = links.echoes(windows(at.is_ipv6()).unwrap());
         assert_eq!(links.state(link), MADE | SPACE);
         // Asking in vain has the host tell of what comes next.
         assert_eq!(links.echoed(link), Err(AGAIN));
@@ -68,7 +75,11 @@ fn fr28_an_echo_request_through_the_host_comes_back_answered() {
             whole: false,
             ..plain()
         };
-        links.echo(link, &request, b"from the guest").unwrap();
+        links
+            .echo(link, &request, b"from the guest", &mut || {
+                windows(at.is_ipv6())
+            })
+            .unwrap();
         raised.recv_timeout(SOON).expect("nobody was told");
         let came = links.echoed(link).unwrap();
         assert_eq!(came.what, What::Reply);
@@ -85,7 +96,7 @@ fn fr28_an_echo_request_through_the_host_comes_back_answered() {
 #[test]
 fn fr28_echo_requests_of_a_socket_that_is_gone_go_nowhere() {
     let (links, _raised) = links();
-    let link = links.echoes(handle(false), false).unwrap();
+    let link = links.echoes(windows(false).unwrap());
     links.close(link);
     let request = Request {
         to: (Ipv4Addr::LOCALHOST, 0).into(),
@@ -95,14 +106,16 @@ fn fr28_echo_requests_of_a_socket_that_is_gone_go_nowhere() {
         whole: false,
         ..plain()
     };
-    assert!(links.echo(link, &request, b"late").is_err());
+    assert!(links
+        .echo(link, &request, b"late", &mut || windows(false))
+        .is_err());
     assert!(links.echoed(link).is_err());
 }
 
 #[test]
 fn fr28_the_options_of_ipv4_go_with_a_request_and_come_back_with_its_answer() {
     let (links, raised) = links();
-    let link = links.echoes(handle(false), false).unwrap();
+    let link = links.echoes(windows(false).unwrap());
     assert_eq!(links.echoed(link), Err(AGAIN));
     // Record the route (as `ping -R` asks), with room for nine addresses.
     let mut options = [0; OPTIONS];
@@ -113,7 +126,9 @@ fn fr28_the_options_of_ipv4_go_with_a_request_and_come_back_with_its_answer() {
         options_length: 40,
         ..plain()
     };
-    links.echo(link, &request, b"where").unwrap();
+    links
+        .echo(link, &request, b"where", &mut || windows(false))
+        .unwrap();
     raised.recv_timeout(SOON).expect("nobody was told");
     let came = links.echoed(link).unwrap();
     assert_eq!(came.what, What::Reply);
@@ -122,21 +137,77 @@ fn fr28_the_options_of_ipv4_go_with_a_request_and_come_back_with_its_answer() {
     links.close(link);
 }
 
+/// A host side that never answers, as a computer that is not there: it keeps each request's
+/// answer until it is closed, which ends them, as closing a handle of Windows' does.
+struct Silent {
+    kept: Arc<Kept>,
+    /// Which one of those opened it is.
+    number: usize,
+}
+
+#[derive(Default)]
+struct Kept {
+    opened: AtomicUsize,
+    closed: AtomicUsize,
+    waiting: Mutex<Vec<(usize, Answer)>>,
+}
+
+impl Asker for Silent {
+    fn room(&self, length: usize) -> usize {
+        100 + length
+    }
+
+    fn send(&self, _: &Request, _: &[u8], answer: Answer) -> Result<(), i32> {
+        self.kept
+            .waiting
+            .lock()
+            .unwrap()
+            .push((self.number, answer));
+        Ok(())
+    }
+
+    fn close(&self) {
+        self.kept.closed.fetch_add(1, Ordering::Relaxed);
+        // Dropped unanswered: nothing came, and their room is given back.
+        let mine = |(number, _): &(usize, Answer)| *number == self.number;
+        self.kept.waiting.lock().unwrap().retain(|it| !mine(it));
+    }
+}
+
 #[test]
-fn fr28_a_request_that_waits_for_its_answer_keeps_room_of_its_socket() {
+fn fr28_a_ping_to_a_computer_that_never_answers_goes_on_and_keeps_no_more_than_its_room() {
     let (links, _raised) = links();
-    let link = links.echoes(handle(false), false).unwrap();
-    // Nobody is there (a network kept for documentation), so the first request waits. While it
-    // does, its socket's room of one byte is used up, as a socket's send buffer is.
-    let nobody = Request {
-        to: (Ipv4Addr::new(192, 0, 2, 1), 0).into(),
-        room: 1,
-        ..plain()
+    let kept = Arc::new(Kept::default());
+    let open = |kept: &Arc<Kept>| -> Result<Box<dyn Asker>, i32> {
+        let number = kept.opened.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(Silent {
+            kept: kept.clone(),
+            number,
+        }))
     };
-    links.echo(link, &nobody, b"anybody").unwrap();
-    assert_eq!(links.echo(link, &nobody, b"still"), Err(105));
+    let link = links.echoes(open(&kept).unwrap());
+    let room = 1000;
+    let request = Request { room, ..plain() };
+    // Many more than the room holds, as `ping` sends one a second for as long as it runs.
+    for sequence in 0..200 {
+        let request = Request {
+            sequence,
+            ..request
+        };
+        links
+            .echo(link, &request, b"anybody", &mut || open(&kept))
+            .expect("a send failed for the requests that wait");
+        let waiting = kept.waiting.lock().unwrap().len();
+        // Each keeps 107 bytes: what waits stays within the room, and one more.
+        assert!(
+            waiting * 107 <= room + 107,
+            "{waiting} wait after {sequence}"
+        );
+    }
+    assert!(kept.closed.load(Ordering::Relaxed) > 0);
+    assert!(kept.opened.load(Ordering::Relaxed) > 2);
     assert_eq!(links.echoed(link), Err(AGAIN));
-    // Closing the socket ends the request.
+    // Closing the socket ends what still waits.
     links.close(link);
-    assert!(links.echo(link, &nobody, b"late").is_err());
+    assert!(kept.waiting.lock().unwrap().is_empty());
 }

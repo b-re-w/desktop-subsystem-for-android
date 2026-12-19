@@ -223,6 +223,7 @@ pub struct HostTable {
     echo_open: unsafe extern "sysv64" fn(thread: u64, ipv6: u64) -> i64,
     echo_send: unsafe extern "sysv64" fn(
         link: u64,
+        thread: u64,
         echo: *const Echo,
         bytes: *const u8,
         length: u64,
@@ -814,21 +815,34 @@ struct Echo {
     options: [u8; OPTIONS],
 }
 
+/// The host's side of echo requests of IPv4 or of IPv6 (`ipv6`) for the guest thread `thread`
+/// (counted from 1): a handle that its process opens, so that to the host it is that program
+/// that sends them.
+fn asker(thread: u64, ipv6: bool) -> Result<Box<dyn crate::echoes::Asker>, i32> {
+    let (Some(spaces), Some(thread)) = (spaces(), thread.checked_sub(1)) else {
+        return Err(-NO_SOCKET as i32);
+    };
+    let handle = spaces.echoes(thread, ipv6).map_err(|_| -NO_SOCKET as i32)?;
+    crate::echoes::asker(handle, ipv6)
+}
+
 extern "sysv64" fn echo_open(thread: u64, ipv6: u64) -> i64 {
-    let (Some(links), Some(spaces), Some(thread)) = (links(), spaces(), thread.checked_sub(1))
-    else {
+    let Some(links) = links() else {
         return NO_SOCKET;
     };
-    let Ok(handle) = spaces.echoes(thread, ipv6 != 0) else {
-        return NO_SOCKET;
-    };
-    match links.echoes(handle, ipv6 != 0) {
-        Ok(link) => link as i64,
+    match asker(thread, ipv6 != 0) {
+        Ok(asker) => links.echoes(asker) as i64,
         Err(error) => -i64::from(error),
     }
 }
 
-extern "sysv64" fn echo_send(link: u64, echo: *const Echo, bytes: *const u8, length: u64) -> i64 {
+extern "sysv64" fn echo_send(
+    link: u64,
+    thread: u64,
+    echo: *const Echo,
+    bytes: *const u8,
+    length: u64,
+) -> i64 {
     // SAFETY: the kernel passes a request and bytes it keeps until this returns.
     let (echo, bytes) = unsafe { (&*echo, std::slice::from_raw_parts(bytes, length as usize)) };
     let request = Request {
@@ -841,8 +855,11 @@ extern "sysv64" fn echo_send(link: u64, echo: *const Echo, bytes: *const u8, len
         options_length: usize::from(echo.options_length).min(OPTIONS),
         room: echo.room as usize,
     };
+    let ipv6 = request.to.is_ipv6();
     links()
-        .map_or(Ok(()), |links| links.echo(link, &request, bytes))
+        .map_or(Ok(()), |links| {
+            links.echo(link, &request, bytes, &mut || asker(thread, ipv6))
+        })
         .map_or_else(|error| -i64::from(error), |()| 0)
 }
 
@@ -1891,7 +1908,13 @@ extern "sysv64" {
     fn table_names_open(thread: u64, datagrams: u64) -> i64;
     fn table_proxy_open(thread: u64) -> i64;
     fn table_echo_open(thread: u64, ipv6: u64) -> i64;
-    fn table_echo_send(link: u64, echo: *const Echo, bytes: *const u8, length: u64) -> i64;
+    fn table_echo_send(
+        link: u64,
+        thread: u64,
+        echo: *const Echo,
+        bytes: *const u8,
+        length: u64,
+    ) -> i64;
     fn table_echo_receive(link: u64, echo: *mut Echo, to: *mut u8, room: u64) -> i64;
 }
 

@@ -14,7 +14,7 @@
 //! `sockets.mingw.rs`).
 
 use crate::datagrams::{Datagrams, Wanted};
-use crate::echoes::{Came, Echoes, Request};
+use crate::echoes::{Asker, Came, Echoes, Request};
 use crate::listens::Listens;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -884,17 +884,23 @@ impl Links {
         self.datagrams.receive(link, to)
     }
 
-    /// Has the host send echo requests of ICMP with `handle`, which a guest process opened for
-    /// those of IPv6 or of IPv4, and returns a number as for a connection. The handle is this
-    /// function's to close.
-    pub fn echoes(&self, handle: usize, ipv6: bool) -> Result<u64, i32> {
-        self.echoes.open(&self.shared, handle, ipv6)
+    /// Has the host send echo requests of ICMP with `asker` (see [`crate::echoes::asker`]),
+    /// and returns a number as for a connection.
+    pub fn echoes(&self, asker: Box<dyn Asker>) -> u64 {
+        self.echoes.open(&self.shared, asker)
     }
 
     /// Sends one echo request with these bytes after its header, or says why not as the
-    /// kernel's error number.
-    pub fn echo(&self, link: u64, request: &Request, bytes: &[u8]) -> Result<(), i32> {
-        self.echoes.send(link, request, bytes)
+    /// kernel's error number. `open` gives another handle of the host's for the socket's
+    /// requests, when there is to be one (see [`Asker`]).
+    pub fn echo(
+        &self,
+        link: u64,
+        request: &Request,
+        bytes: &[u8],
+        open: &mut dyn FnMut() -> Result<Box<dyn Asker>, i32>,
+    ) -> Result<(), i32> {
+        self.echoes.send(link, request, bytes, open)
     }
 
     /// Takes what came back for a request next. [`crate::echoes::AGAIN`] when nothing is there.

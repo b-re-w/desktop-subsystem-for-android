@@ -100,8 +100,9 @@ struct hosted_echo {
 	unsigned int info;		/* what an error says more: the size that fits, or 0 */
 	/*
 	 * How many bytes the requests of the socket that wait for their answers may keep: the
-	 * socket's send buffer, as its program set it. A request waits until its answer comes or
-	 * the socket is closed, as the kernel's own ping socket takes an answer whenever it comes.
+	 * socket's send buffer, as its program set it. A request waits until its answer comes, or
+	 * until its socket is closed or its requests keep more than that: the oldest are given up
+	 * on then, and a send never fails for it.
 	 */
 	unsigned int room;
 	/* The options of IPv4 of the request, or of its answer, as the header has them. */
@@ -527,14 +528,16 @@ struct hosted_host {
 	 * Echo requests of ICMP (IPv4) or ICMPv6 (`ipv6`), which the process of the guest thread
 	 * `thread` sends to the host, any one there is. echo_open returns a number as for a
 	 * connection, or a negative error number; link_close is as for one, and the same interrupt
-	 * tells of news. echo_send sends `length` bytes after the request's header, as `echo` says:
-	 * 0, or a negative error number. echo_receive takes what came back for one into `echo`, and
-	 * the bytes of an answer into `to`: their length, or a negative error number. -EAGAIN when
-	 * nothing is there; only such a call has the interrupt tell of the next one.
+	 * tells of news. echo_send sends `length` bytes after the request's header, as `echo` says,
+	 * for the guest thread `thread`, whose process opens the host another handle for the socket
+	 * when there is to be one: 0, or a negative error number. echo_receive takes what came
+	 * back for one into `echo`, and the bytes of an answer into `to`: their length, or a
+	 * negative error number. -EAGAIN when nothing is there; only such a call has the interrupt
+	 * tell of the next one.
 	 */
 	long (*echo_open)(unsigned long thread, unsigned long ipv6);
-	long (*echo_send)(unsigned long link, const struct hosted_echo *echo, const void *bytes,
-			  unsigned long length);
+	long (*echo_send)(unsigned long link, unsigned long thread, const struct hosted_echo *echo,
+			  const void *bytes, unsigned long length);
 	long (*echo_receive)(unsigned long link, struct hosted_echo *echo, void *to,
 			     unsigned long room);
 };
