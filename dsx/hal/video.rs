@@ -59,8 +59,8 @@ use dsx_protocol::control::{
     VideoError, VideoFlushed, VideoFrame,
 };
 use dsx_protocol::handshake::{host_accept_open, local_hello};
-use dsx_protocol::{decode, encode};
-use dsx_transport::{Connection, FrameSender, Listener, Stop, TransportError};
+use dsx_protocol::{decode, decode_bytes, encode};
+use dsx_transport::{Bytes, Connection, FrameSender, Listener, Stop, TransportError};
 
 use crate::video_keyframe::{inline_parameter_sets, Admit, KeyframeGate, MAX_SKIPPED};
 use crate::video_layout::nv12_holds_no_picture;
@@ -140,7 +140,9 @@ pub struct CodecSupport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {
     pub id: u64,
-    pub data: Vec<u8>,
+    /// The packet's bytes as they came: in memory both sides map, when the connection has some,
+    /// until the decoder has read them.
+    pub data: Bytes,
     /// Codec configuration (parameter sets) rather than a picture.
     pub codec_config: bool,
     /// When the guest presents the picture, in microseconds, as it gave it. A decoder that
@@ -1101,7 +1103,7 @@ fn connection_slots(
 fn wait_for_slots(
     connection: &mut dyn Connection,
     slots: &StreamSlots,
-    backlog: &mut VecDeque<Vec<u8>>,
+    backlog: &mut VecDeque<Bytes>,
 ) -> Result<Duration, TransportError> {
     let started = Instant::now();
     let deadline = started + SLOT_WAIT;
@@ -1110,7 +1112,7 @@ fn wait_for_slots(
         if now >= deadline {
             break;
         }
-        match connection.recv(Some(deadline - now)) {
+        match connection.recv_bytes(Some(deadline - now)) {
             Ok(frame) => match decode(&frame).ok().and_then(|e| e.body) {
                 Some(Body::VideoSlotReturned(returned)) => {
                     slots.give_back(returned.slot);
@@ -1325,13 +1327,15 @@ fn run_stream(
         restore: Restore::new(),
     };
     // Messages that came while the stream waited for slots, to be taken in order.
-    let mut backlog: VecDeque<Vec<u8>> = VecDeque::new();
+    // A packet stays where it came (in memory both sides map, when the connection has some)
+    // until its decoder has read it.
+    let mut backlog: VecDeque<Bytes> = VecDeque::new();
     // The stream went idle, and nothing has come since.
     let mut idle = false;
     loop {
         let received = match backlog.pop_front() {
             Some(frame) => Ok(frame),
-            None => connection.recv((!idle).then_some(idle_after)),
+            None => connection.recv_bytes((!idle).then_some(idle_after)),
         };
         let frame = match received {
             Ok(frame) => {
@@ -1358,7 +1362,7 @@ fn run_stream(
         if let Some(error) = outgoing.failure() {
             return VideoEnd::Failed(format!("a message to the guest did not go out: {error}"));
         }
-        let sent = match decode(&frame).ok().and_then(|e| e.body) {
+        let sent = match decode_bytes(frame).ok().and_then(|e| e.body) {
             Some(Body::VideoSlotReturned(returned)) => {
                 if let Some(slots) = slots {
                     slots.give_back(returned.slot);
@@ -1485,7 +1489,7 @@ fn run_stream(
                             restore.inline_configuration(
                                 Packet {
                                     id: given.id,
-                                    data: sets.data,
+                                    data: sets.data.into(),
                                     codec_config: true,
                                     timestamp_us: given.timestamp_us,
                                 },

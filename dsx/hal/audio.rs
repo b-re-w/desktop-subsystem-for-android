@@ -44,8 +44,8 @@ use dsx_protocol::control::{
     AudioPcm, AudioSampleFormat, Envelope, Role,
 };
 use dsx_protocol::handshake::{host_accept_open, local_hello};
-use dsx_protocol::{decode, encode};
-use dsx_transport::{Connection, Listener, Stop, TransportError};
+use dsx_protocol::{decode, decode_bytes, encode, encode_parts, with_borrowed};
+use dsx_transport::{Bytes, Connection, Listener, Stop, TransportError};
 
 /// The vsock port the guest's audio HAL connects to.
 pub const AUDIO_PORT: u32 = 5568;
@@ -95,16 +95,41 @@ pub struct BufferStats {
     pub peak: u16,
 }
 
+/// A stretch of one stream's queued sound: the guest's own bytes, where they came (in memory
+/// both sides map, when the connection has some), or silence for frames the guest skipped.
+#[derive(Debug)]
+enum Stretch {
+    /// Whole frames of little-endian 16-bit stereo, of which those from `at` (a byte offset)
+    /// are still to play.
+    Sound { bytes: Bytes, at: usize },
+    /// So many frames of silence.
+    Silence(usize),
+}
+
+impl Stretch {
+    fn frames(&self) -> usize {
+        match self {
+            Stretch::Sound { bytes, at } => (bytes.len() - at) / BYTES_PER_FRAME,
+            Stretch::Silence(frames) => *frames,
+        }
+    }
+}
+
 /// The host's queue of one stream's sound, in the guest's format.
 ///
-/// Sound goes in at the guest's pace ([`JitterBuffer::push`]) and comes out at the device's
-/// ([`JitterBuffer::pull`]). It starts playing once it holds [`JitterBuffer::target`] frames,
-/// and after it runs dry it waits to hold that many again, so one late delivery costs one
-/// short silence instead of a crackle on every burst after it.
+/// Sound goes in at the guest's pace ([`JitterBuffer::push_bytes`]) and comes out at the
+/// device's ([`JitterBuffer::pull`], or frame by frame for a [`Renderer`]). It starts playing
+/// once it holds [`JitterBuffer::target`] frames, and after it runs dry it waits to hold that
+/// many again, so one late delivery costs one short silence instead of a crackle on every burst
+/// after it.
+///
+/// The queue keeps the guest's bytes as they came, not a copy of them: each sample is read once,
+/// when the device's sound is made from it.
 #[derive(Debug)]
 pub struct JitterBuffer {
-    /// Interleaved left, right samples.
-    samples: VecDeque<i16>,
+    stretches: VecDeque<Stretch>,
+    /// The frames queued.
+    queued: usize,
     target_frames: usize,
     max_frames: usize,
     /// Whether the stream was started and not paused or put in standby.
@@ -113,6 +138,9 @@ pub struct JitterBuffer {
     primed: bool,
     /// The position of the frame after the last one received, once one was.
     next_position: Option<u64>,
+    /// The frames of the device's current pull still to come from the queue, and those after
+    /// them that are silence.
+    pulling: (usize, usize),
     stats: BufferStats,
 }
 
@@ -127,12 +155,14 @@ impl JitterBuffer {
     /// (at least the target).
     pub fn new(target_frames: usize, max_frames: usize) -> JitterBuffer {
         JitterBuffer {
-            samples: VecDeque::with_capacity(max_frames.max(target_frames) * CHANNELS as usize),
+            stretches: VecDeque::new(),
+            queued: 0,
             target_frames,
             max_frames: max_frames.max(target_frames),
             playing: false,
             primed: false,
             next_position: None,
+            pulling: (0, 0),
             stats: BufferStats::default(),
         }
     }
@@ -144,7 +174,7 @@ impl JitterBuffer {
 
     /// The frames queued now.
     pub fn buffered_frames(&self) -> usize {
-        self.samples.len() / CHANNELS as usize
+        self.queued
     }
 
     /// What happened so far.
@@ -157,23 +187,28 @@ impl JitterBuffer {
         self.playing
     }
 
-    /// Queues the frames of `pcm` (whole frames of little-endian 16-bit stereo), which start
-    /// at `position` in the stream. Frames the guest skipped since the last push become
-    /// silence; frames it sends again are dropped. Returns false, queuing nothing, when `pcm`
-    /// is not whole frames.
+    /// Queues a copy of `pcm`, as [`JitterBuffer::push_bytes`] queues bytes.
     pub fn push(&mut self, position: u64, pcm: &[u8]) -> bool {
+        self.push_bytes(position, Bytes::copy_from_slice(pcm))
+    }
+
+    /// Queues the frames of `pcm` (whole frames of little-endian 16-bit stereo), which start
+    /// at `position` in the stream, keeping the bytes themselves. Frames the guest skipped
+    /// since the last push become silence; frames it sends again are dropped. Returns false,
+    /// queuing nothing, when `pcm` is not whole frames.
+    pub fn push_bytes(&mut self, position: u64, pcm: Bytes) -> bool {
         if pcm.len() % BYTES_PER_FRAME != 0 {
             return false;
         }
-        let mut frames = pcm.len() / BYTES_PER_FRAME;
+        let frames = pcm.len() / BYTES_PER_FRAME;
         let mut skip = 0usize;
         if let Some(next) = self.next_position {
             if position > next {
                 // The guest skipped frames: keep the timeline with silence, but never more
                 // than the queue can hold.
                 let gap = ((position - next) as usize).min(self.max_frames);
-                self.samples
-                    .resize(self.samples.len() + gap * CHANNELS as usize, 0);
+                self.stretches.push_back(Stretch::Silence(gap));
+                self.queued += gap;
                 self.stats.gap_frames += gap as u64;
             } else if position < next {
                 // Frames already queued, sent again.
@@ -183,46 +218,118 @@ impl JitterBuffer {
         self.stats.received_frames += frames as u64;
         let end = position + frames as u64;
         self.next_position = Some(self.next_position.map_or(end, |next| next.max(end)));
-        frames -= skip;
-        let start = skip * BYTES_PER_FRAME;
+        let at = skip * BYTES_PER_FRAME;
         let mut peak = self.stats.peak;
-        for sample in pcm[start..start + frames * BYTES_PER_FRAME].chunks_exact(2) {
-            let value = i16::from_le_bytes([sample[0], sample[1]]);
-            peak = peak.max(value.unsigned_abs());
-            self.samples.push_back(value);
+        for sample in pcm[at..].chunks_exact(2) {
+            peak = peak.max(i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs());
         }
         self.stats.peak = peak;
-        let queued = self.buffered_frames();
-        if queued > self.max_frames {
-            let drop = queued - self.target_frames;
-            self.samples.drain(..drop * CHANNELS as usize);
+        if at < pcm.len() {
+            self.queued += frames - skip;
+            self.stretches.push_back(Stretch::Sound { bytes: pcm, at });
+        }
+        if self.queued > self.max_frames {
+            let drop = self.queued - self.target_frames;
+            self.drop_frames(drop);
             self.stats.dropped_frames += drop as u64;
         }
-        if self.buffered_frames() >= self.target_frames {
+        if self.queued >= self.target_frames {
             self.primed = true;
         }
         true
     }
 
-    /// Fills `out` (interleaved stereo) with the next frames to play. Whatever the queue
-    /// cannot give is silence; this never waits.
-    pub fn pull(&mut self, out: &mut [i16]) {
-        let wanted = out.len() / CHANNELS as usize;
+    /// Drops the oldest `count` frames; the bytes of a stretch go once none of it is left.
+    fn drop_frames(&mut self, mut count: usize) {
+        while count > 0 {
+            let Some(first) = self.stretches.front_mut() else {
+                break;
+            };
+            let frames = first.frames();
+            if frames <= count {
+                count -= frames;
+                self.queued -= frames;
+                self.stretches.pop_front();
+                continue;
+            }
+            match first {
+                Stretch::Sound { at, .. } => *at += count * BYTES_PER_FRAME,
+                Stretch::Silence(left) => *left -= count,
+            }
+            self.queued -= count;
+            count = 0;
+        }
+    }
+
+    /// The oldest queued frame, taken from the queue.
+    fn take_frame(&mut self) -> [i16; 2] {
+        loop {
+            let Some(first) = self.stretches.front_mut() else {
+                return [0; 2];
+            };
+            let frame = match first {
+                Stretch::Silence(0) => None,
+                Stretch::Silence(left) => {
+                    *left -= 1;
+                    Some([0; 2])
+                }
+                Stretch::Sound { bytes, at } if *at + BYTES_PER_FRAME <= bytes.len() => {
+                    let b = &bytes[*at..*at + BYTES_PER_FRAME];
+                    *at += BYTES_PER_FRAME;
+                    Some([
+                        i16::from_le_bytes([b[0], b[1]]),
+                        i16::from_le_bytes([b[2], b[3]]),
+                    ])
+                }
+                Stretch::Sound { .. } => None,
+            };
+            if first.frames() == 0 {
+                self.stretches.pop_front();
+            }
+            if let Some(frame) = frame {
+                self.queued -= 1;
+                return frame;
+            }
+        }
+    }
+
+    /// Starts a pull of `wanted` frames, which [`JitterBuffer::next_frame`] then gives one by
+    /// one: as many as the queue holds come from it, and the rest are silence. Whatever the
+    /// queue cannot give is counted as an underrun once, here, and the queue waits for the
+    /// target again.
+    fn start_pull(&mut self, wanted: usize) {
         if !self.playing || !self.primed {
-            out.fill(0);
+            self.pulling = (0, wanted);
             return;
         }
-        let have = self.buffered_frames().min(wanted);
-        for (slot, sample) in out
-            .iter_mut()
-            .zip(self.samples.drain(..have * CHANNELS as usize))
-        {
-            *slot = sample;
-        }
-        out[have * CHANNELS as usize..].fill(0);
+        let have = self.queued.min(wanted);
+        self.pulling = (have, wanted - have);
         if have < wanted {
             self.stats.underrun_frames += (wanted - have) as u64;
             self.primed = false;
+        }
+    }
+
+    /// The next frame of the pull [`JitterBuffer::start_pull`] started.
+    fn next_frame(&mut self) -> [i16; 2] {
+        match self.pulling {
+            (0, silent) => {
+                self.pulling.1 = silent.saturating_sub(1);
+                [0; 2]
+            }
+            (from_queue, _) => {
+                self.pulling.0 = from_queue - 1;
+                self.take_frame()
+            }
+        }
+    }
+
+    /// Fills `out` (interleaved stereo) with the next frames to play. Whatever the queue
+    /// cannot give is silence; this never waits.
+    pub fn pull(&mut self, out: &mut [i16]) {
+        self.start_pull(out.len() / CHANNELS as usize);
+        for frame in out.chunks_exact_mut(CHANNELS as usize) {
+            frame.copy_from_slice(&self.next_frame());
         }
     }
 
@@ -238,7 +345,9 @@ impl JitterBuffer {
 
     /// Drops what is queued. The next push starts a new timeline.
     pub fn flush(&mut self) {
-        self.samples.clear();
+        self.stretches.clear();
+        self.queued = 0;
+        self.pulling = (0, 0);
         self.primed = false;
         self.next_position = None;
     }
@@ -296,6 +405,8 @@ impl DeviceFormat {
 /// Converts the guest's stereo 16-bit 48 kHz sound into the device's format as the device
 /// asks for it: to its rate (linear interpolation), its channels (left and right go to the
 /// first two, a single channel gets their mean, any others are silent) and its sample type.
+/// It reads the guest's samples where the queue keeps them and writes the device's straight
+/// into the device's buffer, so the sound is copied nowhere between them.
 #[derive(Debug)]
 pub struct Renderer {
     format: DeviceFormat,
@@ -305,9 +416,8 @@ pub struct Renderer {
     next: [i16; 2],
     /// How far the output is from `previous` toward `next`, in units of 1/device rate.
     phase: u64,
-    /// Frames pulled from the source and not yet used.
-    pending: Vec<i16>,
-    pending_at: usize,
+    /// The frames of the current pull from the queue still to be used.
+    pull_left: usize,
 }
 
 /// Frames the renderer takes from the queue at a time: 5 ms.
@@ -329,8 +439,7 @@ impl Renderer {
             previous: [0; 2],
             next: [0; 2],
             phase: 0,
-            pending: Vec::new(),
-            pending_at: 0,
+            pull_left: 0,
         })
     }
 
@@ -339,20 +448,15 @@ impl Renderer {
         self.format
     }
 
-    fn next_source_frame(&mut self) -> [i16; 2] {
-        if self.pending_at >= self.pending.len() {
-            // Enough for the device's frames at its rate, in pieces no larger than a few
-            // milliseconds so the queue does not lose its margin all at once.
-            self.pending.resize(PULL_FRAMES * CHANNELS as usize, 0);
-            self.source.lock().pull(&mut self.pending);
-            self.pending_at = 0;
+    fn next_source_frame(pull_left: &mut usize, queue: &mut JitterBuffer) -> [i16; 2] {
+        if *pull_left == 0 {
+            // In pieces no larger than a few milliseconds, so the queue does not lose its
+            // margin all at once.
+            queue.start_pull(PULL_FRAMES);
+            *pull_left = PULL_FRAMES;
         }
-        let frame = [
-            self.pending[self.pending_at],
-            self.pending[self.pending_at + 1],
-        ];
-        self.pending_at += CHANNELS as usize;
-        frame
+        *pull_left -= 1;
+        queue.next_frame()
     }
 
     /// Fills `out` with whole frames of the device's format. Bytes past the last whole frame
@@ -360,6 +464,8 @@ impl Renderer {
     pub fn render(&mut self, out: &mut [u8]) {
         let frame_bytes = self.format.bytes_per_frame();
         let rate = self.format.sample_rate as u64;
+        let source = self.source.clone();
+        let mut queue = source.lock();
         for frame in out.chunks_exact_mut(frame_bytes) {
             let [left, right] = if self.phase == 0 {
                 self.previous.map(f32::from)
@@ -376,7 +482,7 @@ impl Renderer {
             while self.phase >= rate {
                 self.phase -= rate;
                 self.previous = self.next;
-                self.next = self.next_source_frame();
+                self.next = Self::next_source_frame(&mut self.pull_left, &mut queue);
             }
         }
     }
@@ -524,6 +630,13 @@ fn serve_input(
         return Err(why);
     }
     let name = stream_name(&open.name);
+    // Where the connection has memory both sides map, the capture device's thread writes each
+    // piece straight into it.
+    if connection.shared_memory().is_some() {
+        if let Some(sender) = connection.try_clone_sender() {
+            return serve_input_shared(connection, sender, name, device, log);
+        }
+    }
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
     let dropped = Arc::new(AtomicU64::new(0));
     let sink: CaptureSink = {
@@ -575,7 +688,10 @@ fn serve_input(
         pieces.extend(rx.try_iter());
         for data in pieces {
             let frames = (data.len() / BYTES_PER_FRAME) as u64;
-            let pcm = AudioPcm { position, data };
+            let pcm = AudioPcm {
+                position,
+                data: data.into(),
+            };
             if let Err(e) = connection.send(&encode(&Envelope {
                 body: Some(Body::AudioPcm(pcm)),
             })) {
@@ -621,6 +737,131 @@ fn serve_input(
     })
 }
 
+/// An input stream whose connection has memory both sides map: the capture device's thread
+/// encodes each piece it records around the device's own buffer and writes it from there into
+/// that memory, so the sound is copied once on its way to the guest, and nothing on the host
+/// queues it. A piece the guest has no room for is dropped, so the device never waits. This
+/// thread sleeps on the connection until the guest closes it, or until the device stops, which
+/// closes it.
+fn serve_input_shared(
+    connection: &mut dyn Connection,
+    mut sender: Box<dyn dsx_transport::FrameSender>,
+    name: String,
+    device: &dyn AudioDevice,
+    log: &dyn Fn(&str),
+) -> Result<StreamEnd, String> {
+    /// Ends the wait for the guest once the capture device has stopped and dropped its sink.
+    struct Stopped(
+        Option<dsx_transport::Closer>,
+        Arc<std::sync::atomic::AtomicBool>,
+    );
+    impl Drop for Stopped {
+        fn drop(&mut self) {
+            self.1.store(true, Ordering::SeqCst);
+            if let Some(closer) = self.0.take() {
+                closer.close();
+            }
+        }
+    }
+    let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sent = Arc::new(AtomicU64::new(0));
+    let dropped = Arc::new(AtomicU64::new(0));
+    let closer = connection.closer().ok();
+    let sink: CaptureSink = {
+        let (opened, sent, dropped) =
+            (Arc::clone(&opened), Arc::clone(&sent), Arc::clone(&dropped));
+        let watch = Stopped(closer, Arc::clone(&stopped));
+        let mut position = 0u64;
+        Box::new(move |pcm: &[u8]| {
+            let _ = &watch;
+            let whole = pcm.len() / BYTES_PER_FRAME * BYTES_PER_FRAME;
+            let frames = (whole / BYTES_PER_FRAME) as u64;
+            // Before the guest heard the stream opened, a piece would come before that answer.
+            if frames == 0 || !opened.load(Ordering::SeqCst) {
+                dropped.fetch_add(frames, Ordering::Relaxed);
+                return;
+            }
+            let went = with_borrowed(&pcm[..whole], |data| {
+                let parts = encode_parts(&Envelope {
+                    body: Some(Body::AudioPcm(AudioPcm { position, data })),
+                });
+                sender.try_send_parts(&parts.slices())
+            });
+            match went {
+                Ok(true) => {
+                    position += frames;
+                    sent.fetch_add(frames, Ordering::Relaxed);
+                }
+                // The guest has no room: the piece goes, and the device goes on.
+                Ok(false) | Err(_) => {
+                    dropped.fetch_add(frames, Ordering::Relaxed);
+                }
+            }
+        })
+    };
+    let recording = match device.record(&name, sink) {
+        Ok(recording) => recording,
+        Err(why) => {
+            let _ = connection.send(&encode(&Envelope {
+                body: Some(Body::AudioInputOpened(AudioInputOpened {
+                    error: why.clone(),
+                    device_frames: 0,
+                })),
+            }));
+            connection.close();
+            return Err(format!("audio input {name} did not open: {why}"));
+        }
+    };
+    let device_frames = recording.device_frames();
+    connection
+        .send(&encode(&Envelope {
+            body: Some(Body::AudioInputOpened(AudioInputOpened {
+                error: String::new(),
+                device_frames,
+            })),
+        }))
+        .map_err(|e| format!("audio input {name}: {e}"))?;
+    opened.store(true, Ordering::SeqCst);
+    log(&format!("audio input {name} opened"));
+    // The guest sends nothing more on an input stream; this only hears it close.
+    let reason = loop {
+        match connection.recv(None) {
+            Ok(frame) => match decode(&frame) {
+                Ok(Envelope { body: Some(other) }) => log(&format!(
+                    "audio input {name}: ignored a message that is not for an input stream ({})",
+                    body_name(&other)
+                )),
+                Ok(Envelope { body: None }) => {}
+                Err(e) => break e.to_string(),
+            },
+            Err(TransportError::Timeout) => {}
+            Err(TransportError::Closed) if stopped.load(Ordering::SeqCst) => {
+                break "the capture device stopped".to_string()
+            }
+            Err(TransportError::Closed) => break "the guest closed it".to_string(),
+            Err(e) => break e.to_string(),
+        }
+    };
+    drop(recording);
+    connection.close();
+    let stats = BufferStats {
+        received_frames: sent.load(Ordering::Relaxed),
+        dropped_frames: dropped.load(Ordering::Relaxed),
+        ..BufferStats::default()
+    };
+    log(&format!(
+        "audio input {name} closed ({reason}): {} frames sent, {} dropped, device delay \
+         {device_frames} frames",
+        stats.received_frames, stats.dropped_frames
+    ));
+    Ok(StreamEnd {
+        name,
+        stats,
+        reason,
+    })
+}
+
 /// An output stream: plays what the guest sends while it is started.
 fn serve_output(
     connection: &mut dyn Connection,
@@ -649,13 +890,15 @@ fn serve_output(
         .map_err(|e| format!("audio stream {name}: {e}"))?;
     log(&format!("audio stream {name} opened"));
     let reason = loop {
-        let frame = match connection.recv(None) {
+        // The sound stays where it came: in the memory both sides map, when the connection
+        // has some, until the device has played it.
+        let frame = match connection.recv_bytes(None) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => continue,
             Err(TransportError::Closed) => break "the guest closed it".to_string(),
             Err(e) => break e.to_string(),
         };
-        let body = match decode(&frame) {
+        let body = match decode_bytes(frame) {
             Ok(Envelope { body: Some(body) }) => body,
             Ok(Envelope { body: None }) => continue,
             Err(e) => break e.to_string(),
@@ -665,7 +908,7 @@ fn serve_output(
                 if pcm.data.len() > MAX_PCM_FRAMES * BYTES_PER_FRAME {
                     break format!("a piece of {} bytes is too large", pcm.data.len());
                 }
-                if !source.lock().push(pcm.position, &pcm.data) {
+                if !source.lock().push_bytes(pcm.position, pcm.data.clone()) {
                     break format!("a piece of {} bytes is not whole frames", pcm.data.len());
                 }
             }
