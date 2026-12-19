@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Copies what a CPU wrote into a layer's buffer up to the buffer's host ColorBuffer, before the
-// host composes the layer or SurfaceFlinger draws it (dsa_cpu_upload.h has why and the rules).
+// host composes the layer or SurfaceFlinger draws it (dsx_cpu_upload.h has why and the rules).
 // The hwcomposer is handed every layer SurfaceFlinger shows, client layers included, so it is
 // where those buffers are copied: once for each new picture, and again only when the picture
 // in a buffer it has seen changes.
@@ -21,8 +21,14 @@
 #include <vector>
 
 #include "cpu_upload_policy.h"
-#include "dsa_cpu_upload.h"
+#include "dsx_cpu_upload.h"
 #include "host_renderer.h"
+
+// The shared core's graphics headers declare their names in dsx; DSA's code finds them as
+// its own.
+namespace dsa {
+using namespace dsx;
+}  // namespace dsa
 
 namespace dsa::hwc {
 
@@ -58,7 +64,7 @@ class CpuUploads {
     // failed or never happened holds zeros, solid green for YUV, or an older picture.
     bool holdsPicture(HostRenderer& host, const BufferRef& buffer) const;
     // A new host connection: its ColorBuffers hold nothing yet.
-    void clear() { mTracker = dsa::UploadTracker{}; }
+    void clear() { mTracker = dsx::UploadTracker{}; }
 
    private:
     // The planes of the buffer `buffer` as the CPU wrote them: its lasting mapping where it
@@ -66,7 +72,7 @@ class CpuUploads {
     bool readPlanes(const BufferRef& buffer, const std::function<bool(const uint8_t* bytes)>& read,
                     int* result);
 
-    dsa::UploadTracker mTracker;
+    dsx::UploadTracker mTracker;
     // The buffers' lasting mappings, kept until SurfaceFlinger can no longer show them.
     BufferMappings mMappings;
     std::vector<uint8_t> mStaging;

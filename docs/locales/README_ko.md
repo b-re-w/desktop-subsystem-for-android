@@ -98,21 +98,21 @@ Android가 더 새 버전이 쓴 데이터를 읽지 못하기 때문입니다.
 <details>
 <summary><b>소스에서 빌드</b></summary>
 
-Rust 크레이트는 `dsa/`의 워크스페이스 하나입니다.
+Rust 크레이트는 `subsystems/dsa/`의 워크스페이스 하나입니다.
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 다른 부분은 각자 옆에 설명된 빌드가 있습니다.
 
-- 설치 프로그램: `dsa/host/platform/windows/installer/README.md`
-- Windows 호스트: `dsa/host/platform/windows/README.md`
+- 설치 프로그램: `subsystems/dsa/host/platform/windows/installer/README.md`
+- Windows 호스트: `subsystems/dsa/host/platform/windows/README.md`
 - 게스트 커널: `dsa/kernel/`
 - Android 이미지와 게스트 구성 요소: `subsystems/dsa/guest/`
-- 그래픽 경로: `dsa/graphics/`
+- 그래픽 경로: `subsystems/dsa/graphics/`(게스트 드라이버)와 `dsx/hal/graphics/`(호스트 렌더러와 둘이 함께 쓰는 헤더)
 
 상위 프로젝트(AOSP, gfxstream, 커널)는 저장소에 넣지 않습니다. 스크립트가 고정된 리비전을
 받아 이 저장소의 패치를 적용합니다. Python 도구는 `uv run`으로 실행합니다.
@@ -444,11 +444,12 @@ Android에 관한 질문, 이슈, 풀 리퀘스트는 이 저장소에서 받고
 | 경로 | 내용 |
 |---|---|
 | `dsx/protocol/` | 게스트와 호스트의 제어 프로토콜과 코드 생성기 |
-| `dsa/host/core/` | 플랫폼 중립 호스트 |
-| `dsa/host/cli/` | `dsa` 명령 |
-| `dsa/host/platform/windows/` | Windows 호스트, 창 관리자, 설치 프로그램, DSA 설정 |
-| `dsa/host/platform/linux/`, `macos/`, `unix/` | Linux와 macOS 호스트, 그리고 둘이 공유하는 부분 |
-| `dsa/graphics/` | gfxstream에서 시작한 Vulkan 원격 |
+| `subsystems/dsa/host/core/` | 플랫폼 중립 호스트 |
+| `subsystems/dsa/host/cli/` | `dsa` 명령 |
+| `subsystems/dsa/host/platform/windows/` | Windows 호스트, 창 관리자, 설치 프로그램, DSA 설정 |
+| `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Linux와 macOS 호스트, 그리고 둘이 공유하는 부분 |
+| `dsx/hal/graphics/` | gfxstream에서 시작한 Vulkan 원격의 호스트 쪽 |
+| `subsystems/dsa/graphics/` | 게스트 Vulkan 드라이버의 빌드와 그 검사 |
 | `subsystems/dsa/guest/` | 에이전트, hwcomposer, HAL 서비스, 이미지 구성 |
 | `dsa/kernel/` | 게스트 커널 구성과 빌드 |
 | `scripts/tests/` | 저장소 검사 |

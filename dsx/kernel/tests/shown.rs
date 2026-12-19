@@ -1,5 +1,5 @@
 //! Pages of host files among the kernel's own, and the files meanwhile.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 use dsx_files::folder::{Folders, FILE, READ, WRITE};
 use dsx_kernel::shown::Shown;
@@ -90,6 +90,8 @@ fn fr51_a_file_that_grew_is_shown_to_its_new_end_and_shortened_when_nothing_is()
     assert_eq!(case.show(open, 0, 1, true), VIEW);
     assert_eq!((case.byte(VIEW), case.byte(2 * VIEW - 1)), (7, 0));
     case.hide(2);
+    // Windows shortens no file while a piece of it is shown; Linux does.
+    #[cfg(windows)]
     assert!(case.folders.resize(open, 1).is_err(), "a piece is shown");
     case.hide(1);
     case.folders.resize(open, 1).unwrap();

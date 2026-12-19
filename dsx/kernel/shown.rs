@@ -2,9 +2,9 @@
 //!
 //! A program that maps a file gets the pages the host itself has of it. To the kernel they are
 //! pages of a device behind its memory ([`Pool::with_room`]), shown piece by piece as programs
-//! touch them. The host shortens no file while a piece of it is shown or a guest process holds
-//! it, so the kernel hides what it has of a file first, and with the last piece the file is let
-//! go of everywhere.
+//! touch them. A host may shorten no file while a piece of it is shown or a guest process holds
+//! it (Windows), so the kernel hides what it has of a file first, and with the last piece the
+//! file is let go of everywhere.
 
 use dsx_memory::{FileMemory, Pool, VIEW};
 use std::collections::BTreeMap;

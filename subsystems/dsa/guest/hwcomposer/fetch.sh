@@ -5,7 +5,7 @@
 #   every supported image's compatibility matrix accepts) and the packages it imports;
 # - libbinder_ndk's C++ headers, which the NDK does not ship;
 # - the protobuf-lite runtime matching the protoc that generated dsx/protocol/cpp/generated;
-# - the gfxstream guest sources (through dsa/graphics/fetch.sh), for renderControl.
+# - the gfxstream guest sources (through subsystems/dsa/graphics/fetch.sh), for renderControl.
 #
 #   subsystems/dsa/guest/hwcomposer/fetch.sh [scratch dir]
 #
@@ -60,5 +60,5 @@ git -C "$protobuf_dir" reset --hard "$protobuf_revision"
 # The gfxstream guest tree with DSA's Hyper-V socket patches, and Mesa's guest IOStream. A
 # graphics build in the same scratch folder has fetched them already.
 if [[ ! -d "$scratch/gfxstream/.git" || ! -d "$scratch/mesa3d/.git" ]]; then
-    "$root/dsa/graphics/fetch.sh" "$scratch/gfxstream"
+    "$root/subsystems/dsa/graphics/fetch.sh" "$scratch/gfxstream"
 fi

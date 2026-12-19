@@ -24,7 +24,8 @@
 //! - [`geocode`]: address lookups of the guest's apps, answered from the administrative
 //!   boundaries the host keeps ([`boundaries`]).
 //! - [`graphics_memory`]: the graphics memory the host shares with the guest, and the rule by
-//!   which it grows and shrinks; [`graphics_state`]: what the user's renderer runs on.
+//!   which it grows and shrinks; [`graphics_state`]: what the user's renderer runs on;
+//!   [`renderer_memory`]: what the renderer holds, as it counts it.
 //! - [`host_certificates`]: the root certificates a user or an administrator added to the host,
 //!   which the guest trusts beside its own.
 //! - [`iio_scan`]: how a Linux IIO sensor's buffer lays out its samples, which the Linux
@@ -68,6 +69,7 @@ pub mod print;
 pub mod print_job;
 pub mod print_region;
 pub mod render_gpu;
+pub mod renderer_memory;
 pub mod self_run;
 pub mod sensors;
 pub mod video;

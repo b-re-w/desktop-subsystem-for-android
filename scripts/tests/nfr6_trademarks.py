@@ -43,7 +43,7 @@ WXL_CULTURES = ["en-us", "ko-kr", "ja-jp", "zh-cn", "zh-tw", "es-es", "fr-fr", "
 
 SKIP_DIRS = {"target", "build", "out", "bin", "obj", ".gradle", "node_modules", ".scratch", ".claude", ".git"}
 
-WINDOWS = "dsa/host/platform/windows"
+WINDOWS = "subsystems/dsa/host/platform/windows"
 SETTINGS = f"{WINDOWS}/settings/DsaSettings"
 APK_INSTALLER = f"{WINDOWS}/settings/DsaApkInstaller"
 SETUP_UI = f"{WINDOWS}/installer/setup-ui"

@@ -9,8 +9,8 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 majors="$root/.github/scripts/release/installer-majors.sh"
 workflow="$root/.github/workflows/release-image.yml"
 action="$root/.github/actions/windows-installer/action.yml"
-build="$root/dsa/host/platform/windows/installer/build.ps1"
-macos="$root/dsa/host/platform/macos/packaging/build-app.sh"
+build="$root/subsystems/dsa/host/platform/windows/installer/build.ps1"
+macos="$root/subsystems/dsa/host/platform/macos/packaging/build-app.sh"
 
 fail() {
     echo "fr1 installer presets: $*" >&2

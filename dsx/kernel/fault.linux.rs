@@ -79,6 +79,15 @@ extern "C" fn taken(signal: c_int, info: *mut libc::siginfo_t, context: *mut c_v
     let instruction = context.uc_mcontext.gregs[libc::REG_RIP as usize] as u64;
     // SAFETY: these signals carry the address in their information.
     let touched = || Some(unsafe { (*info).si_addr() } as u64);
+    // A page of a host file that the kernel has is refused when a program of the host cut the
+    // file short meanwhile (an address the file no longer has): the page becomes zeros, and the
+    // touch is done again, where the kernel's own cache would still have had the page. A page
+    // the host could not read (inside the file, or a memory error) stays the fault it is.
+    // SAFETY: as above; the code is set for every signal.
+    let cut = unsafe { (*info).si_code } == libc::BUS_ADRERR;
+    if signal == libc::SIGBUS && cut && touched().is_some_and(crate::start::zero_cut_page) {
+        return;
+    }
     let (kind, address) = match signal {
         libc::SIGSEGV | libc::SIGBUS => (FaultKind::Access, touched()),
         libc::SIGILL => (FaultKind::Instruction, None),

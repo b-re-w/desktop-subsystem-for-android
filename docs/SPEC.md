@@ -392,7 +392,7 @@ Linux에서는 위의 서명된 프로그램 목록 대신 시스템 패키지 �
 INTENT D27을 따른다. 모든 운영체제가 같은 DSA 상징(모양과 색)을 쓰고, 그것을 그 운영체제의 디자인 언어로 그린다.
 
 - 상징: 둥근 모서리의 앱 창 하나와 그 위로 비스듬히 솟은 안테나 두 개다. 몸체는 짙은 초록 그라데이션(#1c8a63에서 #05392a), 제목 표시줄은 밝은 초록 그라데이션(#9af8c4, #47e08c, #1fb066)과 작은 그림자, 제목 표시줄 오른쪽의 짙은 점 두 개, 몸체 아래쪽의 반투명한 안쪽 판, 두 겹의 그림자로 이루어진다. 위쪽 가장자리의 흰 선은 없다.
-- 원본 SVG는 `dsa/brand/`에 있다: 공통 상징 [`symbol.svg`](../dsa/brand/symbol.svg), Windows의 작은 크기 [`symbol-small.svg`](../dsa/brand/symbol-small.svg), Linux [`linux.svg`](../dsa/brand/linux.svg)와 [`linux-symbolic.svg`](../dsa/brand/linux-symbolic.svg), macOS [`macos.svg`](../dsa/brand/macos.svg), 알림 영역과 메뉴 막대의 단색 그림. 같은 폴더의 생성 스크립트가 여기서 아래의 모든 파일과 크기를 만들고, CI가 그것을 돌린다.
+- 원본 SVG는 `subsystems/dsa/host/brand/`에 있다: 공통 상징 [`symbol.svg`](../subsystems/dsa/host/brand/symbol.svg), Windows의 작은 크기 [`symbol-small.svg`](../subsystems/dsa/host/brand/symbol-small.svg), Linux [`linux.svg`](../subsystems/dsa/host/brand/linux.svg)와 [`linux-symbolic.svg`](../subsystems/dsa/host/brand/linux-symbolic.svg), macOS [`macos.svg`](../subsystems/dsa/host/brand/macos.svg), 알림 영역과 메뉴 막대의 단색 그림. 같은 폴더의 생성 스크립트가 여기서 아래의 모든 파일과 크기를 만들고, CI가 그것을 돌린다.
 - Windows(Fluent 2 스타일, WSA를 베끼지 않고 Microsoft 상표를 쓰지 않는다):
   - 공통 상징을 쓰되 몸체 뒤의 두 겹 그림자는 뺀다. 그림자가 아이콘 바깥으로 번져 부자연스럽게 보였기 때문이다(2026-12-05 소유자 결정). 제목 표시줄의 작은 그림자는 둔다. `symbol.svg`와 `symbol-small.svg`가 이 모양이고, README 로고도 같은 그림에서 나온다.
   - `.ico`에 16, 20, 24, 32, 40, 48, 64, 256 px를 모두 담는다. 24 px 이하는 손으로 다듬은 단순한 그림이다: 점과 안쪽 판을 빼고 안테나를 굵게 한다.
@@ -1080,11 +1080,11 @@ WSA가 제공한 Widevine L3를 제공한다. DSA는 Google 바이너리를 싣�
 DSA 이미지는 시계, 갤러리, 카메라, 음악, 계산기, 녹음기를 기본 앱으로 넣고, 파일 탐색기(DocumentsUI)를 고친다. 모두 INTENT D30의 디자인을 따른다. 어떤 앱을 뺄지는 소유자가 써 본 뒤 정한다.
 - 원본: 시계는 LineageOS DeskClock, 갤러리는 Glimpse, 카메라는 Aperture, 음악은 Twelve, 계산기는 ExactCalculator, 녹음기는 Recorder(모두 LineageOS의 현재 안드로이드 브랜치), 파일 탐색기는 AOSP DocumentsUI다.
 - 패키지명: AOSP 기본 앱의 이름을 쓴다. 시계 `com.android.deskclock`, 갤러리 `com.android.gallery3d`, 카메라 `com.android.camera2`, 음악 `com.android.music`, 계산기 `com.android.calculator2`, 녹음기 `com.android.soundrecorder`, 파일 탐색기 `com.android.documentsui`. 앱 이름은 원본의 브랜드 이름이 아니라 "시계", "갤러리" 같은 일반 이름이다.
-- 소스: 원본 코드는 저장소에 넣지 않는다. 스크립트가 고정한 리비전을 `.scratch/`에 받고, `dsa/apps/<앱>/`에 둔 패치를 적용해 빌드한다.
+- 소스: 원본 코드는 저장소에 넣지 않는다. 스크립트가 고정한 리비전을 `.scratch/`에 받고, `apps/<앱>/`에 둔 패치를 적용해 빌드한다.
 - 라이선스: 원본의 라이선스(Apache-2.0)를 따르고, 각 앱과 함께 들어가는 라이브러리가 NFR-7의 구성 목록에 오른다.
 - 넣지 않는 것: 캘린더는 넣지 않는다. AOSP Calendar, Gallery2, Music은 계속 뺀다(같은 패키지명은 이 기본 앱이 쓴다).
 - 카메라는 호스트 카메라 HAL(FR-26)이 카메라를 알릴 때 쓸 수 있고, 호스트에 카메라가 없거나 막혀 있어도 앱이 죽지 않는다.
-- 수용 기준: 이미지 검사가 일곱 앱이 위의 패키지명으로 이미지에 있고, `dsa/apps/`의 패치를 적용한 빌드인지 확인한다. (`fr42_the_default_apps_are_in_the_image_with_aosp_package_names`)
+- 수용 기준: 이미지 검사가 일곱 앱이 위의 패키지명으로 이미지에 있고, `apps/`의 패치를 적용한 빌드인지 확인한다. (`fr42_the_default_apps_are_in_the_image_with_aosp_package_names`)
 - 수용 기준: 각 앱이 밝은 테마와 어두운 테마에서 D30의 모양 규칙을 따른다. (수동 확인)
 
 ### FR-41 대체 스토어 (`Agreed`, 2026-11-22 소유자 요청)

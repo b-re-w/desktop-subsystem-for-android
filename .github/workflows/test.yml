@@ -138,19 +138,19 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|deny\.toml|host/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/(transport|channeld|ext4)/)' rust
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/ext4/)' unix
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|kernel/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/ext4/)' macos
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/ext4/)' linux
+          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
+          part 'dsx/|dsa/(kernel|host)/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
+          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
           part 'dsx/protocol/|subsystems/dsa/guest/agent/|\.github/scripts/gradle/' agent
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|host/(core|cli)/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/ext4/)|\.github/scripts/apk/' apk
+          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|cli)/|guest/ext4/)|\.github/scripts/apk/' apk
           part 'dsx/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
           # comparison found: it takes a minute, and stale code breaks every host build.
           if [[ "${{ github.event_name }}" == "push" ]]; then
             echo "protocol=true" >> "$GITHUB_OUTPUT"
           fi
-          part 'dsa/host/platform/windows/settings/' settings
+          part 'subsystems/dsa/host/platform/windows/settings/' settings
           part 'dsx/protocol/|subsystems/dsa/guest/hwcomposer/' hwcomposer
           part 'dsx/protocol/|subsystems/dsa/guest/(codec2|device_ports)/' codec2
           part 'dsx/protocol/|subsystems/dsa/guest/power/' power
@@ -160,7 +160,7 @@ jobs:
           part 'dsx/protocol/|subsystems/dsa/guest/(sensors|device_ports)/' sensors
           part 'dsx/protocol/|subsystems/dsa/guest/(camera|device_ports)/' camera
 
-  # The repository rules, and the icons, from the master SVGs in dsa/brand/: they render,
+  # The repository rules, and the icons, from the master SVGs in subsystems/dsa/host/brand/: they render,
   # every shipped icon file is there, and each holds every size it must, both as committed
   # and as rendered now. Each takes a minute or less on the same setup, so they share a
   # runner; the icons are checked even when a repository rule failed.
@@ -186,13 +186,13 @@ jobs:
 
       - name: Check every shipped icon holds every size
         if: ${{ !cancelled() }}
-        run: uv run dsa/brand/check.py
+        run: uv run subsystems/dsa/host/brand/check.py
 
       - name: Render every icon from the masters
         if: ${{ !cancelled() }}
         run: |
-          uv run dsa/brand/generate.py --out "$RUNNER_TEMP/brand"
-          uv run dsa/brand/check.py --out "$RUNNER_TEMP/brand"
+          uv run subsystems/dsa/host/brand/generate.py --out "$RUNNER_TEMP/brand"
+          uv run subsystems/dsa/host/brand/check.py --out "$RUNNER_TEMP/brand"
 
       - name: Keep the rendered icons
         if: ${{ !cancelled() }}
@@ -217,7 +217,7 @@ jobs:
     timeout-minutes: 40
     defaults:
       run:
-        working-directory: dsa
+        working-directory: subsystems/dsa
     steps:
       - uses: actions/checkout@v4
 
@@ -238,7 +238,6 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: |
-            dsa -> target
             dsx -> target
             subsystems/dsa -> target
           key: rust-${{ matrix.os }}
@@ -285,29 +284,12 @@ jobs:
         working-directory: dsx
         run: cargo test --no-fail-fast --workspace
 
-      # What has moved to subsystems/dsa/ is a workspace of its own too, for the same reason.
-      - name: Check the formatting of what only DSA needs
-        if: ${{ !cancelled() }}
-        working-directory: subsystems/dsa
-        run: cargo fmt --check
-
-      - name: Lint what only DSA needs
-        if: ${{ !cancelled() }}
-        working-directory: subsystems/dsa
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Test what only DSA needs
-        if: ${{ !cancelled() }}
-        working-directory: subsystems/dsa
-        run: cargo test --no-fail-fast --workspace
-
       - name: Check license policy with cargo-deny
         # The licences are the same on every processor, and this is the x86_64 program.
         if: ${{ !cancelled() && runner.os == 'Linux' && runner.arch == 'X64' }}
         run: |
           curl -sSL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.16.4/cargo-deny-0.16.4-x86_64-unknown-linux-musl.tar.gz | tar -xz --strip-components=1 -C /usr/local/bin cargo-deny-0.16.4-x86_64-unknown-linux-musl/cargo-deny
           cargo deny --all-features check --config deny.toml licenses
-          cargo deny --all-features --manifest-path ../subsystems/dsa/Cargo.toml check --config "$PWD/deny.toml" licenses
 
       # On Windows this includes the transport suite over real Hyper-V sockets (host to
       # host through the loopback partition).
@@ -385,7 +367,10 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         env:
           DSA_SERVICE_TESTS: "1"
-        run: cargo test -p dsa-host-windows --test service --test user_disk_update -- --nocapture
+        run: |
+          cargo test -p dsa-host-windows --test service -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p dsa-host-vm-windows --test user_disk_update -- --nocapture
 
       # The guest transport's suite over real vsock needs the loopback transport, which
       # the runner's kernel ships as a module.
@@ -408,7 +393,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: dsa
+        working-directory: subsystems/dsa
     steps:
       - uses: actions/checkout@v4
 
@@ -416,7 +401,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: linux-host
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -433,7 +418,7 @@ jobs:
           done
 
       - name: Run the Linux host's tests
-        run: cargo test --no-fail-fast -p dsa-host-linux
+        run: cargo test --no-fail-fast -p dsa-host-linux -p dsa-host-vm-linux
 
       # A screen reader's view of a task window: a client on a private session bus reads the
       # window's AT-SPI tree and activates its nodes and title bar buttons.
@@ -448,7 +433,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cargo-lock-linux-host
-          path: dsa/Cargo.lock
+          path: subsystems/dsa/Cargo.lock
 
       - name: Run the compositor against the headless session
         run: |
@@ -495,7 +480,7 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: dsa
+        working-directory: subsystems/dsa
     steps:
       - uses: actions/checkout@v4
 
@@ -503,7 +488,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: linux-settings
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -530,7 +515,7 @@ jobs:
         run: cargo build -p dsa-settings-linux --bin dsa-settings
 
       - name: Check the translations, the desktop entry and the AppStream entry
-        working-directory: dsa/host/platform/linux/settings
+        working-directory: subsystems/dsa/host/platform/linux/settings
         run: |
           for po in po/*.po; do
             msgfmt --check --statistics -o /dev/null "$po"
@@ -584,7 +569,7 @@ jobs:
     timeout-minutes: 45
     defaults:
       run:
-        working-directory: dsa
+        working-directory: subsystems/dsa
     steps:
       - uses: actions/checkout@v4
 
@@ -596,14 +581,14 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: |
-            dsa -> target
+            subsystems/dsa -> target
             dsx -> target
           key: macos-host
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
       - name: Run the local API and dsa tests over Unix sockets
         if: needs.changes.outputs.unix == 'true'
-        run: cargo test --no-fail-fast -p dsa-host-unix -p dsa-cli -p dsa-host-linux
+        run: cargo test --no-fail-fast -p dsa-host-unix -p dsa-cli -p dsa-host-linux -p dsa-host-vm-linux -p dsa-host-vm
 
       # The transport is in the shared core, whose workspace is not this one.
       - name: Run the transport tests
@@ -635,11 +620,11 @@ jobs:
 
       - name: Lint
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
-        run: cargo clippy -p dsa-host-macos -p dsa-cli --all-targets -- -D warnings
+        run: cargo clippy -p dsa-host-macos -p dsa-host-vm-macos -p dsa-cli --all-targets -- -D warnings
 
       - name: Run the tests
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
-        run: cargo test --no-fail-fast -p dsa-host-macos -p dsa-cli
+        run: cargo test --no-fail-fast -p dsa-host-macos -p dsa-host-vm-macos -p dsa-cli
 
       # The lock file as cargo resolved it here, for a change that adds dependencies on
       # a machine that cannot build the macOS host.
@@ -648,7 +633,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cargo-lock-macos
-          path: dsa/Cargo.lock
+          path: subsystems/dsa/Cargo.lock
 
       - name: Build and sign dsa-hostd
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
@@ -712,7 +697,7 @@ jobs:
     timeout-minutes: 120
     defaults:
       run:
-        working-directory: dsa
+        working-directory: subsystems/dsa
     steps:
       - uses: actions/checkout@v4
 
@@ -723,7 +708,7 @@ jobs:
       - name: Keep the Rust build between runs
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: linux-vm
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -731,7 +716,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .scratch/vm-programs
-          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('dsa/host/platform/linux/crosvm/**', 'dsa/graphics/host/**', 'dsa/graphics/patches/**', '.github/scripts/linux-vm/**') }}
+          key: linux-vm-programs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('subsystems/dsa/host/platform/linux/crosvm/**', 'dsx/hal/graphics/renderer/**', 'patches/**', '.github/scripts/linux-vm/**') }}
 
       - name: Build crosvm, passt and gfxstream's renderer
         working-directory: .
@@ -744,7 +729,7 @@ jobs:
         run: |
           sudo install -d /usr/lib/dsa/bin
           sudo install -m 0755 .scratch/vm-programs/crosvm .scratch/vm-programs/passt /usr/lib/dsa/bin/
-          sudo install -m 0644 dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
+          sudo install -m 0644 subsystems/dsa/host/platform/linux/packaging/apparmor/dsa-vm /etc/apparmor.d/dsa-vm
           sudo apparmor_parser -r -W /etc/apparmor.d/dsa-vm
           /usr/lib/dsa/bin/crosvm version
           echo "DSA_CROSVM=/usr/lib/dsa/bin/crosvm" >> "$GITHUB_ENV"
@@ -790,7 +775,7 @@ jobs:
         run: cargo build -p dsa-host-linux -p dsa-cli
 
       - name: Run the tests
-        run: cargo test -p dsa-host-linux --features vsock-loopback-tests -- --nocapture
+        run: cargo test -p dsa-host-linux -p dsa-host-vm-linux --features dsa-host-vm-linux/vsock-loopback-tests -- --nocapture
 
       - name: Keep the Android VM's console
         if: always()
@@ -898,7 +883,7 @@ jobs:
     defaults:
       run:
         shell: pwsh
-        working-directory: dsa/host/platform/windows/settings
+        working-directory: subsystems/dsa/host/platform/windows/settings
     steps:
       - uses: actions/checkout@v4
 
@@ -988,7 +973,7 @@ jobs:
         if: ${{ !cancelled() && needs.changes.outputs.apk == 'true' }}
         uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: dsa -> target
+          workspaces: subsystems/dsa -> target
           key: guest-rules
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -1000,12 +985,12 @@ jobs:
       - name: Build dsa
         id: dsa
         if: ${{ !cancelled() && needs.changes.outputs.apk == 'true' }}
-        working-directory: dsa
+        working-directory: subsystems/dsa
         run: cargo build -q -p dsa-cli
 
       - name: Read the APKs with dsa apk-info
         if: ${{ !cancelled() && steps.apks.outcome == 'success' && steps.dsa.outcome == 'success' }}
-        run: .github/scripts/apk/check-apk-info.sh dsa/target/debug/dsa .scratch/test-apks
+        run: .github/scripts/apk/check-apk-info.sh subsystems/dsa/target/debug/dsa .scratch/test-apks
 
       - name: Keep the APKs and what dsa said of them
         if: always() && needs.changes.outputs.apk == 'true'

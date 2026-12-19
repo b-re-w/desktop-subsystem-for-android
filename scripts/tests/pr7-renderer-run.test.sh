@@ -44,19 +44,21 @@ commit() {
     git -C "$repo" -c user.name=test -c user.email=test@example.com commit -q -m "$1"
     git -C "$repo" rev-parse HEAD
 }
-mkdir -p "$repo/dsa/graphics/host" "$repo/dsa/graphics/include" "$repo/dsa/graphics/patches" \
-    "$repo/dsa/graphics/tests"
-echo 'project(dsa_gfx)' > "$repo/dsa/graphics/host/CMakeLists.txt"
-echo '# 0037 share host-visible memory' > "$repo/dsa/graphics/patches/0037.patch"
-echo 'mFree.emplace(0, mWindowLength);' > "$repo/dsa/graphics/include/dsa_graphics_memory.h"
-echo 'test 1' > "$repo/dsa/graphics/tests/graphics_memory_test.cpp"
+mkdir -p "$repo/dsx/hal/graphics/renderer" "$repo/dsx/hal/graphics/include" "$repo/patches/gfxstream" \
+    "$repo/patches/aemu" "$repo/patches/mesa" "$repo/subsystems/dsa/graphics/tests"
+echo 'project(dsx_gfx)' > "$repo/dsx/hal/graphics/renderer/CMakeLists.txt"
+echo '# 0037 share host-visible memory' > "$repo/patches/gfxstream/0037.patch"
+echo '# 0001 yield without the x86 pause instruction' > "$repo/patches/aemu/0001.patch"
+echo '# 0001 a guest driver patch' > "$repo/patches/mesa/0001.patch"
+echo 'mFree.emplace(0, mWindowLength);' > "$repo/dsx/hal/graphics/include/dsx_graphics_memory.h"
+echo 'test 1' > "$repo/subsystems/dsa/graphics/tests/graphics_memory_test.cpp"
 old="$(commit 'allocator that grants from offset 0')"
-echo 'mFree.emplace(ackBytes, mWindowLength - ackBytes);' > "$repo/dsa/graphics/include/dsa_graphics_memory.h"
+echo 'mFree.emplace(ackBytes, mWindowLength - ackBytes);' > "$repo/dsx/hal/graphics/include/dsx_graphics_memory.h"
 fixed="$(commit 'allocator that keeps the release slots out')"
 # A change outside the renderer's sources does not ask for another renderer.
-echo 'test 2' > "$repo/dsa/graphics/tests/graphics_memory_test.cpp"
-mkdir -p "$repo/dsa/host"
-echo 'fn main() {}' > "$repo/dsa/host/main.rs"
+echo 'test 2' > "$repo/subsystems/dsa/graphics/tests/graphics_memory_test.cpp"
+mkdir -p "$repo/subsystems/dsa/host"
+echo 'fn main() {}' > "$repo/subsystems/dsa/host/main.rs"
 head="$(commit 'a test and the host change')"
 
 # A stand-in gh that answers from files: $RUNS/<workflow> holds "<run> <sha>" lines, $JOBS/<run>
@@ -79,10 +81,12 @@ fi
 path="$2"
 [[ "$path" == --paginate ]] && path="$3"
 case "$path" in
-    repos/*/contents/dsa/graphics\?ref=*)
+    repos/*/contents/*\?ref=*)
         sha="${path##*ref=}"
-        for part in host include patches tests; do
-            printf '%s=%s\r\n' "$part" "$(git -C "$REPO" rev-parse "$sha:dsa/graphics/$part")"
+        parent="${path#*/contents/}"
+        parent="${parent%%\?*}"
+        git -C "$REPO" ls-tree -d "$sha:$parent" | while IFS=$'\t' read -r meta name; do
+            printf '%s=%s\r\n' "$name" "${meta##* }"
         done
         ;;
     repos/*/actions/runs/*/jobs*)

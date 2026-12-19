@@ -99,18 +99,18 @@ Android 16 поддерживается до выхода Android 18. Средс
 <details>
 <summary><b>Сборка из исходного кода</b></summary>
 
-Крейты Rust образуют одно рабочее пространство в `dsa/`:
+Крейты Rust образуют одно рабочее пространство в `subsystems/dsa/`:
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 У остальных частей своя сборка, описанная рядом с ними:
 
-- программа установки: `dsa/host/platform/windows/installer/README.md`
-- хост Windows: `dsa/host/platform/windows/README.md`
+- программа установки: `subsystems/dsa/host/platform/windows/installer/README.md`
+- хост Windows: `subsystems/dsa/host/platform/windows/README.md`
 - ядро гостя: `dsa/kernel/`
 - образ Android и компоненты гостя: `subsystems/dsa/guest/`
 - графический тракт: `dsa/graphics/`
@@ -465,10 +465,10 @@ Orca. Linux пока не выпущен. Хост macOS пока не эксп�
 | Путь | Что содержит |
 |---|---|
 | `dsx/protocol/` | Протокол управления между гостем и хостом и его генераторы кода |
-| `dsa/host/core/` | Платформонезависимый хост |
-| `dsa/host/cli/` | Команда `dsa` |
-| `dsa/host/platform/windows/` | Хост Windows, оконный менеджер, программа установки и DSA Settings |
-| `dsa/host/platform/linux/`, `macos/`, `unix/` | Хосты Linux и macOS и их общий код |
+| `subsystems/dsa/host/core/` | Платформонезависимый хост |
+| `subsystems/dsa/host/cli/` | Команда `dsa` |
+| `subsystems/dsa/host/platform/windows/` | Хост Windows, оконный менеджер, программа установки и DSA Settings |
+| `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Хосты Linux и macOS и их общий код |
 | `dsa/graphics/` | Удалённый Vulkan на основе gfxstream |
 | `subsystems/dsa/guest/` | Агент, hwcomposer, службы HAL и конфигурация образа |
 | `dsa/kernel/` | Конфигурация и сборка ядра гостя |

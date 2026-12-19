@@ -21,27 +21,28 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 [[ "$(needs image subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == true ]] || fail "a guest change does not make the image"
 [[ "$(needs installer subsystems/dsa/guest/hwcomposer/src/hwc.cpp)" == false ]] || fail "a guest change makes the installer"
 [[ "$(needs image dsa/kernel/android.config)" == true ]] || fail "a kernel change does not make the image"
-[[ "$(needs installer dsa/host/core/src/session.rs)" == true ]] || fail "a host change does not make the installer"
-[[ "$(needs image dsa/host/core/src/session.rs)" == false ]] || fail "a host change makes the image"
+[[ "$(needs installer subsystems/dsa/host/core/src/session.rs)" == true ]] || fail "a host change does not make the installer"
+[[ "$(needs image subsystems/dsa/host/core/src/session.rs)" == false ]] || fail "a host change makes the image"
+[[ "$(needs installer dsa/host/vm/src/boot.rs)" == true ]] || fail "a change to the VM structure's host crate does not make the installer"
 [[ "$(needs installer dsx/files/paths.rs)" == true ]] || fail "a change to the core's files layer does not make the installer"
 [[ "$(needs installer dsx/memory/host_facts.rs)" == true ]] || fail "a change to the core's memory layer does not make the installer"
 [[ "$(needs installer dsx/process/follower.rs)" == true ]] || fail "a change to the core's process layer does not make the installer"
 [[ "$(needs installer dsx/hal/dns.rs)" == true ]] || fail "a change to the core's device layer does not make the installer"
 [[ "$(needs installer dsx/api/update.rs)" == true ]] || fail "a change to the core's local API layer does not make the installer"
 [[ "$(needs installer dsx/window/ime.rs)" == true ]] || fail "a change to the core's window layer does not make the installer"
-[[ "$(needs installer dsa/host/platform/windows/settings/DsaSettings/App.xaml.cs)" == true ]] \
+[[ "$(needs installer subsystems/dsa/host/platform/windows/settings/DsaSettings/App.xaml.cs)" == true ]] \
     || fail "a settings app change does not make the installer"
 for part in image installer; do
     [[ "$(needs "$part" dsx/protocol/control.proto)" == true ]] || fail "a protocol change does not make the $part"
     [[ "$(needs "$part" .github/workflows/release-image.yml)" == true ]] || fail "a release workflow change does not make the $part"
-    [[ "$(needs "$part" dsa/Cargo.lock)" == true ]] || fail "a Cargo.lock change does not make the $part"
+    [[ "$(needs "$part" subsystems/dsa/Cargo.lock)" == true ]] || fail "a Cargo.lock change does not make the $part"
     # Documents and tests change nothing that is built.
-    [[ "$(needs "$part" README.md dsa/host/core/tests/update.rs subsystems/dsa/guest/image/test_make_image.py docs/SPEC.md scripts/tests/no-em-dash.test.sh)" == false ]] \
+    [[ "$(needs "$part" README.md subsystems/dsa/host/core/tests/update.rs subsystems/dsa/guest/image/test_make_image.py docs/SPEC.md scripts/tests/no-em-dash.test.sh)" == false ]] \
         || fail "documents or tests make the $part"
     [[ "$(needs "$part" < /dev/null)" == false ]] || fail "nothing changed makes the $part"
 done
 # Windows line endings in the list are read the same.
-[[ "$(printf 'dsa/host/cli/src/lib.rs\r\n' | bash "$plan" needs installer)" == true ]] \
+[[ "$(printf 'subsystems/dsa/host/cli/src/lib.rs\r\n' | bash "$plan" needs installer)" == true ]] \
     || fail "a path with a carriage return is not read"
 
 # By hand: what was asked for, without looking at any run.
@@ -95,7 +96,7 @@ auto() {
 # The last one made both at the first commit; then only the host changed.
 echo "101 $first" > "$work/runs"
 printf 'development-image\ndevelopment-image-list\ndevelopment-installer\n' > "$work/artifacts/101"
-commit dsa/host/core/src/session.rs >/dev/null
+commit subsystems/dsa/host/core/src/session.rs >/dev/null
 [[ "$(auto)" == "image=false installer=true " ]] || fail "a host change does not make the installer alone: $(auto)"
 
 # Then the guest changed as well, and a later run made only the installer: the image is

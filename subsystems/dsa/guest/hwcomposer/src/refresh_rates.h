@@ -4,7 +4,7 @@
 // The refresh rates the display offers: one display configuration each, the same size and
 // in one configuration group, so SurfaceFlinger switches between them seamlessly, without a
 // new display or a restart. The host chooses the rate from the user's fastest monitor and
-// its battery saver (dsa/host/core/src/guest_refresh.rs lists the same rates), the agent
+// its battery saver (subsystems/dsa/host/core/src/guest_refresh.rs lists the same rates), the agent
 // holds the framework's refresh rate range at it, and SurfaceFlinger then sets the matching
 // configuration here.
 

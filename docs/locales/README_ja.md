@@ -93,18 +93,18 @@ Android は、新しいバージョンが書き込んだデータを読めない
 <details>
 <summary><b>ソースからのビルド</b></summary>
 
-Rust のクレートは `dsa/` で 1 つのワークスペースを構成しています。
+Rust のクレートは `subsystems/dsa/` で 1 つのワークスペースを構成しています。
 
 ```
-cd dsa
+cd subsystems/dsa
 cargo test --workspace
 cargo build -p dsa-host-windows --release
 ```
 
 ほかの部分には独自のビルドがあり、それぞれの場所に説明があります。
 
-- インストーラー: `dsa/host/platform/windows/installer/README.md`
-- Windows のホスト: `dsa/host/platform/windows/README.md`
+- インストーラー: `subsystems/dsa/host/platform/windows/installer/README.md`
+- Windows のホスト: `subsystems/dsa/host/platform/windows/README.md`
 - ゲストのカーネル: `dsa/kernel/`
 - Android イメージとゲストのコンポーネント: `subsystems/dsa/guest/`
 - グラフィックスの経路: `dsa/graphics/`
@@ -403,10 +403,10 @@ macOS のホストは、まだアプリのツリーを公開していません�
 | パス | 内容 |
 |---|---|
 | `dsx/protocol/` | ゲストとホストの間の制御プロトコルと、そのコード生成ツール |
-| `dsa/host/core/` | プラットフォームに依存しないホスト |
-| `dsa/host/cli/` | `dsa` コマンド |
-| `dsa/host/platform/windows/` | Windows のホスト、ウィンドウ マネージャー、インストーラー、DSA Settings |
-| `dsa/host/platform/linux/`, `macos/`, `unix/` | Linux と macOS のホストと、その共通部分 |
+| `subsystems/dsa/host/core/` | プラットフォームに依存しないホスト |
+| `subsystems/dsa/host/cli/` | `dsa` コマンド |
+| `subsystems/dsa/host/platform/windows/` | Windows のホスト、ウィンドウ マネージャー、インストーラー、DSA Settings |
+| `subsystems/dsa/host/platform/linux/`, `macos/`, `unix/` | Linux と macOS のホストと、その共通部分 |
 | `dsa/graphics/` | gfxstream を出発点とする Vulkan リモーティング |
 | `subsystems/dsa/guest/` | エージェント、hwcomposer、HAL サービス、イメージの構成 |
 | `dsa/kernel/` | ゲストのカーネルの構成とビルド |

@@ -13,7 +13,8 @@
 use crate::{Pool, VIEW};
 use std::io::{Error, ErrorKind, Result};
 
-#[path = "gather.mingw.rs"]
+#[cfg_attr(windows, path = "gather.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "gather.linux.rs")]
 mod host;
 
 /// The pieces of a pool that one view shows side by side.
@@ -38,20 +39,8 @@ impl Gathered {
                 ));
             }
         }
-        // Each piece of the pool is a section of its own, which this process has while the
-        // kernel uses the piece. A view keeps its section's pages even after the pool closes it.
-        let sections = pieces
-            .iter()
-            .map(|&piece| {
-                pool.piece(piece)
-                    .map(|(section, _)| section)
-                    .ok_or_else(|| {
-                        Error::new(ErrorKind::NotFound, "a piece of the pool has no memory yet")
-                    })
-            })
-            .collect::<Result<Vec<usize>>>()?;
         Ok(Self {
-            host: host::View::new(&sections)?,
+            host: host::View::new(pool, pieces)?,
             len: pieces.len() * VIEW as usize,
         })
     }

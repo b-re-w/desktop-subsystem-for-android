@@ -15,7 +15,13 @@
 #include <memory>
 #include <vector>
 
-#include "dsa_cpu_upload.h"
+#include "dsx_cpu_upload.h"
+
+// The shared core's graphics headers declare their names in dsx; DSA's code finds them as
+// its own.
+namespace dsa {
+using namespace dsx;
+}  // namespace dsa
 
 namespace dsa::hwc {
 
@@ -43,7 +49,7 @@ struct BufferRef {
     std::shared_ptr<GrallocHandle> handle;
 
     bool valid() const { return id != 0; }
-    bool cpuWritten() const { return valid() && handle && dsa::wantsCpuUpload(usage); }
+    bool cpuWritten() const { return valid() && handle && dsx::wantsCpuUpload(usage); }
     bool operator==(const BufferRef& o) const {
         return id == o.id && width == o.width && height == o.height && format == o.format;
     }
@@ -55,7 +61,7 @@ enum class ComposeResult {
     // The host did not compose, or the connection failed.
     Failed,
     // The host's window was still copying the last frame out of the target, so the frame was
-    // not composed (dsa_compose_guard.h): it goes into another ColorBuffer.
+    // not composed (dsx_compose_guard.h): it goes into another ColorBuffer.
     TargetBusy,
 };
 
@@ -86,20 +92,20 @@ class HostRenderer {
     // Opens the host ColorBuffer every guest process shares for this gralloc buffer,
     // creating it if no process has yet. Returns 0 if the host has none to give.
     uint32_t openSharedColorBuffer(const BufferRef& buffer);
-    // Whether the host makes YUV ColorBuffers (dsa_shared_color_buffer.h). Asked once per
+    // Whether the host makes YUV ColorBuffers (dsx_shared_color_buffer.h). Asked once per
     // connection.
     bool hostHasYuv();
     // Whether a composition on the host waits until its target's last frame has been copied
-    // into its window (dsa_compose_guard.h), so a task's frames may all be composed into one
+    // into its window (dsx_compose_guard.h), so a task's frames may all be composed into one
     // ColorBuffer. Asked once per connection.
     bool hostGuardsComposeTargets();
-    // Writes `packed` (layout.packedSize() bytes, dsa_cpu_upload.h) over the ColorBuffer and
+    // Writes `packed` (layout.packedSize() bytes, dsx_cpu_upload.h) over the ColorBuffer and
     // waits until the host has. False when the host refused it. When `packed` is the staging
     // memory stagingFor() gave, the host reads it in place and nothing crosses the stream.
-    bool uploadColorBuffer(uint32_t colorBuffer, const dsa::UploadLayout& layout,
+    bool uploadColorBuffer(uint32_t colorBuffer, const dsx::UploadLayout& layout,
                            const uint8_t* packed);
     // Memory of at least `bytes` the planes may be packed into: a staging grant of the
-    // graphics memory the host shares (dsa_graphics_memory.h), asked for on the process pipe
+    // graphics memory the host shares (dsx_graphics_memory.h), asked for on the process pipe
     // and mapped; null when the host or the guest has none, and the planes then go through
     // the stream.
     uint8_t* stagingFor(size_t bytes);

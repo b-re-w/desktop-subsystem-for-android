@@ -12,9 +12,9 @@
 # DSA_TREE_PART chooses what one runner builds from the tree: "services" (services.jar and
 # DocumentsUI), "screens" (the system screens alone, no services.jar), or, unset, everything.
 #
-# With <apps folder>, the same tree also builds every app dsa/apps/apps.json builds in the tree
+# With <apps folder>, the same tree also builds every app apps/apps.json builds in the tree
 # (DocumentsUI and the system screens: Settings, PermissionController, PackageInstaller and the
-# share sheet), with DSA's patches, and leaves each there as dsa/apps/apps.py records an app.
+# share sheet), with DSA's patches, and leaves each there as apps/apps.py records an app.
 #
 # The Java framework reaches across most of the platform, so unlike build.sh this builds in the
 # whole tree, with the published build's own product (the lock's target) and release
@@ -248,7 +248,7 @@ uv run "$repo/subsystems/dsa/guest/framework/framework_lock.py" soong-memory-lim
 # and the flag value that turns DocumentsUI's Material 3 look on go in before the analysis: they
 # add files that the analysis globs, and changing them afterwards would make the next build
 # analyse the whole tree again. DSA_SERVICES_LOCK, when set, is the lock the tree was fetched
-# from, which says the tree has each at the commit dsa/apps/apps.json pins.
+# from, which says the tree has each at the commit apps/apps.json pins.
 apps_out="${4:-}"
 tree_part="${DSA_TREE_PART:-}"
 part_args=()
@@ -257,11 +257,11 @@ tree_apps=()
 if [[ -n "$apps_out" ]]; then
   lock_args=()
   [[ -z "${DSA_SERVICES_LOCK:-}" ]] || lock_args=(--lock "$DSA_SERVICES_LOCK")
-  for part in $(uv run "$repo/dsa/apps/apps.py" tree-order "${part_args[@]}" | jq -r '.[]'); do
-    uv run "$repo/dsa/apps/apps.py" patch-tree "$part" --top "$top" --android "$android" \
+  for part in $(uv run "$repo/apps/apps.py" tree-order "${part_args[@]}" | jq -r '.[]'); do
+    uv run "$repo/apps/apps.py" patch-tree "$part" --top "$top" --android "$android" \
       --release "$release" "${lock_args[@]}"
   done
-  mapfile -t tree_apps < <(uv run "$repo/dsa/apps/apps.py" tree-apps "${part_args[@]}" | jq -r '.[]')
+  mapfile -t tree_apps < <(uv run "$repo/apps/apps.py" tree-apps "${part_args[@]}" | jq -r '.[]')
 fi
 
 cd "$top"
@@ -341,13 +341,13 @@ done <<< "$outputs"
 tree_apks=()
 targets_file=""
 for app in "${tree_apps[@]}"; do
-  installed="$(jq -r --arg a "$app" '.apps[] | select(.name == $a) | .build.installed // empty' "$repo/dsa/apps/apps.json")"
+  installed="$(jq -r --arg a "$app" '.apps[] | select(.name == $a) | .build.installed // empty' "$repo/apps/apps.json")"
   if [[ -z "$installed" ]]; then
     if [[ -z "$targets_file" ]]; then
       targets_file="$(mktemp)"
       "$ninja" -f "$ninja_file" -t targets all > "$targets_file"
     fi
-    apk="$(uv run "$repo/dsa/apps/apps.py" apk-target "$app" < "$targets_file")" \
+    apk="$(uv run "$repo/apps/apps.py" apk-target "$app" < "$targets_file")" \
       || { echo "::error::$app: the build has no APK target its apk_pattern names"; exit 1; }
     echo "$app is built as $apk"
   else
@@ -390,6 +390,6 @@ cp "$top/.dsa-patches.json" "$out/services-patches.json"
 for i in "${!tree_apps[@]}"; do
   build "the ${tree_apps[$i]} build" "${tree_apks[$i]}"
   room "after the ${tree_apps[$i]} build"
-  uv run "$repo/dsa/apps/apps.py" record "${tree_apps[$i]}" --apk "${tree_apks[$i]}" --android "$android" --out "$apps_out"
+  uv run "$repo/apps/apps.py" record "${tree_apps[$i]}" --apk "${tree_apks[$i]}" --android "$android" --out "$apps_out"
 done
 [[ -z "$apps_out" ]] || ls -l "$apps_out"

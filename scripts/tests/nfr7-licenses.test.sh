@@ -14,28 +14,28 @@ else
     run_py() { python "$@"; }
 fi
 
-if [[ ! -f "dsa/deny.toml" ]]; then
-    echo "missing dsa/deny.toml licence policy" >&2
+if [[ ! -f "subsystems/dsa/deny.toml" ]]; then
+    echo "missing subsystems/dsa/deny.toml licence policy" >&2
     exit 1
 fi
 
-# 0. The licence rule for the components Cargo does not list (dsa/third-party.toml)
+# 0. The licence rule for the components Cargo does not list (subsystems/dsa/third-party.toml)
 run_py scripts/tests/nfr7_components_test.py
 
 # 0b. The licence check of the crosvm the Linux packages ship
-run_py dsa/host/platform/linux/crosvm/test_check_licenses.py
+run_py subsystems/dsa/host/platform/linux/crosvm/test_check_licenses.py
 
 # 1. Check licence policy against allow-list
-run_py dsa/host/platform/windows/installer/generate-licenses.py \
-    --workspace dsa --check-only
+run_py subsystems/dsa/host/platform/windows/installer/generate-licenses.py \
+    --workspace subsystems/dsa --check-only
 
 # 2. Test licence bundle generation
 out_dir=".scratch/nfr7-lic-test"
 rm -rf "$out_dir"
 mkdir -p "$out_dir"
 
-run_py dsa/host/platform/windows/installer/generate-licenses.py \
-    --workspace dsa \
+run_py subsystems/dsa/host/platform/windows/installer/generate-licenses.py \
+    --workspace subsystems/dsa \
     --out-dir "$out_dir/licenses" \
     --master-notice "$out_dir/NOTICE.txt"
 
@@ -55,7 +55,7 @@ if [[ ! -f "$out_dir/NOTICE.txt" ]]; then
 fi
 
 # 4. Verify that every crate in Cargo.lock is listed in rust-crates.txt
-crates=($(grep -E 'name = "[^"]+"' dsa/Cargo.lock | sed -E 's/name = "([^"]+)"/\1/' | sort -u))
+crates=($(grep -E 'name = "[^"]+"' subsystems/dsa/Cargo.lock | sed -E 's/name = "([^"]+)"/\1/' | sort -u))
 missing=0
 for crate in "${crates[@]}"; do
     if ! grep -q -E "^${crate} " "$out_dir/licenses/rust-crates.txt"; then
