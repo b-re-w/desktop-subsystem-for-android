@@ -83,7 +83,10 @@ mod link {
         let links = Links::new(&[program], move || {
             let _ = raise.lock().unwrap().send(());
         });
-        assert_eq!(links.presence(0), 1);
+        // The presence word: how often the program went away above bit 0, and in bit 0 whether
+        // it is there.
+        let presence = |gone: u64, here: bool| gone << 1 | u64::from(here);
+        assert_eq!(links.presence(0), presence(0, true));
         let user = current_user_sid().unwrap();
         let _listener = LinkListener::bind(&name, &user, None, LinkForm::Bytes).unwrap();
         raised
@@ -91,7 +94,7 @@ mod link {
             .expect("the kernel was not told");
         assert_eq!(links.presence_news() & 1, 1);
         // It had the program as there, so the one it had went away and this one came.
-        assert_eq!(links.presence(0), 3);
+        assert_eq!(links.presence(0), presence(1, true));
     }
 
     #[test]

@@ -226,7 +226,10 @@ fn presence_news(guest: &Guest) -> u64 {
 /// news may be for a connection too, which is not this.
 fn presence_changed(guest: &Guest) {
     while guest.links.presence_news() & 1 == 0 {
-        guest.raised.recv_timeout(SOON).expect("the guest was not woken");
+        guest
+            .raised
+            .recv_timeout(SOON)
+            .expect("the guest was not woken");
     }
 }
 
@@ -284,6 +287,10 @@ fn pr1_a_program_that_is_not_the_keeper_cannot_say_it_listens_again() {
     let guest = Guest::of("keeper", &place, Keeper::Service);
     let refused = listening_again(&place, None).expect_err("another user's word was taken");
     assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
-    assert_eq!(guest.links.presence(0), presence(0, true), "nothing changed");
+    assert_eq!(
+        guest.links.presence(0),
+        presence(0, true),
+        "nothing changed"
+    );
     assert_eq!(presence_news(&guest), 0);
 }
