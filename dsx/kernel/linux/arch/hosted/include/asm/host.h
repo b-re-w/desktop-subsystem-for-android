@@ -35,6 +35,17 @@ struct hosted_left {
  * to the kernel (kernel/pass.c). The registers stand after the call's instruction.
  */
 #define HOSTED_LEFT_BROKEN	6UL
+/*
+ * The host let the thread go: its code, and the calls the host's kernel carries out for it, run
+ * on the host with no processor of the kernel's. The task waits until the thread asks for
+ * something (guest_wait), and runs it again then, which brings what it asked.
+ */
+#define HOSTED_LEFT_AWAY	7UL
+
+/* What guest_wait says: the host keeps the task from now on, the thread asked, or it kept it. */
+#define HOSTED_WAIT_KEPT	0UL
+#define HOSTED_WAIT_ASKED	1UL
+#define HOSTED_WAIT_HELD	2UL
 
 /*
  * The calls on a passed descriptor that the host's kernel carries out (pass_file,
@@ -233,6 +244,8 @@ struct hosted_network {
 #define HOSTED_IRQ_PRESSURE	512UL
 /* An object of the host's GPU is ready (device_news). Only the first processor gets it. */
 #define HOSTED_IRQ_DEVICE	1024UL
+/* A thread that was let go asked for something (guests_woken). Only the first processor gets it. */
+#define HOSTED_IRQ_GUEST	2048UL
 
 /* The code the kernel halts with when it panicked. */
 #define HOSTED_HALT_PANIC	2
@@ -292,6 +305,9 @@ static inline void hosted_pressure_interrupt(void)
 
 /* Wakes those who wait on objects of the host's GPU (HOSTED_IRQ_DEVICE). */
 void hosted_device_interrupt(void);
+
+/* Wakes the tasks whose threads were let go and asked for something (HOSTED_IRQ_GUEST). */
+void hosted_guest_interrupt(void);
 
 /* Takes the bytes the host has for the console into its terminal (HOSTED_IRQ_INPUT). */
 #ifdef CONFIG_TTY

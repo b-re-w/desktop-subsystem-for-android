@@ -12,7 +12,9 @@
 #[path = "trap.linux.rs"]
 mod host;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub use host::{enter, prepare, Memory, Process, Setup};
+pub use host::{
+    enter, kick_signal, own_descriptors, prepare, Memory, Process, Setup, SIGNAL_STACK,
+};
 
 use crate::channel::{Call, Channel, Frame, Reply, Request, Socket};
 use crate::pass::Narrowed;
@@ -85,7 +87,7 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             }
             Reply::Resume => return After::Run,
             Reply::Apply => Request::Applied,
-            Reply::WantFrame => Request::Frame(Box::new(thread.frame())),
+            Reply::WantFrame => Request::Frame(thread.frame()),
             Reply::SetFrame(frame) => {
                 thread.set_frame(&frame);
                 return After::Run;
@@ -130,7 +132,7 @@ pub fn carry_out(channel: &Channel, thread: &mut dyn Thread, mut request: Reques
             } => Request::Done(thread.narrow(&Narrowed::from_words(calls, all), all_threads)),
             // Threads start, and names and proxies are answered, through the process's control
             // channel, never through a thread's own.
-            Reply::Spawn(_) | Reply::Names(_) | Reply::Proxy(_) => {
+            Reply::Spawn(_) | Reply::Names(_) | Reply::Proxy(_) | Reply::Release(_) => {
                 return After::Lost("the kernel asked a thread what only the process does")
             }
             Reply::End => return After::End,

@@ -212,6 +212,29 @@ pub trait Spaces: Sync {
     /// from a thread of the host that is not that processor's.
     fn interrupt(&self, processor: usize);
 
+    /// The kernel's task `task` is about to wait for `thread`, whose `run` said [`Left::Away`].
+    /// [`Waited::Asked`] when the thread has asked for something already (or is gone): the task
+    /// runs it again at once. Otherwise the host keeps `task` in mind, and once the thread asks
+    /// it calls what [`Spaces::on_wake`] gave and has [`Spaces::woken`] give `task` once:
+    /// [`Waited::Kept`] for a task it keeps now, [`Waited::Held`] for one it kept already.
+    fn wait(&self, _thread: u64, _task: u64) -> Waited {
+        Waited::Asked
+    }
+
+    /// The kernel wants `thread`, which is away, back before it asks by itself: the host takes
+    /// it out of its code, or out of a call the host's kernel makes for it, and it asks then.
+    fn take(&self, _thread: u64) {}
+
+    /// The tasks whose threads asked since the kernel last called, as many as fit in `tasks`.
+    /// How many; those left over come with the next call.
+    fn woken(&self, _tasks: &mut [u64]) -> usize {
+        0
+    }
+
+    /// What the host calls once a task waits no more ([`Spaces::wait`]): it has the kernel ask
+    /// [`Spaces::woken`] which. Called once, before any thread runs.
+    fn on_wake(&self, _wake: Box<dyn Fn() + Send + Sync>) {}
+
     /// Writes all the thread's registers: every one but [`ORIG_AX`], [`CS`] and [`SS`], which
     /// are the kernel's to say. `false` when the thread is gone.
     fn registers(&self, thread: u64, registers: &mut Registers) -> bool;
@@ -395,6 +418,10 @@ pub enum Left {
     Debug { status: u64 },
     /// An interrupt waits for the kernel.
     Interrupt,
+    /// The thread was let go: its code runs on the host with no processor of the kernel's, and
+    /// so do the calls the host's kernel makes for it. The kernel's task waits until the thread
+    /// asks for something ([`Spaces::wait`]) and runs it again then, which brings what it asked.
+    Away,
     /// The host's kernel broke off the call `number`, which it carried out for the thread
     /// itself, when the kernel asked to have the thread. The call returned `result` (one of
     /// Linux's codes for a call to make again, negated), and the registers stand after its
@@ -402,6 +429,17 @@ pub enum Left {
     Broken { number: u64, result: u64 },
     /// The host cannot run the thread any more.
     Gone,
+}
+
+/// What [`Spaces::wait`] says of a thread that is away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waited {
+    /// It asked for something, or is gone: the task runs it again now.
+    Asked,
+    /// The host keeps the task in mind from now on, and gives it once the thread asks.
+    Kept,
+    /// The host kept the task in mind already.
+    Held,
 }
 
 /// A host that holds no guest processes. The kernel starts and runs its own threads; a
