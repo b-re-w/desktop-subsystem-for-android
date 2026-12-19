@@ -344,11 +344,7 @@ unsafe impl partition::Hypervisor for Partition {
         self.set_area(index, &saved.area)
     }
 
-    fn run(
-        &self,
-        index: u32,
-        _memory: &dyn Fn(u64) -> Option<(*mut u8, u64)>,
-    ) -> Result<Ran, Error> {
+    fn run(&self, index: u32) -> Result<Ran, Error> {
         let mut context = WHV_RUN_VP_EXIT_CONTEXT::default();
         // SAFETY: the buffer is the exit context the call fills, of the size given.
         check("WHvRunVirtualProcessor", unsafe {

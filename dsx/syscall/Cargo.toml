@@ -23,8 +23,3 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Threading",
 ] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# KVM, which runs a compartment's code, and the shared memory and wake-ups of a channel to the
-# kernel's process.
-libc = "0.2"

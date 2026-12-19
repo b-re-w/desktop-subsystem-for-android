@@ -203,13 +203,6 @@ jobs:
           name: core-kernel-image
           path: .scratch/kernel-core/out
 
-      # The runner's user gets KVM, as a desktop user has it, so a guest process's compartment
-      # runs under KVM in the tests below rather than skipping itself.
-      - name: Give the runner's user KVM
-        run: |
-          sudo chmod 666 /dev/kvm
-          ls -l /dev/kvm
-
       # The tests of every package the kernel's work changes, in one run that shares one build:
       # a change to the kernel's memory, processes, files or devices is tested where it is
       # made, not first on develop. A test that needs the computer's hypervisor skips itself

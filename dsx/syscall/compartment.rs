@@ -17,9 +17,6 @@ use std::sync::{MutexGuard, OnceLock};
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
 mod host;
-#[cfg(target_os = "linux")]
-#[path = "compartment.linux.rs"]
-mod host;
 
 use crate::partition::{Hypervisor, Left};
 
@@ -440,7 +437,6 @@ pub struct Thread<'a> {
 impl Thread<'_> {
     /// The host's part of the thread, for this package's own tests of a hypervisor.
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn host(&self) -> &HostThread<'_> {
         &self.host
     }

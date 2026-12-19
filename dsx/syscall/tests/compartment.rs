@@ -3,7 +3,7 @@
 //!
 //! These need the computer's hypervisor. Where it is off (most hosted CI runners), each test
 //! says so and passes without running.
-#![cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#![cfg(all(windows, target_arch = "x86_64"))]
 
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Access, Compartment, Exit, Pages, SyscallTrap};
@@ -555,7 +555,11 @@ fn cpuid_code(leaves: &[(u32, u32)]) -> Vec<u8> {
 fn fr54_cpuid_in_a_compartment_gives_the_host_processors_own_values() {
     let Some(_turn) = hypervisor() else { return };
     // One processor for the whole test: some values (the APIC id) are the processor's own.
-    run_on_the_first_processor();
+    // SAFETY: the pseudo handle of this thread, and a mask of one processor it may run on.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+        assert_ne!(SetThreadAffinityMask(GetCurrentThread(), 1), 0);
+    }
     let leaves = cpuid_leaves();
     let code = cpuid_code(&leaves);
     let (compartment, _text, _page) = with_code(SyscallTrap::Target, &code, Access::READ_WRITE);
@@ -966,8 +970,6 @@ fn nfr1_threads_that_wake_a_compartment_together_do_not_wait_for_each_other() {
     }
 }
 
-// The address space that takes the kernel's changes is built on Windows only so far.
-#[cfg(windows)]
 #[test]
 fn nfr1_a_compartment_over_pieces_of_a_pool_rests_and_wakes_with_what_the_kernel_wrote() {
     use dsx_memory::{AddressSpace, Change, Pool, PAGE};
@@ -1012,7 +1014,6 @@ fn nfr1_a_compartment_over_pieces_of_a_pool_rests_and_wakes_with_what_the_kernel
     }
 }
 
-#[cfg(windows)]
 /// Another view of `pool` in this process, as a guest process has it: given each piece of it
 /// that is committed now, through a handle of its own.
 fn opened(pool: &dsx_memory::Pool) -> dsx_memory::Pool {
@@ -1041,26 +1042,4 @@ fn opened(pool: &dsx_memory::Pool) -> dsx_memory::Pool {
         unsafe { there.give(at, own as usize) }.unwrap();
     }
     there
-}
-
-/// Has this thread run on the computer's first processor only.
-#[cfg(windows)]
-fn run_on_the_first_processor() {
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
-    // SAFETY: the pseudo handle of this thread, and a mask of one processor it may run on.
-    assert_ne!(unsafe { SetThreadAffinityMask(GetCurrentThread(), 1) }, 0);
-}
-
-/// Has this thread run on the computer's first processor only.
-#[cfg(target_os = "linux")]
-fn run_on_the_first_processor() {
-    // SAFETY: a set of processors with the first one in it, for this thread (0).
-    unsafe {
-        let mut set: libc::cpu_set_t = std::mem::zeroed();
-        libc::CPU_SET(0, &mut set);
-        assert_eq!(
-            libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &set),
-            0
-        );
-    }
 }

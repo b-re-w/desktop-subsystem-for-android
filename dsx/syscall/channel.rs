@@ -17,9 +17,6 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 #[path = "channel.mingw.rs"]
 mod host;
-#[cfg(target_os = "linux")]
-#[path = "channel.linux.rs"]
-mod host;
 
 /// How many arguments a system call carries.
 pub const ARGUMENTS: usize = 6;

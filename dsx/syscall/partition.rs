@@ -49,13 +49,6 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// attached in one piece.
     fn unmap(&self, at: u64, len: u64) -> Result<(), Error>;
 
-    /// Whether memory may wait to be attached until the code reaches for it, after a rest: the
-    /// hypervisor then says where the code reached and lets it try again. One that cannot try
-    /// again has all of it attached when the partition is made.
-    fn attaches_late() -> bool {
-        true
-    }
-
     /// Has the hypervisor take up pages the code was just given, before the code touches them.
     /// A hypervisor that takes them up only at the touch has nothing to do.
     fn populate(&self, _at: u64, _len: u64, _write: bool) {}
@@ -72,10 +65,8 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
     /// Puts a thread's registers on processor `index`.
     fn put(&self, index: u32, saved: &Self::Saved) -> Result<(), Error>;
 
-    /// Runs processor `index` once, until the hypervisor returns. `memory` finds where an address
-    /// of the compartment is in this process, for a hypervisor that has the host read the code.
-    fn run(&self, index: u32, memory: &dyn Fn(u64) -> Option<(*mut u8, u64)>)
-        -> Result<Ran, Error>;
+    /// Runs processor `index` once, until the hypervisor returns.
+    fn run(&self, index: u32) -> Result<Ran, Error>;
 
     /// The values of `registers` on processor `index`, in their order.
     fn get(&self, index: u32, registers: &[Reg]) -> Result<Vec<u64>, Error>;
@@ -93,8 +84,6 @@ pub(crate) unsafe trait Hypervisor: Sized + Send + Sync {
 /// What one run of a processor came to.
 pub(crate) enum Ran {
     /// The hypervisor answered something itself (such as `cpuid`): the code runs on.
-    /// KVM answers `cpuid` inside the processor and never says this.
-    #[allow(dead_code)]
     Again,
     /// The code left the compartment.
     Left(Left),
@@ -249,11 +238,6 @@ impl<H: Hypervisor> Compartment<H> {
             if self.rests() {
                 drop(self.ways());
                 let made = Partition::new(self.trap)?;
-                if !H::attaches_late() {
-                    for (&at, region) in self.regions().iter_mut() {
-                        made.map(at, region)?;
-                    }
-                }
                 *(self.partition.write()).unwrap_or_else(|held| held.into_inner()) = Some(made);
             }
         }
@@ -347,21 +331,6 @@ impl<H: Hypervisor> Compartment<H> {
         }
         partition.map(start, region)?;
         Ok(Some(true))
-    }
-
-    /// Where the memory attached at `at` is in this process, and how much of it follows, if any
-    /// is attached there.
-    fn host_address(&self, at: u64) -> Option<(*mut u8, u64)> {
-        let regions = self.regions();
-        let (&start, region) = regions.range(..=at).next_back()?;
-        let within = at - start;
-        // SAFETY: the offset is inside the region, which is valid while it is attached.
-        (within < region.len).then(|| {
-            (
-                unsafe { region.memory.add(within as usize) },
-                region.len - within,
-            )
-        })
     }
 
     /// Has the hypervisor take up pages the code was just given, in one call, where it can.
@@ -501,7 +470,6 @@ impl<H: Hypervisor> Thread<'_, H> {
 
     fn run_inside(&self, held: &Held<H>) -> Result<Left, Error> {
         let hypervisor = &held.partition().hypervisor;
-        let memory = |at| self.compartment.host_address(at);
         let mut tried = None;
         let left = loop {
             self.follow(held)?;
@@ -511,7 +479,7 @@ impl<H: Hypervisor> Thread<'_, H> {
                 let at = hypervisor.get(held.index, &[Reg::Rip])?[0];
                 return Ok(Left::Stopped { at });
             }
-            match hypervisor.run(held.index, &memory)? {
+            match hypervisor.run(held.index)? {
                 Ran::Again => continue,
                 Ran::Memory { at, reason } => {
                     match self.compartment.attach_late(held.partition(), at)? {
