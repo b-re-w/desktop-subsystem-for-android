@@ -15,6 +15,8 @@
 //! - [`keys`]: key input in a task's window, as the guest task receives it.
 //! - [`key_map`]: a user's map of keys, mouse buttons and controller buttons to touches on a
 //!   game's window, its profiles, its file and its editor.
+//! - [`key_map_follow`]: how a host's windows keep up with the user's key maps on the
+//!   subsystem's service.
 //! - [`key_map_hud`]: how the key map's hints, notes, title bar cells and editor look, as a
 //!   list of drawing primitives every host draws.
 //! - [`key_map_overlay`]: the key map's overlay painted as pixels, for a host that draws it
@@ -49,6 +51,7 @@ pub mod guest_model;
 pub mod ime;
 pub mod input;
 pub mod key_map;
+pub mod key_map_follow;
 pub mod key_map_hud;
 pub mod key_map_overlay;
 pub mod key_map_windows;
