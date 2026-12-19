@@ -612,7 +612,7 @@ pub const USAGE: &str =
      key <package> <key>... [--hold <ms>] | \
      logcat [-d] [-b <buffers>] [<tag>[:<priority>] ...] | logs collect -o <file.zip> | \
      arm-translation [status | install <folder> | fetch google [--yes] | remove | use-default] | \
-     files [open] | gapps [status | install [--progress] | remove] | \
+     files [open | winfsp | install-winfsp] | gapps [status | install [--progress] | remove] | \
      stores [status | install onestore|aurora|fdroid|microg [--progress]] | \
      drm widevine [status | install [--yes] | remove] | reset-data --yes | \
      backup [status | on | off [--delete-backups] | now | restore | key show | \
@@ -717,6 +717,11 @@ pub enum Command {
     Files,
     /// Open Android's files in the host's file manager.
     FilesOpen,
+    /// Say whether WinFsp, which shows Android's files on Windows, is installed, and where its
+    /// package is.
+    FilesWinFsp,
+    /// Install WinFsp from its package beside DSA, as an administrator.
+    FilesInstallWinFsp,
     /// Erase the user's Android data, once [`Invocation::yes`] confirms it.
     ResetData,
     /// Say where the user's app data backup stands.
@@ -1532,6 +1537,10 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
             "apps" if command.is_none() => command = Some(Command::Apps),
             "files" if command.is_none() => command = Some(Command::Files),
             "open" if command == Some(Command::Files) => command = Some(Command::FilesOpen),
+            "winfsp" if command == Some(Command::Files) => command = Some(Command::FilesWinFsp),
+            "install-winfsp" if command == Some(Command::Files) => {
+                command = Some(Command::FilesInstallWinFsp)
+            }
             "list" if command == Some(Command::Apps) && apps.is_none() => {
                 apps = Some(AppsAction::List);
             }
@@ -4969,11 +4978,62 @@ fn describe_gpus(gpus: &Value) -> String {
         .join("\n")
 }
 
+/// `dsa files winfsp`: whether WinFsp, which shows Android's files at `\\dsx\Android`, is
+/// installed, and the package beside DSA that installs it. Other hosts need no such program.
+fn winfsp(invocation: &Invocation) -> Result<String, String> {
+    #[cfg(windows)]
+    let (installed, package) = {
+        let found = dsa_host_windows::android_files::winfsp();
+        (
+            found.installed,
+            found.package.map(|p| p.display().to_string()),
+        )
+    };
+    #[cfg(not(windows))]
+    let (installed, package): (bool, Option<String>) = (true, None);
+    Ok(if invocation.json {
+        json!({ "needed": cfg!(windows), "installed": installed, "package": package }).to_string()
+    } else if installed {
+        "WinFsp is installed".to_string()
+    } else {
+        match package {
+            Some(package) => format!(
+                "WinFsp is not installed, so Android's files are not shown; 
+                 `dsa files install-winfsp` installs it from {package}"
+            ),
+            None => "WinFsp is not installed, and its package is not beside DSA; 
+                     install DSA again with its setup program"
+                .to_string(),
+        }
+    })
+}
+
+/// `dsa files install-winfsp`, run as an administrator.
+fn install_winfsp() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        dsa_host_windows::android_files::install_winfsp()?;
+        Ok(r"WinFsp is installed; Android's files are shown at \\dsx\Android".to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("this host needs no WinFsp".to_string())
+    }
+}
+
 /// `dsa files`, and `dsa files open`: the path every program of the user opens Android's whole
 /// file tree at, which the service gives once it has started Android.
 fn android_files(invocation: &Invocation, client: &mut HostApiClient) -> Result<String, String> {
     let path = client.android_files().map_err(|e| e.to_string())?;
     if invocation.command == Command::FilesOpen {
+        // Without WinFsp the path never answers; say so now rather than after the wait below.
+        #[cfg(windows)]
+        if !dsa_host_windows::android_files::winfsp().installed {
+            return Err(winfsp(&Invocation {
+                json: false,
+                ..invocation.clone()
+            })?);
+        }
         // Explorer given a path that does not answer opens the user's Documents instead.
         #[cfg(windows)]
         dsa_host_windows::android_files::reachable(&path, std::time::Duration::from_secs(90))?;
@@ -7284,6 +7344,14 @@ pub fn run_with_starter(
         let (said, code) = virtualization_fix(invocation);
         return if code == 0 { Ok(said) } else { Err(said) };
     }
+    // Neither asks the service: WinFsp is the computer's, and installing it takes an
+    // administrator, never the service.
+    if invocation.command == Command::FilesWinFsp {
+        return winfsp(invocation);
+    }
+    if invocation.command == Command::FilesInstallWinFsp {
+        return install_winfsp();
+    }
     if invocation.command == Command::Gpus {
         let mut gpus = gpus_json();
         gpus["vulkan"] = vulkan_json();
@@ -7462,6 +7530,8 @@ pub fn run_with_starter(
             return logs::collect(client, &path);
         }
         Command::Gpus
+        | Command::FilesWinFsp
+        | Command::FilesInstallWinFsp
         | Command::ApkInfo
         | Command::AndroidInstallImage
         | Command::VirtualizationPlan

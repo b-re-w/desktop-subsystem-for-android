@@ -516,6 +516,12 @@
             <Component Id="NoticeFile" Guid="*">
                 <File Id="NoticeFile" Source="$(SourceDir)\NOTICE.txt" KeyPath="yes" />
             </Component>
+            <!-- WinFsp's official package, unchanged, which setup.exe installs first. It stays beside
+                 DSA so the settings app can offer it on a computer that has no WinFsp: one where
+                 DSA was installed from this MSI alone, or whose WinFsp was removed later. -->
+            <Component Id="WinFspPackage" Guid="*">
+                <File Id="WinFspPackage" Name="winfsp.msi" Source="$(WinFspMsi)" KeyPath="yes" />
+            </Component>
         </ComponentGroup>
 
         <!-- The service's own folder: SYSTEM and Administrators only, and read access for

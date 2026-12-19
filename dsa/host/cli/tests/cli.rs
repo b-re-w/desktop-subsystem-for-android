@@ -5972,3 +5972,19 @@ fn fr45_dsa_settings_sets_the_install_policy_and_refuses_what_the_organization_m
         "{text}"
     );
 }
+
+#[test]
+fn fr29_dsa_files_says_whether_winfsp_is_installed_without_the_service() {
+    let asked = dsa_cli::parse(&args("files winfsp --json")).unwrap();
+    assert_eq!(asked.command, Cmd::FilesWinFsp);
+    let install = dsa_cli::parse(&args("files install-winfsp")).unwrap();
+    assert_eq!(install.command, Cmd::FilesInstallWinFsp);
+    // Answered here: the service is never reached.
+    let mut nothing = dsa_cli::connector(Some("dsa-no-such-endpoint")).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&dsa_cli::run_with_starter(&asked, &mut *nothing, None).unwrap())
+            .unwrap();
+    assert_eq!(json["needed"], cfg!(windows));
+    assert!(json["installed"].is_boolean());
+    assert!(dsa_cli::USAGE.contains("files [open | winfsp | install-winfsp]"));
+}

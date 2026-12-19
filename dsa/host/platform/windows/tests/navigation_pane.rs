@@ -99,4 +99,11 @@ fn fr29_setup_installs_the_pinned_winfsp_and_never_removes_it() {
     let package = &BUNDLE[winfsp..dsa];
     assert!(package.contains(r#"Permanent="yes""#));
     assert!(package.contains("NOT WinFspDllVersion OR WinFspDllVersion &lt; v$(WinFspVersion)"));
+    // The same package stays beside DSA's programs, where `dsa files install-winfsp` finds it on
+    // a computer that has no WinFsp.
+    assert!(INSTALLER.contains(&format!(
+        r#"<File Id="WinFspPackage" Name="{}" Source="$(WinFspMsi)""#,
+        dsa_host_windows::android_files::WINFSP_PACKAGE
+    )));
+    assert!(BUILD.contains(r#"$defines += @("-d", "WinFspMsi=$winfspMsi")"#));
 }

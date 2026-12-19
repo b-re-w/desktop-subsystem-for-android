@@ -617,6 +617,18 @@ El servicio de DSA se reinicia al terminar la instalación.</value>
   <data name="AndroidFilesCard.Description" xml:space="preserve">
     <value>Abre en el Explorador de archivos lo que guardaron las aplicaciones de Android, como fotos y descargas. Inicia Android si hace falta. También se abren desde Android en el panel de navegación del Explorador de archivos.</value>
   </data>
+  <data name="WinFsp_Missing" xml:space="preserve">
+    <value>WinFsp, que muestra los archivos de Android en el Explorador de archivos, no está instalado en este equipo. ¿Instalarlo ahora? Windows pedirá la aprobación de un administrador.</value>
+  </data>
+  <data name="WinFsp_NoPackage" xml:space="preserve">
+    <value>WinFsp, que muestra los archivos de Android en el Explorador de archivos, no está instalado y su instalador no está junto a DSA. Vuelva a instalar DSA con su programa de instalación.</value>
+  </data>
+  <data name="WinFsp_Install" xml:space="preserve">
+    <value>Instalar WinFsp</value>
+  </data>
+  <data name="WinFsp_Failed" xml:space="preserve">
+    <value>No se pudo instalar WinFsp.</value>
+  </data>
   <data name="FilesDropCard.Header" xml:space="preserve">
     <value>Enviar archivos a aplicaciones de Android</value>
   </data>

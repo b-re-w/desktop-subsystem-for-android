@@ -100,8 +100,12 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   before it builds. WinFsp shows Android's files at `\\dsx\Android`. A computer whose WinFsp
   (found through `HKLM\SOFTWARE\WinFsp` `InstallDir` in the 32-bit view, as WinFsp records it)
   is that version or newer keeps its own. Uninstalling DSA never removes WinFsp, since other
-  programs may use it; its own entry in Installed apps does. A deployment with the MSI alone
-  installs WinFsp's package beside it.
+  programs may use it; its own entry in Installed apps does. The package also puts WinFsp's
+  package in the program folder as `winfsp.msi`. On a computer without WinFsp (DSA deployed
+  with the MSI alone, or WinFsp removed later) the Android files button of DSA Settings says
+  so and offers to install it from there (`dsa files install-winfsp`, through the
+  administrator prompt). The service shows `\\dsx\Android` as soon as WinFsp is installed,
+  since Windows reports the change of WinFsp's registry key.
 - Puts the licence bundle and master notice in `C:\Program Files\DSA\licenses\` and
   `C:\Program Files\DSA\NOTICE.txt`.
 - Keeps the image in `image.cab` beside the MSI, because an MSI holds at most 2 GB.

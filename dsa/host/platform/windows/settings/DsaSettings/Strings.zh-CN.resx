@@ -617,6 +617,18 @@ Android 及其应用会继续运行。</value>
   <data name="AndroidFilesCard.Description" xml:space="preserve">
     <value>在文件资源管理器中打开 Android 应用保存的文件，例如照片和下载内容。如果 Android 未运行，会将其启动。也可以通过文件资源管理器导航窗格中的 Android 打开这些文件。</value>
   </data>
+  <data name="WinFsp_Missing" xml:space="preserve">
+    <value>在文件资源管理器中显示 Android 文件的 WinFsp 未安装在此电脑上。现在安装吗？Windows 会请求管理员批准。</value>
+  </data>
+  <data name="WinFsp_NoPackage" xml:space="preserve">
+    <value>在文件资源管理器中显示 Android 文件的 WinFsp 未安装，DSA 旁边也没有它的安装程序。请用安装程序重新安装 DSA。</value>
+  </data>
+  <data name="WinFsp_Install" xml:space="preserve">
+    <value>安装 WinFsp</value>
+  </data>
+  <data name="WinFsp_Failed" xml:space="preserve">
+    <value>无法安装 WinFsp。</value>
+  </data>
   <data name="FilesDropCard.Header" xml:space="preserve">
     <value>将文件发送到 Android 应用</value>
   </data>

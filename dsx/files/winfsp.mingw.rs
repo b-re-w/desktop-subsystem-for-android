@@ -11,11 +11,19 @@
 //! <https://github.com/winfsp/winfsp>
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
-use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, FreeLibrary, HANDLE, HMODULE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE,
+    KEY_NOTIFY, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_THREAD_AGNOSTIC, RRF_RT_REG_SZ,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, RegisterWaitForSingleObject, UnregisterWaitEx, INFINITE, WT_EXECUTEDEFAULT,
+};
 
 pub type NtStatus = i32;
 pub type Boolean = u8;
@@ -293,10 +301,137 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-/// WinFsp's API, loaded once; `Err` says why it cannot be (WinFsp is not installed).
+/// WinFsp's API, loaded the first time it can be and kept from then on; `Err` says why it cannot
+/// be yet (WinFsp is not installed), and the next call tries again.
 pub fn api() -> Result<&'static Api, String> {
-    static API: OnceLock<Result<Api, String>> = OnceLock::new();
-    API.get_or_init(load).as_ref().map_err(Clone::clone)
+    static API: Mutex<Option<&'static Api>> = Mutex::new(None);
+    let mut loaded = API.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some(api) = *loaded {
+        return Ok(api);
+    }
+    let api: &'static Api = Box::leak(Box::new(load()?));
+    *loaded = Some(api);
+    Ok(api)
+}
+
+/// Whether WinFsp's package is installed: it records its folder when it is.
+pub fn installed() -> bool {
+    install_dir().is_some()
+}
+
+/// The key WinFsp's own key is made in.
+const PARENT_KEY: &str = r"Software\WOW6432Node";
+
+/// Calls `then` whenever the names under the key WinFsp's package records its folder in change,
+/// which they do when WinFsp is installed. Windows says when (`RegNotifyChangeKeyValue`), and the
+/// wait for it is the thread pool's: no thread is kept and nothing is asked again on a timer. It
+/// lasts until it is dropped.
+pub struct InstallWatch {
+    wait: HANDLE,
+    watched: *mut Watched,
+}
+
+struct Watched {
+    key: HKEY,
+    event: HANDLE,
+    then: Box<dyn Fn() + Send + Sync>,
+}
+
+// The handles are the host's, for any thread, and `then` is Send and Sync.
+unsafe impl Send for InstallWatch {}
+unsafe impl Sync for InstallWatch {}
+
+impl Watched {
+    /// Asks Windows to signal the event at the next change, from whichever thread asks.
+    fn arm(&self) -> std::io::Result<()> {
+        // SAFETY: the key and the event are open while the watch is.
+        let asked = unsafe {
+            RegNotifyChangeKeyValue(
+                self.key,
+                0,
+                REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_THREAD_AGNOSTIC,
+                self.event,
+                1,
+            )
+        };
+        if asked == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(asked as i32))
+        }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        // SAFETY: opened by `InstallWatch::start`, closed once, after the wait ended.
+        unsafe {
+            CloseHandle(self.event);
+            RegCloseKey(self.key);
+        }
+    }
+}
+
+unsafe extern "system" fn changed(context: *mut c_void, _timed_out: bool) {
+    // SAFETY: the watch's own, which outlives the wait.
+    let watched = unsafe { &*context.cast::<Watched>() };
+    // Asked again before looking, so a change while `then` runs is not missed.
+    let _ = watched.arm();
+    (watched.then)();
+}
+
+impl InstallWatch {
+    pub fn start(then: Box<dyn Fn() + Send + Sync>) -> std::io::Result<InstallWatch> {
+        let parent = wide(PARENT_KEY);
+        let mut key: HKEY = std::ptr::null_mut();
+        // SAFETY: a terminated name and a place for the key.
+        let opened =
+            unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, parent.as_ptr(), 0, KEY_NOTIFY, &mut key) };
+        if opened != 0 {
+            return Err(std::io::Error::from_raw_os_error(opened as i32));
+        }
+        // SAFETY: an unnamed auto-reset event, not signalled.
+        let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if event.is_null() {
+            let error = std::io::Error::last_os_error();
+            // SAFETY: opened above, and nobody else has it.
+            unsafe { RegCloseKey(key) };
+            return Err(error);
+        }
+        let watched = Box::new(Watched { key, event, then });
+        watched.arm()?;
+        let watched = Box::into_raw(watched);
+        let mut wait: HANDLE = std::ptr::null_mut();
+        // SAFETY: the event and the context live until Drop has ended the wait.
+        let registered = unsafe {
+            RegisterWaitForSingleObject(
+                &mut wait,
+                (*watched).event,
+                Some(changed),
+                watched.cast::<c_void>(),
+                INFINITE,
+                WT_EXECUTEDEFAULT,
+            )
+        };
+        if registered == 0 {
+            let error = std::io::Error::last_os_error();
+            // SAFETY: no wait has it.
+            drop(unsafe { Box::from_raw(watched) });
+            return Err(error);
+        }
+        Ok(InstallWatch { wait, watched })
+    }
+}
+
+impl Drop for InstallWatch {
+    fn drop(&mut self) {
+        // SAFETY: waits until a callback that runs has returned, so the context is free after.
+        // It must not be dropped from its own callback.
+        unsafe {
+            UnregisterWaitEx(self.wait, INVALID_HANDLE_VALUE);
+            drop(Box::from_raw(self.watched));
+        }
+    }
 }
 
 fn install_dir() -> Option<String> {

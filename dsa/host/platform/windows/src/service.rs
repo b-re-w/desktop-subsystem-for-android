@@ -1544,15 +1544,13 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     let users_androids: Arc<dyn UserGuests<dyn UserAndroid>> = androids.clone();
     let _ = running_androids.set(Arc::downgrade(&users_androids));
     // The file view stays for as long as the service runs, whether or not anyone's Android does.
-    let _guest_drive = guest_files.and_then(|files| {
-        dsx_files::guest_view::host::GuestDrive::start(files)
-            .inspect_err(|why| {
-                eprintln!(
-                    "{build}: Android's files cannot be shown at {}: {why}",
-                    dsx_files::guest_view::host::LOCATION
-                );
-            })
-            .ok()
+    // Without WinFsp it is shown once WinFsp is installed, which the settings app offers.
+    let _guest_drive = guest_files.map(|files| {
+        let build = build.to_owned();
+        dsx_files::guest_view::host::ShownDrive::start(
+            files,
+            Arc::new(move |line: &str| eprintln!("{build}: {line}")),
+        )
     });
     if !beside_installation {
         take_old_trace_markers(&config, &*store, build);

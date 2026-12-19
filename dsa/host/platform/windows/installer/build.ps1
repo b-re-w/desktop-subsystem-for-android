@@ -372,6 +372,7 @@ if ($winfspHash -ne $winfspPin.sha256) {
 $msi = Join-Path $out "dsa-$fileTag$Version.msi"
 $setup = Join-Path $out "setup-$fileTag$Version.exe"
 $defines = @("-d", "Arch=$Arch", "-d", "KernelName=$kernelName", "-d", "Version=$packageVersion", "-d", "ProductName=$productName", "-d", "SourceDir=$stage", "-d", "SettingsDir=$settingsApp")
+$defines += @("-d", "WinFspMsi=$winfspMsi")
 if ($ImageDir) { $defines += @("-d", "ImageDir=$ImageDir", "-d", "ImageVersion=$ImageVersion") }
 if ($imageManifest) {
     $defines += @("-d", "ImageManifest=1")

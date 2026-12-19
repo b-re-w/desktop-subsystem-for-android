@@ -705,7 +705,8 @@ corrects each user's own copy, and uninstalling removes both.
 setup.exe installs WinFsp's official package (the version and SHA-256 `installer/winfsp.json`
 pins) before DSA's own, unless the computer has that version of WinFsp or a newer one already.
 Uninstalling DSA leaves WinFsp, which other programs may use; its own entry in the installed
-programs removes it.
+programs removes it. Without WinFsp, the "Android files" button offers to install it from
+`winfsp.msi` in DSA's program folder.
 
 WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos.
 <https://github.com/winfsp/winfsp>
