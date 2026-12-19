@@ -7,6 +7,7 @@
 
 #include <linux/gfp.h>
 #include <linux/init.h>
+#include <linux/memblock.h>
 #include <linux/mm.h>
 #include <linux/mmzone.h>
 #include <linux/string.h>
