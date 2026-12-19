@@ -2,22 +2,22 @@
 //! right-clicking it, or with the menu key or Shift+F10: Widget settings, for a widget whose
 //! app lets it be set up again, Resize, with the sizes the widget allows, Move and Size, which
 //! move and resize it with the arrow keys as a window's system menu does, and Remove, as
-//! Android's home screen offers them. It is a Windows 11 menu
+//! a phone's home screen offers them. It is a Windows 11 menu
 //! ([`crate::compositor::fluent_menu`]), with an icon for each item and a check mark on the
 //! widget's current size.
 //!
 //! Choosing Widget settings asks the service to open the widget's setup again, which shows as
 //! the app's window; once the user finishes it, the widget shows what they chose. Choosing a
-//! size resizes the window, which tells the service and Android the new size as a drag of its
+//! size resizes the window, which tells the service and the guest the new size as a drag of its
 //! edges does. Choosing Remove asks the service to remove the widget; its window closes when
 //! the service says the widget is gone, so the settings app and every other watcher learn of
 //! it the same way.
 //!
-//! The menu speaks the user's display language when DSA has it, else English
-//! ([`crate::ui_language`]).
+//! The menu speaks the user's display language when there is a translation for it, else English
+//! (`ui_language::host`).
 //!
 //! What it offers is the platform-neutral menu every host shares
-//! (`dsa_host_core::widget_windows::menu`); what is here is its Windows 11 look.
+//! (`widget_windows::menu`); what is here is its Windows 11 look.
 
 pub use dsa_host_core::widget_windows::menu::{
     choice_of, is_current, keyboard_items, menu_name, menu_text, size_choices, size_label,

@@ -1,7 +1,7 @@
 //! The card of a widget being edited, on Windows: what a long press on a widget opens under
 //! it, as a phone's home screen does.
 //!
-//! The card is the one every host shares (`dsa_host_core::widget_windows::card`): rounded
+//! The card is the one every host shares (`widget_windows::card`): rounded
 //! frosted glass right below the widget (above it near the bottom of the screen), a pointer
 //! aimed at the widget, the app's name with an info button, and a darker band with Widget
 //! settings, Resize and Remove from home. What is here is Windows' own: a layered window that
@@ -465,7 +465,7 @@ mod window {
     /// Registers the card's window class once, and returns its name.
     fn register_class() -> Vec<u16> {
         static REGISTERED: std::sync::Once = std::sync::Once::new();
-        let class = wide(&format!("DsaWidgetCard_{}", std::process::id()));
+        let class = wide(&format!("WidgetCard_{}", std::process::id()));
         REGISTERED.call_once(|| {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,

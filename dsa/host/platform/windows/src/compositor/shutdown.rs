@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
 
 use dsa_transport::Stop;
+use dsx_window::window_names::WindowNames;
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
@@ -23,10 +24,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT, WNDCLASSEXW, WS_POPUP,
 };
 
-/// The event, in the user's session, that ends the window manager when it is set. The
-/// notification area icon's [Stop all] sets it once Android is stopped. It exists exactly while
-/// a window manager runs in the session.
-pub const QUIT_EVENT: &str = r"Local\DSA_WindowManager_Quit";
+/// DSA's quit event ([`WindowNames::quit_event`]). The notification area icon's [Stop all] sets
+/// it once Android is stopped.
+pub const QUIT_EVENT: &str = crate::window_names::DSA_WINDOW_NAMES.quit_event;
 
 static GLOBAL_STOP: AtomicBool = AtomicBool::new(false);
 
@@ -85,17 +85,18 @@ pub struct SignOutListener {
 }
 
 impl SignOutListener {
-    /// Starts the sign-out listener thread, which sets `stop` when sign-out is detected.
-    pub fn start(stop: Stop) -> SignOutListener {
+    /// Starts the sign-out listener thread, which sets `stop` when sign-out is detected or the
+    /// quit event of `names` is set.
+    pub fn start(names: &'static WindowNames, stop: Stop) -> SignOutListener {
         // SAFETY: registering console control handler for sign-out/shutdown events.
         unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 1) };
 
         let _ = SIGNED_OUT.set(stop.clone());
         let flag = stop.clone();
         let thread = thread::Builder::new()
-            .name("dsa-signout-listener".into())
+            .name(names.thread("signout-listener"))
             .spawn(move || {
-                let class_name = wide(&format!("DsaWmSignOut_{}", std::process::id()));
+                let class_name = wide(&format!("WmSignOut_{}", std::process::id()));
                 // SAFETY: GetModuleHandleW with null retrieves the current module instance.
                 let instance = unsafe { GetModuleHandleW(null()) };
 
@@ -135,9 +136,10 @@ impl SignOutListener {
                     )
                 };
 
-                // The notification area's [Stop all] sets this event once Android is stopped;
-                // the loop waits on it beside the messages, so it needs no thread of its own.
-                let quit_name = wide(QUIT_EVENT);
+                // The subsystem sets this event to end the window manager (once the guest is
+                // stopped); the loop waits on it beside the messages, so it needs no thread of its
+                // own.
+                let quit_name = wide(names.quit_event);
                 // SAFETY: an auto-reset event in this session's namespace, closed below.
                 let quit = unsafe { CreateEventW(null(), 0, 0, quit_name.as_ptr()) };
                 let waits: &[HANDLE] = if quit.is_null() {
