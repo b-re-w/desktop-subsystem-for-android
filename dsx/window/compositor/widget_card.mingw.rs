@@ -1,7 +1,7 @@
 //! The card of a widget being edited, on Windows: what a long press on a widget opens under
 //! it, as a phone's home screen does.
 //!
-//! The card is the one every host shares (`dsa_host_core::widget_windows::card`): rounded
+//! The card is the one every host shares (`widget_windows::card`): rounded
 //! frosted glass right below the widget (above it near the bottom of the screen), a pointer
 //! aimed at the widget, the app's name with an info button, and a darker band with Widget
 //! settings, Resize and Remove from home. What is here is Windows' own: a layered window that
@@ -16,10 +16,10 @@
 //! foreground, so the keyboard reaches it, and the mouse, so a press anywhere else closes it.
 //! Esc closes it; the arrow keys and Tab move between its parts; Enter and Space choose.
 
-pub use dsa_host_core::widget_windows::card::*;
+pub use crate::widget_windows::card::*;
 
 use super::fluent::{Argb, Theme};
-use super::widgets::ScreenRect;
+use crate::widget_windows::ScreenRect;
 
 /// The card's colors in `theme`: frosted glass while transparency effects are on, solid when
 /// they are off, and the high contrast theme's colors while one is on. The accent rings the
@@ -95,9 +95,9 @@ mod window {
         WS_POPUP,
     };
 
-    use dsa_host_core::widget_windows::menu::{menu_text, MenuText};
-    use dsa_host_core::widget_windows::paint::Image;
-    use dsa_host_core::widgets::WidgetProvider;
+    use crate::widget_windows::menu::{menu_text, MenuText};
+    use crate::widget_windows::paint::Image;
+    use crate::widgets::WidgetProvider;
 
     use super::{
         action_glyph, card_actions_with_stack, card_appear, card_layout, card_look, card_title,
@@ -210,7 +210,7 @@ mod window {
         CLOSED_BY_KEY.with(|c| c.set(false));
         let class = register_class();
         let theme = read_theme();
-        let text = menu_text(crate::ui_language::user_language());
+        let text = menu_text(dsx_base::ui_language::host::user_language());
         let title = card_title(&text, request.provider);
         let actions = card_actions_with_stack(request.provider, request.stacked);
         let target = request.target;
@@ -465,7 +465,7 @@ mod window {
     /// Registers the card's window class once, and returns its name.
     fn register_class() -> Vec<u16> {
         static REGISTERED: std::sync::Once = std::sync::Once::new();
-        let class = wide(&format!("DsaWidgetCard_{}", std::process::id()));
+        let class = wide(&format!("WidgetCard_{}", std::process::id()));
         REGISTERED.call_once(|| {
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,

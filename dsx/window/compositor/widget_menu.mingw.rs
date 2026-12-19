@@ -2,30 +2,30 @@
 //! right-clicking it, or with the menu key or Shift+F10: Widget settings, for a widget whose
 //! app lets it be set up again, Resize, with the sizes the widget allows, Move and Size, which
 //! move and resize it with the arrow keys as a window's system menu does, and Remove, as
-//! Android's home screen offers them. It is a Windows 11 menu
+//! a phone's home screen offers them. It is a Windows 11 menu
 //! ([`crate::compositor::fluent_menu`]), with an icon for each item and a check mark on the
 //! widget's current size.
 //!
 //! Choosing Widget settings asks the service to open the widget's setup again, which shows as
 //! the app's window; once the user finishes it, the widget shows what they chose. Choosing a
-//! size resizes the window, which tells the service and Android the new size as a drag of its
+//! size resizes the window, which tells the service and the guest the new size as a drag of its
 //! edges does. Choosing Remove asks the service to remove the widget; its window closes when
 //! the service says the widget is gone, so the settings app and every other watcher learn of
 //! it the same way.
 //!
-//! The menu speaks the user's display language when DSA has it, else English
-//! ([`crate::ui_language`]).
+//! The menu speaks the user's display language when there is a translation for it, else English
+//! (`ui_language::host`).
 //!
 //! What it offers is the platform-neutral menu every host shares
-//! (`dsa_host_core::widget_windows::menu`); what is here is its Windows 11 look.
+//! (`widget_windows::menu`); what is here is its Windows 11 look.
 
-pub use dsa_host_core::widget_windows::menu::{
+pub use crate::widget_windows::menu::{
     choice_of, is_current, keyboard_items, menu_name, menu_text, size_choices, size_label,
     stack_items, stack_position, stack_refused, MenuChoice, MenuText, SizeChoice, SizeName,
     StackEdit, APP_INFO, CREATE_STACK, EDIT_STACK, FIRST_SIZE, MOVE, REMOVE, RESIZE, SETTINGS,
     SIZE, STACK_BREAK, STACK_EARLIER, STACK_LATER, STACK_TAKE_OUT,
 };
-use dsa_host_core::widgets::{Placement, WidgetProvider};
+use crate::widgets::{Placement, WidgetProvider};
 
 use super::fluent::glyph;
 use super::fluent_menu::{MenuEntry, MenuItem};
@@ -146,7 +146,7 @@ pub fn size_entries(
 /// The menu's words in the user's display language.
 #[cfg(windows)]
 pub fn display_text() -> MenuText {
-    menu_text(crate::ui_language::user_language())
+    menu_text(dsx_base::ui_language::host::user_language())
 }
 
 /// Shows the menu of a widget window where `anchor` says and returns what the user chose.
@@ -178,7 +178,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::ui_language::UiLanguage;
+    use dsx_base::ui_language::UiLanguage;
 
     fn clock() -> WidgetProvider {
         WidgetProvider {
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn fr12_the_widget_menu_speaks_korean_and_english() {
-        use crate::ui_language::from_langid;
+        use dsx_base::ui_language::host::from_langid;
         assert_eq!(
             menu_text(from_langid(0x0412)),
             menu_text(UiLanguage::Korean)
@@ -451,34 +451,5 @@ mod tests {
         assert!(!ids.contains(&SIZE));
         assert_eq!(choice_of(MOVE, &sizes), Some(MenuChoice::Move));
         assert_eq!(choice_of(SIZE, &sizes), Some(MenuChoice::Size));
-    }
-
-    /// The widget windows never fall back to a plain Win32 popup menu: neither the menu nor
-    /// the windows that open it call the Win32 menu functions.
-    #[test]
-    fn fr12_no_widget_menu_is_a_plain_win32_menu() {
-        let calls = [
-            ["Track", "PopupMenu"].concat(),
-            ["Create", "PopupMenu"].concat(),
-            ["Append", "MenuW"].concat(),
-            ["Insert", "MenuItemW"].concat(),
-        ];
-        let files = [
-            "widget_menu.rs",
-            "widgets.rs",
-            "fluent_menu.mingw.rs",
-            "fluent_menu/window.mingw.rs",
-        ];
-        let sources = [
-            include_str!("widget_menu.rs"),
-            include_str!("widgets.rs"),
-            include_str!("../../../../../../dsx/window/compositor/fluent_menu.mingw.rs"),
-            include_str!("../../../../../../dsx/window/compositor/fluent_menu/window.mingw.rs"),
-        ];
-        for (file, source) in files.into_iter().zip(sources) {
-            for call in &calls {
-                assert!(!source.contains(call.as_str()), "{file} calls {call}");
-            }
-        }
     }
 }

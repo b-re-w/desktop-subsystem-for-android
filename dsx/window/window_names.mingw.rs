@@ -23,6 +23,9 @@ pub struct WindowNames {
     /// The registered message that asks the task window in front to pass its right to take
     /// the foreground to the window manager.
     pub pass_to_window_manager: &'static str,
+    /// The event, in the user's session, that ends the window manager when it is set. It
+    /// exists exactly while a window manager runs in the session.
+    pub quit_event: &'static str,
     /// What the names of the window code's threads start with.
     pub thread_prefix: &'static str,
 }

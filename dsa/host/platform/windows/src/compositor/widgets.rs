@@ -5502,4 +5502,33 @@ mod tests {
         chunk(&mut out, b"IEND", &[]);
         out
     }
+
+    /// The widget windows never fall back to a plain Win32 popup menu: neither the menu nor
+    /// the windows that open it call the Win32 menu functions.
+    #[test]
+    fn fr12_no_widget_menu_is_a_plain_win32_menu() {
+        let calls = [
+            ["Track", "PopupMenu"].concat(),
+            ["Create", "PopupMenu"].concat(),
+            ["Append", "MenuW"].concat(),
+            ["Insert", "MenuItemW"].concat(),
+        ];
+        let files = [
+            "widget_menu.mingw.rs",
+            "widgets.rs",
+            "fluent_menu.mingw.rs",
+            "fluent_menu/window.mingw.rs",
+        ];
+        let sources = [
+            include_str!("../../../../../../dsx/window/compositor/widget_menu.mingw.rs"),
+            include_str!("widgets.rs"),
+            include_str!("../../../../../../dsx/window/compositor/fluent_menu.mingw.rs"),
+            include_str!("../../../../../../dsx/window/compositor/fluent_menu/window.mingw.rs"),
+        ];
+        for (file, source) in files.into_iter().zip(sources) {
+            for call in &calls {
+                assert!(!source.contains(call.as_str()), "{file} calls {call}");
+            }
+        }
+    }
 }

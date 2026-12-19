@@ -69,8 +69,7 @@ pub mod tasks;
 pub mod touch_gestures;
 pub mod trim;
 pub mod widget_automation;
-pub mod widget_card;
-pub mod widget_menu;
+pub use dsx_window::compositor::{widget_card, widget_menu};
 pub mod widgets;
 pub mod window_marks;
 
