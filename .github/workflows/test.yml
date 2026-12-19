@@ -585,16 +585,19 @@ jobs:
         run: cargo test --no-fail-fast -p dsx-transport
 
       # The shared core's macOS files (`*.macos.rs`) build only on a Mac, so this is where they
-      # are linted and tested. The other hosts' files are in "Test the Rust code".
+      # are linted and tested. The other hosts' files are in "Test the Rust code". The test
+      # programs are signed with the entitlement to use Hypervisor.framework before they run
+      # (dsx/.cargo/config.toml); the hosted runners have no hypervisor, so the compartment's
+      # tests skip themselves here and its other tests run.
       - name: Lint the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo clippy -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-window --all-targets -- -D warnings
+        run: cargo clippy -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-syscall -p dsx-window --all-targets -- -D warnings
 
       - name: Test the shared core on macOS
         if: ${{ !cancelled() && needs.changes.outputs.macos == 'true' }}
         working-directory: dsx
-        run: cargo test --no-fail-fast -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-window
+        run: cargo test --no-fail-fast -p dsx-api -p dsx-base -p dsx-files -p dsx-hal -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-syscall -p dsx-window
 
       # "Test the Rust code" fails on formatting already; here it must not hide what the
       # build and the tests say.
