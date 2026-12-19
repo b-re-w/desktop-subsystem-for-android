@@ -759,7 +759,7 @@ impl Compositor {
                             }
                         }
                         StatusNews::SettingsChanged => read_settings(),
-                        StatusNews::AndroidVersionsChanged => {}
+                        StatusNews::VersionsChanged => {}
                     },
                     |why| {
                         fresh.set(true);

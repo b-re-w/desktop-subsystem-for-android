@@ -24,7 +24,9 @@
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use crate::app_windows::AppWindowSettings;
-use crate::settings::{Decided, MachineSettings, Section, Settings, SettingsStore, Stored};
+use crate::settings::{
+    Decided, MachineSettings, Section, Settings, SettingsStore, Stored, StoredBytes,
+};
 
 /// One value as the host OS keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,12 +554,12 @@ impl SettingsStore for ManagedSettings {
         self.inner.set_app_windows(user, apps)
     }
 
-    fn last_apps(&self, user: &str) -> Result<Option<Vec<crate::tasks::AppInfo>>, String> {
-        self.inner.last_apps(user)
+    fn last_apps_bytes(&self, user: &str) -> Result<Option<StoredBytes>, String> {
+        self.inner.last_apps_bytes(user)
     }
 
-    fn set_last_apps(&self, user: &str, apps: &[crate::tasks::AppInfo]) -> Result<(), String> {
-        self.inner.set_last_apps(user, apps)
+    fn set_last_apps_bytes(&self, user: &str, bytes: &[u8]) -> Result<(), String> {
+        self.inner.set_last_apps_bytes(user, bytes)
     }
 
     fn section(&self, section: Section<'_>) -> Result<Option<Stored>, String> {

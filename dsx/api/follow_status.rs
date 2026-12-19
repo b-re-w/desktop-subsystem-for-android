@@ -1,15 +1,16 @@
-//! A follower's watch of the status of the caller's Android, through the local API.
+//! A follower's watch of the status of the caller's guest, through the local API.
 //!
-//! The rest of what followers share is in the shared core (`dsx_process::follower`), which
-//! [`crate::follower`] re-exports beside this.
+//! The rest of what followers share is in the shared core's process layer
+//! (`dsx_process::follower`).
 
-use dsa_transport::Stop;
+use dsx_process::follower::{Reconnect, ServiceStarts};
+use dsx_transport::Stop;
 
-use crate::follower::{Reconnect, ServiceStarts};
-use crate::host_api::{HostApiClient, StatusNews, UNTIL_CLOSED};
+use crate::client::{IntoClient, UNTIL_CLOSED};
+use crate::status::StatusNews;
 
-/// Follows the caller's Android through a watch of its status
-/// ([`crate::host_api::HostApiClient::watch_status`]) until `stop` comes.
+/// Follows the caller's guest through a watch of its status
+/// ([`crate::client::Client::watch_status`]) until `stop` comes.
 ///
 /// `connect` opens a connection to the service. `news` gets everything the watch says: the
 /// state as it is when each watch begins, then each change, and each save of settings.
@@ -19,17 +20,18 @@ use crate::host_api::{HostApiClient, StatusNews, UNTIL_CLOSED};
 /// made only once `starts` says the service has begun listening. Otherwise it waits on the
 /// watch with no time limit: nothing wakes it but what the service says, and the stop ends
 /// that wait too. No wait in it has a time limit.
-pub fn follow_status(
+pub fn follow_status<C: IntoClient>(
     stop: &Stop,
     starts: &mut dyn ServiceStarts,
-    mut connect: impl FnMut() -> Result<HostApiClient, String>,
-    mut news: impl FnMut(StatusNews),
+    mut connect: impl FnMut() -> Result<C, String>,
+    mut news: impl FnMut(StatusNews<C::Subsystem>),
     mut lost: impl FnMut(&str),
 ) {
     let mut reach = Reconnect::new(starts);
     while reach.next(stop) {
         let watched = connect().and_then(|client| {
             client
+                .into_client()
                 .watch_status()
                 .map_err(|error| format!("the status cannot be watched: {error}"))
         });

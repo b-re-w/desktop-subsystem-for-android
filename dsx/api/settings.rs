@@ -66,9 +66,9 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::app_windows::{AppWindowSettings, FullScreenDefaults};
-use crate::file_share;
-use crate::tasks::AppInfo;
+use dsx_files::file_share;
+use dsx_window::app_windows::{AppWindowSettings, FullScreenDefaults};
+
 use crate::update::program::ReleaseChannel;
 
 /// The longest render GPU value accepted, in characters.
@@ -219,11 +219,14 @@ impl GuestKey {
 
 /// The guest's own settings in the shared files: the keys in each user's file and in the
 /// machine's, in the order they are written. A guest declares it once, as a `static`, and the
-/// service's store is made with it ([`FileSettings::new`]).
+/// service's store is made with it ([`FileSettings::new`]). It names the subsystem too, for
+/// what the store says where it means the program itself.
 #[derive(Debug, Clone, Copy)]
 pub struct GuestLayout {
     pub user: &'static [GuestKey],
     pub machine: &'static [GuestKey],
+    /// The subsystem's short name ([`dsx_base::identity::Identity::short`]).
+    pub subsystem: &'static str,
 }
 
 impl GuestLayout {
@@ -231,8 +234,13 @@ impl GuestLayout {
     pub const NONE: GuestLayout = GuestLayout {
         user: &[],
         machine: &[],
+        subsystem: UNNAMED,
     };
 }
+
+/// What the store says of the program where no subsystem named itself: a store kept in memory,
+/// and a layout with no keys of a guest.
+const UNNAMED: &str = "the program";
 
 /// The guest's own values of one file, by key, holding only those that differ from the
 /// key's default, so two values that mean the same compare equal.
@@ -340,15 +348,16 @@ fn auto() -> String {
 pub const VULKAN_DRIVERS: [&str; 3] = ["auto", "native", "dozen"];
 
 /// Checks a Vulkan driver value and writes it the way it is kept, in lower case. Anything but
-/// [`VULKAN_DRIVERS`] is refused, with the values to choose from.
-pub fn normalise_vulkan_driver(value: &str) -> Result<String, String> {
+/// [`VULKAN_DRIVERS`] is refused, with the values to choose from; the refusal names the
+/// program as `subsystem`, its short name.
+pub fn normalise_vulkan_driver(value: &str, subsystem: &str) -> Result<String, String> {
     let lower = value.trim().to_ascii_lowercase();
     if VULKAN_DRIVERS.contains(&lower.as_str()) {
         return Ok(lower);
     }
     Err(format!(
-        "the Vulkan driver {:?} is not one DSA knows; use auto (a native Vulkan driver, and \
-         Dozen only when none works), native (never Dozen) or dozen (only Dozen)",
+        "the Vulkan driver {:?} is not one {subsystem} knows; use auto (a native Vulkan driver, \
+         and Dozen only when none works), native (never Dozen) or dozen (only Dozen)",
         value.trim()
     ))
 }
@@ -419,7 +428,7 @@ impl UserSettings {
             host_certificates: settings.host_certificates,
             app_full_screen: settings.app_full_screen.resolved(),
             // Checked by the caller; a value that does not check is kept as the default.
-            vulkan_driver: normalise_vulkan_driver(&settings.vulkan_driver)
+            vulkan_driver: normalise_vulkan_driver(&settings.vulkan_driver, UNNAMED)
                 .unwrap_or_else(|_| auto()),
             guest: settings.guest.user.clone(),
         }
@@ -753,7 +762,7 @@ pub fn normalise_render_gpu(value: &str) -> Result<String, String> {
 }
 
 /// Checks a render GPU value a user asks for against the GPUs of this computer, the names
-/// `dsa gpus` lists, and writes it the way it is kept. A keyword (`display`, the automatic
+/// the subsystem's command lists, and writes it the way it is kept. A keyword (`display`, the automatic
 /// choice, `integrated` or `discrete`) is always taken. A name must be part of one of `gpus`,
 /// ignoring case, as the renderer matches it: a value no GPU has would leave the renderer to
 /// rank the GPUs itself while the settings still showed the value as chosen. An empty `gpus`
@@ -783,7 +792,7 @@ pub fn check_render_gpu_choice<S: AsRef<str>>(value: &str, gpus: &[S]) -> Result
 
 /// The name a user's files in the service's folder start with. The identity becomes a file
 /// name, so only the characters SIDs and Unix user IDs use are accepted.
-pub(crate) fn user_file_stem(user: &str) -> Result<String, String> {
+pub fn user_file_stem(user: &str) -> Result<String, String> {
     if user.is_empty()
         || user.len() > 200
         || !user
@@ -830,16 +839,17 @@ pub trait SettingsStore: Send + Sync {
         let _ = (user, apps);
         Err("this service keeps no window settings for apps".into())
     }
-    /// The installed apps of `user`'s Android as it last listed them, kept so they can be
-    /// shown and set up while it is stopped, even after the host restarted. `None` when none
+    /// The installed apps of `user`'s guest as it last listed them, as the guest's side wrote
+    /// them, kept so they can be shown and set up while it is stopped, even after the host
+    /// restarted. The store keeps the bytes without knowing what they hold. `None` when none
     /// were kept.
-    fn last_apps(&self, user: &str) -> Result<Option<Vec<AppInfo>>, String> {
+    fn last_apps_bytes(&self, user: &str) -> Result<Option<StoredBytes>, String> {
         let _ = user;
         Ok(None)
     }
-    /// Keeps `apps` as the installed apps of `user`'s Android.
-    fn set_last_apps(&self, user: &str, apps: &[AppInfo]) -> Result<(), String> {
-        let _ = (user, apps);
+    /// Keeps `bytes` as the installed apps of `user`'s guest, as the guest's side writes them.
+    fn set_last_apps_bytes(&self, user: &str, bytes: &[u8]) -> Result<(), String> {
+        let _ = (user, bytes);
         Err("this service keeps no list of apps".into())
     }
     /// What `section` holds as the store keeps it; `None` when it holds nothing.
@@ -897,6 +907,14 @@ impl Stored {
     }
 }
 
+/// Bytes the store keeps for a guest ([`SettingsStore::last_apps_bytes`]), and where they are
+/// kept, for a message that says which ones do not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredBytes {
+    pub bytes: Vec<u8>,
+    pub place: String,
+}
+
 /// `value` as a section keeps it.
 pub fn section_text<T: Serialize + ?Sized>(value: &T) -> String {
     serde_json::to_string_pretty(value).expect("settings serialise")
@@ -940,7 +958,7 @@ pub struct FileSettings {
 }
 
 /// The settings of a service, in its own folder `dir`, with the guest's own keys in `layout`: with `first_channel`, the channel of
-/// the installer that put DSA on the computer, for a computer whose settings record none yet,
+/// the installer that put the program on the computer, for a computer whose settings record none yet,
 /// and `previous_render_gpu`, how a user who has never saved settings finds the render GPU
 /// they chose before settings existed. Each is left out with `None`.
 pub fn service_settings(
@@ -964,7 +982,10 @@ pub fn service_settings(
 /// that every later upgrade keeps the channel and the log says which one it is.
 pub fn keep_first_channel_logged(store: &FileSettings, build: &str) {
     match store.keep_first_channel() {
-        Ok(channel) => eprintln!("{build}: DSA follows the {channel} release channel"),
+        Ok(channel) => eprintln!(
+            "{build}: {} follows the {channel} release channel",
+            store.layout.subsystem
+        ),
         Err(why) => eprintln!("{build}: recording the release channel failed: {why}"),
     }
 }
@@ -986,7 +1007,7 @@ impl FileSettings {
     }
 
     /// Starts a computer whose settings record no release channel yet on `channel`, the
-    /// channel of the installer that put DSA here. Stable unless this is called.
+    /// channel of the installer that put the program here. Stable unless this is called.
     pub fn with_first_channel(mut self, channel: ReleaseChannel) -> FileSettings {
         self.first_channel = channel;
         self
@@ -1121,7 +1142,7 @@ impl FileSettings {
     }
 }
 
-pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
+pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
     read_json_with(path, std::marker::PhantomData::<T>)
 }
 
@@ -1144,9 +1165,9 @@ fn read_json_with<T>(
     }
 }
 
-/// A user's settings as their file `text` reads with the guest's keys in `layout`, for tests.
-#[cfg(test)]
-pub(crate) fn user_from_text(text: &str, layout: &GuestLayout) -> Result<UserSettings, String> {
+/// A user's settings as their file `text` reads with the guest's keys in `layout`, for a
+/// guest's tests of its own keys.
+pub fn user_from_text(text: &str, layout: &GuestLayout) -> Result<UserSettings, String> {
     let mut json = serde_json::Deserializer::from_str(text);
     Reading {
         layout: layout.user,
@@ -1172,7 +1193,7 @@ impl dsx_window::records::RecordStore for RecordsIn<'_> {
 }
 
 /// Writes `value` to `path` through a file beside it, so a reader never sees half a file.
-pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
     write_text(
         path,
         &serde_json::to_string_pretty(value).expect("settings serialise"),
@@ -1214,7 +1235,8 @@ fn combine(mine: UserSettings, machine: MachineSettings) -> Settings {
         host_certificates: mine.host_certificates,
         app_full_screen: mine.app_full_screen.resolved(),
         // A value a later release no longer knows reads as the default.
-        vulkan_driver: normalise_vulkan_driver(&mine.vulkan_driver).unwrap_or_else(|_| auto()),
+        vulkan_driver: normalise_vulkan_driver(&mine.vulkan_driver, UNNAMED)
+            .unwrap_or_else(|_| auto()),
         guest: GuestSettings {
             user: mine.guest,
             machine: machine.guest,
@@ -1244,7 +1266,8 @@ impl SettingsStore for FileSettings {
 
     fn set(&self, user: &str, settings: &Settings) -> Result<Settings, String> {
         let render_gpu = normalise_render_gpu(&settings.render_gpu)?;
-        let vulkan_driver = normalise_vulkan_driver(&settings.vulkan_driver)?;
+        let vulkan_driver =
+            normalise_vulkan_driver(&settings.vulkan_driver, self.layout.subsystem)?;
         let shared_folders = file_share::normalise_folders(&settings.shared_folders)?;
         let user_file = self.user_file(user)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -1298,32 +1321,28 @@ impl SettingsStore for FileSettings {
         write_json(&file, &apps)
     }
 
-    fn last_apps(&self, user: &str) -> Result<Option<Vec<AppInfo>>, String> {
-        use prost::Message;
+    fn last_apps_bytes(&self, user: &str) -> Result<Option<StoredBytes>, String> {
         let file = self.last_apps_file(user)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         match std::fs::read(&file) {
-            Ok(bytes) => dsa_protocol::host_api::types::InstalledApps::decode(bytes.as_slice())
-                .map(crate::host_api::installed_from_wire)
-                .map_err(|e| format!("the list of apps in {} is not usable: {e}", file.display())),
+            Ok(bytes) => Ok(Some(StoredBytes {
+                bytes,
+                place: file.display().to_string(),
+            })),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(format!("reading the list of apps {}: {e}", file.display())),
         }
     }
 
-    fn set_last_apps(&self, user: &str, apps: &[AppInfo]) -> Result<(), String> {
-        use prost::Message;
+    fn set_last_apps_bytes(&self, user: &str, bytes: &[u8]) -> Result<(), String> {
         let file = self.last_apps_file(user)?;
         let _held = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
         }
         let partial = file.with_extension("bin.partial");
-        std::fs::write(
-            &partial,
-            crate::host_api::installed_to_wire(Some(apps.to_vec())).encode_to_vec(),
-        )
-        .map_err(|e| format!("writing {}: {e}", partial.display()))?;
+        std::fs::write(&partial, bytes)
+            .map_err(|e| format!("writing {}: {e}", partial.display()))?;
         std::fs::rename(&partial, &file).map_err(|e| format!("replacing {}: {e}", file.display()))
     }
 
@@ -1382,7 +1401,7 @@ pub struct MemorySettings {
     users: Mutex<std::collections::HashMap<String, UserSettings>>,
     machine: Mutex<MachineSettings>,
     app_windows: Mutex<std::collections::HashMap<String, Vec<AppWindowSettings>>>,
-    last_apps: Mutex<std::collections::HashMap<String, Vec<AppInfo>>>,
+    last_apps: Mutex<std::collections::HashMap<String, Vec<u8>>>,
     /// Each section's text, by its user (`None` for the machine's) and its name.
     sections: Mutex<std::collections::HashMap<(Option<String>, &'static str), String>>,
 }
@@ -1417,7 +1436,7 @@ impl SettingsStore for MemorySettings {
 
     fn set(&self, user: &str, settings: &Settings) -> Result<Settings, String> {
         let render_gpu = normalise_render_gpu(&settings.render_gpu)?;
-        let vulkan_driver = normalise_vulkan_driver(&settings.vulkan_driver)?;
+        let vulkan_driver = normalise_vulkan_driver(&settings.vulkan_driver, UNNAMED)?;
         let shared_folders = file_share::normalise_folders(&settings.shared_folders)?;
         self.users.lock().unwrap_or_else(|e| e.into_inner()).insert(
             user.to_string(),
@@ -1463,20 +1482,23 @@ impl SettingsStore for MemorySettings {
         Ok(())
     }
 
-    fn last_apps(&self, user: &str) -> Result<Option<Vec<AppInfo>>, String> {
+    fn last_apps_bytes(&self, user: &str) -> Result<Option<StoredBytes>, String> {
         Ok(self
             .last_apps
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(user)
-            .cloned())
+            .map(|bytes| StoredBytes {
+                bytes: bytes.clone(),
+                place: "the list of apps kept in memory".into(),
+            }))
     }
 
-    fn set_last_apps(&self, user: &str, apps: &[AppInfo]) -> Result<(), String> {
+    fn set_last_apps_bytes(&self, user: &str, bytes: &[u8]) -> Result<(), String> {
         self.last_apps
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(user.to_string(), apps.to_vec());
+            .insert(user.to_string(), bytes.to_vec());
         Ok(())
     }
 
@@ -1518,7 +1540,7 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("dsa-settings-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("dsx-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -1543,20 +1565,19 @@ mod tests {
         let dir = scratch("last-apps");
         let user = "S-1-5-21-1-2-3-1001";
         let store = FileSettings::new(&dir, &GuestLayout::NONE);
-        assert_eq!(store.last_apps(user).unwrap(), None, "nothing kept yet");
-        let apps = vec![AppInfo {
-            package_name: "com.example.clock".into(),
-            label: "Clock".into(),
-            icon_png: vec![0x89, b'P', b'N', b'G'],
-            version_name: "2.0".into(),
-            ..Default::default()
-        }];
-        store.set_last_apps(user, &apps).unwrap();
+        assert_eq!(
+            store.last_apps_bytes(user).unwrap(),
+            None,
+            "nothing kept yet"
+        );
+        let apps = [0x0a, 0x05, b'C', b'l', b'o', b'c', b'k'];
+        store.set_last_apps_bytes(user, &apps).unwrap();
         assert_eq!(
             FileSettings::new(&dir, &GuestLayout::NONE)
-                .last_apps(user)
-                .unwrap(),
-            Some(apps)
+                .last_apps_bytes(user)
+                .unwrap()
+                .map(|kept| kept.bytes),
+            Some(apps.to_vec())
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1626,7 +1647,7 @@ mod tests {
                     image_auto_restart: true,
                     start_at_sign_in: true,
                     host_certificates: true,
-                    app_full_screen: crate::app_windows::FullScreenDefaults::default(),
+                    app_full_screen: dsx_window::app_windows::FullScreenDefaults::default(),
                     vulkan_driver: " Dozen ".into(),
                     guest: GuestSettings::default(),
                 },
@@ -1661,11 +1682,14 @@ mod tests {
     fn pr3_the_vulkan_driver_is_auto_native_or_dozen_and_nothing_else() {
         assert_eq!(Settings::default().vulkan_driver, "auto");
         assert_eq!(UserSettings::default().vulkan_driver, "auto");
-        assert_eq!(normalise_vulkan_driver(" Native ").unwrap(), "native");
-        assert_eq!(normalise_vulkan_driver("DOZEN").unwrap(), "dozen");
-        assert_eq!(normalise_vulkan_driver("auto").unwrap(), "auto");
+        assert_eq!(
+            normalise_vulkan_driver(" Native ", UNNAMED).unwrap(),
+            "native"
+        );
+        assert_eq!(normalise_vulkan_driver("DOZEN", UNNAMED).unwrap(), "dozen");
+        assert_eq!(normalise_vulkan_driver("auto", UNNAMED).unwrap(), "auto");
         for bad in ["", "swiftshader", "dzn", "warp"] {
-            let refused = normalise_vulkan_driver(bad).unwrap_err();
+            let refused = normalise_vulkan_driver(bad, UNNAMED).unwrap_err();
             assert!(
                 refused.contains("auto") && refused.contains("dozen"),
                 "{refused}"
@@ -1859,7 +1883,7 @@ mod tests {
 
     #[test]
     fn pr3_a_render_gpu_no_gpu_of_this_computer_has_is_rejected() {
-        // The GPUs `dsa gpus` listed on the reporter's laptop.
+        // The GPUs the subsystem's command listed on the reporter's laptop.
         let gpus = ["Intel(R) UHD Graphics"];
         let refused = check_render_gpu_choice("bogusvalue", &gpus).unwrap_err();
         assert!(refused.contains("\"bogusvalue\""), "{refused}");
@@ -2033,7 +2057,7 @@ mod tests {
 
     #[test]
     fn fr30_the_full_screen_defaults_are_kept_per_user() {
-        use crate::app_windows::FullScreenPlace;
+        use dsx_window::app_windows::FullScreenPlace;
         let dir = scratch("app-full-screen");
         let store = FileSettings::new(&dir, &GuestLayout::NONE);
         assert_eq!(
@@ -2062,7 +2086,7 @@ mod tests {
             FullScreenDefaults::default(),
             "the user's own"
         );
-        // A part left to the default is kept as DSA's default for it.
+        // A part left to the default is kept as the default for it.
         let unset = store
             .set(
                 "uid:1000",
@@ -2176,7 +2200,7 @@ mod tests {
                 },
             )
             .unwrap();
-        // A pre-release installer upgrades DSA: the stable channel the user chose stays.
+        // A pre-release installer upgrades the program: the stable channel the user chose stays.
         let upgraded = FileSettings::new(&dir, &GuestLayout::NONE)
             .with_first_channel(ReleaseChannel::Prerelease);
         assert_eq!(
@@ -2359,6 +2383,7 @@ mod tests {
             default: GuestValue::Bool(true),
             keep: GuestKey::as_given,
         }],
+        subsystem: UNNAMED,
     };
 
     #[test]

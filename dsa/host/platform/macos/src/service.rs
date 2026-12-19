@@ -823,7 +823,7 @@ pub fn serve(
         // No updater of its own here, so no release channel to follow.
         update_channel_available: false,
         image_updates_available: updates.is_some() && config.update.is_some(),
-        android_version: config.first_image.as_ref().map(|i| i.version.clone()),
+        guest_version: config.first_image.as_ref().map(|i| i.version.clone()),
     };
     let reset_shared = Arc::clone(&shared);
     let reset = dsa_host_core::data_reset::TemplateDataDisk::new(
