@@ -531,13 +531,12 @@ pub struct OpenFile {
     #[prost(string, tag = "4")]
     pub package: ::prost::alloc::string::String,
 }
-/// Asks where the host's file manager shows the caller's Android shared storage. The service
-/// starts the caller's Android when it is not running, has it serve its shared storage, and
-/// answers with AndroidFilesLocation.
+/// Asks where the host's programs open the caller's Android's whole file tree. The service
+/// starts the caller's Android when it is not running, and answers with AndroidFilesLocation.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetAndroidFiles {}
-/// Where the caller's Android shared storage can be opened, such as
-/// "\localhost@52714f9a...". It changes when the service or Android restarts.
+/// The path every program of the caller opens their Android's files at, such as
+/// \\dsx\Android on Windows. It does not change.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct AndroidFilesLocation {
     #[prost(string, tag = "1")]
