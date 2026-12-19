@@ -2,25 +2,40 @@
 //!
 //! The host's own pool of threads says when something ended, so no thread waits for a
 //! connection.
+//!
+//! A program of the host that starts again says so by opening a pipe of this process's once
+//! ([`super::listens_name`]): Windows tells nobody when a named pipe is made, so the program
+//! tells. This process waits for that with one connect under way on each such pipe, which the
+//! pool of threads hears end; no thread of its own waits, and nothing looks on a timer. Only the
+//! program's keeper may open the pipe, which Windows sees to: the pipe lets in that user (or the
+//! host's service) alone, to read, and nobody to make another of it. A program inside this
+//! process's container is not let in, since the pipe names no container.
 
-use super::{Carrier, Keeper, Link, Program};
+use super::{Carrier, Keeper, Link, Presence, Program};
 use std::ffi::c_void;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_BUSY, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::{
-    EqualSid, GetKernelObjectSecurity, GetSecurityDescriptorOwner, GetTokenInformation,
-    IsWellKnownSid, TokenOwner, TokenUser, WinLocalSystemSid, OWNER_SECURITY_INFORMATION, PSID,
-    TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER,
+    AddAccessAllowedAce, CreateWellKnownSid, EqualSid, GetKernelObjectSecurity,
+    GetSecurityDescriptorOwner, GetTokenInformation, InitializeAcl, InitializeSecurityDescriptor,
+    IsWellKnownSid, SetSecurityDescriptorDacl, TokenOwner, TokenUser, WinLocalSystemSid,
+    OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, TOKEN_OWNER,
+    TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_APPEND_DATA, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    CreateFileW, ReadFile, WriteFile, FILE_APPEND_DATA, FILE_FLAG_FIRST_PIPE_INSTANCE,
+    FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
-use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
+};
 use windows_sys::Win32::System::Threading::{
     CancelThreadpoolIo, CloseThreadpoolIo, CreateThreadpoolIo, GetCurrentProcess, OpenProcessToken,
     StartThreadpoolIo, TrySubmitThreadpoolCallback, PTP_CALLBACK_INSTANCE, PTP_IO,
@@ -399,5 +414,247 @@ impl Carrier for Pipe {
 
     fn close(&self) {
         self.0.close();
+    }
+}
+
+/// `SECURITY_DESCRIPTOR_REVISION` and `ACL_REVISION`.
+const DESCRIPTOR_REVISION: u32 = 1;
+const LIST_REVISION: u32 = 2;
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Who `keeper` is, written in `room`, where the result points.
+fn keeper_sid(keeper: Keeper, room: &mut Told) -> Option<PSID> {
+    let mut size = size_of::<Told>() as u32;
+    match keeper {
+        Keeper::Service => {
+            // SAFETY: room of the size given.
+            let made = unsafe {
+                CreateWellKnownSid(
+                    WinLocalSystemSid,
+                    std::ptr::null_mut(),
+                    room.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            (made != 0).then(|| room.as_mut_ptr().cast())
+        }
+        Keeper::User => {
+            let mut token: HANDLE = std::ptr::null_mut();
+            // SAFETY: this process's own token, closed below.
+            if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+                return None;
+            }
+            let mut length = 0;
+            // SAFETY: room of the size given, aligned for a TOKEN_USER, whose SID lies in the
+            // same room.
+            let told = unsafe {
+                GetTokenInformation(
+                    token,
+                    TokenUser,
+                    room.as_mut_ptr().cast(),
+                    size,
+                    &mut length,
+                )
+            };
+            // SAFETY: opened above.
+            unsafe { CloseHandle(token) };
+            // SAFETY: what was just written.
+            (told != 0).then(|| unsafe { (*room.as_ptr().cast::<TOKEN_USER>()).User.Sid })
+        }
+    }
+}
+
+/// Makes this process's pipe at `place`, the one instance there may be, which only `keeper`
+/// may open, and only to read.
+fn listens_pipe(place: &[u16], keeper: Keeper) -> io::Result<HANDLE> {
+    let mut room: Told = [0; 64];
+    let who = keeper_sid(keeper, &mut room).ok_or_else(io::Error::last_os_error)?;
+    let mut list = [0u64; 32];
+    // SAFETY: zeros are what is made below.
+    let mut descriptor: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    let descriptor_at = std::ptr::from_mut(&mut descriptor).cast();
+    // SAFETY: the list's room is of the size given and aligned, and the SID was just read. The
+    // descriptor and the list outlive the pipe's making, which copies them.
+    let made = unsafe {
+        InitializeAcl(
+            list.as_mut_ptr().cast(),
+            size_of_val(&list) as u32,
+            LIST_REVISION,
+        ) != 0
+            && AddAccessAllowedAce(
+                list.as_mut_ptr().cast(),
+                LIST_REVISION,
+                FILE_GENERIC_READ,
+                who,
+            ) != 0
+            && InitializeSecurityDescriptor(descriptor_at, DESCRIPTOR_REVISION) != 0
+            && SetSecurityDescriptorDacl(descriptor_at, 1, list.as_ptr().cast(), 0) != 0
+    };
+    if !made {
+        return Err(io::Error::last_os_error());
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor_at,
+        bInheritHandle: 0,
+    };
+    // SAFETY: the name ends with a zero, and the attributes are whole. It fails when somebody
+    // has a pipe of that name already, and there is never a second instance.
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            place.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            0,
+            0,
+            0,
+            &attributes,
+        )
+    };
+    if pipe == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pipe)
+}
+
+/// Hears one program of the host say that it listens again, as long as it lives.
+pub(super) struct Returns(Arc<Heard>);
+
+struct Heard {
+    pipe: Busy,
+    presence: Arc<Presence>,
+}
+
+impl Drop for Returns {
+    fn drop(&mut self) {
+        // The connect under way ends as given up, and nothing waits again.
+        self.0.pipe.abandon();
+    }
+}
+
+impl Heard {
+    /// Somebody opened the pipe: the program listens. The pipe is let go of, for the next time.
+    fn came(&self) {
+        if let Some(pipe) = self.pipe.handle() {
+            // SAFETY: the open pipe, which nothing else uses now.
+            unsafe { DisconnectNamedPipe(pipe) };
+        }
+        self.presence.listens();
+    }
+}
+
+/// Waits for `program` to say that it listens again, which `presence` hears. `None`, after
+/// saying why, when the host cannot.
+pub(super) fn returns(program: &Program, presence: &Arc<Presence>) -> Option<Returns> {
+    let name = super::listens_name(&program.place)?;
+    let place = wide(&format!(r"\\.\pipe\LOCAL\{name}"));
+    let made = listens_pipe(&place, program.keeper)
+        // SAFETY: the pipe was just made for such use, and nobody else has it.
+        .and_then(|pipe| unsafe { Busy::new(pipe, close_pipe) });
+    let pipe = match made {
+        Ok(pipe) => pipe,
+        Err(why) => {
+            eprintln!(
+                "the guest is not told when {} listens again, only when it connects: {why}",
+                program.name
+            );
+            return None;
+        }
+    };
+    let heard = Arc::new(Heard {
+        pipe,
+        presence: presence.clone(),
+    });
+    wait(&heard);
+    Some(Returns(heard))
+}
+
+/// Has the pool of threads say when somebody opens the pipe next.
+fn wait(heard: &Arc<Heard>) {
+    loop {
+        // SAFETY: the open pipe, and what is under way, which stays until it has ended.
+        let started = heard.pipe.start(heard, someone_came, |pipe, under| unsafe {
+            ConnectNamedPipe(pipe, under)
+        });
+        match started.map_err(|why| why.raw_os_error().map(|code| code as u32)) {
+            Ok(()) => return,
+            // Somebody opened it before it was waited for, and may have closed it again.
+            Err(Some(ERROR_PIPE_CONNECTED | ERROR_NO_DATA)) => heard.came(),
+            // It was closed: nothing is heard any more.
+            Err(_) => return,
+        }
+    }
+}
+
+fn someone_came(heard: &Arc<Heard>, result: u32, _: usize) {
+    // Closed meanwhile: the program is not waited for any more.
+    if heard.pipe.handle().is_none() {
+        return;
+    }
+    match result {
+        0 | ERROR_PIPE_CONNECTED | ERROR_NO_DATA => {
+            heard.came();
+            wait(heard);
+        }
+        _ => {
+            eprintln!("the guest is not told any more when a program listens again: error {result}")
+        }
+    }
+}
+
+/// Where the kernel's process runs, for a program of the host that tells it it listens again.
+#[derive(Debug, Clone, Copy)]
+pub struct Inside<'a> {
+    /// The host's session it runs in.
+    pub session: u32,
+    /// The SID of the host's container it runs in.
+    pub container: &'a str,
+}
+
+/// Tells the kernel's process that the program that serves the guest at `place` listens (again):
+/// opens its pipe for that once and closes it, as the program's keeper. With `inside` the kernel
+/// runs in that container, whose pipes others reach by the session and the container's SID;
+/// without, it runs as this process does. An error when no kernel's process has such a pipe,
+/// which is so when none runs: its guest then connects when it starts.
+pub fn listening_again(place: &str, inside: Option<Inside<'_>>) -> io::Result<()> {
+    let name = super::listens_name(place).ok_or(io::ErrorKind::InvalidInput)?;
+    let path = wide(&match inside {
+        Some(Inside { session, container }) => {
+            format!(r"\\.\pipe\Sessions\{session}\AppContainerNamedObjects\{container}\{name}")
+        }
+        None => format!(r"\\.\pipe\LOCAL\{name}"),
+    });
+    loop {
+        // SAFETY: the name ends with a zero. The kernel's process may learn who this is, and
+        // may not act as it.
+        let pipe = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                FILE_GENERIC_READ,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                std::ptr::null_mut(),
+            )
+        };
+        if pipe != INVALID_HANDLE_VALUE {
+            // SAFETY: opened above, and nobody else has it. Closing it is the whole word.
+            unsafe { CloseHandle(pipe) };
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        // The kernel's process hears another program of the same place this very moment: the
+        // host says when the pipe is free again.
+        // SAFETY: as above.
+        if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32)
+            || unsafe { WaitNamedPipeW(path.as_ptr(), BUSY_MS) } == 0
+        {
+            return Err(error);
+        }
     }
 }

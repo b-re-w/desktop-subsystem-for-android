@@ -418,8 +418,12 @@ impl KernelLauncher {
                 .map_err(|why| format!("the kernel's input could not be written: {why}"))?;
         }
         drop(data_disk_key);
-        // The programs that listen for the guest do so before it looks for them.
-        self.slot.set(Some(GuestAddress::Kernel(id)));
+        // The programs that listen for the guest do so before it looks for them. The kernel runs
+        // in this process's session (`Container::start_into`), where they tell it they listen.
+        self.slot.set(Some(GuestAddress::Kernel(
+            id,
+            crate::compositor::current_session(),
+        )));
         let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
         let kernel = admitted
             .container

@@ -6,6 +6,10 @@
 //! While the command runs, whoever opens the named pipe `\\.\pipe\<pipe>` hears itself, one at
 //! a time. Programs in a container may open it too. Ends with the command's status.
 //!
+//! Whoever sends exactly `again!!!` is let go of, and the pipe is made anew, as by a program that
+//! started again; the kernel's process is told that it listens again then. With
+//! `KERNEL_CONTAINER` in the environment, the kernel runs in the host's container of that name.
+//!
 //! With `PEER_ADDRESS` in the environment, the same is to be had over TCP and UDP at an address this
 //! computer has in its network. The file of that name gets the address, one where nobody listens
 //! and one that calls back, each as a program of the guest hands it to its kernel. Whoever sends
@@ -20,10 +24,15 @@ fn main() {
         eprintln!("usage: echo <pipe> <command> [argument...]");
         exit(64);
     };
-    let pipe = echo::Pipe::new(&pipe.to_string_lossy()).expect("the pipe could not be made");
+    let name = pipe.to_string_lossy().into_owned();
+    let mut pipe = echo::Pipe::new(&name).expect("the pipe could not be made");
     // It ends with this process.
     std::thread::spawn(move || loop {
-        pipe.serve();
+        if pipe.serve() {
+            drop(pipe);
+            pipe = echo::Pipe::new(&name).expect("the pipe could not be made again");
+            echo::listening_again(&name);
+        }
     });
     if let Some(file) = std::env::var_os("PEER_ADDRESS") {
         network::serve(file.as_ref()).expect("nothing can listen on the network");
@@ -191,8 +200,9 @@ mod echo {
             Ok(Self(unsafe { File::from_raw_handle(pipe) }))
         }
 
-        /// Answers the next one who opens the pipe, until it closes it.
-        pub fn serve(&self) {
+        /// Answers the next one who opens the pipe, until it closes it. True when it asked for the
+        /// pipe to be made again.
+        pub fn serve(&self) -> bool {
             let handle = self.0.as_raw_handle();
             // SAFETY: the file's handle.
             if unsafe { ConnectNamedPipe(handle, null_mut()) } == 0
@@ -202,13 +212,40 @@ mod echo {
                 panic!("nobody can open the pipe: {}", Error::last_os_error());
             }
             let mut bytes = vec![0; 65536];
+            let mut again = false;
             while let Ok(count @ 1..) = (&self.0).read(&mut bytes) {
-                if (&self.0).write_all(&bytes[..count]).is_err() {
+                again = bytes[..count] == *AGAIN;
+                if again || (&self.0).write_all(&bytes[..count]).is_err() {
                     break;
                 }
             }
             // SAFETY: as above.
             unsafe { DisconnectNamedPipe(handle) };
+            again
+        }
+    }
+
+    /// What asks for the pipe to be made again.
+    const AGAIN: &[u8] = b"again!!!";
+
+    /// Tells the kernel's process that the pipe `name` listens again.
+    pub fn listening_again(name: &str) {
+        use dsx_kernel::links::{listening_again, Inside};
+        use dsx_process::contain::Container;
+        use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+
+        let container = std::env::var("KERNEL_CONTAINER")
+            .ok()
+            .map(|container| Container::identity(&container).expect("the container has no SID"));
+        let mut session = 0;
+        // SAFETY: this process's own ID and a local to write to.
+        unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
+        let inside = container
+            .as_deref()
+            .map(|container| Inside { session, container });
+        if let Err(why) = listening_again(&format!(r"\\.\pipe\{name}"), inside) {
+            eprintln!("the kernel was not told that {name} listens again: {why}");
         }
     }
 }
