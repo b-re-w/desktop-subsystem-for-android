@@ -29,7 +29,7 @@ class ComposeGuardPatchTests(unittest.TestCase):
         self.added = "\n".join(
             l[1:] for l in lines if l.startswith("+") and not l.startswith("+++")
         )
-        self.display = read(HOST / "dsx_gfx_display.cpp")
+        self.display = read(HOST / "dsx_gfx_display.mingw.cpp")
         self.header = read(INCLUDE / "dsx_compose_guard.h")
 
     def test_nfr1_only_the_render_control_changes(self):

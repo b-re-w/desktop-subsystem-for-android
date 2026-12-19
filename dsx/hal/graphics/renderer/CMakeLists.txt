@@ -134,16 +134,25 @@ endif()
 # The renderer's own entry points (dsx_gfx_*), with gfxstream's own entry points beside them.
 set(DSX_GFX_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_backend.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_memory.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_shared_memory.cpp")
-# What touches the host system's heaps and threads: one file for each host.
+# What touches the host system's heaps and threads, and how frames reach the host's windows:
+# one file for each host. Windows copies into Direct3D textures; Linux and macOS share the
+# presentation that hands frames over as dmabufs or pixels, and macOS adds its IOSurfaces.
 if(WIN32)
-    list(APPEND DSX_GFX_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.mingw.cpp")
+    list(APPEND DSX_GFX_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display.mingw.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.mingw.cpp")
 elseif(APPLE)
-    list(APPEND DSX_GFX_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.macos.cpp")
+    list(APPEND DSX_GFX_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display_presenter.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display.macos.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.macos.cpp")
 else()
-    list(APPEND DSX_GFX_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.linux.cpp")
+    list(APPEND DSX_GFX_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display_presenter.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display.linux.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.linux.cpp")
 endif()
 
 # The renderer a subsystem ships: one static library its renderer program links, so the
