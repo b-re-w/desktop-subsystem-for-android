@@ -59,6 +59,7 @@ pub mod accessibility;
 #[path = "app_window.mingw.rs"]
 pub mod app_window;
 pub mod app_windows;
+pub mod background_apps;
 pub mod compositor;
 pub mod drag;
 pub mod flyout;
