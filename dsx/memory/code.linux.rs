@@ -57,6 +57,11 @@ impl Code {
     pub(crate) fn descriptor(&self) -> libc::c_int {
         self.file.as_raw_fd()
     }
+
+    /// The file's descriptor, as a change names a file ([`crate::Change::MapFile`]).
+    pub(crate) fn handle(&self) -> u32 {
+        self.descriptor() as u32
+    }
 }
 
 impl Drop for Code {

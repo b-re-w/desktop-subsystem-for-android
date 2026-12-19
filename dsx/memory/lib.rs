@@ -4,9 +4,10 @@
 //! The guest's kernel decides everything about memory, as it does on real hardware: which page
 //! a process gets, when two processes share one, when a write makes a private copy. What it
 //! calls physical memory is a [`Pool`], host memory that the kernel's process and every guest
-//! process map. Where the kernel would write a page table entry, it sends a [`Change`]
-//! instead, and the guest process's [`AddressSpace`] attaches that page of the pool to its
-//! compartment at the address the kernel chose.
+//! process reach. Where the kernel would write a page table entry, it sends a [`Change`]
+//! instead, and the guest process's [`AddressSpace`] puts that page of the pool at the address
+//! the kernel chose: in its compartment on a host with compartments, at its own address on
+//! Linux.
 //!
 //! - [`changes`]: the queue that carries the kernel's changes to a process.
 //! - [`code`]: the kernel's image file, whose code and read-only data the pool shows as pages of
@@ -15,7 +16,8 @@
 //! - [`gather`]: pieces of the pool side by side in one more view, for a device of the host.
 //! - [`host_facts`]: what the host computer says about its own memory, read by each host.
 //! - `own`: the pages of a guest process that live in its own host process.
-//! - [`peer`]: a process the kernel's process started, to hand it what both share.
+//! - [`peer`]: a process the kernel's process started, to hand it what both share and to reach
+//!   its own pages.
 //! - [`pool`]: the pool, and a process's view of it.
 //! - `attach`: what a compartment must be able to do to take an address space's changes, on
 //!   every host.
@@ -24,41 +26,45 @@
 
 mod access;
 mod attach;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod changes;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod code;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod file;
 #[cfg(windows)]
 pub mod gather;
 pub mod host_facts;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod own;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod peer;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod pool;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod space;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod window;
 
 pub use access::Access;
 pub use attach::{Attach, Memory};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use changes::Changes;
 #[cfg(any(windows, target_os = "linux"))]
 pub use code::{CodeFile, CodePages};
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use file::FileMemory;
 #[cfg(windows)]
 pub use gather::Gathered;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use peer::Peer;
 #[cfg(any(windows, target_os = "linux"))]
 pub use pool::Pool;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+pub use pool::PoolFile;
+#[cfg(target_os = "linux")]
+pub use space::Room;
+#[cfg(any(windows, target_os = "linux"))]
 pub use space::{AddressSpace, Change};
 #[cfg(any(windows, target_os = "linux"))]
 pub use window::Window;

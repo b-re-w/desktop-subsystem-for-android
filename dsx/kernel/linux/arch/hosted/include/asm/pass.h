@@ -25,4 +25,12 @@ struct file;
 /* Whether `file` is a file of a host folder (fs/folder.c), and the host's number for it. */
 bool hosted_folder_open(struct file *file, unsigned long *open);
 
+/*
+ * The thread's call on `file`, a file of the host's GPU whose host number is `object`, is made
+ * again by the host's kernel: the descriptor passes with `rights`, and with the request
+ * `command` (0 for none). The call then returns -ERESTARTNOINTR. False when it cannot pass.
+ */
+bool hosted_pass_device(struct file *file, unsigned long object, unsigned long rights,
+			unsigned int command);
+
 #endif
