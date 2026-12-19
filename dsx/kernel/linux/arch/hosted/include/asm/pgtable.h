@@ -359,6 +359,24 @@ void update_mmu_cache_range(struct vm_fault *fault, struct vm_area_struct *vma,
 #define update_mmu_cache(vma, address, ptep) \
 	update_mmu_cache_range(NULL, vma, address, ptep, 1)
 
+/*
+ * On ARM64 the pages a process runs as code are brought to the processors that fetch
+ * instructions as they are mapped (mm/code_arm64.c).
+ */
+#ifdef CONFIG_HOSTED_ARM64
+void hosted_code_mapped(struct vm_area_struct *vma, pte_t *ptep, unsigned int count);
+void hosted_code_mapped_pmd(struct vm_area_struct *vma, pmd_t *pmdp);
+#else
+static inline void hosted_code_mapped(struct vm_area_struct *vma, pte_t *ptep,
+				      unsigned int count)
+{
+}
+
+static inline void hosted_code_mapped_pmd(struct vm_area_struct *vma, pmd_t *pmdp)
+{
+}
+#endif
+
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 struct mm_struct;
 static inline void set_pmd_at(struct mm_struct *mm, unsigned long address, pmd_t *pmdp,
