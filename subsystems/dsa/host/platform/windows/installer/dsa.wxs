@@ -67,7 +67,7 @@
         <?endif?>
 
         <!-- Virtualization being off does not stop setup. DSA installs either way; setup.exe
-             shows what is off (Virtual Machine Platform, or hypervisorlaunchtype Off in the boot
+             shows what is off (Windows Hypervisor Platform, or hypervisorlaunchtype Off in the boot
              entry Windows started from) and asks whether to turn it on now. On yes it passes
              DSA_ENABLE_VIRTUALIZATION with the causes the user approved, and the
              EnableVirtualization action below turns on those of them that read as off. An
@@ -150,7 +150,7 @@
 
         <StandardDirectory Id="ProgramFiles64Folder">
             <Directory Id="INSTALLFOLDER" Name="DSA">
-                <Directory Id="VMFOLDER" Name="vm" />
+                <Directory Id="KERNELFOLDER" Name="kernel" />
                 <Directory Id="LICENSESFOLDER" Name="licenses" />
                 <Directory Id="GEODATAFOLDER" Name="geodata" />
                 <Directory Id="SETTINGSFOLDER" Name="settings" />
@@ -331,6 +331,15 @@
                  installed beside it. -->
             <Component Id="RendererExe" Guid="*">
                 <File Id="RendererExe" Source="$(SourceDir)\dsa-gfx.exe" KeyPath="yes" />
+            </Component>
+            <!-- Android's kernel as a program of this computer, which the service starts for each
+                 user's Android, and the host process of each of Android's processes, which the
+                 kernel starts. The service names the second to the first, beside it. -->
+            <Component Id="KernelExe" Guid="*">
+                <File Id="KernelExe" Source="$(SourceDir)\dsa-kernel.exe" KeyPath="yes" />
+            </Component>
+            <Component Id="ProcessExe" Guid="*">
+                <File Id="ProcessExe" Source="$(SourceDir)\dsa-process.exe" KeyPath="yes" />
             </Component>
             <!-- The app window host. The window manager copies it for each Android app into
                  the user's profile (%LOCALAPPDATA%\DSA\apps\<package>\<Label>.exe), named and drawn as the app. -->
@@ -663,12 +672,14 @@
             </Component>
         </ComponentGroup>
 
-        <!-- The kernel: readable by everyone and by the VMs. -->
-        <ComponentGroup Id="Kernel" Directory="VMFOLDER">
-            <Component Id="Kernel" Guid="*">
-                <File Id="Kernel" Source="$(SourceDir)\$(KernelName)" KeyPath="yes" />
+        <!-- The kernel dsa-kernel.exe runs: readable by everyone. The service lets the container
+             Android runs in into this folder while it runs. Earlier versions put a VM's kernel
+             in vm\, which an upgrade removes with the component that had it. -->
+        <ComponentGroup Id="Kernel" Directory="KERNELFOLDER">
+            <Component Id="HostedKernel" Guid="*">
+                <File Id="HostedKernel" Source="$(SourceDir)\$(KernelName)" KeyPath="yes" />
                 <CreateFolder>
-                    <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)(A;OICI;GRGX;;;S-1-5-83-0)" />
+                    <PermissionEx Sddl="D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)" />
                 </CreateFolder>
             </Component>
         </ComponentGroup>
@@ -856,13 +867,13 @@
         <!-- Turns on what keeps the hypervisor off, when the user agreed in setup.exe or an
              unattended installation set DSA_ENABLE_VIRTUALIZATION=1: the installed dsa reads
              the computer as the system and changes only the causes named that read as off now
-             (Virtual Machine Platform through the DISM API, hypervisorlaunchtype of the running
+             (Windows Hypervisor Platform through the DISM API, hypervisorlaunchtype of the running
              boot entry set to Auto). Its lines go to virtualization-fix.log in the logs folder.
              It never fails the installation: DSA works once virtualization is on, however it
              is turned on later. It runs after the registry values, so it finds the data folder
              this installation chose. It is a commit action: it runs only once the installation
              has succeeded and can no longer roll back, so a cancelled or failed installation
-             leaves Virtual Machine Platform and the boot configuration as they were. With
+             leaves Windows Hypervisor Platform and the boot configuration as they were. With
              rollback disabled no commit action runs, and EnableVirtualizationNow does it as a
              deferred action instead, since nothing would be undone then either. -->
         <CustomAction Id="EnableVirtualization"

@@ -1969,13 +1969,13 @@ jobs:
           # Stale copies: the newer 0.0.10 programs built since, and other files changed by
           # hand, all dated after they were made.
           $program = $env:REPLACE_PROGRAM_DIR
-          New-Item -ItemType Directory -Force "$program\settings", "$program\licenses", "$program\vm" | Out-Null
-          foreach ($name in 'dsa-hostd.exe', 'dsa-wm.exe', 'dsa-gfx.exe', 'dsa-app-window.exe', 'dsa.exe') {
+          New-Item -ItemType Directory -Force "$program\settings", "$program\licenses", "$program\kernel" | Out-Null
+          foreach ($name in 'dsa-hostd.exe', 'dsa-wm.exe', 'dsa-gfx.exe', 'dsa-app-window.exe', 'dsa.exe', 'dsa-kernel.exe', 'dsa-process.exe') {
             Copy-Item "subsystems\dsa\target\$env:RUST_TARGET\release\$name" "$program\$name"
           }
           Copy-Item subsystems\dsa\target\installer\settings-app\DsaSettings.exe "$program\settings\DsaSettings.exe"
           Copy-Item subsystems\dsa\target\installer\settings-app\DsaApkInstaller.exe "$program\settings\DsaApkInstaller.exe"
-          foreach ($name in 'NOTICE.txt', 'licenses\NOTICE.txt', 'licenses\gfxstream.txt', "vm\$env:KERNEL_NAME") {
+          foreach ($name in 'NOTICE.txt', 'licenses\NOTICE.txt', 'licenses\gfxstream.txt', 'kernel\vmlinux') {
             Set-Content "$program\$name" 'a stale copy' -NoNewline
           }
           Get-ChildItem -Recurse -File $program | ForEach-Object { $_.LastWriteTime = (Get-Date).AddDays(1) }
@@ -2211,26 +2211,59 @@ jobs:
             arm64-setup.log
 
 
-  # The package a person installs: the real guest kernel and the trust key of the published
+  # The kernel the real installers carry: the shared core's kernel with Android's options,
+  # which dsa-kernel.exe runs, built from this commit for each processor on a runner of that
+  # processor, as the release builds it (.github/actions/hosted-kernel).
+  hosted-kernel:
+    needs: approval
+    if: inputs.part != 'install'
+    name: Build the kernel with Android's options (${{ matrix.runner }}, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the kernel and bundle its source
+        uses: ./.github/actions/hosted-kernel
+        with:
+          arch: ${{ matrix.arch }}
+          out: .scratch/hosted-kernel
+          source: hosted-kernel-source.tar.gz
+
+      - name: Keep the kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: hosted-kernel-${{ matrix.arch }}
+          path: .scratch/hosted-kernel/vmlinux
+          if-no-files-found: error
+          retention-days: 3
+
+  # The package a person installs: the kernel dsa-kernel.exe runs and the trust key of the published
   # images, the graphics library of the newest graphics build, no Android image (the
   # service downloads the newest supported one), and the published lists for updates. It
   # is built, checked and kept, never installed here: its service would download a whole
   # Android image.
   #
-  # The x64 package takes its kernel from the newest published image and reads images.json
-  # and program.json. The arm64 package takes the arm64 kernel (the artifact kernel-arm64 of
-  # the newest kernel build that passed) and reads the arm64 lists, images-arm64.json and
-  # program-arm64.json, so an ARM64 PC is never offered an x64 image or setup file.
+  # Each package takes the kernel built for its processor by the job above. The x64 package
+  # reads images.json and program.json; the arm64 package reads the arm64 lists,
+  # images-arm64.json and program-arm64.json, so an ARM64 PC is never offered an x64 image or
+  # setup file.
   real-installer:
-    needs: approval
+    needs: [approval, hosted-kernel]
     if: inputs.part != 'install'
     name: Build the real installer (windows, ${{ matrix.runner }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-2025, arch: x64, kernel: bzImage, gfxstream: host-gfxstream-windows, renderer_job: "Build the host graphics renderer (windows, x64)", lists: "" }
-          - { runner: windows-11-arm, arch: arm64, kernel: Image, gfxstream: host-gfxstream-windows-arm64, renderer_job: "Build the host graphics renderer (windows, ARM64)", lists: "-arm64" }
+          - { runner: windows-2025, arch: x64, kernel: x86_64, gfxstream: host-gfxstream-windows, renderer_job: "Build the host graphics renderer (windows, x64)", lists: "" }
+          - { runner: windows-11-arm, arch: arm64, kernel: arm64, gfxstream: host-gfxstream-windows-arm64, renderer_job: "Build the host graphics renderer (windows, ARM64)", lists: "-arm64" }
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -2246,7 +2279,7 @@ jobs:
       REPO: ${{ github.repository }}
       PUBLISHED_REPO: thisisthepy/desktop-subsystem-for-android
       DSA_ARCH: ${{ matrix.arch }}
-      KERNEL_NAME: ${{ matrix.kernel }}
+      KERNEL_ARCH: ${{ matrix.kernel }}
       GFXSTREAM_ARTIFACT: ${{ matrix.gfxstream }}
       LISTS: ${{ matrix.lists }}
     steps:
@@ -2308,7 +2341,13 @@ jobs:
           Write-Host "dsx_gfx_backend.lib from graphics run $run ($($lib.Length) bytes)"
           "GFXSTREAM_LIB_DIR=$($lib.DirectoryName)" >> $env:GITHUB_ENV
 
-      - name: Take the kernel and the trust key from the published images
+      - name: Take the kernel built for this processor
+        uses: actions/download-artifact@v4
+        with:
+          name: hosted-kernel-${{ matrix.kernel }}
+          path: .scratch/hosted-kernel
+
+      - name: Take the trust key from the published images
         env:
           SIGNING_KEY: ${{ secrets.DSA_RELEASE_SIGNING_KEY }}
         run: |
@@ -2328,31 +2367,9 @@ jobs:
           & $tool verify $public "$published\images.json"
           if ($LASTEXITCODE -ne 0) { throw "the published image list does not verify" }
           $list = Get-Content -Raw "$published\images.json" | ConvertFrom-Json
-          $newest = $list.images | Sort-Object android_major, build | Select-Object -Last 1
-          if ($env:DSA_ARCH -eq 'x64') {
-            $kernel = $newest.files | Where-Object name -eq 'bzImage'
-            if (-not $kernel) { throw "the newest published image has no bzImage" }
-            Invoke-WebRequest -Uri $kernel.url -OutFile "$published\bzImage"
-            if ((Get-FileHash "$published\bzImage").Hash -ne $kernel.sha256.ToUpperInvariant()) { throw "the kernel does not match the signed list" }
-            $kernelFrom = "the published image $($newest.version)"
-          } else {
-            # The arm64 kernel of the newest kernel build that passed: in this repository, or
-            # in the published one when this is a fork that has run no kernel build itself.
-            $run = $null
-            foreach ($source in $env:REPO, $env:PUBLISHED_REPO) {
-              $run = gh run list --repo $source --workflow test-kernel.yml --status success --limit 20 --json databaseId --jq '.[].databaseId' |
-                Where-Object { gh api "repos/$source/actions/runs/$_/artifacts" --jq '.artifacts[].name' | Select-String -SimpleMatch -Quiet 'kernel-arm64' } |
-                Select-Object -First 1
-              if ($run) { break }
-            }
-            if (-not $run) { throw "no kernel build that passed has a kernel-arm64 artifact, so there is no arm64 kernel to package" }
-            gh run download $run --repo $source --name kernel-arm64 --dir .scratch\kernel-arm64
-            if ($LASTEXITCODE -ne 0) { throw "downloading kernel-arm64 from run $run failed" }
-            $image = Get-ChildItem -Recurse -File .scratch\kernel-arm64 | Where-Object { $_.Name -like 'Image*' -and $_.Extension -notin '.gz', '.config' } | Select-Object -First 1
-            if (-not $image -or $image.Length -eq 0) { throw "kernel-arm64 from run $run has no Image" }
-            Copy-Item $image.FullName "$published\Image"
-            $kernelFrom = "kernel build $run"
-          }
+          $kernel = (Resolve-Path .scratch\hosted-kernel\vmlinux).Path
+          if ((Get-Item $kernel).Length -eq 0) { throw "the kernel built for $env:KERNEL_ARCH is empty" }
+          $kernelFrom = "this commit, built for $env:KERNEL_ARCH"
           $major = ($list.supported_majors | Measure-Object -Maximum).Maximum
           # One patch above the newest published DSA, so it installs over that one; the
           # release of the same version later replaces it.
@@ -2363,7 +2380,7 @@ jobs:
           "PUBLIC_KEY=$public" >> $env:GITHUB_ENV
           "ANDROID_MAJOR=$major" >> $env:GITHUB_ENV
           "REAL_VERSION=$version" >> $env:GITHUB_ENV
-          "KERNEL=$published\$env:KERNEL_NAME" >> $env:GITHUB_ENV
+          "KERNEL=$kernel" >> $env:GITHUB_ENV
 
       - name: Build the real package and setup.exe
         run: >
@@ -2394,12 +2411,19 @@ jobs:
           # installed beside it.
           python -I subsystems/dsa/graphics/check_packaged_renderer.py real-admin
           if ($LASTEXITCODE -ne 0) { throw "the real package carries a gfxstream library, or its dsa-gfx.exe does not hold the renderer" }
-          $kernel = Get-ChildItem -Recurse -File real-admin -Filter $env:KERNEL_NAME | Select-Object -First 1
-          if ((Get-FileHash $kernel.FullName).Hash -ne (Get-FileHash $env:KERNEL).Hash) { throw "the package's kernel is not the published one" }
+          $kernel = Get-ChildItem -Recurse -File real-admin -Filter vmlinux | Where-Object { $_.Directory.Name -eq 'kernel' } | Select-Object -First 1
+          if (-not $kernel) { throw "the real package has no kernel\vmlinux" }
+          if ((Get-FileHash $kernel.FullName).Hash -ne (Get-FileHash $env:KERNEL).Hash) { throw "the package's kernel is not the one built for it" }
+          foreach ($name in 'dsa-kernel.exe', 'dsa-process.exe') {
+            if (-not (Get-ChildItem -Recurse -File real-admin -Filter $name)) { throw "the real package has no $name" }
+          }
+          if (Get-ChildItem -Recurse -File real-admin | Where-Object { $_.Name -in 'bzImage', 'Image' }) { throw "the real package still carries a VM's kernel" }
           if (Get-ChildItem -Recurse -File real-admin -Filter *.vhdx) { throw "the real package carries a disk" }
           $config = Get-Content -Raw (Get-ChildItem -Recurse -File real-admin -Filter dsa-hostd.json | Select-Object -First 1).FullName | ConvertFrom-Json
           Write-Host ($config | ConvertTo-Json -Depth 5)
           if ($config.test_package) { throw "the real package says it is a test package" }
+          if ($config.kernel_process.program -notlike '*\dsa-kernel.exe') { throw "the real package does not run Android on the kernel process" }
+          if ($config.kernel -notlike '*\kernel\vmlinux') { throw "the real package names the kernel $($config.kernel)" }
           if ($config.first_image.version -ne 'none') { throw "the real package names a first image" }
           if ($config.pipe_sddl) { throw "the real package widens the pipe's access" }
           foreach ($url in $config.update.list_url, $config.update.program_list_url) {

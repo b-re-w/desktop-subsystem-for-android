@@ -30,6 +30,11 @@ needs() { printf '%s\n' "${@:2}" | bash "$plan" needs "$1"; }
 [[ "$(needs installer dsx/hal/dns.rs)" == true ]] || fail "a change to the core's device layer does not make the installer"
 [[ "$(needs installer dsx/api/update.rs)" == true ]] || fail "a change to the core's local API layer does not make the installer"
 [[ "$(needs installer dsx/window/ime.rs)" == true ]] || fail "a change to the core's window layer does not make the installer"
+# The installer carries the kernel dsa-kernel.exe runs, so what it is built from makes the installer.
+[[ "$(needs installer dsx/kernel/linux/arch/hosted/kernel/setup.c)" == true ]] || fail "a change to the core's kernel does not make the installer"
+[[ "$(needs installer dsx/syscall/lib.rs)" == true ]] || fail "a change to the core's system call layer does not make the installer"
+[[ "$(needs installer dsa/kernel/hosted.config)" == true ]] || fail "a change to Android's kernel options does not make the installer"
+[[ "$(needs installer .github/actions/hosted-kernel/action.yml)" == true ]] || fail "a change to how the installer's kernel is built does not make the installer"
 [[ "$(needs installer subsystems/dsa/host/platform/windows/settings/DsaSettings/App.xaml.cs)" == true ]] \
     || fail "a settings app change does not make the installer"
 for part in image installer; do
