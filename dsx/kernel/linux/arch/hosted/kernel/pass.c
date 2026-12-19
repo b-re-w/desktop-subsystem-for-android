@@ -350,14 +350,19 @@ out:
 }
 
 bool hosted_pass_device(struct file *file, unsigned long object, unsigned long rights,
-			unsigned int command)
+			unsigned int command, unsigned long number)
 {
 	struct thread_struct *thread = &current->thread;
 
-	/* A thread whose every call comes here would make it again here, for ever. */
-	if (!passes() || thread->pass_all)
+	/*
+	 * A thread whose every call comes here, or this call, would make it again here, for ever:
+	 * the call is made once by the host's process of the thread instead.
+	 */
+	if (!passes() || thread->pass_all || number >= HOSTED_NARROWED_WORDS * BITS_PER_LONG ||
+	    test_bit(number, thread->pass_narrowed))
 		return false;
-	thread->pass_device = file;
+	/* Held until the call is made again, which may be after the file's descriptor closed. */
+	thread->pass_device = get_file(file);
 	thread->pass_object = object;
 	thread->pass_device_rights = rights;
 	thread->pass_command = command;
@@ -373,18 +378,30 @@ static bool pass_device_again(struct pt_regs *regs, unsigned long number)
 	struct thread_struct *thread = &current->thread;
 	struct file *file = thread->pass_device;
 	unsigned long arg[6];
+	bool again;
 
 	thread->pass_device = NULL;
-	if (syscall_get_return_value(current, regs) != -ERESTARTNOINTR)
-		return false;
-	/* The arguments as the call had them: its result has taken the place of one on ARM64. */
-	syscall_get_arguments(current, regs, arg);
-	if (test_bit(number, thread->pass_narrowed) ||
-	    !grant_device(arg[0], file, thread->pass_object, thread->pass_device_rights,
-			  thread->pass_command)) {
-		syscall_set_return_value(current, regs, -EOPNOTSUPP, 0);
+	if (syscall_get_return_value(current, regs) != -ERESTARTNOINTR) {
+		fput(file);
 		return false;
 	}
+	/* The arguments as the call had them: its result has taken the place of one on ARM64. */
+	syscall_get_arguments(current, regs, arg);
+	again = !test_bit(number, thread->pass_narrowed) &&
+		grant_device(arg[0], file, thread->pass_object, thread->pass_device_rights,
+			     thread->pass_command);
+	if (!again) {
+		/*
+		 * It cannot pass (the process's table is full, or the descriptor is above those
+		 * that pass): the host's process of the thread makes it once, for this call.
+		 */
+		syscall_set_return_value(current, regs, 0,
+					 hosted_device_carry(thread->pass_object, number, arg[1],
+							     arg[2]));
+		fput(file);
+		return false;
+	}
+	fput(file);
 	hosted_syscall_again(regs, false);
 	thread->changed = true;
 	return true;

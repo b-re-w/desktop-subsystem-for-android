@@ -26,11 +26,26 @@ struct file;
 bool hosted_folder_open(struct file *file, unsigned long *open);
 
 /*
- * The thread's call on `file`, a file of the host's GPU whose host number is `object`, is made
- * again by the host's kernel: the descriptor passes with `rights`, and with the request
- * `command` (0 for none). The call then returns -ERESTARTNOINTR. False when it cannot pass.
+ * The thread's call `number` on `file`, a file of the host's GPU whose host number is `object`,
+ * is made again by the host's kernel: the descriptor passes with `rights`, and with the request
+ * `command` (0 for none). The call then returns -ERESTARTNOINTR. False when it cannot pass: a
+ * thread whose every call comes here, or one whose filters may refuse the call.
  */
 bool hosted_pass_device(struct file *file, unsigned long object, unsigned long rights,
-			unsigned int command);
+			unsigned int command, unsigned long number);
+
+/*
+ * The thread's call `number` on the host GPU's object `object`, with `first` and `second` after
+ * its descriptor, made once by the host's process of the thread (kernel/device.c), for a call
+ * that does not pass. What it returned.
+ */
+long hosted_device_carry(unsigned long object, unsigned long number, unsigned long first,
+			 unsigned long second);
+
+/*
+ * The current thread, which the host let go, asked for something again: the task waits for
+ * that holding no processor (kernel/guest.c).
+ */
+void hosted_guest_away(void);
 
 #endif

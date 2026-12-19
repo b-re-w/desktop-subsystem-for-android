@@ -103,6 +103,130 @@ pub(super) fn ready(file: &File, events: u32) -> u32 {
     poll.revents as u32 & events
 }
 
+/// `struct drm_version`, which DRM_IOCTL_VERSION fills.
+#[repr(C)]
+struct Version {
+    major: i32,
+    minor: i32,
+    patch: i32,
+    name_len: usize,
+    name: *mut u8,
+    date_len: usize,
+    date: *mut u8,
+    desc_len: usize,
+    desc: *mut u8,
+}
+
+/// DRM_IOCTL_VERSION: `DRM_IOWR(0x00, struct drm_version)`.
+const DRM_IOCTL_VERSION: u32 = 0xc040_6400;
+
+/// The name of the driver of the render node `file`, as DRM_IOCTL_VERSION says it.
+pub(super) fn driver(file: &File) -> Option<String> {
+    let mut name = [0u8; 64];
+    let mut version = Version {
+        major: 0,
+        minor: 0,
+        patch: 0,
+        name_len: name.len(),
+        name: name.as_mut_ptr(),
+        date_len: 0,
+        date: std::ptr::null_mut(),
+        desc_len: 0,
+        desc: std::ptr::null_mut(),
+    };
+    // SAFETY: the structure is the request's own, and its name has room for `name_len` bytes.
+    let done = unsafe {
+        libc::ioctl(
+            file.as_raw_fd(),
+            DRM_IOCTL_VERSION as libc::Ioctl,
+            std::ptr::from_mut(&mut version),
+        )
+    };
+    if done < 0 {
+        return None;
+    }
+    let len = version.name_len.min(name.len());
+    String::from_utf8(name[..len].to_vec()).ok()
+}
+
+pub(super) fn eventfd() -> io::Result<File> {
+    // SAFETY: a plain call that makes a new descriptor of this process's own.
+    let fd = checked(unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) })?;
+    // SAFETY: made just now, and this function's own.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Whether `file` is a sync file, which the host's kernel names so in `/proc/self/fd`.
+pub(super) fn is_sync_file(file: &File) -> bool {
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .is_ok_and(|target| target.as_os_str() == "anon_inode:sync_file")
+}
+
+/// The files of a device that libdrm reads for its ids (`drmGetDevice2`).
+const ATTRIBUTES: &[&str] = &[
+    "vendor",
+    "device",
+    "subsystem_vendor",
+    "subsystem_device",
+    "revision",
+    "class",
+];
+
+/// A value that fits on one line of the facts and in a file of the guest's.
+fn one_line(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 200 && !value.chars().any(char::is_control)
+}
+
+/// The name of the bus or class a device folder of `/sys/devices` is on.
+fn subsystem(folder: &std::path::Path) -> Option<String> {
+    let link = std::fs::read_link(folder.join("subsystem")).ok()?;
+    let name = link.file_name()?.to_str()?.to_owned();
+    (one_line(&name) && !name.contains(' ')).then_some(name)
+}
+
+pub(super) fn facts(minor: u32) -> io::Result<String> {
+    use std::fmt::Write;
+    let device = std::fs::canonicalize(format!("/sys/dev/char/226:{minor}/device"))?;
+    let mut levels = vec![device.clone()];
+    // A virtio GPU's ids are its PCI device's, the folder above it, where libdrm reads them.
+    if subsystem(&device).as_deref() == Some("virtio") {
+        if let Some(parent) = device.parent().filter(|parent| subsystem(parent).is_some()) {
+            levels.insert(0, parent.to_path_buf());
+        }
+    }
+    let mut text = String::new();
+    for level in &levels {
+        let name = level.file_name().and_then(|name| name.to_str());
+        let (Some(kind), Some(name)) = (subsystem(level), name) else {
+            continue;
+        };
+        if !one_line(name) || name.contains(' ') {
+            continue;
+        }
+        let _ = writeln!(text, "device {kind} {name}");
+        for attribute in ATTRIBUTES {
+            if let Ok(value) = std::fs::read_to_string(level.join(attribute)) {
+                let value = value.trim();
+                if one_line(value) {
+                    let _ = writeln!(text, "attr {attribute} {value}");
+                }
+            }
+        }
+        if let Ok(uevent) = std::fs::read_to_string(level.join("uevent")) {
+            for line in uevent
+                .lines()
+                .filter(|line| line.contains('=') && one_line(line))
+            {
+                let _ = writeln!(text, "event {line}");
+            }
+        }
+    }
+    if text.is_empty() {
+        return Err(io::Error::from_raw_os_error(libc::ENODEV));
+    }
+    Ok(text)
+}
+
 fn checked(result: libc::c_int) -> io::Result<libc::c_int> {
     if result < 0 {
         Err(io::Error::last_os_error())
@@ -253,6 +377,16 @@ mod tests {
         assert_eq!(minor_of("renderD"), None);
         assert_eq!(minor_of("card0"), None);
         assert_eq!(minor_of("renderD12x"), None);
+    }
+
+    #[test]
+    fn fr49_a_device_line_holds_no_control_character() {
+        assert!(one_line("PCI_SLOT_NAME=0000:03:00.0"));
+        assert!(!one_line("a\nb"));
+        assert!(!one_line(""));
+        // DRM_IOCTL_VERSION's size is struct drm_version's.
+        assert_eq!(std::mem::size_of::<Version>(), 64);
+        assert_eq!(DRM_IOCTL_VERSION >> 16 & 0x3fff, 64);
     }
 
     #[test]

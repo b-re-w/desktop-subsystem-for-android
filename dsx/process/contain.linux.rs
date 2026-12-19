@@ -24,9 +24,10 @@
 //!   got around, keeps programs inside from signalling anything outside the container, and from
 //!   reaching an abstract Unix socket of the host.
 //! - **The devices the guest's devices are served from**: the GPU's nodes (`/dev/dri`), the
-//!   cameras' and codecs' Video4Linux2 nodes, `/sys` read only, where the devices are described
-//!   and the control groups are, and the sockets of the sound server, PipeWire and D-Bus, each
-//!   alone and not the folder it is in.
+//!   cameras' and codecs' Video4Linux2 nodes, also those the host makes while the container
+//!   runs, `/sys` read only, where the devices are described and the control groups are, and
+//!   the sockets of the sound server, PipeWire and D-Bus, each alone and not the folder it is
+//!   in. The host's `/dev` is held where no Landlock rule reaches, for the nodes shown later.
 //! - **A control group of its own**: a scope of the host's service manager, which counts the
 //!   memory of every program inside together and says when the computer runs short of it, with
 //!   no limit of the container's own.
@@ -49,6 +50,9 @@ use std::sync::Mutex;
 // The container's own control group.
 #[path = "contain/scope.linux.rs"]
 mod scope;
+// What the program that started a container does for it from outside.
+#[path = "contain/outside.linux.rs"]
+mod outside;
 
 /// The longest control group folder the container's process is told of.
 const GROUP_ROOM: usize = 4096;
@@ -168,8 +172,32 @@ impl Container {
             .lock()
             .unwrap_or_else(|held| held.into_inner())
             .clone();
-        let plan = Plan::new(program, arguments, &folders, self.user, io)?;
-        plan.start()
+        // Both are made before the container, so nothing the host does meanwhile is missed.
+        let devices = outside::watch_devices()
+            .map_err(|why| eprintln!("cameras the host gains are not shown to the guest: {why}"))
+            .ok();
+        let (inner, outer) = outside::opener()
+            .map_err(|why| eprintln!("the guest's pressure files cannot be opened for it: {why}"))
+            .ok()
+            .unzip();
+        let plan = Plan::new(
+            program,
+            arguments,
+            &folders,
+            self.user,
+            io,
+            inner.as_ref().map(|inner| inner.as_raw_fd()),
+        )?;
+        let (mut contained, group) = plan.start()?;
+        drop(inner);
+        contained.outside = Some(outside::follow(
+            &contained.process,
+            self.user,
+            devices,
+            outer,
+            group,
+        ));
+        Ok(contained)
     }
 }
 
@@ -179,6 +207,8 @@ pub(crate) struct Contained {
     process: OwnedFd,
     id: u32,
     ended: Mutex<Option<u32>>,
+    /// What is done for it from outside until it ends.
+    outside: Option<outside::Outside>,
 }
 
 impl Contained {
@@ -357,6 +387,12 @@ struct Plan {
     abi: i64,
     filter: Vec<libc::sock_filter>,
     io: Option<(i32, i32)>,
+    /// The container's `/dev`, a folder of its own, while the root is built.
+    devices_at: CString,
+    /// Where the host's `/dev` is held, while the root is built.
+    host_devices_at: CString,
+    /// The container's end of the socket over which pressure files are opened for it.
+    opener: Option<i32>,
 }
 
 /// Where the new root is built: a tmpfs over the host's `/tmp`, in the container's own mount
@@ -454,8 +490,8 @@ const DESCRIBED: &str = "/sys";
 /// The host's devices that the kernel's process serves the guest's from, as the host has them
 /// when the container starts: the GPU's nodes, which a folder holds, and each Video4Linux2 and
 /// media controller node, which `/dev` holds beside every other device and so are shown one
-/// by one. A camera plugged in later reaches the guest through the desktop's camera portal,
-/// which hands it over by PipeWire.
+/// by one. A node the host makes or removes later is shown or taken away as it happens
+/// (`outside.linux.rs`).
 fn served_devices() -> Vec<PathBuf> {
     let mut found = vec![PathBuf::from("/dev/dri")];
     if let Ok(dev) = std::fs::read_dir("/dev") {
@@ -578,6 +614,7 @@ impl Plan {
         folders: &[(PathBuf, Right)],
         user: User,
         io: Option<(&File, &File)>,
+        opener: Option<i32>,
     ) -> Result<Self> {
         let program = std::fs::canonicalize(program)?;
         let abi = landlock_abi()?;
@@ -669,7 +706,8 @@ impl Plan {
             .map(|argument| argument.as_ptr())
             .chain(std::iter::once(std::ptr::null()))
             .collect();
-        let environment = std::env::vars_os()
+        let mut environment = std::env::vars_os()
+            .filter(|(name, _)| name != dsx_kernel::pressure::OPENER)
             .map(|(name, value)| {
                 let mut pair = name;
                 pair.push("=");
@@ -677,6 +715,12 @@ impl Plan {
                 c_text(&pair)
             })
             .collect::<Result<Vec<_>>>()?;
+        if let Some(opener) = opener {
+            environment.push(c_text(OsStr::new(&format!(
+                "{}={opener}",
+                dsx_kernel::pressure::OPENER
+            )))?);
+        }
         let envp = environment
             .iter()
             .map(|pair| pair.as_ptr())
@@ -710,10 +754,21 @@ impl Plan {
             abi,
             filter: allowlist(),
             io: io.map(|(input, output)| (input.as_raw_fd(), output.as_raw_fd())),
+            devices_at: c_path(&root.join("dev"))?,
+            host_devices_at: c_path(
+                &root.join(
+                    outside::HOST_DEVICES
+                        .strip_prefix('/')
+                        .unwrap_or(outside::HOST_DEVICES),
+                ),
+            )?,
+            opener,
         })
     }
 
-    fn start(self) -> Result<Contained> {
+    /// Starts the program in its container: its process, and the container's control group
+    /// where it has one.
+    fn start(self) -> Result<(Contained, Option<PathBuf>)> {
         // The process says where it failed, and why, over this pipe; it closes when the program
         // starts.
         let mut pipe = [0; 2];
@@ -784,12 +839,14 @@ impl Plan {
             process,
             id: pid as u32,
             ended: Mutex::new(None),
+            outside: None,
         };
         // A host with no service manager on the bus keeps the container in this program's own
         // control group, which counts its memory with this program's.
-        let group = scope::enter(pid as u32, other_user)
-            .ok()
-            .and_then(|folder| c_path(&folder).ok())
+        let folder = scope::enter(pid as u32, other_user).ok();
+        let group = folder
+            .as_ref()
+            .and_then(|folder| c_path(folder).ok())
             .filter(|folder| folder.as_bytes_with_nul().len() <= GROUP_ROOM);
         let group = group
             .as_ref()
@@ -829,7 +886,8 @@ impl Plan {
                 format!("{what} failed: {why}{hint}"),
             ));
         }
-        Ok(contained)
+        let folder = folder.filter(|_| !group.is_empty());
+        Ok((contained, folder))
     }
 }
 
@@ -1096,6 +1154,19 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8]) -> ! {
             {
                 fail(report, Step::Root);
             }
+            // `/dev` is a folder of its own, which stays writable when the root is made read
+            // only: a node the host makes later is shown there.
+            if folder.as_bytes() == plan.devices_at.as_bytes()
+                && libc::mount(
+                    c"dsx".as_ptr(),
+                    folder.as_ptr(),
+                    c"tmpfs".as_ptr(),
+                    libc::MS_NOSUID | libc::MS_NOEXEC,
+                    c"mode=0755".as_ptr().cast(),
+                ) != 0
+            {
+                fail(report, Step::Root);
+            }
         }
         let mut source = [0u8; 32];
         for (inside, _, place) in &plan.places {
@@ -1148,6 +1219,24 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8]) -> ! {
                 }
             }
         }
+        // The host's `/dev`, which a node the host makes later is shown from. No Landlock rule
+        // lets a program inside open or list anything there. Its own mounts come with it, as a
+        // user namespace may not bind a mount without the mounts it holds.
+        let host_devices = libc::open(c"/dev".as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
+        fd_path(&mut source, host_devices);
+        if host_devices < 0
+            || libc::mkdir(plan.host_devices_at.as_ptr(), 0o700) != 0
+            || libc::mount(
+                source.as_ptr().cast(),
+                plan.host_devices_at.as_ptr(),
+                none,
+                libc::MS_BIND | libc::MS_REC,
+                std::ptr::null(),
+            ) != 0
+        {
+            fail(report, Step::Places);
+        }
+        libc::close(host_devices);
         // Mounted while the host's /proc is still there to show the host lets it be.
         if libc::mount(
             c"proc".as_ptr(),
@@ -1215,13 +1304,19 @@ unsafe fn build(plan: &Plan, report: i32, group: &[u8]) -> ! {
                 fail(report, Step::Io);
             }
         }
-        // No descriptor of this process's but the three goes into the program.
+        // No descriptor of this process's but the three, and the socket pressure files are
+        // opened over, goes into the program.
         libc::syscall(
             libc::SYS_close_range,
             3u32,
             u32::MAX,
             libc::CLOSE_RANGE_CLOEXEC,
         );
+        if let Some(opener) = plan.opener {
+            if libc::fcntl(opener, libc::F_SETFD, 0) != 0 {
+                fail(report, Step::Io);
+            }
+        }
         libc::execve(
             plan.program.as_ptr(),
             plan.argv.as_ptr(),
@@ -1322,6 +1417,13 @@ unsafe fn rules(plan: &Plan, report: i32, group: &[u8]) {
                 Place::Link(_) => {}
             }
         }
+        // The devices of `/dev`, those shown at the start and those the host makes later: used,
+        // and listed, but nothing made or removed there.
+        add(
+            c"/dev".as_ptr(),
+            READ_FILE | WRITE_FILE | READ_DIR | TRUNCATE | IOCTL_DEV,
+            report,
+        );
         add(c"/proc".as_ptr(), READ_FILE | READ_DIR, report);
         add(c"/tmp".as_ptr(), u64::MAX, report);
         // The container's control group, whose pressure file the kernel's process writes its
