@@ -51,10 +51,11 @@ static const struct vm_special_mapping thread_pages = {
 };
 
 /*
- * Sets aside `length` bytes of `mm` as `mapping`, at `hint` if they are free there. The address,
- * or an error number negated.
+ * Sets aside `length` bytes of `mm` as `mapping`: exactly at `at` when it is not 0, where the
+ * host's own pages already are and cannot move, or anywhere free otherwise. The address, or an
+ * error number negated (-EEXIST when something of the program is at `at`).
  */
-static unsigned long set_aside(struct mm_struct *mm, unsigned long hint, unsigned long length,
+static unsigned long set_aside(struct mm_struct *mm, unsigned long at, unsigned long length,
 			       vm_flags_t flags, const struct vm_special_mapping *mapping)
 {
 	struct vm_area_struct *vma;
@@ -62,7 +63,10 @@ static unsigned long set_aside(struct mm_struct *mm, unsigned long hint, unsigne
 
 	if (mmap_write_lock_killable(mm))
 		return -EINTR;
-	address = get_unmapped_area(NULL, hint, length, 0, 0);
+	if (at)
+		address = find_vma_intersection(mm, at, at + length) ? -EEXIST : at;
+	else
+		address = get_unmapped_area(NULL, 0, length, 0, 0);
 	if (!IS_ERR_VALUE(address)) {
 		vma = _install_special_mapping(mm, address, length, flags, mapping);
 		if (IS_ERR(vma))
@@ -72,19 +76,29 @@ static unsigned long set_aside(struct mm_struct *mm, unsigned long hint, unsigne
 	return address;
 }
 
+/* A thread's pages are not copied by fork: the new process's thread gets its own. */
+#define THREAD_FLAGS (VM_READ | VM_WRITE | VM_MAYREAD | VM_MAYWRITE | VM_DONTCOPY | VM_DONTDUMP)
+
 /*
- * Every program has the host's pages of its process. A program that a host process goes on
- * with has them where the old one had them, when they are free in its map, so the host's code
- * stays where it runs.
+ * Every program has the host's pages of its process. A program that a host process goes on with
+ * has them where the old one had them, since the host's code runs there and does not move, and
+ * the thread that runs it keeps its own pages where they were, since its handler's stack is
+ * there. A program whose own segments are already there cannot run in that process.
  */
 int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 {
 	struct mm_struct *mm = current->mm;
+	struct thread_struct *thread = &current->thread;
 	unsigned long length = hosted_host->host_pages << PAGE_SHIFT;
+	/* The host process goes on with this program (hosted_activate_mm). */
+	bool going_on = mm->context.host_at;
 	unsigned long address;
 
 	if (!length)
 		return 0;
+	/* A new host process makes a new host thread, whose pages are set aside when it runs. */
+	if (!going_on)
+		thread->host_pages = 0;
 	address = set_aside(mm, mm->context.host_at, length,
 			    VM_READ | VM_EXEC | VM_MAYREAD | VM_MAYEXEC | VM_DONTDUMP | VM_SEALED,
 			    &process_pages);
@@ -94,6 +108,15 @@ int arch_setup_additional_pages(struct linux_binprm *bprm, int uses_interp)
 	}
 	mm->context.host_at = address;
 	hosted_host->space_host(mm->context.space, address);
+	if (thread->host_pages) {
+		address = set_aside(mm, thread->host_pages,
+				    hosted_host->host_thread_pages << PAGE_SHIFT, THREAD_FLAGS,
+				    &thread_pages);
+		if (IS_ERR_VALUE(address)) {
+			thread->host_pages = 0;
+			return address;
+		}
+	}
 	return 0;
 }
 
@@ -113,11 +136,12 @@ bool hosted_host_thread_pages(void)
 
 	if (!length)
 		return true;
-	/* Not copied by fork: the new process's thread gets its own. */
-	address = set_aside(current->mm, 0, length,
-			    VM_READ | VM_WRITE | VM_MAYREAD | VM_MAYWRITE | VM_DONTCOPY |
-				    VM_DONTDUMP,
-			    &thread_pages);
+	/* The thread went on into a new program, and its pages with it. */
+	if (thread->host_pages) {
+		hosted_host->guest_host_pages(thread->guest, thread->host_pages);
+		return true;
+	}
+	address = set_aside(current->mm, 0, length, THREAD_FLAGS, &thread_pages);
 	if (IS_ERR_VALUE(address))
 		return false;
 	thread->host_pages = address;
@@ -125,14 +149,23 @@ bool hosted_host_thread_pages(void)
 	return true;
 }
 
+/*
+ * The task leaves `mm`, as it ends or as it runs another program. Its pages go from `mm`, which
+ * may live on as the address space of the process that made it by vfork. A task that runs another
+ * program keeps their address: where its host process goes on with the new program, its host
+ * thread's stack is still there, so the new program has the pages there too
+ * (arch_setup_additional_pages), and nothing of the program is mapped over the stack the thread's
+ * handler is on while the call runs.
+ */
 void hosted_deactivate_mm(struct task_struct *task, struct mm_struct *mm)
 {
 	unsigned long address = task->thread.host_pages;
 	struct vm_area_struct *vma;
 
-	if (!address)
+	if (!address || !mm)
 		return;
-	task->thread.host_pages = 0;
+	if (task->flags & PF_EXITING)
+		task->thread.host_pages = 0;
 	mmap_write_lock(mm);
 	vma = vma_lookup(mm, address);
 	if (vma && vma_is_special_mapping(vma, &thread_pages))

@@ -68,7 +68,7 @@ void hosted_activate_mm(struct mm_struct *prev, struct mm_struct *next)
 	    atomic_read(&prev->mm_users) == 1) {
 		hosted_host->space_pass(prev->context.space, next->context.space,
 					current->thread.guest);
-		/* The host process's own pages stay where they are, if the new program allows. */
+		/* The host process's own pages stay where they are (mm/host.c). */
 		next->context.host_at = prev->context.host_at;
 	}
 }
