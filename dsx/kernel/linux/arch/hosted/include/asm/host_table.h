@@ -448,6 +448,12 @@ struct hosted_host {
 	 */
 	long (*link_share)(unsigned long link, const unsigned long *pieces, unsigned long count, unsigned long cookie);
 	unsigned long (*link_shares_gone)(unsigned long *cookies, unsigned long capacity);
+	/*
+	 * The key of the writable disk `name` (hosted_disk_writable=), HOSTED_DISK_KEY bytes the host
+	 * was given for it, put at `key`: 0, or -ENOENT for a disk the host has no key for. The host
+	 * forgets the key once it gave it.
+	 */
+	long (*disk_key)(const char *name, unsigned long length, void *key);
 };
 
 #endif

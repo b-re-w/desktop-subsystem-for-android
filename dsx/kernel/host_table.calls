@@ -402,3 +402,7 @@ call piece_own(at: u64, space: u64)
 /// kernel may free the pieces. The host sets HOSTED_IRQ_LINK when there are any.
 call link_share(link: u64, pieces: words, count: u64, cookie: u64) -> i64
 call link_shares_gone(cookies: words_out, capacity: u64) -> u64
+/// The key of the writable disk `name` (hosted_disk_writable=), HOSTED_DISK_KEY bytes the host
+/// was given for it, put at `key`: 0, or -ENOENT for a disk the host has no key for. The host
+/// forgets the key once it gave it.
+call disk_key(name: text, length: u64, key: bytes_out) -> i64

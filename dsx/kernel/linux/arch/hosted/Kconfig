@@ -107,9 +107,22 @@ config NR_CPUS
 config HOSTED_DISK
 	bool "Disks that are files of the host"
 	depends on BLOCK && FS_DAX
+	select CRYPTO_LIB_AES
+	select CRYPTO_LIB_SHA512
 	help
 	  Files in the folders the host shares can be disks to read only, named on the kernel's
-	  command line. A file system on one uses the host's own pages of the file.
+	  command line. A file system on one uses the host's own pages of the file. A disk the
+	  guest writes is encrypted with a key the host gives for it.
+
+config HOSTED_DATA
+	bool "The guest's data, with what its files hold in files of the host"
+	depends on EXT4_FS && FS_ENCRYPTION
+	help
+	  A file system (hosted_data) laid over a folder of an ext4: the names, owners, labels
+	  and the rest of every file stay in the ext4, and what a regular file holds is in a
+	  file of a folder the host shares, encrypted as the ext4 would keep it. Those files are
+	  read and written past the host's cache, and the bytes a program reads are in that
+	  program's memory alone, not in the kernel's.
 
 config HOSTED_TEST_BPF
 	bool "Test what runs BPF's programs as the kernel starts"

@@ -32,8 +32,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    FILE_FLAG_NO_BUFFERING, FILE_ID_BOTH_DIR_INFO, FILE_NAME_OPENED, FILE_READ_ATTRIBUTES,
+    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, SYNCHRONIZE, VOLUME_NAME_NT, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Ioctl::{
@@ -52,6 +52,8 @@ pub(super) enum For {
     Reading,
     Writing,
     Both,
+    /// Read and written past the host's cache.
+    Direct,
     /// Its times and whether it may be written.
     Changing,
 }
@@ -64,11 +66,14 @@ pub(super) fn open(path: &Path, purpose: For) -> Result<File> {
             For::Looking => FILE_READ_ATTRIBUTES,
             For::Reading => GENERIC_READ,
             For::Writing => GENERIC_WRITE | FILE_READ_ATTRIBUTES,
-            For::Both => GENERIC_READ | GENERIC_WRITE,
+            For::Both | For::Direct => GENERIC_READ | GENERIC_WRITE,
             For::Changing => FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
         })
         // Without it the host opens no folder.
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .custom_flags(match purpose {
+            For::Direct => FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_NO_BUFFERING,
+            _ => FILE_FLAG_BACKUP_SEMANTICS,
+        })
         .open(path)
 }
 

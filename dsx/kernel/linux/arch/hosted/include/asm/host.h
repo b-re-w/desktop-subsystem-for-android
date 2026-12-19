@@ -50,6 +50,8 @@ struct hosted_about {
 /* What a file is opened to do (file_open), either or both, and the place of its end. */
 #define HOSTED_READ	1UL
 #define HOSTED_WRITE	2UL
+/* With both: read and written past the host's cache, in whole sectors at their places. */
+#define HOSTED_DIRECT	4UL
 #define HOSTED_END	(~0UL)
 /* A time that is to stay as it is (file_set_times). */
 #define HOSTED_STAYS	LONG_MIN
@@ -134,6 +136,9 @@ struct hosted_network {
  * generated from dsx/kernel/host_table.calls, as the host's side is.
  */
 #include <asm/host_table.h>
+
+/* How many bytes the key of a disk is (disk_key). */
+#define HOSTED_DISK_KEY	32
 
 /* A piece of the kernel's memory, which the host gives a process as a whole. */
 #define HOSTED_PIECE_SHIFT	16
