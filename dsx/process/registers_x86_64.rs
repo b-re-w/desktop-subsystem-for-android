@@ -150,3 +150,29 @@ pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn st
 
 const _: () = assert!(x86_64::USER_START % dsx_memory::PAGE == 0);
 const _: () = assert!(x86_64::USER_END % dsx_memory::PAGE == 0);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn fr48_a_frame_carries_every_register_of_the_kernel_it_names_and_back() {
+        let registers: Registers = std::array::from_fn(|place| 0x100 + place as u64);
+        let frame = to_frame(&registers);
+        for (word, &place) in frame.iter().zip(&IN_KERNEL) {
+            assert_eq!(*word, registers[place]);
+        }
+        assert!(frame[IN_KERNEL.len()..].iter().all(|&word| word == 0));
+
+        let mut back: Registers = [0; spaces::REGISTERS];
+        from_frame(&frame, &mut back);
+        for place in 0..spaces::REGISTERS {
+            // The kernel says these itself: a guest thread's frame has none of them.
+            let kernels = [spaces::ORIG_AX, spaces::CS, spaces::SS].contains(&place);
+            assert_eq!(back[place], if kernels { 0 } else { registers[place] });
+        }
+        let named: BTreeSet<usize> = IN_KERNEL.iter().copied().collect();
+        assert_eq!(named.len(), IN_KERNEL.len(), "a register is named twice");
+    }
+}
