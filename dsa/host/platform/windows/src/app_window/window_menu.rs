@@ -5,12 +5,12 @@
 //! shows the Windows 11 menu instead ([`crate::compositor::fluent_menu`]), the one the tray
 //! and the widgets use, with UI Automation: Windows' own items (Restore, Move, Size, Minimize,
 //! Maximize, and Close with Alt+F4), enabled as Windows enables them, then, after a separator,
-//! the Android window menu ([`super::system_menu`]). Choosing an item posts the
+//! the guest's window menu ([`super::system_menu`]). Choosing an item posts the
 //! `WM_SYSCOMMAND` Windows' menu would have posted, so Move and Size run Windows' own move and
-//! size loops and the Android items go where they always went.
+//! size loops and the guest's items go where they always went.
 //!
 //! A single click on the icon opens the menu, as in Windows 11's own apps, and sends nothing
-//! to Android. A double click on the icon closes the window, as it does in every Win32 app:
+//! to the guest. A double click on the icon closes the window, as it does in every Win32 app:
 //! the first click has opened the menu, which takes the second press, so a second press on
 //! the icon within the double click time closes the window as Windows' own menu does
 //! ([`second_click_closes`]).
@@ -339,8 +339,8 @@ fn item(id: u32, marked: &str) -> MenuItem {
 /// (Restore only for a maximized or minimized window, Move only for one that is not maximized,
 /// Size and Maximize only for one the user may resize and that is not maximized or minimized,
 /// Minimize only for one that is not minimized), Close with its shortcut after a separator,
-/// then the Android window menu after another. Each item's id is the `WM_SYSCOMMAND` it posts.
-pub fn entries(state: &WindowState, text: &WindowText, android: &MenuText) -> Vec<MenuEntry> {
+/// then the guest's window menu after another. Each item's id is the `WM_SYSCOMMAND` it posts.
+pub fn entries(state: &WindowState, text: &WindowText, guest: &MenuText) -> Vec<MenuEntry> {
     let sizable = state.resizable && !state.maximized && !state.minimized;
     let mut entries = vec![
         MenuEntry::Item(
@@ -367,11 +367,11 @@ pub fn entries(state: &WindowState, text: &WindowText, android: &MenuText) -> Ve
                 .with_shortcut(text.close_shortcut),
         ),
     ];
-    for android_item in system_menu::items(state.new_window) {
-        match system_menu::label(android, android_item) {
+    for guest_item in system_menu::items(state.new_window) {
+        match system_menu::label(guest, guest_item) {
             None => entries.push(MenuEntry::Separator),
             Some(marked) => entries.push(MenuEntry::Item(item(
-                system_menu::command(android_item),
+                system_menu::command(guest_item),
                 marked,
             ))),
         }
@@ -379,7 +379,7 @@ pub fn entries(state: &WindowState, text: &WindowText, android: &MenuText) -> Ve
     entries
 }
 
-/// Whether the Android part of `hwnd`'s system menu has New window: the app supports several
+/// Whether the guest part of `hwnd`'s system menu has New window: the app supports several
 /// windows ([`system_menu::apply`] keeps it so).
 ///
 /// # Safety
@@ -659,7 +659,7 @@ mod tests {
             ]
         );
         let items: Vec<&MenuItem> = menu.iter().filter_map(MenuEntry::item).collect();
-        // Each item posts the system command Windows' menu posts, the Android ones theirs.
+        // Each item posts the system command Windows' menu posts, the guest's ones theirs.
         let ids: Vec<u32> = items.iter().map(|item| item.id).collect();
         assert_eq!(
             ids[..6],
@@ -774,7 +774,7 @@ mod tests {
             }
             let menu = entries(&normal, &text, &system_menu::menu_text(language));
             assert_eq!(menu.len(), english_menu.len(), "{language:?}");
-            // Windows' items and the Android ones together: every item has its key, the
+            // Windows' items and the guest's ones together: every item has its key, the
             // first such letter in its label (the one underlined), and no two share one.
             let mut keys = Vec::new();
             for item in menu.iter().filter_map(MenuEntry::item) {
