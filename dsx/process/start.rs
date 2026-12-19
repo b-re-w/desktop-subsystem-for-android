@@ -6,6 +6,8 @@
 /// one line the new process reads from its input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Start {
+    /// The process's handle of the piece of the pool that holds its queue of changes. It is
+    /// given every other piece it reaches through that queue.
     pub pool: usize,
     pub pool_len: u64,
     pub channel: [usize; 3],

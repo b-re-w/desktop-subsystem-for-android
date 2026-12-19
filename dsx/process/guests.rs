@@ -297,6 +297,30 @@ impl Guests {
         }
     }
 
+    /// Has the process of `thread`, which waits in the kernel, have the pieces of the kernel's
+    /// memory that hold the `len` bytes from `at`, for it to read or write them itself. `false`
+    /// when the thread or its process is gone.
+    fn reach(&self, thread: u64, at: u64, len: u64) -> bool {
+        let Some((space, _)) = self.thread(thread) else {
+            return false;
+        };
+        let Some(memory) = self.memory.get() else {
+            return false;
+        };
+        let end = at.saturating_add(len).min(memory.len());
+        if let Some(its) = self.space(space) {
+            let mut its = locked(&its);
+            let mut piece = at - at % VIEW;
+            // The process is given a piece as a page of it is mapped there; the pages are not
+            // mapped, so a change that maps none brings each piece.
+            while piece < end {
+                its.wants(piece);
+                piece += VIEW;
+            }
+        }
+        self.applied_by(thread, space)
+    }
+
     /// The process of `space`, when the kernel's process may read and write its own pages in its
     /// memory ([`Space::own_reachable`]). The caller holds `moving`.
     fn reachable(&self, space: u64) -> Option<Arc<Guest>> {
@@ -368,6 +392,13 @@ impl Space {
         let Some(change) = self.for_process(change) else {
             return true;
         };
+        if !self.give_for(change) {
+            return false;
+        }
+        // A piece asked for alone went in with what `give_for` queued.
+        if matches!(change, Change::Give { .. }) {
+            return true;
+        }
         let Some(queue) = &self.queue else {
             return false;
         };
@@ -426,6 +457,73 @@ impl Space {
             at,
             access,
         })
+    }
+
+    /// Has the process be given the piece at `piece` of the kernel's memory, behind every change
+    /// before.
+    fn wants(&mut self, piece: u64) {
+        let has = (self.guest.as_ref()).is_some_and(|guest| {
+            (self.memory.piece(piece)).is_some_and(|(_, made)| guest.has_piece(piece, made))
+        });
+        if !has {
+            self.change(Change::Give {
+                at: piece,
+                handle: 0,
+            });
+        }
+    }
+
+    /// Queues the pieces of the kernel's memory that the process needs for `change` and does
+    /// not have: it maps only the pieces that hold pages it reaches. `false` when the queue has
+    /// no room for them and the change.
+    fn give_for(&mut self, change: Change) -> bool {
+        let (at, pages) = match change {
+            Change::Map { at, pages, .. } | Change::Bring { at, pages, .. } => (at, pages),
+            // One the kernel's side asked for ([`Space::wants`]): the piece itself comes here.
+            Change::Give { at, .. } => (at, 1),
+            _ => return true,
+        };
+        let (Some(guest), Some(queue)) = (self.guest.clone(), &self.queue) else {
+            return false;
+        };
+        let end = (at + pages * PAGE).min(self.memory.len());
+        let mut wanted = Vec::new();
+        let mut piece = at - at % VIEW;
+        while piece < end {
+            if self.memory.piece(piece).is_none() {
+                // The kernel committed the pages before it named them; a piece that went since
+                // is made again, as the kernel's own touch would.
+                let _ = (self.memory).commit(piece, VIEW.min(self.memory.len() - piece));
+            }
+            match self.memory.piece(piece) {
+                Some((handle, made)) if !guest.has_piece(piece, made) => {
+                    wanted.push((piece, handle, made))
+                }
+                _ => {}
+            }
+            piece += VIEW;
+        }
+        if wanted.is_empty() {
+            return true;
+        }
+        // A piece and a stale one it replaces take two places each, and the change one more.
+        if queue.room() < wanted.len() as u64 * 2 + 1 {
+            return false;
+        }
+        for (piece, handle, made) in wanted {
+            if guest.has_any_piece(piece) {
+                guest.piece_taken(piece);
+                queue.push(Change::Take { at: piece });
+            }
+            // A process that ended needs no piece; its change goes nowhere either.
+            if let Ok(theirs) = guest.give_piece(piece, handle, made) {
+                queue.push(Change::Give {
+                    at: piece,
+                    handle: theirs,
+                });
+            }
+        }
+        true
     }
 
     /// Moves late changes into the queue while it has room. `true` when none is left.
@@ -602,6 +700,23 @@ impl Spaces for Guests {
         true
     }
 
+    fn pieces_gone(&self, gone: &[(u64, u64)]) {
+        let spaces: Vec<Arc<Mutex<Space>>> = self.held().spaces.values().cloned().collect();
+        for space in spaces {
+            let mut space = locked(&space);
+            let Some(guest) = space.guest.clone() else {
+                continue;
+            };
+            for &(at, made) in gone {
+                // The process lets go of it once it has detached what it had of it: the host
+                // has the memory back then.
+                if guest.piece_gone(at, made) {
+                    space.change(Change::Take { at });
+                }
+            }
+        }
+    }
+
     fn drop_pages(&self, at: u64, pages: u64) {
         let Some(owners) = self.owners.get() else {
             return;
@@ -770,6 +885,16 @@ impl Spaces for Guests {
             return;
         }
         let (changes_at, changes_pages) = (next.queue_at, next.queue_pages);
+        // The process has the new queue's piece through the old queue, before it reads the new
+        // one.
+        old.wants(changes_at - changes_at % VIEW);
+        if !old.catch_up(&known.channel) {
+            return;
+        }
+        known.channel.reply(Reply::Apply);
+        if known.channel.next() != Some(Request::Applied) {
+            return;
+        }
         // The thread waits in the kernel, in the call that brings the new program.
         known.channel.reply(Reply::Renew {
             changes_at,
@@ -934,6 +1059,9 @@ impl Spaces for Guests {
 
     fn extended(&self, thread: u64, at: u64, capacity: u64) -> Option<(u64, u64)> {
         self.ready(at, capacity);
+        if !self.reach(thread, at, capacity) {
+            return None;
+        }
         let (_, known) = self.thread(thread)?;
         let known = locked(&known);
         known
@@ -946,6 +1074,9 @@ impl Spaces for Guests {
     }
 
     fn set_extended(&self, thread: u64, at: u64, len: u64) -> bool {
+        if !self.reach(thread, at, len) {
+            return false;
+        }
         let Some((_, known)) = self.thread(thread) else {
             return false;
         };

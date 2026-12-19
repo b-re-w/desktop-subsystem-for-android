@@ -17,6 +17,10 @@
 //! says so when it maps the page, has it brought into the pool before anybody else reaches it,
 //! and says when it is free. Such a page stays while it is not attached: the kernel also
 //! detaches a page to learn whether it is used.
+//!
+//! The pages of the pool that the process does reach are in pieces of the pool it was given
+//! ([`Change::Give`]), each memory of its own to the compartment, until it lets go of them
+//! ([`Change::Take`]).
 
 use crate::file::View;
 use crate::own::Own;
@@ -106,6 +110,13 @@ pub enum Change {
     /// The process's own pages that the kernel has at `at` are free, and what is in them is
     /// lost. They are not attached any more.
     Drop { pages: u64, at: u64 },
+    /// The process is given the piece of the pool that holds `at` ([`Pool::piece`]): `handle`
+    /// is its own handle of it, which it is to close. It comes before any change that has the
+    /// process reach a page of that piece.
+    Give { at: u64, handle: u64 },
+    /// The process lets go of the piece of the pool that holds `at`. Nothing of it is attached
+    /// any more.
+    Take { at: u64 },
 }
 
 /// What an attached page is a page of.
@@ -191,7 +202,25 @@ impl AddressSpace {
         match run.from {
             // SAFETY: the pages are inside the pool, which this address space keeps alive,
             // and the pool's view does not move.
-            Source::Pool => unsafe { to.attach(start, self.shared(), run.at, len, run.access) },
+            Source::Pool => {
+                // Each piece of the pool is memory of its own, which the process was given.
+                let mut done = 0;
+                while done < len {
+                    let at = run.at + done;
+                    let piece = at - at % VIEW;
+                    let here = (piece + VIEW - at).min(len - done);
+                    let memory = Memory {
+                        base: self.pool.address(piece),
+                        len: VIEW.min(self.pool.len() - piece),
+                        write: true,
+                    };
+                    // SAFETY: the piece is mapped here until the process lets go of it, which
+                    // detaches its pages first.
+                    unsafe { to.attach(start + done, memory, at - piece, here, run.access) }?;
+                    done += here;
+                }
+                Ok(())
+            }
             Source::Own => {
                 let Some(own) = &self.own else {
                     return Err(std::io::Error::other("the process has no pages of its own").into());
@@ -211,15 +240,6 @@ impl AddressSpace {
                 }
                 Ok(())
             }
-        }
-    }
-
-    /// The pool, as this process has it.
-    fn shared(&self) -> Memory {
-        Memory {
-            base: self.pool.address(0),
-            len: self.pool.len(),
-            write: true,
         }
     }
 
@@ -328,6 +348,26 @@ impl AddressSpace {
                         own.drop_pages(at, pages * PAGE)?;
                         self.dropped = true;
                     }
+                }
+                Change::Give { at, handle } => {
+                    assert!(at % VIEW == 0 && at < self.pool.len());
+                    // SAFETY: the kernel's process made the handle for this process alone.
+                    #[cfg(windows)]
+                    unsafe { self.pool.give(at, handle as usize) }?;
+                    // A host whose processes map the pool whole has every piece.
+                    #[cfg(not(windows))]
+                    let _ = handle;
+                }
+                Change::Take { at } => {
+                    assert!(at % VIEW == 0 && at < self.pool.len());
+                    let memory = Memory {
+                        base: self.pool.address(at),
+                        len: VIEW.min(self.pool.len() - at),
+                        write: true,
+                    };
+                    to.release(memory)?;
+                    #[cfg(windows)]
+                    self.pool.take(at)?;
                 }
                 Change::Unmap { guest, pages } => {
                     assert!(guest % PAGE == 0 && pages > 0);

@@ -50,12 +50,9 @@ fn change(number: u64) -> Change {
 fn fr48_changes_arrive_in_order_and_once_through_another_view_of_the_pool() {
     let pool = Arc::new(Pool::create(16 * PAGE).unwrap());
     pool.commit(4 * PAGE, PAGE).unwrap();
-    // SAFETY: the handle is this process's own, and the second view is leaked, so only
-    // `pool` closes it.
-    let other = Arc::new(unsafe { Pool::open(pool.handle(), pool.len()).unwrap() });
+    let other = Arc::new(opened(&pool));
     let kernel = Changes::new(pool, 4 * PAGE, 1);
-    let process = Changes::new(other.clone(), 4 * PAGE, 1);
-    std::mem::forget(other);
+    let process = Changes::new(other, 4 * PAGE, 1);
 
     assert!(process.take().is_empty());
     // More rounds than the queue is long, so the records wrap.
@@ -106,4 +103,34 @@ fn fr44_changes_count_as_applied_once_the_process_is_done_with_them() {
     assert_eq!(applied, 0);
     assert_eq!(queue.applied(), 3);
     assert_eq!(queue.apply(|taken| taken.len()), 0);
+}
+
+/// Another view of `pool` in this process, as a guest process has it: given each piece of it
+/// that is committed now, through a handle of its own.
+fn opened(pool: &dsx_memory::Pool) -> dsx_memory::Pool {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let there = dsx_memory::Pool::open(pool.len()).unwrap();
+    for at in (0..pool.len()).step_by(dsx_memory::VIEW as usize) {
+        let Some((handle, _)) = pool.piece(at) else {
+            continue;
+        };
+        let mut own: HANDLE = std::ptr::null_mut();
+        // SAFETY: a second handle of this process to the same piece.
+        let done = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                handle as HANDLE,
+                GetCurrentProcess(),
+                &mut own,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        assert_ne!(done, 0);
+        // SAFETY: the handle was made above for this view alone.
+        unsafe { there.give(at, own as usize) }.unwrap();
+    }
+    there
 }

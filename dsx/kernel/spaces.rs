@@ -91,6 +91,11 @@ pub trait Spaces: Sync {
     /// The `pages` pages from `at` are free: no space has them, and their bytes are lost.
     fn drop_pages(&self, _at: u64, _pages: u64) {}
 
+    /// The pieces of the kernel's memory at these places, each with its number
+    /// ([`dsx_memory::Pool::piece`]), are gone: every page of them was free. A process that was
+    /// given one lets go of it.
+    fn pieces_gone(&self, _gone: &[(u64, u64)]) {}
+
     /// The kernel has no use for the space any more. Nothing of it is named again. With
     /// `shared`, another space may have pages that this one had, and the bytes of those are
     /// brought into the kernel's memory first.

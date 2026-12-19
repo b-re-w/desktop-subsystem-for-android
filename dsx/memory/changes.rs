@@ -24,6 +24,9 @@ const FILE: u64 = 1 << 9;
 const OWN: u64 = 1 << 10;
 const BRING: u64 = 1 << 11;
 const DROP: u64 = 1 << 12;
+// A piece of the pool, given with the handle in the first field, or taken back.
+const GIVE: u64 = 1 << 13;
+const TAKE: u64 = 1 << 14;
 
 fn bits(access: Access) -> u64 {
     (if access.read { READ } else { 0 })
@@ -109,6 +112,8 @@ impl Changes {
             Change::Unmap { guest, pages } => (guest, pages, 0, 0),
             Change::Bring { guest, pages, at } => (guest, pages, at, BRING),
             Change::Drop { pages, at } => (0, pages, at, DROP),
+            Change::Give { at, handle } => (handle, 0, at, GIVE),
+            Change::Take { at } => (0, 0, at, TAKE),
         };
         for (field, value) in [guest, pages, at, flags].into_iter().enumerate() {
             self.record(written, field as u64)
@@ -117,6 +122,15 @@ impl Changes {
         self.word(0)
             .store(written.wrapping_add(1), Ordering::Release);
         true
+    }
+
+    /// How many more changes the queue takes now.
+    pub fn room(&self) -> u64 {
+        let (written, read) = (
+            self.word(0).load(Ordering::Relaxed),
+            self.word(1).load(Ordering::Acquire),
+        );
+        self.capacity.saturating_sub(written.wrapping_sub(read))
     }
 
     /// How many changes were queued since the queue was made.
@@ -195,6 +209,10 @@ impl Changes {
                 Change::Bring { guest, pages, at }
             } else if flags & DROP != 0 {
                 Change::Drop { pages, at }
+            } else if flags & GIVE != 0 {
+                Change::Give { at, handle: guest }
+            } else if flags & TAKE != 0 {
+                Change::Take { at }
             } else {
                 Change::Unmap { guest, pages }
             });

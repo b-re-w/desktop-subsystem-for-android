@@ -1,9 +1,10 @@
 //! The pool: the memory a guest's kernel hands out as pages.
 //!
-//! The kernel's process makes it, and every guest process opens the same one, so a page has
-//! one place in host memory however many processes use it. The pool takes address space for
-//! its whole length at once and host memory only for the pages that were committed, so a
-//! guest that uses little costs the host little.
+//! The kernel's process makes it. A page has one place in host memory however many processes
+//! use it: a guest process is given the pieces of the pool that hold the pages it shares with
+//! others, and maps those alone. The pool takes address space for its whole length at once, and
+//! host memory only for the pieces that hold pages in use, so a guest that uses little costs the
+//! host little.
 
 use crate::PAGE;
 #[cfg(windows)]
@@ -67,7 +68,8 @@ impl Pool {
     }
 
     /// This process's handle of the pool. Another process opens the pool from a handle of its
-    /// own to the same thing, which whoever started it gives it ([`crate::Peer::give`]).
+    /// own to the same thing, which whoever started it gives it.
+    #[cfg(not(windows))]
     pub fn handle(&self) -> usize {
         self.host.handle()
     }
@@ -78,35 +80,72 @@ impl Pool {
     ///
     /// `handle` is this process's own handle of a pool of `len` bytes, from [`Pool::handle`]
     /// of the process that made it, and nothing else uses or closes it.
+    #[cfg(not(windows))]
     pub unsafe fn open(handle: usize, len: u64) -> Result<Self> {
         Ok(Self {
             // SAFETY: the caller's contract.
             host: unsafe { host::Section::open(handle, len)? },
             len,
             room: 0,
-            #[cfg(windows)]
+        })
+    }
+
+    /// Addresses for a pool of `len` bytes that another process made, with none of its pieces
+    /// yet: the process is given each piece it is to reach ([`Pool::give`]).
+    #[cfg(windows)]
+    pub fn open(len: u64) -> Result<Self> {
+        Ok(Self {
+            host: host::Section::open(len)?,
+            len,
+            room: 0,
             files: Mutex::default(),
         })
     }
 
-    /// Gives up this process's view of the pool until [`Pool::come_back`]. The host keeps page
-    /// tables for a view, about 2 MiB of memory where pages all over a pool are used, and
-    /// counts a 512th of its length as memory the process may need. The pages stay as they
-    /// are, and the view's addresses stay set aside.
+    /// The piece of [`crate::VIEW`] bytes that holds the page at `at`, as this process has it:
+    /// its handle here, and a number no other piece of this process had. `None` when it has none.
+    /// The handle stays this pool's: another process is given a duplicate ([`crate::Peer::give`]).
+    #[cfg(windows)]
+    pub fn piece(&self, at: u64) -> Option<(usize, u64)> {
+        self.check(at, 1).ok()?;
+        self.host.piece(at)
+    }
+
+    /// Maps the piece whose handle is `handle` where the piece that holds `at` goes, in place of
+    /// what this process had there.
     ///
     /// # Safety
     ///
-    /// The pool was opened ([`Pool::open`]), and until it is back nobody reaches its pages in
-    /// this process, be it through the pool or through a compartment.
+    /// `handle` is this process's own handle of that piece of a pool of this length, from
+    /// [`Pool::piece`] of the process that made it, and nothing else uses or closes it.
     #[cfg(windows)]
-    pub unsafe fn leave(&self) -> Result<()> {
-        self.host.leave()
+    pub unsafe fn give(&self, at: u64, handle: usize) -> Result<()> {
+        self.check(at, 1)?;
+        // SAFETY: the caller's contract.
+        unsafe { self.host.give(at, handle) }
     }
 
-    /// Has the view be there again, at the same addresses, if it is not.
+    /// Lets go of the piece that holds `at`, if this process has it. Nothing in this process
+    /// reaches its pages any more, through the pool or a compartment.
     #[cfg(windows)]
-    pub fn come_back(&self) -> Result<()> {
-        self.host.come_back()
+    pub fn take(&self, at: u64) -> Result<()> {
+        self.check(at, 1)?;
+        self.host.take(at).map(drop)
+    }
+
+    /// As [`Pool::discard`], for the process that made the pool, and returns where each piece
+    /// is that went whole, with its number ([`Pool::piece`]). Another process that has such a
+    /// piece keeps its memory until it lets go of it ([`Pool::take`]).
+    #[cfg(windows)]
+    pub fn give_back(&self, at: u64, len: u64) -> Result<Vec<(u64, u64)>> {
+        self.check(at, len)?;
+        if at % PAGE != 0 || len % PAGE != 0 {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "pages are given back whole",
+            ));
+        }
+        self.host.discard(at, len)
     }
 
     /// The pool's length in bytes.
@@ -139,7 +178,7 @@ impl Pool {
         from: u64,
         write: bool,
     ) -> Result<u64> {
-        let piece = self.piece(at)?;
+        let piece = self.room_piece(at)?;
         if from % crate::VIEW != 0 || from >= file.len() {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -159,7 +198,7 @@ impl Pool {
     /// stays so.
     #[cfg(windows)]
     pub fn hide_file(&self, at: u64) -> Result<()> {
-        let piece = self.piece(at)?;
+        let piece = self.room_piece(at)?;
         let mut files = self.files();
         files.remove(&piece);
         self.host.hide_file(piece)
@@ -170,7 +209,7 @@ impl Pool {
     #[cfg(windows)]
     pub fn file_at(&self, at: u64) -> Option<(u32, u64)> {
         let inside = at % crate::VIEW;
-        let piece = self.piece(at - inside).ok()?;
+        let piece = self.room_piece(at - inside).ok()?;
         self.files()
             .get(&piece)
             .map(|(file, from)| (*file, from + inside))
@@ -183,7 +222,7 @@ impl Pool {
 
     /// Where in the room the piece at `at` is.
     #[cfg(windows)]
-    fn piece(&self, at: u64) -> Result<u64> {
+    fn room_piece(&self, at: u64) -> Result<u64> {
         match at.checked_sub(self.len) {
             Some(piece) if piece < self.room && piece % crate::VIEW == 0 => Ok(piece),
             _ => Err(Error::new(
@@ -256,8 +295,10 @@ impl Pool {
     }
 
     /// Gives the host back the memory of the whole pages from `at` for `len` bytes. What was
-    /// in them is lost: they read as zeros, stay committed, and take host memory again when
-    /// they are next touched. The kernel's process does this when it frees pages.
+    /// in them is lost: they read as zeros, and take host memory again when they are next
+    /// touched. A piece of [`crate::VIEW`] bytes that they cover whole is not committed any
+    /// more: the host has back what it set aside for it too, and the next commit makes it
+    /// anew. The kernel's process does this when it frees pages.
     ///
     /// The host keeps a page's memory for as long as any process still holds the page, through
     /// its own view of the pool or attached to a compartment. So the pages are detached from
@@ -274,6 +315,9 @@ impl Pool {
         if len == 0 {
             return Ok(());
         }
+        #[cfg(windows)]
+        return self.host.discard(at, len).map(drop);
+        #[cfg(not(windows))]
         self.host.discard(at, len, at + len < self.len)
     }
 

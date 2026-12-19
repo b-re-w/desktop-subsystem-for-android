@@ -1,7 +1,7 @@
 //! Who gets to hold a pool, and what the host keeps for it.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, PAGE};
+use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, PAGE, VIEW};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
 use windows_sys::Win32::System::ProcessStatus::{
@@ -60,12 +60,85 @@ fn nfr1_a_pool_commits_only_what_is_used() {
     pool.write(5 * PART, &[7; PART as usize]).unwrap();
     pool.write(8 * PART, &[8; PART as usize]).unwrap();
     pool.discard(0, 8 * PART + PAGE).unwrap();
-    assert_eq!(pool.committed(), 3 * PART, "nothing more is there for it");
+    assert_eq!(
+        pool.committed(),
+        2 * PART,
+        "a part that is free as a whole is committed no more"
+    );
     let mut there = [1; PART as usize];
-    pool.read(5 * PART, &mut there).unwrap();
-    assert!(there.iter().all(|&byte| byte == 0));
     pool.read(8 * PART, &mut there).unwrap();
     assert_eq!((there[0], there[PAGE as usize]), (0, 8));
+    pool.commit(5 * PART, PART).unwrap();
+    pool.read(5 * PART, &mut there).unwrap();
+    assert!(
+        there.iter().all(|&byte| byte == 0),
+        "made again, with nothing of before"
+    );
+}
+
+/// A piece of the pool that the kernel frees as a whole goes, and with it what the host set
+/// aside for it. Each is its own, so freeing one costs the same however many there are.
+#[test]
+fn nfr1_a_piece_that_is_free_as_a_whole_goes_back_with_its_commit() {
+    let pool = Pool::create(64 * VIEW).unwrap();
+    pool.commit(0, 64 * VIEW).unwrap();
+    assert_eq!(pool.committed(), 64 * VIEW);
+    let (_, first) = pool.piece(3 * VIEW).expect("committed");
+    let gone = pool.give_back(2 * VIEW + PAGE, 3 * VIEW).unwrap();
+    assert_eq!(gone.len(), 2, "only the pieces covered whole go: {gone:?}");
+    assert_eq!(gone[0], (3 * VIEW, first));
+    assert_eq!(gone[1].0, 4 * VIEW);
+    assert!(pool.piece(3 * VIEW).is_none() && pool.piece(4 * VIEW).is_none());
+    assert_eq!(pool.committed(), 62 * VIEW);
+    assert!(!pool.parts().is_null());
+    pool.commit(3 * VIEW, PAGE).unwrap();
+    let (_, again) = pool.piece(3 * VIEW).expect("made again");
+    assert_ne!(
+        again, first,
+        "a piece made again is told apart from the one before"
+    );
+    assert_eq!(pool.committed(), 63 * VIEW);
+}
+
+/// A process that opened the pool maps the pieces it is given and nothing else of it.
+#[test]
+fn fr48_a_process_maps_only_the_pieces_of_the_pool_it_is_given() {
+    let pool = Pool::create(16 * VIEW).unwrap();
+    pool.commit(0, 16 * VIEW).unwrap();
+    pool.write(5 * VIEW + 8, b"given").unwrap();
+    let there = Pool::open(pool.len()).unwrap();
+    assert_eq!(mapped(&there, 16), 0, "nothing at first");
+    give(&pool, &there, 5 * VIEW);
+    assert_eq!(mapped(&there, 16), 1);
+    let mut read = [0; 5];
+    there.read(5 * VIEW + 8, &mut read).unwrap();
+    assert_eq!(&read, b"given");
+    there.take(5 * VIEW).unwrap();
+    assert_eq!(mapped(&there, 16), 0, "taken back");
+    assert!(
+        there.commit(0, PAGE).is_err(),
+        "only the maker makes pieces"
+    );
+}
+
+/// How many of the first `pieces` pieces of `pool` this process has a view of.
+fn mapped(pool: &Pool, pieces: u64) -> usize {
+    use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_MAPPED};
+    (0..pieces)
+        .filter(|&piece| {
+            // SAFETY: zeros are a value of the type, and the call fills it.
+            let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the address is only asked about.
+            let told = unsafe {
+                VirtualQuery(
+                    pool.address(piece * VIEW).cast(),
+                    &mut about,
+                    size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            told != 0 && about.Type == MEM_MAPPED
+        })
+        .count()
 }
 
 /// What a discard costs does not depend on how large the pool is. Were it to, each of these
@@ -87,6 +160,8 @@ fn nfr1_giving_pages_back_costs_the_same_in_a_large_pool() {
     let took = began.elapsed();
     assert!(took < std::time::Duration::from_millis(200), "{took:?}");
     for &at in &chunks {
+        // The piece went as a whole; the kernel's touch would make it again.
+        pool.commit(at, CHUNK).unwrap();
         let mut there = [1; CHUNK as usize + 1];
         pool.read(at, &mut there).unwrap();
         assert!(there[..CHUNK as usize].iter().all(|&byte| byte == 0));
@@ -221,15 +296,16 @@ fn nfr1_pages_are_given_back_whole_and_only_inside_the_pool() {
     pool.discard(0, 0).unwrap();
 }
 
-/// Another view of `pool`, as a guest process opens one from a handle it was given.
-fn opened(pool: &Pool) -> Pool {
+/// Gives `there` the piece of `pool` at `at`, as a guest process is given one.
+fn give(pool: &Pool, there: &Pool, at: u64) {
     use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS};
+    let (handle, _) = pool.piece(at).expect("committed");
     let mut own: HANDLE = std::ptr::null_mut();
-    // SAFETY: a second handle of this process to the same pool.
+    // SAFETY: a second handle of this process to the same piece.
     let done = unsafe {
         DuplicateHandle(
             GetCurrentProcess(),
-            pool.handle() as HANDLE,
+            handle as HANDLE,
             GetCurrentProcess(),
             &mut own,
             0,
@@ -239,7 +315,18 @@ fn opened(pool: &Pool) -> Pool {
     };
     assert_ne!(done, 0);
     // SAFETY: the handle was made above for this view alone.
-    unsafe { Pool::open(own as usize, pool.len()) }.unwrap()
+    unsafe { there.give(at, own as usize) }.unwrap();
+}
+
+/// Another view of `pool`, as a guest process has it, given every piece that is committed.
+fn opened(pool: &Pool) -> Pool {
+    let there = Pool::open(pool.len()).unwrap();
+    for at in (0..pool.len()).step_by(VIEW as usize) {
+        if pool.piece(at).is_some() {
+            give(pool, &there, at);
+        }
+    }
+    there
 }
 
 #[test]
@@ -260,41 +347,15 @@ fn fr48_a_process_that_opened_a_pool_runs_no_code_in_it() {
 #[test]
 fn fr52_a_process_the_owner_starts_does_not_inherit_the_pool() {
     let pool = Pool::create(4 * PAGE).unwrap();
+    pool.commit(0, PAGE).unwrap();
+    let (handle, _) = pool.piece(0).expect("committed");
     let mut flags = 0;
     // SAFETY: the handle is the pool's own and open; the call writes its flags.
-    let read = unsafe { GetHandleInformation(pool.handle() as HANDLE, &mut flags) };
+    let read = unsafe { GetHandleInformation(handle as HANDLE, &mut flags) };
     assert_ne!(read, 0);
     assert_eq!(
         flags & HANDLE_FLAG_INHERIT,
         0,
         "a process is given the pool, it does not come with being started"
     );
-}
-
-#[test]
-fn nfr1_a_view_that_left_is_back_at_its_addresses_with_what_others_wrote() {
-    let pool = Pool::create(64 * PAGE).unwrap();
-    pool.commit(0, 2 * PAGE).unwrap();
-    pool.write(8, b"before").unwrap();
-    let there = opened(&pool);
-    let at = there.address(0);
-    for word in [b"first!", b"second"] {
-        // SAFETY: nobody else knows of this view.
-        unsafe {
-            there.leave().unwrap();
-            there.leave().unwrap();
-        }
-        pool.write(8, word).unwrap();
-        there.come_back().unwrap();
-        there.come_back().unwrap();
-        assert_eq!(there.address(0), at);
-        let mut read = [0; 6];
-        there.read(8, &mut read).unwrap();
-        assert_eq!(&read, word);
-        there.write(PAGE, word).unwrap();
-        pool.read(PAGE, &mut read).unwrap();
-        assert_eq!(&read, word);
-    }
-    // SAFETY: as above. One that is away goes too.
-    unsafe { there.leave().unwrap() };
 }

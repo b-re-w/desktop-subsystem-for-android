@@ -1,5 +1,5 @@
 //! A window on Windows: a placeholder for the whole range, from which a page is split off and
-//! replaced by a view of that page of the pool's section. A view is one page, so that any
+//! replaced by a view of that page of its piece of the pool. A view is one page, so that any
 //! page of the pool can follow any other; hiding a page puts its placeholder back.
 
 use crate::{Access, PAGE};
@@ -30,12 +30,10 @@ struct Shown {
     of: Vec<u64>,
 }
 
-/// A page of a section and how it may be used, as one number. A handle fits in 32 bits.
-fn what(pool: usize, from: u64, access: Access) -> u64 {
-    (pool as u64) << 32
-        | (from / PAGE) << 2
-        | u64::from(access.execute) << 1
-        | u64::from(access.write)
+/// A page of a piece of a pool and how it may be used, as one number: the piece's number (which
+/// no other piece had), the page's place in it, and the access.
+fn what(made: u64, from: u64, access: Access) -> u64 {
+    made << 6 | (from / PAGE) << 2 | u64::from(access.execute) << 1 | u64::from(access.write)
 }
 
 // SAFETY: the range is raw addresses reached through pointers the callers answer for, and
@@ -75,14 +73,7 @@ impl Range {
         self.base
     }
 
-    pub(crate) fn show(
-        &self,
-        at: u64,
-        pool: usize,
-        from: u64,
-        len: u64,
-        access: Access,
-    ) -> Result<()> {
+    pub(crate) fn show(&self, at: u64, pieces: &[(usize, u64, u64)], access: Access) -> Result<()> {
         let protection = match (access.write, access.execute) {
             (false, false) => PAGE_READONLY,
             (true, false) => PAGE_READWRITE,
@@ -91,11 +82,11 @@ impl Range {
         };
         let mut shown = self.shown.lock().unwrap_or_else(|held| held.into_inner());
         let Shown { views, of } = &mut *shown;
-        for page in 0..len / PAGE {
-            let index = (at / PAGE + page) as usize;
+        for (page, &(section, from, made)) in pieces.iter().enumerate() {
+            let index = at as usize / PAGE as usize + page;
             // SAFETY: the page is inside this window, as `Window` checked.
             let address = unsafe { self.base.add(index * PAGE as usize) };
-            let what = what(pool, from + page * PAGE, access);
+            let what = what(made, from, access);
             if views[index / 64] & 1 << (index % 64) != 0 {
                 // Another thread may be using a page that stays: it must not go for a moment.
                 if of[index] == what {
@@ -119,14 +110,14 @@ impl Range {
                     return Err(Error::last_os_error());
                 }
             }
-            // SAFETY: the page is a placeholder of exactly one page, and `pool` is a section
-            // that holds the page, as `Window` checked.
+            // SAFETY: the page is a placeholder of exactly one page, and `section` is a piece of
+            // a pool that holds the page, as `Window` found.
             let view = unsafe {
                 MapViewOfFile3(
-                    pool as HANDLE,
+                    section as HANDLE,
                     GetCurrentProcess(),
                     address.cast(),
-                    from + page * PAGE,
+                    from,
                     PAGE as usize,
                     MEM_REPLACE_PLACEHOLDER,
                     protection,

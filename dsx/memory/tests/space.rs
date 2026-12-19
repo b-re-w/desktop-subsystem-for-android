@@ -2,7 +2,7 @@
 //! is the same memory in every view.
 #![cfg(windows)]
 
-use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, PAGE};
+use dsx_memory::{Access, AddressSpace, Attach, Change, Memory, Pool, PAGE, VIEW};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -13,6 +13,8 @@ const AT: u64 = 0x40_0000;
 struct Recorder {
     pool_base: usize,
     calls: RefCell<Vec<String>>,
+    /// Where each memory that was released begins in the pool, and its length.
+    released: RefCell<Vec<(u64, u64)>>,
 }
 
 impl Attach for Recorder {
@@ -51,7 +53,9 @@ impl Attach for Recorder {
         Ok(())
     }
 
-    fn release(&self, _memory: Memory) -> std::io::Result<()> {
+    fn release(&self, memory: Memory) -> std::io::Result<()> {
+        let at = (memory.base as usize).wrapping_sub(self.pool_base) as u64;
+        self.released.borrow_mut().push((at, memory.len));
         Ok(())
     }
 }
@@ -72,6 +76,106 @@ fn map(guest: u64, pages: u64, at: u64, access: Access) -> Change {
         at: at * PAGE,
         access,
     }
+}
+
+/// A process is given the pieces of the pool that hold pages it has, and each is memory of its
+/// own to the compartment: pages that run across two pieces are attached from each, and a piece
+/// taken back is released and no part of the process any more.
+#[test]
+fn fr48_a_process_attaches_only_the_pieces_of_the_pool_it_was_given() {
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(0, 4 * VIEW).unwrap();
+    pool.write(2 * VIEW - PAGE, b"one").unwrap();
+    pool.write(2 * VIEW, b"two").unwrap();
+    let there = Arc::new(Pool::open(pool.len()).unwrap());
+    let compartment = Recorder {
+        pool_base: there.address(0) as usize,
+        ..Recorder::default()
+    };
+    let mut space = AddressSpace::new(there.clone());
+    let give = |at: u64| Change::Give {
+        at,
+        handle: duplicate(pool.piece(at).unwrap().0) as u64,
+    };
+    let last = 2 * VIEW / PAGE - 1;
+    space
+        .apply(
+            &compartment,
+            &[
+                give(VIEW),
+                give(2 * VIEW),
+                map(AT, 2, last, Access::READ_WRITE),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        *compartment.calls.borrow(),
+        [
+            format!("attach 0x400000+1 pool {last} rw"),
+            format!("attach 0x401000+1 pool {} rw", last + 1),
+        ]
+    );
+    let mut read = [0; 3];
+    there.read(2 * VIEW, &mut read).unwrap();
+    assert_eq!(&read, b"two");
+    assert_eq!(pieces(&there), [VIEW, 2 * VIEW], "no other piece is mapped");
+
+    space
+        .apply(
+            &compartment,
+            &[
+                Change::Unmap {
+                    guest: AT,
+                    pages: 2,
+                },
+                Change::Take { at: VIEW },
+            ],
+        )
+        .unwrap();
+    assert_eq!(*compartment.released.borrow(), [(VIEW, VIEW)]);
+    assert_eq!(pieces(&there), [2 * VIEW]);
+}
+
+/// A second handle of this process to what `handle` names.
+fn duplicate(handle: usize) -> usize {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut own: HANDLE = std::ptr::null_mut();
+    // SAFETY: a second handle of this process to the same thing.
+    let done = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            handle as HANDLE,
+            GetCurrentProcess(),
+            &mut own,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    assert_ne!(done, 0);
+    own as usize
+}
+
+/// Where the pieces of `pool` are that this process has a view of.
+fn pieces(pool: &Pool) -> Vec<u64> {
+    use windows_sys::Win32::System::Memory::{VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_MAPPED};
+    (0..pool.len())
+        .step_by(VIEW as usize)
+        .filter(|&at| {
+            // SAFETY: zeros are a value of the type, and the call fills it.
+            let mut about: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+            // SAFETY: the address is only asked about.
+            let told = unsafe {
+                VirtualQuery(
+                    pool.address(at).cast(),
+                    &mut about,
+                    size_of::<MEMORY_BASIC_INFORMATION>(),
+                )
+            };
+            told != 0 && about.Type == MEM_MAPPED
+        })
+        .collect()
 }
 
 #[test]
@@ -254,17 +358,12 @@ fn fr48_a_pool_opened_from_its_handle_is_the_same_memory() {
     let pool = Pool::create(16 * PAGE).unwrap();
     pool.commit(2 * PAGE, PAGE).unwrap();
     pool.write(2 * PAGE + 5, b"shared").unwrap();
-    // Within one process the two views cannot both own the handle, so the second is never
-    // dropped.
-    // SAFETY: the handle is this process's own, and `other` is leaked, so only `pool` closes
-    // it.
-    let other =
-        std::mem::ManuallyDrop::new(unsafe { Pool::open(pool.handle(), pool.len()).unwrap() });
+    let other = opened(&pool);
     let mut read = [0; 6];
     other.read(2 * PAGE + 5, &mut read).unwrap();
     assert_eq!(&read, b"shared");
-    // A page committed through one view is there in the other.
-    other.commit(9 * PAGE, PAGE).unwrap();
+    // A page the maker committed in a piece the other has is there in the other.
+    pool.commit(9 * PAGE, PAGE).unwrap();
     other.write(9 * PAGE, b"later").unwrap();
     pool.copy(9 * PAGE, 2 * PAGE, 5).unwrap();
     pool.read(2 * PAGE, &mut read).unwrap();
@@ -278,4 +377,34 @@ fn fr48_a_pool_refuses_what_is_outside_it() {
     assert!(pool.commit(3 * PAGE, 2 * PAGE).is_err());
     assert!(pool.write(4 * PAGE - 2, b"abc").is_err());
     assert!(pool.read(u64::MAX, &mut [0]).is_err());
+}
+
+/// Another view of `pool` in this process, as a guest process has it: given each piece of it
+/// that is committed now, through a handle of its own.
+fn opened(pool: &dsx_memory::Pool) -> dsx_memory::Pool {
+    use windows_sys::Win32::Foundation::{DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let there = dsx_memory::Pool::open(pool.len()).unwrap();
+    for at in (0..pool.len()).step_by(dsx_memory::VIEW as usize) {
+        let Some((handle, _)) = pool.piece(at) else {
+            continue;
+        };
+        let mut own: HANDLE = std::ptr::null_mut();
+        // SAFETY: a second handle of this process to the same piece.
+        let done = unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                handle as HANDLE,
+                GetCurrentProcess(),
+                &mut own,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            )
+        };
+        assert_ne!(done, 0);
+        // SAFETY: the handle was made above for this view alone.
+        unsafe { there.give(at, own as usize) }.unwrap();
+    }
+    there
 }

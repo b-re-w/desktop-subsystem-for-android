@@ -13,7 +13,7 @@
 use crate::socket::HostSocket;
 use crate::Start;
 use crate::{names, proxy};
-use dsx_memory::{AddressSpace, Changes, Pool};
+use dsx_memory::{AddressSpace, Changes, Pool, VIEW};
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, Stops, SyscallTrap};
 use std::io::BufRead;
@@ -31,8 +31,9 @@ pub const FAILED: i32 = 125;
 /// 70 KiB of the stack. What a thread does not use is address space and no memory.
 const HOST_STACK: usize = 256 << 10;
 
-/// How long all threads of the process wait before it gives up its compartment and its view of
-/// the pool. The two are a few MiB of the computer's memory. To make them again takes about
+/// How long all threads of the process wait before it gives up its compartment, a few MiB of
+/// the computer's memory. It maps only the pieces of the pool it was given, which cost the
+/// host page tables for those pieces alone, and keeps them. To make it again takes about
 /// 10 ms, so a process that works every few seconds keeps them. That a wait is a long one is
 /// nothing that happens: only the time says it, so the wait itself ends once for this, and then
 /// goes on for as long as it takes.
@@ -89,8 +90,12 @@ fn run(start: Start) -> Result<i32, Failure> {
     // SAFETY: the kernel's process made these handles for this process alone, and nothing
     // else here uses them.
     let (pool, channel, control, stops) = unsafe {
+        let pool = Pool::open(start.pool_len)?;
+        // The piece that holds the queue is the first one the process has; the queue gives it
+        // the others.
+        pool.give(start.changes_at - start.changes_at % VIEW, start.pool)?;
         (
-            Arc::new(Pool::open(start.pool, start.pool_len)?),
+            Arc::new(pool),
             Channel::open(start.channel, Channel::SPIN)?,
             Channel::open(start.control, Channel::SPIN)?,
             Stops::open(start.stops)?,
@@ -98,7 +103,7 @@ fn run(start: Start) -> Result<i32, Failure> {
     };
     let changes = Changes::new(pool.clone(), start.changes_at, start.changes_pages);
     let process = Arc::new(Process {
-        compartment: Compartment::over(SyscallTrap::Target, pool.clone())?,
+        compartment: Compartment::new(SyscallTrap::Target)?,
         memory: Mutex::new((
             AddressSpace::with_own(pool.clone(), (start.own_at != 0).then_some(start.own_at)),
             changes,

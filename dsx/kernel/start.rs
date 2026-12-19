@@ -1254,7 +1254,22 @@ extern "sysv64" fn kernel_map(address: u64, pages: u64, at: u64, access: u32) ->
 
 /// 1 when the host has back the memory of the kernel's `len` bytes from byte `at`.
 extern "sysv64" fn memory_free(at: u64, len: u64) -> u64 {
-    u64::from(mapped().is_some_and(|mapped| mapped.memory.discard(at, len).is_ok()))
+    let Some(mapped) = mapped() else {
+        return 0;
+    };
+    #[cfg(windows)]
+    {
+        let Ok(gone) = mapped.memory.give_back(at, len) else {
+            return 0;
+        };
+        // The processes that have one of those pieces let go of it too.
+        if let (Some(spaces), false) = (spaces(), gone.is_empty()) {
+            spaces.pieces_gone(&gone);
+        }
+        1
+    }
+    #[cfg(not(windows))]
+    u64::from(mapped.memory.discard(at, len).is_ok())
 }
 
 /// Has `length` bytes of the kernel's memory from byte `at` be there before it touches them.

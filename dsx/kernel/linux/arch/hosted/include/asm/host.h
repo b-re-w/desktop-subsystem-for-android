@@ -341,6 +341,8 @@ struct hosted_host {
 	 * The kernel has no use for `length` bytes of its memory from byte `at` now, whole pages
 	 * that no address space has any more. What is in them is lost, and the host uses their
 	 * memory for something else until the kernel touches them again: they are zeroes then.
+	 * A part of 64 KiB that is free as a whole is not ready any more (memory_ready): the host
+	 * has back what it set aside for it too, and every guest process lets go of it.
 	 * Returns 0 when the host kept them.
 	 */
 	unsigned long (*memory_free)(unsigned long at, unsigned long length);
