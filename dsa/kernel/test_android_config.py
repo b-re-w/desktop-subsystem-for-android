@@ -532,7 +532,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         build = BUILD.read_text()
         self.assertIn('--memory-profile) extra+=("$kernel_dir/android-memory-profile.config")', build)
         self.assertNotRegex(build, r'fragments=\([^)]*android-memory-profile\.config')
-        image = Path(__file__).parents[1] / "guest"
+        image = Path(__file__).parents[2] / "subsystems" / "dsa" / "guest"
         self.assertIn('"/proc/allocinfo"', (image / "channeld" / "src" / "memory_report.rs").read_text())
         self.assertIn("(allow dsa_memory_report proc_allocinfo (file (read open getattr)))",
                       (image / "image" / "sepolicy" / "channeld.cil").read_text())
@@ -811,7 +811,7 @@ class AndroidKernelConfigTests(unittest.TestCase):
         version = re.search(r"(\d+)\.(\d+)", tag)
         self.assertIsNotNone(version, tag)
         self.assertGreaterEqual((int(version.group(1)), int(version.group(2))), (6, 12), tag)
-        image = Path(__file__).parent.parent / "guest" / "image"
+        image = Path(__file__).parents[2] / "subsystems" / "dsa" / "guest" / "image"
         # Each image is a file on the user's add-on disk (and, for one boot after an update, the
         # copy an older DSA kept in /data), or the default translator in /system.
         images = {

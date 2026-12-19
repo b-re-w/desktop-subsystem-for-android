@@ -138,9 +138,12 @@ config HOSTED_TEST_BPF
 
 config HOSTED_TEST_MEMORY
 	bool "Test that the records of free memory go back to the host"
+	depends on PAGE_REPORTING
 	help
-	  Checks, once as the kernel starts, that it has all its memory from the start and that
-	  the records of a free block go back to the host. For a kernel that is made to be tested.
+	  Checks, once as the kernel starts, that it has all its memory from the start, that
+	  the records of a free block go back to the host, and that an allocation which needs the
+	  free blocks the host is being told of waits for them and gets them. For a kernel that is
+	  made to be tested.
 
 source "kernel/Kconfig.hz"
 
