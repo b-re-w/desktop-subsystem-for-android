@@ -15,6 +15,18 @@
 //! tells nobody when a socket is made, so the program tells. This process hears that as its
 //! listening socket being ready; nothing looks on a timer. Only the program's keeper may connect
 //! to it: the socket's file lets its owner alone in, and who connected is checked again.
+//!
+//! A program whose queue of connections is full takes no more for now, and Linux says so to a
+//! connect that does not wait (`EAGAIN`). The connect that waits sleeps on the program's own
+//! socket until it takes one, but no descriptor of another process's can be told that: a Unix
+//! stream socket that is not connected is always ready to be written, and the program's
+//! listening socket is never. So the program says it, as it says that it listens: it keeps the
+//! connection to `<name>.listens` open for as long as it listens ([`Listening`]). When a
+//! connection of the guest found its queue full, this process asks over it, and the program
+//! answers once it has taken what waited ([`Listening::has_room`]); the connection is tried again
+//! then, and the guest's waits meanwhile, as Windows waits for a pipe. The program's end of it
+//! ends when the program does, which is heard too. A program that keeps no such connection is
+//! not waited for: it would never say it.
 
 use super::{Carrier, Keeper, Link, Presence, Program};
 use std::collections::HashMap;
@@ -24,7 +36,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 /// What runs once a descriptor is ready, with `true`, or once nothing waits for it any more, with
 /// `false`.
@@ -33,9 +45,17 @@ pub(crate) type Done = Box<dyn FnOnce(bool) + Send>;
 /// The kernel's error number for what was given up (`ECONNABORTED`).
 pub(crate) const ABORTED: i32 = 103;
 
-/// How long a program of the host that tells the kernel's process that it listens again waits
-/// for room, in seconds, as long as Windows waits for a pipe.
+/// How long a program of the host that tells the kernel's process that it listens again, or this
+/// process opening a program's socket for its own use, waits for room, in seconds, as long as
+/// Windows waits for a pipe. Linux itself wakes the connect that waits once there is room.
 const BUSY_SECONDS: i64 = 5;
+
+/// What this process says over a program's [`Listening`]: a connection of the guest found its
+/// queue full.
+const ASK: u8 = b'?';
+
+/// What a program says back: it has taken what waited.
+const ROOM: u8 = b'!';
 
 /// The number of the eventfd that wakes the loop for what was given up.
 const WAKE: u64 = 0;
@@ -181,6 +201,9 @@ struct WatchState {
     fd: Option<OwnedFd>,
     read: Option<Done>,
     write: Option<Done>,
+    /// What waits for word from elsewhere ([`Watch::told`]), which the descriptor does not give:
+    /// Linux is asked nothing for it.
+    told: Option<Done>,
 }
 
 /// One descriptor in the loop, and what waits for it.
@@ -261,11 +284,33 @@ impl Watch {
         Ok(())
     }
 
+    /// Has `done` run once [`Watch::told`] is called, or with `false` when it is given up. Only one
+    /// thing waits so at a time.
+    fn when_told(&self, done: Done) -> io::Result<()> {
+        let mut state = locked(&self.state);
+        if state.fd.is_none() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        if state.told.is_some() {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        state.told = Some(done);
+        Ok(())
+    }
+
+    /// Runs what waits for word from elsewhere, if anything does, with `true`.
+    fn told(&self) {
+        let done = locked(&self.state).told.take();
+        if let Some(done) = done {
+            done(true);
+        }
+    }
+
     /// What waits is given up: it runs on the loop's thread, with `false`.
     pub(crate) fn cancel(&self) {
         let given_up = {
             let mut state = locked(&self.state);
-            [state.read.take(), state.write.take()]
+            [state.read.take(), state.write.take(), state.told.take()]
         };
         self.looped.defer(given_up.into_iter().flatten().collect());
     }
@@ -470,15 +515,33 @@ fn unix_socket(at_once: bool) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn connect_to(fd: &OwnedFd, path: &Path) -> io::Result<()> {
+fn connect_to(fd: RawFd, path: &Path) -> io::Result<()> {
     let (address, length) = socket_address(path)?;
     // SAFETY: an address as long as is said.
-    let made =
-        unsafe { libc::connect(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) };
+    let made = unsafe { libc::connect(fd, std::ptr::from_ref(&address).cast(), length) };
     if made == -1 {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Has a connect of `fd`, which waits in calls, wait for room at most as long as Windows waits
+/// for a pipe: Linux wakes it once the program takes a connection.
+fn wait_for_room(fd: &OwnedFd) {
+    let wait = libc::timeval {
+        tv_sec: BUSY_SECONDS,
+        tv_usec: 0,
+    };
+    // SAFETY: a value of the size given.
+    unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDTIMEO,
+            std::ptr::from_ref(&wait).cast(),
+            size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
 }
 
 /// The user that the host's own service runs as (root), as this process's user namespace shows
@@ -528,25 +591,112 @@ fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
         }
 }
 
-/// A connection to the program at `place`, when it belongs to `keeper`.
-fn connected(place: &str, keeper: Keeper) -> io::Result<OwnedFd> {
-    let fd = unix_socket(true)?;
-    // A program whose queue of connections is full is not waited for: Linux says so at once and
-    // has no event for when the queue has room again. It took no one, as one that is not there.
-    connect_to(&fd, Path::new(place))?;
-    if !kept_by(fd.as_raw_fd(), keeper) {
-        return Err(io::ErrorKind::PermissionDenied.into());
-    }
-    Ok(fd)
+/// Connects `link` to the program of `program`, whose word `returns` hears. The connect does not
+/// wait: a Unix socket connects at once, or says that the program's queue is full, or that
+/// nobody is there. With a full queue the connection waits for the program to say it has room
+/// ([`Listening::has_room`]), on the socket it will have; the guest gives up waiting by ending
+/// it.
+pub(super) fn carry(link: &Arc<Link>, program: &Program, returns: Option<&Returns>) {
+    let busy = match unix_socket(true).and_then(Busy::new) {
+        Ok(busy) => busy,
+        Err(_) => return link.refused(),
+    };
+    let watch = busy.watch();
+    // To wait for the program counts as writing: the socket is not closed meanwhile, and ending
+    // the connection gives the wait up (`Pipe::cancel`).
+    link.state().writing = true;
+    let _ = link.carrier.set(Box::new(Pipe(busy)));
+    attempt(Asking {
+        link: link.clone(),
+        watch,
+        place: program.place.as_str().into(),
+        keeper: program.keeper,
+        heard: returns.map(|returns| returns.heard.clone()),
+    });
 }
 
-/// Connects to the program of `program` for `link`. The connect does not wait: a Unix socket
-/// connects at once or not at all.
-pub(super) fn carry(link: &Arc<Link>, program: &Program) {
-    let made = connected(&program.place, program.keeper).and_then(Busy::new);
-    match made {
-        Ok(busy) => link.answered(Box::new(Pipe(busy))),
-        Err(_) => link.refused(),
+/// A connection of the guest's to a program of the host, until the program took it.
+struct Asking {
+    link: Arc<Link>,
+    /// Its socket's, which is not connected yet.
+    watch: Arc<Watch>,
+    place: Arc<str>,
+    keeper: Keeper,
+    /// What hears the program's word.
+    heard: Option<Arc<Heard>>,
+}
+
+/// Connects `asking`, or has it wait for the program's word that it has room, or refuses it.
+///
+/// Nothing is missed between a connect that found the queue full and the wait: the connect is
+/// tried again when the program said something since it began. And the program is asked before
+/// the connect whose full queue makes this wait: the queue only gets room when the program takes
+/// a connection, after that, and it answers the question once it has.
+fn attempt(asking: Asking) {
+    let path = Path::new(&*asking.place).to_owned();
+    loop {
+        let (words, asked) = (asking.heard.as_ref()).map_or((0, false), |heard| {
+            let room = heard.room();
+            (room.words, room.asked)
+        });
+        let made = asking.watch.with(|fd| connect_to(fd, &path));
+        let error = match made {
+            Some(Ok(())) => {
+                let kept = asking.watch.with(|fd| kept_by(fd, asking.keeper));
+                return match kept {
+                    Some(true) => asking.link.taken(),
+                    _ => asking.link.refused(),
+                };
+            }
+            Some(Err(error)) => error.raw_os_error(),
+            // Closed: the guest gave the connection up.
+            None => return asking.link.refused(),
+        };
+        // Nobody is there, or the program never says when it has room.
+        let Some(heard) = asking.heard.clone().filter(|_| error == Some(libc::EAGAIN)) else {
+            return asking.link.refused();
+        };
+        let mut room = heard.room();
+        let Some(line) = &room.line else {
+            drop(room);
+            return asking.link.refused();
+        };
+        if room.words != words {
+            continue;
+        }
+        if !asked {
+            if !room.asked {
+                // Unless it is full of questions the program has not read yet, or it is gone,
+                // which is heard as its end.
+                let _ = line.with(|fd| put(fd, &ASK, 1));
+                room.asked = true;
+            }
+            continue;
+        }
+        let link = asking.link.clone();
+        let state = link.state();
+        // The guest gave it up already.
+        if state.over {
+            drop(state);
+            drop(room);
+            return link.refused();
+        }
+        let watch = asking.watch.clone();
+        room.waiting.retain(|waits| waits.strong_count() > 0);
+        room.waiting.push(Arc::downgrade(&watch));
+        let waits = watch.when_told(Box::new(move |told| {
+            if told {
+                attempt(asking);
+            } else {
+                asking.link.refused();
+            }
+        }));
+        drop(state);
+        drop(room);
+        if waits.is_err() {
+            link.refused();
+        }
+        return;
     }
 }
 
@@ -558,9 +708,25 @@ pub(super) fn over(pipe: usize) -> io::Result<Box<dyn Carrier>> {
 }
 
 /// Opens a connection to the program at `place` for this process's own use, as a connection of
-/// the guest's is opened: not waiting in calls, and only when the program belongs to `keeper`.
+/// the guest's is opened: not waiting in calls, and only when the program belongs to `keeper`. A
+/// program whose queue is full is waited for in this call, as on Windows, as long as Windows
+/// waits for a pipe.
 pub fn open_own(place: &str, keeper: Keeper) -> io::Result<OwnedFd> {
-    connected(place, keeper)
+    let fd = unix_socket(false)?;
+    wait_for_room(&fd);
+    connect_to(fd.as_raw_fd(), Path::new(place))?;
+    if !kept_by(fd.as_raw_fd(), keeper) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    // SAFETY: an open descriptor of this function's.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags == -1
+        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(fd)
 }
 
 /// A connection over a Unix socket, or another descriptor that reads and writes bytes.
@@ -652,7 +818,7 @@ fn listens_socket(path: &Path) -> io::Result<OwnedFd> {
             return Err(error);
         }
         let probe = unix_socket(true)?;
-        match connect_to(&probe, path) {
+        match connect_to(probe.as_raw_fd(), path) {
             Err(gone) if gone.raw_os_error() == Some(libc::ECONNREFUSED) => {
                 std::fs::remove_file(path)?;
             }
@@ -684,19 +850,42 @@ struct Heard {
     socket: Busy,
     presence: Arc<Presence>,
     keeper: Keeper,
+    room: Mutex<Room>,
+}
+
+/// What the program says about room for connections, and who waits for it.
+#[derive(Default)]
+struct Room {
+    /// The connection the program said it listens over, which it keeps as long as it does
+    /// ([`Listening`]). Without one, it never says when it has room.
+    line: Option<Busy>,
+    /// How often it said anything since this process began: that it has room, that it listens
+    /// again, or that it is gone.
+    words: u64,
+    /// It was asked whether it has room since it last said anything.
+    asked: bool,
+    /// The sockets of connections that wait for its next word ([`Watch::when_told`]).
+    waiting: Vec<Weak<Watch>>,
 }
 
 impl Drop for Returns {
     fn drop(&mut self) {
         // What waits ends as given up, and nothing waits again.
         self.heard.socket.close();
+        let line = self.heard.room().line.take();
+        drop(line);
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
 impl Heard {
-    /// Takes everyone who connected: each of the program's keeper says it listens.
-    fn came(&self) {
+    fn room(&self) -> MutexGuard<'_, Room> {
+        locked(&self.room)
+    }
+
+    /// Takes everyone who connected: each of the program's keeper says it listens, and keeps
+    /// the connection to say more over it.
+    fn came(self: &Arc<Self>) {
         loop {
             let taken = self.socket.with(|fd| {
                 // SAFETY: plain values; who connected is not asked for.
@@ -712,13 +901,100 @@ impl Heard {
             let Some(Ok(taken)) = taken.map(|fd| checked(fd as isize)) else {
                 return;
             };
-            // SAFETY: made just now, and this function's own. Closing it is the whole word.
+            // SAFETY: made just now, and this function's own.
             let taken = unsafe { OwnedFd::from_raw_fd(taken as RawFd) };
             if kept_by(taken.as_raw_fd(), self.keeper) {
+                self.keep(taken);
                 self.presence.listens();
             }
         }
     }
+
+    /// Keeps the program's connection `line` in place of the one before, and hears it. A
+    /// program that listens again has room too.
+    fn keep(self: &Arc<Self>, line: OwnedFd) {
+        let line = Busy::new(line).ok();
+        let watch = line.as_ref().map(Busy::watch);
+        // Kept before it is heard: a word or its end comes only for the line that is kept.
+        let before = std::mem::replace(&mut self.room().line, line);
+        drop(before);
+        if let Some(watch) = watch {
+            if hear_line(watch.clone(), Arc::downgrade(self)).is_err() {
+                self.line_ended(&watch);
+            }
+        }
+        self.spoke();
+    }
+
+    /// The program said something, or its line ended: whoever waited tries again.
+    fn spoke(&self) {
+        let waiting = {
+            let mut room = self.room();
+            room.words += 1;
+            room.asked = false;
+            std::mem::take(&mut room.waiting)
+        };
+        for watch in waiting.iter().filter_map(Weak::upgrade) {
+            watch.told();
+        }
+    }
+
+    /// The line of `watch` ended: the program is gone, or does not say when it has room any more.
+    fn line_ended(&self, watch: &Arc<Watch>) {
+        let line = {
+            let mut room = self.room();
+            let kept = (room.line.as_ref()).is_some_and(|line| Arc::ptr_eq(&line.0, watch));
+            if !kept {
+                return;
+            }
+            room.line.take()
+        };
+        drop(line);
+        self.spoke();
+    }
+}
+
+/// Has the loop say when the program says something over `watch`, its line, or when it ends.
+fn hear_line(watch: Arc<Watch>, heard: Weak<Heard>) -> io::Result<()> {
+    let again = watch.clone();
+    watch.when(
+        false,
+        Box::new(move |ready| {
+            // Closed meanwhile: another line was kept, or nothing is heard any more.
+            let Some(heard) = heard.upgrade().filter(|_| ready) else {
+                return;
+            };
+            let (mut said, mut open) = (false, true);
+            loop {
+                let mut bytes = [0u8; 64];
+                let got = again.with(|fd| {
+                    // SAFETY: room of the size given, this frame's.
+                    checked(unsafe {
+                        libc::recv(fd, bytes.as_mut_ptr().cast(), 64, libc::MSG_DONTWAIT)
+                    })
+                });
+                match got {
+                    Some(Ok(0)) | None => open = false,
+                    // Each byte says it has room.
+                    Some(Ok(_)) => {
+                        said = true;
+                        continue;
+                    }
+                    Some(Err(libc::EINTR)) => continue,
+                    Some(Err(libc::EAGAIN)) => {}
+                    Some(Err(_)) => open = false,
+                }
+                break;
+            }
+            if open && hear_line(again.clone(), Arc::downgrade(&heard)).is_ok() {
+                if said {
+                    heard.spoke();
+                }
+            } else {
+                heard.line_ended(&again);
+            }
+        }),
+    )
 }
 
 /// Has the loop say when somebody connects next.
@@ -758,37 +1034,62 @@ pub(super) fn returns(program: &Program, presence: &Arc<Presence>) -> Option<Ret
         socket,
         presence: presence.clone(),
         keeper: program.keeper,
+        room: Mutex::default(),
     });
     wait(&heard);
     Some(Returns { heard, path })
 }
 
 /// Tells the kernel's process that the program that serves the guest at `place` listens (again):
-/// connects to its socket for that once and closes it, as the program's keeper. An error when no
-/// kernel's process has such a socket, which is so when none runs: its guest then connects when
-/// it starts.
-pub fn listening_again(place: &str) -> io::Result<()> {
+/// connects to its socket for that, as the program's keeper. An error when no kernel's process
+/// has such a socket, which is so when none runs: its guest then connects when it starts.
+///
+/// The program keeps what this gives for as long as it listens, and says over it when it has
+/// room again ([`Listening::has_room`]): the kernel's process then has a connection of its guest
+/// that found the program's queue full wait for that. Dropped, or when the program ends, the
+/// kernel's process hears it, and such a connection is refused as one that nobody takes.
+pub fn listening_again(place: &str) -> io::Result<Listening> {
     let path = listens_path(place).ok_or(io::ErrorKind::InvalidInput)?;
     let fd = unix_socket(false)?;
     // The kernel's process hears another program this very moment: Linux waits for room, as
     // long as Windows waits for a pipe.
-    let wait = libc::timeval {
-        tv_sec: BUSY_SECONDS,
-        tv_usec: 0,
-    };
-    // SAFETY: a value of the size given.
-    unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_SNDTIMEO,
-            std::ptr::from_ref(&wait).cast(),
-            size_of::<libc::timeval>() as libc::socklen_t,
-        )
-    };
-    connect_to(&fd, &path)?;
-    drop(fd);
-    Ok(())
+    wait_for_room(&fd);
+    connect_to(fd.as_raw_fd(), &path)?;
+    Ok(Listening(fd))
+}
+
+/// A program's connection to the kernel's process, over which it said that it listens.
+pub struct Listening(OwnedFd);
+
+impl Listening {
+    /// Says that the program has room again, when the kernel's process asked, and whether it
+    /// asked. The program calls it each time it took connections, once its listening socket has
+    /// nobody more to take (`accept` says `EAGAIN`). It does not wait, and it costs one call when
+    /// nobody asked. An error when the kernel's process is gone.
+    pub fn has_room(&self) -> io::Result<bool> {
+        let fd = self.0.as_raw_fd();
+        let mut asked = false;
+        loop {
+            let mut bytes = [0u8; 64];
+            // SAFETY: room of the size given, this frame's.
+            let got = unsafe { libc::recv(fd, bytes.as_mut_ptr().cast(), 64, libc::MSG_DONTWAIT) };
+            match checked(got) {
+                Ok(0) => return Err(io::ErrorKind::NotConnected.into()),
+                Ok(_) => asked = true,
+                Err(libc::EINTR) => {}
+                Err(libc::EAGAIN) => break,
+                Err(error) => return Err(io::Error::from_raw_os_error(error)),
+            }
+        }
+        if !asked {
+            return Ok(false);
+        }
+        match put(fd, &ROOM, 1) {
+            // A word it has not read yet says the same.
+            Ok(_) | Err(libc::EAGAIN) => Ok(true),
+            Err(error) => Err(io::Error::from_raw_os_error(error)),
+        }
+    }
 }
 
 #[cfg(test)]
