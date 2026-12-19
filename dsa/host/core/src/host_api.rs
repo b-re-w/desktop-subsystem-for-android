@@ -2181,8 +2181,8 @@ pub struct ServiceFacts {
     pub update_channel_available: bool,
     /// Whether this installation can download new Android images.
     pub image_updates_available: bool,
-    /// The version of the Android image the next start boots, if the service knows it.
-    pub android_version: Option<String>,
+    /// The version of the guest's image the next start boots, if the service knows it.
+    pub guest_version: Option<String>,
 }
 
 /// Says which Android image the next start boots. An image update changes it while the
@@ -2252,7 +2252,7 @@ impl ServiceSettings {
                 program_updates_available: settings.program_updates_available,
                 update_channel_available: settings.update_channel_available,
                 image_updates_available: settings.image_updates_available,
-                android_version: Some(settings.android_version).filter(|v| !v.is_empty()),
+                guest_version: Some(settings.android_version).filter(|v| !v.is_empty()),
             },
             network: settings.network.map(NetworkStatus::from_wire),
             touch_gestures: TouchGesturesState::from_wire(
@@ -2833,7 +2833,7 @@ impl HostApiService {
     fn facts_now(&self, facts: &ServiceFacts) -> ServiceFacts {
         let mut facts = facts.clone();
         if let Some(source) = &self.android_version {
-            facts.android_version = source().filter(|version| !version.is_empty());
+            facts.guest_version = source().filter(|version| !version.is_empty());
         }
         facts
     }
@@ -7017,7 +7017,7 @@ fn settings_to_wire(
         image_updates_available: facts.image_updates_available,
         version: facts.version.clone(),
         log_dir: facts.log_dir.clone().unwrap_or_default(),
-        android_version: facts.android_version.clone().unwrap_or_default(),
+        android_version: facts.guest_version.clone().unwrap_or_default(),
         // The guest's own settings, which its part writes.
         ..Default::default()
     };

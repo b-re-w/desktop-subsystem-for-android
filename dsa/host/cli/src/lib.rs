@@ -3776,7 +3776,7 @@ fn settings_json_fields(report: &SettingsReport) -> Value {
         "image_updates_available": report.facts.image_updates_available,
         "version": report.facts.version,
         "log_dir": report.facts.log_dir,
-        "android_version": report.facts.android_version,
+        "android_version": report.facts.guest_version,
     })
 }
 
@@ -4770,7 +4770,7 @@ pub fn describe_settings(report: &SettingsReport) -> String {
         }
     }
     lines.push(format!("Service version: {}", facts.version));
-    if let Some(version) = &facts.android_version {
+    if let Some(version) = &facts.guest_version {
         lines.push(format!("Android image: {version}"));
     }
     if let Some(dir) = &facts.log_dir {
@@ -6462,7 +6462,7 @@ fn android_major(client: &mut HostApiClient) -> u32 {
     let settings = client
         .settings(&dsa_host_core::android_api::SETTINGS_WIRE)
         .ok();
-    let named = settings.and_then(|report| report.facts.android_version);
+    let named = settings.and_then(|report| report.facts.guest_version);
     named
         .as_deref()
         .and_then(dsa_host_core::update::versions::major_of_version)

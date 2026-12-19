@@ -1346,7 +1346,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
         program_updates_available: program.is_some() && config.program_updates_available(),
         update_channel_available: program.is_some() && config.program_updates_available(),
         image_updates_available,
-        android_version: config
+        guest_version: config
             .bundled_image
             .as_ref()
             .or(config.first_image.as_ref())

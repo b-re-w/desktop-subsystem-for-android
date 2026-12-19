@@ -1310,7 +1310,7 @@ fn settings_service(listener: Box<dyn dsa_transport::local::LocalListener>) -> R
                 program_updates_available: true,
                 update_channel_available: true,
                 image_updates_available: true,
-                android_version: Some("17.0.0-16373615-7".into()),
+                guest_version: Some("17.0.0-16373615-7".into()),
             },
         )
         .with_addon_disks(addon_disks());
@@ -5037,7 +5037,7 @@ fn fr15_settings_say_where_program_updates_come_from() {
             program_updates_available: false,
             update_channel_available: false,
             image_updates_available: true,
-            android_version: None,
+            guest_version: None,
         },
         network: None,
         adb_auto_connect_state: Default::default(),
@@ -5237,7 +5237,7 @@ fn fr14_a_downloaded_image_is_applied_without_the_user_restarting() {
                 program_updates_available: true,
                 update_channel_available: true,
                 image_updates_available: true,
-                android_version: None,
+                guest_version: None,
             },
         );
     let _service = RunningService::start_service(listener, service);

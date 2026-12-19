@@ -4861,7 +4861,7 @@ pub(crate) fn facts() -> ServiceFacts {
         program_updates_available: true,
         update_channel_available: true,
         image_updates_available: false,
-        android_version: Some("16.0.0-15581820-7".into()),
+        guest_version: Some("16.0.0-15581820-7".into()),
     }
 }
 
@@ -4879,7 +4879,7 @@ pub fn android_version_follows_the_image(make: MakeLocal<'_>) {
             .settings(&NoGuestSettings)
             .unwrap()
             .facts
-            .android_version
+            .guest_version
             .as_deref(),
         Some("16.0.0-15581820-7")
     );
@@ -4890,7 +4890,7 @@ pub fn android_version_follows_the_image(make: MakeLocal<'_>) {
             .settings(&NoGuestSettings)
             .unwrap()
             .facts
-            .android_version
+            .guest_version
             .as_deref(),
         Some("17.0.0-16373615-7")
     );
@@ -4900,7 +4900,7 @@ pub fn android_version_follows_the_image(make: MakeLocal<'_>) {
             .settings(&NoGuestSettings)
             .unwrap()
             .facts
-            .android_version,
+            .guest_version,
         None
     );
 }
