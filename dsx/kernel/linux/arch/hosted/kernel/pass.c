@@ -349,14 +349,19 @@ out:
 }
 
 bool hosted_pass_device(struct file *file, unsigned long object, unsigned long rights,
-			unsigned int command)
+			unsigned int command, unsigned long number)
 {
 	struct thread_struct *thread = &current->thread;
 
-	/* A thread whose every call comes here would make it again here, for ever. */
-	if (!passes() || thread->pass_all)
+	/*
+	 * A thread whose every call comes here, or this call, would make it again here, for ever:
+	 * the call is made once by the host's process of the thread instead.
+	 */
+	if (!passes() || thread->pass_all || number >= HOSTED_NARROWED_WORDS * BITS_PER_LONG ||
+	    test_bit(number, thread->pass_narrowed))
 		return false;
-	thread->pass_device = file;
+	/* Held until the call is made again, which may be after the file's descriptor closed. */
+	thread->pass_device = get_file(file);
 	thread->pass_object = object;
 	thread->pass_device_rights = rights;
 	thread->pass_command = command;
@@ -374,16 +379,26 @@ static bool pass_device_again(struct pt_regs *regs, unsigned long number)
 {
 	struct thread_struct *thread = &current->thread;
 	struct file *file = thread->pass_device;
+	bool again;
 
 	thread->pass_device = NULL;
-	if ((long)regs->ax != -ERESTARTNOINTR)
-		return false;
-	if (test_bit(number, thread->pass_narrowed) ||
-	    !grant_device(regs->di, file, thread->pass_object, thread->pass_device_rights,
-			  thread->pass_command)) {
-		regs->ax = -EOPNOTSUPP;
+	if ((long)regs->ax != -ERESTARTNOINTR) {
+		fput(file);
 		return false;
 	}
+	again = !test_bit(number, thread->pass_narrowed) &&
+		grant_device(regs->di, file, thread->pass_object, thread->pass_device_rights,
+			     thread->pass_command);
+	if (!again) {
+		/*
+		 * It cannot pass (the process's table is full, or the descriptor is above those
+		 * that pass): the host's process of the thread makes it once, for this call.
+		 */
+		regs->ax = hosted_device_carry(thread->pass_object, number, regs->si, regs->dx);
+		fput(file);
+		return false;
+	}
+	fput(file);
 	regs->ax = regs->orig_ax;
 	regs->ip -= SYSCALL_INSTRUCTION;
 	thread->changed = true;

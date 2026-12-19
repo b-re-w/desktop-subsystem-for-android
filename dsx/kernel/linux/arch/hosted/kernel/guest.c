@@ -332,6 +332,11 @@ static void guest_away(struct thread_struct *thread)
 	__set_current_state(TASK_RUNNING);
 }
 
+void hosted_guest_away(void)
+{
+	guest_away(&current->thread);
+}
+
 void hosted_guest_interrupt(void)
 {
 	unsigned long tasks[16];

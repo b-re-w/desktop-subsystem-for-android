@@ -635,6 +635,59 @@ struct hosted_host {
 	 * `tasks`. How many; those left over come with the next call.
 	 */
 	unsigned long (*guests_woken)(unsigned long *tasks, unsigned long capacity);
+	/*
+	 * The process of guest thread `thread` holds the host's open file or shared object `object`
+	 * among its own descriptors, for a call device_start has the thread make with it. Its number
+	 * there, or a negative error number. It is there until device_drop.
+	 */
+	long (*device_give)(unsigned long thread, unsigned long object);
+	/*
+	 * Guest thread `thread`, in a system call the kernel carries out, makes the call `number` with
+	 * the 6 `arguments` on the host itself, where its argument points into the process's own
+	 * memory. 1 when the thread is let go meanwhile: the kernel's task waits for it with guest_wait,
+	 * as for a thread the run let go, then takes the result with device_called. 0 when
+	 * device_called waits for it itself. A negative error number when the call was not made.
+	 */
+	long (*device_start)(unsigned long thread, unsigned long number, const unsigned long *arguments);
+	/*
+	 * What the call device_start had guest thread `thread` make returned, or a negative error
+	 * number. Called once the thread asked.
+	 */
+	long (*device_called)(unsigned long thread);
+	/* The process of guest thread `thread` closes its own descriptor `own`. */
+	void (*device_drop)(unsigned long thread, unsigned long own);
+	/*
+	 * The fence that the host's kernel made at descriptor `fd` of the process of guest thread
+	 * `thread`, in a call device_start had the thread make, as the host's object: its number, or a
+	 * negative error number when it is no fence there. The process closes its descriptor of it.
+	 */
+	long (*device_fetch)(unsigned long thread, unsigned long fd);
+	/*
+	 * A new eventfd of the host's, as an object: a sync object signals it for an eventfd of the
+	 * guest's. Its number, or a negative error number.
+	 */
+	long (*device_eventfd)(void);
+	/*
+	 * The device requests of the open render node `object` whose arguments may hold descriptors
+	 * of fences (its driver's submissions), as many as `capacity` at `commands`. How many.
+	 */
+	unsigned long (*device_fenced)(unsigned long object, unsigned long *commands, unsigned long capacity);
+	/*
+	 * Where the request `command` on the open render node `object`, with its argument of `length`
+	 * bytes at `argument`, holds descriptors of fences: at `spots`, 4 words, the byte of a
+	 * descriptor it takes, the byte where it writes one it makes, and the byte of a pointer and the
+	 * byte in what it points at where it writes that instead, each u64 max for none. 0 when it holds
+	 * none, 1 when the request is made by the guest's process (its argument points into its
+	 * memory), 2 when the kernel carries it out with device_command.
+	 */
+	unsigned long (*device_fences)(unsigned long object, unsigned long command, const void *argument, unsigned long length, unsigned long *spots);
+	/*
+	 * What the host says of the device behind its render node `minor`, as text of `capacity` bytes
+	 * at most at `text`: a line "device <subsystem> <name>" for the device and each it is part of
+	 * that a program reads, outermost first, and after each "attr <name> <value>" for its files and
+	 * "event <KEY>=<value>" for its uevent. Its length, or a negative error number.
+	 */
+	long (*device_facts)(unsigned long minor, char *text, unsigned long capacity);
 };
 
 #endif

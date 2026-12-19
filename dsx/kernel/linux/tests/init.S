@@ -221,6 +221,7 @@
  *
  * Then it checks the host's GPU: 51. the first render node, where the host shows one, answers
  * which driver it is, through the host's kernel; where it shows none, the check passes over it.
+ * 52. The node's device is on the bus the host says it is on, under /sys/dev/char.
  *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
@@ -4146,6 +4147,17 @@ pressure_done:
 	movl	$76, %ebx
 	cmpq	$0, render_version + 16(%rip)
 	je	check_failed
+
+	movl	$52, check_now(%rip)
+	/* 52. The node's device, as the host describes it, is on a bus, where libdrm reads it. */
+	movl	$89, %eax		/* readlink */
+	leaq	render_subsystem(%rip), %rdi
+	leaq	pressure_room(%rip), %rsi
+	movl	$256, %edx
+	syscall
+	movl	$77, %ebx
+	testq	%rax, %rax
+	jle	check_failed
 	movl	$3, %eax		/* close */
 	movq	%r13, %rdi
 	syscall
@@ -8017,6 +8029,8 @@ pressure_trigger:
 pressure_trigger_end:
 render_path:
 	.asciz	"/dev/dri/renderD128"
+render_subsystem:
+	.asciz	"/sys/dev/char/226:128/device/subsystem"
 sensors_path:
 	.asciz	"/to-sensors"
 peer_path:
