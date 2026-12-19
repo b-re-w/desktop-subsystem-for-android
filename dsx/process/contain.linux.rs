@@ -26,6 +26,7 @@
 //! Every layer holds for the programs the first one starts too, as the host keeps namespaces,
 //! Landlock domains and seccomp filters across `fork` and `execve`.
 
+use std::cell::Cell;
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
@@ -297,6 +298,10 @@ enum Place {
     /// The host's folder or file at `from` (a descriptor of it), shown at the same path inside.
     Bound {
         from: OwnedFd,
+        /// The same file opened again by the container's process in its own mount namespace,
+        /// which it binds: `from` is on a mount of the host's namespace, and the kernel refuses
+        /// to bind a mount of another namespace (EINVAL). Set in that process only.
+        opened: Cell<libc::c_int>,
         writable: bool,
         /// The flags the host's mount of it has that a mount namespace may not drop, for a
         /// bind that is made read only.
@@ -468,6 +473,7 @@ impl Plan {
                 Place::Bound {
                     locked: locked_flags(&from)?,
                     from,
+                    opened: Cell::new(-1),
                     writable: writable == Some(true)
                         || DEVICES.contains(&path.to_str().unwrap_or("")),
                     file,
@@ -833,13 +839,37 @@ unsafe fn build(plan: &Plan, report: i32) -> ! {
             libc::MS_REC | libc::MS_PRIVATE,
             std::ptr::null(),
         ) != 0
-            || libc::mount(
-                c"dsx".as_ptr(),
-                plan.root.as_ptr(),
-                c"tmpfs".as_ptr(),
-                libc::MS_NOSUID | libc::MS_NODEV,
-                c"mode=0755".as_ptr().cast(),
-            ) != 0
+        {
+            fail(report, Step::Root);
+        }
+        // Each file to show, opened again on this namespace's own copy of the host's mounts,
+        // before the new root covers any of them. It has to be the file the plan opened.
+        for (_, path, place) in &plan.places {
+            if let Place::Bound { from, opened, .. } = place {
+                let fd = libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC);
+                if fd < 0 {
+                    fail(report, Step::Places);
+                }
+                let mut was: libc::stat = std::mem::zeroed();
+                let mut is: libc::stat = std::mem::zeroed();
+                if libc::fstat(from.as_raw_fd(), &mut was) != 0 || libc::fstat(fd, &mut is) != 0 {
+                    fail(report, Step::Places);
+                }
+                if was.st_dev != is.st_dev || was.st_ino != is.st_ino {
+                    // Another file took its place since the plan was made.
+                    *libc::__errno_location() = libc::ESTALE;
+                    fail(report, Step::Places);
+                }
+                opened.set(fd);
+            }
+        }
+        if libc::mount(
+            c"dsx".as_ptr(),
+            plan.root.as_ptr(),
+            c"tmpfs".as_ptr(),
+            libc::MS_NOSUID | libc::MS_NODEV,
+            c"mode=0755".as_ptr().cast(),
+        ) != 0
         {
             fail(report, Step::Root);
         }
@@ -858,10 +888,11 @@ unsafe fn build(plan: &Plan, report: i32) -> ! {
                     }
                 }
                 Place::Bound {
-                    from,
+                    opened,
                     writable,
                     locked,
                     file,
+                    ..
                 } => {
                     if *file {
                         let fd = libc::open(
@@ -874,7 +905,7 @@ unsafe fn build(plan: &Plan, report: i32) -> ! {
                         }
                         libc::close(fd);
                     }
-                    fd_path(&mut source, from.as_raw_fd());
+                    fd_path(&mut source, opened.get());
                     if libc::mount(
                         source.as_ptr().cast(),
                         inside.as_ptr(),
