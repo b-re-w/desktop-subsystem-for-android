@@ -86,6 +86,9 @@
 #define DATA_PAGES	(1U << DATA_ORDER)
 /* Where fs-verity's tree begins after the end of the file, as ext4 has it. */
 #define VERITY_ALIGN	65536
+/* The longest path of the folder of contents (and room for a file's in it). */
+#define CONTENTS_MAX	200
+#define PATH_ROOM	(CONTENTS_MAX + 40)
 /* Where fs-verity's descriptor is in the host's file: an attribute nobody else may use. */
 #define VERITY_PLACE	XATTR_TRUSTED_PREFIX "dsx.verity"
 /* The flags of ext4's inode that this one has as well. */
@@ -280,7 +283,7 @@ static int data_path(struct data_fs *fs, unsigned long ino, char *room, size_t s
 static long data_open_host(struct data_fs *fs, unsigned long ino, struct hosted_about *about,
 			   bool make)
 {
-	char path[PATH_MAX];
+	char path[PATH_ROOM];
 	unsigned long open;
 	long answer;
 	int length = data_path(fs, ino, path, sizeof(path));
@@ -2580,6 +2583,8 @@ static int data_parse_param(struct fs_context *fc, struct fs_parameter *param)
 	fs->contents = kstrdup(slash, GFP_KERNEL);
 	if (!fs->folder_name || !fs->contents)
 		return -ENOMEM;
+	if (strlen(fs->contents) > CONTENTS_MAX)
+		return invalf(fc, "hosted_data: contents is longer than %d", CONTENTS_MAX);
 	/* No '/' at the end: each number's folder follows one. */
 	while (strlen(fs->contents) > 1 && fs->contents[strlen(fs->contents) - 1] == '/')
 		fs->contents[strlen(fs->contents) - 1] = '\0';
