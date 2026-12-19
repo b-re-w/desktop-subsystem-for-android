@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use dsa_host_core::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns};
-use dsa_host_core::bootconfig;
 use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::disk::space::{DiskFacts, GuestSpace};
@@ -25,6 +24,7 @@ use dsa_host_core::session::{
     GuestExit, GuestLauncher, GuestStall, MemoryResizer, PrerequisiteChange,
 };
 use dsa_host_vm::boot_files::BootFilesKeeper;
+use dsa_host_vm::bootconfig;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};

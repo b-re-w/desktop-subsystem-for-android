@@ -384,10 +384,10 @@ impl VmConfig {
         // only when the command line says so: without it the guest's daemon finds no secret.
         if !image
             .split_whitespace()
-            .any(|word| word == dsa_host_core::bootconfig::CMDLINE_FLAG)
+            .any(|word| word == dsa_host_vm::bootconfig::CMDLINE_FLAG)
         {
             cmdline.push(' ');
-            cmdline.push_str(dsa_host_core::bootconfig::CMDLINE_FLAG);
+            cmdline.push_str(dsa_host_vm::bootconfig::CMDLINE_FLAG);
         }
         cmdline
     }

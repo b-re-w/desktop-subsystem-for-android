@@ -5,6 +5,7 @@
 //!
 //! - [`boot`]: what a host decides before it starts a user's Android: which image, whether
 //!   the user's disk holds that image's Android, and how much memory the VM gets.
+//! - [`bootconfig`]: the kernel bootconfig that carries each boot's secret to the guest.
 //! - [`boot_files`]: how long the files of one boot (a copy of the kernel, the initrd with the
 //!   boot's secret) stay on the host's disk.
 //! - [`idle_vm_trim`]: emptying the working set of a VM that has no app window open each time
@@ -13,4 +14,5 @@
 
 pub mod boot;
 pub mod boot_files;
+pub mod bootconfig;
 pub mod idle_vm_trim;

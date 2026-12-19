@@ -618,6 +618,7 @@ name = "dsa-host-vm"
 version = "0.1.0"
 dependencies = [
  "dsa-host-core",
+ "dsx-protocol",
  "dsx-transport",
 ]
 

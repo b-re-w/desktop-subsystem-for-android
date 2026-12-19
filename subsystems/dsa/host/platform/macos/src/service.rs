@@ -291,7 +291,7 @@ impl Planner {
             vm,
             properties: Some(properties),
             // The memory the VM may grow to, which apps see as the device's memory.
-            bootconfig: dsa_host_core::bootconfig::for_boot(
+            bootconfig: dsa_host_vm::bootconfig::for_boot(
                 &*self.settings,
                 &self.name,
                 Some(dir.as_path()),

@@ -14,4 +14,5 @@ dsa-host-core.workspace = true
 dsa-transport.workspace = true
 
 [dev-dependencies]
+dsa-protocol.workspace = true
 dsa-host-core = { workspace = true, features = ["conformance"] }

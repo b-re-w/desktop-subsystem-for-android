@@ -373,7 +373,7 @@ pub fn create_user_android(
             // The memory the VM may grow to, which apps see as the device's memory; set by
             // this start's plan. The user's adb public key, so developer mode's adb connects
             // without a prompt the guest cannot show.
-            dsa_host_core::bootconfig::for_boot(
+            dsa_host_vm::bootconfig::for_boot(
                 &*store,
                 &user,
                 dir,

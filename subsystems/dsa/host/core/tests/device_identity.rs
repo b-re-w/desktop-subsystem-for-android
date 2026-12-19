@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use dsa_host_core::bootconfig;
 use dsa_host_core::computer_identity::{
     from_smbios, is_placeholder, same_family, soc_model_of, tidy_manufacturer, ComputerIdentity,
     ComputerInfo, Origin,
@@ -728,10 +727,6 @@ fn fr17_the_identity_file_goes_in_the_initrd_before_the_bootconfig() {
     assert_eq!(&combined[..initrd.len()], &initrd[..]);
     assert!(combined[initrd.len()..start].iter().all(|&b| b == 0));
     assert_eq!(&combined[start..], &overlay[..]);
-    // The bootconfig still ends the initrd, where the kernel looks for it.
-    let booted = bootconfig::append(&combined, "androidboot.example = \"1\"");
-    assert!(booted.ends_with(b"#BOOTCONFIG\n"));
-    assert_eq!(&booted[..combined.len()], &combined[..]);
 }
 
 #[test]

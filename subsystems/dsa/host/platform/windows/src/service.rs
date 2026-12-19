@@ -523,7 +523,7 @@ pub fn create_user_android(
                 .unwrap_or(u64::from(vm.memory_mb));
             // The user's adb public key, so developer mode's adb connects without a prompt
             // the guest cannot show.
-            dsa_host_core::bootconfig::for_boot(
+            dsa_host_vm::bootconfig::for_boot(
                 &*store,
                 &user,
                 image,
@@ -624,7 +624,7 @@ fn create_kernel_android(
             Ok(guest)
         }),
         Box::new(move |guest: &AndroidVmConfig| {
-            dsa_host_core::bootconfig::for_boot(
+            dsa_host_vm::bootconfig::for_boot(
                 &*store,
                 &key_owner,
                 guest.initrd.as_deref().and_then(std::path::Path::parent),

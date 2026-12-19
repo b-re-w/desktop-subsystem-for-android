@@ -31,10 +31,10 @@ use std::time::Duration;
 use dsa_host_core::boot_signs::{
     explain_unfinished_boot, explain_unreachable_agent, BootSigns, BootWords,
 };
-use dsa_host_core::bootconfig;
 use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::memory::growth_failed_line;
 use dsa_host_core::session::{GuestLauncher, GuestStall, PrerequisiteChange};
+use dsa_host_vm::bootconfig;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::host_memory::{vm_processes, VmProcess};

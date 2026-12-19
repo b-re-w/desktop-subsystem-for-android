@@ -13,7 +13,6 @@
 //!   clients such as screen readers.
 //! - [`audio`]: the guest's sound, played on the host's default output device, and
 //!   [`app_audio`], each app's sound under its own name and volume in the host's mixer.
-//! - [`bootconfig`]: the kernel bootconfig that carries each boot's secret to the guest.
 //! - [`disk`]: each user's Android disk (GUID partition tables, bringing the disk to an image
 //!   version) and the pstore disk, on the disks a platform opens for it.
 //! - [`handshake`]: the control channel's handshake as a session uses it.
@@ -237,7 +236,6 @@ pub mod background;
 pub mod backup;
 pub mod bluetooth;
 pub mod boot_signs;
-pub mod bootconfig;
 pub mod camera;
 pub mod clipboard;
 pub mod compositor;
