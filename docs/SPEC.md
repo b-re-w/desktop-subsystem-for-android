@@ -1080,11 +1080,11 @@ WSA가 제공한 Widevine L3를 제공한다. DSA는 Google 바이너리를 싣�
 DSA 이미지는 시계, 갤러리, 카메라, 음악, 계산기, 녹음기를 기본 앱으로 넣고, 파일 탐색기(DocumentsUI)를 고친다. 모두 INTENT D30의 디자인을 따른다. 어떤 앱을 뺄지는 소유자가 써 본 뒤 정한다.
 - 원본: 시계는 LineageOS DeskClock, 갤러리는 Glimpse, 카메라는 Aperture, 음악은 Twelve, 계산기는 ExactCalculator, 녹음기는 Recorder(모두 LineageOS의 현재 안드로이드 브랜치), 파일 탐색기는 AOSP DocumentsUI다.
 - 패키지명: AOSP 기본 앱의 이름을 쓴다. 시계 `com.android.deskclock`, 갤러리 `com.android.gallery3d`, 카메라 `com.android.camera2`, 음악 `com.android.music`, 계산기 `com.android.calculator2`, 녹음기 `com.android.soundrecorder`, 파일 탐색기 `com.android.documentsui`. 앱 이름은 원본의 브랜드 이름이 아니라 "시계", "갤러리" 같은 일반 이름이다.
-- 소스: 원본 코드는 저장소에 넣지 않는다. 스크립트가 고정한 리비전을 `.scratch/`에 받고, `dsa/apps/<앱>/`에 둔 패치를 적용해 빌드한다.
+- 소스: 원본 코드는 저장소에 넣지 않는다. 스크립트가 고정한 리비전을 `.scratch/`에 받고, `apps/<앱>/`에 둔 패치를 적용해 빌드한다.
 - 라이선스: 원본의 라이선스(Apache-2.0)를 따르고, 각 앱과 함께 들어가는 라이브러리가 NFR-7의 구성 목록에 오른다.
 - 넣지 않는 것: 캘린더는 넣지 않는다. AOSP Calendar, Gallery2, Music은 계속 뺀다(같은 패키지명은 이 기본 앱이 쓴다).
 - 카메라는 호스트 카메라 HAL(FR-26)이 카메라를 알릴 때 쓸 수 있고, 호스트에 카메라가 없거나 막혀 있어도 앱이 죽지 않는다.
-- 수용 기준: 이미지 검사가 일곱 앱이 위의 패키지명으로 이미지에 있고, `dsa/apps/`의 패치를 적용한 빌드인지 확인한다. (`fr42_the_default_apps_are_in_the_image_with_aosp_package_names`)
+- 수용 기준: 이미지 검사가 일곱 앱이 위의 패키지명으로 이미지에 있고, `apps/`의 패치를 적용한 빌드인지 확인한다. (`fr42_the_default_apps_are_in_the_image_with_aosp_package_names`)
 - 수용 기준: 각 앱이 밝은 테마와 어두운 테마에서 D30의 모양 규칙을 따른다. (수동 확인)
 
 ### FR-41 대체 스토어 (`Agreed`, 2026-11-22 소유자 요청)

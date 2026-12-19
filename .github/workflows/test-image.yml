@@ -640,7 +640,7 @@ jobs:
           path: .scratch/gms-probe/dsa-gms-probe.apk
           if-no-files-found: error
 
-  # The default apps (dsa/apps), as the guest agent is built above: each LineageOS app fetched
+  # The default apps (apps/), as the guest agent is built above: each LineageOS app fetched
   # at its pinned commit, patched with DSA's design and package name, and built with its own
   # Gradle build into an unsigned release APK that make-image.py signs. DocumentsUI builds only
   # in an Android tree, so the image job takes it from the Framework build instead.
@@ -666,13 +666,13 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Fetch and patch the app
-        run: uv run dsa/apps/apps.py fetch ${{ matrix.app }}
+        run: uv run apps/apps.py fetch ${{ matrix.app }}
 
       - name: Resolve Maven Central through a mirror
         run: bash "$GITHUB_WORKSPACE/.github/scripts/gradle/use-maven-mirror.sh"
 
       - name: Build the app
-        run: uv run dsa/apps/apps.py build ${{ matrix.app }} --out .scratch/default-apps
+        run: uv run apps/apps.py build ${{ matrix.app }} --out .scratch/default-apps
 
       - uses: actions/upload-artifact@v4
         with:
@@ -990,7 +990,7 @@ jobs:
           name: guest-agent
           path: .scratch/agent
 
-      # The default apps (dsa/apps), built above, and DocumentsUI, which builds only in an
+      # The default apps (apps/), built above, and DocumentsUI, which builds only in an
       # Android tree and comes from the Framework build's services job.
       - name: Download the default apps
         uses: actions/download-artifact@v4
@@ -1078,7 +1078,7 @@ jobs:
           inputs="$(sha256sum < "$RUNNER_TEMP/image-inputs.txt" | cut -c1-16)"
           prefix="guest-image-android-${{ matrix.android }}-${{ matrix.arch }}-"
           # Braces: the hash is hex, so "$prefix<hash>" would name one unset variable.
-          key="${prefix}${{ hashFiles('subsystems/dsa/android-versions.json', 'subsystems/dsa/guest/image/**', 'subsystems/dsa/guest/framework/**', 'dsa/apps/**', 'subsystems/dsa/guest/*/*.rc', 'subsystems/dsa/guest/*/*.xml', '!subsystems/dsa/guest/**/__pycache__/**') }}-$inputs"
+          key="${prefix}${{ hashFiles('subsystems/dsa/android-versions.json', 'subsystems/dsa/guest/image/**', 'subsystems/dsa/guest/framework/**', 'apps/**', 'subsystems/dsa/guest/*/*.rc', 'subsystems/dsa/guest/*/*.xml', '!subsystems/dsa/guest/**/__pycache__/**') }}-$inputs"
           echo "the image's key: $key"
           echo "key=$key" >> "$GITHUB_OUTPUT"
           echo "prefix=$prefix" >> "$GITHUB_OUTPUT"

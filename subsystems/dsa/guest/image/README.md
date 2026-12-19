@@ -58,7 +58,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   nothing else needs; WebView, the providers, PackageInstaller, PermissionController,
   DocumentsUI and the other apps that apps call stay. `make-image.py` prints each file it
   removes.
-- With `--default-apps`, the image carries DSA's default apps (`dsa/apps`): a clock, a
+- With `--default-apps`, the image carries DSA's default apps (`apps/`): a clock, a
   gallery, a camera, a music player, a calculator, a recorder and the file manager, each built
   from a pinned LineageOS or AOSP source with DSA's design and under the package name of the
   AOSP app it replaces. The AOSP clock, camera and calculator leave the image, and DocumentsUI

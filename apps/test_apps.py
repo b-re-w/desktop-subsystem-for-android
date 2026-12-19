@@ -12,7 +12,7 @@ SPEC = importlib.util.spec_from_file_location("apps", HERE / "apps.py")
 apps = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(apps)
 
-INPUTS = HERE.parents[1] / "subsystems/dsa/guest/image/inputs.json"
+INPUTS = HERE.parent / "subsystems/dsa/guest/image/inputs.json"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # The AOSP package each default app takes, so it stands where the AOSP app stood.
 AOSP_PACKAGES = {
@@ -379,14 +379,14 @@ class SystemScreensTests(unittest.TestCase):
         self.assertEqual(set(apps.tree_apps("screens", self.manifest)), set(self.screens) | {"bluetooth"})
         self.assertEqual(apps.tree_order("screens", self.manifest)[0], "settingslib")
         self.assertNotIn("settingslib", apps.tree_order("services", self.manifest))
-        workflow = (HERE.parents[1] / ".github/workflows/framework.yml").read_text()
+        workflow = (HERE.parent / ".github/workflows/framework.yml").read_text()
         self.assertIn("part: [services, screens]", workflow)
         self.assertIn("DSA_TREE_PART: ${{ matrix.part }}", workflow)
         self.assertIn("default-app-system-screens-${{ matrix.android }}", workflow)
-        script = (HERE.parents[1] / ".github/scripts/framework/build-services.sh").read_text()
+        script = (HERE.parent / ".github/scripts/framework/build-services.sh").read_text()
         self.assertIn('[[ "$tree_part" == screens ]] || outputs=', script)
         for image in ("release-image.yml", "test-image.yml"):
-            text = (HERE.parents[1] / ".github/workflows" / image).read_text()
+            text = (HERE.parent / ".github/workflows" / image).read_text()
             self.assertIn("download-documentsui.sh ${{ matrix.android }} .scratch/default-apps system-screens", text)
 
     def test_fr34_settings_lists_are_cards_with_room_between_groups(self):

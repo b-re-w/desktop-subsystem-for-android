@@ -1011,7 +1011,7 @@ class ServicesTests(unittest.TestCase):
             framework_lock.install_source(query)
         script = (REPO / ".github/scripts/framework/build-services.sh").read_text()
         # Every app built in the tree, DocumentsUI among them (the services part's one app, as
-        # test_fr34_the_system_screens_build_on_a_runner_of_their_own in dsa/apps checks), is
+        # test_fr34_the_system_screens_build_on_a_runner_of_their_own in apps/ checks), is
         # patched before the analysis, built after services.jar and recorded.
         patched = script.index('apps.py" patch-tree "$part"')
         self.assertLess(patched, script.index('build "the analysis of the tree" nothing'))
