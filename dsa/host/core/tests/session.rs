@@ -3784,6 +3784,89 @@ fn fr10_an_agent_that_reconnects_after_the_host_woke_is_told_the_clock() {
     }
 }
 
+#[test]
+fn fr54_a_host_clock_change_sets_the_guests_clock() {
+    let hub = Arc::new(PowerHub::new(dsa_host_core::IDENTITY.guest));
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    let session = Arc::new(session);
+    session.windows_shown(true).unwrap();
+    hub.attach(&session);
+    session.start();
+    let mut agent = connect_agent(&mut connector, &launcher);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+
+    // Someone set the host's clock an hour on: the guest's is set to it.
+    let host_clock = std::time::SystemTime::now() + Duration::from_secs(3600);
+    session.host_clock_set(host_clock);
+    assert_clock_near(next_body(&mut agent), host_clock);
+    // Nothing of a wake goes with it, and the guest stays as it was.
+    assert!(
+        agent.recv(Some(Duration::from_millis(300))).is_err(),
+        "nothing else is sent"
+    );
+    assert_eq!(session.state(), SessionState::Active);
+
+    // Through the hub, as the platform tells it: the clock moved, so the guest's is set to
+    // the host's now.
+    let now = std::time::SystemTime::now();
+    assert!(hub.host_clock_changed(now - Duration::from_secs(60), now));
+    assert_clock_near(next_body(&mut agent), std::time::SystemTime::now());
+    // Only the time zone changed: the clock did not move, and nothing is sent.
+    let now = std::time::SystemTime::now();
+    assert!(!hub.host_clock_changed(now, now));
+    assert!(
+        agent.recv(Some(Duration::from_millis(300))).is_err(),
+        "nothing is sent for a time zone change"
+    );
+}
+
+#[test]
+fn fr54_a_dozing_guest_stays_dozing_when_the_host_clock_changes() {
+    let (session, mut agent, _launcher) = lifecycle_session(None);
+    dozing(&session, &mut agent);
+    let host_clock = std::time::SystemTime::now() - Duration::from_secs(3600);
+    session.host_clock_set(host_clock);
+    assert_clock_near(next_body(&mut agent), host_clock);
+    thread::sleep(DOZE_DELAY * 2);
+    assert_eq!(session.state(), SessionState::Dozing);
+    assert!(
+        agent.recv(Some(Duration::from_millis(100))).is_err(),
+        "the screen stays off"
+    );
+}
+
+#[test]
+fn fr54_a_guest_without_its_agent_is_told_the_latest_host_clock_when_it_connects() {
+    let launcher = FakeLauncher::default();
+    let (session, mut connector) = session_with(launcher.clone(), WAIT);
+    session.windows_shown(true).unwrap();
+    session.start();
+    let mut daemon = connect_daemon(&mut connector, &launcher);
+    report_boot(&mut daemon, true, true);
+    assert!(session.wait_for(SessionState::Active, WAIT));
+    report_agent(&session, &mut daemon, false);
+    // The clock is set twice while the agent is away; only the latest counts.
+    let now = std::time::SystemTime::now();
+    session.host_clock_set(now - Duration::from_secs(3600));
+    let host_clock = now + Duration::from_secs(3600);
+    session.host_clock_set(host_clock);
+    assert!(
+        daemon.recv(Some(Duration::from_millis(200))).is_err(),
+        "nothing of the clock reaches a guest without its agent"
+    );
+    report_boot(&mut daemon, true, true);
+    loop {
+        match next_body(&mut daemon) {
+            body @ Body::HostSleep(_) => {
+                assert_clock_near(body, host_clock);
+                break;
+            }
+            _ => continue,
+        }
+    }
+}
+
 fn host_memory(low: bool) -> Body {
     Body::HostMemory(dsa_protocol::control::HostMemory { low })
 }

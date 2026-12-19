@@ -7,7 +7,9 @@
 //!
 //! The host's sleep travels the same way: before the host sleeps every running Android is
 //! told and puts its data on disk, and when it wakes each one has its clock set and returns
-//! to the state it had ([`PowerHub::host_sleeping`], [`PowerHub::host_woke`]).
+//! to the state it had ([`PowerHub::host_sleeping`], [`PowerHub::host_woke`]). When the host's
+//! clock is set while it is awake, each one has its clock set and nothing else changes
+//! ([`PowerHub::host_clock_changed`]).
 //!
 //! The host's memory travels the same way: when the host runs short of memory, every running
 //! Android is told, and gives back what it can spare, cached app processes first (see
@@ -51,6 +53,10 @@ impl PowerFollower for Session {
 
     fn host_woke(&self, wall_clock: SystemTime) {
         Session::host_woke(self, wall_clock);
+    }
+
+    fn host_clock_set(&self, wall_clock: SystemTime) {
+        Session::host_clock_set(self, wall_clock);
     }
 
     fn on_memory_moment(&self, hook: MemoryMomentHook) {

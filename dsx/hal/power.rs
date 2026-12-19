@@ -10,7 +10,9 @@
 //! guest's session as it starts following, and every change to all of them. The host's sleep
 //! travels the same way: before the host sleeps every running guest is told and puts its data
 //! on disk, and when it wakes each one has its clock set and returns to the state it had
-//! ([`PowerHub::host_sleeping`], [`PowerHub::host_woke`]).
+//! ([`PowerHub::host_sleeping`], [`PowerHub::host_woke`]). So does a change of the host's
+//! clock while it is awake: when someone or the host's time service sets the host's clock,
+//! each running guest has its clock set to the host's ([`PowerHub::host_clock_changed`]).
 //!
 //! Nothing reads the host's memory on a timer. It is read when the platform's own low and high
 //! memory signals change ([`MemorySignal`]), and at each moment the subsystem itself changes
@@ -387,6 +389,9 @@ pub trait PowerFollower: Send + Sync {
     fn host_sleeping(&self) -> mpsc::Receiver<()>;
     /// The host woke, its wall clock reading `wall_clock`.
     fn host_woke(&self, wall_clock: SystemTime);
+    /// The host's clock was set while the host was awake, and reads `wall_clock` now. The
+    /// guest's clock is set to it; nothing else about the guest changes.
+    fn host_clock_set(&self, wall_clock: SystemTime);
     /// What to do each time the session changes how much of the host's memory it uses: the hub
     /// asks the platform for a reading of the host's memory then.
     fn on_memory_moment(&self, hook: MemoryMomentHook);
@@ -535,6 +540,29 @@ impl PowerHub {
             session.host_woke(wall_clock);
         }
         self.memory_moment(MemoryMoment::HostWoke);
+    }
+
+    /// Says that the host's clock was set while the host was awake, from reading `before` to
+    /// reading `after` at the same moment, and has every session set its guest's clock to the
+    /// host's. The host's platform calls this from its own notice that the clock was set, so
+    /// nothing watches the clock in between. A notice in which the clock did not move (only
+    /// the time zone changed, which the guest follows with the host's other settings) sets
+    /// nothing. The sessions get the host's clock as it reads now, not `after`, so a notice
+    /// that arrives late does not set the guest's clock behind. Returns whether the sessions
+    /// were told.
+    pub fn host_clock_changed(&self, before: SystemTime, after: SystemTime) -> bool {
+        if before == after {
+            return false;
+        }
+        eprintln!(
+            "power: the computer's clock was set; setting each {}'s to it",
+            self.guest
+        );
+        let now = SystemTime::now();
+        for session in self.live_sessions() {
+            session.host_clock_set(now);
+        }
+        true
     }
 
     /// What the platform does at each [`MemoryMoment`] from now on: ask for a reading of the
@@ -859,6 +887,7 @@ mod tests {
         power: Mutex<Vec<PowerState>>,
         memory_low: Mutex<Vec<bool>>,
         woke: Mutex<usize>,
+        clock_set: Mutex<Vec<SystemTime>>,
         hook: Mutex<Option<MemoryMomentHook>>,
     }
 
@@ -879,6 +908,10 @@ mod tests {
 
         fn host_woke(&self, _wall_clock: SystemTime) {
             *self.woke.lock().unwrap() += 1;
+        }
+
+        fn host_clock_set(&self, wall_clock: SystemTime) {
+            self.clock_set.lock().unwrap().push(wall_clock);
         }
 
         fn on_memory_moment(&self, hook: MemoryMomentHook) {
@@ -929,5 +962,30 @@ mod tests {
         hub.host_woke(SystemTime::now());
         assert_eq!(*first.woke.lock().unwrap(), 1);
         assert_eq!(hub.live_sessions().len(), 1);
+    }
+
+    #[test]
+    fn fr54_a_host_clock_change_sets_every_sessions_clock_and_a_time_zone_change_does_not() {
+        let hub = PowerHub::new("the guest");
+        let first = Arc::new(Follower::default());
+        let second = Arc::new(Follower::default());
+        hub.attach(&first);
+        hub.attach(&second);
+        let before = SystemTime::now();
+        // Only the time zone changed: the clock reads the same, and nothing is set.
+        assert!(!hub.host_clock_changed(before, before));
+        assert!(first.clock_set.lock().unwrap().is_empty());
+        // The clock moved, forwards or back: every session is told the host's clock now.
+        let after = before + Duration::from_secs(3600);
+        assert!(hub.host_clock_changed(before, after));
+        assert!(hub.host_clock_changed(after, before));
+        let told = SystemTime::now();
+        for session in [&first, &second] {
+            let set = session.clock_set.lock().unwrap();
+            assert_eq!(set.len(), 2);
+            assert!(set.iter().all(|at| *at >= before && *at <= told));
+        }
+        // Nothing about waking is said.
+        assert_eq!(*first.woke.lock().unwrap(), 0);
     }
 }
