@@ -418,7 +418,7 @@ impl Compositor {
             serve_bluetooth: true,
             host_services: true,
             show_background: true,
-            touch_gestures: touch_gestures::TouchGestureSetup::for_this_user(),
+            touch_gestures: touch_gestures::for_this_user(),
             media_windows: MediaWindows::new(),
             dsa_news: notifications::DsaNews::default(),
         }
@@ -1693,7 +1693,10 @@ impl Compositor {
             let logger = self.logger.clone();
             thread::Builder::new()
                 .name("dsa-wm-touch-gestures".into())
-                .spawn(move || touch_gestures::follow(connector, fronts_rx, gestures, stop, logger))
+                .spawn(move || {
+                    let service = Box::new(touch_gestures::ServiceGestures::new(connector));
+                    touch_gestures::follow(service, fronts_rx, gestures, stop, logger)
+                })
                 .map_err(|e| log(&format!("could not start the touch gestures' thread: {e}")))
                 .ok()
         });

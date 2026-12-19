@@ -113,20 +113,20 @@ impl TouchGestureSetup {
     /// The user this process runs as, through `SystemParametersInfo`, with their value kept in
     /// `original` while the gestures are off.
     pub fn system(original: PathBuf) -> TouchGestureSetup {
-        let build = crate::android_vm::windows_build().map(|(build, _)| build);
+        let build = dsx_base::windows_build::windows_build().map(|(build, _)| build);
         TouchGestureSetup {
             supported: build.is_some_and(|build| build >= FIRST_BUILD),
             setting: Box::new(SystemGestures::default()),
             original: Box::new(OriginalFile(original)),
         }
     }
+}
 
-    /// [`TouchGestureSetup::system`] with the value kept in the user's DSA folder. `None` when
-    /// this process cannot tell where that is.
-    pub fn for_this_user() -> Option<TouchGestureSetup> {
-        crate::paths::UserRoot::current()
-            .map(|root| TouchGestureSetup::system(root.dir().join("touch-gestures-original.txt")))
-    }
+/// [`TouchGestureSetup::system`] with the value kept in the user's DSA folder. `None` when this
+/// process cannot tell where that is.
+pub fn for_this_user() -> Option<TouchGestureSetup> {
+    crate::paths::UserRoot::current()
+        .map(|root| TouchGestureSetup::system(root.dir().join("touch-gestures-original.txt")))
 }
 
 /// The gestures as one user has them, and whether the window manager holds them off.
@@ -268,8 +268,20 @@ impl TouchGestures {
     }
 }
 
-/// The user's setting and the window manager's report, through the local API.
-struct Service {
+/// The subsystem's service, as the gestures' thread reads the user's setting from it and tells it
+/// what the gestures are.
+pub trait GestureService: Send {
+    /// Reads the user's setting again: whether the gestures go off while a task window is in
+    /// front. The last value stays while the service cannot say; on until it has said.
+    fn refresh(&mut self) -> bool;
+    fn tell(&mut self, state: &TouchGesturesState);
+    /// When to try again to tell the service `state`, which it has not taken. `None` once it
+    /// has `state`.
+    fn retry_at(&self, state: &TouchGesturesState) -> Option<Instant>;
+}
+
+/// The user's setting and the window manager's report, through DSA's local API.
+pub struct ServiceGestures {
     connector: Box<dyn Connector>,
     client: Option<HostApiClient>,
     /// The last state the service was told, on this connection.
@@ -279,7 +291,18 @@ struct Service {
     wanted: bool,
 }
 
-impl Service {
+impl ServiceGestures {
+    /// Reaches the service through `connector`, on the first call.
+    pub fn new(connector: Box<dyn Connector>) -> ServiceGestures {
+        ServiceGestures {
+            connector,
+            client: None,
+            told: None,
+            last_try: None,
+            wanted: true,
+        }
+    }
+
     fn connected(&mut self) -> Option<&mut HostApiClient> {
         if self.client.is_none() {
             if self.last_try.is_some_and(|at| at.elapsed() < RETRY) {
@@ -291,8 +314,9 @@ impl Service {
         }
         self.client.as_mut()
     }
+}
 
-    /// Reads the user's setting again; the last value stays while the service cannot say.
+impl GestureService for ServiceGestures {
     fn refresh(&mut self) -> bool {
         if let Some(client) = self.connected() {
             match client.settings(&dsa_host_core::android_api::SETTINGS_WIRE) {
@@ -317,8 +341,7 @@ impl Service {
         }
     }
 
-    /// When to try again to tell the service `state`, which it has not taken: once the wait
-    /// after the last try to reach it has passed. `None` once it has `state`.
+    /// Once the wait after the last try to reach the service has passed.
     fn retry_at(&self, state: &TouchGesturesState) -> Option<Instant> {
         if self.client.is_some() && self.told.as_ref() == Some(state) {
             return None;
@@ -332,7 +355,7 @@ impl Service {
 /// `fronts` says, on each change, whether a task window is the active window. The user's value
 /// is back when it returns. Nothing wakes the thread while nothing changes ([`wake_at`]).
 pub fn follow(
-    connector: Box<dyn Connector>,
+    mut service: Box<dyn GestureService>,
     fronts: Receiver<bool>,
     mut gestures: TouchGestures,
     stop: Arc<AtomicBool>,
@@ -342,13 +365,6 @@ pub fn follow(
         for line in notes {
             note(logger.as_deref(), &line);
         }
-    };
-    let mut service = Service {
-        connector,
-        client: None,
-        told: None,
-        last_try: None,
-        wanted: true,
     };
     service.refresh();
     service.tell(gestures.state());
@@ -574,7 +590,8 @@ mod tests {
             let (gestures, _) = TouchGestures::start(setup);
             let connector: Box<dyn Connector> = Box::new(api.clone());
             let flag = Arc::clone(&stop);
-            let thread = thread::spawn(move || follow(connector, rx, gestures, flag, None));
+            let gestures_service = Box::new(ServiceGestures::new(connector));
+            let thread = thread::spawn(move || follow(gestures_service, rx, gestures, flag, None));
             Following {
                 fronts,
                 stop,
