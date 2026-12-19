@@ -20,6 +20,7 @@ use super::{Attach, Change, Memory, Run, Runs, Source};
 use crate::file::View;
 use crate::own::Own;
 use crate::{Pool, PAGE, VIEW};
+use std::borrow::Borrow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -236,8 +237,13 @@ impl AddressSpace {
     /// When a change is not in whole pages or names pages outside the pool. The kernel's
     /// process sends neither, so the queue it came from is broken and the process cannot go
     /// on.
-    pub fn apply<T: Attach>(&mut self, to: &T, changes: &[Change]) -> Result<(), T::Error> {
-        for &change in changes {
+    pub fn apply<T: Attach>(
+        &mut self,
+        to: &T,
+        changes: impl IntoIterator<Item = impl Borrow<Change>>,
+    ) -> Result<(), T::Error> {
+        for change in changes {
+            let change = *change.borrow();
             change.check(self.pool.len());
             match change {
                 Change::Map {
@@ -451,7 +457,7 @@ impl AddressSpace {
             }
             self.attach(to, start, run)?;
             let mut gone = self.forget(start, run.pages);
-            self.runs.insert(start, run);
+            self.runs.add(start, run);
             self.count(run, true);
             // A page of the pool that is there with another access is not gone.
             let moved = |from: u64, was: &Run| was.at != run.at + (from - start);
@@ -554,12 +560,12 @@ impl AddressSpace {
 
     /// What is attached in `pages` pages from `guest`, cut at the ends.
     fn attached(&self, guest: u64, pages: u64) -> Vec<(u64, Run)> {
-        self.runs.attached(guest, pages)
+        self.runs.attached(guest, pages).collect()
     }
 
     /// The parts of `wanted` at `guest` that are not attached just so already.
     fn differing(&self, guest: u64, wanted: Run) -> Vec<(u64, Run)> {
-        self.runs.differing(guest, wanted)
+        self.runs.differing(guest, wanted).collect()
     }
 
     /// Forgets what is attached in `pages` pages from `guest`, and returns the pieces that

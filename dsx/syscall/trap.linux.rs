@@ -23,7 +23,9 @@
 
 use super::{carry_out, After, Thread};
 use crate::channel::{Call, Channel, Frame, Request, Socket, OWN_DESCRIPTOR};
-use crate::pass::{Decision, Descriptors, List, Narrowed, Processor, NARROWED_WORDS};
+use crate::pass::{
+    Decision, Descriptors, Instruction, List, Narrowed, Processor, NARROWED_WORDS, NARROWING_MOST,
+};
 use std::arch::asm;
 use std::io::{Error, Result};
 use std::ops::Range;
@@ -618,17 +620,17 @@ impl Thread for Trapped<'_> {
     }
 
     fn narrow(&mut self, narrowed: &Narrowed, all_threads: bool) -> u64 {
-        let program = match crate::pass::narrowing(
+        // On the handler's own stack: the handler takes nothing from the heap.
+        let mut room = [Instruction::statement(0, 0); NARROWING_MOST];
+        let program = crate::pass::narrowing(
             &self.process.setup.list,
             Processor::X86_64,
             &self.process.setup.host,
             narrowed,
-        ) {
-            Ok(program) => program,
-            Err(_) => return (-i64::from(libc::E2BIG)) as u64,
-        };
-        if let Err(error) = crate::pass::install(&program, all_threads) {
-            return (-i64::from(error.raw_os_error().unwrap_or(libc::EINVAL))) as u64;
+            &mut room,
+        );
+        if let Err(refused) = crate::pass::install_now(program, all_threads) {
+            return (-i64::from(refused.number())) as u64;
         }
         if all_threads {
             let (words, all) = narrowed.words();

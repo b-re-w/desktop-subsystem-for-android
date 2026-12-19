@@ -606,20 +606,28 @@ impl Process {
     }
 
     /// Takes the files the kernel's process sent for the queued changes: each message names the
-    /// kernel's number of a file, with its descriptor to keep or with none to let go of.
-    fn take_files(&self, space: &mut AddressSpace) {
+    /// number the kernel gave a file, with its descriptor to keep or with none to let go of.
+    /// Whether every file it gave has a place.
+    fn take_files(&self, space: &mut AddressSpace) -> bool {
         // SAFETY: the socket is this process's own, and nothing else reads it.
         while let Some((number, file)) = unsafe { receive(self.files, self.own_from, true) } {
             let number = u32::from_ne_bytes(number);
             match file {
-                Some(file) => space.give_file(number, file),
+                Some(file) => {
+                    if space.give_file(number, file).is_err() {
+                        return false;
+                    }
+                }
                 None => space.take_file(number),
             }
         }
+        true
     }
 
     fn apply_held(&self, held: &mut Held) -> bool {
-        self.take_files(&mut held.space);
+        if !self.take_files(&mut held.space) {
+            return false;
+        }
         let Held { space, changes } = held;
         changes
             .as_ref()
