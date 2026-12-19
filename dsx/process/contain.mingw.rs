@@ -4,7 +4,7 @@
 //! network is for the guest's kernel to say.
 
 use crate::tie::host::Tie;
-use dsx_base::user::{current_user_sid, text_of_sid, user_token, OwnedHandle};
+use dsx_base::user::{current_user_sid, text_of_sid, token_user_sid, user_token, OwnedHandle};
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Result};
@@ -75,7 +75,7 @@ pub(crate) struct Container {
 }
 
 /// Another user, for this process's own session.
-struct User(OwnedHandle);
+pub(crate) struct User(OwnedHandle);
 
 impl User {
     /// The user with the SID `sid`, who is signed in to some session.
@@ -116,7 +116,7 @@ impl User {
     }
 
     /// Does `work` as the user, on this thread.
-    fn act<T>(&self, work: impl FnOnce() -> T) -> Result<T> {
+    pub(crate) fn act<T>(&self, work: impl FnOnce() -> T) -> Result<T> {
         struct Back;
         impl Drop for Back {
             fn drop(&mut self) {
@@ -262,6 +262,45 @@ impl Container {
             return Err(failed(made));
         }
         Ok(this)
+    }
+
+    /// Whom programs inside run as, for another thread to act as, where that is not this
+    /// process's user.
+    pub(crate) fn acting(&self) -> Result<Option<User>> {
+        let Some(user) = &self.user else {
+            return Ok(None);
+        };
+        let mut token = null_mut();
+        // SAFETY: an open token of this process, and the copy is owned by what is returned.
+        unsafe {
+            if DuplicateHandle(
+                GetCurrentProcess(),
+                user.0 .0,
+                GetCurrentProcess(),
+                &mut token,
+                0,
+                0,
+                DUPLICATE_SAME_ACCESS,
+            ) == 0
+            {
+                return Err(Error::last_os_error());
+            }
+        }
+        Ok(Some(User(OwnedHandle(token))))
+    }
+
+    /// The container's identifier, as the host writes it.
+    pub(crate) fn sid(&self) -> Result<String> {
+        // SAFETY: the container's own identifier, freed only when it is dropped.
+        unsafe { text_of_sid(self.this) }
+    }
+
+    /// Whom programs inside run as, as the host writes a user's identifier.
+    pub(crate) fn user(&self) -> Result<String> {
+        match &self.user {
+            Some(user) => token_user_sid(&user.0),
+            None => current_user_sid(),
+        }
     }
 
     pub(crate) fn identity(name: &str) -> Result<String> {

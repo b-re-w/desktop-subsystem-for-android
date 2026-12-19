@@ -9,7 +9,7 @@
 
 #[cfg(windows)]
 #[path = "contain.mingw.rs"]
-mod host;
+pub(crate) mod host;
 
 use std::fs::File;
 use std::io::Result;
@@ -58,6 +58,22 @@ impl Container {
     /// Takes back what [`Container::admit`] or [`Container::admit_writing`] gave for `folder`.
     pub fn dismiss(&self, folder: &Path) -> Result<()> {
         self.0.admit(folder, host::Right::None)
+    }
+
+    /// Whom programs inside run as, for another thread to act as, where that is not this
+    /// process's user.
+    pub(crate) fn acting(&self) -> Result<Option<host::User>> {
+        self.0.acting()
+    }
+
+    /// The container's identifier, as the host writes it.
+    pub(crate) fn sid(&self) -> Result<String> {
+        self.0.sid()
+    }
+
+    /// Whom programs inside run as, as the host writes a user's identifier.
+    pub(crate) fn user(&self) -> Result<String> {
+        self.0.user()
     }
 
     /// Starts `program` inside with `arguments`. It is given this process's environment, its

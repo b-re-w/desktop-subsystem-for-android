@@ -88,7 +88,9 @@ fn inside(
                 .clone()
                 .try_for_each(|folder| container.admit_writing(folder))
         })
-        .and_then(|()| container.start(&own, &arguments)?.wait());
+        // A proxy that asks who the user is hears it from here, with the user's rights.
+        .and_then(|()| dsx_process::sign::Signing::start(&container))
+        .and_then(|_signing| container.start(&own, &arguments)?.wait());
     // The folders and the host are left as they were, however the run went.
     let dismissed: std::io::Result<Vec<()>> = folders
         .iter()
