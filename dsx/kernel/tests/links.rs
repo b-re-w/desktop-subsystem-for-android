@@ -210,10 +210,24 @@ fn nfr5_the_kernel_may_go_while_connections_are_open() {
     assert!(pipe.read(&mut [0]).map_or(true, |count| count == 0));
 }
 
+/// What the kernel's process says of a program's presence ([`Links::presence`]): how often the
+/// program went away, in the bits above bit 0, and in bit 0 whether it is there now.
+fn presence(gone: u64, here: bool) -> u64 {
+    gone << 1 | u64::from(here)
+}
+
 /// Takes every word that there is news, and what the programs' news is.
 fn presence_news(guest: &Guest) -> u64 {
     while guest.raised.try_recv().is_ok() {}
     guest.links.presence_news()
+}
+
+/// Sleeps until the kernel is told that the program's presence changed. The word that there is
+/// news may be for a connection too, which is not this.
+fn presence_changed(guest: &Guest) {
+    while guest.links.presence_news() & 1 == 0 {
+        guest.raised.recv_timeout(SOON).expect("the guest was not woken");
+    }
 }
 
 /// A program of the host whose connection broke is gone for the guest until it says it listens
@@ -227,32 +241,37 @@ fn nfr5_a_program_that_listens_again_wakes_the_guest() {
     let guest = Guest::new("again", &place);
     assert_eq!(
         guest.links.presence(0),
-        1,
+        presence(0, true),
         "a program is taken as there at first"
     );
     let link = guest.links.open(b"again").unwrap();
     // The program takes the connection and goes away.
     drop(answer());
     assert_ne!(guest.wait(link, ENDED) & ENDED, 0);
-    assert_eq!(guest.links.presence(0), 2, "gone once, and not there");
+    assert_eq!(
+        guest.links.presence(0),
+        presence(1, false),
+        "the program ended the connection: it went away once"
+    );
     assert_eq!(presence_news(&guest) & 1, 1);
     guest.links.close(link);
 
     listening_again(&place, None).expect("the kernel's pipe takes the word");
-    guest
-        .raised
-        .recv_timeout(SOON)
-        .expect("the guest was not woken");
-    assert_eq!(guest.links.presence(0), 3, "there again");
-    assert_eq!(presence_news(&guest) & 1, 1);
+    presence_changed(&guest);
+    assert_eq!(
+        guest.links.presence(0),
+        presence(1, true),
+        "it said it listens again: there, and it went away once"
+    );
 
     // A program that starts again while the guest had it as there went away all the same.
     listening_again(&place, None).unwrap();
-    guest
-        .raised
-        .recv_timeout(SOON)
-        .expect("the guest was not woken");
-    assert_eq!(guest.links.presence(0), 5);
+    presence_changed(&guest);
+    assert_eq!(
+        guest.links.presence(0),
+        presence(2, true),
+        "it started again while it was there: the one before went away"
+    );
 }
 
 /// Only who keeps the program may say it listens again: the host's service here, which this
@@ -265,6 +284,6 @@ fn pr1_a_program_that_is_not_the_keeper_cannot_say_it_listens_again() {
     let guest = Guest::of("keeper", &place, Keeper::Service);
     let refused = listening_again(&place, None).expect_err("another user's word was taken");
     assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
-    assert_eq!(guest.links.presence(0), 1);
+    assert_eq!(guest.links.presence(0), presence(0, true), "nothing changed");
     assert_eq!(presence_news(&guest), 0);
 }

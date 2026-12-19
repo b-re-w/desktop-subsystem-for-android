@@ -369,6 +369,8 @@ struct State {
     ended: bool,
     broken: bool,
     closed: bool,
+    /// Its program was taken as gone for its end: once for each connection.
+    lost: bool,
 }
 
 impl State {
@@ -389,6 +391,7 @@ impl State {
             ended: false,
             broken: false,
             closed: false,
+            lost: false,
         }
     }
 
@@ -464,8 +467,11 @@ impl Link {
 
     /// The connection ended from the program's side, unless the guest's side was done already:
     /// the program is not there any more, as far as the host knows.
-    fn lost(&self, state: &State) {
-        if let Some((program, listened)) = self.program.as_ref().filter(|_| !state.over) {
+    fn lost(&self, state: &mut State) {
+        if state.over || std::mem::replace(&mut state.lost, true) {
+            return;
+        }
+        if let Some((program, listened)) = &self.program {
             program.lost(*listened);
         }
     }
@@ -486,7 +492,7 @@ impl Link {
         let mut state = self.state();
         state.ended = true;
         state.broken = true;
-        self.lost(&state);
+        self.lost(&mut state);
         drop(state);
         self.tell();
     }
@@ -513,7 +519,7 @@ impl Link {
             state.writing = false;
         }
         state.fail(error);
-        self.lost(&state);
+        self.lost(&mut state);
         let other = if reads { state.writing } else { state.reading };
         state.ended = true;
         if let Some(carrier) = self.carrier.get().filter(|_| other) {
@@ -532,7 +538,7 @@ impl Link {
         if count == 0 {
             state.ended = true;
             state.broken |= !(self.carrier.get()).is_some_and(|carrier| carrier.one_way());
-            self.lost(&state);
+            self.lost(&mut state);
         }
         self.go_on(&mut state);
         drop(state);
@@ -570,7 +576,7 @@ impl Link {
         state.out.take(count);
         if count == 0 {
             state.broken = true;
-            self.lost(&state);
+            self.lost(&mut state);
         }
         let broken = state.broken;
         self.go_on(&mut state);
@@ -642,6 +648,11 @@ impl Link {
                     state.fail(error);
                 }
             }
+        }
+        // However it ended from the program's side: also when a read or a write could not even
+        // begin, because the program had let go of the pipe already.
+        if state.ended || state.broken {
+            self.lost(state);
         }
         if state.ended && state.broken && !state.reading && !state.writing && !state.closed {
             state.closed = true;
