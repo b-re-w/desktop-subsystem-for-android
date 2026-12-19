@@ -158,6 +158,7 @@ pub mod window_manager;
 #[path = "compositor/window_marks.mingw.rs"]
 pub mod window_marks;
 pub mod window_menu;
+pub mod window_menu_bar;
 pub mod window_mode;
 pub mod window_monitor;
 pub mod window_reconnect;

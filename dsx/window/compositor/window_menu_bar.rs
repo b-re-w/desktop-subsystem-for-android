@@ -14,13 +14,13 @@
 //! `FromHost::MenuChosen`.
 //!
 //! The words are in the first of the user's preferred languages the subsystem has a translation for,
-//! else English ([`crate::ui_language`]).
+//! else English ([`dsx_base::ui_language::host`]).
 
-use dsa_host_core::compositor::window_hosts::MenuAction;
-use dsa_host_core::compositor::window_menu::{guest_items as shared_items, GuestItem};
-use dsa_host_core::ui_language::UiLanguage;
-use dsa_host_core::ui_text::key_map::key_map_text;
-use dsa_host_core::ui_text::window_menu::menu_text as shared_menu_text;
+use crate::compositor::window_hosts::MenuAction;
+use crate::compositor::window_menu::{guest_items as shared_items, GuestItem};
+use dsx_base::ui_language::UiLanguage;
+use dsx_base::ui_text::key_map::key_map_text;
+use dsx_base::ui_text::window_menu::menu_text as shared_menu_text;
 
 /// One entry of the Window menu, before the window list AppKit adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -569,19 +569,22 @@ mod tests {
             }
             for word in &words {
                 assert!(!word.trim().is_empty(), "{lang:?} has an empty entry");
-                assert!(!word.contains(char::from_u32(0x2014).unwrap()), "{lang:?}: {word}");
+                assert!(
+                    !word.contains(char::from_u32(0x2014).unwrap()),
+                    "{lang:?}: {word}"
+                );
             }
             // Hide and Quit name the app, wherever the language puts its name.
             for named in [text.hide_app, text.quit_app] {
                 assert_eq!(
-                    dsa_host_core::ui_language::placeholders(named),
+                    dsx_base::ui_language::placeholders(named),
                     ["app"],
                     "{lang:?}: {named}"
                 );
             }
             for unnamed in [text.hide_others, text.show_all, text.window] {
                 assert!(
-                    dsa_host_core::ui_language::placeholders(unnamed).is_empty(),
+                    dsx_base::ui_language::placeholders(unnamed).is_empty(),
                     "{lang:?}: {unnamed}"
                 );
             }
