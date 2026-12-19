@@ -74,6 +74,56 @@ pub struct Wanted {
     pub ipv6_alone: bool,
 }
 
+/// How many bytes the host keeps for a socket until the guest's kernel takes them. The kernel
+/// counts what it keeps for the program by itself.
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only a host with sockets keeps bytes")
+)]
+const ROOM: u32 = 1 << 20;
+
+/// The address of anyone, of IPv6 or of IPv4, at `port`.
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only a host with sockets has addresses")
+)]
+fn anyone(ipv6: bool, port: u16) -> SocketAddr {
+    match ipv6 {
+        true => (std::net::Ipv6Addr::UNSPECIFIED, port).into(),
+        false => (std::net::Ipv4Addr::UNSPECIFIED, port).into(),
+    }
+}
+
+/// Where a datagram for `to` goes from a socket for IPv6 (`ipv6`) or for IPv4: a socket for
+/// IPv6 reaches IPv4 too, by addresses that say so.
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only a host with sockets sends")
+)]
+fn reaching(ipv6: bool, to: SocketAddr) -> SocketAddr {
+    match to {
+        SocketAddr::V4(to) if ipv6 => (to.ip().to_ipv6_mapped(), to.port()).into(),
+        to => to,
+    }
+}
+
+/// Has a socket take the address `at` with `have`, or, when the host has given that port away
+/// and the socket is not `wanted` with that one alone, one whose port the host chooses.
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "only a host with sockets has addresses")
+)]
+fn take_address(
+    at: SocketAddr,
+    wanted: Wanted,
+    have: impl Fn(SocketAddr) -> Result<(), i32>,
+) -> Result<(), i32> {
+    match have(at) {
+        Err(_) if !wanted.exact && at.port() != 0 => have(anyone(at.is_ipv6(), 0)),
+        had => had,
+    }
+}
+
 /// The kernel's error number for a network that cannot be reached (`ENETUNREACH`).
 #[cfg_attr(windows, expect(dead_code, reason = "Windows says why itself"))]
 const UNREACHABLE: i32 = 101;
@@ -262,5 +312,47 @@ impl Drop for Datagrams {
         for place in places.into_values() {
             place.end();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn fr49_a_socket_for_ipv6_reaches_ipv4_by_a_mapped_address() {
+        let to = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2), 53));
+        let mapped = SocketAddr::from((Ipv4Addr::new(10, 0, 0, 2).to_ipv6_mapped(), 53));
+        assert_eq!(reaching(true, to), mapped);
+        assert_eq!(reaching(false, to), to);
+        let six = SocketAddr::from((Ipv6Addr::LOCALHOST, 53));
+        assert_eq!(reaching(true, six), six);
+    }
+
+    #[test]
+    fn fr49_a_port_given_away_is_chosen_anew_unless_it_is_wanted_alone() {
+        let at = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 5353));
+        let tried = Mutex::new(Vec::new());
+        let have = |at: SocketAddr| {
+            tried.lock().unwrap().push(at);
+            if at.port() == 0 {
+                Ok(())
+            } else {
+                Err(98)
+            }
+        };
+        assert_eq!(take_address(at, Wanted::default(), have), Ok(()));
+        assert_eq!(
+            *tried.lock().unwrap(),
+            [at, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))]
+        );
+        tried.lock().unwrap().clear();
+        let exact = Wanted {
+            exact: true,
+            ..Wanted::default()
+        };
+        assert_eq!(take_address(at, exact, have), Err(98));
+        assert_eq!(*tried.lock().unwrap(), [at]);
     }
 }
