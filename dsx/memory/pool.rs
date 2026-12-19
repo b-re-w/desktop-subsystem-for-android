@@ -27,6 +27,13 @@ pub struct Pool {
     // piece begins.
     #[cfg(windows)]
     files: Mutex<BTreeMap<u64, (u32, u64)>>,
+    // By its place in the pool, what each piece of the kernel's image file shows: the file's
+    // handle, and where in it the piece begins ([`Pool::show_code`]).
+    #[cfg(windows)]
+    code: Mutex<BTreeMap<u64, (u32, u64)>>,
+    // Where the last of those pieces ends: a page past it is none of them, without the lock.
+    #[cfg(windows)]
+    code_end: std::sync::atomic::AtomicU64,
 }
 
 impl Pool {
@@ -64,6 +71,10 @@ impl Pool {
             room,
             #[cfg(windows)]
             files: Mutex::default(),
+            #[cfg(windows)]
+            code: Mutex::default(),
+            #[cfg(windows)]
+            code_end: Default::default(),
         })
     }
 
@@ -99,6 +110,8 @@ impl Pool {
             len,
             room: 0,
             files: Mutex::default(),
+            code: Mutex::default(),
+            code_end: Default::default(),
         })
     }
 
@@ -234,11 +247,19 @@ impl Pool {
         self.host.hide_file(piece)
     }
 
-    /// What is shown at `at`, which is in the room: the file's handle in this process
-    /// ([`crate::FileMemory::handle`]), and which of its bytes. `None` where nothing is.
+    /// What is shown at `at`: in the room, the file's handle in this process
+    /// ([`crate::FileMemory::handle`]) and which of its bytes; among the pool's pages, the same
+    /// of the kernel's image file where [`Pool::show_code`] showed it. `None` where nothing is.
     #[cfg(windows)]
     pub fn file_at(&self, at: u64) -> Option<(u32, u64)> {
         let inside = at % crate::VIEW;
+        if at < self.len {
+            if at >= self.code_end.load(std::sync::atomic::Ordering::Acquire) {
+                return None;
+            }
+            let code = self.code.lock().unwrap_or_else(|held| held.into_inner());
+            return (code.get(&(at - inside))).map(|(file, from)| (*file, from + inside));
+        }
         let piece = self.room_piece(at - inside).ok()?;
         self.files()
             .get(&piece)
@@ -260,6 +281,46 @@ impl Pool {
                 "the place is not a piece of the pool's room for files",
             )),
         }
+    }
+
+    /// Shows the `len` bytes of `code` from byte `from` at `at`, in place of the pool's own
+    /// pages there, in this process only: the kernel's code and read-only data, as the host's
+    /// cache of its image file has them ([`crate::CodeFile`]). They may be run, and a write makes
+    /// the page it writes this process's own copy. `at` and `from` are multiples of
+    /// [`crate::VIEW`], and the bytes are one whole piece. The process that made the pool does
+    /// this before anything else uses those pages, and `code` stays open as long as the pool.
+    ///
+    /// A guest process that is to have one of those pages maps it from the file
+    /// ([`Pool::file_at`]).
+    pub fn show_code(&self, at: u64, code: &crate::CodeFile, from: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        if at % crate::VIEW != 0
+            || from % crate::VIEW != 0
+            || len != crate::VIEW
+            || from
+                .checked_add(len)
+                .is_none_or(|end| end > code.bytes().len() as u64)
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the bytes are not a piece of the pool and of the file",
+            ));
+        }
+        self.host.show_code(at, &code.host, from, len)?;
+        #[cfg(windows)]
+        (self.code.lock().unwrap_or_else(|held| held.into_inner()))
+            .insert(at, (code.host.handle(), from));
+        #[cfg(windows)]
+        self.code_end
+            .fetch_max(at + len, std::sync::atomic::Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// How the pages of the `len` bytes from `at` that [`Pool::show_code`] showed are held now:
+    /// those that are the host's cache of the file, and those that became this process's own.
+    pub fn code_pages(&self, at: u64, len: u64) -> Result<crate::CodePages> {
+        self.check(at, len)?;
+        self.host.code_pages(at, len)
     }
 
     fn check(&self, at: u64, len: u64) -> Result<()> {

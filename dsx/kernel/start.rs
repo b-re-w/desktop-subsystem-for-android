@@ -28,7 +28,7 @@ use crate::shown::Shown;
 use crate::spaces::{Left, NoSpaces, Registers, Spaces};
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
-use dsx_memory::{Access, Pool, Window};
+use dsx_memory::{Access, CodeFile, Pool, Window};
 
 /// What the host gives the kernel, as the kernel's `asm/host.h` lays it out. The kernel reads
 /// it; nothing here does.
@@ -412,6 +412,33 @@ extern "sysv64" fn print(text: *const u8, length: u64) {
         let text = std::slice::from_raw_parts(text, length as usize);
         ((*output).write)(text);
     }
+}
+
+/// Says how the pages of the kernel's image are held: how much of it is the image file's and how
+/// much was copied, and of the file's pages, how many are in memory as the host's cache and how
+/// many were written and are this process's own. Only the copied pages and those own ones are
+/// this process's memory; a host that copied the whole image held all of it.
+fn tell_image_pages(memory: &Pool, span: u64, from_file: &[Option<u64>]) {
+    let view = dsx_memory::VIEW;
+    let file = from_file.iter().flatten().count() as u64 * view;
+    let copied = span - file.min(span);
+    let line = match memory.code_pages(0, span) {
+        Ok(pages) => format!(
+            "hosted: the kernel's image is {} KiB: {} KiB copied into this process's memory, \
+             {} KiB pages of its file, of which {} KiB are in memory as the host's cache and \
+             {} KiB were written and are this process's own; this process holds {} KiB of the \
+             image, {} KiB less than a copy of all of it\n",
+            span >> 10,
+            copied >> 10,
+            file >> 10,
+            pages.cached >> 10,
+            pages.own >> 10,
+            (copied + pages.own) >> 10,
+            span.saturating_sub(copied + pages.own) >> 10,
+        ),
+        Err(why) => format!("hosted: the pages of the kernel's image cannot be counted: {why}\n"),
+    };
+    print(line.as_ptr(), line.len() as u64);
 }
 
 /// The time of the kernel in this process, found the same way as its output.
@@ -2157,12 +2184,51 @@ pub fn run(
 /// before it is entered: nothing reads them again, however long the kernel runs.
 pub fn run_with(
     file: Vec<u8>,
+    options: Options,
+    output: &mut dyn FnMut(&[u8]),
+    spaces: &dyn Spaces,
+) -> Result<Ended, StartError> {
+    run_from(Source::Bytes(file), options, output, spaces)
+}
+
+/// As [`run_with`], with the kernel's image in `image`, an open file. The kernel's code and
+/// read-only data are not copied: they are the host's cache of the file, shown where the image
+/// puts them, which the host drops when nothing uses them and reads again when something does.
+/// A page of them becomes this process's own only where it is written, as its relocations are.
+/// Its writable parts are copied. When the kernel halts, it says how its image's pages are held.
+pub fn run_image(
+    image: &CodeFile,
+    options: Options,
+    output: &mut dyn FnMut(&[u8]),
+    spaces: &dyn Spaces,
+) -> Result<Ended, StartError> {
+    run_from(Source::File(image), options, output, spaces)
+}
+
+/// Where the kernel's image is: bytes the caller read, or its file.
+enum Source<'a> {
+    Bytes(Vec<u8>),
+    File(&'a CodeFile),
+}
+
+fn run_from(
+    source: Source<'_>,
     mut options: Options,
     output: &mut dyn FnMut(&[u8]),
     spaces: &dyn Spaces,
 ) -> Result<Ended, StartError> {
-    let image = Image::parse(&file)?;
+    let (bytes, image_file) = match &source {
+        Source::Bytes(bytes) => (bytes.as_slice(), None),
+        Source::File(code) => (code.bytes(), Some(*code)),
+    };
+    let image = Image::parse(bytes)?;
     let span = image.span();
+    let view = dsx_memory::VIEW;
+    // Where each piece of the image comes from: a piece of its file, or a copy.
+    let from_file: Vec<Option<u64>> = (0..span as u64)
+        .step_by(view as usize)
+        .map(|at| image_file.and(image.file_piece(at, view)))
+        .collect();
     let first_files = options.first_files.len();
     let first_files_room = first_files.next_multiple_of(dsx_memory::PAGE as usize);
     let needed = span.saturating_add(first_files_room);
@@ -2182,8 +2248,17 @@ pub fn run_with(
         Pool::with_room(options.memory as u64, options.file_room as u64)
             .map_err(StartError::Memory)?,
     );
-    // The rest of the memory is committed when it is first touched.
-    memory.commit(0, span as u64).map_err(StartError::Memory)?;
+    // The image's code and read-only data are pieces of its file; the rest is committed now,
+    // and the rest of the memory when it is first touched.
+    for (index, from) in from_file.iter().enumerate() {
+        let at = index as u64 * view;
+        let len = view.min(span as u64 - at);
+        match (image_file, from) {
+            (Some(file), Some(from)) => memory.show_code(at, file, *from, view),
+            _ => memory.commit(at, len),
+        }
+        .map_err(StartError::Memory)?;
+    }
     let first_files_at = (options.memory - first_files_room) as u64;
     if first_files > 0 {
         memory
@@ -2197,16 +2272,29 @@ pub fn run_with(
         memory: Arc::clone(&memory),
     };
     let address = memory.address(0) as u64;
-    // SAFETY: the pool's view begins with `span` committed bytes, fewer than the pool
-    // has, that nothing else uses until the kernel is entered.
-    let placed = image.place(
+    let shown = |at: u64| {
+        from_file
+            .get((at / view) as usize)
+            .is_some_and(Option::is_some)
+    };
+    // SAFETY: the pool's view begins with `span` bytes that are committed or the image file's
+    // copy-on-write pages, fewer than the pool has, that nothing else uses until the kernel is
+    // entered.
+    let placed = image.place_around(
         unsafe { std::slice::from_raw_parts_mut(memory.address(0), span) },
         address,
+        view,
+        shown,
     )?;
-    drop(file);
-    memory
-        .allow_code(0, span as u64)
-        .map_err(StartError::Memory)?;
+    drop(image);
+    drop(source);
+    // The pieces of the file may be run already.
+    for (index, from) in from_file.iter().enumerate() {
+        let at = index as u64 * view;
+        if from.is_none() {
+            (memory.allow_code(at, view.min(span as u64 - at))).map_err(StartError::Memory)?;
+        }
+    }
 
     let mut output = Output { write: output };
     let output: *mut Output<'_> = &mut output;
@@ -2440,6 +2528,9 @@ pub fn run_with(
         first
     };
     let fault = crate::fault::taken();
+    if image_file.is_some() {
+        tell_image_pages(&memory, span as u64, &from_file);
+    }
     drop(watch);
     SPACES.store(std::ptr::null_mut(), Ordering::Release);
     MAPPED.store(std::ptr::null_mut(), Ordering::Release);

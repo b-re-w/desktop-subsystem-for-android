@@ -1,7 +1,7 @@
 //! Whose view of a pool may hold code.
 #![cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 
-use dsx_memory::{Pool, PAGE};
+use dsx_memory::{CodeFile, Pool, PAGE, VIEW};
 
 /// `mov eax, 42; ret`
 const CODE: [u8; 6] = [0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3];
@@ -21,4 +21,42 @@ fn fr48_the_maker_of_a_pool_runs_code_in_it_and_its_other_pages_stay_data() {
     pool.read(2 * PAGE, &mut read).unwrap();
     assert_eq!(read, CODE);
     assert!(pool.allow_code(63 * PAGE, 2 * PAGE).is_err());
+}
+
+#[test]
+fn fr48_code_shown_from_a_file_runs_in_the_pool_and_a_write_is_the_process_s_own_copy() {
+    let mut bytes = vec![0u8; 2 * VIEW as usize];
+    bytes[VIEW as usize..VIEW as usize + CODE.len()].copy_from_slice(&CODE);
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("pool-code-file");
+    std::fs::write(&path, &bytes).unwrap();
+    let file = CodeFile::open(&path).unwrap();
+    assert_eq!(file.bytes(), bytes.as_slice());
+
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.show_code(VIEW, &file, VIEW, VIEW).unwrap();
+    assert!(
+        pool.show_code(2 * VIEW, &file, VIEW, PAGE).is_err(),
+        "a file is shown in whole pieces"
+    );
+    // SAFETY: the page holds a whole function that takes nothing and returns a number.
+    let code: extern "C" fn() -> u32 = unsafe { std::mem::transmute(pool.address(VIEW)) };
+    assert_eq!(code(), 42);
+    let before = pool.code_pages(VIEW, VIEW).unwrap();
+    assert_eq!(
+        before.own, 0,
+        "nothing was written: every page is the file's"
+    );
+    assert!(before.cached >= PAGE, "the page that ran is in memory");
+
+    // SAFETY: the byte is inside the piece shown above, which may be written as a copy.
+    unsafe { *pool.address(VIEW + PAGE) = 9 };
+    let after = pool.code_pages(VIEW, VIEW).unwrap();
+    assert_eq!(after.own, PAGE, "the page written is this process's own");
+    drop(pool);
+    drop(file);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        bytes,
+        "the file itself is not written"
+    );
 }

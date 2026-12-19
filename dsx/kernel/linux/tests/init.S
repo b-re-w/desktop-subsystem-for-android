@@ -180,7 +180,7 @@
  * function returns to.
  *
  * Then it checks that the kernel describes its own types: 43. /sys/kernel/btf/vmlinux starts with
- * the header of BTF's format.
+ * the header of BTF's format, read and mapped.
  *
  * Then it checks a child that shares its memory until it runs a program: 44. a child made by vfork
  * writes the program's memory and runs this program again, which ends at once, and the program
@@ -3229,6 +3229,27 @@ sampled_return:
 	jne	failed
 	cmpl	$BTF_MAGIC_AND_VERSION, text(%rip)
 	jne	failed
+	/*
+	 * And mapped: the kernel maps its own pages of the description, which the host shows from
+	 * the kernel's image file and not from its memory, so the process maps them from the file.
+	 */
+	movl	$9, %eax		/* mmap */
+	xorl	%edi, %edi
+	movl	$4096, %esi
+	movl	$1, %edx		/* PROT_READ */
+	movl	$2, %r10d		/* MAP_PRIVATE */
+	movq	%r12, %r8
+	xorl	%r9d, %r9d
+	syscall
+	movl	$34, %ebx
+	cmpq	$-4095, %rax
+	jae	failed
+	cmpl	$BTF_MAGIC_AND_VERSION, (%rax)
+	jne	failed
+	movq	%rax, %rdi
+	movl	$11, %eax		/* munmap */
+	movl	$4096, %esi
+	syscall
 	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	syscall

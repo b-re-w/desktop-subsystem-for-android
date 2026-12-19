@@ -21,6 +21,11 @@ KBUILD_AFLAGS += -m64
 KBUILD_LDFLAGS += -m elf_x86_64
 LDFLAGS_vmlinux := -pie --no-dynamic-linker -z norelro
 
+# The host shows the kernel's code and read-only data from the image file in pieces of 64 KiB,
+# so each part lies in the file where it lies in the image, counted in such pieces
+# (kernel/vmlinux.lds.S).
+LDFLAGS_vmlinux += -z max-page-size=0x10000
+
 # Show every symbol that is missing, not the first twenty: one run then names all of them.
 LDFLAGS_vmlinux += --error-limit=0
 

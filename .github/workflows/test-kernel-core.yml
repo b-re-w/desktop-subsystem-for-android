@@ -725,6 +725,12 @@ jobs:
             echo "the kernel does not tell the host of the memory it frees" >&2
             exit 1
           fi
+          # The kernel's code and read-only data are the host's cache of its file: the host says
+          # how much of the image is that, and how much of it is this process's own memory.
+          if ! grep -a "hosted: the kernel's image is" "$RUNNER_TEMP/guest.txt"; then
+            echo "the host did not say how the pages of the kernel's image are held" >&2
+            exit 1
+          fi
           # The file it made in the host's folder is the host's: a word and a half.
           if [ "$(cat "$RUNNER_TEMP/shared/inner/moved.txt")" != "$(printf 'from the host\nfrom th')" ]; then
             echo "the file the program made is not in the host's folder as it wrote it" >&2
