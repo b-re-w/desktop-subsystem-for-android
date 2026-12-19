@@ -205,6 +205,8 @@ void hosted_copy_page(void *to, const void *from)
 struct going_home {
 	struct llist_node node;
 	struct folio *folio;
+	/* The CPUs' lists of new pages let go of it once already. */
+	bool drained;
 };
 
 static LLIST_HEAD(going_home);
@@ -267,55 +269,73 @@ static struct mapped_at mapping_of(struct folio *folio)
 	return at;
 }
 
+/* What became of a page that was to go home. */
+enum home {
+	/* It went, or it is no page of one process's own any more. */
+	HOME_DONE,
+	/* Somebody else still holds it. */
+	HOME_HELD,
+};
+
 /*
- * Has the host move `folio` into the memory of the process that maps it. Nobody may take hold
- * of the page meanwhile, so its count is frozen, as when the kernel moves a page elsewhere: a
- * pin that comes then waits, and finds the page in the process's memory after. The lock of
- * the table that maps it is held too, as the kernel's reads and writes for a process hold it
- * (uaccess.c), so none is halfway through the page. False when a CPU's list of new pages
- * still held the page, and it is to be tried again with those lists emptied.
+ * Has the host move `folio` into the memory of the process that maps it, as the kernel moves a
+ * page elsewhere: the folio is locked, its mapping becomes a migration entry, and its count is
+ * frozen. A fault, a pin or a read of the process's memory (uaccess.c) that comes meanwhile
+ * meets the entry and waits for the folio's lock, then finds the page in the process's memory.
+ * No table's lock is held while the host waits for the process to copy the page, and the
+ * process has the page again when the entry is put back. The caller holds the folio.
  */
-static bool go_home(struct folio *folio, bool drained)
+static enum home go_home(struct folio *folio)
 {
-	struct vm_area_struct *vma;
+	enum home result = HOME_DONE;
+	struct anon_vma *anon_vma;
 	struct mapped_at at;
-	struct mm_struct *mm;
 	int expected;
-	bool frozen = false;
 
 	folio_lock(folio);
 	at = mapping_of(folio);
-	mm = at.mm;
-	folio_unlock(folio);
-	if (!mm)
-		return true;
-	/* The mapping does not move while the address space is held. */
-	mmap_read_lock(mm);
-	folio_lock(folio);
-	at = mapping_of(folio);
-	/* Not the last hold of the one held above, but another's may be: it ends elsewhere. */
-	if (at.mm)
-		mmput_async(at.mm);
-	vma = at.mm == mm && mm->context.space ? vma_lookup(mm, at.address) : NULL;
-	if (vma) {
-		DEFINE_FOLIO_VMA_WALK(walk, folio, vma, at.address, 0);
-
-		if (page_vma_mapped_walk(&walk)) {
-			/* What the mapping holds of it, and this list's own hold. */
-			expected = folio_expected_ref_count(folio) + 1;
-			frozen = folio_ref_freeze(folio, expected);
-			if (frozen) {
-				hosted_host->page_home(folio_pfn(folio) << PAGE_SHIFT,
-						       mm->context.space, at.address);
-				folio_ref_unfreeze(folio, expected);
-			}
-			page_vma_mapped_walk_done(&walk);
-		}
+	if (!at.mm)
+		goto unlock;
+	/* What the mapping holds, and the caller: anybody else is not done with it yet. */
+	if (folio_ref_count(folio) != folio_expected_ref_count(folio) + 1) {
+		result = HOME_HELD;
+		goto put;
 	}
+	/* Kept until the mapping is back, as migration keeps it. */
+	anon_vma = at.mm->context.space ? folio_get_anon_vma(folio) : NULL;
+	if (!anon_vma)
+		goto put;
+	try_to_migrate(folio, 0);
+	expected = folio_expected_ref_count(folio) + 1;
+	if (!folio_mapped(folio) && folio_ref_freeze(folio, expected)) {
+		hosted_host->page_home(folio_pfn(folio) << PAGE_SHIFT, at.mm->context.space,
+				       at.address);
+		folio_ref_unfreeze(folio, expected);
+	} else {
+		result = HOME_HELD;
+	}
+	remove_migration_ptes(folio, folio, 0);
+	put_anon_vma(anon_vma);
+put:
+	mmput_async(at.mm);
+unlock:
 	folio_unlock(folio);
-	mmap_read_unlock(mm);
-	mmput(mm);
-	return frozen || drained || !vma;
+	return result;
+}
+
+/*
+ * As go_home(), and once more after the CPUs' lists of new pages let go of the page, the first
+ * time one of them may hold it.
+ */
+static enum home go_home_entry(struct going_home *one)
+{
+	enum home result = go_home(one->folio);
+
+	if (result == HOME_DONE || one->drained)
+		return result;
+	one->drained = true;
+	lru_add_drain_all();
+	return go_home(one->folio);
 }
 
 static void send_home(struct work_struct *work)
@@ -324,10 +344,7 @@ static void send_home(struct work_struct *work)
 	struct going_home *one, *next;
 
 	llist_for_each_entry_safe(one, next, list, node) {
-		if (!go_home(one->folio, false)) {
-			lru_add_drain_all();
-			go_home(one->folio, true);
-		}
+		go_home_entry(one);
 		folio_put(one->folio);
 		mempool_free(one, going_home_entries);
 	}
@@ -359,6 +376,7 @@ static void unpinned(struct folio *folio)
 		return;
 	}
 	one->folio = folio;
+	one->drained = false;
 	llist_add(&one->node, &going_home);
 	schedule_work(&going_home_work);
 }

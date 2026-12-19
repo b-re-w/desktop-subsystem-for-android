@@ -533,8 +533,9 @@ struct hosted_host {
 	/*
 	 * The page at `at`, whose bytes are in the kernel's memory, goes into the memory of the
 	 * process of the address space `space`, the only one that maps it, at `address`: the kernel
-	 * pinned it to use it and is done. Its count is frozen meanwhile. 0 when the host did not,
-	 * and the page stays where it is.
+	 * took it to use it and is done. No table maps it meanwhile (a migration entry stands in
+	 * for it) and its count is frozen, so nothing touches it while the host waits for the
+	 * process to copy it. 0 when the host did not, and the page stays where it is.
 	 */
 	unsigned long (*page_home)(unsigned long at, unsigned long space, unsigned long address);
 };
