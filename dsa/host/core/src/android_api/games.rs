@@ -17,9 +17,11 @@ use dsa_protocol::host_api::{decode, encode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Closer, Connection, FrameSender, TransportError};
 
-use super::{
+use crate::host_api::{
     carry_stream, error, ClientError, GamepadStream, HostApiClient, HostApiService, UserAndroid,
 };
+
+use super::AndroidApi;
 use crate::gamepads::{FromService, GamepadReport, GamepadRumble, HubCommand, MAX_TEST_RUMBLE_MS};
 use crate::games::{GameSettings, GameSettingsStore};
 use crate::key_map::{self, KeyMap};
@@ -39,15 +41,19 @@ pub struct GamepadList {
     pub watched: bool,
 }
 
-impl HostApiService {
+impl AndroidApi {
     /// What the caller chose on the Games page, or the answer to give when the service keeps
     /// no settings or cannot read them.
     ///
     /// A key map control with no key or mouse button, which would do nothing, is left out and
     /// the settings kept without it, so every client and window reads maps without one.
-    fn games_of(&self, peer: &Peer) -> Result<GameSettings, Box<response::Body>> {
-        let Some((store, _)) = &self.settings else {
-            return Err(Box::new(Self::no_settings()));
+    fn games_of(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+    ) -> Result<GameSettings, Box<response::Body>> {
+        let Some((store, _)) = service.settings_store() else {
+            return Err(Box::new(HostApiService::no_settings()));
         };
         let games = store
             .games(&peer.user)
@@ -68,9 +74,14 @@ impl HostApiService {
         Ok(games)
     }
 
-    fn save_games(&self, peer: &Peer, games: &GameSettings) -> Result<(), Box<response::Body>> {
-        let Some((store, _)) = &self.settings else {
-            return Err(Box::new(Self::no_settings()));
+    fn save_games(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        games: &GameSettings,
+    ) -> Result<(), Box<response::Body>> {
+        let Some((store, _)) = service.settings_store() else {
+            return Err(Box::new(HostApiService::no_settings()));
         };
         store
             .set_games(&peer.user, games)
@@ -79,8 +90,13 @@ impl HostApiService {
 
     /// The keys of the controllers `user` keeps away from Android, for a window manager that
     /// starts carrying them.
-    pub(super) fn controllers_not_in_android(&self, user: &str) -> Vec<String> {
-        self.settings
+    pub(super) fn controllers_not_in_android(
+        &self,
+        service: &HostApiService,
+        user: &str,
+    ) -> Vec<String> {
+        service
+            .settings_store()
             .as_ref()
             .and_then(|(store, _)| store.games(user).ok())
             .map(|games| games.controllers_not_in_android)
@@ -91,10 +107,11 @@ impl HostApiService {
     /// user's window manager.
     pub(super) fn gamepads(
         &self,
+        service: &HostApiService,
         peer: &Peer,
         set: Option<types::SetGamepadAndroid>,
     ) -> response::Body {
-        let mut games = match self.games_of(peer) {
+        let mut games = match self.games_of(service, peer) {
             Ok(games) => games,
             Err(body) => return *body,
         };
@@ -106,7 +123,7 @@ impl HostApiService {
                 );
             }
             games = games.with_controller(&set.key, set.android);
-            if let Err(body) = self.save_games(peer, &games) {
+            if let Err(body) = self.save_games(service, peer, &games) {
                 return *body;
             }
             eprintln!(
@@ -154,8 +171,13 @@ impl HostApiService {
     }
 
     /// Answers ListKeyMaps, and SetKeyMap after checking and keeping the map.
-    pub(super) fn key_maps(&self, peer: &Peer, set: Option<types::KeyMap>) -> response::Body {
-        let mut games = match self.games_of(peer) {
+    pub(super) fn key_maps(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        set: Option<types::KeyMap>,
+    ) -> response::Body {
+        let mut games = match self.games_of(service, peer) {
             Ok(games) => games,
             Err(body) => return *body,
         };
@@ -168,14 +190,14 @@ impl HostApiService {
                 Ok(maps) => maps,
                 Err(why) => return error(ErrorCode::InvalidSetting, why),
             };
-            if let Err(body) = self.save_games(peer, &games) {
+            if let Err(body) = self.save_games(service, peer, &games) {
                 return *body;
             }
             eprintln!("local API: {} changed the key map of {package}", peer.user);
             self.key_map_watchers.ring(&peer.user);
             // Every window of the app reads its map again when the watches of the status say
             // the settings were saved, so none of them reads it on a timer.
-            self.settings_saves.saved();
+            service.settings_saved();
         }
         response::Body::KeyMaps(types::KeyMaps {
             maps: games.key_maps.iter().map(KeyMap::to_wire).collect(),
@@ -197,6 +219,7 @@ impl HostApiService {
     /// is free. So a window that never answers holds nothing here past its caller.
     pub(super) fn serve_press_keys(
         &self,
+        service: &HostApiService,
         mut connection: Box<dyn Connection>,
         peer: &Peer,
         id: u64,
@@ -211,7 +234,7 @@ impl HostApiService {
                 }),
             );
         };
-        let placed = match self.place_press(peer, press) {
+        let placed = match self.place_press(service, peer, press) {
             Ok(placed) => placed,
             Err(body) => return answered(&mut *connection, *body),
         };
@@ -269,6 +292,7 @@ impl HostApiService {
     /// the answer to give at once when it cannot.
     fn place_press(
         &self,
+        service: &HostApiService,
         peer: &Peer,
         press: types::PressKeys,
     ) -> Result<Placed, Box<response::Body>> {
@@ -307,8 +331,8 @@ impl HostApiService {
                 ),
             )));
         }
-        let android = self
-            .androids
+        let android = service
+            .androids()
             .android(&peer.user)
             .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
         let tasks: Vec<Task> = android
@@ -470,12 +494,18 @@ impl HostApiService {
 
     /// Answers WatchKeyMaps with the caller's maps, then hands the connection every change to
     /// them until the client goes away ([`HostApiService::serve_watch`]).
-    pub(super) fn watch_key_maps(&self, connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+    pub(super) fn watch_key_maps(
+        &self,
+        service: &HostApiService,
+        connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+    ) {
         self.serve_watch(
             connection,
             peer,
             id,
-            || self.key_maps(peer, None),
+            || self.key_maps(service, peer, None),
             &self.key_map_watchers,
             "watches the key maps",
         );
@@ -486,11 +516,17 @@ impl HostApiService {
     /// tells the service of them, one starts or stops reading them, or the user's choice
     /// changes. The window manager tells of a change of state alone at most a few dozen times
     /// a second ([`crate::gamepads::inventory_due`]).
-    pub(super) fn watch_gamepad_list(&self, connection: Box<dyn Connection>, peer: &Peer, id: u64) {
+    pub(super) fn watch_gamepad_list(
+        &self,
+        service: &HostApiService,
+        connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+    ) {
         // The page opens: the user's window manager hears the choices again, and reads its
         // controllers' batteries again, since a battery the host says nothing of is read only
         // when someone looks.
-        if let Ok(games) = self.games_of(peer) {
+        if let Ok(games) = self.games_of(service, peer) {
             self.gamepad_hub.send(
                 &peer.user,
                 HubCommand::Choices(games.controllers_not_in_android),
@@ -500,7 +536,7 @@ impl HostApiService {
             connection,
             peer,
             id,
-            || self.gamepads(peer, None),
+            || self.gamepads(service, peer, None),
             &self.gamepad_watchers,
             "watches the controllers",
         );
@@ -1071,7 +1107,7 @@ impl GamepadSender {
 
     /// Passes a change to a controller on, as [`GamepadStream::send`] does.
     pub fn send(&mut self, event: &crate::gamepads::GamepadEvent) -> Result<(), ClientError> {
-        self.send_body(Body::GamepadEvent(super::gamepad_to_wire(event)))
+        self.send_body(Body::GamepadEvent(crate::host_api::gamepad_to_wire(event)))
     }
 
     /// Tells the service every controller the window manager sees now, as

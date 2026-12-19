@@ -17,9 +17,13 @@ use dsa_protocol::host_api::{decode, send};
 use dsa_transport::local::Peer;
 use dsa_transport::{Connection, TransportError};
 
-use super::{
-    carry_stream, error, pass_on, ClientError, HostApiClient, HostApiService, UserAndroid,
+use crate::host_api::{
+    carry_stream, error, ClientError, HostApiClient, HostApiService, UserAndroid,
 };
+
+use dsx_api::service::pass_on;
+
+use super::AndroidApi;
 use crate::backup::{BackupReport, BackupService, BACKUP_RUN_WAIT, RESTORE_WAIT};
 use crate::host_keys::KeyProtection;
 use crate::passkeys::{Ceremony, CeremonyResult, PasskeyEvent};
@@ -245,10 +249,14 @@ fn result_from_wire(report: types::ReportPasskeyCeremony, create: Option<bool>) 
 /// A caller's Android and its backup.
 type UserBackup = (Arc<dyn UserAndroid>, Arc<BackupService>);
 
-impl HostApiService {
-    fn user_backup(&self, peer: &Peer) -> Result<UserBackup, Box<response::Body>> {
-        let android = self
-            .androids
+impl AndroidApi {
+    fn user_backup(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+    ) -> Result<UserBackup, Box<response::Body>> {
+        let android = service
+            .androids()
             .android(&peer.user)
             .map_err(|why| Box::new(error(ErrorCode::Unavailable, why)))?;
         let backup = android.backup().ok_or_else(|| {
@@ -260,15 +268,15 @@ impl HostApiService {
         Ok((android, backup))
     }
 
-    pub(super) fn get_backup(&self, peer: &Peer) -> response::Body {
-        match self.user_backup(peer) {
+    pub(super) fn get_backup(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        match self.user_backup(service, peer) {
             Ok((_, backup)) => response::Body::BackupReport(report_to_wire(&backup.report())),
             Err(body) => *body,
         }
     }
 
-    pub(super) fn backup_now(&self, peer: &Peer) -> response::Body {
-        let (android, backup) = match self.user_backup(peer) {
+    pub(super) fn backup_now(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let (android, backup) = match self.user_backup(service, peer) {
             Ok(found) => found,
             Err(body) => return *body,
         };
@@ -287,8 +295,8 @@ impl HostApiService {
         }
     }
 
-    pub(super) fn restore_backup(&self, peer: &Peer) -> response::Body {
-        let (android, backup) = match self.user_backup(peer) {
+    pub(super) fn restore_backup(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let (android, backup) = match self.user_backup(service, peer) {
             Ok(found) => found,
             Err(body) => return *body,
         };
@@ -308,8 +316,12 @@ impl HostApiService {
         }
     }
 
-    pub(super) fn backup_recovery_key(&self, peer: &Peer) -> response::Body {
-        match self.user_backup(peer) {
+    pub(super) fn backup_recovery_key(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+    ) -> response::Body {
+        match self.user_backup(service, peer) {
             Ok((_, backup)) => match backup.recovery_key() {
                 Ok(key) => response::Body::BackupRecoveryKey(types::BackupRecoveryKey { key }),
                 Err(why) => error(ErrorCode::Unavailable, why.0),
@@ -318,8 +330,13 @@ impl HostApiService {
         }
     }
 
-    pub(super) fn set_backup(&self, peer: &Peer, set: &types::SetBackup) -> response::Body {
-        let (android, _) = match self.user_backup(peer) {
+    pub(super) fn set_backup(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        set: &types::SetBackup,
+    ) -> response::Body {
+        let (android, _) = match self.user_backup(service, peer) {
             Ok(found) => found,
             Err(body) => return *body,
         };
@@ -339,8 +356,8 @@ impl HostApiService {
         }
     }
 
-    pub(super) fn key_protection(&self, peer: &Peer) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+    pub(super) fn key_protection(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let android = match service.androids().android(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -353,8 +370,8 @@ impl HostApiService {
         }
     }
 
-    pub(super) fn export_keys(&self, peer: &Peer) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+    pub(super) fn export_keys(&self, service: &HostApiService, peer: &Peer) -> response::Body {
+        let android = match service.androids().android(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -365,8 +382,13 @@ impl HostApiService {
         }
     }
 
-    pub(super) fn import_keys(&self, peer: &Peer, import: &types::ImportKeys) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+    pub(super) fn import_keys(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        import: &types::ImportKeys,
+    ) -> response::Body {
+        let android = match service.androids().android(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -380,8 +402,13 @@ impl HostApiService {
         }
     }
 
-    pub(super) fn set_backup_recovery_key(&self, peer: &Peer, key: &str) -> response::Body {
-        match self.user_backup(peer) {
+    pub(super) fn set_backup_recovery_key(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+        key: &str,
+    ) -> response::Body {
+        match self.user_backup(service, peer) {
             Ok((_, backup)) => match backup.use_recovery_key(key) {
                 Ok(()) => response::Body::BackupReport(report_to_wire(&backup.report())),
                 Err(why) => error(ErrorCode::InvalidSetting, why),
@@ -394,8 +421,14 @@ impl HostApiService {
     /// client's Android to it until the client goes away. The client sends nothing more:
     /// anything it sends closes the connection. A ceremony that cannot be sent ends as
     /// unavailable, so the app does not wait for an answer that never comes.
-    pub(super) fn watch_passkeys(&self, mut connection: Box<dyn Connection>, peer: &Peer, id: u64) {
-        let watched = match self.androids.android(&peer.user) {
+    pub(super) fn watch_passkeys(
+        &self,
+        service: &HostApiService,
+        mut connection: Box<dyn Connection>,
+        peer: &Peer,
+        id: u64,
+    ) {
+        let watched = match service.androids().android(&peer.user) {
             Err(why) => Err(error(ErrorCode::Unavailable, why)),
             Ok(android) => match android.watch_passkeys() {
                 Some(watch) => Ok((android, watch)),
@@ -468,10 +501,11 @@ impl HostApiService {
 
     pub(super) fn report_passkey_ceremony(
         &self,
+        service: &HostApiService,
         peer: &Peer,
         report: types::ReportPasskeyCeremony,
     ) -> response::Body {
-        let android = match self.androids.android(&peer.user) {
+        let android = match service.androids().android(&peer.user) {
             Ok(android) => android,
             Err(why) => return error(ErrorCode::Unavailable, why),
         };
@@ -635,7 +669,7 @@ impl HostApiClient {
 
 /// A connection that watches the caller's passkey ceremonies.
 pub struct PasskeyCeremonyWatch {
-    pub(super) connection: Box<dyn Connection>,
+    pub(crate) connection: Box<dyn Connection>,
 }
 
 impl PasskeyCeremonyWatch {
@@ -643,7 +677,7 @@ impl PasskeyCeremonyWatch {
     /// [`super::UNTIL_CLOSED`]. `Ok(None)` means nothing came in time; an error means the
     /// connection has ended or the service sent something else.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<PasskeyEvent>, ClientError> {
-        let frame = match self.connection.recv(super::wait_limit(timeout)) {
+        let frame = match self.connection.recv(crate::host_api::wait_limit(timeout)) {
             Ok(frame) => frame,
             Err(TransportError::Timeout) => return Ok(None),
             Err(error) => return Err(ClientError::Transport(error)),

@@ -23,11 +23,16 @@ use crate::alt_stores::{self, PlayPackages};
 use crate::android_settings::{AndroidMachineOptions, AndroidOptionsOf, AndroidSettings};
 use crate::apk::{self, InstallPart, InstalledPackage};
 use crate::arm_translation::{self, GuestArmTranslation, Package};
+use crate::data_reset::{UserDataReset, RESET_STOP_WAIT};
+use crate::device_identity::{ComputerSource, DeviceIdentityStore};
 use crate::gapps::{self, GappsPackage, GuestGapps};
 use crate::host_api::{
     error, installed_of, not_a_package, now_stamp, on_off, GuestApi, GuestSettingsWire,
-    HostApiService, PolicyFollower, UserAndroid,
+    HostApiService, HostLogs, ImageBuildSource, PolicyFollower, UserAndroid,
 };
+use crate::memory::HostMemory;
+
+use crate::host_api::MEMORY_WAIT;
 use crate::native_abi::{self, NativeLibraries};
 use crate::session::SessionState;
 use crate::settings::{MachineSettings, Settings, SettingsStore};
@@ -81,6 +86,32 @@ pub struct AndroidApi {
     gapps_rebuild_told: crate::queue::Bells,
     /// The default ARM translation package of the image each user's Android starts from.
     default_arm_translation: Option<DefaultArmTranslationSource>,
+    /// Measures the host processes of each user's Android for `dsa memory`.
+    pub(super) host_memory: Option<Arc<dyn HostMemory>>,
+    /// How long `dsa memory` waits for the fresh report it asks Android for.
+    pub(super) memory_wait: Duration,
+    /// The host's logs that go in a user's diagnostics, by user.
+    pub(super) host_logs: Option<HostLogs>,
+    /// Where each user's device identity is kept, and what the image's build says.
+    pub(super) identities: Option<(Arc<dyn DeviceIdentityStore>, ImageBuildSource)>,
+    /// Reads what the computer says it is, for the identity's defaults; without it they are
+    /// DSA's own.
+    pub(super) computer: Option<ComputerSource>,
+    /// What puts a fresh data disk in place of a user's, for a data reset.
+    pub(super) data_reset: Option<Arc<dyn UserDataReset>>,
+    /// How long a data reset waits for the user's Android to stop.
+    pub(super) data_reset_wait: Duration,
+    /// Which Android version runs, and choosing another.
+    pub(super) versions: Option<Arc<dyn crate::update::versions::AndroidVersions>>,
+    /// The controllers each user's window manager sees, for the Games page.
+    pub(super) gamepad_hub: crate::gamepads::GamepadHub,
+    /// The connections that watch each user's key maps.
+    pub(super) key_map_watchers: super::games::Watchers,
+    /// The presses of `dsa key` that wait for the window manager's answer, and whether a
+    /// window manager of each user watches the tasks.
+    pub(super) key_presses: super::games::KeyPresses,
+    /// The connections that watch each user's controllers for the Games page.
+    pub(super) gamepad_watchers: super::games::Watchers,
 }
 
 impl Default for AndroidApi {
@@ -97,6 +128,18 @@ impl Default for AndroidApi {
             gapps_rebuilding: Mutex::new(HashSet::new()),
             gapps_rebuild_told: Default::default(),
             default_arm_translation: None,
+            host_memory: None,
+            memory_wait: MEMORY_WAIT,
+            host_logs: None,
+            identities: None,
+            computer: None,
+            data_reset: None,
+            data_reset_wait: RESET_STOP_WAIT,
+            versions: None,
+            gamepad_hub: crate::gamepads::GamepadHub::default(),
+            key_map_watchers: super::games::Watchers::default(),
+            key_presses: super::games::KeyPresses::default(),
+            gamepad_watchers: super::games::Watchers::default(),
         }
     }
 }
@@ -136,6 +179,41 @@ pub trait AndroidService {
     /// Reports with the settings whether the computer's authorization service keeps no
     /// record of the approving administrator, as `source` says.
     fn with_approver_record(self, source: ApproverRecordSource) -> HostApiService;
+
+    /// Lets users see the Android version and choose another through `versions`.
+    fn with_android_versions(
+        self,
+        versions: Arc<dyn crate::update::versions::AndroidVersions>,
+    ) -> HostApiService;
+
+    /// Resets a user's Android data with `reset`, which puts a fresh data disk in place of
+    /// theirs once their Android has stopped.
+    fn with_data_reset(self, reset: Arc<dyn UserDataReset>) -> HostApiService;
+
+    /// Waits at most `wait` for a user's Android to stop before a data reset gives up.
+    fn with_data_reset_wait(self, wait: Duration) -> HostApiService;
+
+    /// Keeps each user's device identity in `store`; `build` says what the image's own build
+    /// is, for the values the user did not choose.
+    fn with_device_identities(
+        self,
+        store: Arc<dyn DeviceIdentityStore>,
+        build: ImageBuildSource,
+    ) -> HostApiService;
+
+    /// Takes the defaults of the device identity from what `computer` reads: the computer's
+    /// manufacturer, brand, model, model name, name and chip.
+    fn with_computer_identity(self, computer: ComputerSource) -> HostApiService;
+
+    /// Puts the host log files `host_logs` names for a user in that user's diagnostics.
+    fn with_host_logs(self, host_logs: HostLogs) -> HostApiService;
+
+    /// Measures the host processes of each user's Android with `host_memory`, for
+    /// `dsa memory`.
+    fn with_host_memory(self, host_memory: Arc<dyn HostMemory>) -> HostApiService;
+
+    /// Waits at most `wait` for the fresh memory report `dsa memory` asks Android for.
+    fn with_memory_wait(self, wait: Duration) -> HostApiService;
 }
 
 /// `service` with its Android part set up by `set`, plugged in first when it has none.
@@ -184,6 +262,45 @@ impl AndroidService for HostApiService {
         with_android(self, |android| {
             android.root_approver_unrecorded = Some(source)
         })
+    }
+
+    fn with_android_versions(
+        self,
+        versions: Arc<dyn crate::update::versions::AndroidVersions>,
+    ) -> HostApiService {
+        with_android(self, |android| android.versions = Some(versions))
+    }
+
+    fn with_data_reset(self, reset: Arc<dyn UserDataReset>) -> HostApiService {
+        with_android(self, |android| android.data_reset = Some(reset))
+    }
+
+    fn with_data_reset_wait(self, wait: Duration) -> HostApiService {
+        with_android(self, |android| android.data_reset_wait = wait)
+    }
+
+    fn with_device_identities(
+        self,
+        store: Arc<dyn DeviceIdentityStore>,
+        build: ImageBuildSource,
+    ) -> HostApiService {
+        with_android(self, |android| android.identities = Some((store, build)))
+    }
+
+    fn with_computer_identity(self, computer: ComputerSource) -> HostApiService {
+        with_android(self, |android| android.computer = Some(computer))
+    }
+
+    fn with_host_logs(self, host_logs: HostLogs) -> HostApiService {
+        with_android(self, |android| android.host_logs = Some(host_logs))
+    }
+
+    fn with_host_memory(self, host_memory: Arc<dyn HostMemory>) -> HostApiService {
+        with_android(self, |android| android.host_memory = Some(host_memory))
+    }
+
+    fn with_memory_wait(self, wait: Duration) -> HostApiService {
+        with_android(self, |android| android.memory_wait = wait)
     }
 }
 
@@ -257,7 +374,7 @@ impl GuestApi for AndroidApi {
             Some(request::Body::GetPackage(get)) => {
                 self.package_state(service, peer, &get.package_name)
             }
-            _ => return Some((connection, crate::host_api::unknown_request(id))),
+            body => return self.serve_host_request(service, connection, peer, id, body),
         };
         Some((
             connection,
@@ -270,6 +387,27 @@ impl GuestApi for AndroidApi {
 
     fn valid_app_name(&self, name: &str) -> bool {
         apk::valid_package_name(name)
+    }
+
+    fn window_manager_watching(&self, user: &str, watching: bool) {
+        if watching {
+            self.key_presses.join(user);
+        } else {
+            self.key_presses.leave(user);
+        }
+    }
+
+    // What GetAndroidVersions would answer `peer` now; `None` where this service keeps no
+    // images or cannot read them.
+    fn versions_now(
+        &self,
+        service: &HostApiService,
+        peer: &Peer,
+    ) -> Option<types::AndroidVersions> {
+        match self.android_versions(service, peer, None) {
+            response::Body::AndroidVersions(versions) => Some(versions),
+            _ => None,
+        }
     }
 
     fn fill_apps(
@@ -1115,9 +1253,8 @@ impl AndroidApi {
     }
 
     /// The Android major version the caller runs, or 0 when this service does not know it.
-    fn guest_android_major(&self, service: &HostApiService) -> u32 {
-        service
-            .versions()
+    fn guest_android_major(&self) -> u32 {
+        self.versions
             .as_ref()
             .and_then(|versions| versions.report().ok())
             .map(|report| report.android_major)
@@ -1221,7 +1358,7 @@ impl AndroidApi {
         let Some((store, _)) = service.settings_store() else {
             return refuse(connection, HostApiService::no_settings());
         };
-        let major = self.guest_android_major(service);
+        let major = self.guest_android_major();
         let package = install
             .package
             .map(widevine_package_from_wire)

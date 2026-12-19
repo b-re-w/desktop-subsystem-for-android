@@ -25,6 +25,7 @@ use crate::accessibility::{
     AccessibilityWatch, ActionRequest, ActionResult, GuestAccessibility, Node, NodeAction,
     TreeUpdate,
 };
+use crate::android_api::AndroidService;
 use crate::app_audio::{AppAudioHub, AppAudioWatch, AppStream, VolumeChange};
 use crate::background::{
     BackgroundApp, BackgroundCommand, BackgroundEvent, BackgroundHub, BackgroundWatch,
@@ -1313,7 +1314,10 @@ pub struct RunningService {
 
 impl RunningService {
     pub fn start(listener: Box<dyn LocalListener>, androids: Arc<dyn UserAndroids>) -> Self {
-        Self::start_service(listener, HostApiService::new(androids, "test service"))
+        Self::start_service(
+            listener,
+            crate::android_api::service(androids, "test service"),
+        )
     }
 
     /// A service that answers `dsa update` with `program`.

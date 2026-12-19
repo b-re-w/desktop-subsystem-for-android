@@ -33,6 +33,9 @@ use crate::tasks::TaskRequestError;
 mod client;
 #[cfg(feature = "conformance")]
 pub mod conformance;
+pub(crate) mod games;
+pub(crate) mod host_services;
+mod requests;
 mod service;
 mod wire;
 
