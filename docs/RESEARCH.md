@@ -7142,20 +7142,26 @@ B10은 macOS(Apple silicon)에서 커널을 커널 프로세스로, Android 프�
 
 - 쓰면서 실행하는 쪽은 두지 않는다. 커널 이미지의 코드는 이미지 파일의 쪽을 실행용으로만 매핑한다(재배치는 실행을 열기 전에 쓴다). BPF JIT처럼 커널이 쓰는 코드는 지금처럼 풀의 주소에서 쓰고 창(`Window`)의 다른 주소에서 실행한다. 커널 프로세스는 위의 권한을 받는다.
 
-**결정 2. 커널의 쪽은 4 KiB로 둔다.** 16 KiB 커널은 macOS용 이미지를 따로 만들고, `dsx/`의 쪽 크기를 호스트마다 다르게 하며(Rust 코드에 4 KiB를 가정한 자리가 130곳 넘다), 4 KiB로 정렬된 앱은 backcompat 모드로만 돌린다. 호환성(D1의 첫 조건)과 WSA의 바닥을 잃는다.
+**결정 2. macOS의 커널은 16 KiB 쪽으로 돈다.** 처음에는 4 KiB를 지키려 했으나 두 가지가 막는다.
 
-- 둘째 단계가 16 KiB여도 격리 칸이 4 KiB 쪽을 블록 안에서 가리키므로 앱 코드에는 차이가 없다. 붙이는 블록은 64 KiB 이상이라 16 KiB에 맞는다. macOS 26의 4 KiB 단위는 쓰지 않아도 된다.
-- 커널이 돌려주는 메모리는 64 KiB 덩어리라 호스트의 쪽에 맞는다. 풀은 낭비 없이 돌려준다.
-- 문제는 개인 쪽이다. 풀의 위치를 그대로 개인 주소로 쓰면 16 KiB 호스트 쪽 하나에 그 프로세스의 쪽이 하나만 들어가는 일이 흔하고, 개인 메모리가 최대 네 배가 된다. 그래서 macOS의 게스트 프로세스는 개인 쪽을 자기 메모리에 빽빽이 모아 둔다. 어느 풀의 쪽이 어디 있는지는 그 프로세스만 알고, 격리 칸의 페이지 표가 4 KiB 단위로 가리킨다. 호스트 쪽의 네 칸이 모두 비면 그 쪽을 호스트에 돌려준다. 커널이 개인 쪽을 읽고 써야 할 때는 그 프로세스에 청하고, 프로세스가 커널의 풀에 있는 자리로 옮겨 쓴다(작업 포트를 쓸 수 없으므로).
+- 커널은 커널 프로세스 안의 코드라, 순서가 맞지 않는 쪽들을 이어 붙인 범위(vmalloc, 커널 스택, vmemmap, BPF 코드)를 창(`Window`)에 쪽 하나씩 다시 매핑한다. macOS 프로세스는 16 KiB보다 작게 매핑하지 못하므로 4 KiB 커널의 창은 만들 수 없다. 커널의 vmalloc을 16 KiB 묶음으로만 쓰게 할 수는 없다(`vmap`은 아무 쪽 배열이나 받는다).
+- 개인 쪽을 풀의 위치 그대로 두면(`own.rs`) 16 KiB 호스트 쪽 하나에 그 프로세스의 쪽이 하나만 드는 일이 흔해, 개인 메모리가 최대 네 배가 된다. 프로세스 안에 빽빽이 모으면 이것은 피하지만 창의 문제는 남는다.
+- 남는 다른 길은 4 KiB 커널을 하이퍼바이저 프로세서 안 EL1에서 자기 페이지 표로 돌리는 것인데, 그것은 D1이 없앤 VM이다.
+
+16 KiB에서는 커널의 쪽 하나가 호스트의 쪽 하나라 창, 풀, 개인 쪽, 파일의 쪽이 모두 Windows의 모양 그대로 맞는다. 격리 칸은 4 KiB 표로 16 KiB 쪽을 네 칸에 걸쳐 가리키므로 바뀌지 않는다. 대가는 이렇다.
+
+- macOS용 커널을 16 KiB 쪽으로 따로 빌드한다. `arch/hosted`는 지금 `HAVE_PAGE_SIZE_4KB`만 고른다.
+- `dsx/`의 쪽 크기(`dsx_memory::PAGE`)가 호스트마다 정해진다. Rust 코드에 4 KiB를 가정한 자리가 130곳 넘다.
+- Android의 시스템은 Android 15부터 arm64에서 쪽 크기에 매이지 않게 빌드되므로 그대로 돈다. 4 KiB로 정렬된 네이티브 코드를 가진 앱은 Android의 16 KB backcompat 모드로 돌며, AOSP 문서는 이 모드로 일부 앱만 된다고 한다. Google Play는 2027-02-01부터 16 KiB를 따르지 않는 업데이트를 받지 않는다. 그 전까지 macOS에서는 그런 앱 일부가 돌지 않을 수 있다. 이것은 D1의 호환성 조건에 macOS만의 예외를 더하는 일이므로 소유자의 결정이 필요하다(PROJECT에 올린다).
 
 **결정 3. 메모리는 Mach의 이름 있는 메모리 항목으로 만든다.**
 
-- 풀은 커널 프로세스가 `MAP_MEM_LEDGER_TAGGED`로 만든 항목들(하나에 4 GiB까지)이다. 커널 프로세스의 발자국에 한 번만 잡히고, 게스트 프로세스는 같은 항목을 매핑해 블록을 격리 칸에 붙인다. 손대지 않은 쪽은 메모리를 쓰지 않는다. 커널이 돌려준 64 KiB 덩어리는 `MADV_ZERO`로 0을 만든 뒤 `MADV_FREE_REUSABLE`로 호스트에 돌려준다. `MADV_ZERO`가 없는 호스트에서는 0을 직접 쓴다. 다시 쓸 때는 `MADV_FREE_REUSE`로 발자국에 되돌린다.
-- 게스트 프로세스의 개인 쪽은 그 프로세스가 만든 보통의 익명 메모리다. 그 프로세스의 것으로 잡히고, 호스트 쪽 단위로 `mmap`을 다시 얹어 정확히 돌려준다.
-- 항목의 포트는 프로세스를 시작할 때 넘긴다. 커널 프로세스가 받는 포트를 자식의 bootstrap 특수 포트로 두고(`posix_spawnattr_setspecialport_np`), 자식이 그리로 자기의 받는 포트를 보내면 커널 프로세스가 풀의 항목과 진짜 bootstrap 포트를 돌려준다. 채널과 멈춤 선은 지금처럼 POSIX 공유 메모리의 파일 설명자다.
+- 풀은 커널 프로세스가 `MAP_MEM_LEDGER_TAGGED`로 만든 항목들(하나에 4 GiB까지)이다. 커널 프로세스의 발자국에 한 번만 잡히고, 게스트 프로세스는 같은 항목을 매핑해 블록을 격리 칸에 붙인다. 손대지 않은 쪽은 메모리를 쓰지 않는다. 커널이 돌려준 64 KiB 덩어리는 `MADV_ZERO`로 0을 만든 뒤 `MADV_FREE_REUSABLE`로 호스트에 돌려준다. `MADV_ZERO`가 없는 호스트에서는 0을 직접 쓴다. 덩어리를 다시 쓰기 전에 `MADV_FREE_REUSE`로 발자국에 되돌린다(커널은 64 KiB 덩어리마다 쓰기 전에 묻는다, `Pool::parts`).
+- 게스트 프로세스의 개인 쪽은 그 프로세스가 `MAP_MEM_LEDGER_TAGGED`로 만든 항목이라 그 프로세스의 것으로 잡힌다. 커널 프로세스도 같은 항목을 매핑해, Windows의 `ReadProcessMemory`처럼 그 쪽을 바로 읽고 쓴다(작업 포트는 옮길 수 없어 쓰지 않는다). 쪽을 버릴 때는 풀과 같이 0을 만들고 돌려준다.
+- 항목의 포트는 프로세스를 시작할 때 넘긴다. 커널 프로세스가 받는 포트를 자식의 bootstrap 특수 포트로 두고(`posix_spawnattr_setspecialport_np`), 자식이 그리로 자기의 받는 포트와 개인 쪽의 항목을 보내면 커널 프로세스가 풀의 항목과 진짜 bootstrap 포트를 돌려준다. 채널과 멈춤 선은 지금처럼 POSIX 공유 메모리의 파일 설명자다.
 
-**결정 4. CI.** macOS 러너에는 Hypervisor.framework가 없으므로 격리 칸이 필요한 시험은 지금의 격리 칸 시험처럼 `Compartment::available()`로 건너뛰고, 그 밖(풀, 개인 쪽의 모음, 채널, 시계, 커널 프로세스의 시작까지)은 macOS 작업에서 돈다. 격리 칸 안에서 앱 코드가 도는 것은 CI가 확인하지 못하고, Apple silicon Mac에서 손으로 확인해야 한다.
+**결정 4. CI.** macOS 러너에는 Hypervisor.framework가 없으므로 격리 칸이 필요한 시험은 지금의 격리 칸 시험처럼 `Compartment::available()`로 건너뛰고, 그 밖(풀, 창, 채널, 시계, 커널 프로세스의 시작까지)은 macOS 작업에서 돈다. 격리 칸 안에서 앱 코드가 도는 것은 CI가 확인하지 못하고, Apple silicon Mac에서 손으로 확인해야 한다.
 
-**남은 일.** 위의 어느 것도 Mac에서 재지 않았다. 개인 쪽을 프로세스에 청해 읽고 쓰는 비용(채널 한 번 왕복)이 Windows의 `ReadProcessMemory`보다 얼마나 큰지, 빽빽이 모은 개인 쪽의 조각남이 얼마인지는 Mac에서 재어 이 항목에 더한다.
+**남은 일.** 위의 어느 것도 Mac에서 재지 않았다. 16 KiB 커널과 `dsx/`의 호스트별 쪽 크기, 그 위의 macOS 호스트 코드는 이 결정을 소유자가 받은 뒤의 일이다. 4 KiB로 정렬된 앱이 backcompat 모드에서 얼마나 도는지는 Android 16과 17 이미지로 재어 이 항목에 더한다.
 
 출처: [QEMU hvf IPA granule 패치 v5](https://patchew.org/QEMU/20260424000544.9617-1-lucaaamaral@gmail.com/), [applevisor vm.rs](https://docs.rs/crate/applevisor/latest/source/src/vm.rs), [XNU vm_memory_entry.c](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_memory_entry.c), [XNU vm_map.c](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_map.c), [XNU posix_shm.c](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/posix_shm.c), [XNU imm_pinned_control_port.c](https://git.saurik.com/apple/xnu.git/blob/HEAD:/tests/imm_pinned_control_port.c), [Enable 16 KB backcompat option](https://source.android.com/docs/core/architecture/16kb-page-size/16kb-backcompat-option), [Support 16 KB page sizes](https://developer.android.com/guide/practices/page-sizes).
