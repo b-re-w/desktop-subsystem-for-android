@@ -17,6 +17,7 @@
 #define HOSTED_ID_AA64ISAR0	48
 #define HOSTED_ID_AA64ISAR1	49
 #define HOSTED_ID_AA64ISAR2	50
+#define HOSTED_ID_AA64ISAR3	51
 #define HOSTED_ID_AA64MMFR0	56
 #define HOSTED_ID_AA64MMFR1	57
 #define HOSTED_ID_AA64MMFR2	58
@@ -25,6 +26,8 @@
 unsigned long hosted_id(unsigned int place);
 /* The register at `place` as a program reads it: the fields ARM64's Linux shows. */
 unsigned long hosted_id_shown(unsigned int place);
+/* The length of SVE's vectors every guest thread has, in bytes; 0 when they have no SVE. */
+unsigned int hosted_sve_vl(void);
 /* Calls `show` with each name /proc/cpuinfo gives what the processor has, in order. */
 void hosted_show_hwcaps(void (*show)(const char *name, void *to), void *to);
 

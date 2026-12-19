@@ -8,7 +8,8 @@
  * the host reads them its own way and gives them to the kernel (processor_ids). A program is shown
  * the fields ARM64's Linux shows its programs, of what the compartments run: SME, its ZA and ZT
  * state and FPMR, memory tagging and branch target identification need state the compartments
- * do not keep for a thread, so a program does not see them, and does not use them.
+ * do not keep for a thread, so a program does not see them, and does not use them. SVE is shown
+ * where the compartments give it (guest_vector_length), with the one vector length they give.
  */
 
 #include <linux/bits.h>
@@ -26,6 +27,7 @@
 #include <asm/hw_breakpoint.h>
 #include <asm/hwcap.h>
 #include <asm/processor.h>
+#include <asm/sigcontext.h>
 
 #include "cpu_arm64.h"
 
@@ -54,9 +56,17 @@ static long field(unsigned long value, unsigned int shift, bool is_signed)
 #define ON_SVE	1
 #define SIGNED	2
 
+/* The length of SVE's vectors that every guest thread has, in bytes; 0 without SVE. */
+static unsigned int sve_vl __ro_after_init;
+
+unsigned int hosted_sve_vl(void)
+{
+	return sve_vl;
+}
+
 /*
- * What a program is told the processor has, in the order of the bits of AT_HWCAP and then of
- * AT_HWCAP2, with the name /proc/cpuinfo gives each: the field of an ID register that says so,
+ * What a program is told the processor has, in the order of the bits of AT_HWCAP, AT_HWCAP2 and
+ * then AT_HWCAP3, with the name /proc/cpuinfo gives each: the field of an ID register that says so,
  * and the least value it has then.
  */
 static const struct hosted_cap {
@@ -130,6 +140,7 @@ static const struct hosted_cap {
 	{ "hbc",	1, 44, HOSTED_ID_AA64ISAR2, 20, 1 },
 	{ "lrcpc3",	1, 46, HOSTED_ID_AA64ISAR1, 20, 3 },
 	{ "lse128",	1, 47, HOSTED_ID_AA64ISAR0, 20, 3 },
+	{ "lsfe",	2, 2,  HOSTED_ID_AA64ISAR3, 16, 1 },
 };
 
 /*
@@ -150,6 +161,7 @@ static const struct {
 	{ HOSTED_ID_AA64ISAR1, F(52) | F(48) | F(44) | F(36) | F(32) | F(28) | F(24) | F(20) |
 			       F(16) | F(12) | F(8) | F(4) | F(0) },
 	{ HOSTED_ID_AA64ISAR2, F(52) | F(48) | F(20) | F(16) | F(12) | F(8) | F(4) | F(0) },
+	{ HOSTED_ID_AA64ISAR3, F(16) },
 	{ HOSTED_ID_AA64MMFR0, F(60) },
 	{ HOSTED_ID_AA64MMFR1, F(44) },
 	{ HOSTED_ID_AA64MMFR2, F(32) },
@@ -173,12 +185,20 @@ unsigned long hosted_id_shown(unsigned int place)
 	case HOSTED_ID_AA64DFR0:
 		return DEBUG_VERSION;
 	}
-	/* What the processor says of SVE's own instructions is shown only when it has SVE. */
-	if (place == HOSTED_ID_AA64ZFR0 && field(hosted_id(HOSTED_ID_AA64PFR0), 32, false) < 1)
+	/*
+	 * SVE, and what the processor says of SVE's own instructions, are shown only when the
+	 * compartments give it.
+	 */
+	if (place == HOSTED_ID_AA64ZFR0 && !sve_vl)
 		return 0;
 	for (at = 0; at < ARRAY_SIZE(shown); at++)
-		if (shown[at].place == place)
-			return hosted_id(place) & shown[at].shown;
+		if (shown[at].place == place) {
+			unsigned long value = hosted_id(place) & shown[at].shown;
+
+			if (place == HOSTED_ID_AA64PFR0 && !sve_vl)
+				value &= ~F(32);
+			return value;
+		}
 	return 0;
 }
 
@@ -186,27 +206,37 @@ static bool has(const struct hosted_cap *cap)
 {
 	unsigned long value = hosted_id_shown(cap->place);
 
-	if ((cap->how & ON_SVE) && field(hosted_id(HOSTED_ID_AA64PFR0), 32, false) < 1)
+	if ((cap->how & ON_SVE) && !sve_vl)
 		return false;
 	return field(value, cap->shift, cap->how & SIGNED) >= cap->least;
 }
 
 unsigned long hosted_elf_hwcap __ro_after_init;
 unsigned long hosted_elf_hwcap2 __ro_after_init;
+unsigned long hosted_elf_hwcap3 __ro_after_init;
 
 /*
  * Before the first program starts. A program may read the ID registers itself as well, which
- * the kernel does for it (hosted_emulate_system), so it is told so (HWCAP_CPUID).
+ * the kernel does for it (hosted_emulate_system), so it is told so (HWCAP_CPUID). SVE is the
+ * processor's where the compartments give their threads its vectors, a length the processor
+ * can have.
  */
 static int __init hosted_hwcaps(void)
 {
+	unsigned long length = 0;
 	unsigned int at;
 
+	if (field(hosted_id(HOSTED_ID_AA64PFR0), 32, false) >= 1)
+		length = hosted_host->guest_vector_length();
+	if (length && !(length % SVE_VQ_BYTES) && length >= SVE_VL_MIN && length <= SVE_VL_MAX)
+		sve_vl = length;
 	hosted_elf_hwcap = HWCAP_CPUID;
 	for (at = 0; at < ARRAY_SIZE(caps); at++) {
 		if (!has(&caps[at]))
 			continue;
-		if (caps[at].word)
+		if (caps[at].word == 2)
+			hosted_elf_hwcap3 |= BIT(caps[at].bit);
+		else if (caps[at].word)
 			hosted_elf_hwcap2 |= BIT(caps[at].bit);
 		else
 			hosted_elf_hwcap |= BIT(caps[at].bit);
@@ -222,7 +252,8 @@ void hosted_show_hwcaps(void (*show)(const char *name, void *to), void *to)
 	unsigned int at;
 
 	for (at = 0; at < ARRAY_SIZE(caps); at++) {
-		unsigned long word = caps[at].word ? hosted_elf_hwcap2 : hosted_elf_hwcap;
+		unsigned long word = caps[at].word == 2 ? hosted_elf_hwcap3 :
+				     caps[at].word ? hosted_elf_hwcap2 : hosted_elf_hwcap;
 
 		/* cpuid's bit comes right before asimdrdm's. */
 		if (!caps[at].word && caps[at].bit == 12)

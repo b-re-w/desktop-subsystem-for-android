@@ -25,13 +25,36 @@
  */
 extern unsigned long hosted_elf_hwcap;
 extern unsigned long hosted_elf_hwcap2;
+extern unsigned long hosted_elf_hwcap3;
 #define ELF_HWCAP		hosted_elf_hwcap
 #define ELF_HWCAP2		hosted_elf_hwcap2
+#define ELF_HWCAP3		hosted_elf_hwcap3
 #define ELF_PLATFORM		"aarch64"
 
 typedef unsigned long elf_greg_t;
 #define ELF_NGREG		(sizeof(struct user_pt_regs) / sizeof(elf_greg_t))
 typedef elf_greg_t elf_gregset_t[ELF_NGREG];
 typedef struct user_fpsimd_state elf_fpregset_t;
+
+/*
+ * A core dump holds what ptrace's register sets show of each thread (kernel/ptrace_arm64.c),
+ * as on ARM64's Linux.
+ */
+#define CORE_DUMP_USE_REGSET
+#define ELF_CORE_COPY_REGS(dest, regs)	\
+	*(struct user_pt_regs *)&(dest) = (regs)->user_regs;
+
+/*
+ * The least stack a signal's handler needs (AT_MINSIGSTKSZ), as ARM64's Linux tells its programs.
+ * The kernel has no vDSO, so there is no AT_SYSINFO_EHDR.
+ */
+extern unsigned long hosted_signal_minsigstksz;
+#define ARCH_DLINFO							\
+do {									\
+	if (hosted_signal_minsigstksz)					\
+		NEW_AUX_ENT(AT_MINSIGSTKSZ, hosted_signal_minsigstksz);	\
+	else								\
+		NEW_AUX_ENT(AT_IGNORE, 0);				\
+} while (0)
 
 #endif

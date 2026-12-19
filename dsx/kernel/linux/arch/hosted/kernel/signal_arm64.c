@@ -35,6 +35,8 @@
 #include <asm/ucontext.h>
 #include <asm/unistd.h>
 
+#include "cpu_arm64.h"
+
 struct rt_sigframe {
 	struct siginfo info;
 	struct ucontext uc;
@@ -95,6 +97,34 @@ static size_t place_record(struct layout *layout, size_t size)
 	layout->extra += size;
 	return at;
 }
+
+unsigned long hosted_signal_minsigstksz __ro_after_init;
+
+/*
+ * The least stack a signal's handler needs: the frame with every record a thread may have (its
+ * floating point and vector registers, the ESR, and SVE's when the compartments give it), the
+ * frame record above it, and what aligning them may take, as ARM64's Linux works it out for its
+ * processor. The compartments keep none of SME's state or FPMR (cpu_arm64.c), so a thread has
+ * no record of them.
+ */
+static int __init hosted_signal_stack(void)
+{
+	struct layout layout = {};
+	unsigned int length = hosted_sve_vl();
+
+	place_record(&layout, round_up(sizeof(struct fpsimd_context), RECORD_ALIGN));
+	place_record(&layout, round_up(sizeof(struct esr_context), RECORD_ALIGN));
+	if (length)
+		place_record(&layout, round_up(SVE_SIG_CONTEXT_SIZE(sve_vq_from_vl(length)),
+					       RECORD_ALIGN));
+	if (layout.spilled)
+		layout.extra += END_SIZE;
+	hosted_signal_minsigstksz = sizeof(struct rt_sigframe) + layout.extra +
+				    round_up(sizeof(struct frame_record), 16) + 16;
+	return 0;
+}
+/* After the processor's features are known (cpu_arm64.c, a core initcall). */
+postcore_initcall(hosted_signal_stack);
 
 /* Checks the host's records: each with a size in 16-byte steps, within `length`. */
 static bool records_whole(unsigned long area, unsigned long length)
