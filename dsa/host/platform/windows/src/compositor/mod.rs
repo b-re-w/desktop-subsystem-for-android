@@ -80,7 +80,6 @@ use dsa_host_core::android_presence::SharedPresence;
 use dsa_host_core::compositor::frame_stall::{
     restart_in_background, SharedConnector, Stall, StallNotice,
 };
-use dsa_host_core::compositor::idle_device::IdleDevice;
 use dsa_host_core::compositor::resize_queue::DrawnFrames;
 use dsa_host_core::compositor::{
     GraphicsRenderer, GraphicsStreamKind, StreamTracker, GRAPHICS_COMMAND_PORT,
@@ -92,11 +91,12 @@ use dsa_host_core::session::SessionState;
 use dsa_transport::local::PeerIgnoringListener;
 use dsa_transport::{Connector, Listener, Stop};
 
-use self::adapter::{DisplayPresenter, DisplaySink};
-use self::frames::FrameRouter;
-use self::hosts::{HostLauncher, ManagerEvent, ManagerSetup};
+use self::adapter::DisplayPresenter;
+use self::hosts::{HostLauncher, ManagerEvent};
 use self::log::{note, CompositorLogger};
-use self::present::Gpu;
+use dsx_window::compositor::manager_start::{
+    start_manager, ManagerFrames, ManagerStart, StartedManager,
+};
 /// The named mutex in the session namespace that keeps one DSA window manager per session.
 pub const DEFAULT_MUTEX_NAME: &str = r"Local\DSA_Compositor_SingleInstance";
 use crate::guest_address::{self, GuestAddress};
@@ -1327,63 +1327,6 @@ impl Compositor {
             }
             gestures
         });
-        let router = Arc::new(FrameRouter::new(dsa_host_core::memory::QUIET_TRIM_DELAY));
-        if let Some(presenter) = &self.presenter {
-            let presenter = Arc::clone(presenter);
-            router.on_forget(Box::new(move |display| presenter.forget_display(display)));
-        }
-        // The GPU the renderer runs on, which it names once it has started; asked again each
-        // time the devices are made and each time a window host attaches.
-        let luid: Arc<dyn Fn() -> Option<[u8; 8]> + Send + Sync> = match &self.presenter {
-            Some(presenter) => {
-                let presenter = Arc::clone(presenter);
-                Arc::new(move || presenter.adapter_luid())
-            }
-            None => Arc::new(|| None),
-        };
-        let gpu = match &self.presenter {
-            None => None,
-            Some(presenter) => {
-                let made = match &self.presence {
-                    // The devices are made when a window or a frame first needs them, on the
-                    // renderer's GPU, and let go of while Android is stopped.
-                    Some(_) => {
-                        let luid = Arc::clone(&luid);
-                        let logger = self.logger.clone();
-                        Ok(Gpu::lazy(
-                            Box::new(move || luid()),
-                            Box::new(move |line: &str| note(logger.as_deref(), line)),
-                        ))
-                    }
-                    None => {
-                        let luid = luid();
-                        Gpu::new(luid).inspect(|gpu| {
-                            if luid.is_some() && gpu.on_renderer_gpu() == Some(false) {
-                                log("the renderer's GPU was not found; task windows may stay \
-                                     empty");
-                            }
-                        })
-                    }
-                };
-                match made {
-                    Ok(gpu) => {
-                        match presenter
-                            .present_displays(Some(Arc::clone(&router) as Arc<dyn DisplaySink>))
-                        {
-                            Ok(()) => Some(gpu),
-                            Err(why) => {
-                                log(&why);
-                                None
-                            }
-                        }
-                    }
-                    Err(why) => {
-                        log(&format!("task windows cannot show frames: {why}"));
-                        None
-                    }
-                }
-            }
-        };
         let launcher: Box<dyn HostLauncher<AppInfo>> = match self.launcher.take() {
             Some(launcher) => launcher,
             None => match (
@@ -1413,8 +1356,6 @@ impl Compositor {
             }
         };
 
-        let (events_tx, events_rx) = mpsc::channel();
-        let (requests_tx, requests_rx) = mpsc::channel();
         let manager_stop = Stop::new();
         let (fronts_tx, fronts_rx) = mpsc::channel();
         let gestures_thread = gestures.and_then(|gestures| {
@@ -1433,38 +1374,39 @@ impl Compositor {
         let fronts = gestures_thread.as_ref().map(|_| fronts_tx);
         let drawn = DrawnFrames::new();
         let idle = Arc::new(Mutex::new(IdleTrim::new(IDLE_TRIM_DELAY, Instant::now())));
-        // Whether any task window exists, which says when the task windows' device goes.
-        let device = gpu
-            .as_ref()
-            .map(|_| Arc::new(Mutex::new(IdleDevice::new(Instant::now()))));
-        let trim_device = device.clone();
-        let trim_gpu = gpu.clone();
-        let gpu_for_hosts = gpu.clone();
-        let trim_renderer = self.presenter.clone();
-        let quiet_router = Arc::clone(&router);
-        // What wakes the manager besides its events: the renderer saying its device was lost
-        // or made again is one.
-        let look = hosts::ManagerWake::look(&events_tx);
-        if let Some(presenter) = &self.presenter {
-            presenter.on_device_change(look.callback());
-        }
-        let accept_again = dsa_host_core::queue::Bell::new();
-        let setup = ManagerSetup {
-            events: events_rx,
-            requests: requests_tx,
-            router,
-            gpu,
+        let started = start_manager(ManagerStart {
+            frames: self.presenter.as_ref().map(|presenter| ManagerFrames {
+                present: {
+                    let presenter = Arc::clone(presenter);
+                    Arc::new(move |sink| presenter.present_displays(sink))
+                },
+                luid: {
+                    let presenter = Arc::clone(presenter);
+                    Arc::new(move || presenter.adapter_luid())
+                },
+                forget: {
+                    let presenter = Arc::clone(presenter);
+                    Box::new(move |display| presenter.forget_display(display))
+                },
+                generation: {
+                    let presenter = Arc::clone(presenter);
+                    Box::new(move || presenter.device_generation())
+                },
+                on_device_change: {
+                    let presenter = Arc::clone(presenter);
+                    Box::new(move |changed| presenter.on_device_change(changed))
+                },
+            }),
+            lazy_devices: self.presence.is_some(),
+            quiet: dsa_host_core::memory::QUIET_TRIM_DELAY,
             launcher,
+            listener,
+            stop: manager_stop.clone(),
             logger: self.logger.clone(),
             listing: Arc::clone(&self.windows),
             listed: Arc::clone(&self.windows_listed),
             gpu_resets_seen: Arc::clone(&self.gpu_resets_seen),
             sized: self.window_sized.clone(),
-            stop: manager_stop.clone(),
-            look,
-            covers: hosts::ManagerWake::covers(&events_tx),
-            monitors: hosts::ManagerWake::monitors(&events_tx),
-            accept_again: accept_again.clone(),
             shown: {
                 let idle = Arc::clone(&idle);
                 Box::new(move |shown| {
@@ -1474,54 +1416,34 @@ impl Compositor {
                 })
             },
             looks: hosts::DSA_HOSTS_LOOKS,
+            names: &crate::window_names::DSA_WINDOW_NAMES,
             // Beside the apps' window programs, in the user's own DSA folder.
             places: crate::paths::UserRoot::current().map(|root| {
                 Arc::new(crate::app_window::PlacesIn(root.apps()))
                     as Arc<dyn dsx_window::records::AppPlaces>
             }),
             open_app_page: hosts::open_app_page,
-            device,
             trim_wake: Arc::clone(&self.trim_wake),
             fronts,
-            renderer_generation: self.presenter.clone().map(|presenter| {
-                Box::new(move || presenter.device_generation()) as Box<dyn Fn() -> u64 + Send>
-            }),
             media_pressed: Some(self.media_windows.pressed_tx.clone()),
             recover: Some(self.recovery()),
             drawn: drawn.clone(),
-        };
+        });
+        let StartedManager {
+            events: events_tx,
+            requests: requests_rx,
+            gpu: trim_gpu,
+            device: trim_device,
+            router: quiet_router,
+            threads: manager_threads,
+        } = started;
+        let trim_renderer = self.presenter.clone();
         // The media sessions the tray follows reach the windows through the manager.
         *self
             .media_windows
             .events
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(events_tx.clone());
-        let manager = thread::Builder::new()
-            .name("dsa-wm-manager".into())
-            .spawn(move || hosts::manage(setup))
-            .map_err(|e| log(&format!("could not start the window manager's thread: {e}")))
-            .ok();
-
-        let accept_events = events_tx.clone();
-        let accept_stop = manager_stop.clone();
-        let accept_logger = self.logger.clone();
-        let accept_gpu = gpu_for_hosts.clone();
-        let acceptor = thread::Builder::new()
-            .name("dsa-wm-hosts".into())
-            .spawn(move || {
-                hosts::accept_hosts(
-                    listener,
-                    hosts::DSA_HOSTS_LOOKS,
-                    accept_events,
-                    move || luid(),
-                    accept_gpu,
-                    accept_stop,
-                    accept_again,
-                    accept_logger,
-                )
-            })
-            .map_err(|e| log(&format!("could not take the app windows' connections: {e}")))
-            .ok();
 
         // The Start menu follows the installed apps on a thread of its own, since making the
         // apps' programs and shortcuts takes a while and the windows must not wait on it.
@@ -1649,18 +1571,14 @@ impl Compositor {
 
         TaskWindowThreads {
             stop: Some(manager_stop),
-            threads: [
-                manager,
-                acceptor,
-                watcher,
-                requester,
-                trimmer,
-                start_menu,
-                gestures_thread,
-            ]
-            .into_iter()
-            .flatten()
-            .collect(),
+            threads: manager_threads
+                .into_iter()
+                .chain(
+                    [watcher, requester, trimmer, start_menu, gestures_thread]
+                        .into_iter()
+                        .flatten(),
+                )
+                .collect(),
             app_window_events,
         }
     }
