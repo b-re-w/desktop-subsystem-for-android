@@ -43,12 +43,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use dsa_host_core::compositor::overlay_windows::{
-    click_activates, first_place, kept_on, owned_dialog_place, owner_takes_input, remember,
-    remembered, shown_size, Area, InputRemap, OverlayDrag, OverlayPlane, PUSH_SLOP_DIP,
+    click_activates, first_place, kept_on, owned_dialog_place, owner_takes_input, shown_size, Area,
+    InputRemap, OverlayDrag, OverlayPlane, PUSH_SLOP_DIP,
 };
 use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
 use dsa_host_core::compositor::window_sizing::{dip_to_px, to_window_size, Scale};
@@ -81,6 +80,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::compositor::log::note;
 use crate::compositor::present::WindowPresenter;
 use crate::window_names::WindowNames;
+use dsx_window::records::AppPlaces;
 
 use super::ime::ImeWindow;
 use super::keys::KeyWindow;
@@ -146,7 +146,7 @@ struct App {
     read: bool,
     windows: HashMap<i32, isize>,
     package: String,
-    places: Option<PathBuf>,
+    places: Option<Arc<dyn AppPlaces>>,
     /// The task windows disabled because a dialog of the system about their task is open.
     disabled: HashSet<isize>,
 }
@@ -396,11 +396,11 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
             // Where the user's drag left this app's overlays the last time.
             app.read = true;
             app.package = setup.package.clone();
-            app.places = setup.overlay_places.clone();
+            app.places = setup.places.clone();
             let kept = app
                 .places
                 .as_deref()
-                .and_then(|dir| remembered(dir, &app.package));
+                .and_then(|places| places.overlay_plane(&app.package));
             app.plane = OverlayPlane::new(kept);
         }
         app.plane.anchor()
@@ -797,7 +797,7 @@ unsafe fn settle_drag(hwnd: HWND, data: &OverlayData) {
         let anchor = app.plane.moved_to(guest, host);
         app.places
             .as_deref()
-            .map(|dir| remember(dir, &app.package, anchor))
+            .map(|places| places.remember_overlay_plane(&app.package, anchor))
     });
     if let Some(Err(why)) = kept {
         note(None, &why);

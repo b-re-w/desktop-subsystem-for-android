@@ -293,7 +293,8 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         }),
         package: setup.package.clone(),
         // Beside the apps' window programs, in the user's own DSA folder.
-        overlay_places: crate::paths::UserRoot::current().map(|root| root.apps()),
+        places: crate::paths::UserRoot::current()
+            .map(|root| Arc::new(PlacesIn(root.apps())) as Arc<dyn dsx_window::records::AppPlaces>),
     })?;
 
     // Frames are shown on a thread of their own, which the renderer waits for: showing one
@@ -601,5 +602,33 @@ impl Connector for NoConnector {
         _: Duration,
     ) -> Result<Box<dyn dsa_transport::Connection>, TransportError> {
         Err(TransportError::Closed)
+    }
+}
+
+/// What a window host remembers of its app, as files in a folder of the user's DSA folder.
+struct PlacesIn(std::path::PathBuf);
+
+impl dsx_window::records::AppPlaces for PlacesIn {
+    fn monitor(&self, package: &str) -> Option<String> {
+        dsa_host_core::compositor::window_monitor::remembered_monitor(&self.0, package)
+    }
+
+    fn remember_monitor(&self, package: &str, id: &str) -> Result<(), String> {
+        dsa_host_core::compositor::window_monitor::remember_monitor(&self.0, package, id)
+    }
+
+    fn overlay_plane(
+        &self,
+        package: &str,
+    ) -> Option<dsa_host_core::compositor::overlay_windows::Anchor> {
+        dsa_host_core::compositor::overlay_windows::remembered(&self.0, package)
+    }
+
+    fn remember_overlay_plane(
+        &self,
+        package: &str,
+        anchor: dsa_host_core::compositor::overlay_windows::Anchor,
+    ) -> Result<(), String> {
+        dsa_host_core::compositor::overlay_windows::remember(&self.0, package, anchor)
     }
 }

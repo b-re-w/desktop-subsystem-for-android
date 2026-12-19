@@ -62,14 +62,11 @@ use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
 use dsa_host_core::compositor::window_mode::{
     caption_on_screen, picture_in_picture_place, pointer_reveals_caption, ModeState, WindowMode,
 };
-use dsa_host_core::compositor::window_monitor::{
-    placed_on, remember_monitor, remembered_monitor, Area, DesktopMonitor,
-};
+use dsa_host_core::compositor::window_monitor::{placed_on, Area, DesktopMonitor};
 use dsa_host_core::compositor::window_sizing::{
     edge_drag_proposal, frame_rect, is_edge_drag, kept_frame_action, maximized_outer,
-    maximized_position, min_client_size, rescaled_rect, size_is_held, to_task_position,
-    to_task_size, to_window_position, turned_rect, FrameRectRequest, KeptFrame, LoopKind, MoveLoop,
-    SizeProposal,
+    maximized_position, rescaled_rect, size_is_held, to_task_position, to_task_size,
+    to_window_position, turned_rect, FrameRectRequest, KeptFrame, LoopKind, MoveLoop, SizeProposal,
 };
 use dsa_host_core::compositor::window_tasks::WindowTasks;
 use dsa_host_core::ime::ImeCursor;
@@ -143,6 +140,7 @@ use crate::ui_automation::AppTrees;
 use dsa_host_core::key_map::KeyMapModel;
 use dsa_host_core::key_map_follow::KeyMapFeed;
 use dsx_window::app_window::AppWindowLooks;
+use dsx_window::records::AppPlaces;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, SendMessageW, SetForegroundWindow, SC_CLOSE,
 };
@@ -378,7 +376,7 @@ const ICON_ID: usize = 1;
 pub fn caption_band_at(dpi: u32) -> dsa_host_core::compositor::caption::CaptionBand {
     let dpi = dpi.max(96);
     let height = super::caption::title_bar_height(TASK_STYLE, TASK_EX_STYLE, dpi);
-    dsa_host_core::compositor::caption::window_band(height, dpi, false)
+    dsx_window::compositor::caption::window_band(height, dpi, false, looks().window.model)
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -493,9 +491,9 @@ pub struct UiSetup {
     pub drags: Option<DragStarter>,
     /// The app's package, which the place of its overlay windows is remembered under.
     pub package: String,
-    /// The folder the places of apps' overlay windows are remembered in, and the monitor each
-    /// app's last window closed on. `None` remembers none.
-    pub overlay_places: Option<std::path::PathBuf>,
+    /// Where the app's overlay windows were left and the monitor its last window closed on are
+    /// remembered. `None` remembers none.
+    pub places: Option<Arc<dyn AppPlaces>>,
 }
 
 /// Starts the UI thread. Returns once its message window exists.
@@ -961,7 +959,7 @@ unsafe fn key_map_caption(hwnd: HWND) {
 /// The registered message dsa tap sends before a press it injects through the local API.
 fn trace_press_message() -> u32 {
     thread_local! {
-        static MESSAGE: u32 = window_marks::trace_press_message();
+        static MESSAGE: u32 = window_marks::trace_press_message_of(looks().window.names);
     }
     MESSAGE.with(|message| *message)
 }
@@ -1335,7 +1333,12 @@ unsafe extern "system" fn task_window_proc(
             }
             // Never smaller than Android gives this task, which its app may declare: the guest
             // would keep the task larger than the window, and no frame could show 1:1.
-            let min = min_client_size(dpi, max, data.min_client.get());
+            let min = dsx_window::compositor::window_sizing::min_client_size(
+                looks().window.model,
+                dpi,
+                max,
+                data.min_client.get(),
+            );
             let (width, height) = window_outer(hwnd, min, dpi);
             info.ptMinTrackSize = POINT {
                 x: width.max(info.ptMinTrackSize.x),
@@ -3219,12 +3222,12 @@ impl Ui {
 
     fn close(&mut self, task_id: i32) {
         // The app's next window opens on the monitor this one closes on.
-        if let (Some(hwnd), Some(dir)) = (
+        if let (Some(hwnd), Some(places)) = (
             self.open.get(&task_id).copied(),
-            self.setup.overlay_places.as_deref(),
+            self.setup.places.as_deref(),
         ) {
             if let Some(monitor) = crate::window_monitors::monitor_of_window(hwnd as isize) {
-                if let Err(why) = remember_monitor(dir, &self.setup.package, &monitor.id) {
+                if let Err(why) = places.remember_monitor(&self.setup.package, &monitor.id) {
                     self.log(&format!("the monitor of task {task_id}'s window: {why}"));
                 }
             }
@@ -3343,7 +3346,7 @@ impl Ui {
         if let Some(data) = window_data(hwnd) {
             data.ime.attach(hwnd);
         }
-        window_marks::mark_task(hwnd as isize, task_id);
+        window_marks::mark_task_of(self.setup.looks.window.names, hwnd as isize, task_id);
         super::key_mapping::window_opened(hwnd as isize, task_id);
         // The Android window menu, under Windows' own items.
         system_menu::apply(hwnd, self.new_window);
@@ -3366,9 +3369,9 @@ impl Ui {
         // That is the monitor the app's last window closed on, while it is connected.
         let last = self
             .setup
-            .overlay_places
+            .places
             .as_deref()
-            .and_then(|dir| remembered_monitor(dir, &self.setup.package));
+            .and_then(|places| places.monitor(&self.setup.package));
         let target = crate::window_monitors::opening_monitor_now(last.as_deref());
         if let Some(target) = &target {
             put_on_monitor(hwnd, target);
