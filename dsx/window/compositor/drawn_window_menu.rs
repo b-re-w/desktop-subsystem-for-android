@@ -23,20 +23,18 @@
 //! guest items go to the window rules as `FromHost::MenuChosen` and become requests to the
 //! guest ([`menu_work`]), or open the subsystem's settings at the app's page.
 //!
-//! The items speak the session's interface language (`crate::interface_language`), English
-//! when the subsystem has no translation for it.
+//! The items speak the desktop session's interface language, English when the subsystem has no
+//! translation for it.
 
-use dsa_host_core::compositor::caption::scaled;
-use dsa_host_core::compositor::window_hosts::MenuAction;
-pub use dsa_host_core::compositor::window_hosts::{menu_work, MenuWork};
-use dsa_host_core::compositor::window_menu::{guest_items, GuestItem};
-use dsa_host_core::key_map_windows::EditorCommand;
-use dsa_host_core::ui_language::UiLanguage;
-use dsa_host_core::ui_text::window_menu::{
-    menu_text as guest_menu_text, MenuText as GuestMenuText,
-};
+use crate::compositor::caption::scaled;
+use crate::compositor::window_hosts::MenuAction;
+pub use crate::compositor::window_hosts::{menu_work, MenuWork};
+use crate::compositor::window_menu::{guest_items, GuestItem};
+use crate::key_map_windows::EditorCommand;
+use dsx_base::ui_language::UiLanguage;
+use dsx_base::ui_text::window_menu::{menu_text as guest_menu_text, MenuText as GuestMenuText};
 
-use super::title_bar::Coverage;
+use super::drawn_title_bar::Coverage;
 
 /// One entry of the menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -553,7 +551,7 @@ impl MenuLayout {
 }
 
 pub(crate) fn premultiplied(color: u32, coverage: f64) -> [f64; 4] {
-    dsa_host_core::color::premultiplied(color, coverage).map(|value| value / 255.0)
+    dsx_base::color::premultiplied(color, coverage).map(|value| value / 255.0)
 }
 
 /// `top` over the premultiplied BGRA pixel `pixel`.
@@ -638,7 +636,7 @@ pub fn paint_menu(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dsa_host_core::tasks::{AppSettingsPage, TaskRequest};
+    use crate::tasks::{AppSettingsPage, TaskRequest};
 
     #[test]
     fn fr22_the_window_menu_carries_the_guest_window_menu() {

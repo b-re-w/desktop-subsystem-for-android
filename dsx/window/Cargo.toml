@@ -35,6 +35,12 @@ objc2 = "0.6"
 block2 = "0.6"
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop libraries (Pango, and the GPU drivers that read a frame's dma-buf back) are
+# loaded at run time; a dma-buf is mapped through libc.
+libloading = "0.8"
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # The Windows window code: window classes, properties and messages, the monitors and their
 # scale, the desktop's window events, and the scheduling of the window code's threads.

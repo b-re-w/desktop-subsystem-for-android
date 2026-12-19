@@ -7,12 +7,12 @@
 //! Windows. Sizes on the wire are in the desktop's logical units, which the output's scale
 //! turns into pixels.
 
-use dsa_host_core::compositor::caption::{scaled, AppTitleBar, CaptionBand, CaptionLayout};
-use dsa_host_core::compositor::display_model::DisplayModel;
-use dsa_host_core::compositor::window_mode::{caption_revealed, ModeState, WindowMode};
-use dsa_host_core::compositor::window_sizing::{to_task_length, window_size_of, BASE_DPI};
-use dsa_host_core::input::WindowGeometry;
-use dsx_window::compositor::caption::window_band;
+use crate::compositor::caption::window_band;
+use crate::compositor::caption::{scaled, AppTitleBar, CaptionBand, CaptionLayout};
+use crate::compositor::display_model::DisplayModel;
+use crate::compositor::window_mode::{caption_revealed, ModeState, WindowMode};
+use crate::compositor::window_sizing::{to_task_length, window_size_of, BASE_DPI};
+use crate::input::WindowGeometry;
 
 /// The title bar's height at 100%, in pixels: the height of a caption with its top border
 /// on Windows 11, so the apps lay out the same on both hosts.
@@ -333,8 +333,8 @@ impl Toplevel {
 
 /// The title bar band a window with a title bar shows on an output of `dpi` (96 is scale 1), in
 /// its pixels, with its height over an app that draws its own title bar: what
-/// [`Toplevel::caption_change`] reports for a window there, measured with `model`, which the session tells the guest
-/// for each output before any window opens on it.
+/// [`Toplevel::caption_change`] reports for a window there, measured with `model`, which the
+/// session tells the guest for each output before any window opens on it.
 pub fn caption_band_at(model: &DisplayModel, dpi: u32) -> CaptionBand {
     window_band(scaled(CAPTION_AT_100, dpi), dpi, false, model)
 }
@@ -345,7 +345,7 @@ mod tests {
 
     fn window() -> Toplevel {
         Toplevel::new(
-            &dsa_host_core::DISPLAY_MODEL,
+            &crate::compositor::display_model::TRACED,
             7,
             "com.example",
             "Example",
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn fr4_a_scaled_frame_of_the_proposed_size_fills_exactly_that_size() {
-        use dsa_host_core::compositor::window_sizing::{to_task_size, to_window_size};
+        use crate::compositor::window_sizing::{to_task_size, to_window_size};
         let mut window = window();
         // A task kept at 130 dpi on a 200% output: 262 window pixels per 130 task pixels.
         window.frame_scale = (131, 65);
@@ -505,8 +505,8 @@ mod tests {
 
     #[test]
     fn fr22_a_screenshot_of_a_window_at_another_scale_leaves_out_the_bands_rows_of_the_frame() {
-        use dsx_window::compositor::window_sizing::{density_for_dpi, scale_between};
-        let model = &dsa_host_core::DISPLAY_MODEL;
+        use crate::compositor::window_sizing::{density_for_dpi, scale_between};
+        let model = &crate::compositor::display_model::TRACED;
         let mut window = window();
         assert_eq!(window.caption_rows_in_frame(), 32);
         // A task kept at 100% (130 dpi) shown at 125% (164 dpi): the 32 window pixels of the
