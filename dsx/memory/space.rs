@@ -26,7 +26,7 @@ use crate::file::View;
 use crate::own::Own;
 use crate::{Access, Pool, PAGE, VIEW};
 use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Memory of this process that pages are attached from: `len` bytes at `base`, which stay there
@@ -174,6 +174,9 @@ pub struct AddressSpace {
     views: BTreeMap<ViewKey, (View, u64)>,
     // Pages of the process's own went and no thread was told yet to forget where they were.
     dropped: bool,
+    // How many pages of each piece of the pool are attached. A piece none of whose pages are
+    // is no part of the compartment, and the process has no view of it.
+    in_pieces: BTreeMap<u64, u64>,
 }
 
 impl AddressSpace {
@@ -193,7 +196,56 @@ impl AddressSpace {
             runs: BTreeMap::new(),
             views: BTreeMap::new(),
             dropped: false,
+            in_pieces: BTreeMap::new(),
         }
+    }
+
+    /// Counts the pages of the pool in `run` as attached, or as attached no more.
+    fn count(&mut self, run: Run, attached: bool) {
+        if run.from != Source::Pool {
+            return;
+        }
+        let end = run.at + run.pages * PAGE;
+        let mut at = run.at;
+        while at < end {
+            let piece = at - at % VIEW;
+            let pages = ((piece + VIEW).min(end) - at) / PAGE;
+            let count = self.in_pieces.entry(piece).or_default();
+            if attached {
+                *count += pages;
+            } else {
+                *count = count.saturating_sub(pages);
+                if *count == 0 {
+                    self.in_pieces.remove(&piece);
+                }
+            }
+            at = piece + VIEW;
+        }
+    }
+
+    /// Lets go of the pieces of the pool that `runs` were in, where no page of them is attached
+    /// any more: the compartment releases them, and the process keeps them without a view.
+    fn idle<T: Attach>(&mut self, to: &T, runs: &[(u64, Run)]) -> Result<(), T::Error> {
+        let mut idle = BTreeSet::new();
+        for (_, run) in runs.iter().filter(|(_, run)| run.from == Source::Pool) {
+            let mut at = run.at - run.at % VIEW;
+            while at < run.at + run.pages * PAGE {
+                if !self.in_pieces.contains_key(&at) {
+                    idle.insert(at);
+                }
+                at += VIEW;
+            }
+        }
+        for piece in idle {
+            to.release(Memory {
+                base: self.pool.address(piece),
+                len: VIEW.min(self.pool.len() - piece),
+                write: true,
+            })?;
+            #[cfg(windows)]
+            self.pool.hide(piece)?;
+        }
+        Ok(())
     }
 
     /// Attaches `run`, whose views are there.
@@ -204,6 +256,9 @@ impl AddressSpace {
             // and the pool's view does not move.
             Source::Pool => {
                 // Each piece of the pool is memory of its own, which the process was given.
+                // A piece whose view went with its last attached page has one again.
+                #[cfg(windows)]
+                self.pool.show(run.at, len)?;
                 let mut done = 0;
                 while done < len {
                     let at = run.at + done;
@@ -245,6 +300,34 @@ impl AddressSpace {
 
     /// Where the page at `guest` is in what it comes from (the pool, or a file), and the access,
     /// if a page is there.
+    /// Where in this process the 4 bytes at `guest` are, when a page the process may write is
+    /// attached there and they are aligned: in the pool, in its own memory, or in a view of a
+    /// file.
+    pub fn word(&self, guest: u64) -> Option<*mut u32> {
+        if guest % 4 != 0 {
+            return None;
+        }
+        let page = guest - guest % PAGE;
+        let (&start, run) = self.runs.range(..=page).next_back()?;
+        if page >= start + run.pages * PAGE || !run.access.write {
+            return None;
+        }
+        let at = run.at + (guest - start);
+        let address = match run.from {
+            Source::Pool => {
+                #[cfg(windows)]
+                self.pool.show(at - at % PAGE, PAGE).ok()?;
+                self.pool.address(at)
+            }
+            Source::Own => self.own.as_ref()?.address(at),
+            Source::File(file) => {
+                let (view, _) = self.views.get(&(file, at - at % VIEW, true))?;
+                view.base().wrapping_add((at % VIEW) as usize)
+            }
+        };
+        Some(address.cast())
+    }
+
     pub fn lookup(&self, guest: u64) -> Option<(u64, Access)> {
         let page = guest - guest % PAGE;
         let (&start, run) = self.runs.range(..=page).next_back()?;
@@ -366,6 +449,7 @@ impl AddressSpace {
                         write: true,
                     };
                     to.release(memory)?;
+                    self.in_pieces.remove(&at);
                     #[cfg(windows)]
                     self.pool.take(at)?;
                 }
@@ -408,6 +492,8 @@ impl AddressSpace {
         let len = pages * PAGE;
         // A page the process was told of and never had attached is zeros.
         own.have(at, len)?;
+        #[cfg(windows)]
+        self.pool.show(at, len)?;
         let attached: Vec<(u64, Run)> = self
             .attached(guest, pages)
             .into_iter()
@@ -484,6 +570,7 @@ impl AddressSpace {
             self.attach(to, start, run)?;
             let mut gone = self.forget(start, run.pages);
             self.runs.insert(start, run);
+            self.count(run, true);
             // A page of the pool that is there with another access is not gone.
             let moved = |from: u64, was: &Run| was.at != run.at + (from - start);
             gone.retain(|(from, was)| {
@@ -505,6 +592,7 @@ impl AddressSpace {
 
     /// Lets go of what the runs `gone`, which are not attached any more, were of.
     fn leave<T: Attach>(&mut self, to: &T, gone: Vec<(u64, Run)>) -> Result<(), T::Error> {
+        self.idle(to, &gone)?;
         let mut unused = Vec::new();
         for (_, run) in gone {
             let file = match run.from {
@@ -570,6 +658,9 @@ impl AddressSpace {
         for run in attached.values().filter(|run| run.from == Source::Pool) {
             self.pool.let_go(run.at, run.pages * PAGE);
         }
+        self.in_pieces.clear();
+        let attached: Vec<(u64, Run)> = attached.into_iter().collect();
+        self.idle(to, &attached)?;
         for (key, (view, _)) in std::mem::take(&mut self.views) {
             to.release(shown(&view, key))?;
         }
@@ -655,6 +746,7 @@ impl AddressSpace {
                 at: run.at + (from - start),
                 ..run
             };
+            self.count(piece, false);
             pieces.push((from, piece));
         }
         pieces

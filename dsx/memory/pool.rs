@@ -125,6 +125,36 @@ impl Pool {
         unsafe { self.host.give(at, handle) }
     }
 
+    /// Has the views of the pieces this process was given in the `len` bytes from `at` be there,
+    /// after they went because nothing was attached from them ([`Pool::hide`]).
+    #[cfg(windows)]
+    pub fn show(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        self.host.show(at, len)
+    }
+
+    /// Takes away this process's view of the piece that holds `at`, which it keeps: nothing is
+    /// attached from it any more. The maker's views stay, and so do pinned ones.
+    #[cfg(windows)]
+    pub fn hide(&self, at: u64) -> Result<()> {
+        self.check(at, 1)?;
+        self.host.hide(at)
+    }
+
+    /// Keeps the views of the pieces in the `len` bytes from `at` there, attached or not, until
+    /// [`Pool::unpin`] says so as often.
+    #[cfg(windows)]
+    pub fn pin(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len)?;
+        self.host.pin(at, len)
+    }
+
+    /// Undoes one [`Pool::pin`] of the same bytes.
+    #[cfg(windows)]
+    pub fn unpin(&self, at: u64, len: u64) {
+        self.host.unpin(at, len)
+    }
+
     /// Lets go of the piece that holds `at`, if this process has it. Nothing in this process
     /// reaches its pages any more, through the pool or a compartment.
     #[cfg(windows)]
@@ -260,6 +290,13 @@ impl Pool {
         self.host.committed()
     }
 
+    /// Where each piece of [`crate::VIEW`] bytes is that is committed now, in order. The process
+    /// that made the pool knows.
+    #[cfg(windows)]
+    pub fn pieces(&self) -> Vec<u64> {
+        self.host.committed_pieces()
+    }
+
     /// Where this process keeps which parts of the pool are committed, a bit for each 64 KiB
     /// in words of 64, for a kernel that asks before it touches them. Null on a host that has
     /// every page there. The process that made the pool knows.
@@ -361,6 +398,8 @@ impl Pool {
     /// Copies the committed bytes at `at` out of the pool.
     pub fn read(&self, at: u64, into: &mut [u8]) -> Result<()> {
         self.check(at, into.len() as u64)?;
+        #[cfg(windows)]
+        self.host.show(at, into.len() as u64)?;
         // SAFETY: the range is inside the view; the caller names committed pages. Guest code
         // may change them meanwhile, and a copy of raw bytes takes whatever is there.
         unsafe { std::ptr::copy(self.address(at), into.as_mut_ptr(), into.len()) };
@@ -370,6 +409,8 @@ impl Pool {
     /// Copies `from` into the committed bytes at `at`.
     pub fn write(&self, at: u64, from: &[u8]) -> Result<()> {
         self.check(at, from.len() as u64)?;
+        #[cfg(windows)]
+        self.host.show(at, from.len() as u64)?;
         // SAFETY: as in `read`.
         unsafe { std::ptr::copy(from.as_ptr(), self.address(at), from.len()) };
         Ok(())

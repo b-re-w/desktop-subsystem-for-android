@@ -38,7 +38,15 @@ fn bits(access: Access) -> u64 {
 pub struct Changes {
     pool: Arc<Pool>,
     at: u64,
+    pages: u64,
     capacity: u64,
+}
+
+impl Drop for Changes {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        self.pool.unpin(self.at, self.pages * PAGE);
+    }
 }
 
 impl Changes {
@@ -46,9 +54,14 @@ impl Changes {
     /// kernel first hands them out, which is an empty queue.
     pub fn new(pool: Arc<Pool>, at: u64, pages: u64) -> Self {
         assert!(at % PAGE == 0 && pages > 0 && at + pages * PAGE <= pool.len());
+        // The queue is read where it is whatever the process has attached.
+        #[cfg(windows)]
+        pool.pin(at, pages * PAGE)
+            .expect("the queue's piece of the pool is mapped");
         Self {
             pool,
             at,
+            pages,
             capacity: (pages * PAGE / WORD - HEADER) / RECORD,
         }
     }

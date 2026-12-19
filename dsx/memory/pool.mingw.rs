@@ -40,11 +40,12 @@ const PART: u64 = VIEW;
 /// never taken for a view of the one made in its place.
 static MADE: AtomicU64 = AtomicU64::new(0);
 
-/// A piece in this process: its section, and its number.
+/// A piece in this process: its section, its number, and whether its view is there.
 #[derive(Clone, Copy)]
 struct Piece {
     section: HANDLE,
     made: u64,
+    shown: bool,
 }
 
 pub(crate) struct Section {
@@ -54,9 +55,11 @@ pub(crate) struct Section {
     len: u64,
     // Which parts are committed, a bit each: those that have a piece. Only the maker knows.
     ready: Option<Vec<AtomicU64>>,
-    // The pieces mapped here, by part. Held while one is made, mapped or taken away, and while
-    // pages have another access for a moment.
+    // The pieces this process has, by part. Held while one is made, mapped or taken away, and
+    // while pages have another access for a moment.
     pieces: Mutex<BTreeMap<u64, Piece>>,
+    // How many times each part is held mapped whatever is attached from it ([`Section::pin`]).
+    pinned: Mutex<BTreeMap<u64, u64>>,
     room: Option<Room>,
 }
 
@@ -122,6 +125,7 @@ impl Section {
             len,
             ready: Some(no_parts(len)),
             pieces: Mutex::default(),
+            pinned: Mutex::default(),
             room,
         })
     }
@@ -134,6 +138,7 @@ impl Section {
             len,
             ready: None,
             pieces: Mutex::default(),
+            pinned: Mutex::default(),
             room: None,
         })
     }
@@ -241,13 +246,16 @@ impl Section {
         let part = at / PART;
         let mut pieces = self.pieces();
         if let Some(old) = pieces.remove(&part) {
-            self.unmap(&pieces, part)?;
+            if old.shown {
+                self.unmap(&pieces, part)?;
+            }
             // SAFETY: the handle is this pool's own.
             unsafe { CloseHandle(old.section) };
         }
         let piece = Piece {
             section: handle as HANDLE,
             made: 0,
+            shown: true,
         };
         if let Err(error) = self.map(part, piece, PAGE_READWRITE) {
             // SAFETY: the caller gave the handle to this pool.
@@ -269,10 +277,83 @@ impl Section {
         if let Some(ready) = &self.ready {
             ready[(part / 64) as usize].fetch_and(!(1 << (part % 64)), Ordering::Release);
         }
-        self.unmap(&pieces, part)?;
+        if piece.shown {
+            self.unmap(&pieces, part)?;
+        }
         // SAFETY: the handle is this pool's own, and its view is gone.
         unsafe { CloseHandle(piece.section) };
         Ok(Some(piece.made))
+    }
+
+    /// Has the views of the pieces this process has in the `len` bytes from `at` be there. A
+    /// part it has no piece of stays as it is.
+    pub(crate) fn show(&self, at: u64, len: u64) -> Result<()> {
+        let mut pieces = self.pieces();
+        for part in at / PART..(at + len.max(1)).div_ceil(PART) {
+            let Some(piece) = pieces.get(&part).copied().filter(|piece| !piece.shown) else {
+                continue;
+            };
+            self.map(part, piece, PAGE_READWRITE)?;
+            pieces.insert(
+                part,
+                Piece {
+                    shown: true,
+                    ..piece
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// Takes away this process's view of the piece at part of `at`, and keeps the piece: nothing
+    /// is attached from it, and its view costs the host page tables for nothing until a page of
+    /// it is attached again ([`Section::show`]). Not for the maker, nor for a pinned part.
+    pub(crate) fn hide(&self, at: u64) -> Result<()> {
+        let part = at / PART;
+        if self.ready.is_some() || self.pinned().contains_key(&part) {
+            return Ok(());
+        }
+        let mut pieces = self.pieces();
+        let Some(piece) = pieces.get(&part).copied().filter(|piece| piece.shown) else {
+            return Ok(());
+        };
+        pieces.remove(&part);
+        let unmapped = self.unmap(&pieces, part);
+        pieces.insert(
+            part,
+            Piece {
+                shown: unmapped.is_err(),
+                ..piece
+            },
+        );
+        unmapped
+    }
+
+    /// Keeps the views of the pieces in the `len` bytes from `at` there until as many
+    /// [`Section::unpin`], whatever is attached: a queue of changes is read there.
+    pub(crate) fn pin(&self, at: u64, len: u64) -> Result<()> {
+        self.show(at, len)?;
+        let mut pinned = self.pinned();
+        for part in at / PART..(at + len.max(1)).div_ceil(PART) {
+            *pinned.entry(part).or_default() += 1;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn unpin(&self, at: u64, len: u64) {
+        let mut pinned = self.pinned();
+        for part in at / PART..(at + len.max(1)).div_ceil(PART) {
+            if let Some(count) = pinned.get_mut(&part) {
+                *count -= 1;
+                if *count == 0 {
+                    pinned.remove(&part);
+                }
+            }
+        }
+    }
+
+    fn pinned(&self) -> MutexGuard<'_, BTreeMap<u64, u64>> {
+        self.pinned.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     pub(crate) fn base(&self) -> *mut u8 {
@@ -316,6 +397,17 @@ impl Section {
         self.ready
             .as_ref()
             .map_or(std::ptr::null(), |ready| ready.as_ptr().cast())
+    }
+
+    /// Where each committed piece begins, for the maker.
+    pub(crate) fn committed_pieces(&self) -> Vec<u64> {
+        let Some(ready) = &self.ready else {
+            return Vec::new();
+        };
+        (0..self.len.div_ceil(PART))
+            .filter(|&part| is_ready(ready, part))
+            .map(|part| part * PART)
+            .collect()
     }
 
     /// How many bytes are committed, for the maker.
@@ -446,6 +538,15 @@ impl Section {
 
 /// A new piece of `len` bytes, committed: the host sets aside memory for all of it now, and has
 /// it back when the piece goes.
+///
+/// A piece is a section, not memory private to the kernel's process, also where it holds only
+/// the kernel's own data (slab, page tables, stacks) that no guest process is ever given. The
+/// kernel shows such pages at a second address of its own: a large allocation made of pages
+/// that are not in order (vmalloc), and the records of the pages (vmemmap). Windows shows
+/// memory at a second address only as a view of a section; memory private to a process has one
+/// address and no other. A piece that no guest process was given is mapped by the kernel's
+/// process alone, so the host counts it as that process's and trims it with that process's
+/// working set. The guests report it as the kernel's own, apart from the pieces they share.
 fn make(len: u64) -> Result<Piece> {
     // No name that another program could open, and not inherited: a guest process is given a
     // handle of its own.
@@ -466,6 +567,7 @@ fn make(len: u64) -> Result<Piece> {
     Ok(Piece {
         section,
         made: MADE.fetch_add(1, Ordering::Relaxed) + 1,
+        shown: true,
     })
 }
 
@@ -638,7 +740,9 @@ impl Drop for Section {
         let parts: Vec<u64> = left.keys().copied().collect();
         for part in parts {
             if let Some(piece) = left.remove(&part) {
-                let _ = self.unmap(&left, part);
+                if piece.shown {
+                    let _ = self.unmap(&left, part);
+                }
                 // SAFETY: the handle is this value's own, and its view is gone.
                 unsafe { CloseHandle(piece.section) };
             }

@@ -359,3 +359,45 @@ fn fr52_a_process_the_owner_starts_does_not_inherit_the_pool() {
         "a process is given the pool, it does not come with being started"
     );
 }
+
+/// What the host set aside for a piece goes back once the kernel gave the piece back and the last
+/// process that was given it took it back: nothing holds a piece nobody maps.
+#[test]
+fn nfr1_a_pieces_commit_goes_back_when_the_last_process_lets_go_of_it() {
+    const PIECES: u64 = 1024;
+    let pool = Pool::create(PIECES * VIEW).unwrap();
+    let before = commit_total();
+    pool.commit(0, PIECES * VIEW).unwrap();
+    let there = opened(&pool);
+    let made = commit_total().saturating_sub(before);
+    assert!(made >= PIECES * VIEW / 2, "{made} bytes set aside");
+    let gone = pool.give_back(0, PIECES * VIEW).unwrap();
+    assert_eq!(gone.len(), PIECES as usize);
+    assert_eq!(pool.committed(), 0);
+    assert!(
+        commit_total() > before + made / 2,
+        "the process that was given the pieces still holds them"
+    );
+    let mut read = [1; 1];
+    there.read(VIEW, &mut read).unwrap();
+    assert_eq!(read, [0]);
+    for (at, _) in gone {
+        there.take(at).unwrap();
+    }
+    assert!(
+        commit_total() < before + made / 2,
+        "taken back by the last process, the pieces are gone"
+    );
+}
+
+/// How much memory the host has set aside for all its processes now, in bytes.
+fn commit_total() -> u64 {
+    use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    // SAFETY: zeros are a value of the type, and the call fills it.
+    let mut about: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the structure is the size given.
+    let done =
+        unsafe { GetPerformanceInfo(&mut about, size_of::<PERFORMANCE_INFORMATION>() as u32) };
+    assert_ne!(done, 0);
+    about.CommitTotal as u64 * about.PageSize as u64
+}

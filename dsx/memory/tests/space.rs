@@ -132,8 +132,24 @@ fn fr48_a_process_attaches_only_the_pieces_of_the_pool_it_was_given() {
             ],
         )
         .unwrap();
-    assert_eq!(*compartment.released.borrow(), [(VIEW, VIEW)]);
+    assert_eq!(
+        *compartment.released.borrow(),
+        [(VIEW, VIEW), (2 * VIEW, VIEW), (VIEW, VIEW)],
+        "each piece goes from the compartment with its last page, and one taken back again"
+    );
+    assert_eq!(
+        pieces(&there),
+        [] as [u64; 0],
+        "no view of a piece none of whose pages is attached"
+    );
+
+    // A page of the piece the process kept is attached again, and its view is back.
+    space
+        .apply(&compartment, &[map(AT, 1, last + 1, Access::READ)])
+        .unwrap();
     assert_eq!(pieces(&there), [2 * VIEW]);
+    there.read(2 * VIEW, &mut read).unwrap();
+    assert_eq!(&read, b"two");
 }
 
 /// A second handle of this process to what `handle` names.
@@ -407,4 +423,41 @@ fn opened(pool: &dsx_memory::Pool) -> dsx_memory::Pool {
         unsafe { there.give(at, own as usize) }.unwrap();
     }
     there
+}
+
+/// A word of the process (a futex's) is reached where the process has it, in the piece of the
+/// pool it was given, and only when it is aligned and attached for writing.
+#[test]
+fn fr48_a_word_of_the_process_is_reached_where_the_process_has_it() {
+    let pool = Pool::create(4 * VIEW).unwrap();
+    pool.commit(0, 4 * VIEW).unwrap();
+    let there = Arc::new(Pool::open(pool.len()).unwrap());
+    let compartment = Recorder {
+        pool_base: there.address(0) as usize,
+        ..Recorder::default()
+    };
+    let mut space = AddressSpace::new(there.clone());
+    let given = Change::Give {
+        at: VIEW,
+        handle: duplicate(pool.piece(VIEW).unwrap().0) as u64,
+    };
+    space
+        .apply(
+            &compartment,
+            &[
+                given,
+                map(AT, 1, VIEW / PAGE, Access::READ_WRITE),
+                map(AT + PAGE, 1, VIEW / PAGE + 1, Access::READ),
+            ],
+        )
+        .unwrap();
+    let word = space.word(AT + 8).expect("attached for writing");
+    // SAFETY: the word is aligned and in a page of the pool this process has a view of.
+    unsafe { word.write_volatile(0x5a6b_7c8d) };
+    let mut read = [0; 4];
+    pool.read(VIEW + 8, &mut read).unwrap();
+    assert_eq!(u32::from_le_bytes(read), 0x5a6b_7c8d, "the same memory");
+    assert!(space.word(AT + 2).is_none(), "not aligned");
+    assert!(space.word(AT + PAGE).is_none(), "not to be written");
+    assert!(space.word(AT + 2 * PAGE).is_none(), "not attached");
 }
