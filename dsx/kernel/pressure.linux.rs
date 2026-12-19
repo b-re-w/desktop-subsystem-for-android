@@ -17,7 +17,7 @@ use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 /// Where the host's control groups are.
@@ -104,10 +104,114 @@ pub(super) fn stalls() -> Option<String> {
         .or_else(|| std::fs::read_to_string(HOST_PRESSURE).ok())
 }
 
-/// Opens a pressure file with `stall` written into it, as the host lets this program: the
-/// group's own first, then the host's.
+/// The socket of the program that started this process's container, which opens pressure
+/// files for it ([`super::OPENER`]), where it gave one.
+fn opener() -> Option<&'static Mutex<OwnedFd>> {
+    static OPENER: OnceLock<Option<Mutex<OwnedFd>>> = OnceLock::new();
+    OPENER
+        .get_or_init(|| {
+            let fd: RawFd = std::env::var(super::OPENER).ok()?.parse().ok()?;
+            let mut kind: libc::c_int = 0;
+            let mut length = std::mem::size_of_val(&kind) as libc::socklen_t;
+            // SAFETY: `kind` is this frame's own and as long as `length` says. A number that is
+            // no socket of this process's fails here and is left alone.
+            let socket = unsafe {
+                libc::getsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_TYPE,
+                    std::ptr::from_mut(&mut kind).cast(),
+                    &mut length,
+                )
+            } == 0
+                && kind == libc::SOCK_SEQPACKET;
+            // The guest's programs this process starts do not get it.
+            // SAFETY: plain values on a descriptor checked above.
+            if !socket || unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+                return None;
+            }
+            // SAFETY: given to this process for this alone, by the program that started it.
+            Some(Mutex::new(unsafe { OwnedFd::from_raw_fd(fd) }))
+        })
+        .as_ref()
+}
+
+/// The pressure file `which` ([`super::OPEN_GROUP`], [`super::OPEN_HOST`]), as the opener opened
+/// it.
+fn opened(socket: &Mutex<OwnedFd>, which: u8) -> io::Result<File> {
+    let socket = socket.lock().unwrap_or_else(PoisonError::into_inner);
+    let fd = socket.as_raw_fd();
+    // SAFETY: one byte of this frame's own.
+    if unsafe { libc::send(fd, std::ptr::from_ref(&which).cast(), 1, libc::MSG_NOSIGNAL) } != 1 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut errno: i32 = 0;
+    let mut part = libc::iovec {
+        iov_base: std::ptr::from_mut(&mut errno).cast(),
+        iov_len: std::mem::size_of::<i32>(),
+    };
+    // Room for one descriptor's control message, aligned as one.
+    let mut control = [0u64; 4];
+    // SAFETY: a zeroed header is valid; its pointers are set below to this frame's own.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &mut part;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    message.msg_controllen = std::mem::size_of_val(&control) as _;
+    let got = loop {
+        // SAFETY: every pointer of `message` is to this frame's own, as long as it says.
+        let got = unsafe { libc::recvmsg(fd, &mut message, libc::MSG_CMSG_CLOEXEC) };
+        if got >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            break got;
+        }
+    };
+    if got < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if got != std::mem::size_of::<i32>() as isize {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    // SAFETY: the header the call filled, with its control buffer this frame's own.
+    let header = unsafe { libc::CMSG_FIRSTHDR(&message) };
+    // SAFETY: as above; the data of a message of rights is one descriptor here.
+    let given = (!header.is_null()
+        && unsafe { (*header).cmsg_level == libc::SOL_SOCKET }
+        && unsafe { (*header).cmsg_type == libc::SCM_RIGHTS })
+    .then(|| unsafe { std::ptr::read_unaligned(libc::CMSG_DATA(header).cast::<RawFd>()) });
+    match given {
+        // SAFETY: the descriptor the message gave this process, which nothing else holds.
+        Some(file) => Ok(unsafe { File::from_raw_fd(file) }),
+        None => Err(io::Error::from_raw_os_error(if errno > 0 {
+            errno
+        } else {
+            libc::EIO
+        })),
+    }
+}
+
+/// Opens a pressure file with `stall` written into it: the group's own first, then the host's.
+/// The program that started the container opens them, where it gave a socket for it, so the
+/// window is the one asked for. Where it gave none, this program opens them, and a window
+/// Linux refuses to a program without privilege is made one it allows.
 fn trigger(stall: Stall) -> io::Result<File> {
     let mut last = io::Error::from(io::ErrorKind::NotFound);
+    if let Some(socket) = opener() {
+        for which in [super::OPEN_GROUP, super::OPEN_HOST] {
+            match opened(socket, which) {
+                Ok(mut file) => match file.write_all(stall.text().as_bytes()) {
+                    Ok(()) => return Ok(file),
+                    Err(error) => last = error,
+                },
+                Err(error) => last = error,
+            }
+        }
+        return match last.raw_os_error() {
+            Some(libc::ENOENT | libc::EACCES | libc::EPERM) => {
+                Err(io::ErrorKind::Unsupported.into())
+            }
+            _ => Err(last),
+        };
+    }
     let files = group()
         .map(|group| group.join("memory.pressure"))
         .into_iter()

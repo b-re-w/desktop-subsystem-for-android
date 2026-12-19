@@ -16,6 +16,16 @@
 use std::io;
 use std::sync::Mutex;
 
+/// The environment variable that gives the kernel's process the descriptor of a socket over
+/// which the program that started its container opens pressure files for it, where it did. A
+/// file opened there may be given a window of any length; one the kernel's process opens itself
+/// only a window of whole seconds by two, as Linux lets a program without privilege.
+pub const OPENER: &str = "DSX_PRESSURE_OPENER";
+/// What the opener is asked for, as one byte: the pressure file of the container's own group.
+pub const OPEN_GROUP: u8 = 0;
+/// The host's pressure file of all its programs.
+pub const OPEN_HOST: u8 = 1;
+
 #[cfg(target_os = "linux")]
 #[path = "pressure.linux.rs"]
 mod host;
