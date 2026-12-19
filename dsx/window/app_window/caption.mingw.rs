@@ -1494,42 +1494,8 @@ impl CaptionWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_window::test_looks::LOOKS;
     use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
-
-    /// The names of a test's window code.
-    const NAMES: crate::window_names::WindowNames = crate::window_names::WindowNames {
-        task_window_class: "TestAppWindow",
-        task_property: "TestTaskId",
-        first_frame_property: "TestFirstFramePresented",
-        first_shown_property: "TestFirstFrameShown",
-        trace_press_message: "TestTracePress",
-        marks_event: r"Local\test-window-marks",
-        window_manager_class: "TestWindowManager",
-        pass_to_window_manager: "TestPassForeground",
-        quit_event: r"Local\test-quit",
-        thread_prefix: "test",
-    };
-
-    /// A test's app windows, with the traced display model.
-    const LOOKS: AppWindowLooks = AppWindowLooks {
-        window: &crate::compositor::present::WindowLooks {
-            names: &NAMES,
-            model: &crate::compositor::display_model::TRACED,
-            dark_mode: || false,
-        },
-        tree: &crate::ui_automation::TreeLooks {
-            role: |_| crate::accessibility::Role::Text,
-            framework: "Guest",
-            description: "A guest",
-            toast_activity: "guest.toast",
-            announcement_activity: "guest.announcement",
-            names: &NAMES,
-        },
-        icons: ProgramIcons {
-            splash: 1,
-            caption: 2,
-        },
-    };
 
     #[test]
     fn fr22_the_title_text_is_smooth_at_every_monitor_scale() {

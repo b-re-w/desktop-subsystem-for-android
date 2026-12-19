@@ -1,34 +1,34 @@
 //! The windows of an app's overlay windows: floating lyrics, a chat head, anything an app adds
-//! over other apps in Android with the "display over other apps" permission.
+//! over other apps in the guest with the "display over other apps" permission.
 //!
 //! Each overlay is a window of its own on the windows' thread, beside the app's task windows,
 //! and nothing like them: it has no border, no title bar and no close button (its app decides
 //! when it goes), stays above every other window, is in neither the taskbar nor Alt+Tab, and
 //! shows the desktop through whatever its app left clear, since its frames keep their own
 //! transparency ([`WindowPresenter::new_see_through`]). The rules it follows name no window
-//! system and live in [`dsa_host_core::compositor::overlay_windows`]; this file carries them
+//! system and live in [`crate::compositor::overlay_windows`]; this file carries them
 //! out.
 //!
 //! - **Where it is.** All of the app's overlays share one [`OverlayPlane`]. The window manager
-//!   says where the app has each overlay on Android's display (`ToHost::Overlay`), and the
+//!   says where the app has each overlay on the guest's display (`ToHost::Overlay`), and the
 //!   plane says where that is on the desktop. A window is first shown once it knows.
 //! - **Its size** is the overlay's at the scale of its monitor, as the window manager works it
 //!   out from the DPI the window reports, and never more than the monitor's work area.
 //! - **Input.** Every press, move and wheel turn inside the window is the app's, relative to
 //!   the overlay. A click never takes the focus from the window the user works in, unless the
-//!   overlay may take the focus in Android; then the click activates it, and keys and text go
+//!   overlay may take the focus in the guest; then the click activates it, and keys and text go
 //!   to the overlay. An overlay that takes no input lets the pointer through to what is under
 //!   it.
-//! - **Moving it.** DSA adds nothing to move an overlay by: it moves the way its app lets the
+//! - **Moving it.** The window host adds nothing to move an overlay by: it moves the way its app lets the
 //!   user move it, by a drag inside the overlay. While a press lasts, each axis its app drags
 //!   the overlay along with the pointer is followed by the window itself ([`OverlayDrag`]), so
-//!   the drag carries the overlay onto any monitor, past where Android keeps it inside its
+//!   the drag carries the overlay onto any monitor, past where the guest keeps it inside its
 //!   display, and the app keeps hearing the pointer as the press found it. When the press
-//!   ends the app's plane is put where the drag left the window and remembered for the app in
-//!   the user's DSA folder (`apps\<package>.overlay.json`); the next time, the overlay's
-//!   window opens on that monitor. The window tells the window manager when such a drag
-//!   begins and ends (`FromHost::Dragging`), which asks Android for the overlay's density on
-//!   the monitor the drag ended on, for an app set to System (forced) scaling.
+//!   ends the app's plane is put where the drag left the window and remembered for the app
+//!   ([`AppPlaces`]); the next time, the overlay's window opens on that monitor. The window
+//!   tells the window manager when such a drag begins and ends (`FromHost::Dragging`), which
+//!   asks the guest for the overlay's density on the monitor the drag ended on, for an app set
+//!   to System (forced) scaling.
 //!
 //! - **A dialog of the system** about one of the app's tasks (an app not responding, an app
 //!   that keeps stopping) comes as an overlay that names that task. Its window is owned by the
@@ -43,16 +43,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use dsa_host_core::compositor::overlay_windows::{
-    click_activates, first_place, kept_on, owned_dialog_place, owner_takes_input, remember,
-    remembered, shown_size, Area, InputRemap, OverlayDrag, OverlayPlane, PUSH_SLOP_DIP,
+use crate::compositor::overlay_windows::{
+    click_activates, first_place, kept_on, owned_dialog_place, owner_takes_input, shown_size, Area,
+    InputRemap, OverlayDrag, OverlayPlane, PUSH_SLOP_DIP,
 };
-use dsa_host_core::compositor::window_hosts::{FromHost, ToHost};
-use dsa_host_core::compositor::window_sizing::{dip_to_px, to_window_size, Scale};
-use dsa_host_core::tasks::OVERLAY_ID_BASE;
+use crate::compositor::window_hosts::{FromHost, ToHost};
+use crate::compositor::window_sizing::{dip_to_px, to_window_size, Scale};
+use crate::tasks::OVERLAY_ID_BASE;
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -80,16 +79,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::compositor::log::note;
 use crate::compositor::present::WindowPresenter;
+use crate::records::AppPlaces;
+use crate::window_names::WindowNames;
 
 use super::ime::ImeWindow;
 use super::keys::KeyWindow;
 use super::pointer::{made_from_touch_or_pen, message_point, PointerWindow};
 use super::window::{Report, UiSetup};
 
-const OVERLAY_CLASS: &str = "DsaOverlayWindow";
+/// What the class of an app overlay window ends in, after the class prefix.
+const OVERLAY_CLASS: &str = "OverlayWindow";
 
 /// Whether `task_id` names an app overlay window rather than a task.
-pub(super) fn is_overlay(task_id: i32) -> bool {
+pub fn is_overlay(task_id: i32) -> bool {
     task_id >= OVERLAY_ID_BASE
 }
 
@@ -108,12 +110,12 @@ struct OverlayData {
     pointer: PointerWindow,
     keys: KeyWindow,
     ime: ImeWindow,
-    /// The overlay's top left corner on Android's display; `None` until the window manager
+    /// The overlay's top left corner on the guest's display; `None` until the window manager
     /// said, and the window is shown only then.
     guest: Cell<Option<(i32, i32)>>,
-    /// The size of Android's display.
+    /// The size of the guest's display.
     display: Cell<(u32, u32)>,
-    /// The overlay's size in Android's pixels, how large the window manager says the window
+    /// The overlay's size in the guest's pixels, how large the window manager says the window
     /// shows each of them, and how large the window does show them (smaller when the overlay
     /// is larger than the monitor's work area).
     guest_size: Cell<(u32, u32)>,
@@ -144,7 +146,7 @@ struct App {
     read: bool,
     windows: HashMap<i32, isize>,
     package: String,
-    places: Option<PathBuf>,
+    places: Option<Arc<dyn AppPlaces>>,
     /// The task windows disabled because a dialog of the system about their task is open.
     disabled: HashSet<isize>,
 }
@@ -157,8 +159,8 @@ unsafe fn data_of<'a>(hwnd: HWND) -> Option<&'a OverlayData> {
     (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const OverlayData).as_ref()
 }
 
-unsafe fn register() -> Result<(), String> {
-    let name = wide(OVERLAY_CLASS);
+unsafe fn register(names: &WindowNames) -> Result<(), String> {
+    let name = names.class(OVERLAY_CLASS);
     let class = WNDCLASSEXW {
         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
         style: 0,
@@ -236,7 +238,7 @@ fn ex_style(focusable: bool, touchable: bool, owned: bool) -> u32 {
 /// # Safety
 ///
 /// Called on the windows' thread.
-pub(super) unsafe fn command(setup: &UiSetup, tasks: &HashMap<i32, HWND>, command: ToHost) {
+pub unsafe fn command(setup: &UiSetup, tasks: &HashMap<i32, HWND>, command: ToHost) {
     let beside = tasks.values().next().copied();
     let window = |task_id: i32| -> Option<HWND> {
         APP.with(|app| app.borrow().windows.get(&task_id).map(|hwnd| *hwnd as HWND))
@@ -322,7 +324,7 @@ pub(super) unsafe fn command(setup: &UiSetup, tasks: &HashMap<i32, HWND>, comman
 }
 
 /// Closes every overlay window, as when the windows' thread ends.
-pub(super) fn close_all(setup: &UiSetup) {
+pub fn close_all(setup: &UiSetup) {
     let open: Vec<i32> = APP.with(|app| app.borrow().windows.keys().copied().collect());
     for task_id in open {
         close(setup, task_id);
@@ -336,7 +338,7 @@ pub(super) fn close_all(setup: &UiSetup) {
 /// # Safety
 ///
 /// Called on the windows' thread, with the app's task windows.
-pub(super) unsafe fn refresh_owners(tasks: &HashMap<i32, HWND>) {
+pub unsafe fn refresh_owners(tasks: &HashMap<i32, HWND>) {
     let owners: Vec<i32> = APP.with(|app| {
         app.borrow()
             .windows
@@ -384,7 +386,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
     if APP.with(|app| app.borrow().windows.contains_key(&task_id)) {
         return;
     }
-    if let Err(why) = register() {
+    if let Err(why) = register(setup.looks.window.names) {
         note(setup.logger.as_deref(), &why);
         return;
     }
@@ -394,11 +396,11 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
             // Where the user's drag left this app's overlays the last time.
             app.read = true;
             app.package = setup.package.clone();
-            app.places = setup.overlay_places.clone();
+            app.places = setup.places.clone();
             let kept = app
                 .places
                 .as_deref()
-                .and_then(|dir| remembered(dir, &app.package));
+                .and_then(|places| places.overlay_plane(&app.package));
             app.plane = OverlayPlane::new(kept);
         }
         app.plane.anchor()
@@ -414,7 +416,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
             task_id,
             setup.input.clone(),
             setup.logger.clone(),
-            &crate::window_names::DSA_WINDOW_NAMES,
+            setup.looks.window.names,
         ),
         guest: Cell::new(None),
         display: Cell::new((0, 0)),
@@ -434,7 +436,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
     };
     let hwnd = CreateWindowExW(
         ex_style(false, true, false),
-        wide(OVERLAY_CLASS).as_ptr(),
+        setup.looks.window.names.class(OVERLAY_CLASS).as_ptr(),
         wide(title).as_ptr(),
         WS_POPUP,
         x,
@@ -473,7 +475,7 @@ unsafe fn open(setup: &UiSetup, beside: Option<HWND>, task_id: i32, title: &str,
             hwnd as isize,
             size,
             setup.logger.clone(),
-            crate::compositor::present::DSA_WINDOW_LOOKS,
+            *setup.looks.window,
         ) {
             Ok(presenter) => {
                 presenter.set_held(true);
@@ -766,7 +768,7 @@ unsafe fn end_press(hwnd: HWND, data: &OverlayData, pointer_id: Option<u32>) {
         return;
     }
     settle_drag(hwnd, data);
-    // The drag is over, on the monitor it ended on: the window manager may ask Android to draw
+    // The drag is over, on the monitor it ended on: the window manager may ask the guest to draw
     // the overlay at that monitor's density now.
     (data.report)(FromHost::Dragging {
         task_id: data.task_id,
@@ -795,7 +797,7 @@ unsafe fn settle_drag(hwnd: HWND, data: &OverlayData) {
         let anchor = app.plane.moved_to(guest, host);
         app.places
             .as_deref()
-            .map(|dir| remember(dir, &app.package, anchor))
+            .map(|places| places.remember_overlay_plane(&app.package, anchor))
     });
     if let Some(Err(why)) = kept {
         note(None, &why);

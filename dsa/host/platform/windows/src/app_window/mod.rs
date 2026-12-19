@@ -30,7 +30,7 @@ pub use dsx_window::app_window::keys;
 pub mod launch;
 pub use dsx_window::app_window::live_icon;
 pub mod messages;
-pub mod overlay;
+pub use dsx_window::app_window::overlay;
 pub use dsx_window::app_window::pointer;
 pub use dsx_window::app_window::pointer_lock;
 pub use dsx_window::app_window::screenshot;
@@ -40,7 +40,7 @@ pub use dsx_window::app_window::system_menu;
 pub use dsx_window::app_window::text_store;
 pub use dsx_window::app_window::thumb_bar;
 pub mod tsf;
-pub mod window;
+pub use dsx_window::app_window::window;
 pub use dsx_window::app_window::window_menu;
 
 use std::collections::HashSet;
@@ -89,6 +89,9 @@ pub const DSA_PROGRAM_ICONS: splash::ProgramIcons = splash::ProgramIcons {
 };
 
 /// What DSA's app windows look like and are called.
+/// The build the window host names itself by when it watches and saves the key maps.
+const KEY_MAP_BUILD: &str = "dsa-app-window key map";
+
 pub const DSA_APP_WINDOW_LOOKS: dsx_window::app_window::AppWindowLooks =
     dsx_window::app_window::AppWindowLooks {
         window: &crate::compositor::present::DSA_WINDOW_LOOKS,
@@ -252,7 +255,24 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         listing: Arc::clone(&setup.listing),
         listed: setup.listed.take(),
         first_window: setup.first_window.take(),
-        accessibility: setup.accessibility.clone(),
+        trees: setup.accessibility.clone().map(|connect| {
+            Arc::new(accessibility::ServiceTaskTrees::new(connect))
+                as crate::ui_automation::AppTrees
+        }),
+        key_maps: setup.accessibility.clone().map(|connect| {
+            Box::new(dsa_host_core::key_map_follow::ServiceFeed {
+                connect,
+                service: dsa_host_core::key_map_follow::ServiceKeyMaps {
+                    build: KEY_MAP_BUILD,
+                },
+                // The watch is made again when the Service Control Manager says the service
+                // started.
+                starts: Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME)),
+            }) as Box<dyn dsa_host_core::key_map_follow::KeyMapFeed>
+        }),
+        key_map_model: &dsa_host_core::key_map::KEY_MAPS,
+        looks: &DSA_APP_WINDOW_LOOKS,
+        give_back_minimized: crate::compositor::trim::give_back_minimized,
         tasks: tasks.clone(),
         drops: setup.accessibility.clone().map(|api| {
             let log = log.clone();
@@ -273,7 +293,8 @@ pub fn run(mut setup: HostSetup) -> Result<(), String> {
         }),
         package: setup.package.clone(),
         // Beside the apps' window programs, in the user's own DSA folder.
-        overlay_places: crate::paths::UserRoot::current().map(|root| root.apps()),
+        places: crate::paths::UserRoot::current()
+            .map(|root| Arc::new(PlacesIn(root.apps())) as Arc<dyn dsx_window::records::AppPlaces>),
     })?;
 
     // Frames are shown on a thread of their own, which the renderer waits for: showing one
@@ -581,5 +602,33 @@ impl Connector for NoConnector {
         _: Duration,
     ) -> Result<Box<dyn dsa_transport::Connection>, TransportError> {
         Err(TransportError::Closed)
+    }
+}
+
+/// What a window host remembers of its app, as files in a folder of the user's DSA folder.
+struct PlacesIn(std::path::PathBuf);
+
+impl dsx_window::records::AppPlaces for PlacesIn {
+    fn monitor(&self, package: &str) -> Option<String> {
+        dsa_host_core::compositor::window_monitor::remembered_monitor(&self.0, package)
+    }
+
+    fn remember_monitor(&self, package: &str, id: &str) -> Result<(), String> {
+        dsa_host_core::compositor::window_monitor::remember_monitor(&self.0, package, id)
+    }
+
+    fn overlay_plane(
+        &self,
+        package: &str,
+    ) -> Option<dsa_host_core::compositor::overlay_windows::Anchor> {
+        dsa_host_core::compositor::overlay_windows::remembered(&self.0, package)
+    }
+
+    fn remember_overlay_plane(
+        &self,
+        package: &str,
+        anchor: dsa_host_core::compositor::overlay_windows::Anchor,
+    ) -> Result<(), String> {
+        dsa_host_core::compositor::overlay_windows::remember(&self.0, package, anchor)
     }
 }
