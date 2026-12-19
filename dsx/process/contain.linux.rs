@@ -620,9 +620,13 @@ impl Plan {
             let [step, errno] = failure;
             let why = Error::from_raw_os_error(errno);
             let what = STEPS.get(step as usize).copied().unwrap_or("the container");
-            let hint = if errno == libc::EPERM && step <= Step::Root as i32 {
-                " (the host may keep this user from making user namespaces: on Ubuntu, install \
-                 the AppArmor profile that allows the program to)"
+            // Ubuntu 23.10 and later give a program without an AppArmor profile that allows
+            // user namespaces one with no privilege in it, so writing its maps fails with
+            // EACCES; other hosts refuse the namespace itself with EPERM.
+            let hint = if matches!(errno, libc::EPERM | libc::EACCES) && step <= Step::Root as i32 {
+                " (the host may keep this program from making user namespaces: on Ubuntu 23.10 \
+                 and later, AppArmor allows them only to a program whose profile says so, as \
+                 the profile DSA's package installs for its service does)"
             } else {
                 ""
             };
