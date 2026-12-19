@@ -31,6 +31,12 @@ fn change(number: u64) -> Change {
             pages: number + 1,
             at: number << 33,
         }
+    } else if number % 17 == 0 {
+        Change::Home {
+            guest: number * PAGE,
+            pages: number + 1,
+            at: number << 33,
+        }
     } else if number % 13 == 0 {
         Change::Drop {
             pages: number + 1,

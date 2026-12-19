@@ -77,6 +77,14 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// Moves the page at `at` of the kernel's memory, which the process of `space` alone maps,
+    /// at `guest`, into that process's memory, where it is its own from then on: the kernel had
+    /// the bytes brought to use them, and is done. `false` when the host did not, and the page
+    /// stays the kernel's.
+    fn own_home(&self, _at: u64, _space: u64, _guest: u64) -> bool {
+        false
+    }
+
     /// Has `thread`, which waits in the kernel, do a futex's atomic operation on the word at
     /// `address` of its process, where the word is ([`WORD_CMPXCHG`] or a `FUTEX_OP_*` with
     /// `operand`), and returns what the word held before. `None` when it did not, and the kernel

@@ -672,7 +672,9 @@ impl Space {
     /// no room for them and the change.
     fn give_for(&mut self, change: Change) -> bool {
         let (at, pages) = match change {
-            Change::Map { at, pages, .. } | Change::Bring { at, pages, .. } => (at, pages),
+            Change::Map { at, pages, .. }
+            | Change::Bring { at, pages, .. }
+            | Change::Home { at, pages, .. } => (at, pages),
             // One the kernel's side asked for ([`Space::wants`]): the piece itself comes here.
             Change::Give { at, .. } => (at, 1),
             _ => return true,
@@ -871,6 +873,36 @@ impl Spaces for Guests {
             return false;
         };
         self.copy_into(to, from, space)
+    }
+
+    fn own_home(&self, at: u64, space: u64, guest: u64) -> bool {
+        let (Some(owners), Some(memory)) = (self.owners.get(), self.memory.get()) else {
+            return false;
+        };
+        if at % PAGE != 0 || guest % PAGE != 0 || at >= memory.len() {
+            return false;
+        }
+        let _moving = self.moving();
+        if owners.of(at) != Owner::Kernel || self.reachable(space).is_none() {
+            return false;
+        }
+        let Some(its) = self.space(space) else {
+            return false;
+        };
+        locked(&its).change(Change::Home {
+            guest,
+            pages: 1,
+            at,
+        });
+        // The process copies the page while the kernel holds it still, and has it from its own
+        // memory after.
+        if !self.applied(space) {
+            return false;
+        }
+        owners.set(at, Owner::Space { space, guest });
+        let _ = memory.discard(at, PAGE);
+        self.shut(at, 1, true);
+        true
     }
 
     fn user_word(

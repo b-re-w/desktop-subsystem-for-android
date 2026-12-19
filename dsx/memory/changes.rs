@@ -27,6 +27,8 @@ const DROP: u64 = 1 << 12;
 // A piece of the pool, given with the handle in the first field, or taken back.
 const GIVE: u64 = 1 << 13;
 const TAKE: u64 = 1 << 14;
+/// The pages go into the process's own memory ([`Change::Home`]).
+const HOME: u64 = 1 << 15;
 
 fn bits(access: Access) -> u64 {
     (if access.read { READ } else { 0 })
@@ -127,6 +129,7 @@ impl Changes {
             Change::Drop { pages, at } => (0, pages, at, DROP),
             Change::Give { at, handle } => (handle, 0, at, GIVE),
             Change::Take { at } => (0, 0, at, TAKE),
+            Change::Home { guest, pages, at } => (guest, pages, at, HOME),
         };
         for (field, value) in [guest, pages, at, flags].into_iter().enumerate() {
             self.record(written, field as u64)
@@ -220,6 +223,8 @@ impl Changes {
                 }
             } else if flags & BRING != 0 {
                 Change::Bring { guest, pages, at }
+            } else if flags & HOME != 0 {
+                Change::Home { guest, pages, at }
             } else if flags & DROP != 0 {
                 Change::Drop { pages, at }
             } else if flags & GIVE != 0 {

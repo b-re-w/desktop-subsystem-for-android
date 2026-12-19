@@ -367,6 +367,10 @@ unknown:
  */
 int __real_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
 			    unsigned int gup_flags);
+int __wrap_access_remote_vm(struct mm_struct *mm, unsigned long addr, void *buf, int len,
+			    unsigned int gup_flags);
+int __wrap_access_process_vm(struct task_struct *tsk, unsigned long addr, void *buf, int len,
+			     unsigned int gup_flags);
 
 /* The bytes done in place in the page at `address`, or 0 when the kernel's way is to do them. */
 static int remote_bytes(struct mm_struct *mm, unsigned long address, void *buf, int len,

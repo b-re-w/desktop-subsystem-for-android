@@ -530,6 +530,13 @@ struct hosted_host {
 	 */
 	unsigned long (*user_word)(unsigned long thread, unsigned long address, unsigned long op,
 				   unsigned long operand, unsigned long expected);
+	/*
+	 * The page at `at`, whose bytes are in the kernel's memory, goes into the memory of the
+	 * process of the address space `space`, the only one that maps it, at `address`: the kernel
+	 * pinned it to use it and is done. Its count is frozen meanwhile. 0 when the host did not,
+	 * and the page stays where it is.
+	 */
+	unsigned long (*page_home)(unsigned long at, unsigned long space, unsigned long address);
 };
 
 #define HOSTED_WORD_CMPXCHG	16UL
