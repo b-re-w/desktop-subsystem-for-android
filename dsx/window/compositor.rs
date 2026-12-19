@@ -64,6 +64,9 @@ pub mod caption_pieces;
 #[path = "compositor/device_recovery.mingw.rs"]
 pub mod device_recovery;
 pub mod display_model;
+#[cfg(target_os = "macos")]
+#[path = "compositor/dock_menu.macos.rs"]
+pub mod dock_menu;
 pub mod early_frames;
 #[cfg(windows)]
 #[path = "compositor/fluent.mingw.rs"]
