@@ -485,8 +485,20 @@ fn show(task_id: i32, title: &str, size: (u32, u32), focused: bool) {
             .records
             .as_ref()
             .and_then(|(dir, package)| remembered_monitor(dir, package));
-        match TaskWindow::open(task_id, title, size, last.as_deref(), events, sink) {
+        let opened = TaskWindow::open(
+            &dsa_host_core::DISPLAY_MODEL,
+            task_id,
+            title,
+            size,
+            last.as_deref(),
+            events,
+            sink,
+        );
+        match opened {
             Ok(window) => {
+                // The window shown while Android started fades out over this one, in the same
+                // turn of the main thread that put it on screen.
+                super::starting_splash::dismiss();
                 if focused {
                     window.activate();
                 }

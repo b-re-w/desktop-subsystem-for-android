@@ -1,4 +1,4 @@
-//! One `NSWindow` per Android task.
+//! One `NSWindow` per guest task.
 //!
 //! The window's content view is the task's input view ([`crate::input::view`]), which hosts
 //! the task's `CAMetalLayer` ([`super::metal`]). The window's delegate reports resizes, the
@@ -43,6 +43,8 @@ use super::title_bar::{
 };
 use crate::input::view::{self, InputSink};
 use crate::objc::{class, ns_string, CGPoint, CGRect, CGSize};
+use dsa_host_core::compositor::display_model::DisplayModel;
+use dsx_window::program_names::names;
 
 /// What a task window tells the code running its task.
 pub trait WindowEvents {
@@ -544,7 +546,7 @@ fn back_target_class() -> Result<&'static AnyClass, String> {
     CLASS
         .get_or_init(|| unsafe {
             let superclass = class(c"NSObject")?;
-            let mut builder = ClassBuilder::new(c"DSABackButtonTarget", superclass)
+            let mut builder = ClassBuilder::new(&names().class("BackButtonTarget"), superclass)
                 .ok_or("the back button's target class is already defined")?;
             builder.add_method(
                 sel!(goBack:),
@@ -564,7 +566,7 @@ unsafe fn add_back_button(
 ) -> Result<(Retained<AnyObject>, Retained<AnyObject>), String> {
     let target: Option<Retained<AnyObject>> = msg_send![back_target_class()?, new];
     let target = target.ok_or("no target for the back button could be made")?;
-    let label = ns_string(back_name(crate::ui_language::current()));
+    let label = ns_string(back_name(dsx_base::ui_language::host::user_language()));
     let image: *mut AnyObject = msg_send![
         class(c"NSImage")?,
         imageWithSystemSymbolName: &*ns_string("chevron.backward"),
@@ -932,7 +934,7 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
     CLASS
         .get_or_init(|| unsafe {
             let superclass = class(c"NSObject")?;
-            let mut builder = ClassBuilder::new(c"DSATaskWindowDelegate", superclass)
+            let mut builder = ClassBuilder::new(&names().class("TaskWindowDelegate"), superclass)
                 .ok_or("the window delegate class is already defined")?;
             builder.add_method(
                 sel!(windowDidResize:),
@@ -1007,6 +1009,8 @@ fn delegate_class() -> Result<&'static AnyClass, String> {
 /// One task's window.
 pub struct TaskWindow {
     window: Retained<AnyObject>,
+    /// The guest's display numbers: the smallest window it takes and its fill.
+    model: &'static DisplayModel,
     view: Retained<AnyObject>,
     /// The window delegate; the window holds it only weakly.
     _delegate: Retained<AnyObject>,
@@ -1069,7 +1073,7 @@ fn window_class() -> Result<&'static AnyClass, String> {
     CLASS
         .get_or_init(|| unsafe {
             let superclass = class(c"NSWindow")?;
-            let mut builder = ClassBuilder::new(c"DSATaskWindow", superclass)
+            let mut builder = ClassBuilder::new(&names().class("TaskWindow"), superclass)
                 .ok_or("the task window class is already defined")?;
             builder.add_method(
                 sel!(canBecomeKeyWindow),
@@ -1090,8 +1094,9 @@ impl TaskWindow {
     /// Opens a window titled `title` for task `task_id` showing a task of `pixels`, centered on
     /// the screen the app's last window closed on (`last_screen`, by its ID) while that screen
     /// is connected, else on the main screen: the screen the window manager sized the task for
-    /// ([`opening_monitor`]). Must be called on the main thread.
+    /// ([`opening_monitor`]), by the guest's display `model`. Must be called on the main thread.
     pub fn open(
+        model: &'static DisplayModel,
         task_id: i32,
         title: &str,
         pixels: (u32, u32),
@@ -1127,12 +1132,8 @@ impl TaskWindow {
             let rect = CGRect {
                 origin: CGPoint::default(),
                 size: CGSize {
-                    width: points.0.max(
-                        min_content_points(&dsa_host_core::DISPLAY_MODEL, scale, None, None).0,
-                    ),
-                    height: points.1.max(
-                        min_content_points(&dsa_host_core::DISPLAY_MODEL, scale, None, None).1,
-                    ),
+                    width: points.0.max(min_content_points(model, scale, None, None).0),
+                    height: points.1.max(min_content_points(model, scale, None, None).1),
                 },
             };
             let allocated: Allocated<AnyObject> = msg_send![window_class, alloc];
@@ -1152,7 +1153,7 @@ impl TaskWindow {
             let _: () = msg_send![&*window, setTitleVisibility: TITLE_HIDDEN];
             let native_title = ns_string(title);
             let _: () = msg_send![&*window, setTitle: &*native_title];
-            let min = min_content_points(&dsa_host_core::DISPLAY_MODEL, scale, None, None);
+            let min = min_content_points(model, scale, None, None);
             let min = CGSize {
                 width: min.0,
                 height: min.1,
@@ -1177,7 +1178,9 @@ impl TaskWindow {
             let back = match add_back_button(&window, title) {
                 Ok(back) => Some(back),
                 Err(why) => {
-                    eprintln!("dsa-app-window: task {task_id}'s window has no back button: {why}");
+                    names().log(&format!(
+                        "task {task_id}'s window has no back button: {why}"
+                    ));
                     None
                 }
             };
@@ -1195,12 +1198,11 @@ impl TaskWindow {
             }
             let _: () = msg_send![&*window, makeKeyAndOrderFront: std::ptr::null::<AnyObject>()];
             note_screen(Retained::as_ptr(&window) as *mut AnyObject);
-            // The window shown while Android started fades out over this one.
-            super::starting_splash::dismiss();
             // Tells the guest the band from the start, which also clears what a window of the
             // task said before this window host started.
             report_band(Retained::as_ptr(&window) as *mut AnyObject);
             Ok(TaskWindow {
+                model,
                 window,
                 view,
                 _delegate: delegate,
@@ -1317,7 +1319,7 @@ impl TaskWindow {
     /// The largest content area, in pixels, the window can have within its screen's visible
     /// frame with its title bar and frame around it, when that changed since the window manager
     /// was last told: a window that turns ([`turn_to`](Self::turn_to)) takes no more, so the
-    /// size Android is told in advance for a turn is the size the window takes.
+    /// size the guest is told in advance for a turn is the size the window takes.
     pub fn room_change(&mut self) -> Option<(u32, u32)> {
         if self.overlay {
             return None;
@@ -1365,7 +1367,7 @@ impl TaskWindow {
             if let Some((texture_id, content)) = self.kept.take() {
                 if let Some(found) = surface(texture_id) {
                     if let Err(why) = self.show_surface(texture_id, found, content) {
-                        eprintln!("dsa-app-window: a kept frame was not shown: {why}");
+                        names().log(&format!("a kept frame was not shown: {why}"));
                     }
                 }
             }
@@ -1405,13 +1407,7 @@ impl TaskWindow {
         // (FrameFollow::strips_filled): while a zoom waits for the app, the last frame is shown
         // with nothing drawn around it, as on every host.
         let fill = if !self.overlay && self.follow.strips_filled(placement) {
-            fill_colour(
-                &dsa_host_core::DISPLAY_MODEL,
-                self.overlay,
-                sample,
-                None,
-                system_dark,
-            )
+            fill_colour(self.model, self.overlay, sample, None, system_dark)
         } else {
             None
         };
@@ -1923,7 +1919,7 @@ impl TaskWindow {
         unsafe {
             let scale: f64 = msg_send![&*self.window, backingScaleFactor];
             // The smallest client area every host gives a task window.
-            let min = min_content_points(&dsa_host_core::DISPLAY_MODEL, scale, max, min);
+            let min = min_content_points(self.model, scale, max, min);
             let min = CGSize {
                 width: min.0,
                 height: min.1,
