@@ -3287,6 +3287,12 @@ data_done:
 	movl	$(line_end - line), %edx
 	syscall
 	movl	$7, %ebx		/* a status no accident gives */
+failed:
+	movl	$231, %eax		/* exit_group */
+	movl	%ebx, %edi
+	syscall
+	ud2
+
 /*
  * The thirty-ninth check failed: it says at which line of this file, and what the call there
  * returned, then fails with the code in ebx.
@@ -3313,11 +3319,7 @@ data_failed:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	syscall
-failed:
-	movl	$231, %eax		/* exit_group */
-	movl	%ebx, %edi
-	syscall
-	ud2
+	jmp	failed
 
 /*
  * The function of the thirty-third check, each instruction with a probe: those the kernel does
