@@ -24,7 +24,7 @@ mod host {
     pub(super) struct Watch;
 
     impl Watch {
-        pub(super) fn new(_: Wake) -> Self {
+        pub(super) fn new(_: Wake, _: &str) -> Self {
             Self
         }
 
@@ -70,6 +70,9 @@ pub struct Connection {
     pub addresses: Vec<Address>,
     /// The longest packet, in bytes, when it is known.
     pub mtu: Option<u32>,
+    /// The user's settings send connections through a proxy on this network, for some
+    /// destinations or for all.
+    pub proxied: bool,
 }
 
 fn bytes(address: IpAddr) -> Vec<u8> {
@@ -106,6 +109,7 @@ pub fn to_control(connection: Option<&Connection>) -> control::HostConnection {
             })
             .collect(),
         mtu: connection.mtu.unwrap_or(0),
+        proxied: connection.proxied,
     }
 }
 
@@ -136,9 +140,18 @@ pub struct Follow {
 
 impl Follow {
     /// Calls `changed` with the host's connection, `None` while it has none: once now, and each
-    /// time it is another than before. It is called on a thread of this one's.
-    pub fn new(changed: impl FnMut(Option<Connection>) + Send + 'static) -> io::Result<Self> {
-        Self::of(host::Watch::new, host::Watch::now, changed)
+    /// time it is another than before. It is called on a thread of this one's. Whether it goes
+    /// through a proxy is as the settings of `user` say, by the user's identifier on the host.
+    pub fn new(
+        user: &str,
+        changed: impl FnMut(Option<Connection>) + Send + 'static,
+    ) -> io::Result<Self> {
+        let user = user.to_owned();
+        Self::of(
+            move |wake| host::Watch::new(wake, &user),
+            host::Watch::now,
+            changed,
+        )
     }
 
     fn of<W>(
@@ -204,6 +217,7 @@ mod tests {
             roaming: false,
             addresses: Vec::new(),
             mtu: None,
+            proxied: false,
         })
     }
 

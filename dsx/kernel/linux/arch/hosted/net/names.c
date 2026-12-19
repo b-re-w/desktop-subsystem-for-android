@@ -164,6 +164,34 @@ static unsigned long thread_for(struct sock *sk)
 	return current->thread.guest;
 }
 
+bool hosted_asks_proxy(struct sock *sk, struct sockaddr *uaddr, int length,
+		       struct hosted_address *to)
+{
+	int device = READ_ONCE(sk->sk_bound_dev_if);
+
+	if (!address_of(sk, uaddr, length, to) || !hosted_is_proxy(to))
+		return false;
+	if (device && device != LOOPBACK_IFINDEX && !hosted_network_index(device))
+		return false;
+	return net_eq(sock_net(sk), &init_net) && !answers_here(sk, to);
+}
+
+bool hosted_is_proxy(const struct hosted_address *to)
+{
+	return to->port == HOSTED_PROXY_PORT && is_loopback(to);
+}
+
+long hosted_proxy_open(struct sock *sk)
+{
+	unsigned long thread = thread_for(sk);
+	long link = hosted_host->proxy_open(thread);
+
+	/* It may have ended meanwhile. */
+	if (link < 0 && thread != current->thread.guest)
+		link = hosted_host->proxy_open(current->thread.guest);
+	return link;
+}
+
 long hosted_names_open(struct sock *sk, bool datagrams)
 {
 	unsigned long thread = thread_for(sk);

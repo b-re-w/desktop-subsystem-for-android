@@ -10,9 +10,9 @@
 //! a thread out of its compartment, and one on the process's control channel, to start the
 //! threads the kernel asks for, and those that answer names.
 
-use crate::names;
 use crate::socket::HostSocket;
 use crate::Start;
+use crate::{names, proxy};
 use dsx_memory::{AddressSpace, Changes, Pool};
 use dsx_syscall::x86_64::{self, Reg, Value};
 use dsx_syscall::{Call, Channel, Compartment, Exit, Frame, Reply, Request, Stops, SyscallTrap};
@@ -132,6 +132,10 @@ fn run(start: Start) -> Result<i32, Failure> {
                 }),
                 Some(Reply::Names(asked)) => {
                     names::answer(asked);
+                    Ok(())
+                }
+                Some(Reply::Proxy(pipe)) => {
+                    proxy::answer(pipe);
                     Ok(())
                 }
                 Some(other) => Err(format!("the kernel asked the control for {other:?}").into()),
@@ -277,6 +281,7 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
             // Threads start through the control channel, never through a thread's own.
             Reply::Spawn(_) => return Err("the kernel asked a thread to start another".into()),
             Reply::Names(_) => return Err("the kernel asked a thread for names".into()),
+            Reply::Proxy(_) => return Err("the kernel asked a thread for a way".into()),
             Reply::End => return Ok(None),
             Reply::Exit(status) => return Ok(Some(status)),
         }

@@ -15,6 +15,7 @@ dsx-base.workspace = true
 dsx-names.workspace = true
 # The addresses of the networks the host is on.
 dsx-kernel.workspace = true
+dsx-proxy.workspace = true
 # The session's states, whose changes are moments when the host's memory is read.
 dsx-process.workspace = true
 dsx-protocol.workspace = true

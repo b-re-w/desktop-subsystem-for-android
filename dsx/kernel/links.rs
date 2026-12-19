@@ -256,6 +256,26 @@ struct State {
 }
 
 impl State {
+    fn fresh() -> Self {
+        State {
+            out: Ring::default(),
+            back: Ring::default(),
+            reading: false,
+            writing: false,
+            putting: false,
+            made: false,
+            messages: false,
+            finish: false,
+            finished: false,
+            error: 0,
+            here: None,
+            over: false,
+            ended: false,
+            broken: false,
+            closed: false,
+        }
+    }
+
     /// Nothing sent goes anywhere any more.
     fn fail(&mut self, error: i32) {
         // What was cancelled because the guest is done is nobody's news.
@@ -272,7 +292,38 @@ struct Link {
     links: Weak<Shared>,
     carrier: std::sync::OnceLock<Box<dyn Carrier>>,
     state: Mutex<State>,
+    /// What a connection that a proxy of the guest's makes waits for, until it is carried.
+    way: Option<Way>,
+    /// The connection this one asks its way for ([`Way`]), which is told of what comes here.
+    asker: Weak<Link>,
 }
+
+/// A connection that goes where the beginning of what is sent over it says, as a proxy finds
+/// out ([`Links::through`]). Another connection asks a program of the host for the way there and
+/// gets a socket that goes it.
+struct Way {
+    /// The connection to the program that is asked, which no number names.
+    asked: Mutex<Option<Arc<Link>>>,
+    /// Makes a handle of this process's own of the program's socket.
+    fetch: Fetch,
+    /// What was set before there was a socket.
+    settings: Mutex<Vec<Setting>>,
+}
+
+/// Has a handle of another program's be this process's own, or says why not.
+pub type Fetch = Box<dyn Fn(usize) -> io::Result<usize> + Send + Sync>;
+
+/// How long the beginning of what is sent to a proxy may be.
+const LONGEST_HEAD: usize = 32 * 1024;
+
+/// Where the beginning of a request ends, after its empty line.
+fn end_of_head(bytes: &[u8]) -> Option<usize> {
+    (bytes.windows(4).position(|four| four == b"\r\n\r\n")).map(|at| at + 4)
+}
+
+/// What the program of the host says of a way: the socket that goes there, or 0 for none, then
+/// how many bytes of what to tell the guest's program follow.
+const ANSWER_HEAD: usize = 12;
 
 #[cfg_attr(
     not(windows),
@@ -398,7 +449,7 @@ impl Link {
     /// Starts what there is to do for the connection as it is now.
     fn go_on(self: &Arc<Self>, state: &mut State) {
         let Some(carrier) = self.carrier.get() else {
-            return;
+            return self.ask_way(state);
         };
         // Nothing is carried yet, and to write is to wait for the other side's answer.
         if !state.made && !state.broken {
@@ -450,11 +501,166 @@ impl Link {
         }
     }
 
-    /// Has the kernel look at the connection again.
+    /// Has the kernel look at the connection again, or the connection this one asks for.
     fn tell(&self) {
+        if let Some(asker) = self.asker.upgrade() {
+            return asker.answered_way(self);
+        }
         if let Some(links) = self.links.upgrade() {
             links.tell(self.number);
         }
+    }
+
+    /// The whole of what is sent, as far as it lies in the ring.
+    fn sent_bytes(state: &mut State) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(state.out.length);
+        let (from, length) = state.out.waiting();
+        // SAFETY: the bytes that wait, which only the kernel puts and nothing takes meanwhile.
+        bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(from, length) });
+        if length < state.out.length {
+            let rest = state.out.length - length;
+            // SAFETY: as above: what wraps around lies from the ring's beginning.
+            bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(state.out.at(0), rest) });
+        }
+        bytes
+    }
+
+    /// Asks the way once the beginning of the request is there. Whether it was asked or there is
+    /// nothing to ask.
+    fn ask_way(self: &Arc<Self>, state: &mut State) {
+        let Some(way) = &self.way else {
+            return;
+        };
+        let asked = way
+            .asked
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .clone();
+        let Some(asked) = asked else {
+            return;
+        };
+        if state.over {
+            *way.asked.lock().unwrap_or_else(|held| held.into_inner()) = None;
+            let mut theirs = asked.state();
+            theirs.over = true;
+            asked.go_on(&mut theirs);
+            return;
+        }
+        if state.out.length == 0 || state.ended {
+            return;
+        }
+        let bytes = Self::sent_bytes(state);
+        let Some(end) = end_of_head(&bytes).filter(|end| *end <= LONGEST_HEAD) else {
+            // What no proxy would read, or the rest of which never comes.
+            if bytes.len() > LONGEST_HEAD || state.finish {
+                state.ended = true;
+                state.broken = true;
+            }
+            return;
+        };
+        let mut theirs = asked.state();
+        if theirs.out.length != 0 || theirs.finish {
+            return;
+        }
+        let question = [&(end as u32).to_le_bytes()[..], &bytes[..end]].concat();
+        let (to, _) = theirs.out.space();
+        // SAFETY: an empty ring has room for all of it, and only this puts bytes there.
+        unsafe { ptr::copy_nonoverlapping(question.as_ptr(), to, question.len()) };
+        theirs.out.put(question.len());
+        theirs.finish = true;
+        asked.go_on(&mut theirs);
+        state.out.take(end);
+    }
+
+    /// The program of the host said something of the way, over `asked`.
+    fn answered_way(self: &Arc<Self>, asked: &Link) {
+        let Some(way) = &self.way else {
+            return;
+        };
+        let answer = {
+            let mut theirs = asked.state();
+            let (from, length) = theirs.back.waiting();
+            // SAFETY: the bytes that came, which stay until they are taken. An answer is no
+            // longer than the ring, so it lies together.
+            let bytes = if length == 0 {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(from, length) }.to_vec()
+            };
+            let length = (bytes.get(8..ANSWER_HEAD))
+                .and_then(|it| it.try_into().ok())
+                .map(|it| u32::from_le_bytes(it) as usize);
+            match length {
+                Some(length) if bytes.len() >= ANSWER_HEAD + length => {
+                    let socket = bytes[..8].try_into().map_or(0, u64::from_le_bytes);
+                    Some((socket as usize, bytes[ANSWER_HEAD..][..length].to_vec()))
+                }
+                // What does not fit in the ring is no answer, and neither is an end before one.
+                Some(length) if ANSWER_HEAD + length > ROOM => Some((0, Vec::new())),
+                _ if theirs.ended => Some((0, Vec::new())),
+                _ => None,
+            }
+        };
+        let Some((socket, mut told)) = answer else {
+            return;
+        };
+        let Some(asked) = (way.asked.lock())
+            .unwrap_or_else(|held| held.into_inner())
+            .take()
+        else {
+            return;
+        };
+        if socket == 0 && told.is_empty() {
+            told = b"HTTP/1.1 502 Bad Gateway
+Connection: close
+Content-Length: 0
+
+"
+            .to_vec();
+        }
+        let gone = {
+            let mut state = self.state();
+            told.truncate(ROOM - state.back.length);
+            for byte in told {
+                let (to, _) = state.back.space();
+                // SAFETY: there is room for it, and nothing else puts bytes there.
+                unsafe { to.write(byte) };
+                state.back.put(1);
+            }
+            state.over
+        };
+        let carried = if socket == 0 || gone {
+            false
+        } else {
+            match (way.fetch)(socket) {
+                Ok(socket) => sockets::accepted(self, socket).is_ok(),
+                Err(_) => false,
+            }
+        };
+        let mut state = self.state();
+        if carried {
+            // The program spoke to the guest's own address, which stays its side's.
+            state.here = None;
+            let settings =
+                std::mem::take(&mut *way.settings.lock().unwrap_or_else(|held| held.into_inner()));
+            if let Some(carrier) = self.carrier.get() {
+                for setting in settings {
+                    carrier.set(setting);
+                }
+            }
+        } else {
+            state.ended = true;
+            state.broken = true;
+        }
+        self.go_on(&mut state);
+        drop(state);
+        // The program of the host lets go of its socket once this side has let go of the pipe.
+        let mut theirs = asked.state();
+        theirs.over = true;
+        theirs.broken = true;
+        asked.go_on(&mut theirs);
+        drop(theirs);
+        self.tell();
     }
 }
 
@@ -538,30 +744,53 @@ impl Links {
     }
 
     fn begin(&self) -> Arc<Link> {
+        self.begin_with(None)
+    }
+
+    fn begin_with(&self, way: Option<Way>) -> Arc<Link> {
         let link = Arc::new(Link {
             number: self.shared.number(),
             links: Arc::downgrade(&self.shared),
             carrier: std::sync::OnceLock::new(),
-            state: Mutex::new(State {
-                out: Ring::default(),
-                back: Ring::default(),
-                reading: false,
-                writing: false,
-                putting: false,
-                made: false,
-                messages: false,
-                finish: false,
-                finished: false,
-                error: 0,
-                here: None,
-                over: false,
-                ended: false,
-                broken: false,
-                closed: false,
-            }),
+            state: Mutex::new(State::fresh()),
+            way,
+            asker: Weak::new(),
         });
         self.shared.open().1.insert(link.number, link.clone());
         link
+    }
+
+    /// A connection to a proxy that this process is for the guest's program: once the beginning
+    /// of a request is sent, a program of the host is asked over `pipe`, which is this function's
+    /// to close, for the way where it goes. It gives a socket of its own, which `fetch` has be
+    /// this process's, and says what the guest's program is told first. The connection is that
+    /// socket's from then on, and ends after what is told when there is none. It is [`MADE`]
+    /// already.
+    ///
+    /// What goes over the pipe is the request's beginning behind its length in four bytes, and
+    /// back the socket's handle in the program, in eight, the length of what is told, in four,
+    /// and that. Numbers are written lowest byte first.
+    pub fn through(&self, pipe: usize, fetch: Fetch) -> io::Result<u64> {
+        let carrier = host::over(pipe)?;
+        let link = self.begin_with(Some(Way {
+            asked: Mutex::new(None),
+            fetch,
+            settings: Mutex::new(Vec::new()),
+        }));
+        let asked = Arc::new(Link {
+            number: 0,
+            links: Weak::new(),
+            carrier: std::sync::OnceLock::new(),
+            state: Mutex::new(State::fresh()),
+            way: None,
+            asker: Arc::downgrade(&link),
+        });
+        if let Some(way) = &link.way {
+            *way.asked.lock().unwrap_or_else(|held| held.into_inner()) = Some(asked.clone());
+        }
+        link.state().made = true;
+        asked.answered(carrier);
+        Ok(link.number)
     }
 
     /// Begins a TCP connection to `to`, from the address `from` if one is asked for, with the
@@ -677,11 +906,13 @@ impl Links {
 
     pub fn set(&self, link: u64, setting: Setting) {
         match self.link(link) {
-            Some(link) => {
-                if let Some(carrier) = link.carrier.get() {
-                    carrier.set(setting);
-                }
-            }
+            Some(link) => match (link.carrier.get(), &link.way) {
+                (Some(carrier), _) => carrier.set(setting),
+                (None, Some(way)) => (way.settings.lock())
+                    .unwrap_or_else(|held| held.into_inner())
+                    .push(setting),
+                (None, None) => {}
+            },
             None => self.datagrams.set(link, setting),
         }
     }
@@ -810,6 +1041,21 @@ impl Drop for Links {
             link.go_on(&mut state);
             if let Some(carrier) = link.carrier.get() {
                 carrier.cancel();
+            }
+            drop(state);
+            let asked = (link.way.as_ref()).and_then(|way| {
+                (way.asked.lock())
+                    .unwrap_or_else(|held| held.into_inner())
+                    .take()
+            });
+            if let Some(asked) = asked {
+                let mut theirs = asked.state();
+                theirs.over = true;
+                theirs.broken = true;
+                asked.go_on(&mut theirs);
+                if let Some(carrier) = asked.carrier.get() {
+                    carrier.cancel();
+                }
             }
         }
     }

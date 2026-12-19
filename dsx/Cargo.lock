@@ -409,6 +409,7 @@ dependencies = [
  "dsx-names",
  "dsx-process",
  "dsx-protocol",
+ "dsx-proxy",
  "dsx-transport",
  "getrandom 0.2.17",
  "image",
@@ -463,6 +464,7 @@ dependencies = [
  "dsx-memory",
  "dsx-names",
  "dsx-protocol",
+ "dsx-proxy",
  "dsx-syscall",
  "dsx-transport",
  "windows-sys 0.61.2",
@@ -492,6 +494,13 @@ name = "dsx-protocol-schema"
 version = "0.1.0"
 dependencies = [
  "sha2 0.11.1",
+]
+
+[[package]]
+name = "dsx-proxy"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

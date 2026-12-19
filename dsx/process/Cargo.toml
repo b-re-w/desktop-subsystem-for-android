@@ -26,6 +26,7 @@ path = "kernel_main.rs"
 dsx-kernel.workspace = true
 dsx-memory.workspace = true
 dsx-names.workspace = true
+dsx-proxy.workspace = true
 dsx-syscall.workspace = true
 dsx-protocol.workspace = true
 dsx-transport.workspace = true

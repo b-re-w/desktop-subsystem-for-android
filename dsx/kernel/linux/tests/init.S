@@ -3677,6 +3677,7 @@ far_away:
 	call	see_routes
 	call	ask_names
 	call	count_packets
+	call	ask_proxy
 	leaq	far_path(%rip), %rdi
 	call	read_whole
 	js	1f
@@ -4137,6 +4138,63 @@ ask_names:
 	movl	$1, %edi
 	leaq	asked_line(%rip), %rsi
 	movl	$(asked_line_end - asked_line), %edx
+	syscall
+	ret
+
+/*
+ * The host's proxy, where the guest itself has none: the process of the program that connects
+ * finds the way. It refuses one to the host itself, which needs no network to say.
+ */
+ask_proxy:
+	movb	$'S', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET, %edi
+	movl	$SOCK_STREAM, %esi
+	xorl	%edx, %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movq	%rax, %r12
+	leaq	proxy_here(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movb	$'T', %r15b
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	proxy_request(%rip), %rsi
+	movl	$(proxy_request_end - proxy_request), %edx
+	syscall
+	cmpq	$(proxy_request_end - proxy_request), %rax
+	jne	not_outside
+	movb	$'U', %r15b
+	xorl	%ebx, %ebx
+1:	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	addq	%rbx, %rsi
+	movl	$(TEXT_SIZE / 2), %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	jz	2f
+	addq	%rax, %rbx
+	cmpq	$(TEXT_SIZE / 2), %rbx
+	jb	1b
+2:	movb	$'V', %r15b
+	cmpq	$(proxy_refused_end - proxy_refused), %rbx
+	jb	not_outside
+	leaq	text(%rip), %rsi
+	leaq	proxy_refused(%rip), %rdi
+	movl	$(proxy_refused_end - proxy_refused), %ecx
+	repe cmpsb
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	proxy_line(%rip), %rsi
+	movl	$(proxy_line_end - proxy_line), %edx
 	syscall
 	ret
 
@@ -5746,6 +5804,15 @@ ended_line_end:
 asked_line:
 	.ascii	"init: the host's resolver answered a name\n"
 asked_line_end:
+proxy_line:
+	.ascii	"init: the host's proxy answered for the way\n"
+proxy_line_end:
+proxy_request:
+	.ascii	"CONNECT 127.0.0.1:9 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n"
+proxy_request_end:
+proxy_refused:
+	.ascii	"HTTP/1.1 403 "
+proxy_refused_end:
 packets_line:
 	.ascii	"init: what goes through the host is counted, and kept back\n"
 packets_line_end:
@@ -5843,6 +5910,11 @@ question:
 	.ascii	"localhost"
 	.byte	0, 0, 1, 0, 1
 question_end:
+/* Where the host's proxy is in the guest itself: 127.0.0.1, port 3128. */
+proxy_here:
+	.short	AF_INET, 0x380c
+	.byte	127, 0, 0, 1
+	.quad	0
 /* Where names are asked for in the guest itself: 127.0.0.1, port 53. */
 names_here:
 	.short	AF_INET, 0x3500

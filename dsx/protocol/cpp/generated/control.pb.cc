@@ -913,6 +913,7 @@ PROTOBUF_CONSTEXPR HostConnection::HostConnection(
   , /*decltype(_impl_.metered_)*/false
   , /*decltype(_impl_.roaming_)*/false
   , /*decltype(_impl_.signal_known_)*/false
+  , /*decltype(_impl_.proxied_)*/false
   , /*decltype(_impl_.mtu_)*/0u
   , /*decltype(_impl_._cached_size_)*/{}} {}
 struct HostConnectionDefaultTypeInternal {
@@ -23777,6 +23778,7 @@ HostConnection::HostConnection(const HostConnection& from)
     , decltype(_impl_.metered_){}
     , decltype(_impl_.roaming_){}
     , decltype(_impl_.signal_known_){}
+    , decltype(_impl_.proxied_){}
     , decltype(_impl_.mtu_){}
     , /*decltype(_impl_._cached_size_)*/{}};
 
@@ -23807,6 +23809,7 @@ inline void HostConnection::SharedCtor(
     , decltype(_impl_.metered_){false}
     , decltype(_impl_.roaming_){false}
     , decltype(_impl_.signal_known_){false}
+    , decltype(_impl_.proxied_){false}
     , decltype(_impl_.mtu_){0u}
     , /*decltype(_impl_._cached_size_)*/{}
   };
@@ -23927,6 +23930,14 @@ const char* HostConnection::_InternalParse(const char* ptr, ::_pbi::ParseContext
         } else
           goto handle_unusual;
         continue;
+      // bool proxied = 9;
+      case 9:
+        if (PROTOBUF_PREDICT_TRUE(static_cast<uint8_t>(tag) == 72)) {
+          _impl_.proxied_ = ::PROTOBUF_NAMESPACE_ID::internal::ReadVarint64(&ptr);
+          CHK_(ptr);
+        } else
+          goto handle_unusual;
+        continue;
       default:
         goto handle_unusual;
     }  // switch
@@ -24011,6 +24022,12 @@ uint8_t* HostConnection::_InternalSerialize(
     target = ::_pbi::WireFormatLite::WriteUInt32ToArray(8, this->_internal_mtu(), target);
   }
 
+  // bool proxied = 9;
+  if (this->_internal_proxied() != 0) {
+    target = stream->EnsureSpace(target);
+    target = ::_pbi::WireFormatLite::WriteBoolToArray(9, this->_internal_proxied(), target);
+  }
+
   if (PROTOBUF_PREDICT_FALSE(_internal_metadata_.have_unknown_fields())) {
     target = stream->WriteRaw(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).data(),
         static_cast<int>(_internal_metadata_.unknown_fields<std::string>(::PROTOBUF_NAMESPACE_ID::internal::GetEmptyString).size()), target);
@@ -24067,6 +24084,11 @@ size_t HostConnection::ByteSizeLong() const {
     total_size += 1 + 1;
   }
 
+  // bool proxied = 9;
+  if (this->_internal_proxied() != 0) {
+    total_size += 1 + 1;
+  }
+
   // uint32 mtu = 8;
   if (this->_internal_mtu() != 0) {
     total_size += ::_pbi::WireFormatLite::UInt32SizePlusOne(this->_internal_mtu());
@@ -24111,6 +24133,9 @@ void HostConnection::MergeFrom(const HostConnection& from) {
   }
   if (from._internal_signal_known() != 0) {
     _this->_internal_set_signal_known(from._internal_signal_known());
+  }
+  if (from._internal_proxied() != 0) {
+    _this->_internal_set_proxied(from._internal_proxied());
   }
   if (from._internal_mtu() != 0) {
     _this->_internal_set_mtu(from._internal_mtu());

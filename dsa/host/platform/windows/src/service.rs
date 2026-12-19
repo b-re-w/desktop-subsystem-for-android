@@ -714,7 +714,7 @@ fn serve_android(
                 .map_err(|why| format!("adb's connections cannot be taken: {why}"))?;
             session.set_adb_connect(Arc::new(move |_| links.take(Duration::from_secs(5))));
             // Its apps' connections are this computer's own, so Android shows them the same one.
-            if let Err(why) = session.follow_host_connection() {
+            if let Err(why) = session.follow_host_connection(sid) {
                 eprintln!("{sid}: Android cannot show this computer's connection: {why}");
             }
             session.names_are_the_processes();

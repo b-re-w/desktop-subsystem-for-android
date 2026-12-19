@@ -12035,6 +12035,7 @@ class HostConnection final :
     kMeteredFieldNumber = 4,
     kRoamingFieldNumber = 5,
     kSignalKnownFieldNumber = 6,
+    kProxiedFieldNumber = 9,
     kMtuFieldNumber = 8,
   };
   // repeated .dsa.control.v1.ConnectionAddress addresses = 7;
@@ -12114,6 +12115,15 @@ class HostConnection final :
   void _internal_set_signal_known(bool value);
   public:
 
+  // bool proxied = 9;
+  void clear_proxied();
+  bool proxied() const;
+  void set_proxied(bool value);
+  private:
+  bool _internal_proxied() const;
+  void _internal_set_proxied(bool value);
+  public:
+
   // uint32 mtu = 8;
   void clear_mtu();
   uint32_t mtu() const;
@@ -12138,6 +12148,7 @@ class HostConnection final :
     bool metered_;
     bool roaming_;
     bool signal_known_;
+    bool proxied_;
     uint32_t mtu_;
     mutable ::PROTOBUF_NAMESPACE_ID::internal::CachedSize _cached_size_;
   };
@@ -65357,6 +65368,26 @@ inline void HostConnection::_internal_set_mtu(uint32_t value) {
 inline void HostConnection::set_mtu(uint32_t value) {
   _internal_set_mtu(value);
   // @@protoc_insertion_point(field_set:dsa.control.v1.HostConnection.mtu)
+}
+
+// bool proxied = 9;
+inline void HostConnection::clear_proxied() {
+  _impl_.proxied_ = false;
+}
+inline bool HostConnection::_internal_proxied() const {
+  return _impl_.proxied_;
+}
+inline bool HostConnection::proxied() const {
+  // @@protoc_insertion_point(field_get:dsa.control.v1.HostConnection.proxied)
+  return _internal_proxied();
+}
+inline void HostConnection::_internal_set_proxied(bool value) {
+  
+  _impl_.proxied_ = value;
+}
+inline void HostConnection::set_proxied(bool value) {
+  _internal_set_proxied(value);
+  // @@protoc_insertion_point(field_set:dsa.control.v1.HostConnection.proxied)
 }
 
 // -------------------------------------------------------------------
