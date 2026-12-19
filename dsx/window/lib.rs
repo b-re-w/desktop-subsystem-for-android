@@ -41,6 +41,9 @@
 //! - [`touch_gestures`]: whether the user's window manager can turn the host's own touch
 //!   gestures off while a task window is in front.
 //! - [`window_manager`]: keeping a user's window manager running while their guest runs.
+//! - [`widget_stacks`]: widgets placed one over another, one shown at a time.
+//! - [`widget_windows`]: the guest's widgets as borderless windows on the user's desktop.
+//! - [`widgets`]: the widgets and their frames as a host keeps them, and the checks they pass.
 //!
 //! This layer names no guest and no subsystem. The rest of the window code still lives in the
 //! subsystem and moves here a piece at a time.
@@ -67,4 +70,7 @@ pub mod still_frames;
 pub mod tasks;
 pub mod text_edit;
 pub mod touch_gestures;
+pub mod widget_stacks;
+pub mod widget_windows;
+pub mod widgets;
 pub mod window_manager;

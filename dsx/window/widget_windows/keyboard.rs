@@ -15,7 +15,7 @@
 //! The menu opens from the keyboard with the menu key, Shift+F10, Enter or Space while the
 //! window has the keyboard ([`opens_menu`]).
 
-use dsx_window::compositor::display_model::DisplayModel;
+use crate::compositor::display_model::DisplayModel;
 
 use super::geometry::{guest_dp_of_px, px_of_dip, px_of_guest_dp, ScreenRect};
 use crate::widgets::{clamp_size, WidgetProvider, RESIZE_HORIZONTAL, RESIZE_VERTICAL};
@@ -253,7 +253,7 @@ mod tests {
     use super::*;
 
     /// The display numbers the tests measure with.
-    const MODEL: &DisplayModel = &crate::DISPLAY_MODEL;
+    const MODEL: &DisplayModel = &crate::compositor::display_model::TRACED;
 
     fn px_of_dp(dp: u32, dpi: u32) -> i32 {
         px_of_guest_dp(MODEL, dp, dpi)

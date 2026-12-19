@@ -12,8 +12,8 @@
 //! closes when the service says the widget is gone, so the settings app and every other
 //! watcher learn of it the same way.
 
-use crate::ui_language::UiLanguage;
 use crate::widgets::{clamp_size, Placement, WidgetProvider};
+use dsx_base::ui_language::UiLanguage;
 
 /// A size the Resize menu offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

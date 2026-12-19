@@ -442,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn fr12_a_picture_from_android_is_premultiplied() {
+    fn fr12_a_picture_from_the_guest_is_premultiplied() {
         // Half see-through red, straight RGBA, becomes premultiplied BGRA.
         let image = Image::from_rgba(1, 1, &[255, 0, 0, 128]);
         assert_eq!(image.pixels, vec![0, 0, 128, 128]);

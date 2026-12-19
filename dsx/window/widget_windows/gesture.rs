@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use dsa_protocol::host_api::types::PointerAction;
+use dsx_protocol::host_api::types::PointerAction;
 
 use super::geometry::{resize_rect, Hit, ScreenRect, HOLD_TO_MOVE};
 

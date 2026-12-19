@@ -9,7 +9,7 @@
 //! [`Effect`]s, which the host carries out: open, move, resize, draw or close a window, show
 //! the widget's menu as the desktop's own, take the keyboard. What goes to the service (where
 //! a window is, the pointer in the widget, Remove, Widget settings) comes out as the
-//! [`WindowReport`]s the watch sends ([`super::service::sync`]).
+//! [`WindowReport`]s the subsystem's watch sends to its service.
 //!
 //! Positions are in the host's pixels: a window's top left corner on the screen
 //! ([`DeskWindow::origin`]) and its size, at its monitor's `dpi`, 96 times the monitor's
@@ -35,14 +35,14 @@ use std::collections::BTreeMap;
 use std::marker::PhantomData;
 use std::time::Instant;
 
-use dsa_protocol::host_api::types::PointerAction;
-use dsx_window::compositor::display_model::DisplayModel;
+use crate::compositor::display_model::DisplayModel;
+use dsx_protocol::host_api::types::PointerAction;
 
 use super::geometry::{
     all_clear, edit_layout, edit_margin, frame_overdue, hit_test, keep_clickable,
     max_window_size_for, min_window_size_for, placeholder, placement_for, press_threshold,
-    px_of_dip, reachable_origin, to_frame, unscaled, window_size_for, AndroidDisplay, GuestDisplay,
-    Hit, ScreenRect, HOLD_TO_MOVE,
+    px_of_dip, reachable_origin, to_frame, unscaled, window_size_for, GuestDisplay, Hit,
+    ScreenRect, HOLD_TO_MOVE,
 };
 use super::gesture::{menu_closed_by, Gesture, MenuClosed, Press, ResizePoll, ResizeReports, Step};
 use super::keyboard::{self, KeyStep, KeyboardEdit, KeyboardMode};
@@ -50,9 +50,9 @@ use super::menu::{self, choice_of, size_choices, Entry, MenuChoice, MenuText};
 use super::paint::{draw_edited, Image, Look};
 use super::service::{placed_report_for, WindowCommand, WindowReport};
 use super::stack::{arrow_step, dots_rect, draw_dots, drop_target, swipe, WheelSteps};
-use crate::ui_language::UiLanguage;
 use crate::widget_stacks::{self, StackChange};
 use crate::widgets::{Placement, Widget, WidgetFrame};
+use dsx_base::ui_language::UiLanguage;
 
 /// How far the pointer moves before a press is a drag, in device-independent pixels: the
 /// drag threshold of Windows and GTK at a scale of 100%.
@@ -373,9 +373,6 @@ pub struct GuestDesk<G: GuestDisplay> {
     dots: BTreeMap<i32, (ScreenRect, usize, usize, u32)>,
     guest: PhantomData<fn() -> G>,
 }
-
-/// DSA's widget windows, of Android's widgets.
-pub type Desk = GuestDesk<AndroidDisplay>;
 
 impl<G: GuestDisplay> GuestDesk<G> {
     /// A desk with no windows, drawn in `look`, opening windows at `dpi`, with its menu in
@@ -1480,7 +1477,7 @@ mod tests {
     use super::super::geometry::{guest_density, guest_dp_of_px};
 
     /// The display numbers the tests measure with.
-    const MODEL: &DisplayModel = &crate::DISPLAY_MODEL;
+    const MODEL: &DisplayModel = &crate::compositor::display_model::TRACED;
 
     /// A guest with the tests' display numbers.
     struct Shown;
@@ -1491,7 +1488,7 @@ mod tests {
         }
 
         fn name() -> &'static str {
-            "Android"
+            "Guest"
         }
     }
 
@@ -1553,7 +1550,7 @@ mod tests {
             dpi,
             UiLanguage::English,
             Box::new(|png: &[u8]| {
-                crate::png::decode(png)
+                dsx_base::png::decode(png)
                     .map(|image| Image::from_rgba(image.width, image.height, &image.pixels))
             }),
         )
@@ -1592,7 +1589,7 @@ mod tests {
             UiLanguage::English,
             Box::new(move |png: &[u8]| {
                 counter.fetch_add(1, Ordering::SeqCst);
-                crate::png::decode(png)
+                dsx_base::png::decode(png)
                     .map(|image| Image::from_rgba(image.width, image.height, &image.pixels))
             }),
         );
@@ -1886,8 +1883,8 @@ mod tests {
             widget_id: 7,
             width,
             height,
-            png: crate::png::encode(
-                &crate::png::Rgba {
+            png: dsx_base::png::encode(
+                &dsx_base::png::Rgba {
                     width,
                     height,
                     pixels: rgba.repeat((width * height) as usize),
