@@ -231,6 +231,9 @@ impl<P> PresenterMap<P> {
     }
 }
 
+/// The build the window host names itself by when it watches and saves the key maps.
+const KEY_MAP_BUILD: &str = "dsa-app-window key map";
+
 const WM_APP_COMMANDS: u32 = WM_APP + 1;
 const WM_APP_QUIT: u32 = WM_APP + 2;
 /// Sent to a task window when a frame of another size than the window's is kept for it.
@@ -731,13 +734,25 @@ fn run(mut setup: UiSetup, commands: Receiver<ToHost>, ready: Sender<Result<isiz
         // The app's key map, which the task windows turn keys into touches by.
         super::key_mapping::start(
             &setup.package,
-            setup.accessibility.clone(),
+            setup.accessibility.clone().map(|connect| {
+                Box::new(dsa_host_core::key_map_follow::ServiceFeed {
+                    connect,
+                    service: dsa_host_core::key_map_follow::ServiceKeyMaps {
+                        build: KEY_MAP_BUILD,
+                    },
+                    // The watch is made again when the Service Control Manager says the
+                    // service started.
+                    starts: Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME)),
+                }) as Box<dyn dsa_host_core::key_map_follow::KeyMapFeed>
+            }),
             setup.input.clone(),
             key_map_frame,
             key_map_view_lock,
+            view_has_mouse,
             key_map_caption,
             message_window as isize,
             setup.logger.clone(),
+            &crate::window_names::DSA_WINDOW_NAMES,
         );
         UI.with(|ui| {
             *ui.borrow_mut() = Some(Ui {
@@ -821,7 +836,9 @@ unsafe extern "system" fn message_window_proc(
             PostQuitMessage(0);
             0
         }
-        _ if message == super::key_mapping::map_changed_message() => {
+        _ if message
+            == super::key_mapping::map_changed_message(&crate::window_names::DSA_WINDOW_NAMES) =>
+        {
             super::key_mapping::map_arrived();
             0
         }

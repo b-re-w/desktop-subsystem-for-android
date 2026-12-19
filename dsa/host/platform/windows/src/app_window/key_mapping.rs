@@ -37,7 +37,7 @@ use std::time::Instant;
 use dsa_host_core::compositor::caption::CaptionLayout;
 use dsa_host_core::input::{InputEvent, PointerEvent};
 use dsa_host_core::key_map::{EditorPart, KeyMap, MapEnd, Modifiers, PadInput, ShortcutStyle};
-use dsa_host_core::key_map_follow::{self, KeyMapSaver};
+use dsa_host_core::key_map_follow::{self, KeyMapFeed};
 use dsa_host_core::key_map_hud::{self, Align, CaptionKeyMap, KeyMapCell, KeyMapCells, Prim};
 use dsa_host_core::key_map_windows::{
     EditorCommand, EditorMenuEntry, Effects, KeyMapWindows, MouseCapture, MouseState, NOTE_TIME,
@@ -69,10 +69,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::accessibility::ApiConnect;
 use super::keys::guest_key;
 use crate::compositor::fluent_menu::{self, MenuEntry, MenuItem};
 use crate::compositor::log::{input_trace, input_trace_on, note, CompositorLogger};
+use crate::window_names::WindowNames;
 
 pub use dsa_host_core::key_map_windows::TaskFrame;
 
@@ -87,14 +87,14 @@ const TOUCH_TIMER: usize = 0x4b4d;
 /// The overlay's timer that ends a note.
 const NOTE_TIMER: usize = 0x4b4e;
 
-/// The build the window host names itself by when it watches and saves the maps.
-const BUILD: &str = "dsa-app-window key map";
-
 /// What the window says of its task's frame, by window.
 pub type FrameOf = unsafe fn(HWND) -> Option<TaskFrame>;
 
 /// Locks a window's pointer for its mouse view (`true`), or lets it go.
 pub type ViewLock = unsafe fn(HWND, bool);
+
+/// Whether a window's pointer is locked for the key map's mouse view now.
+pub type ViewHasMouse = unsafe fn(HWND) -> bool;
 
 /// The windows' maps on the UI thread.
 struct State {
@@ -103,10 +103,11 @@ struct State {
     /// Where the maps the watch brings wait for the UI thread.
     arrived: Arc<Mutex<Option<Vec<KeyMap>>>>,
     /// Keeps the maps the user makes in the service.
-    saver: KeyMapSaver,
+    save: Box<dyn Fn(KeyMap)>,
     events: Sender<InputEvent>,
     frame_of: FrameOf,
     view_lock: ViewLock,
+    view_has_mouse: ViewHasMouse,
     /// The layered window over each task window, while something shows on it.
     overlays: HashMap<isize, Overlay>,
     painter: Option<Painter>,
@@ -119,15 +120,21 @@ thread_local! {
 
 /// The message the watching thread posts to the UI thread's message window when the maps
 /// changed.
-pub fn map_changed_message() -> u32 {
+pub fn map_changed_message(names: &WindowNames) -> u32 {
     thread_local! {
-        static MESSAGE: u32 = {
-            let name: Vec<u16> = "DSA.KeyMapChanged".encode_utf16().chain([0]).collect();
+        static MESSAGE: std::cell::OnceCell<u32> = const { std::cell::OnceCell::new() };
+    }
+    MESSAGE.with(|message| {
+        *message.get_or_init(|| {
+            // Window message names are compared without case, whatever case the prefix is in.
+            let name: Vec<u16> = format!("{}.KeyMapChanged", names.thread_prefix)
+                .encode_utf16()
+                .chain([0])
+                .collect();
             // SAFETY: a NUL-terminated name.
             unsafe { RegisterWindowMessageW(name.as_ptr()) }
-        };
-    }
-    MESSAGE.with(|message| *message)
+        })
+    })
 }
 
 fn text() -> KeyMapText {
@@ -150,21 +157,23 @@ thread_local! {
 }
 
 /// Starts the key map for the windows of `package` on this (the UI) thread: a thread watches
-/// the maps on the local API (`api`) and posts [`map_changed_message`] to `wake` when they
-/// change. Without `api` there is no map.
+/// the maps through `maps` and posts [`map_changed_message`] to `wake` when they change.
+/// Without `maps` there is no map.
 #[allow(clippy::too_many_arguments)]
 pub fn start(
     package: &str,
-    api: Option<ApiConnect>,
+    maps: Option<Box<dyn KeyMapFeed>>,
     events: Sender<InputEvent>,
     frame_of: FrameOf,
     view_lock: ViewLock,
+    view_has_mouse: ViewHasMouse,
     caption_repaint: CaptionRepaint,
     wake: isize,
     logger: Option<Arc<CompositorLogger>>,
+    names: &'static WindowNames,
 ) {
     CAPTION_REPAINT.with(|repaint| repaint.set(Some(caption_repaint)));
-    let Some(api) = api else {
+    let Some(maps) = maps else {
         return;
     };
     let arrived: Arc<Mutex<Option<Vec<KeyMap>>>> = Arc::default();
@@ -177,36 +186,29 @@ pub fn start(
         *delivered.lock().unwrap_or_else(|e| e.into_inner()) = Some(maps);
         // SAFETY: posting to a window of another thread; a stale handle only fails.
         unsafe {
-            PostMessageW(wake as HWND, map_changed_message(), 0, 0);
+            PostMessageW(wake as HWND, map_changed_message(names), 0, 0);
         }
     });
-    let saver = KeyMapSaver::new(api.clone(), BUILD, log.clone());
-    // The watch is made again when the Service Control Manager says the service started.
-    let starts = Box::new(crate::scm::ServiceStartWatch::new(crate::scm::SERVICE_NAME));
-    if let Err(why) = key_map_follow::follow(
-        api,
-        starts,
-        BUILD,
-        "dsa-app-window-key-map",
-        on_maps,
-        saver.clone(),
-        log,
-    ) {
-        note(
-            logger.as_deref(),
-            &format!("key map: could not start watching the maps: {why}"),
-        );
-        return;
-    }
+    let save = match maps.follow(&names.thread("app-window-key-map"), on_maps, log) {
+        Ok(save) => save,
+        Err(why) => {
+            note(
+                logger.as_deref(),
+                &format!("key map: could not start watching the maps: {why}"),
+            );
+            return;
+        }
+    };
     STATE.with(|state| {
         *state.borrow_mut() = Some(State {
             package: package.to_string(),
             host: KeyMapWindows::new(ShortcutStyle::Control, text()).with_words(words()),
             arrived,
-            saver,
+            save,
             events,
             frame_of,
             view_lock,
+            view_has_mouse,
             overlays: HashMap::new(),
             painter: None,
             logger,
@@ -614,7 +616,7 @@ unsafe fn mouse_message(hwnd: HWND, button: u32, down: bool) -> bool {
             || held(VK_MBUTTON)
             || held(VK_XBUTTON1)
             || held(VK_XBUTTON2),
-        view_has_mouse: super::window::view_has_mouse(hwnd),
+        view_has_mouse: read_state(|state| state.view_has_mouse).is_some_and(|has| has(hwnd)),
     };
     let Some((taken, capture)) = with_state(|state| {
         let frame_of = state.frame_of;
@@ -681,7 +683,7 @@ impl State {
         self.send(&out.input);
         self.send_keys(&out.keys);
         if let Some(map) = out.save {
-            self.saver.save(map);
+            (self.save)(map);
         }
         // The touches the mouse view lifted are out first; then its pointer lock follows.
         for (window, on) in out.view_lock {
