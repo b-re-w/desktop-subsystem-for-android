@@ -1,10 +1,10 @@
 //! The widgets placed on the user's desktop, as panels of the window manager on the Mac's
-//! desktop, which the widget desk (`dsa_host_core::widget_windows::desk`) drives.
+//! desktop, which the widget desk (`crate::widget_windows::desk`) drives.
 //!
 //! The window manager's main thread runs AppKit for them, as an accessory app (no Dock icon,
 //! no menu bar of its own); the rest of the window manager runs on threads of its own. The
-//! widgets' watch runs on one too ([`dsa_host_core::widget_windows::sync`]) and hands each of
-//! its commands to the main thread, which hands the panels' reports back.
+//! widgets' watch, which the subsystem hands over, runs on one too and hands each of its
+//! commands to the main thread, which hands the panels' reports back.
 //!
 //! Each widget is a borderless, non-activating `NSPanel` on the desktop's layer (see
 //! [`super::widget_panels`]) whose content view shows the desk's picture as its layer's
@@ -21,14 +21,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use crate::compositor::display_model::DisplayModel;
+use crate::widget_windows::desk::{Anchor, Effect, GuestDesk};
+use crate::widget_windows::menu::Entry;
+use crate::widget_windows::paint::Image;
+use crate::widget_windows::GuestDisplay;
+use crate::widget_windows::{WidgetWindows, WindowCommand, WindowReport};
 use block2::RcBlock;
-use dsa_host_core::compositor::display_model::DisplayModel;
-use dsa_host_core::widget_windows::desk::{Anchor, Effect, GuestDesk};
-use dsa_host_core::widget_windows::menu::Entry;
-use dsa_host_core::widget_windows::paint::Image;
-use dsa_host_core::widget_windows::GuestDisplay;
-use dsa_host_core::widget_windows::{WidgetWindows, WindowCommand, WindowReport};
-use dsa_transport::Closer;
+use dsx_transport::Closer;
 use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
@@ -40,8 +40,8 @@ use super::widget_panels::{
     ESCAPE_KEY, STYLE,
 };
 use crate::objc::{class, ns_string, on_main, CGPoint, CGRect, CGSize};
+use crate::program_names::names;
 use dsx_base::ui_language::host::user_language as ui_language;
-use dsx_window::program_names::names;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -124,7 +124,7 @@ struct Panel {
 struct Panels {
     desk: Desk,
     panels: BTreeMap<i32, Panel>,
-    reports: dsa_host_core::queue::Sender<WindowReport>,
+    reports: dsx_protocol::queue::Sender<WindowReport>,
     dirty: BTreeSet<i32>,
     /// The timer that ticks the desk, while it is busy.
     timer: Option<Retained<AnyObject>>,
@@ -358,7 +358,7 @@ unsafe extern "C-unwind" fn scroll_wheel(this: &AnyObject, _: Sel, event: *mut A
     after_input();
 }
 
-/// Opens DSA's settings on the Widgets page as the picker of a widget that joins the stack of
+/// Opens the subsystem's settings on the Widgets page as the picker of a widget that joins the stack of
 /// widget `stack_with`, through the settings app's URL scheme, which reaches it whether it
 /// runs already or has to start.
 fn open_widget_picker(stack_with: i32) -> Result<(), String> {
@@ -937,11 +937,11 @@ unsafe fn keep_timer(panels: &mut Panels, now: Instant) {
 /// The panels as the widgets' watch drives them from its thread: its commands go to the
 /// main thread, which hands the reports back.
 struct MainPanels {
-    reports: dsa_host_core::queue::Receiver<WindowReport>,
+    reports: dsx_protocol::queue::Receiver<WindowReport>,
 }
 
 impl WidgetWindows for MainPanels {
-    fn ring_on_reports(&mut self, bell: &dsa_host_core::queue::Bell) {
+    fn ring_on_reports(&mut self, bell: &dsx_protocol::queue::Bell) {
         self.reports.ring(bell);
     }
 
@@ -969,7 +969,7 @@ impl WidgetWindows for MainPanels {
 pub fn run_main(
     start: PanelsStart,
     watch: WidgetsWatch,
-    stop: dsa_transport::Stop,
+    stop: dsx_transport::Stop,
     done: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let app_stop = stop.clone();
@@ -983,10 +983,10 @@ pub fn run_main(
     // The screens and the title bar band on each, measured here, on the thread that runs
     // AppKit.
     super::screens::watch();
-    let (reports, received) = dsa_host_core::queue::channel();
+    let (reports, received) = dsx_protocol::queue::channel();
     let (dark, accent) = unsafe { appearance() };
-    let decode: dsa_host_core::widget_windows::desk::Decode = Box::new(|png: &[u8]| {
-        dsa_host_core::png::decode(png)
+    let decode: crate::widget_windows::desk::Decode = Box::new(|png: &[u8]| {
+        dsx_base::png::decode(png)
             .map(|image| Image::from_rgba(image.width, image.height, &image.pixels))
     });
     let dpi = dpi_of_backing(unsafe { main_scale() });
