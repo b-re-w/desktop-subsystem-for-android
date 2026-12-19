@@ -120,6 +120,19 @@ pub trait Host: Send + Sync + 'static {
     fn host_thread_pages(&self) -> u64 {
         0
     }
+
+    /// Whether a thread's code, and the calls the host's kernel makes for it, run with no
+    /// processor of the kernel's: the kernel lets the thread go after each answer
+    /// ([`Channel::let_go`], [`Left::Away`]) and hears of it again when it asks. Its process
+    /// rings a bell then, which the host hands to what [`Host::on_asked`] gave.
+    fn runs_free(&self) -> bool {
+        false
+    }
+
+    /// What the host calls whenever a process rings its bell: a thread that was let go asked
+    /// for something, or a process ended. Called once, before any process starts, on a host
+    /// whose threads run free.
+    fn on_asked(&self, _asked: Box<dyn Fn() + Send + Sync>) {}
 }
 
 /// One guest process, as the kernel's process reaches it.
@@ -422,6 +435,71 @@ type Known<P> = (u64, Arc<Mutex<Thread<P>>>);
 /// the thread runs.
 type Running<P> = BTreeMap<usize, (Arc<P>, u32)>;
 
+/// A thread that was let go ([`Left::Away`]): its code runs on the host until it asks.
+struct Away<P> {
+    channel: Arc<Channel>,
+    guest: Arc<P>,
+    place: u32,
+    /// The kernel's task that waits for it, while the host keeps the task ([`Spaces::wait`]).
+    task: Option<u64>,
+    /// It asked: the kernel's task waits no more, or does not begin to.
+    asked: bool,
+}
+
+/// The threads that were let go, and the kernel's tasks to wake. Shared with what the host calls
+/// when a process rings its bell, which needs nothing else.
+struct Aways<P> {
+    held: Mutex<AwaysHeld<P>>,
+    wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+struct AwaysHeld<P> {
+    threads: BTreeMap<u64, Away<P>>,
+    /// Tasks whose threads asked, for [`Spaces::woken`].
+    woken: VecDeque<u64>,
+}
+
+impl<P: Process> Aways<P> {
+    fn new() -> Self {
+        Self {
+            held: Mutex::new(AwaysHeld {
+                threads: BTreeMap::new(),
+                woken: VecDeque::new(),
+            }),
+            wake: OnceLock::new(),
+        }
+    }
+
+    /// A process rang its bell: each thread of it that was let go and has asked since has its
+    /// task woken. A process that ended has its channels closed, which counts as asking.
+    fn rung(&self) {
+        let woke = {
+            let mut held = locked(&self.held);
+            let AwaysHeld { threads, woken } = &mut *held;
+            let before = woken.len();
+            for away in (threads.values_mut()).filter(|it| !it.asked && it.channel.asked()) {
+                away.asked = true;
+                woken.extend(away.task.take());
+            }
+            woken.len() > before
+        };
+        if woke {
+            self.wake();
+        }
+    }
+
+    fn wake(&self) {
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
+    }
+
+    /// Whether a thread of `guest` was let go.
+    fn has(&self, guest: &Arc<P>) -> bool {
+        (locked(&self.held).threads.values()).any(|away| Arc::ptr_eq(&away.guest, guest))
+    }
+}
+
 /// The spaces and the threads there are. It is never locked while a process is waited for, and
 /// nothing else is locked under it.
 struct Held<H: Host> {
@@ -479,6 +557,8 @@ pub struct Guests<H: Host = ThisHost> {
     /// The pieces that hold pages of one space alone, each with that space
     /// ([`Spaces::own_piece`]). Nothing else is locked under it.
     own_pieces: Mutex<BTreeMap<u64, u64>>,
+    /// The threads that were let go, on a host whose threads run free ([`Host::runs_free`]).
+    aways: Arc<Aways<H::Process>>,
 }
 
 impl<H: Host> Guests<H> {
@@ -492,6 +572,7 @@ impl<H: Host> Guests<H> {
             owners: OnceLock::new(),
             moving: Mutex::default(),
             own_pieces: Mutex::default(),
+            aways: Arc::new(Aways::new()),
         }
     }
 
@@ -905,9 +986,7 @@ impl<H: Host> Guests<H> {
             // memory, and the kernel lets go of it.
             self.ready(to, PAGE);
             // SAFETY: the page is the kernel's, committed, and nobody else has it yet.
-            unsafe {
-                std::ptr::copy_nonoverlapping(page.as_ptr(), memory.address(to), page.len())
-            };
+            unsafe { std::ptr::copy_nonoverlapping(page.as_ptr(), memory.address(to), page.len()) };
             locked(&its).change(Change::Home {
                 guest: 0,
                 pages: 1,
@@ -1548,7 +1627,7 @@ impl<H: Host> Spaces for Guests<H> {
                     return;
                 };
                 let runs = |(running, _): &(Arc<H::Process>, u32)| Arc::ptr_eq(running, &guest);
-                if !self.running().values().any(runs) {
+                if !self.running().values().any(runs) && !self.aways.has(&guest) {
                     return;
                 }
                 (guest, space.queue_late())
@@ -1695,6 +1774,8 @@ impl<H: Host> Spaces for Guests<H> {
     }
 
     fn thread_close(&self, thread: u64) {
+        // The kernel's task closes its thread itself, so it does not wait for it meanwhile.
+        locked(&self.aways.held).threads.remove(&thread);
         let gone = self.held().threads.remove(&thread);
         if let Some((_, thread)) = gone {
             locked(&thread).channel.reply(Reply::End);
@@ -1725,6 +1806,13 @@ impl<H: Host> Spaces for Guests<H> {
         } else if matches!(known.owed, Owed::Result) {
             known.owed = Owed::Returned(registers[spaces::AX]);
         }
+        // A thread that was let go and asked: what it asked is taken first, and nothing is
+        // answered before.
+        let away = locked(&self.aways.held).threads.remove(&thread);
+        if away.is_some() {
+            let request = known.channel.next();
+            return left(request, registers, &mut known.owed);
+        }
         // Before it looks for changes, for `settle`. From here an interrupt takes the
         // thread out of its code, too.
         self.running()
@@ -1742,11 +1830,28 @@ impl<H: Host> Spaces for Guests<H> {
             return Left::Interrupt;
         }
         let owed = std::mem::replace(&mut known.owed, Owed::Nothing);
-        known.channel.reply(match owed {
+        let reply = match owed {
             Owed::Frame(frame) => Reply::SetFrame(frame),
             Owed::Returned(result) => Reply::Return(result),
             Owed::Nothing | Owed::Result => Reply::Resume,
-        });
+        };
+        if self.host.runs_free() {
+            // Kept before the thread can ask, so its bell finds it.
+            locked(&self.aways.held).threads.insert(
+                thread,
+                Away {
+                    channel: known.channel.clone(),
+                    guest: known.guest.clone(),
+                    place,
+                    task: None,
+                    asked: false,
+                },
+            );
+            known.channel.let_go(reply);
+            self.running().remove(&processor);
+            return Left::Away;
+        }
+        known.channel.reply(reply);
         let request = known.channel.next();
         self.running().remove(&processor);
         left(request, registers, &mut known.owed)
@@ -1756,6 +1861,53 @@ impl<H: Host> Spaces for Guests<H> {
         if let Some((guest, place)) = self.running().get(&processor) {
             guest.stop(*place);
         }
+    }
+
+    fn wait(&self, thread: u64, task: u64) -> spaces::Waited {
+        let mut held = locked(&self.aways.held);
+        let AwaysHeld { threads, woken } = &mut *held;
+        let Some(away) = threads.get_mut(&thread) else {
+            return spaces::Waited::Asked;
+        };
+        if away.asked || away.channel.asked() {
+            away.asked = true;
+            // A task kept before the thread's bell was heard is given back, to be let go of.
+            if let Some(kept) = away.task.take() {
+                woken.push_back(kept);
+                drop(held);
+                self.aways.wake();
+            }
+            return spaces::Waited::Asked;
+        }
+        if away.task.is_some() {
+            return spaces::Waited::Held;
+        }
+        away.task = Some(task);
+        spaces::Waited::Kept
+    }
+
+    fn take(&self, thread: u64) {
+        let held = locked(&self.aways.held);
+        if let Some(away) = held.threads.get(&thread).filter(|away| !away.asked) {
+            away.guest.stop(away.place);
+        }
+    }
+
+    fn woken(&self, tasks: &mut [u64]) -> usize {
+        let mut held = locked(&self.aways.held);
+        let count = tasks.len().min(held.woken.len());
+        for (place, task) in tasks.iter_mut().zip(held.woken.drain(..count)) {
+            *place = task;
+        }
+        count
+    }
+
+    fn on_wake(&self, wake: Box<dyn Fn() + Send + Sync>) {
+        if !self.host.runs_free() || self.aways.wake.set(wake).is_err() {
+            return;
+        }
+        let aways = self.aways.clone();
+        self.host.on_asked(Box::new(move || aways.rung()));
     }
 
     fn registers(&self, thread: u64, registers: &mut Registers) -> bool {
