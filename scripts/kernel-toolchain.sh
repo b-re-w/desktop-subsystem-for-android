@@ -19,7 +19,7 @@ out="$home/out"
 mirror="$home/linux"
 # The packages the "Core kernel test" workflow installs, with make and git, which its runner
 # has already.
-packages=(clang lld llvm flex bison bc libelf-dev erofs-utils cpio make git ca-certificates)
+packages=(clang lld llvm flex bison bc libelf-dev pahole erofs-utils cpio make git ca-certificates)
 # Four cores, as every compile check on this machine. build.sh asks nproc, which reads this.
 export OMP_NUM_THREADS=4
 flags=(-C "$src" "O=$out" ARCH=hosted LLVM=1 CLANG_TARGET_FLAGS_hosted=x86_64-linux-gnu -j4)

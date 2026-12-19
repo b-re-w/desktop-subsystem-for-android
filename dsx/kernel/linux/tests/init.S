@@ -176,6 +176,9 @@
  * stack pointer, the instruction and a register as the function had them, and the address the
  * function returns to.
  *
+ * Then it checks that the kernel describes its own types: 43. /sys/kernel/btf/vmlinux starts with
+ * the header of BTF's format.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -352,6 +355,8 @@
 #define PERF_RECORD_SAMPLE	9
 #define REGS_ABI_64		2
 #define MMAP_DATA_HEAD		1024
+/* The forty-third check: the start of BTF's header, its magic number and its version. */
+#define BTF_MAGIC_AND_VERSION	0x0001eb9f	/* and no flags */
 /* The eighteenth check: how often each thing is done, and where struct stat has what. */
 #define LOOKS		500
 #define O_DIRECTORY	0x10000
@@ -3189,6 +3194,30 @@ sampled_return:
 	movq	%r13, %rdi
 	movl	$(2 * PAGE), %esi
 	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	/* 43. Its first four bytes, read alone: the file is larger than this program reads at once. */
+	movl	$2, %eax		/* open, to read */
+	leaq	btf_path(%rip), %rdi
+	xorl	%esi, %esi
+	xorl	%edx, %edx
+	syscall
+	movl	$32, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$4, %edx
+	syscall
+	movl	$33, %ebx
+	cmpq	$4, %rax
+	jne	failed
+	cmpl	$BTF_MAGIC_AND_VERSION, text(%rip)
+	jne	failed
 	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	syscall
@@ -6712,6 +6741,8 @@ inner_name_end:
 line:
 	.ascii	"init: a guest program runs\n"
 line_end:
+btf_path:
+	.asciz	"/sys/kernel/btf/vmlinux"
 zero_path:
 	.asciz	"/dev/zero"
 proc_prefix:
