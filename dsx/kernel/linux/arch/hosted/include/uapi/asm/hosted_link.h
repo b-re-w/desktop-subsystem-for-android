@@ -7,6 +7,12 @@
  * connected stream socket, closed on exec, that does what a stream socket does: send, recv,
  * poll, shutdown and the time limits of SOL_SOCKET.
  *
+ * The device itself can be polled: POLLIN while the host takes its program as listening. Once
+ * the program went away after the device was opened (a connection it ended or did not take, or
+ * it started again), that file says POLLHUP from then on, as a terminal that was hung up does.
+ * Who waits for the program to come back opens the device again and waits for POLLIN, which
+ * comes when the program says it listens again: nobody needs to try on a timer.
+ *
  * Where the program of the host runs inside the kernel's own process, the connection also has
  * memory that both sides map, for what is too large to send: the program of the guest maps the
  * socket once, from offset 0, shared, for reading and writing, as long as it wants it to be, up

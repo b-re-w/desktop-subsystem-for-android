@@ -13,7 +13,10 @@
 //! `--link` gives the guest a program of the host to connect to by that name: the one behind the
 //! named pipe at that place. The pipe has to belong to this program's user, and with
 //! `--service-link` to the host's own service (SYSTEM): a pipe somebody else made there is closed
-//! again and the guest has no connection.
+//! again and the guest has no connection. For each, this process has a pipe of its own,
+//! `\\.\pipe\LOCAL\<the place's last part>.listens`, which only that keeper may open: the program
+//! opens it once whenever it begins to listen, also after it started again, and the guest's
+//! programs that wait for it are woken (`dsx_kernel::links::listening_again`).
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
 //! gives a page when it is first used. `--first-files` names an archive of the guest's first

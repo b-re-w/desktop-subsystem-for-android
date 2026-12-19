@@ -126,8 +126,9 @@
  *
  * Then it checks connections to programs of the host: 35. one sends back what it is sent. The
  * program sends it much at once and has it all back, says what a word there and back costs,
- * and finds the connection ended when it ended it. Where the host gave no such program it
- * passes over the check.
+ * and finds the connection ended when it ended it. Then the program starts again: the device
+ * opened before says it went away, and one opened after says when it listens again, where it
+ * is reached. Where the host gave no such program it passes over the check.
  *
  * Then it checks pages that a program brings itself: 36. a page that is not there is waited for
  * until the program's handler of a signal brings it, and the kernel does not wait for one. The
@@ -2740,6 +2741,106 @@ probed_fault_after:
 	syscall
 	testq	%rax, %rax
 	jnz	failed
+
+	/*
+	 * The program starts again: asked to, it lets the connection go and makes its pipe anew.
+	 * The device opened before says that the program went away, and one opened after says when
+	 * it listens again. Nobody tries on a timer meanwhile.
+	 */
+	movl	$2, %eax		/* open */
+	leaq	link_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$178, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r13		/* the device, opened before the program went */
+	movq	%rax, %rdi
+	movl	$16, %eax		/* ioctl */
+	movl	$HOSTED_LINK_CONNECT, %esi
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	link_again(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	movl	$179, %ebx
+	cmpq	$8, %rax
+	jne	failed
+	movl	%r13d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll, for as long as it takes */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$-1, %edx
+	syscall
+	movl	$172, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	testw	$0x10, link_wait + 6(%rip)	/* POLLHUP */
+	jz	failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$2, %eax		/* open */
+	leaq	link_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$178, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r13
+	movl	%r13d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll, for as long as it takes */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$-1, %edx
+	syscall
+	movl	$173, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	cmpw	$1, link_wait + 6(%rip)	/* POLLIN, and no POLLHUP */
+	jne	failed
+	/* And it is reached there. */
+	movl	$16, %eax		/* ioctl */
+	movq	%r13, %rdi
+	movl	$HOSTED_LINK_CONNECT, %esi
+	syscall
+	movl	$178, %ebx
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	movl	$179, %ebx
+	cmpq	$8, %rax
+	jne	failed
+	xorl	%eax, %eax		/* read */
+	syscall
+	movl	$74, %ebx
+	cmpq	$8, %rax
+	jne	failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r13, %rdi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	link_back(%rip), %rsi
+	movl	$(link_back_end - link_back), %edx
+	syscall
 9:
 	/* 36. In a child, so that what it has mapped goes with it. */
 	leaq	bringer(%rip), %rbx
@@ -6478,6 +6579,11 @@ ran_cost:
 ran_digits_end:
 	.ascii	" ns\n"
 ran_cost_end:
+link_again:
+	.ascii	"again!!!"		/* what has the program start again */
+link_back:
+	.ascii	"init: a program of the host that started again was waited for and reached\n"
+link_back_end:
 link_cost:
 	.ascii	"init: a word to a program of the host and back took            "
 link_digits_end:

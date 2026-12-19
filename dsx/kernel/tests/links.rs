@@ -209,3 +209,62 @@ fn nfr5_the_kernel_may_go_while_connections_are_open() {
     drop(guest);
     assert!(pipe.read(&mut [0]).map_or(true, |count| count == 0));
 }
+
+/// Takes every word that there is news, and what the programs' news is.
+fn presence_news(guest: &Guest) -> u64 {
+    while guest.raised.try_recv().is_ok() {}
+    guest.links.presence_news()
+}
+
+/// A program of the host whose connection broke is gone for the guest until it says it listens
+/// again, which it does by opening the kernel's pipe for that once: the guest is woken then.
+#[test]
+fn nfr5_a_program_that_listens_again_wakes_the_guest() {
+    use dsx_kernel::links::listening_again;
+
+    let place = place("again");
+    let answer = pipe(&place);
+    let guest = Guest::new("again", &place);
+    assert_eq!(
+        guest.links.presence(0),
+        1,
+        "a program is taken as there at first"
+    );
+    let link = guest.links.open(b"again").unwrap();
+    // The program takes the connection and goes away.
+    drop(answer());
+    assert_ne!(guest.wait(link, ENDED) & ENDED, 0);
+    assert_eq!(guest.links.presence(0), 2, "gone once, and not there");
+    assert_eq!(presence_news(&guest) & 1, 1);
+    guest.links.close(link);
+
+    listening_again(&place, None).expect("the kernel's pipe takes the word");
+    guest
+        .raised
+        .recv_timeout(SOON)
+        .expect("the guest was not woken");
+    assert_eq!(guest.links.presence(0), 3, "there again");
+    assert_eq!(presence_news(&guest) & 1, 1);
+
+    // A program that starts again while the guest had it as there went away all the same.
+    listening_again(&place, None).unwrap();
+    guest
+        .raised
+        .recv_timeout(SOON)
+        .expect("the guest was not woken");
+    assert_eq!(guest.links.presence(0), 5);
+}
+
+/// Only who keeps the program may say it listens again: the host's service here, which this
+/// test is not.
+#[test]
+fn pr1_a_program_that_is_not_the_keeper_cannot_say_it_listens_again() {
+    use dsx_kernel::links::listening_again;
+
+    let place = place("keeper");
+    let guest = Guest::of("keeper", &place, Keeper::Service);
+    let refused = listening_again(&place, None).expect_err("another user's word was taken");
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(guest.links.presence(0), 1);
+    assert_eq!(presence_news(&guest), 0);
+}
