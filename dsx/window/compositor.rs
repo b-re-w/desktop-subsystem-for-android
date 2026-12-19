@@ -33,7 +33,15 @@
 //! [`visible_change`] says when a press first visibly changes a window,
 //! [`window_buffers`] what a window holds in buffers of its size, and
 //! [`window_sizing`] how a window's size and scale reach its task.
+//!
+//! [`window_manager`] holds the window manager's rules, which use all of these, behind the
+//! calls each platform makes for them; [`manager_wake`] wakes its loop. [`gpu_reset`] keeps an
+//! app's window through a GPU reset, [`frame_stall`] notices a guest compositor that never
+//! draws again after one, [`blank_frames`] which watched windows show one colour, and
+//! [`program_exit`] whether a window program crashed. [`present_watch`] says when a window's
+//! presented frames reached the screen.
 
+pub mod blank_frames;
 pub mod blank_windows;
 pub mod caption;
 pub mod caption_icon;
@@ -44,10 +52,15 @@ pub mod early_frames;
 pub mod frame_buffers;
 pub mod frame_follow;
 pub mod frame_requests;
+pub mod frame_stall;
+pub mod gpu_reset;
 pub mod grown_window;
 pub mod idle_device;
 pub mod manager_looks;
+pub mod manager_wake;
 pub mod overlay_windows;
+pub mod present_watch;
+pub mod program_exit;
 pub mod read_back_frames;
 pub mod resize_latency;
 pub mod resize_pacing;
@@ -67,6 +80,7 @@ pub mod task_windows;
 pub mod visible_change;
 pub mod window_buffers;
 pub mod window_hosts;
+pub mod window_manager;
 pub mod window_menu;
 pub mod window_mode;
 pub mod window_monitor;
