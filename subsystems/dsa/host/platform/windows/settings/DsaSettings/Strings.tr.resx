@@ -79,7 +79,7 @@ Uygulama pencereleri kapanır. Başladıktan sonra uygulamaları yeniden açın.
     <value>Sanallaştırma kapalı olduğu için bu bilgisayar Android'i çalıştıramıyor. Kullanılan Android sürümü korunur. Şu üç noktayı denetleyin, ardından bilgisayarı yeniden başlatın:
 1. Bilgisayarın UEFI/BIOS ayarlarında sanallaştırmayı (Intel VT-x veya AMD-V) açın.
 Açıkken Görev Yöneticisi Performans, CPU altında "Sanallaştırma: Etkin" gösterir.
-2. "Sanal Makine Platformu" Windows özelliğini açın (Windows özelliklerini aç veya kapat).
+2. "Windows Hiper Yönetici Platformu" Windows özelliğini açın (Windows özelliklerini aç veya kapat).
 3. Hipervizör önyükleme yapılandırmasında kapatılmamış olmalıdır.
 bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlaunchtype auto" komutunu yönetici olarak çalıştırın.</value>
   </data>
@@ -95,7 +95,7 @@ bcdedit "hypervisorlaunchtype Off" gösteriyorsa "bcdedit /set hypervisorlauncht
     <value>Sanallaştırma (Intel VT-x veya AMD-V) bilgisayarın UEFI/BIOS ayarlarında kapalı: orada açın. Açıkken Görev Yöneticisi Performans, CPU altında "Sanallaştırma: Etkin" gösterir.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>"Sanal Makine Platformu" Windows özelliği kapalı. Açın (Windows özelliklerini aç veya kapat).</value>
+    <value>"Windows Hiper Yönetici Platformu" Windows özelliği kapalı. Açın (Windows özelliklerini aç veya kapat).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>Önyükleme yapılandırması hipervizörün başlamasını engelliyor ("hypervisorlaunchtype Off"). "bcdedit /set hypervisorlaunchtype auto" komutunu yönetici olarak çalıştırın.</value>

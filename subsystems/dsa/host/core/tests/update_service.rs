@@ -2107,7 +2107,7 @@ fn fr14_a_computer_with_virtualization_off_keeps_the_new_image_on_trial() {
         let shown = localized_host_problem(UiLanguage::English, &reason).unwrap();
         for words in [
             "virtualization is off",
-            "Virtual Machine Platform",
+            "Windows Hypervisor Platform",
             "hypervisorlaunchtype",
         ] {
             assert!(shown.contains(words), "{side:?}: {words:?} in {shown}");
@@ -2123,7 +2123,7 @@ fn fr14_a_refused_start_carries_what_the_host_read_and_names_only_its_causes() {
     use dsa_host_core::start_failure::{
         localized_host_problem, virtualization_cause_text, virtualization_off,
     };
-    // #1065: the firmware's virtualization and Virtual Machine Platform were on; only the boot
+    // #1065: the firmware's virtualization and Windows Hypervisor Platform were on; only the boot
     // configuration kept the hypervisor from starting.
     let reading = HostVirtualization {
         firmware_virtualization: Reading::Known(true),

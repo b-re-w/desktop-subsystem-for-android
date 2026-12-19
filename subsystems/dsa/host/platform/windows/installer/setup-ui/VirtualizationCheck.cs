@@ -92,7 +92,7 @@ namespace Dsa.Setup
             {
                 bool? found = null;
                 using (var searcher = new ManagementObjectSearcher(@"root\cimv2",
-                    "SELECT Name, InstallState FROM Win32_OptionalFeature WHERE Name = 'VirtualMachinePlatform' OR Name = 'Microsoft-Hyper-V-Hypervisor'"))
+                    "SELECT Name, InstallState FROM Win32_OptionalFeature WHERE Name = 'HypervisorPlatform'"))
                 {
                     foreach (ManagementBaseObject row in searcher.Get())
                     {
@@ -121,7 +121,7 @@ namespace Dsa.Setup
             {
                 // Read the file below instead.
             }
-            return File.Exists(Path.Combine(Environment.SystemDirectory, "vmcompute.exe"));
+            return File.Exists(Path.Combine(Environment.SystemDirectory, "WinHvPlatform.dll"));
         }
 
         private static bool? RestartPending()

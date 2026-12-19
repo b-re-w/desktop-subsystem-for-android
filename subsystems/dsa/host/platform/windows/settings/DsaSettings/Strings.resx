@@ -79,7 +79,7 @@ Its app windows close. Open the apps again once it has started.</value>
     <value>This computer cannot run Android because virtualization is off. The Android version in use is kept. Check these three, then restart the computer:
 1. Turn on virtualization (Intel VT-x or AMD-V) in the computer's UEFI/BIOS settings.
 When it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU.
-2. Turn on the Windows feature "Virtual Machine Platform" (Turn Windows features on or off).
+2. Turn on the Windows feature "Windows Hypervisor Platform" (Turn Windows features on or off).
 3. The hypervisor must not be turned off in the boot configuration.
 If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>
   </data>
@@ -95,7 +95,7 @@ If bcdedit shows "hypervisorlaunchtype Off", run "bcdedit /set hypervisorlauncht
     <value>Virtualization (Intel VT-x or AMD-V) is off in the computer's UEFI/BIOS settings: turn it on there. When it is on, Task Manager shows "Virtualization: Enabled" under Performance, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>The Windows feature "Virtual Machine Platform" is off. Turn it on (Turn Windows features on or off).</value>
+    <value>The Windows feature "Windows Hypervisor Platform" is off. Turn it on (Turn Windows features on or off).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>The boot configuration keeps the hypervisor from starting ("hypervisorlaunchtype Off"). Run "bcdedit /set hypervisorlaunchtype auto" as an administrator.</value>

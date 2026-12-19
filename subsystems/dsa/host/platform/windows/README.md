@@ -18,7 +18,7 @@ quitting stops the VM first.
 
 - It needs administrator rights, because only administrators may create VMs through
   HCS. Run it from an elevated prompt. In the installed product the DSA service does this.
-- It needs the Windows feature "Virtual Machine Platform". Without it, starting reports
+- It needs the Windows feature "Windows Hypervisor Platform". Without it, starting reports
   that the Host Compute System is unavailable and names the feature.
 - `kernel` is the guest kernel from `dsa/kernel/` ("Kernel test" uploads it), and
   `system_image` and `data_disk` are the Android images, which are not built yet.

@@ -38,7 +38,7 @@ public static partial class StopReasonText
     public const string VirtualizationTwo = "LastReason_VirtualizationTwo";
     /// <summary>The firmware's virtualization is off, and how to turn it on.</summary>
     public const string VirtualizationFirmware = "LastReason_VirtualizationFirmware";
-    /// <summary>The Windows feature Virtual Machine Platform is off, and how to turn it on.</summary>
+    /// <summary>The Windows feature Windows Hypervisor Platform is off, and how to turn it on.</summary>
     public const string VirtualizationFeature = "LastReason_VirtualizationFeature";
     /// <summary>The boot configuration keeps the hypervisor from starting, and the command that
     /// lets it start.</summary>

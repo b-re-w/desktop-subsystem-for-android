@@ -327,10 +327,10 @@ fn fr1_every_language_has_every_text_of_the_fix() {
     // The feature's name as each language's Windows calls it, as the cause's sentence does.
     assert!(change_text(UiLanguage::Korean, FEATURE)
         .unwrap()
-        .contains("가상 머신 플랫폼"));
+        .contains("Windows 하이퍼바이저 플랫폼"));
     assert!(change_text(UiLanguage::German, FEATURE)
         .unwrap()
-        .contains("VM-Plattform"));
+        .contains("Windows-Hypervisorplattform"));
     assert_eq!(button_text(UiLanguage::Korean), "고치고 다시 시작");
     assert_eq!(button_text(UiLanguage::English), "Fix and restart");
 }

@@ -1485,7 +1485,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     if hypervisor == Some(false) {
         eprintln!(
             "{build}: {}; Android cannot start until virtualization is turned on in the \
-             computer's firmware, the Windows feature Virtual Machine Platform is on, and the \
+             computer's firmware, the Windows feature Windows Hypervisor Platform is on, and the \
              boot configuration does not turn the hypervisor off (hypervisorlaunchtype); \
              reading which of them it is",
             dsa_host_core::start_failure::HYPERVISOR_NOT_RUNNING

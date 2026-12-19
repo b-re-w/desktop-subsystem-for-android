@@ -28,7 +28,7 @@ public class Fr1SetupVirtualizationTests
     {
         const string feature = VirtualizationOffer.FeatureCause;
         const string launch = VirtualizationOffer.LaunchCause;
-        // Virtual Machine Platform off (a clean Windows 11).
+        // Windows Hypervisor Platform off (a clean Windows 11).
         Assert.Equal(new[] { feature }, VirtualizationOffer.Causes(Reading(false, null)));
         // #1065, with setup started as an administrator: the boot configuration read as Off.
         Assert.Equal(new[] { launch }, VirtualizationOffer.Causes(Reading(true, true)));

@@ -79,7 +79,7 @@ Jendela aplikasinya ditutup. Buka aplikasi lagi setelah Android selesai dimulai.
     <value>Komputer ini tidak dapat menjalankan Android karena virtualisasi mati. Versi Android yang digunakan tetap dipertahankan. Periksa tiga hal ini, lalu mulai ulang komputer:
 1. Aktifkan virtualisasi (Intel VT-x atau AMD-V) di pengaturan UEFI/BIOS komputer.
 Jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU.
-2. Aktifkan fitur Windows "Platform Mesin Virtual" (Aktifkan atau nonaktifkan fitur Windows).
+2. Aktifkan fitur Windows "Platform Hypervisor Windows" (Aktifkan atau nonaktifkan fitur Windows).
 3. Hypervisor tidak boleh dimatikan di konfigurasi boot.
 Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>
   </data>
@@ -95,7 +95,7 @@ Jika bcdedit menampilkan "hypervisorlaunchtype Off", jalankan "bcdedit /set hype
     <value>Virtualisasi (Intel VT-x atau AMD-V) mati di pengaturan UEFI/BIOS komputer: aktifkan di sana. Jika sudah aktif, Pengelola Tugas menampilkan "Virtualisasi: Diaktifkan" di Kinerja, CPU.</value>
   </data>
   <data name="LastReason_VirtualizationFeature" xml:space="preserve">
-    <value>Fitur Windows "Platform Mesin Virtual" mati. Aktifkan (Aktifkan atau nonaktifkan fitur Windows).</value>
+    <value>Fitur Windows "Platform Hypervisor Windows" mati. Aktifkan (Aktifkan atau nonaktifkan fitur Windows).</value>
   </data>
   <data name="LastReason_VirtualizationLaunchOff" xml:space="preserve">
     <value>Konfigurasi boot mencegah hypervisor berjalan ("hypervisorlaunchtype Off"). Jalankan "bcdedit /set hypervisorlaunchtype auto" sebagai administrator.</value>

@@ -8,8 +8,8 @@ namespace Dsa.Setup
     /// administrator rights. A value it could not read is null.</summary>
     internal sealed class VirtualizationReading
     {
-        /// <summary>Whether a feature that brings the hypervisor (Virtual Machine Platform, or
-        /// Hyper-V's hypervisor) is on.</summary>
+        /// <summary>Whether Windows Hypervisor Platform, the feature that lets dsa-kernel.exe use
+        /// the hypervisor, is on.</summary>
         public bool? FeatureOn { get; set; }
 
         /// <summary>Whether the boot entry Windows started from sets hypervisorlaunchtype Off.
