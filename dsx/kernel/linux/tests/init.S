@@ -4017,6 +4017,29 @@ see_routes:
  * asks no more, and not where a program of the guest answers them itself.
  */
 ask_names:
+	/*
+	 * As a program picks among addresses: a new datagram socket connected far away at once, only
+	 * to learn which address of its own would be used.
+	 */
+	movb	$'Y', %r15b
+	call	for_datagrams
+	leaq	peer(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movb	$'Z', %r15b
+	movl	$32, address_length(%rip)
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	cmpl	$0, address + 4(%rip)
+	je	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
 	movb	$'A', %r15b
 	call	for_datagrams
 	movl	$44, %eax		/* sendto */
