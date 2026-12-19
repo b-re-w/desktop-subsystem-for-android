@@ -1,5 +1,5 @@
 //! The kernel's stops reach the process's side of a line, each once.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use dsx_syscall::stop::PLACES;
 use dsx_syscall::Stops;

@@ -484,6 +484,71 @@ struct hosted_host {
 	 */
 	unsigned long (*link_presence)(unsigned long index);
 	unsigned long (*link_presence_news)(void);
+	/*
+	 * Whether the host's kernel carries out some calls of guest processes itself, once this
+	 * kernel checked what they use (a host whose kernel is Linux): 1, or 0 where every call of a
+	 * guest process comes here. With 0 the kernel makes none of the pass_ calls below.
+	 */
+	unsigned long passes;
+	/*
+	 * The process of guest thread `thread` holds the host's file behind `open` (file_open) at its
+	 * descriptor `fd` too, and the host's kernel carries out the calls on it that `rights`
+	 * (HOSTED_PASS_*) name, from before the thread runs on. 0, or a negative error number, and
+	 * then no call on the descriptor passes.
+	 */
+	long (*pass_file)(unsigned long thread, unsigned long fd, unsigned long open, unsigned long rights);
+	/*
+	 * The calls on descriptor `fd` of the process of address space `space` that the host's
+	 * kernel carries out from now on: `rights` names them, 0 none. Rights taken away are gone
+	 * before this returns, whatever the process's threads are doing.
+	 */
+	void (*pass_rights)(unsigned long space, unsigned long fd, unsigned long rights);
+	/*
+	 * The process of guest thread `thread` closes its descriptor `fd` on the host, before the
+	 * thread runs on. Its rights were taken away first (pass_rights).
+	 */
+	void (*pass_close)(unsigned long thread, unsigned long fd);
+	/*
+	 * The device request `command` on descriptor `fd` of the process of address space `space`,
+	 * which has HOSTED_PASS_IOCTL, passes from now on. 0 when the host keeps no more requests for
+	 * the process, and the request goes on coming here.
+	 */
+	unsigned long (*pass_command)(unsigned long space, unsigned long fd, unsigned long command);
+	/*
+	 * Which calls that may pass the classic BPF program `program`, `length` instructions of 8
+	 * bytes as a seccomp filter has them, does not let through whatever their arguments: a bit
+	 * for each by its number, in HOSTED_NARROWED_WORDS words at `narrowed`. Returns 1 when that is
+	 * all of them, or when the host cannot tell.
+	 */
+	unsigned long (*pass_judge)(const unsigned long *program, unsigned long length, unsigned long *narrowed);
+	/*
+	 * Guest thread `thread`, and with `all_threads` every thread of its process, sends the calls
+	 * `narrowed` names (HOSTED_NARROWED_WORDS words, as pass_judge says them), and with `all` every
+	 * call, to this kernel from before it runs on. A thread never sends fewer than it did.
+	 */
+	void (*pass_narrow)(unsigned long thread, const unsigned long *narrowed, unsigned long all, unsigned long all_threads);
+	/*
+	 * Where guest thread `thread`'s id is cleared when the thread ends (set_tid_address and
+	 * CLONE_CHILD_CLEARTID), 0 for nowhere. The kernel clears it, and the host then wakes whoever
+	 * waits on that word in its own futex queues.
+	 */
+	void (*guest_clear_tid)(unsigned long thread, unsigned long address);
+	/*
+	 * How many pages of its own the host has in each guest process, and in it for each thread, 0
+	 * for none: where the host's kernel carries out some of a process's calls (passes), the code
+	 * that hands its other calls here runs in the process itself, at its addresses. The kernel sets
+	 * them aside in the process's memory map, gives the process nothing there, and shows them as
+	 * [host] in /proc/<pid>/maps. The host keeps its own pages there whatever space_unmap names.
+	 */
+	unsigned long host_pages;
+	unsigned long host_thread_pages;
+	/*
+	 * The host's pages of the process of address space `space` are at `address` from now on: in
+	 * every program of the process, and in a space made by fork where its maker has them.
+	 */
+	void (*space_host)(unsigned long space, unsigned long address);
+	/* The host's pages of guest thread `thread` are at `address`, from before it first runs. */
+	void (*guest_host_pages)(unsigned long thread, unsigned long address);
 };
 
 #endif
