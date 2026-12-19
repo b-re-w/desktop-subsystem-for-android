@@ -3,9 +3,11 @@
 
 use dsa_host_core::compositor::caption::BandSample;
 use dsa_host_core::compositor::frame_buffers::content_region;
-use dsa_host_core::compositor::splash;
+use dsx_window::compositor::display_model::DisplayModel;
+use dsx_window::compositor::splash;
+use dsx_window::compositor::window_sizing::min_client_size;
 use dsa_host_core::compositor::window_sizing::{
-    min_client_size, size_is_held, uncovered_fill, FramePlacement, SizeProposal,
+    size_is_held, uncovered_fill, FramePlacement, SizeProposal,
 };
 
 /// The smallest a task window's content may be, in points, so its title bar buttons and a
@@ -90,24 +92,26 @@ pub fn dpi_of(scale: f64) -> u32 {
 }
 
 /// The smallest client area of the window in pixels on a display of backing scale `scale`,
-/// as core decides it for every host ([`min_client_size`]).
+/// as core decides it for every host ([`min_client_size`]) for the guest's display `model`.
 pub fn min_content_pixels(
+    model: &DisplayModel,
     scale: f64,
     max: Option<(u32, u32)>,
     task: Option<(u32, u32)>,
 ) -> (u32, u32) {
-    min_client_size(dpi_of(scale), max, task)
+    min_client_size(model, dpi_of(scale), max, task)
 }
 
 /// The smallest the window's content may be, in points, on a display of backing scale
 /// `scale`: the core's smallest client area for the task (at least `task`, the smallest the
 /// guest gives it, within `max`), and never less than the title bar's buttons need.
 pub fn min_content_points(
+    model: &DisplayModel,
     scale: f64,
     max: Option<(u32, u32)>,
     task: Option<(u32, u32)>,
 ) -> (f64, f64) {
-    let points = window_points(min_content_pixels(scale, max, task), scale);
+    let points = window_points(min_content_pixels(model, scale, max, task), scale);
     (
         points.0.max(MIN_CONTENT_POINTS.0),
         points.1.max(MIN_CONTENT_POINTS.1),
@@ -210,6 +214,7 @@ pub fn layer_frame(placement: FramePlacement, backing: f64) -> (f64, f64, f64, f
 /// read from its frame (`sample`), its splash background, else the theme's, `dark` asked only
 /// when needed. A `see_through` window gets none.
 pub fn fill_colour(
+    model: &DisplayModel,
     see_through: bool,
     sample: BandSample,
     splash_background: Option<u32>,
@@ -220,7 +225,7 @@ pub fn fill_colour(
         sample.band,
         sample.fill,
         splash_background,
-        || splash::background(dark()),
+        || splash::background(model, dark()),
     )
 }
 
@@ -228,6 +233,8 @@ pub fn fill_colour(
 mod tests {
     use super::*;
     use dsa_host_core::compositor::window_sizing::vectors;
+
+    const MODEL: &DisplayModel = &dsa_host_core::DISPLAY_MODEL;
 
     #[test]
     fn fr41_a_system_anr_dialog_opens_a_host_window_over_its_apps_window() {
@@ -290,7 +297,7 @@ mod tests {
                 ..BandSample::default()
             };
             assert_eq!(
-                fill_colour(case.see_through, sample, case.splash, || case.dark),
+                fill_colour(MODEL, case.see_through, sample, case.splash, || case.dark),
                 case.expected,
                 "{case:?}"
             );
@@ -315,7 +322,7 @@ mod tests {
             let scale = f64::from(case.dpi) / 96.0;
             assert_eq!(dpi_of(scale), case.dpi);
             assert_eq!(
-                min_content_pixels(scale, case.max, case.task),
+                min_content_pixels(MODEL, scale, case.max, case.task),
                 case.expected,
                 "{case:?}"
             );
@@ -346,14 +353,14 @@ mod tests {
     #[test]
     fn nfr8_a_windows_smallest_content_is_the_cores_smallest_client_area() {
         // 220 dp at the density a Retina display (192 dpi) draws at: 360 pixels, 180 points.
-        assert_eq!(min_content_points(2.0, None, None), (240.0, 180.0));
+        assert_eq!(min_content_points(MODEL, 2.0, None, None), (240.0, 180.0));
         // A task the guest keeps larger raises it; the most the guest can draw caps it.
         assert_eq!(
-            min_content_points(2.0, None, Some((1000, 800))),
+            min_content_points(MODEL, 2.0, None, Some((1000, 800))),
             (500.0, 400.0)
         );
         assert_eq!(
-            min_content_points(2.0, Some((300, 300)), None),
+            min_content_points(MODEL, 2.0, Some((300, 300)), None),
             (240.0, 160.0)
         );
         assert_eq!(dpi_of(2.0), 192);
