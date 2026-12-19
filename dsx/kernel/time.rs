@@ -7,6 +7,9 @@
 //! processor takes interrupts. A processor with nothing to run waits here for a bit of its
 //! word to be set, so an idle kernel costs the host no processor time.
 //!
+//! The kernel's clock is the host's monotonic clock as the host keeps it (`host::monotonic`):
+//! where a guest process reads the host's clock itself, as on Linux, both read the same.
+//!
 //! A processor of the kernel is a thread of the host process. Which one a thread is, is the
 //! thread's own ([`processor`]); the kernel's first processor is the thread that enters it.
 
@@ -16,6 +19,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+#[cfg_attr(windows, path = "time.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "time.linux.rs")]
+mod host;
 
 /// The timer the kernel asked for ran out.
 const INTERRUPT_TIMER: u64 = 1;
@@ -43,7 +50,6 @@ struct Asked {
 }
 
 pub(crate) struct Shared {
-    start: Instant,
     /// The interrupts that wait for each processor, one word each, side by side for the
     /// kernel to find its own by number. Set under `asked`, so that a waiting processor
     /// never misses one; taken by the kernel without it.
@@ -93,9 +99,10 @@ impl Shared {
         crate::start::interrupted(processor);
     }
 
-    /// Nanoseconds since the kernel's clock began.
+    /// The host's monotonic clock, in nanoseconds: never going back, and on a host where guest
+    /// processes read the host's clock themselves, what they read.
     pub(crate) fn clock(&self) -> u64 {
-        self.start.elapsed().as_nanos() as u64
+        host::monotonic()
     }
 
     /// Asks for the calling thread's processor's timer interrupt `nanoseconds` from now, in
@@ -163,7 +170,6 @@ impl Time {
     /// The time of a kernel with that many processors.
     pub(crate) fn new(processors: usize) -> io::Result<Time> {
         let shared = Arc::new(Shared {
-            start: Instant::now(),
             pending: (0..processors).map(|_| AtomicU64::new(0)).collect(),
             asked: Mutex::new(Asked {
                 due: vec![None; processors].into(),
