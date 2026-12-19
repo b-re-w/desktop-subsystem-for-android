@@ -11,6 +11,13 @@
 use crate::{PAGE, VIEW};
 use std::io::{Error, ErrorKind, Result};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// What a piece of the room shows, in one word: the file's descriptor plus one (so that 0 is
+/// nothing) in the high half, and where in the file the piece begins, in pieces, in the low half.
+fn shown_word(file: u32, from: u64) -> u64 {
+    ((u64::from(file) + 1) << 32) | (from / VIEW)
+}
 
 pub(crate) struct Section {
     file: libc::c_int,
@@ -18,8 +25,32 @@ pub(crate) struct Section {
     len: usize,
     // How many bytes of addresses for pages of files follow the view.
     room: usize,
+    // For each piece of the room, what it shows ([`shown_word`]), or 0. A fault's handler reads
+    // it, so it takes no lock: words the host gives memory to only where a piece was shown, and
+    // null without room.
+    shown: *const AtomicU64,
     // Whether this view may hold code: the maker's does.
     code: bool,
+}
+
+/// `len` bytes anywhere the host chooses that read as zeros and may be written, and take memory
+/// only for the pages that are written.
+fn zeros(len: usize) -> Result<*mut u8> {
+    // SAFETY: a new range anywhere the host chooses; nothing of this process is touched.
+    let words = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+            -1,
+            0,
+        )
+    };
+    if words == libc::MAP_FAILED {
+        return Err(Error::last_os_error());
+    }
+    Ok(words.cast())
 }
 
 /// Has the `len` bytes at `at` reach nothing, in place of what was there, or takes `len` such
@@ -131,13 +162,37 @@ impl Section {
             }
             return Err(error);
         }
+        let shown = match room {
+            0 => std::ptr::null(),
+            // Its pages read as zeros, words that say nothing is shown, and take memory only once
+            // written.
+            _ => match zeros(room / VIEW as usize * 8) {
+                Ok(words) => words.cast_const().cast(),
+                Err(error) => {
+                    // SAFETY: the view, the room and the descriptor are this function's.
+                    unsafe {
+                        libc::munmap(view, len + room);
+                        libc::close(file);
+                    }
+                    return Err(error);
+                }
+            },
+        };
         Ok(Self {
             file,
             view: view.cast(),
             len,
             room,
+            shown,
             code,
         })
+    }
+
+    /// The word that says what the piece at `piece` of the room shows.
+    fn shown(&self, piece: u64) -> &AtomicU64 {
+        debug_assert!(piece < self.room as u64 && !self.shown.is_null());
+        // SAFETY: one word for each piece of the room, which lives as long as the value.
+        unsafe { &*self.shown.add((piece / VIEW) as usize) }
     }
 
     /// Maps the `len` bytes of the file `file` (this process's descriptor of it) from byte
@@ -153,6 +208,8 @@ impl Section {
         write: bool,
     ) -> Result<()> {
         let at = self.room_at(piece)?;
+        // Nothing is shown until the file is.
+        self.shown(piece).store(0, Ordering::Release);
         let pages = len.div_ceil(PAGE) * PAGE;
         if pages < VIEW {
             // SAFETY: the bytes after the file's pages are the room's.
@@ -182,6 +239,8 @@ impl Section {
             let _ = unsafe { nothing_at(at, VIEW as usize) };
             return Err(error);
         }
+        self.shown(piece)
+            .store(shown_word(file, from), Ordering::Release);
         Ok(())
     }
 
@@ -189,16 +248,42 @@ impl Section {
     /// for as long as a mapping or a reader has them.
     pub(crate) fn hide_file(&self, piece: u64) -> Result<()> {
         let at = self.room_at(piece)?;
+        self.shown(piece).store(0, Ordering::Release);
         // SAFETY: the piece is the room's.
         unsafe { nothing_at(at, VIEW as usize) }.map(drop)
     }
 
+    /// Whether the page at `at` in the room is at or past the end that the file shown there has
+    /// now: a program of the host cut the file short. `false` for a page inside the file, which
+    /// the host could not read, and where nothing is shown. Only calls a signal handler may
+    /// make: no allocation and no lock.
+    fn cut_short(&self, at: u64) -> bool {
+        if at < self.len as u64 || at >= (self.len + self.room) as u64 {
+            return false;
+        }
+        let place = at - self.len as u64;
+        let word = self.shown(place - place % VIEW).load(Ordering::Acquire);
+        if word == 0 {
+            return false;
+        }
+        let file = ((word >> 32) - 1) as libc::c_int;
+        let page = (word & u64::from(u32::MAX)) * VIEW + place % VIEW / PAGE * PAGE;
+        // SAFETY: the structure is plain data, and zero is a valid value of it.
+        let mut about: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: the call writes at most the structure; the descriptor stays open while the
+        // piece is shown, and a stale one makes the call fail.
+        if unsafe { libc::fstat(file, &mut about) } != 0 {
+            return false;
+        }
+        page >= about.st_size as u64
+    }
+
     /// Puts a page of zeros, this process's own, at `at` in the room, in place of a page of a
-    /// file that a program of the host cut short while it was shown: the host faults for such a
-    /// page, where a kernel's own cache of a file keeps the page it has. No allocation and no
-    /// lock: it is called from a fault's handler.
+    /// file that a program of the host cut short while it was shown ([`Section::cut_short`]): the
+    /// host faults for such a page, where a kernel's own cache of a file keeps the page it has.
+    /// No allocation and no lock: it is called from a fault's handler.
     pub(crate) fn zero_cut_page(&self, at: u64) -> Result<()> {
-        if at < self.len as u64 || at >= (self.len + self.room) as u64 || at % PAGE != 0 {
+        if at % PAGE != 0 || !self.cut_short(at) {
             return Err(ErrorKind::InvalidInput.into());
         }
         // SAFETY: the page is the room's.
@@ -383,9 +468,13 @@ impl Section {
 
 impl Drop for Section {
     fn drop(&mut self) {
-        // SAFETY: the mapping, the room after it and the descriptor are this value's own.
+        // SAFETY: the mapping, the room after it, the words of the room and the descriptor are
+        // this value's own.
         unsafe {
             libc::munmap(self.view.cast(), self.len + self.room);
+            if !self.shown.is_null() {
+                libc::munmap(self.shown.cast_mut().cast(), self.room / VIEW as usize * 8);
+            }
             libc::close(self.file);
         }
     }

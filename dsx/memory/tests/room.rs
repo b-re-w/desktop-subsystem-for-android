@@ -277,6 +277,11 @@ fn fr51_a_page_of_a_file_that_the_host_cut_short_reads_as_zeros_to_the_kernel() 
     pool.show_file(LEN, &file, 0, true).unwrap();
     assert_eq!(peek(&pool, LEN + 5 * PAGE), 5);
     on_disk.file.set_len(2 * PAGE).unwrap();
+    // A page still inside the file is never made zeros: the host refuses it only when it cannot
+    // read it, which stays a fault.
+    assert!(!pool.zero_cut_page(pool.address(LEN + PAGE) as u64));
+    assert!(!pool.zero_cut_page(pool.address(LEN + 2 * PAGE) as u64 - 1));
+    assert_eq!(peek(&pool, LEN + PAGE), 1);
     // The host faults for the page after the new end; the kernel's fault handler has zeros put
     // there in its place, and the pages before stay the file's.
     assert!(pool.zero_cut_page(pool.address(LEN + 5 * PAGE) as u64 + 7));
@@ -289,4 +294,8 @@ fn fr51_a_page_of_a_file_that_the_host_cut_short_reads_as_zeros_to_the_kernel() 
     assert!(!pool.zero_cut_page(pool.address(LEN - PAGE) as u64));
     assert!(!pool.zero_cut_page(pool.address(0) as u64 - 1));
     assert!(!pool.zero_cut_page(pool.address(LEN) as u64 + ROOM));
+    // Nor is a piece that shows nothing, past any file's end or not.
+    assert!(!pool.zero_cut_page(pool.address(LEN + VIEW) as u64));
+    pool.hide_file(LEN).unwrap();
+    assert!(!pool.zero_cut_page(pool.address(LEN + 6 * PAGE) as u64));
 }

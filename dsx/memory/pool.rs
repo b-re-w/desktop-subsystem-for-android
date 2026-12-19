@@ -268,8 +268,9 @@ impl Pool {
     /// after the host refused a read or a write of it: a program of the host cut short the file
     /// shown there, which this host allows while the file is mapped. The kernel then reads zeros
     /// there, and what it writes stays in that page alone, as with a page of its own cache of a
-    /// file that was cut short, instead of ending on a fault that is not its own. `false` when
-    /// the address is not in the room.
+    /// file that was cut short, instead of ending on a fault that is not its own. `false`, and
+    /// nothing changes, when the address is not in the room, nothing is shown there, or the
+    /// page is still inside the file: the host could not read it, which is no zeros but a fault.
     ///
     /// It takes no lock and allocates nothing: a fault's handler calls it.
     #[cfg(target_os = "linux")]
