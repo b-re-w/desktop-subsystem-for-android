@@ -179,6 +179,10 @@
  * Then it checks that the kernel describes its own types: 43. /sys/kernel/btf/vmlinux starts with
  * the header of BTF's format.
  *
+ * Then it checks a child that shares its memory until it runs a program: 44. a child made by vfork
+ * writes the program's memory and runs this program again, which ends at once, and the program
+ * finds what the child wrote, the child's status, and says what such a child cost.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -3221,6 +3225,52 @@ sampled_return:
 	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	syscall
+
+	/*
+	 * 44. The child runs on the program's memory and stack until it has run the program again,
+	 * and the program waits until then. The child makes no call of its own: it would write on
+	 * the stack the program still has to return on.
+	 */
+	leaq	began(%rip), %rsi
+	call	now
+	movl	$PROCESSES, %r12d
+	leaq	own_path(%rip), %rax
+	movq	%rax, own_arguments(%rip)
+	leaq	again(%rip), %rax
+	movq	%rax, own_arguments + 8(%rip)
+5:	movl	$0, vforked(%rip)
+	movl	$58, %eax		/* vfork */
+	syscall
+	testq	%rax, %rax
+	jnz	6f
+	movl	$1, vforked(%rip)
+	movl	$59, %eax		/* execve */
+	leaq	own_path(%rip), %rdi
+	leaq	own_arguments(%rip), %rsi
+	xorl	%edx, %edx
+	syscall
+	movl	$60, %eax		/* exit: the child alone, which did not run the program */
+	movl	$34, %edi
+	syscall
+	ud2
+6:	movl	$34, %ebx
+	js	failed
+	movl	$35, %ebx
+	cmpl	$1, vforked(%rip)
+	jne	failed
+	movq	%rax, %r14
+	movl	$0, child_status(%rip)
+	call	await
+	movl	$36, %ebx
+	cmpl	$0x700, %eax
+	jne	failed
+	decl	%r12d
+	jnz	5b
+	movl	$PROCESSES, %ecx
+	leaq	vfork_cost(%rip), %rsi
+	movl	$(vfork_cost_end - vfork_cost), %edx
+	leaq	vfork_digits_end(%rip), %rdi
+	call	say_cost
 
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
@@ -6878,6 +6928,11 @@ exec_cost:
 exec_digits_end:
 	.ascii	" ns\n"
 exec_cost_end:
+vfork_cost:
+	.ascii	"init: the same from a child made by vfork took            "
+vfork_digits_end:
+	.ascii	" ns\n"
+vfork_cost_end:
 heir_cost:
 	.ascii	"init: a page of its maker's that a process read took            "
 heir_digits_end:
@@ -7315,6 +7370,8 @@ barrier_done:
 sleeper_ready:
 	.skip	4
 woke:
+	.skip	4
+vforked:
 	.skip	4
 waiter_word:
 	.skip	4
