@@ -158,6 +158,16 @@
  * finds that half zeros and the rest as written, and unmaps it all. Memory the kernel frees goes
  * back to the host, and what the program sees stays what it wrote.
  *
+ * Then it checks the guest's data: 39. it mounts an ext4 from a third disk, and over it a file
+ * system whose files hold their bytes in files of the host's folder. It adds a key and has a
+ * folder encrypted with it. A file it wrote and synced the last time the kernel ran is there
+ * with what it holds; the first time, it writes and syncs one, and the kernel ends without
+ * unmounting anything. It writes 8 MiB to a file and reads them again, and the kernel has no
+ * less free memory than before. A page it maps holds the file, and what it writes there is in
+ * the file after it unmaps it. The host's file of that file holds none of what it wrote, only
+ * cipher text. A file it removes leaves its host's file, empty, for the next file of the
+ * number. tests/disk.sh makes the disk; a kernel that was given none passes over the check.
+ *
  * Then it writes one line and ends with status 7. A kernel that runs it has started a guest
  * process, given it memory, taken its system calls, entered handlers and returned from them,
  * and ended the process, and says so when it reports that its first program ended with that
@@ -361,6 +371,15 @@
 #define FIRST_DISK	0x10300		/* 259:0 */
 #define SECOND_DISK	0x10301
 #define ENXIO		6
+/* The thirty-ninth check: the disk of the guest's data, its ioctls, and what it writes. */
+#define META_DISK	0x10302		/* 259:2 */
+#define DATA_EEXIST	17
+#define ADD_KEY		0xc0506617	/* FS_IOC_ADD_ENCRYPTION_KEY */
+#define SET_POLICY	0x800c6613	/* FS_IOC_SET_ENCRYPTION_POLICY */
+#define DATA_PLAIN	0x4e49414c50585344	/* "DSXPLAIN" */
+#define DATA_MARK	0x4b52414d4b52414d	/* "MARKMARK" */
+#define DATA_CHUNKS	128
+#define DATA_KEPT_AT	5000
 #define NUMBERS		(80 * PAGE)
 #define IN_NUMBERS	217096
 /*
@@ -2835,6 +2854,336 @@ probed_fault_after:
 	incl	%r12d
 	cmpl	$CYCLES, %r12d
 	jb	2b
+
+	/* 39. */
+	movl	$133, %eax		/* mknod */
+	leaq	meta_path(%rip), %rdi
+	movl	$A_DISK, %esi
+	movl	$META_DISK, %edx
+	syscall
+	movl	$9, %ebx
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	meta_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	cmpq	$-ENXIO, %rax
+	je	data_done
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %rdi
+	movl	$3, %eax		/* close */
+	syscall
+	movl	$83, %eax		/* mkdir */
+	leaq	meta_root(%rip), %rdi
+	movl	$0755, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$165, %eax		/* mount */
+	leaq	meta_path(%rip), %rdi
+	leaq	meta_root(%rip), %rsi
+	leaq	ext4_name(%rip), %rdx
+	xorl	%r10d, %r10d
+	xorl	%r8d, %r8d
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$83, %eax		/* mkdir */
+	leaq	data_root(%rip), %rdi
+	movl	$0755, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$165, %eax		/* mount */
+	leaq	meta_root(%rip), %rdi
+	leaq	data_root(%rip), %rsi
+	leaq	data_name(%rip), %rdx
+	xorl	%r10d, %r10d
+	leaq	data_options(%rip), %r8
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	data_root(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, data_fd(%rip)
+	/* The key, which the folder is encrypted with: the same each time the kernel runs. */
+	movl	$16, %eax		/* ioctl */
+	movq	data_fd(%rip), %rdi
+	movl	$ADD_KEY, %esi
+	leaq	add_key(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movq	add_key + 8(%rip), %rax
+	movq	%rax, policy + 8(%rip)
+	movq	add_key + 16(%rip), %rax
+	movq	%rax, policy + 16(%rip)
+	movl	$83, %eax		/* mkdir */
+	leaq	data_folder(%rip), %rdi
+	movl	$0700, %esi
+	syscall
+	cmpq	$-DATA_EEXIST, %rax
+	je	1f
+	testq	%rax, %rax
+	jnz	failed
+	movl	$2, %eax		/* open */
+	leaq	data_folder(%rip), %rdi
+	movl	$O_DIRECTORY, %esi
+	syscall
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$16, %eax		/* ioctl */
+	movq	%r12, %rdi
+	movl	$SET_POLICY, %esi
+	leaq	policy(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+1:
+	/* What it synced the last time the kernel ran, or what it syncs now for the next. */
+	movl	$2, %eax		/* open */
+	leaq	kept_path(%rip), %rdi
+	movl	$O_RDWR, %esi
+	syscall
+	movl	$173, %ebx
+	cmpq	$-ENOENT, %rax
+	je	2f
+	testq	%rax, %rax
+	js	failed
+	movq	%rax, %r12
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$(spare_word_end - spare_word), %edx
+	movl	$DATA_KEPT_AT, %r10d
+	syscall
+	cmpq	$(spare_word_end - spare_word), %rax
+	jne	failed
+	movq	%rax, %r15
+	leaq	spare_word(%rip), %rsi
+	movl	$(spare_word_end - spare_word), %edx
+	call	count
+	movl	$173, %ebx
+	cmpq	$1, %rax
+	jne	failed
+	leaq	survived_line(%rip), %rsi
+	movl	$(survived_line_end - survived_line), %edx
+	jmp	3f
+2:	leaq	kept_path(%rip), %rdi
+	call	open_new
+	js	failed
+	movl	$18, %eax		/* pwrite64 */
+	movq	%r12, %rdi
+	leaq	spare_word(%rip), %rsi
+	movl	$(spare_word_end - spare_word), %edx
+	movl	$DATA_KEPT_AT, %r10d
+	syscall
+	cmpq	$(spare_word_end - spare_word), %rax
+	jne	failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	leaq	synced_line(%rip), %rsi
+	movl	$(synced_line_end - synced_line), %edx
+3:	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	syscall
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+
+	/* 8 MiB written and read again, which the kernel keeps none of. */
+	leaq	text(%rip), %rdi
+	movabsq	$DATA_PLAIN, %rax
+	movl	$(TEXT_SIZE / 8), %ecx
+	rep stosq
+	leaq	big_path(%rip), %rdi
+	call	open_new
+	movl	$74, %ebx
+	js	failed
+	xorl	%r13d, %r13d
+4:	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	cmpq	$TEXT_SIZE, %rax
+	jne	failed
+	incl	%r13d
+	cmpl	$DATA_CHUNKS, %r13d
+	jb	4b
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	call	free_memory
+	movq	%rax, %r14
+	xorl	%r13d, %r13d
+5:	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	movq	%r13, %r10
+	shlq	$16, %r10
+	syscall
+	movl	$172, %ebx
+	cmpq	$TEXT_SIZE, %rax
+	jne	failed
+	incl	%r13d
+	cmpl	$DATA_CHUNKS, %r13d
+	jb	5b
+	call	free_memory
+	subq	%rax, %r14
+	cmpq	$(2 << 20), %r14
+	jg	failed
+	movl	$TEXT_SIZE, %r15d
+	leaq	plain(%rip), %rsi
+	movl	$8, %edx
+	call	count
+	cmpq	$(TEXT_SIZE / 8), %rax
+	jne	failed
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	kept_none_line(%rip), %rsi
+	movl	$(kept_none_line_end - kept_none_line), %edx
+	syscall
+	/* A page of it mapped: what is written there is in the file. */
+	movl	$PAGE, %esi
+	movl	$MAP_SHARED, %r10d
+	call	map_file
+	movl	$173, %ebx
+	js	failed
+	movabsq	$DATA_PLAIN, %rdx
+	cmpq	%rdx, (%rax)
+	jne	failed
+	movabsq	$DATA_MARK, %rdx
+	movq	%rdx, 8(%rax)
+	movq	%rax, %r13
+	movl	$26, %eax		/* msync */
+	movq	%r13, %rdi
+	movl	$PAGE, %esi
+	movl	$4, %edx		/* MS_SYNC */
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$11, %eax		/* munmap */
+	movq	%r13, %rdi
+	movl	$PAGE, %esi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$17, %eax		/* pread64 */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$16, %edx
+	xorl	%r10d, %r10d
+	syscall
+	cmpq	$16, %rax
+	jne	failed
+	movabsq	$DATA_MARK, %rdx
+	cmpq	%rdx, text + 8(%rip)
+	jne	failed
+	/* The host's file of it holds cipher text only. */
+	movl	$5, %eax		/* fstat */
+	movq	%r12, %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movq	about_file + 8(%rip), %rax
+	call	contents_path
+	leaq	host_path(%rip), %rdi
+	call	read_whole
+	movl	$172, %ebx
+	js	failed
+	testq	%r15, %r15
+	jz	failed
+	leaq	plain(%rip), %rsi
+	movl	$8, %edx
+	call	count
+	testq	%rax, %rax
+	jnz	failed
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	cipher_line(%rip), %rsi
+	movl	$(cipher_line_end - cipher_line), %edx
+	syscall
+	/* A file removed leaves its host's file, empty, for the next of the number. */
+	leaq	gone_data_path(%rip), %rdi
+	call	open_new
+	movl	$173, %ebx
+	js	failed
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$PAGE, %edx
+	syscall
+	cmpq	$PAGE, %rax
+	jne	failed
+	movl	$74, %eax		/* fsync */
+	movq	%r12, %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$5, %eax		/* fstat */
+	movq	%r12, %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movq	about_file + 8(%rip), %rax
+	call	contents_path
+	movl	$4, %eax		/* stat */
+	leaq	host_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	cmpq	$PAGE, about_file + STAT_SIZE(%rip)
+	jne	failed
+	movl	$87, %eax		/* unlink */
+	leaq	gone_data_path(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$306, %eax		/* syncfs */
+	movq	data_fd(%rip), %rdi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	movl	$4, %eax		/* stat */
+	leaq	host_path(%rip), %rdi
+	leaq	about_file(%rip), %rsi
+	syscall
+	testq	%rax, %rax
+	jnz	failed
+	cmpq	$0, about_file + STAT_SIZE(%rip)
+	jne	failed
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	reused_line(%rip), %rsi
+	movl	$(reused_line_end - reused_line), %edx
+	syscall
+data_done:
 	movl	$1, %eax		/* write */
 	movl	$1, %edi
 	leaq	line(%rip), %rsi
@@ -5875,6 +6224,57 @@ read_whole:
 	testq	%rax, %rax
 2:	ret
 
+/* The kernel's free memory in bytes, in rax. */
+free_memory:
+	movl	$99, %eax		/* sysinfo */
+	leaq	usage(%rip), %rdi
+	syscall
+	movq	usage + 40(%rip), %rax	/* freeram */
+	movl	usage + 104(%rip), %ecx	/* mem_unit */
+	imulq	%rcx, %rax
+	ret
+
+/* The path in host_path of the host's file that holds what the file of inode rax holds. */
+contents_path:
+	leaq	host_path(%rip), %rdi
+	leaq	contents_dir(%rip), %rsi
+1:	movb	(%rsi), %cl
+	testb	%cl, %cl
+	jz	2f
+	movb	%cl, (%rdi)
+	incq	%rsi
+	incq	%rdi
+	jmp	1b
+2:	movq	%rax, %r8
+	shrq	$12, %rax
+	call	hex
+	movb	$'/', (%rdi)
+	incq	%rdi
+	movq	%r8, %rax
+	call	hex
+	movb	$0, (%rdi)
+	ret
+
+/* Writes rax in hexadecimal at rdi, and leaves rdi after it. */
+hex:
+	leaq	hex_room + 16(%rip), %rsi
+	movq	%rsi, %r9
+	leaq	hex_digits(%rip), %r10
+1:	movl	%eax, %ecx
+	andl	$15, %ecx
+	movb	(%r10,%rcx), %cl
+	decq	%rsi
+	movb	%cl, (%rsi)
+	shrq	$4, %rax
+	jnz	1b
+2:	movb	(%rsi), %cl
+	movb	%cl, (%rdi)
+	incq	%rsi
+	incq	%rdi
+	cmpq	%r9, %rsi
+	jb	2b
+	ret
+
 /* How many times the rdx bytes at rsi are in the r15 bytes read into text. */
 count:
 	xorl	%eax, %eax
@@ -6169,6 +6569,59 @@ probe_one:
 	.long	1
 spare_path:
 	.asciz	"/spare"
+meta_path:
+	.asciz	"/meta"
+meta_root:
+	.asciz	"/meta_root"
+ext4_name:
+	.asciz	"ext4"
+data_root:
+	.asciz	"/data"
+data_name:
+	.asciz	"hosted_data"
+data_options:
+	.asciz	"contents=shared/contents"
+data_folder:
+	.asciz	"/data/e"
+kept_path:
+	.asciz	"/data/e/kept"
+big_path:
+	.asciz	"/data/e/big"
+gone_data_path:
+	.asciz	"/data/e/gone"
+contents_dir:
+	.asciz	"/host/contents/"
+hex_digits:
+	.ascii	"0123456789abcdef"
+plain:
+	.ascii	"DSXPLAIN"
+synced_line:
+	.ascii	"init: a file of /data was written and synced\n"
+synced_line_end:
+survived_line:
+	.ascii	"init: what /data synced was there after the kernel ended\n"
+survived_line_end:
+kept_none_line:
+	.ascii	"init: /data read 8 MiB and the kernel kept none of it\n"
+kept_none_line_end:
+cipher_line:
+	.ascii	"init: /data's host files hold only cipher text\n"
+cipher_line_end:
+reused_line:
+	.ascii	"init: a file of /data that was removed left its host file for the next\n"
+reused_line_end:
+	.balign	8
+/* struct fscrypt_add_key_arg: a key named by its identifier, 64 bytes of it. */
+add_key:
+	.long	2, 0
+	.skip	32
+	.long	64, 0
+	.skip	32
+	.ascii	"the key of the thirty-ninth check, the same in each run it makes"
+/* struct fscrypt_policy_v2: AES-256-XTS and AES-256-CTS, the identifier filled in. */
+policy:
+	.byte	2, 1, 4, 0, 0, 0, 0, 0
+	.skip	16
 spare_file:
 	.asciz	"/host/spare.img"
 spare_word:
@@ -6646,6 +7099,12 @@ places_pipe:
 	.skip	8
 about_file:
 	.skip	STAT_ROOM
+data_fd:
+	.skip	8
+host_path:
+	.skip	64
+hex_room:
+	.skip	16
 usage:
 	.skip	USAGE_SIZE
 seen:
