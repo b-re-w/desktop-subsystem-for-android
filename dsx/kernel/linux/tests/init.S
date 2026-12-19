@@ -3992,8 +3992,13 @@ sampled_return:
 	movl	$62, %ebx
 	cmpq	$8, %rax
 	jne	check_failed
+	/*
+	 * Until the kernel's process hears that the program let the connection go, the program is
+	 * still there, and the device says POLLIN. So nothing but POLLHUP is asked for, which poll
+	 * always says: it comes however soon the program goes.
+	 */
 	movl	%r13d, link_wait(%rip)
-	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movw	$0, link_wait + 4(%rip)
 	movl	$7, %eax		/* poll, for as long as it takes */
 	leaq	link_wait(%rip), %rdi
 	movl	$1, %esi
@@ -4002,8 +4007,8 @@ sampled_return:
 	movl	$63, %ebx
 	cmpq	$1, %rax
 	jne	check_failed
-	testw	$0x10, link_wait + 6(%rip)	/* POLLHUP: the program went away */
-	jz	check_failed
+	cmpw	$0x10, link_wait + 6(%rip)	/* POLLHUP: the program went away */
+	jne	check_failed
 	movl	$3, %eax		/* close */
 	movq	%r12, %rdi
 	syscall
