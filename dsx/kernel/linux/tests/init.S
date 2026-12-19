@@ -4024,7 +4024,7 @@ ask_names:
 	 */
 	movb	$'Y', %r15b
 	call	for_datagrams
-	leaq	peer(%rip), %rsi
+	leaq	far_names(%rip), %rsi
 	call	connect_datagrams
 	jnz	not_outside
 	movb	$'Z', %r15b
@@ -4439,7 +4439,7 @@ connect_seen:
 	jnz	not_outside
 	movb	$'#', %r15b
 	call	for_datagrams
-	leaq	peer(%rip), %rsi
+	leaq	far_names(%rip), %rsi
 	call	connect_datagrams
 	jnz	not_outside
 	movl	$3, %eax		/* close */
@@ -6036,6 +6036,11 @@ question_end:
 proxy_here:
 	.short	AF_INET, 0x380c
 	.byte	127, 0, 0, 1
+	.quad	0
+/* A name server on another computer. Connecting a datagram socket to it sends nothing. */
+far_names:
+	.short	AF_INET, 0x3500
+	.byte	1, 1, 1, 1
 	.quad	0
 /* Where names are asked for in the guest itself: 127.0.0.1, port 53. */
 names_here:
