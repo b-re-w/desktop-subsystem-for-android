@@ -29,6 +29,11 @@
 #define PMD_MASK		(~(PMD_SIZE - 1))
 #define PTRS_PER_PMD		512
 
+/* A huge page is what one table's entry covers, as on x86-64: 2 MiB. */
+#define HPAGE_SHIFT		PMD_SHIFT
+#define HPAGE_SIZE		(_AC(1, UL) << HPAGE_SHIFT)
+#define HPAGE_MASK		(~(HPAGE_SIZE - 1))
+
 #define PTRS_PER_PTE		512
 
 #define USER_PTRS_PER_PGD	256
