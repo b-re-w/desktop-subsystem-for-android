@@ -1083,6 +1083,9 @@ impl Links {
             .and_then(|carrier| carrier.served())
             .ok_or(NOT_HERE)?;
         let gather = self.gather.as_ref().ok_or(NOT_HERE)?;
+        // A connection that has memory already, or has ended, is refused before anything is
+        // mapped for it.
+        pipe.may_share()?;
         let memory = gather(pieces).map_err(|_| OUT_OF_MEMORY)?;
         let region = served::Region::new(memory, cookie, Arc::downgrade(&self.shared));
         pipe.share(region)

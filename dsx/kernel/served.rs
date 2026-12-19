@@ -433,6 +433,16 @@ impl super::Carrier for ServedCarrier {
 }
 
 impl Pipe {
+    /// Whether the guest may make memory for the connection: `Err` when it has some already, or
+    /// has ended.
+    pub(super) fn may_share(&self) -> Result<(), i32> {
+        let flow = self.flow();
+        match flow.region.is_some() || flow.guest_gone {
+            true => Err(16),
+            false => Ok(()),
+        }
+    }
+
     /// The guest made memory for the connection. `Err` gives it back when the connection has
     /// some already, or has ended.
     pub(super) fn share(&self, region: Region) -> Result<(), i32> {
