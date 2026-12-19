@@ -29,10 +29,13 @@ pub mod contain;
 pub mod devices;
 pub mod follower;
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "guest.mingw.rs"]
 pub mod guest;
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "guests.mingw.rs"]
 pub mod guests;
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "kernel.mingw.rs"]
 pub mod kernel;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod names;
