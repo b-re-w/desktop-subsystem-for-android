@@ -6,19 +6,20 @@
 //! kernel chose, and a thread runs the process's own code there until something needs the
 //! kernel: a system call, a touch of memory that is not attached, a fault. Then the thread
 //! leaves the compartment and [`Thread::run`] returns what happened.
+//!
+//! This is the compartment of x86-64 processors. What it attaches and how its threads take
+//! turns is the same on every processor ([`crate::partition`]).
 
-use crate::blocks::{Blocks, BLOCK};
 use crate::extended::{self, Layout};
-use crate::tables::Tables;
-use crate::x86_64::{self, Reg, Value};
+pub use crate::partition::Error;
+use crate::partition::{Hypervisor, Ways};
+use crate::x86_64::{self, Left, Reg, Value, X64};
 pub use dsx_memory::{Access, Memory};
 use std::sync::{MutexGuard, OnceLock};
 
 #[cfg(windows)]
 #[path = "compartment.mingw.rs"]
 mod host;
-
-use crate::partition::{Hypervisor, Left};
 
 /// The host's part of a compartment, and of a thread: what its hypervisor holds.
 type HostCompartment = crate::partition::Compartment<host::Partition>;
@@ -77,65 +78,12 @@ pub enum Exit {
     Broken { reason: i32 },
 }
 
-/// A call to the host's hypervisor that failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Error {
-    /// The name of the call.
-    pub call: &'static str,
-    /// The host's own error code.
-    pub code: i32,
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} failed with {:#010x}", self.call, self.code as u32)
-    }
-}
-
-impl std::error::Error for Error {}
-
-/// What the host says when it does not give a part of a file to attach.
-impl From<std::io::Error> for Error {
-    fn from(error: std::io::Error) -> Self {
-        Self {
-            call: "showing a part of a file",
-            code: error.raw_os_error().unwrap_or(0),
-        }
-    }
-}
-
-/// What an attach fails with when the compartment has no addresses left.
-const FULL: Error = Error {
-    call: "making room for more of a process's memory",
-    code: 0,
-};
-
 /// Where the room for the process's memory ends: what every processor of this computer can
 /// address, and no more than 4 TiB.
 fn end() -> u64 {
     // Leaf 0x8000_0008 says in its low byte how many bits a physical address has.
     let bits = core::arch::x86_64::__cpuid(0x8000_0008).eax & 0xFF;
     1 << bits.clamp(36, 42)
-}
-
-/// The ways from the process's addresses to its memory.
-pub(crate) struct Ways {
-    pub(crate) tables: Tables,
-    blocks: Blocks,
-    /// A processor may remember a way that is not there any more.
-    stale: bool,
-    /// Entries that are out of the tables while a thread finds which of them it used.
-    hidden: Vec<(u64, u64)>,
-}
-
-impl Ways {
-    /// Has the hidden entries be there again. A thread that did not use them yet hides them
-    /// once more.
-    fn show(&mut self) {
-        for (guest, entry) in self.hidden.drain(..) {
-            self.tables.show(guest, entry);
-        }
-    }
 }
 
 /// One guest process's isolation compartment.
@@ -161,15 +109,7 @@ impl Compartment {
     /// of its own. Windows refuses memory for a second one in the same process (measured on
     /// Windows 11 build 26300: the first attach fails with 0xC0370008).
     pub fn new(trap: SyscallTrap) -> Result<Self, Error> {
-        let host = HostCompartment::new(
-            trap,
-            Ways {
-                tables: Tables::new(),
-                blocks: Blocks::new(x86_64::TABLES_END, end()),
-                stale: false,
-                hidden: Vec::new(),
-            },
-        )?;
+        let host = HostCompartment::new(trap, Ways::new(end()))?;
         // SAFETY: the fixed pages live as long as `tables`, which the drop order of the fields
         // releases after the compartment.
         unsafe {
@@ -223,97 +163,30 @@ impl Compartment {
         len: u64,
         access: Access,
     ) -> Result<(), Error> {
-        debug_assert!(guest + len <= x86_64::USER_END && at + len <= memory.len);
-        let mut ways = self.ways();
-        ways.show();
-        let Ways {
-            tables,
-            blocks,
-            stale,
-            ..
-        } = &mut *ways;
-        let mut done = 0;
-        while done < len {
-            let from = at + done;
-            let (index, within) = (from / BLOCK, from % BLOCK);
-            let here = (BLOCK - within).min(len - done);
-            let whole = (memory.len - index * BLOCK).min(BLOCK);
-            let base = memory.base as usize;
-            let (place, new) = blocks.place(base, index, whole).ok_or(FULL)?;
-            if new {
-                let start = memory.base.add((index * BLOCK) as usize);
-                self.host
-                    .attach(place, start, whole as usize, memory.write)?;
-            }
-            let first = place + within;
-            let table = |at, table, len| {
-                if at + len as u64 > x86_64::TABLES_END {
-                    return Err(FULL);
-                }
-                // SAFETY: a table's memory lives as long as `tables`, as the fixed pages do, or
-                // until a rest, after which the host is told of the new one.
-                unsafe { self.host.attach(at, table, len, true) }
-            };
-            let mut kept = 0;
-            tables.put(
-                guest + done,
-                here / x86_64::PAGE,
-                |page| x86_64::page_entry(first + page * x86_64::PAGE, access),
-                table,
-                |before, now| {
-                    *stale |= x86_64::takes_away(before, now);
-                    kept += u64::from(x86_64::leads_to(before) == x86_64::leads_to(now));
-                },
-            )?;
-            // Pages that were there already, with another access, were taken up then.
-            if kept * x86_64::PAGE < here {
-                self.host.fill(first, here, access.write);
-            }
-            done += here;
-        }
-        Ok(())
+        // SAFETY: the caller's contract is this method's own.
+        unsafe { self.host.attach_part(guest, memory, at, len, access) }
     }
 
-    fn ways(&self) -> MutexGuard<'_, Ways> {
+    fn ways(&self) -> MutexGuard<'_, Ways<X64>> {
         self.host.ways()
     }
 
     /// Detaches what is attached in `len` bytes from `guest`.
     pub fn detach(&self, guest: u64, len: usize) -> Result<(), Error> {
-        self.detach_part(guest, len as u64);
+        self.host.detach_part(guest, len as u64);
         self.settle()
-    }
-
-    fn detach_part(&self, guest: u64, len: u64) {
-        let mut ways = self.ways();
-        ways.show();
-        let Ways { tables, stale, .. } = &mut *ways;
-        tables.take(guest, guest + len, |_| *stale = true);
     }
 
     /// Returns once no thread reaches what was detached or replaced before. One that runs its
     /// code is taken out for it, and goes on.
     fn settle(&self) -> Result<(), Error> {
-        let mut ways = self.ways();
-        if std::mem::take(&mut ways.stale) {
-            self.host.forget_ways()?;
-            ways.tables.forgotten();
-            ways.blocks.forgotten();
-        }
-        Ok(())
+        self.host.settle()
     }
 
     /// Lets go of host memory that nothing is attached from any more. It need not stay valid
     /// after this.
     pub fn release(&self, memory: Memory) -> Result<(), Error> {
-        let mut ways = self.ways();
-        let blocks = memory.len.div_ceil(BLOCK);
-        for (place, len) in ways.blocks.release(memory.base as usize, blocks) {
-            self.host.detach(place, len)?;
-            // Its place is another's only after the processors forgot it.
-            ways.stale = true;
-        }
-        Ok(())
+        self.host.release(memory)
     }
 
     /// Asks the thread in `place` (its [`Thread::place`]) to leave the compartment, from any
@@ -775,7 +648,7 @@ impl dsx_memory::Attach for Compartment {
     }
 
     fn detach(&self, guest: u64, len: u64) -> Result<(), Error> {
-        self.detach_part(guest, len);
+        self.host.detach_part(guest, len);
         Ok(())
     }
 
