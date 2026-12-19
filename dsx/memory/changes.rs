@@ -260,13 +260,18 @@ impl Changes {
         self.word(1).load(Ordering::Acquire)
     }
 
-    /// Takes every queued change and has `apply` apply them, then says they are applied. One
+    /// Has `apply` apply every queued change, oldest first, then says they are applied. One
     /// caller at a time. Until `apply` returns, the kernel's side still counts them as queued:
     /// it reads or writes a page of the process's own only once the change that gave back the
     /// memory the page was in before is applied.
-    pub fn apply<R>(&self, apply: impl FnOnce(&[Change]) -> R) -> R {
-        let (changes, read) = self.taken();
-        let applied = apply(&changes);
+    ///
+    /// The changes are read from the queue's records one at a time as `apply` goes through them,
+    /// into no memory of their own: a guest process applies them from a signal handler, which
+    /// may not ask the program's allocator for any.
+    pub fn apply<R>(&self, apply: impl FnOnce(Taken<'_>) -> R) -> R {
+        let taken = self.taken();
+        let read = taken.end;
+        let applied = apply(taken);
         self.word(1).store(read, Ordering::Release);
         applied
     }
@@ -277,64 +282,94 @@ impl Changes {
     /// writer could have queued (not whole pages, or pages outside the pool) ends the
     /// process's run through [`crate::AddressSpace::apply`], which refuses it.
     pub fn take(&self) -> Vec<Change> {
-        let (changes, read) = self.taken();
-        self.word(1).store(read, Ordering::Release);
-        changes
+        self.apply(|taken| taken.collect())
     }
 
-    /// The queued changes, oldest first, and the count that says they are read.
-    fn taken(&self) -> (Vec<Change>, u64) {
-        let (written, mut read) = (
+    /// The queued changes, oldest first: no more than a full queue, whatever the counters say.
+    fn taken(&self) -> Taken<'_> {
+        let (written, read) = (
             self.word(0).load(Ordering::Acquire),
             self.word(1).load(Ordering::Relaxed),
         );
-        let mut changes = Vec::new();
-        // No more than a full queue, whatever the counters say.
-        while read != written && (changes.len() as u64) < self.capacity {
-            let field = |field| self.record(read, field).load(Ordering::Relaxed);
-            let (guest, pages, at, flags) = (field(0), field(1), field(2), field(3));
-            let access = Access {
-                read: flags & READ != 0,
-                write: flags & WRITE != 0,
-                execute: flags & EXECUTE != 0,
-            };
-            changes.push(if flags & MAP != 0 && flags & FILE != 0 {
-                Change::MapFile {
-                    guest,
-                    pages,
-                    file: (flags >> 32) as u32,
-                    at,
-                    access,
-                }
-            } else if flags & MAP != 0 && flags & OWN != 0 {
-                Change::MapOwn {
-                    guest,
-                    pages,
-                    at,
-                    access,
-                }
-            } else if flags & MAP != 0 {
-                Change::Map {
-                    guest,
-                    pages,
-                    at,
-                    access,
-                }
-            } else if flags & BRING != 0 {
-                Change::Bring { guest, pages, at }
-            } else if flags & HOME != 0 {
-                Change::Home { guest, pages, at }
-            } else if flags & DROP != 0 {
-                Change::Drop { pages, at }
-            } else if flags & GIVE != 0 {
-                Change::Give { at, handle: guest }
-            } else if flags & TAKE != 0 {
-                Change::Take { at }
-            } else {
-                Change::Unmap { guest, pages }
-            });
-            read = read.wrapping_add(1);
+        let count = written.wrapping_sub(read).min(self.capacity);
+        Taken {
+            queue: self,
+            next: read,
+            end: read.wrapping_add(count),
         }
-        (changes, read)
+    }
+
+    /// The change in the record of `number`.
+    fn change(&self, number: u64) -> Change {
+        let field = |field| self.record(number, field).load(Ordering::Relaxed);
+        let (guest, pages, at, flags) = (field(0), field(1), field(2), field(3));
+        let access = Access {
+            read: flags & READ != 0,
+            write: flags & WRITE != 0,
+            execute: flags & EXECUTE != 0,
+        };
+        if flags & MAP != 0 && flags & FILE != 0 {
+            Change::MapFile {
+                guest,
+                pages,
+                file: (flags >> 32) as u32,
+                at,
+                access,
+            }
+        } else if flags & MAP != 0 && flags & OWN != 0 {
+            Change::MapOwn {
+                guest,
+                pages,
+                at,
+                access,
+            }
+        } else if flags & MAP != 0 {
+            Change::Map {
+                guest,
+                pages,
+                at,
+                access,
+            }
+        } else if flags & BRING != 0 {
+            Change::Bring { guest, pages, at }
+        } else if flags & HOME != 0 {
+            Change::Home { guest, pages, at }
+        } else if flags & DROP != 0 {
+            Change::Drop { pages, at }
+        } else if flags & GIVE != 0 {
+            Change::Give { at, handle: guest }
+        } else if flags & TAKE != 0 {
+            Change::Take { at }
+        } else {
+            Change::Unmap { guest, pages }
+        }
     }
 }
+
+/// The changes [`Changes::apply`] has applied, read from the queue's records as they are gone
+/// through, oldest first.
+pub struct Taken<'a> {
+    queue: &'a Changes,
+    next: u64,
+    end: u64,
+}
+
+impl Iterator for Taken<'_> {
+    type Item = Change;
+
+    fn next(&mut self) -> Option<Change> {
+        if self.next == self.end {
+            return None;
+        }
+        let change = self.queue.change(self.next);
+        self.next = self.next.wrapping_add(1);
+        Some(change)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let left = self.end.wrapping_sub(self.next) as usize;
+        (left, Some(left))
+    }
+}
+
+impl ExactSizeIterator for Taken<'_> {}

@@ -39,7 +39,7 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
     space
         .apply(
             &compartment,
-            &[
+            [
                 Change::Map {
                     guest: CODE_AT,
                     pages: 1,
@@ -73,7 +73,7 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
     space
         .apply(
             &compartment,
-            &[Change::Map {
+            [Change::Map {
                 guest: DATA_AT,
                 pages: 1,
                 at: COPY,
@@ -94,7 +94,7 @@ fn fr48_a_write_to_a_shared_page_lands_in_a_private_copy() {
     space
         .apply(
             &compartment,
-            &[Change::Unmap {
+            [Change::Unmap {
                 guest: DATA_AT,
                 pages: 1,
             }],
@@ -197,7 +197,7 @@ fn after_unmap(first: Access, touched: bool, copied: bool, same_thread: bool) ->
     space
         .apply(
             &compartment,
-            &[
+            [
                 map(CODE_AT, CODE, Access::READ_EXECUTE),
                 map(DATA_AT, SHARED, first),
             ],
@@ -210,14 +210,14 @@ fn after_unmap(first: Access, touched: bool, copied: bool, same_thread: bool) ->
     if copied {
         pool.copy(SHARED, COPY, PAGE).unwrap();
         space
-            .apply(&compartment, &[map(DATA_AT, COPY, Access::READ_WRITE)])
+            .apply(&compartment, [map(DATA_AT, COPY, Access::READ_WRITE)])
             .unwrap();
         thread.run().unwrap();
     }
     space
         .apply(
             &compartment,
-            &[Change::Unmap {
+            [Change::Unmap {
                 guest: DATA_AT,
                 pages: 1,
             }],
@@ -268,7 +268,7 @@ fn after_unmap_how(how: How) -> String {
     space
         .apply(
             &compartment,
-            &[
+            [
                 map(CODE_AT, CODE, Access::READ_EXECUTE),
                 map(DATA_AT, SHARED, Access::READ_WRITE),
             ],
@@ -278,7 +278,7 @@ fn after_unmap_how(how: How) -> String {
     let mut before =
         (how == How::MadeBefore).then(|| compartment.thread(CODE_AT, CODE_AT + 0x800).unwrap());
     thread.run().unwrap();
-    space.apply(&compartment, &[unmap(DATA_AT)]).unwrap();
+    space.apply(&compartment, [unmap(DATA_AT)]).unwrap();
     let mut first_again = String::new();
     match how {
         How::UnmappedTwice => {
@@ -295,11 +295,11 @@ fn after_unmap_how(how: How) -> String {
             space
                 .apply(
                     &compartment,
-                    &[map(DATA_AT + 0x10_0000, 3 * PAGE, Access::READ_WRITE)],
+                    [map(DATA_AT + 0x10_0000, 3 * PAGE, Access::READ_WRITE)],
                 )
                 .unwrap();
             space
-                .apply(&compartment, &[unmap(DATA_AT + 0x10_0000)])
+                .apply(&compartment, [unmap(DATA_AT + 0x10_0000)])
                 .unwrap();
         }
         How::MadeBefore => {}
