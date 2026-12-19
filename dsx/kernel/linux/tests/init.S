@@ -3677,6 +3677,7 @@ far_away:
 	call	see_routes
 	call	ask_names
 	call	count_packets
+	call	connect_seen
 	call	ask_proxy
 	leaq	far_path(%rip), %rdi
 	call	read_whole
@@ -4017,6 +4018,29 @@ see_routes:
  * asks no more, and not where a program of the guest answers them itself.
  */
 ask_names:
+	/*
+	 * As a program picks among addresses: a new datagram socket connected far away at once, only
+	 * to learn which address of its own would be used.
+	 */
+	movb	$'Y', %r15b
+	call	for_datagrams
+	leaq	far_names(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movb	$'Z', %r15b
+	movl	$32, address_length(%rip)
+	movl	$51, %eax		/* getsockname */
+	movq	%r12, %rdi
+	leaq	address(%rip), %rsi
+	leaq	address_length(%rip), %rdx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	cmpl	$0, address + 4(%rip)
+	je	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
 	movb	$'A', %r15b
 	call	for_datagrams
 	movl	$44, %eax		/* sendto */
@@ -4106,6 +4130,42 @@ ask_names:
 	movq	%r12, %rdi
 	syscall
 
+	/*
+	 * As a resolver asks: a datagram socket connected to the name server, then send and poll
+	 * without an address.
+	 */
+	movb	$'W', %r15b
+	call	for_datagrams
+	leaq	names_here(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	question(%rip), %rsi
+	movl	$(question_end - question), %edx
+	syscall
+	cmpq	$(question_end - question), %rax
+	jne	not_outside
+	movb	$'X', %r15b
+	movl	%r12d, link_wait(%rip)
+	movw	$1, link_wait + 4(%rip)	/* POLLIN */
+	movl	$7, %eax		/* poll */
+	leaq	link_wait(%rip), %rdi
+	movl	$1, %esi
+	movl	$30000, %edx
+	syscall
+	cmpq	$1, %rax
+	jne	not_outside
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$TEXT_SIZE, %edx
+	syscall
+	leaq	text(%rip), %rsi
+	call	is_answer
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
 	/* Not where a program of the guest's own is asked. */
 	movb	$'F', %r15b
 	call	for_datagrams
@@ -4347,6 +4407,54 @@ count_packets:
 	movl	$1, %edi
 	leaq	packets_line(%rip), %rsi
 	movl	$(packets_line_end - packets_line), %edx
+	syscall
+	ret
+
+/*
+ * A program of the control group that sees where datagrams are connected, as Android has one: the
+ * kernel's function for it locks the socket itself.
+ */
+connect_seen:
+	movb	$'!', %r15b
+	leaq	connect_program(%rip), %rax
+	movq	%rax, connect_load + 8(%rip)
+	leaq	packet_license(%rip), %rax
+	movq	%rax, connect_load + 16(%rip)
+	movl	$321, %eax		/* bpf */
+	movl	$5, %edi		/* BPF_PROG_LOAD */
+	leaq	connect_load(%rip), %rsi
+	movl	$(connect_load_end - connect_load), %edx
+	syscall
+	testq	%rax, %rax
+	js	not_outside
+	movl	%eax, connect_attach + 4(%rip)
+	movl	counter_attach(%rip), %eax
+	movl	%eax, connect_attach(%rip)
+	movl	$321, %eax		/* bpf */
+	movl	$8, %edi		/* BPF_PROG_ATTACH */
+	leaq	connect_attach(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movb	$'#', %r15b
+	call	for_datagrams
+	leaq	far_names(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movb	$'+', %r15b
+	movl	$321, %eax		/* bpf */
+	movl	$9, %edi		/* BPF_PROG_DETACH */
+	leaq	connect_attach(%rip), %rsi
+	movl	$16, %edx
+	syscall
+	testq	%rax, %rax
+	jnz	not_outside
+	movl	$3, %eax		/* close */
+	movl	connect_attach + 4(%rip), %edi
 	syscall
 	ret
 
@@ -5454,6 +5562,20 @@ counter_load:
 counter_load_end:
 counter_attach:
 	.long	0, 0, 0, 0				/* the group, the program, which way */
+connect_program:
+	.byte	0xb7, 0x00; .short 0; .long 1		/* r0 = 1: it may */
+	.byte	0x95, 0x00; .short 0; .long 0		/* the end */
+connect_program_end:
+	.balign	8
+connect_load:
+	.long	18					/* BPF_PROG_TYPE_CGROUP_SOCK_ADDR */
+	.long	(connect_program_end - connect_program) / 8
+	.quad	0, 0					/* the program, its license */
+	.skip	44
+	.long	10					/* BPF_CGROUP_INET4_CONNECT */
+connect_load_end:
+connect_attach:
+	.long	0, 0, 10, 0				/* the group, the program, which way */
 counter_value:
 	.quad	0, 0, 0, 0				/* the map, the key, the value */
 counted_packets:
@@ -5914,6 +6036,11 @@ question_end:
 proxy_here:
 	.short	AF_INET, 0x380c
 	.byte	127, 0, 0, 1
+	.quad	0
+/* A name server on another computer. Connecting a datagram socket to it sends nothing. */
+far_names:
+	.short	AF_INET, 0x3500
+	.byte	1, 1, 1, 1
 	.quad	0
 /* Where names are asked for in the guest itself: 127.0.0.1, port 53. */
 names_here:
