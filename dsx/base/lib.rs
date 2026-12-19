@@ -19,6 +19,7 @@
 //! - [`input_trace`]: a trace of where a touch's time goes on its way to the screen.
 //! - [`loaded_modules`]: which libraries a process loaded at each stage, for its log (the
 //!   listing on Windows only).
+//! - [`log_file`]: the host's own log files, moved aside over a size so each stays bounded.
 //! - `objc` (macOS): the part of the Objective-C runtime, Foundation and libdispatch the
 //!   host calls.
 //! - [`percent`]: percent-encoded text.
@@ -49,6 +50,7 @@ pub mod identity;
 pub mod inflate;
 pub mod input_trace;
 pub mod loaded_modules;
+pub mod log_file;
 #[cfg(target_os = "macos")]
 #[path = "objc.macos.rs"]
 pub mod objc;

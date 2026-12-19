@@ -65,6 +65,9 @@ pub mod frame_stall;
 pub mod gpu_reset;
 pub mod grown_window;
 pub mod idle_device;
+#[cfg(windows)]
+#[path = "compositor/log.mingw.rs"]
+pub mod log;
 pub mod manager_looks;
 pub mod manager_wake;
 #[cfg(windows)]
