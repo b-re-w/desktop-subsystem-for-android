@@ -3,7 +3,7 @@
 //! band of a window whose app draws its own title bar.
 //!
 //! macOS's own entries go down the responder chain to the front window and the application,
-//! which carry them out. The Android entries go to the one target this module makes, which
+//! which carry them out. The guest's entries go to the one target this module makes, which
 //! hands each choice to the function the window host gave [`install`].
 
 use std::cell::RefCell;
@@ -19,12 +19,13 @@ use super::window_menu::{
     window_menu, with_app, AppMenuItem, MenuText, WindowMenuItem,
 };
 use crate::objc::{class, ns_string, string_of};
+use dsx_window::program_names::names;
 
 /// `NSEventModifierFlagOption` and `NSEventModifierFlagCommand`.
 const FLAG_OPTION: usize = 1 << 19;
 const FLAG_COMMAND: usize = 1 << 20;
 
-/// What the window host does with the menus' Android entries.
+/// What the window host does with the menus' guest entries.
 #[derive(Clone, Copy)]
 struct Handlers {
     /// The user chose an entry.
@@ -70,10 +71,10 @@ fn target_class() -> Result<&'static AnyClass, String> {
     CLASS
         .get_or_init(|| unsafe {
             let superclass = class(c"NSObject")?;
-            let mut builder = ClassBuilder::new(c"DSAWindowMenuTarget", superclass)
+            let mut builder = ClassBuilder::new(&names().class("WindowMenuTarget"), superclass)
                 .ok_or("the window menu's target class is already defined")?;
             builder.add_method(
-                sel!(chooseAndroidItem:),
+                sel!(chooseGuestItem:),
                 choose as unsafe extern "C-unwind" fn(_, _, _),
             );
             builder.add_method(
@@ -143,7 +144,7 @@ unsafe fn window_item(
     match system_selector(item) {
         Some(action) => new_item(title, Some(action), key_equivalent(item)),
         None => {
-            let menu_item = new_item(title, Some(sel!(chooseAndroidItem:)), "")?;
+            let menu_item = new_item(title, Some(sel!(chooseGuestItem:)), "")?;
             let _: () = msg_send![&*menu_item, setTarget: target];
             let _: () = msg_send![&*menu_item, setTag: tag(item)];
             Ok(menu_item)
@@ -177,7 +178,7 @@ unsafe fn app_name() -> String {
 }
 
 /// Makes the app's menu bar: the app menu and the Window menu, with New Window when
-/// `new_window`. `chosen` carries out an Android entry for the front window, and `available`
+/// `new_window`. `chosen` carries out a guest entry for the front window, and `available`
 /// says whether there is one. On the main thread, before the application runs.
 pub fn install(
     new_window: bool,
@@ -186,7 +187,7 @@ pub fn install(
 ) -> Result<(), String> {
     let _ = HANDLERS.set(Handlers { chosen, available });
     unsafe {
-        let text = menu_text(crate::ui_language::current());
+        let text = menu_text(dsx_base::ui_language::host::user_language());
         let target: Option<Retained<AnyObject>> = msg_send![target_class()?, new];
         let target = target.ok_or("no target for the window menu could be made")?;
         let name = app_name();
@@ -260,20 +261,20 @@ pub fn set_new_window(new_window: bool) {
             if !existing.is_null() {
                 return;
             }
-            // New Window comes first among the Android entries, before Screenshot.
+            // New Window comes first among the guest entries, before Screenshot.
             let at: isize = msg_send![menu, indexOfItemWithTag: tag(WindowMenuItem::Screenshot)];
             match window_item(&bar.text, WindowMenuItem::NewWindow, &bar.target) {
                 Ok(item) if at >= 0 => {
                     let _: () = msg_send![menu, insertItem: &*item, atIndex: at];
                 }
                 Ok(_) => {}
-                Err(why) => eprintln!("dsa-app-window: {why}"),
+                Err(why) => names().log(&why),
             }
         }
     });
 }
 
-/// Opens the window's entries (Minimize, Zoom and the Android ones) as a context menu at
+/// Opens the window's entries (Minimize, Zoom and the guest's) as a context menu at
 /// `event`, for a secondary click on the band of an app's own title bar. On the main thread.
 pub fn pop_up(view: &AnyObject, event: *mut AnyObject) {
     // The menu is made first and the bar let go before it opens: the menu's own run loop may
@@ -312,7 +313,7 @@ pub fn pop_up(view: &AnyObject, event: *mut AnyObject) {
                 forView: view
             ];
         },
-        Some(Err(why)) => eprintln!("dsa-app-window: the window's menu did not open: {why}"),
+        Some(Err(why)) => names().log(&format!("the window's menu did not open: {why}")),
         None => {}
     }
 }
