@@ -11,16 +11,18 @@ publish.workspace = true
 path = "lib.rs"
 
 # The host process of one guest process, for this package's own tests. A subsystem ships its
-# own, under its own name, around the same `dsx_process::guest::main`.
+# own, under its own name, around the same `dsx_process::programs::guest`, and links it as
+# link_guest_program.rs says.
 [[bin]]
 name = "dsx-process-host"
-path = "main.rs"
+path = "bin/host.rs"
 
 # The kernel's process with guest processes, for this package's own tests: it enters a kernel
-# image and runs the guest's processes as `dsx-process-host`, which it finds beside itself.
+# image and runs the guest's processes as `dsx-process-host`, which it finds beside itself. A
+# subsystem ships its own around `dsx_process::programs::kernel`.
 [[bin]]
 name = "dsx-process-kernel"
-path = "kernel_main.rs"
+path = "bin/kernel.rs"
 
 [dependencies]
 dsx-kernel.workspace = true

@@ -40,6 +40,7 @@ use std::fs::File;
 use std::io::{BufRead, Error, Result};
 use std::mem::ManuallyDrop;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -426,8 +427,13 @@ fn place(start: Start) -> std::result::Result<i32, Failure> {
         (AT_MINSIGSTKSZ, aux(AT_MINSIGSTKSZ)),
     ];
     let line = start.to_line();
+    // The copy goes by the name the program was started with, which is the subsystem's own.
+    let started = std::env::args_os().next().unwrap_or_default();
+    let name = std::path::Path::new(&started)
+        .file_name()
+        .unwrap_or(&started);
     let arguments: [&[u8]; 3] = [
-        b"dsx-process-host",
+        name.as_bytes(),
         PLACED.as_bytes(),
         line.trim_end().as_bytes(),
     ];

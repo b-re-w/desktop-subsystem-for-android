@@ -10,13 +10,10 @@
 //!
 //! Whoever measures the guest's memory sets the event `Local\dsx-kernel-memory-<process id>`.
 
-use dsx_process::contain::Container;
-use dsx_process::devices::{self, Names};
+use crate::contain::Container;
+use crate::devices::{self, Names};
 use std::ffi::OsString;
 use std::path::Path;
-
-/// The program of a guest process, beside this one.
-pub const GUEST_PROGRAM: &str = "dsx-process-host.exe";
 
 /// The options that name what the devices show.
 pub const NAME_OPTIONS: &[&str] = &[
@@ -110,7 +107,7 @@ pub fn while_inside(
     container: &Container,
     run: impl FnOnce() -> std::io::Result<u32>,
 ) -> std::io::Result<u32> {
-    let _signing = dsx_process::sign::Signing::start(container)?;
+    let _signing = crate::sign::Signing::start(container)?;
     run()
 }
 
