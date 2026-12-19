@@ -43,6 +43,7 @@ use crate::own::{map_fixed, move_pages, protect, unmap, Own};
 use crate::{Access, PoolFile, PAGE};
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::Arc;
 
 /// How many pages a page going home moves through the scratch area at once.
@@ -236,6 +237,9 @@ pub struct AddressSpace {
     // By guest address, the process's own pages that are kept there with no access, each with its
     // place in the pool.
     parked: Ranges<u64>,
+    // The files a change names by a number of the kernel's process
+    // ([`AddressSpace::give_file`]): this process's own descriptor of each.
+    files: BTreeMap<u32, OwnedFd>,
 }
 
 impl AddressSpace {
@@ -274,7 +278,22 @@ impl AddressSpace {
             runs: Runs::default(),
             owned: Ranges::new(),
             parked: Ranges::new(),
+            files: BTreeMap::new(),
         })
+    }
+
+    /// Has a change that names the file `number` ([`Change::MapFile`]) map it from `file`, this
+    /// process's own descriptor of it, from now on: the number is the kernel's process's, which
+    /// has no way to name a descriptor of this process's. A number never given is a descriptor of
+    /// this process's itself.
+    pub fn give_file(&mut self, number: u32, file: OwnedFd) {
+        self.files.insert(number, file);
+    }
+
+    /// Lets go of what [`AddressSpace::give_file`] gave as `number`. The pages already mapped
+    /// from it stay: the host keeps the file open for them.
+    pub fn take_file(&mut self, number: u32) {
+        self.files.remove(&number);
     }
 
     /// The room the address space keeps what it needs of its own in.
@@ -392,8 +411,12 @@ impl AddressSpace {
                         )?
                     }
                 }
-                // SAFETY: as above.
-                Source::File(file) => unsafe { map_at(file, run.at, start, len, run.access)? },
+                Source::File(file) => {
+                    let file =
+                        (self.files.get(&file)).map_or(file, |given| given.as_raw_fd() as u32);
+                    // SAFETY: as above.
+                    unsafe { map_at(file, run.at, start, len, run.access)? }
+                }
                 Source::Own => self.place_own(start, run)?,
             }
             self.runs.insert(start, run);
@@ -529,6 +552,29 @@ impl AddressSpace {
     /// Takes away what is mapped in `pages` pages from `guest`. The process's own pages stay
     /// there, parked.
     fn take(&mut self, guest: u64, pages: u64) -> Result<()> {
+        // What the process mapped there at the kernel's word and keeps no account of (a device's
+        // memory, `Spaces::map_file`) goes with the range: every part that no run holds and that
+        // holds no parked page of the process's own.
+        let end = guest + pages * PAGE;
+        let mut gaps = Vec::new();
+        let mut next = guest;
+        for (start, run) in self.runs.attached(guest, pages) {
+            if next < start {
+                gaps.push((next, start));
+            }
+            next = start + run.pages * PAGE;
+        }
+        if next < end {
+            gaps.push((next, end));
+        }
+        for (from, to) in gaps {
+            for (start, count, parked) in self.parked.parts(from, (to - from) / PAGE) {
+                if parked.is_none() {
+                    // SAFETY: the guest's addresses, as the kernel said.
+                    unsafe { unmap(start, count * PAGE)? };
+                }
+            }
+        }
         for (start, run) in self.runs.forget(guest, pages) {
             let len = run.pages * PAGE;
             if run.from != Source::Own {

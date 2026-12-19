@@ -4,7 +4,7 @@
 
 use super::{Side, Slot};
 use std::io::{Error, Result};
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 use std::time::Duration;
 
 const LEN: usize = 4096;
@@ -16,6 +16,11 @@ const NONE: usize = usize::MAX;
 pub(crate) struct Shared {
     file: libc::c_int,
     view: *mut Slot,
+    /// The process's bell, which this side rings when it asks while the kernel let its thread go
+    /// ([`super::AWAY`]); -1 for none.
+    bell: AtomicI32,
+    /// The view is at an address its opener chose, which keeps an empty mapping when it goes.
+    placed: bool,
 }
 
 // SAFETY: the view is only reached through `Slot`'s atomics, and the descriptor is of a file
@@ -49,14 +54,31 @@ impl Shared {
     /// `handles[0]` is this process's own descriptor of a channel's file of at least `LEN`
     /// bytes, as [`Shared::handles`] gives it. The result owns it.
     pub(crate) unsafe fn open(handles: [usize; 3]) -> Result<Self> {
+        // SAFETY: the caller's contract.
+        unsafe { Self::open_at(handles, None) }
+    }
+
+    /// [`Shared::open`], mapped exactly at `at` when it is given, in place of what is there: the
+    /// host process of a guest process keeps everything of its own among its pages of the host
+    /// (`[host]`). Its page keeps an empty mapping when the channel goes.
+    ///
+    /// # Safety
+    ///
+    /// As [`Shared::open`]; the page at `at` is the caller's to replace.
+    pub(crate) unsafe fn open_at(handles: [usize; 3], at: Option<u64>) -> Result<Self> {
         let file = handles[0] as libc::c_int;
-        // SAFETY: a new shared mapping of the file, anywhere the host chooses.
+        let (address, fixed) = match at {
+            Some(at) => (at as *mut libc::c_void, libc::MAP_FIXED),
+            None => (std::ptr::null_mut(), 0),
+        };
+        // SAFETY: a new shared mapping of the file, where the caller said or anywhere the host
+        // chooses.
         let view = unsafe {
             libc::mmap(
-                std::ptr::null_mut(),
+                address,
                 LEN,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
+                libc::MAP_SHARED | fixed,
                 file,
                 0,
             )
@@ -70,7 +92,25 @@ impl Shared {
         Ok(Self {
             file,
             view: view.cast(),
+            bell: AtomicI32::new(-1),
+            placed: at.is_some(),
         })
+    }
+
+    pub(crate) fn ring(&self) {
+        let bell = self.bell.load(Ordering::Relaxed);
+        if bell < 0 {
+            return;
+        }
+        let one = 1u64;
+        // The bell is an eventfd: its count goes up by one, and whoever waits on it wakes. A
+        // count that is full already wakes them as well.
+        // SAFETY: the eight bytes live for the call; the descriptor is open while `self` is used.
+        unsafe { libc::write(bell, std::ptr::from_ref(&one).cast(), 8) };
+    }
+
+    pub(crate) fn rings(&self, bell: usize) {
+        self.bell.store(bell as i32, Ordering::Relaxed);
     }
 
     pub(crate) fn handles(&self) -> [usize; 3] {
@@ -133,10 +173,40 @@ impl Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
-        // SAFETY: the mapping and the descriptor are this value's own.
+        // SAFETY: the mapping and the descriptor are this value's own. A view at a chosen
+        // address leaves an empty mapping that takes no memory, so the address is never free
+        // for something else to land on.
         unsafe {
-            libc::munmap(self.view.cast(), LEN);
+            if self.placed {
+                libc::mmap(
+                    self.view.cast(),
+                    LEN,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
+                    -1,
+                    0,
+                );
+            } else {
+                libc::munmap(self.view.cast(), LEN);
+            }
             libc::close(self.file);
         }
+    }
+}
+
+impl super::Channel {
+    /// [`super::Channel::open`] with the channel's page exactly at `at`, in place of what is
+    /// there, which keeps an empty mapping when the channel goes: the host process of a guest
+    /// process keeps everything of its own among its pages of the host.
+    ///
+    /// # Safety
+    ///
+    /// As [`super::Channel::open`]; the page at `at` is the caller's to replace.
+    pub unsafe fn open_at(handles: [usize; 3], spin: Duration, at: u64) -> std::io::Result<Self> {
+        Ok(Self {
+            // SAFETY: the caller's contract.
+            shared: unsafe { Shared::open_at(handles, Some(at))? },
+            spin,
+        })
     }
 }

@@ -372,6 +372,40 @@ impl Drop for Busy {
     }
 }
 
+/// What the host says of a descriptor each time it is ready to be read, for as long as this is
+/// kept: dropped, the descriptor is closed and nothing more is heard.
+pub struct Hearing(#[allow(dead_code)] Busy);
+
+/// What [`hear`] runs: with the descriptor, and `true` to go on hearing it.
+type Hears = Arc<Mutex<Box<dyn FnMut(RawFd) -> bool + Send>>>;
+
+/// Has `heard` run on the loop's thread with `fd` each time the host says it is ready to be read,
+/// until `heard` says `false` or the result is dropped: an eventfd that a process rings, or a
+/// process's pidfd, which is ready once when the process ends. No thread waits for it alone.
+pub fn hear(fd: OwnedFd, heard: impl FnMut(RawFd) -> bool + Send + 'static) -> io::Result<Hearing> {
+    let busy = Busy::new(fd)?;
+    let heard: Hears = Arc::new(Mutex::new(Box::new(heard)));
+    listen(busy.watch(), heard)?;
+    Ok(Hearing(busy))
+}
+
+fn listen(watch: Arc<Watch>, heard: Hears) -> io::Result<()> {
+    let again = watch.clone();
+    watch.when(
+        false,
+        Box::new(move |ready| {
+            if !ready {
+                return;
+            }
+            let more = again.with(|fd| (locked(&heard))(fd)).unwrap_or(false);
+            if more {
+                // Closed meanwhile: nothing more is heard.
+                let _ = listen(again, heard);
+            }
+        }),
+    )
+}
+
 /// Writes to a socket, or to another descriptor, without the signal Linux raises for one whose
 /// other side is gone.
 pub(crate) fn put(fd: RawFd, from: *const u8, length: usize) -> Result<usize, i32> {
