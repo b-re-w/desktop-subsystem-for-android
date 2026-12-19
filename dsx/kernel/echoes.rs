@@ -19,26 +19,10 @@ mod host;
 #[cfg(not(windows))]
 mod host {
     //! No guest process runs on these hosts yet, so there is no process to send requests.
-    use super::{Answer, Asker, Request};
+    use super::Asker;
 
-    pub(super) enum Relay {}
-
-    impl Relay {
-        pub(super) fn new(_: usize, _: bool) -> Result<Self, i32> {
-            Err(super::UNREACHABLE)
-        }
-    }
-
-    impl Asker for Relay {
-        fn room(&self, _: usize) -> usize {
-            match *self {}
-        }
-        fn send(&self, _: &Request, _: &[u8], _: Answer) -> Result<(), i32> {
-            match *self {}
-        }
-        fn close(&self) {
-            match *self {}
-        }
+    pub(super) fn asker(_: usize, _: bool) -> Result<Box<dyn Asker>, i32> {
+        Err(super::UNREACHABLE)
     }
 
     pub(super) fn serve(_: bool) -> std::io::Result<usize> {
@@ -284,7 +268,7 @@ impl Place {
 /// over `pipe`, which [`serve`] made in a guest process and which this takes over, and the
 /// process sends them.
 pub fn asker(pipe: usize, ipv6: bool) -> Result<Box<dyn Asker>, i32> {
-    Ok(Box::new(host::Relay::new(pipe, ipv6)?))
+    host::asker(pipe, ipv6)
 }
 
 /// Sends the echo requests of IPv6 or of IPv4 that come over a new pipe, with a handle for echo
