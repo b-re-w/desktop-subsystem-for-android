@@ -35,7 +35,7 @@ pub use host::*;
 
 use crate::registers::{self, from_frame, to_frame};
 use dsx_kernel::owners::{Owner, Owners};
-use dsx_kernel::spaces::{self, Left, Registers, Spaces, DEBUG_WORDS, NARROWED_WORDS};
+use dsx_kernel::spaces::{self, Left, Registers, Spaces, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS};
 use dsx_memory::{Access, Change, Changes, Pool, PAGE, VIEW};
 use dsx_syscall::channel::Socket;
 use dsx_syscall::{Channel, Frame, Reply, Request};
@@ -1942,6 +1942,22 @@ impl<H: Host> Spaces for Guests<H> {
         let known = locked(&known);
         known.channel.reply(registers::debug_reply(words));
         known.channel.next() == Some(Request::DebugSet { taken: true })
+    }
+
+    fn set_keys(&self, thread: u64, keys: [u64; KEY_WORDS], enabled: u64) -> bool {
+        let Some(reply) = registers::keys_reply(keys, enabled) else {
+            return false;
+        };
+        let Some((_, known)) = self.thread(thread) else {
+            return false;
+        };
+        let known = locked(&known);
+        known.channel.reply(reply);
+        known.channel.next() == Some(Request::KeysSet { taken: true })
+    }
+
+    fn vector_length(&self) -> u64 {
+        registers::vector_length()
     }
 
     fn passes(&self) -> bool {

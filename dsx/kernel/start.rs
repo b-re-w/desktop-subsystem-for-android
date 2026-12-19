@@ -28,7 +28,9 @@ use crate::networks::{Network, Networks};
 use crate::pressure::{Pressure, Stall};
 #[cfg(windows)]
 use crate::shown::Shown;
-use crate::spaces::{Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, NARROWED_WORDS};
+use crate::spaces::{
+    Left, NoSpaces, Registers, Spaces, Waited, DEBUG_WORDS, KEY_WORDS, NARROWED_WORDS,
+};
 use crate::time::{processor, set_processor, Shared, Time};
 use dsx_files::folder::{About, Errno, Folders};
 use dsx_memory::{Access, CodeFile, Pool, Window};
@@ -2210,6 +2212,28 @@ fn guests_woken(tasks: *mut u64, capacity: u64) -> u64 {
     // meanwhile.
     let tasks = unsafe { std::slice::from_raw_parts_mut(tasks, capacity as usize) };
     spaces.woken(tasks) as u64
+}
+}
+
+kernel_abi! {
+fn guest_keys(thread: u64, keys: *const u64, enabled: u64) -> u64 {
+    // SAFETY: the kernel gives KEY_WORDS words in its own memory, which it does not change
+    // during the call.
+    let words = unsafe { std::slice::from_raw_parts(keys, KEY_WORDS) };
+    match (spaces(), thread.checked_sub(1)) {
+        (Some(spaces), Some(thread)) => u64::from(spaces.set_keys(
+            thread,
+            words.try_into().expect("KEY_WORDS words"),
+            enabled,
+        )),
+        _ => 0,
+    }
+}
+}
+
+kernel_abi! {
+fn guest_vector_length() -> u64 {
+    spaces().map_or(0, |spaces| spaces.vector_length())
 }
 }
 

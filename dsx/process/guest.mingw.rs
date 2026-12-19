@@ -224,6 +224,12 @@ fn thread(process: &Process, channel: Channel) -> Result<Option<i32>, Failure> {
                 };
                 continue;
             }
+            Reply::SetKeys { keys, enabled } => {
+                request = Request::KeysSet {
+                    taken: registers::set_keys(&thread, &keys, enabled),
+                };
+                continue;
+            }
             Reply::Renew {
                 changes_at,
                 changes_pages,

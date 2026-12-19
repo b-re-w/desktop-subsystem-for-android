@@ -3,7 +3,7 @@
 //! kernel's answers are in them. The rest of the kernel's side ([`crate::guests`]) and of the
 //! guest process ([`crate::guest`]) is the same on every processor.
 
-use dsx_kernel::spaces::{self, Left, Registers, DEBUG_WORDS};
+use dsx_kernel::spaces::{self, Left, Registers, DEBUG_WORDS, KEY_WORDS};
 use dsx_syscall::x86_64::{self, FRAME as GUEST_FRAME};
 use dsx_syscall::{Call, Frame, Reply, Request};
 
@@ -76,6 +76,16 @@ pub(crate) fn exception(request: &Request) -> Option<Left> {
 /// What gives a thread the kernel's debug registers.
 pub(crate) fn debug_reply(registers: [u64; DEBUG_WORDS]) -> Reply {
     Reply::SetDebug(registers)
+}
+
+/// An x86-64 processor has no pointer authentication: nothing gives a thread keys.
+pub(crate) fn keys_reply(_keys: [u64; KEY_WORDS], _enabled: u64) -> Option<Reply> {
+    None
+}
+
+/// An x86-64 processor has no SVE.
+pub(crate) fn vector_length() -> u64 {
+    0
 }
 
 /// What a compartment's thread has of these registers.

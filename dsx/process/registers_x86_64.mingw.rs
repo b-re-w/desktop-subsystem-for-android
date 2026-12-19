@@ -44,6 +44,12 @@ pub(crate) fn set_debug_pairs(_thread: &Thread, _pairs: &[u64; 64]) -> bool {
     false
 }
 
+/// Gives the thread an ARM64 kernel's pointer authentication keys, which this processor has
+/// none of.
+pub(crate) fn set_keys(_thread: &Thread, _keys: &[u64; 10], _enabled: u64) -> bool {
+    false
+}
+
 /// What the thread tells the kernel for why it left its compartment. An error when the
 /// hypervisor cannot run the thread any more.
 pub(crate) fn request(thread: &Thread, exit: Exit) -> Result<Request, Box<dyn std::error::Error>> {

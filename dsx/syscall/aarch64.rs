@@ -462,6 +462,18 @@ pub const PSTATE_USER: u64 =
 pub const SCTLR: u64 = 0x34D5_D81D;
 /// The four keys of pointer authentication on (EnIA, EnIB, EnDA, EnDB).
 pub const SCTLR_KEYS: u64 = (1 << 31) | (1 << 30) | (1 << 27) | (1 << 13);
+
+/// [`SCTLR`] with the keys of pointer authentication on that `enabled` names, a bit each in the
+/// order APIA, APIB, APDA and APDB, as a Linux kernel's PR_PAC_APIAKEY to PR_PAC_APDBKEY: EnIA,
+/// EnIB, EnDA and EnDB. Other bits of `enabled` are ignored.
+pub fn sctlr_keys(enabled: u64) -> u64 {
+    const ENABLES: [u64; 4] = [1 << 31, 1 << 30, 1 << 27, 1 << 13];
+    ENABLES
+        .iter()
+        .enumerate()
+        .filter(|&(key, _)| enabled & (1 << key) != 0)
+        .fold(SCTLR, |sctlr, (_, &enable)| sctlr | enable)
+}
 /// The single step's bit of the state: one instruction runs, then a step exception.
 pub const PSTATE_SS: u64 = 1 << 21;
 /// The single step, and the breakpoints and watchpoints, in MDSCR_EL1.
@@ -707,6 +719,18 @@ pub(crate) enum Left {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr48_the_keys_a_kernel_enables_turn_on_their_own_sctlr_bits() {
+        assert_eq!(sctlr_keys(0), SCTLR);
+        assert_eq!(sctlr_keys(0b1111), SCTLR | SCTLR_KEYS);
+        assert_eq!(sctlr_keys(0b0001), SCTLR | (1 << 31));
+        assert_eq!(sctlr_keys(0b0010), SCTLR | (1 << 30));
+        assert_eq!(sctlr_keys(0b0100), SCTLR | (1 << 27));
+        assert_eq!(sctlr_keys(0b1000), SCTLR | (1 << 13));
+        // The generic key has no bit of its own: it is always on where the processor has it.
+        assert_eq!(sctlr_keys(0b1_0000), SCTLR);
+    }
 
     fn word(pages: &[u8], at: u64) -> u32 {
         u32::from_le_bytes(pages[at as usize..at as usize + 4].try_into().unwrap())

@@ -673,6 +673,20 @@ struct hosted_host {
 	 * `tasks`. How many; those left over come with the next call.
 	 */
 	unsigned long (*guests_woken)(unsigned long *tasks, unsigned long capacity);
+	/*
+	 * The pointer authentication keys of guest thread `thread`, for a kernel of ARM64: the ten words
+	 * at `keys` are each key low then high, in the order APIA, APIB, APDA, APDB and APGA, and
+	 * `enabled` says which of the first four sign and authenticate pointers, a bit each in that
+	 * order (PR_PAC_APIAKEY to PR_PAC_APDBKEY). The thread has them from its next run on. 1, or 0
+	 * with the thread as it was when the thread is gone or its processor gives a guest thread no
+	 * keys of its own; always 0 on x86-64.
+	 */
+	unsigned long (*guest_keys)(unsigned long thread, const unsigned long *keys, unsigned long enabled);
+	/*
+	 * The length in bytes of the SVE vector registers a guest thread's code has, for a kernel of
+	 * ARM64: one length for every thread. 0 when a guest thread has no SVE, and on x86-64.
+	 */
+	unsigned long (*guest_vector_length)(void);
 };
 
 #endif

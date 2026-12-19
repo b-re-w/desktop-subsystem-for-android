@@ -569,3 +569,13 @@ call guest_take(thread: u64)
 /// The tasks whose threads asked since the kernel last called, as many as `capacity` at
 /// `tasks`. How many; those left over come with the next call.
 call guests_woken(tasks: words_out, capacity: u64) -> u64
+/// The pointer authentication keys of guest thread `thread`, for a kernel of ARM64: the ten words
+/// at `keys` are each key low then high, in the order APIA, APIB, APDA, APDB and APGA, and
+/// `enabled` says which of the first four sign and authenticate pointers, a bit each in that
+/// order (PR_PAC_APIAKEY to PR_PAC_APDBKEY). The thread has them from its next run on. 1, or 0
+/// with the thread as it was when the thread is gone or its processor gives a guest thread no
+/// keys of its own; always 0 on x86-64.
+call guest_keys(thread: u64, keys: words, enabled: u64) -> u64
+/// The length in bytes of the SVE vector registers a guest thread's code has, for a kernel of
+/// ARM64: one length for every thread. 0 when a guest thread has no SVE, and on x86-64.
+call guest_vector_length() -> u64

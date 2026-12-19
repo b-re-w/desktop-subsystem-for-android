@@ -70,7 +70,7 @@ pub mod trap;
 pub mod x86_64;
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-pub use channel::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS};
+pub use channel::{Call, Channel, Frame, Reply, Request, DEBUG_PAIRS, KEYS};
 #[cfg(any(
     all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
     all(target_os = "macos", target_arch = "aarch64")

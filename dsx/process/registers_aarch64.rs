@@ -9,9 +9,9 @@
 //! reach it: SCTLR_EL1.EnTP2 is off) and it reads 0. TPIDRRO_EL0 is 0 for a 64-bit process, as
 //! ARM64's Linux leaves it, so the frame gives the compartment 0 for it.
 
-use dsx_kernel::spaces::{self, Left, Registers, DEBUG_WORDS};
+use dsx_kernel::spaces::{self, Left, Registers, DEBUG_WORDS, KEY_WORDS};
 use dsx_syscall::aarch64::{self, Reg, FRAME as GUEST_FRAME};
-use dsx_syscall::{Call, Exit, Frame, Reply, Request, Thread};
+use dsx_syscall::{Call, Compartment, Exit, Frame, Reply, Request, Thread};
 
 /// Where each register of a guest thread's frame ([`aarch64::FRAME`]) is among the kernel's,
 /// up to its thread pointer; TPIDRRO_EL0 has no place there.
@@ -75,6 +75,27 @@ pub(crate) fn exception(request: &Request) -> Option<Left> {
 /// What gives a thread the kernel's debug registers.
 pub(crate) fn debug_reply(registers: [u64; DEBUG_WORDS]) -> Reply {
     Reply::SetDebugPairs(registers)
+}
+
+/// What gives a thread the kernel's pointer authentication keys, and turns on those `enabled`
+/// names.
+pub(crate) fn keys_reply(keys: [u64; KEY_WORDS], enabled: u64) -> Option<Reply> {
+    Some(Reply::SetKeys { keys, enabled })
+}
+
+/// Gives the thread the kernel's pointer authentication keys. `false`, with the thread as it
+/// was, when its processor has none.
+pub(crate) fn set_keys(thread: &Thread, keys: &[u64; KEY_WORDS], enabled: u64) -> bool {
+    thread.set_keys(keys, enabled).unwrap_or(false)
+}
+
+/// The length in bytes of the SVE vector registers every guest thread has: 0 where the
+/// hypervisor gives them no SVE, or cannot say.
+pub(crate) fn vector_length() -> u64 {
+    Compartment::vector_length()
+        .ok()
+        .flatten()
+        .map_or(0, u64::from)
 }
 
 /// A thread that starts with no registers, which the kernel gives it.
@@ -221,5 +242,13 @@ mod tests {
             panic!("the debug pairs go as an ARM64 kernel's");
         };
         assert_eq!(pairs, [3; DEBUG_WORDS]);
+        let keys = std::array::from_fn(|at| 0x10 + at as u64);
+        assert_eq!(
+            keys_reply(keys, 0b1011),
+            Some(Reply::SetKeys {
+                keys,
+                enabled: 0b1011
+            })
+        );
     }
 }

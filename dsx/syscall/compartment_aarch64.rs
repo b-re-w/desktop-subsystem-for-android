@@ -217,6 +217,14 @@ impl Compartment {
     }
 }
 
+impl Compartment {
+    /// The length in bytes of the SVE vector registers each thread's code has, or `None` where
+    /// the hypervisor gives a thread no SVE. Every thread of every compartment has the same.
+    pub fn vector_length() -> Result<Option<u16>, Error> {
+        host::Vm::sve_length()
+    }
+}
+
 /// A thread of a guest process, which runs in the process's compartment.
 pub struct Thread<'a> {
     host: HostThread<'a>,
@@ -458,6 +466,20 @@ impl Thread<'_> {
         let breakpoints: Vec<(u64, u64)> = (0..breakpoints).map(breakpoint).collect();
         let watchpoints: Vec<(u64, u64)> = (0..watchpoints).map(watchpoint).collect();
         self.set_debug(&breakpoints, &watchpoints)
+    }
+
+    /// Gives the thread the pointer authentication keys its kernel chose, in the order of
+    /// [`aarch64::KEYS`], and turns on those of the first four that `enabled` names
+    /// ([`aarch64::sctlr_keys`]). It has them from its next run on. `false`, with the thread as
+    /// it was, when its processor has no pointer authentication.
+    pub fn set_keys(&self, keys: &[u64; aarch64::KEYS.len()], enabled: u64) -> Result<bool, Error> {
+        if !self.authenticates()? {
+            return Ok(false);
+        }
+        let mut registers: Vec<(Reg, u64)> = aarch64::KEYS.iter().copied().zip(*keys).collect();
+        registers.push((Reg::SctlrEl1, aarch64::sctlr_keys(enabled)));
+        self.set(&registers)?;
+        Ok(true)
     }
 
     /// The thread's frame: the registers its code sees, in the order of [`aarch64::FRAME`], as

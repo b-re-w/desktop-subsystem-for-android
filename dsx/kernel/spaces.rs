@@ -258,6 +258,20 @@ pub trait Spaces: Sync {
         false
     }
 
+    /// Gives the ARM64 thread its pointer authentication keys ([`KEY_WORDS`]: each key low then
+    /// high, APIA, APIB, APDA, APDB and APGA) and turns on those of the first four that `enabled`
+    /// names, a bit each in that order. It has them from its next run on. `false`, with the
+    /// thread as it was, when the thread is gone or its processor gives it no keys of its own.
+    fn set_keys(&self, _thread: u64, _keys: [u64; KEY_WORDS], _enabled: u64) -> bool {
+        false
+    }
+
+    /// The length in bytes of the SVE vector registers a guest thread has: one for every
+    /// thread, 0 when a thread has no SVE.
+    fn vector_length(&self) -> u64 {
+        0
+    }
+
     /// Whether the host's kernel carries out some of a guest process's calls itself, once the
     /// kernel checked what they use: a host whose kernel is Linux, where a guest process runs
     /// as an ordinary process of it. The calls below are only made when it does.
@@ -379,6 +393,10 @@ pub const REGISTERS: usize = 38;
 pub const DEBUG_WORDS: usize = 5;
 #[cfg(target_arch = "aarch64")]
 pub const DEBUG_WORDS: usize = 64;
+
+/// How many words of pointer authentication keys the kernel gives an ARM64 thread
+/// ([`Spaces::set_keys`]): five keys of two words each.
+pub const KEY_WORDS: usize = 10;
 
 /// The operations on a word of a process ([`Spaces::user_word`]): the futex's own (`FUTEX_OP_*`),
 /// and a compare and exchange.
