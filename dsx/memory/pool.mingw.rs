@@ -194,6 +194,11 @@ impl Section {
 
     /// Takes the view of part `part` away, and makes its addresses one placeholder with the
     /// free ones around them. The caller has taken the part out of `pieces`.
+    ///
+    /// Only a view bounds a placeholder: a piece that is kept without one ([`Section::hide`])
+    /// was joined to the placeholders around it, so the free range runs from the view before
+    /// to the view after. Bounded at such a piece, the range would begin or end inside a
+    /// placeholder, which the host refuses (ERROR_INVALID_ADDRESS).
     fn unmap(&self, pieces: &BTreeMap<u64, Piece>, part: u64) -> Result<()> {
         let view = MEMORY_MAPPED_VIEW_ADDRESS {
             Value: self.at(part).cast(),
@@ -203,13 +208,11 @@ impl Section {
         if unsafe { UnmapViewOfFile2(GetCurrentProcess(), view, MEM_PRESERVE_PLACEHOLDER) } == 0 {
             return Err(Error::last_os_error());
         }
-        let from = pieces
-            .range(..part)
-            .next_back()
+        let from = (pieces.range(..part).rev())
+            .find(|(_, piece)| piece.shown)
             .map_or(0, |(&other, _)| other + 1);
-        let to = pieces
-            .range(part..)
-            .next()
+        let to = (pieces.range(part..))
+            .find(|(_, piece)| piece.shown)
             .map_or(self.len.div_ceil(PART), |(&other, _)| other);
         if to - from == 1 {
             return Ok(());
