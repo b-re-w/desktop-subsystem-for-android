@@ -1,12 +1,12 @@
 //! The pointer lock of a task window on macOS: the system's calls behind
-//! `dsa_host_core::pointer_lock`, which decides when the window locks the pointer.
+//! `crate::pointer_lock`, which decides when the window locks the pointer.
 //!
 //! While the pointer is locked it is hidden (`NSCursor hide`), put in the middle of the window's
 //! content (`CGWarpMouseCursorPosition`) and held there: the mouse no longer moves it
 //! (`CGAssociateMouseAndMouseCursorPosition(false)`), so it never leaves the window. Unlocking
 //! lets the mouse move the pointer again and shows it.
 //!
-//! The mouse's motion while locked is read raw, as Android gives a captured mouse's: the counts
+//! The mouse's motion while locked is read raw, as the guest gives a captured mouse's: the counts
 //! each mouse reports on IOKit's HID interface (`IOHIDManager`, the generic desktop X and Y of
 //! every mouse and pointing device), before the system's pointer speed and acceleration, which
 //! the window's mouse events (`deltaX`, `deltaY`) carry. The manager is made, opened and put on

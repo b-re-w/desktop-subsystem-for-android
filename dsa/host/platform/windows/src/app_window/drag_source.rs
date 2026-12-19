@@ -5,9 +5,7 @@ use std::time::Duration;
 
 pub use dsx_window::app_window::drag_source::*;
 
-use dsa_host_core::drag::{
-    DragChunk, DragConnection, DragOut, DragOutError, DragOutService, DragRead, OfferedDrag,
-};
+use dsa_host_core::drag::{DragOut, DragOutError, DragOutService, OfferedDrag};
 use dsa_host_core::host_api::HostApiClient;
 
 use super::accessibility::ApiConnect;
@@ -38,25 +36,10 @@ impl DragOutService for ServiceDrags {
                 },
             )?;
         match client.drag_out(out) {
-            Ok(Some(offer)) => Ok(Some((offer, Box::new(ServiceDrag(client))))),
+            Ok(Some(offer)) => Ok(Some((offer, Box::new(client)))),
             Ok(None) => Ok(None),
             Err(error) => Err(DragOutError::Failed(error.to_string())),
         }
-    }
-}
-
-/// A drag on its connection to DSA's local API.
-struct ServiceDrag(HostApiClient);
-
-impl DragConnection for ServiceDrag {
-    fn read_drag(&mut self, read: DragRead) -> Result<DragChunk, String> {
-        self.0.read_drag(read).map_err(|why| why.to_string())
-    }
-
-    fn end_drag(&mut self, drag_id: u32, dropped: bool) -> Result<(), String> {
-        self.0
-            .end_drag(drag_id, dropped)
-            .map_err(|why| why.to_string())
     }
 }
 

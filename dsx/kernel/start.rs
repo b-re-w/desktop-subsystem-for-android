@@ -200,6 +200,40 @@ static INPUT: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
 /// time cannot end under it.
 static INPUT_TIME: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
 
+/// How many bytes the key of a disk is.
+pub const DISK_KEY: usize = 32;
+
+/// The keys of the writable disks, by the disk's name, until the kernel takes each.
+static DISK_KEYS: Mutex<Vec<(String, [u8; DISK_KEY])>> = Mutex::new(Vec::new());
+
+/// Gives the kernel the key of its writable disk `name`, which it encrypts every block of the
+/// disk with. The kernel takes it once, as it adds the disk, and this process forgets it then.
+pub fn give_disk_key(name: &str, key: [u8; DISK_KEY]) {
+    DISK_KEYS
+        .lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .push((name.to_owned(), key));
+}
+
+extern "sysv64" fn disk_key(name: *const u8, length: u64, key: *mut u8) -> i64 {
+    // SAFETY: the kernel passes a name of `length` bytes and room for a key, its own.
+    let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+    let mut keys = DISK_KEYS.lock().unwrap_or_else(|held| held.into_inner());
+    let Some(at) = keys.iter().position(|(given, _)| given.as_bytes() == name) else {
+        // ENOENT
+        return -2;
+    };
+    let (_, mut given) = keys.swap_remove(at);
+    // SAFETY: as above.
+    unsafe { std::ptr::copy_nonoverlapping(given.as_ptr(), key, DISK_KEY) };
+    // What stays of it in this process's memory is wiped.
+    for byte in &mut given {
+        // SAFETY: a byte of a local array; volatile so the wiping is not left out.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    0
+}
+
 /// Gives the kernel's console `bytes`, as if they were typed on it. They wait in this
 /// process until the kernel takes them: the kernel that runs now is told at once, and one
 /// that starts later is told when it starts. Any thread may call it, as bytes come.

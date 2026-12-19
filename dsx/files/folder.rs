@@ -35,6 +35,10 @@ pub const FOLDER: u32 = 2;
 /// What a file is opened to do ([`Folders::open`]): either, or both added up.
 pub const READ: u32 = 1;
 pub const WRITE: u32 = 2;
+/// Added to both: the bytes go between the disk and the caller's memory, past the host's
+/// cache, so that they are in memory once. The caller reads and writes whole sectors only,
+/// from memory that begins at a multiple of a page.
+pub const DIRECT: u32 = 4;
 
 /// The place to write at that is the end of the file, wherever that is by then.
 pub const END: u64 = u64::MAX;
@@ -146,15 +150,17 @@ impl Folders {
         host::is_spelled(&self.below(folder, path)?).map_err(number_of)
     }
 
-    /// Opens the file or folder at `path` in `folder`, for [`READ`], [`WRITE`] or both. The
-    /// number stands for it until [`Folders::close`].
+    /// Opens the file or folder at `path` in `folder`, for [`READ`], [`WRITE`] or both, and
+    /// [`DIRECT`] with both. The number stands for it until [`Folders::close`].
     pub fn open(&self, folder: usize, path: &[u8], how: u32) -> Result<(u64, About), Errno> {
         let path = self.below(folder, path)?;
-        let purpose = match (how & READ != 0, how & WRITE != 0) {
-            (true, false) => host::For::Reading,
-            (false, true) => host::For::Writing,
-            (true, true) => host::For::Both,
-            (false, false) => host::For::Looking,
+        let purpose = match (how & READ != 0, how & WRITE != 0, how & DIRECT != 0) {
+            (true, true, true) => host::For::Direct,
+            (_, _, true) => return Err(errno::EINVAL),
+            (true, false, false) => host::For::Reading,
+            (false, true, false) => host::For::Writing,
+            (true, true, false) => host::For::Both,
+            (false, false, false) => host::For::Looking,
         };
         let (file, about) = self.at(folder, &path, purpose)?;
         let number = self.next.fetch_add(1, Ordering::Relaxed);

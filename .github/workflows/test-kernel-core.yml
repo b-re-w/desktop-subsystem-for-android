@@ -39,6 +39,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The key the host gives the kernel for its writable disk "data", 32 bytes, at the start of
+  # the kernel's input. The data's disk is made encrypted with it.
+  DATA_KEY: "the data disks key in this test."
+
 jobs:
   build:
     name: Build the core's kernel (x86_64)
@@ -67,7 +72,7 @@ jobs:
       - name: Install the build tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev ccache erofs-utils cpio
+          sudo apt-get install -y -q clang lld llvm flex bison bc libelf-dev ccache erofs-utils cpio e2fsprogs
 
       - name: Take the kernel's source from the cache
         uses: actions/cache@v4
@@ -124,8 +129,11 @@ jobs:
           llvm-readelf -r "$kernel" | grep -o "R_X86_64_[A-Z0-9_]*" | sort | uniq -c
           llvm-size "$kernel"
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
       - name: Make the disk and the first files for the first program
-        run: bash dsx/kernel/linux/tests/disk.sh "$DSX_KERNEL_OUT/test-init/init" "$DSX_KERNEL_OUT/disk.erofs" "$DSX_KERNEL_OUT/first.cpio"
+        run: bash dsx/kernel/linux/tests/disk.sh "$DSX_KERNEL_OUT/test-init/init" "$DSX_KERNEL_OUT/disk.erofs" "$DSX_KERNEL_OUT/first.cpio" "$DSX_KERNEL_OUT/data.img" "$DATA_KEY"
 
       - name: Upload the configuration
         uses: actions/upload-artifact@v4
@@ -144,6 +152,7 @@ jobs:
             .scratch/kernel-core/out/vmlinux
             .scratch/kernel-core/out/disk.erofs
             .scratch/kernel-core/out/first.cpio
+            .scratch/kernel-core/out/data.img
           if-no-files-found: error
           retention-days: 3
 
@@ -640,14 +649,20 @@ jobs:
           cp ../.scratch/kernel-core/out/disk.erofs "$RUNNER_TEMP/shared/"
           # And one it writes, which is empty.
           head -c 16384 /dev/zero > "$RUNNER_TEMP/shared/spare.img"
+          # And the ext4 of the guest's data, whose files hold their bytes in the folder
+          # "contents". The run in the container below finds what this one synced there.
+          cp ../.scratch/kernel-core/out/data.img "$RUNNER_TEMP/shared/"
+          mkdir -p "$RUNNER_TEMP/shared/contents"
+          # The same once more, for the run the host ends at once below.
+          cp -r "$RUNNER_TEMP/shared" "$RUNNER_TEMP/ended"
           status=0
           # The program of the host also answers on the network, at an address that is not the
           # guest's own.
           export PEER_ADDRESS="$RUNNER_TEMP/shared/peer.addr"
           # The program reads a line from its console: the host process is given it on its
-          # own input, which it passes to the kernel. A file in the folder is lost while the
-          # program has it mapped.
-          printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
+          # own input, which it passes to the kernel, after the key of the data's disk. A file
+          # in the folder is lost while the program has it mapped.
+          printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/shared" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/guest.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/guest.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
           if ! grep -q "Attempted to kill init! exitcode=0x00000700" "$RUNNER_TEMP/guest.txt"; then
@@ -754,6 +769,62 @@ jobs:
             echo "the file the program mapped is not in the host's folder as it wrote it" >&2
             exit 1
           fi
+          # The guest's data: what it wrote, synced, read back and removed.
+          for line in "init: a file of /data was written and synced" "init: /data read 8 MiB and the kernel kept none of it" "init: a mapped file of /data was read from the host many pages at a time" "init: /data's host files hold only cipher text" "init: a file of /data that was removed left its host file for the next"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/guest.txt"; then
+              echo "the guest's data did not do what it should: $line" >&2
+              exit 1
+            fi
+          done
+          # Neither the host's files of the data nor its ext4 hold what the program wrote.
+          if grep -rqa DSXPLAIN "$RUNNER_TEMP/shared/contents" "$RUNNER_TEMP/shared/data.img"; then
+            echo "the guest's data is on the host's disk as plain text" >&2
+            exit 1
+          fi
+          # Nor does the ext4's disk hold a name of it in plain text: the folder that is not
+          # encrypted, nor the one every ext4 has.
+          for name in the-thirty-ninth-checks-folder lost+found; do
+            if grep -qaF "$name" "$RUNNER_TEMP/shared/data.img"; then
+              echo "the disk of the guest's data holds the name $name in plain text" >&2
+              exit 1
+            fi
+          done
+
+      # The host ends the kernel's process at once, as a crash or a power cut of the host's
+      # own would, right after the guest said its fsync returned. The kernel started next
+      # finds the file with what was synced: ext4 says it is there, and its host file holds it.
+      - name: End the kernel at once after a sync, and start it again
+        working-directory: dsx
+        env:
+          ECHO_PIPE: '\\.\pipe\dsx.test.echo'
+        run: |
+          export PEER_ADDRESS="$RUNNER_TEMP/ended/peer.addr"
+          run() {
+            printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/lose.exe "$RUNNER_TEMP/ended" target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/ended" --memory 96 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img"
+          }
+          synced="init: a file of /data was written and synced"
+          # What the kernel prints is read as it comes. At the line, its process is ended with
+          # TerminateProcess: nothing of it runs after.
+          run 2>&1 | tee "$RUNNER_TEMP/ended.txt" | { grep -q -m 1 -F "$synced" && taskkill //F //IM dsx-process-kernel.exe; cat > /dev/null; } || true
+          cat "$RUNNER_TEMP/ended.txt"
+          if ! grep -q -F "$synced" "$RUNNER_TEMP/ended.txt"; then
+            echo "the guest did not get to syncing its file before it was ended" >&2
+            exit 1
+          fi
+          if grep -q "Attempted to kill init" "$RUNNER_TEMP/ended.txt"; then
+            echo "the kernel ended by itself before the host ended it" >&2
+            exit 1
+          fi
+          status=0
+          run > "$RUNNER_TEMP/again.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/again.txt"
+          echo "the host process ended with $status (124: it was still running after two minutes)"
+          for line in "init: what /data synced was there after the kernel ended" "Attempted to kill init! exitcode=0x00000700"; do
+            if ! grep -q "$line" "$RUNNER_TEMP/again.txt"; then
+              echo "what the guest synced before the host ended its kernel is not as it was: $line" >&2
+              exit 1
+            fi
+          done
 
       # The same, with the kernel's process and the guest processes in the host's container,
       # which refuses them the user's files. What goes in and comes out is as before.
@@ -770,10 +841,10 @@ jobs:
           # one to reach is elsewhere.
           rm "$RUNNER_TEMP/shared/peer.addr"
           python -I -c 'import socket, struct, sys; open(sys.argv[1], "wb").write(struct.pack("<H", 2) + struct.pack(">H", 443) + socket.inet_aton(socket.gethostbyname("github.com")) + bytes(8) + struct.pack("<H", 2) + struct.pack(">H", 123) + socket.inet_aton(socket.gethostbyname("time.cloudflare.com")) + bytes(8))' "$RUNNER_TEMP/shared/far.addr"
-          printf 'dsx\n' | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
+          printf '%sdsx\n' "$DATA_KEY" | ../.github/scripts/kernel/timed.sh 120 target/debug/examples/echo.exe dsx.test.echo target/debug/dsx-process-kernel.exe --inside dsx.test.kernel --disk-key data --link "echo=$ECHO_PIPE" --folder "shared=$RUNNER_TEMP/shared" --memory 8192 --first-files ../.scratch/kernel-core/out/first.cpio ../.scratch/kernel-core/out/vmlinux "hosted_disk=system=shared/disk.erofs hosted_disk_writable=spare=shared/spare.img hosted_disk_writable=data=shared/data.img" > "$RUNNER_TEMP/inside.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/inside.txt"
           echo "the host process ended with $status (124: it was still running after two minutes)"
-          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's"; do
+          for line in "Attempted to kill init! exitcode=0x00000700" "init: a guest program runs" "init: a word to a program of the host and back took" "init: a program of the host that started again was waited for and reached" "init: another computer answered" "init: another computer answered a datagram" "init: the host's resolver answered a name" "init: what goes through the host is counted, and kept back" "init: the host's proxy answered for the way" "init: a rule of the guest's own forbids a way, and its last rule leaves the host's" "init: what /data synced was there after the kernel ended"; do
             if ! grep -q "$line" "$RUNNER_TEMP/inside.txt"; then
               echo "the kernel's first program did not run to its end in the container" >&2
               exit 1

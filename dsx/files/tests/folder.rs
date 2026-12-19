@@ -2,7 +2,7 @@
 #![cfg(any(windows, target_os = "linux"))]
 
 use dsx_files::file_share::ninep::errno;
-use dsx_files::folder::{Folders, END, FILE, FOLDER, READ, WRITE};
+use dsx_files::folder::{Folders, DIRECT, END, FILE, FOLDER, READ, WRITE};
 use std::path::{Path, PathBuf};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -430,6 +430,44 @@ fn nfr9_bytes_that_are_cleared_take_no_room_on_the_disk() {
     assert!(after <= 256 << 10, "{after} bytes of the disk");
     let (reader, _) = folders.open(0, b"/word.txt", READ).unwrap();
     assert!(folders.clear(reader, 0, 1).is_err(), "only to be read");
+}
+
+#[test]
+fn fr51_a_file_opened_direct_goes_past_the_host_cache() {
+    const PAGE: usize = 4096;
+    let scratch = Scratch::new("direct");
+    let folders = scratch.folders();
+    folders.make(0, b"/contents", FILE).unwrap();
+    let (open, _) = folders
+        .open(0, b"/contents", READ | WRITE | DIRECT)
+        .unwrap();
+
+    // Room that begins at a multiple of a page, as the kernel's pages do.
+    let mut room = vec![0u8; 3 * PAGE];
+    let skip = room.as_ptr().align_offset(PAGE);
+    let page = &mut room[skip..skip + 2 * PAGE];
+    page.fill(0x5a);
+    assert_eq!(folders.write(open, PAGE as u64, &page[..PAGE]), Ok(PAGE));
+    folders.sync(open).unwrap();
+    page.fill(0);
+    assert_eq!(folders.read(open, PAGE as u64, &mut page[..PAGE]), Ok(PAGE));
+    assert!(page[..PAGE].iter().all(|&byte| byte == 0x5a));
+    let on_host = std::fs::read(scratch.0.join("shared/contents")).unwrap();
+    assert_eq!(on_host.len(), 2 * PAGE);
+    assert!(on_host[..PAGE].iter().all(|&byte| byte == 0));
+
+    // The host's cache is not between: it takes only whole sectors at their places, which a
+    // file read through the cache would take at any place. (Where in memory the bytes go is
+    // not checked: Linux takes any place a disk's controller can reach, one byte apart on
+    // some, and the kernel's pages begin at a page anyway.)
+    assert!(
+        folders.write(open, 1, &page[..PAGE]).is_err(),
+        "a write at byte 1"
+    );
+    assert!(
+        folders.write(open, 0, &page[..100]).is_err(),
+        "a write of 100 bytes"
+    );
 }
 
 /// How many bytes of the disk the file has.

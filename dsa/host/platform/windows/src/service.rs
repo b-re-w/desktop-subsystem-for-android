@@ -601,6 +601,17 @@ fn create_kernel_android(
     let user = config.user_vm(sid).map_err(|e| e.to_string())?;
     let (base, owner) = (user.config, sid.to_string());
     let (store, key_owner) = (settings_store(config), sid.to_string());
+    // The data disk's key comes from the KeyMint root key the user's credential store keeps,
+    // which the computer's hardware seals.
+    let keys_owner = sid.to_string();
+    let data_disk_key = Box::new(move || {
+        let root = crate::paths::user_root_of(&keys_owner)
+            .map_err(|why| format!("the user's DSA folder cannot be found ({why})"))?;
+        let keys: Arc<dyn dsa_host_core::host_keys::HostKeyStore> =
+            Arc::new(crate::credential_store::for_user(&keys_owner, &root.keys()));
+        let root = dsa_host_core::keymint_root::root_key(&keys)?;
+        Ok(dsa_host_core::data_disk::data_disk_key(&root))
+    });
     let launcher = crate::kernel_process::KernelLauncher::new(
         &user.vm_name,
         sid,
@@ -623,7 +634,8 @@ fn create_kernel_android(
             ) + &dsa_host_core::adb_keys::bootconfig(&crate::profile::adb_key_files(&key_owner))
                 + dsa_host_core::adb_links::BOOTCONFIG
         }),
-    );
+    )
+    .with_data_disk_key(data_disk_key);
     let guest = launcher.vm_id_slot();
     let identity = BootIdentity::new(
         Arc::new(FileDeviceIdentities::new(config.settings_dir())),

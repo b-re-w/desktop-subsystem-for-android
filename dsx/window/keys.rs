@@ -28,6 +28,8 @@ pub mod keycode {
     pub const DPAD_RIGHT: u32 = 22;
     pub const VOLUME_UP: u32 = 24;
     pub const VOLUME_DOWN: u32 = 25;
+    /// The keypad's Clear key.
+    pub const CLEAR: u32 = 28;
     pub const A: u32 = 29;
     pub const Z: u32 = 54;
     pub const COMMA: u32 = 55;
@@ -66,6 +68,8 @@ pub mod keycode {
     pub const SCROLL_LOCK: u32 = 116;
     pub const META_LEFT: u32 = 117;
     pub const META_RIGHT: u32 = 118;
+    /// The `fn` key.
+    pub const FUNCTION: u32 = 119;
     pub const SYSRQ: u32 = 120;
     pub const BREAK: u32 = 121;
     pub const MOVE_HOME: u32 = 122;
@@ -82,6 +86,7 @@ pub mod keycode {
     pub const NUMPAD_ADD: u32 = 157;
     pub const NUMPAD_DOT: u32 = 158;
     pub const NUMPAD_ENTER: u32 = 160;
+    pub const NUMPAD_EQUALS: u32 = 161;
     pub const VOLUME_MUTE: u32 = 164;
 
     /// The highest key code the guest defines today, with room for the ones it adds.

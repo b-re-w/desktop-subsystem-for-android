@@ -14,15 +14,20 @@
 //! service, which is not that user, starts it with their rights. What only the service may serve
 //! (Android's control channel, its log, KeyMint's root key) it serves on pipes of its own, which
 //! the kernel checks, and lets in the kernel's process alone.
+//!
+//! The disk Android's data is on is encrypted by the kernel with a key made from the KeyMint
+//! root key ([`dsa_host_core::data_disk`]). The service writes it at the start of the kernel's
+//! input, the only way into that process no other program has.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use dsa_host_core::host_keys::Secret;
 use dsa_host_core::session::{GuestExit, GuestLauncher};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_host_core::vsock_ports::device;
@@ -60,6 +65,10 @@ pub const APP_AUDIO: &str = "app-audio";
 /// line names the files in it (`hosted_disk=system=image/system.img`).
 const DISKS: &str = "image";
 
+/// The key of the disk Android's data is on, or why there is none, asked at each start that
+/// names that disk.
+pub type DataDiskKey = Box<dyn FnMut() -> Result<Secret, String> + Send>;
+
 /// How long the last of the console may take to come once the kernel has ended.
 const CONSOLE_DRAIN: Duration = Duration::from_secs(2);
 
@@ -71,6 +80,9 @@ pub struct KernelLauncher {
     user: String,
     config: ConfigSource,
     bootconfig: BootconfigSource,
+    /// Where the data disk's key comes from: none, and a start whose image names that disk
+    /// fails.
+    data_disk_key: Option<DataDiskKey>,
     /// `dsx-process-kernel`, beside the program of the guest's processes.
     program: PathBuf,
     disks: PathBuf,
@@ -204,6 +216,7 @@ fn arguments(
     disks: &Path,
     by_service: bool,
     apps: Option<&Path>,
+    data_disk: bool,
 ) -> Vec<String> {
     let mut arguments = vec![
         "--power-button".to_owned(),
@@ -230,6 +243,9 @@ fn arguments(
     }
     option("--icon-group", dsa_exe_resources::ICON_GROUP_ID.to_string());
     option("--folder", format!("{DISKS}={}", disks.display()));
+    if data_disk {
+        option("--disk-key", dsa_host_core::data_disk::DATA_DISK.to_owned());
+    }
     let links = (SERVICE_DEVICES.map(|device| (device, by_service)))
         .into_iter()
         .chain(USER_DEVICES.map(|device| (device, false)));
@@ -270,6 +286,7 @@ impl KernelLauncher {
             user: user.to_owned(),
             config,
             bootconfig,
+            data_disk_key: None,
             program: process.program.clone(),
             disks: process.disks.clone(),
             console_log,
@@ -279,6 +296,12 @@ impl KernelLauncher {
             report: None,
             started: false,
         }
+    }
+
+    /// Has the data disk's key come from `key` at each start that names that disk.
+    pub fn with_data_disk_key(mut self, key: DataDiskKey) -> KernelLauncher {
+        self.data_disk_key = Some(key);
+        self
     }
 
     /// Where the running guest is, for whoever listens for it.
@@ -293,6 +316,19 @@ impl KernelLauncher {
             .initrd
             .clone()
             .ok_or_else(dsa_host_core::start_failure::no_initrd)?;
+        // Android's data is never on the host's disk unencrypted: no key, no start.
+        let data_disk_key = match dsa_host_core::data_disk::names_data_disk(&vm.kernel_cmdline) {
+            true => Some(
+                match &mut self.data_disk_key {
+                    Some(key) => key(),
+                    None => Err("this host keeps no such key".to_owned()),
+                }
+                .map_err(|why| {
+                    format!("the key of the disk Android's data is on cannot be had: {why}")
+                })?,
+            ),
+            false => None,
+        };
         let own = crate::pipe::current_user_sid().map_err(|why| why.to_string())?;
         let by_service = own != self.user;
         let mut boot = BootFolder {
@@ -343,6 +379,7 @@ impl KernelLauncher {
             &self.disks,
             by_service,
             apps.as_deref(),
+            data_disk_key.is_some(),
         );
 
         let mut admitted = Admitted::open(KERNEL_CONTAINER, &self.user)?;
@@ -373,7 +410,14 @@ impl KernelLauncher {
         )));
         let no_pipe = |why| format!("the kernel's console could not be made: {why}");
         let (mut printed, output) = pipe().map_err(no_pipe)?;
-        let (input, power_button) = pipe().map_err(no_pipe)?;
+        let (input, mut power_button) = pipe().map_err(no_pipe)?;
+        // The key is the first of the input, which the pipe holds until the kernel reads it.
+        if let Some(key) = &data_disk_key {
+            power_button
+                .write_all(key.bytes())
+                .map_err(|why| format!("the kernel's input could not be written: {why}"))?;
+        }
+        drop(data_disk_key);
         // The programs that listen for the guest do so before it looks for them. The kernel runs
         // in this process's session (`Container::start_into`), where they tell it they listen.
         self.slot.set(Some(GuestAddress::Kernel(

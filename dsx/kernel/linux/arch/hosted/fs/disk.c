@@ -18,11 +18,22 @@
  * A disk the guest may write is named with hosted_disk_writable= in the same way. It has no DAX:
  * what is written goes to the host's file, and has reached the host's disk when a flush returns.
  * What the guest says it has no use for any more (a discard) is zeros then, and takes no room on
- * the host's disk.
+ * the host's disk. Its file is read and written past the host's cache, in whole pages, so what
+ * the kernel's cache has of it is in memory once.
+ *
+ * When the host has a key for such a disk (disk_key), every page of it is encrypted on the
+ * host's disk (AES-256-XTS, the page's number the tweak, with a key made for the disk from the
+ * host's), so nothing a file system keeps there, names and sizes included, is plain text on the
+ * host. A page that is all zeros on the host's disk was never written, or was discarded, and
+ * reads as zeros.
  */
 
 #define pr_fmt(fmt) "hosted_disk: " fmt
 
+#include <crypto/aes.h>
+#include <crypto/b128ops.h>
+#include <crypto/gf128mul.h>
+#include <crypto/sha2.h>
 #include <linux/bio.h>
 #include <linux/blkdev.h>
 #include <linux/dax.h>
@@ -33,6 +44,7 @@
 #include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/unaligned.h>
 #include <linux/xarray.h>
 
 #include <asm/host.h>
@@ -46,7 +58,13 @@ struct disk {
 	/* The place of each piece that is shown, by the piece's number in the file. */
 	struct xarray pieces;
 	struct mutex showing;
+	/* The keys of every page (data, tweaks), NULL for a disk the host has no key for. */
+	struct crypto_aes_ctx *cipher;
 };
+
+/* The most bytes one call moves through pages of its own. */
+#define BOUNCE_ORDER	4
+#define BOUNCE_SIZE	(PAGE_SIZE << BOUNCE_ORDER)
 
 /* Has the host show piece `number`, and returns its place, or an error. */
 static long piece_show(struct disk *disk, unsigned long number)
@@ -122,6 +140,129 @@ static const struct dax_operations disk_dax_operations = {
 	.zero_page_range	= disk_zero_page_range,
 };
 
+/*
+ * Encrypts or decrypts the `length` bytes at `bytes`, whole pages from byte `at` of the disk:
+ * AES-256-XTS, each page a unit whose number is its tweak. The kernel's AES library does it,
+ * which is there from the start, before the crypto API's algorithms are.
+ */
+static int disk_crypt(struct disk *disk, char *bytes, unsigned long at, unsigned long length,
+		      bool encrypt)
+{
+	unsigned long done, offset;
+
+	for (done = 0; done < length; done += PAGE_SIZE) {
+		u8 first[AES_BLOCK_SIZE] = {};
+		le128 tweak;
+
+		/* Never written, or discarded: zeros, as a disk without a key has them. */
+		if (!encrypt && !memchr_inv(bytes + done, 0, PAGE_SIZE))
+			continue;
+		put_unaligned_le64((at + done) >> PAGE_SHIFT, first);
+		aes_encrypt(&disk->cipher[1], first, first);
+		memcpy(&tweak, first, sizeof(tweak));
+		for (offset = 0; offset < PAGE_SIZE; offset += AES_BLOCK_SIZE) {
+			le128 *block = (le128 *)(bytes + done + offset);
+
+			le128_xor(block, block, &tweak);
+			if (encrypt)
+				aes_encrypt(&disk->cipher[0], (u8 *)block, (u8 *)block);
+			else
+				aes_decrypt(&disk->cipher[0], (u8 *)block, (u8 *)block);
+			le128_xor(block, block, &tweak);
+			gf128mul_x_ble(&tweak, &tweak);
+		}
+		memzero_explicit(&tweak, sizeof(tweak));
+	}
+	return 0;
+}
+
+/* Moves `length` bytes, whole pages, between `bytes` and the disk's file at byte `at`. */
+static int disk_move(struct disk *disk, char *bytes, unsigned long at, unsigned long length,
+		     bool write)
+{
+	long moved;
+
+	if (write)
+		moved = hosted_host->file_write(disk->open, at, bytes, length);
+	else
+		moved = hosted_host->file_read(disk->open, at, bytes, length);
+	if (moved != length)
+		return moved < 0 ? moved : -EIO;
+	return 0;
+}
+
+/*
+ * Whether every piece of `bio` begins at a page and is whole pages: the host's file then moves
+ * them itself, past its cache.
+ */
+static bool disk_whole_pages(struct bio *bio)
+{
+	struct bvec_iter iter;
+	struct bio_vec part;
+
+	bio_for_each_bvec(part, bio, iter)
+		if (!PAGE_ALIGNED(bvec_virt(&part)) || !PAGE_ALIGNED(part.bv_len))
+			return false;
+	return true;
+}
+
+/*
+ * Moves the bytes of `bio` between its pages and the disk's file through pages of this call's
+ * own: what is written to a disk with a key is encrypted there, and pieces that are not whole
+ * pages are put together there.
+ */
+static int disk_bounce(struct disk *disk, struct bio *bio, bool write)
+{
+	unsigned long at = bio->bi_iter.bi_sector << SECTOR_SHIFT;
+	unsigned long left = bio->bi_iter.bi_size;
+	struct bvec_iter iter = bio->bi_iter;
+	unsigned int order = BOUNCE_ORDER;
+	struct page *pages;
+	char *bounce;
+	int error = 0;
+
+	pages = alloc_pages(GFP_NOIO | __GFP_NORETRY | __GFP_NOWARN, order);
+	if (!pages) {
+		order = 0;
+		pages = alloc_page(GFP_NOIO);
+		if (!pages)
+			return -ENOMEM;
+	}
+	bounce = page_address(pages);
+	while (!error && left) {
+		unsigned long length = min(left, PAGE_SIZE << order), done;
+
+		if (!write) {
+			error = disk_move(disk, bounce, at, length, false);
+			if (!error && disk->cipher)
+				error = disk_crypt(disk, bounce, at, length, false);
+			if (error)
+				break;
+		}
+		for (done = 0; done < length;) {
+			struct bio_vec part = bio_iter_iovec(bio, iter);
+			unsigned int some = min_t(unsigned long, part.bv_len, length - done);
+
+			if (write)
+				memcpy(bounce + done, bvec_virt(&part), some);
+			else
+				memcpy(bvec_virt(&part), bounce + done, some);
+			bio_advance_iter_single(bio, &iter, some);
+			done += some;
+		}
+		if (write) {
+			if (disk->cipher)
+				error = disk_crypt(disk, bounce, at, length, true);
+			if (!error)
+				error = disk_move(disk, bounce, at, length, true);
+		}
+		at += length;
+		left -= length;
+	}
+	__free_pages(pages, order);
+	return error;
+}
+
 /* Moves the bytes of `bio` between its pages and the disk's file. Returns an error or 0. */
 static int disk_transfer(struct disk *disk, struct bio *bio, bool write)
 {
@@ -129,19 +270,54 @@ static int disk_transfer(struct disk *disk, struct bio *bio, bool write)
 	struct bvec_iter iter;
 	struct bio_vec part;
 
+	/* What is written to a disk with a key goes through pages of its own, encrypted. */
+	if ((write && disk->cipher) || !disk_whole_pages(bio))
+		return disk_bounce(disk, bio, write);
 	bio_for_each_bvec(part, bio, iter) {
 		char *bytes = bvec_virt(&part);
-		long moved;
+		int error = disk_move(disk, bytes, at, part.bv_len, write);
 
-		if (write)
-			moved = hosted_host->file_write(disk->open, at, bytes, part.bv_len);
-		else
-			moved = hosted_host->file_read(disk->open, at, bytes, part.bv_len);
-		if (moved != part.bv_len)
-			return moved < 0 ? moved : -EIO;
+		if (!error && disk->cipher)
+			error = disk_crypt(disk, bytes, at, part.bv_len, false);
+		if (error)
+			return error;
 		at += part.bv_len;
 	}
 	return 0;
+}
+
+/*
+ * The keys of the disk `name`, made for it from the one the host has: one for the data and one
+ * for the tweaks. NULL when the host has none for it.
+ */
+static struct crypto_aes_ctx * __init disk_cipher(const char *name)
+{
+	u8 secret[HOSTED_DISK_KEY], key[SHA512_DIGEST_SIZE];
+	struct crypto_aes_ctx *cipher;
+	long answer;
+	int error;
+
+	answer = hosted_host->disk_key(name, strlen(name), secret);
+	if (answer == -ENOENT)
+		return NULL;
+	if (answer)
+		return ERR_PTR(answer);
+	/* Two AES-256 keys, for this disk alone. */
+	hmac_sha512_usingrawkey(secret, sizeof(secret), name, strlen(name), key);
+	memzero_explicit(secret, sizeof(secret));
+	cipher = kmalloc_array(2, sizeof(*cipher), GFP_KERNEL);
+	error = -ENOMEM;
+	if (cipher) {
+		error = aes_expandkey(&cipher[0], key, AES_KEYSIZE_256);
+		if (!error)
+			error = aes_expandkey(&cipher[1], key + AES_KEYSIZE_256, AES_KEYSIZE_256);
+	}
+	memzero_explicit(key, sizeof(key));
+	if (error) {
+		kfree_sensitive(cipher);
+		return ERR_PTR(error);
+	}
+	return cipher;
 }
 
 /* Does what `bio` asks of the disk's file. Returns an error or 0. */
@@ -227,12 +403,22 @@ static int __init disk_add(struct device *parent, const char *name, const char *
 		return -ENOMEM;
 	xa_init(&disk->pieces);
 	mutex_init(&disk->showing);
-	error = file_find(path, writable ? HOSTED_READ | HOSTED_WRITE : HOSTED_READ, &about,
+	error = file_find(path,
+			  writable ? HOSTED_READ | HOSTED_WRITE | HOSTED_DIRECT : HOSTED_READ, &about,
 			  &disk->open);
 	if (error)
 		goto free;
 	disk->pages = about.size >> PAGE_SHIFT;
 	if (writable) {
+		disk->cipher = disk_cipher(name);
+		if (IS_ERR(disk->cipher)) {
+			error = PTR_ERR(disk->cipher);
+			disk->cipher = NULL;
+			goto close;
+		}
+		/* The host's file is moved in whole pages, past its cache. */
+		limits.logical_block_size = PAGE_SIZE;
+		limits.dma_alignment = PAGE_SIZE - 1;
 		limits.features |= BLK_FEAT_WRITE_CACHE | BLK_FEAT_FUA;
 		limits.max_hw_discard_sectors = UINT_MAX >> SECTOR_SHIFT;
 		limits.max_write_zeroes_sectors = UINT_MAX >> SECTOR_SHIFT;
@@ -275,6 +461,7 @@ undax:
 		put_dax(dax);
 	}
 close:
+	kfree_sensitive(disk->cipher);
 	hosted_host->file_close(disk->open);
 free:
 	kfree(disk);
