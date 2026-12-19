@@ -425,7 +425,8 @@ void __wrap_unpin_user_page_range_dirty_lock(struct page *page, unsigned long np
 	unsigned long at;
 
 	for (at = 0; at < npages; at++) {
-		struct page *one = nth_page(page, at);
+		/* By its frame number, which holds however the memmap is laid out. */
+		struct page *one = pfn_to_page(page_to_pfn(page) + at);
 		struct folio *folio = page_folio(one);
 		bool home = may_go_home(folio);
 
@@ -525,7 +526,7 @@ static unsigned long next_part(const struct iov_iter *from, size_t *length)
 		}
 	}
 	at = (unsigned long)part->iov_base + skip;
-	*length = min_t(size_t, iter_is_ubuf(from) ? from->count : part->iov_len - skip,
+	*length = min_t(size_t, iter_is_ubuf(from) ? iov_iter_count(from) : part->iov_len - skip,
 			PAGE_SIZE - offset_in_page(at));
 	return at;
 }
