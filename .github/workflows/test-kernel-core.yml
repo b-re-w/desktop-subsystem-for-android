@@ -264,9 +264,9 @@ jobs:
             exit 1
           fi
 
-      # The same kernel with nothing said starts its own /init. The architecture cannot run a
-      # guest process yet, so what is required is that the kernel gets to starting it; the
-      # rest is shown, and says which part of the architecture it stopped at.
+      # The same kernel with nothing said starts its own /init. The example runs no guest
+      # process, so what is required is that the kernel gets to starting it; the rest is shown,
+      # and says which part of the architecture it stopped at.
       - name: Start the kernel's first program
         working-directory: dsx
         run: |
@@ -284,6 +284,22 @@ jobs:
             echo "the kernel did not get to starting its first program" >&2
             exit 1
           fi
+
+      # The whole way on Linux: the kernel's process starts a host process for a program the
+      # test makes, the host process moves itself into the pages the kernel set aside for it,
+      # the program's code runs there, and its calls reach the kernel. The host process is
+      # static and position-independent, so it is linked with the C library inside it; the
+      # test runs in another profile, whose build of the package's programs leaves these be.
+      - name: Run a program in a guest process
+        working-directory: dsx
+        run: |
+          cargo build -q --release -p dsx-process --bin dsx-process-kernel
+          cargo rustc -q --release -p dsx-process --bin dsx-process-host -- -C target-feature=+crt-static
+          readelf -lh target/release/dsx-process-host | grep -E 'Type:|INTERP' || true
+          DSX_TEST_KERNEL_IMAGE="$DSX_KERNEL_OUT/vmlinux" \
+            DSX_TEST_PROCESS_KERNEL="$PWD/target/release/dsx-process-kernel" \
+            cargo test -q -p dsx-process --test guest_linux -- --ignored --exact --nocapture \
+            fr49_a_guest_program_runs_in_its_own_host_process_on_linux
 
       # The programs and test executables that the build linked are made again by the next run
       # in seconds and are the large part of the folder; the compiled dependencies stay.

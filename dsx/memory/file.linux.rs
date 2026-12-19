@@ -57,10 +57,9 @@ pub(crate) unsafe fn map_at(
     }
     let pages = (about.st_size as u64).div_ceil(PAGE) * PAGE;
     if at.checked_add(len).is_none_or(|end| end > pages) {
-        return Err(Error::new(
-            ErrorKind::UnexpectedEof,
-            "the pages are past the end of the file",
-        ));
+        // The pages are past the end of the file. No message: a guest process maps from a signal
+        // handler, which takes nothing from the program's allocator.
+        return Err(ErrorKind::UnexpectedEof.into());
     }
     // SAFETY: the caller's contract.
     unsafe { crate::own::map_fixed(guest, len, protection(access), libc::MAP_SHARED, file, at) }

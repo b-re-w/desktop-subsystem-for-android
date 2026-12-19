@@ -136,7 +136,7 @@ fn inside() {
     let mut frame: Frame = [0; dsx_syscall::channel::FRAME];
     frame[FRAME_RIP] = CODE_AT;
     frame[FRAME_RFLAGS] = 0x2;
-    channel.reply(Reply::SetFrame(Box::new(frame)));
+    channel.reply(Reply::SetFrame(frame));
     match channel.next() {
         Some(Request::Syscall(call)) => assert_eq!(call.number, GETPID),
         other => panic!("the code's system call was expected, not {other:?}"),
