@@ -68,6 +68,38 @@ do {									\
 		goto failed;						\
 } while (0)
 
+#ifdef CONFIG_HOSTED_ARM64
+#include <asm/processor.h>
+
+/*
+ * An ARM64 processor ignores the top byte of a program's addresses (TBI), where a program may keep
+ * a tag. The kernel finds the memory without it: the address with bit 55 copied into the top
+ * byte, which leaves the kernel's own addresses as they are.
+ */
+#define untagged_addr(addr)	({					\
+	u64 __addr = (__force u64)(addr);				\
+									\
+	__addr &= (u64)((s64)(__addr << 8) >> 8);			\
+	(__force __typeof__(addr))__addr;				\
+})
+
+/*
+ * Whether the current task's system calls may be given tagged addresses: a program that said so
+ * (PR_TAGGED_ADDR_ENABLE), and a kernel thread, which works for programs that may have.
+ */
+bool hosted_tagged_ok(void);
+
+#define __access_ok __access_ok
+static inline int __access_ok(const void __user *ptr, unsigned long size)
+{
+	unsigned long address = (unsigned long)ptr;
+
+	if (hosted_tagged_ok())
+		address = untagged_addr(address);
+	return size <= TASK_SIZE_MAX && address <= TASK_SIZE_MAX - size;
+}
+#endif
+
 #include <asm-generic/uaccess.h>
 
 #endif

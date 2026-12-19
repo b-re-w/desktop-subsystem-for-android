@@ -14,6 +14,7 @@
 #include <linux/errno.h>
 #include <linux/gfp.h>
 #include <linux/hw_breakpoint.h>
+#include <linux/prctl.h>
 #include <linux/ptrace.h>
 #include <linux/regset.h>
 #include <linux/sched.h>
@@ -304,7 +305,74 @@ static int debug_set(struct task_struct *task, const struct user_regset *regset,
 	return 0;
 }
 
-enum { GENERAL, FLOATING_POINT, TLS, BREAKPOINTS, WATCHPOINTS, SYSTEM_CALL };
+/*
+ * The bits of a program's pointer that pointer authentication signs, for data and for code: from
+ * the top of the 48 bits of its addresses to the top byte, which is the tag's (TBI).
+ */
+#define PAC_MASK	GENMASK_ULL(54, 48)
+
+static int pac_mask_get(struct task_struct *task, const struct user_regset *regset,
+			struct membuf to)
+{
+	struct user_pac_mask mask = { .data_mask = PAC_MASK, .insn_mask = PAC_MASK };
+
+	if (hosted_pac_get_enabled_keys(task) < 0)
+		return -EINVAL;
+	return membuf_write(&to, &mask, sizeof(mask));
+}
+
+static int pac_enabled_keys_get(struct task_struct *task, const struct user_regset *regset,
+				struct membuf to)
+{
+	long enabled = hosted_pac_get_enabled_keys(task);
+
+	if (enabled < 0)
+		return enabled;
+	return membuf_write(&to, &enabled, sizeof(enabled));
+}
+
+static int pac_enabled_keys_set(struct task_struct *task, const struct user_regset *regset,
+				unsigned int place, unsigned int count,
+				const void *from_kernel, const void __user *from_user)
+{
+	long enabled = hosted_pac_get_enabled_keys(task);
+	int error;
+
+	if (enabled < 0)
+		return enabled;
+	error = user_regset_copyin(&place, &count, &from_kernel, &from_user, &enabled, 0,
+				   sizeof(enabled));
+	if (error)
+		return error;
+	return hosted_pac_set_enabled_keys(task, PR_PAC_APIAKEY | PR_PAC_APIBKEY |
+					   PR_PAC_APDAKEY | PR_PAC_APDBKEY, enabled);
+}
+
+static int tagged_addr_ctrl_get(struct task_struct *task, const struct user_regset *regset,
+				struct membuf to)
+{
+	long control = hosted_get_tagged_addr_ctrl(task);
+
+	return membuf_write(&to, &control, sizeof(control));
+}
+
+static int tagged_addr_ctrl_set(struct task_struct *task, const struct user_regset *regset,
+				unsigned int place, unsigned int count,
+				const void *from_kernel, const void __user *from_user)
+{
+	long control = hosted_get_tagged_addr_ctrl(task);
+	int error;
+
+	error = user_regset_copyin(&place, &count, &from_kernel, &from_user, &control, 0, -1);
+	if (error)
+		return error;
+	return hosted_set_tagged_addr_ctrl(task, control);
+}
+
+enum {
+	GENERAL, FLOATING_POINT, TLS, BREAKPOINTS, WATCHPOINTS, SYSTEM_CALL, PAC_MASK_SET,
+	PAC_ENABLED_KEYS, TAGGED_ADDR_CTRL
+};
 
 static const struct user_regset regsets[] = {
 	[GENERAL] = {
@@ -354,6 +422,29 @@ static const struct user_regset regsets[] = {
 		.align = sizeof(int),
 		.regset_get = system_call_get,
 		.set = system_call_set,
+	},
+	[PAC_MASK_SET] = {
+		USER_REGSET_NOTE_TYPE(ARM_PAC_MASK),
+		.n = sizeof(struct user_pac_mask) / WORD,
+		.size = WORD,
+		.align = WORD,
+		.regset_get = pac_mask_get,
+	},
+	[PAC_ENABLED_KEYS] = {
+		USER_REGSET_NOTE_TYPE(ARM_PAC_ENABLED_KEYS),
+		.n = 1,
+		.size = sizeof(long),
+		.align = sizeof(long),
+		.regset_get = pac_enabled_keys_get,
+		.set = pac_enabled_keys_set,
+	},
+	[TAGGED_ADDR_CTRL] = {
+		USER_REGSET_NOTE_TYPE(ARM_TAGGED_ADDR_CTRL),
+		.n = 1,
+		.size = sizeof(long),
+		.align = sizeof(long),
+		.regset_get = tagged_addr_ctrl_get,
+		.set = tagged_addr_ctrl_set,
 	},
 };
 

@@ -40,6 +40,8 @@ struct thread_info {
 #define TIF_MEMDIE		8
 #define TIF_SINGLESTEP		9
 #define TIF_UPROBE		10
+/* The program passes tagged pointers to system calls (PR_TAGGED_ADDR_ENABLE), on ARM64. */
+#define TIF_TAGGED_ADDR		11
 
 #define _TIF_SIGPENDING		(1UL << TIF_SIGPENDING)
 #define _TIF_NEED_RESCHED	(1UL << TIF_NEED_RESCHED)
@@ -50,5 +52,6 @@ struct thread_info {
 #define _TIF_SECCOMP		(1UL << TIF_SECCOMP)
 #define _TIF_SINGLESTEP		(1UL << TIF_SINGLESTEP)
 #define _TIF_UPROBE		(1UL << TIF_UPROBE)
+#define _TIF_TAGGED_ADDR	(1UL << TIF_TAGGED_ADDR)
 
 #endif

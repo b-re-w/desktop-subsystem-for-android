@@ -31,13 +31,20 @@ void hosted_fork_registers(struct thread_struct *thread, const struct kernel_clo
 	memset(thread->ptrace_wps, 0, sizeof(thread->ptrace_wps));
 	thread->fault_address = 0;
 	thread->fault_code = 0;
+	/* The maker's keys, which its code signed the stack with, on a host thread of its own. */
+	thread->keys_given = false;
 }
 
-/* A program takes the place of the one the task ran: its thread pointers go with it. */
+/*
+ * A program takes the place of the one the task ran: its thread pointers go with it, it gets
+ * keys of its own, and it passes untagged pointers to system calls until it says otherwise.
+ */
 void hosted_thread_flush(struct task_struct *task)
 {
 	task->thread.tp_value = 0;
 	task->thread.tp2_value = 0;
+	hosted_keys_new(task);
+	clear_tsk_thread_flag(task, TIF_TAGGED_ADDR);
 }
 
 /*

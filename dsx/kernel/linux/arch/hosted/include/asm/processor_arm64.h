@@ -24,6 +24,12 @@
 #define HOSTED_DEBUG_WORDS	(2 * (HOSTED_BREAKPOINTS_MOST + HOSTED_WATCHPOINTS_MOST))
 
 /*
+ * The thread's pointer authentication keys, each low then high in the order APIA, APIB, APDA,
+ * APDB and APGA, as guest_keys gives them to the thread's host thread.
+ */
+#define HOSTED_KEY_WORDS	10
+
+/*
  * The thread's last exception as a signal's frame shows it (esr_context): what the processor
  * said of it (ESR, fault_code) and the address it was about (FAR, fault_address).
  *
@@ -32,6 +38,10 @@
  * whether any of it is on (kernel/hw_breakpoint_arm64.c). debug_skip: the thread runs one
  * instruction with none of them on, past a breakpoint or a watchpoint of perf's that it met.
  * debug_hit: a debugger's breakpoint or watchpoint was met, and is the debugger's signal.
+ *
+ * Its pointer authentication keys (keys), which of APIA, APIB, APDA and APDB sign and
+ * authenticate (keys_enabled, as PR_PAC_APIAKEY to PR_PAC_APDBKEY), and whether its host thread
+ * has them (keys_given). sve_inherit: PR_SVE_VL_INHERIT, which a new program keeps.
  */
 #define HOSTED_THREAD_CPU						\
 	unsigned long fault_address;					\
@@ -41,7 +51,11 @@
 	unsigned long debug_given[HOSTED_DEBUG_WORDS];			\
 	bool debug_any;							\
 	bool debug_skip;						\
-	bool debug_hit;
+	bool debug_hit;							\
+	unsigned long keys[HOSTED_KEY_WORDS];				\
+	unsigned long keys_enabled;					\
+	bool keys_given;						\
+	bool sve_inherit;
 
 #ifndef __ASSEMBLY__
 struct pt_regs;
@@ -65,6 +79,39 @@ struct task_struct;
  * exception masked, stepping exactly while the thread steps (kernel/signal_arm64.c).
  */
 u64 hosted_user_pstate(struct task_struct *task, u64 pstate);
+
+/*
+ * The thread's pointer authentication keys, which a new program gets afresh and a new thread
+ * gets from its maker, go to its host thread before it runs once they changed
+ * (kernel/abi_arm64.c).
+ */
+void hosted_keys_new(struct task_struct *task);
+void hosted_keys_prepare(struct task_struct *task);
+
+/*
+ * What prctl() answers on ARM64 (kernel/abi_arm64.c), as ARM64's Linux does on a processor with
+ * what the host's has and its compartments give: pointer authentication, SVE, and the tagged
+ * address ABI. SME is not given (kernel/cpu_arm64.c), so its calls fail as they do without it.
+ */
+long hosted_pac_reset_keys(struct task_struct *task, unsigned long keys);
+long hosted_pac_set_enabled_keys(struct task_struct *task, unsigned long keys,
+				 unsigned long enabled);
+long hosted_pac_get_enabled_keys(struct task_struct *task);
+#define PAC_RESET_KEYS(task, keys)		hosted_pac_reset_keys(task, keys)
+#define PAC_SET_ENABLED_KEYS(task, keys, enabled) \
+	hosted_pac_set_enabled_keys(task, keys, enabled)
+#define PAC_GET_ENABLED_KEYS(task)		hosted_pac_get_enabled_keys(task)
+
+int hosted_sve_set_vl(unsigned long arg);
+int hosted_sve_get_vl(void);
+#define SVE_SET_VL(arg)		hosted_sve_set_vl(arg)
+#define SVE_GET_VL()		hosted_sve_get_vl()
+
+long hosted_set_tagged_addr_ctrl(struct task_struct *task, unsigned long arg);
+long hosted_get_tagged_addr_ctrl(struct task_struct *task);
+#define SET_TAGGED_ADDR_CTRL(arg)	hosted_set_tagged_addr_ctrl(current, arg)
+#define GET_TAGGED_ADDR_CTRL()		hosted_get_tagged_addr_ctrl(current)
+
 #endif
 
 #endif

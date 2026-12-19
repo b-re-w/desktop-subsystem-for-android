@@ -37,6 +37,12 @@ struct pt_regs;
 static inline void hosted_step_prepare(struct pt_regs *regs)
 {
 }
+
+struct task_struct;
+/* x86-64 has no pointer authentication: a thread has no keys to give its host thread. */
+static inline void hosted_keys_prepare(struct task_struct *task)
+{
+}
 #endif
 
 #endif
