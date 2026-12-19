@@ -20,7 +20,7 @@
 //! that is no longer the current one.
 
 pub mod disk;
-pub use dsa_host_core::{erofs_read, lz4};
+pub use crate::{erofs_read, lz4};
 pub mod erofs_write;
 pub mod worker;
 
@@ -133,7 +133,7 @@ pub fn footer(disk_bytes: u64, sha256: &str) -> [u8; FOOTER_BYTES as usize] {
     f[36..40].copy_from_slice(b"Wi2k");
     f[40..48].copy_from_slice(&disk_bytes.to_be_bytes());
     f[48..56].copy_from_slice(&disk_bytes.to_be_bytes());
-    let (cylinders, heads, spt) = dsa_host_core::addon_disk::geometry(disk_bytes / 512);
+    let (cylinders, heads, spt) = crate::addon_disk::geometry(disk_bytes / 512);
     f[56..58].copy_from_slice(&cylinders.to_be_bytes());
     f[58] = heads;
     f[59] = spt;

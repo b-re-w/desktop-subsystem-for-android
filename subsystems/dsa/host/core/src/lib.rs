@@ -59,6 +59,10 @@
 //! - [`ime`]: text input through the host's input method in a task's window.
 //! - [`file_share`]: the user's host folders in the guest's shared storage, and the guest's
 //!   shared storage on the host.
+//! - [`direct_mapped`] and [`direct_mapped_disk`]: the image's system disk as the host keeps it,
+//!   uncompressed, so the guest maps its read-only files from the host's cache instead of keeping
+//!   a copy of its own; [`vhdx`]: the disks inside the image's dynamic VHDX files, which that copy
+//!   is made from.
 //! - [`erofs`]: erofs images, the read-only file systems the host hands the guest as one file.
 //! - [`erofs_read`]: reading the erofs file systems of Android's image, through [`read_at`].
 //! - [`disk_room`]: the room `/data` has on the host volume, which the session follows.
@@ -247,6 +251,8 @@ pub mod data_reset;
 pub mod device_crash;
 pub mod device_identity;
 pub mod diagnostics;
+pub mod direct_mapped;
+pub mod direct_mapped_disk;
 pub mod disk_room;
 pub mod erofs;
 pub mod erofs_read;
@@ -311,6 +317,7 @@ pub mod tasks;
 pub use dsx_base::ui_language;
 pub mod ui_text;
 pub mod update;
+pub mod vhdx;
 pub mod virtualization_fix;
 pub mod vsock_ports;
 pub mod widevine;

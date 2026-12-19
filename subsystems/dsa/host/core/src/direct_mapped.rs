@@ -30,7 +30,7 @@
 //!   disks below a boot device, and the guest kernel puts each persistent memory bus below a
 //!   platform device of its own, which the host adds to the list ([`kernel_cmdline`]);
 //! - the add-on images, which the guest then mounts from their own partitions on the add-on
-//!   disk ([`dsa_host_core::addon_disk::direct_mapped_bootconfig`]).
+//!   disk ([`crate::addon_disk::direct_mapped_bootconfig`]).
 //!
 //! An image from before the mode, or one whose copy this host does not make, has no usable
 //! description, so the host boots it normally ([`ImageSupport::from_image_dir`] finds none).
@@ -202,7 +202,7 @@ pub const MAPPED_PAGES_FLOOR_KB: u64 = 32 * 1024;
 pub const MAPPED_PAGES_GAP: Duration = Duration::from_secs(60);
 
 /// How often the log says what the give-backs did, at most: as often as the memory log.
-pub const MAPPED_PAGES_LOG_INTERVAL: Duration = dsa_host_core::memory::LOG_INTERVAL;
+pub const MAPPED_PAGES_LOG_INTERVAL: Duration = crate::memory::LOG_INTERVAL;
 
 /// Decides when the host takes the pages of the disks a VM maps directly out of the VM's
 /// working set, and what the log says of it.
@@ -280,10 +280,10 @@ impl MappedPagesTrim {
         let line = format!(
             "direct-mapped: gave back {} MiB of the mapped disks' pages from the VM's working set \
              in {} {} (they stay in the host's file cache); it holds {} MiB of them now",
-            dsa_host_core::memory::mib(self.given_back_kb),
+            crate::memory::mib(self.given_back_kb),
             self.trims,
             if self.trims == 1 { "pass" } else { "passes" },
-            dsa_host_core::memory::mib(after_kb)
+            crate::memory::mib(after_kb)
         );
         self.logged_at = Some(now);
         self.given_back_kb = 0;

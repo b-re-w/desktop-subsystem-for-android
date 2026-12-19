@@ -191,7 +191,7 @@ pub fn plan(reader: &mut Reader) -> Result<Plan, String> {
 }
 
 fn folder_data(entries: &[(Vec<u8>, u64, u8)]) -> Vec<u8> {
-    dsa_host_core::erofs::folder_blocks(
+    crate::erofs::folder_blocks(
         entries
             .iter()
             .map(|(name, nid, kind)| (name.as_slice(), *nid, *kind))
