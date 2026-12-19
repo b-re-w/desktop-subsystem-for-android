@@ -17,6 +17,11 @@ const PWRITE64: u64 = 18;
 const IOCTL_CALL: u64 = 16;
 const FUTEX: u64 = 202;
 const CLOCK_GETTIME: u64 = 228;
+const CLOCK_GETRES: u64 = 229;
+const CLOCK_SETTIME: u64 = 227;
+const GETTIMEOFDAY: u64 = 96;
+const SETTIMEOFDAY: u64 = 164;
+const TIME: u64 = 201;
 const OPENAT: u64 = 257;
 const LSEEK: u64 = 8;
 const MADVISE: u64 = 28;
@@ -262,23 +267,39 @@ fn fr49_only_the_clock_both_kernels_share_passes() {
     let list = List::first();
     let mut table = Table::new();
     let table = table.view();
-    // CLOCK_MONOTONIC and CLOCK_MONOTONIC_COARSE are the host's own.
-    assert_eq!(
-        decide(&list, &table, CLOCK_GETTIME, &[1, 0]),
-        Decision::Host
-    );
-    assert_eq!(
-        decide(&list, &table, CLOCK_GETTIME, &[6, 0]),
-        Decision::Host
-    );
-    // The wall clock, the clocks of processor time and the clock of the time since boot are the
-    // guest's.
-    for clock in [0, 2, 3, 4, 7] {
+    // CLOCK_REALTIME, CLOCK_MONOTONIC and their coarse forms are the host's own.
+    for clock in [0, 1, 5, 6] {
+        for number in [CLOCK_GETTIME, CLOCK_GETRES] {
+            assert_eq!(
+                decide(&list, &table, number, &[clock, 0]),
+                Decision::Host,
+                "call {number}, clock {clock}"
+            );
+        }
+    }
+    // The clocks of processor time, the raw monotonic clock and the clock of the time since boot
+    // are the guest's.
+    for clock in [2, 3, 4, 7] {
         assert_eq!(
             decide(&list, &table, CLOCK_GETTIME, &[clock, 0]),
             Decision::Guest,
             "clock {clock}"
         );
+    }
+    // The wall clock read by the older calls is the host's too, but the time zone is the one the
+    // guest's kernel was given.
+    assert_eq!(
+        decide(&list, &table, GETTIMEOFDAY, &[0x1000, 0]),
+        Decision::Host
+    );
+    assert_eq!(
+        decide(&list, &table, GETTIMEOFDAY, &[0x1000, 0x2000]),
+        Decision::Guest
+    );
+    assert_eq!(decide(&list, &table, TIME, &[0x1000]), Decision::Host);
+    // Setting it never passes.
+    for number in [SETTIMEOFDAY, CLOCK_SETTIME] {
+        assert_eq!(decide(&list, &table, number, &[0, 0]), Decision::Guest);
     }
 }
 

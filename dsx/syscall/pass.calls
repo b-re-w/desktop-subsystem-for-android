@@ -85,10 +85,15 @@ futex_requeue 456  456  host
 # itself, without this instruction, so here it is only ever the host's.
 restart_syscall 219 128 host
 
-# The clock the guest's kernel reads is the host's monotonic clock itself. Its wall clock and the
-# clocks of processor time are the guest's own.
-clock_gettime 228  113  host  if arg0 in 1,6
-clock_getres  229  114  host  if arg0 in 1,6
+# The clocks the guest's kernel reads are the host's own: its monotonic clock and its wall clock
+# (CLOCK_REALTIME, CLOCK_MONOTONIC and their coarse forms, 0, 1, 5 and 6). The clocks of
+# processor time and the time since boot are the guest's own. Setting the wall clock never
+# passes (NEVER in pass.rs). The time zone gettimeofday also gives is the one settimeofday set in
+# the guest's kernel, so a call that asks for it goes there.
+clock_gettime 228  113  host  if arg0 in 0,1,5,6
+clock_getres  229  114  host  if arg0 in 0,1,5,6
+gettimeofday  96   169  host  if arg1 == 0
+time          201  -    host
 
 # The host's scheduler runs every guest thread.
 sched_yield   24   124  host

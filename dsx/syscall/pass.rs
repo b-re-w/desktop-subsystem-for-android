@@ -69,8 +69,11 @@
 //!   so one queue holds all of a word's waiters. The wake the guest's kernel owes when a thread
 //!   ends (`CLONE_CHILD_CLEARTID`) is made on the host's queues too: the kernel clears the word,
 //!   and the thread's host code wakes it.
-//! - **The monotonic clock** is the host's: the guest's kernel reads the host's monotonic clock
-//!   as its own. The wall clock and the clocks of processor time are the guest kernel's.
+//! - **The monotonic clock and the wall clock** are the host's: the guest's kernel reads the
+//!   host's own as its own, so reading them (`clock_gettime` and `clock_getres` of
+//!   `CLOCK_REALTIME`, `CLOCK_MONOTONIC` and their coarse forms, `gettimeofday` without a time
+//!   zone, `time`) passes. Setting the wall clock, the time zone, the clocks of processor time
+//!   and the clock of the time since boot are the guest kernel's.
 //!
 //! # No check of the guest's is skipped
 //!
