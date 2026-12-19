@@ -466,14 +466,14 @@ mod tests {
         let files = [
             "widget_menu.rs",
             "widgets.rs",
-            "fluent_menu/mod.rs",
-            "fluent_menu/window.rs",
+            "fluent_menu.mingw.rs",
+            "fluent_menu/window.mingw.rs",
         ];
         let sources = [
             include_str!("widget_menu.rs"),
             include_str!("widgets.rs"),
-            include_str!("fluent_menu/mod.rs"),
-            include_str!("fluent_menu/window.rs"),
+            include_str!("../../../../../../dsx/window/compositor/fluent_menu.mingw.rs"),
+            include_str!("../../../../../../dsx/window/compositor/fluent_menu/window.mingw.rs"),
         ];
         for (file, source) in files.into_iter().zip(sources) {
             for call in &calls {

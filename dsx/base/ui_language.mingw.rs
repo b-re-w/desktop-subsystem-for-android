@@ -8,7 +8,7 @@
 //! language's ID (`GetUserDefaultUILanguage`) through [`from_langid`]. Every menu, notice,
 //! accessibility name and prompt of the Windows host asks it, so they all speak one language.
 
-pub use dsa_host_core::ui_language::UiLanguage;
+pub use super::UiLanguage;
 
 /// The interface language for a Windows language ID (LANGID), English when there is no
 /// translation for it.
@@ -109,7 +109,7 @@ fn preferred_names() -> Vec<String> {
         .collect()
 }
 
-pub use dsa_host_core::ui_text::fill;
+pub use crate::ui_text::fill;
 
 /// What is wrong with `text`, the `language` translation of `english` named `what`: empty,
 /// an em dash, or other `{}` placeholders than the English one. For the tests of every text.
@@ -119,7 +119,7 @@ pub fn translation_problem(
     english: &str,
     text: &str,
 ) -> Option<String> {
-    use dsa_host_core::ui_language::placeholders;
+    use super::placeholders;
     let tag = language.tag();
     if text.trim().is_empty() {
         return Some(format!("{what} is empty in {tag}"));

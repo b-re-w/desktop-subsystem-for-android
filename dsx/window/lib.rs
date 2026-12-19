@@ -56,6 +56,7 @@ pub mod accessibility;
 pub mod app_windows;
 pub mod compositor;
 pub mod drag;
+pub mod flyout;
 #[cfg(windows)]
 #[path = "foreground.mingw.rs"]
 pub mod foreground;
@@ -83,6 +84,9 @@ pub mod still_frames;
 pub mod tasks;
 pub mod text_edit;
 pub mod touch_gestures;
+#[cfg(windows)]
+#[path = "ui_automation.mingw.rs"]
+pub mod ui_automation;
 pub mod widget_stacks;
 pub mod widget_windows;
 pub mod widgets;

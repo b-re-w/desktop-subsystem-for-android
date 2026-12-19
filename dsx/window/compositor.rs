@@ -49,6 +49,15 @@ pub mod caption_names;
 pub mod caption_pieces;
 pub mod display_model;
 pub mod early_frames;
+#[cfg(windows)]
+#[path = "compositor/fluent.mingw.rs"]
+pub mod fluent;
+#[cfg(windows)]
+#[path = "compositor/fluent_dialog.mingw.rs"]
+pub mod fluent_dialog;
+#[cfg(windows)]
+#[path = "compositor/fluent_menu.mingw.rs"]
+pub mod fluent_menu;
 pub mod frame_buffers;
 pub mod frame_follow;
 pub mod frame_requests;

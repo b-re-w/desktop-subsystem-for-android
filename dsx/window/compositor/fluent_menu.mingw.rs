@@ -17,19 +17,22 @@
 //! tree (a Menu of MenuItems, so Narrator reads it) are in `window` and `automation`.
 
 #[cfg(windows)]
-pub(crate) mod automation;
+#[path = "fluent_menu/automation.mingw.rs"]
+pub mod automation;
 #[cfg(windows)]
+#[path = "fluent_menu/shadow.mingw.rs"]
 mod shadow;
 #[cfg(windows)]
+#[path = "fluent_menu/window.mingw.rs"]
 mod window;
 
 #[cfg(windows)]
-pub(crate) use window::{blit, work_area, WM_MENU_ACTION};
+pub use window::{blit, work_area, WM_MENU_ACTION};
 #[cfg(windows)]
 pub use window::{closed_by_key, forget_closed_by_key, row_art, show, Request};
 
 use super::fluent::{Argb, Canvas, MenuPalette};
-use super::widgets::{px_of_dip, ScreenRect};
+use crate::widget_windows::{px_of_dip, ScreenRect};
 
 /// Whether `typed` is the access key `key`, in either case and in any script (a Cyrillic or
 /// Vietnamese key as well as a Latin one).

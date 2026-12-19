@@ -195,7 +195,7 @@ pub mod start_menu;
 #[cfg(windows)]
 pub(crate) mod stop_event;
 pub mod ui_automation;
-pub mod ui_language;
+pub use dsx_base::ui_language::host as ui_language;
 pub mod uninstall;
 #[cfg(windows)]
 pub mod user_data_folder;
@@ -216,4 +216,4 @@ pub mod window_manager;
 #[cfg(windows)]
 pub use dsx_window::window_monitors;
 pub mod window_names;
-pub mod windows_build;
+pub use dsx_base::windows_build;

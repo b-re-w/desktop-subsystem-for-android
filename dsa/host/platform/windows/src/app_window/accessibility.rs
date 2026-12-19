@@ -2347,8 +2347,8 @@ fn display_language() -> UiLanguage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::Variant::{VT_BOOL, VT_I4};
     use std::sync::mpsc;
+    use windows::Win32::System::Variant::{VT_BOOL, VT_I4};
 
     #[test]
     fn fr18_the_mapping_uses_ui_automations_numbers() {

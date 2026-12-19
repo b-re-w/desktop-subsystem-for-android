@@ -39,9 +39,7 @@ pub mod committed;
 pub mod device_recovery;
 // The Windows calls behind the render GPU choice, in the shared device layer.
 pub use dsx_hal::render_gpu::host as display_gpu;
-pub mod fluent;
-pub mod fluent_dialog;
-pub mod fluent_menu;
+pub use dsx_window::compositor::{fluent, fluent_dialog, fluent_menu};
 pub mod frames;
 pub use dsx_hal::gamepads::host::game_input;
 pub mod gamepads;
