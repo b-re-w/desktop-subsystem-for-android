@@ -14,7 +14,10 @@
 //! belong to this program's user, and with `--service-link` to the host's own service: one that
 //! somebody else made there is closed again and the guest has no connection. The program can say
 //! whenever it begins to listen, also after it started again, and the guest's programs that wait
-//! for it are woken (`dsx_kernel::links::listening_again`).
+//! for it are woken (`dsx_kernel::links::listening_again`). A connection that finds the program's
+//! queue full waits for room, as one waits for a busy pipe on Windows: on Linux the program keeps
+//! what `listening_again` gives while it listens and says over it when it has room again
+//! (`Listening::has_room`).
 //!
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
 //! gives a page when it is first used. `--first-files` names an archive of the guest's first

@@ -3,12 +3,15 @@
 #![cfg(target_os = "linux")]
 
 use dsx_kernel::datagrams::{Wanted, AGAIN as NO_DATAGRAM};
-use dsx_kernel::links::{Keeper, Links, Program, BROKEN, BYTES, ENDED, MADE, SPACE};
+use dsx_kernel::links::{
+    listening_again, Keeper, Links, Listening, Program, BROKEN, BYTES, ENDED, MADE, SPACE,
+};
 use dsx_kernel::listens::AGAIN as NOBODY;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
@@ -170,6 +173,109 @@ fn fr49_a_program_that_listens_again_is_there_again() {
     let _listener = UnixListener::bind(&at).unwrap();
     dsx_kernel::links::listening_again(at.to_str().unwrap()).unwrap();
     guest.until(|| guest.links.presence(0) & 1 != 0);
+    let _ = std::fs::remove_file(&at);
+}
+
+/// A program of the host at `at`, kept by this test's user.
+fn program(name: &str, at: &Path) -> Program {
+    Program {
+        name: name.into(),
+        place: at.to_str().unwrap().into(),
+        keeper: Keeper::User,
+    }
+}
+
+/// A program of the host at `at` whose queue of connections holds one at most, and holds one.
+fn full(at: &Path) -> (UnixListener, UnixStream) {
+    let listener = UnixListener::bind(at).unwrap();
+    // SAFETY: the listener is open; Linux takes the new length of its queue.
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let first = UnixStream::connect(at).unwrap();
+    (listener, first)
+}
+
+/// The program says it listens, and the guest hears it: it had the program as there, so the
+/// program it had went away once.
+fn says_it_listens(guest: &Guest, at: &Path) -> Listening {
+    let line = listening_again(at.to_str().unwrap()).unwrap();
+    guest.until(|| guest.links.presence(0) == (1 << 1 | 1));
+    line
+}
+
+#[test]
+fn fr49_a_connection_to_a_program_whose_queue_is_full_waits_until_it_has_room() {
+    let at = place("full");
+    let guest = Guest::new(&[program("full", &at)]);
+    let (listener, _first) = full(&at);
+    let line = says_it_listens(&guest, &at);
+    let link = guest.links.open(b"full").unwrap();
+    // Neither taken nor refused: it waits.
+    assert_eq!(guest.links.state(link) & (MADE | ENDED), 0);
+    let (_taken, _) = listener.accept().unwrap();
+    assert!(line.has_room().unwrap(), "nobody asked the program");
+    assert_ne!(guest.wait(link, MADE | ENDED) & MADE, 0);
+    let (mut there, _) = listener.accept().unwrap();
+    guest.send(link, b"after the wait");
+    let mut came = [0; 14];
+    there.read_exact(&mut came).unwrap();
+    assert_eq!(&came, b"after the wait");
+    guest.links.close(link);
+    let _ = std::fs::remove_file(&at);
+}
+
+#[test]
+fn fr49_a_connection_given_up_while_it_waits_for_room_is_refused() {
+    let at = place("giveup");
+    let guest = Guest::new(&[program("giveup", &at)]);
+    let (listener, _first) = full(&at);
+    let line = says_it_listens(&guest, &at);
+    let link = guest.links.open(b"giveup").unwrap();
+    assert_eq!(guest.links.state(link) & (MADE | ENDED), 0);
+    guest.links.end(link);
+    let state = guest.wait(link, ENDED);
+    assert_eq!(state & MADE, 0);
+    assert_ne!(state & BROKEN, 0);
+    assert_eq!(guest.links.error(link), 0);
+    // The guest gave up, not the program: it is still there.
+    assert_eq!(guest.links.presence(0) & 1, 1);
+    guest.links.close(link);
+    // Once the program has room, only the connection asked for after it comes.
+    let (_taken, _) = listener.accept().unwrap();
+    assert!(line.has_room().unwrap(), "nobody asked the program");
+    let next = guest.links.open(b"giveup").unwrap();
+    assert_ne!(guest.wait(next, MADE | ENDED) & MADE, 0);
+    let _ = listener.accept().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let nobody = listener.accept().unwrap_err();
+    assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
+    guest.links.close(next);
+    let _ = std::fs::remove_file(&at);
+}
+
+#[test]
+fn fr49_a_full_program_that_never_says_when_it_has_room_refuses_at_once() {
+    let at = place("silent");
+    let guest = Guest::new(&[program("silent", &at)]);
+    let (_listener, _first) = full(&at);
+    let link = guest.links.open(b"silent").unwrap();
+    let state = guest.wait(link, ENDED);
+    assert_eq!(state & MADE, 0);
+    assert_ne!(state & BROKEN, 0);
+    let _ = std::fs::remove_file(&at);
+}
+
+#[test]
+fn fr49_a_connection_waiting_for_room_is_refused_when_the_program_ends() {
+    let at = place("ends");
+    let guest = Guest::new(&[program("ends", &at)]);
+    let (listener, first) = full(&at);
+    let line = says_it_listens(&guest, &at);
+    let link = guest.links.open(b"ends").unwrap();
+    assert_eq!(guest.links.state(link) & (MADE | ENDED), 0);
+    // As when its process ends: its sockets close, and so does what it said it listens over.
+    drop((listener, first, line));
+    let state = guest.wait(link, ENDED);
+    assert_eq!(state & MADE, 0);
     let _ = std::fs::remove_file(&at);
 }
 
