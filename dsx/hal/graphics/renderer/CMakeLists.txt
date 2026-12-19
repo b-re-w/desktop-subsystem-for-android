@@ -136,8 +136,15 @@ set(DSX_GFX_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_backend.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_display.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_memory.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_shared_memory.cpp")
+# What touches the host system's heaps and threads: one file for each host.
+if(WIN32)
+    list(APPEND DSX_GFX_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.mingw.cpp")
+elseif(APPLE)
+    list(APPEND DSX_GFX_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.macos.cpp")
+else()
+    list(APPEND DSX_GFX_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/dsx_gfx_heap_trim.linux.cpp")
+endif()
 
 # The renderer a subsystem ships: one static library its renderer program links, so the
 # installed renderer is a program the subsystem builds and no library sits beside it. It holds

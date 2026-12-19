@@ -61,12 +61,15 @@ class DeviceGoneTrimTests(unittest.TestCase):
         self.assertNotIn("EmptyWorkingSet", trim)
 
     def test_nfr1_every_heap_is_compacted_on_each_host(self):
-        heaps = read(HOST / "dsx_gfx_heap_trim.cpp")
-        self.assertIn("HeapCompact(heaps[i], 0);", heaps)
-        self.assertIn("malloc_trim(0);", heaps)
-        self.assertIn("malloc_zone_pressure_relief(nullptr, 0);", heaps)
-        self.assertIn("K32GetProcessMemoryInfo", heaps)
-        self.assertIn("dsx_gfx_heap_trim.cpp", read(HOST / "CMakeLists.txt"))
+        windows = read(HOST / "dsx_gfx_heap_trim.mingw.cpp")
+        self.assertIn("HeapCompact(heaps[i], 0);", windows)
+        self.assertIn("K32GetProcessMemoryInfo", windows)
+        self.assertIn("malloc_trim(0);", read(HOST / "dsx_gfx_heap_trim.linux.cpp"))
+        self.assertIn("malloc_zone_pressure_relief(nullptr, 0);",
+                      read(HOST / "dsx_gfx_heap_trim.macos.cpp"))
+        cmake = read(HOST / "CMakeLists.txt")
+        for host in ("mingw", "linux", "macos"):
+            self.assertIn(f"dsx_gfx_heap_trim.{host}.cpp", cmake)
 
     def test_nfr1_the_policy_has_its_test(self):
         self.assertIn("kSettle{2000}", read(INCLUDE / "dsx_device_gone_trim.h"))

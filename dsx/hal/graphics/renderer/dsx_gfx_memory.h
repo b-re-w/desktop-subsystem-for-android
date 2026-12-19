@@ -30,13 +30,13 @@ void dsx_gfx_memory_process_forget(uint64_t puid);
 void dsx_gfx_trim_work(void);
 
 /* Names the calling thread `name` (at most 15 characters), so a thread list and a test can tell
- * the renderer's own threads from the driver's (dsx_gfx_heap_trim.cpp). */
+ * the renderer's own threads from the driver's (dsx_gfx_heap_trim.<host>.cpp). */
 void dsx_gfx_name_thread(const char* name);
 
 /* The program's name dsx_gfx_set_program_name gave, or "dsx-gfx" (dsx_gfx_backend.cpp). */
 const char* dsx_gfx_program_name(void);
 
-/* The process's heaps (dsx_gfx_heap_trim.cpp): gives the free memory they keep committed back
+/* The process's heaps (dsx_gfx_heap_trim.<host>.cpp): gives the free memory they keep committed back
  * to the system, as far as each allocator can without moving anything. */
 void dsx_gfx_compact_heaps(void);
 /* The process's private committed bytes, or 0 where the system does not say. */
