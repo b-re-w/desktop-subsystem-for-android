@@ -4,7 +4,7 @@
 //! [--link <name>=<place>]... [--service-link <name>=<place>]... [--memory <MiB>] [--power-button]
 //! [--first-files <archive>] [--guest-name <name>] [--sound-name <name>]
 //! [--sound-identity <text>] [--app-audio <place>] [--app-programs <folder>] [--icon-group <id>]
-//! <kernel image> [command line]`. The process ends with the code the kernel halted with, or
+//! [--disk-key <disk>]... <kernel image> [command line]`. The process ends with the code the kernel halted with, or
 //! with 3 when its code faulted, after saying where.
 //!
 //! `--folder` gives the kernel a folder of the host, which it mounts by that name
@@ -18,6 +18,12 @@
 //! `--memory` says how much memory the kernel has, 64 MiB when it is not given. The host computer
 //! gives a page when it is first used. `--first-files` names an archive of the guest's first
 //! files, which the kernel unpacks before it starts its first program.
+//!
+//! `--disk-key` says that the kernel's writable disk of that name is encrypted, and that its key
+//! is the next 32 bytes of this program's input, before anything else there: the first disk's
+//! first, in the order the options are given. Whoever starts this program writes them into the
+//! pipe it gives it, so the key is never in a file or on a command line. The kernel takes it as
+//! it adds the disk, and this process forgets it then.
 //!
 //! With `--power-button` the end of this program's input is the machine's power button: the
 //! kernel is asked to power off, which ends the guest's programs and writes what is not on its
@@ -156,13 +162,14 @@ fn main() -> ExitCode {
                  [--memory <MiB>] [--power-button] [--first-files <archive>] \
                  [--guest-name <name>] [--sound-name <name>] [--sound-identity <text>] \
                  [--app-audio <place>] [--app-programs <folder>] [--icon-group <id>] \
-                 <kernel image> [command line]";
+                 [--disk-key <disk>]... <kernel image> [command line]";
     let mut container = None;
     let mut folders = Vec::new();
     let mut links = Vec::new();
     let mut memory: usize = 64;
     let mut power_button = false;
     let mut first_files = None;
+    let mut disk_keys: Vec<String> = Vec::new();
     let mut names = devices::Names {
         guest: "the guest".to_owned(),
         sound: "Guest".to_owned(),
@@ -185,6 +192,11 @@ fn main() -> ExitCode {
                 Some(())
             }
             Some("--first-files") => arguments.next().map(|file| first_files = Some(file)),
+            Some("--disk-key") => arguments
+                .next()
+                .and_then(|name| name.into_string().ok())
+                .filter(|name| (1..32).contains(&name.len()) && !name.contains(['/', '=']))
+                .map(|name| disk_keys.push(name)),
             Some(which @ ("--guest-name" | "--sound-name" | "--sound-identity")) => arguments
                 .next()
                 .and_then(|name| name.into_string().ok())
@@ -267,6 +279,10 @@ fn main() -> ExitCode {
             ]);
         }
         machine.extend(["--icon-group".to_owned(), names.icon_group.to_string()]);
+        // The program in the container reads the keys from the input, which it is given.
+        for disk in &disk_keys {
+            machine.extend(["--disk-key".to_owned(), disk.clone()]);
+        }
         return match inside(
             &name.to_string_lossy(),
             &machine,
@@ -305,6 +321,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // The keys come first on the input, before anything typed for the console.
+    for disk in &disk_keys {
+        use std::io::Read;
+        let mut key = [0u8; dsx_kernel::start::DISK_KEY];
+        if let Err(why) = std::io::stdin().lock().read_exact(&mut key) {
+            eprintln!("the key of the disk {disk} did not come on the input: {why}");
+            return ExitCode::from(2);
+        }
+        dsx_kernel::start::give_disk_key(disk, key);
+        key.fill(0);
+    }
     let devices = devices::Devices::new();
     let options = Options {
         memory: memory << 20,

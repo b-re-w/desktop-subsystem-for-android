@@ -255,6 +255,7 @@ pub struct HostTable {
     link_share:
         unsafe extern "sysv64" fn(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64,
     link_shares_gone: unsafe extern "sysv64" fn(cookies: *mut u64, capacity: u64) -> u64,
+    disk_key: unsafe extern "sysv64" fn(name: *const u8, length: u64, key: *mut u8) -> i64,
 }
 
 /// Why a thread left its code, as the kernel's `struct hosted_left` lays it out.
@@ -426,6 +427,40 @@ static INPUT: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
 /// is called from anywhere, and holds this while it raises the interrupt, so the kernel's
 /// time cannot end under it.
 static INPUT_TIME: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
+
+/// How many bytes the key of a disk is.
+pub const DISK_KEY: usize = 32;
+
+/// The keys of the writable disks, by the disk's name, until the kernel takes each.
+static DISK_KEYS: Mutex<Vec<(String, [u8; DISK_KEY])>> = Mutex::new(Vec::new());
+
+/// Gives the kernel the key of its writable disk `name`, which it encrypts every block of the
+/// disk with. The kernel takes it once, as it adds the disk, and this process forgets it then.
+pub fn give_disk_key(name: &str, key: [u8; DISK_KEY]) {
+    DISK_KEYS
+        .lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .push((name.to_owned(), key));
+}
+
+extern "sysv64" fn disk_key(name: *const u8, length: u64, key: *mut u8) -> i64 {
+    // SAFETY: the kernel passes a name of `length` bytes and room for a key, its own.
+    let name = unsafe { std::slice::from_raw_parts(name, length as usize) };
+    let mut keys = DISK_KEYS.lock().unwrap_or_else(|held| held.into_inner());
+    let Some(at) = keys.iter().position(|(given, _)| given.as_bytes() == name) else {
+        // ENOENT
+        return -2;
+    };
+    let (_, mut given) = keys.swap_remove(at);
+    // SAFETY: as above.
+    unsafe { std::ptr::copy_nonoverlapping(given.as_ptr(), key, DISK_KEY) };
+    // What stays of it in this process's memory is wiped.
+    for byte in &mut given {
+        // SAFETY: a byte of a local array; volatile so the wiping is not left out.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    0
+}
 
 /// Gives the kernel's console `bytes`, as if they were typed on it. They wait in this
 /// process until the kernel takes them: the kernel that runs now is told at once, and one
@@ -1955,6 +1990,7 @@ on_the_hosts_stack! {
     table_piece_own => piece_own;
     table_link_share => link_share;
     table_link_shares_gone => link_shares_gone;
+    table_disk_key => disk_key;
 }
 
 extern "sysv64" {
@@ -2079,6 +2115,7 @@ extern "sysv64" {
     fn table_piece_own(at: u64, space: u64);
     fn table_link_share(link: u64, pieces: *const u64, count: u64, cookie: u64) -> i64;
     fn table_link_shares_gone(cookies: *mut u64, capacity: u64) -> u64;
+    fn table_disk_key(name: *const u8, length: u64, key: *mut u8) -> i64;
 }
 
 // The kernel does not return, so leaving it is putting the stack pointer back to where
@@ -2337,6 +2374,7 @@ pub fn run_with(
         piece_own: table_piece_own,
         link_share: table_link_share,
         link_shares_gone: table_link_shares_gone,
+        disk_key: table_disk_key,
     };
     #[cfg(windows)]
     let pages_of_files = Shown::new(memory.clone());

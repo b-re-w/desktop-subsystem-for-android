@@ -18,7 +18,11 @@
  * the time it runs, where it is decrypted, into the program's memory: the kernel keeps none of
  * it. A page of a file that a program maps is in that program's memory, where the host puts it
  * as it puts a program's own pages; a page that several programs map is in the kernel's memory
- * once, for all of them. Writes go the same ways back.
+ * once, for all of them. A fault reads ahead as the kernel does for a mapped file (around the
+ * page, or on from where the last read ended, as many pages as the file's readahead allows, and
+ * only the page when faults seldom find the pages read ahead), and each page it reads goes into
+ * the faulting program's memory as the page itself does. Writes go the same ways back.
+ * /proc/self/mountstats says how many times the host's files were read.
  *
  * ext4 keeps the length of a file, and points at the host's file with it. What a write adds is
  * on the host's disk before ext4's length says it is there: the length grows when the file is
@@ -91,6 +95,8 @@
 #define PATH_ROOM	(CONTENTS_MAX + 40)
 /* Where fs-verity's descriptor is in the host's file: an attribute nobody else may use. */
 #define VERITY_PLACE	XATTR_TRUSTED_PREFIX "dsx.verity"
+/* How many faults that read may find no page read ahead before faults read only their page. */
+#define DATA_LOTSAMISS	100
 /* The flags of ext4's inode that this one has as well. */
 #define DATA_FLAGS	(S_SYNC | S_APPEND | S_IMMUTABLE | S_DIRSYNC | S_CASEFOLD)
 
@@ -113,6 +119,8 @@ struct data_fs {
 	/* The numbers whose host file is waiting to be emptied, which a new file waits for. */
 	struct xarray pending;
 	wait_queue_head_t released;
+	/* How many times the host's files were read. */
+	atomic_long_t reads;
 };
 
 struct data_inode {
@@ -565,6 +573,7 @@ static int data_read_pages(struct inode *inode, unsigned long host, pgoff_t inde
 		got = hosted_host->file_read(host, pos, page_address(page), length);
 		if (got < 0)
 			return got;
+		atomic_long_inc(&FS(inode->i_sb)->reads);
 	}
 	if (got < length)
 		memset(page_address(page) + got, 0, length - got);
@@ -945,22 +954,131 @@ static void data_place(struct vm_area_struct *vma, struct folio *folio, struct p
 	copy_highpage(folio_page(folio, 0), bytes);
 }
 
-static vm_fault_t data_fault(struct vm_fault *vmf)
+/*
+ * The pages a fault at page `index` reads, from `*start`, as the kernel's readahead picks them
+ * for a mapped file: the page alone where the program said its reads are random, or where most
+ * faults found no page read ahead; else as many pages as the file's readahead allows, on from
+ * where the last read ended when the fault is there or the program said its reads are in order,
+ * and around the page otherwise. Only pages of the mapping and of the file.
+ */
+static unsigned int data_window(struct vm_fault *vmf, pgoff_t pages, pgoff_t *start)
+{
+	struct vm_area_struct *vma = vmf->vma;
+	struct file_ra_state *ra = &vma->vm_file->f_ra;
+	pgoff_t index = vmf->pgoff, first = vma->vm_pgoff;
+	pgoff_t end = min_t(pgoff_t, first + vma_pages(vma), pages);
+	unsigned int size = ra->ra_pages;
+
+	*start = index;
+	if (vma->vm_flags & VM_RAND_READ || size <= 1)
+		return 1;
+	if (!(vma->vm_flags & VM_SEQ_READ) && index != ra->start + ra->size) {
+		if (READ_ONCE(ra->mmap_miss) > DATA_LOTSAMISS)
+			return 1;
+		*start = index - min_t(pgoff_t, index - first, size / 2);
+	}
+	ra->start = *start;
+	ra->size = min_t(pgoff_t, size, end - *start);
+	return ra->size;
+}
+
+/*
+ * Reads the `count` pages of the file from `start` that its cache does not have into new pages
+ * of the cache, each in the memory of the program that faulted. Returns an error when the page
+ * of the fault could not be had, else 0.
+ */
+static int data_read_window(struct vm_fault *vmf, pgoff_t start, unsigned int count)
 {
 	struct vm_area_struct *vma = vmf->vma;
 	struct inode *inode = file_inode(vma->vm_file);
 	struct address_space *mapping = inode->i_mapping;
 	struct data_inode *di = DI(inode);
-	pgoff_t index = vmf->pgoff;
-	struct folio *folio;
+	struct folio *folios[DATA_PAGES];
+	pgoff_t at = start, end = start + count;
 	struct page *bytes;
-	vm_fault_t ret;
+	unsigned int order;
+	int err = 0;
 	long host;
+
+	/* The bytes are decrypted in pages of the fault's own, and go where the folios' are. */
+	bytes = data_bounce(&order);
+	if (!bytes)
+		return -ENOMEM;
+	mutex_lock(&di->host_lock);
+	host = data_host(inode, false);
+	mutex_unlock(&di->host_lock);
+	if (host < 0) {
+		err = host;
+		goto out;
+	}
+	while (at < end) {
+		pgoff_t run = at;
+		unsigned int n = 0, i;
+		int failed = 0;
+
+		for (; run < end && n < (1U << order); run++) {
+			gfp_t gfp = run == vmf->pgoff ? mapping_gfp_mask(mapping) :
+							readahead_gfp_mask(mapping);
+			struct folio *folio = filemap_alloc_folio(gfp, 0);
+
+			if (!folio) {
+				failed = -ENOMEM;
+				break;
+			}
+			failed = filemap_add_folio(mapping, folio, run, gfp);
+			if (failed) {
+				folio_put(folio);
+				break;
+			}
+			folios[n++] = folio;
+		}
+		if (!n) {
+			/* A page the cache has already is passed over; the fault's own is a failure. */
+			if (run < end && run == vmf->pgoff && failed != -EEXIST) {
+				err = failed;
+				break;
+			}
+			at = run + 1;
+			continue;
+		}
+		failed = data_read_pages(inode, host, at, bytes, n, true);
+		for (i = 0; i < n; i++) {
+			if (!failed) {
+				data_place(vma, folios[i], bytes + i);
+				folio_mark_uptodate(folios[i]);
+			} else {
+				filemap_remove_folio(folios[i]);
+			}
+			folio_unlock(folios[i]);
+			folio_put(folios[i]);
+		}
+		if (failed && vmf->pgoff >= at && vmf->pgoff < at + n) {
+			err = failed;
+			break;
+		}
+		at += n;
+	}
+out:
+	__free_pages(bytes, order);
+	return err;
+}
+
+static vm_fault_t data_fault(struct vm_fault *vmf)
+{
+	struct file_ra_state *ra = &vmf->vma->vm_file->f_ra;
+	struct inode *inode = file_inode(vmf->vma->vm_file);
+	struct address_space *mapping = inode->i_mapping;
+	pgoff_t index = vmf->pgoff, pages, start;
+	bool read = false;
+	struct folio *folio;
+	unsigned int count;
+	vm_fault_t ret;
 	int err;
 
 	filemap_invalidate_lock_shared(mapping);
 again:
-	if (index >= DIV_ROUND_UP(i_size_read(inode), PAGE_SIZE)) {
+	pages = DIV_ROUND_UP(i_size_read(inode), PAGE_SIZE);
+	if (index >= pages) {
 		ret = VM_FAULT_SIGBUS;
 		goto out;
 	}
@@ -971,46 +1089,23 @@ again:
 			folio_put(folio);
 			goto again;
 		}
+		/* A page read ahead was used. */
+		if (!read && READ_ONCE(ra->mmap_miss))
+			WRITE_ONCE(ra->mmap_miss, ra->mmap_miss - 1);
 		vmf->page = folio_file_page(folio, index);
 		ret = VM_FAULT_LOCKED;
 		goto out;
 	}
-	folio = filemap_alloc_folio(mapping_gfp_mask(mapping), 0);
-	if (!folio) {
-		ret = VM_FAULT_OOM;
-		goto out;
-	}
-	err = filemap_add_folio(mapping, folio, index, mapping_gfp_mask(mapping));
+	if (READ_ONCE(ra->mmap_miss) < DATA_LOTSAMISS * 10)
+		WRITE_ONCE(ra->mmap_miss, ra->mmap_miss + 1);
+	count = data_window(vmf, pages, &start);
+	err = data_read_window(vmf, start, count);
 	if (err) {
-		folio_put(folio);
-		if (err == -EEXIST)
-			goto again;
 		ret = vmf_error(err);
 		goto out;
 	}
-	/* The bytes are decrypted in a page of the fault's own, and go where the folio's are. */
-	bytes = alloc_page(GFP_KERNEL);
-	err = -ENOMEM;
-	if (bytes) {
-		mutex_lock(&di->host_lock);
-		host = data_host(inode, false);
-		mutex_unlock(&di->host_lock);
-		err = host < 0 ? host : data_read_pages(inode, host, index, bytes, 1, true);
-	}
-	if (err) {
-		if (bytes)
-			__free_page(bytes);
-		filemap_remove_folio(folio);
-		folio_unlock(folio);
-		folio_put(folio);
-		ret = vmf_error(err);
-		goto out;
-	}
-	data_place(vma, folio, bytes);
-	__free_page(bytes);
-	folio_mark_uptodate(folio);
-	vmf->page = folio_file_page(folio, index);
-	ret = VM_FAULT_LOCKED;
+	read = true;
+	goto again;
 out:
 	filemap_invalidate_unlock_shared(mapping);
 	return ret;
@@ -2478,6 +2573,13 @@ static int data_show_options(struct seq_file *m, struct dentry *root)
 }
 
 /* ext4's own device, where quotas are asked for. */
+/* How many times the host's files were read, for /proc/self/mountstats. */
+static int data_show_stats(struct seq_file *m, struct dentry *root)
+{
+	seq_printf(m, "reads %ld", atomic_long_read(&FS(root->d_sb)->reads));
+	return 0;
+}
+
 static int data_show_devname(struct seq_file *m, struct dentry *root)
 {
 	seq_escape(m, FS(root->d_sb)->devname, " \t\n\\");
@@ -2494,6 +2596,7 @@ static const struct super_operations data_super_ops = {
 	.statfs		= data_statfs,
 	.show_options	= data_show_options,
 	.show_devname	= data_show_devname,
+	.show_stats	= data_show_stats,
 };
 
 static void data_fs_free(struct data_fs *fs)

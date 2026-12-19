@@ -107,9 +107,15 @@ config NR_CPUS
 config HOSTED_DISK
 	bool "Disks that are files of the host"
 	depends on BLOCK && FS_DAX
+	select CRYPTO
+	select CRYPTO_SKCIPHER
+	select CRYPTO_AES
+	select CRYPTO_XTS
+	select CRYPTO_LIB_SHA512
 	help
 	  Files in the folders the host shares can be disks to read only, named on the kernel's
-	  command line. A file system on one uses the host's own pages of the file.
+	  command line. A file system on one uses the host's own pages of the file. A disk the
+	  guest writes is encrypted with a key the host gives for it.
 
 config HOSTED_DATA
 	bool "The guest's data, with what its files hold in files of the host"
