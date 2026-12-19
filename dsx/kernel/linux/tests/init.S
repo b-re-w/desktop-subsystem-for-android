@@ -139,12 +139,15 @@
  * program that sends back what it is sent: 37. one is made, waited for or not, carries much at
  * once and one word, and ends in one direction and then the other. Where nobody takes a
  * connection the program hears so. Where the host gave the address of another computer, that one
- * answers. It finds a connection among those the kernel tells of, and ends it as one program may
- * another's. It also listens itself, and is told of who comes from elsewhere as of who comes from
+ * answers. It finds a connection and a socket for datagrams among those the kernel tells of, and
+ * ends each as one program may another's: the socket for datagrams then has no way out that it
+ * had. It also listens itself, and is told of who comes from elsewhere as of who comes from
  * within. Where the guest has a route of its own, the kernel goes by that and not by the host: one
  * that says there is no way there is the program's answer, and one over a device gives the socket
- * the address that the route names. It asks for a name, in a datagram and in a stream, and the
- * host's resolver answers, unless a program of the guest answers names itself.
+ * the address that the route names. A rule of its own that forbids a user every way is the answer
+ * too, and the last rule, for everything that no route took, leaves the way to the host. It asks
+ * for a name, in a datagram and in a stream, and the host's resolver answers, unless a program of
+ * the guest answers names itself.
  * A program of its control group is shown all of that as packets: it finds each byte counted, and
  * when it says no, nothing goes and nothing comes.
  *
@@ -260,6 +263,13 @@
 #define ECONNABORTED	103
 #define SOCK_DIAG_BY_FAMILY	20
 #define SOCK_DESTROY	21
+#define RTM_NEWRULE	32
+#define RTM_DELRULE	33
+#define FR_ACT_UNREACHABLE	7
+#define FRA_PRIORITY	6
+#define FRA_UID_RANGE	20
+#define ENETUNREACH	101
+#define EDESTADDRREQ	89
 #define NLMSG_ERROR	2
 #define NLMSG_DONE	3
 #define IFA_LOCAL	2
@@ -3671,10 +3681,71 @@ outsider:
 	movl	$(ended_line_end - ended_line), %edx
 	syscall
 
+	/* A socket for datagrams that the host connected, found and ended the same way. */
+	movb	$'<', %r15b
+	call	for_datagrams
+	leaq	peer(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	leaq	datagram_connections(%rip), %rsi
+	call	ask_about
+	leaq	text(%rip), %rbx
+1:	movb	$'>', %r15b
+	cmpw	$SOCK_DIAG_BY_FAMILY, 4(%rbx)
+	jne	not_outside
+	movw	22(%rbx), %ax		/* the other side's port */
+	cmpw	%ax, peer + 2(%rip)
+	je	2f
+	movl	(%rbx), %eax
+	addq	%rax, %rbx
+	subq	%rax, %r14
+	ja	1b
+	jmp	not_outside
+2:	leaq	20(%rbx), %rsi
+	leaq	datagram_connections + 24(%rip), %rdi
+	movl	$48, %ecx
+	rep movsb
+	movw	$SOCK_DESTROY, datagram_connections + 4(%rip)
+	movw	$5, datagram_connections + 6(%rip)	/* with an answer */
+	leaq	datagram_connections(%rip), %rsi
+	call	ask_about
+	movb	$':', %r15b
+	movslq	text + 16(%rip), %rax
+	cmpw	$NLMSG_ERROR, text + 4(%rip)
+	jne	not_outside
+	testq	%rax, %rax
+	jnz	not_outside
+	movb	$';', %r15b
+	xorl	%eax, %eax		/* read */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	cmpq	$-ECONNABORTED, %rax
+	jne	not_outside
+	/* The host's socket has no other side any more either: nothing goes without an address. */
+	movb	$'~', %r15b
+	movl	$1, %eax		/* write */
+	movq	%r12, %rdi
+	leaq	text(%rip), %rsi
+	movl	$8, %edx
+	syscall
+	cmpq	$-EDESTADDRREQ, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	datagrams_ended_line(%rip), %rsi
+	movl	$(datagrams_ended_line_end - datagrams_ended_line), %edx
+	syscall
+
 	/* Another computer, for a host whose container keeps its programs from each other. */
 far_away:
 	call	see_networks
 	call	see_routes
+	call	see_rules
 	call	ask_names
 	call	count_packets
 	call	connect_seen
@@ -4010,6 +4081,81 @@ see_routes:
 	movl	$1, %edi
 	leaq	routes_line(%rip), %rsi
 	movl	$(routes_line_end - routes_line), %edx
+	syscall
+	ret
+
+/*
+ * Rules of the guest's own, as Android's netd has them. One that says a user's programs reach
+ * nothing is the program's answer, as the kernel gives it, for IPv4 and IPv6. One that says so of
+ * everything no route of the guest took, as netd's last rule does, leaves the way to the host.
+ */
+see_rules:
+	movb	$'%', %r15b
+	leaq	rule_closed(%rip), %rsi
+	movl	$(rule_closed_end - rule_closed), %edx
+	call	add_route
+	leaq	rule_closed6(%rip), %rsi
+	movl	$(rule_closed6_end - rule_closed6), %edx
+	call	add_route
+	movb	$'&', %r15b
+	call	for_datagrams
+	leaq	elsewhere(%rip), %rsi
+	call	connect_datagrams
+	cmpq	$-ENETUNREACH, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movb	$'*', %r15b
+	movl	$41, %eax		/* socket */
+	movl	$AF_INET6, %edi
+	movl	$SOCK_DGRAM, %esi
+	xorl	%edx, %edx
+	syscall
+	movq	%rax, %r12
+	movl	$42, %eax		/* connect */
+	movq	%r12, %rdi
+	leaq	elsewhere6(%rip), %rsi
+	movl	$28, %edx
+	syscall
+	cmpq	$-ENETUNREACH, %rax
+	jne	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	/* The last rule alone. */
+	movb	$'-', %r15b
+	leaq	rule_last(%rip), %rsi
+	movl	$(rule_last_end - rule_last), %edx
+	call	add_route
+	movw	$RTM_DELRULE, rule_closed + 4(%rip)
+	movw	$5, rule_closed + 6(%rip)	/* with an answer */
+	leaq	rule_closed(%rip), %rsi
+	movl	$(rule_closed_end - rule_closed), %edx
+	call	add_route
+	movb	$'@', %r15b
+	call	for_datagrams
+	leaq	elsewhere(%rip), %rsi
+	call	connect_datagrams
+	jnz	not_outside
+	movl	$3, %eax		/* close */
+	movq	%r12, %rdi
+	syscall
+	movb	$'^', %r15b
+	movw	$RTM_DELRULE, rule_last + 4(%rip)
+	movw	$5, rule_last + 6(%rip)
+	leaq	rule_last(%rip), %rsi
+	movl	$(rule_last_end - rule_last), %edx
+	call	add_route
+	movw	$RTM_DELRULE, rule_closed6 + 4(%rip)
+	movw	$5, rule_closed6 + 6(%rip)
+	leaq	rule_closed6(%rip), %rsi
+	movl	$(rule_closed6_end - rule_closed6), %edx
+	call	add_route
+	movl	$1, %eax		/* write */
+	movl	$1, %edi
+	leaq	rules_line(%rip), %rsi
+	movl	$(rules_line_end - rules_line), %edx
 	syscall
 	ret
 
@@ -4524,6 +4670,10 @@ is_answer:
 
 /* Asks what `connections` says. The answer goes to `text`, and its length to r14. */
 ask_connections:
+	leaq	connections(%rip), %rsi
+/* Asks what the 72 bytes at rsi say, as above. */
+ask_about:
+	movq	%rsi, %r10
 	movl	$41, %eax		/* socket */
 	movl	$AF_NETLINK, %edi
 	movl	$SOCK_RAW, %esi
@@ -4532,7 +4682,7 @@ ask_connections:
 	movq	%rax, %r13
 	movl	$1, %eax		/* write */
 	movq	%r13, %rdi
-	leaq	connections(%rip), %rsi
+	movq	%r10, %rsi
 	movl	$72, %edx
 	syscall
 	cmpq	$72, %rax
@@ -5923,6 +6073,12 @@ group_line_end:
 ended_line:
 	.ascii	"init: a connection ended when another program ended it\n"
 ended_line_end:
+datagrams_ended_line:
+	.ascii	"init: datagrams through the host ended when another program ended them\n"
+datagrams_ended_line_end:
+rules_line:
+	.ascii	"init: a rule of the guest's own forbids a way, and its last rule leaves the host's\n"
+rules_line_end:
 asked_line:
 	.ascii	"init: the host's resolver answered a name\n"
 asked_line_end:
@@ -5964,6 +6120,61 @@ connections:
 	.byte	AF_INET, 6, 0, 0
 	.long	1 << 1
 	.skip	48
+/* All UDP sockets of IPv4 that are connected. */
+datagram_connections:
+	.long	72
+	.short	SOCK_DIAG_BY_FAMILY, 0x301
+	.long	1, 0
+	.byte	AF_INET, 17, 0, 0
+	.long	1 << 1
+	.skip	48
+/*
+ * RTM_NEWRULE, with an answer, as netd has them: the programs of user 0 reach nothing, and nothing
+ * reaches what no rule before it took. RTM_DELRULE takes each away again.
+ */
+rule_closed:
+	.long	rule_closed_end - rule_closed
+	.short	RTM_NEWRULE, 0x605
+	.long	1, 0
+	.byte	AF_INET, 0, 0, 0, 0, 0, 0, FR_ACT_UNREACHABLE
+	.long	0
+	.short	8, FRA_PRIORITY
+	.long	100
+	.short	12, FRA_UID_RANGE
+	.long	0, 0
+rule_closed_end:
+rule_closed6:
+	.long	rule_closed6_end - rule_closed6
+	.short	RTM_NEWRULE, 0x605
+	.long	1, 0
+	.byte	AF_INET6, 0, 0, 0, 0, 0, 0, FR_ACT_UNREACHABLE
+	.long	0
+	.short	8, FRA_PRIORITY
+	.long	100
+	.short	12, FRA_UID_RANGE
+	.long	0, 0
+rule_closed6_end:
+rule_last:
+	.long	rule_last_end - rule_last
+	.short	RTM_NEWRULE, 0x605
+	.long	1, 0
+	.byte	AF_INET, 0, 0, 0, 0, 0, 0, FR_ACT_UNREACHABLE
+	.long	0
+	.short	8, FRA_PRIORITY
+	.long	200
+rule_last_end:
+/* Addresses kept for documents, which no route of the guest's own leads to: port 9 of each. */
+elsewhere:
+	.short	AF_INET, 0x0900
+	.byte	192, 0, 2, 7
+	.quad	0
+elsewhere6:
+	.short	AF_INET6, 0x0900
+	.long	0
+	.byte	0x3f, 0xff, 0, 0
+	.quad	0
+	.byte	0, 0, 0, 7
+	.long	0
 /*
  * RTM_NEWROUTE, with an answer, into the main table. Each is for a block that no network has: it is
  * kept for documents.
