@@ -16,8 +16,10 @@
  * reading or writing another process's memory. A page the kernel pinned to use for longer
  * (process_vm_readv, a disk's transfer straight to a program, io_uring's buffers) goes back into
  * the process's memory once the last pin goes (see unpinned()), and so does one a plain
- * get_user_pages() took (see after_get()). vmsplice copies what it is given rather than taking
- * the program's pages into a pipe.
+ * get_user_pages() took (see after_get()). A page that a process lends the kernel that way again
+ * and again stays in a piece of the kernel's memory that holds pages of that process alone (see
+ * lent_again()). vmsplice copies what it is given rather than taking the program's pages into a
+ * pipe.
  */
 
 #include <linux/cacheflush.h>
@@ -29,21 +31,25 @@
 #include <linux/highmem.h>
 #include <linux/llist.h>
 #include <linux/mempool.h>
+#include <linux/migrate.h>
 #include <linux/mm.h>
 #include <linux/mmap_lock.h>
 #include <linux/pipe_fs_i.h>
 #include <linux/preempt.h>
+#include <linux/rcupdate.h>
 #include <linux/rmap.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
 #include <linux/sched/signal.h>
 #include <linux/slab.h>
+#include <linux/spinlock.h>
 #include <linux/splice.h>
 #include <linux/swap.h>
 #include <linux/syscalls.h>
 #include <linux/task_work.h>
 #include <linux/uio.h>
 #include <linux/workqueue.h>
+#include <linux/xarray.h>
 
 #include <asm/host.h>
 #include <asm/own.h>
@@ -144,12 +150,17 @@ struct folio *vma_alloc_zeroed_movable_folio(struct vm_area_struct *vma, unsigne
 	return folio;
 }
 
+static void own_page_freed(unsigned long pfn);
+
 void arch_free_page(struct page *page, int order)
 {
 	unsigned long at = page_to_pfn(page) << PAGE_SHIFT;
 	struct hosted_owner *owner = owner_of(at);
 	unsigned long number;
 
+	/* A page given from a piece of a process's is freed alone, as it was given. */
+	if (!order)
+		own_page_freed(page_to_pfn(page));
 	if (!owner)
 		return;
 	for (number = 0; number < 1UL << order; number++) {
@@ -271,6 +282,16 @@ static struct mapped_at mapping_of(struct folio *folio)
 	return at;
 }
 
+/*
+ * Whether somebody besides what maps `folio` and the caller holds it: they are not done with it
+ * yet. A compare of two counts, which takes no lock, maps nothing and copies nothing, so a page
+ * that is still held costs next to nothing each time it is looked at again.
+ */
+static bool held_elsewhere(struct folio *folio)
+{
+	return folio_ref_count(folio) != folio_expected_ref_count(folio) + 1;
+}
+
 /* What became of a page that was to go home. */
 enum home {
 	/* It went, or it is no page of one process's own any more. */
@@ -294,12 +315,14 @@ static enum home go_home(struct folio *folio)
 	struct mapped_at at;
 	int expected;
 
+	if (held_elsewhere(folio))
+		return HOME_HELD;
 	folio_lock(folio);
 	at = mapping_of(folio);
 	if (!at.mm)
 		goto unlock;
-	/* What the mapping holds, and the caller: anybody else is not done with it yet. */
-	if (folio_ref_count(folio) != folio_expected_ref_count(folio) + 1) {
+	/* Once more with the folio locked, as the move needs it. */
+	if (held_elsewhere(folio)) {
 		result = HOME_HELD;
 		goto put;
 	}
@@ -352,10 +375,13 @@ static void send_home(struct work_struct *work)
 	}
 }
 
+static bool in_own_piece(struct folio *folio, struct mm_struct *mm);
+
 /* Holds `folio` to send it home after a pin of it ends, when it may go. */
 static bool may_go_home(struct folio *folio)
 {
-	if (!one_process_here(folio))
+	/* A page in a piece of its process's is in that process's memory already. */
+	if (!one_process_here(folio) || in_own_piece(folio, NULL))
 		return false;
 	folio_get(folio);
 	return true;
@@ -483,13 +509,315 @@ void __wrap_unpin_folios(struct folio **folios, unsigned long nfolios)
 }
 
 /*
+ * Pieces of the kernel's memory that hold pages of one process alone. A page that a process
+ * lends the kernel again and again (a FUSE server's buffer, which every request is read into)
+ * would go home after each time and be brought back for the next: two copies of the page, and
+ * two waits for the process, each time. So a page that went home after it was lent, and is lent
+ * once more, moves into such a piece instead and stays there. Only that process and the kernel
+ * map the piece, so it is still that process's memory: the host counts it as the process's own
+ * (piece_own), and lending the page again moves nothing.
+ *
+ * A piece is a block of the kernel's allocator, of the size the host gives a process at once
+ * (HOSTED_PIECE_SHIFT). Its pages go to the process one at a time, and those not given yet stay
+ * the piece's. A page the process frees goes back to the allocator, which may hand it to anybody,
+ * so the piece is let go then: the pages not given go back too, and the process's other pages
+ * there move into another piece the next time it lends them. One that a page leaves when the
+ * kernel moves it is let go the same way, and all of a process's go when it ends.
+ */
+#define PIECE_ORDER	(HOSTED_PIECE_SHIFT - PAGE_SHIFT)
+#define PIECE_PAGES	(1UL << PIECE_ORDER)
+
+struct own_piece {
+	/* On its address space's list (mm->context.pieces), under own_pieces_lock. */
+	struct list_head node;
+	struct llist_node leaving;
+	struct rcu_head rcu;
+	/* The address space whose pages it holds; NULL once it is let go. Under own_pieces_lock. */
+	struct mm_struct *mm;
+	/* Its first page. */
+	unsigned long pfn;
+	/* A bit for each page not given yet. Under own_pieces_lock. */
+	unsigned long kept;
+	/* A bit for each page given to the process. */
+	unsigned long given;
+	/* Bit 0 once it is to be let go. */
+	unsigned long gone;
+};
+
+/* Every piece, by its first page's frame number over PIECE_PAGES. */
+static DEFINE_XARRAY_FLAGS(own_pieces, XA_FLAGS_LOCK_IRQ);
+static DEFINE_SPINLOCK(own_pieces_lock);
+/* Pieces that a page of left, for a work item to let go: a page may be freed anywhere. */
+static LLIST_HEAD(pieces_to_let_go);
+static void let_go_left(struct work_struct *work);
+static DECLARE_WORK(pieces_to_let_go_work, let_go_left);
+
+static_assert(PIECE_PAGES <= BITS_PER_LONG);
+
+/* Whether `folio` is in a piece of `mm`'s, or of any address space's with `mm` NULL. */
+static bool in_own_piece(struct folio *folio, struct mm_struct *mm)
+{
+	struct own_piece *piece;
+	bool in;
+
+	if (xa_empty(&own_pieces))
+		return false;
+	rcu_read_lock();
+	piece = xa_load(&own_pieces, folio_pfn(folio) >> PIECE_ORDER);
+	in = piece && !test_bit(0, &piece->gone) && (!mm || READ_ONCE(piece->mm) == mm);
+	rcu_read_unlock();
+	return in;
+}
+
+/* `piece`, which is off its address space's list, goes: the host is told, its pages go back. */
+static void let_go(struct own_piece *piece)
+{
+	unsigned long flags;
+	unsigned long index;
+
+	xa_lock_irqsave(&own_pieces, flags);
+	__xa_erase(&own_pieces, piece->pfn >> PIECE_ORDER);
+	xa_unlock_irqrestore(&own_pieces, flags);
+	hosted_host->piece_own(piece->pfn << PAGE_SHIFT, 0);
+	for_each_set_bit(index, &piece->kept, PIECE_PAGES)
+		__free_page(pfn_to_page(piece->pfn + index));
+	kfree_rcu(piece, rcu);
+}
+
+/* Takes `piece` off its address space's list, when it is still on it. */
+static void take_off(struct own_piece *piece)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&own_pieces_lock, flags);
+	if (piece->mm) {
+		list_del(&piece->node);
+		piece->mm = NULL;
+	}
+	spin_unlock_irqrestore(&own_pieces_lock, flags);
+}
+
+static void let_go_left(struct work_struct *work)
+{
+	struct llist_node *list = llist_del_all(&pieces_to_let_go);
+	struct own_piece *piece, *next;
+
+	/*
+	 * Each was marked gone here first, so it is this work's to let go, also when
+	 * hosted_own_pieces_end() took it off already.
+	 */
+	llist_for_each_entry_safe(piece, next, list, leaving) {
+		take_off(piece);
+		let_go(piece);
+	}
+}
+
+/* The page `pfn` was freed. A piece it was given from is not one process's alone any more. */
+static void own_page_freed(unsigned long pfn)
+{
+	struct own_piece *piece;
+
+	if (xa_empty(&own_pieces))
+		return;
+	rcu_read_lock();
+	piece = xa_load(&own_pieces, pfn >> PIECE_ORDER);
+	if (piece && test_bit(pfn - piece->pfn, &piece->given) &&
+	    !test_and_set_bit(0, &piece->gone)) {
+		llist_add(&piece->leaving, &pieces_to_let_go);
+		schedule_work(&pieces_to_let_go_work);
+	}
+	rcu_read_unlock();
+}
+
+void hosted_own_pieces_end(struct mm_struct *mm)
+{
+	struct own_piece *piece, *next;
+	unsigned long flags;
+	LIST_HEAD(ending);
+
+	spin_lock_irqsave(&own_pieces_lock, flags);
+	list_for_each_entry_safe(piece, next, &mm->context.pieces, node) {
+		list_del(&piece->node);
+		piece->mm = NULL;
+		/* One that a page left already waits for the work item, which lets it go. */
+		if (!test_and_set_bit(0, &piece->gone))
+			list_add(&piece->node, &ending);
+	}
+	spin_unlock_irqrestore(&own_pieces_lock, flags);
+	list_for_each_entry_safe(piece, next, &ending, node)
+		let_go(piece);
+}
+
+/* A page of a piece of `mm`'s, for a page of `mm`'s to move to. NULL when there is none. */
+static struct folio *own_piece_page(struct mm_struct *mm)
+{
+	struct own_piece *piece = NULL, *one;
+	unsigned long flags;
+	unsigned long index;
+	struct folio *folio;
+	struct page *pages;
+
+	if (!mm->context.space)
+		return NULL;
+	spin_lock_irqsave(&own_pieces_lock, flags);
+	list_for_each_entry(one, &mm->context.pieces, node) {
+		if (one->kept && !test_bit(0, &one->gone)) {
+			piece = one;
+			break;
+		}
+	}
+	if (piece)
+		goto give;
+	spin_unlock_irqrestore(&own_pieces_lock, flags);
+
+	piece = kmalloc(sizeof(*piece), GFP_KERNEL);
+	if (!piece)
+		return NULL;
+	/* A block of the allocator starts where a piece does, as its size is a power of two. */
+	pages = alloc_pages(GFP_HIGHUSER | __GFP_NORETRY | __GFP_NOWARN, PIECE_ORDER);
+	if (!pages) {
+		kfree(piece);
+		return NULL;
+	}
+	split_page(pages, PIECE_ORDER);
+	piece->mm = mm;
+	piece->pfn = page_to_pfn(pages);
+	piece->kept = PIECE_PAGES == BITS_PER_LONG ? ~0UL : BIT(PIECE_PAGES) - 1;
+	piece->given = 0;
+	piece->gone = 0;
+	if (xa_insert_irq(&own_pieces, piece->pfn >> PIECE_ORDER, piece, GFP_KERNEL)) {
+		for (index = 0; index < PIECE_PAGES; index++)
+			__free_page(pages + index);
+		kfree(piece);
+		return NULL;
+	}
+	hosted_host->piece_own(piece->pfn << PAGE_SHIFT, mm->context.space);
+	spin_lock_irqsave(&own_pieces_lock, flags);
+	list_add(&piece->node, &mm->context.pieces);
+give:
+	index = __ffs(piece->kept);
+	piece->kept &= ~BIT(index);
+	set_bit(index, &piece->given);
+	spin_unlock_irqrestore(&own_pieces_lock, flags);
+	folio = pfn_folio(piece->pfn + index);
+	/* A page that moves here was lent again; it is still one when the piece is let go. */
+	set_bit(PG_arch_1, &folio->flags.f);
+	return folio;
+}
+
+/* `folio`, from own_piece_page(), was not used. */
+static void own_piece_page_back(struct folio *folio)
+{
+	unsigned long pfn = folio_pfn(folio);
+	struct own_piece *piece;
+	unsigned long flags;
+	bool kept = false;
+
+	clear_bit(PG_arch_1, &folio->flags.f);
+	rcu_read_lock();
+	spin_lock_irqsave(&own_pieces_lock, flags);
+	piece = xa_load(&own_pieces, pfn >> PIECE_ORDER);
+	/* A piece that is let go has its pages not given go back; this one goes with them. */
+	if (piece && piece->mm) {
+		clear_bit(pfn - piece->pfn, &piece->given);
+		piece->kept |= BIT(pfn - piece->pfn);
+		kept = true;
+	}
+	spin_unlock_irqrestore(&own_pieces_lock, flags);
+	rcu_read_unlock();
+	if (!kept)
+		folio_put(folio);
+}
+
+/* The page a page moves to (migrate_pages()), and what to do with it when it does not. */
+struct own_piece_target {
+	struct folio *folio;
+};
+
+static struct folio *own_piece_target_take(struct folio *from, unsigned long target)
+{
+	struct own_piece_target *to = (struct own_piece_target *)target;
+	struct folio *folio = to->folio;
+
+	to->folio = NULL;
+	return folio;
+}
+
+static void own_piece_target_back(struct folio *folio, unsigned long target)
+{
+	((struct own_piece_target *)target)->folio = folio;
+}
+
+/*
+ * Moves a page of one process that went home once after it was lent, and is lent again, into a
+ * piece of that process's, where it stays. The kernel moves it as it moves any page
+ * (migrate_pages()), from the kernel's memory, where the lending brought it, to the piece, which
+ * is the kernel's memory too: the copy is the kernel's own, and the process waits for nothing.
+ * Without a piece it goes home as a page lent once does. The entry's hold of the page goes with
+ * HOME_DONE, and stays with HOME_HELD.
+ */
+static enum home lent_again(struct going_home *one)
+{
+	struct folio *folio = one->folio;
+	struct own_piece_target to;
+	struct mapped_at at;
+	LIST_HEAD(moving);
+	enum home result;
+
+	if (held_elsewhere(folio)) {
+		if (one->drained)
+			return HOME_HELD;
+		/* The CPUs' lists of new pages may hold it, the first time. */
+		one->drained = true;
+		lru_add_drain_all();
+		if (held_elsewhere(folio))
+			return HOME_HELD;
+	}
+	folio_lock(folio);
+	at = mapping_of(folio);
+	folio_unlock(folio);
+	if (!at.mm) {
+		folio_put(folio);
+		return HOME_DONE;
+	}
+	to.folio = own_piece_page(at.mm);
+	if (!to.folio) {
+		mmput_async(at.mm);
+		result = go_home_entry(one);
+		if (result == HOME_DONE)
+			folio_put(folio);
+		return result;
+	}
+	if (!isolate_folio_to_list(folio, &moving)) {
+		own_piece_page_back(to.folio);
+		mmput_async(at.mm);
+		return HOME_HELD;
+	}
+	/* The isolation holds it now. A move wants no hold but that and the mappings'. */
+	folio_put(folio);
+	migrate_pages(&moving, own_piece_target_take, own_piece_target_back, (unsigned long)&to,
+		      MIGRATE_SYNC, MR_LONGTERM_PIN, NULL);
+	/* One that did not move, as somebody took hold of it meanwhile, waits for its next lend. */
+	putback_movable_pages(&moving);
+	if (to.folio)
+		own_piece_page_back(to.folio);
+	mmput_async(at.mm);
+	return HOME_DONE;
+}
+
+/*
  * Pages that a plain get_user_pages() brought into the kernel's memory for a while (a FUSE
  * server's buffer as it reads a request, a MSG_ZEROCOPY send, a socket map's message). Their
  * holders let go with put_page(), which no code of this architecture sees, so the task that took
  * them sends them home when it returns to its program: by then most holders are done. A page
- * still held then is looked at again at its next return, only to see whether its count fell.
- * A thread of the kernel and an I/O worker do not return to a program, so their pages wait
- * for the next task that takes one.
+ * lent before goes to a piece of its process's instead (lent_again()), and one there already is
+ * left where it is (got()).
+ *
+ * A page still held at a return is looked at again at the task's next return. That look is
+ * held_elsewhere(), a compare of the page's count with what its mappings hold: no lock, no
+ * mapping taken away, no copy. So a holder that keeps a page for long costs its task a few loads
+ * a return, and the page moves once, when it is let go. A thread of the kernel and an I/O worker
+ * do not return to a program, so their pages wait for the next task that takes one.
  */
 static LLIST_HEAD(held_by_get);
 
@@ -514,19 +842,35 @@ static void after_get(struct callback_head *work)
 
 	current->thread.home_armed = false;
 	llist_for_each_entry_safe(one, next, list, node) {
-		if (go_home_entry(one) == HOME_HELD) {
-			llist_add(&one->node, &held_by_get);
-			left = true;
-			continue;
+		struct folio *folio = one->folio;
+
+		if (test_bit(PG_arch_1, &folio->flags.f)) {
+			if (lent_again(one) == HOME_HELD) {
+				llist_add(&one->node, &held_by_get);
+				left = true;
+				continue;
+			}
+		} else {
+			if (go_home_entry(one) == HOME_HELD) {
+				llist_add(&one->node, &held_by_get);
+				left = true;
+				continue;
+			}
+			/* The next time it is lent, it is lent again. */
+			set_bit(PG_arch_1, &folio->flags.f);
+			folio_put(folio);
 		}
-		folio_put(one->folio);
 		mempool_free(one, going_home_entries);
 	}
 	if (left)
 		arm_after_get();
 }
 
-/* Holds the pages that `count` pages from `pages` are, of a process alone, to send them home. */
+/*
+ * Holds the pages that `count` pages from `pages` are, of a process alone and in the kernel's
+ * memory, to send them home or to a piece of their process's. A page in a piece of the lending
+ * process's stays where it is.
+ */
 static void got(struct page **pages, unsigned long count)
 {
 	bool any = false;
@@ -536,7 +880,7 @@ static void got(struct page **pages, unsigned long count)
 		struct folio *folio = page_folio(pages[at]);
 		struct going_home *one;
 
-		if (!one_process_here(folio))
+		if (!one_process_here(folio) || in_own_piece(folio, current->mm))
 			continue;
 		one = mempool_alloc(going_home_entries, GFP_ATOMIC);
 		if (!one)
