@@ -49,7 +49,7 @@ fn nfr1_the_guest_kernel_sets_aside_as_little_at_boot_as_on_every_host() {
     let cmdline = for_virtualization_framework(HYPER_V_CMDLINE, "", false);
     let words: Vec<&str> = cmdline.split_whitespace().collect();
     // The framework runs guests of the Mac's own architecture.
-    let boot = dsa_host_core::memory::guest_boot_memory_cmdline(
+    let boot = dsa_host_vm::vm_memory::guest_boot_memory_cmdline(
         dsa_host_core::image_files::GuestArch::HOST,
     );
     for word in boot.split_whitespace() {

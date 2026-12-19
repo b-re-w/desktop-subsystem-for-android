@@ -58,50 +58,11 @@ use crate::direct_mapped_disk::SystemDisk;
 use crate::vhdx::ReadAt;
 use avb::{Descriptor, Vbmeta};
 
-/// What the account of a boot that failed verification starts with. The session reports it as
-/// a failure of the image, not of the computer.
-pub const NOT_VERIFIED_PREFIX: &str =
-    "Android's image did not pass verified boot, so it was not started: ";
-
-/// The account of a boot that failed verification for `why`.
-pub fn not_verified(why: &str) -> String {
-    format!("{NOT_VERIFIED_PREFIX}{why}")
-}
-
-/// Whether `reason` (a start's error, or a status's last reason) is a failed verification.
-pub fn is_not_verified(reason: &str) -> bool {
-    reason
-        .lines()
-        .next()
-        .is_some_and(|first| first.contains(NOT_VERIFIED_PREFIX))
-}
-
-/// What the account of a boot starts with when the host could not read the image's files to
-/// check them, for a reason the host can fix (access denied, a file another program holds) or
-/// a file of the host's own that is not there. Nothing of the image was checked or run, so the
-/// session reports it as a problem with the computer, not with the image, and an image on
-/// trial is not given up for it.
-///
-/// A file the image brings that is not there, or one whose contents are not what the boot
-/// needs (a system disk that is not a disk), is the image's instead: its account is
-/// [`crate::start_failure::image_read_error`]'s, which the session counts against the image.
-/// The error's kind decides which ([`crate::start_failure::read_error_side`]).
-pub const NOT_CHECKED_PREFIX: &str =
-    "the host could not read Android's image to check it, so it was not started: ";
-
-/// The account of a boot whose image could not be read to be checked, for `why`.
-pub fn not_checked(why: &str) -> String {
-    format!("{NOT_CHECKED_PREFIX}{why}")
-}
-
-/// Whether `reason` (a start's error, or a status's last reason) is a check that could not
-/// read the image.
-pub fn is_not_checked(reason: &str) -> bool {
-    reason
-        .lines()
-        .next()
-        .is_some_and(|first| first.contains(NOT_CHECKED_PREFIX))
-}
+/// How a start's reason says verified boot stopped it, which the session tells apart.
+pub use dsa_host_core::start_failure::{
+    is_not_checked, is_not_verified, not_checked, not_verified, NOT_CHECKED_PREFIX,
+    NOT_VERIFIED_PREFIX,
+};
 
 /// Why a check did not let the boot go ahead.
 #[derive(Debug)]
@@ -134,7 +95,7 @@ impl Failure {
         match self {
             Failure::NotVerified(_) => true,
             Failure::Unread { error, path, .. } => {
-                path == copy && crate::start_failure::is_content_error(error)
+                path == copy && dsa_host_core::start_failure::is_content_error(error)
             }
         }
     }
@@ -204,7 +165,7 @@ impl TrustedKey {
         } else {
             digits
         };
-        let modulus = crate::hex::decode(&padded)
+        let modulus = dsa_host_core::hex::decode(&padded)
             .ok_or("the verified boot key is not a modulus in hexadecimal")?;
         TrustedKey::from_modulus(&modulus)
     }
@@ -231,7 +192,7 @@ impl TrustedKey {
     /// The key's SHA-256, of its AVB public key blob, in hexadecimal: how logs name it.
     pub fn fingerprint(&self) -> String {
         avb::public_key_blob(&self.modulus)
-            .map(|blob| crate::hex::encode(&Sha256::digest(&blob)))
+            .map(|blob| dsa_host_core::hex::encode(&Sha256::digest(&blob)))
             .unwrap_or_default()
     }
 
@@ -317,11 +278,11 @@ impl VerifiedBoot {
             lines.push(("androidboot.vbmeta.size", vbmeta.size.to_string()));
             lines.push((
                 "androidboot.vbmeta.digest",
-                crate::hex::encode(&vbmeta.digest),
+                dsa_host_core::hex::encode(&vbmeta.digest),
             ));
             lines.push((
                 "androidboot.vbmeta.public_key_digest",
-                crate::hex::encode(&vbmeta.public_key_digest),
+                dsa_host_core::hex::encode(&vbmeta.public_key_digest),
             ));
         }
         if self.state == BootState::Verified {
@@ -358,7 +319,7 @@ impl VerifiedBoot {
         let digest = self
             .vbmeta
             .as_ref()
-            .map(|v| format!(", vbmeta digest {}", crate::hex::encode(&v.digest)))
+            .map(|v| format!(", vbmeta digest {}", dsa_host_core::hex::encode(&v.digest)))
             .unwrap_or_default();
         match (&self.state, &self.unverified_because) {
             (BootState::Verified, _) => {
@@ -583,7 +544,7 @@ fn hash_file(path: &Path, len: Option<u64>) -> Result<String, Failure> {
         hash.update(&buffer[..read]);
         left = left.map(|l| l - read as u64);
     }
-    Ok(crate::hex::encode(&hash.finalize()))
+    Ok(dsa_host_core::hex::encode(&hash.finalize()))
 }
 
 /// Reads a disk through [`ReadAt`] as a stream, for the partition table reader.
@@ -725,7 +686,7 @@ impl Disk {
             self.identity,
             part.name,
             part.start,
-            crate::hex::encode(salt)
+            dsa_host_core::hex::encode(salt)
         );
         cache.get_or(key, || {
             let sha512 = match algorithm {
@@ -756,9 +717,9 @@ impl Disk {
                 at += take as u64;
             }
             Ok(if sha512 {
-                crate::hex::encode(&sha512_hash.finalize())
+                dsa_host_core::hex::encode(&sha512_hash.finalize())
             } else {
-                crate::hex::encode(&sha256.finalize())
+                dsa_host_core::hex::encode(&sha256.finalize())
             })
         })
     }
@@ -839,7 +800,7 @@ fn read_chain(disk: &mut Disk, hashes: Option<&mut HashCache>) -> Result<Chain, 
                 &salt,
                 cache,
             )?;
-            if actual != crate::hex::encode(&digest) {
+            if actual != dsa_host_core::hex::encode(&digest) {
                 return Err(
                     format!("{partition} does not have the hash its vbmeta records").into(),
                 );
@@ -903,7 +864,7 @@ impl Verifier {
     /// Checks `image` before it boots. `Ok` says how the boot is reported; `Err` is the account
     /// of a boot that must not happen: [`not_verified`] when the image is not what DSA's key
     /// vouches for; for a file that could not be read, the image's account
-    /// ([`crate::start_failure::image_read_error`]) when the image brings it and it is not
+    /// ([`dsa_host_core::start_failure::image_read_error`]) when the image brings it and it is not
     /// there or its contents are not what the boot needs, else [`not_checked`], the host's.
     ///
     /// A direct-mapped copy of the system disk that the host made, outside the image's folder,
@@ -1058,7 +1019,7 @@ impl Verifier {
         let mut disk = Disk::open(attached)?;
         let chain = read_chain(&mut disk, Some(&mut *cache))?;
         if !key.is_blob(chain.top.public_key()) {
-            let other = crate::hex::encode(&chain.facts.public_key_digest);
+            let other = dsa_host_core::hex::encode(&chain.facts.public_key_digest);
             return Err(format!(
                 "its vbmeta is signed by a key that is not DSA's (key SHA-256 {other})"
             )
@@ -1157,7 +1118,7 @@ impl Verifier {
 /// The account of a boot that `failure` keeps from happening: [`not_verified`] when the image
 /// is not what DSA's key vouches for; for a file that could not be read, the image's account
 /// when the image brings it and it is not there or not what the boot needs
-/// ([`crate::start_failure::image_read_error`]), else the host's, [`not_checked`].
+/// ([`dsa_host_core::start_failure::image_read_error`]), else the host's, [`not_checked`].
 ///
 /// A system disk outside the image's folder is the disk of an image of one disk: the user's
 /// own, made by the host and holding the user's data. One that cannot be read says nothing
@@ -1169,7 +1130,7 @@ fn account(image: &BootImage<'_>, failure: Failure) -> String {
         Failure::Unread { why, error, path } => {
             let image_brings = in_image(image.image_dir, &path);
             if let Some(account) =
-                crate::start_failure::image_read_error(&why, &error, image_brings)
+                dsa_host_core::start_failure::image_read_error(&why, &error, image_brings)
             {
                 return account;
             }

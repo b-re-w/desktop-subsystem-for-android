@@ -17,14 +17,14 @@ use std::time::{Duration, SystemTime};
 
 use dsa_host_core::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns};
 use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
-use dsa_host_core::direct_mapped_disk::DirectMappedImages;
-use dsa_host_core::disk::space::{DiskFacts, GuestSpace};
-use dsa_host_core::memory::growth_failed_line;
 use dsa_host_core::session::{
     GuestExit, GuestLauncher, GuestStall, MemoryResizer, PrerequisiteChange,
 };
 use dsa_host_vm::boot_files::BootFilesKeeper;
 use dsa_host_vm::bootconfig;
+use dsa_host_vm::direct_mapped_disk::DirectMappedImages;
+use dsa_host_vm::disk::space::{DiskFacts, GuestSpace};
+use dsa_host_vm::vm_memory::growth_failed_line;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
@@ -143,8 +143,8 @@ pub struct AndroidVmLauncher {
     /// The running boot's zram backing disk, made new at each start and removed at each stop.
     zram_disk: Option<PathBuf>,
     /// Checks each boot's image before it boots, as a bootloader does (see
-    /// `dsa_host_core::verified_boot`).
-    verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    /// `dsa_host_vm::verified_boot`).
+    verifier: Arc<dsa_host_vm::verified_boot::Verifier>,
 }
 
 /// How the boot `config` describes maps its read-only disks in the host's direct-mapped mode:
@@ -382,7 +382,7 @@ impl AndroidVmLauncher {
             volume_error_logged: false,
             volume_watch: None,
             zram_disk: None,
-            verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
+            verifier: Arc::new(dsa_host_vm::verified_boot::Verifier::built_in(None)),
         }
     }
 
@@ -391,7 +391,7 @@ impl AndroidVmLauncher {
     /// runs of the service.
     pub fn with_verified_boot(
         mut self,
-        verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+        verifier: Arc<dsa_host_vm::verified_boot::Verifier>,
     ) -> AndroidVmLauncher {
         self.verifier = verifier;
         self
@@ -1083,7 +1083,7 @@ impl GuestLauncher for AndroidVmLauncher {
         // disk it attaches, the kernel and the initrd, and tells the guest how it was booted.
         // An image that fails is not booted.
         let (verified, copy_problem) = {
-            use dsa_host_core::verified_boot::{BootImage, CheckedBoot, MappedCopy};
+            use dsa_host_vm::verified_boot::{BootImage, CheckedBoot, MappedCopy};
             let system = config
                 .system_image
                 .clone()
@@ -1150,11 +1150,11 @@ impl GuestLauncher for AndroidVmLauncher {
             }
             self.copy_left_out = Some(problem);
         }
-        config.kernel_cmdline = dsa_host_core::verified_boot::strip_cmdline(&config.kernel_cmdline);
+        config.kernel_cmdline = dsa_host_vm::verified_boot::strip_cmdline(&config.kernel_cmdline);
         // zram's backing disk, made new for this boot and sized from the memory it starts with.
         // Android starts without it when it cannot be made: zram then keeps all it holds.
         if let Some(path) = config.zram_disk.clone() {
-            use dsa_host_core::disk::zram_backing::{make_for_boot, Format};
+            use dsa_host_vm::disk::zram_backing::{make_for_boot, Format};
             match make_for_boot(&path, Format::DynamicVhd, config.memory_mb) {
                 Ok(line) => eprintln!("{}: {line}", self.id),
                 Err(why) => {
@@ -1182,16 +1182,14 @@ impl GuestLauncher for AndroidVmLauncher {
             }
         }
         if config.zram_disk.is_some() {
-            more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
+            more.push_str(dsa_host_vm::disk::zram_backing::BOOTCONFIG_ON);
         }
         // The host volume's size and its room for /data: the guest's kernel shows them as
         // /data's size and free space, holds /data to the room, and grows it as it fills. A
         // new install's /data starts small only with them; without them Android formats the
         // whole partition and shows its real size.
         match crate::disk_return::volume(&config.data_disk) {
-            Ok(volume) => {
-                more.push_str(&dsa_host_core::disk::space::data_space_bootconfig(&volume))
-            }
+            Ok(volume) => more.push_str(&dsa_host_vm::disk::space::data_space_bootconfig(&volume)),
             Err(why) => eprintln!(
                 "{}: {why}; Android sees /data's own size and free space this boot, not the \
                  volume's",
@@ -1249,7 +1247,7 @@ impl GuestLauncher for AndroidVmLauncher {
         // The guest kernel's last log of the boot before is on this disk; one that is missing
         // or damaged is made again, empty, and Android starts either way.
         if let Some(pstore) = &config.pstore_disk {
-            if let Err(why) = dsa_host_core::disk::pstore::ensure(pstore) {
+            if let Err(why) = dsa_host_vm::disk::pstore::ensure(pstore) {
                 eprintln!("{why}; Android starts without its last log");
                 config.pstore_disk = None;
             }
@@ -1677,11 +1675,14 @@ impl GuestLauncher for AndroidVmLauncher {
             .map_err(|e| format!("the Android VM could not be resumed: {e}"))
     }
 
-    fn memory_range_mb(&self) -> Option<(u64, u64)> {
+    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
         self.system.as_ref()?;
         let base = self.memory_base?;
         let max = (*self.memory_max.lock().unwrap_or_else(|e| e.into_inner()))?;
-        (max > base).then_some((base, max))
+        (max > base).then(|| {
+            Box::new(dsa_host_vm::vm_memory::MemoryGrowth::new(base, max))
+                as Box<dyn dsa_host_core::memory::GuestMemoryGrowth>
+        })
     }
 
     fn set_memory_mb(&mut self, mb: u64) -> Result<(), String> {
@@ -1729,7 +1730,7 @@ impl GuestLauncher for AndroidVmLauncher {
         self.guest_disk = Some(*space);
     }
 
-    fn watch_disk_volume(&mut self, changed: dsa_host_core::disk::space::VolumeChanged) {
+    fn watch_disk_volume(&mut self, changed: dsa_host_vm::disk::space::VolumeChanged) {
         self.volume_watch = None;
         if self.system.is_none() {
             return;

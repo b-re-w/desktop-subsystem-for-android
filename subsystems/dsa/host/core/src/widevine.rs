@@ -38,10 +38,10 @@ use sha2::Digest;
 use crate::android_settings::AndroidSettings;
 use crate::apk_info::zip::Archive;
 use crate::arm_translation::google::{self, ext4, Progress, Scratch, SdkImage};
-use crate::direct_mapped_disk::erofs_read;
+use crate::erofs_read;
+use crate::read_at::ReadAt;
 use crate::settings::SettingsStore;
 use crate::update::store::Fetch;
-use crate::vhdx::ReadAt;
 
 /// The APEX's module name, which its `apex_manifest.pb` gives.
 pub const MODULE: &str = "com.google.android.widevine";
@@ -552,7 +552,7 @@ fn vendor_apex(partition: &Path) -> Result<(Option<NamedApex>, Option<String>), 
     let erofs = is_erofs(&head);
     let mut raw;
     let mut fs = if erofs {
-        raw = crate::vhdx::RawDisk::new(File::open(partition).map_err(google::io(partition))?)
+        raw = crate::read_at::RawDisk::new(File::open(partition).map_err(google::io(partition))?)
             .map_err(google::io(partition))?;
         Fs::<BufReader<File>>::Erofs(erofs_read::Reader::new(&mut raw)?)
     } else {

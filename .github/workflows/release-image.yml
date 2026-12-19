@@ -1220,7 +1220,7 @@ jobs:
       - name: Record the hashes of the system disk the host makes
         working-directory: subsystems/dsa
         run: |
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           dir="$(echo target/image/*/)"
           if ! jq -e 'has("direct_mapped")' "$dir/image.json" > /dev/null; then
             echo "::notice::the image declares no direct-mapped mode, so it has no system disk for it"
@@ -1330,7 +1330,7 @@ jobs:
           DIR: ${{ steps.publish.outputs.dir || steps.keep.outputs.dir }}
           DEV_BASE: ${{ steps.keep.outputs.base }}
         run: |
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           if [[ -n "$TAG" ]]; then
             base="https://github.com/${{ github.repository }}/releases/download/$TAG"
           else
@@ -1485,7 +1485,7 @@ jobs:
             echo "::error::The DSA_RELEASE_SIGNING_KEY secret is not set; see the top of this workflow." >&2
             exit 1
           fi
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           umask 077
           key="$RUNNER_TEMP/release.key"
           printf '%s\n' "$SIGNING_KEY" > "$key"
@@ -1619,7 +1619,7 @@ jobs:
             gh release download images --repo "$OFFICIAL_REPOSITORY" --pattern 'images-prerelease.json*' --dir .. \
               || echo "no pre-release image list is published yet; the kernel comes from images.json"
           fi
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           umask 077
           key="$RUNNER_TEMP/release.key"
           printf '%s\n' "$SIGNING_KEY" > "$key"
@@ -1845,7 +1845,7 @@ jobs:
           $asset = "DSA-v$version-win-x64-setup.exe"
           $url = "https://github.com/${{ github.repository }}/releases/download/v$version/$asset"
           Push-Location dsa
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
           $tool = "subsystems\dsa\target\release\dsa-release.exe"
@@ -1938,7 +1938,7 @@ jobs:
           # downloaded artifact by name.
           $url = "https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}/$asset"
           Push-Location dsa
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
           $tool = "subsystems\dsa\target\release\dsa-release.exe"
@@ -2021,7 +2021,7 @@ jobs:
       - name: Build the release tool
         run: |
           Push-Location dsa
-          cargo build -q --release -p dsa-host-core --bin dsa-release
+          cargo build -q --release -p dsa-host-vm --bin dsa-release
           if ($LASTEXITCODE -ne 0) { throw "building dsa-release failed" }
           Pop-Location
 

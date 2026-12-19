@@ -186,7 +186,7 @@ pub struct AndroidVmConfig {
     /// attached read only after the pstore disk. With none the guest has no add-ons.
     pub addon_disk: Option<PathBuf>,
     /// The disk the guest's zram writes its coldest pages to (a dynamic VHD the host makes new
-    /// at each start, `dsa_host_core::disk::zram_backing`), attached writable after every other
+    /// at each start, `dsa_host_vm::disk::zram_backing`), attached writable after every other
     /// disk. With none zram keeps all it holds in memory.
     pub zram_disk: Option<PathBuf>,
     /// SIDs, besides SYSTEM, allowed to listen on the Hyper-V socket ports of this VM that the
@@ -279,7 +279,7 @@ pub fn gpu_assignment_request() -> String {
 }
 
 /// How a direct-mapped boot attaches the read-only disks (see
-/// [`AndroidVmConfig::direct_mapped`] and `dsa_host_core::direct_mapped`).
+/// [`AndroidVmConfig::direct_mapped`] and `dsa_host_vm::direct_mapped`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectMapped {
     /// The system disk as a fixed VHD: the uncompressed copy the service made of
@@ -292,7 +292,7 @@ pub struct DirectMapped {
     /// fixed VHD already. `None` attaches no add-on disk as persistent memory.
     pub addon_bytes: Option<u64>,
     /// The image's support for the mode: the mount table it boots with.
-    pub support: dsa_host_core::direct_mapped::ImageSupport,
+    pub support: dsa_host_vm::direct_mapped::ImageSupport,
 }
 
 /// The platform device the guest kernel puts Hyper-V's persistent memory bus (ACPI NFIT)
@@ -724,12 +724,15 @@ impl AndroidVmConfig {
         let mut cmdline = format!(
             "{} panic=-1 {}",
             arch.console_cmdline(),
-            dsa_host_core::memory::page_reporting_cmdline(self.page_reporting_order, fault_cluster)
+            dsa_host_vm::vm_memory::page_reporting_cmdline(
+                self.page_reporting_order,
+                fault_cluster
+            )
         );
         // What the guest kernel sets aside at boot, kept small as on every host
         // (`guest_boot_memory_cmdline` says what each setting saves).
         cmdline.push(' ');
-        cmdline.push_str(&dsa_host_core::memory::guest_boot_memory_cmdline(
+        cmdline.push_str(&dsa_host_vm::vm_memory::guest_boot_memory_cmdline(
             arch.core(),
         ));
         if arch == GuestArch::Arm64 {
@@ -738,7 +741,7 @@ impl AndroidVmConfig {
         }
         if self.pstore_disk.is_some() {
             cmdline.push(' ');
-            cmdline.push_str(dsa_host_core::disk::pstore::KERNEL_CMDLINE);
+            cmdline.push_str(dsa_host_vm::disk::pstore::KERNEL_CMDLINE);
         }
         // Before the configured command line, so a developer's own `androidboot.dsa.vulkan`
         // there wins: Android takes the last value of a repeated `androidboot` key.
@@ -747,7 +750,7 @@ impl AndroidVmConfig {
             cmdline.push_str(GPU_PARAVIRTUALIZATION_CMDLINE);
         }
         let image = match &self.direct_mapped {
-            Some(mapped) => dsa_host_core::direct_mapped::kernel_cmdline(
+            Some(mapped) => dsa_host_vm::direct_mapped::kernel_cmdline(
                 self.kernel_cmdline.trim(),
                 PERSISTENT_MEMORY_BOOT_DEVICE,
                 &mapped.support,

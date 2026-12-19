@@ -6,9 +6,9 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use dsa_host_core::disk::free_space::{self, test_image};
-use dsa_host_core::disk::space::FOLLOW_STEP;
-use dsa_host_core::disk::{
+use dsa_host_vm::disk::free_space::{self, test_image};
+use dsa_host_vm::disk::space::FOLLOW_STEP;
+use dsa_host_vm::disk::{
     returned_file,
     space::{Released, Returned},
 };

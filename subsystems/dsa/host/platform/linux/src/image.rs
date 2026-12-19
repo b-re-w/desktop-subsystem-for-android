@@ -10,14 +10,14 @@
 //! disk as it is (`system_disk_raw`, which the image build records) when it gives one, and its
 //! hash is recorded beside it (`system.img.json`) with the file's size and time; a copy that
 //! changed is made again, and the service checks it byte by byte when it starts
-//! (`dsa_host_core::disk::raw_copy`, the same checks on every host that attaches raw disks).
+//! (`dsa_host_vm::disk::raw_copy`, the same checks on every host that attaches raw disks).
 //!
 //! Each user's disk is a sparse raw file (`data.img`), made from the template: the blocks the
 //! template holds, and holes for the rest. The guest's discards punch holes in it again, so it
 //! takes only what Android has written. A user whose disk an earlier DSA made as qcow2
 //! (`data.qcow2`) keeps it; crosvm reads qcow2 too. The image version it was made from or
 //! brought to is recorded beside it (`data.image-version`), and kept up to date by the host
-//! core's algorithm ([`dsa_host_core::disk`]), the same as on every host.
+//! core's algorithm ([`dsa_host_vm::disk`]), the same as on every host.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -25,9 +25,9 @@ use std::path::{Path, PathBuf};
 
 use dsa_host_core::image_files::{GuestArch, ImageRulesOwned};
 
-use dsa_host_core::disk::raw_copy::checked_raw_copy;
-pub use dsa_host_core::disk::raw_copy::RawDisk;
 pub use dsa_host_core::image_files::ImageFiles;
+use dsa_host_vm::disk::raw_copy::checked_raw_copy;
+pub use dsa_host_vm::disk::raw_copy::RawDisk;
 
 /// The format of a disk file, from its extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,7 +218,7 @@ fn legacy_version_file(disk: &Path) -> PathBuf {
 pub fn adopt_legacy_version_record(disk: &Path) {
     let (old, new) = (
         legacy_version_file(disk),
-        dsa_host_core::disk::version_file(disk),
+        dsa_host_vm::disk::version_file(disk),
     );
     if old.exists() && !new.exists() {
         let _ = std::fs::rename(&old, &new);
@@ -232,8 +232,8 @@ pub use making::{make_disk, UserDisks};
 mod making {
     use super::*;
     use crate::users::Account;
-    use dsa_host_core::disk::DiskBackend;
     use dsa_host_unix::raw_disk::RawDiskBackend;
+    use dsa_host_vm::disk::DiskBackend;
 
     /// Makes a new disk at `disk` for `account`: a sparse raw copy of `template`, or without
     /// one an empty sparse disk of `size_gb`. Only the user may read or write it.
@@ -317,7 +317,7 @@ mod tests {
         let dir = folder("raw-checked", &[]);
         let raw = dir.join("system.img");
         std::fs::write(&raw, b"the system disk").unwrap();
-        let (bytes, sha256) = dsa_host_core::direct_mapped_disk::file_sha256(&raw).unwrap();
+        let (bytes, sha256) = dsa_host_vm::direct_mapped_disk::file_sha256(&raw).unwrap();
         let manifest = serde_json::json!({"system_disk_raw": {"bytes": bytes, "sha256": sha256}});
         std::fs::write(dir.join("image.json"), manifest.to_string()).unwrap();
         assert_eq!(raw_disk(&raw).unwrap(), raw);
@@ -377,7 +377,7 @@ mod tests {
         std::fs::write(dir.join("data.version"), "16.0.0-1").unwrap();
         adopt_legacy_version_record(&disk);
         assert_eq!(
-            dsa_host_core::disk::disk_image_version(&disk).as_deref(),
+            dsa_host_vm::disk::disk_image_version(&disk).as_deref(),
             Some("16.0.0-1")
         );
         assert!(!dir.join("data.version").exists());
@@ -385,7 +385,7 @@ mod tests {
         std::fs::write(dir.join("data.version"), "old").unwrap();
         adopt_legacy_version_record(&disk);
         assert_eq!(
-            dsa_host_core::disk::disk_image_version(&disk).as_deref(),
+            dsa_host_vm::disk::disk_image_version(&disk).as_deref(),
             Some("16.0.0-1")
         );
         let _ = std::fs::remove_dir_all(&dir);

@@ -1,5 +1,5 @@
 //! The user's Android disk on Windows, kept as large as its volume and as small as what Android
-//! uses: the Windows calls behind the host core's rules (`dsa_host_core::disk::space`).
+//! uses: the Windows calls behind the host core's rules (`dsa_host_vm::disk::space`).
 //!
 //! What gives the host its disk back, and when:
 //! - **While Android runs.** On Windows builds whose HCS knows `AlwaysAllowSparseFiles` (Windows
@@ -30,9 +30,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
-use dsa_host_core::disk::left_clean;
-use dsa_host_core::disk::space::{self, GuestSpace, HostVolume, Released, Returned};
-use dsa_host_core::disk::{
+use dsa_host_vm::disk::left_clean;
+use dsa_host_vm::disk::space::{self, GuestSpace, HostVolume, Released, Returned};
+use dsa_host_vm::disk::{
     fit_data_disk, fitted_file, fitted_sizes, free_space, returned_file, version_file,
 };
 
@@ -624,7 +624,7 @@ fn remember(disk: &Path, returned: &Returned, identity: &str) -> Result<(), Stri
 }
 
 /// Gives back the space in the file `disk`, which no VM has attached, that nothing in it uses
-/// (see `dsa_host_core::disk::free_space`), until `stop` is set. The file is opened so that
+/// (see `dsa_host_vm::disk::free_space`), until `stop` is set. The file is opened so that
 /// nobody else can open it until this returns; while anything has it open, nothing is done.
 /// `begin` is called before the first hole is made, and none is when it fails.
 pub fn release_free_space(
@@ -1075,7 +1075,7 @@ impl Compactions {
 
     /// Gives back the space of `disk`, which the VM has let go of, on a thread of its own when
     /// the host core says something can be given back for a guest that last reported `guest`
-    /// (see `dsa_host_core::disk::space::after_stop`), by what the file holds on its volume and
+    /// (see `dsa_host_vm::disk::space::after_stop`), by what the file holds on its volume and
     /// what earlier stops came to. `root` is the user's own folder the disk is in, when it is
     /// in one: its folders are held meanwhile. What was decided, and why something was not done
     /// or failed, go to the log, and before that, from the same thread, whether Android left
@@ -1337,8 +1337,8 @@ mod tests {
     fn nfr9_a_start_right_after_a_stop_finds_the_disk_free() {
         use crate::android_vm::AndroidVmLauncher;
         use crate::user_disk::VhdxBackend;
-        use dsa_host_core::disk::DiskBackend;
         use dsa_host_core::session::GuestLauncher;
+        use dsa_host_vm::disk::DiskBackend;
         use dsa_protocol::auth::BootSecret;
         use std::os::windows::fs::OpenOptionsExt;
 

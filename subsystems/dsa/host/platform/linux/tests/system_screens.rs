@@ -980,7 +980,7 @@ fn fr34_settings_opens_with_a_large_title_that_folds_and_lists_its_rows_in_round
     // so adb got in above with the key the service gave the boot. The boot's state and its vbmeta
     // digest are the service's: green and locked from a service built with DSA's key, orange and
     // unlocked from one built without it, as here unless the build was given the key.
-    let state = if dsa_host_core::verified_boot::BUILT_IN_KEY.is_some() {
+    let state = if dsa_host_vm::verified_boot::BUILT_IN_KEY.is_some() {
         "green locked"
     } else {
         "orange unlocked"

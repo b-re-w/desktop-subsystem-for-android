@@ -53,7 +53,7 @@
 //!   control daemon connects again and when the guest thaws. When its free space has moved, the
 //!   guest's daemon is asked how `/data` stands, and given the volume's size and the room it
 //!   still has, which the guest's kernel shows as `/data`'s size and free space and holds
-//!   `/data` to, and when `/data` grows (see [`crate::disk::space`]). Nothing looks at the
+//!   `/data` to, and when `/data` grows (see [`crate::disk_room`]). Nothing looks at the
 //!   volume on a timer.
 //! - When the host is about to sleep ([`Session::host_sleeping`]), the guest's screen goes off
 //!   and its daemon puts its pending data on disk and says so. When the host wakes
@@ -157,7 +157,7 @@ use crate::background::{
 use crate::bluetooth;
 use crate::clipboard;
 use crate::clock_trace::ClockTrace;
-use crate::disk::space::{self as disk_space, DiskRoom, GuestSpace, SpaceFollower};
+use crate::disk_room::{self as disk_space, DiskRoom, GuestSpace, SpaceFollower};
 use crate::drag::{self, DragChunk, DragItem, DragOffer, DragOut, DragRead};
 use crate::file_share::{self, ShareHost, Sharing, SharingNow};
 use crate::files::{self, FileAction, FileTransfer};
@@ -175,7 +175,7 @@ use crate::language;
 use crate::links::{self, LinkGate};
 use crate::location::{LocationEvent, LocationHub, Wanted};
 use crate::memory::{
-    GivenBack, GrowthAction, GuestMemory, GuestMemoryReport, GuestPressure, MemoryGrowth,
+    GivenBack, GrowthAction, GuestMemory, GuestMemoryGrowth, GuestMemoryReport, GuestPressure,
 };
 use crate::native_abi::{self, NativeLibraries, RunAsArmOutcome, RunAsArmStatus};
 use crate::notifications::{self, Notification, NotificationAction, NotificationEvent, RateLimit};
@@ -650,8 +650,8 @@ pub trait GuestLauncher: Send + 'static {
     /// What the launcher left out of the last start while Android still started, and why, as a
     /// sentence the status shows until a start no longer leaves it out: a device a crash record
     /// holds out of every boot (see `crate::device_crash`), or a direct-mapped copy of the system
-    /// disk that could not be made sound again, so the boot attached the image's own disk (see
-    /// `crate::verified_boot::CheckedBoot::OwnDisk`). The session asks after each start. None by
+    /// disk that could not be made sound again, so the boot attached the image's own disk (the VM
+    /// structure's verified boot). The session asks after each start. None by
     /// default, and while nothing is left out.
     fn left_out(&self) -> Option<String> {
         None
@@ -711,9 +711,10 @@ pub trait GuestLauncher: Send + 'static {
         Ok(())
     }
 
-    /// The memory the running guest started with and may grow to, in MiB, when the launcher
-    /// can change it while the guest runs; `None` when its memory is fixed.
-    fn memory_range_mb(&self) -> Option<(u64, u64)> {
+    /// The rules the running guest's memory grows and shrinks by, from the memory it started
+    /// with, when the launcher can change it while the guest runs; `None` when its memory is
+    /// fixed.
+    fn memory_growth(&self) -> Option<Box<dyn crate::memory::GuestMemoryGrowth>> {
         None
     }
 
@@ -737,10 +738,10 @@ pub trait GuestLauncher: Send + 'static {
         let _ = why;
     }
 
-    /// The host volume that holds the running guest's disk file (see [`crate::disk::space`]). The session asks at each event that may have
+    /// The host volume that holds the running guest's disk file (see [`crate::disk_room`]). The session asks at each event that may have
     /// moved the volume's free space, so it must not take long. `None`, the default, for a
     /// launcher that cannot tell: the guest's free space is then left as its disk has it.
-    fn disk_facts(&mut self) -> Option<crate::disk::space::DiskFacts> {
+    fn disk_facts(&mut self) -> Option<crate::disk_room::DiskFacts> {
         None
     }
 
@@ -749,13 +750,13 @@ pub trait GuestLauncher: Send + 'static {
     /// has booted. The watch waits on the OS's notification and wakes for nothing else. The
     /// default watches nothing: the guest is then asked only when it boots, connects again,
     /// thaws or reports by itself.
-    fn watch_disk_volume(&mut self, changed: crate::disk::space::VolumeChanged) {
+    fn watch_disk_volume(&mut self, changed: crate::disk_room::VolumeChanged) {
         let _ = changed;
     }
 
     /// How `/data` stood at the guest's last report, for the launcher to decide whether the
     /// disk file is worth compacting once the guest stops.
-    fn guest_disk_space(&mut self, space: &crate::disk::space::GuestSpace) {
+    fn guest_disk_space(&mut self, space: &crate::disk_room::GuestSpace) {
         let _ = space;
     }
 }
@@ -1080,7 +1081,7 @@ struct Shared {
     /// The guest's last memory report, and when it arrived. Cleared when the guest stops.
     guest_memory: Mutex<Option<(GuestMemory, Instant)>>,
     /// The VM's memory as the host last set it, in MiB, while the platform resizes it (see
-    /// [`MemoryGrowth`]); `None` when it does not, and while the guest is stopped.
+    /// [`GuestMemoryGrowth`]); `None` when it does not, and while the guest is stopped.
     vm_memory_mb: Mutex<Option<u64>>,
     /// What keeps the guest from being ready, while something does, and since when the time it
     /// counts runs: the time is worked out when it is read, so the session need not wake to
@@ -5877,7 +5878,7 @@ struct Worker {
     /// it is given them all after the thaw.
     system_pending: bool,
     /// Grows and shrinks the guest's memory while it runs, when the launcher can.
-    memory_growth: Option<MemoryGrowth>,
+    memory_growth: Option<Box<dyn GuestMemoryGrowth>>,
     /// When the launcher is next asked on the clock, which it is only while
     /// [`Worker::prerequisite_on_clock`] says so.
     next_prerequisite_check: Instant,
@@ -5931,7 +5932,7 @@ struct Worker {
     /// The host's wall clock when it woke or its clock was set, and when that was, while the
     /// guest has yet to be told: it was frozen or its agent was not connected.
     clock_pending: Option<(SystemTime, Instant)>,
-    /// When the guest is asked how `/data` stands (see [`crate::disk::space`]).
+    /// When the guest is asked how `/data` stands (see [`crate::disk_room`]).
     disk_follow: SpaceFollower,
     /// The host volume changed while the guest was frozen: it is followed when it thaws.
     disk_pending: bool,
@@ -7809,14 +7810,14 @@ impl Worker {
     }
 
     /// The guest's control daemon says how much memory it has: the VM grows when the guest is
-    /// short and gives memory back once it is not (see [`MemoryGrowth`]). A resize the
+    /// short and gives memory back once it is not (see [`GuestMemoryGrowth`]). A resize the
     /// launcher refuses or that times out is tried again in smaller steps; only memory that
     /// was added and never reached the guest stops the growing.
     ///
     /// The resize itself runs on a thread of its own when the launcher gives a
     /// [`MemoryResizer`]: Hyper-V took 45 s to answer one, and the session's thread, which
     /// serves windows, input and the apps' requests, must not wait for it. Its outcome comes
-    /// back as a command ([`Worker::memory_resized`]). [`MemoryGrowth`] asks for no other
+    /// back as a command ([`Worker::memory_resized`]). [`GuestMemoryGrowth`] asks for no other
     /// resize while one is in flight.
     fn guest_memory_pressure(&mut self, pressure: GuestPressure) {
         let Some(growth) = self.memory_growth.as_mut() else {
@@ -7837,10 +7838,7 @@ impl Worker {
             Some(GrowthAction::Resize(mb)) => mb,
         };
         // A growth says why it was asked for; a shrink needs no reason.
-        let reason = (mb > before)
-            .then(|| growth.last_reason())
-            .flatten()
-            .map(|reason| reason.to_string());
+        let reason = (mb > before).then(|| growth.last_reason()).flatten();
         let outcome = |result| ResizeOutcome {
             generation: 0,
             before,
@@ -7916,7 +7914,7 @@ impl Worker {
             }
             Err(why) => {
                 // A refused or timed-out resize is tried again in a smaller step; it never
-                // stops later ones (see MemoryGrowth::refused).
+                // stops later ones (see GuestMemoryGrowth::refused).
                 let now = Instant::now();
                 growth.refused(now);
                 let wait = growth.retry_in(now).unwrap_or_default().as_secs();
@@ -8274,11 +8272,11 @@ impl Worker {
                     crate::start_failure::FailureSide::Host,
                     crate::host_virtualization::with_reading(&why, &reading),
                 )
-            } else if crate::verified_boot::is_not_checked(&why) {
+            } else if crate::start_failure::is_not_checked(&why) {
                 // The host could not read the image's files to check them: nothing of the
                 // image ran, and the same image starts once the host can read them.
                 (crate::start_failure::FailureSide::Host, why)
-            } else if crate::verified_boot::is_not_verified(&why) {
+            } else if crate::start_failure::is_not_verified(&why) {
                 // The host refused the image before running it: the image is to blame, so an
                 // update on trial is rolled back, as for one that fails to boot.
                 (crate::start_failure::FailureSide::Guest, why)
@@ -8324,12 +8322,18 @@ impl Worker {
         };
         self.shared.set_vm_id(self.launcher.vm_id());
         self.memory_generation = self.memory_generation.wrapping_add(1);
-        self.memory_growth = self.launcher.memory_range_mb().map(|(base, max)| {
-            eprintln!("memory: Android starts with {base} MiB and may grow to {max} MiB");
-            MemoryGrowth::new(base, max)
+        self.memory_growth = self.launcher.memory_growth().inspect(|growth| {
+            eprintln!(
+                "memory: Android starts with {} MiB and may grow to {} MiB",
+                growth.current_mb(),
+                growth.max_mb()
+            );
         });
-        self.shared
-            .set_vm_memory_mb(self.memory_growth.as_ref().map(MemoryGrowth::current_mb));
+        self.shared.set_vm_memory_mb(
+            self.memory_growth
+                .as_ref()
+                .map(|growth| growth.current_mb()),
+        );
         let started = Instant::now();
         self.lifecycle.launched(started);
         // A new boot of Android: the root policy is read again and no app keeps a grace.
@@ -8787,7 +8791,7 @@ impl Worker {
     }
 
     /// Something that may have moved the free space of the host volume that holds the guest's
-    /// disk happened (see [`crate::disk::space`]): the guest's daemon is asked how `/data`
+    /// disk happened (see [`crate::disk_room`]): the guest's daemon is asked how `/data`
     /// stands when the volume's free space moved since its last answer. Before Android has
     /// booted the daemon is not asked; a frozen guest cannot answer, so it is asked when it
     /// thaws.

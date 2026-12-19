@@ -287,7 +287,7 @@ fn fr14_an_initrd_missing_from_the_image_folder_is_the_images_failure() {
 
 #[test]
 fn nfr1_a_boot_falls_back_to_the_image_disk_while_the_direct_mapped_disk_is_made() {
-    use dsa_host_core::direct_mapped_disk::{DirectMappedImages, Store, FORMAT};
+    use dsa_host_vm::direct_mapped_disk::{DirectMappedImages, Store, FORMAT};
     use dsa_host_windows::android_vm::direct_mapped_disks;
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("direct-mapped-fallback");
     let _ = std::fs::remove_dir_all(&root);

@@ -2,14 +2,14 @@
 //!
 //! The rules (a new disk is a template copy, a newer image's Android partitions are copied in
 //! while the user's data stays, a disk Android never wrote to is replaced) are the host core's
-//! ([`dsa_host_core::disk`]); this runs them on raw files ([`RawDiskBackend`]), whose copies
+//! ([`dsa_host_vm::disk`]); this runs them on raw files ([`RawDiskBackend`]), whose copies
 //! APFS clones without copying their blocks.
 
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::disk::raw_copy::checked_raw_copy;
-use dsa_host_core::disk::DiskBackend;
 use dsa_host_unix::raw_disk::RawDiskBackend;
+use dsa_host_vm::disk::raw_copy::checked_raw_copy;
+use dsa_host_vm::disk::DiskBackend;
 
 /// The user's disks on this Mac, as the host core's disk algorithm makes them: raw files
 /// ([`RawDiskBackend`]), with the image's VHDX disks converted into raw ones first
@@ -38,7 +38,7 @@ impl DiskBackend for MacDisks {
 
 /// The raw image of the disk `image_disk` (a VHDX of an image, or already raw), converting
 /// it into `cache` the first time. The copy is checked and kept the way every host that
-/// attaches raw disks does ([`dsa_host_core::disk::raw_copy`]): its hash is recorded, a copy
+/// attaches raw disks does ([`dsa_host_vm::disk::raw_copy`]): its hash is recorded, a copy
 /// that changed is made again, and the image's `system_disk_raw` hash is held to.
 pub fn raw_disk(image_disk: &Path, cache: &Path) -> Result<PathBuf, String> {
     let is_vhdx = crate::vhdx::is_vhdx(image_disk)
@@ -74,5 +74,5 @@ pub fn ensure_pstore_disk(path: &Path) -> Result<(), String> {
         std::fs::create_dir_all(folder)
             .map_err(|e| format!("creating {}: {e}", folder.display()))?;
     }
-    dsa_host_core::disk::pstore::ensure_raw(path)
+    dsa_host_vm::disk::pstore::ensure_raw(path)
 }

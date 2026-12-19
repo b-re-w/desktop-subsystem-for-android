@@ -11,10 +11,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use dsa_host_core::disk::{self, DiskBackend};
+use crate::disk::{self, DiskBackend};
+use crate::vm_memory::{memory_plan, GrowthCeiling, MemoryPlan};
 use dsa_host_core::host_facts::HostFacts;
 use dsa_host_core::image_files::{ImageFiles, ImageRulesOwned};
-use dsa_host_core::memory::{memory_plan, GrowthCeiling, MemoryPlan};
 use dsa_host_core::settings::SettingsStore;
 use dsa_host_core::update::current::{current_image, prune_image_cache, CurrentImage};
 use dsa_host_core::update::store::ImageStore;

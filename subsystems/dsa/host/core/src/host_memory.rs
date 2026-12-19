@@ -108,7 +108,9 @@ mod tests {
     fn fr32_google_play_sees_the_computers_memory_where_the_vm_may_grow_to_less() {
         // An 8 GiB computer: the VM may grow to 6 GiB, under the 8 GB at which Google Play
         // picks the 64-bit Chrome, so the app store is told the computer's memory.
-        let max_mb = crate::memory::automatic_vm_memory_mb(8 * 1024);
+        // What the VM structure's automatic size gives an 8 GiB computer: all of it but the
+        // 2 GiB the host keeps.
+        let max_mb = 6 * 1024;
         assert!(max_mb < 8 * 1024);
         let lines = bootconfig(Some(8 * GIB_KB), Some(max_mb), None);
         assert!(lines.contains("kernel.dsa_host_memory.store_total_kb = \"8388608\"\n"));

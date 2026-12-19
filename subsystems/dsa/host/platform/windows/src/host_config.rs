@@ -54,12 +54,11 @@ use dsa_host_core::host_config::{
     default_ready_timeout_secs, default_stop_timeout_secs, default_true, default_vm_name,
     HostConfigFile,
 };
-pub use dsa_host_core::host_config::{
-    expand_locations, HostConfigError, UpdateSettings, DEFAULT_MEMORY_MB,
-};
-use dsa_host_core::memory::start_mb;
+pub use dsa_host_core::host_config::{expand_locations, HostConfigError, UpdateSettings};
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::program_service::ProgramSettings;
+pub use dsa_host_vm::vm_memory::DEFAULT_MEMORY_MB;
+use dsa_host_vm::vm_memory::start_mb;
 
 use crate::vm::{console_pipe_path, is_sid, AndroidVmConfig, SocketPorts};
 
@@ -259,7 +258,7 @@ pub struct HostConfig {
     /// The direct-mapped mode: each boot attaches the image's system disk and the user's
     /// add-on disk as virtual persistent memory, mapped from their files, instead of SCSI
     /// disks, so the guest maps the read-only partitions' files rather than keeping a page
-    /// cache of them on top of Windows' (`dsa_host_core::direct_mapped`). Off until its saving
+    /// cache of them on top of Windows' (`dsa_host_vm::direct_mapped`). Off until its saving
     /// is measured; on x86_64 hosts only, and only for images that describe the mode's system
     /// disk. The service makes that disk (an uncompressed copy of the image's) in the background
     /// after each image is installed or downloaded, checks it against the image's hash, and keeps

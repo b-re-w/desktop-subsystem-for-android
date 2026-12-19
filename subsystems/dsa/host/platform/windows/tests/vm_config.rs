@@ -740,7 +740,7 @@ fn fr21_the_kernel_keeps_its_last_log_on_the_pstore_disk_not_in_ram() {
     assert!(
         cmdline.contains(&format!(
             "pstore_blk.blkdev=PARTUUID={}",
-            dsa_host_core::disk::pstore::PARTITION_UUID
+            dsa_host_vm::disk::pstore::PARTITION_UUID
         )),
         "{cmdline}"
     );
@@ -1102,10 +1102,10 @@ fn direct_mapped(addon_bytes: Option<u64>) -> dsa_host_windows::vm::DirectMapped
         system_disk: PathBuf::from(r"C:\ProgramData\DSA\direct-mapped\17.0.0-1.vhd"),
         system_bytes: 1800 << 20,
         addon_bytes,
-        support: dsa_host_core::direct_mapped::ImageSupport {
+        support: dsa_host_vm::direct_mapped::ImageSupport {
             fstab_suffix: "dsa_dax".into(),
-            system_disk: dsa_host_core::direct_mapped_disk::SystemDisk {
-                format: dsa_host_core::direct_mapped_disk::FORMAT,
+            system_disk: dsa_host_vm::direct_mapped_disk::SystemDisk {
+                format: dsa_host_vm::direct_mapped_disk::FORMAT,
                 bytes: 1800 << 20,
                 sha256: "ab".repeat(32),
                 super_bytes: 1600 << 20,

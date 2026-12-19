@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use super::erofs_read::{Reader, BLOCK, LAYOUT_FLAT_PLAIN, S_IFDIR, S_IFLNK};
 use super::*;
-use crate::diagnostics::crc32;
 use crate::vhdx::RawDisk;
+use dsa_host_core::diagnostics::crc32;
 
 const MIB: usize = 1 << 20;
 
@@ -91,7 +91,7 @@ const BUILD_TIME: u64 = 1_700_000_000;
 
 /// A folder's blocks from its entries (name, inode, file type).
 fn names(entries: &[(&str, u64, u8)]) -> Vec<u8> {
-    crate::erofs::folder_blocks(
+    dsa_host_core::erofs::folder_blocks(
         entries
             .iter()
             .map(|(name, nid, kind)| (name.as_bytes(), *nid, *kind))

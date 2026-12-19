@@ -25,13 +25,11 @@ use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::data_reset::TemplateDataDisk;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
-use dsa_host_core::direct_mapped_disk::{DirectMappedImages, Store};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{NetworkStatus, PerUser, ServiceFacts, UserAndroid, UserGuests};
 use dsa_host_core::host_config::{service_file_settings, updates_config, HostConfigFile};
 use dsa_host_core::host_paths::HostPaths;
 use dsa_host_core::input_trace::guest_traces_input;
-use dsa_host_core::memory::GrowthCeiling;
 use dsa_host_core::memory::{log_memory, HostMemory};
 use dsa_host_core::power::PowerHub;
 use dsa_host_core::root_approval::RootApproval;
@@ -46,6 +44,8 @@ use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_host_unix::paths::{Layout, UnixHostPaths};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_host_vm::boot::{BootPlanner, MemoryInputs};
+use dsa_host_vm::direct_mapped_disk::{DirectMappedImages, Store};
+use dsa_host_vm::vm_memory::GrowthCeiling;
 use dsa_transport::Stop;
 
 use crate::config::HostConfig;
@@ -189,8 +189,8 @@ fn start_direct_mapped(
                 config.image_dir.as_deref(),
             )
             .ok()?;
-            let version = version
-                .or_else(|| dsa_host_core::direct_mapped_disk::worker::image_version(&dir))?;
+            let version =
+                version.or_else(|| dsa_host_vm::direct_mapped_disk::worker::image_version(&dir))?;
             Some((version, dir))
         }),
         Box::new(lower_this_thread),
@@ -216,7 +216,7 @@ fn check_raw_system_disk(config: &HostConfig, updates: Option<&Updates>, build: 
             ) else {
                 return;
             };
-            dsa_host_core::disk::raw_copy::verify_raw_copy_logged(
+            dsa_host_vm::disk::raw_copy::verify_raw_copy_logged(
                 &dir.join("system.img"),
                 &dir.join("system.vhdx"),
                 &dir,
@@ -390,7 +390,7 @@ pub fn create_user_android(
     .with_verified_boot({
         // The hashes of the image's files, kept in the machine's folder, which only the
         // service writes, so each is made once per file.
-        let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
+        let verifier = dsa_host_vm::verified_boot::Verifier::built_in(Some(
             config
                 .machine_dir
                 .join("verified-boot")
@@ -953,7 +953,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
     let served = service.serve(Box::new(listener), stop_signal);
     eprintln!("{build}: stopping every user's Android");
     let not_stopped = androids.stop_all(grace);
-    dsa_host_core::disk::left_clean::wait_until_logged(dsa_host_core::disk::left_clean::END_WAIT);
+    dsa_host_vm::disk::left_clean::wait_until_logged(dsa_host_vm::disk::left_clean::END_WAIT);
     served
         .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {

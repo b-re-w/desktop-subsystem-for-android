@@ -31,7 +31,6 @@ use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid};
 use dsa_host_core::host_config::{service_settings_store, HostConfigFile};
 use dsa_host_core::image_files::ImageFiles;
-use dsa_host_core::memory::GrowthCeiling;
 use dsa_host_core::memory::{log_memory, HostMemory};
 use dsa_host_core::power::PowerHub;
 use dsa_host_core::root_approval::RootApproval;
@@ -46,6 +45,7 @@ use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
 use dsa_host_unix::socket::UnixLocalListener;
 use dsa_host_vm::boot::{BootPlanner, MemoryInputs};
+use dsa_host_vm::vm_memory::GrowthCeiling;
 use dsa_transport::{Listener, Stop};
 
 use crate::android_vm::{BootPlan, MacVmLauncher, VmSlot};
@@ -161,8 +161,8 @@ struct Planner {
     settings: Arc<dyn SettingsStore>,
     identity: Arc<BootIdentity>,
     /// Checks each boot's image before it boots, as a bootloader does (see
-    /// `dsa_host_core::verified_boot`).
-    verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    /// `dsa_host_vm::verified_boot`).
+    verifier: Arc<dsa_host_vm::verified_boot::Verifier>,
 }
 
 impl Planner {
@@ -209,7 +209,7 @@ impl Planner {
         // zram's backing disk, last, made new for this boot and sized from the memory it starts
         // with. Android starts without it when it cannot be made: zram then keeps all it holds.
         let zram_disk = {
-            use dsa_host_core::disk::zram_backing::{make_for_boot, Format};
+            use dsa_host_vm::disk::zram_backing::{make_for_boot, Format};
             let path = self.user.zram_disk();
             match make_for_boot(&path, Format::Raw, boot.memory.start_mb) {
                 Ok(line) => {
@@ -238,7 +238,7 @@ impl Planner {
             .unwrap_or_else(|| self.user.disk());
         let verified = self
             .verifier
-            .verify(&dsa_host_core::verified_boot::BootImage {
+            .verify(&dsa_host_vm::verified_boot::BootImage {
                 image_dir: &dir,
                 kernel: &files.kernel,
                 initrd: files.initrd.as_deref(),
@@ -248,7 +248,7 @@ impl Planner {
             .inspect_err(|why| eprintln!("{}: {why}", self.name))?;
         eprintln!("{}: {}", self.name, verified.describe());
         let cmdline = crate::cmdline::for_virtualization_framework(
-            &dsa_host_core::verified_boot::strip_cmdline(&files.kernel_cmdline),
+            &dsa_host_vm::verified_boot::strip_cmdline(&files.kernel_cmdline),
             &self.config.kernel_cmdline,
             self.config.pstore,
         );
@@ -299,7 +299,7 @@ impl Planner {
                 &MacFacts,
                 Some(max),
             ) + (if zram_disk {
-                dsa_host_core::disk::zram_backing::BOOTCONFIG_ON
+                dsa_host_vm::disk::zram_backing::BOOTCONFIG_ON
             } else {
                 ""
             }) + &verified.bootconfig_for_data(&self.user.disk(), &|line| {
@@ -433,7 +433,7 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
         verifier: {
             // The hashes of the image's files, kept beside the user's disk, so each is made
             // once per file.
-            let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
+            let verifier = dsa_host_vm::verified_boot::Verifier::built_in(Some(
                 shared.user.disk().with_file_name("verified-boot.json"),
             ));
             eprintln!("{}", verifier.describe_key());
@@ -666,7 +666,7 @@ fn check_raw_system_disk(
                 return;
             };
             let cache = cache_root.join(current.cache_key());
-            dsa_host_core::disk::raw_copy::verify_raw_copy_logged(
+            dsa_host_vm::disk::raw_copy::verify_raw_copy_logged(
                 &cache.join("system.img"),
                 &current.dir.join("system.vhdx"),
                 &current.dir,
@@ -976,7 +976,7 @@ pub fn serve(
     eprintln!("{build}: stopping Android");
     let grace = Duration::from_secs(config.stop_timeout_secs + 15);
     let not_stopped = dsa_host_core::host_api::UserGuests::stop_all(&*androids, grace);
-    dsa_host_core::disk::left_clean::wait_until_logged(dsa_host_core::disk::left_clean::END_WAIT);
+    dsa_host_vm::disk::left_clean::wait_until_logged(dsa_host_vm::disk::left_clean::END_WAIT);
     served
         .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {

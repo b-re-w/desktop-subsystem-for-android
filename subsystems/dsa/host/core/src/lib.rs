@@ -60,7 +60,8 @@
 //! - [`file_share`]: the user's host folders in the guest's shared storage, and the guest's
 //!   shared storage on the host.
 //! - [`erofs`]: erofs images, the read-only file systems the host hands the guest as one file.
-//! - [`vhdx`]: the disks inside the image's dynamic VHDX files.
+//! - [`erofs_read`]: reading the erofs file systems of Android's image, through [`read_at`].
+//! - [`disk_room`]: the room `/data` has on the host volume, which the session follows.
 //! - [`settings`]: the settings a user changes from the settings app, kept by the service.
 //! - [`system_settings`]: the host's time zone, languages, regional format, theme and accent
 //!   color, which each user's Android follows.
@@ -246,10 +247,9 @@ pub mod data_reset;
 pub mod device_crash;
 pub mod device_identity;
 pub mod diagnostics;
-pub mod direct_mapped;
-pub mod direct_mapped_disk;
-pub mod disk;
+pub mod disk_room;
 pub mod erofs;
+pub mod erofs_read;
 pub mod files;
 pub use dsx_window::flyout;
 pub mod gamepads;
@@ -284,6 +284,7 @@ pub mod keymint_root;
 pub mod language;
 pub mod links;
 pub mod location;
+pub mod lz4;
 pub use dsx_base::log_file;
 pub mod memory;
 pub mod native_abi;
@@ -295,6 +296,7 @@ pub mod portable;
 pub mod power;
 pub mod power_hints;
 pub mod print_follower;
+pub mod read_at;
 pub mod renderer;
 pub mod root_approval;
 pub mod root_elevation;
@@ -309,8 +311,6 @@ pub mod tasks;
 pub use dsx_base::ui_language;
 pub mod ui_text;
 pub mod update;
-pub mod verified_boot;
-pub mod vhdx;
 pub mod virtualization_fix;
 pub mod vsock_ports;
 pub mod widevine;

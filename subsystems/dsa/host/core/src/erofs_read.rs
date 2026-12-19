@@ -17,7 +17,7 @@
 //! the reason: other block sizes, extra devices, long extended attribute name prefixes,
 //! compression advice it does not know, and algorithms other than LZ4.
 
-use super::ReadAt;
+use crate::read_at::ReadAt;
 
 pub const MAGIC: u32 = 0xE0F5_E1E2;
 pub const SUPERBLOCK_OFFSET: u64 = 1024;
@@ -944,7 +944,7 @@ impl<'a> Reader<'a> {
                 // Decoding stops once the bytes wanted are out: a deduplicated extent uses
                 // only the start of its cluster.
                 let mut out = vec![0u8; want as usize];
-                super::lz4::decode_into(&input[from..], &mut out)
+                crate::lz4::decode_into(&input[from..], &mut out)
                     .map_err(|e| format!("inode {nid}: {e}"))?;
                 Ok(out)
             }

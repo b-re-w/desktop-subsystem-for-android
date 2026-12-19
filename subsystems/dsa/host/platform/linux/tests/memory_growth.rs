@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use dsa_host_core::memory::{GrowthAction, GuestPressure, MemoryGrowth};
+use dsa_host_core::memory::{GrowthAction, GuestPressure};
 use dsa_host_core::session::GuestLauncher;
 use dsa_host_linux::crosvm::guest_cid;
 use dsa_host_linux::image::ImageFiles;
@@ -120,11 +120,9 @@ fn nfr2_memory_growth_sets_the_virtio_mem_request() {
     assert!(run.contains("--mem size=2048 --virtio-mem 2048"), "{run}");
     assert!(!run.contains("--init-mem"), "{run}");
     assert!(run.contains("memory_hotplug.memmap_on_memory=1"), "{run}");
-    assert_eq!(launcher.memory_range_mb(), Some((2048, 4096)));
-
     // The session's policy, as the session drives it.
-    let (base, max) = launcher.memory_range_mb().unwrap();
-    let mut growth = MemoryGrowth::new(base, max);
+    let mut growth = launcher.memory_growth().expect("the VM grows");
+    assert_eq!((growth.current_mb(), growth.max_mb()), (2048, 4096));
     let start = Instant::now();
     // Short of memory with its tasks waiting on it: grow to what the guest uses plus 768 MiB of
     // headroom, and at least 512 MiB, here 512 MiB of the virtio-mem region.

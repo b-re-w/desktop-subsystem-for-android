@@ -33,13 +33,11 @@ use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
-use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::guest_display::{display_or_smallest, with_display_density, with_display_size};
 use dsa_host_core::handshake::ControlHandshake;
 use dsa_host_core::host_api::{PerUser, ServiceFacts, UserAndroid, UserAndroids, UserGuests};
 use dsa_host_core::host_config::{updates_config, HostConfigFile};
 use dsa_host_core::input_trace::guest_traces_input;
-use dsa_host_core::memory::GrowthCeiling;
 use dsa_host_core::memory::{log_memory, HostMemory};
 use dsa_host_core::power::PowerHub;
 use dsa_host_core::session::Session;
@@ -56,6 +54,8 @@ use dsa_host_core::update::service::{
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::vsock_ports::device;
 use dsa_host_core::window_manager::WindowManagerKeeper;
+use dsa_host_vm::direct_mapped_disk::DirectMappedImages;
+use dsa_host_vm::vm_memory::GrowthCeiling;
 use dsa_transport::Stop;
 use dsx_files::guest_view::Guests as GuestFiles;
 
@@ -318,9 +318,9 @@ pub(crate) fn guard_android_disk(
     let version = disk.with_extension("image-version");
     let partial = disk.with_extension("vhdx.new");
     // The record of the size the disk's partition table was fitted to.
-    let fitted = dsa_host_core::disk::fitted_file(disk);
+    let fitted = dsa_host_vm::disk::fitted_file(disk);
     // What giving the disk's space back after a stop came to.
-    let returned = dsa_host_core::disk::returned_file(disk);
+    let returned = dsa_host_vm::disk::returned_file(disk);
     crate::safe_fs::guard_files(root, &[disk, &version, &partial, &fitted, &returned])
 }
 
@@ -536,7 +536,7 @@ pub fn create_user_android(
     .with_verified_boot({
         // The hashes of the image's files are kept in the user's folder of the machine root,
         // which only SYSTEM and Administrators write, so each is made once per file.
-        let verifier = dsa_host_core::verified_boot::Verifier::built_in(Some(
+        let verifier = dsa_host_vm::verified_boot::Verifier::built_in(Some(
             config
                 .machine_root()
                 .user_dir(sid)
@@ -1122,15 +1122,15 @@ fn service_settings_store(config: &HostConfig, build: &str) -> Arc<dyn SettingsS
 /// Windows ran short of memory (see [`crate::mapped_pages`]). Only the views of the
 /// machine's direct-mapped disks and of the user's add-on disk are touched.
 ///
-/// [`MappedPagesTrim`]: dsa_host_core::direct_mapped::MappedPagesTrim
+/// [`MappedPagesTrim`]: dsa_host_vm::direct_mapped::MappedPagesTrim
 fn give_back_mapped_pages(
     androids: &dyn UserGuests<dyn UserAndroid>,
     root: &crate::paths::MachineRoot,
     build: &str,
     stop: &dsa_transport::Stop,
 ) {
-    use dsa_host_core::direct_mapped::MappedPagesTrim;
     use dsa_host_core::tasks::TaskWatch;
+    use dsa_host_vm::direct_mapped::MappedPagesTrim;
     let mut trims: std::collections::HashMap<(String, String), MappedPagesTrim> =
         std::collections::HashMap::new();
     let mut failed: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
@@ -1737,7 +1737,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
     // Nothing more is begun with the disks: it would be cut off when this process ends.
     crate::disk_return::Compactions::global().close();
     let not_stopped = androids.stop_all(grace);
-    dsa_host_core::disk::left_clean::wait_until_logged(dsa_host_core::disk::left_clean::END_WAIT);
+    dsa_host_vm::disk::left_clean::wait_until_logged(dsa_host_vm::disk::left_clean::END_WAIT);
     served
         .map_err(|error| format!("the local API could not take connections any more: {error}"))?;
     if not_stopped.is_empty() {

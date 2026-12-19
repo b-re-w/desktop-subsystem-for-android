@@ -55,7 +55,7 @@ pub fn for_virtualization_framework(image: &str, extra: &str, pstore: bool) -> S
     // What the guest kernel sets aside at boot, kept as small as on every host. The framework
     // runs guests of the Mac's own architecture.
     words.extend(
-        dsa_host_core::memory::guest_boot_memory_cmdline(
+        dsa_host_vm::vm_memory::guest_boot_memory_cmdline(
             dsa_host_core::image_files::GuestArch::HOST,
         )
         .split_whitespace()
@@ -63,7 +63,7 @@ pub fn for_virtualization_framework(image: &str, extra: &str, pstore: bool) -> S
     );
     if pstore {
         words.extend(
-            dsa_host_core::disk::pstore::KERNEL_CMDLINE
+            dsa_host_vm::disk::pstore::KERNEL_CMDLINE
                 .split_whitespace()
                 .map(str::to_string),
         );

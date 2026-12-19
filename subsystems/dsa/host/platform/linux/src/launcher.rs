@@ -24,12 +24,12 @@ use dsa_host_core::boot_signs::{
     explain_unfinished_boot, explain_unreachable_agent, BootSigns, BootWords,
 };
 use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
-use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::host_api::NetworkStatus;
-use dsa_host_core::memory::growth_failed_line;
 use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, PrerequisiteChange};
 use dsa_host_core::start_failure::FailureSide;
 use dsa_host_vm::bootconfig;
+use dsa_host_vm::direct_mapped_disk::DirectMappedImages;
+use dsa_host_vm::vm_memory::growth_failed_line;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console::{boot_header, capture, Tail};
@@ -205,8 +205,8 @@ pub struct LinuxVmLauncher {
     /// is on: each boot maps the read-only disks as virtio-pmem where it can.
     direct_mapped: Option<Arc<DirectMappedImages>>,
     /// Checks each boot's image before it boots, as a bootloader does (see
-    /// `dsa_host_core::verified_boot`).
-    verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+    /// `dsa_host_vm::verified_boot`).
+    verifier: Arc<dsa_host_vm::verified_boot::Verifier>,
     /// The host's problem with the direct-mapped copy of the system disk that this start left
     /// out, booting the image's own disk instead, for the status (`GuestLauncher::left_out`).
     copy_left_out: Option<String>,
@@ -279,7 +279,7 @@ impl LinuxVmLauncher {
             signs: Arc::default(),
             report: None,
             direct_mapped: None,
-            verifier: Arc::new(dsa_host_core::verified_boot::Verifier::built_in(None)),
+            verifier: Arc::new(dsa_host_vm::verified_boot::Verifier::built_in(None)),
             copy_left_out: None,
             print_shared_memory_mb: setup.print_shared_memory_mb,
             print_this_start: true,
@@ -290,7 +290,7 @@ impl LinuxVmLauncher {
     /// Maps the read-only disks (the uncompressed copy of the system disk `images` makes, and
     /// the add-on disk while there is one) as virtio-pmem at each boot whose image describes
     /// the direct-mapped mode, so the guest maps their files instead of caching them
-    /// (`dsa_host_core::direct_mapped`). Without it, every boot attaches them as virtio-blk
+    /// (`dsa_host_vm::direct_mapped`). Without it, every boot attaches them as virtio-blk
     /// disks.
     pub fn with_direct_mapped(
         mut self,
@@ -323,7 +323,7 @@ impl LinuxVmLauncher {
             why("the image's folder cannot be named");
             return None;
         };
-        let Some(version) = dsa_host_core::direct_mapped_disk::worker::image_version(dir) else {
+        let Some(version) = dsa_host_vm::direct_mapped_disk::worker::image_version(dir) else {
             why("the image's version cannot be named");
             return None;
         };
@@ -381,7 +381,7 @@ impl LinuxVmLauncher {
     /// runs of the service.
     pub fn with_verified_boot(
         mut self,
-        verifier: Arc<dsa_host_core::verified_boot::Verifier>,
+        verifier: Arc<dsa_host_vm::verified_boot::Verifier>,
     ) -> LinuxVmLauncher {
         self.verifier = verifier;
         self
@@ -393,8 +393,8 @@ impl LinuxVmLauncher {
         &self,
         files: &ImageFiles,
         mapped: Option<&crate::crosvm::DirectMapped>,
-    ) -> Result<dsa_host_core::verified_boot::CheckedBoot, String> {
-        use dsa_host_core::verified_boot::{BootImage, MappedCopy};
+    ) -> Result<dsa_host_vm::verified_boot::CheckedBoot, String> {
+        use dsa_host_vm::verified_boot::{BootImage, MappedCopy};
         let system = files
             .system_disk
             .clone()
@@ -427,7 +427,7 @@ impl LinuxVmLauncher {
                 .as_deref()
                 .and_then(Path::parent)
                 .ok_or_else(|| "the image's folder cannot be named".to_string())?;
-            let version = dsa_host_core::direct_mapped_disk::worker::image_version(dir)
+            let version = dsa_host_vm::direct_mapped_disk::worker::image_version(dir)
                 .ok_or_else(|| "the image's version cannot be named".to_string())?;
             images.remake(&version, dir)
         };
@@ -468,7 +468,7 @@ impl LinuxVmLauncher {
         secret: &BootSecret,
         mapped: Option<&crate::crosvm::DirectMapped>,
         zram_disk: bool,
-        verified: &dsa_host_core::verified_boot::VerifiedBoot,
+        verified: &dsa_host_vm::verified_boot::VerifiedBoot,
     ) -> Result<TransientFile, String> {
         // The initrd is the image's: one that is missing is the image's failure, not the host's.
         let source = files
@@ -494,7 +494,7 @@ impl LinuxVmLauncher {
             None => {}
         }
         if zram_disk {
-            more.push_str(dsa_host_core::disk::zram_backing::BOOTCONFIG_ON);
+            more.push_str(dsa_host_vm::disk::zram_backing::BOOTCONFIG_ON);
         }
         {
             let name = &self.name;
@@ -628,7 +628,7 @@ impl LinuxVmLauncher {
             self.account.make_dir(logs)?;
         }
         if let Some(pstore) = &self.pstore_disk {
-            dsa_host_core::disk::pstore::ensure_raw(pstore)?;
+            dsa_host_vm::disk::pstore::ensure_raw(pstore)?;
             self.account.own(pstore)?;
         }
         // The add-on disk this start attaches: a change the user made while Android ran takes
@@ -661,7 +661,7 @@ impl LinuxVmLauncher {
         // Android starts without it when it cannot be made: zram then keeps all it holds.
         let zram_disk = match &self.zram_disk {
             Some(path) => {
-                use dsa_host_core::disk::zram_backing::{make_for_boot, Format};
+                use dsa_host_vm::disk::zram_backing::{make_for_boot, Format};
                 match make_for_boot(path, Format::Raw, plan.memory_mb)
                     .and_then(|line| self.account.own(path).map(|()| line))
                 {
@@ -683,19 +683,18 @@ impl LinuxVmLauncher {
         };
         // The host is the guest's bootloader: an image that fails its check is not booted.
         let verified = match self.verify(&plan.files, direct_mapped.as_ref())? {
-            dsa_host_core::verified_boot::CheckedBoot::AsGiven(verified) => verified,
+            dsa_host_vm::verified_boot::CheckedBoot::AsGiven(verified) => verified,
             // The direct-mapped copy does not pass and could not be made sound again, while the
             // image's own disk has just passed: this start goes on from that disk, outside the
             // direct-mapped mode, rather than stopping on a file of the host's. The copy is
             // given up until the service restarts, and the status says so while Android runs.
-            dsa_host_core::verified_boot::CheckedBoot::OwnDisk {
+            dsa_host_vm::verified_boot::CheckedBoot::OwnDisk {
                 verified,
                 copy_problem,
             } => {
                 direct_mapped = None;
                 let dir = plan.files.initrd.as_deref().and_then(Path::parent);
-                let version =
-                    dir.and_then(dsa_host_core::direct_mapped_disk::worker::image_version);
+                let version = dir.and_then(dsa_host_vm::direct_mapped_disk::worker::image_version);
                 match (&self.direct_mapped, version) {
                     (Some(images), Some(version)) => images.give_up(&version, &copy_problem),
                     _ => eprintln!("{}: direct-mapped: {copy_problem}", self.name),
@@ -743,7 +742,7 @@ impl LinuxVmLauncher {
             arch: self.arch,
             kernel: plan.files.kernel.clone(),
             initrd: initrd.0.clone(),
-            kernel_cmdline: dsa_host_core::verified_boot::strip_cmdline(&plan.files.kernel_cmdline),
+            kernel_cmdline: dsa_host_vm::verified_boot::strip_cmdline(&plan.files.kernel_cmdline),
             memory_mb: plan.memory_mb,
             memory_max_mb,
             processors: self.processors,
@@ -935,7 +934,7 @@ impl GuestLauncher for LinuxVmLauncher {
             }
         }
         self.finish(vm);
-        dsa_host_core::disk::left_clean::log_raw_image(self.data_disk.clone());
+        dsa_host_vm::disk::left_clean::log_raw_image(self.data_disk.clone());
         Ok(())
     }
 
@@ -1104,8 +1103,11 @@ impl GuestLauncher for LinuxVmLauncher {
             .map_err(|e| format!("the Android VM could not be resumed: {e}"))
     }
 
-    fn memory_range_mb(&self) -> Option<(u64, u64)> {
-        self.vm.as_ref()?.memory
+    fn memory_growth(&self) -> Option<Box<dyn dsa_host_core::memory::GuestMemoryGrowth>> {
+        let (base, max) = self.vm.as_ref()?.memory?;
+        Some(Box::new(dsa_host_vm::vm_memory::MemoryGrowth::new(
+            base, max,
+        )))
     }
 
     /// Asks the guest to plug in memory up to `mb` MiB, or to unplug back down to it: the

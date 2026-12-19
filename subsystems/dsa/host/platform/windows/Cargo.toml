@@ -228,4 +228,5 @@ dsa-exe-resources = { path = "resources" }
 
 [dev-dependencies]
 dsa-transport = { workspace = true, features = ["conformance"] }
-dsa-host-core = { workspace = true, features = ["conformance", "test-images"] }
+dsa-host-core = { workspace = true, features = ["conformance"] }
+dsa-host-vm = { workspace = true, features = ["test-images"] }

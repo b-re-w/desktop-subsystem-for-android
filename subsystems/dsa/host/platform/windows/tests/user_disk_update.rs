@@ -8,8 +8,8 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use dsa_host_core::disk::gpt::{partitions, SECTOR};
-use dsa_host_core::disk::{disk_image_version, record_disk_image_version};
+use dsa_host_vm::disk::gpt::{partitions, SECTOR};
+use dsa_host_vm::disk::{disk_image_version, record_disk_image_version};
 use dsa_host_windows::user_disk::{
     bring_disk_to, prepare_user_data_disk, AttachedDisk, VhdxBackend,
 };

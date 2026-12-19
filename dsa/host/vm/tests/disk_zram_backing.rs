@@ -3,8 +3,8 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
-use dsa_host_core::disk::gpt::{partitions, SECTOR};
-use dsa_host_core::disk::zram_backing::{
+use dsa_host_vm::disk::gpt::{partitions, SECTOR};
+use dsa_host_vm::disk::zram_backing::{
     disk_bytes, dynamic_vhd, gpt_head, gpt_tail, make_for_boot, partition_bytes, Format,
     BLOCK_BYTES, BOOTCONFIG_ON, MIN_PARTITION_BYTES, PARTITION_NAME, PARTITION_OFFSET,
     ZRAM_PERCENT,
