@@ -26,6 +26,8 @@ dsx-process.workspace = true
 dsx-window.workspace = true
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
+# What only the VM structure needs: the boot plan, the boot files, the idle VM trim.
+dsa-host-vm.workspace = true
 dsa-protocol.workspace = true
 # The renderer's entry points; only dsa-gfx.exe and the renderer's tests link the renderer.
 dsx-gfx-sys.workspace = true

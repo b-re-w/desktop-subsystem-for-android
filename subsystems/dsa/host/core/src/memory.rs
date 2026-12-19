@@ -732,7 +732,7 @@ pub fn page_reporting_line(g: &GuestMemory) -> String {
 }
 
 /// KiB to whole MiB, rounded to nearest.
-pub(crate) fn mib(kb: u64) -> u64 {
+pub fn mib(kb: u64) -> u64 {
     (kb + 512) / 1024
 }
 

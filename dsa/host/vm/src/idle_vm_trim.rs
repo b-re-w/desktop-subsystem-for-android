@@ -62,11 +62,11 @@ use std::time::Instant;
 
 use dsa_transport::Stop;
 
-use crate::host_api::{UserAndroid, UserAndroids, UserGuests};
-use crate::memory::{mib, GivenBack};
-use crate::queue::Bell;
-use crate::session::{GuestIdleEvent, GuestIdleWatch, SessionState};
-use crate::tasks::{TaskEvent, TaskWatch};
+use dsa_host_core::host_api::{UserAndroid, UserAndroids, UserGuests};
+use dsa_host_core::memory::{mib, GivenBack};
+use dsa_host_core::queue::Bell;
+use dsa_host_core::session::{GuestIdleEvent, GuestIdleWatch, SessionState};
+use dsa_host_core::tasks::{TaskEvent, TaskWatch};
 
 /// What the platform can tell about a VM's memory at one moment; `None` for what it cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -802,7 +802,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::android_api::conformance::FakeAndroids;
+    use dsa_host_core::android_api::conformance::FakeAndroids;
 
     const WAIT: Duration = Duration::from_secs(10);
 

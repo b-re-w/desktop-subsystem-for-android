@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use dsa_host_core::boot::{make_fresh_disk, BootPlanner, MemoryInputs};
 use dsa_host_core::disk::{disk_image_version, version_file, DiskBackend};
 use dsa_host_core::host_facts::HostFacts;
 use dsa_host_core::image_files::ImageRulesOwned;
@@ -15,6 +14,7 @@ use dsa_host_core::memory::GrowthCeiling;
 use dsa_host_core::settings::FileSettings;
 use dsa_host_core::update::policy::InstalledImage;
 use dsa_host_core::update::store::ImageStore;
+use dsa_host_vm::boot::{make_fresh_disk, BootPlanner, MemoryInputs};
 
 #[derive(Default)]
 struct Files {

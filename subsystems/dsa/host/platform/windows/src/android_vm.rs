@@ -5,7 +5,7 @@
 //! that fails reports the console's last lines.
 //!
 //! Each boot's secret reaches the guest as a bootconfig appended to a copy of the image's
-//! initrd. The copy exists only while the VM may read it (see `dsa_host_core::boot_files`): on
+//! initrd. The copy exists only while the VM may read it (see `dsa_host_vm::boot_files`): on
 //! x86_64 the VM has read it by the time it runs, and it is deleted then; on ARM64 the VM's
 //! firmware reads it from the boot's folder after the VM has started, so the folder stays until
 //! the VM has stopped. The user's device identity, when they changed it, travels in the
@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use dsa_host_core::boot_files::BootFilesKeeper;
 use dsa_host_core::boot_signs::{explain_unfinished_boot, explain_unreachable_agent, BootSigns};
 use dsa_host_core::bootconfig;
 use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
@@ -25,6 +24,7 @@ use dsa_host_core::memory::growth_failed_line;
 use dsa_host_core::session::{
     GuestExit, GuestLauncher, GuestStall, MemoryResizer, PrerequisiteChange,
 };
+use dsa_host_vm::boot_files::BootFilesKeeper;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console_log::{boot_header, ConsoleLog, BOOT_WORDS};
@@ -252,7 +252,7 @@ impl Drop for TransientDir {
 
 /// One boot's files: the initrd with the boot's secret and, on ARM64, the folder the VM's
 /// firmware boots from. Everything is removed when this is dropped, which the launcher does
-/// once the VM may no longer read them (`dsa_host_core::boot_files`).
+/// once the VM may no longer read them (`dsa_host_vm::boot_files`).
 pub struct BootFiles {
     // Dropped in this order: the initrd, then the folder that may hold it.
     initrd: TransientFile,

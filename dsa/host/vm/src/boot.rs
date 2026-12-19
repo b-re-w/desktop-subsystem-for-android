@@ -11,13 +11,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::disk::{self, DiskBackend};
-use crate::host_facts::HostFacts;
-use crate::image_files::{ImageFiles, ImageRulesOwned};
-use crate::memory::{memory_plan, GrowthCeiling, MemoryPlan};
-use crate::settings::SettingsStore;
-use crate::update::current::{current_image, prune_image_cache, CurrentImage};
-use crate::update::store::ImageStore;
+use dsa_host_core::disk::{self, DiskBackend};
+use dsa_host_core::host_facts::HostFacts;
+use dsa_host_core::image_files::{ImageFiles, ImageRulesOwned};
+use dsa_host_core::memory::{memory_plan, GrowthCeiling, MemoryPlan};
+use dsa_host_core::settings::SettingsStore;
+use dsa_host_core::update::current::{current_image, prune_image_cache, CurrentImage};
+use dsa_host_core::update::store::ImageStore;
 
 /// What sizes a VM's memory at each start.
 pub struct MemoryInputs {
@@ -129,7 +129,7 @@ impl<B: DiskBackend> BootPlanner<B> {
         // A disk holding a newer Android's data than this image, after the user chose an
         // older version and agreed to erase it, starts afresh.
         if let Some(major) = current.android_major {
-            crate::data_reset::erase_if_newer(
+            dsa_host_core::data_reset::erase_if_newer(
                 &self.data_disk,
                 &disk::version_file(&self.data_disk),
                 major,

@@ -1,5 +1,5 @@
 //! Emptying the working set of a VM's crosvm process, for the core's idle VM trim
-//! ([`dsa_host_core::idle_vm_trim`]).
+//! ([`dsa_host_vm::idle_vm_trim`]).
 //!
 //! crosvm keeps the guest's memory in a memory file (a memfd) that it maps shared, so the guest's
 //! pages are shared memory. `process_madvise` with `MADV_PAGEOUT` (Linux 5.10 and later) on those
@@ -77,7 +77,7 @@ mod system {
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
-    use dsa_host_core::idle_vm_trim::{EmptyRefused, VmMemoryLook, VmWorkingSet};
+    use dsa_host_vm::idle_vm_trim::{EmptyRefused, VmMemoryLook, VmWorkingSet};
 
     use super::{guest_memory_ranges, has_swap, resident_kb, swapped_out_pages};
 

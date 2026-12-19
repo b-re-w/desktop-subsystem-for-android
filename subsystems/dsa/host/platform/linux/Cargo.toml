@@ -46,6 +46,8 @@ path = "src/bin/dsa-linux-hostd.rs"
 [dependencies]
 dsa-transport.workspace = true
 dsa-host-core.workspace = true
+# What only the VM structure needs: the boot plan, the boot files, the idle VM trim.
+dsa-host-vm.workspace = true
 dsx-files.workspace = true
 dsx-base.workspace = true
 # The window layer the compositor's window parts come from.

@@ -368,7 +368,7 @@ fn fr27_the_host_architecture_picks_the_guest_architecture() {
 
 #[test]
 fn fr27_an_arm64_boot_folder_stays_while_the_vm_runs() {
-    use dsa_host_core::boot_files::BootFileReads;
+    use dsa_host_vm::boot_files::BootFileReads;
     // ARM64's firmware reads the kernel and the initrd from the folder once the VM runs; an
     // empty folder left the VM running without a kernel.
     assert_eq!(

@@ -74,9 +74,9 @@ use crate::user_disk::{prepare_user_data_disk, prepare_user_disk_folder};
 use crate::vm::AndroidVmConfig;
 use crate::vm_listener::VmBoundListener;
 use crate::window_manager::UserWindowManager;
-use dsa_host_core::boot::{BootPlanner, MemoryInputs};
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::clock_trace::ClockTrace;
+use dsa_host_vm::boot::{BootPlanner, MemoryInputs};
 
 /// Gives back the service's free heap memory and empties its working set once each time the
 /// user's Android settles stopped (as [`Presence`] says), until the session is gone. What the
@@ -1628,7 +1628,7 @@ fn serve_local_api(config: HostConfig, build: &str, stop_signal: Stop) -> Result
             .name("dsa-idle-vm-trim".into())
             .spawn(move || {
                 let vm = crate::vm_working_set::WindowsVmWorkingSet::new();
-                dsa_host_core::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
+                dsa_host_vm::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
             })
         {
             eprintln!("{build}: starting the idle VM trim failed: {error}");

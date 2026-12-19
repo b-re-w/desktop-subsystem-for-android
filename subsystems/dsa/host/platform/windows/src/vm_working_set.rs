@@ -1,5 +1,5 @@
 //! Emptying the working set of a VM's memory process (`vmmem`), for the core's idle VM trim
-//! ([`dsa_host_core::idle_vm_trim`]).
+//! ([`dsa_host_vm::idle_vm_trim`]).
 //!
 //! Hyper-V keeps each VM's memory in a `vmmem` process (`vmmemDSA` for DSA's VMs).
 //! `EmptyWorkingSet` on it takes the guest's pages out of RAM: the private ones go to the modified
@@ -19,7 +19,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use dsa_host_core::idle_vm_trim::{EmptyRefused, VmMemoryLook, VmWorkingSet};
+use dsa_host_vm::idle_vm_trim::{EmptyRefused, VmMemoryLook, VmWorkingSet};
 
 /// The VM processes of the running VMs, found by their VM IDs.
 #[derive(Default)]
