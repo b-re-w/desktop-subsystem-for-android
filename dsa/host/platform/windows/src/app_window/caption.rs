@@ -123,6 +123,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::compositor::present::WindowPresenter;
+use dsx_window::app_window::splash::ProgramIcons;
+use dsx_window::app_window::AppWindowLooks;
 
 /// The borders Windows gives a window of `style` at `dpi`: how far its frame reaches past
 /// its client area on the left, at the top (the caption with the top border), on the right
@@ -571,7 +573,7 @@ const HT_KEY_MAP: u32 = windows_sys::Win32::UI::WindowsAndMessaging::HTOBJECT;
 /// composed it) for a band the logo would vanish into, else the whole icon alone. It is the
 /// one the window manager sent since the program started, else the adaptive icon's foreground
 /// the program carries with the program's own icon `icon_id`, else that icon alone.
-pub(super) fn title_icon(icon_id: usize, side: u32) -> Option<TitleIcon> {
+pub(super) fn title_icon(icons: &ProgramIcons, icon_id: usize, side: u32) -> Option<TitleIcon> {
     let program_icon = || {
         super::splash::icon_pixels(icon_id, side)
             .filter(|(_, size)| *size == (side, side))
@@ -590,7 +592,7 @@ pub(super) fn title_icon(icon_id: usize, side: u32) -> Option<TitleIcon> {
             return icon;
         }
     }
-    match super::splash::caption_icon_pixels(&super::DSA_PROGRAM_ICONS, side) {
+    match super::splash::caption_icon_pixels(icons, side) {
         Some(logo) => TitleIcon::adaptive(logo, program_icon(), side),
         None => program_icon().and_then(|icon| TitleIcon::new(icon, side)),
     }
@@ -612,6 +614,8 @@ type TitleKey = (String, (u32, u32), u32);
 pub type CaptionLog = Box<dyn Fn(&str)>;
 
 pub struct CaptionWindow {
+    /// What the window looks like: its display model and the program's icons.
+    looks: &'static AppWindowLooks,
     task_id: i32,
     style: WINDOW_STYLE,
     ex_style: WINDOW_EX_STYLE,
@@ -690,8 +694,10 @@ impl CaptionWindow {
         ex_style: WINDOW_EX_STYLE,
         icon_id: usize,
         input: Sender<InputEvent>,
+        looks: &'static AppWindowLooks,
     ) -> CaptionWindow {
         CaptionWindow {
+            looks,
             task_id,
             style,
             ex_style,
@@ -899,7 +905,7 @@ impl CaptionWindow {
             dpi,
             border,
         )
-        .for_app(self.app_title_bar(), dpi, &dsa_host_core::DISPLAY_MODEL)
+        .for_app(self.app_title_bar(), dpi, self.looks.window.model)
     }
 
     /// Lets DWM draw the window's shadow and border around a client area that reaches the
@@ -1066,7 +1072,7 @@ impl CaptionWindow {
     /// one, else the whole icon, from the ones the window manager sent since the program
     /// started, else from the ones the program carries.
     fn read_icon(&self, side: u32) -> IconPixels {
-        let icon = title_icon(self.icon_id, side);
+        let icon = title_icon(&self.looks.icons, self.icon_id, side);
         IconPixels { side, icon }
     }
 
@@ -1622,7 +1628,14 @@ mod tests {
     #[test]
     fn fr22_the_back_arrow_sends_back_only_while_the_task_can_go_back() {
         let (input, guest) = std::sync::mpsc::channel();
-        let caption = CaptionWindow::new(7, WS_OVERLAPPEDWINDOW, 0, 1, input);
+        let caption = CaptionWindow::new(
+            7,
+            WS_OVERLAPPEDWINDOW,
+            0,
+            1,
+            input,
+            &crate::app_window::DSA_APP_WINDOW_LOOKS,
+        );
         let sent = || {
             let keys: Vec<InputEvent> = guest.try_iter().collect();
             keys.len()
@@ -1670,7 +1683,14 @@ mod tests {
     #[test]
     fn fr22_the_title_bar_band_is_reported_again_when_full_screen_ends() {
         let (input, _guest) = std::sync::mpsc::channel();
-        let caption = CaptionWindow::new(7, WS_OVERLAPPEDWINDOW, 0, 1, input);
+        let caption = CaptionWindow::new(
+            7,
+            WS_OVERLAPPEDWINDOW,
+            0,
+            1,
+            input,
+            &crate::app_window::DSA_APP_WINDOW_LOOKS,
+        );
         let reports = std::cell::RefCell::new(Vec::new());
         let report = |message: FromHost| reports.borrow_mut().push(message);
         let band = CaptionBand {
@@ -1790,7 +1810,14 @@ mod tests {
     #[test]
     fn fr22_a_forced_window_tells_the_guest_no_icon_cell() {
         let (input, _guest) = std::sync::mpsc::channel();
-        let caption = CaptionWindow::new(7, WS_OVERLAPPEDWINDOW, 0, 1, input);
+        let caption = CaptionWindow::new(
+            7,
+            WS_OVERLAPPEDWINDOW,
+            0,
+            1,
+            input,
+            &crate::app_window::DSA_APP_WINDOW_LOOKS,
+        );
         let reports = std::cell::RefCell::new(Vec::new());
         let report = |message: FromHost| reports.borrow_mut().push(message);
         let none = std::ptr::null_mut();

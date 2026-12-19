@@ -3272,6 +3272,7 @@ impl Ui {
                 TASK_EX_STYLE,
                 ICON_ID,
                 self.setup.input.clone(),
+                &crate::app_window::DSA_APP_WINDOW_LOOKS,
             ),
             drag_edges: Cell::new((false, false)),
             drag_pointer: Cell::new(None),
@@ -3823,7 +3824,14 @@ mod tests {
             }
         }
         let (input, _guest) = std::sync::mpsc::channel();
-        let caption = CaptionWindow::new(7, TASK_STYLE, TASK_EX_STYLE, ICON_ID, input);
+        let caption = CaptionWindow::new(
+            7,
+            TASK_STYLE,
+            TASK_EX_STYLE,
+            ICON_ID,
+            input,
+            &crate::app_window::DSA_APP_WINDOW_LOOKS,
+        );
         let lines = std::rc::Rc::new(RefCell::new(Vec::<String>::new()));
         let told = std::rc::Rc::clone(&lines);
         caption.set_log(Box::new(move |line| {

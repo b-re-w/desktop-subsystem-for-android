@@ -37,3 +37,14 @@ pub mod thumb_bar;
 pub mod tsf;
 #[path = "app_window/window_menu.mingw.rs"]
 pub mod window_menu;
+
+/// What a subsystem's app windows look like and are called: the window code's names, the
+/// display model and the theme ([`crate::compositor::present::WindowLooks`]), the guest their
+/// UI Automation trees describe ([`crate::ui_automation::TreeLooks`]), and the resources a
+/// window program carries its app's icons in.
+#[derive(Clone, Copy)]
+pub struct AppWindowLooks {
+    pub window: &'static crate::compositor::present::WindowLooks,
+    pub tree: &'static crate::ui_automation::TreeLooks,
+    pub icons: splash::ProgramIcons,
+}

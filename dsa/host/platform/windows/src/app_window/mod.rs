@@ -88,6 +88,14 @@ pub const DSA_PROGRAM_ICONS: splash::ProgramIcons = splash::ProgramIcons {
     caption: dsa_exe_resources::CAPTION_ICON_ID,
 };
 
+/// What DSA's app windows look like and are called.
+pub const DSA_APP_WINDOW_LOOKS: dsx_window::app_window::AppWindowLooks =
+    dsx_window::app_window::AppWindowLooks {
+        window: &crate::compositor::present::DSA_WINDOW_LOOKS,
+        tree: &crate::ui_automation::DSA_TREE_LOOKS,
+        icons: DSA_PROGRAM_ICONS,
+    };
+
 /// Which app a window host shows: the one `--package` names, else the package its folder is
 /// named after (`apps\<package>\<Label>.exe`), else the package its file is named after, as
 /// a program of the earlier layout (`apps\<package>.exe`) is. `None` when none names a valid
