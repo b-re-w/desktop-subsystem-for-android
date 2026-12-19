@@ -1,0 +1,5 @@
+# A program made for Apple silicon is signed with the entitlement to use Hypervisor.framework
+# before `cargo test` or `cargo run` starts it: the framework refuses a program without it, and
+# a guest process's compartment is made with it. The path is from `dsx/`.
+[target.aarch64-apple-darwin]
+runner = "syscall/tools/run-signed.sh"
