@@ -130,6 +130,33 @@ impl Layout {
         Some(standard)
     }
 
+    /// The compacted form, with room for the parts `held` names, of a standard area such as a
+    /// hypervisor that keeps the standard form gives. `None` when `standard` is shorter than its
+    /// header says.
+    pub fn to_compacted(&self, standard: &[u8], held: u64) -> Option<Vec<u8>> {
+        let (valued, _) = header(standard)?;
+        let held = held & !COMPACTED;
+        let places: Vec<(Part, usize)> = self.compacted(held).collect();
+        let len = places
+            .iter()
+            .map(|(part, at)| at + part.size)
+            .max()
+            .unwrap_or(FIXED)
+            .max(FIXED);
+        let mut compacted = vec![0; len];
+        compacted[..LEGACY].copy_from_slice(standard.get(..LEGACY)?);
+        let valued = valued & held & !COMPACTED;
+        compacted[LEGACY..LEGACY + 8].copy_from_slice(&valued.to_le_bytes());
+        compacted[LEGACY + 8..LEGACY + 16].copy_from_slice(&(held | COMPACTED).to_le_bytes());
+        for (part, at) in places {
+            if valued & (1 << part.bit) != 0 && part.offset != 0 {
+                compacted[at..at + part.size]
+                    .copy_from_slice(standard.get(part.offset..part.offset + part.size)?);
+            }
+        }
+        Some(compacted)
+    }
+
     /// Puts the parts `features` names from a standard area into a compacted one, which keeps
     /// its other parts. `mxcsr_mask` has the bits of MXCSR the processor knows.
     ///
@@ -373,5 +400,19 @@ mod tests {
         assert_eq!(area[28..32], 0xFFBFu32.to_le_bytes());
         assert!(area[FIXED..].iter().all(|&byte| byte == 0));
         assert!(!clear(&mut [0; 100]));
+    }
+
+    #[test]
+    fn fr48_a_standard_area_becomes_the_compacted_one_it_came_from() {
+        let layout = layout();
+        let compacted = compacted_area();
+        let standard = layout.to_standard(&compacted, FEATURES).unwrap();
+        let again = layout.to_compacted(&standard, HELD).unwrap();
+        // Every part the standard form names is where it was; the part it has no place for
+        // holds nothing.
+        assert_eq!(header(&again), Some((FEATURES, HELD | COMPACTED)));
+        assert_eq!(again[..LEGACY], compacted[..LEGACY]);
+        assert_eq!((again[576], again[832], again[840]), (2, 3, 0));
+        assert_eq!(layout.to_standard(&again, FEATURES).unwrap(), standard);
     }
 }

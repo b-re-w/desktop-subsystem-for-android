@@ -16,6 +16,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 #[cfg(windows)]
 #[path = "stop.mingw.rs"]
 mod host;
+#[cfg(target_os = "linux")]
+#[path = "stop.linux.rs"]
+mod host;
 
 /// How many places a line has marks for. No compartment has more places than this.
 pub const PLACES: usize = 4096;

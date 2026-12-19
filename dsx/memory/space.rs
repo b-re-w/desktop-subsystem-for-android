@@ -22,9 +22,9 @@
 //! ([`Change::Give`]), each memory of its own to the compartment, until it lets go of them
 //! ([`Change::Take`]).
 
+pub use crate::attach::{Attach, Memory};
 use crate::file::View;
 use crate::own::Own;
-pub use crate::attach::{Attach, Memory};
 use crate::{Access, Pool, PAGE, VIEW};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,5 +1,5 @@
 //! A system call's way to the kernel's side of a channel and back.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "linux"))]
 
 use dsx_syscall::{Call, Channel, Reply, Request};
 use std::sync::Arc;
@@ -94,16 +94,10 @@ fn fr48_another_end_opened_from_the_handles_shares_the_channel() {
 
 #[test]
 fn fr52_a_process_the_owner_starts_does_not_inherit_a_channel() {
-    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
     let channel = Channel::create(Duration::ZERO).unwrap();
     for handle in channel.handles() {
-        let mut flags = 0;
-        // SAFETY: the handle is the channel's own and open; the call writes its flags.
-        let read = unsafe { GetHandleInformation(handle as HANDLE, &mut flags) };
-        assert_ne!(read, 0);
-        assert_eq!(
-            flags & HANDLE_FLAG_INHERIT,
-            0,
+        assert!(
+            !inherited(handle),
             "a process is given its channels, they do not come with being started"
         );
     }
@@ -130,4 +124,24 @@ fn nfr1_a_long_wait_is_told_of_once_and_goes_on() {
     channel.answer(3);
     assert!(matches!(caller.join().unwrap(), Some(Reply::Return(3))));
     assert!(hears.recv().is_err(), "told of more than one long wait");
+}
+
+/// Whether a process this one starts gets `handle` with being started.
+#[cfg(windows)]
+fn inherited(handle: usize) -> bool {
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+    let mut flags = 0;
+    // SAFETY: the handle is the channel's own and open; the call writes its flags.
+    let read = unsafe { GetHandleInformation(handle as HANDLE, &mut flags) };
+    assert_ne!(read, 0);
+    flags & HANDLE_FLAG_INHERIT != 0
+}
+
+/// Whether a program this process runs gets descriptor `handle` with being started.
+#[cfg(target_os = "linux")]
+fn inherited(handle: usize) -> bool {
+    // SAFETY: the descriptor is the channel's own and open.
+    let flags = unsafe { libc::fcntl(handle as libc::c_int, libc::F_GETFD) };
+    assert!(flags >= 0);
+    flags & libc::FD_CLOEXEC == 0
 }
