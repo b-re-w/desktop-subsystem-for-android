@@ -138,10 +138,10 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
-          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
-          part 'dsx/|dsa/kernel/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
-          part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
+          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
+          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/|guest/ext4/)' unix
+          part 'dsx/|dsa/(kernel|host)/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|guest/ext4/)' macos
+          part 'dsx/|dsa/host/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/|guest/ext4/)' linux
           part 'dsx/protocol/|subsystems/dsa/guest/agent/|\.github/scripts/gradle/' agent
           part 'dsx/|subsystems/dsa/(Cargo\.(toml|lock)|host/(core|cli)/|guest/ext4/)|\.github/scripts/apk/' apk
           part 'dsx/protocol/' protocol

@@ -99,7 +99,7 @@ fn make_fresh_disk(
     let Some(store) = images else {
         return prepare_user_data_disk(disk, config.data_disk_size_gb);
     };
-    dsa_host_core::boot::make_fresh_disk(
+    dsa_host_vm::boot::make_fresh_disk(
         &VhdxBackend,
         &config.image_rules(),
         (Some(store), None),

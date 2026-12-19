@@ -20,7 +20,6 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
-use dsa_host_core::boot::{BootPlanner, MemoryInputs};
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::clock_trace::{ClockTrace, HostClock};
 use dsa_host_core::data_reset::TemplateDataDisk;
@@ -46,6 +45,7 @@ use dsa_host_core::update::service::{
 use dsa_host_core::window_manager::WindowManagerKeeper;
 use dsa_host_unix::paths::{Layout, UnixHostPaths};
 use dsa_host_unix::socket::UnixLocalListener;
+use dsa_host_vm::boot::{BootPlanner, MemoryInputs};
 use dsa_transport::Stop;
 
 use crate::config::HostConfig;
@@ -373,7 +373,7 @@ pub fn create_user_android(
             // The memory the VM may grow to, which apps see as the device's memory; set by
             // this start's plan. The user's adb public key, so developer mode's adb connects
             // without a prompt the guest cannot show.
-            dsa_host_core::bootconfig::for_boot(
+            dsa_host_vm::bootconfig::for_boot(
                 &*store,
                 &user,
                 dir,
@@ -826,7 +826,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
                 .map_err(|e| format!("reading {}: {e}", folder.display()))?
                 .uid();
             let account = Account::of_uid(owner)?;
-            dsa_host_core::boot::make_fresh_disk(
+            dsa_host_vm::boot::make_fresh_disk(
                 &UserDisks(account),
                 &crate::image::image_rules(reset_config.kernel.as_deref(), ""),
                 (
@@ -943,7 +943,7 @@ pub fn serve(config: HostConfig, build: &str, stop_signal: Stop) -> Result<(), S
             .name("dsa-idle-vm-trim".into())
             .spawn(move || {
                 let vm = crate::vm_working_set::LinuxVmWorkingSet;
-                dsa_host_core::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
+                dsa_host_vm::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
             })
         {
             eprintln!("{build}: starting the idle VM trim failed: {error}");

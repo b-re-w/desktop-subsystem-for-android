@@ -23,13 +23,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dsa_host_core::boot_signs::{
     explain_unfinished_boot, explain_unreachable_agent, BootSigns, BootWords,
 };
-use dsa_host_core::bootconfig;
 use dsa_host_core::device_identity::{append_overlay, ramdisk_overlay};
 use dsa_host_core::direct_mapped_disk::DirectMappedImages;
 use dsa_host_core::host_api::NetworkStatus;
 use dsa_host_core::memory::growth_failed_line;
 use dsa_host_core::session::{GuestExit, GuestLauncher, GuestStall, PrerequisiteChange};
 use dsa_host_core::start_failure::FailureSide;
+use dsa_host_vm::bootconfig;
 use dsa_protocol::auth::{bootconfig_entry, BootSecret};
 
 use crate::console::{boot_header, capture, Tail};

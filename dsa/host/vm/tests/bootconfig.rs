@@ -1,6 +1,6 @@
 //! Handing the guest kernel a bootconfig appended to its initrd.
 
-use dsa_host_core::bootconfig::{append, CMDLINE_FLAG};
+use dsa_host_vm::bootconfig::{append, CMDLINE_FLAG};
 use dsa_protocol::auth::{bootconfig_entry, secret_from_bootconfig, BootSecret};
 
 /// Reads the trailer the kernel looks for at the end of the initrd, the way the kernel
@@ -49,8 +49,8 @@ fn pr6_padding_keeps_the_trailer_aligned_for_any_length() {
 
 #[test]
 fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_are_attached() {
-    use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
+    use dsa_host_vm::bootconfig::for_boot;
     let store = MemorySettings::default();
     let text = for_boot(
         &store,
@@ -71,8 +71,8 @@ fn fr32_a_boots_bootconfig_names_the_computers_memory_and_no_add_ons_when_none_a
 
 #[test]
 fn fr32_a_boots_bootconfig_names_the_memory_the_computer_is_installed_with() {
-    use dsa_host_core::bootconfig::for_boot;
     use dsa_host_core::settings::MemorySettings;
+    use dsa_host_vm::bootconfig::for_boot;
     let store = MemorySettings::default();
     let text = for_boot(
         &store,
@@ -102,4 +102,15 @@ impl dsa_host_core::host_facts::HostFacts for Facts {
     fn installed_memory_kb(&self) -> Option<u64> {
         self.1
     }
+}
+
+#[test]
+fn fr17_the_bootconfig_still_ends_an_initrd_with_the_identity_file() {
+    let overlay = dsa_host_core::device_identity::ramdisk_overlay("ro.product.model=My tablet\n");
+    let initrd = b"\x1f\x8b gzip of seven".to_vec();
+    let combined = dsa_host_core::device_identity::append_overlay(&initrd, &overlay);
+    // The bootconfig still ends the initrd, where the kernel looks for it.
+    let booted = append(&combined, "androidboot.example = \"1\"");
+    assert!(booted.ends_with(b"#BOOTCONFIG\n"));
+    assert_eq!(&booted[..combined.len()], &combined[..]);
 }

@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dsa_host_core::host_api::{PerUser, UserAndroid, UserAndroids, UserGuest, UserGuests};
-use dsa_host_core::idle_vm_trim::{
-    EmptyRefused, IdleVmTrim, IdleVmTrims, TrimCause, VmActivity, VmMemoryLook, VmWorkingSet,
-};
 use dsa_host_core::ime::ImeEvent;
 use dsa_host_core::input::PointerEvent;
 use dsa_host_core::keys::KeyEvent;
 use dsa_host_core::memory::GivenBack;
 use dsa_host_core::session::{GuestIdleEvent, GuestIdleWatch, SessionState};
 use dsa_host_core::tasks::{Task, TaskEvent, TaskRequestError, TaskWatch};
+use dsa_host_vm::idle_vm_trim::{
+    EmptyRefused, IdleVmTrim, IdleVmTrims, TrimCause, VmActivity, VmMemoryLook, VmWorkingSet,
+};
 
 const MIB: u64 = 1024;
 

@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 
 use dsa_host_core::android_api::AndroidService;
 use dsa_host_core::android_settings::AndroidOptionsOf;
-use dsa_host_core::boot::{BootPlanner, MemoryInputs};
 use dsa_host_core::boot_signs::{watch_boot_signs, BootSigns};
 use dsa_host_core::device_identity::{BootIdentity, FileDeviceIdentities, ImageBuild};
 use dsa_host_core::diagnostics::HostFile;
@@ -46,6 +45,7 @@ use dsa_host_core::update::service::{
 use dsa_host_core::update::store::ImageStore;
 use dsa_host_core::window_manager::{WindowManagerHost, WindowManagerKeeper};
 use dsa_host_unix::socket::UnixLocalListener;
+use dsa_host_vm::boot::{BootPlanner, MemoryInputs};
 use dsa_transport::{Listener, Stop};
 
 use crate::android_vm::{BootPlan, MacVmLauncher, VmSlot};
@@ -291,7 +291,7 @@ impl Planner {
             vm,
             properties: Some(properties),
             // The memory the VM may grow to, which apps see as the device's memory.
-            bootconfig: dsa_host_core::bootconfig::for_boot(
+            bootconfig: dsa_host_vm::bootconfig::for_boot(
                 &*self.settings,
                 &self.name,
                 Some(dir.as_path()),
@@ -843,7 +843,7 @@ pub fn serve(
             if disk != reset_shared.user.disk() {
                 return Err(format!("{} is not this user's disk", disk.display()));
             }
-            dsa_host_core::boot::make_fresh_disk(
+            dsa_host_vm::boot::make_fresh_disk(
                 &MacDisks,
                 &image_rules(GuestArch::HOST),
                 (
@@ -935,7 +935,7 @@ pub fn serve(
             .name("dsa-idle-vm-trim".into())
             .spawn(move || {
                 let vm = crate::vm_working_set::MacVmWorkingSet { vm: trimmed_vm };
-                dsa_host_core::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
+                dsa_host_vm::idle_vm_trim::run(&*androids, &vm, &worker_build, &stop)
             })
         {
             eprintln!("{build}: starting the idle VM trim failed: {error}");

@@ -92,8 +92,8 @@ impl GuestArch {
 
     /// When the VM reads its boot's files: x86_64's direct kernel boot reads them while HCS
     /// starts the VM, and ARM64's firmware reads the folder from inside the guest once it runs.
-    pub fn boot_file_reads(self) -> dsa_host_core::boot_files::BootFileReads {
-        use dsa_host_core::boot_files::BootFileReads;
+    pub fn boot_file_reads(self) -> dsa_host_vm::boot_files::BootFileReads {
+        use dsa_host_vm::boot_files::BootFileReads;
         match self {
             GuestArch::X86_64 => BootFileReads::AtStart,
             GuestArch::Arm64 => BootFileReads::WhileRunning,

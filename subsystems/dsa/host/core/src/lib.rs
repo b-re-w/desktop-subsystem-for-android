@@ -13,7 +13,6 @@
 //!   clients such as screen readers.
 //! - [`audio`]: the guest's sound, played on the host's default output device, and
 //!   [`app_audio`], each app's sound under its own name and volume in the host's mixer.
-//! - [`bootconfig`]: the kernel bootconfig that carries each boot's secret to the guest.
 //! - [`disk`]: each user's Android disk (GUID partition tables, bringing the disk to an image
 //!   version) and the pstore disk, on the disks a platform opens for it.
 //! - [`handshake`]: the control channel's handshake as a session uses it.
@@ -71,10 +70,6 @@
 //! - [`gapps`]: Google Play for a user who asks for it, downloaded and laid over the guest's
 //!   system as an erofs image.
 //! - [`memory`]: how much memory a user's Android takes, in the guest and on the host.
-//! - [`idle_vm_trim`]: emptying the working set of a VM that has no app window open each time
-//!   its guest settles (into Doze, after giving memory back, when a wake in Doze ends, when
-//!   frozen), so what the idle
-//!   guest does not touch leaves the host's RAM.
 //! - [`host_memory`]: the computer's physical memory, which Google Play sees as the device's.
 //! - [`window_manager`]: keeping a user's window manager running while their Android runs.
 //! - [`compositor`]: platform-neutral graphics stream bookkeeping, renderer interfaces, and
@@ -240,10 +235,7 @@ pub mod arm_translation;
 pub mod background;
 pub mod backup;
 pub mod bluetooth;
-pub mod boot;
-pub mod boot_files;
 pub mod boot_signs;
-pub mod bootconfig;
 pub mod camera;
 pub mod clipboard;
 pub mod compositor;
@@ -278,7 +270,6 @@ pub mod host_keys;
 pub mod host_lock;
 pub mod host_memory;
 pub mod host_virtualization;
-pub mod idle_vm_trim;
 pub mod image_files;
 pub mod input_relay;
 pub mod install_policy;

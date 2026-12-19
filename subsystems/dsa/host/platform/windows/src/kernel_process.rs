@@ -263,7 +263,7 @@ fn arguments(
     arguments.push(format!(
         "maxcpus={} {} {}",
         vm.processors,
-        dsa_host_core::bootconfig::CMDLINE_FLAG,
+        dsa_host_vm::bootconfig::CMDLINE_FLAG,
         vm.kernel_cmdline.trim()
     ));
     arguments

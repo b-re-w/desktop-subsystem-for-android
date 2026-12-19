@@ -1,4 +1,4 @@
-//! The idle VM trim on macOS ([`dsa_host_core::idle_vm_trim`]): it cannot be done here, and the
+//! The idle VM trim on macOS ([`dsa_host_vm::idle_vm_trim`]): it cannot be done here, and the
 //! log says why, once.
 //!
 //! macOS has no call that takes another process's memory out of RAM. The VM runs in Apple's
@@ -8,7 +8,7 @@
 //! choice alone (its memory compressor and swap, under pressure). The guest's free memory still
 //! goes back through the balloon's free page reporting.
 
-use dsa_host_core::idle_vm_trim::{EmptyRefused, VmMemoryLook, VmWorkingSet};
+use dsa_host_vm::idle_vm_trim::{EmptyRefused, VmMemoryLook, VmWorkingSet};
 
 use crate::host_memory::{process_memory_kb, VmProcess};
 

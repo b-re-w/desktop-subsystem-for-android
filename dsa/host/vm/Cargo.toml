@@ -1,0 +1,18 @@
+[package]
+name = "dsa-host-vm"
+version = "0.1.0"
+description = "What only the VM structure needs: Android in its own lightweight VM, on every host"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+# A member of the workspace in subsystems/dsa/, which is not above this folder.
+workspace = "../../../subsystems/dsa"
+
+[dependencies]
+dsa-host-core.workspace = true
+dsa-transport.workspace = true
+
+[dev-dependencies]
+dsa-protocol.workspace = true
+dsa-host-core = { workspace = true, features = ["conformance"] }
