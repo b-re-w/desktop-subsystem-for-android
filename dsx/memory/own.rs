@@ -5,16 +5,28 @@
 //! process's own memory: the host shows it as the process's, and takes it back, with what was
 //! set aside for it, for the cost of one cheap call.
 //!
-//! Such a page keeps its place: the process reserves as many addresses as the pool has bytes,
-//! and the page that the kernel calls the one at byte `at` of the pool is at byte `at` of them.
-//! So nobody keeps a table of where the pages are. The addresses take no memory.
+//! Each such page has a place that the page's number in the pool names: the process keeps as
+//! many addresses as the pool has bytes, and the page that the kernel calls the one at byte `at`
+//! of the pool has its place at byte `at` of them. So nobody keeps a table of where the pages
+//! are, and the kernel's process finds one there without asking. The addresses take no memory.
+//!
+//! - On a host with compartments (Windows), every page of the process's own is at its place,
+//!   and the compartment shows it at the guest's addresses.
+//! - On Linux, the guest's code runs at the process's own addresses, so a page of its own is at
+//!   the guest address it is mapped at. Its place holds it only while it is at no guest address
+//!   (the shelf): a place with no page there cannot be read or written at all, so the kernel's
+//!   process can tell an empty place from a page of zeros.
 
+#[cfg(windows)]
 use crate::space::Memory;
 use crate::PAGE;
 use std::io::Result;
 
 #[cfg_attr(windows, path = "own.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "own.linux.rs")]
 mod host;
+#[cfg(target_os = "linux")]
+pub(crate) use host::{map_fixed, move_pages, protect, unmap};
 
 /// The addresses for a process's own pages, one for each page of the pool.
 pub(crate) struct Own {
@@ -22,6 +34,21 @@ pub(crate) struct Own {
     len: u64,
 }
 
+impl Own {
+    fn check(&self, at: u64, len: u64) {
+        assert!(at % PAGE == 0 && len % PAGE == 0);
+        assert!(at.checked_add(len).is_some_and(|end| end <= self.len));
+    }
+
+    /// Where the page at `at` is in this process.
+    pub(crate) fn address(&self, at: u64) -> *mut u8 {
+        assert!(at < self.len, "the page is not one of the pool's");
+        // SAFETY: inside the addresses, which are `len` bytes.
+        unsafe { self.host.base().add(at as usize) }
+    }
+}
+
+#[cfg(windows)]
 impl Own {
     /// Addresses for the pages of a pool of `len` bytes. None of them holds a page yet.
     pub(crate) fn beside(len: u64) -> Result<Self> {
@@ -38,18 +65,6 @@ impl Own {
             host: host::Reserved::given(base, len as usize),
             len,
         }
-    }
-
-    fn check(&self, at: u64, len: u64) {
-        assert!(at % PAGE == 0 && len % PAGE == 0);
-        assert!(at.checked_add(len).is_some_and(|end| end <= self.len));
-    }
-
-    /// Where the page at `at` is in this process.
-    pub(crate) fn address(&self, at: u64) -> *mut u8 {
-        assert!(at < self.len, "the page is not one of the pool's");
-        // SAFETY: inside the addresses, which are `len` bytes.
-        unsafe { self.host.base().add(at as usize) }
     }
 
     /// All the addresses.
@@ -72,5 +87,61 @@ impl Own {
     pub(crate) fn drop_pages(&self, at: u64, len: u64) -> Result<()> {
         self.check(at, len);
         self.host.decommit(at as usize, len as usize)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Own {
+    /// The shelf for the pages of a pool of `len` bytes, at `base`, where nothing of this process
+    /// is. None of its places holds a page yet.
+    ///
+    /// # Safety
+    ///
+    /// The `len` bytes from `base` are this value's from now on: whatever was mapped there goes.
+    pub(crate) unsafe fn shelf(base: u64, len: u64) -> Result<Self> {
+        Ok(Self {
+            // SAFETY: the caller's contract.
+            host: unsafe { host::Reserved::at(base, len as usize)? },
+            len,
+        })
+    }
+
+    /// Moves the pages that are at `from` in this process onto their places, from the page at
+    /// `at` on, for `len` bytes, without copying them. They are this process's own private
+    /// memory; `from` keeps its addresses, with nothing in them.
+    ///
+    /// # Safety
+    ///
+    /// The `len` bytes from `from` are private memory of this process that nothing else uses.
+    pub(crate) unsafe fn put(&self, from: u64, at: u64, len: u64) -> Result<()> {
+        self.check(at, len);
+        // SAFETY: the caller's contract; the places are this value's.
+        unsafe { self.host.put(from, at as usize, len as usize) }
+    }
+
+    /// Moves the pages on the places from `at` for `len` bytes to `to`, in place of what is
+    /// there, without copying them. The places are empty after.
+    ///
+    /// # Safety
+    ///
+    /// Every place holds a page ([`Own::put`]), and the `len` bytes from `to` may be replaced.
+    pub(crate) unsafe fn move_to(&self, at: u64, len: u64, to: u64) -> Result<()> {
+        self.check(at, len);
+        // SAFETY: the caller's contract.
+        unsafe { self.host.take(at as usize, len as usize, to) }
+    }
+
+    /// Shows the pool's pages from `at` for `len` bytes on their places, through the pool's
+    /// file `pool`.
+    pub(crate) fn show_pool(&self, pool: &crate::PoolFile, at: u64, len: u64) -> Result<()> {
+        self.check(at, len);
+        self.host.show(pool, at as usize, len as usize)
+    }
+
+    /// Empties the places from `at` for `len` bytes: a page there goes back to the host, with
+    /// what is in it.
+    pub(crate) fn clear(&self, at: u64, len: u64) -> Result<()> {
+        self.check(at, len);
+        self.host.clear(at as usize, len as usize)
     }
 }

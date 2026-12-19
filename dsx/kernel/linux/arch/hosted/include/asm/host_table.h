@@ -549,6 +549,74 @@ struct hosted_host {
 	void (*space_host)(unsigned long space, unsigned long address);
 	/* The host's pages of guest thread `thread` are at `address`, from before it first runs. */
 	void (*guest_host_pages)(unsigned long thread, unsigned long address);
+	/*
+	 * The memory of the host as the guest's programs have it: the host counts the memory of the
+	 * kernel's process and of every guest process together. Writes, in bytes, all there is (less
+	 * where the host's user set a limit), what is free, what a program could have and what they
+	 * use, 4 words at `figures`. 1, or 0 when the host tells none and the kernel's own stand.
+	 */
+	unsigned long (*memory_figures)(unsigned long *figures);
+	/*
+	 * How long the guest's programs stalled for memory, as /proc/pressure/memory says it: up to
+	 * `room` bytes at `to`. How many bytes.
+	 */
+	unsigned long (*pressure_read)(char *to, unsigned long room);
+	/*
+	 * Has the host tell when programs stalled for memory `stall` microseconds within a window of
+	 * `window`, some of them or, with `full`, all at once. The watch's number, or a negative error
+	 * number. The host sets HOSTED_IRQ_PRESSURE in the first processor's word when one fired.
+	 */
+	long (*pressure_watch)(unsigned long full, unsigned long stall, unsigned long window);
+	void (*pressure_unwatch)(unsigned long watch);
+	/*
+	 * The watches that fired since the kernel last asked, as many as `capacity` at `watches`. How
+	 * many; those left over come with the next call.
+	 */
+	unsigned long (*pressure_news)(unsigned long *watches, unsigned long capacity);
+	/*
+	 * The host's GPU render nodes that guest processes may use: the minor number of each, as many
+	 * as `capacity` at `minors`. How many there are; none where the host's kernel does not carry
+	 * out calls of guest processes.
+	 */
+	unsigned long (*device_find)(unsigned long *minors, unsigned long capacity);
+	/*
+	 * Opens the host's render node of minor number `minor` for a guest process. The host's number
+	 * for the open file, below 2^31, or a negative error number.
+	 */
+	long (*device_open)(unsigned long minor);
+	/* The host forgets its open file or shared object `object`. */
+	void (*device_close)(unsigned long object);
+	/*
+	 * Carries out the device request `command` on the host's open file or shared object `object`,
+	 * with its argument of `length` bytes at `argument`, which it reads and writes. A request that
+	 * takes a descriptor has the host's number of an object at byte `taken` of the argument; one
+	 * that makes a descriptor has the host's number of the object it made at byte `made` after
+	 * it; each u64 max where the request has none. The request's result, or a negative error
+	 * number.
+	 */
+	long (*device_command)(unsigned long object, unsigned long command, void *argument, unsigned long length, unsigned long taken, unsigned long made);
+	/* As pass_file, for the host's open file or shared object `object`. */
+	long (*pass_device)(unsigned long thread, unsigned long fd, unsigned long object, unsigned long rights);
+	/*
+	 * The process of guest thread `thread` maps `length` bytes of the host's open file or shared
+	 * object `object` from `offset` at its `address`, shared, with `access` (HOSTED_ACCESS_*), as
+	 * the host's kernel maps that file. The kernel maps no page of its own there. 0, or a negative
+	 * error number.
+	 */
+	long (*device_map)(unsigned long thread, unsigned long address, unsigned long length, unsigned long object, unsigned long offset, unsigned long access);
+	/* Moves the position in `object` as lseek. The new position, or a negative error number. */
+	long (*device_seek)(unsigned long object, long offset, unsigned long whence);
+	/*
+	 * Which of `events` (POLLIN, POLLPRI, POLLOUT) `object` is ready for now. With `watch`, when it
+	 * is ready for none, the host also tells once when it is: it sets HOSTED_IRQ_DEVICE in the
+	 * first processor's word, and device_news says which.
+	 */
+	unsigned long (*device_ready)(unsigned long object, unsigned long events, unsigned long watch);
+	/*
+	 * The objects that became ready since the kernel last asked, as many as `capacity` at
+	 * `objects`. How many; those left over come with the next call.
+	 */
+	unsigned long (*device_news)(unsigned long *objects, unsigned long capacity);
 };
 
 #endif
