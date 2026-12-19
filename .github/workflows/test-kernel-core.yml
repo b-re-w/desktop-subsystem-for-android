@@ -741,6 +741,11 @@ jobs:
             echo "the host did not say how the pages of the kernel's image are held" >&2
             exit 1
           fi
+          # What an app's memory took with large folios and without, and where it was.
+          if ! grep -a "init: an app's 32 MiB" "$RUNNER_TEMP/guest.txt"; then
+            echo "the first program did not say what an app's memory took" >&2
+            exit 1
+          fi
           # The file it made in the host's folder is the host's: a word and a half.
           if [ "$(cat "$RUNNER_TEMP/shared/inner/moved.txt")" != "$(printf 'from the host\nfrom th')" ]; then
             echo "the file the program made is not in the host's folder as it wrote it" >&2
