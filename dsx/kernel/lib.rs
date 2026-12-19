@@ -25,6 +25,7 @@ pub mod datagrams;
 pub mod echoes;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 pub mod fault;
+pub mod gpu;
 pub mod image;
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 mod interrupt;
@@ -33,6 +34,7 @@ pub mod listens;
 pub mod networks;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod owners;
+pub mod pressure;
 #[cfg(windows)]
 pub mod shown;
 #[cfg(any(windows, target_os = "linux"))]

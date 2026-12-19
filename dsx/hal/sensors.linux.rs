@@ -69,6 +69,10 @@ use zbus::zvariant::OwnedValue;
 
 use dsx_base::dbus::proxy;
 
+// A buffer lent by the host's service over its Unix socket.
+#[path = "sensors/lend.linux.rs"]
+pub mod lend;
+
 const IIO_DEVICES: &str = "/sys/bus/iio/devices";
 
 const PROXY_SERVICE: &str = "net.hadess.SensorProxy";

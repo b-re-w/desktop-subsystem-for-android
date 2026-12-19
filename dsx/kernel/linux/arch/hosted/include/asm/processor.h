@@ -111,6 +111,14 @@ struct thread_struct {
 	unsigned long pass_changes;
 	/* The seccomp filter the call is adding, as the thread gave it when the call began. */
 	void *pass_filter;
+	/*
+	 * A file of the host's GPU (kernel/device.c) that the call is made again for, by the host's
+	 * kernel: the host's number for it, the rights it passes with and the request, 0 for none.
+	 */
+	void *pass_device;
+	unsigned long pass_object;
+	unsigned long pass_device_rights;
+	unsigned int pass_command;
 	/* Where the host's own pages of the thread are (mm/host.c); 0 for none. */
 	unsigned long host_pages;
 };
