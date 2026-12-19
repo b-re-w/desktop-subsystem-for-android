@@ -21,8 +21,8 @@
 use std::cell::RefCell;
 use std::sync::mpsc::Sender;
 
-use dsa_host_core::input::InputEvent;
-use dsa_host_core::keys::{chord_events, keycode, meta, KeyInput, KeyMapper};
+use crate::input::InputEvent;
+use crate::keys::{chord_events, keycode, meta, KeyInput, KeyMapper};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VIRTUAL_KEY, VK_0, VK_9, VK_A, VK_ADD, VK_APPS, VK_BACK, VK_BROWSER_BACK,

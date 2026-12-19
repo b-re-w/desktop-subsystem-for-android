@@ -1,5 +1,5 @@
 //! The pointer lock of a task window on Windows: the system's calls behind
-//! `dsa_host_core::pointer_lock`, which decides when the window locks the pointer.
+//! `crate::pointer_lock`, which decides when the window locks the pointer.
 //!
 //! While the pointer is locked the window hides it over itself (`SetCursor` with no cursor, and
 //! again at each `WM_SETCURSOR`), keeps it inside its client area (`ClipCursor`, in screen
@@ -12,8 +12,8 @@
 //!
 //! Decoding a raw mouse report is apart from the calls ([`RawDecoder`]), so it runs in tests.
 
-use dsa_host_core::input::buttons;
-use dsa_host_core::pointer_lock::RawMouse;
+use crate::input::buttons;
+use crate::pointer_lock::RawMouse;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::{
     HID_USAGE_GENERIC_MOUSE, HID_USAGE_PAGE_GENERIC,
 };
@@ -150,7 +150,7 @@ fn absolute_to_pixels(moved: i32, extent: i32) -> f32 {
 /// # Safety
 ///
 /// `hwnd` is a window of this thread.
-pub(super) unsafe fn lock(hwnd: HWND) {
+pub unsafe fn lock(hwnd: HWND) {
     let device = RAWINPUTDEVICE {
         usUsagePage: HID_USAGE_PAGE_GENERIC,
         usUsage: HID_USAGE_GENERIC_MOUSE,
@@ -173,7 +173,7 @@ pub(super) unsafe fn lock(hwnd: HWND) {
 /// # Safety
 ///
 /// Called on the thread of the window that locked it.
-pub(super) unsafe fn unlock() {
+pub unsafe fn unlock() {
     let device = RAWINPUTDEVICE {
         usUsagePage: HID_USAGE_PAGE_GENERIC,
         usUsage: HID_USAGE_GENERIC_MOUSE,
@@ -190,7 +190,7 @@ pub(super) unsafe fn unlock() {
 /// # Safety
 ///
 /// `hwnd` is a window of this thread.
-pub(super) unsafe fn clip(hwnd: HWND) {
+pub unsafe fn clip(hwnd: HWND) {
     let mut client = RECT {
         left: 0,
         top: 0,
@@ -222,7 +222,7 @@ pub(super) unsafe fn clip(hwnd: HWND) {
 /// # Safety
 ///
 /// Called on a window's thread.
-pub(super) unsafe fn hide() {
+pub unsafe fn hide() {
     SetCursor(std::ptr::null_mut());
 }
 
@@ -232,7 +232,7 @@ pub(super) unsafe fn hide() {
 /// # Safety
 ///
 /// `raw` is the `lparam` of a `WM_INPUT` being handled now.
-pub(super) unsafe fn read(raw: LPARAM) -> Option<(RawMouseReport, (i32, i32))> {
+pub unsafe fn read(raw: LPARAM) -> Option<(RawMouseReport, (i32, i32))> {
     let mut input: RAWINPUT = std::mem::zeroed();
     let mut size = std::mem::size_of::<RAWINPUT>() as u32;
     let read = GetRawInputData(
@@ -270,6 +270,6 @@ pub(super) unsafe fn read(raw: LPARAM) -> Option<(RawMouseReport, (i32, i32))> {
 /// # Safety
 ///
 /// A plain Win32 call.
-pub(super) unsafe fn buttons_swapped() -> bool {
+pub unsafe fn buttons_swapped() -> bool {
     GetSystemMetrics(SM_SWAPBUTTON) != 0
 }

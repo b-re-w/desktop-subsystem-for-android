@@ -36,8 +36,8 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
-use dsa_host_core::ime::{ImeCursor, ImeEditor};
-use dsa_host_core::input::InputEvent;
+use crate::ime::{ImeCursor, ImeEditor};
+use crate::input::InputEvent;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::UI::Input::Ime::{
     ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME, ImmReleaseContext,

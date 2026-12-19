@@ -24,7 +24,7 @@
 
 use std::collections::VecDeque;
 
-use dsa_host_core::ime::{
+use crate::ime::{
     bounded, EditorText, ImeEditor, ImeEvent, InputKind, TextInput, EDITOR_REACH_UNITS,
     MAX_EDITOR_UNITS,
 };
@@ -93,11 +93,11 @@ pub fn input_scopes(kind: InputKind) -> &'static [InputScope] {
 /// `new_end` in `new`. `None` when they are the same. Never splits a surrogate pair, so what
 /// is sent is always whole characters.
 fn difference(old: &[u16], new: &[u16]) -> Option<(u32, u32, u32)> {
-    dsa_host_core::text_edit::difference(
+    crate::text_edit::difference(
         old,
         new,
-        dsa_host_core::text_edit::is_high_surrogate,
-        dsa_host_core::text_edit::is_low_surrogate,
+        crate::text_edit::is_high_surrogate,
+        crate::text_edit::is_low_surrogate,
     )
     .map(|(prefix, old_end, new_end)| (prefix as u32, old_end as u32, new_end as u32))
 }
