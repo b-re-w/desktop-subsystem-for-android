@@ -599,6 +599,7 @@ struct hosted_host {
 	long (*link_share)(unsigned long link, const unsigned long *pieces, unsigned long count,
 			   unsigned long cookie);
 	unsigned long (*link_shares_gone)(unsigned long *cookies, unsigned long capacity);
+	/*
 	 * Where a processor that runs the kernel's own code with interrupts on goes when one waits
 	 * for it (kernel/interrupt.S). The host turns its interrupts off, writes the flags and the
 	 * address it was at below its stack pointer and its registers as a struct pt_regs below
