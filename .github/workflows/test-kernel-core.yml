@@ -216,7 +216,7 @@ jobs:
       # where there is none, as in the full test.
       - name: Test the kernel and the packages around it
         working-directory: dsx
-        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal
+        run: cargo test -q --no-fail-fast -p dsx-kernel -p dsx-memory -p dsx-process -p dsx-files -p dsx-syscall -p dsx-hal -p dsx-proxy
 
       # The host process places the kernel in its own memory and calls it.
       - name: Enter the kernel in a host process

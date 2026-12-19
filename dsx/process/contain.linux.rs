@@ -28,6 +28,9 @@
 //!   runs, `/sys` read only, where the devices are described and the control groups are, and
 //!   the sockets of the sound server, PipeWire and D-Bus, each alone and not the folder it is
 //!   in. The host's `/dev` is held where no Landlock rule reaches, for the nodes shown later.
+//! - **The desktop's proxy settings**, which the program that starts the container follows and
+//!   keeps in a file of a folder of its own, shown read only, as the desktop keeps them where
+//!   the container cannot reach (the user's home, dconf's database).
 //! - **A control group of its own**: a scope of the host's service manager, which counts the
 //!   memory of every program inside together and says when the computer runs short of it, with
 //!   no limit of the container's own.
@@ -180,6 +183,13 @@ impl Container {
             .map_err(|why| eprintln!("the guest's pressure files cannot be opened for it: {why}"))
             .ok()
             .unzip();
+        // The desktop's proxy settings, which the container cannot read where the desktop
+        // keeps them. Another user's are in that user's session, which is not this program's.
+        let proxy = if self.user == User::this() {
+            outside::publish_proxy()
+        } else {
+            None
+        };
         let plan = Plan::new(
             program,
             arguments,
@@ -187,6 +197,7 @@ impl Container {
             self.user,
             io,
             inner.as_ref().map(|inner| inner.as_raw_fd()),
+            proxy.as_ref(),
         )?;
         let (mut contained, group) = plan.start()?;
         drop(inner);
@@ -196,6 +207,7 @@ impl Container {
             devices,
             outer,
             group,
+            proxy,
         ));
         Ok(contained)
     }
@@ -615,6 +627,7 @@ impl Plan {
         user: User,
         io: Option<(&File, &File)>,
         opener: Option<i32>,
+        proxy: Option<&dsx_proxy::host::Published>,
     ) -> Result<Self> {
         let program = std::fs::canonicalize(program)?;
         let abi = landlock_abi()?;
@@ -635,6 +648,10 @@ impl Plan {
         // file the host does not have.
         for served in served_devices().into_iter().chain(service_sockets()) {
             wanted.push((served, Some(true)));
+        }
+        // The folder the desktop's proxy settings are kept in, read only.
+        if let Some(proxy) = proxy {
+            wanted.push((proxy.folder().to_path_buf(), Some(false)));
         }
         wanted.push((own.clone(), Some(false)));
         for (folder, right) in folders {
@@ -707,7 +724,9 @@ impl Plan {
             .chain(std::iter::once(std::ptr::null()))
             .collect();
         let mut environment = std::env::vars_os()
-            .filter(|(name, _)| name != dsx_kernel::pressure::OPENER)
+            .filter(|(name, _)| {
+                name != dsx_kernel::pressure::OPENER && name != dsx_proxy::host::PUBLISHED
+            })
             .map(|(name, value)| {
                 let mut pair = name;
                 pair.push("=");
@@ -720,6 +739,11 @@ impl Plan {
                 "{}={opener}",
                 dsx_kernel::pressure::OPENER
             )))?);
+        }
+        if let Some(proxy) = proxy {
+            let mut pair = std::ffi::OsString::from(format!("{}=", dsx_proxy::host::PUBLISHED));
+            pair.push(proxy.file());
+            environment.push(c_text(&pair)?);
         }
         let envp = environment
             .iter()
