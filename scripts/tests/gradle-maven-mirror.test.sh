@@ -5,9 +5,9 @@
 # its output, on three develop runs in one day.
 #
 # A job runs Gradle when a step calls a Gradle wrapper or gradle, the Kotlin CLI (./kotlin),
-# or a script of this repository that does: any script under dsa/, subsystems/dsa/host/ or .github/scripts/ that
-# calls gradlew or ./kotlin (apps.py build, build-test-apps.sh). Such a job must run
-# use-maven-mirror.sh before the first of those steps.
+# or a script of this repository that does: any script under dsa/, apps/, subsystems/ or
+# .github/scripts/ that calls gradlew or ./kotlin (apps.py build, build-test-apps.sh). Such a
+# job must run use-maven-mirror.sh before the first of those steps.
 #
 # The Kotlin CLI takes one address for Maven Central, so the mirror alone would stand behind
 # the guest agent's build. The jobs run the CLI through kotlin-cli.sh, which runs it again
@@ -33,7 +33,7 @@ entries+='|apps/apps\.py build'
 entries+='|subsystems/dsa/graphics/verify/build-test-apps\.sh'
 entries+='|\.github/scripts/gradle/kotlin-cli\.sh'
 known=$'apps/apps.py\nsubsystems/dsa/graphics/verify/build-test-apps.sh'
-scripts=$(grep -rlE '(^|[^[:alnum:]_])(gradlew|\./kotlin )' dsa subsystems/dsa/host .github/scripts \
+scripts=$(grep -rlE '(^|[^[:alnum:]_])(gradlew|\./kotlin )' dsa apps subsystems .github/scripts \
   --include='*.sh' --include='*.py' \
   | grep -vE '(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|[^/]*\.test\.sh$)' \
   | grep -v '^\.github/scripts/gradle/' | LC_ALL=C sort -u || true)

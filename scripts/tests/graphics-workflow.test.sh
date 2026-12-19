@@ -42,7 +42,7 @@ grep -Fq 'DSA_GRAPHICS_TARGET: host-macos' "$workflow"
 grep -Fq 'host-gfxstream-macos' "$workflow"
 grep -Fq '.scratch/build-host-macos/dist/lib/' "$workflow"
 # On macOS the frames are copied on the GPU into the window manager's IOSurfaces.
-grep -Fq '_dsa_gfx_set_display_iosurface_callbacks' "$workflow"
+grep -Fq '_dsx_gfx_set_display_iosurface_callbacks' "$workflow"
 # Lavapipe's manifest is found by pattern, since Mesa 25 dropped the processor from its name.
 grep -Fq 'ls /usr/share/vulkan/icd.d/lvp_icd*.json' "$workflow"
 if grep -Fq 'VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json' "$workflow"; then
