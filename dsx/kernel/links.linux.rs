@@ -1,0 +1,788 @@
+//! A connection over a Unix domain socket of Linux, and what tells when a descriptor is ready.
+//!
+//! One thread waits on one epoll set for every descriptor that carries the guest's connections,
+//! and runs what waits for a descriptor once Linux says it is ready ([`Busy`]): no thread waits
+//! for one connection, and nothing looks on a timer. It is to Linux what the host's pool of
+//! threads is to Windows. What is given up ([`Busy::cancel`]) is run on that thread too, never
+//! inside the call that gives it up, as Windows' pool says that something was cancelled.
+//!
+//! A program of the host that the guest reaches answers at a Unix socket, at the path its place
+//! names. Linux says who has the other end of a connected socket (`SO_PEERCRED`), so the program
+//! is checked to be its keeper's before the guest has the connection.
+//!
+//! A program of the host that starts again says so by connecting once to a socket of this
+//! process's beside its own, `<its folder>/<name>.listens` ([`super::listens_name`]): Linux
+//! tells nobody when a socket is made, so the program tells. This process hears that as its
+//! listening socket being ready; nothing looks on a timer. Only the program's keeper may connect
+//! to it: the socket's file lets its owner alone in, and who connected is checked again.
+
+use super::{Carrier, Keeper, Link, Presence, Program};
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+/// What runs once a descriptor is ready, with `true`, or once nothing waits for it any more, with
+/// `false`.
+pub(crate) type Done = Box<dyn FnOnce(bool) + Send>;
+
+/// The kernel's error number for what was given up (`ECONNABORTED`).
+pub(crate) const ABORTED: i32 = 103;
+
+/// How long a program of the host that tells the kernel's process that it listens again waits
+/// for room, in seconds, as long as Windows waits for a pipe.
+const BUSY_SECONDS: i64 = 5;
+
+/// The number of the eventfd that wakes the loop for what was given up.
+const WAKE: u64 = 0;
+
+/// How many events the loop takes at once.
+const EVENTS: usize = 64;
+
+/// The one epoll set of this process, and its thread.
+struct Loop {
+    epoll: OwnedFd,
+    /// An eventfd: something waits in `later`.
+    wake: OwnedFd,
+    watches: Mutex<HashMap<u64, Arc<Watch>>>,
+    /// What was given up, to be run on the loop's thread.
+    later: Mutex<Vec<Done>>,
+    next: AtomicU64,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+/// The value of a call that says -1 for an error, or Linux's error number.
+pub(crate) fn checked(value: isize) -> Result<usize, i32> {
+    match value {
+        -1 => Err(io::Error::last_os_error().raw_os_error().unwrap_or(5)),
+        value => Ok(value as usize),
+    }
+}
+
+impl Loop {
+    /// The loop, which starts with the first descriptor it is given. Linux's error number when
+    /// it cannot.
+    fn get() -> Result<&'static Loop, i32> {
+        static LOOP: OnceLock<Result<Loop, i32>> = OnceLock::new();
+        static STARTED: OnceLock<Result<(), i32>> = OnceLock::new();
+        let made = LOOP.get_or_init(|| {
+            // SAFETY: plain values.
+            let epoll = checked(unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) } as isize)?;
+            // SAFETY: made just now, and this function's own.
+            let epoll = unsafe { OwnedFd::from_raw_fd(epoll as RawFd) };
+            // SAFETY: plain values.
+            let wake = checked(
+                unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) } as isize,
+            )?;
+            // SAFETY: as above.
+            let wake = unsafe { OwnedFd::from_raw_fd(wake as RawFd) };
+            let mut event = libc::epoll_event {
+                events: libc::EPOLLIN as u32,
+                u64: WAKE,
+            };
+            // SAFETY: both descriptors are open, and the event is read during the call.
+            checked(unsafe {
+                libc::epoll_ctl(
+                    epoll.as_raw_fd(),
+                    libc::EPOLL_CTL_ADD,
+                    wake.as_raw_fd(),
+                    &mut event,
+                )
+            } as isize)?;
+            Ok(Loop {
+                epoll,
+                wake,
+                watches: Mutex::default(),
+                later: Mutex::default(),
+                next: AtomicU64::new(WAKE + 1),
+            })
+        });
+        let found = made.as_ref().map_err(|error| *error)?;
+        let spawned = STARTED.get_or_init(|| {
+            std::thread::Builder::new()
+                .name("dsx-links".into())
+                .spawn(move || found.run())
+                .map(drop)
+                .map_err(|error| error.raw_os_error().unwrap_or(11))
+        });
+        (*spawned).map(|()| found)
+    }
+
+    fn run(&self) {
+        let mut events = [libc::epoll_event { events: 0, u64: 0 }; EVENTS];
+        loop {
+            // SAFETY: room for as many events as said; it waits until there is one.
+            let count = unsafe {
+                libc::epoll_wait(
+                    self.epoll.as_raw_fd(),
+                    events.as_mut_ptr(),
+                    EVENTS as i32,
+                    -1,
+                )
+            };
+            let Ok(count) = checked(count as isize) else {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                eprintln!(
+                    "the guest's connections hear nothing more from the host: {}",
+                    io::Error::last_os_error()
+                );
+                return;
+            };
+            for event in &events[..count] {
+                let (flags, token) = (event.events, event.u64);
+                if token == WAKE {
+                    let mut count = 0u64;
+                    // SAFETY: eight bytes of this frame's, which an eventfd writes.
+                    unsafe {
+                        libc::read(
+                            self.wake.as_raw_fd(),
+                            std::ptr::from_mut(&mut count).cast(),
+                            8,
+                        )
+                    };
+                    let later = std::mem::take(&mut *locked(&self.later));
+                    for done in later {
+                        done(false);
+                    }
+                    continue;
+                }
+                let watch = locked(&self.watches).get(&token).cloned();
+                if let Some(watch) = watch {
+                    watch.ready(flags);
+                }
+            }
+        }
+    }
+
+    /// Runs `done` with `false` on the loop's thread.
+    fn defer(&self, done: Vec<Done>) {
+        if done.is_empty() {
+            return;
+        }
+        locked(&self.later).extend(done);
+        let one = 1u64;
+        // SAFETY: eight bytes of this frame's, which the eventfd adds to its count.
+        unsafe { libc::write(self.wake.as_raw_fd(), std::ptr::from_ref(&one).cast(), 8) };
+    }
+}
+
+#[derive(Default)]
+struct WatchState {
+    /// The descriptor, until it is closed.
+    fd: Option<OwnedFd>,
+    read: Option<Done>,
+    write: Option<Done>,
+}
+
+/// One descriptor in the loop, and what waits for it.
+pub(crate) struct Watch {
+    token: u64,
+    looped: &'static Loop,
+    state: Mutex<WatchState>,
+}
+
+impl Watch {
+    /// Has the loop say when the descriptor is ready for what waits now, once.
+    fn arm(&self, state: &WatchState) {
+        let Some(fd) = &state.fd else { return };
+        let mut events = libc::EPOLLONESHOT as u32;
+        if state.read.is_some() {
+            events |= (libc::EPOLLIN | libc::EPOLLRDHUP) as u32;
+        }
+        if state.write.is_some() {
+            events |= libc::EPOLLOUT as u32;
+        }
+        if events == libc::EPOLLONESHOT as u32 {
+            return;
+        }
+        let mut event = libc::epoll_event {
+            events,
+            u64: self.token,
+        };
+        // SAFETY: the descriptor is in the set, and the event is read during the call.
+        unsafe {
+            libc::epoll_ctl(
+                self.looped.epoll.as_raw_fd(),
+                libc::EPOLL_CTL_MOD,
+                fd.as_raw_fd(),
+                &mut event,
+            )
+        };
+    }
+
+    fn ready(&self, flags: u32) {
+        let broken = flags & (libc::EPOLLERR | libc::EPOLLHUP) as u32 != 0;
+        let (read, write) = {
+            let mut state = locked(&self.state);
+            let reads = broken || flags & (libc::EPOLLIN | libc::EPOLLRDHUP) as u32 != 0;
+            let writes = broken || flags & libc::EPOLLOUT as u32 != 0;
+            let read = state.read.take_if(|_| reads);
+            let write = state.write.take_if(|_| writes);
+            self.arm(&state);
+            (read, write)
+        };
+        for done in [read, write].into_iter().flatten() {
+            done(true);
+        }
+    }
+
+    /// Calls `what` with the descriptor, while it is open. Nobody closes it meanwhile.
+    pub(crate) fn with<T>(&self, what: impl FnOnce(RawFd) -> T) -> Option<T> {
+        let state = locked(&self.state);
+        state.fd.as_ref().map(|fd| what(fd.as_raw_fd()))
+    }
+
+    /// Has `done` run once the descriptor is ready to be written (`write`) or read. Only one
+    /// thing waits for each at a time.
+    pub(crate) fn when(&self, write: bool, done: Done) -> io::Result<()> {
+        let mut state = locked(&self.state);
+        if state.fd.is_none() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let slot = if write {
+            &mut state.write
+        } else {
+            &mut state.read
+        };
+        if slot.is_some() {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        *slot = Some(done);
+        self.arm(&state);
+        Ok(())
+    }
+
+    /// What waits is given up: it runs on the loop's thread, with `false`.
+    pub(crate) fn cancel(&self) {
+        let given_up = {
+            let mut state = locked(&self.state);
+            [state.read.take(), state.write.take()]
+        };
+        self.looped.defer(given_up.into_iter().flatten().collect());
+    }
+
+    /// Closes the descriptor at once, and what waits for it is given up.
+    pub(crate) fn abandon(&self) {
+        let fd = locked(&self.state).fd.take();
+        if let Some(fd) = fd {
+            // SAFETY: the descriptor is in the set until it is closed below.
+            unsafe {
+                libc::epoll_ctl(
+                    self.looped.epoll.as_raw_fd(),
+                    libc::EPOLL_CTL_DEL,
+                    fd.as_raw_fd(),
+                    std::ptr::null_mut(),
+                )
+            };
+        }
+        self.cancel();
+    }
+
+    pub(crate) fn handle(&self) -> Option<RawFd> {
+        locked(&self.state).fd.as_ref().map(AsRawFd::as_raw_fd)
+    }
+}
+
+/// An open descriptor in the loop. Dropped, it is closed.
+pub(crate) struct Busy(Arc<Watch>);
+
+impl std::ops::Deref for Busy {
+    type Target = Watch;
+
+    fn deref(&self) -> &Watch {
+        &self.0
+    }
+}
+
+impl Busy {
+    /// Puts `fd` in the loop, made not to wait in calls. It is closed also when this fails.
+    pub(crate) fn new(fd: OwnedFd) -> io::Result<Self> {
+        let looped = Loop::get().map_err(io::Error::from_raw_os_error)?;
+        // SAFETY: an open descriptor of this function's.
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        // SAFETY: as above.
+        if flags == -1
+            || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let token = looped.next.fetch_add(1, Ordering::Relaxed);
+        let mut event = libc::epoll_event {
+            events: libc::EPOLLONESHOT as u32,
+            u64: token,
+        };
+        // SAFETY: both descriptors are open, and the event is read during the call. Nothing is
+        // asked of it yet: it is armed for each thing that waits.
+        if unsafe {
+            libc::epoll_ctl(
+                looped.epoll.as_raw_fd(),
+                libc::EPOLL_CTL_ADD,
+                fd.as_raw_fd(),
+                &mut event,
+            )
+        } == -1
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let watch = Arc::new(Watch {
+            token,
+            looped,
+            state: Mutex::new(WatchState {
+                fd: Some(fd),
+                ..WatchState::default()
+            }),
+        });
+        locked(&looped.watches).insert(token, watch.clone());
+        Ok(Self(watch))
+    }
+
+    /// Takes `fd`, the caller's, which it gives away.
+    ///
+    /// # Safety
+    ///
+    /// `fd` is an open descriptor that nothing else closes.
+    pub(crate) unsafe fn of(fd: usize) -> io::Result<Self> {
+        // SAFETY: the caller's contract.
+        Self::new(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
+    }
+
+    /// The watch, for what runs once the descriptor is ready.
+    pub(crate) fn watch(&self) -> Arc<Watch> {
+        self.0.clone()
+    }
+
+    pub(crate) fn close(&self) {
+        self.abandon();
+        locked(&self.looped.watches).remove(&self.token);
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Writes to a socket, or to another descriptor, without the signal Linux raises for one whose
+/// other side is gone.
+pub(crate) fn put(fd: RawFd, from: *const u8, length: usize) -> Result<usize, i32> {
+    // SAFETY: the bytes are the caller's, as many as said.
+    let sent = unsafe {
+        libc::send(
+            fd,
+            from.cast(),
+            length,
+            libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT,
+        )
+    };
+    match checked(sent) {
+        // SAFETY: as above.
+        Err(libc::ENOTSOCK) => checked(unsafe { libc::write(fd, from.cast(), length) }),
+        sent => sent,
+    }
+}
+
+/// A Unix socket's address for `path`. `None` for a path longer than one holds.
+fn unix_address(path: &Path) -> Option<(libc::sockaddr_un, libc::socklen_t)> {
+    // SAFETY: zeros are no address, which this fills.
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.is_empty() || bytes.len() >= address.sun_path.len() || bytes.contains(&0) {
+        return None;
+    }
+    for (to, from) in address.sun_path.iter_mut().zip(bytes) {
+        *to = *from as libc::c_char;
+    }
+    let length = std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1;
+    Some((address, length as libc::socklen_t))
+}
+
+/// A new Unix stream socket of this process's, which does not wait in calls when `at_once`.
+fn unix_socket(at_once: bool) -> io::Result<OwnedFd> {
+    let kind =
+        libc::SOCK_STREAM | libc::SOCK_CLOEXEC | if at_once { libc::SOCK_NONBLOCK } else { 0 };
+    // SAFETY: plain values.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: made just now, and this function's own.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn connect_to(fd: &OwnedFd, path: &Path) -> io::Result<()> {
+    let (address, length) = unix_address(path).ok_or(io::ErrorKind::InvalidInput)?;
+    // SAFETY: an address as long as is said.
+    let made =
+        unsafe { libc::connect(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) };
+    if made == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The user that the host's own service runs as (root), as this process's user namespace shows
+/// it. A namespace that does not map root shows every user it does not map as one, the overflow
+/// user: there the service is told apart by its place, in a folder that only it can write to.
+fn root_here() -> u32 {
+    let mapped = std::fs::read_to_string("/proc/self/uid_map")
+        .ok()
+        .and_then(|map| {
+            map.lines().find_map(|line| {
+                let mut words = line.split_whitespace().map(|word| word.parse::<u32>().ok());
+                let (inside, outside, count) = (words.next()??, words.next()??, words.next()??);
+                (outside == 0 && count > 0).then_some(inside)
+            })
+        });
+    mapped.unwrap_or_else(|| {
+        std::fs::read_to_string("/proc/sys/kernel/overflowuid")
+            .ok()
+            .and_then(|it| it.trim().parse().ok())
+            .unwrap_or(65534)
+    })
+}
+
+/// Whether the other side of the connected `fd` belongs to `keeper`, by Linux's own word.
+fn kept_by(fd: RawFd, keeper: Keeper) -> bool {
+    let mut who = libc::ucred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut length = size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: room of the size given.
+    let known = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            std::ptr::from_mut(&mut who).cast(),
+            &mut length,
+        )
+    } == 0;
+    known
+        && match keeper {
+            // SAFETY: the call only answers.
+            Keeper::User => who.uid == unsafe { libc::geteuid() },
+            Keeper::Service => who.uid == root_here(),
+        }
+}
+
+/// A connection to the program at `place`, when it belongs to `keeper`.
+fn connected(place: &str, keeper: Keeper) -> io::Result<OwnedFd> {
+    let fd = unix_socket(true)?;
+    // A program whose queue of connections is full is not waited for: Linux says so at once and
+    // has no event for when the queue has room again. It took no one, as one that is not there.
+    connect_to(&fd, Path::new(place))?;
+    if !kept_by(fd.as_raw_fd(), keeper) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(fd)
+}
+
+/// Connects to the program of `program` for `link`. The connect does not wait: a Unix socket
+/// connects at once or not at all.
+pub(super) fn carry(link: &Arc<Link>, program: &Program) {
+    let made = connected(&program.place, program.keeper).and_then(Busy::new);
+    match made {
+        Ok(busy) => link.answered(Box::new(Pipe(busy))),
+        Err(_) => link.refused(),
+    }
+}
+
+/// What carries a connection over `pipe`, a socket or a pipe of this process's, which it closes.
+pub(super) fn over(pipe: usize) -> io::Result<Box<dyn Carrier>> {
+    // SAFETY: the caller gives the descriptor away.
+    let busy = unsafe { Busy::of(pipe) }?;
+    Ok(Box::new(Pipe(busy)))
+}
+
+/// Opens a connection to the program at `place` for this process's own use, as a connection of
+/// the guest's is opened: not waiting in calls, and only when the program belongs to `keeper`.
+pub fn open_own(place: &str, keeper: Keeper) -> io::Result<OwnedFd> {
+    connected(place, keeper)
+}
+
+/// A connection over a Unix socket, or another descriptor that reads and writes bytes.
+struct Pipe(Busy);
+
+fn read_when(watch: &Arc<Watch>, link: Arc<Link>, to: usize, room: usize) -> io::Result<()> {
+    let again = watch.clone();
+    watch.when(
+        false,
+        Box::new(move |ready| {
+            let got = ready
+                .then(|| {
+                    // SAFETY: the memory is the link's, which it keeps until it hears of it.
+                    again.with(|fd| checked(unsafe { libc::read(fd, to as *mut _, room) }))
+                })
+                .flatten();
+            match got {
+                Some(Err(libc::EAGAIN | libc::EINTR)) => {
+                    if read_when(&again, link.clone(), to, room).is_err() {
+                        link.came(0);
+                    }
+                }
+                Some(Ok(count)) => link.came(count),
+                // A pipe that is gone tells it as an end: the host's program is done.
+                _ => link.came(0),
+            }
+        }),
+    )
+}
+
+fn write_when(watch: &Arc<Watch>, link: Arc<Link>, from: usize, length: usize) -> io::Result<()> {
+    let again = watch.clone();
+    watch.when(
+        true,
+        Box::new(move |ready| {
+            let put = ready
+                .then(|| again.with(|fd| put(fd, from as *const u8, length)))
+                .flatten();
+            match put {
+                Some(Err(libc::EAGAIN | libc::EINTR)) => {
+                    if write_when(&again, link.clone(), from, length).is_err() {
+                        link.went(0);
+                    }
+                }
+                Some(Ok(count)) => link.went(count),
+                _ => link.went(0),
+            }
+        }),
+    )
+}
+
+impl Carrier for Pipe {
+    fn read(&self, link: &Arc<Link>, to: *mut u8, room: usize) -> Result<(), i32> {
+        read_when(&self.0.watch(), link.clone(), to as usize, room).map_err(|_| 0)
+    }
+
+    fn write(&self, link: &Arc<Link>, from: *const u8, length: usize) -> Result<(), i32> {
+        write_when(&self.0.watch(), link.clone(), from as usize, length).map_err(|_| 0)
+    }
+
+    fn cancel(&self) {
+        self.0.cancel();
+    }
+
+    fn close(&self) {
+        self.0.close();
+    }
+}
+
+/// Where the program at `place` says that it listens again: beside its own place.
+fn listens_path(place: &str) -> Option<PathBuf> {
+    let name = super::listens_name(place)?;
+    Some(Path::new(place).with_file_name(name))
+}
+
+/// Makes this process's listening socket at `path`, which only this process's user may connect
+/// to, and the host's service, which every file lets in. A socket left there by a process that is
+/// gone is taken over; one that somebody listens at is not.
+fn listens_socket(path: &Path) -> io::Result<OwnedFd> {
+    let (address, length) = unix_address(path).ok_or(io::ErrorKind::InvalidInput)?;
+    let bind = |fd: &OwnedFd| {
+        // SAFETY: an address as long as is said.
+        unsafe { libc::bind(fd.as_raw_fd(), std::ptr::from_ref(&address).cast(), length) }
+    };
+    let fd = unix_socket(true)?;
+    if bind(&fd) == -1 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EADDRINUSE) {
+            return Err(error);
+        }
+        let probe = unix_socket(true)?;
+        match connect_to(&probe, path) {
+            Err(gone) if gone.raw_os_error() == Some(libc::ECONNREFUSED) => {
+                std::fs::remove_file(path)?;
+            }
+            _ => return Err(error),
+        }
+        if bind(&fd) == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let c_path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the path ends with a zero, and the socket's file was just made.
+    if unsafe { libc::chmod(c_path.as_ptr(), 0o600) } == -1
+        || unsafe { libc::listen(fd.as_raw_fd(), libc::SOMAXCONN) } == -1
+    {
+        let error = io::Error::last_os_error();
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(fd)
+}
+
+/// Hears one program of the host say that it listens again, as long as it lives.
+pub(super) struct Returns {
+    heard: Arc<Heard>,
+    path: PathBuf,
+}
+
+struct Heard {
+    socket: Busy,
+    presence: Arc<Presence>,
+    keeper: Keeper,
+}
+
+impl Drop for Returns {
+    fn drop(&mut self) {
+        // What waits ends as given up, and nothing waits again.
+        self.heard.socket.close();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Heard {
+    /// Takes everyone who connected: each of the program's keeper says it listens.
+    fn came(&self) {
+        loop {
+            let taken = self.socket.with(|fd| {
+                // SAFETY: plain values; who connected is not asked for.
+                unsafe {
+                    libc::accept4(
+                        fd,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        libc::SOCK_CLOEXEC,
+                    )
+                }
+            });
+            let Some(Ok(taken)) = taken.map(|fd| checked(fd as isize)) else {
+                return;
+            };
+            // SAFETY: made just now, and this function's own. Closing it is the whole word.
+            let taken = unsafe { OwnedFd::from_raw_fd(taken as RawFd) };
+            if kept_by(taken.as_raw_fd(), self.keeper) {
+                self.presence.listens();
+            }
+        }
+    }
+}
+
+/// Has the loop say when somebody connects next.
+fn wait(heard: &Arc<Heard>) {
+    let again = heard.clone();
+    let waits = heard.socket.when(
+        false,
+        Box::new(move |ready| {
+            // Closed meanwhile: the program is not waited for any more.
+            if ready {
+                again.came();
+                wait(&again);
+            }
+        }),
+    );
+    if let Err(why) = waits {
+        eprintln!("the guest is not told any more when a program listens again: {why}");
+    }
+}
+
+/// Waits for `program` to say that it listens again, which `presence` hears. `None`, after
+/// saying why, when the host cannot.
+pub(super) fn returns(program: &Program, presence: &Arc<Presence>) -> Option<Returns> {
+    let path = listens_path(&program.place)?;
+    let made = listens_socket(&path).and_then(Busy::new);
+    let socket = match made {
+        Ok(socket) => socket,
+        Err(why) => {
+            eprintln!(
+                "the guest is not told when {} listens again, only when it connects: {why}",
+                program.name
+            );
+            return None;
+        }
+    };
+    let heard = Arc::new(Heard {
+        socket,
+        presence: presence.clone(),
+        keeper: program.keeper,
+    });
+    wait(&heard);
+    Some(Returns { heard, path })
+}
+
+/// Tells the kernel's process that the program that serves the guest at `place` listens (again):
+/// connects to its socket for that once and closes it, as the program's keeper. An error when no
+/// kernel's process has such a socket, which is so when none runs: its guest then connects when
+/// it starts.
+pub fn listening_again(place: &str) -> io::Result<()> {
+    let path = listens_path(place).ok_or(io::ErrorKind::InvalidInput)?;
+    let fd = unix_socket(false)?;
+    // The kernel's process hears another program this very moment: Linux waits for room, as
+    // long as Windows waits for a pipe.
+    let wait = libc::timeval {
+        tv_sec: BUSY_SECONDS,
+        tv_usec: 0,
+    };
+    // SAFETY: a value of the size given.
+    unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDTIMEO,
+            std::ptr::from_ref(&wait).cast(),
+            size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+    connect_to(&fd, &path)?;
+    drop(fd);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr49_a_program_says_it_listens_again_beside_its_own_socket() {
+        assert_eq!(
+            listens_path("/run/user/1000/dsa/camera.sock"),
+            Some(PathBuf::from("/run/user/1000/dsa/camera.sock.listens"))
+        );
+        assert_eq!(listens_path("/run/dsa/"), None);
+    }
+
+    #[test]
+    fn fr49_a_unix_socket_address_holds_its_path_and_no_longer_one() {
+        let (address, length) = unix_address(Path::new("/run/dsa/a")).unwrap();
+        assert_eq!(address.sun_family, libc::AF_UNIX as libc::sa_family_t);
+        assert_eq!(
+            length as usize,
+            std::mem::offset_of!(libc::sockaddr_un, sun_path) + 10
+        );
+        let long = "/".repeat(200);
+        assert!(unix_address(Path::new(&long)).is_none());
+    }
+
+    #[test]
+    fn fr49_what_is_given_up_runs_on_the_loops_thread_once() {
+        let (a, b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let busy = Busy::new(OwnedFd::from(a)).unwrap();
+        let (told, heard) = std::sync::mpsc::channel();
+        let here = std::thread::current().id();
+        busy.when(
+            false,
+            Box::new(move |ready| told.send((ready, std::thread::current().id())).unwrap()),
+        )
+        .unwrap();
+        busy.cancel();
+        let (ready, on) = heard
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        assert!(!ready);
+        assert_ne!(on, here);
+        drop(b);
+    }
+}

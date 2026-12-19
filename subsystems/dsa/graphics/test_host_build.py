@@ -68,7 +68,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
         self.assertIn('"/OUT:${DSX_GFX_ARCHIVE}"', cmake)
         self.assertIn("-static -no_warning_for_no_symbols", cmake)
         self.assertIn('"${CMAKE_AR}\\" -M <', cmake)
-        self.assertIn("which would have to ship beside dsa-gfx", cmake)
+        self.assertIn("which would have to ship beside the renderer program", cmake)
         # What the build makes by default is the archive; the shared library is a separate
         # target for the tests.
         dist = cmake[cmake.index("add_custom_target(dist_host_gfxstream ALL"):]
@@ -103,7 +103,7 @@ class HostGraphicsBuildTests(unittest.TestCase):
             platform = HERE.parent / "host" / "platform" / host
             with self.subTest(host):
                 build_rs = (platform / "build.rs").read_text(encoding="utf-8")
-                self.assertIn('include!("../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");',
+                self.assertIn('include!("../../../../../dsx/hal/graphics/renderer/sys/link_renderer.rs");',
                               build_rs)
                 # The shared core's rule links the program DSA names: dsa-gfx.
                 self.assertIn('link_renderer("dsa-gfx")', build_rs)

@@ -115,22 +115,27 @@ fn came(place: &Arc<Place>, result: u32, _: usize) {
     place.came(known);
 }
 
+/// Windows has who comes take a socket that was made before ([`AcceptEx`]).
+pub(super) const GIVEN: bool = true;
+
 /// A socket for who comes next.
 pub(super) struct Next(SOCKET);
 
 impl Next {
-    pub(super) fn new(socket: usize, place: &Socket) -> Self {
+    /// `None` without a socket, which Windows needs.
+    pub(super) fn new(socket: Option<usize>, place: &Socket) -> Option<Self> {
+        let socket = socket?;
         if place.ipv6 {
             let alone = u32::from(place.ipv6_alone);
             sockets::set(socket, IPPROTO_IPV6, IPV6_V6ONLY, &alone);
         }
-        Self(socket)
+        Some(Self(socket))
     }
 
-    pub(super) fn give(self) -> usize {
+    pub(super) fn give(self) -> Option<usize> {
         let socket = self.0;
         std::mem::forget(self);
-        socket
+        Some(socket)
     }
 }
 

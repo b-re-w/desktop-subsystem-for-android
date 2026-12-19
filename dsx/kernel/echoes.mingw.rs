@@ -486,6 +486,12 @@ fn write(pipe: &Busy, message: &[u8]) -> Result<(), i32> {
     }
 }
 
+/// The kernel's process's side of the echo requests that the guest process with the other end of
+/// `pipe` sends.
+pub(super) fn asker(pipe: usize, ipv6: bool) -> Result<Box<dyn Asker>, i32> {
+    Ok(Box::new(Relay::new(pipe, ipv6)?))
+}
+
 /// The kernel's process's end of the pipe to the guest process that sends its requests.
 pub(super) struct Relay(Arc<End>);
 
