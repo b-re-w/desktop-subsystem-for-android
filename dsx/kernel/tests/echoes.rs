@@ -127,7 +127,8 @@ fn fr28_a_request_with_options_of_ipv4_is_answered() {
         .echo(link, &request, b"where", &mut || windows(false))
         .unwrap();
     raised.recv_timeout(SOON).expect("nobody was told");
-    // Windows answers on this computer without recording a route, so only the answer is sure.
+    // On CI's Windows runner the answer to 127.0.0.1 came back without options; whether
+    // Windows records a route on the same computer was not found out. Only the answer is sure.
     let came = links.echoed(link).unwrap();
     assert_eq!(came.what, What::Reply);
     assert_eq!(came.bytes, b"where");
