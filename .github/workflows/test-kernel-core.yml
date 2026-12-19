@@ -178,8 +178,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             dsx/target
-          key: core-kernel-cargo-linux-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}
+          key: core-kernel-cargo-linux-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
           restore-keys: |
+            core-kernel-cargo-linux-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
             core-kernel-cargo-linux-${{ runner.os }}-
 
       - name: Install the tools that read the kernel
@@ -262,6 +263,15 @@ jobs:
             echo "the kernel did not get to starting its first program" >&2
             exit 1
           fi
+
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
 
       - name: Keep the cargo cache
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
@@ -471,8 +481,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             dsx/target
-          key: core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}
+          key: core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
           restore-keys: |
+            core-kernel-cargo-windows-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
             core-kernel-cargo-windows-${{ runner.os }}-
 
       - name: Download the kernel
@@ -719,6 +730,15 @@ jobs:
             fi
           done
 
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
       - name: Keep the cargo cache
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
@@ -750,8 +770,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             dsx/target
-          key: core-kernel-cargo-windows-tests-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}
+          key: core-kernel-cargo-windows-tests-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
           restore-keys: |
+            core-kernel-cargo-windows-tests-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
             core-kernel-cargo-windows-tests-${{ runner.os }}-
 
       - name: Download the kernel that tests itself
@@ -793,6 +814,15 @@ jobs:
             exit 1
           fi
 
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
+
       - name: Keep the cargo cache
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
@@ -824,8 +854,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             dsx/target
-          key: core-kernel-cargo-windows-binder-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}
+          key: core-kernel-cargo-windows-binder-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-${{ hashFiles('dsx/**/*.rs', 'dsx/**/Cargo.toml') }}
           restore-keys: |
+            core-kernel-cargo-windows-binder-${{ runner.os }}-${{ hashFiles('dsx/Cargo.lock') }}-
             core-kernel-cargo-windows-binder-${{ runner.os }}-
 
       - name: Download the kernel with Android's options
@@ -852,6 +883,15 @@ jobs:
             echo "the program did not say how long a call took" >&2
             exit 1
           fi
+
+      # The programs and test executables that the build linked are made again by the next run
+      # in seconds and are the large part of the folder; the compiled dependencies stay.
+      - name: Drop what the cache does not need
+        if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
+        run: |
+          find dsx/target -type f \( -name '*.exe' -o -name '*.pdb' \) -delete 2>/dev/null || true
+          find dsx/target/*/deps dsx/target/*/examples dsx/target/*/ -maxdepth 1 -type f -perm -u+x ! -name '*.so' ! -name '*.d' -delete 2>/dev/null || true
+          du -sh dsx/target ~/.cargo/registry ~/.cargo/git 2>/dev/null || true
 
       - name: Keep the cargo cache
         if: ${{ !cancelled() && steps.cargo.outputs.cache-hit != 'true' }}
