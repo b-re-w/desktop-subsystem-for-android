@@ -7,15 +7,17 @@
 //! host little.
 
 use crate::PAGE;
-#[cfg(windows)]
 use std::collections::BTreeMap;
 use std::io::{Error, ErrorKind, Result};
+use std::sync::Mutex;
 #[cfg(windows)]
-use std::sync::{Mutex, MutexGuard};
+use std::sync::MutexGuard;
 
 #[cfg_attr(windows, path = "pool.mingw.rs")]
 #[cfg_attr(target_os = "linux", path = "pool.linux.rs")]
 mod host;
+#[cfg(target_os = "linux")]
+pub use host::PoolFile;
 
 /// One process's view of a pool.
 pub struct Pool {
@@ -29,10 +31,8 @@ pub struct Pool {
     files: Mutex<BTreeMap<u64, (u32, u64)>>,
     // By its place in the pool, what each piece of the kernel's image file shows: the file's
     // handle, and where in it the piece begins ([`Pool::show_code`]).
-    #[cfg(windows)]
     code: Mutex<BTreeMap<u64, (u32, u64)>>,
     // Where the last of those pieces ends: a page past it is none of them, without the lock.
-    #[cfg(windows)]
     code_end: std::sync::atomic::AtomicU64,
 }
 
@@ -71,9 +71,7 @@ impl Pool {
             room,
             #[cfg(windows)]
             files: Mutex::default(),
-            #[cfg(windows)]
             code: Mutex::default(),
-            #[cfg(windows)]
             code_end: Default::default(),
         })
     }
@@ -98,6 +96,8 @@ impl Pool {
             host: unsafe { host::Section::open(handle, len)? },
             len,
             room: 0,
+            code: Mutex::default(),
+            code_end: Default::default(),
         })
     }
 
@@ -117,8 +117,10 @@ impl Pool {
 
     /// The piece of [`crate::VIEW`] bytes that holds the page at `at`, as this process has it:
     /// its handle here, and a number no other piece of this process had. `None` when it has none.
-    /// The handle stays this pool's: another process is given a duplicate ([`crate::Peer::give`]).
-    #[cfg(windows)]
+    /// The handle stays this pool's: another process is given a duplicate.
+    ///
+    /// A host whose processes map pages of the pool straight from its file (Linux) has no
+    /// pieces, and says `None`.
     pub fn piece(&self, at: u64) -> Option<(usize, u64)> {
         self.check(at, 1).ok()?;
         self.host.piece(at)
@@ -250,7 +252,8 @@ impl Pool {
     /// What is shown at `at`: in the room, the file's handle in this process
     /// ([`crate::FileMemory::handle`]) and which of its bytes; among the pool's pages, the same
     /// of the kernel's image file where [`Pool::show_code`] showed it. `None` where nothing is.
-    #[cfg(windows)]
+    ///
+    /// A host whose code for the room is not written yet has nothing shown there.
     pub fn file_at(&self, at: u64) -> Option<(u32, u64)> {
         let inside = at % crate::VIEW;
         if at < self.len {
@@ -260,10 +263,11 @@ impl Pool {
             let code = self.code.lock().unwrap_or_else(|held| held.into_inner());
             return (code.get(&(at - inside))).map(|(file, from)| (*file, from + inside));
         }
-        let piece = self.room_piece(at - inside).ok()?;
-        self.files()
-            .get(&piece)
-            .map(|(file, from)| (*file, from + inside))
+        #[cfg(windows)]
+        return (self.files().get(&self.room_piece(at - inside).ok()?))
+            .map(|(file, from)| (*file, from + inside));
+        #[cfg(not(windows))]
+        None
     }
 
     #[cfg(windows)]
@@ -307,10 +311,8 @@ impl Pool {
             ));
         }
         self.host.show_code(at, &code.host, from, len)?;
-        #[cfg(windows)]
         (self.code.lock().unwrap_or_else(|held| held.into_inner()))
             .insert(at, (code.host.handle(), from));
-        #[cfg(windows)]
         self.code_end
             .fetch_max(at + len, std::sync::atomic::Ordering::AcqRel);
         Ok(())
@@ -353,7 +355,9 @@ impl Pool {
 
     /// Where each piece of [`crate::VIEW`] bytes is that is committed now, in order. The process
     /// that made the pool knows.
-    #[cfg(windows)]
+    ///
+    /// A host whose processes map pages of the pool straight from its file (Linux) hands out no
+    /// pieces, and has none.
     pub fn pieces(&self) -> Vec<u64> {
         self.host.committed_pieces()
     }
@@ -433,7 +437,9 @@ impl Pool {
     /// them again to read and write. What is in them stays, and other processes' views are as
     /// they were. A touch meanwhile is a fault, which is how a debug build finds code that
     /// reads a page whose bytes are elsewhere.
-    #[cfg(windows)]
+    ///
+    /// It is meant for pages that a guest process holds, never for the kernel's code: a host
+    /// whose processes map from the pool's file (Linux) gives the pages back only read and write.
     pub fn shut(&self, at: u64, len: u64, shut: bool) -> Result<()> {
         self.check(at, len)?;
         if at % PAGE != 0 || len % PAGE != 0 {

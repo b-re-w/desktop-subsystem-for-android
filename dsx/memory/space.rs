@@ -31,6 +31,7 @@ use crate::{Access, PAGE, VIEW};
 use std::collections::BTreeMap;
 
 #[cfg_attr(windows, path = "space.mingw.rs")]
+#[cfg_attr(target_os = "linux", path = "space.linux.rs")]
 mod host;
 pub use host::*;
 
