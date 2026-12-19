@@ -1845,17 +1845,6 @@ public interface EnvelopeOrBuilder extends
   io.github.thisisthepy.dsa.control.v1.FileSharing getFileSharing();
 
   /**
-   * <code>.dsa.control.v1.AndroidFiles android_files = 291;</code>
-   * @return Whether the androidFiles field is set.
-   */
-  boolean hasAndroidFiles();
-  /**
-   * <code>.dsa.control.v1.AndroidFiles android_files = 291;</code>
-   * @return The androidFiles.
-   */
-  io.github.thisisthepy.dsa.control.v1.AndroidFiles getAndroidFiles();
-
-  /**
    * <code>.dsa.control.v1.DragOut drag_out = 350;</code>
    * @return Whether the dragOut field is set.
    */

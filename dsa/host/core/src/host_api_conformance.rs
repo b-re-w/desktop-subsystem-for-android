@@ -1122,7 +1122,7 @@ impl<P: Send + Sync + 'static> UserAndroid for FakeGuest<P> {
 
     fn android_files(&self) -> Result<String, String> {
         self.start();
-        Ok("http://127.0.0.1:50000/token/".into())
+        Ok(r"\\dsx\Android".into())
     }
 
     fn open_file(&self, file: &FileTransfer) -> Result<(), TaskRequestError> {
@@ -4003,7 +4003,7 @@ pub fn android_files_reach_the_caller(make: MakeLocal<'_>) {
     let androids = Arc::new(PlainGuests::default());
     let _service = RunningService::start(listener, androids.clone());
     let location = connect(&mut *connector).android_files().unwrap();
-    assert_eq!(location, "http://127.0.0.1:50000/token/");
+    assert_eq!(location, r"\\dsx\Android");
     assert_eq!(
         androids.of(&user).unwrap().state(),
         SessionState::Active,

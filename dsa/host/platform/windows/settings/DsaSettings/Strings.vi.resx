@@ -617,6 +617,18 @@ Dịch vụ DSA khởi động lại khi cài đặt xong.</value>
   <data name="AndroidFilesCard.Description" xml:space="preserve">
     <value>Mở các tệp mà ứng dụng Android đã lưu, như ảnh và tệp tải xuống, trong File Explorer. Android sẽ khởi động nếu chưa chạy. Mục Android trong ngăn điều hướng của File Explorer cũng mở các tệp này.</value>
   </data>
+  <data name="WinFsp_Missing" xml:space="preserve">
+    <value>WinFsp, chương trình hiển thị tệp Android trong File Explorer, chưa được cài trên máy tính này. Cài ngay bây giờ? Windows sẽ yêu cầu quản trị viên chấp thuận.</value>
+  </data>
+  <data name="WinFsp_NoPackage" xml:space="preserve">
+    <value>WinFsp, chương trình hiển thị tệp Android trong File Explorer, chưa được cài và trình cài đặt của nó không nằm cạnh DSA. Hãy cài lại DSA bằng chương trình cài đặt.</value>
+  </data>
+  <data name="WinFsp_Install" xml:space="preserve">
+    <value>Cài WinFsp</value>
+  </data>
+  <data name="WinFsp_Failed" xml:space="preserve">
+    <value>Không cài được WinFsp.</value>
+  </data>
   <data name="FilesDropCard.Header" xml:space="preserve">
     <value>Gửi tệp đến ứng dụng Android</value>
   </data>

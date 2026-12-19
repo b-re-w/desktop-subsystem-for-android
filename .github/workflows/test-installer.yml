@@ -2054,12 +2054,15 @@ jobs:
           wix burn extract dsa\target\installer\setup-test-0.0.9.exe -o extracted
           if ($LASTEXITCODE -ne 0) { throw "wix burn extract failed" }
           Get-ChildItem -Recurse -File extracted | ForEach-Object { Write-Host $_.FullName }
-          # The engine keeps payloads under generated names: the package is a0 and its image
-          # cabinet a1 (the README says to rename them).
-          $head = [System.IO.File]::ReadAllBytes("$PWD\extracted\a0")[0..3]
-          if (($head -join ',') -ne '208,207,17,224') { throw "a0 is not the package (an MSI starts D0 CF 11 E0)" }
+          # The engine keeps payloads under generated names, in the order of its chain:
+          # WinFsp's official package is a0, DSA's package a1 and its image cabinet a2 (the
+          # README says to rename them).
+          $winfsp = Get-Content -Raw dsa\host\platform\windows\installer\winfsp.json | ConvertFrom-Json
+          if ((Get-FileHash -Algorithm SHA256 extracted\a0).Hash -ne $winfsp.sha256) { throw "a0 is not WinFsp's pinned package" }
           $head = [System.IO.File]::ReadAllBytes("$PWD\extracted\a1")[0..3]
-          if ([System.Text.Encoding]::ASCII.GetString($head) -ne 'MSCF') { throw "a1 is not the image cabinet" }
+          if (($head -join ',') -ne '208,207,17,224') { throw "a1 is not the package (an MSI starts D0 CF 11 E0)" }
+          $head = [System.IO.File]::ReadAllBytes("$PWD\extracted\a2")[0..3]
+          if ([System.Text.Encoding]::ASCII.GetString($head) -ne 'MSCF') { throw "a2 is not the image cabinet" }
 
       # setup.exe through its screens, the way a person uses it: Install, then Done; then
       # Uninstall from the screen a second start shows. Pictures of each screen on the way.

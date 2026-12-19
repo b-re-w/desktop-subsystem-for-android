@@ -353,9 +353,26 @@ if (-not (Test-Path $utilDll)) {
     if (-not (Test-Path $utilDll)) { throw "the util extension has no $utilDll" }
 }
 
+# WinFsp, which shows Android's files at \\dsx\Android: its official package, at the version
+# and hash winfsp.json pins, which setup.exe installs before DSA's own unless the computer has
+# that version or a newer one already.
+$winfspPin = Get-Content -Raw (Join-Path $installer "winfsp.json") | ConvertFrom-Json
+$winfspMsi = Join-Path $out "ext\winfsp-$($winfspPin.version).msi"
+if (-not (Test-Path $winfspMsi)) {
+    New-Item -ItemType Directory -Force (Split-Path $winfspMsi) | Out-Null
+    Invoke-WebRequest -Uri $winfspPin.url -OutFile "$winfspMsi.part"
+    Move-Item -Force "$winfspMsi.part" $winfspMsi
+}
+$winfspHash = (Get-FileHash -Algorithm SHA256 $winfspMsi).Hash.ToLowerInvariant()
+if ($winfspHash -ne $winfspPin.sha256) {
+    Remove-Item -Force $winfspMsi
+    throw "WinFsp's package has SHA-256 $winfspHash, not the $($winfspPin.sha256) winfsp.json pins"
+}
+
 $msi = Join-Path $out "dsa-$fileTag$Version.msi"
 $setup = Join-Path $out "setup-$fileTag$Version.exe"
 $defines = @("-d", "Arch=$Arch", "-d", "KernelName=$kernelName", "-d", "Version=$packageVersion", "-d", "ProductName=$productName", "-d", "SourceDir=$stage", "-d", "SettingsDir=$settingsApp")
+$defines += @("-d", "WinFspMsi=$winfspMsi")
 if ($ImageDir) { $defines += @("-d", "ImageDir=$ImageDir", "-d", "ImageVersion=$ImageVersion") }
 if ($imageManifest) {
     $defines += @("-d", "ImageManifest=1")
@@ -384,10 +401,11 @@ try {
     }
     wix build -arch $Arch @msiExt @defines @loc dsa.wxs -o $msi
     if ($LASTEXITCODE -ne 0) { throw "building the package failed" }
-    $bundleDefines = @("-d", "Arch=$Arch", "-d", "Version=$packageVersion", "-d", "ProductName=$productName", "-d", "MsiPath=$msi", "-d", "SetupUiDir=$setupUi")
+    $bundleDefines = @("-d", "Arch=$Arch", "-d", "Version=$packageVersion", "-d", "ProductName=$productName", "-d", "MsiPath=$msi", "-d", "SetupUiDir=$setupUi"
+    $bundleDefines += @("-d", "WinFspMsi=$winfspMsi", "-d", "WinFspVersion=$($winfspPin.version)")
     if ($AndroidMajor -gt 0) { $bundleDefines += @("-d", "AndroidMajor=$AndroidMajor") }
     if ($ImageDir) { $bundleDefines += @("-d", "BundledImage=1") }
-    wix build -arch $Arch -ext $balDll @bundleDefines bundle.wxs -o $setup
+    wix build -arch $Arch -ext $balDll -ext $utilDll @bundleDefines bundle.wxs -o $setup
     if ($LASTEXITCODE -ne 0) { throw "building setup.exe failed" }
     Write-Host "built $msi and $setup"
 
@@ -403,8 +421,9 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "building the Android $major package failed" }
             $presetDefines = @("-d", "Arch=$Arch", "-d", "Version=$packageVersion", "-d", "ProductName=$productName", "-d", "MsiPath=$presetMsi",
                 "-d", "SetupUiDir=$setupUi", "-d", "AndroidMajor=$major", "-d", "AndroidPinned=1")
+            $presetDefines += @("-d", "WinFspMsi=$winfspMsi", "-d", "WinFspVersion=$($winfspPin.version)")
             if ($ImageDir) { $presetDefines += @("-d", "BundledImage=1") }
-            wix build -arch $Arch -ext $balDll @presetDefines bundle.wxs -o $presetSetup
+            wix build -arch $Arch -ext $balDll -ext $utilDll @presetDefines bundle.wxs -o $presetSetup
             if ($LASTEXITCODE -ne 0) { throw "building the Android $major setup.exe failed" }
             Write-Host "built $presetMsi and $presetSetup"
         }

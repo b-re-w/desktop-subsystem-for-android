@@ -41,7 +41,12 @@ allow = [
     "Zlib",
 ]
 weak_copyleft = ["MS-RL"]
-separate_program = ["GPL-2.0-only", "GPL-2.0-only WITH Linux-syscall-note", "GPL-2.0-or-later"]
+separate_program = [
+    "GPL-2.0-only",
+    "GPL-2.0-only WITH Linux-syscall-note",
+    "GPL-2.0-or-later",
+    "GPL-3.0-only WITH LicenseRef-WinFsp-FLOSS-exception",
+]
 # Map data the host reads, and artwork the host draws, which no program links as code: allowed
 # with distribution = "data" and the attribution the licence asks for in `notice`, which the
 # third-party notice carries. LicenseRef-KOGL-Type-1 is the Korea Open Government License Type
@@ -69,6 +74,18 @@ license = "MIT"
 part = "setup"
 distribution = "build-only"
 source = "https://github.com/microsoft/dotnet"
+
+# WinFsp, which setup.exe installs from its official, unchanged package (installer/winfsp.json
+# pins it) so that Windows shows Android's files at \\dsx\Android. It runs as its own driver and
+# service; DSA's service loads its DLL, which its FLOSS exception allows for free software.
+[[component]]
+name = "WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos"
+version = "2.2.26323"
+license = "GPL-3.0-only WITH LicenseRef-WinFsp-FLOSS-exception"
+part = "setup"
+distribution = "separate-program"
+source = "https://github.com/winfsp/winfsp"
+shipped_source = "WinFsp's source for the version setup.exe installs, at https://github.com/winfsp/winfsp/tree/v2.2"
 
 # The settings app and the APK Installer (settings\DsaSettings.exe, DsaApkInstaller.exe). They
 # run on the .NET Framework in Windows, which DSA does not ship, and each is one executable:

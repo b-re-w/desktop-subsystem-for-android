@@ -527,7 +527,6 @@ fn create_android(shared: &Shared, name: &str) -> Result<Arc<dyn UserAndroid>, S
     // the loopback address, so adb finds it without `adb connect`.
     session.set_adb_server(crate::adb_discovery::adb_server());
     session.set_adb_advertise(crate::adb_discovery::advertiser());
-    session.set_android_files_connect(dial(dsa_host_core::file_share::ANDROID_FILES_PORT));
     // An app's root request that needs the administrator is asked through macOS's own
     // administrator dialog, by the levels in the user's settings, in the language the rest of
     // DSA on this Mac shows.

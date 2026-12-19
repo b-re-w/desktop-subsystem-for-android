@@ -10,7 +10,7 @@ use crate::audio::AUDIO_PORT;
 use crate::camera::CAMERA_PORT;
 use crate::compositor::{GRAPHICS_COMMAND_PORT, GRAPHICS_PROCESS_PIPE_PORT};
 use crate::dns::DNS_PORT;
-use crate::file_share::{ANDROID_FILES_PORT, SHARE_PORT};
+use crate::file_share::SHARE_PORT;
 use crate::keymint_root::KEYMINT_PORT;
 use crate::sensors::SENSOR_PORT;
 use crate::video::VIDEO_PORT;
@@ -29,6 +29,8 @@ pub mod device {
     pub const VIDEO: &str = "video";
     pub const CAMERA: &str = "camera";
     pub const SENSORS: &str = "sensors";
+    /// Android's whole file tree, which the guest serves to the host's file view.
+    pub const FILES: &str = "files";
 }
 
 /// Who uses one end of a port.
@@ -88,7 +90,7 @@ impl VsockPort {
 }
 
 /// The number of ports in [`vsock_ports`].
-pub const VSOCK_PORT_COUNT: usize = 13;
+pub const VSOCK_PORT_COUNT: usize = 12;
 
 /// Every vsock port of the guest's VM. `control_port` and `log_port` are the host
 /// configuration's, which a test may move; the others are fixed.
@@ -115,7 +117,6 @@ pub fn vsock_ports(control_port: u32, log_port: u32) -> [VsockPort; VSOCK_PORT_C
         VsockPort::host_listens(CAMERA_PORT, "camera", UserSession),
         VsockPort::host_listens(SENSOR_PORT, "sensors", UserSession),
         VsockPort::guest_listens(GUEST_ADB_PORT, "adb (developer mode)", Service),
-        VsockPort::guest_listens(ANDROID_FILES_PORT, "Android's shared storage", Service),
     ]
 }
 
@@ -173,12 +174,10 @@ mod tests {
 
     #[test]
     fn pr1_only_the_service_dials_the_guests_ports() {
-        for number in [GUEST_ADB_PORT, ANDROID_FILES_PORT] {
-            let p = port(number);
-            assert!(p.host_may_dial(PortUser::Service), "{number}");
-            assert!(!p.host_may_dial(PortUser::UserSession), "{number}");
-            assert!(!p.host_may_listen(PortUser::UserSession), "{number}");
-        }
+        let p = port(GUEST_ADB_PORT);
+        assert!(p.host_may_dial(PortUser::Service));
+        assert!(!p.host_may_dial(PortUser::UserSession));
+        assert!(!p.host_may_listen(PortUser::UserSession));
     }
 
     #[test]

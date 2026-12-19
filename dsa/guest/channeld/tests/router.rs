@@ -945,24 +945,6 @@ fn pr7_where_the_shared_picture_memory_is_reaches_the_kernels_switch_and_no_clie
     assert_eq!(property_value(&empty), None);
 }
 
-#[test]
-fn fr29_the_request_for_androids_files_reaches_the_switch_and_no_client() {
-    let (router, _host) = router();
-    let switched = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&switched);
-    let router = router.on_android_files(move |files| seen.lock().unwrap().push(files.port));
-    let agent = Arc::new(Recorder::default());
-    router.subscribe(AGENT, agent.clone());
-    router.from_host(&frame(Body::AndroidFiles(
-        dsa_protocol::control::AndroidFiles {
-            port: 5591,
-            token: "3f9a".into(),
-        },
-    )));
-    assert_eq!(*switched.lock().unwrap(), vec![5591]);
-    assert!(agent.frames().is_empty(), "the token stays with the daemon");
-}
-
 const GNSS_HAL: Peer = Peer(700);
 
 fn location_request(active: bool, interval_ms: u32) -> Vec<u8> {

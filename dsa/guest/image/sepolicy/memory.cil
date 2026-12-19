@@ -416,3 +416,6 @@
 (type dsa_host_sensors_device)
 (roletype object_r dsa_host_sensors_device)
 (typeattributeset dev_type (dsa_host_sensors_device))
+(type dsa_host_files_device)
+(roletype object_r dsa_host_files_device)
+(typeattributeset dev_type (dsa_host_files_device))

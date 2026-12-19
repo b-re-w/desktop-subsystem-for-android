@@ -16,21 +16,26 @@ dsx-protocol.workspace = true
 dsx-transport.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-# The user's known folders, their token, and file access as that user.
+# The user's known folders, their token, and file access as that user. WinFsp's DLL, loaded
+# where its package put it, and the account of a process that opens a guest's file.
 windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_System_Ioctl",
     "Win32_System_Threading",
     "Win32_UI_Shell",
 ] }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))'.dependencies]
 # Linux: the user's account and their file system identity, for serving their folders.
 # macOS: the space left on a shared folder's volume.
+# Linux and Android: the space of the guest's file system that holds a file it serves.
 libc = "0.2"

@@ -570,13 +570,12 @@ message OpenFile {
   string package = 4;
 }
 
-// Asks where the host's file manager shows the caller's Android shared storage. The service
-// starts the caller's Android when it is not running, has it serve its shared storage, and
-// answers with AndroidFilesLocation.
+// Asks where the host's programs open the caller's Android's whole file tree. The service
+// starts the caller's Android when it is not running, and answers with AndroidFilesLocation.
 message GetAndroidFiles {}
 
-// Where the caller's Android shared storage can be opened, such as
-// "\localhost@52714f9a...". It changes when the service or Android restarts.
+// The path every program of the caller opens their Android's files at, such as
+// \\dsx\Android on Windows. It does not change.
 message AndroidFilesLocation {
   string location = 1;
 }

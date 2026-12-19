@@ -12,10 +12,8 @@
 //! it with the signed-in user's own rights, so what the host's file system lets that user do is
 //! what the guest may do, and nothing more.
 //!
-//! The other way, the guest's daemon serves Android's shared storage as WebDAV on its vsock
-//! port [`ANDROID_FILES_PORT`], and the host bridges a loopback port to it, which the host's
-//! file manager opens. Each session gets its own token, the first segment of every path, so
-//! only someone the service told the address can read the files.
+//! The other way, the host's programs open Android's whole file tree by path: see
+//! [`crate::guest_view`].
 
 pub mod ninep;
 
@@ -40,9 +38,6 @@ use dsx_transport::{Connection, Listener, Stop, TransportError};
 
 /// The vsock port of the host's file server.
 pub const SHARE_PORT: u32 = 5590;
-
-/// The vsock port the guest serves its shared storage on.
-pub const ANDROID_FILES_PORT: u32 = 5591;
 
 /// The folder in Android's shared storage the user's host folders go under, on every host:
 /// `Host/Documents`, `Host/Pictures` and so on.

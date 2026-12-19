@@ -562,28 +562,6 @@ mod daemon {
     #[cfg(not(target_os = "android"))]
     fn switch_shares(_sharing: &dsa_protocol::control::FileSharing) {}
 
-    /// Has init serve the shared storage to the host (`dsa-channeld.rc` restarts the files
-    /// service when the property changes).
-    #[cfg(target_os = "android")]
-    fn switch_android_files(files: &dsa_protocol::control::AndroidFiles) {
-        use dsa_guest_channeld::android_files::{property_value, PROPERTY};
-        let value = property_value(files);
-        match set_property(PROPERTY, &value) {
-            Ok(()) => say!(
-                "Android's files are {}",
-                if value == "off" {
-                    "not served"
-                } else {
-                    "served to the host"
-                }
-            ),
-            Err(why) => say!("could not serve Android's files: {why}"),
-        }
-    }
-
-    #[cfg(not(target_os = "android"))]
-    fn switch_android_files(_files: &dsa_protocol::control::AndroidFiles) {}
-
     /// Makes Android's system certificates hold the root certificates the host added, and no
     /// other of the host's: in the tmpfs folders `dsa-cacerts.rc` binds over Android's, so
     /// every app sees the change at once.
@@ -1960,8 +1938,8 @@ mod daemon {
         if std::env::args().nth(1).as_deref() == Some("--share-unmount") {
             return dsa_guest_channeld::share_mount::run_unmount(&say_line);
         }
-        if std::env::args().nth(1).as_deref() == Some("--android-files") {
-            return dsa_guest_channeld::android_files::run(&read_property, &say_line);
+        if std::env::args().nth(1).as_deref() == Some("--guest-files") {
+            return dsa_guest_channeld::guest_files::run(&say_line);
         }
         if std::env::args().nth(1).as_deref() == Some("--keymint-key") {
             return keymint_key();
@@ -2150,7 +2128,6 @@ mod daemon {
                 .on_device_port(count_device_port)
                 .on_power_off(power_off)
                 .on_file_sharing(switch_shares)
-                .on_android_files(switch_android_files)
                 .on_host_certificates(install_host_certificates)
                 .on_shared_memory(map_shared_memory)
                 .on_arm_translation(Arc::new(ArmTranslation::new(
