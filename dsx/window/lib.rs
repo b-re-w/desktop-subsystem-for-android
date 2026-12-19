@@ -28,6 +28,8 @@
 //! - [`media`]: what a window's media buttons show of an app's media session, and what they
 //!   ask of it.
 //! - [`pointer_lock`]: the mouse held for an app that holds pointer capture.
+//! - [`program_names`]: the names a window program goes by where each has its own windows
+//!   (macOS): its Objective-C classes, threads and log lines.
 //! - [`records`]: where the small records the window layer keeps for an app are kept, as the
 //!   subsystem says.
 //! - [`screenshot`]: the picture a screenshot of a window takes, and the name it is saved
@@ -80,6 +82,7 @@ pub mod media;
 #[path = "objc.macos.rs"]
 pub mod objc;
 pub mod pointer_lock;
+pub mod program_names;
 pub mod records;
 #[cfg(windows)]
 #[path = "scheduling.mingw.rs"]

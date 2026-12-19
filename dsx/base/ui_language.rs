@@ -12,11 +12,16 @@
 //! a list of preferred languages) and hands the tags to
 //! [`UiLanguage::from_tag`] or [`UiLanguage::first_supported`].
 //!
-//! On Windows, [`host`] reads the user's display languages and checks a translation's words.
+//! On Windows, [`host`] reads the user's display languages and checks a translation's words; on
+//! macOS it reads the user's preferred languages.
 
 // Windows' display languages, read for the subsystem's own words.
 #[cfg(windows)]
 #[path = "ui_language.mingw.rs"]
+pub mod host;
+// macOS's preferred languages, read for the subsystem's own words.
+#[cfg(target_os = "macos")]
+#[path = "ui_language.macos.rs"]
 pub mod host;
 
 /// A language the user interface is translated into.

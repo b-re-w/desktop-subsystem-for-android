@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "camera_messages.h"
+#include "shared_frames.h"
 
 namespace dsa::camera {
 
@@ -64,6 +65,9 @@ class HostCameraLink {
     void read();
 
     int mFd;
+    // The memory the connection maps with the host, where its pictures come. Mapped before the
+    // reader starts, and used by it alone.
+    device_ports::SharedFrames mShared;
     std::mutex mSendLock;
     std::mutex mLock;
     std::condition_variable mChanged;

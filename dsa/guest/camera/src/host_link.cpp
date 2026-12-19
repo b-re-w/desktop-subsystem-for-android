@@ -18,6 +18,10 @@ namespace dsa::camera {
 namespace {
 
 constexpr std::chrono::seconds kAnswerWait{5};
+// The pictures that may wait in the memory shared with the host: one of 1920 by 1080 with its
+// framing, or two and more of the smaller sizes. A picture that finds no room comes on the
+// stream.
+constexpr size_t kSharedPictures = 4 * 1024 * 1024 - 64;
 
 bool writeAll(int fd, const std::vector<uint8_t>& bytes) {
     size_t done = 0;
@@ -80,6 +84,9 @@ std::unique_ptr<HostCameraLink> HostCameraLink::connect(std::string* error) {
     }
     // The camera list the host sends first is the follower's business; the reader skips it.
     std::unique_ptr<HostCameraLink> link(new HostCameraLink(fd));
+    // The pictures come through memory the host maps too, where the connection has some, and
+    // only their place on the stream.
+    link->mShared.map(fd, 0, kSharedPictures);
     link->mReader = std::thread([raw = link.get()] { raw->read(); });
     return link;
 }
@@ -97,11 +104,15 @@ bool HostCameraLink::send(const std::vector<uint8_t>& frame) {
 }
 
 void HostCameraLink::read() {
-    std::vector<uint8_t> frame;
-    while (readFramed(mFd, &frame)) {
-        HostMessage message = decodeHostFrame(frame.data(), frame.size());
+    // A picture in the memory the host maps too is decoded where it lies, and that memory is
+    // the host's again once it is.
+    std::vector<uint8_t> scratch;
+    bool closed = false;
+    const auto take = [&](const uint8_t* bytes, size_t size) {
+        HostMessage message = decodeHostFrame(bytes, size);
         std::lock_guard<std::mutex> lock(mLock);
         if (mClosed) {
+            closed = true;
             return;
         }
         if (auto* opened = std::get_if<Opened>(&message)) {
@@ -117,6 +128,11 @@ void HostCameraLink::read() {
             mFailure = failed->error;
         }
         mChanged.notify_all();
+    };
+    while (readFramed(mFd, mShared, scratch, take)) {
+        if (closed) {
+            return;
+        }
     }
     std::lock_guard<std::mutex> lock(mLock);
     if (!mClosed) {

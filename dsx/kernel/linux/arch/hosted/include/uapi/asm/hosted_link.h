@@ -6,6 +6,15 @@
  * file. A program opens the device and asks it for a connection. What it gets is the file of a
  * connected stream socket, closed on exec, that does what a stream socket does: send, recv,
  * poll, shutdown and the time limits of SOL_SOCKET.
+ *
+ * Where the program of the host runs inside the kernel's own process, the connection also has
+ * memory that both sides map, for what is too large to send: the program of the guest maps the
+ * socket once, from offset 0, shared, for reading and writing, as long as it wants it to be, up
+ * to HOSTED_LINK_SHARED_MOST bytes. It reads as zeros at first. What goes there and how the two
+ * sides tell each other about it is theirs to agree on. ENODEV: the program of the host is
+ * elsewhere and maps nothing; EBUSY: the socket has its memory already. The memory stays as
+ * long as the mapping does, also after the socket is closed, and the program of the host lets
+ * go of it once the connection has ended.
  */
 #ifndef _UAPI_ASM_HOSTED_LINK_H
 #define _UAPI_ASM_HOSTED_LINK_H
@@ -14,5 +23,8 @@
 
 /* Returns the file. ECONNREFUSED: the host's program does not answer now. */
 #define HOSTED_LINK_CONNECT	_IO('H', 0xd0)
+
+/* The most memory a connection shares with the host. */
+#define HOSTED_LINK_SHARED_MOST	(256UL << 20)
 
 #endif

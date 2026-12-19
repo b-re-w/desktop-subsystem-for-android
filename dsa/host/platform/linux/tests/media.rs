@@ -1133,7 +1133,7 @@ fn fr26_the_pattern_decoders_pictures_are_the_bars_out_of_a_padded_surface() {
     let mut decoder = PatternDecoders.open(Codec::Vp9, 426, 240).unwrap();
     let config = Packet {
         id: 1,
-        data: vec![1],
+        data: vec![1].into(),
         codec_config: true,
         timestamp_us: 0,
     };

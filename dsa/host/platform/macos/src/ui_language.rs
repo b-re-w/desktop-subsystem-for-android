@@ -18,32 +18,10 @@ pub fn of_preferred<'a>(languages: impl IntoIterator<Item = &'a str>) -> UiLangu
     UiLanguage::first_supported(languages)
 }
 
-/// The language the user reads, from `NSLocale.preferredLanguages` as it is now, so a change in
-/// System Settings shows in the next menu or question. English when macOS lists none.
+/// The language the user reads, from `NSLocale.preferredLanguages` as it is now (the shared
+/// core reads it), so a change in System Settings shows in the next menu or question.
 #[cfg(target_os = "macos")]
-pub fn current() -> UiLanguage {
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-
-    use crate::objc::{class, string_of};
-
-    // SAFETY: `NSLocale.preferredLanguages` may be asked from any thread; it returns an array
-    // of strings, read here before the autorelease pool drains.
-    objc2::rc::autoreleasepool(|_| unsafe {
-        let Ok(locale) = class(c"NSLocale") else {
-            return UiLanguage::English;
-        };
-        let languages: *mut AnyObject = msg_send![locale, preferredLanguages];
-        if languages.is_null() {
-            return UiLanguage::English;
-        }
-        let count: usize = msg_send![languages, count];
-        let tags: Vec<String> = (0..count)
-            .map(|i| string_of(msg_send![languages, objectAtIndex: i]))
-            .collect();
-        of_preferred(tags.iter().map(String::as_str))
-    })
-}
+pub use dsx_base::ui_language::host::user_language as current;
 
 /// Whether `text` holds an em dash (U+2014), which DSA's words never use, in any language.
 #[cfg(test)]

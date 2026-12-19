@@ -1277,7 +1277,10 @@ pub fn run(setup: HostSetup) -> Result<(), String> {
         eprintln!("dsa-app-window: the menu bar is incomplete: {why}");
     }
     // The Dock menu, with the app's shortcuts.
-    if let Err(why) = super::dock_menu::install(&setup.package, setup.host_api.clone()) {
+    if let Err(why) = super::dock_menu::install(Box::new(super::dock_menu::ServiceShortcuts {
+        package: setup.package.clone(),
+        host_api: setup.host_api.clone(),
+    })) {
         eprintln!("dsa-app-window: the Dock menu has no shortcuts: {why}");
     }
 
