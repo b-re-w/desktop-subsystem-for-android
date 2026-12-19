@@ -325,9 +325,14 @@ fn of_the_proxy(prefix: &str, keys: &[String]) -> bool {
 
 /// Hears dconf's writer tell the session bus of each change, on a thread that waits for nothing
 /// else.
+///
+/// Dropping it closes its connection: zbus shuts the socket down both ways, so the read that
+/// zbus's reader waits in ends at once, and the reader gives every stream of the connection that
+/// error and then ends them. The thread ends on that error, and the drop waits for it.
 struct BusWatch {
     bus: Connection,
     stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl BusWatch {
@@ -342,11 +347,11 @@ impl BusWatch {
         let changes = MessageIterator::for_match_rule(rule, &bus, None).map_err(Error::other)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("proxy settings".into())
             .stack_size(256 << 10)
             .spawn(move || {
-                // It ends with the connection, which is closed when the watch is dropped.
+                // It ends with the connection, which the drop closes.
                 for message in changes {
                     let Ok(message) = message else {
                         return;
@@ -364,7 +369,11 @@ impl BusWatch {
                     }
                 }
             })?;
-        Ok(Self { bus, stop })
+        Ok(Self {
+            bus,
+            stop,
+            thread: Some(thread),
+        })
     }
 }
 
@@ -372,6 +381,9 @@ impl Drop for BusWatch {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         let _ = self.bus.clone().close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -564,7 +576,10 @@ impl Drop for Published {
 pub struct Proxied {
     follow: Follow,
     /// The network and the settings that the last look was for, and what it found. Looking for
-    /// a script that the network names takes a while, so it is done once for each.
+    /// a script that the network names takes a while, so it is done once for each: a look is
+    /// made again when the connection is asked with another network (it asks when the host's
+    /// network changes) or the settings are other than before (their change is told by
+    /// `changed`), never because time has passed.
     looked: Mutex<Option<(Vec<IpAddr>, Settings, bool)>>,
 }
 
