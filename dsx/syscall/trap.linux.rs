@@ -75,6 +75,9 @@ pub struct Process {
     /// The calls narrowed on every thread of the process ([`Narrowed`]).
     narrowed: [AtomicU64; NARROWED_WORDS],
     narrowed_all: AtomicBool,
+    /// The first descriptor number of the host process's own: no descriptor passes at it or
+    /// above ([`own_descriptors`]).
+    own_from: u64,
 }
 
 static PROCESS: OnceLock<Process> = OnceLock::new();
@@ -116,6 +119,7 @@ pub fn prepare(setup: Setup) -> Result<&'static Process> {
         fsgsbase,
         narrowed: Default::default(),
         narrowed_all: AtomicBool::new(false),
+        own_from: own_descriptors()?,
     };
     let process = match PROCESS.set(process) {
         Ok(()) => PROCESS.get().expect("set just now"),
@@ -125,6 +129,39 @@ pub fn prepare(setup: Setup) -> Result<&'static Process> {
     handle(process.kick, on_kick, true)?;
     crate::pass::install(&program, true)?;
     Ok(process)
+}
+
+/// Lets the process have as many descriptors as the host allows it, and says where its own begin:
+/// at [`crate::pass::DESCRIPTORS`], or in the upper half of what the host allows when that is
+/// fewer than twice as many. The host's kernel gives no descriptor at or above the process's
+/// limit (`F_DUPFD` fails with EINVAL there), and a host commonly allows a process no more
+/// than 65536, so the limit decides where the host's own may go.
+fn own_descriptors() -> Result<u64> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a whole rlimit of this frame's.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        return Err(Error::last_os_error());
+    }
+    if limit.rlim_cur < limit.rlim_max {
+        // A process may raise its own limit up to the hard one without any privilege.
+        let raised = libc::rlimit {
+            rlim_cur: limit.rlim_max,
+            rlim_max: limit.rlim_max,
+        };
+        // SAFETY: as above.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+            limit = raised;
+        }
+    }
+    Ok(own_from(limit.rlim_cur))
+}
+
+/// Where the host process's own descriptors begin when it may have `limit` of them.
+fn own_from(limit: u64) -> u64 {
+    crate::pass::DESCRIPTORS.min(limit / 2)
 }
 
 /// The bit of AT_HWCAP2 that says the processor's FS and GS bases may be read and written by
@@ -511,8 +548,18 @@ impl Thread for Trapped<'_> {
     }
 
     fn take_descriptor(&mut self, number: u64) -> u64 {
+        let own_from = self.process.own_from;
         // SAFETY: the socket is the process's own to the kernel's process.
-        match unsafe { receive_descriptor(self.process.setup.socket) } {
+        let received = unsafe { receive_descriptor(self.process.setup.socket, own_from) };
+        if number >= own_from {
+            // The host process's own are there: the descriptor stays the guest kernel's alone.
+            if let Ok(got) = received {
+                // SAFETY: plain values; `got` is this process's own new descriptor.
+                unsafe { raw(libc::SYS_close as u64, [got as u64, 0, 0, 0, 0, 0]) };
+            }
+            return (-i64::from(libc::EBADF)) as u64;
+        }
+        match received {
             Ok(got) => {
                 // SAFETY: plain values; `got` is this process's own new descriptor.
                 let done = unsafe {
@@ -636,8 +683,8 @@ impl Thread for Trapped<'_> {
         if made < 0 {
             return Err(-made as i32);
         }
-        // The descriptor sits above every number the guest's kernel gives until the kernel's
-        // process took its own, and is closed then.
+        // The descriptor sits among the host process's own, where none passes, until the
+        // kernel's process took its own, and is closed then.
         // SAFETY: plain values; `made` is this process's own.
         let moved = unsafe {
             raw(
@@ -645,7 +692,7 @@ impl Thread for Trapped<'_> {
                 [
                     made as u64,
                     libc::F_DUPFD_CLOEXEC as u64,
-                    crate::pass::DESCRIPTORS,
+                    self.process.own_from,
                     0,
                     0,
                     0,
@@ -663,12 +710,12 @@ impl Thread for Trapped<'_> {
 }
 
 /// Takes one descriptor from `socket`, sent with SCM_RIGHTS, as a new descriptor of this process
-/// above every number the guest's kernel gives. The host's error number when none came.
+/// at `own_from` or above, where no descriptor passes. The host's error number when none came.
 ///
 /// # Safety
 ///
 /// `socket` is a socket of this process's.
-unsafe fn receive_descriptor(socket: i32) -> std::result::Result<i32, i32> {
+unsafe fn receive_descriptor(socket: i32, own_from: u64) -> std::result::Result<i32, i32> {
     let mut byte = 0u8;
     let mut io = libc::iovec {
         iov_base: std::ptr::from_mut(&mut byte).cast(),
@@ -711,19 +758,12 @@ unsafe fn receive_descriptor(socket: i32) -> std::result::Result<i32, i32> {
     }
     // SAFETY: an SCM_RIGHTS message carries at least one descriptor.
     let got = unsafe { libc::CMSG_DATA(header).cast::<i32>().read_unaligned() };
-    // Above every number the guest's kernel gives, until it goes where the kernel says.
+    // Among the host process's own, until it goes where the kernel says.
     // SAFETY: plain values; `got` is this process's own.
     let moved = unsafe {
         raw(
             libc::SYS_fcntl as u64,
-            [
-                got as u64,
-                libc::F_DUPFD_CLOEXEC as u64,
-                crate::pass::DESCRIPTORS,
-                0,
-                0,
-                0,
-            ],
+            [got as u64, libc::F_DUPFD_CLOEXEC as u64, own_from, 0, 0, 0],
         )
     } as i64;
     // SAFETY: as above.
@@ -942,6 +982,19 @@ fn back_to_guest(process: &Process, state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr49_the_host_descriptors_begin_where_the_host_still_gives_descriptors() {
+        // A host that allows plenty: every number the table has may pass.
+        assert_eq!(own_from(1 << 20), crate::pass::DESCRIPTORS);
+        assert_eq!(
+            own_from(2 * crate::pass::DESCRIPTORS),
+            crate::pass::DESCRIPTORS
+        );
+        // A host that allows 65536, as many do: the lower half passes, the host's are above.
+        assert_eq!(own_from(65536), 32768);
+        assert_eq!(own_from(1024), 512);
+    }
 
     #[test]
     fn fr49_the_frame_holds_the_registers_in_the_order_of_a_frame() {
