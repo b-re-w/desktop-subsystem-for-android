@@ -576,7 +576,9 @@ mod windows_host {
         println!("the Android console is kept in {}", console_log.display());
         let traces_input =
             dsa_host_core::input_trace::guest_traces_input(&vm.full_kernel_cmdline());
-        let launcher = AndroidVmLauncher::new(&config.vm_name, vm).with_console_log(console_log);
+        let launcher = AndroidVmLauncher::new(&config.vm_name, vm)
+            .with_console_log(console_log)
+            .with_host_virtualization(dsa_host_windows::host_virtualization::read);
         let control_port = config.control_port;
         let listener = VmBoundListener::new(
             launcher.vm_id_slot(),

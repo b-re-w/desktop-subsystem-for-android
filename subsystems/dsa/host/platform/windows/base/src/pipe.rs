@@ -18,7 +18,7 @@ use dsa_transport::{Closer, Connection, Connector, Listener, TransportError};
 
 use crate::stop_event::{StopEvent, Woken};
 pub use dsx_base::user::current_user_sid;
-pub(crate) use dsx_base::user::{token_user_sid, OwnedHandle};
+pub use dsx_base::user::{token_user_sid, OwnedHandle};
 use windows_sys::Win32::Foundation::{
     DuplicateHandle, LocalFree, DUPLICATE_SAME_ACCESS, ERROR_BROKEN_PIPE, ERROR_CANNOT_IMPERSONATE,
     ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
@@ -53,7 +53,7 @@ pub const DEFAULT_PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)";
 
 const BUFFER_SIZE: u32 = 64 * 1024;
 
-pub(crate) fn wide(text: &str) -> Vec<u16> {
+pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -66,9 +66,9 @@ pub fn pipe_path(name: &str) -> String {
     format!(r"\\.\pipe\{name}")
 }
 
-pub(crate) use dsx_base::wait::new_event;
+pub use dsx_base::wait::new_event;
 
-pub(crate) fn millis(timeout: Option<Duration>) -> u32 {
+pub fn millis(timeout: Option<Duration>) -> u32 {
     match timeout {
         None => u32::MAX, // INFINITE
         Some(timeout) => timeout.as_millis().clamp(1, u32::MAX as u128 - 1) as u32,
@@ -84,7 +84,7 @@ fn is_closed_pipe(error: &io::Error) -> bool {
 }
 
 /// One end of a connected pipe.
-pub(crate) struct PipeStream {
+pub struct PipeStream {
     /// `None` once shut down: closing the handle is what lets the peer read end of stream
     /// after the data already in the pipe.
     handle: Option<OwnedHandle>,
@@ -113,13 +113,13 @@ impl PipeStream {
         Ok(process)
     }
 
-    pub(crate) fn new(handle: OwnedHandle) -> io::Result<PipeStream> {
+    pub fn new(handle: OwnedHandle) -> io::Result<PipeStream> {
         PipeStream::with_stop(handle, StopEvent::new()?)
     }
 
     /// A stream whose waits end when `stop` is set, as they do when its closer is used, for a
     /// thread that already sleeps on that event for another reason.
-    pub(crate) fn with_stop(handle: OwnedHandle, stop: Arc<StopEvent>) -> io::Result<PipeStream> {
+    pub fn with_stop(handle: OwnedHandle, stop: Arc<StopEvent>) -> io::Result<PipeStream> {
         Ok(PipeStream {
             handle: Some(handle),
             event: new_event()?,

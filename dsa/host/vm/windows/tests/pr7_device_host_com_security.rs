@@ -5,11 +5,11 @@
 //! refused the same way unless its process and its COM security carry a low label.
 #![cfg(windows)]
 
-use dsa_host_windows::com_security::{
+use dsa_host_windows_base::com_security::{
     admit_vm_workers, device_host_sddl, vm_account_sid, worker_access, COM_LABEL_SDDL,
     PROCESS_LABEL_SDDL, VIRTUAL_MACHINES_SID, VM_WORKER_CAPABILITY_SID,
 };
-use dsa_host_windows::guid::Guid;
+use dsa_host_windows_base::guid::Guid;
 use windows_sys::Win32::Foundation::RPC_E_TOO_LATE;
 use windows_sys::Win32::System::Com::{
     CoInitializeEx, CoInitializeSecurity, CoUninitialize, COINIT_MULTITHREADED,
@@ -45,7 +45,7 @@ fn pr7_the_service_admits_every_vm_worker_and_itself() {
 #[test]
 fn pr7_the_device_host_asks_hdv_for_com_security() {
     assert_eq!(
-        dsa_host_windows::graphics_device::DEVICE_HOST_FLAGS,
+        dsa_host_vm_windows::graphics_device::DEVICE_HOST_FLAGS,
         HdvDeviceHostFlagInitializeComSecurity
     );
 }

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use dsa_host_vm::disk::gpt::{partitions, SECTOR};
 use dsa_host_vm::disk::{disk_image_version, record_disk_image_version};
-use dsa_host_windows::user_disk::{
+use dsa_host_vm_windows::user_disk::{
     bring_disk_to, prepare_user_data_disk, AttachedDisk, VhdxBackend,
 };
 
@@ -379,7 +379,7 @@ fn is_sparse(path: &Path) -> bool {
 
 #[test]
 fn fr36_an_image_change_on_a_sparse_disk_does_not_fail_the_start() {
-    use dsa_host_windows::disk_return::{
+    use dsa_host_vm_windows::disk_return::{
         compact, make_sparse, resize, sparse_disk_files_supported_here, virtual_size,
     };
     if std::env::var_os("DSA_SERVICE_TESTS").is_none() {

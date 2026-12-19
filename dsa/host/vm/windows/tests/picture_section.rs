@@ -7,7 +7,7 @@
 use std::io;
 
 use dsa_host_core::video_slots::{read_header, SLOTS_START, SLOT_ALIGNMENT};
-use dsa_host_windows::picture_region::{prepare_section, SectionPages};
+use dsa_host_vm_windows::picture_region::{prepare_section, SectionPages};
 
 const PAGE: usize = 4096;
 const LENGTH: usize = 8 * 1024 * 1024;

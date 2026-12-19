@@ -37,7 +37,7 @@ fn is_test_kit(path: &Path) -> bool {
 
 fn is_paths_module(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('\\', "/");
-    text.ends_with("platform/windows/src/paths.rs")
+    text.ends_with("platform/windows/base/src/paths.rs")
         || text.ends_with("settings/DsaSettings.Core/StoragePaths.cs")
 }
 
@@ -88,6 +88,8 @@ fn fr19_production_code_builds_runtime_paths_only_in_the_paths_module() {
     let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
     sources(&host, &mut files);
+    // The VM structure's crates are kept apart in `dsa/host/vm`, and follow the same rule.
+    sources(&host.join("../../../dsa/host/vm"), &mut files);
     assert!(
         files.iter().any(|f| is_paths_module(f)),
         "the paths module was not found under {}",

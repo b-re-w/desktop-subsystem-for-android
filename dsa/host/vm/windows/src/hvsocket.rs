@@ -32,6 +32,23 @@ use crate::guid::Guid;
 use crate::pipe::{new_event, OwnedHandle};
 use crate::stop_event::{StopEvent, Woken};
 
+/// Listens for the guest in the VM `vm` on its vsock port `port`, as this process's user: for
+/// framed messages or for plain bytes, as `form` says.
+pub fn listen_vm(
+    vm: Guid,
+    port: u32,
+    form: crate::pipe::LinkForm,
+) -> Result<Box<dyn Listener>, TransportError> {
+    Ok(match form {
+        crate::pipe::LinkForm::Messages => {
+            Box::new(HvSocketListener::bind(vm, Guid::vsock_service(port))?)
+        }
+        crate::pipe::LinkForm::Bytes => {
+            Box::new(RawHvSocketListener::bind(vm, Guid::vsock_service(port))?)
+        }
+    })
+}
+
 /// The Hyper-V socket address family.
 const AF_HYPERV: i32 = 34;
 /// The only protocol of `AF_HYPERV`.
@@ -57,7 +74,7 @@ fn sockaddr(vm_id: Guid, service_id: Guid) -> SockaddrHv {
     }
 }
 
-pub(crate) fn winsock_startup() -> io::Result<()> {
+pub fn winsock_startup() -> io::Result<()> {
     static RESULT: OnceLock<i32> = OnceLock::new();
     let result = *RESULT.get_or_init(|| {
         // SAFETY: WSADATA is plain data that WSAStartup fills in.

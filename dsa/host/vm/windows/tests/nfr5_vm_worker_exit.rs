@@ -10,11 +10,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use dsa_host_windows::compute_id::{
+use dsa_host_vm_windows::compute_id::{
     create_clearing_leftovers, ComputeId, ComputeSystems, PARTITION_STILL_THERE,
 };
-use dsa_host_windows::graphics_region::INSTANCE_ID;
-use dsa_host_windows::vm_exit::VmExit;
+use dsa_host_vm_windows::graphics_region::INSTANCE_ID;
+use dsa_host_vm_windows::vm_exit::VmExit;
 
 const VM: &str = "dsa-android-S-1-5-21-1-2-3-1002";
 

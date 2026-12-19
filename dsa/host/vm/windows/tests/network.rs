@@ -2,8 +2,7 @@
 
 use std::net::IpAddr;
 
-use dsa_host_windows::guid::Guid;
-use dsa_host_windows::network::{
+use dsa_host_vm_windows::network::{
     add_adapter_request, advanced_adapter, advanced_problem, all_query, choose_nat_subnet,
     endpoint_document, endpoint_facts, endpoint_name, guest_behind_nat, guest_ipv4, guid_from,
     host_has_ipv6, ids_from_enumeration, mac_bytes, moved_leftover, name_query, nat_ipv6_subnet,
@@ -12,7 +11,8 @@ use dsa_host_windows::network::{
     transparent_network_document, EndpointFacts, HostAdapter, HostInterface, Ipv4Subnet, NatPath,
     NetworkMode, NetworkStatusFacts,
 };
-use dsa_host_windows::vm::NetworkAdapter;
+use dsa_host_vm_windows::vm::NetworkAdapter;
+use dsa_host_windows_base::guid::Guid;
 use serde_json::Value;
 
 const VM: &str = "dsa-android-S-1-5-21-1-2-3-1001";

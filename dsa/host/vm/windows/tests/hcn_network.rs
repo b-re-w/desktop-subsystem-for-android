@@ -13,13 +13,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dsa_host_core::session::GuestLauncher;
-use dsa_host_windows::android_vm::AndroidVmLauncher;
-use dsa_host_windows::hcn::{
+use dsa_host_vm_windows::android_vm::AndroidVmLauncher;
+use dsa_host_vm_windows::hcn::{
     endpoints_named, host_holds, host_interface_holding, host_route_to, networks_named,
     shared_status, SharedNetwork, VmNetwork, VmNetworking,
 };
-use dsa_host_windows::network::{endpoint_name, nat_path_problem, network_name};
-use dsa_host_windows::vm::AndroidVmConfig;
+use dsa_host_vm_windows::network::{endpoint_name, nat_path_problem, network_name};
+use dsa_host_vm_windows::vm::AndroidVmConfig;
 use dsa_protocol::auth::BootSecret;
 
 /// NAT networking for one VM, with what the settings read of it.
@@ -92,7 +92,7 @@ fn unbootable(dir: &std::path::Path) -> AndroidVmConfig {
         addon_disk: None,
         zram_disk: None,
         socket_sids: Vec::new(),
-        socket_ports: dsa_host_windows::vm::SocketPorts::default(),
+        socket_ports: dsa_host_vm_windows::vm::SocketPorts::default(),
         page_reporting_order: 9,
         console_pipe: None,
         image_version: None,

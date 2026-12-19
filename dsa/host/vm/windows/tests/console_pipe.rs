@@ -8,9 +8,9 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use dsa_host_windows::console_log::ConsoleLog;
-use dsa_host_windows::console_pipe::{ConsoleCapture, CONSOLE_PIPE_SDDL};
-use dsa_host_windows::pipe::current_user_sid;
+use dsa_host_vm_windows::console_pipe::{ConsoleCapture, CONSOLE_PIPE_SDDL};
+use dsa_host_windows_base::console_log::ConsoleLog;
+use dsa_host_windows_base::pipe::current_user_sid;
 
 fn scratch(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

@@ -103,7 +103,7 @@ pub fn start(
         ));
     }
     #[cfg(windows)]
-    if let Err(why) = crate::user_disk::protect_folder_as(folder, DIRECT_MAPPED_SDDL) {
+    if let Err(why) = crate::folder_access::protect_folder_as(folder, DIRECT_MAPPED_SDDL) {
         log(&format!("direct-mapped: {why}"));
     }
     DirectMappedImages::start(

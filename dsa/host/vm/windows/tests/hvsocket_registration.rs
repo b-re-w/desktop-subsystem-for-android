@@ -5,11 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 
-use dsa_host_windows::guid::Guid;
-use dsa_host_windows::hvsocket_registration::{
+use dsa_host_vm_windows::hvsocket_registration::{
     remove_earlier_registrations_under, remove_registration_under, RegistryHive, Removal,
     EARLIER_REGISTERED_PORTS, GUEST_COMMUNICATION_SERVICES_KEY,
 };
+use dsa_host_windows_base::guid::Guid;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW, HKEY,
@@ -187,11 +187,19 @@ fn files(dir: &Path, extensions: &[&str], found: &mut Vec<PathBuf>) {
     }
 }
 
+/// The Windows host's crate, which has the installer and the rest of the host's sources.
+fn windows_host() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../subsystems/dsa/host/platform/windows")
+}
+
 #[test]
 fn fr19_no_code_path_writes_under_guest_communication_services() {
-    let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let host = windows_host().join("../..");
+    let vm = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut sources = Vec::new();
-    files(&host, &["rs", "cs", "wxs", "ps1", "cpp", "h"], &mut sources);
+    for dir in [&host, &vm] {
+        files(dir, &["rs", "cs", "wxs", "ps1", "cpp", "h"], &mut sources);
+    }
     assert!(sources.len() > 100, "found only {} sources", sources.len());
     let leaf = GUEST_COMMUNICATION_SERVICES_KEY
         .rsplit('\\')
@@ -230,7 +238,7 @@ fn fr19_no_code_path_writes_under_guest_communication_services() {
 
 #[test]
 fn fr19_the_installer_has_no_guest_communication_services_component() {
-    let wxs = Path::new(env!("CARGO_MANIFEST_DIR")).join("installer/dsa.wxs");
+    let wxs = windows_host().join("installer/dsa.wxs");
     let text = std::fs::read_to_string(&wxs).unwrap();
     assert!(
         !text.contains("GuestCommunicationServices"),

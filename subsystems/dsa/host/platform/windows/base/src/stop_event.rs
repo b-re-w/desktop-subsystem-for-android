@@ -21,51 +21,47 @@ use windows_sys::Win32::System::Threading::{
 
 use dsx_base::user::OwnedHandle;
 use dsx_base::wait::new_event;
-pub(crate) use dsx_base::wait::{deadline_after, wait_until_deadline, wait_until_deadline_for};
+pub use dsx_base::wait::{deadline_after, wait_until_deadline, wait_until_deadline_for};
 
 /// A manual-reset event that, once set, ends every wait made with it.
-pub(crate) struct StopEvent(OwnedHandle);
+pub struct StopEvent(OwnedHandle);
 
 impl StopEvent {
-    pub(crate) fn new() -> io::Result<Arc<StopEvent>> {
+    pub fn new() -> io::Result<Arc<StopEvent>> {
         Ok(Arc::new(StopEvent(new_event()?)))
     }
 
-    pub(crate) fn set(&self) {
+    pub fn set(&self) {
         // SAFETY: a valid event handle this value owns.
         unsafe { SetEvent(self.0 .0) };
     }
 
-    pub(crate) fn is_set(&self) -> bool {
+    pub fn is_set(&self) -> bool {
         // SAFETY: a valid event handle; a zero wait only reads its state.
         unsafe { WaitForSingleObject(self.0 .0, 0) == WAIT_OBJECT_0 }
     }
 
     /// The event's handle, for a wait of the caller's own; it stays open while this value
     /// lives.
-    pub(crate) fn handle(&self) -> HANDLE {
+    pub fn handle(&self) -> HANDLE {
         self.0 .0
     }
 
     /// A closer that sets this event.
-    pub(crate) fn closer(self: &Arc<StopEvent>) -> Closer {
+    pub fn closer(self: &Arc<StopEvent>) -> Closer {
         let event = Arc::clone(self);
         Closer::new(move || event.set())
     }
 
     /// Waits until `other` is signalled, this event is set or `timeout` passes (never, when
     /// `None`). This event wins when both are, so an ended wait never takes more I/O.
-    pub(crate) fn wait_with(&self, other: HANDLE, timeout: Option<Duration>) -> io::Result<Woken> {
+    pub fn wait_with(&self, other: HANDLE, timeout: Option<Duration>) -> io::Result<Woken> {
         self.wait_with_until(other, deadline_after(timeout))
     }
 
     /// [`wait_with`](Self::wait_with), until `deadline` (never, when `None`). It reports
     /// [`Woken::TimedOut`] only once the deadline has passed.
-    pub(crate) fn wait_with_until(
-        &self,
-        other: HANDLE,
-        deadline: Option<Instant>,
-    ) -> io::Result<Woken> {
+    pub fn wait_with_until(&self, other: HANDLE, deadline: Option<Instant>) -> io::Result<Woken> {
         let handles = [self.0 .0, other];
         let waited = wait_until_deadline(deadline, |millis| {
             // SAFETY: two valid handles that outlive the wait.
@@ -82,7 +78,7 @@ impl StopEvent {
 
 /// What ended a [`StopEvent::wait_with`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Woken {
+pub enum Woken {
     Stopped,
     Signalled,
     TimedOut,
@@ -91,7 +87,7 @@ pub(crate) enum Woken {
 /// Uses a [`Closer`] once a kernel object is signalled (a process ending, say), through a
 /// wait the system thread pool keeps, so no thread of this process waits or looks for it.
 /// Dropping it cancels the wait; the object must stay open until then.
-pub(crate) struct CloseOnSignal {
+pub struct CloseOnSignal {
     wait: HANDLE,
     /// The closer the callback uses, owned here and freed once the wait is gone.
     context: *mut Closer,
@@ -108,7 +104,10 @@ unsafe extern "system" fn close_on_signal(context: *mut c_void, _timed_out: bool
 }
 
 impl CloseOnSignal {
-    pub(crate) fn new(object: HANDLE, closer: Closer) -> io::Result<CloseOnSignal> {
+    // `object` is a handle the system checks when the wait is registered, not a pointer this
+    // function reads.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    pub fn new(object: HANDLE, closer: Closer) -> io::Result<CloseOnSignal> {
         let context = Box::into_raw(Box::new(closer));
         let mut wait: HANDLE = std::ptr::null_mut();
         // SAFETY: a valid object handle, a callback with the right signature and a context

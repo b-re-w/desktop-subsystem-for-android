@@ -340,7 +340,7 @@ impl KernelLauncher {
             // The kernel reads it as the user, whom the service's own folder lets into nothing.
             std::fs::create_dir_all(&boot.folder)
                 .map_err(|why| format!("creating {}: {why}", boot.folder.display()))?;
-            crate::user_disk::protect_folder_as(
+            crate::folder_access::protect_folder_as(
                 &boot.folder,
                 &crate::machine_user_folder::folder_sddl(&self.user),
             )?;

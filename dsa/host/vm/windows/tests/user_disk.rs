@@ -3,7 +3,8 @@
 
 use std::path::PathBuf;
 
-use dsa_host_windows::user_disk::{access_list, prepare_user_data_disk, prepare_user_disk_folder};
+use dsa_host_vm_windows::user_disk::{prepare_user_data_disk, prepare_user_disk_folder};
+use dsa_host_windows_base::folder_access::access_list;
 
 fn fresh_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -87,8 +88,8 @@ fn pr5_a_disk_folder_in_a_profile_keeps_what_the_profile_allows() {
 
 #[test]
 fn pr5_a_users_local_app_data_is_found_from_their_sid() {
-    let sid = dsa_host_windows::account::current_user_sid().unwrap();
-    let found = dsa_host_windows::profile::local_app_data(&sid).unwrap();
+    let sid = dsa_host_windows_base::account::current_user_sid().unwrap();
+    let found = dsa_host_windows_base::profile::local_app_data(&sid).unwrap();
     let expected = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap());
     assert_eq!(
         found.to_string_lossy().to_lowercase(),

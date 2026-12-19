@@ -546,7 +546,7 @@ fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-pub(crate) fn is_sid(text: &str) -> bool {
+pub fn is_sid(text: &str) -> bool {
     text.starts_with("S-1-")
         && text[4..]
             .split('-')

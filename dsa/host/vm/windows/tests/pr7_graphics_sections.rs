@@ -8,7 +8,7 @@
 use dsa_host_core::graphics_memory::{
     FIXED_SLOT_BYTES, GRANTS_MAGIC, GRANT_ENTRY_BYTES, UNIT_TABLE_BYTES,
 };
-use dsa_host_windows::graphics_region::{
+use dsa_host_vm_windows::graphics_region::{
     graphics_region, FixedGraphicsSections, GraphicsSectionNames, GraphicsSections,
     RendererGraphicsMemory,
 };
@@ -23,7 +23,7 @@ fn names(user: &str, test: &str) -> GraphicsSectionNames {
 
 #[test]
 fn pr7_android_started_again_takes_the_table_a_renderer_still_holds() {
-    let user = dsa_host_windows::account::current_user_sid().expect("this process's user");
+    let user = dsa_host_windows_base::account::current_user_sid().expect("this process's user");
     let mut region = graphics_region(Some(&user), None, 16 << 30).expect("on by default");
     region.names = names(&user, "again");
     let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;{user})");
@@ -59,7 +59,7 @@ fn pr7_android_started_again_takes_the_table_a_renderer_still_holds() {
 
 #[test]
 fn pr7_a_device_refused_after_one_that_worked_still_gets_fixed_regions_not_copies() {
-    let user = dsa_host_windows::account::current_user_sid().expect("this process's user");
+    let user = dsa_host_windows_base::account::current_user_sid().expect("this process's user");
     let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;{user})");
     let mut region = graphics_region(Some(&user), None, 16 << 30).expect("on by default");
     region.names = names(&user, "refused");

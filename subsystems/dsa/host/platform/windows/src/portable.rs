@@ -198,7 +198,7 @@ pub fn prepare(layout: &PortableLayout, old_sid: Option<&str>, sid: &str) -> Res
     ] {
         std::fs::create_dir_all(dir).map_err(|e| format!("making {}: {e}", dir.display()))?;
     }
-    let protect = crate::user_disk::protect_folder_as;
+    let protect = crate::folder_access::protect_folder_as;
     protect(&layout.configs, MACHINE_FOLDER_SDDL)?;
     protect(&layout.images, MACHINE_FOLDER_SDDL)?;
     protect(&layout.datas, crate::user_data_folder::USERS_DIR_SDDL)?;

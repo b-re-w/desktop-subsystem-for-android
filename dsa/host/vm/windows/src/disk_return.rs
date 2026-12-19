@@ -1086,7 +1086,7 @@ impl Compactions {
         root: Option<&Path>,
         guest: Option<GuestSpace>,
     ) {
-        let sizes = crate::service::guard_android_disk(root, disk).and_then(|_guard| {
+        let sizes = crate::android_disk::guard_android_disk(root, disk).and_then(|_guard| {
             let (returned, identity) = returned(disk)?;
             Ok((held_bytes(disk)?, returned, identity))
         });
@@ -1106,7 +1106,7 @@ impl Compactions {
             );
             let now = returned.after(held, guest.as_ref(), false, false);
             if now != returned {
-                let remembered = crate::service::guard_android_disk(root, disk)
+                let remembered = crate::android_disk::guard_android_disk(root, disk)
                     .and_then(|_guard| remember(disk, &now, &identity));
                 if let Err(why) = remembered {
                     eprintln!("disk: {}: {why}", disk.display());
@@ -1157,7 +1157,7 @@ impl Compactions {
 
 /// The log's line for whether Android left `/data` clean in `disk`, which its VM has let go of.
 fn data_left(disk: &Path, root: Option<&Path>) -> String {
-    let left = crate::service::guard_android_disk(root, disk)
+    let left = crate::android_disk::guard_android_disk(root, disk)
         .and_then(|_guard| left_clean::in_file(&mut LockedDisk::open_to_read(disk)?));
     left_clean::line(disk, &left)
 }
@@ -1177,7 +1177,7 @@ fn give_back(
     identity: &str,
     work: &Work,
 ) -> Result<(), String> {
-    let _guard = crate::service::guard_android_disk(root, disk)?;
+    let _guard = crate::android_disk::guard_android_disk(root, disk)?;
     let sizes = || Ok::<_, String>((file_bytes(disk)?, held_bytes(disk)?));
     let log = |what: &str, started: std::time::Instant, (length, held): (u64, u64)| {
         sizes().map(|(length_after, held_after)| {
