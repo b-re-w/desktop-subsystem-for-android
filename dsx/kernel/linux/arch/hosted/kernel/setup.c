@@ -17,11 +17,13 @@
 #include <linux/reboot.h>
 #include <linux/sizes.h>
 #include <linux/mm.h>
+#include <linux/minmax.h>
 #include <linux/mmzone.h>
 #include <linux/notifier.h>
 #include <linux/panic_notifier.h>
 #include <linux/sched.h>
 #include <linux/smp.h>
+#include <linux/sprintf.h>
 #include <linux/start_kernel.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
@@ -99,6 +101,27 @@ size_t hosted_random(unsigned long *words, size_t count)
 	return hosted_host->random(words, count) ? count : 0;
 }
 
+/*
+ * Keeps the kernel's own allocations apart from the pages of programs. Pages that can move
+ * (those of programs and most of the file cache) come from the top of memory, which the
+ * kernel's own data (slab, page tables, stacks) never takes: each piece of 64 KiB the host
+ * makes holds one kind or the other. A guest process is given only the pieces that hold pages
+ * it maps, so the pieces of the kernel's data are mapped by the kernel's process alone and
+ * count as its memory. Half of the memory, and no less than 512 MiB, may be the kernel's: a
+ * small one has no split at all. The command line may say otherwise (kernelcore=,
+ * movablecore=).
+ */
+static void __init split_memory(unsigned long memory)
+{
+	char split[40];
+
+	if (strstr(boot_command_line, "kernelcore=") || strstr(boot_command_line, "movablecore="))
+		return;
+	scnprintf(split, sizeof(split), " kernelcore=%luM",
+		  max_t(unsigned long, memory / 2, SZ_512M) >> 20);
+	strlcat(boot_command_line, split, COMMAND_LINE_SIZE);
+}
+
 void __init setup_arch(char **command_line)
 {
 	unsigned long max_zone_pfn[MAX_NR_ZONES] = { 0 };
@@ -159,6 +182,7 @@ void __init setup_arch(char **command_line)
 	 * parameter may turn a static key on, so the keys are ready first.
 	 */
 	jump_label_init();
+	split_memory(memory);
 	parse_early_param();
 
 	/*
