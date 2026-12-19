@@ -1841,7 +1841,8 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
     /// The task's window opened on a monitor of `dpi`. Returns the client size it takes, the
     /// requests that have the task draw at that monitor's density, and what else the window
     /// must hear: the scale it shows a task at that keeps its density. `None` when the task
-    /// has no window.
+    /// has no window. For a window that opens at once in the window manager's process; every
+    /// report of its monitor after this ([`Self::window_dpi`]) is a move.
     pub fn window_opened(&mut self, task_id: i32, dpi: u32) -> Option<WindowOpened> {
         if let Some(changes) = self.overlay_dpi(task_id, dpi) {
             let size = self.overlays.get(&task_id)?.window_size();
@@ -1857,7 +1858,7 @@ impl<A: HostedApp, P> TaskWindows<A, P> {
         if !self.has_window(task_id) {
             return None;
         }
-        let (size, request) = self.sizes.get_mut(&task_id)?.opened(dpi);
+        let (size, request) = self.sizes.get_mut(&task_id)?.opened_at_once(dpi);
         // The window takes the size as it would a Resize.
         self.retell_size(task_id);
         let changes = self.task_size_change(task_id);

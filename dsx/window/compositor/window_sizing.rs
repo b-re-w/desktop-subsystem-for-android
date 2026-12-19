@@ -973,6 +973,14 @@ impl WindowSizing {
         (size, request)
     }
 
+    /// The window opened at once on a monitor of `dpi`, as a window in the window manager's
+    /// own process does: [`opened`](Self::opened), and the monitor is known from now on, so
+    /// every later report of one is a move ([`dpi_reported`](Self::dpi_reported)).
+    pub fn opened_at_once(&mut self, dpi: u32) -> ((u32, u32), Option<TaskRequest>) {
+        self.placed = true;
+        self.opened(dpi)
+    }
+
     /// The window reports the scale of its monitor. The first report is the monitor it
     /// opened on ([`opened`](Self::opened)): it returns the client size the window takes,
     /// when that differs from the size it has, and the density request. Every later report

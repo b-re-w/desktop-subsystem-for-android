@@ -285,6 +285,39 @@ pub trait Platform {
     fn trace_resized(&mut self, task_id: i32, size: (u32, u32));
     /// The requests a task window's client size asks of the guest, before they are sent.
     fn sized(&mut self, task_id: i32, size: (u32, u32), requests: &[TaskRequest]);
+
+    /// For a platform whose task windows are its own, in the window manager's process, rather
+    /// than another program's: the window host of `package` it has at once, as a connection
+    /// and its link, which attaches as soon as it was started ([`Platform::start_host`]).
+    /// `None`, the default, when a window program was started and connects by itself.
+    fn own_host(&mut self, _package: &str) -> Option<(HostId, Self::Link)> {
+        None
+    }
+
+    /// Whether a window program is made with its app's name and icon, so the start of one
+    /// waits a little for them when the guest has not given them yet. True by default; a
+    /// platform whose windows are its own makes no program, and its windows open at once.
+    fn programs_take_app_names(&self) -> bool {
+        true
+    }
+
+    /// The DPI of the monitor `window` is on, for a window shown just now that opened at once
+    /// in the window manager's process: the window takes its size there now. `None`, the
+    /// default, when its window host reports the monitor itself ([`FromHost::Dpi`]).
+    fn opened_dpi(&mut self, _window: i32) -> Option<u32> {
+        None
+    }
+
+    /// Whether the platform can tell which monitor a window opens on before it opens, so a
+    /// new task is given that monitor's density and size first. True by default; false where
+    /// the desktop places a window and says where only once it is shown (Wayland).
+    fn knows_opening_monitor(&self) -> bool {
+        true
+    }
+
+    /// The guest told of `app`, its name, icon or what its windows offer, before the window
+    /// hosts hear of it.
+    fn app_changed(&mut self, _app: &Self::App) {}
 }
 
 /// The window manager's state.
@@ -335,6 +368,8 @@ impl<P: Platform> Manager<P> {
         let blank = BlankWatch::new(platform.now());
         let covers_checked = platform.now();
         let looks = ManagerLooks::new(platform.now());
+        let mut hosts = WindowHosts::<P>::new();
+        hosts.set_starts_wait_for_names(platform.programs_take_app_names());
         Manager {
             windows: TaskWindows::<P>::new(),
             resets: GpuResetWindows::new(),
@@ -343,7 +378,7 @@ impl<P: Platform> Manager<P> {
             blank,
             gpu_generation,
             renderer_generation,
-            hosts: WindowHosts::<P>::new(),
+            hosts,
             host_packages: HashMap::new(),
             shown: ShownWindows::new(),
             covers: CoverWatch::default(),
@@ -370,6 +405,13 @@ impl<P: Platform> Manager<P> {
     /// The tasks that have a window, in task ID order.
     pub fn windows(&self) -> Vec<i32> {
         self.windows.windows()
+    }
+
+    /// The task window `window` shows now: the task it opened for, or the one that took it
+    /// over after a GPU reset. `None` while it waits for its app's next task after one. A
+    /// platform whose windows are its own sends their input to it.
+    pub fn task_of(&self, window: i32) -> Option<i32> {
+        self.resets.task_of(window)
     }
 
     /// Where the frames that reach a window are reported: a window that opens with no frame
@@ -446,6 +488,11 @@ impl<P: Platform> Manager<P> {
     /// size its app's last window closed at there, before they decide its window: the same
     /// monitor its window host puts it on.
     fn note_opening_monitors(&mut self, events: &[TaskEvent<P>]) {
+        // Where the desktop places a window, its task takes the monitor's density and size
+        // once the window is shown.
+        if !self.platform.knows_opening_monitor() {
+            return;
+        }
         let mut monitors: Option<Vec<DesktopMonitor>> = None;
         let records = self.platform.records();
         for event in events {
@@ -495,6 +542,7 @@ impl<P: Platform> Manager<P> {
     fn app_event(&mut self, event: &TaskEvent<P>, now: Instant) {
         match event {
             TaskEvent::<P>::App(app) => {
+                self.platform.app_changed(app);
                 let actions = self.hosts.app(app, now);
                 self.carry_out(actions);
             }
@@ -1090,6 +1138,25 @@ impl<P: Platform> Manager<P> {
         }
     }
 
+    /// `window` opened at once on a monitor of `dpi`: it takes the client size its task has
+    /// there and the scale it shows the task at, and the task is asked for that monitor's
+    /// density when it follows its monitor. Its window host's later reports of a monitor are
+    /// moves.
+    fn window_opened(&mut self, window: i32, dpi: u32) {
+        let Some((size, requests, more)) = self.windows.window_opened(window, dpi) else {
+            return;
+        };
+        let mut changes = vec![WindowChange::Resize {
+            task_id: window,
+            width: size.0,
+            height: size.1,
+        }];
+        changes.extend(more);
+        let now = self.platform.now();
+        self.send_to_hosts(changes, now);
+        self.request(requests);
+    }
+
     /// `window` is gone: it is not watched for one colour, and its frames go nowhere.
     fn drop_frames(&mut self, window: i32) {
         self.blank.forget(window);
@@ -1114,6 +1181,17 @@ impl<P: Platform> Manager<P> {
                                 self.hosts.started_with_older_icon(&package);
                             }
                             self.platform.host_starting();
+                            // A window host of the platform's own attaches at once, and its
+                            // windows open with it.
+                            if let Some((host, link)) = self.platform.own_host(&package) {
+                                self.event(ManagerEvent::Attached {
+                                    host,
+                                    link,
+                                    package,
+                                    launch: false,
+                                    shortcut: String::new(),
+                                });
+                            }
                         }
                     }
                 }
@@ -1157,6 +1235,11 @@ impl<P: Platform> Manager<P> {
                     // are handed over once the window host has the window.
                     if let ToHost::Show { task_id, .. } = &message {
                         self.platform.hand_over_frames(host, *task_id);
+                        // A window that opened at once in this process takes its size on its
+                        // monitor now; another window host reports its monitor itself.
+                        if let Some(dpi) = self.platform.opened_dpi(*task_id) {
+                            self.window_opened(*task_id, dpi);
+                        }
                     }
                 }
                 HostAction::<P>::Launch { package, shortcut } => {

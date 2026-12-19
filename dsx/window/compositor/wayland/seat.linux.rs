@@ -161,7 +161,7 @@ impl State {
         time.wrapping_add(now.saturating_duration_since(at).as_millis() as u32)
     }
 
-    pub fn pointer_input(&mut self, task_id: i32, input: WindowInput) {
+    pub(crate) fn pointer_input(&mut self, task_id: i32, input: WindowInput) {
         let Some(window) = self.windows.get_mut(&task_id) else {
             return;
         };
@@ -667,6 +667,11 @@ impl State {
         }
         let delay = Duration::from_millis(self.seat_state.repeat_delay.max(0) as u64);
         self.seat_state.repeat = Some((code, what, Instant::now() + delay));
+    }
+
+    /// When the held key repeats next; `None` while no key repeats.
+    pub(crate) fn repeat_next(&self) -> Option<Instant> {
+        self.seat_state.repeat.as_ref().map(|(_, _, at)| *at)
     }
 
     /// Repeats the held key, at the rate the desktop asks for.

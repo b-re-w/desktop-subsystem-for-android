@@ -22,13 +22,15 @@
 //! and [`robot_head`] the robot head its title bar and its taskbar item carry;
 //! [`window_mode`] says whether a window fills its monitor or floats as picture-in-picture;
 //! the platform only carries it out. [`window_manager`] holds the window manager's rules,
-//! which use all of these, behind the calls each platform makes for them.
+//! which use all of these, behind the calls each platform makes for them, and
+//! [`own_windows`] those calls where the windows are the window manager's own.
 
 pub mod boot_animation;
 pub mod boot_splash;
 pub mod frame_stall;
 pub mod gpu_reset;
 pub mod overlay_windows;
+pub mod own_windows;
 pub mod robot_head;
 pub mod task_watch;
 pub mod task_windows;
