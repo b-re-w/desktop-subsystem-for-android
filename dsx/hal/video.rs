@@ -949,7 +949,7 @@ pub fn serve_connection_idle(
         Ok(decoder) => decoder,
         Err(why) => return refuse(connection.as_mut(), why),
     };
-    let slots = match shared_slots(decoders, open.picture_region_id) {
+    let slots = match shared_slots(connection.as_ref(), decoders, open.picture_region_id) {
         Ok(slots) => {
             log_copy_reason(log, None);
             let slots = Arc::new(slots.stream());
@@ -1024,14 +1024,22 @@ pub fn serve_connection_idle(
 }
 
 /// The region a guest that maps the one with id `guest_id` (0 for none) shares with this
-/// host, or why it shares none.
-fn shared_slots(decoders: &dyn VideoDecoders, guest_id: u64) -> Result<Arc<PictureSlots>, String> {
+/// host, or why it shares none: the pictures' part of the memory the connection shares, when
+/// the guest's codec made it for this stream, and otherwise the one the decoders know of.
+fn shared_slots(
+    connection: &dyn Connection,
+    decoders: &dyn VideoDecoders,
+    guest_id: u64,
+) -> Result<Arc<PictureSlots>, String> {
     if guest_id == 0 {
         return Err(
             "the guest maps no shared picture region (its kernel has none, or has not been \
              told where it is)"
                 .into(),
         );
+    }
+    if let Some(slots) = connection_slots(connection, guest_id) {
+        return slots;
     }
     let slots = decoders.picture_slots()?;
     if slots.id() != guest_id {
@@ -1041,6 +1049,50 @@ fn shared_slots(decoders: &dyn VideoDecoders, guest_id: u64) -> Result<Arc<Pictu
         ));
     }
     Ok(slots)
+}
+
+/// The part of the memory a connection shares that the guest gave to pictures
+/// ([`dsx_transport::shared::Layout::rest`]), whose header names the region `guest_id`.
+struct ConnectionPictures {
+    memory: Arc<dyn dsx_transport::SharedMemory>,
+    at: usize,
+    len: usize,
+}
+
+impl crate::video_slots::SharedRegion for ConnectionPictures {
+    fn as_ptr(&self) -> *mut u8 {
+        // SAFETY: `at` is inside the memory, as its layout said.
+        unsafe { self.memory.as_ptr().add(self.at) }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+}
+
+/// The slots of the pictures' part of the memory `connection` shares, when its header names
+/// `guest_id`. `None` when the connection shares no such memory.
+fn connection_slots(
+    connection: &dyn Connection,
+    guest_id: u64,
+) -> Option<Result<Arc<PictureSlots>, String>> {
+    let memory = connection.shared_memory()?;
+    let layout = dsx_transport::shared::Layout::read(&*memory)?;
+    if layout.rest.len() < 24 {
+        return None;
+    }
+    // SAFETY: the first bytes of the pictures' part, inside the memory, which `memory` keeps.
+    let header = unsafe { std::slice::from_raw_parts(memory.as_ptr().add(layout.rest.start), 24) };
+    let (id, _) = crate::video_slots::read_header(header)?;
+    if id != guest_id {
+        return None;
+    }
+    let region = ConnectionPictures {
+        memory,
+        at: layout.rest.start,
+        len: layout.rest.len(),
+    };
+    Some(PictureSlots::open(Arc::new(region)))
 }
 
 /// Before a packet is decoded, waits up to [`SLOT_WAIT`] for the guest to give slots back
