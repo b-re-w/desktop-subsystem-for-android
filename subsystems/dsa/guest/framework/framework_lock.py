@@ -9,13 +9,13 @@ Their neighbours in the image stay the published ones, so each must be built fro
 source of the build the image is made from.
 
 The lock holds one entry per Android version DSA ships an image of (android16, android17). Each
-entry names that published build (build_id and target, the ones dsa/guest/image/inputs.json
+entry names that published build (build_id and target, the ones subsystems/dsa/guest/image/inputs.json
 pins), the build's own manifest (manifest_<build_id>.xml, by URL and SHA-256) and release
 configuration, the Clang and Rust versions it used (its SYSTEM/etc/build_flags.json and
 build/soong say which), and the projects the build fetches, each at the commit the manifest
 gives it.
 
-Projects are written as in dsa/guest/arm-translation/digitalis-lock.json (cone or patterns for
+Projects are written as in subsystems/dsa/guest/arm-translation/digitalis-lock.json (cone or patterns for
 a project fetched in part) and fetched by .github/scripts/translator/fetch-source.py.
 
     framework_lock.py versions                     the Android versions, as a JSON list
@@ -56,13 +56,13 @@ import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[2]
-sys.path.insert(0, str(REPO / "dsa/guest/arm-translation"))
+REPO = HERE.parents[3]
+sys.path.insert(0, str(REPO / "subsystems/dsa/guest/arm-translation"))
 import digitalis_lock  # noqa: E402
 
 LOCK = HERE / "framework-lock.json"
 PATCHES = HERE / "patches"
-INPUTS = REPO / "dsa/guest/image/inputs.json"
+INPUTS = REPO / "subsystems/dsa/guest/image/inputs.json"
 KIND = "framework"
 ARCHES = ("x86_64", "arm64")
 

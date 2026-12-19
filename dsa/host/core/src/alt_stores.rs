@@ -947,9 +947,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// The Android releases DSA ships an image of, from dsa/android-versions.json.
+    /// The Android releases DSA ships an image of, from subsystems/dsa/android-versions.json.
     fn supported_androids() -> Vec<u64> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../subsystems/dsa");
         let versions: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join("android-versions.json")).unwrap()).unwrap();
         versions["supported_majors"]
@@ -983,7 +983,7 @@ mod tests {
 
         // The guest's framework applies the same rule, with the same recorded values, in the
         // image of every Android release DSA ships.
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../subsystems/dsa");
         let androids = supported_androids();
         assert!(
             androids.contains(&16) && androids.contains(&17),

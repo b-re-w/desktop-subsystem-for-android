@@ -16,11 +16,11 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[2]
+REPO = HERE.parents[3]
 BASE = HERE / "patches/frameworks/base"
 VERSIONS = ("android16", "android17")
 SERVICE = "services/core/java/com/android/server/power/PowerManagerService.java"
-AGENT_POWER = (REPO / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
+AGENT_POWER = (REPO / "subsystems/dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
                "AndroidDevicePower.kt")
 ACTION = "io.github.thisisthepy.dsa.agent.action.DOZE_WAKE_ENDED"
 

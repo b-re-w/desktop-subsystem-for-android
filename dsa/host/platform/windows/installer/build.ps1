@@ -18,7 +18,7 @@
 # with installer-preset.json added, which fixes the computer to that major. Its first screen
 # names that major as fixed. Only the packages are built again, not the programs.
 #
-# -ImageDir names an image folder made by dsa/guest/image/make-image.py; its version comes
+# -ImageDir names an image folder made by subsystems/dsa/guest/image/make-image.py; its version comes
 # from its image.json. (-ImageVersion, -ImageMajor and -ImageBuild describe an older folder
 # that holds only system.vhdx.) Without -ImageDir the package carries no Android image; the service then downloads the
 # newest supported image from -ListUrl after installation. -PlaceholderKernel puts an empty
@@ -219,7 +219,7 @@ foreach ($name in @("address-boundaries.bin", "NOTICE.txt")) {
 # Reject Microsoft WSA binaries or components in the payload.
 $checkNoWsaScript = Join-Path $installer "check-no-wsa.py"
 & $python $checkNoWsaScript --manifests (Join-Path $installer "dsa.wxs") (Join-Path $installer "bundle.wxs") `
-    --stage-dir $stage --image-inputs (Join-Path $dsa "guest\image\inputs.json")
+    --stage-dir $stage --image-inputs (Join-Path $dsa "..\subsystems\dsa\guest\image\inputs.json")
 if ($LASTEXITCODE -ne 0) { throw "WSA binary check failed" }
 
 if ($Kernel) {

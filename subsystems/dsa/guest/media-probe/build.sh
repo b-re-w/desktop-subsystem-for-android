@@ -3,7 +3,7 @@
 # the newest installed platform's android.jar, d8, aapt2, zipalign, and apksigner with a
 # throwaway key made for the build. The probe is a test app only; nothing ships it.
 #
-#   dsa/guest/media-probe/build.sh [out dir]
+#   subsystems/dsa/guest/media-probe/build.sh [out dir]
 #
 # Needs ANDROID_HOME (or ANDROID_SDK_ROOT) with a platform of API 34 or later and build
 # tools, and a JDK (javac, jar, keytool). The APK is <out dir>/dsa-media-probe.apk; the default

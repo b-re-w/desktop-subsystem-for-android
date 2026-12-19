@@ -1,8 +1,8 @@
 """Moves digitalis-lock.json to the newest commits of each Digitalis branch.
 
-    uv run dsa/guest/arm-translation/update-lock.py               every version, every project
-    uv run dsa/guest/arm-translation/update-lock.py --missing     only projects without a commit
-    uv run dsa/guest/arm-translation/update-lock.py --android android17
+    uv run subsystems/dsa/guest/arm-translation/update-lock.py               every version, every project
+    uv run subsystems/dsa/guest/arm-translation/update-lock.py --missing     only projects without a commit
+    uv run subsystems/dsa/guest/arm-translation/update-lock.py --android android17
 
 It reads Digitalis' manifest at the head of the version's branch (default.xml, the AOSP
 manifest it starts from, and digitalis.xml, which replaces a few projects with Digitalis'

@@ -5,7 +5,7 @@
 # the host's recorded sound, the input stream's connection to a fake host, and the audio
 # port's messages through the generated codec.
 #
-#   dsa/guest/audio/test.sh
+#   subsystems/dsa/guest/audio/test.sh
 #
 # Needs a C++17 compiler on Linux and the protobuf-lite headers and library of the same
 # version as the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev).
@@ -14,7 +14,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../../dsx/protocol" && pwd)"
+protocol="$(cd "$here/../../../../dsx/protocol" && pwd)"
 runner="$(cd "$here/../hwcomposer/tests" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"

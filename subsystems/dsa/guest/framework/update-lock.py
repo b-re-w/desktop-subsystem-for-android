@@ -1,9 +1,9 @@
 """Moves framework-lock.json to the build an image is made from, or adds projects to it.
 
-    uv run dsa/guest/framework/update-lock.py --android android17
-    uv run dsa/guest/framework/update-lock.py --android android17 --add external/foo
+    uv run subsystems/dsa/guest/framework/update-lock.py --android android17
+    uv run subsystems/dsa/guest/framework/update-lock.py --android android17 --add external/foo
 
-It reads the build number and target dsa/guest/image/inputs.json pins for that Android version,
+It reads the build number and target subsystems/dsa/guest/image/inputs.json pins for that Android version,
 downloads that build's manifest (manifest_<build_id>.xml) from ci.android.com, and sets the
 lock's build, manifest SHA-256 and every project's repository and commit to the manifest's.
 With --add, the named manifest projects join the lock whole (narrow them to a cone by hand).

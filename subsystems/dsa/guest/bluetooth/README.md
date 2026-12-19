@@ -6,7 +6,7 @@ stack asks of the radio into control messages, which the host does with its own 
 The host's adapter is never handed to the guest, so the host and its other Bluetooth devices
 keep it. It takes the place of Cuttlefish's Bluetooth HAL, which the image does not carry, and
 reaches the host through `dsa-channeld`'s binder service with the client the GNSS, power and
-health HALs share (`dsa/guest/channel_link/`). The service
+health HALs share (`subsystems/dsa/guest/channel_link/`). The service
 manager tells it each time that service is registered (`AServiceManager_registerForServiceNotifications`),
 at once if the daemon is up and again each time init starts the daemon, and it subscribes then.
 It hears the daemon's death through `linkToDeath`. Nothing looks for the daemon on a timer.
@@ -166,7 +166,7 @@ Compare readings of the same image and the same host only. `scripts/memory-scena
   database the stack serves, remote centrals' requests, and the connections the stack waits
   for, against a fake host.
 - How it reaches `dsa-channeld` is shared with the GNSS, power and health HALs and lives in
-  `dsa/guest/channel_link/`, whose `test.sh` tests it against fake daemons.
+  `subsystems/dsa/guest/channel_link/`, whose `test.sh` tests it against fake daemons.
 
 `make-image.py --bluetooth-hal <out>` installs it, with its init script, VINTF fragment and
 label (`hal_bluetooth_default`), and declares the Bluetooth features again.

@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import digitalis_lock  # noqa: E402
 
-REPO = HERE.parents[2]
+REPO = HERE.parents[3]
 DEVICE = REPO / ".github/scripts/translator/device"
 
 SPEC = importlib.util.spec_from_file_location("assemble", HERE / "assemble-digitalis.py")
@@ -84,7 +84,7 @@ class LockTests(unittest.TestCase):
     def test_fr25_the_translator_build_applies_dsa_s_patches_after_the_fetch(self):
         workflow = (REPO / ".github/workflows/translator.yml").read_text()
         fetch = workflow.index("fetch-source.py")
-        apply = workflow.index("dsa/guest/arm-translation/apply-patches.py")
+        apply = workflow.index("subsystems/dsa/guest/arm-translation/apply-patches.py")
         build = workflow.index(".github/scripts/translator/build.sh")
         self.assertLess(fetch, apply)
         self.assertLess(apply, build)
@@ -94,7 +94,7 @@ class LockTests(unittest.TestCase):
         # A release looks for the build it takes by the package version, and warns when the
         # patches changed after that build.
         release = (REPO / ".github/workflows/release-image.yml").read_text()
-        self.assertIn("translator.yml dsa/guest/arm-translation/digitalis-lock.json dsa/guest/arm-translation/patches",
+        self.assertIn("translator.yml subsystems/dsa/guest/arm-translation/digitalis-lock.json subsystems/dsa/guest/arm-translation/patches",
                       release)
 
     def test_fr25_the_build_fetches_what_it_cannot_do_without(self):

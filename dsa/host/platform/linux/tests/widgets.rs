@@ -4,7 +4,7 @@
 //! before the widget is placed, so the client answers that setup as a user would: it reads the
 //! setup window's accessibility tree and presses the see-through choice. Then it installs the
 //! widget probe
-//! (`dsa/guest/widget-probe/`), whose widgets need a setup, and places each: the setup must
+//! (`subsystems/dsa/guest/widget-probe/`), whose widgets need a setup, and places each: the setup must
 //! open as the probe's own focused task window on the desktop, not in a task the host has no
 //! window for, and its answer must decide whether the widget is placed.
 //!
@@ -771,7 +771,7 @@ fn fr12_a_placed_clock_widget_draws_on_the_real_image_and_ticks() {
         .map(PathBuf::from)
         .filter(|apk| apk.is_file())
         .expect(
-            "DSA_WIDGET_PROBE names no widget probe APK (dsa/guest/widget-probe/build.sh), so no widget with a setup can be placed",
+            "DSA_WIDGET_PROBE names no widget probe APK (subsystems/dsa/guest/widget-probe/build.sh), so no widget with a setup can be placed",
         );
     let started = Instant::now();
     let deadline = started + BUDGET;

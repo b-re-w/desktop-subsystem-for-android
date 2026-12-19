@@ -3,8 +3,8 @@
 # (see inputs.json: target_files, otatools, dexpreopt_tools with the build's own dex2oat, and
 # services.jar's ART profile from the build's own frameworks/base commit) into .scratch/aosp-inputs/<build>-<arch>/ and checks their sizes and SHA-256.
 #
-#   dsa/guest/image/fetch.sh 17            the x86_64 image's inputs
-#   dsa/guest/image/fetch.sh 17 arm64      the arm64 (64-bit only) image's inputs
+#   subsystems/dsa/guest/image/fetch.sh 17            the x86_64 image's inputs
+#   subsystems/dsa/guest/image/fetch.sh 17 arm64      the arm64 (64-bit only) image's inputs
 set -euo pipefail
 major="${1:?usage: fetch.sh <android major> [x86_64|arm64]}"
 arch="${2:-x86_64}"
@@ -13,7 +13,7 @@ case "$arch" in
   *) echo "the architecture must be x86_64 or arm64, not $arch" >&2; exit 1 ;;
 esac
 here="$(cd "$(dirname "$0")" && pwd)"
-repo="$(cd "$here/../../.." && pwd)"
+repo="$(cd "$here/../../../.." && pwd)"
 select='.images[] | select(.android_major == $m and ((.arch // "x86_64") == $a))'
 read -r build branch target <<<"$(jq -r --argjson m "$major" --arg a "$arch" \
   "$select | \"\(.build_id) \(.branch) \(.target)\"" "$here/inputs.json")"

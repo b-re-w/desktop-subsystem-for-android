@@ -69,7 +69,7 @@ copies only `setup.exe` itself, because the package is embedded in it.)
   that one file when it starts.
 - Puts the guest kernel in `C:\Program Files\DSA\vm\` and, when built with `-ImageDir`,
   the first Android image in the update store. `-ImageDir` names a folder made by
-  `dsa/guest/image/make-image.py`, and the image's version comes from its `image.json`.
+  `subsystems/dsa/guest/image/make-image.py`, and the image's version comes from its `image.json`.
   Without an image the service downloads the newest supported one from `-ListUrl`.
 - Installs DSA Settings, the settings app, in `C:\Program Files\DSA\settings\` with a
   Start menu shortcut named "DSA Settings". It is a WPF app with WPF UI's Windows 11 style

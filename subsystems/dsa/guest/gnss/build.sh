@@ -2,7 +2,7 @@
 # Builds dsa-gnss, the guest's GNSS HAL, for x86_64 or arm64 Android
 # (DSA_GUEST_ARCH) with the NDK.
 #
-#   dsa/guest/gnss/build.sh [scratch dir] [output dir]
+#   subsystems/dsa/guest/gnss/build.sh [scratch dir] [output dir]
 #
 # It fetches the pinned sources (fetch.sh), generates the binder code for the HAL and the
 # control channel with the Android SDK's aidl, and builds with CMake. The binary lands at
@@ -22,7 +22,7 @@ case "$guest_arch" in
 esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
 scratch_arg="${1:-$root/.scratch}"
 mkdir -p "$scratch_arg"
 scratch="$(cd "$scratch_arg" && pwd)"
@@ -69,7 +69,7 @@ gen="$out/aidl"
 rm -rf "$gen"
 mkdir -p "$gen/include" "$gen/src"
 gnss="$scratch/gnss_interfaces/gnss/aidl/aidl_api/android.hardware.gnss/4"
-channel="$root/dsa/guest/aidl"
+channel="$root/subsystems/dsa/guest/aidl"
 
 # generate <frozen dir> <version> [<import dir>...]: every type in the package.
 generate() {

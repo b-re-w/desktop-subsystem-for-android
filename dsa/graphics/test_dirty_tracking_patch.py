@@ -118,7 +118,7 @@ class DirtyTrackingPatchTests(unittest.TestCase):
         for option in ["CONFIG_USERFAULTFD=y", "CONFIG_PTE_MARKER_UFFD_WP=y",
                        "CONFIG_PROC_PAGE_MONITOR=y"]:
             self.assertIn(option, config)
-        policy = (ROOT / "dsa/guest/image/sepolicy/graphics-memory.cil").read_text(encoding="utf-8")
+        policy = (ROOT / "subsystems/dsa/guest/image/sepolicy/graphics-memory.cil").read_text(encoding="utf-8")
         self.assertIn("(allowx appdomain self (ioctl file (0x6610)))", policy)
 
     def test_nfr2_pr3_an_app_that_is_not_dumpable_opens_its_own_pagemap(self):

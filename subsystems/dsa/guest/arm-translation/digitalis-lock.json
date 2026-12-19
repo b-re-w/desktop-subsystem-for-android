@@ -1,5 +1,5 @@
 {
-  "comment": "The pins the translator build (.github/workflows/translator.yml) is made from: per Digitalis branch, the manifest and AOSP superproject commits, and every project the build fetches, each at an exact commit. Refresh with dsa/guest/arm-translation/update-lock.py.",
+  "comment": "The pins the translator build (.github/workflows/translator.yml) is made from: per Digitalis branch, the manifest and AOSP superproject commits, and every project the build fetches, each at an exact commit. Refresh with subsystems/dsa/guest/arm-translation/update-lock.py.",
   "versions": [
     {
       "android": "android17",

@@ -2,7 +2,7 @@
 # Builds dsa-sensors, the guest's sensors HAL, for x86_64 or arm64 Android
 # (DSA_GUEST_ARCH) with the NDK.
 #
-#   dsa/guest/sensors/build.sh [scratch dir] [output dir]
+#   subsystems/dsa/guest/sensors/build.sh [scratch dir] [output dir]
 #
 # It fetches the pinned sources (fetch.sh), generates the binder code for the HAL with the
 # Android SDK's aidl, and builds with CMake. The binary lands at <output dir>/dsa-sensors
@@ -22,7 +22,7 @@ case "$guest_arch" in
 esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
 scratch_arg="${1:-$root/.scratch}"
 mkdir -p "$scratch_arg"
 scratch="$(cd "$scratch_arg" && pwd)"

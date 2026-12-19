@@ -1,6 +1,6 @@
 """Makes a DSA guest image from the published AOSP build inputs of one Android version.
 
-    uv run dsa/guest/image/make-image.py --major 17 --keys .scratch/image-keys
+    uv run subsystems/dsa/guest/image/make-image.py --major 17 --keys .scratch/image-keys
 
 It takes the pinned target_files, otatools and dexpreopt_tools (fetch.sh downloads them) and:
 
@@ -81,7 +81,7 @@ import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[2]
+REPO = HERE.parents[3]
 
 # The host is the shell: no launcher, no SystemUI, no keyboard app in the guest.
 SHELL_APPS = ["Launcher3QuickStep", "SystemUI", "LatinIME"]
@@ -448,7 +448,7 @@ PERMISSION_APEXES = ["SYSTEM/apex/com.android.permission.apex", "SYSTEM/apex/com
 # These edits, and SERVICES_ABI_CODE's and SERVICES_WEBVIEW_ZYGOTE_CODE's below, are made to the
 # published build's jar only. With --framework from a build that has services.jar
 # (FRAMEWORK_JAVA_FILES), the image takes that jar instead: frameworks/base's patches in
-# dsa/guest/framework make the same changes in the source, and one a dex edit cannot make (no
+# subsystems/dsa/guest/framework make the same changes in the source, and one a dex edit cannot make (no
 # caption bar source for a window that does not cover the task's caption band, so a dialog is
 # drawn where it takes its taps). check-image.py checks either jar for the changes these edits
 # describe.
@@ -3942,9 +3942,9 @@ def uncompressed_erofs_misc_info(text):
 GFXSTREAM_LIBRARY = "VENDOR/lib64/libOpenglSystemCommon.so"
 VULKAN_RANCHU_LIBRARY = "VENDOR/lib64/hw/vulkan.ranchu.so"
 
-# DSA's composer HAL (dsa/guest/hwcomposer), which sends the host each task's frames, and
+# DSA's composer HAL (subsystems/dsa/guest/hwcomposer), which sends the host each task's frames, and
 # Cuttlefish's composers, which compose the whole display and go when DSA's is installed.
-HWCOMPOSER_DIR = REPO / "dsa/guest/hwcomposer"
+HWCOMPOSER_DIR = REPO / "subsystems/dsa/guest/hwcomposer"
 HWCOMPOSER_BINARY = "VENDOR/bin/hw/dsa-hwcomposer"
 HWCOMPOSER_RC = "VENDOR/etc/init/dsa-hwcomposer.rc"
 HWCOMPOSER_MANIFEST = "VENDOR/etc/vintf/manifest/dsa-hwcomposer.xml"
@@ -3955,19 +3955,19 @@ CUTTLEFISH_COMPOSER_APEXES = [
     "com.android.hardware.graphics.composer.ranchu",
     "com.android.hardware.graphics.composer.drm_hwcomposer",
 ]
-# DSA's power and health HALs (dsa/guest/power), which take the guest's power hints to the host
+# DSA's power and health HALs (subsystems/dsa/guest/power), which take the guest's power hints to the host
 # and give the guest the host's battery, and the Cuttlefish APEXes whose HALs they replace.
 # Cuttlefish's power APEX also holds its power statistics HAL, a mock the framework does not
 # need. Each runs in the vendor policy's own domain for its HAL; power.cil lets both reach
 # dsa-channeld.
 #
-# The fingerprint HAL is built with them (dsa/guest/power). Its one finger is the host's owner
+# The fingerprint HAL is built with them (subsystems/dsa/guest/power). Its one finger is the host's owner
 # check: an app's biometric prompt succeeds when the host's FingerprintTouch says the owner
 # confirmed it is them. It is also a party of KeyMint's shared secret
 # (ISharedSecret/fingerprint), so the tokens it signs are KeyMint's to trust. It declares the
 # fingerprint feature itself (dsa-fingerprint-feature.xml), which the image otherwise
 # withdraws, and keeps each user's finger in its own folder.
-POWER_DIR = REPO / "dsa/guest/power"
+POWER_DIR = REPO / "subsystems/dsa/guest/power"
 POWER_FILES = {
     "VENDOR/bin/hw/dsa-power": None,
     "VENDOR/bin/hw/dsa-health": None,
@@ -3996,12 +3996,12 @@ CUTTLEFISH_POWER_APEXES = [
     "com.android.hardware.power",
     "com.google.cf.health",
 ]
-# DSA's primary audio module (dsa/guest/audio), which plays the guest's sound on the host's
+# DSA's primary audio module (subsystems/dsa/guest/audio), which plays the guest's sound on the host's
 # default output device. It runs in the audio HAL's domain and serves IModule/default, which
 # the image's audio APEX already declares. That APEX's service makes a module for each one
 # its policy file lists, so the primary one leaves the file and the service keeps the rest
 # (remote submix, Bluetooth), the configuration and the effects.
-AUDIO_DIR = REPO / "dsa/guest/audio"
+AUDIO_DIR = REPO / "subsystems/dsa/guest/audio"
 AUDIO_BINARY = "VENDOR/bin/hw/dsa-audio"
 AUDIO_RC = "VENDOR/etc/init/dsa-audio.rc"
 AUDIO_CONTEXT = "/vendor/bin/hw/dsa-audio u:object_r:hal_audio_default_exec:s0"
@@ -4017,11 +4017,11 @@ def without_primary_audio_module(text):
     return PRIMARY_AUDIO_INCLUDE.sub("", text)
 
 
-# DSA's GNSS HAL (dsa/guest/gnss), which gives the guest the host computer's location, and the
+# DSA's GNSS HAL (subsystems/dsa/guest/gnss), which gives the guest the host computer's location, and the
 # Cuttlefish GNSS HAL it replaces, whichever way the image carries it: an APEX, or a binary
 # with its init script and VINTF fragment. Two HALs would both claim IGnss/default. It runs in
 # the vendor policy's GNSS domain; gnss.cil lets it reach dsa-channeld.
-GNSS_DIR = REPO / "dsa/guest/gnss"
+GNSS_DIR = REPO / "subsystems/dsa/guest/gnss"
 GNSS_FILES = {
     "VENDOR/bin/hw/dsa-gnss": None,
     "VENDOR/etc/init/dsa-gnss.rc": GNSS_DIR / "dsa-gnss.rc",
@@ -4037,13 +4037,13 @@ CUTTLEFISH_GNSS_FOLDERS = [
     "VENDOR/etc/init/",
     "VENDOR/etc/vintf/manifest/",
 ]
-# DSA's Bluetooth HAL (dsa/guest/bluetooth), a virtual controller that lends the host's
+# DSA's Bluetooth HAL (subsystems/dsa/guest/bluetooth), a virtual controller that lends the host's
 # Bluetooth to Android's stack, in the place of Cuttlefish's (com.google.cf.bt, removed with the
 # other HALs a VM has no device for). It runs in the vendor Bluetooth HAL domain as a lazy
 # service, started only while the adapter is on; bluetooth.cil lets it reach dsa-channeld. With
 # it the image declares the Bluetooth features again (BLUETOOTH_FEATURES), and Settings keeps
 # the screens it can only show with Bluetooth (edit_settings_apk).
-BLUETOOTH_DIR = REPO / "dsa/guest/bluetooth"
+BLUETOOTH_DIR = REPO / "subsystems/dsa/guest/bluetooth"
 BLUETOOTH_FILES = {
     "VENDOR/bin/hw/dsa-bluetooth": None,
     "VENDOR/etc/init/dsa-bluetooth.rc": BLUETOOTH_DIR / "dsa-bluetooth.rc",
@@ -4072,11 +4072,11 @@ def unavailable_features(bluetooth=False, fingerprint=False):
                    if not any(f'<unavailable-feature name="{f}" />' in line for f in kept))
     return text.encode()
 
-# DSA's Codec 2.0 HAL (dsa/guest/codec2), whose video decoders decode on the host's GPU. It
+# DSA's Codec 2.0 HAL (subsystems/dsa/guest/codec2), whose video decoders decode on the host's GPU. It
 # runs in the vendor codec domain (mediacodec); codec2.cil lets it reach the host's video port
 # and map the buffers it writes pictures into. Its decoders are listed in
 # media_codecs_c2.xml, which the framework reads after the vendor's media_codecs.xml.
-CODEC2_DIR = REPO / "dsa/guest/codec2"
+CODEC2_DIR = REPO / "subsystems/dsa/guest/codec2"
 CODEC2_FILES = {
     "VENDOR/bin/hw/dsa-codec2": None,
     "VENDOR/etc/init/dsa-codec2.rc": CODEC2_DIR / "dsa-codec2.rc",
@@ -4091,11 +4091,11 @@ CODEC2_SERVICE_CONTEXT = f"{CODEC2_INSTANCE} u:object_r:hal_codec2_service:s0"
 # surface keeps its pool (BUFFERQUEUE, 1 << 18), which reaches the HAL as the surface's
 # allocator. The guest's software decoders take handles as well.
 CODEC2_PROPS = {"debug.stagefright.c2-poolmask": str(1 << 18)}
-# DSA's sensors HAL (dsa/guest/sensors), which shows the host's accelerometer, gyroscope,
+# DSA's sensors HAL (subsystems/dsa/guest/sensors), which shows the host's accelerometer, gyroscope,
 # orientation, light, magnetic field, pressure, proximity and hinge angle sensors to Android,
 # and the Cuttlefish APEXes whose sensors HAL it replaces. It runs in the vendor sensors
 # domain; sensors.cil lets it reach the host's sensor port over vsock.
-SENSORS_DIR = REPO / "dsa/guest/sensors"
+SENSORS_DIR = REPO / "subsystems/dsa/guest/sensors"
 SENSORS_FILES = {
     "VENDOR/bin/hw/dsa-sensors": None,
     "VENDOR/etc/init/dsa-sensors.rc": SENSORS_DIR / "dsa-sensors.rc",
@@ -4117,13 +4117,13 @@ CUTTLEFISH_SENSORS_FOLDERS = [
 ]
 # The multi-HAL's list of sub-HALs to load.
 CUTTLEFISH_SENSORS_CONFIG = "VENDOR/etc/sensors/"
-# DSA's camera provider HAL (dsa/guest/camera), which lends the host computer's cameras to
+# DSA's camera provider HAL (subsystems/dsa/guest/camera), which lends the host computer's cameras to
 # Android, and the Cuttlefish APEX whose emulated cameras it replaces. It runs in the vendor
 # camera HAL domain (hal_camera_default); camera.cil lets it reach the host's camera port and
 # map the apps' buffers it writes pictures into. Apps reach it through cameraserver, so
 # Android's camera permission applies. The features file declares the cameras a computer
 # has, so apps that need a camera install and offer it.
-CAMERA_DIR = REPO / "dsa/guest/camera"
+CAMERA_DIR = REPO / "subsystems/dsa/guest/camera"
 CAMERA_FILES = {
     "VENDOR/bin/hw/dsa-camera": None,
     "VENDOR/etc/init/dsa-camera.rc": CAMERA_DIR / "dsa-camera.rc",
@@ -4470,9 +4470,9 @@ ARM_TRANSLATION_IMAGE = "system.img"
 ARM_TRANSLATION_ABIS = ["arm64-v8a"]
 ARM_TRANSLATION_LIBRARY = re.compile(r"^[A-Za-z0-9._-]+\.so$")
 EROFS_MAGIC = 0xE0F5E1E2
-# The translator lock and patches (dsa/guest/arm-translation) name the package version an image
+# The translator lock and patches (subsystems/dsa/guest/arm-translation) name the package version an image
 # made from this checkout takes as its default translator.
-sys.path.insert(0, str(REPO / "dsa/guest/arm-translation"))
+sys.path.insert(0, str(REPO / "subsystems/dsa/guest/arm-translation"))
 import digitalis_lock  # noqa: E402
 
 
@@ -4634,12 +4634,12 @@ def add_arm_translation_import(text):
 
 # The patched framework: SurfaceFlinger, libhwui and libEGL with DSA's recovery from a GPU
 # device loss, which the "Framework build" workflow builds from the exact source of the
-# published build (dsa/guest/framework). They take the place of the build's own files, beside
+# published build (subsystems/dsa/guest/framework). They take the place of the build's own files, beside
 # that build's libraries, so an image takes them only from a build of the same build number and
 # for the same architecture. image.json describes them under "framework", and check-image.py
 # finds the same files in the image. SurfaceFlinger then tells the apps about a reset through a
 # debug property, which GPU_RESET_POLICY lets it set.
-sys.path.insert(0, str(REPO / "dsa/guest/framework"))
+sys.path.insert(0, str(REPO / "subsystems/dsa/guest/framework"))
 import framework_lock  # noqa: E402
 
 FRAMEWORK_MANIFEST = "framework.json"
@@ -6095,17 +6095,17 @@ CACERTS_SCRIPT = [
 # when a privileged app requests a privileged permission its allowlist does not grant.
 AGENT_APK = "SYSTEM_EXT/priv-app/DsaAgent/DsaAgent.apk"
 AGENT_PERMISSIONS = "SYSTEM_EXT/etc/permissions/privapp-permissions-dsa-agent.xml"
-AGENT_PERMISSIONS_SOURCE = REPO / "dsa/guest/agent/privapp-permissions-dsa-agent.xml"
+AGENT_PERMISSIONS_SOURCE = REPO / "subsystems/dsa/guest/agent/privapp-permissions-dsa-agent.xml"
 # The runtime permissions the framework grants the agent from the first boot: the storage
 # ones, without which Android does not let an installer write an app's folder under
 # Android/obb/, where the agent puts the expansion files of the apps the host installs.
 AGENT_DEFAULT_PERMISSIONS = "SYSTEM_EXT/etc/default-permissions/default-permissions-dsa-agent.xml"
-AGENT_DEFAULT_PERMISSIONS_SOURCE = REPO / "dsa/guest/agent/default-permissions-dsa-agent.xml"
+AGENT_DEFAULT_PERMISSIONS_SOURCE = REPO / "subsystems/dsa/guest/agent/default-permissions-dsa-agent.xml"
 # The agent's system configuration: Android's backup manager uses a backup transport only when
 # a sysconfig file lists it, so this one names the agent's, which keeps app data in the host's
 # backup folder.
 AGENT_SYSCONFIG = "SYSTEM_EXT/etc/sysconfig/sysconfig-dsa-agent.xml"
-AGENT_SYSCONFIG_SOURCE = REPO / "dsa/guest/agent/sysconfig-dsa-agent.xml"
+AGENT_SYSCONFIG_SOURCE = REPO / "subsystems/dsa/guest/agent/sysconfig-dsa-agent.xml"
 AGENT_APKCERTS = (
     'name="DsaAgent.apk" certificate="build/make/target/product/security/platform.x509.pem" '
     'private_key="build/make/target/product/security/platform.pk8" partition="system_ext"'
@@ -7460,7 +7460,7 @@ POWER_POLICY = HERE / "sepolicy/power.cil"
 GNSS_POLICY = HERE / "sepolicy/gnss.cil"
 BLUETOOTH_POLICY = HERE / "sepolicy/bluetooth.cil"
 # The guest programs that reach dsa-channeld through the shared channel client
-# (dsa/guest/channel_link). Each subscribes when servicemanager calls it back with the daemon's
+# (subsystems/dsa/guest/channel_link). Each subscribes when servicemanager calls it back with the daemon's
 # registration, a binder call SELinux refuses unless a rule lets servicemanager call the
 # program's domain; refused, the program never hears of the daemon. Each entry names the
 # program, the attribute its domain carries, the policy file in sepolicy/ that gives it the
@@ -10096,7 +10096,7 @@ def services_profiles(spec, inputs):
                              "services.jar could not be compiled with the published build's profile")
         path = inputs / spec["files"][key]["name"]
         if not path.exists():
-            raise ValueError(f"{path} is missing: run dsa/guest/image/fetch.sh first")
+            raise ValueError(f"{path} is missing: run subsystems/dsa/guest/image/fetch.sh first")
         paths.append(path)
     return {SERVICES_JAR: paths}
 

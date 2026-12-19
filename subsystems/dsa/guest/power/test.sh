@@ -3,7 +3,7 @@
 # channel messages against the protocol vectors, the battery they report for the host's power,
 # the modes and boosts they take, and the fingerprint HAL's shared HMAC key, tokens and fingers.
 #
-#   dsa/guest/power/test.sh
+#   subsystems/dsa/guest/power/test.sh
 #
 # Needs a C++17 compiler and the protobuf-lite headers and library of the same version as
 # the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev), and OpenSSL's
@@ -14,7 +14,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../../dsx/protocol" && pwd)"
+protocol="$(cd "$here/../../../../dsx/protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
 flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src")

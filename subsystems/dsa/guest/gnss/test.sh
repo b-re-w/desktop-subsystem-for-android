@@ -3,7 +3,7 @@
 # protocol vectors, the GnssLocation values a host position becomes, and when the host is
 # asked for locations.
 #
-#   dsa/guest/gnss/test.sh
+#   subsystems/dsa/guest/gnss/test.sh
 #
 # Needs a C++17 compiler and the protobuf-lite headers and library of the same version as
 # the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev).
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../../dsx/protocol" && pwd)"
+protocol="$(cd "$here/../../../../dsx/protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
 flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src")

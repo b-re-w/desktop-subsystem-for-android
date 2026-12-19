@@ -11,7 +11,7 @@ nothing else.
 1. The agent reports every task's ID and bounds (`TaskUpdated`, `TaskRemoved`) on the
    control channel. The hwcomposer subscribes to `dsa-channeld`'s binder service
    (`io.github.thisisthepy.dsa.channel.IChannel/default`) and keeps the latest bounds. It
-   reaches the daemon with the client the guest's HALs share (`dsa/guest/channel_link/`):
+   reaches the daemon with the client the guest's HALs share (`subsystems/dsa/guest/channel_link/`):
    it subscribes each time the service manager reports the daemon's service registered, and
    never looks for the daemon on a timer.
 2. At each `presentDisplay`, it splits the display's layers among the tasks
@@ -224,14 +224,14 @@ size in steps (`taskBufferSize`), so a large display costs nothing per window. O
 target has the display's size, and only while SurfaceFlinger composes something itself (a
 video's YUV pictures). Two seconds after the last such frame the hwcomposer lets go of the
 client target's ColorBuffers and asks for a frame, on which SurfaceFlinger (with DSA's
-framework patch, `dsa/guest/framework/patches/frameworks/native`) gives its own buffers back
+framework patch, `subsystems/dsa/guest/framework/patches/frameworks/native`) gives its own buffers back
 too. The next frame that needs them allocates them again.
 
 ## Build and test
 
 ```
-dsa/guest/hwcomposer/build.sh .scratch .scratch/build-hwcomposer
-dsa/guest/hwcomposer/test.sh
+subsystems/dsa/guest/hwcomposer/build.sh .scratch .scratch/build-hwcomposer
+subsystems/dsa/guest/hwcomposer/test.sh
 ```
 
 `build.sh` fetches the pinned sources (`fetch.sh`): the frozen composer3 AIDL definitions
@@ -247,7 +247,7 @@ against the protocol vectors (`tests/channel_messages_test.cpp`), the present
 pipeline (`tests/frame_pipeline_test.cpp`) and which layers are copied up and composed where
 (`tests/cpu_upload_policy_test.cpp`) on the build machine. It
 needs a C++17 compiler and protobuf-lite 3.21 (Debian: `libprotobuf-dev`).
-`dsa/guest/channel_link/test.sh` tests how it reaches `dsa-channeld`, against fake daemons.
+`subsystems/dsa/guest/channel_link/test.sh` tests how it reaches `dsa-channeld`, against fake daemons.
 
 The composer is DSA's own code, written after ranchu's hwc3
 (`device/generic/goldfish-opengl`, `system/hwc3`). Ranchu's builds only inside AOSP: it

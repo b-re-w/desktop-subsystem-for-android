@@ -3,7 +3,7 @@
 # NDK's clang for arm64-v8a, aapt2, zipalign, and apksigner with a throwaway key made for the
 # build. The probe is a test app only; nothing ships it.
 #
-#   dsa/guest/arm-probe/build.sh [out dir]
+#   subsystems/dsa/guest/arm-probe/build.sh [out dir]
 #
 # Needs ANDROID_HOME (or ANDROID_SDK_ROOT) with a platform of API 34 or later and build tools,
 # an NDK (ANDROID_NDK_HOME, ANDROID_NDK_LATEST_HOME, or the newest under the SDK's ndk/), zip,

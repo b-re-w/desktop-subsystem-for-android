@@ -2,7 +2,7 @@
 # Builds dsa-power, dsa-health and dsa-fingerprint, the guest's power, health and fingerprint HALs, for x86_64 or arm64 Android (DSA_GUEST_ARCH) with
 # the NDK.
 #
-#   dsa/guest/power/build.sh [scratch dir] [output dir]
+#   subsystems/dsa/guest/power/build.sh [scratch dir] [output dir]
 #
 # It fetches the pinned sources (fetch.sh), generates the binder code for the two HALs and
 # the control channel with the Android SDK's aidl, and builds with CMake. The binaries land
@@ -23,7 +23,7 @@ case "$guest_arch" in
 esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
 scratch_arg="${1:-$root/.scratch}"
 mkdir -p "$scratch_arg"
 scratch="$(cd "$scratch_arg" && pwd)"
@@ -79,7 +79,7 @@ fingerprint="$api/biometrics/fingerprint/aidl/aidl_api/android.hardware.biometri
 biometrics_common="$api/biometrics/common/aidl/aidl_api/android.hardware.biometrics.common/4"
 keymaster="$api/keymaster/aidl/aidl_api/android.hardware.keymaster/4"
 sharedsecret="$api/security/sharedsecret/aidl/aidl_api/android.hardware.security.sharedsecret/1"
-channel="$root/dsa/guest/aidl"
+channel="$root/subsystems/dsa/guest/aidl"
 
 # generate <frozen dir> <version> [<import dir>...]: every type in the package.
 generate() {

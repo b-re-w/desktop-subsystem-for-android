@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds dsa-hwcomposer, the guest's composer HAL, for x86_64 or arm64 Android (DSA_GUEST_ARCH) with the NDK.
 #
-#   dsa/guest/hwcomposer/build.sh [scratch dir] [output dir]
+#   subsystems/dsa/guest/hwcomposer/build.sh [scratch dir] [output dir]
 #
 # It fetches the pinned sources (fetch.sh), generates the binder code for the composer HAL
 # and the control channel with the Android SDK's aidl, and builds with CMake. The binary
@@ -21,7 +21,7 @@ case "$guest_arch" in
 esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
 scratch_arg="${1:-$root/.scratch}"
 mkdir -p "$scratch_arg"
 scratch="$(cd "$scratch_arg" && pwd)"
@@ -73,7 +73,7 @@ composer3="$api/graphics/composer/aidl/aidl_api/android.hardware.graphics.compos
 graphics_common="$api/graphics/common/aidl/aidl_api/android.hardware.graphics.common/6"
 hardware_common="$api/common/aidl/aidl_api/android.hardware.common/2"
 drm_common="$api/drm/common/aidl/aidl_api/android.hardware.drm.common/1"
-channel="$root/dsa/guest/aidl"
+channel="$root/subsystems/dsa/guest/aidl"
 
 # generate <frozen dir> <version> [<import dir>...]: every type in the package, or only the
 # ones named in $types when it is set.

@@ -64,7 +64,7 @@ counters, the ring of events and the event flag the framework waits on.
 When the host's window manager restarts, the HAL connects again and asks for the sensors the
 framework still has on. While the connection is open nothing wakes on a timer: readings come
 only while a sensor is on. While the window manager is not there, the HAL waits for the host's
-word that it listens on a device port again (`dsa/guest/device_ports`), and only then tries its
+word that it listens on a device port again (`subsystems/dsa/guest/device_ports`), and only then tries its
 port: no timer. Direct channels and data injection are not offered: the framework
 falls back to the event queue.
 

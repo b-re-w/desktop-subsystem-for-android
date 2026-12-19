@@ -16,12 +16,12 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[2]
+REPO = HERE.parents[3]
 BASE = HERE / "patches/frameworks/base"
 INPUT = "services/core/java/com/android/server/input/InputManagerService.java"
-AGENT = "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent"
+AGENT = "subsystems/dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent"
 RECEIVER = f"{AGENT}/platform/AndroidPointerCapture.kt"
-MANIFEST = "dsa/guest/agent/src/main/AndroidManifest.xml"
+MANIFEST = "subsystems/dsa/guest/agent/src/main/AndroidManifest.xml"
 
 ACTION = "io.github.thisisthepy.dsa.agent.action.POINTER_CAPTURE"
 
@@ -44,8 +44,8 @@ USES = [
 
 
 def versions():
-    """Every Android release DSA ships an image of, as dsa/android-versions.json lists them."""
-    majors = json.loads((REPO / "dsa/android-versions.json").read_text(encoding="utf-8"))["supported_majors"]
+    """Every Android release DSA ships an image of, as subsystems/dsa/android-versions.json lists them."""
+    majors = json.loads((REPO / "subsystems/dsa/android-versions.json").read_text(encoding="utf-8"))["supported_majors"]
     return [f"android{major}" for major in majors]
 
 

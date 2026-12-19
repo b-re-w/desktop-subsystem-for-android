@@ -87,7 +87,7 @@ and how the decoder's surface was laid out.
 The store asks the host which formats it decodes when it starts, and lists only those. The
 framework builds its list of codecs once a boot, so the first list waits up to 20 s for the
 host's answer. A host that is not there is asked again only when it says it listens on its
-device ports (`dsa/guest/device_ports`), never on a timer. A format the host does not decode
+device ports (`subsystems/dsa/guest/device_ports`), never on a timer. A format the host does not decode
 stays with the guest's own decoder.
 
 The component describes its parameters with the platform's own Codec 2.0 helpers, built from

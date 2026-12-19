@@ -1,6 +1,6 @@
 //! Sound, codecs and root approval in an ordinary app on the real image, with SELinux enforcing:
 //! the service boots the image under crosvm, the test installs the media probe
-//! (`dsa/guest/media-probe/`) through adb (developer mode) and runs its instrumentation, which
+//! (`subsystems/dsa/guest/media-probe/`) through adb (developer mode) and runs its instrumentation, which
 //! plays sound and encodes and decodes H.264 and AAC in the app's own process.
 //!
 //! An app runs in the untrusted app domain at an MLS level of its own, and its sound goes

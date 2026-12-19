@@ -19,7 +19,7 @@ guest's properties name the bridge `libdsa_native_bridge.so`, whatever the trans
 so the image adds that name as a link to the bridge library. Each binfmt_misc rule names its
 runner where the guest binds it, under /system/bin/dsa-arm-translation.
 
-    uv run dsa/guest/arm-translation/make-package.py --bundle <bundle dir> \\
+    uv run subsystems/dsa/guest/arm-translation/make-package.py --bundle <bundle dir> \\
         --name Digitalis --version <version> [--library libberberis_arm64.so] \\
         [--license Apache-2.0] --out <package dir> [--mkfs-erofs mkfs.erofs]
 

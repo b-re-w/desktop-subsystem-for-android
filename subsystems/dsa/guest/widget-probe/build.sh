@@ -4,7 +4,7 @@
 # zipalign, and apksigner with a throwaway key made for the build. The probe is a test app
 # only; nothing ships it.
 #
-#   dsa/guest/widget-probe/build.sh [out dir]
+#   subsystems/dsa/guest/widget-probe/build.sh [out dir]
 #
 # Needs ANDROID_HOME (or ANDROID_SDK_ROOT) with a platform of API 34 or later and build
 # tools, and a JDK (javac, jar, keytool). The APK is <out dir>/dsa-widget-probe.apk; the

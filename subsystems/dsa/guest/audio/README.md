@@ -32,7 +32,7 @@ records reaches apps that record, through the same port.
 
 While the host is not there (the user signed out, the window manager restarts), the
 stream's sound is dropped. The module connects again when the host says it listens on its
-device ports again (`dsa/guest/device_ports`), never on a timer. The guest plays on, silent,
+device ports again (`subsystems/dsa/guest/device_ports`), never on a timer. The guest plays on, silent,
 and nothing in it waits. While the stream is connected, nothing wakes but its sound.
 
 ## Volume
@@ -80,13 +80,13 @@ configuration and the effects. It makes a module for each one its policy file
 (`/vendor/etc/audio_policy_configuration.xml`) lists, so `make-image.py` removes the
 primary module from that file, and `dsa-audio` alone registers `IModule/default`, which the
 APEX's manifest already declares. It runs in the audio HAL's domain
-(`hal_audio_default`), and `dsa/guest/image/sepolicy/audio.cil` lets that domain reach the
+(`hal_audio_default`), and `subsystems/dsa/guest/image/sepolicy/audio.cil` lets that domain reach the
 host over vsock.
 
 ## Building
 
 ```
-dsa/guest/audio/build.sh .scratch .scratch/build-audio
+subsystems/dsa/guest/audio/build.sh .scratch .scratch/build-audio
 ```
 
 It fetches the pinned AIDL definitions and headers (`fetch.sh`), generates the binder code
@@ -94,5 +94,5 @@ with the Android SDK's `aidl`, and builds with the NDK, as the hwcomposer does. 
 the parts that run without binder build on the build machine:
 
 ```
-dsa/guest/audio/test.sh
+subsystems/dsa/guest/audio/test.sh
 ```

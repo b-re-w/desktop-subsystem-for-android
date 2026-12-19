@@ -108,6 +108,6 @@ before the patches changed. Each patch begins with what it changes and why.
 | `build-digitalis.sh` | Builds the same pins in a full Digitalis tree, in Digitalis' own container. It needs a full AOSP build's disk and hours |
 
 ```
-uv run dsa/guest/arm-translation/update-lock.py --missing
+uv run subsystems/dsa/guest/arm-translation/update-lock.py --missing
 dsa arm-translation install <folder with arm-translation.json and system.img>
 ```

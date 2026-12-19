@@ -20,12 +20,12 @@ if(NOT DEFINED SCRATCH_DIR OR NOT DEFINED AIDL_GEN_DIR)
     message(FATAL_ERROR "run build.sh, which sets SCRATCH_DIR and AIDL_GEN_DIR")
 endif()
 
-get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 set(BINDER_NDK "${SCRATCH_DIR}/binder_ndk/libs/binder/ndk")
 set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
 # The platform calls a HAL service makes, which the NDK's libbinder_ndk.so leaves out; the
 # hwcomposer's stand-in lists them.
-set(PLATFORM_STUB "${REPO_DIR}/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
+set(PLATFORM_STUB "${REPO_DIR}/subsystems/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
 
 # protobuf-lite 3.21.12, for the generated sensor port codec.
 set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -73,7 +73,7 @@ file(GLOB_RECURSE COMMON_AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/and
 
 add_executable(dsa-sensors
     src/main.cpp
-    ${REPO_DIR}/dsa/guest/device_ports/system_port_news.cpp
+    ${REPO_DIR}/subsystems/dsa/guest/device_ports/system_port_news.cpp
     src/sensors_service.cpp
     src/sensor_table.cpp
     src/sensor_messages.cpp
@@ -90,7 +90,7 @@ add_executable(dsa-sensors
 file(GLOB DSA_SENSORS_SOURCES CONFIGURE_DEPENDS src/*.cpp)
 set_source_files_properties(${DSA_SENSORS_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
 
-target_include_directories(dsa-sensors PRIVATE src ${REPO_DIR}/dsa/guest/device_ports)
+target_include_directories(dsa-sensors PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports)
 target_include_directories(dsa-sensors SYSTEM PRIVATE
     ${AIDL_GEN_DIR}/include
     ${BINDER_NDK}/include_cpp

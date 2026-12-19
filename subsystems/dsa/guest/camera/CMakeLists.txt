@@ -20,11 +20,11 @@ if(NOT DEFINED SCRATCH_DIR OR NOT DEFINED AIDL_GEN_DIR)
     message(FATAL_ERROR "run build.sh, which sets SCRATCH_DIR and AIDL_GEN_DIR")
 endif()
 
-get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 set(BINDER_NDK "${SCRATCH_DIR}/camera_native/libs/binder/ndk")
 set(CAMERA_MEDIA "${SCRATCH_DIR}/camera_media")
 set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
-set(PLATFORM_STUB "${REPO_DIR}/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
+set(PLATFORM_STUB "${REPO_DIR}/subsystems/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
 set(NATIVEWINDOW_PLATFORM_STUB "${CMAKE_CURRENT_SOURCE_DIR}/nativewindow_platform_stub.c")
 
 # protobuf-lite 3.21.12, for the generated camera port codec.
@@ -94,13 +94,13 @@ add_executable(dsa-camera
     src/host_link.cpp
     src/list_follower.cpp
     src/camera_messages.cpp
-    ${REPO_DIR}/dsa/guest/device_ports/system_port_news.cpp
+    ${REPO_DIR}/subsystems/dsa/guest/device_ports/system_port_news.cpp
     ${PLATFORM_SOURCES}
     ${AIDL_SOURCES}
     ${PROTOCOL_CPP}/control.pb.cc
 )
 
-target_include_directories(dsa-camera PRIVATE src ${REPO_DIR}/dsa/graphics/include ${REPO_DIR}/dsa/guest/device_ports)
+target_include_directories(dsa-camera PRIVATE src ${REPO_DIR}/dsa/graphics/include ${REPO_DIR}/subsystems/dsa/guest/device_ports)
 # The shims go first, so they stand in for the platform's headers.
 target_include_directories(dsa-camera SYSTEM BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim)
 target_include_directories(dsa-camera SYSTEM PRIVATE

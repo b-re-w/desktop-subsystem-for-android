@@ -107,8 +107,8 @@
 //! Runs when CI gives it what it needs: `DSA_CROSVM` names the crosvm to run,
 //! `DSA_WIDGET_TEST_IMAGE` the image folder built from the commit under test (made with a
 //! default ARM translation package), `DSA_ARM_PROBE` the ARM probe APK
-//! (`dsa/guest/arm-probe/build.sh`), `DSA_GMS_PROBE` the Play services probe APK
-//! (`dsa/guest/gms-probe/build.sh`), `DSA_WIDGET_TEST_KERNEL` the kernel to boot it with when
+//! (`subsystems/dsa/guest/arm-probe/build.sh`), `DSA_GMS_PROBE` the Play services probe APK
+//! (`subsystems/dsa/guest/gms-probe/build.sh`), `DSA_WIDGET_TEST_KERNEL` the kernel to boot it with when
 //! the folder carries none, and `DSA_ADB` the adb to reach the guest with (`adb` on the path
 //! when not set). It needs `/dev/kvm` and `/dev/vhost-vsock`. What it read stays in its folder
 //! (`/tmp/overlays-test-<pid>`) for the job to keep.
@@ -252,7 +252,7 @@ const OVERLAY_TYPES: &[&str] = &[
     "system_lib_file",
     "system_file",
 ];
-/// The ARM probe (`dsa/guest/arm-probe`): its package, the activity that starts it, the tag it
+/// The ARM probe (`subsystems/dsa/guest/arm-probe`): its package, the activity that starts it, the tag it
 /// logs with, and the line its ARM64 code logs once it ran.
 const PROBE_PACKAGE: &str = "io.github.thisisthepy.dsa.armprobe";
 const PROBE_ACTIVITY: &str = "io.github.thisisthepy.dsa.armprobe/android.app.NativeActivity";
@@ -294,9 +294,10 @@ const PLAY_FEATURES: &[&str] = &[
     "android.software.home_screen",
     "android.software.input_methods",
 ];
-/// The Play services probe (`dsa/guest/gms-probe`): an app named as Google Play services that
+/// The Play services probe (`subsystems/dsa/guest/gms-probe`): an app named as Google Play services that
 /// declares the services the agent keeps off on a desktop, and [GMS_KEPT], which it leaves on.
-const GMS_PROBE_MANIFEST: &str = include_str!("../../../../guest/gms-probe/AndroidManifest.xml");
+const GMS_PROBE_MANIFEST: &str =
+    include_str!("../../../../../subsystems/dsa/guest/gms-probe/AndroidManifest.xml");
 const GMS_PACKAGE: &str = "com.google.android.gms";
 /// Play services' push service, which the agent must leave on.
 const GMS_KEPT: &str = "com.google.android.gms.gcm.GcmService";
@@ -2226,13 +2227,13 @@ fn fr25_fr32_the_translation_and_google_apps_images_are_laid_over_the_booted_sys
         .map(PathBuf::from)
         .filter(|apk| apk.is_file())
         .expect(
-            "DSA_ARM_PROBE names no ARM probe APK (dsa/guest/arm-probe/build.sh), so no ARM app can be started",
+            "DSA_ARM_PROBE names no ARM probe APK (subsystems/dsa/guest/arm-probe/build.sh), so no ARM app can be started",
         );
     let gms_probe = std::env::var_os("DSA_GMS_PROBE")
         .map(PathBuf::from)
         .filter(|apk| apk.is_file())
         .expect(
-            "DSA_GMS_PROBE names no Play services probe APK (dsa/guest/gms-probe/build.sh), so the agent's handling of Play services cannot be checked",
+            "DSA_GMS_PROBE names no Play services probe APK (subsystems/dsa/guest/gms-probe/build.sh), so the agent's handling of Play services cannot be checked",
         );
     let adb_program = std::env::var_os("DSA_ADB")
         .map(PathBuf::from)

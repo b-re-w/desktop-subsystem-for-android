@@ -2,7 +2,7 @@
 # Builds Digitalis, the open source (Apache-2.0) ARM64 to x86_64 translator built on AOSP's
 # Berberis, at a pinned revision, and leaves its binary bundle where make-package.py takes it.
 #
-#   dsa/guest/arm-translation/build-digitalis.sh [<work dir>]
+#   subsystems/dsa/guest/arm-translation/build-digitalis.sh [<work dir>]
 #
 # The work dir defaults to .scratch/digitalis in this repository. Nothing is vendored: the
 # Digitalis manifest pulls an AOSP tree of its own (several hundred GB once built), and the
@@ -11,14 +11,14 @@
 # "Translator build" workflow builds the same pins in a reduced tree on a hosted runner
 # (.github/scripts/translator/). Then:
 #
-#   uv run dsa/guest/arm-translation/make-package.py \
+#   uv run subsystems/dsa/guest/arm-translation/make-package.py \
 #       --bundle .scratch/digitalis/digitalis/dist/digitalis-prebuilts \
 #       --name Digitalis --version <revision> --out .scratch/arm-translation-package
 #   dsa arm-translation install .scratch/arm-translation-package
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$HERE/../../.." && pwd)"
+REPO="$(cd "$HERE/../../../.." && pwd)"
 WORK="${1:-$REPO/.scratch/digitalis}"
 
 for tool in repo git docker jq uv; do

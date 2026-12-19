@@ -15,20 +15,20 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[2]
+REPO = HERE.parents[3]
 BASE = HERE / "patches/frameworks/base"
 COMMITS = {"android16": "45034f0663f960d9ee5fb0a101a4732b71f6e2f4",
            "android17": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d"}
 WIDGETS = "core/java/android/widget"
 INPUT = "services/core/java/com/android/server/input/InputManagerService.java"
-MOUSE_SOURCE = "dsa/guest/channeld/src/guest_mouse.rs"
-AGENT_MOUSE = "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/input/GuestMouse.kt"
-INJECTOR = "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/AndroidInputInjector.kt"
+MOUSE_SOURCE = "subsystems/dsa/guest/channeld/src/guest_mouse.rs"
+AGENT_MOUSE = "subsystems/dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/input/GuestMouse.kt"
+INJECTOR = "subsystems/dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/AndroidInputInjector.kt"
 
 
 def versions():
-    """Every Android release DSA ships an image of, as dsa/android-versions.json lists them."""
-    majors = json.loads((REPO / "dsa/android-versions.json").read_text(encoding="utf-8"))["supported_majors"]
+    """Every Android release DSA ships an image of, as subsystems/dsa/android-versions.json lists them."""
+    majors = json.loads((REPO / "subsystems/dsa/android-versions.json").read_text(encoding="utf-8"))["supported_majors"]
     return [f"android{major}" for major in majors]
 
 

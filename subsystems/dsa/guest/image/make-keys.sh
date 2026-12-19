@@ -6,7 +6,7 @@
 # CI makes a throwaway set for each test run. A release uses the project's own set, kept
 # as a repository secret and never in the repository.
 #
-#   dsa/guest/image/make-keys.sh .scratch/image-keys
+#   subsystems/dsa/guest/image/make-keys.sh .scratch/image-keys
 set -euo pipefail
 dir="${1:?usage: make-keys.sh <dir>}"
 subject="${DSA_KEY_SUBJECT:-/C=KR/O=thisisthepy/CN=Desktop Subsystem for Android}"

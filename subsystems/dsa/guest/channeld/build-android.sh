@@ -2,7 +2,7 @@
 # Builds dsa-channeld for the x86_64 or arm64 guest (DSA_GUEST_ARCH, x86_64 by default) with
 # the Android NDK and checks the result.
 #
-#   ANDROID_NDK_HOME=/path/to/ndk dsa/guest/channeld/build-android.sh <out dir>
+#   ANDROID_NDK_HOME=/path/to/ndk subsystems/dsa/guest/channeld/build-android.sh <out dir>
 #
 # The binary links only against the C library and the dynamic loader, which every vendor
 # process may use, and is stripped. It opens the NDK binder (libbinder_ndk.so, which a

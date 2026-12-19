@@ -4,7 +4,7 @@
 and health HAL (`android.hardware.health`, version 3). `dsa-fingerprint`, built beside them, is
 its fingerprint HAL (`android.hardware.biometrics.fingerprint`, version 4). They replace Cuttlefish's example power
 HAL and its made-up battery. Both reach the host through `dsa-channeld`'s binder service, with
-the client the GNSS and Bluetooth HALs share (`dsa/guest/channel_link/`): each subscribes each
+the client the GNSS and Bluetooth HALs share (`subsystems/dsa/guest/channel_link/`): each subscribes each
 time the service manager reports the daemon registered, and never looks for it on a timer.
 
 ## Power
@@ -65,7 +65,7 @@ answers with an error until the next boot.
 - `test.sh` builds and runs the rules on the build machine: the messages against the protocol
   vectors, the battery for each host power, the modes and boosts taken, and the fingerprint
   HAL's shared HMAC key and tokens against values computed apart from it.
-- `dsa/guest/channel_link/test.sh` tests how they reach `dsa-channeld`, against fake daemons.
+- `subsystems/dsa/guest/channel_link/test.sh` tests how they reach `dsa-channeld`, against fake daemons.
 
 `make-image.py --power-hal <out>` installs them, with their init scripts, VINTF fragments and
 labels (`hal_power_default`, `hal_health_default`, `dsa_fingerprint`), declares the

@@ -1,11 +1,11 @@
 """Applies DSA's patches to the translator for one Android version, in a tree fetch-source.py
 made or in a full Digitalis checkout.
 
-    uv run dsa/guest/arm-translation/apply-patches.py --android android17 --top <tree>
-    uv run dsa/guest/arm-translation/apply-patches.py --android android17 --top <tree> --check
+    uv run subsystems/dsa/guest/arm-translation/apply-patches.py --android android17 --top <tree>
+    uv run subsystems/dsa/guest/arm-translation/apply-patches.py --android android17 --top <tree> --check
 
 Each patches/<project>/<android>/NNNN-*.patch applies with `git apply` in <tree>/<project>, in
-order, the same way the framework build applies its own (dsa/guest/framework/apply-patches.py,
+order, the same way the framework build applies its own (subsystems/dsa/guest/framework/apply-patches.py,
 whose code this runs). A patch that does not apply exactly stops it: a patch applied in part,
 or with fuzz to other source than it was made for, is not the change that was reviewed. With
 --check nothing is changed. <tree>/.dsa-translator-patches.json then lists what was applied.

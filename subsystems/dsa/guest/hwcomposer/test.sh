@@ -2,7 +2,7 @@
 # Builds and runs the hwcomposer's tests on the build machine: the rules that split the
 # display into per-task frames, and its channel messages against the protocol vectors.
 #
-#   dsa/guest/hwcomposer/test.sh
+#   subsystems/dsa/guest/hwcomposer/test.sh
 #
 # Needs a C++17 compiler and the protobuf-lite headers and library of the same version as
 # the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev).
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../../dsx/protocol" && pwd)"
+protocol="$(cd "$here/../../../../dsx/protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
 flags=(-std=c++17 -Wall -Wextra -Werror -I"$here/src")
@@ -44,11 +44,11 @@ mkdir -p "$out"
     "$here/src/frame_pipeline.cpp" "$here/tests/frame_pipeline_test.cpp" -pthread -o "$out/frame_pipeline_test"
 "$out/frame_pipeline_test"
 
-"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../graphics/include" \
+"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../../../dsa/graphics/include" \
     "$here/tests/shared_color_buffer_test.cpp" -o "$out/shared_color_buffer_test"
 "$out/shared_color_buffer_test"
 
-"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../graphics/include" \
+"$cxx" "${flags[@]}" -I"$here/tests" -I"$here/../../../../dsa/graphics/include" \
     "$here/src/cpu_upload_policy.cpp" "$here/tests/cpu_upload_policy_test.cpp" \
     -o "$out/cpu_upload_policy_test"
 "$out/cpu_upload_policy_test"

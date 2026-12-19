@@ -3,7 +3,7 @@
 # Bluetooth, GNSS, power and health HALs share: when they subscribe to the control channel
 # daemon, against fake daemons on a real thread.
 #
-#   dsa/guest/channel_link/test.sh
+#   subsystems/dsa/guest/channel_link/test.sh
 #
 # Needs a C++17 compiler. Output goes to the ignored build/ folder beside this script.
 set -euo pipefail
@@ -15,7 +15,7 @@ cxx="${CXX:-c++}"
 client="$here/channel_client.cpp"
 failed=0
 
-# The programs that reach the daemon, each by its folder under dsa/guest.
+# The programs that reach the daemon, each by its folder under subsystems/dsa/guest.
 users=(hwcomposer bluetooth gnss power)
 
 # Every channel client in the guest: the shared one, and any a program still keeps of its own,
@@ -68,12 +68,12 @@ fr3_fr26_pr4_every_hal_builds_the_one_channel_client() {
     local ok=0 user
     for user in "${users[@]}"; do
         if [[ -e "$guest/$user/src/channel_client.cpp" || -e "$guest/$user/src/channel_link.cpp" ]]; then
-            echo "dsa/guest/$user keeps its own channel client; it must build dsa/guest/channel_link" >&2
+            echo "subsystems/dsa/guest/$user keeps its own channel client; it must build subsystems/dsa/guest/channel_link" >&2
             ok=1
         fi
-        if ! grep -q 'dsa/guest/channel_link/channel_client.cpp' "$guest/$user/CMakeLists.txt" ||
-            ! grep -q 'dsa/guest/channel_link/channel_link.cpp' "$guest/$user/CMakeLists.txt"; then
-            echo "dsa/guest/$user/CMakeLists.txt does not build dsa/guest/channel_link" >&2
+        if ! grep -q 'subsystems/dsa/guest/channel_link/channel_client.cpp' "$guest/$user/CMakeLists.txt" ||
+            ! grep -q 'subsystems/dsa/guest/channel_link/channel_link.cpp' "$guest/$user/CMakeLists.txt"; then
+            echo "subsystems/dsa/guest/$user/CMakeLists.txt does not build subsystems/dsa/guest/channel_link" >&2
             ok=1
         fi
     done

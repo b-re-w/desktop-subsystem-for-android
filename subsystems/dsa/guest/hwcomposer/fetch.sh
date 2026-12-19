@@ -7,13 +7,13 @@
 # - the protobuf-lite runtime matching the protoc that generated dsx/protocol/cpp/generated;
 # - the gfxstream guest sources (through dsa/graphics/fetch.sh), for renderControl.
 #
-#   dsa/guest/hwcomposer/fetch.sh [scratch dir]
+#   subsystems/dsa/guest/hwcomposer/fetch.sh [scratch dir]
 #
 # None of it is kept in Git; a build always starts here so it cannot pick up another
 # upstream revision by accident.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 scratch_arg="${1:-$root/.scratch}"
 mkdir -p "$scratch_arg"
 scratch="$(cd "$scratch_arg" && pwd)"

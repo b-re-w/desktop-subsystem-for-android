@@ -17,17 +17,17 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parents[2]
+REPO = HERE.parents[3]
 BASE = HERE / "patches/frameworks/base"
 COMMITS = {"android16": "45034f0663f960d9ee5fb0a101a4732b71f6e2f4",
            "android17": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d"}
 SESSION = "services/core/java/com/android/server/pm/VerifyingSession.java"
-AGENT_MANIFEST = REPO / "dsa/guest/agent/src/main/AndroidManifest.xml"
+AGENT_MANIFEST = REPO / "subsystems/dsa/guest/agent/src/main/AndroidManifest.xml"
 
 
 def versions():
-    """Every Android release DSA ships an image of, as dsa/android-versions.json lists them."""
-    majors = json.loads((REPO / "dsa/android-versions.json").read_text(encoding="utf-8"))["supported_majors"]
+    """Every Android release DSA ships an image of, as subsystems/dsa/android-versions.json lists them."""
+    majors = json.loads((REPO / "subsystems/dsa/android-versions.json").read_text(encoding="utf-8"))["supported_majors"]
     return [f"android{major}" for major in majors]
 
 

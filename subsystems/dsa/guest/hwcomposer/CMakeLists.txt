@@ -19,15 +19,15 @@ if(NOT DEFINED SCRATCH_DIR OR NOT DEFINED AIDL_GEN_DIR)
     message(FATAL_ERROR "run build.sh, which sets SCRATCH_DIR and AIDL_GEN_DIR")
 endif()
 
-get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 set(GFXSTREAM_GUEST "${SCRATCH_DIR}/gfxstream/guest")
 set(MESA_GUEST "${SCRATCH_DIR}/mesa3d/src/gfxstream/guest")
 set(BINDER_NDK "${SCRATCH_DIR}/binder_ndk/libs/binder/ndk")
 set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
 # How the guest's HALs reach dsa-channeld, shared with the Bluetooth, GNSS, power and health HALs.
 set(CHANNEL_LINK_SOURCES
-    ${REPO_DIR}/dsa/guest/channel_link/channel_client.cpp
-    ${REPO_DIR}/dsa/guest/channel_link/channel_link.cpp)
+    ${REPO_DIR}/subsystems/dsa/guest/channel_link/channel_client.cpp
+    ${REPO_DIR}/subsystems/dsa/guest/channel_link/channel_link.cpp)
 
 # protobuf-lite 3.21.12, for the generated control channel codec.
 set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -105,8 +105,8 @@ add_executable(dsa-hwcomposer
 
 target_include_directories(dsa-hwcomposer PRIVATE
     src
-    ${REPO_DIR}/dsa/guest/channel_link
-    ${REPO_DIR}/dsa/guest/device_ports
+    ${REPO_DIR}/subsystems/dsa/guest/channel_link
+    ${REPO_DIR}/subsystems/dsa/guest/device_ports
     ${REPO_DIR}/dsa/graphics/include
 )
 # Fetched and generated headers, whose warnings are not ours to fix.

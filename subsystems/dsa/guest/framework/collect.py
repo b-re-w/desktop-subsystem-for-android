@@ -1,6 +1,6 @@
 """Collects what the framework build made into the folder make-image.py --framework takes.
 
-    uv run dsa/guest/framework/collect.py --android android17 --arch x86_64 \\
+    uv run subsystems/dsa/guest/framework/collect.py --android android17 --arch x86_64 \\
         --product-out <tree>/out/target/product/dsa_framework --top <tree> --out <folder>
 
 The folder holds each file under its target_files name (SYSTEM/bin/surfaceflinger, ...) and
@@ -19,7 +19,7 @@ two come together or not at all: the window manager in one calls the other's new
 The Framework build makes the native files and services.jar in separate jobs, which run at the
 same time, so it collects the native files first and adds the jar to that folder afterwards:
 
-    uv run dsa/guest/framework/collect.py --add-services <services folder> --out <folder>
+    uv run subsystems/dsa/guest/framework/collect.py --add-services <services folder> --out <folder>
 
 The folder is then the same as one collected with --services.
 """

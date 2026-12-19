@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import framework_lock  # noqa: E402
 
-REPO = HERE.parents[2]
+REPO = HERE.parents[3]
 STAND_INS = REPO / ".github/scripts/framework/stand-ins"
 
 
@@ -1443,7 +1443,7 @@ class KeyMintLockTests(unittest.TestCase):
             self.assertIn('+pub const UNLOCKED_BOOT_KEYS_FILE: &str = "/dev/dsa_keymint/upgrade_unlocked_boot_keys";',
                           patch)
             self.assertIn("+    fn upgrades_unlocked_boot_keys(&self) -> Result<bool, Error> {", patch)
-        channeld = (REPO / "dsa/guest/channeld/src/keymint_key.rs").read_text(encoding="utf-8")
+        channeld = (REPO / "subsystems/dsa/guest/channeld/src/keymint_key.rs").read_text(encoding="utf-8")
         self.assertIn('pub const UNLOCKED_BOOT_KEYS_FILE_NAME: &str = "upgrade_unlocked_boot_keys";', channeld)
         host = (REPO / "dsa/host/core/src/verified_boot/mod.rs").read_text(encoding="utf-8")
         key = 'pub const UNLOCKED_BOOT_KEYS_BOOTCONFIG: &str = "androidboot.dsa.keymint.unlocked_boot_keys";'
@@ -1471,7 +1471,7 @@ class WorkflowTests(unittest.TestCase):
         dev = find[find.index('if [[ "$DEV_BUILD" == true ]]'):find.index("wanted=()")]
         # The newest supported Android's files of the architecture asked for, from the job
         # framework.yml names so.
-        self.assertIn('android="android$(jq \'.supported_majors | max\' dsa/android-versions.json)"', dev)
+        self.assertIn('android="android$(jq \'.supported_majors | max\' subsystems/dsa/android-versions.json)"', dev)
         self.assertIn('name="framework-$android-$DEV_ARCH-', dev)
         # The job that keeps the artifact once services.jar has joined the native files.
         self.assertIn('job="Pack the framework files (ubuntu-24.04, $android, $DEV_ARCH)"', dev)

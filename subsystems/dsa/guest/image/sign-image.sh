@@ -6,7 +6,7 @@
 # images, which the same key signs. make-image.py signs what it makes; run this again after
 # anything changes image.json (dsa-release direct-mapped records the system disk's hashes in it).
 #
-#   dsa/guest/image/sign-image.sh <image-dir> <keys>
+#   subsystems/dsa/guest/image/sign-image.sh <image-dir> <keys>
 set -euo pipefail
 dir="${1:?usage: sign-image.sh <image-dir> <keys>}"
 keys="${2:?usage: sign-image.sh <image-dir> <keys>}"

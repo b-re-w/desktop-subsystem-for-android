@@ -7,14 +7,14 @@
 # - the protobuf-lite runtime matching the protoc that generated dsx/protocol/cpp/generated;
 # - BoringSSL's headers, for the platform's libcrypto, which the HAL links for LE pairing.
 #
-#   dsa/guest/bluetooth/fetch.sh [scratch dir]
+#   subsystems/dsa/guest/bluetooth/fetch.sh [scratch dir]
 #
 # None of it is kept in Git; a build always starts here so it cannot pick up another
 # upstream revision by accident. The binder headers and protobuf are the same checkouts the
 # power HAL uses.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 scratch_arg="${1:-$root/.scratch}"
 mkdir -p "$scratch_arg"
 scratch="$(cd "$scratch_arg" && pwd)"

@@ -21,11 +21,11 @@ if(NOT DEFINED SCRATCH_DIR OR NOT DEFINED AIDL_GEN_DIR)
     message(FATAL_ERROR "run build.sh, which sets SCRATCH_DIR and AIDL_GEN_DIR")
 endif()
 
-get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 set(BINDER_NDK "${SCRATCH_DIR}/codec2_native/libs/binder/ndk")
 set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
 set(AV "${SCRATCH_DIR}/codec2_av/media")
-set(PLATFORM_STUB "${REPO_DIR}/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
+set(PLATFORM_STUB "${REPO_DIR}/subsystems/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
 
 # protobuf-lite 3.21.12, for the generated video port codec.
 set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -86,7 +86,7 @@ set_source_files_properties(${PLATFORM_SOURCES} ${AIDL_SOURCES} PROPERTIES COMPI
 
 add_executable(dsa-codec2
     src/main.cpp
-    ${REPO_DIR}/dsa/guest/device_ports/system_port_news.cpp
+    ${REPO_DIR}/subsystems/dsa/guest/device_ports/system_port_news.cpp
     src/store.cpp
     src/component.cpp
     src/decoder_interface.cpp
@@ -109,7 +109,7 @@ add_executable(dsa-codec2
     ${PROTOCOL_CPP}/control.pb.cc
 )
 
-target_include_directories(dsa-codec2 PRIVATE src ${REPO_DIR}/dsa/guest/device_ports)
+target_include_directories(dsa-codec2 PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports)
 # The shims go first, so they stand in for the platform libraries' headers.
 target_include_directories(dsa-codec2 SYSTEM BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shim)
 target_include_directories(dsa-codec2 SYSTEM PRIVATE

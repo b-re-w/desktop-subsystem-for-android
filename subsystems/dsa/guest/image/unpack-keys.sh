@@ -2,7 +2,7 @@
 # Restores the Android key set from the parts pack-keys.sh made, handed over as the
 # environment variables DSA_ANDROID_KEYS_1 to DSA_ANDROID_KEYS_3.
 #
-#   dsa/guest/image/unpack-keys.sh <keys>
+#   subsystems/dsa/guest/image/unpack-keys.sh <keys>
 set -euo pipefail
 keys="${1:?usage: unpack-keys.sh <keys>}"
 

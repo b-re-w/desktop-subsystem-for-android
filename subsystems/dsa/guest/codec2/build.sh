@@ -2,7 +2,7 @@
 # Builds dsa-codec2, the guest's Codec 2.0 HAL for video decoding on the host's GPU, for
 # x86_64 or arm64 Android (DSA_GUEST_ARCH) with the NDK.
 #
-#   dsa/guest/codec2/build.sh [scratch dir] [output dir]
+#   subsystems/dsa/guest/codec2/build.sh [scratch dir] [output dir]
 #
 # It fetches the pinned sources (fetch.sh), generates the binder code for the Codec 2.0 HAL
 # with the Android SDK's aidl, and builds with CMake. The binary lands at
@@ -22,7 +22,7 @@ case "$guest_arch" in
 esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../../.." && pwd)"
+root="$(cd "$here/../../../.." && pwd)"
 scratch_arg="${1:-$root/.scratch}"
 mkdir -p "$scratch_arg"
 scratch="$(cd "$scratch_arg" && pwd)"

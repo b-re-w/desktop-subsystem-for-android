@@ -1,5 +1,5 @@
 //! The binder interface the daemon serves, as `aidl` generates it from
-//! `dsa/guest/aidl/io/github/thisisthepy/dsa/channel/`.
+//! `subsystems/dsa/guest/aidl/io/github/thisisthepy/dsa/channel/`.
 //!
 //! The daemon implements the interface by hand over the NDK binder instead of from
 //! generated code, so these values have to be exactly what the generated Java and NDK

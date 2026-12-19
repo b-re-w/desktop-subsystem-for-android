@@ -1,8 +1,8 @@
 """Applies DSA's patches for one Android version to a tree fetch-source.py made.
 
-    uv run dsa/guest/framework/apply-patches.py --android android17 --top <tree>
-    uv run dsa/guest/framework/apply-patches.py --android android17 --top <tree> --check
-    uv run dsa/guest/framework/apply-patches.py --android android17 --top <tree> --native
+    uv run subsystems/dsa/guest/framework/apply-patches.py --android android17 --top <tree>
+    uv run subsystems/dsa/guest/framework/apply-patches.py --android android17 --top <tree> --check
+    uv run subsystems/dsa/guest/framework/apply-patches.py --android android17 --top <tree> --native
 
 Each patches/<project>/<android>/NNNN-*.patch applies with `git apply` in <tree>/<project>, in
 order. A patch that does not apply exactly stops it: a patch applied in part, or with fuzz to

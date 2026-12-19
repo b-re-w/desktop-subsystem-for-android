@@ -286,7 +286,7 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
 - **Battery saver.** The host sends its power (`PowerState`): AC or battery, the charge,
   whether it charges, battery saver. The agent follows only battery saver
   (`PowerManager.setPowerSaveModeEnabled`). The battery itself is the guest's health HAL's
-  (`dsa/guest/power`), which hears the same frame and which Android's battery service follows;
+  (`subsystems/dsa/guest/power`), which hears the same frame and which Android's battery service follows;
   a host without a battery is a full battery on AC power there. The agent never runs the
   battery service's `battery set` command, because the service stops following the HAL once
   anything does. The health HAL cannot turn battery saver on or off, so that part stays here.
@@ -307,7 +307,7 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   is asked; the host's own microphone privacy settings apply there. A host that cannot
   answer fails the request at once, so no app waits.
 - **Sound volume.** The host's volume mixer is the only place the guest's sound is turned
-  down: the audio module sends every output at full scale (see `dsa/guest/audio`). The agent
+  down: the audio module sends every output at full scale (see `subsystems/dsa/guest/audio`). The agent
   registers an audio policy (`MODIFY_AUDIO_ROUTING`) and gives each app with a window an app
   output of its own, by attaching a mix whose rule matches the app's uid and which plays on
   that output's bus device (`dsa_app_0` to `dsa_app_7`). It tells the host which app each
@@ -323,7 +323,7 @@ nothing. Its one activity is the guest's home, which draws nothing (see "The hom
   app that had a window longest ago and plays nothing gives its output up. An app without one
   plays on the shared output, DSA's line in the mixer, which has a volume of its own.
 - **The channel.** It reaches the host through the control daemon's binder service,
-  `io.github.thisisthepy.dsa.channel.IChannel/default` (`dsa/guest/aidl/`). It asks the
+  `io.github.thisisthepy.dsa.channel.IChannel/default` (`subsystems/dsa/guest/aidl/`). It asks the
   service manager to tell it each time that service is registered, which it does at once if
   the daemon is up and again each time init starts the daemon. It subscribes then, and sends
   every app task again on each new connection. It hears the daemon's death through
@@ -446,7 +446,7 @@ pixels with the others (beside three such tasks, the bottom right corner, over a
 the third) and the agent logs a warning. Tasks that only partly overlap still get frames
 of their own, because neither holds the other's surface, but a touch in the shared part
 goes to the upper task. A bigger guest display holds more tasks
-(`androidboot.dsa.display_width` and `display_height`, in `dsa/guest/hwcomposer/`).
+(`androidboot.dsa.display_width` and `display_height`, in `subsystems/dsa/guest/hwcomposer/`).
 
 ## Installed apps
 
@@ -885,7 +885,7 @@ A platform app may use framework interfaces the SDK does not publish. The agent 
 `hidden-api/` declares the classes the agent links against. It is compile-only: at run time
 the classes are the guest's own.
 
-The channel's binder classes are generated at build time from `dsa/guest/aidl/` as a stable
+The channel's binder classes are generated at build time from `subsystems/dsa/guest/aidl/` as a stable
 (VINTF) interface. The generated stubs call `Binder.markVintfStability()`, which the SDK
 lacks; the build points that call at `VintfStability.mark()`, which reaches the same method.
 The protocol messages come from the generated Java codec in `dsx/protocol/java/`.

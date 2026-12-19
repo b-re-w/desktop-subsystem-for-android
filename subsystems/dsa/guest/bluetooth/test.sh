@@ -3,9 +3,9 @@
 # the protocol vectors, what the virtual controller answers Android's stack as it starts, an
 # app's scan, GATT, RFCOMM and pairing through it to a fake host. When it subscribes to the
 # control channel daemon is tested with the other HALs that share it, by
-# dsa/guest/channel_link/test.sh.
+# subsystems/dsa/guest/channel_link/test.sh.
 #
-#   dsa/guest/bluetooth/test.sh
+#   subsystems/dsa/guest/bluetooth/test.sh
 #
 # Needs a C++17 compiler, the protobuf-lite headers and library of the same version as
 # the protoc that generated dsx/protocol/cpp/generated (Debian: libprotobuf-dev), and OpenSSL's
@@ -17,7 +17,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-protocol="$(cd "$here/../../../dsx/protocol" && pwd)"
+protocol="$(cd "$here/../../../../dsx/protocol" && pwd)"
 out="$here/build/test"
 cxx="${CXX:-c++}"
 flags=(-std=c++17 -Wall -Wextra -Werror -DOPENSSL_SUPPRESS_DEPRECATED -I"$here/src")

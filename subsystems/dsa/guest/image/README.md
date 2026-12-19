@@ -31,16 +31,16 @@ default is x86_64. The arm64 guest runs no 32-bit ARM code, because the target h
 | `sepolicy/` | Policy added to the image: vsock for graphics, the control daemon's domain and binder service, the memory controls (`memory.cil`), the audio module's socket to the host (`audio.cil`), and what the agent needs to force Doze (`agent.cil`) |
 
 ```
-dsa/guest/image/fetch.sh 17
-dsa/guest/image/make-keys.sh .scratch/image-keys
-ANDROID_NDK_HOME=/path/to/ndk dsa/guest/channeld/build-android.sh .scratch/channeld
-dsa/guest/hwcomposer/build.sh .scratch .scratch/build-hwcomposer
-dsa/guest/audio/build.sh .scratch .scratch/build-audio
-(cd dsa/guest/agent && ./kotlin do assembleRelease)
-uv run dsa/guest/image/make-image.py --major 17 --keys .scratch/image-keys --channeld .scratch/channeld/dsa-channeld \
+subsystems/dsa/guest/image/fetch.sh 17
+subsystems/dsa/guest/image/make-keys.sh .scratch/image-keys
+ANDROID_NDK_HOME=/path/to/ndk subsystems/dsa/guest/channeld/build-android.sh .scratch/channeld
+subsystems/dsa/guest/hwcomposer/build.sh .scratch .scratch/build-hwcomposer
+subsystems/dsa/guest/audio/build.sh .scratch .scratch/build-audio
+(cd subsystems/dsa/guest/agent && ./kotlin do assembleRelease)
+uv run subsystems/dsa/guest/image/make-image.py --major 17 --keys .scratch/image-keys --channeld .scratch/channeld/dsa-channeld \
     --hwcomposer .scratch/build-hwcomposer/dsa-hwcomposer --audio .scratch/build-audio/dsa-audio \
-    --agent dsa/guest/agent/build/outputs/apk/release/dsa-agent-release-unsigned.apk
-uv run dsa/guest/image/check-image.py dsa/target/image/17.0.0-16373615 .scratch/image-keys
+    --agent subsystems/dsa/guest/agent/build/outputs/apk/release/dsa-agent-release-unsigned.apk
+uv run subsystems/dsa/guest/image/check-image.py dsa/target/image/17.0.0-16373615 .scratch/image-keys
 ```
 
 It needs `gdisk` and `qemu-utils` (Debian and Ubuntu package names), Java and OpenSSL, and
@@ -400,7 +400,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   that, binder refused every reply that carried one, and no app played a sound while SELinux
   was enforcing. `check-image.py` checks each of those rules
   (`make-image.py`'s `MEMFD_SHARING`), and the image workflow's boot check plays sound in an
-  ordinary app with SELinux enforcing (`dsa/guest/media-probe/`, run by
+  ordinary app with SELinux enforcing (`subsystems/dsa/guest/media-probe/`, run by
   `dsa/host/platform/linux/tests/media.rs`).
 - `wifi.rc` no longer sets up its kernel trace instance when boot completes. The VM has no
   Wi-Fi device to trace, and on Hyper-V those tracefs writes hold up lmkd's own tracepoint
@@ -425,7 +425,7 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   vendor manifest, because servicemanager refuses a stable service no manifest declares.
   `vendor_service_contexts` labels it, and the policy lets only the daemon register it and
   only `system_app`, `platform_app` and the hwcomposer find it, call it and be called back.
-- DSA's composer HAL (`/vendor/bin/hw/dsa-hwcomposer`, from `dsa/guest/hwcomposer/`)
+- DSA's composer HAL (`/vendor/bin/hw/dsa-hwcomposer`, from `subsystems/dsa/guest/hwcomposer/`)
   replaces Cuttlefish's two composer APEXes when `--hwcomposer` names it. It sends the host
   each task's frames rather than one picture of the whole display. The kernel command line
   sets its display (`androidboot.dsa.display_width`, `_height`, `_dpi`) and drops the
@@ -437,13 +437,13 @@ aapt2 from the Android SDK's build-tools for the system screen overlays.
   property, since a `build.prop` value would come first and hold every boot at 130. An app
   that started at another density than its window's monitor would be relaunched as soon as
   the window asked for the right one.
-- DSA's primary audio module (`/vendor/bin/hw/dsa-audio`, from `dsa/guest/audio/`) is added when
+- DSA's primary audio module (`/vendor/bin/hw/dsa-audio`, from `subsystems/dsa/guest/audio/`) is added when
   `--audio` names it. It serves `IModule/default` in the audio HAL's domain and sends the
   guest's sound to the host, which plays it on the user's default output device. The primary
   module leaves `audio_policy_configuration.xml`, so the image's own audio service no longer
   makes one that plays nowhere, and keeps the remote submix and Bluetooth modules.
   `sepolicy/audio.cil` lets the audio HAL reach the host over vsock.
-- The agent (`dsa/guest/agent/`) is added as a privileged app in
+- The agent (`subsystems/dsa/guest/agent/`) is added as a privileged app in
   `/system_ext/priv-app/DsaAgent/`, with its privileged permission list, and is signed with
   the platform key. It tells the host about each app task, so each gets its own window.
   `sysconfig-dsa-agent.xml` goes with it to `/system_ext/etc/sysconfig/`: Android's backup
@@ -651,8 +651,8 @@ reads as the release `images`. It needs these repository secrets:
   it and prints the command for each part:
 
   ```
-  dsa/guest/image/make-keys.sh .scratch/release-keys
-  dsa/guest/image/pack-keys.sh .scratch/release-keys .scratch/release-keys-packed
+  subsystems/dsa/guest/image/make-keys.sh .scratch/release-keys
+  subsystems/dsa/guest/image/pack-keys.sh .scratch/release-keys .scratch/release-keys-packed
   ```
 
 - `DSA_RELEASE_SIGNING_KEY`: the list's key, from `dsa-release keygen`.

@@ -295,7 +295,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const FREE_WATCH: &str = "free_watch";', source)
         self.assertIn('pub const SYSFS_EXT4: &str = "/sys/fs/ext4";', source)
         self.assertIn('format!("/sys/dev/block/{major}:{minor}")', source)
-        kernel = (here.parents[1] / "kernel" / "patches" / "ext4-free-watch.patch").read_text()
+        kernel = (here.parents[3] / "dsa" / "kernel" / "patches" / "ext4-free-watch.patch").read_text()
         self.assertIn("+EXT4_ATTR_FUNC(free_watch, 0600);", kernel)
 
     def test_nfr9_channeld_hands_data_the_hosts_space(self):
@@ -330,7 +330,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('pub const DIR: &str = "/data/vendor/dsa/disk";', source)
         self.assertIn('pub const DATA_SPACE_MODE: &str = "--data-space";', source)
         self.assertIn("CAP_DAC_OVERRIDE", source)
-        kernel = "".join((here.parents[1] / "kernel" / "patches" / name).read_text()
+        kernel = "".join((here.parents[3] / "dsa" / "kernel" / "patches" / name).read_text()
                          for name in ("ext4-host-space.patch", "ext4-on-demand-grow.patch"))
         for name, mode in [("host_volume_bytes", "0600"), ("use_limit_bytes", "0600"),
                            ("grow_below_bytes", "0600"), ("grow_step_bytes", "0600"),
@@ -852,7 +852,7 @@ class ImageLayoutTests(unittest.TestCase):
     # Sources of a file sharing job outside the daemon's own: the guest's side of the host's view
     # of Android's files is in the shared core.
     STORAGE_SOURCES_ELSEWHERE = {
-        "dsa_files": [Path(__file__).parents[3] / "dsx" / "files" / "guest_view.rs"],
+        "dsa_files": [Path(__file__).parents[4] / "dsx" / "files" / "guest_view.rs"],
     }
 
     def test_fr29_the_file_sharing_jobs_are_allowed_exactly_the_storage_calls_they_make(self):
@@ -2126,8 +2126,8 @@ class ImageLayoutTests(unittest.TestCase):
         # The hwcomposer builds the shared client, and its link-time stand-in for libbinder_ndk
         # names the two platform calls that client makes, which the NDK's copy leaves out.
         cmake = (here.parent / "hwcomposer" / "CMakeLists.txt").read_text()
-        self.assertIn("dsa/guest/channel_link/channel_client.cpp", cmake)
-        self.assertIn("dsa/guest/channel_link/channel_link.cpp", cmake)
+        self.assertIn("subsystems/dsa/guest/channel_link/channel_client.cpp", cmake)
+        self.assertIn("subsystems/dsa/guest/channel_link/channel_link.cpp", cmake)
         client = (here.parent / "channel_link" / "channel_client.cpp").read_text()
         stub = (here.parent / "hwcomposer" / "binder_ndk_platform_stub.c").read_text()
         for call in ["AServiceManager_registerForServiceNotifications", "AServiceManager_NotificationRegistration_delete"]:
@@ -2169,12 +2169,12 @@ class ImageLayoutTests(unittest.TestCase):
         builders = {}
         for cmake in sorted(here.parent.glob("*/CMakeLists.txt")):
             text = cmake.read_text()
-            if "dsa/guest/channel_link/channel_client.cpp" in text:
+            if "subsystems/dsa/guest/channel_link/channel_client.cpp" in text:
                 for program in re.findall(r"add_executable\(\s*([\w-]+)", text):
                     builders[program] = cmake.parent.name
         entries = {program: (domain, policy_file) for program, domain, policy_file, _ in make_image.CHANNEL_CALLBACK_HALS}
         self.assertEqual(sorted(builders), sorted(entries),
-                         "give every program that builds dsa/guest/channel_link an entry in CHANNEL_CALLBACK_HALS")
+                         "give every program that builds subsystems/dsa/guest/channel_link an entry in CHANNEL_CALLBACK_HALS")
 
         # The domain each program runs in, from the label make-image.py gives its binary. A
         # vendor policy's <hal>_default domain is one of <hal>_server; a domain DSA declares
@@ -2366,7 +2366,7 @@ class ImageLayoutTests(unittest.TestCase):
         self.assertIn('service="io.github.thisisthepy.dsa.agent/'
                       'io.github.thisisthepy.dsa.agent.platform.HostBackupTransportService"', listed)
         self.assertIn("system_ext/etc/sysconfig/sysconfig-dsa-agent.xml 0 0 644 capabilities=0x0", fs_config)
-        manifest = (make_image.REPO / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
+        manifest = (make_image.REPO / "subsystems/dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
         self.assertIn('android:name=".platform.HostBackupTransportService"', manifest)
 
     def test_fr11_the_agent_holds_the_storage_permissions_that_open_android_obb_to_it(self):
@@ -2393,7 +2393,7 @@ class ImageLayoutTests(unittest.TestCase):
             "system_ext/etc/default-permissions/default-permissions-dsa-agent.xml 0 0 644 capabilities=0x0",
             fs_config,
         )
-        manifest = (make_image.REPO / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
+        manifest = (make_image.REPO / "subsystems/dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
         self.assertIn('android.permission.WRITE_EXTERNAL_STORAGE', manifest)
 
     def test_fr10_the_agent_may_put_the_guest_into_doze_and_leaves_the_battery_to_the_health_hal(self):
@@ -2402,7 +2402,7 @@ class ImageLayoutTests(unittest.TestCase):
         # battery is the health HAL's, and the battery service stops following the HAL once
         # anything runs its `battery set` command. Until Development build 85 the agent ran it
         # on every power frame, so the guest's battery had two writers.
-        sources = make_image.REPO / "dsa/guest/agent/src/main"
+        sources = make_image.REPO / "subsystems/dsa/guest/agent/src/main"
         for source in sources.rglob("*.kt"):
             with self.subTest(source=source.name):
                 self.assertNotRegex(source.read_text(), r'\b(?:serviceShell|shell)\(\s*"battery"')
@@ -2513,7 +2513,7 @@ class ImageLayoutTests(unittest.TestCase):
             self.assertFalse(any(o.startswith("build/make/target/product/security/platform=") for o in overrides))
 
     def test_fr3_the_privileged_permission_list_names_every_permission_the_agent_requests(self):
-        agent = make_image.REPO / "dsa/guest/agent"
+        agent = make_image.REPO / "subsystems/dsa/guest/agent"
         manifest = (agent / "src/main/AndroidManifest.xml").read_text()
         listed = (agent / "privapp-permissions-dsa-agent.xml").read_text()
         requested = set(re.findall(r'<uses-permission android:name="([^"]+)"', manifest))
@@ -2547,7 +2547,7 @@ class ImageLayoutTests(unittest.TestCase):
                  "apk_tmp_file", "platform_app"},
         }
         supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
-        agent = make_image.REPO / "dsa/guest/agent"
+        agent = make_image.REPO / "subsystems/dsa/guest/agent"
         manifest = (agent / "src/main/AndroidManifest.xml").read_text()
         listed = (agent / "privapp-permissions-dsa-agent.xml").read_text()
         policy = (Path(make_image.__file__).with_name("sepolicy") / "agent.cil").read_text()
@@ -2589,7 +2589,7 @@ class ImageLayoutTests(unittest.TestCase):
         # images are built from (16: 45034f06, 17: 94b4c163).
         limits = {16: 2, 17: 2}
         supported = json.loads((Path(make_image.__file__).parents[2] / "android-versions.json").read_text())
-        agent = (make_image.REPO / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
+        agent = (make_image.REPO / "subsystems/dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
         receivers = agent.count('<action android:name="android.intent.action.PACKAGE_NEEDS_VERIFICATION" />')
         # The host refuses to make a Google image that would pass the limit beside the agent.
         package = (make_image.REPO / "dsa/host/core/src/gapps/package.rs").read_text()
@@ -2647,16 +2647,16 @@ class ImageLayoutTests(unittest.TestCase):
             "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER": "UserManager.RESTRICTION_SOURCE_PROFILE_OWNER",
         }
         repo = make_image.REPO
-        supported = json.loads((repo / "dsa/android-versions.json").read_text())
-        base = repo / "dsa/guest/framework/patches/frameworks/base"
-        manifest = (repo / "dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
+        supported = json.loads((repo / "subsystems/dsa/android-versions.json").read_text())
+        base = repo / "subsystems/dsa/guest/framework/patches/frameworks/base"
+        manifest = (repo / "subsystems/dsa/guest/agent/src/main/AndroidManifest.xml").read_text()
         agent_package = re.search(r'package="([^"]+)"', manifest).group(1)
         # The agent is signed with the platform key, and the image takes services.jar from the
         # framework build, which applies every patch of its release.
         self.assertIn('certificate="build/make/target/product/security/platform.x509.pem"', make_image.AGENT_APKCERTS)
         self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
         self.assertIn('SERVICES_JAR: "system/framework/services.jar"',
-                      (repo / "dsa/guest/framework/framework_lock.py").read_text())
+                      (repo / "subsystems/dsa/guest/framework/framework_lock.py").read_text())
         for major in supported["supported_majors"]:
             with self.subTest(android=major):
                 (timeout,) = (base / f"android{major}").glob("0018-*.patch")
@@ -2682,10 +2682,10 @@ class ImageLayoutTests(unittest.TestCase):
                     self.assertIn(written, text, name)
         # The agent keeps ensure_verify_apps for adb's installs and no longer turns every
         # verifier's timeout into a refusal through verifier_default_response.
-        port = (repo / "dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
+        port = (repo / "subsystems/dsa/guest/agent/src/main/kotlin/io/github/thisisthepy/dsa/agent/platform/"
                 "AndroidInstallVerifier.kt").read_text()
         self.assertIn("users.setUserRestriction(UserManager.ENSURE_VERIFY_APPS, restricted)", port)
-        for source in (repo / "dsa/guest").rglob("*.kt"):
+        for source in (repo / "subsystems/dsa/guest").rglob("*.kt"):
             self.assertNotIn("verifier_default_response", source.read_text(errors="replace"), source)
 
     def test_fr5_the_mouse_wheel_stretches_framework_lists_and_the_host_draws_the_pointer(self):
@@ -2715,9 +2715,9 @@ class ImageLayoutTests(unittest.TestCase):
             "DisplayViewport.displayId": ("InputManagerService.java", "dsaHostDrawsPointer(viewport.displayId);"),
         }
         repo = make_image.REPO
-        supported = json.loads((repo / "dsa/android-versions.json").read_text())
-        base = repo / "dsa/guest/framework/patches/frameworks/base"
-        lock = (repo / "dsa/guest/framework/framework_lock.py").read_text()
+        supported = json.loads((repo / "subsystems/dsa/android-versions.json").read_text())
+        base = repo / "subsystems/dsa/guest/framework/patches/frameworks/base"
+        lock = (repo / "subsystems/dsa/guest/framework/framework_lock.py").read_text()
         # The image takes both jars from the framework build.
         self.assertEqual(make_image.SERVICES_JAR, "SYSTEM/framework/services.jar")
         self.assertIn('SERVICES_JAR: "system/framework/services.jar"', lock)
@@ -2746,9 +2746,9 @@ class ImageLayoutTests(unittest.TestCase):
                     self.assertNotIn("dsaWheelPolicyFlags", patch.read_text(), patch.name)
                     self.assertNotIn("dsaCapturedMousePolicyFlags", patch.read_text(), patch.name)
         # The daemon may open uinput, as for the key map's touchscreen and the gamepads.
-        policy = (repo / "dsa/guest/image/sepolicy/channeld.cil").read_text()
+        policy = (repo / "subsystems/dsa/guest/image/sepolicy/channeld.cil").read_text()
         self.assertIn("(allow dsa_channeld uhid_device (chr_file (ioctl read write open getattr)))", policy)
-        self.assertIn("group system readproc uhid", (repo / "dsa/guest/image/dsa-channeld.rc").read_text())
+        self.assertIn("group system readproc uhid", (repo / "subsystems/dsa/guest/image/dsa-channeld.rc").read_text())
 
     def test_fr3_an_agent_needs_a_system_ext_partition(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -6804,11 +6804,11 @@ class CompiledSystemAppTests(unittest.TestCase):
                 make_image.revised(spec, bad)
 
         # The workflow asks for the revision of the run's image channel.
-        workflow = (Path(make_image.__file__).resolve().parents[3] / ".github/workflows/release-image.yml").read_text()
+        workflow = (Path(make_image.__file__).resolve().parents[4] / ".github/workflows/release-image.yml").read_text()
         self.assertIn('--next-revision --channel "$IMAGE_CHANNEL"', workflow)
 
     def test_fr14_the_release_publishes_each_image_under_a_new_revision(self):
-        workflow = (Path(make_image.__file__).resolve().parents[3] / ".github/workflows/release-image.yml").read_text()
+        workflow = (Path(make_image.__file__).resolve().parents[4] / ".github/workflows/release-image.yml").read_text()
         self.assertIn("make-image.py --major ${{ matrix.android }} --arch ${{ matrix.arch }} --next-revision", workflow)
         self.assertIn("--revision ${{ steps.revision.outputs.revision }}", workflow)
         self.assertNotIn('gh release upload "$tag"', workflow)
@@ -8586,7 +8586,7 @@ class Arm64GuestTests(unittest.TestCase):
         self.assertNotIn("CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER", channeld)
 
     def test_fr27_ci_makes_and_checks_arm64_images_beside_x86_64(self):
-        workflows = Path(make_image.__file__).resolve().parents[3] / ".github/workflows"
+        workflows = Path(make_image.__file__).resolve().parents[4] / ".github/workflows"
         for name in ["test-image.yml", "release-image.yml"]:
             text = (workflows / name).read_text()
             self.assertIn("arch: [x86_64, arm64]", text, name)
@@ -12719,7 +12719,7 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("not dumpable", problems[0])
         # The text the driver carries is the header's.
-        header = (self.HERE.parent.parent / "graphics/include/dsa_dirty_pages.h").read_text(encoding="utf-8")
+        header = (self.HERE.parents[3] / "dsa/graphics/include/dsa_dirty_pages.h").read_text(encoding="utf-8")
         self.assertIn('"' + make_image.VULKAN_DRIVER_PAGEMAP_TEXT.decode() + '"', header)
 
     def test_pr7_an_image_whose_apps_cannot_open_the_graphics_memory_is_refused(self):
@@ -12731,7 +12731,7 @@ class AppGraphicsMemoryAccessTests(unittest.TestCase):
             policy=self.POLICY.replace('(genfscon sysfs "/module/dsa_graphics_memory"', ""))[0])
         problems = self.problems(driver=self.DRIVER.replace(make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT, b""))
         self.assertEqual(len(problems), 1)
-        header = (self.HERE.parent.parent / "graphics/include/dsa_graphics_memory_device.h").read_text(
+        header = (self.HERE.parents[3] / "dsa/graphics/include/dsa_graphics_memory_device.h").read_text(
             encoding="utf-8")
         self.assertIn('"' + make_image.VULKAN_DRIVER_GRAPHICS_DEVICE_TEXT.decode() + ", errno", header)
 
@@ -12768,7 +12768,7 @@ class SyncDeviceImageTests(unittest.TestCase):
                 self.assertNotIn("dsa_sync_device", self.MEMORY)
 
     def test_pr3_the_kernel_makes_the_node_the_image_labels(self):
-        patch = (Path(make_image.__file__).parents[2] / "kernel/patches/dsa-sync-file.patch").read_text()
+        patch = (Path(make_image.__file__).parents[4] / "dsa/kernel/patches/dsa-sync-file.patch").read_text()
         self.assertIn('+\t.name = "dsa_sync",', patch)
 
 

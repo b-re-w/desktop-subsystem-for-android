@@ -112,7 +112,7 @@ cargo build -p dsa-host-windows --release
 - программа установки: `dsa/host/platform/windows/installer/README.md`
 - хост Windows: `dsa/host/platform/windows/README.md`
 - ядро гостя: `dsa/kernel/`
-- образ Android и компоненты гостя: `dsa/guest/`
+- образ Android и компоненты гостя: `subsystems/dsa/guest/`
 - графический тракт: `dsa/graphics/`
 
 Сторонние проекты (AOSP, gfxstream, ядро) не включаются в репозиторий: скрипты загружают
@@ -470,7 +470,7 @@ Orca. Linux пока не выпущен. Хост macOS пока не эксп�
 | `dsa/host/platform/windows/` | Хост Windows, оконный менеджер, программа установки и DSA Settings |
 | `dsa/host/platform/linux/`, `macos/`, `unix/` | Хосты Linux и macOS и их общий код |
 | `dsa/graphics/` | Удалённый Vulkan на основе gfxstream |
-| `dsa/guest/` | Агент, hwcomposer, службы HAL и конфигурация образа |
+| `subsystems/dsa/guest/` | Агент, hwcomposer, службы HAL и конфигурация образа |
 | `dsa/kernel/` | Конфигурация и сборка ядра гостя |
 | `scripts/tests/` | Проверки репозитория |
 | `.github/` | Рабочие процессы CI, скрипты выпуска и ресурсы README |

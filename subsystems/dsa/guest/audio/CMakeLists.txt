@@ -19,12 +19,12 @@ if(NOT DEFINED SCRATCH_DIR OR NOT DEFINED AIDL_GEN_DIR)
     message(FATAL_ERROR "run build.sh, which sets SCRATCH_DIR and AIDL_GEN_DIR")
 endif()
 
-get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../.." ABSOLUTE)
+get_filename_component(REPO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." ABSOLUTE)
 set(BINDER_NDK "${SCRATCH_DIR}/binder_ndk/libs/binder/ndk")
 set(PROTOCOL_CPP "${REPO_DIR}/dsx/protocol/cpp/generated")
 # The hwcomposer's list of the platform calls a HAL service makes, which the NDK's copy of
 # libbinder_ndk leaves out.
-set(PLATFORM_STUB "${REPO_DIR}/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
+set(PLATFORM_STUB "${REPO_DIR}/subsystems/dsa/guest/hwcomposer/binder_ndk_platform_stub.c")
 
 # protobuf-lite 3.21.12, for the generated control channel codec.
 set(protobuf_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -71,7 +71,7 @@ file(GLOB_RECURSE AIDL_SOURCES CONFIGURE_DEPENDS "${AIDL_GEN_DIR}/src/*.cpp")
 
 add_executable(dsa-audio
     src/main.cpp
-    ${REPO_DIR}/dsa/guest/device_ports/system_port_news.cpp
+    ${REPO_DIR}/subsystems/dsa/guest/device_ports/system_port_news.cpp
     src/module.cpp
     src/app_outputs.cpp
     src/stream_out.cpp
@@ -89,7 +89,7 @@ add_executable(dsa-audio
     ${PROTOCOL_CPP}/control.pb.cc
 )
 
-target_include_directories(dsa-audio PRIVATE src ${REPO_DIR}/dsa/guest/device_ports)
+target_include_directories(dsa-audio PRIVATE src ${REPO_DIR}/subsystems/dsa/guest/device_ports)
 # Fetched and generated headers, whose warnings are not ours to fix.
 target_include_directories(dsa-audio SYSTEM PRIVATE
     ${AIDL_GEN_DIR}/include

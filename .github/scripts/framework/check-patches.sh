@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that DSA's patches for one Android version apply to the pinned source, without the
 # rest of the tree: it fetches only the folders the patches change, each project at the
-# commit dsa/guest/framework/framework-lock.json pins, and runs apply-patches.py --check.
+# commit subsystems/dsa/guest/framework/framework-lock.json pins, and runs apply-patches.py --check.
 #
 #   check-patches.sh <android16|android17> <empty folder>
 set -euo pipefail
@@ -10,8 +10,8 @@ android="$1"
 top="$2"
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-lock="$repo/dsa/guest/framework/framework-lock.json"
-patches="$repo/dsa/guest/framework/patches"
+lock="$repo/subsystems/dsa/guest/framework/framework-lock.json"
+patches="$repo/subsystems/dsa/guest/framework/patches"
 
 mkdir -p "$top"
 top="$(cd "$top" && pwd)"
@@ -31,4 +31,4 @@ for dir in $(cd "$patches" && find . -type d -name "$android" | sed 's|^\./||; s
   rm -rf "$top/$dir/.git"
   echo "$dir ${commit:0:12}: $(echo $folders)"
 done
-uv run "$repo/dsa/guest/framework/apply-patches.py" --android "$android" --top "$top" --check
+uv run "$repo/subsystems/dsa/guest/framework/apply-patches.py" --android "$android" --top "$top" --check

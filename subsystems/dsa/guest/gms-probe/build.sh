@@ -3,7 +3,7 @@
 # zipalign, and apksigner with a throwaway key made for the build. The probe has no code and
 # is a test app only; nothing ships it.
 #
-#   dsa/guest/gms-probe/build.sh [out dir]
+#   subsystems/dsa/guest/gms-probe/build.sh [out dir]
 #
 # Needs ANDROID_HOME (or ANDROID_SDK_ROOT) with a platform of API 34 or later and build tools,
 # and a JDK's keytool. The APK is <out dir>/dsa-gms-probe.apk; the default out dir is the

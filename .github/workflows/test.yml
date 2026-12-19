@@ -138,12 +138,12 @@ jobs:
               echo "$2=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|deny\.toml|host/|guest/(transport|channeld|ext4)/)' rust
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|platform/unix|platform/linux|cli)/)' unix
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|platform/(unix|macos)|cli)/|kernel/)' macos
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|platform/unix|platform/linux)/)' linux
-          part 'dsx/protocol/|dsa/guest/agent/|\.github/scripts/gradle/' agent
-          part 'dsx/|dsa/(Cargo\.(toml|lock)|guest/ext4/|host/(core|cli)/)|\.github/scripts/apk/' apk
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|deny\.toml|host/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/(transport|channeld|ext4)/)' rust
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux|cli)/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/ext4/)' unix
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|host/(core|platform/(unix|macos)|cli)/|kernel/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/ext4/)' macos
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|host/(core|platform/unix|platform/linux)/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/ext4/)' linux
+          part 'dsx/protocol/|subsystems/dsa/guest/agent/|\.github/scripts/gradle/' agent
+          part 'dsx/|dsa/(Cargo\.(toml|lock)|host/(core|cli)/)|subsystems/dsa/(Cargo\.(toml|lock)|guest/ext4/)|\.github/scripts/apk/' apk
           part 'dsx/protocol/' protocol
           # The generated protocol code is checked on every push to develop whatever the
           # comparison found: it takes a minute, and stale code breaks every host build.
@@ -151,14 +151,14 @@ jobs:
             echo "protocol=true" >> "$GITHUB_OUTPUT"
           fi
           part 'dsa/host/platform/windows/settings/' settings
-          part 'dsx/protocol/|dsa/guest/hwcomposer/' hwcomposer
-          part 'dsx/protocol/|dsa/guest/(codec2|device_ports)/' codec2
-          part 'dsx/protocol/|dsa/guest/power/' power
-          part 'dsx/protocol/|dsa/guest/gnss/' gnss
-          part 'dsx/protocol/|dsa/guest/bluetooth/' bluetooth
-          part 'dsa/guest/(channel_link|bluetooth|gnss|power|hwcomposer)/' channel_link
-          part 'dsx/protocol/|dsa/guest/(sensors|device_ports)/' sensors
-          part 'dsx/protocol/|dsa/guest/(camera|device_ports)/' camera
+          part 'dsx/protocol/|subsystems/dsa/guest/hwcomposer/' hwcomposer
+          part 'dsx/protocol/|subsystems/dsa/guest/(codec2|device_ports)/' codec2
+          part 'dsx/protocol/|subsystems/dsa/guest/power/' power
+          part 'dsx/protocol/|subsystems/dsa/guest/gnss/' gnss
+          part 'dsx/protocol/|subsystems/dsa/guest/bluetooth/' bluetooth
+          part 'subsystems/dsa/guest/(channel_link|bluetooth|gnss|power|hwcomposer)/' channel_link
+          part 'dsx/protocol/|subsystems/dsa/guest/(sensors|device_ports)/' sensors
+          part 'dsx/protocol/|subsystems/dsa/guest/(camera|device_ports)/' camera
 
   # The repository rules, and the icons, from the master SVGs in dsa/brand/: they render,
   # every shipped icon file is there, and each holds every size it must, both as committed
@@ -240,6 +240,7 @@ jobs:
           workspaces: |
             dsa -> target
             dsx -> target
+            subsystems/dsa -> target
           key: rust-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/develop' }}
 
@@ -276,12 +277,29 @@ jobs:
         working-directory: dsx
         run: cargo test --no-fail-fast --workspace
 
+      # What has moved to subsystems/dsa/ is a workspace of its own too, for the same reason.
+      - name: Check the formatting of what only DSA needs
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsa
+        run: cargo fmt --check
+
+      - name: Lint what only DSA needs
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsa
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test what only DSA needs
+        if: ${{ !cancelled() }}
+        working-directory: subsystems/dsa
+        run: cargo test --no-fail-fast --workspace
+
       - name: Check license policy with cargo-deny
         # The licences are the same on every processor, and this is the x86_64 program.
         if: ${{ !cancelled() && runner.os == 'Linux' && runner.arch == 'X64' }}
         run: |
           curl -sSL https://github.com/EmbarkStudios/cargo-deny/releases/download/0.16.4/cargo-deny-0.16.4-x86_64-unknown-linux-musl.tar.gz | tar -xz --strip-components=1 -C /usr/local/bin cargo-deny-0.16.4-x86_64-unknown-linux-musl/cargo-deny
           cargo deny --all-features check --config deny.toml licenses
+          cargo deny --all-features --manifest-path ../subsystems/dsa/Cargo.toml check --config deny.toml licenses
 
       # On Windows this includes the transport suite over real Hyper-V sockets (host to
       # host through the loopback partition).
@@ -365,6 +383,7 @@ jobs:
       # the runner's kernel ships as a module.
       - name: Run the vsock tests over vsock loopback
         if: ${{ !cancelled() && runner.os == 'Linux' }}
+        working-directory: subsystems/dsa
         run: |
           sudo modprobe vsock_loopback
           cargo test -p dsa-guest-transport -p dsa-guest-channeld --features vsock-loopback-tests
@@ -778,7 +797,7 @@ jobs:
     timeout-minutes: 20
     defaults:
       run:
-        working-directory: dsa/guest/agent
+        working-directory: subsystems/dsa/guest/agent
     steps:
       - uses: actions/checkout@v4
 
@@ -918,40 +937,40 @@ jobs:
 
       - name: Test the guest hwcomposer's task rules
         if: ${{ !cancelled() && needs.changes.outputs.hwcomposer == 'true' }}
-        run: dsa/guest/hwcomposer/test.sh
+        run: subsystems/dsa/guest/hwcomposer/test.sh
 
       # On every run, as when it had a job of its own.
       - name: Test the guest audio module
         if: ${{ !cancelled() }}
-        run: dsa/guest/audio/test.sh
+        run: subsystems/dsa/guest/audio/test.sh
 
       - name: Test the guest codec HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.codec2 == 'true' }}
-        run: dsa/guest/codec2/test.sh
+        run: subsystems/dsa/guest/codec2/test.sh
 
       - name: Test the guest power, health and fingerprint HALs' rules
         if: ${{ !cancelled() && needs.changes.outputs.power == 'true' }}
-        run: dsa/guest/power/test.sh
+        run: subsystems/dsa/guest/power/test.sh
 
       - name: Test the guest GNSS HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.gnss == 'true' }}
-        run: dsa/guest/gnss/test.sh
+        run: subsystems/dsa/guest/gnss/test.sh
 
       - name: Test the guest Bluetooth HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.bluetooth == 'true' }}
-        run: dsa/guest/bluetooth/test.sh
+        run: subsystems/dsa/guest/bluetooth/test.sh
 
       - name: Test how the guest HALs reach the control channel daemon
         if: ${{ !cancelled() && needs.changes.outputs.channel_link == 'true' }}
-        run: dsa/guest/channel_link/test.sh
+        run: subsystems/dsa/guest/channel_link/test.sh
 
       - name: Test the guest sensors HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.sensors == 'true' }}
-        run: dsa/guest/sensors/test.sh
+        run: subsystems/dsa/guest/sensors/test.sh
 
       - name: Test the guest camera HAL's rules
         if: ${{ !cancelled() && needs.changes.outputs.camera == 'true' }}
-        run: dsa/guest/camera/test.sh
+        run: subsystems/dsa/guest/camera/test.sh
 
       # The dependencies of dsa come from this job's target folder of the last develop run.
       - name: Keep the Rust build between runs

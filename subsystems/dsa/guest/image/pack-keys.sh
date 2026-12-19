@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Packs the Android key set for the Image release workflow's repository secrets.
 #
-#   dsa/guest/image/pack-keys.sh <keys> <out>
+#   subsystems/dsa/guest/image/pack-keys.sh <keys> <out>
 #
 # A secret holds at most 48 KB and the key set is larger, so the packed set is split into
 # <out>/DSA_ANDROID_KEYS_1, _2 and so on, one file per secret. Only the files signing
